@@ -27,6 +27,13 @@
 .ent__recovery-item { padding: var(--s1) var(--s2); border: var(--hairline) solid var(--border); border-radius: var(--r); font-family: var(--mono); font-size: var(--fs-s); text-align: center; }
 .ent__rules { display: grid; gap: var(--s2); min-width: 0; }
 .ent__rule-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) var(--thumb) auto; gap: var(--s2); align-items: end; padding: var(--s2); border: var(--hairline) solid var(--border); border-radius: var(--r); }
+.ent__passkey-list { display: grid; gap: var(--s2); list-style: none; padding: 0; margin: 0; }
+.ent__passkey-item { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s2); padding: var(--s2) var(--s3); border: var(--hairline) solid var(--border); border-radius: var(--r); background: var(--surface); }
+.ent__passkey-meta { display: grid; gap: var(--s1); min-width: 0; }
+.ent__passkey-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); }
+.ent__passkey-name { font-size: var(--fs-b); font-weight: var(--fw-label); line-height: var(--lh-title); }
+.ent__passkey-dates { font-size: var(--fs-s); color: var(--muted); }
+.ent__passkey-note { margin: 0; }
 @media (max-width: 1024px) {
   .ent__grid { grid-template-columns: minmax(0, 1fr); }
 }

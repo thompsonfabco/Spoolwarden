@@ -38,9 +38,9 @@ def _event_record_to_verify_row(rec) -> dict:
 
 
 def test_audit_kind_matches_event_kinds_exactly(pg_role_conn):
-    """CONTRACT.md §8.2 equality proof: DB `audit.kind` matches `event_kinds.KINDS` 1:1 (78 kinds)."""
+    """CONTRACT.md §8.2 equality proof: DB `audit.kind` matches `event_kinds.KINDS` 1:1 (80 kinds)."""
     assert "audit." in event_kinds.SECURITY_PREFIXES
-    assert len(event_kinds.KINDS) == 78
+    assert len(event_kinds.KINDS) == 80
     assert event_kinds.SECURITY_KINDS | event_kinds.NON_SECURITY_KINDS == set(event_kinds.KINDS)
     assert not (event_kinds.SECURITY_KINDS & event_kinds.NON_SECURITY_KINDS)
 
@@ -48,6 +48,8 @@ def test_audit_kind_matches_event_kinds_exactly(pg_role_conn):
         "auth.factor_enrolled",
         "auth.factor_revoked",
         "auth.step_up",
+        "auth.passkey_cloned",
+        "auth.recovery_under_phr",
         "audit.pruned",
         "audit.restored",
         "audit.spool_broken",

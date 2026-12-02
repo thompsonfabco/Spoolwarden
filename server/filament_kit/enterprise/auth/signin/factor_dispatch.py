@@ -354,12 +354,12 @@ def _is_init_only(provider: AuthenticatorProvider, proof_or_init: dict[str, Any]
     return False
 
 
-def _holds_credential(provider: Any, account: AccountRef) -> bool:
+def _holds_credential(provider: Any, account: AccountRef | None) -> bool:
     """A second factor with a credential of its own is verified only for an account that holds one (`applicable`
     says whether the account may have it at all, which is what enrolment asks). A first factor keeps its own rule:
     its refusal must read like any wrong name or password."""
     ctype = getattr(provider, "credential_type", None)
-    if ctype is None or "first" in provider.roles:
+    if ctype is None or account is None or ("first" in provider.roles and "second" not in provider.roles):
         return True
     return ctype in account.credential_types
 

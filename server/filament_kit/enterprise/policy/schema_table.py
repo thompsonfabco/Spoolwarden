@@ -39,6 +39,8 @@ TOGGLE_KEYS = (
     "acme_enabled",
     "mtls_enabled",
     "admins_local_only",
+    "require_phishing_resistant_admins",
+    "require_phishing_resistant_all_local",
 )
 
 # The upper bound of sessions.root_op_max_age_s (a day): a longer window would make the check meaningless.
@@ -102,6 +104,8 @@ POLICY_KEYS: dict[str, dict[str, PolicyFieldSpec]] = {
         # compromised service cannot mint a directory or SSO administrator's session; turned off on the Hub page or
         # the command line, with the existing lock-out checks.
         "admins_local_only": PolicyFieldSpec("bool", True),
+        "require_phishing_resistant_admins": PolicyFieldSpec("bool", False),
+        "require_phishing_resistant_all_local": PolicyFieldSpec("bool", False),
     },
     "sessions": {
         "browser_idle_s": PolicyFieldSpec("int", 28800, minimum=60),
@@ -200,6 +204,15 @@ POLICY_KEYS: dict[str, dict[str, PolicyFieldSpec]] = {
         "ha_role": PolicyFieldSpec("str", "device-ha"),
         "reader_role": PolicyFieldSpec("str", "device-reader"),
     },
+    "webauthn": {
+        "rp_id": PolicyFieldSpec("str", ""),
+        "rp_name": PolicyFieldSpec("str", "Spoolwarden"),
+        "user_verification": PolicyFieldSpec("str", "preferred"),
+        "attachment": PolicyFieldSpec("str", "any"),
+        "allow_synced": PolicyFieldSpec("bool", True),
+        "allow_passwordless": PolicyFieldSpec("bool", True),
+        "attestation": PolicyFieldSpec("str", "none"),
+    },
 }
 
 DEFAULTS: dict = {
@@ -255,6 +268,11 @@ DEFAULTS: dict = {
         ],
     },
     "devices": {k: spec.default for k, spec in POLICY_KEYS["devices"].items()},
+    "webauthn": {
+        **{k: spec.default for k, spec in POLICY_KEYS["webauthn"].items()},
+        "allowed_origins": [],
+        "device_bound_roles": [],
+    },
 }
 
 DEVICE_ROLE_KEYS = tuple(DEFAULTS["devices"])
@@ -483,6 +501,13 @@ def _normalize_policy(data: dict | None) -> dict:
                     raise PolicyError(f"Invalid role id in devices.{key}: {raw_dev[key]!r}")
                 out["devices"][key] = val
 
+    raw_wa = data.get("webauthn")
+    if isinstance(raw_wa, dict):
+        _normalize_scalar_section(raw_wa, out["webauthn"], POLICY_KEYS["webauthn"])
+        for list_key in ("allowed_origins", "device_bound_roles"):
+            if list_key in raw_wa:
+                out["webauthn"][list_key] = _normalize_str_list(raw_wa[list_key])
+
     return out
 
 
@@ -522,6 +547,7 @@ def _parse_xml(raw: bytes | str) -> dict:
         "siem": {},
         "acme": {},
         "network": {},
+        "webauthn": {},
     }
 
     toggles_el = root.find("toggles")
@@ -663,6 +689,18 @@ def _parse_xml(raw: bytes | str) -> dict:
     dev_el = root.find("devices")
     if dev_el is not None:
         data["devices"] = {key: dev_el.attrib[key] for key in DEVICE_ROLE_KEYS if key in dev_el.attrib}
+
+    wa_el = root.find("webauthn")
+    if wa_el is not None:
+        for key in POLICY_KEYS["webauthn"]:
+            if key in wa_el.attrib:
+                data["webauthn"][key] = wa_el.attrib[key]
+        for list_key in ("allowed_origins", "device_bound_roles"):
+            sub_el = wa_el.find(list_key)
+            if sub_el is not None:
+                data["webauthn"][list_key] = [
+                    e.text.strip() for e in sub_el.findall("entry") if e.text and e.text.strip()
+                ]
 
     return _normalize_policy(data)
 
@@ -858,6 +896,23 @@ def _render_xml(pol: dict) -> bytes:
         )
         + "/>"
     )
+
+    wa = pol.get("webauthn") or DEFAULTS["webauthn"]
+    lines.append(
+        f'  <webauthn rp_id={quoteattr(_strip_ctrl(wa.get("rp_id", "")))} '
+        f'rp_name={quoteattr(_strip_ctrl(wa.get("rp_name", "Spoolwarden")))} '
+        f'user_verification={quoteattr(_strip_ctrl(wa.get("user_verification", "preferred")))} '
+        f'attachment={quoteattr(_strip_ctrl(wa.get("attachment", "any")))} '
+        f'allow_synced={quoteattr("true" if wa.get("allow_synced", True) else "false")} '
+        f'allow_passwordless={quoteattr("true" if wa.get("allow_passwordless", True) else "false")} '
+        f'attestation={quoteattr(_strip_ctrl(wa.get("attestation", "none")))}>'
+    )
+    for list_key in ("allowed_origins", "device_bound_roles"):
+        lines.append(f"    <{list_key}>")
+        for val in wa.get(list_key, []):
+            lines.append(f"      <entry>{escape(_strip_ctrl(val))}</entry>")
+        lines.append(f"    </{list_key}>")
+    lines.append("  </webauthn>")
 
     lines.append("</enterprise-policy>")
     return ("\n".join(lines) + "\n").encode("utf-8")

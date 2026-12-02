@@ -156,7 +156,7 @@
     <task name="directory" ops="select"/>
   </table>
 
-  <!-- ================================================================ identity (12 tables) -->
+  <!-- ================================================================ identity (13 tables) -->
   <table schema="identity" name="app_user" template="owned" owner-column="id" manager-scope="enterprise.users" backup="data">
     <column name="email" class="personal"/>
     <column name="webauthn_handle" class="internal"/>
@@ -198,6 +198,11 @@
 
   <table schema="identity" name="credential_totp" template="secret" backup="data">
     <column name="seed_enc" class="secret"/>
+    <write role="helper_w" access="direct" ops="select insert update delete"/>
+    <read role="helper_r" access="direct"/>
+  </table>
+
+  <table schema="identity" name="credential_webauthn" template="secret" backup="data">
     <write role="helper_w" access="direct" ops="select insert update delete"/>
     <read role="helper_r" access="direct"/>
   </table>
@@ -258,7 +263,7 @@
     <task name="signin" ops="insert"/>
   </table>
 
-  <!-- ================================================================ auth (11 tables) -->
+  <!-- ================================================================ auth (12 tables) -->
   <table schema="auth" name="session" template="owned" owner-column="user_id" manager-scope="enterprise.users"
          vacuum="churn" fillfactor="80" backup="schema-only">
     <column name="token_hash" class="secret_hash"/>
@@ -379,6 +384,13 @@
     <!-- a manager's unlock (api.account_unlock, which binds the rows to one non-administrator account it manages) -->
     <policy name="network_marker_api_manager_select" command="select" roles="sw_api" using="(SELECT ctx.kind()) = 'user' AND (SELECT ctx.at_least('manager', 'enterprise.users'))"/>
     <policy name="network_marker_api_manager_delete" command="delete" roles="sw_api" using="(SELECT ctx.kind()) = 'user' AND (SELECT ctx.at_least('manager', 'enterprise.users'))"/>
+  </table>
+
+  <table schema="auth" name="challenge" template="secret" vacuum="churn" backup="schema-only">
+    <column name="id_hash" class="secret_hash"/>
+    <column name="challenge" class="secret"/>
+    <write role="helper_w" access="direct" ops="select insert delete"/>
+    <read role="helper_r" access="direct"/>
   </table>
 
   <!-- ================================================================ federation (5 tables) -->

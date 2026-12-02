@@ -181,6 +181,16 @@ async def users_mfa_enrol_code(ctx: EnterpriseRouteCtx, request: Request, body: 
     return {"ok": True, "enrol_code": code, "expires_at": exp_val, "ttl_s": ttl_s}
 
 
+async def users_credentials(ctx: EnterpriseRouteCtx, request: Request, body: dict):
+    """Return active credential metadata (without public keys or secrets) for a managed user."""
+    if demo.is_on():
+        return {"credentials": []}
+    uid = _valid_id(request.path_params.get("user_id", ""), "user_id")
+    await _check_target_user_subset(ctx, request, uid)
+    r = await ctx.page._helper({"op": "enterprise_user_op", "action": "list_credentials", "user_id": uid})
+    return {"credentials": r.get("credentials", [])}
+
+
 _SCIM_ACTOR = {"type": "service", "id": "scim", "name": "SCIM"}
 _SCIM_MAX_COUNT = 200       # SCIM maxResults: a page that fits the helper's reply
 
@@ -416,5 +426,6 @@ ROUTE_SPECS = (
     ("/enterprise/users/{user_id}/password", users_password, "POST", True),
     ("/enterprise/users/{user_id}/reset-mfa", users_reset_mfa, "POST", True),
     ("/enterprise/users/{user_id}/mfa-enrol-code", users_mfa_enrol_code, "POST", True),
+    ("/enterprise/users/{user_id}/credentials", users_credentials, "GET", False),
     ("/enterprise/users/{user_id}/delete", users_delete, "POST", True),
 )

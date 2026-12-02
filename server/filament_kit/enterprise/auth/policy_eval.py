@@ -433,7 +433,38 @@ def evaluate(
         restrictions.append(RESTRICTION_CHANGE_PASSWORD)
     if not factors_met and req.allow_enrolment_if_missing:
         restrictions.append(RESTRICTION_ENROL_FACTOR)
+    used_recovery = any(getattr(by_id.get(r.provider_id), "credential_type", None) == "recovery_codes" for r in satisfied_results)
     if req.require_phishing_resistant and not any_phr:
+        has_enrolled_phr = any(
+            p.phishing_resistant
+            and p.credential_type is not None
+            and p.credential_type in account.credential_types
+            for p in registered_providers
+        )
+        if has_enrolled_phr and not used_recovery:
+            phr_helpers = tuple(
+                p
+                for p in registered_providers
+                if p.id not in satisfied_ids
+                and p.verifier == "helper"
+                and p.phishing_resistant
+                and (p.credential_type is None or p.credential_type in account.credential_types)
+                and p.applicable(account, policy, client)
+            )
+            if phr_helpers:
+                return EvalOutcome(
+                    state="NEED",
+                    assurance=assurance,
+                    needed_providers=tuple(p.id for p in phr_helpers),
+                    restrictions=(),
+                )
+            return EvalOutcome(
+                state="REFUSED",
+                assurance=assurance,
+                needed_providers=(),
+                restrictions=(),
+                refusal_code="factor_not_applicable",
+            )
         restrictions.append(RESTRICTION_ENROL_PHR)
 
     if restrictions:

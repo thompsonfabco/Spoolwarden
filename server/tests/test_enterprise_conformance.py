@@ -6,14 +6,21 @@ pending sign-in TTL & single use, audit event schema, session attributes, and re
 """
 from __future__ import annotations
 
+import base64
 import hashlib
+import json
 import secrets
+import struct
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import enterprise_seal
 import pytest
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec
+from fido2 import cbor
+from fido2.cose import ES256
 
 from filament_kit import config, event_kinds, pairing, helper as setup_helper
 from filament_kit.enterprise import ldap_auth, mfa, oidc_auth, policy, saml_auth, sessions, users
@@ -95,6 +102,14 @@ def env(tmp_path, monkeypatch, pg_store):
         "jit_provision": True,
         "default_role": "operator",
     })
+    pol["webauthn"].update({
+        "rp_id": "localhost",
+        "rp_name": "Spoolwarden Test",
+        "allowed_origins": ["http://localhost:8710"],
+        "user_verification": "preferred",
+        "allow_synced": True,
+        "allow_passwordless": True,
+    })
     policy.save_policy(pol)
     yield tmp_path
     helper_client.set_transport(None)
@@ -129,6 +144,73 @@ def _sample_account(source: str = "local", cred_types: frozenset[str] = frozense
     )
 
 
+def _b64u(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+
+def _enrol_test_passkey(user_id: str, rp_id: str = "localhost") -> tuple[bytes, ec.EllipticCurvePrivateKey, bytes]:
+    """Enrol an ES256 passkey directly in the helper store for conformance testing."""
+    priv = ec.generate_private_key(ec.SECP256R1())
+    cose_bytes = cbor.encode(dict(ES256.from_cryptography_key(priv.public_key())))
+    cred_id = secrets.token_bytes(32)
+    with get_store("helper").write.helper() as tx:
+        handle = cred_repos.ensure_webauthn_handle(tx, user_id)
+        cred_repos.create_webauthn_credential(
+            tx,
+            user_id,
+            name="Conf Passkey",
+            cred_id=cred_id,
+            public_key=cose_bytes,
+            sign_count=0,
+            rp_id=rp_id,
+            aaguid=b"\x00" * 16,
+            transports=("internal",),
+            uv=True,
+            backup_eligible=False,
+            backup_state=False,
+        )
+    return cred_id, priv, handle
+
+
+def _make_webauthn_assertion(
+    challenge_id: str,
+    challenge_b64: str,
+    cred_id: bytes,
+    priv_key: ec.EllipticCurvePrivateKey,
+    user_handle: bytes,
+    *,
+    succeed: bool = True,
+    rp_id: str = "localhost",
+    origin: str = "http://localhost:8710",
+    sign_count: int = 1,
+) -> dict[str, Any]:
+    """Build a real ES256 WebAuthn assertion proof dict (or tampered signature when succeed=False)."""
+    client_data = json.dumps({
+        "type": "webauthn.get",
+        "challenge": challenge_b64,
+        "origin": origin,
+        "crossOrigin": False,
+    }).encode("utf-8")
+    auth_data = hashlib.sha256(rp_id.encode("utf-8")).digest() + struct.pack("!BI", 0x05, sign_count)
+    sig = priv_key.sign(auth_data + hashlib.sha256(client_data).digest(), ec.ECDSA(hashes.SHA256()))
+    if not succeed:
+        sig = bytes([sig[0] ^ 0xFF]) + sig[1:]
+    return {
+        "challenge_id": challenge_id,
+        "credential": {
+            "id": _b64u(cred_id),
+            "rawId": _b64u(cred_id),
+            "type": "public-key",
+            "response": {
+                "clientDataJSON": _b64u(client_data),
+                "authenticatorData": _b64u(auth_data),
+                "signature": _b64u(sig),
+                "userHandle": _b64u(user_handle),
+            },
+        },
+    }
+
+
 def _mock_provider_proofs(
     provider_id: str,
     monkeypatch,
@@ -139,6 +221,7 @@ def _mock_provider_proofs(
     totp_secret: str = "",
     recovery_code: str = "",
     in_response_to: str = "",
+    webauthn_state: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Return a proof dict for `provider_id` and install transport fakes for external IdP providers."""
     if provider_id == "password":
@@ -213,6 +296,17 @@ def _mock_provider_proofs(
         monkeypatch.setattr(oidc_auth, "exchange_and_verify", fake_oidc, raising=False)
         monkeypatch.setattr(oidc_auth, "handle_callback", fake_oidc, raising=False)
         return {"code": "oidc-auth-code", "state": "oidc-state-1"}
+    if provider_id == "webauthn":
+        assert webauthn_state is not None, "webauthn_state required for webauthn proof"
+        return _make_webauthn_assertion(
+            webauthn_state["challenge_id"],
+            webauthn_state["challenge_b64"],
+            webauthn_state["cred_id"],
+            webauthn_state["priv_key"],
+            webauthn_state["user_handle"],
+            succeed=succeed,
+            sign_count=int(webauthn_state.get("sign_count", 1)),
+        )
     raise AssertionError(f"unhandled registered provider in conformance harness: {provider_id}")
 
 
@@ -255,7 +349,7 @@ def test_provider_audit_event_schema_and_pg_kind_conformance(env, pg_role_conn, 
     if provider_id in ("totp", "recovery"):
         assert p.events.fail_kind == "auth.mfa_failed"
         assert p.events.enrol_kind == "auth.mfa_enrolled"
-    elif provider_id in ("password", "ldap", "saml", "oidc"):
+    elif provider_id in ("password", "webauthn", "ldap", "saml", "oidc"):
         assert p.events.login_kind == "auth.login"
         assert p.events.fail_kind == "auth.login_failed"
 
@@ -333,7 +427,7 @@ def test_provider_pending_ttl_and_single_use(env, provider_id):
             network="198.51.100.0/24",
             pkce_challenge="",
             redirect_uri="",
-            first_method="local" if provider_id in ("password", "totp", "recovery") else provider_id,
+            first_method="local" if provider_id in ("password", "totp", "recovery", "webauthn") else provider_id,
             amr=(),
             phishing_resistant=False,
             satisfied=(),
@@ -434,23 +528,50 @@ def test_provider_lockout_through_the_engine(env, monkeypatch, provider_id):
             return signin.continue_step(step1.pending_ref, provider_id, proof, ctx)
         names_an_account = True
     else:
+        wa_cred: tuple[bytes, ec.EllipticCurvePrivateKey, bytes] | None = None
         if provider_id == "password":
             pol = policy.load_policy()
             pol["toggles"]["mfa_enabled"] = False
             policy.save_policy(pol)
             account = (users.create_user("lk_password", "operator", password=pw)["id"], "lk_password")
             uname = "lk_password"
+        elif provider_id == "webauthn":
+            uname = "lk_webauthn"
+            wa_uid = users.create_user(uname, "operator", password=pw)["id"]
+            wa_cred = _enrol_test_passkey(wa_uid)
+            account = (wa_uid, uname)
         else:
             uname = f"lk_{provider_id}"
 
+        wa_counter = [0]
+
         def attempt(succeed: bool):
-            if provider_id != "saml":
+            if provider_id not in ("saml", "webauthn"):
                 proof = _mock_provider_proofs(provider_id, monkeypatch, succeed=succeed, username=uname, password=pw)
                 return signin.begin(provider_id, proof, ctx)
             ch = signin.begin(provider_id, {}, ctx)
-            assert ch.state == "CHALLENGE" and ch.pending_ref, ch
-            proof = _mock_provider_proofs(provider_id, monkeypatch, succeed=succeed, username=uname,
-                                          in_response_to=str(ch.challenge.data["request_id"]))
+            assert ch.state == "CHALLENGE" and ch.pending_ref and ch.challenge is not None, ch
+            wa_state = None
+            if provider_id == "webauthn":
+                assert wa_cred is not None
+                if succeed:
+                    wa_counter[0] += 1
+                wa_state = {
+                    "challenge_id": ch.challenge.data["challenge_id"],
+                    "challenge_b64": ch.challenge.data["publicKey"]["challenge"],
+                    "cred_id": wa_cred[0],
+                    "priv_key": wa_cred[1],
+                    "user_handle": wa_cred[2],
+                    "sign_count": wa_counter[0],
+                }
+            proof = _mock_provider_proofs(
+                provider_id,
+                monkeypatch,
+                succeed=succeed,
+                username=uname,
+                in_response_to=str(ch.challenge.data.get("request_id", "")),
+                webauthn_state=wa_state,
+            )
             return signin.continue_step(ch.pending_ref, provider_id, proof, ctx)
         names_an_account = provider_id in ("password", "ldap")
         if provider_id == "ldap":
@@ -530,6 +651,7 @@ def test_provider_signin_session_attributes_audit_and_revocation(env, monkeypatc
         assert replay.state == "REFUSED"
     else:
         # First-factor provider
+        wa_cred2: tuple[bytes, ec.EllipticCurvePrivateKey, bytes] | None = None
         if provider_id == "password":
             # Use a fresh local user without 2FA so password alone completes at AAL 1; mfa_enabled demands a second
             # factor of every local account (auth.second_factor_required, storage design 5.2), so it is off here
@@ -538,22 +660,39 @@ def test_provider_signin_session_attributes_audit_and_revocation(env, monkeypatc
             pol = policy.load_policy()
             pol["toggles"]["mfa_enabled"] = False
             policy.save_policy(pol)
+        elif provider_id == "webauthn":
+            uname = local_user["username"]
+            wa_cred2 = _enrol_test_passkey(local_user["id"])
         else:
             uname = f"u_{provider_id}"
 
         def _first_factor(succeed: bool):
-            if provider_id != "saml":
+            if provider_id not in ("saml", "webauthn"):
                 proof = _mock_provider_proofs(
                     provider_id, monkeypatch, succeed=succeed, username=uname, password=local_pw
                 )
                 return signin.begin(provider_id, proof, ctx)
-            # SAML is challenge-first (providers/saml.py): begin hands out the AuthnRequest and its pending reference,
-            # and the ACS answer continues that pending sign-in, as the Hub's ACS route does
+            # SAML and WebAuthn are challenge-first: begin hands out the challenge and its pending reference,
+            # and the response continues that pending sign-in.
             ch = signin.begin(provider_id, {}, ctx)
             assert ch.state == "CHALLENGE" and ch.pending_ref and ch.challenge is not None, ch
+            wa_state = None
+            if provider_id == "webauthn":
+                assert wa_cred2 is not None
+                wa_state = {
+                    "challenge_id": ch.challenge.data["challenge_id"],
+                    "challenge_b64": ch.challenge.data["publicKey"]["challenge"],
+                    "cred_id": wa_cred2[0],
+                    "priv_key": wa_cred2[1],
+                    "user_handle": wa_cred2[2],
+                }
             proof = _mock_provider_proofs(
-                provider_id, monkeypatch, succeed=succeed, username=uname,
-                in_response_to=str(ch.challenge.data["request_id"]),
+                provider_id,
+                monkeypatch,
+                succeed=succeed,
+                username=uname,
+                in_response_to=str(ch.challenge.data.get("request_id", "")),
+                webauthn_state=wa_state,
             )
             return signin.continue_step(ch.pending_ref, provider_id, proof, ctx)
 

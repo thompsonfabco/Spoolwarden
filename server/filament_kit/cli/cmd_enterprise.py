@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timezone
 import json
 import os
 
@@ -270,6 +271,119 @@ def _revoke_all_sessions(args, sessions) -> int:
     return 0
 
 
+def _passkey_ts(val) -> str | None:
+    if val is None:
+        return None
+    if isinstance(val, datetime):
+        return val.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return str(val)
+
+
+def _passkey_list(args, users) -> int:
+    from ..enterprise.store import get as get_store
+    from ..enterprise.store.repos import credentials as cred_repo
+
+    target = users.get_by_username(args.username)
+    if target is None:
+        _err_line(f"User {args.username!r} not found")
+        return 1
+    if (target.get("source") or "local") != "local":
+        _err_line(f"Passkeys are only supported for local accounts (user {args.username!r} is {target.get('source')!r})")
+        return 1
+    with get_store("helper").read.helper() as rtx:
+        rows = cred_repo.list_webauthn_credentials(rtx, target["id"], active_only=True)
+    items = [
+        {
+            "id": w.credential_id,
+            "name": w.name,
+            "rp_id": w.rp_id,
+            "created_at": _passkey_ts(w.created_at),
+            "last_used_at": _passkey_ts(w.last_used_at),
+            "backup_eligible": bool(w.backup_eligible),
+        }
+        for w in rows
+    ]
+    output.emit({"username": args.username, "passkeys": items})
+    if not items:
+        output.result(f"No active passkeys for {args.username!r}.")
+        return 0
+    for item in items:
+        synced = "synced" if item["backup_eligible"] else "device-bound"
+        last = item["last_used_at"] or "never"
+        output.out(f"  {item['id']}  {item['name'] or '(unnamed)'}  rp_id={item['rp_id']}  {synced}  last_used={last}")
+    output.result(f"{len(items)} active passkey(s) for {args.username!r}.")
+    return 0
+
+
+def _passkey_remove(args, sessions, users) -> int:
+    from ..enterprise.store import get as get_store
+    from ..enterprise.store.repos import credentials as cred_repo
+    from ..enterprise.store.repos import sessions as sessions_repo
+
+    target = users.get_by_username(args.username)
+    if target is None:
+        _err_line(f"User {args.username!r} not found; nothing was changed")
+        return 1
+    if (target.get("source") or "local") != "local":
+        _err_line(f"Passkeys are only supported for local accounts (user {args.username!r} is {target.get('source')!r}); nothing was changed")
+        return 1
+    uid = target["id"]
+    with get_store("helper").write.helper() as tx:
+        wa_rows = cred_repo.list_webauthn_credentials(tx, uid, active_only=True)
+        match = next((w for w in wa_rows if w.credential_id == args.credential_id), None)
+        if match is None:
+            _err_line(f"Passkey {args.credential_id!r} not found for {args.username!r}; nothing was changed")
+            return 1
+        active_creds = cred_repo.list_meta(tx, uid, state="active")
+        remaining_second = [
+            c for c in active_creds
+            if c.type not in ("password", "recovery_codes") and c.id != args.credential_id
+        ]
+        orphan_codes = [] if remaining_second else [c.id for c in active_creds if c.type == "recovery_codes"]
+        revoked = cred_repo.revoke_credential(tx, uid, args.credential_id)
+        if revoked:
+            for code_id in orphan_codes:
+                cred_repo.revoke_credential(tx, uid, code_id)
+            sessions.clear_seals(uid, tx=tx)
+            sessions_repo.delete_user_sessions(tx, uid)
+            tx.event(
+                "auth.factor_revoked",
+                {"type": "hub", "id": uid, "name": target["username"]},
+                enterprise_ops._cli_enterprise_actor(),
+                {
+                    "target": target["username"],
+                    "credential_id": args.credential_id,
+                    "type": "webauthn",
+                    "actor": "cli",
+                    "reason": "cli_remove",
+                },
+                has_state_change=True,
+            )
+    output.emit({"username": args.username, "credential_id": args.credential_id, "removed": bool(revoked)})
+    output.result(f"Removed passkey {args.credential_id!r} for {args.username!r}.")
+    return 0
+
+
+def _cmd_passkey(args, action: str) -> int:
+    from ..enterprise import sessions, users
+
+    if not context._is_root():
+        return output.need_sudo(context._sudo_command(f"sudo spoolwarden enterprise passkey {action}"))
+    with demo.real_paths():
+        try:
+            if action == "list":
+                return _passkey_list(args, users)
+            return _passkey_remove(args, sessions, users)
+        except Exception as exc:  # noqa: BLE001
+            try:
+                from ..enterprise.store.errors import StoreUnavailable
+            except ImportError:
+                raise exc from None
+            if isinstance(exc, StoreUnavailable):
+                return _enterprise_db_unavailable(exc)
+            raise
+
+
 def _cmd_enterprise_core(args) -> int:
     from ..enterprise import policy, sessions, users
 
@@ -371,5 +485,26 @@ COMMANDS: tuple[CommandSpec, ...] = (
     _ent("ldap-sync", "run one LDAP sync pass now; --confirm applies removals the share guard stopped (root)", (ArgSpec(("--confirm",), {"action": "store_true", "help": "the directory is right: remove the accounts whose entries are gone"}), ArgSpec(("--scheduled",), {"action": "store_true", "help": "the hourly timer's run"}), _YES)),
     _ent("ldap-claim", "the LDAP server was renamed: re-key the accounts of its old host to the directory configured now (root)", (ArgSpec(("old_host",), {"help": "the old directory host name or ldap(s):// URL"}), _YES)),
     _ent("egress", "rewrite the kit service's outbound allow-list from the enterprise endpoints, or set its egress proxy (root)", (ArgSpec(("--proxy",), {"metavar": "HOST:PORT", "help": "send OIDC, ACME and SIEM traffic through this HTTP CONNECT proxy"}, group="eg"), ArgSpec(("--no-proxy",), {"action": "store_true", "help": "connect to the endpoints directly again"}, group="eg"), ArgSpec(("--scheduled",), {"action": "store_true", "help": "the hourly timer's run"}, group="eg"))),
+    CommandSpec(
+        path=("enterprise", "passkey"),
+        help="manage local user passkeys (root)",
+    ),
+    CommandSpec(
+        path=("enterprise", "passkey", "list"),
+        help="list active passkeys for a local user (root)",
+        args=(ArgSpec(("username",), {"help": "username whose passkeys to list"}),),
+        requires_root=True,
+        handler=lambda a, **_kw: _cmd_passkey(a, "list"),
+    ),
+    CommandSpec(
+        path=("enterprise", "passkey", "remove"),
+        help="remove an active passkey for a local user (root)",
+        args=(
+            ArgSpec(("username",), {"help": "username whose passkey to remove"}),
+            ArgSpec(("credential_id",), {"help": "credential ID of the passkey to remove"}),
+        ),
+        requires_root=True,
+        handler=lambda a, **_kw: _cmd_passkey(a, "remove"),
+    ),
     CommandSpec(path=("enterprise",), help="multi-user logins, roles, and recovery (enterprise module)", configure=_configure_enterprise_db),
 )

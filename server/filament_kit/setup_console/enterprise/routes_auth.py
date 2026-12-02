@@ -132,6 +132,9 @@ async def me_get(ctx: EnterpriseRouteCtx, request: Request):
                 "role": sess["role"],
                 "mfa_enroll_required": ("enrol_factor" in restrictions) or bool(sess.get("mfa_enroll_required")),
                 "must_change_password": ("change_password" in restrictions) or bool(sess.get("must_change_password")),
+                "phr_enroll_required": ("enrol_phr" in restrictions),
+                "restrictions": restrictions,
+                "phishing_resistant": bool(sess.get("phishing_resistant")),
             },
         },
         headers={"Cache-Control": "no-store"},
@@ -683,6 +686,7 @@ async def factor_enrol_confirm_post(ctx: EnterpriseRouteCtx, request: Request):
         k: v for k, v in body.items() if k != "provider"
     }
     proof = _sanitize_proof(raw_proof)
+    proof.pop("recovery_codes", None)
     proof["enterprise_session"] = token
     proof["session_id"] = principal.session_id or ""
 
@@ -694,7 +698,11 @@ async def factor_enrol_confirm_post(ctx: EnterpriseRouteCtx, request: Request):
         return signin.enrol_finish(principal, provider_id, proof, client_ctx)
 
     cred = await anyio.to_thread.run_sync(_run)
-    return JSONResponse({"ok": True, "credential": _serialize_credential(cred)}, headers={"Cache-Control": "no-store"})
+    payload: dict = {"ok": True, "credential": _serialize_credential(cred)}
+    codes = getattr(cred, "recovery_codes", None) or proof.get("recovery_codes")
+    if codes:
+        payload["recovery_codes"] = list(codes)
+    return JSONResponse(payload, headers={"Cache-Control": "no-store"})
 
 
 async def factor_revoke_post(ctx: EnterpriseRouteCtx, request: Request):

@@ -92,7 +92,7 @@ _FRESH_PROOF_OPS = frozenset({
     "station_pairing", "local_intake_token_set", "local_intake_token_remove",
 })
 _FRESH_PROOF_READ_ACTIONS: dict[str, frozenset] = {
-    "enterprise_user_op": frozenset({"list"}),
+    "enterprise_user_op": frozenset({"list", "list_credentials"}),
     "enterprise_role_op": frozenset({"list"}),
     "enterprise_service_account_op": frozenset({"list"}),
     "enterprise_ldap_sync_op": frozenset({"accounts"}),

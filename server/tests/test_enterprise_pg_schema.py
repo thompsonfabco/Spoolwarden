@@ -117,7 +117,12 @@ EXPECTED_TABLES_0001: frozenset[tuple[str, str]] = frozenset({
     ("audit", "siem_target"),
 })
 
-EXPECTED_TABLES_ALL: frozenset[tuple[str, str]] = EXPECTED_TABLES_0001 | {("ctx", "key")}
+# Full set of expected tables after all bundled migrations (0001 + 0002 ctx.key + 0005 webauthn tables).
+EXPECTED_TABLES_ALL: frozenset[tuple[str, str]] = EXPECTED_TABLES_0001 | {
+    ("ctx", "key"),
+    ("identity", "credential_webauthn"),
+    ("auth", "challenge"),
+}
 
 NEW_SECURITY_KINDS = frozenset({
     "auth.factor_enrolled",
@@ -286,14 +291,15 @@ def test_0001_base_sql_ddl_lint_and_structure():
 def test_0001_base_sql_seeds_match_codebase_and_contract():
     code = _strip_sql_comments(BASE_SQL_PATH.read_text(encoding="utf-8"))
 
-    # audit.kind: exact 78 kinds (65 from event_kinds.py + 12 new security kinds)
+    # audit.kind in 0001_base.sql: exact 78 base kinds (passkey kinds are added later in 0005_webauthn.sql)
     kind_block = re.search(r"INSERT\s+INTO\s+audit\.kind\s*\(name,\s*security\)\s*VALUES(.*?);", code, re.S)
     assert kind_block is not None
     seeded_kinds = {
         name: (sec.lower() == "true")
         for name, sec in re.findall(r"\('([a-z0-9_.]+)'\s*,\s*(true|false)\)", kind_block.group(1))
     }
-    expected_kinds = {k: event_kinds.is_security(k) for k in event_kinds.KINDS}
+    webauthn_kinds = {"auth.passkey_cloned", "auth.recovery_under_phr"}
+    expected_kinds = {k: event_kinds.is_security(k) for k in event_kinds.KINDS if k not in webauthn_kinds}
     for k in NEW_SECURITY_KINDS:
         expected_kinds[k] = True
     assert len(expected_kinds) == 78
@@ -365,9 +371,9 @@ def test_manifest_xml_completeness_and_security_invariants():
         assert schemas[name].attrib["backup"] == "none"
     assert LOGIN_ROLES <= set(schemas["restore_state"].attrib["usage"].split())
 
-    # 55 tables
+    # 57 tables
     tables = {(el.attrib["schema"], el.attrib["name"]): el for el in root.findall("table")}
-    assert len(tables) == 55
+    assert len(tables) == 57
     assert set(tables) == EXPECTED_TABLES_ALL
 
     # Plan Review 2 change 4: restore_state.restore_pending SELECT + policy for all 7 login roles
@@ -631,7 +637,7 @@ def test_pg_seeds_audit_kind_task_grant_roles_and_new_id(pg_db, pg_role_conn):
         with conn.cursor() as cur:
             cur.execute("SELECT name, security FROM audit.kind")
             kinds = dict(cur.fetchall())
-            assert len(kinds) == 78
+            assert len(kinds) == 80
             for k in event_kinds.KINDS:
                 assert kinds[k] == event_kinds.is_security(k)
             for k in NEW_SECURITY_KINDS:

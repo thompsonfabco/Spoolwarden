@@ -18,7 +18,7 @@ from ._auth_crypto import (
 )
 from ._auth_enrol import _verify_step_up_proof_in_tx
 from .access import SEAL_MIN_AAL
-from .ops_enterprise_policy import _hub_list_filter, _user_rec_dict
+from .ops_enterprise_policy import _cred_meta_dict, _hub_list_filter, _user_rec_dict
 from .ops_enterprise_secrets import _delegated_caller
 from .protocol import Refused, _text
 from .tx import (
@@ -242,7 +242,7 @@ def _user_set_password(req: dict, target, pol: dict) -> dict:
 def _enterprise_user_op(req: dict) -> dict:
     from filament_kit.enterprise.store import errors as store_errors
     action = _text(req, "action", 32, word=True)
-    if action not in ("list", "create", "update", "delete", "set_password"):
+    if action not in ("list", "list_credentials", "create", "update", "delete", "set_password"):
         raise Refused(400, f"unknown user action {action!r}", field="action")
     if action == "list":
         with _store().read.helper() as tx:
@@ -251,6 +251,29 @@ def _enterprise_user_op(req: dict) -> dict:
             if visible is not None:
                 rows = [u for u in rows if visible(u.id, u.role_id)]
             return {"users": [_user_rec_dict(u, mfa_enrolled=_pg_has_second_factor(u.id, tx=tx)) for u in rows]}
+    if action == "list_credentials":
+        with _store().read.helper() as rtx:
+            target = _resolve_enterprise_user_pg(req, tx=rtx)
+            visible = _hub_list_filter(rtx)
+            if visible is not None and not visible(target.id, target.role_id):
+                raise Refused(403, "cannot view credentials for this user")
+            creds = _repos().credentials.list_meta(rtx, target.id, state="active")
+            wa_by_id = {
+                w.credential_id: w
+                for w in _repos().credentials.list_webauthn_credentials(rtx, target.id, active_only=True)
+            }
+            out: list[dict] = []
+            for c in creds:
+                item = _cred_meta_dict(c)
+                w = wa_by_id.get(c.id)
+                if w is not None:
+                    item["rp_id"] = w.rp_id
+                    item["backup_eligible"] = bool(w.backup_eligible)
+                    item["backup_state"] = bool(w.backup_state)
+                    item["uv"] = bool(w.uv)
+                    item["transports"] = list(w.transports or ())
+                out.append(item)
+            return {"credentials": out}
     demo.stop()
     try:
         if action == "create":

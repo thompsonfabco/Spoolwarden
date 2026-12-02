@@ -95,7 +95,7 @@ _SECURITY_CRITICAL_TOGGLES = frozenset({
 })
 _SECURITY_CRITICAL_SECTIONS = frozenset({
     "sessions", "password", "ldap", "saml", "oidc", "siem", "acme", "network", "devices", "step_up", "sso",
-    "service_accounts",
+    "service_accounts", "webauthn",
 })
 _BUILTIN_ADMIN_OPS = frozenset({
     "enterprise_secret_set", "enterprise_saml_sp_key",

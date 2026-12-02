@@ -32,14 +32,15 @@ from filament_kit.enterprise.store.repos import users as user_repos
 STORE_DIR = Path(render.__file__).resolve().parent.parent
 MANIFEST_PATH = STORE_DIR / "manifest.xml"
 
-WEBAUTHN_MIGRATION_SQL = """
--- 0098_webauthn.sql   kind: expand
+# Synthetic additive migration SQL for the `fido_ext` extensibility test (avoids colliding with built-in 0005_webauthn.sql).
+FIDO_EXT_MIGRATION_SQL = """
+-- 0098_fido_ext.sql   kind: expand
 INSERT INTO identity.credential_type (id, roles, phishing_resistant, secret_table)
-VALUES ('webauthn', ARRAY['first','second'], true, 'identity.credential_webauthn');
+VALUES ('fido_ext', ARRAY['first','second'], true, 'identity.credential_fido_ext');
 
-CREATE TABLE identity.credential_webauthn (
+CREATE TABLE identity.credential_fido_ext (
   credential_id text PRIMARY KEY,
-  type text NOT NULL DEFAULT 'webauthn' CHECK (type = 'webauthn'),
+  type text NOT NULL DEFAULT 'fido_ext' CHECK (type = 'fido_ext'),
   cred_id bytea NOT NULL CHECK (octet_length(cred_id) BETWEEN 16 AND 1023),
   public_key bytea NOT NULL CHECK (octet_length(public_key) <= 2048),
   sign_count bigint NOT NULL DEFAULT 0 CHECK (sign_count >= 0),
@@ -49,14 +50,14 @@ CREATE TABLE identity.credential_webauthn (
   uv boolean NOT NULL,
   backup_eligible boolean NOT NULL,
   backup_state boolean NOT NULL,
-  CONSTRAINT credential_webauthn_credential_fk FOREIGN KEY (credential_id, type)
+  CONSTRAINT credential_fido_ext_credential_fk FOREIGN KEY (credential_id, type)
     REFERENCES identity.credential (id, type) ON DELETE CASCADE
 );
-CREATE UNIQUE INDEX credential_webauthn_cred_id_uq ON identity.credential_webauthn (cred_id);
+CREATE UNIQUE INDEX credential_fido_ext_cred_id_uq ON identity.credential_fido_ext (cred_id);
 
-CREATE TABLE auth.challenge (
+CREATE TABLE auth.ext_challenge (
   id_hash bytea PRIMARY KEY CHECK (octet_length(id_hash) = 32),
-  purpose text NOT NULL CHECK (purpose IN ('webauthn_get','webauthn_create','step_up')),
+  purpose text NOT NULL CHECK (purpose IN ('fido_ext_get','fido_ext_create','step_up')),
   pending_ref bytea,
   user_id text REFERENCES identity.app_user (id) ON DELETE CASCADE,
   rp_id text NOT NULL DEFAULT '',
@@ -65,8 +66,8 @@ CREATE TABLE auth.challenge (
   created_at timestamptz NOT NULL DEFAULT now(),
   expires_at timestamptz NOT NULL CHECK (expires_at <= created_at + interval '120 seconds')
 );
-CREATE INDEX challenge_expires_at_ix ON auth.challenge (expires_at);
-CREATE INDEX challenge_user_id_ix ON auth.challenge (user_id);
+CREATE INDEX ext_challenge_expires_at_ix ON auth.ext_challenge (expires_at);
+CREATE INDEX ext_challenge_user_id_ix ON auth.ext_challenge (user_id);
 """
 
 USAGE_MIGRATION_SQL = """
@@ -107,12 +108,13 @@ RESET ROLE;
 REVOKE CREATE ON SCHEMA api FROM sw_api;
 """
 
-WEBAUTHN_MANIFEST_FRAGMENT = """
-  <table schema="identity" name="credential_webauthn" template="secret" backup="data">
+# Manifest fragment for the synthetic `fido_ext` tables used in the catalogue-invariance test.
+FIDO_EXT_MANIFEST_FRAGMENT = """
+  <table schema="identity" name="credential_fido_ext" template="secret" backup="data">
     <write role="helper_w" access="direct" ops="insert update delete"/>
     <read role="helper_r" access="direct"/>
   </table>
-  <table schema="auth" name="challenge" template="secret" backup="schema-only">
+  <table schema="auth" name="ext_challenge" template="secret" backup="schema-only">
     <write role="helper_w" access="direct" ops="insert delete"/>
     <read role="helper_r" access="direct"/>
   </table>
@@ -287,28 +289,28 @@ def env(tmp_path, monkeypatch, pg_cluster, pg_db, pg_store):
 
 
 # ---------------------------------------------------------------------------
-# Worked Example (a): `webauthn` credential type + R5-01 1-credential AAL-2 seal
+# Worked Example (a): synthetic `fido_ext` credential type + R5-01 1-credential AAL-2 seal
 # ---------------------------------------------------------------------------
 
 
-def test_extensibility_webauthn_example_and_r5_01_passwordless_seal(env, monkeypatch, pg_role_conn):
+def test_extensibility_fido_ext_example_and_r5_01_passwordless_seal(env, monkeypatch, pg_role_conn):
     with pg_role_conn("sw_owner") as owner:
         before = _snapshot_catalogue(owner)
-        _patch_manifest(env, monkeypatch, WEBAUTHN_MANIFEST_FRAGMENT)
+        _patch_manifest(env, monkeypatch, FIDO_EXT_MANIFEST_FRAGMENT)
 
-        owner.execute(WEBAUTHN_MIGRATION_SQL)
+        owner.execute(FIDO_EXT_MIGRATION_SQL)
         render.apply_manifest(owner)
         render.check_rls_gate(owner)
         owner.commit()
 
         after = _snapshot_catalogue(
             owner,
-            exclude_tables={("identity", "credential_webauthn"), ("auth", "challenge")},
+            exclude_tables={("identity", "credential_fido_ext"), ("auth", "ext_challenge")},
         )
-    # Existing catalogue MUST be byte-identical after adding webauthn
+    # Existing catalogue MUST be byte-identical after adding fido_ext
     assert after == before
 
-    # Seed a local user with a password AND a single active `webauthn` credential
+    # Seed a local user with a password AND a single active `fido_ext` credential
     phc = "$scrypt$ln=10,r=8,p=1$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
     with pg_role_conn("sw_helper_w") as hw:
         hw.execute("SELECT ctx.begin_task('maintenance')")
@@ -328,20 +330,20 @@ def test_extensibility_webauthn_example_and_r5_01_passwordless_seal(env, monkeyp
         )
         pk_cred_id = hw.execute(
             "INSERT INTO identity.credential (user_id, type, state, name) "
-            "VALUES (%s, 'webauthn', 'active', 'YubiKey 5') RETURNING id",
+            "VALUES (%s, 'fido_ext', 'active', 'YubiKey 5') RETURNING id",
             (uid,),
         ).fetchone()[0]
         hw.execute(
-            "INSERT INTO identity.credential_webauthn "
+            "INSERT INTO identity.credential_fido_ext "
             "(credential_id, cred_id, public_key, sign_count, rp_id, uv, backup_eligible, backup_state) "
             "VALUES (%s, %s, %s, 1, 'workshop-hub', true, false, false)",
             (pk_cred_id, secrets.token_bytes(32), secrets.token_bytes(65)),
         )
 
-        # auth.second_factor_required sees webauthn (roles include 'second')
+        # auth.second_factor_required sees fido_ext (roles include 'second')
         assert hw.execute("SELECT auth.second_factor_required(%s)", (uid,)).fetchone()[0] in (True, False)
 
-        # 1. R5-01 positive case: 1-credential AAL-2 passwordless seal referencing active `webauthn`
+        # 1. R5-01 positive case: 1-credential AAL-2 passwordless seal referencing active `fido_ext`
         raw_ok = "fks_" + secrets.token_urlsafe(32)
         hash_ok = hashlib.sha256(raw_ok.encode("utf-8")).digest()
         sid_ok = hw.execute(
@@ -374,13 +376,13 @@ def test_extensibility_webauthn_example_and_r5_01_passwordless_seal(env, monkeyp
     with pg_role_conn("sw_service_r") as sr:
         row_ok = sr.execute("SELECT sealed, has_second_factor, aal FROM ctx.begin_user(%s)", (hash_ok,)).fetchone()
         assert row_ok is not None
-        assert row_ok[0] is True, "R5-01: 1-credential webauthn AAL-2 seal must validate as sealed=True"
-        assert row_ok[1] is True, "webauthn credential (role includes 'second') must satisfy has_second_factor"
+        assert row_ok[0] is True, "R5-01: 1-credential fido_ext AAL-2 seal must validate as sealed=True"
+        assert row_ok[1] is True, "fido_ext credential (role includes 'second') must satisfy has_second_factor"
         assert row_ok[2] == 2
 
-        # Existing credential views automatically list the new webauthn credential
+        # Existing credential views automatically list the new fido_ext credential
         cred_types = {r[0] for r in sr.execute("SELECT type FROM v_self.credential").fetchall()}
-        assert "webauthn" in cred_types
+        assert "fido_ext" in cred_types
         sr.rollback()
 
         row_bad = sr.execute("SELECT sealed FROM ctx.begin_user(%s)", (hash_bad,)).fetchone()
@@ -388,7 +390,7 @@ def test_extensibility_webauthn_example_and_r5_01_passwordless_seal(env, monkeyp
         assert row_bad[0] is False, "R5-01: 1-credential seal on password must NOT validate as sealed=True"
         sr.rollback()
 
-    # Revoking the webauthn credential immediately voids the 1-credential seal
+    # Revoking the fido_ext credential immediately voids the 1-credential seal
     with pg_role_conn("sw_helper_w") as hw:
         hw.execute("SELECT ctx.begin_task('maintenance')")
         hw.execute("DELETE FROM identity.credential WHERE id = %s", (pk_cred_id,))
@@ -397,7 +399,59 @@ def test_extensibility_webauthn_example_and_r5_01_passwordless_seal(env, monkeyp
     with pg_role_conn("sw_service_r") as sr:
         row_after = sr.execute("SELECT sealed FROM ctx.begin_user(%s)", (hash_ok,)).fetchone()
         assert row_after is not None
-        assert row_after[0] is False, "revoking webauthn credential must void its seal"
+        assert row_after[0] is False, "revoking fido_ext credential must void its seal"
+
+
+def test_builtin_webauthn_r5_01_passwordless_seal(env, pg_role_conn):
+    """Built-in `webauthn` credential type (0005_webauthn.sql) supports R5-01 1-credential AAL-2 seal."""
+    with pg_role_conn("sw_helper_w") as hw:
+        hw.execute("SELECT ctx.begin_task('maintenance')")
+        uid = hw.execute(
+            "INSERT INTO identity.app_user (username, display_name, email, source, role_id, active) "
+            "VALUES ('builtin_pk_bob', 'Passkey Bob', 'pkb@example.test', 'local', 'operator', true) "
+            "RETURNING id"
+        ).fetchone()[0]
+        pk_cred_id = hw.execute(
+            "INSERT INTO identity.credential (user_id, type, state, name) "
+            "VALUES (%s, 'webauthn', 'active', 'Builtin Passkey') RETURNING id",
+            (uid,),
+        ).fetchone()[0]
+        hw.execute(
+            "INSERT INTO identity.credential_webauthn "
+            "(credential_id, cred_id, public_key, sign_count, rp_id, uv, backup_eligible, backup_state) "
+            "VALUES (%s, %s, %s, 0, 'workshop-hub', true, false, false)",
+            (pk_cred_id, secrets.token_bytes(32), secrets.token_bytes(65)),
+        )
+        raw_ok = "fks_" + secrets.token_urlsafe(32)
+        hash_ok = hashlib.sha256(raw_ok.encode("utf-8")).digest()
+        sid_ok = hw.execute(
+            "SELECT auth.session_mint(%s, %s, 'browser', 'hub', 'local', ARRAY['hwk','uv']::text[], "
+            "2::smallint, true, now(), '', '127.0.0.1'::inet, 'pytest', '', '', '')",
+            (uid, hash_ok),
+        ).fetchone()[0]
+        hw.execute(_SEAL_SQL, (sid_ok,))
+        hw.execute(
+            "INSERT INTO auth.seal_credential (session_id, credential_id) VALUES (%s, %s)",
+            (sid_ok, pk_cred_id),
+        )
+        hw.commit()
+
+    with pg_role_conn("sw_service_r") as sr:
+        row_ok = sr.execute("SELECT sealed, has_second_factor, aal FROM ctx.begin_user(%s)", (hash_ok,)).fetchone()
+        assert row_ok is not None
+        assert row_ok[0] is True
+        assert row_ok[1] is True
+        assert row_ok[2] == 2
+        sr.rollback()
+
+    with pg_role_conn("sw_helper_w") as hw:
+        hw.execute("SELECT ctx.begin_task('maintenance')")
+        hw.execute("DELETE FROM identity.credential WHERE id = %s", (pk_cred_id,))
+        hw.commit()
+
+    with pg_role_conn("sw_service_r") as sr:
+        row_after = sr.execute("SELECT sealed FROM ctx.begin_user(%s)", (hash_ok,)).fetchone()
+        assert row_after is not None and row_after[0] is False
 
 
 # ---------------------------------------------------------------------------

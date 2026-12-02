@@ -11,7 +11,7 @@ from filament_kit.core.plugins import AccessRule, OpSpec
 from . import _jobs
 from .ops_enterprise_secrets import _dt_ts
 from .ops_system import _restart_kit
-from .protocol import Refused, _n_choice, _n_obj, _n_raw, _n_text, _text
+from .protocol import Refused, _n_choice, _n_flag, _n_obj, _n_raw, _n_text, _text
 from .tx import (
     _CALLER,
     _caller_actor,
@@ -274,6 +274,7 @@ def _ldap_fresh_bind_password(req: dict, cur: dict, new_pol: dict, *, has_ldap_p
 
 def _prepare_policy_update(req: dict) -> tuple[dict, dict, dict, dict, str, bool]:
     from filament_kit.enterprise import policy, siem
+    from filament_kit.enterprise.policy import evaluator
     try:
         updates = siem.policy_updates(req)
     except siem.SectionError as e:
@@ -299,6 +300,8 @@ def _prepare_policy_update(req: dict) -> tuple[dict, dict, dict, dict, str, bool
     fresh_pw = _ldap_fresh_bind_password(req, cur, new_pol, has_ldap_pw=has_ldap_pw)
     try:
         siem.check_target(new_pol.get("siem") or {})
+        if wa_err := evaluator.validate_webauthn_config(new_pol.get("webauthn") or {}):
+            raise Refused(400, wa_err, field="webauthn")
         _validate_admins_local_only_policy(new_pol, all_users)
         policy.validate_policy_change(new_pol, [_user_rec_dict(u) for u in all_users], current_toggles=cur.get("toggles") or {})
         norm_pol = policy._normalize_policy(new_pol)
@@ -333,6 +336,51 @@ def _enterprise_policy_set(req: dict) -> dict:
                           {"setting": ",".join(sorted(updates)), "state": "refused",
                            "changes": policy.LAST_ADMIN_POLICY_REFUSAL[:300]}, actor)
             raise Refused(400, policy.LAST_ADMIN_POLICY_REFUSAL)
+        old_rp_id = str((locked_cur.get("webauthn") or {}).get("rp_id") or "").strip().lower()
+        new_rp_id = str((norm_pol.get("webauthn") or {}).get("rp_id") or "").strip().lower()
+        if old_rp_id != new_rp_id:
+            creds_repo = _repos().credentials
+            count = creds_repo.count_webauthn_credentials(tx, exclude_rp_id=new_rp_id)
+            if count > 0:
+                if req.get("retire_passkeys") is not True:
+                    raise Refused(
+                        409,
+                        f"Cannot change WebAuthn RP ID while {count} passkey(s) are registered",
+                        code="webauthn_rp_id_in_use",
+                        field="webauthn",
+                    )
+                retired = creds_repo.retire_webauthn_for_other_rp_ids(tx, new_rp_id)
+                affected_uids: set[str] = set()
+                for item in retired or ():
+                    if isinstance(item, dict):
+                        uid = str(item.get("user_id") or "")
+                        cred_id = str(item.get("credential_id") or item.get("id") or "")
+                        uname = str(item.get("username") or "")
+                    elif isinstance(item, (tuple, list)):
+                        cred_id = str(item[0] or "") if len(item) > 0 else ""
+                        uid = str(item[1] or "") if len(item) > 1 else ""
+                        uname = str(item[2] or "") if len(item) > 2 else ""
+                    elif isinstance(item, str):
+                        uid, cred_id, uname = item, "", ""
+                    else:
+                        uid = str(getattr(item, "user_id", "") or "")
+                        cred_id = str(getattr(item, "credential_id", None) or getattr(item, "id", "") or "")
+                        uname = str(getattr(item, "username", "") or "")
+                    if uid:
+                        affected_uids.add(uid)
+                        tx.event(
+                            "auth.factor_revoked",
+                            {"type": "hub", "id": uid, "name": uname or uid},
+                            actor,
+                            {
+                                "target": uname or uid,
+                                "credential_id": cred_id,
+                                "type": "webauthn",
+                                "reason": "rp_id_changed",
+                            },
+                        )
+                for uid in affected_uids:
+                    _repos().sessions.clear_seals(tx, user_id=uid)
         _pg_save_policy(tx, norm_pol, actor_type=actor_type, actor_id=str(actor.get("id") or ""),
                         actor_name=str(actor.get("name") or ""), reason=",".join(sorted(updates)))
         if fresh_bind_pw:
@@ -459,8 +507,9 @@ OP_SPECS: tuple[OpSpec, ...] = (
     OpSpec("enterprise_policy_set", {
         "policy": _n_obj,
         **{k: _n_obj for k in ("toggles", "sessions", "password", "ldap", "saml", "oidc", "siem",
-                               "acme", "network", "devices", "step_up", "sso", "service_accounts")},
+                               "acme", "network", "devices", "step_up", "sso", "service_accounts", "webauthn")},
         "ldap_bind_password": _n_raw(1024),
+        "retire_passkeys": _n_flag,
     }, _POL_RW, _enterprise_policy_set, "enterprise.policy_changed"),
     OpSpec("enterprise_role_op", {
         "action": _n_choice("list", "create", "update", "delete"), "id": _n_text(64), "role_id": _n_text(64),

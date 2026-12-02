@@ -1,6 +1,9 @@
 """Policy invariants, lockout checks, admins_local_only enforcement, and policy change validation."""
 from __future__ import annotations
 
+import ipaddress
+import re
+import urllib.parse
 from typing import Any
 
 from ... import config
@@ -18,6 +21,109 @@ from .schema_table import (
     _normalize_policy,
     _parse_bool,
 )
+
+
+_WEBAUTHN_RP_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")  # DNS label for WebAuthn RP ID validation
+_WEBAUTHN_UV_CHOICES = ("preferred", "required")  # Allowed WebAuthn user_verification policy values
+_WEBAUTHN_ATTACHMENT_CHOICES = ("any", "platform", "cross-platform")  # Allowed WebAuthn authenticator attachment values
+_WEBAUTHN_ATTESTATION_CHOICES = ("none",)  # Allowed WebAuthn attestation conveyance values
+
+
+def _is_ip_literal(host: str) -> bool:
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        return False
+
+
+def validate_webauthn_config(cfg: dict) -> str | None:
+    """Validate the `webauthn` policy section; return an error string or None when valid."""
+    if not isinstance(cfg, dict):
+        return "webauthn must be an object"
+
+    raw_rp_id = cfg.get("rp_id", "")
+    if raw_rp_id is None:
+        raw_rp_id = ""
+    if not isinstance(raw_rp_id, str):
+        return "webauthn.rp_id must be a string"
+    rp_id = raw_rp_id
+
+    raw_origins = cfg.get("allowed_origins", [])
+    if raw_origins is None:
+        raw_origins = []
+    if not isinstance(raw_origins, list) or not all(isinstance(o, str) for o in raw_origins):
+        return "webauthn.allowed_origins must be a list of origin strings"
+
+    if "rp_name" in cfg:
+        rp_name = cfg["rp_name"]
+        if (
+            not isinstance(rp_name, str)
+            or not rp_name.strip()
+            or len(rp_name) > 128
+            or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in rp_name)
+        ):
+            return "webauthn.rp_name must be a non-empty string of at most 128 printable characters"
+
+    uv = cfg.get("user_verification", "preferred")
+    if uv not in _WEBAUTHN_UV_CHOICES:
+        return f"webauthn.user_verification must be one of: {', '.join(_WEBAUTHN_UV_CHOICES)}"
+
+    attachment = cfg.get("attachment", "any")
+    if attachment not in _WEBAUTHN_ATTACHMENT_CHOICES:
+        return f"webauthn.attachment must be one of: {', '.join(_WEBAUTHN_ATTACHMENT_CHOICES)}"
+
+    attestation = cfg.get("attestation", "none")
+    if attestation not in _WEBAUTHN_ATTESTATION_CHOICES:
+        return f"webauthn.attestation must be one of: {', '.join(_WEBAUTHN_ATTESTATION_CHOICES)}"
+
+    if "device_bound_roles" in cfg and cfg["device_bound_roles"] is not None:
+        roles = cfg["device_bound_roles"]
+        if not isinstance(roles, list) or any(not isinstance(r, str) or not r.strip() for r in roles):
+            return "webauthn.device_bound_roles must be a list of non-empty role strings"
+
+    if not rp_id and not raw_origins:
+        return None
+    if not rp_id and raw_origins:
+        return "webauthn.rp_id is required when webauthn.allowed_origins is non-empty"
+
+    if (
+        len(rp_id) > 253
+        or _is_ip_literal(rp_id)
+        or not all(_WEBAUTHN_RP_LABEL_RE.fullmatch(label) for label in rp_id.split("."))
+    ):
+        return "webauthn.rp_id must be a valid lowercase DNS hostname without scheme, port, wildcard, or IP literal"
+
+    for origin in raw_origins:
+        if not origin or origin != origin.strip() or "?" in origin or "#" in origin or any(ord(c) < 0x20 for c in origin):
+            return f"Invalid WebAuthn origin {origin!r}: must be scheme://host[:port] with no query or fragment"
+        try:
+            parsed = urllib.parse.urlsplit(origin)
+            port = parsed.port
+        except ValueError:
+            return f"Invalid WebAuthn origin {origin!r}"
+        if (
+            parsed.scheme not in ("https", "http")
+            or not origin.startswith(f"{parsed.scheme}://")
+            or parsed.username is not None
+            or parsed.password is not None
+            or "@" in parsed.netloc
+            or parsed.path != ""
+            or parsed.query != ""
+            or parsed.fragment != ""
+            or not parsed.hostname
+        ):
+            return f"Invalid WebAuthn origin {origin!r}: must be exact scheme://host[:port] with no path or userinfo"
+        host = parsed.hostname
+        expected_netloc = f"{host}:{port}" if port is not None else host
+        if parsed.netloc != expected_netloc or _is_ip_literal(host):
+            return f"Invalid WebAuthn origin {origin!r}: host must be a lowercase DNS hostname, not an IP literal"
+        if host != rp_id and not host.endswith(f".{rp_id}"):
+            return f"Invalid WebAuthn origin {origin!r}: host must match or be a subdomain of rp_id {rp_id!r}"
+        if parsed.scheme == "http" and not (rp_id == "localhost" and host == "localhost"):
+            return f"Invalid WebAuthn origin {origin!r}: https is required (http is only allowed for localhost)"
+
+    return None
 
 
 def root_op_window_problem(new_policy: Any) -> str | None:
@@ -38,9 +144,9 @@ def root_op_window_problem(new_policy: Any) -> str | None:
     return None
 
 
-def phishing_resistant_toggle_problem(new_policy: Any) -> str | None:
+def phishing_resistant_toggle_problem(new_policy: Any, providers: Any = None) -> str | None:
     """The refusal text when `new_policy` turns on a phishing-resistant requirement while no registered sign-in
-    provider is phishing-resistant (from the provider registry); None otherwise."""
+    provider is phishing-resistant (from the provider registry) or `webauthn` is unconfigured/invalid; None otherwise."""
     if not isinstance(new_policy, dict):
         return None
     toggles = new_policy.get("toggles") if isinstance(new_policy.get("toggles"), dict) else {}
@@ -50,14 +156,25 @@ def phishing_resistant_toggle_problem(new_policy: Any) -> str | None:
     ]
     if not asked:
         return None
-    from ..auth import registry
+    if providers is None:
+        from ..auth import registry
 
-    if any(bool(getattr(p, "phishing_resistant", False)) for p in registry.all_providers()):
-        return None
-    return (
-        f"Cannot enable {', '.join(asked)}: no phishing-resistant sign-in method is available on this Hub, so "
-        "every account it covers could only enrol"
-    )
+        providers = registry.all_providers()
+    if not any(bool(getattr(p, "phishing_resistant", False)) for p in providers):
+        return (
+            f"Cannot enable {', '.join(asked)}: no phishing-resistant sign-in method is available on this Hub, so "
+            "every account it covers could only enrol"
+        )
+    webauthn_cfg = new_policy.get("webauthn")
+    if isinstance(webauthn_cfg, dict):
+        rp_id = str(webauthn_cfg.get("rp_id") or "").strip()
+        allowed_origins = webauthn_cfg.get("allowed_origins") or []
+        if not rp_id or not allowed_origins:
+            return f"Cannot enable {', '.join(asked)}: webauthn.rp_id and webauthn.allowed_origins must be configured"
+        wa_err = validate_webauthn_config(webauthn_cfg)
+        if wa_err:
+            return f"Cannot enable {', '.join(asked)}: {wa_err}"
+    return None
 
 
 def device_role_problem(devices: dict, *, tx: Any = None) -> str | None:
@@ -331,6 +448,10 @@ def validate_policy_change(
     problem = device_role_problem(pol.get("devices") or {}, tx=tx)
     if problem:
         raise PolicyError(problem)
+
+    wa_problem = validate_webauthn_config(pol.get("webauthn") or {})
+    if wa_problem:
+        raise PolicyError(wa_problem)
 
     from .. import egress
 

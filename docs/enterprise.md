@@ -524,6 +524,27 @@ existing tables or client APIs:
 
 ---
 
+## Passkeys (WebAuthn)
+
+Spoolwarden Enterprise supports FIDO2/WebAuthn passkeys (`webauthn` provider) for **local** user accounts (non-local directory/SSO accounts are refused).
+
+- **Relying Party & Origins (`webauthn` policy):**
+  - `rp_id`: The DNS domain name bound to passkey credentials (never derived from the HTTP `Host` header). Changing `rp_id` while active passkeys exist is protected unless existing passkeys are explicitly retired.
+  - `allowed_origins`: Explicit `https://` origin allow-list (IP addresses are refused; untrusted/self-signed certificates trigger warnings because browsers require a trusted HTTPS origin for WebAuthn).
+- **Passwordless vs. 2FA:**
+  - When `allow_passwordless` is enabled, a discoverable resident passkey with User Verification (`uv`) can satisfy both primary and second-factor assurance (`AAL 2`, `phishing_resistant = true`) in a single challenge-first step (`input_kind = "webauthn"`, `challenge_first = true`).
+  - When a passkey is used as a second factor after password sign-in, the presence of any active `webauthn` credential prevents silent downgrade back to password-only.
+- **Synced vs. Device-Bound Policy:**
+  - `allow_synced` controls whether multi-device/cloud-synced passkeys (`backup_eligible = true`) are accepted; `device_bound_roles` restricts listed roles to hardware/device-bound passkeys (`backup_eligible = false`).
+- **Phishing-Resistant Enforcement & Recovery Codes:**
+  - `require_phishing_resistant_admins` (and `require_phishing_resistant_users`) require phishing-resistant factors (`webauthn`) for those accounts and reject TOTP-only sign-in.
+  - Enrolling the first second factor generates single-use recovery codes (returned once on enrolment confirmation). Signing in with a recovery code under a phishing-resistant policy yields a restricted session (`enrol_phr`) until a phishing-resistant factor is enrolled.
+- **CLI Management:**
+  - `sudo spoolwarden enterprise passkey list <username> [--json]` — lists active passkeys (`id`, `name`, `rp_id`, `created_at`, `last_used_at`, `backup_eligible`) for a local user.
+  - `sudo spoolwarden enterprise passkey remove <username> <credential_id> [--json]` — revokes an active passkey, clears seals/sessions for the user, and records an `auth.factor_revoked` audit event (`actor="cli"`, `reason="cli_remove"`).
+
+---
+
 ## Break-glass and database command reference
 
 All commands run on the Hub with `sudo` and record an audit event (spooled if PostgreSQL is down):
@@ -546,6 +567,8 @@ All commands run on the Hub with `sudo` and record an audit event (spooled if Po
 | `enterprise reset-password <user>` | Sets a local user's password |
 | `enterprise reset-mfa <user>` | Clears a local user's second-factor credentials |
 | `enterprise mfa-enrol-code <user>` | Issues a single-use 15-minute enrolment code |
+| `enterprise passkey list <user>` | Lists active passkeys for a local user |
+| `enterprise passkey remove <user> <id>` | Revokes a local user's passkey, clears seals/sessions, and emits `auth.factor_revoked` |
 | `enterprise disable-login` | Writes `break-glass.xml` (`login="off"`) to pause multi-user login |
 | `enterprise emergency-unlock` | Writes `break-glass.xml`, and if DB is reachable revokes all sessions/seals and clears lockouts |
 | `enterprise break-glass clear` | Removes `break-glass.xml` to resume normal login enforcement |
@@ -571,7 +594,7 @@ All commands run on the Hub with `sudo` and record an audit event (spooled if Po
 What the Enterprise module stores about people in PostgreSQL:
 
 - **Users (`identity.app_user`):** username, display name, e-mail, role, source, external issuer/subject (for federated accounts), status, timestamps. Disabled federated accounts remain until deleted.
-- **Credentials (`identity.credential*`):** PHC scrypt password hashes and history, encrypted TOTP seeds, salted recovery-code hashes, single-use enrolment-code hashes.
+- **Credentials (`identity.credential*`):** PHC scrypt password hashes and history, encrypted TOTP seeds, WebAuthn public keys/handles (`identity.credential_webauthn`), salted recovery-code hashes, single-use enrolment-code hashes.
 - **Service accounts (`identity.service_account*`):** name, role, owner, SHA-256 token hash, expiry, CIDR allow-list, monthly usage logs.
 - **Ephemeral sign-in state (`auth.*`, `federation.*`):** active sessions (user, role, client IP, user agent, assurance metadata), pending sign-ins, PKCE codes, SAML/OIDC flow records, 30-day known-network markers (IPv4 `/24` or IPv6 `/64`), and hashed lockout counters.
 - **Audit trail (`audit.event`, `audit.condition`):** acting and target user names, client addresses, typed event values and failed-login typed usernames (subject and actor fields truncated at 1,000 characters).

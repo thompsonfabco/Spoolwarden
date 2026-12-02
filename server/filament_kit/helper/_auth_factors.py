@@ -45,6 +45,7 @@ from .tx import (
     _sha256_bytes,
     _store,
     _utc_now,
+    _validate_helper_session,
 )
 
 _ENROL_PENDING_TTL_S = 600
@@ -90,12 +91,38 @@ def _credential_free(satisfied: tuple[str, ...]) -> bool:
     return True
 
 
-def _compute_aal_from_satisfied(satisfied: tuple[str, ...]) -> int:
-    return 2 if len({k for k in (_provider_kind(p) for p in satisfied) if k}) >= 2 else 1
+def _compute_aal_from_satisfied(satisfied: tuple[str, ...], amr: tuple[str, ...] = ()) -> int:
+    if len({k for k in (_provider_kind(p) for p in satisfied) if k}) >= 2:
+        return 2
+    if "uv" in amr or "user" in amr:
+        for pid in satisfied:
+            try:
+                prov = _helper_provider(pid)
+            except Refused:
+                continue
+            roles = frozenset(getattr(prov, "roles", ()) or ())
+            if {"first", "second"} <= roles and bool(getattr(prov, "phishing_resistant", False)):
+                return 2
+    return 1
 
 
 def _compute_aal_from_amr(amr: tuple[str, ...]) -> int:
-    return 2 if len({_AMR_KINDS[a] for a in amr if a in _AMR_KINDS}) >= 2 else 1
+    if len({_AMR_KINDS[a] for a in amr if a in _AMR_KINDS}) >= 2:
+        return 2
+    if ("hwk" in amr or "swk" in amr) and "uv" in amr:
+        return 2
+    return 1
+
+
+def _compute_phishing_resistant_from_satisfied(satisfied: tuple[str, ...]) -> bool:
+    for pid in satisfied:
+        try:
+            prov = _helper_provider(pid)
+        except Refused:
+            continue
+        if bool(getattr(prov, "phishing_resistant", False)):
+            return True
+    return False
 
 
 def _valid_pkce_redirect_uri(uri: str) -> bool:
@@ -158,12 +185,16 @@ def _helper_pending(pending_ref: str, user_id: str | None, client):
 
 
 def _registered_factor_verify(prov, account, pending_ref: str, proof: dict, pol: dict, client,
-                              attempt_id: int | None = None):
+                              attempt_id: int | None = None, *, purpose: str | None = None):
     from filament_kit.enterprise.auth.helper_client import HelperRefused
     from filament_kit.enterprise.auth.types import FactorSecretUnusable
     from filament_kit.enterprise.store import errors as store_errors
+    pend = _helper_pending(pending_ref, account.id if account is not None else None, client)
     try:
-        result = prov.verify(_helper_pending(pending_ref, account.id, client), account, proof, pol, client)
+        if purpose and hasattr(prov, "helper_verify"):
+            result = prov.helper_verify(pend, account, proof, pol, client, purpose=purpose)
+        else:
+            result = prov.verify(pend, account, proof, pol, client)
     except Refused as e:
         if e.status != 401:
             _refund_helper_attempt_now(attempt_id)
@@ -184,7 +215,9 @@ def _registered_factor_verify(prov, account, pending_ref: str, proof: dict, pol:
             _refund_helper_attempt_now(attempt_id)
         message = e.error if isinstance(e, HelperRefused) and e.error else "invalid credentials"
         raise Refused(status, message, code=code, verified=False, wait_s=0) from None
-    if getattr(result, "verified_by", "") != "helper" or (result.account_id and result.account_id != account.id):
+    if getattr(result, "verified_by", "") != "helper" or (
+        account is not None and result.account_id and result.account_id != account.id
+    ):
         raise Refused(401, "invalid credentials", code="invalid_credentials", verified=False, wait_s=0)
     return result
 
@@ -231,6 +264,8 @@ def _enterprise_factor_begin(req: dict) -> dict:
     if not _pg_get_toggles().get("local_accounts", True):
         raise Refused(403, "Local account authentication is disabled", code="forbidden")
     client = _helper_client_ctx(req)
+    ent_tok = req.get("enterprise_session")
+    sess_row = _validate_helper_session(ent_tok) if isinstance(ent_tok, str) and ent_tok.strip() else None
     with _store().write.helper() as tx:
         user = _helper_signin_user(tx, _sha256_bytes(pending_ref.strip()), prov, req, {}, by_name=True)
     with _store().read.helper() as rtx:
@@ -238,7 +273,18 @@ def _enterprise_factor_begin(req: dict) -> dict:
         pol = _pg_load_policy(rtx)
     if account is not None and not prov.applicable(account, pol, client):
         raise Refused(400, f"provider {provider!r} is not applicable", code="factor_not_applicable", field="provider")
-    ch = prov.begin(_helper_pending(pending_ref.strip(), account.id if account else None, client), account, pol, client)
+    pend = _helper_pending(pending_ref.strip(), account.id if account else None, client)
+    req_purpose = str(req.get("purpose") or "").strip()
+    if req_purpose in ("webauthn_step_up", "webauthn_get"):
+        purpose = req_purpose
+    elif sess_row is not None and user is not None and sess_row.user_id == user.id:
+        purpose = "webauthn_step_up"
+    else:
+        purpose = "webauthn_get"
+    if hasattr(prov, "helper_begin"):
+        ch = prov.helper_begin(pend, account, pol, client, purpose=purpose)
+    else:
+        ch = prov.begin(pend, account, pol, client)
     return {"challenge": {"provider_id": prov.id, "input_kind": ch.input_kind, "data": dict(ch.data or {})}}
 
 
@@ -261,20 +307,39 @@ def _enterprise_factor_verify(req: dict) -> dict:
     with _store().read.helper() as rtx:
         account = _helper_account_ref(rtx, user) if user is not None else None
         pol = _pg_load_policy(rtx)
-    if user is None or not user.active or user.source != "local":
+    is_discoverable = bool(
+        user is None
+        and getattr(getattr(prov, "ui", None), "challenge_first", False)
+        and "first" in (getattr(prov, "roles", ()) or ())
+    )
+    if not is_discoverable and (user is None or not user.active or user.source != "local"):
         raise _helper_factor_dummy(prov, ref, proof, pol, client)
-    if not prov.applicable(account, pol, client):
-        raise Refused(400, f"provider {provider!r} is not applicable", code="factor_not_applicable", field="provider")
-    try:
+    if is_discoverable:
+        result = _registered_factor_verify(prov, None, ref, proof, pol, client)
+        if not result.account_id:
+            raise Refused(401, "invalid credentials", code="invalid_credentials", verified=False, wait_s=0)
+        with _store().read.helper() as rtx:
+            user = _repos().users.get_by_id(rtx, result.account_id)
+            account = _helper_account_ref(rtx, user) if user is not None else None
+        if user is None or not user.active or user.source != "local" or account is None:
+            raise Refused(401, "invalid credentials", code="invalid_credentials", verified=False, wait_s=0)
+        if not prov.applicable(account, pol, client):
+            raise Refused(400, f"provider {provider!r} is not applicable", code="factor_not_applicable", field="provider")
         attempt_id = _reserve_helper_attempt(user.id)
-    except Refused:
-        _helper_factor_dummy(prov, ref, proof, pol, client)
-        raise
-    result = _registered_factor_verify(prov, account, ref, proof, pol, client, attempt_id)
+    else:
+        if not prov.applicable(account, pol, client):
+            raise Refused(400, f"provider {provider!r} is not applicable", code="factor_not_applicable", field="provider")
+        try:
+            attempt_id = _reserve_helper_attempt(user.id)
+        except Refused:
+            _helper_factor_dummy(prov, ref, proof, pol, client)
+            raise
+        result = _registered_factor_verify(prov, account, ref, proof, pol, client, attempt_id)
     factor_amr, cred_id = tuple(str(a) for a in (result.amr or ())), str(result.credential_id or "")
+    resolved_pid = str(getattr(result, "provider_id", "") or prov.id)
     with _helper_write_tx() as tx:
         _refund_helper_attempt(tx, attempt_id)
-        satisfied = _merge_signin_proof(tx, ref_hash, user.id, prov.id, factor_amr, cred_id)
+        satisfied = _merge_signin_proof(tx, ref_hash, user.id, resolved_pid, factor_amr, cred_id)
     return {
         "verified": True, "user_id": user.id, "amr": list(factor_amr),
         "phishing_resistant": bool(prov.phishing_resistant and result.phishing_resistant),
@@ -299,13 +364,14 @@ def _mint_local_in_tx(tx, ref_hash: bytes, kind: str, client_type: str, client_i
     if not set(proof.credential_ids) <= active_ids or (not proof.credential_ids and not _credential_free(proof.satisfied)):
         raise Refused(401, "verified credential is no longer active", code="invalid_credentials")
     has_second = any(c.type != "password" for c in active_creds)
-    aal = _compute_aal_from_satisfied(proof.satisfied)
+    aal = _compute_aal_from_satisfied(proof.satisfied, proof.amr)
+    is_phr = _compute_phishing_resistant_from_satisfied(proof.satisfied)
     if has_second and aal < 2:
         raise Refused(403, "second factor verification required", code="mfa_required")
     should_seal = (kind == "browser" and aal >= SEAL_MIN_AAL and bool(proof.credential_ids))
     session_id, is_sealed = _repos().sessions.mint_local(
         tx, user_id=user.id, token_hash=token_hash, kind=kind, client_type=client_type,
-        amr=proof.amr, aal=aal, phishing_resistant=False, auth_time=auth_time,
+        amr=proof.amr, aal=aal, phishing_resistant=is_phr, auth_time=auth_time,
         client_ip=client_ip, user_agent=user_agent, seal=should_seal,
         credential_ids=proof.credential_ids if should_seal else (),
     )
@@ -402,13 +468,17 @@ def _registered_factor_step_up(prov, row, req: dict, proof: dict) -> dict:
     if not prov.applicable(account, pol, client):
         raise Refused(400, f"provider {prov.id!r} is not applicable", code="factor_not_applicable", field="provider")
     attempt_id = _reserve_helper_attempt(row.user_id)
-    result = _registered_factor_verify(prov, account, "step-up:" + row.session_id, proof, pol, client, attempt_id)
+    raw_pref = str(req.get("pending_ref") or "").strip()
+    step_ref = raw_pref or ("step-up:" + row.session_id)
+    result = _registered_factor_verify(
+        prov, account, step_ref, proof, pol, client, attempt_id, purpose="webauthn_step_up"
+    )
     factor_amr, factor_cred_id = tuple(str(a) for a in (result.amr or ())), str(result.credential_id or "")
     kind = _provider_kind(prov.id)
-    kinds = {_AMR_KINDS[a] for a in row.amr if a in _AMR_KINDS} | ({kind} if kind else set())
     new_amr = tuple(dict.fromkeys((*row.amr, *factor_amr)))
-    new_aal = max(int(row.aal), 2 if len(kinds) >= 2 else 1)
-    new_phr = bool(row.phishing_resistant or (prov.phishing_resistant and result.phishing_resistant))
+    new_phr = bool(row.phishing_resistant or result.phishing_resistant)
+    roles = frozenset(getattr(prov, "roles", ()) or ())
+    new_aal = max(int(row.aal), 2) if (row.aal >= 2 or result.phishing_resistant or "second" in roles) else int(row.aal)
     auth_time = max(row.auth_time, _utc_now()) if kind in ("possession", "inherence") else row.auth_time
     with _helper_write_tx() as tx:
         _refund_helper_attempt(tx, attempt_id)

@@ -211,6 +211,8 @@ def test_independent_forbidden_matrix_and_ddl_refusals(pg_role_conn):
         for tbl in (
             "identity.app_user",
             "identity.credential_password",
+            "identity.credential_webauthn",
+            "auth.challenge",
             "auth.session",
             "auth.session_seal",
             "policy.config_secret",
@@ -236,6 +238,8 @@ def test_independent_forbidden_matrix_and_ddl_refusals(pg_role_conn):
         for tbl in (
             "identity.credential_password",
             "identity.credential_totp",
+            "identity.credential_webauthn",
+            "auth.challenge",
             "auth.session_seal",
             "policy.config_secret",
         ):

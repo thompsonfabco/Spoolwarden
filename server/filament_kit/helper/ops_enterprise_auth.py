@@ -56,14 +56,14 @@ _SELF_RULE = AccessRule(allow_local_setup=True, step_up=False, allow_setup_code=
 
 OP_SPECS: tuple[OpSpec, ...] = (
     OpSpec("enterprise_user_op", {
-        "action": _n_choice("list", "create", "update", "delete", "set_password"), **_USER_REF,
+        "action": _n_choice("list", "list_credentials", "create", "update", "delete", "set_password"), **_USER_REF,
         "password": _n_raw(1024), "role": _n_role, "display_name": _n_text(200), "email": _n_text(320),
         "source": _n_choice("local", "ldap", "saml", "oidc", "scim"), "external_id": _n_text(512),
         "active": _n_flag, "enabled": _n_flag, "must_change_password": _n_flag, "keep_session_id": _n_text(128),
     }, _USERS_RW, _enterprise_user_op, "enterprise.user_changed"),
     OpSpec("enterprise_factor_begin", {
         "pending_ref": _n_raw(256), "provider": _n_text(64), "username": _n_text(128),
-        "user_id": _n_text(128), "client_ip": _n_text(128),
+        "user_id": _n_text(128), "purpose": _n_text(64), "client_ip": _n_text(128),
     }, AccessRule(), _enterprise_factor_begin),
     OpSpec("enterprise_factor_verify", {
         "pending_ref": _n_raw(256), "provider": _n_text(64), "proof": _n_obj,
@@ -81,7 +81,7 @@ OP_SPECS: tuple[OpSpec, ...] = (
         "client_ip": _n_text(128), "user_agent": _n_raw(512),
     }, AccessRule(), _enterprise_pkce_exchange),
     OpSpec("enterprise_factor_step_up", {
-        "provider": _n_text(64), "proof": _n_obj, "client_ip": _n_text(128),
+        "provider": _n_text(64), "proof": _n_obj, "pending_ref": _n_raw(256), "client_ip": _n_text(128),
     }, _SELF_RULE, _enterprise_factor_step_up, "auth.step_up"),
     OpSpec("enterprise_factor_enrol_begin", {
         "provider": _n_text(64), "user_id": _n_text(128), "name": _n_text(64),

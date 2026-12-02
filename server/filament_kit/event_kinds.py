@@ -129,6 +129,8 @@ def _kinds() -> dict[str, Kind]:
     add("auth.factor_enrolled", "info", ("username", "method", "provider", "credential_id", "name"))
     add("auth.factor_revoked", "info", ("username", "method", "provider", "credential_id", "target", "reason"))
     add("auth.step_up", ("info", "warn"), ("username", "method", "provider", "aal", "ip", "surface", "reason"))
+    add("auth.passkey_cloned", "bad", ("username", "credential_id", "stored_count", "received_count", "ip", "rp_id"))
+    add("auth.recovery_under_phr", "bad", ("username", "ip", "surface", "role"))
     add("audit.pruned", "info", ("partition", "below_id", "anchor_hash", "removed", "keep_days"))
     add("audit.restored", "info", ("restore_id", "mode", "dump_sha256", "removed_accounts", "role_changes", "allow_wider"))
     add("audit.spool_broken", ("bad", "warn"), ("source", "file", "reason", "count"))
@@ -148,6 +150,7 @@ def _kinds() -> dict[str, Kind]:
 
 KINDS: dict[str, Kind] = _kinds()
 
+# Event kinds shown in the activity log and accepted by the event store.
 ACTIVITY_KINDS: frozenset[str] = frozenset({
     "spool.added", "spool.opened", "spool.weighed", "spool.moved", "spool.emptied", "spool.loaded", "spool.unloaded",
     "spool.returned", "slot.cleared",
@@ -161,7 +164,7 @@ ACTIVITY_KINDS: frozenset[str] = frozenset({
     "catalog.changed",
     "record.changed",
     "auth.login", "auth.login_failed", "auth.logout", "auth.denied", "auth.mfa_enrolled", "auth.mfa_failed",
-    "auth.factor_enrolled", "auth.factor_revoked", "auth.step_up",
+    "auth.factor_enrolled", "auth.factor_revoked", "auth.step_up", "auth.passkey_cloned", "auth.recovery_under_phr",
     "enterprise.user_changed", "enterprise.policy_changed", "enterprise.role_changed",
     "enterprise.session_revoked", "enterprise.sso_changed", "enterprise.service_account_changed",
     "cert.changed", "cert.expiring",

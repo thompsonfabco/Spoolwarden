@@ -143,7 +143,7 @@ async def set_toggles(ctx: EnterpriseRouteCtx, request: Request, body: dict):
     sections_arg = {
         k: body[k]
         for k in ("sessions", "password", "ldap", "saml", "oidc", "siem", "acme", "network", "devices", "step_up",
-                  "sso", "service_accounts")
+                  "sso", "service_accounts", "webauthn")
         if k in body and body[k] is not None
     }
     if toggles is None and pol_arg is None and not sections_arg:
@@ -185,7 +185,7 @@ async def set_toggles(ctx: EnterpriseRouteCtx, request: Request, body: dict):
                 raise Refused(403, "only administrators may change security-critical toggles")
         restricted_sections = {
             "password", "sessions", "ldap", "saml", "oidc", "network", "siem", "acme", "devices",
-            "step_up", "sso", "service_accounts",
+            "step_up", "sso", "service_accounts", "webauthn",
         }
         if any(k in restricted_sections for k in sections_arg) or (
             isinstance(pol_arg, dict) and any(k in restricted_sections and pol_arg[k] is not None for k in pol_arg)
@@ -196,6 +196,10 @@ async def set_toggles(ctx: EnterpriseRouteCtx, request: Request, body: dict):
         req["toggles"] = toggles
     if pol_arg is not None:
         req["policy"] = pol_arg
+    if "retire_passkeys" in body and body["retire_passkeys"] is not None:
+        if not isinstance(body["retire_passkeys"], bool):
+            raise Refused(400, "retire_passkeys must be true or false", field="retire_passkeys")
+        req["retire_passkeys"] = body["retire_passkeys"]
     req.update(sections_arg)
     before = await anyio.to_thread.run_sync(lambda: policy.load_policy(apply_break_glass=False))
     await _before_audit_change(before, req)

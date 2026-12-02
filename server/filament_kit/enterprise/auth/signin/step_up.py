@@ -138,6 +138,8 @@ def step_up_verify(
 
         proof_map = proof if isinstance(proof, dict) else {}
         raw_pref = str(proof_map.get("pending_ref") or "").strip()
+        if provider.ui.challenge_first and not raw_pref:
+            return SignInOutcome(state="REFUSED", error_code="invalid_pending_ref", http_status=401)
 
         st = _fd._store()
         with st.write.task("signin") as tx:
@@ -215,6 +217,7 @@ def step_up_verify(
                 {
                     "provider": provider.id,
                     "proof": clean_proof,
+                    "pending_ref": raw_pref,
                     "client_ip": client.client_ip,
                 },
                 client=client.client_ip,

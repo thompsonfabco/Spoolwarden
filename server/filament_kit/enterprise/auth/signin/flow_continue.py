@@ -11,6 +11,7 @@ from .. import helper_client, password_hash, pending as pending_mod, policy_eval
 from ..helper_client import HelperRefused
 from ..pending import PendingSignIn
 from ..policy_eval import EvalOutcome
+from ..restrictions import RESTRICTION_ENROL_PHR
 from ..types import (
     AccountRef,
     AuthenticatorProvider,
@@ -52,6 +53,15 @@ _PKCE_VERIFIER_RE = re.compile(r"^[A-Za-z0-9._~-]{43,128}$")
 _FEDERATED_PKCE_KEYS = frozenset(
     {"auth_method", "amr", "idp_acr", "auth_time", "saml_name_id", "saml_session_index", "oidc_sid"}
 )
+
+
+def _is_recovery_result(res: Any) -> bool:
+    """True when `res` was verified by a recovery-code provider (identified by credential_type)."""
+    try:
+        prov = registry.get(res.provider_id)
+    except KeyError:
+        return False
+    return getattr(prov, "credential_type", None) == "recovery_codes"
 
 
 def continue_step(
@@ -178,6 +188,8 @@ def continue_step(
                 return SignInOutcome(state="REFUSED", error_code="factor_not_applicable", http_status=400)
 
             if isinstance(proof, dict) and proof.get("init_only"):
+                if not pend.satisfied and provider.kind != Kind.FEDERATED:
+                    return SignInOutcome(state="REFUSED", error_code="factor_not_applicable", http_status=400)
                 try:
                     challenge = provider.begin(pend, account, pol, client)
                 except HelperRefused as exc:
@@ -434,6 +446,23 @@ def continue_step(
                 registry.all_providers(),
                 second_factor_required_flag=sf_flag,
             )
+            if (
+                eval_outcome.state == "RESTRICTED"
+                and RESTRICTION_ENROL_PHR in eval_outcome.restrictions
+                and any(_is_recovery_result(r) for r in all_results)
+            ):
+                _emit_tx_event(
+                    tx,
+                    "auth.recovery_under_phr",
+                    {"type": "hub", "id": account.username},
+                    {"type": "user", "id": account.id, "name": account.username},
+                    {
+                        "username": account.username,
+                        "ip": client.client_ip,
+                        "surface": _event_surface(client, updated_pend.client_type),
+                        "role": account.role_id,
+                    },
+                )
             non_terminal = _dispatch_eval_outcome(
                 tx,
                 updated_pend,
@@ -994,6 +1023,8 @@ def enrol_finish(
         "client_ip": client.client_ip,
     }
     meta = provider.enrol_finish(account, ctx, proof_map, pol)
+    if ctx.get("recovery_codes") and not hasattr(meta, "recovery_codes"):
+        object.__setattr__(meta, "recovery_codes", tuple(ctx["recovery_codes"]))
     if provider.verifier == "helper":
         return meta
 

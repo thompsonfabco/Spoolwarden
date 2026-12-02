@@ -364,6 +364,7 @@ def _serialize_provider(prov, *, enrolled: bool | None = None) -> dict:
             "prompt_key": ui.prompt_key,
             "input_kind": ui.input_kind,
             "fields": list(ui.fields),
+            "challenge_first": bool(getattr(ui, "challenge_first", False)),
         },
     }
     if enrolled is not None:

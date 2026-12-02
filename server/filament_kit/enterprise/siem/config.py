@@ -21,7 +21,7 @@ _WEBHOOK_RETRIES = 2
 
 POLICY_SECTIONS = (
     "toggles", "sessions", "password", "ldap", "saml", "oidc", "siem", "acme",
-    "network", "devices", "step_up", "sso", "service_accounts",
+    "network", "devices", "step_up", "sso", "service_accounts", "webauthn",
 )
 
 # policy fields whose values never go into an event (exact names); a changed one is named, its values not
@@ -44,12 +44,14 @@ DELIVERY_POLICY_FIELDS = (
 AUDIT_SWITCH_FIELDS = ("toggles.siem_forwarding", "toggles.activity_audit")
 NON_DELIVERY_SECTIONS = (
     "sessions", "password", "ldap", "saml", "oidc", "acme", "devices", "step_up", "sso", "service_accounts",
+    "webauthn",
 )
 NON_DELIVERY_POLICY_FIELDS = (
     "toggles.multiuser_login", "toggles.setup_code_fallback", "toggles.rbac", "toggles.local_accounts",
     "toggles.ldap_sso", "toggles.saml_sso", "toggles.cert_management", "toggles.allow_legacy_device_tokens",
     "toggles.mfa_enabled", "toggles.mfa_require_admins", "toggles.mfa_require_all_local", "toggles.oidc_sso",
     "toggles.scim_enabled", "toggles.acme_enabled", "toggles.mtls_enabled", "toggles.admins_local_only",
+    "toggles.require_phishing_resistant_admins", "toggles.require_phishing_resistant_all_local",
     "network.trusted_proxies", "network.admin_allowlist",
 )
 DELIVERY_SECRETS = ("siem_webhook_secret", "ca_bundle")

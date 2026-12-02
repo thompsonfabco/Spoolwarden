@@ -28,11 +28,14 @@ DRILL_INTERVAL_DAYS = 30
 _PART_MONTH_RE = re.compile(r"_y(\d{4})m(\d{2})$")
 _PART_BOUND_TO_RE = re.compile(r"TO\s*\('([^']+)'\)")
 
+# Batched DELETE statements for expired helper-secret auth and identity rows.
 _EXPIRED_ROW_QUERIES: tuple[str, ...] = (
     "DELETE FROM auth.code_grant WHERE ref_hash IN ("
     "SELECT ref_hash FROM auth.code_grant WHERE expires_at < now() LIMIT %s)",
     "DELETE FROM auth.signin_proof WHERE ref_hash IN ("
     "SELECT ref_hash FROM auth.signin_proof WHERE expires_at < now() LIMIT %s)",
+    "DELETE FROM auth.challenge WHERE id_hash IN ("
+    "SELECT id_hash FROM auth.challenge WHERE expires_at < now() LIMIT %s)",
     "DELETE FROM identity.enrol_code WHERE user_id IN ("
     "SELECT user_id FROM identity.enrol_code WHERE expires_at < now() LIMIT %s)",
     "DELETE FROM identity.credential WHERE id IN ("

@@ -1,7 +1,7 @@
 // Enterprise Users, Roles, and Service Accounts panel.
 import { h, api, theCode, say, boxFor } from "./setup_core.js";
 import { change, asking, destroy, entryField } from "./setup_form_kit.js";
-import { entFmtTime } from "./setup_enterprise_auth.js";
+import { entFmtTime, entAuthErrorText, passkeyBadgeEl } from "./setup_enterprise_auth.js";
 
 const SW = globalThis.SW;
 const ENT_PERM_LEVELS = ["NA", "RO", "RW"];
@@ -91,6 +91,64 @@ function entRoleCard(role, sections, box) {
   return h("div", { class: "ent__role-card" }, h("div", { class: "ent__role-head" }, h("h3", { class: "ent__role-name", textContent: role.name }), h("div", { class: "ent__actions" }, saveBtn, delBtn)), ...sectionRows);
 }
 
+async function openUserPasskeysDialog(u, userBox) {
+  const uid = u.id || u.username;
+  const dlgBox = boxFor("ent:user-passkeys");
+  SW.result(dlgBox, null);
+  let creds = [];
+  try {
+    const res = await api(`enterprise/users/${encodeURIComponent(uid)}/credentials`);
+    creds = Array.isArray(res && res.credentials) ? res.credentials : [];
+  } catch (err) {
+    if (err && err.locked) throw err;
+    say(userBox, entAuthErrorText(err), false);
+    return;
+  }
+  const listWrap = h("div", { class: "ent__form" });
+  const renderList = () => {
+    const passkeys = creds.filter((c) => c && c.type === "webauthn" && c.state !== "revoked");
+    if (!passkeys.length) {
+      listWrap.replaceChildren(SW.empty({ icon: "shield", title: SW.t("ent_passkey_empty_title"), text: SW.t("ent_passkey_empty_text") }));
+      return;
+    }
+    listWrap.replaceChildren(h("ul", { class: "ent__passkey-list" }, passkeys.map((c) => {
+      const name = c.name || SW.t("ent_passkey_unnamed");
+      const removeBtn = SW.btn(SW.t("common_remove"), {
+        cls: "danger",
+        run: async () => {
+          SW.busy(removeBtn, SW.t("common_working"));
+          try {
+            await api(`auth/factors/${encodeURIComponent(c.id)}/revoke`, { user_id: uid });
+            creds = creds.filter((item) => item.id !== c.id);
+            say(dlgBox, SW.t("ent_passkey_revoked"), true);
+            renderList();
+          } catch (e) {
+            say(dlgBox, entAuthErrorText(e), false);
+          } finally {
+            SW.idle(removeBtn);
+          }
+        },
+      });
+      return h("li", { class: "ent__passkey-item" },
+        h("div", { class: "ent__passkey-meta" },
+          h("div", { class: "ent__passkey-head" }, h("span", { class: "ent__passkey-name", textContent: name }), passkeyBadgeEl(c)),
+          h("span", { class: "ent__passkey-dates" },
+            SW.t("ent_passkey_created_label", { at: entFmtTime(c.created_at) }),
+            " · ",
+            SW.t("ent_passkey_last_used_label", { at: entFmtTime(c.last_used_at) }))),
+        removeBtn);
+    })));
+  };
+  renderList();
+  await SW.ask({
+    kind: "info",
+    wide: true,
+    title: SW.t("ent_user_passkeys_title", { user: u.username }),
+    body: h("div", { class: "ent__form" }, listWrap, dlgBox),
+    cancel: SW.t("common_close"),
+  });
+}
+
 function buildUsersTable(users, roles, userBox) {
   if (!users.length) return SW.empty({ icon: "devices", title: SW.t("ent_users_empty_title"), text: SW.t("ent_users_empty_text") });
   return h("div", { class: "ent__table-wrap" }, h("table", { class: "table" },
@@ -107,6 +165,9 @@ function buildUsersTable(users, roles, userBox) {
             { title: SW.t("ent_user_mfa_code_title", { user: u.username }), text: SW.t("ent_user_mfa_code_text"), confirm: SW.t("ent_user_mfa_code_btn") },
             () => ({}), (r) => say(userBox, SW.t("ent_user_mfa_code_done", { user: u.username, code: r.enrol_code, minutes: Math.round((r.ttl_s || 0) / 60) }), true)) })
           : h("span", { class: "muted", textContent: SW.t("ent_user_mfa_idp") }),
+        (u.source || "local") === "local"
+          ? SW.btn(SW.t("ent_user_passkeys_btn"), { cls: "btn--ghost", run: () => openUserPasskeysDialog(u, userBox) })
+          : null,
         SW.btn(SW.t("ent_user_reset_mfa_btn"), { cls: "btn--ghost", run: () => asking(userBox, `enterprise/users/${encodeURIComponent(u.id || u.username)}/reset-mfa`,
           destroy("ent_user_reset_mfa_title", "ent_user_reset_mfa_text", "ent_user_reset_mfa_btn", { user: u.username }), () => ({}), () => say(userBox, SW.t("ent_user_reset_mfa_done"), true)) }),
         SW.btn(SW.t("ent_user_delete_btn"), { cls: "danger", run: () => asking(userBox, `enterprise/users/${encodeURIComponent(u.id || u.username)}/delete`,

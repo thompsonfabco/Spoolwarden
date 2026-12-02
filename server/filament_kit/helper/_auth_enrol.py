@@ -20,7 +20,7 @@ from ._auth_crypto import (
     _verify_password_phc,
     _verify_recovery_hash,
 )
-from ._auth_factors import _helper_provider
+from ._auth_factors import _helper_account_ref, _helper_client_ctx, _helper_pending, _helper_provider
 from .ops_enterprise_policy import _cred_meta_dict
 from .protocol import Refused, _text
 from .tx import (
@@ -43,6 +43,32 @@ def _verify_step_up_proof_in_tx(tx, user_id: str, step_up_proof: dict | None) ->
     from filament_kit.enterprise import mfa
     if not isinstance(step_up_proof, dict):
         return False
+    pid = str(step_up_proof.get("provider") or "").strip().lower()
+    if pid and step_up_proof.get("challenge_id") and step_up_proof.get("credential"):
+        try:
+            prov = _helper_provider(pid)
+        except Refused:
+            return False
+        if not hasattr(prov, "helper_verify"):
+            return False
+        user = _repos().users.get_by_id(tx, user_id)
+        if user is None or not user.active or user.source != "local":
+            return False
+        account = _helper_account_ref(tx, user)
+        pol = _pg_load_policy(tx)
+        client = _helper_client_ctx({})
+        if getattr(getattr(prov, "ui", None), "challenge_first", False):
+            raw_pref = str(step_up_proof.get("pending_ref") or "").strip()
+            if not raw_pref:
+                raise Refused(401, "pending_ref is required", code="invalid_pending_ref")
+            pend = _helper_pending(raw_pref, user_id, client)
+        else:
+            pend = _helper_pending("step-up:" + user_id, user_id, client)
+        try:
+            res = prov.helper_verify(pend, account, step_up_proof, pol, client, purpose="webauthn_step_up")
+        except Exception:  # noqa: BLE001
+            return False
+        return bool(getattr(res, "verified_by", "") == "helper" and (not res.account_id or res.account_id == user_id))
     code = (step_up_proof.get("code") or step_up_proof.get("current_code")
             or step_up_proof.get("mfa_code") or step_up_proof.get("recovery_code"))
     if not isinstance(code, str) or not code.strip():
@@ -71,18 +97,56 @@ def _enterprise_factor_enrol_begin(req: dict) -> dict:
     if uid != row.user_id:
         raise Refused(403, "valid enterprise session required for factor enrolment")
     provider = (req.get("provider") or "").strip().lower()
-    _helper_provider(provider)
-    if provider != "totp":
+    prov = _helper_provider(provider)
+    roles = frozenset(getattr(prov, "roles", ()) or ())
+    if getattr(prov, "credential_type", None) is None or "second" not in roles:
         raise Refused(400, f"provider {provider!r} does not support enrolment", code="factor_not_applicable", field="provider")
     name = str(req.get("name") or "").strip()[:64]
     with _store().read.helper() as rtx:
         user = _repos().users.get_by_id(rtx, uid)
         if user is None or not user.active or user.source != "local":
             raise Refused(403, "MFA for this account is handled by its identity provider", code="mfa_handled_by_idp")
-        has_existing = any(c.type != "password" for c in _repos().credentials.list_meta(rtx, uid, state="active"))
+        has_existing = any(
+            c.type not in ("password", "recovery_codes")
+            for c in _repos().credentials.list_meta(rtx, uid, state="active")
+        )
         pol = _pg_load_policy(rtx)
     demo.stop()
     attempt_id = _reserve_helper_attempt(uid, _session_check_limit(pol))
+    if hasattr(prov, "helper_enrol_begin"):
+        in_enrol_phr = "enrol_phr" in (getattr(row, "restrictions", ()) or ())
+        with _helper_write_tx() as tx:
+            if has_existing:
+                if in_enrol_phr:
+                    if not getattr(row, "phishing_resistant", False) and not _verify_step_up_proof_in_tx(tx, uid, req.get("step_up_proof")):
+                        enrol_code = str(req.get("enrol_code") or "").strip()
+                        if not enrol_code:
+                            raise Refused(403, "an enrolment code from an administrator is required",
+                                          field="enrol_code", code="enrol_code_required")
+                        stored_hash = _repos().credentials.consume_enrol_code(tx, uid)
+                        if not stored_hash or not _verify_enrol_code_hash(enrol_code, stored_hash):
+                            raise Refused(403, "invalid or expired enrolment code", field="enrol_code", code="invalid_enrol_code")
+                else:
+                    fresh_aal2 = int(row.aal) >= 2 and _session_proof_fresh(row, _root_op_max_age_s())
+                    if not fresh_aal2 and not _verify_step_up_proof_in_tx(tx, uid, req.get("step_up_proof")):
+                        raise Refused(403, "current MFA code is required to re-enroll", field="step_up_proof")
+            elif getattr(mfa, "FIRST_ENROL_NEEDS_CODE", True):
+                enrol_code = str(req.get("enrol_code") or "").strip()
+                if not enrol_code:
+                    raise Refused(403, "an enrolment code from an administrator is required",
+                                  field="enrol_code", code="enrol_code_required")
+                stored_hash = _repos().credentials.consume_enrol_code(tx, uid)
+                if not stored_hash or not _verify_enrol_code_hash(enrol_code, stored_hash):
+                    raise Refused(403, "invalid or expired enrolment code", field="enrol_code", code="invalid_enrol_code")
+            _refund_helper_attempt(tx, attempt_id)
+            ch = prov.helper_enrol_begin(tx, user, pol)
+        exp_ts = float(ch.expires_at.timestamp()) if hasattr(ch.expires_at, "timestamp") else ch.expires_at
+        return {
+            "provider": prov.id,
+            "credential_id": ch.credential_id,
+            "data": dict(ch.data or {}),
+            "expires_at": exp_ts,
+        }
     secret = mfa.generate_totp_secret()
     with _helper_write_tx() as tx:
         if has_existing:
@@ -144,6 +208,8 @@ def _confirm_totp_in_tx(tx, uid: str, user, asked_cid: str | None, code: str, ro
 
 
 def _enterprise_factor_enrol_confirm(req: dict) -> dict:
+    from filament_kit.enterprise import mfa
+    from filament_kit.enterprise.auth.helper_client import HelperRefused
     row = _CALLER.get("row")
     if row is None:
         raise Refused(401, "enterprise session required")
@@ -151,12 +217,60 @@ def _enterprise_factor_enrol_confirm(req: dict) -> dict:
     if uid != row.user_id:
         raise Refused(403, "valid enterprise session required for factor enrolment")
     provider = (req.get("provider") or "").strip().lower()
-    _helper_provider(provider)
-    if provider != "totp":
+    prov = _helper_provider(provider)
+    roles = frozenset(getattr(prov, "roles", ()) or ())
+    if getattr(prov, "credential_type", None) is None or "second" not in roles:
         raise Refused(400, f"provider {provider!r} does not support enrolment", code="factor_not_applicable", field="provider")
     proof = req.get("proof")
     if not isinstance(proof, dict):
         raise Refused(400, "proof must be an object", field="proof")
+    if hasattr(prov, "helper_enrol_finish"):
+        with _store().read.helper() as rtx:
+            user = _repos().users.get_by_id(rtx, uid)
+            if user is None or not user.active or user.source != "local":
+                raise Refused(403, "MFA for this account is handled by its identity provider", code="mfa_handled_by_idp")
+            pol = _pg_load_policy(rtx)
+        demo.stop()
+        attempt_id, _fails = _reserve_helper_attempt_counted(uid)
+        with _helper_write_tx() as tx:
+            try:
+                meta = prov.helper_enrol_finish(tx, user, proof, pol)
+            except HelperRefused as exc:
+                raise Refused(exc.status, exc.error or str(exc), code=exc.code) from None
+            _refund_helper_attempt(tx, attempt_id)
+            plain_recovery = _derive_recovery_codes(uid, meta.id)
+            recovery_hashes = [mfa._hash_recovery_code(c) for c in plain_recovery]
+            created_recovery = _repos().credentials.ensure_recovery_codes_if_missing(tx, uid, recovery_hashes)
+            _repos().sessions.clear_seals(tx, user_id=uid)
+            revoked_others = _delete_user_sessions_helper(tx, uid, except_session_id=row.session_id)
+            pw_row = _repos().credentials.get_password_phc(tx, uid)
+            added = tuple(dict.fromkeys(([pw_row[0]] if pw_row is not None else []) + [meta.id]))
+            new_amr = tuple(dict.fromkeys((*row.amr, *(["hwk"] if prov.phishing_resistant else []))))
+            _repos().sessions.step_up_local(
+                tx,
+                session_id=row.session_id,
+                new_aal=max(int(row.aal), 2),
+                new_amr=new_amr,
+                new_phishing_resistant=bool(row.phishing_resistant or prov.phishing_resistant),
+                auth_time=max(row.auth_time, _utc_now()),
+                added_credential_ids=added,
+            )
+            tx.event(
+                "auth.factor_enrolled",
+                {"type": "hub", "id": user.username},
+                {"type": "user", "id": user.id, "name": user.username},
+                {
+                    "username": user.username,
+                    "method": prov.id,
+                    "provider": prov.id,
+                    "credential_id": meta.id,
+                    "name": meta.name,
+                },
+            )
+        out = {"credential": _cred_meta_dict(meta), "revoked_others": int(revoked_others)}
+        if created_recovery:
+            out["recovery_codes"] = plain_recovery
+        return out
     code = proof.get("code") or proof.get("totp")
     if not isinstance(code, str) or not code.strip():
         raise Refused(400, "code is required", field="proof")
@@ -188,19 +302,22 @@ def _verify_self_revoke_step_up(row, uid: str, req: dict) -> None:
         pw_proof = proof_map.get("password")
         has_code = any(isinstance(proof_map.get(k), str) and proof_map.get(k).strip()
                        for k in ("code", "current_code", "mfa_code", "recovery_code"))
+        has_challenge_proof = bool(
+            proof_map.get("provider") and proof_map.get("challenge_id") and proof_map.get("credential")
+        )
         attempt_id = _reserve_helper_attempt(uid)
         if isinstance(pw_proof, str) and pw_proof:
             with _store().read.helper() as rtx:
                 pw_row = _repos().credentials.get_password_phc(rtx, uid)
             if pw_row is None or not _verify_password_phc(pw_proof, pw_row[1])[0]:
                 raise Refused(401, "password is incorrect", field="step_up_proof")
-        if has_code or not (isinstance(pw_proof, str) and pw_proof):
+        if has_code or has_challenge_proof or not (isinstance(pw_proof, str) and pw_proof):
             with _helper_write_tx() as tx:
                 if not _verify_step_up_proof_in_tx(tx, uid, step_up_proof):
                     raise Refused(401, "invalid MFA code", field="step_up_proof")
         with _helper_write_tx() as tx:
             _refund_helper_attempt(tx, attempt_id)
-        fresh_by_proof = has_code
+        fresh_by_proof = has_code or has_challenge_proof
     if not fresh_by_proof:
         max_age = _root_op_max_age_s()
         if not _session_proof_fresh(row, max_age):
@@ -208,6 +325,7 @@ def _verify_self_revoke_step_up(row, uid: str, req: dict) -> None:
 
 
 def _enterprise_factor_revoke(req: dict) -> dict:
+    from filament_kit.enterprise.auth import policy_eval, registry
     from ._auth_users import _resolve_enterprise_user_pg
     row = _CALLER.get("row")
     if row is None:
@@ -221,6 +339,8 @@ def _enterprise_factor_revoke(req: dict) -> dict:
             raise Refused(404, "user not found")
         active_creds = _repos().credentials.list_meta(rtx, target.id, state="active")
         second_required = _repos().credentials.second_factor_required(rtx, target.id)
+        pol = _pg_load_policy(rtx)
+        require_phr = policy_eval._require_phishing_resistant(_helper_account_ref(rtx, target), pol)
     uid = target.id
     target_cred = next((c for c in active_creds if c.id == cred_id), None)
     if target_cred is None:
@@ -230,6 +350,20 @@ def _enterprise_factor_revoke(req: dict) -> dict:
     remaining_second = [c for c in active_creds if c.type not in ("password", "recovery_codes") and c.id != cred_id]
     if is_self and second_required and not remaining_second:
         raise Refused(409, "cannot remove the last second factor while required by policy", code="last_factor_required")
+    registry.ensure_builtins_loaded()
+    phr_types = {
+        p.credential_type
+        for p in registry.all_providers()
+        if p.phishing_resistant and p.credential_type is not None
+    }
+    if is_self and require_phr and target_cred.type in phr_types:
+        remaining_phr = [c for c in active_creds if c.type in phr_types and c.id != cred_id]
+        if not remaining_phr:
+            raise Refused(
+                409,
+                "cannot remove the last phishing-resistant factor while required by policy",
+                code="last_factor_required",
+            )
     if is_self:
         _verify_self_revoke_step_up(row, uid, req)
     demo.stop()

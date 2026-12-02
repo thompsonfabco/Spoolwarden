@@ -383,6 +383,42 @@ class ClusterInfo:
     installed_by_kit: bool
 
 
+@dataclass(frozen=True)
+class WebAuthnCredentialRecord:
+    """Stored WebAuthn passkey / security key row joined with its parent credential metadata."""
+
+    credential_id: str                  # primary key of the parent identity.credential row
+    user_id: str                        # owning user account id
+    name: str                           # user-visible passkey label
+    state: str                          # credential lifecycle state ('active', 'pending', 'previous')
+    cred_id: bytes                      # raw WebAuthn credential ID bytes
+    public_key: bytes                   # COSE-encoded public key bytes
+    sign_count: int                     # last verified signature counter
+    rp_id: str                          # Relying Party ID the credential is bound to
+    aaguid: bytes | None                # optional 16-byte authenticator AAGUID
+    transports: tuple[str, ...]         # reported authenticator transport hints
+    uv: bool                            # whether user verification was performed at registration
+    backup_eligible: bool               # WebAuthn BE flag recorded at registration
+    backup_state: bool                  # latest observed WebAuthn BS flag
+    created_at: datetime                # UTC timestamp when the credential was created
+    last_used_at: datetime | None       # UTC timestamp of the most recent assertion, if any
+
+
+@dataclass(frozen=True)
+class AuthChallengeRecord:
+    """Single-use WebAuthn challenge stored in auth.challenge."""
+
+    id_hash: bytes                      # SHA-256 hash of the opaque challenge token
+    purpose: str                        # challenge purpose ('webauthn_get', 'webauthn_create', 'step_up')
+    pending_ref: bytes | None           # optional SHA-256 hash of the associated pending sign-in
+    user_id: str | None                 # optional target user account id
+    rp_id: str                          # Relying Party ID bound to the challenge
+    uv_required: bool                   # whether user verification is required for this ceremony
+    challenge: bytes                    # raw 32-byte WebAuthn challenge
+    created_at: datetime                # UTC timestamp when the challenge was issued
+    expires_at: datetime                # UTC timestamp when the challenge expires
+
+
 __all__ = [
     "ProcessName",
     "Consistency",
@@ -414,4 +450,6 @@ __all__ = [
     "DrillResult",
     "MaintenanceReport",
     "ClusterInfo",
+    "WebAuthnCredentialRecord",
+    "AuthChallengeRecord",
 ]

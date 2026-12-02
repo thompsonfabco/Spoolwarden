@@ -1,8 +1,8 @@
 // The Enterprise section: overview, toggles, policy, my security, and sub-tab routing.
-import { h, api, S, say, lockNote, boxFor } from "./setup_core.js";
+import { h, api, S, say, working, needCode, theCode, lockNote, boxFor } from "./setup_core.js";
 import { later, readRegion } from "./setup_regions.js";
-import { change, asking, entryField } from "./setup_form_kit.js";
-import { entFmtTime, entStepUpDialog, enterpriseSignInCard } from "./setup_enterprise_auth.js";
+import { asking, entryField } from "./setup_form_kit.js";
+import { entFmtTime, entStepUpDialog, enterpriseSignInCard, buildPasskeysSection } from "./setup_enterprise_auth.js";
 import { entUsersPanel } from "./setup_enterprise_users.js";
 import { entSsoPanel, entCertsPanel, entActivityPanel } from "./setup_enterprise_sso.js";
 
@@ -12,7 +12,8 @@ const SW = globalThis.SW;
 const ENT_TOGGLES = [
   "multiuser_login", "setup_code_fallback", "rbac", "local_accounts", "ldap_sso", "saml_sso",
   "activity_audit", "cert_management", "allow_legacy_device_tokens", "mfa_enabled",
-  "mfa_require_admins", "mfa_require_all_local", "siem_forwarding", "oidc_sso",
+  "mfa_require_admins", "mfa_require_all_local", "require_phishing_resistant_admins",
+  "require_phishing_resistant_all_local", "siem_forwarding", "oidc_sso",
   "scim_enabled", "acme_enabled", "mtls_enabled",
 ];
 
@@ -128,8 +129,9 @@ function buildPwSection(pwBox) {
 }
 
 function entOverviewPanel(data, out) {
-  const box = boxFor("ent:toggles"), polBox = boxFor("ent:policy"), mfaBox = boxFor("ent:mfa"), pwBox = boxFor("ent:pw");
-  const toggles = data.toggles || {}, policy = data.policy || {}, sessionsPol = policy.sessions || {}, pwPol = policy.password || {}, devPol = policy.devices || {};
+  const box = boxFor("ent:toggles"), polBox = boxFor("ent:policy"), waBox = boxFor("ent:webauthn");
+  const mfaBox = boxFor("ent:mfa"), passkeyBox = boxFor("ent:passkey"), pwBox = boxFor("ent:pw");
+  const toggles = data.toggles || {}, policy = data.policy || {}, sessionsPol = policy.sessions || {}, pwPol = policy.password || {}, devPol = policy.devices || {}, waPol = policy.webauthn || {};
   const switches = {};
   const toggleEls = ENT_TOGGLES.map((key) => { const t = SW.toggle({ label: SW.t("ent_toggle_" + key), hint: SW.t("ent_toggle_" + key + "_hint"), checked: !!toggles[key] }); t._control.name = key; switches[key] = t; return t; });
   const adminsLocalOnly = SW.toggle({ label: SW.t("ent_policy_admins_local_only"), hint: SW.t("ent_policy_admins_local_only_help"), checked: !!(toggles.admins_local_only ?? policy.admins_local_only) });
@@ -145,11 +147,70 @@ function entOverviewPanel(data, out) {
   const legacyIds = Object.keys((data.rbac && data.rbac.builtin_roles) || {}), curLegacy = devPol.legacy_role || "sync";
   if (!legacyIds.includes(curLegacy)) legacyIds.push(curLegacy);
   const legacyRole = SW.field({ label: SW.t("ent_pol_legacy_role"), hint: SW.t("ent_pol_legacy_role_hint"), name: "legacy_role", type: "select", value: curLegacy, options: legacyIds.map((id) => ({ value: id, label: id })) });
+  const waRpId = SW.field({ label: SW.t("ent_passkey_pol_rp_id"), hint: SW.t("ent_passkey_pol_rp_id_hint"), name: "webauthn_rp_id", mono: true, optional: true, value: waPol.rp_id || "" });
+  const waRpName = SW.field({ label: SW.t("ent_passkey_pol_rp_name"), name: "webauthn_rp_name", optional: true, value: waPol.rp_name || "Spoolwarden" });
+  const waOrigins = SW.field({ label: SW.t("ent_passkey_pol_allowed_origins"), hint: SW.t("ent_passkey_pol_allowed_origins_hint"), name: "webauthn_allowed_origins", type: "textarea", mono: true, optional: true, value: Array.isArray(waPol.allowed_origins) ? waPol.allowed_origins.join("\n") : (waPol.allowed_origins || "") });
+  const waUv = SW.field({ label: SW.t("ent_passkey_pol_uv"), name: "webauthn_user_verification", type: "select", value: waPol.user_verification || "preferred",
+    options: [
+      { value: "required", label: SW.t("ent_passkey_pol_uv_required") },
+      { value: "preferred", label: SW.t("ent_passkey_pol_uv_preferred") },
+    ] });
+  const waAttachment = SW.field({ label: SW.t("ent_passkey_pol_attachment"), name: "webauthn_attachment", type: "select", value: waPol.attachment || "any",
+    options: [
+      { value: "any", label: SW.t("ent_passkey_pol_attachment_any") },
+      { value: "platform", label: SW.t("ent_passkey_pol_attachment_platform") },
+      { value: "cross-platform", label: SW.t("ent_passkey_pol_attachment_cross") },
+    ] });
+  const waAllowSynced = SW.toggle({ label: SW.t("ent_passkey_pol_allow_synced"), hint: SW.t("ent_passkey_pol_allow_synced_hint"), checked: waPol.allow_synced !== false });
+  const waAllowPasswordless = SW.toggle({ label: SW.t("ent_passkey_pol_allow_passwordless"), hint: SW.t("ent_passkey_pol_allow_passwordless_hint"), checked: waPol.allow_passwordless !== false });
+  const waDeviceBoundRoles = SW.field({ label: SW.t("ent_passkey_pol_device_bound_roles"), hint: SW.t("ent_passkey_pol_device_bound_roles_hint"), name: "webauthn_device_bound_roles", mono: true, optional: true, value: Array.isArray(waPol.device_bound_roles) ? waPol.device_bound_roles.join(", ") : (waPol.device_bound_roles || "") });
   const collectPolicy = () => ({ ...policy, sessions: { ...sessionsPol, client_abs_s: Number(clientAbsS._control.value), max_sessions_per_user: Number(maxSessions._control.value) },
     password: { ...pwPol, history_count: Number(historyCount._control.value), check_common: !!checkCommon._control.checked, max_age_days: Number(maxAgeDays._control.value), ip_rate_max: Number(ipRateMax._control.value), ip_rate_window_s: Number(ipRateWin._control.value) },
-    devices: { ...devPol, legacy_role: legacyRole._control.value } });
-  const saveBtn = SW.btn(SW.t("common_save"), { cls: "btn--primary", run: () => change(box, "enterprise/toggles", { toggles: collectToggles(), policy: collectPolicy() }, () => say(box, SW.t("ent_toggles_saved"), true)) });
-  const savePolBtn = SW.btn(SW.t("common_save_changes"), { cls: "btn--primary", run: () => change(polBox, "enterprise/toggles", { toggles: collectToggles(), policy: collectPolicy() }, () => say(polBox, SW.t("ent_policy_saved"), true)) });
+    devices: { ...devPol, legacy_role: legacyRole._control.value },
+    webauthn: {
+      ...waPol,
+      rp_id: waRpId._control.value.trim(),
+      rp_name: waRpName._control.value.trim() || "Spoolwarden",
+      allowed_origins: waOrigins._control.value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean),
+      user_verification: waUv._control.value,
+      attachment: waAttachment._control.value,
+      allow_synced: !!waAllowSynced._control.checked,
+      allow_passwordless: !!waAllowPasswordless._control.checked,
+      device_bound_roles: waDeviceBoundRoles._control.value.split(",").map((s) => s.trim()).filter(Boolean),
+    } });
+  const saveEnterprisePolicy = (targetBox, okKey) => needCode(async () => {
+    working(targetBox, SW.t("common_saving"));
+    const body = { toggles: collectToggles(), policy: collectPolicy(), code: theCode() };
+    try {
+      await api("enterprise/toggles", body);
+      say(targetBox, SW.t(okKey), true);
+    } catch (e) {
+      if (e && e.locked) { SW.result(targetBox, null); throw e; }
+      if (e && e.status === 409 && e.data && e.data.code === "webauthn_rp_id_in_use") {
+        SW.result(targetBox, null);
+        const confirmed = await SW.ask({
+          kind: "confirm",
+          title: SW.t("ent_passkey_retire_title"),
+          text: SW.t("ent_passkey_retire_text"),
+          confirm: SW.t("ent_passkey_retire_confirm"),
+        });
+        if (!confirmed) return;
+        working(targetBox, SW.t("common_saving"));
+        try {
+          await api("enterprise/toggles", { ...body, retire_passkeys: true });
+          say(targetBox, SW.t(okKey), true);
+        } catch (e2) {
+          if (e2 && e2.locked) { SW.result(targetBox, null); throw e2; }
+          say(targetBox, e2.message, false);
+        }
+        return;
+      }
+      say(targetBox, e.message, false);
+    }
+  });
+  const saveBtn = SW.btn(SW.t("common_save"), { cls: "btn--primary", run: () => saveEnterprisePolicy(box, "ent_toggles_saved") });
+  const savePolBtn = SW.btn(SW.t("common_save_changes"), { cls: "btn--primary", run: () => saveEnterprisePolicy(polBox, "ent_policy_saved") });
+  const saveWaBtn = SW.btn(SW.t("common_save_changes"), { cls: "btn--primary", run: () => saveEnterprisePolicy(waBox, "ent_policy_saved") });
   const revokeAllBtn = SW.btn(SW.t("ent_sessions_revoke_all"), { cls: "danger", run: () => asking(polBox, "enterprise/sessions/revoke-all",
     { title: SW.t("ent_sessions_revoke_all_title"), text: SW.t("ent_sessions_revoke_all_text"), confirm: SW.t("ent_sessions_revoke_all") }, () => ({}), () => say(polBox, SW.t("ent_sessions_revoked_all"), true)) });
   out.replaceChildren(
@@ -157,7 +218,9 @@ function entOverviewPanel(data, out) {
     entDatabaseCard(data.database),
     h("section", { class: "card" }, h("h2", {}, SW.t("ent_toggles_title")), h("div", { class: "ent__toggles" }, ...toggleEls), h("div", { class: "ent__actions" }, saveBtn), box),
     h("section", { class: "card" }, h("h2", {}, SW.t("ent_policy_title")), h("div", { class: "ent__form" }, clientAbsS, maxSessions, historyCount, checkCommon, maxAgeDays, ipRateMax, ipRateWin, legacyRole), h("div", { class: "ent__actions" }, savePolBtn, revokeAllBtn), polBox),
-    h("div", { class: "ent__grid" }, buildMfaSection(mfaBox), buildPwSection(pwBox)));
+    h("section", { class: "card" }, h("h2", {}, SW.t("ent_passkey_pol_title")), h("div", { class: "ent__form" }, waRpId, waRpName, waOrigins, waUv, waAttachment, waAllowSynced, waAllowPasswordless, waDeviceBoundRoles), h("div", { class: "ent__actions" }, saveWaBtn), waBox),
+    h("div", { class: "ent__grid" }, buildMfaSection(mfaBox), buildPwSection(pwBox)),
+    buildPasskeysSection(passkeyBox));
 }
 
 export function enterpriseTab() {

@@ -1,4 +1,4 @@
-"""Proving tests for all 6 built-in AuthenticatorProviders, secret reads via directory task, F-070, SAML PG, and SCIM F-087."""
+"""Proving tests for all 7 built-in AuthenticatorProviders, secret reads via directory task, F-070, SAML PG, and SCIM F-087."""
 from __future__ import annotations
 
 import base64
@@ -24,6 +24,7 @@ from filament_kit.enterprise.auth.providers import (
     RecoveryProvider,
     SamlProvider,
     TotpProvider,
+    WebAuthnProvider,
     helper_execution,
 )
 from filament_kit.enterprise.auth.providers.password import _hash_phc_scrypt
@@ -95,12 +96,13 @@ def _account(
 # ---------------------------------------------------------------------------
 
 
-def test_all_six_builtin_providers_registered_with_exact_ui_keys_and_events():
+def test_all_seven_builtin_providers_registered_with_exact_ui_keys_and_events():
     providers.register_builtins()
     expected_ui = {
         "password": ("ent_auth_provider_password_label", "ent_auth_provider_password_prompt"),
         "totp": ("ent_auth_provider_totp_label", "ent_auth_provider_totp_prompt"),
         "recovery": ("ent_auth_provider_recovery_label", "ent_auth_provider_recovery_prompt"),
+        "webauthn": ("ent_auth_provider_webauthn_label", "ent_auth_provider_webauthn_prompt"),
         "ldap": ("ent_auth_provider_ldap_label", "ent_auth_provider_ldap_prompt"),
         "saml": ("ent_auth_provider_saml_label", "ent_auth_provider_saml_prompt"),
         "oidc": ("ent_auth_provider_oidc_label", "ent_auth_provider_oidc_prompt"),
@@ -120,7 +122,7 @@ def test_all_six_builtin_providers_registered_with_exact_ui_keys_and_events():
         assert ev.revoke_kind == "auth.factor_revoked"
 
     # First-factor providers keep auth.login / auth.login_failed.
-    for pid in ("password", "ldap", "saml", "oidc"):
+    for pid in ("password", "webauthn", "ldap", "saml", "oidc"):
         ev = registry.get(pid).events
         assert ev.login_kind == "auth.login"
         assert ev.fail_kind == "auth.login_failed"
@@ -129,6 +131,13 @@ def test_all_six_builtin_providers_registered_with_exact_ui_keys_and_events():
     assert registry.get("password").verifier == "helper"
     assert registry.get("totp").verifier == "helper"
     assert registry.get("recovery").verifier == "helper"
+    wa = registry.get("webauthn")
+    assert wa.verifier == "helper"
+    assert wa.credential_type == "webauthn"
+    assert wa.phishing_resistant is True
+    assert wa.roles == frozenset({"first", "second"})
+    assert wa.ui.input_kind == "webauthn"
+    assert wa.ui.challenge_first is True
     for pid in ("ldap", "saml", "oidc"):
         prov = registry.get(pid)
         assert prov.verifier == "kit"
@@ -143,17 +152,23 @@ def test_all_six_builtin_providers_registered_with_exact_ui_keys_and_events():
 def test_r10_federated_and_ldap_carry_no_local_factors():
     totp = TotpProvider()
     recovery = RecoveryProvider()
+    webauthn = WebAuthnProvider()
     ctx = _client_ctx()
+    wa_pol = {"webauthn": {"rp_id": "localhost", "allowed_origins": ["http://localhost:8710"]}}
     for src in ("ldap", "saml", "oidc", "scim"):
-        acct = _account(source=src, cred_types=frozenset({"totp", "recovery_codes"}))
+        acct = _account(source=src, cred_types=frozenset({"totp", "recovery_codes", "webauthn"}))
         assert totp.applicable(acct, {}, ctx) is False
         assert recovery.applicable(acct, {}, ctx) is False
+        assert webauthn.applicable(acct, wa_pol, ctx) is False
         with pytest.raises(HelperRefused) as exc_totp:
             totp.enrol_begin(acct, {}, {})
         assert exc_totp.value.code == "factor_not_applicable"
         with pytest.raises(HelperRefused) as exc_rec:
             recovery.enrol_begin(acct, {}, {})
         assert exc_rec.value.code == "factor_not_applicable"
+        with pytest.raises(HelperRefused) as exc_wa:
+            webauthn.enrol_begin(acct, wa_pol, {})
+        assert exc_wa.value.code == "factor_not_applicable"
 
     for prov in (LdapProvider(), SamlProvider(), OidcProvider()):
         acct = _account(source=prov.id)

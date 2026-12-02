@@ -133,10 +133,12 @@ from .password import PasswordProvider  # noqa: E402
 from .recovery import RecoveryProvider  # noqa: E402
 from .saml import SamlProvider  # noqa: E402
 from .totp import TotpProvider  # noqa: E402
+from .webauthn import WebAuthnProvider  # noqa: E402
 
 BUILTIN_PROVIDERS: tuple[AuthenticatorProvider, ...] = (
     PasswordProvider(),
     TotpProvider(),
+    WebAuthnProvider(),
     RecoveryProvider(),
     LdapProvider(),
     SamlProvider(),
@@ -145,7 +147,7 @@ BUILTIN_PROVIDERS: tuple[AuthenticatorProvider, ...] = (
 
 
 def register_builtins() -> tuple[AuthenticatorProvider, ...]:
-    """Idempotently register all 6 built-in providers in `enterprise.auth.registry`."""
+    """Idempotently register all 7 built-in providers in `enterprise.auth.registry`."""
     for provider in BUILTIN_PROVIDERS:
         try:
             registry.get(provider.id)
@@ -164,6 +166,7 @@ __all__ = [
     "RecoveryProvider",
     "SamlProvider",
     "TotpProvider",
+    "WebAuthnProvider",
     "get_revoke_context",
     "helper_execution",
     "in_helper_context",

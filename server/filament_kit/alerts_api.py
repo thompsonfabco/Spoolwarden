@@ -177,6 +177,10 @@ MESSAGES = {
     "event_auth_factor_revoked_anon": "Factor revoked",
     "event_auth_step_up": "Step-up verification for {username}",
     "event_auth_step_up_anon": "Step-up verification",
+    "event_auth_passkey_cloned": "Possible cloned passkey for {username}",
+    "event_auth_passkey_cloned_anon": "Possible cloned passkey detected",
+    "event_auth_recovery_under_phr": "Recovery code used under phishing-resistant policy for {username}",
+    "event_auth_recovery_under_phr_anon": "Recovery code used under phishing-resistant policy",
     "event_audit_pruned": "Audit partition pruned: {partition}",
     "event_audit_pruned_anon": "Audit partition pruned",
     "event_audit_restored": "Enterprise database restored ({mode})",
@@ -668,6 +672,20 @@ def words(ev: dict) -> tuple[str, str]:
         provider = _d(ev, "provider") or _d(ev, "method")
         title = say("event_auth_step_up", username=username) if username else say("event_auth_step_up_anon")
         return title, ", ".join(p for p in (username, provider, _d(ev, "surface"), _d(ev, "ip")) if p)
+    if kind == "auth.passkey_cloned":
+        username = _d(ev, "username") or _actor_name(ev)
+        title = say("event_auth_passkey_cloned", username=username) if username else say("event_auth_passkey_cloned_anon")
+        return title, ", ".join(
+            p for p in (username, _d(ev, "credential_id"), _d(ev, "stored_count"), _d(ev, "received_count"),
+                        _d(ev, "ip"), _d(ev, "rp_id")) if p
+        )
+    if kind == "auth.recovery_under_phr":
+        username = _d(ev, "username") or _actor_name(ev)
+        title = (say("event_auth_recovery_under_phr", username=username) if username
+                 else say("event_auth_recovery_under_phr_anon"))
+        return title, ", ".join(
+            p for p in (username, _d(ev, "surface"), _d(ev, "role"), _d(ev, "ip")) if p
+        )
     if kind == "audit.pruned":
         part = _d(ev, "partition")
         title = say("event_audit_pruned", partition=part) if part else say("event_audit_pruned_anon")

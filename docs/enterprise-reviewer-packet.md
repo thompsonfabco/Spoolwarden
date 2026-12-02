@@ -92,7 +92,7 @@ All 11 roles are `NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS 
 
 Server defaults: `max_connections = 60`, `superuser_reserved_connections = 3`, `reserved_connections = 4`.
 
-### 2.2 Schema and 54-table grant matrix
+### 2.2 Schema (v5) and 57-table grant matrix
 
 Codes: **D** = direct DML/SELECT; **A** = via `api.*` (`sw_api`); **M** = via `auth.session_mint` (`sw_mint`); **V** = via `v_*` views (`sw_views`); **F** = via named `ctx.*`/`api.*` function only. `sw_owner` has full ownership; `sw_backup` has `SELECT` on all schemas with `backup != 'none'` (`restore_state` and `ctx` excluded).
 
@@ -106,19 +106,19 @@ Codes: **D** = direct DML/SELECT; **A** = via `api.*` (`sw_api`); **M** = via `a
 | `policy` (`data`) | `config_secret` (1) | `secret` | `sw_helper_w` D | `sw_service_w` F (`api.config_secret_get`, task `directory` only); `sw_helper_r` D |
 | `identity` (`data`) | `app_user` (1) | `owned` (`id`, `enterprise.users`) | `sw_helper_w` D; `sw_service_w` A (`user_upsert_federated`, `user_touch_login`) | `sw_service_r` V (`self`/`manager`/`admin`); `sw_ctx`, `sw_mint`, `sw_api`; `sw_helper_r` D |
 | `identity` (`data`) | `credential_type`, `credential` (2) | `config` / `owned` | `sw_owner` (`credential_type`); `sw_helper_w` D (`credential`) | `sw_service_r` V (`self`/`manager`/`admin` on `credential`); `sw_ctx`; `sw_helper_r` D |
-| `identity` (`data`) | `credential_password`, `credential_totp`, `recovery_code`, `enrol_code` (`schema-only`), `helper_attempt` (`schema-only`) (5) | `secret` | `sw_helper_w` D | `sw_helper_r` D only (zero access for service/web/views) |
+| `identity` (`data`) | `credential_password`, `credential_totp`, `credential_webauthn`, `recovery_code`, `enrol_code` (`schema-only`), `helper_attempt` (`schema-only`) (6) | `secret` | `sw_helper_w` D | `sw_helper_r` D only (zero access for service/web/views) |
 | `identity` (`data`) | `service_account`, `service_account_cidr` (2) | `owned` (`owner_id`, `enterprise.users`) | `sw_helper_w` D | `sw_ctx` (`begin_service_account`); `sw_service_r` V (`manager`/`admin`, no `token_hash`); `sw_helper_r` D |
 | `identity` (`data`) | `service_account_disable` (1) | `config` | `sw_service_w` A (`sa_disable`); `sw_helper_w` D | `sw_ctx`; `sw_service_r` V (`admin`); `sw_helper_r` D |
 | `identity` (`data`) | `service_account_use` (1, monthly partitioned) | `owned` | `sw_service_w` A (`sa_use_note`) | `sw_service_r` V (`manager`/`admin`); `sw_helper_r` D |
 | `auth` (`data`) | `session` (`schema-only`) (1) | `owned` (`user_id`, `enterprise.users`) | M (`auth.session_mint` via `sw_mint`); `sw_service_w` A (`session_touch`, `session_revoke*`); `sw_helper_w` D (delete, step-up cols) | `sw_service_r` V (`self`/`manager`/`admin`, no `token_hash`); `sw_web_r` F (`ctx.begin_user`); `sw_ctx`, `sw_mint`, `sw_api`; `sw_helper_r` D |
-| `auth` (`data`) | `session_seal`, `seal_credential`, `signin_proof`, `code_grant` (4, all `schema-only`) | `secret` | `sw_helper_w` D | `sw_helper_r` D; `sw_ctx` (`session_seal`, `seal_credential`, `code_grant`) |
+| `auth` (`data`) | `session_seal`, `seal_credential`, `signin_proof`, `code_grant`, `challenge` (5, all `schema-only`) | `secret` | `sw_helper_w` D | `sw_helper_r` D; `sw_ctx` (`session_seal`, `seal_credential`, `code_grant`) |
 | `auth` (`data`) | `signin_pending`, `attempt_counter`, `attempt`, `network_marker` (4, all `schema-only`) | `capability` | `sw_service_w` A; `sw_helper_w` D (cleanup / unlock) | `sw_service_w` F (`api.*`); `sw_helper_r` D |
 | `auth` (`data`) | `pkce_code` (`schema-only`) (1) | `capability` | `sw_helper_w` D (local); `sw_service_w` A (`pkce_put_federated`) | `sw_service_w` F (`api.pkce_exchange`, federated only); `sw_helper_r` D |
 | `auth` (`data`) | `session_revocation` (1) | `config` | `sw_service_w` A (`revocation_note`); `sw_helper_w` D | `sw_ctx`; `sw_service_w` F (`api.revoked_at`); `sw_helper_r` D |
 | `federation` (`data`) | `saml_request` (`schema-only`), `saml_assertion_seen`, `oidc_flow` (`schema-only`), `oidc_logout_jti` (4) | `capability` | `sw_service_w` A | `sw_service_w` F (`api.*`); `sw_helper_r` D |
 | `federation` (`data`) | `scim_token` (1) | `secret` | `sw_helper_w` D | `sw_helper_r` D |
 | `audit` (`data`) | `event` (monthly partitioned), `chain_head`, `spool_seen` (3) | `audit` | `sw_service_w` & `sw_helper_w` A (`api.event_append`); `sw_owner` (partition drop) | `sw_service_r` V (`member` non-security, `auditor` all, own actions, task `siem`); `sw_helper_r` D. **`sw_api` has NO `SELECT` on `audit.event`** |
-| `audit` (`data`) | `kind` (77 seeded rows), `chain_start` (2) | `config` | `sw_owner` (migrations) | `sw_service_r` V; `sw_api` D (`kind`); `sw_helper_r` D |
+| `audit` (`data`) | `kind` (80 seeded rows), `chain_start` (2) | `config` | `sw_owner` (migrations) | `sw_service_r` V; `sw_api` D (`kind`); `sw_helper_r` D |
 | `audit` (`data`) | `condition`, `siem_target` (2) | `audit` | `sw_service_w` & `sw_helper_w` A (`event_append` upserts/deletes `condition`); `sw_service_w` A (`siem_target_update`) | `sw_service_r` V; `sw_helper_r` D |
 | `audit` (`data`) | `prune_log` (1) | `audit` | `sw_owner` D | `sw_service_r` V (`v_auditor`); `sw_helper_r` D |
 | `ctx` (`none`) | `key` (1) | `secret` | `sw_owner` D (migrate, rotate) | `sw_ctx` D only (excluded from `sw_backup`) |
@@ -195,7 +195,7 @@ plus explicit policies for `audit.chain_head`, `audit.kind`, `audit.spool_seen` 
 | 5 | **One engine** | `server/tests/test_enterprise_pg_repos.py`, `test_enterprise_pg_concurrency.py`, `test_enterprise_helper_seals.py` | `sw_mint`-only INSERT on `auth.session`, lifetime matrix, 20 parallel mints never exceed `max_sessions_per_user`, local/federated split, federated `aal=1`/`phr=false`/bounded `auth_time`, local PKCE via helper, PKCE records real first-factor `auth_method` |
 | 6 | **Seals** | `server/tests/test_enterprise_helper_seals.py`, `test_enterprise_extensibility.py` | AAL-1 gets session and no seal, browser-only seal at `aal >= 2` (client sessions never sealed), voided by password change or factor removal, passwordless 1-cred passkey seal with schema extension, step-up raises upward only via helper |
 | 7 | **Triggers** | `server/tests/test_enterprise_pg_schema.py`, `test_enterprise_domain_cutover.py`, `test_enterprise_helper_pg.py` | `admin_class` derivation & direct-write refusal, SSO same-role no-op vs real role change/deactivation, all 7 device keys refuse admin-class, `admins_local_only_guard` + 5 Python policy refusals, credentials refused for every non-local source incl. LDAP |
-| 8 | **Event chain** | `server/tests/test_enterprise_pg_events.py`, `test_enterprise_pg_siem.py`, `test_enterprise_store_core.py` | Parallel gapless IDs & verifiable chain, `audit.kind == event_kinds.KINDS` (77 kinds), security timeout rollback vs non-security savepoint -> spool via `api.kind_security`, unknown kind refused, DB vs Python `payload_v2` vectors, condition copy survives partition drop, SIEM target fields round-trip |
+| 8 | **Event chain** | `server/tests/test_enterprise_pg_events.py`, `test_enterprise_pg_siem.py`, `test_enterprise_store_core.py` | Parallel gapless IDs & verifiable chain, `audit.kind == event_kinds.KINDS` (80 kinds), security timeout rollback vs non-security savepoint -> spool via `api.kind_security`, unknown kind refused, DB vs Python `payload_v2` vectors, condition copy survives partition drop, SIEM target fields round-trip |
 | 9 | **Event ID continuity** | `server/tests/test_enterprise_pg_events.py`, `test_enterprise_pg_backup_restore.py`, `android/.../alerts/EventsLoopTest.kt` | Enable file import, disable carry, DB-unreachable carry past `db-high.xml` + `audit.chain_merge`, restore never reuses ID, Android `isNewStore` never triggers across transitions |
 | 10 | **Setup page before sign-in** | `server/tests/test_enterprise_pg_rls.py`, `test_enterprise_surfaces_api_hub.py`, `test_enterprise_helper_pg.py` | `public_policy().active_admin_exists` under both `admins_local_only` settings, service unlock gate matches `setup_code_fallback_effective`, 60 s `code_grant` issued on both explicit setup code and trusted-computer token and rejected in a second request |
 | 11 | **Extensibility** | `server/tests/test_enterprise_extensibility.py` | Applies both schema extension worked examples (`webauthn` + passwordless AAL-2 seal, and `usage.spool_checkout` partitioned table); existing catalogue byte-identical; `usage` dumped, restored, drilled and pruned |
@@ -225,32 +225,32 @@ plus explicit policies for `audit.chain_head`, `audit.kind`, `audit.spool_seen` 
 Passkeys are designed as a pure addition on top of the sign-in framework and PostgreSQL storage manifest. Adding them
 must touch **zero existing tables, constraints, grants, views, RLS policies, or auth core files**.
 
-### 4.1 Schema & manifest addition (`00NN_webauthn.sql`, kind `expand`)
+### 4.1 Schema & manifest addition (`0005_webauthn.sql`, kind `expand`)
 
-- [ ] Insert `('webauthn', ARRAY['first','second'], true, 'identity.credential_webauthn')` into `identity.credential_type`.
-- [ ] Create `identity.credential_webauthn` (`credential_id` PK, `type = 'webauthn'`, `cred_id` `bytea` 16..1023 bytes unique index, `public_key` `bytea` <= 2048 bytes, `sign_count >= 0`, `rp_id`, `aaguid`, `transports`, `uv`, `backup_eligible`, `backup_state`, FK `(credential_id, type)` -> `identity.credential (id, type) ON DELETE CASCADE`).
-- [ ] Create `auth.challenge` (`id_hash` `bytea(32)` PK, `purpose IN ('webauthn_get','webauthn_create','step_up')`, `pending_ref`, `user_id` FK ON DELETE CASCADE, `rp_id`, `uv_required`, `challenge` `bytea(32)`, `created_at`, `expires_at <= created_at + interval '120 seconds'`, indexes on `expires_at` and `user_id`).
-- [ ] Add both tables to `store/manifest.xml` with template `secret` (writer `helper_w`; readers `helper_r` and backup; `auth.challenge` marked `backup="schema-only"`).
-- [ ] Verify `auth.session_seal` (`factor_count BETWEEN 1 AND 8`, `aal >= 2`) and `ctx.begin_user`'s single-credential phishing-resistant seal rule work unchanged for passwordless UV passkeys.
+- [x] Insert `('webauthn', ARRAY['first','second'], true, 'identity.credential_webauthn')` into `identity.credential_type`.
+- [x] Create `identity.credential_webauthn` (`credential_id` PK, `type = 'webauthn'`, `cred_id` `bytea` 16..1023 bytes unique index, `public_key` `bytea` <= 2048 bytes, `sign_count >= 0`, `rp_id`, `aaguid`, `transports`, `uv`, `backup_eligible`, `backup_state`, FK `(credential_id, type)` -> `identity.credential (id, type) ON DELETE CASCADE`).
+- [x] Create `auth.challenge` (`id_hash` `bytea(32)` PK, `purpose IN ('webauthn_get','webauthn_create','step_up')`, `pending_ref`, `user_id` FK ON DELETE CASCADE, `rp_id`, `uv_required`, `challenge` `bytea(32)`, `created_at`, `expires_at <= created_at + interval '120 seconds'`, indexes on `expires_at` and `user_id`).
+- [x] Add both tables to `store/manifest.xml` with template `secret` (writer `helper_w`; readers `helper_r` and backup; `auth.challenge` marked `backup="schema-only"`).
+- [x] Verify `auth.session_seal` (`factor_count BETWEEN 1 AND 8`, `aal >= 2`) and `ctx.begin_user`'s single-credential phishing-resistant seal rule work unchanged for passwordless UV passkeys.
 
 ### 4.2 Provider & helper implementation
 
-- [ ] Hash-pin `python-fido2` (BSD-2, depends only on pinned `cryptography`) in `server/filament_kit/enterprise-requirements.txt` and import it lazily inside `enterprise/auth/providers/webauthn.py`.
-- [ ] Register `WebAuthnProvider` in `enterprise/auth/providers/__init__.py` implementing `AuthenticatorProvider` (`kind = Kind.POSSESSION`, `roles = frozenset({"first", "second"})`, `phishing_resistant = True`, `verifier = "helper"`, `credential_type = "webauthn"`).
-- [ ] Generate and store 32-byte challenges strictly inside the root helper (`auth.challenge`, 120 s max TTL, single-use `DELETE ... RETURNING` on first verify attempt).
-- [ ] Verify `clientDataJSON` (`type`, `challenge`, exact policy origin allow-list, `crossOrigin = false`), `authenticatorData` (`rpIdHash = SHA-256(policy rp_id)`, `UP`, `UV` when required), COSE signature against stored `public_key`, and per-user random `identity.app_user.webauthn_handle` for discoverable sign-ins.
-- [ ] Never trust public keys, origin, `rp_id`, verified flags, or arbitrary user IDs supplied by the Hub service to the helper.
-- [ ] Enforce signature-counter regression detection: accept `(0, 0)` for synced passkeys; refuse non-increasing nonzero counters and emit a high-severity possible-cloned-authenticator audit event.
-- [ ] Honour policy knobs: `rp_id` (never derived from `Host` header), explicit allowed origins, user verification (`preferred`/`required`), authenticator attachment, per-role `backup_eligible` (device-bound only) control, attestation (`none` default), and `require_phishing_resistant_admins`.
-- [ ] Add `ent_passkey_*` UI strings to `strings/{en,de,ru}.json` and rebuild generated token outputs.
+- [x] Hash-pin `python-fido2` (BSD-2, depends only on pinned `cryptography`) in `server/filament_kit/enterprise-requirements.txt` and import it lazily inside `enterprise/auth/providers/webauthn.py`.
+- [x] Register `WebAuthnProvider` in `enterprise/auth/providers/__init__.py` implementing `AuthenticatorProvider` (`kind = Kind.POSSESSION`, `roles = frozenset({"first", "second"})`, `phishing_resistant = True`, `verifier = "helper"`, `credential_type = "webauthn"`).
+- [x] Generate and store 32-byte challenges strictly inside the root helper (`auth.challenge`, 120 s max TTL, single-use `DELETE ... RETURNING` on first verify attempt).
+- [x] Verify `clientDataJSON` (`type`, `challenge`, exact policy origin allow-list, `crossOrigin = false`), `authenticatorData` (`rpIdHash = SHA-256(policy rp_id)`, `UP`, `UV` when required), COSE signature against stored `public_key`, and per-user random `identity.app_user.webauthn_handle` for discoverable sign-ins.
+- [x] Never trust public keys, origin, `rp_id`, verified flags, or arbitrary user IDs supplied by the Hub service to the helper.
+- [x] Enforce signature-counter regression detection: accept `(0, 0)` for synced passkeys; refuse non-increasing nonzero counters and emit a high-severity possible-cloned-authenticator audit event.
+- [x] Honour policy knobs: `rp_id` (never derived from `Host` header), explicit allowed origins, user verification (`preferred`/`required`), authenticator attachment, per-role `backup_eligible` (device-bound only) control, attestation (`none` default), and `require_phishing_resistant_admins`.
+- [x] Add `ent_passkey_*` UI strings to `strings/{en,de,ru}.json` and rebuild generated token outputs.
 
 ### 4.3 Security & client-surface checklist
 
-- [ ] **Enrolment guard:** first second-factor registration requires an administrator enrolment code; adding another passkey requires same-request step-up with an existing second factor. Removing the last second factor while required by policy returns `409 last_factor_required`.
-- [ ] **No downgrade trap:** presence of any active `webauthn` credential triggers `NEED` after password sign-in; `require_phishing_resistant_admins` rejects TOTP for admin accounts.
-- [ ] **No user enumeration:** `allowCredentials` populated only after password verification; empty list for passwordless; constant shape/timing for unknown users.
-- [ ] **Recovery safety:** recovery-code sign-in under phishing-resistant policy produces a restricted session (`enrol_phr`) and a high-severity audit event.
-- [ ] **Non-local refusal:** `webauthn` enrolment and credential writes refused for `ldap`, `saml`, `oidc`, and `scim` accounts (enforced by `applicable()`, `credential_local_only`, and `webauthn_handle` CHECK).
-- [ ] **Origin & certificate constraints:** refuse IP addresses and warn on untrusted/self-signed certificates; protect `rp_id` changes while passkeys exist unless explicitly retiring existing passkeys.
-- [ ] **Client surfaces:** Hub setup page and phone web app run WebAuthn natively; Android uses Chrome Custom Tab (`/auth/client-login`, noting native Credential Manager requires a public RP ID with Digital Asset Links); desktop sync uses system browser + loopback PKCE; remote web unit keeps TOTP relay (gap documented); CLI provides `passkey list/remove` and break-glass management.
-- [ ] **Conformance & extensibility tests:** pass `test_enterprise_conformance.py`, `test_enterprise_extensibility.py` (catalogue byte-identical outside new objects), and all WebAuthn threat tests (wrong origin, iframe, challenge replay, counter regression, non-local refusal, helper-only sealing).
+- [x] **Enrolment guard:** first second-factor registration requires an administrator enrolment code; adding another passkey requires same-request step-up with an existing second factor. Removing the last second factor while required by policy returns `409 last_factor_required`.
+- [x] **No downgrade trap:** presence of any active `webauthn` credential triggers `NEED` after password sign-in; `require_phishing_resistant_admins` rejects TOTP for admin accounts.
+- [x] **No user enumeration:** `allowCredentials` populated only after password verification; empty list for passwordless; constant shape/timing for unknown users.
+- [x] **Recovery safety:** recovery-code sign-in under phishing-resistant policy produces a restricted session (`enrol_phr`) and a high-severity audit event.
+- [x] **Non-local refusal:** `webauthn` enrolment and credential writes refused for `ldap`, `saml`, `oidc`, and `scim` accounts (enforced by `applicable()`, `credential_local_only`, and `webauthn_handle` CHECK).
+- [x] **Origin & certificate constraints:** refuse IP addresses and warn on untrusted/self-signed certificates; protect `rp_id` changes while passkeys exist unless explicitly retiring existing passkeys.
+- [x] **Client surfaces:** Hub setup page and phone web app run WebAuthn natively; Android uses Chrome Custom Tab (`/auth/client-login`, noting native Credential Manager requires a public RP ID with Digital Asset Links); desktop sync uses system browser + loopback PKCE; remote web unit keeps TOTP relay (gap documented); CLI provides `passkey list/remove` and break-glass management.
+- [x] **Conformance & extensibility tests:** pass `test_enterprise_conformance.py`, `test_enterprise_extensibility.py` (catalogue byte-identical outside new objects), and all WebAuthn threat tests (wrong origin, iframe, challenge replay, counter regression, non-local refusal, helper-only sealing).

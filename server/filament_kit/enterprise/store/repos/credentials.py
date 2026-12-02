@@ -1,11 +1,13 @@
-"""PostgreSQL repository for identity credentials, TOTP, recovery codes, enrolment codes & helper attempts."""
+"""PostgreSQL repository for identity credentials, TOTP, WebAuthn, recovery codes, enrolment codes & helper attempts."""
 from __future__ import annotations
 
+import secrets
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Callable, Literal
 
 from ...auth.types import CredentialMeta
-from . import _pg_sql, _resolve_read_rel, _with_id_retry
+from ..types import AuthChallengeRecord, WebAuthnCredentialRecord
+from . import _as_bytes, _pg_sql, _require_hash32, _resolve_read_rel, _with_id_retry
 
 if TYPE_CHECKING:
     from ..tx import Tx
@@ -305,6 +307,32 @@ def get_pending_totp(
     return str(row[0]), str(row[1])
 
 
+def _insert_recovery_codes(tx: Tx, user_id: str, code_hashes: list[str]) -> str:
+    """Insert a new active recovery_codes credential and its numbered code rows. Handle: HW."""
+    def _insert_recovery_cred() -> str:
+        tx.cur.execute(
+            "INSERT INTO identity.credential (user_id, type, state) "
+            "VALUES (%s, 'recovery_codes', 'active') RETURNING id",
+            (user_id,),
+        )
+        row = tx.cur.fetchone()
+        return str(row[0])
+
+    recovery_cred_id = _with_id_retry(
+        tx,
+        _insert_recovery_cred,
+        pk_constraints=("credential_pkey", "credential_id_pk"),
+    )
+
+    for idx, code_hash in enumerate(code_hashes, start=1):
+        tx.cur.execute(
+            "INSERT INTO identity.recovery_code (credential_id, n, code_hash) "
+            "VALUES (%s, %s, %s)",
+            (recovery_cred_id, idx, code_hash),
+        )
+    return recovery_cred_id
+
+
 def confirm_pending_totp(
     tx: Tx,
     user_id: str,
@@ -344,28 +372,7 @@ def confirm_pending_totp(
         (last_step, credential_id),
     )
 
-    def _insert_recovery_cred() -> str:
-        tx.cur.execute(
-            "INSERT INTO identity.credential (user_id, type, state) "
-            "VALUES (%s, 'recovery_codes', 'active') RETURNING id",
-            (user_id,),
-        )
-        row = tx.cur.fetchone()
-        return str(row[0])
-
-    recovery_cred_id = _with_id_retry(
-        tx,
-        _insert_recovery_cred,
-        pk_constraints=("credential_pkey", "credential_id_pk"),
-    )
-
-    for idx, code_hash in enumerate(recovery_hashes, start=1):
-        tx.cur.execute(
-            "INSERT INTO identity.recovery_code (credential_id, n, code_hash) "
-            "VALUES (%s, %s, %s)",
-            (recovery_cred_id, idx, code_hash),
-        )
-
+    recovery_cred_id = _insert_recovery_codes(tx, user_id, recovery_hashes)
     return totp_meta, recovery_cred_id
 
 
@@ -410,13 +417,18 @@ def revoke_credential(tx: Tx, user_id: str, credential_id: str) -> bool:
 
 
 def clear_second_factors(tx: Tx, user_id: str) -> int:
-    """Delete all active and pending non-password credentials for user_id. Handle: HW."""
+    """Delete all active/pending second-factor credentials (including recovery codes) and pending challenges. Handle: HW."""
     tx.cur.execute(
-        "DELETE FROM identity.credential "
-        "WHERE user_id = %s AND type <> 'password' AND state IN ('active', 'pending')",
+        "DELETE FROM identity.credential c "
+        "USING identity.credential_type ct "
+        "WHERE c.user_id = %s AND ct.id = c.type "
+        "AND ('second' = ANY(ct.roles) OR c.type = 'recovery_codes') "
+        "AND c.state IN ('active', 'pending')",
         (user_id,),
     )
-    return int(tx.cur.rowcount)
+    deleted = int(tx.cur.rowcount)
+    tx.cur.execute("DELETE FROM auth.challenge WHERE user_id = %s", (user_id,))
+    return deleted
 
 
 def issue_enrol_code(
@@ -519,3 +531,297 @@ def helper_attempt_clear(tx: Tx, user_id: str) -> int:
     the helper writes `identity.helper_attempt`. Handle: HW."""
     tx.cur.execute("DELETE FROM identity.helper_attempt WHERE user_id = %s", (user_id,))
     return int(tx.cur.rowcount)
+
+
+def _row_to_webauthn(row: tuple[Any, ...]) -> WebAuthnCredentialRecord:
+    return WebAuthnCredentialRecord(
+        credential_id=str(row[0]),
+        user_id=str(row[1]),
+        name=str(row[2] or ""),
+        state=str(row[3]),
+        cred_id=_as_bytes(row[4]),
+        public_key=_as_bytes(row[5]),
+        sign_count=int(row[6]),
+        rp_id=str(row[7]),
+        aaguid=_as_bytes(row[8]) if row[8] is not None else None,
+        transports=tuple(str(t) for t in (row[9] or ())),
+        uv=bool(row[10]),
+        backup_eligible=bool(row[11]),
+        backup_state=bool(row[12]),
+        created_at=row[13],
+        last_used_at=row[14],
+    )
+
+
+def _row_to_challenge(row: tuple[Any, ...]) -> AuthChallengeRecord:
+    return AuthChallengeRecord(
+        id_hash=_as_bytes(row[0]),
+        purpose=str(row[1]),
+        pending_ref=_as_bytes(row[2]) if row[2] is not None else None,
+        user_id=str(row[3]) if row[3] is not None else None,
+        rp_id=str(row[4]),
+        uv_required=bool(row[5]),
+        challenge=_as_bytes(row[6]),
+        created_at=row[7],
+        expires_at=row[8],
+    )
+
+
+def ensure_webauthn_handle(tx: Tx, user_id: str) -> bytes:
+    """Ensure and return the 64-byte WebAuthn user handle for a local account. Handle: HW."""
+    tx.cur.execute(
+        "UPDATE identity.app_user "
+        "SET webauthn_handle = COALESCE(webauthn_handle, %s) "
+        "WHERE id = %s AND source = 'local' "
+        "RETURNING webauthn_handle",
+        (secrets.token_bytes(64), user_id),
+    )
+    row = tx.cur.fetchone()
+    if row is None or row[0] is None:
+        raise ValueError("webauthn_handle is only supported for local accounts")
+    return _as_bytes(row[0])
+
+
+def get_webauthn_handle(tx: Tx, user_id: str) -> bytes | None:
+    """Return the 64-byte WebAuthn user handle for a local account, or None. Handle: HR."""
+    tx.cur.execute(
+        "SELECT webauthn_handle FROM identity.app_user WHERE id = %s AND source = 'local'",
+        (user_id,),
+    )
+    row = tx.cur.fetchone()
+    if row is None or row[0] is None:
+        return None
+    return _as_bytes(row[0])
+
+
+def list_webauthn_credentials(
+    tx: Tx,
+    user_id: str,
+    *,
+    rp_id: str | None = None,
+    active_only: bool = True,
+) -> list[WebAuthnCredentialRecord]:
+    """List WebAuthn credentials for user_id, optionally filtered by rp_id and active state. Handle: HR."""
+    tx.cur.execute(
+        "SELECT c.id, c.user_id, c.name, c.state, "
+        "w.cred_id, w.public_key, w.sign_count, w.rp_id, "
+        "w.aaguid, w.transports, w.uv, w.backup_eligible, w.backup_state, "
+        "c.created_at, c.last_used_at "
+        "FROM identity.credential c "
+        "JOIN identity.credential_webauthn w ON w.credential_id = c.id "
+        "WHERE c.user_id = %s AND c.type = 'webauthn' "
+        "AND (%s::text IS NULL OR w.rp_id = %s) "
+        "AND (NOT %s::boolean OR c.state = 'active') "
+        "ORDER BY c.created_at ASC, c.id ASC",
+        (user_id, rp_id, rp_id, bool(active_only)),
+    )
+    return [_row_to_webauthn(r) for r in tx.cur.fetchall()]
+
+
+def get_webauthn_by_cred_id_for_update(
+    tx: Tx,
+    rp_id: str,
+    cred_id: bytes,
+) -> WebAuthnCredentialRecord | None:
+    """Lock and return an active WebAuthn credential by (rp_id, cred_id). Handle: HW."""
+    tx.cur.execute(
+        "SELECT c.id, c.user_id, c.name, c.state, "
+        "w.cred_id, w.public_key, w.sign_count, w.rp_id, "
+        "w.aaguid, w.transports, w.uv, w.backup_eligible, w.backup_state, "
+        "c.created_at, c.last_used_at "
+        "FROM identity.credential c "
+        "JOIN identity.credential_webauthn w ON w.credential_id = c.id "
+        "WHERE c.state = 'active' AND w.rp_id = %s AND w.cred_id = %s "
+        "FOR UPDATE OF w",
+        (rp_id, bytes(cred_id)),
+    )
+    row = tx.cur.fetchone()
+    return _row_to_webauthn(row) if row is not None else None
+
+
+def create_webauthn_credential(
+    tx: Tx,
+    user_id: str,
+    *,
+    name: str,
+    cred_id: bytes,
+    public_key: bytes,
+    sign_count: int,
+    rp_id: str,
+    aaguid: bytes | None,
+    transports: tuple[str, ...],
+    uv: bool,
+    backup_eligible: bool,
+    backup_state: bool,
+) -> CredentialMeta:
+    """Create an active WebAuthn credential and its webauthn secret row. Handle: HW."""
+    def _insert_cred() -> CredentialMeta:
+        tx.cur.execute(
+            "INSERT INTO identity.credential (user_id, type, state, name) "
+            "VALUES (%s, 'webauthn', 'active', %s) "
+            "RETURNING id, user_id, type, state, name, created_at, changed_at, last_used_at, expires_at",
+            (user_id, name),
+        )
+        return _row_to_meta(tx.cur.fetchone())
+
+    meta = _with_id_retry(
+        tx,
+        _insert_cred,
+        pk_constraints=("credential_pkey", "credential_id_pk"),
+    )
+    tx.cur.execute(
+        "INSERT INTO identity.credential_webauthn ("
+        "credential_id, cred_id, public_key, sign_count, rp_id, "
+        "aaguid, transports, uv, backup_eligible, backup_state"
+        ") VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+        (
+            meta.id,
+            bytes(cred_id),
+            bytes(public_key),
+            int(sign_count),
+            rp_id,
+            bytes(aaguid) if aaguid is not None else None,
+            list(transports),
+            bool(uv),
+            bool(backup_eligible),
+            bool(backup_state),
+        ),
+    )
+    return meta
+
+
+def update_webauthn_usage(
+    tx: Tx,
+    credential_id: str,
+    *,
+    sign_count: int,
+    backup_state: bool,
+) -> None:
+    """Advance WebAuthn sign_count and backup_state and touch last_used_at. Handle: HW."""
+    tx.cur.execute(
+        "UPDATE identity.credential_webauthn "
+        "SET sign_count = %s, backup_state = %s "
+        "WHERE credential_id = %s",
+        (int(sign_count), bool(backup_state), credential_id),
+    )
+    tx.cur.execute(
+        "UPDATE identity.credential SET last_used_at = now() WHERE id = %s",
+        (credential_id,),
+    )
+
+
+def count_webauthn_credentials(
+    tx: Tx,
+    *,
+    rp_id: str | None = None,
+    exclude_rp_id: str | None = None,
+) -> int:
+    """Count active WebAuthn credentials, optionally filtered by or excluding an rp_id. Handle: HR."""
+    tx.cur.execute(
+        "SELECT count(*)::integer "
+        "FROM identity.credential c "
+        "JOIN identity.credential_webauthn w ON w.credential_id = c.id "
+        "WHERE c.type = 'webauthn' AND c.state = 'active' "
+        "AND (%s::text IS NULL OR w.rp_id = %s) "
+        "AND (%s::text IS NULL OR w.rp_id <> %s)",
+        (rp_id, rp_id, exclude_rp_id, exclude_rp_id),
+    )
+    row = tx.cur.fetchone()
+    return int(row[0]) if row else 0
+
+
+def retire_webauthn_for_other_rp_ids(tx: Tx, new_rp_id: str) -> list[tuple[str, str]]:
+    """Delete WebAuthn credentials bound to RP IDs other than new_rp_id, returning (credential_id, user_id). Handle: HW."""
+    tx.cur.execute(
+        "DELETE FROM identity.credential "
+        "WHERE type = 'webauthn' AND id IN ("
+        "  SELECT credential_id FROM identity.credential_webauthn WHERE (%s = '' OR rp_id <> %s)"
+        ") "
+        "RETURNING id, user_id",
+        (new_rp_id, new_rp_id),
+    )
+    return [(str(r[0]), str(r[1])) for r in tx.cur.fetchall()]
+
+
+def has_recovery_codes(tx: Tx, user_id: str) -> bool:
+    """Return True if user_id has at least one unused active recovery code. Handle: HR."""
+    tx.cur.execute(
+        "SELECT EXISTS ("
+        "  SELECT 1 FROM identity.credential c "
+        "  JOIN identity.recovery_code rc ON rc.credential_id = c.id "
+        "  WHERE c.user_id = %s AND c.type = 'recovery_codes' "
+        "    AND c.state = 'active' AND rc.used_at IS NULL"
+        ")",
+        (user_id,),
+    )
+    row = tx.cur.fetchone()
+    return bool(row and row[0])
+
+
+def ensure_recovery_codes_if_missing(
+    tx: Tx,
+    user_id: str,
+    code_hashes: list[str],
+) -> bool:
+    """Insert recovery codes for user_id only if none are currently unused; return True if created. Handle: HW."""
+    if has_recovery_codes(tx, user_id):
+        return False
+    tx.cur.execute(
+        "DELETE FROM identity.credential "
+        "WHERE user_id = %s AND type = 'recovery_codes' AND state = 'active'",
+        (user_id,),
+    )
+    _insert_recovery_codes(tx, user_id, code_hashes)
+    return True
+
+
+def challenge_put(
+    tx: Tx,
+    id_hash: bytes,
+    *,
+    purpose: str,
+    pending_ref: bytes | None,
+    user_id: str | None,
+    rp_id: str,
+    uv_required: bool,
+    challenge: bytes,
+    ttl_s: int = 120,
+) -> AuthChallengeRecord:
+    """Prune up to 500 expired challenges and store a single-use challenge (max 120s TTL). Handle: HW."""
+    h = _require_hash32(id_hash, "id_hash")
+    ch = _require_hash32(challenge, "challenge")
+    pref = _require_hash32(pending_ref, "pending_ref") if pending_ref is not None else None
+    bounded_ttl = max(1, min(120, int(ttl_s)))
+
+    tx.cur.execute(
+        "DELETE FROM auth.challenge "
+        "WHERE id_hash IN ("
+        "  SELECT id_hash FROM auth.challenge WHERE expires_at <= now() LIMIT 500"
+        ")"
+    )
+    tx.cur.execute(
+        "INSERT INTO auth.challenge ("
+        "  id_hash, purpose, pending_ref, user_id, rp_id, uv_required, challenge, created_at, expires_at"
+        ") VALUES (%s, %s, %s, %s, %s, %s, %s, now(), now() + make_interval(secs => %s)) "
+        "RETURNING id_hash, purpose, pending_ref, user_id, rp_id, uv_required, challenge, created_at, expires_at",
+        (h, purpose, pref, user_id, rp_id, bool(uv_required), ch, bounded_ttl),
+    )
+    return _row_to_challenge(tx.cur.fetchone())
+
+
+def challenge_take(
+    tx: Tx,
+    id_hash: bytes,
+    *,
+    purpose: str,
+) -> AuthChallengeRecord | None:
+    """Atomically consume and return an unexpired challenge for purpose, or None. Handle: HW."""
+    h = _require_hash32(id_hash, "id_hash")
+    tx.cur.execute(
+        "DELETE FROM auth.challenge "
+        "WHERE id_hash = %s AND purpose = %s AND expires_at > statement_timestamp() "
+        "RETURNING id_hash, purpose, pending_ref, user_id, rp_id, uv_required, challenge, created_at, expires_at",
+        (h, purpose),
+    )
+    row = tx.cur.fetchone()
+    return _row_to_challenge(row) if row is not None else None

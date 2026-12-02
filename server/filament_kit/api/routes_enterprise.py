@@ -89,6 +89,7 @@ def _serialize_provider(prov, *, enrolled: bool | None = None) -> dict:
             "prompt_key": ui.prompt_key,
             "input_kind": ui.input_kind,
             "fields": list(ui.fields),
+            "challenge_first": bool(getattr(ui, "challenge_first", False)),
         },
     }
     if enrolled is not None:
@@ -708,6 +709,7 @@ async def auth_factor_enrol_confirm(request: Request):
         k: v for k, v in body.items() if k != "provider"
     }
     proof = _sanitize_proof(raw_proof)
+    proof.pop("recovery_codes", None)
     proof["enterprise_session"] = getattr(request.state, "token", "") or ""
     proof["session_id"] = principal.session_id or ""
 
@@ -723,7 +725,11 @@ async def auth_factor_enrol_confirm(request: Request):
         cred = await run_in_threadpool(_run)
     except Exception as exc:  # noqa: BLE001
         return _map_factor_exception(exc)
-    return JSONResponse({"ok": True, "credential": _serialize_credential(cred)}, headers={"Cache-Control": "no-store"})
+    resp = {"ok": True, "credential": _serialize_credential(cred)}
+    codes = proof.get("recovery_codes") or getattr(cred, "recovery_codes", None)
+    if codes:
+        resp["recovery_codes"] = list(codes)
+    return JSONResponse(resp, headers={"Cache-Control": "no-store"})
 
 
 async def auth_factor_revoke(request: Request):
