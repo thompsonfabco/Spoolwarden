@@ -35,6 +35,10 @@
 # Everything runs inside fk_main, called on the last line, so a download cut short runs nothing.
 set -euo pipefail
 
+# ---- Configuration ----
+FK_GET_TMP_TEMPLATE="/tmp/filament-kit-get.XXXXXX"
+FK_MIN_UBUNTU_MAJOR=24
+
 fk_die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 fk_usage() {
     echo "usage: curl -fsSL <get.sh url> | sudo bash -s -- [--version X.Y.Z] [--mode M] [--modules a,b]" >&2
@@ -112,7 +116,7 @@ fk_outer_tty() {
 # (updates.printers_idle). Every printer's mapping.lock is held (exclusive, not waiting) until this script ends,
 # so neither can start while install.sh stops and replaces the services. A fresh install has no printers yet.
 fk_hold_printers() {
-    local state=${FK_STATE:-/var/lib/filament-kit} lock fd name
+    local state="${FK_STATE:-/var/lib/filament-kit}" lock fd name
     [ -d "$state/printers" ] || return 0
     command -v flock >/dev/null 2>&1 || return 0
     for lock in "$state"/printers/*/mapping.lock; do
@@ -152,7 +156,7 @@ fk_main() {
     # shellcheck disable=SC1091
     . /etc/os-release
     local major=${VERSION_ID%%.*}
-    if [ "${ID:-}" != ubuntu ] || ! [ "$major" -ge 24 ] 2>/dev/null; then
+    if [ "${ID:-}" != ubuntu ] || ! [ "$major" -ge "$FK_MIN_UBUNTU_MAJOR" ] 2>/dev/null; then
         fk_die "Ubuntu 24.04 or newer is required (found ${PRETTY_NAME:-unknown})"
     fi
     command -v python3 >/dev/null 2>&1 || fk_die "python3 is missing: sudo apt-get install python3"
@@ -161,7 +165,7 @@ fk_main() {
     fi
 
     local tmp
-    tmp=$(mktemp -d /tmp/filament-kit-get.XXXXXX)
+    tmp=$(mktemp -d "$FK_GET_TMP_TEMPLATE")
     # shellcheck disable=SC2064  # expand $tmp now
     trap "rm -rf '$tmp'" EXIT
     chmod 700 "$tmp"

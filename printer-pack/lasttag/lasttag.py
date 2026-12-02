@@ -26,7 +26,13 @@ ALLOW_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "allow")
 with open(ALLOW_FILE, encoding="utf-8") as _f:
     ALLOW = {line.strip() for line in _f if line.strip() and not line.startswith("#")} | {"127.0.0.1"}
 CLIENT = IPCClient(os.path.join(NFC, "nfc2klipper.sock"))
-PORT = int(os.environ.get("LASTTAG_PORT") or "5002")
+DEFAULT_PORT = 5002
+PORT = int(os.environ.get("LASTTAG_PORT") or str(DEFAULT_PORT))
+CERT_VALIDITY_DAYS = 3650
+HOSTNAME_TIMEOUT_S = 5
+OPENSSL_TIMEOUT_S = 60
+REQUEST_TIMEOUT_S = 10
+SERVER_VERSION = "lasttag"
 
 
 def tls_dir():
@@ -36,7 +42,7 @@ def tls_dir():
 
 def local_addresses():
     try:
-        return subprocess.run(["hostname", "-I"], capture_output=True, text=True, timeout=5).stdout.split()
+        return subprocess.run(["hostname", "-I"], capture_output=True, text=True, timeout=HOSTNAME_TIMEOUT_S).stdout.split()
     except (OSError, subprocess.SubprocessError):
         return []
 
@@ -52,9 +58,9 @@ def make_cert(dest):
     old = os.umask(0o077)
     try:
         subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
-                        "-nodes", "-days", "3650", "-subj", f"/CN={host}", "-addext",
+                        "-nodes", "-days", str(CERT_VALIDITY_DAYS), "-subj", f"/CN={host}", "-addext",
                         "subjectAltName=" + ",".join(names), "-keyout", key + ".new", "-out", cert + ".new"],
-                       check=True, capture_output=True, timeout=60)
+                       check=True, capture_output=True, timeout=OPENSSL_TIMEOUT_S)
         os.chmod(key + ".new", 0o600)
         os.chmod(cert + ".new", 0o644)
         os.replace(key + ".new", key)
@@ -105,9 +111,9 @@ class Server(ThreadingHTTPServer):
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "lasttag"
+    server_version = SERVER_VERSION
     sys_version = ""
-    timeout = 10
+    timeout = REQUEST_TIMEOUT_S
 
     def _send(self, code, body):
         data = json.dumps(body).encode()

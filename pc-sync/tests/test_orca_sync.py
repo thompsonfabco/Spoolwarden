@@ -8,7 +8,7 @@ import pytest
 import orca_fixture
 import studio_fixture
 from fksync import statexml
-from fksync import client, installer, store, sync, treehash
+from fksync import client, installer, store, sync, sync_io, treehash
 from test_sync import INFO, PRESET, STAMP, T0, FakeClient
 
 N = "Acme PLA @SV08 MAX 0.4"
@@ -120,7 +120,7 @@ def test_old_server_without_orca_keys_gets_no_orca_upload(env):
     assert _run(c, folders, orca, dirs) == "uploaded"
     assert _uploads(c) == ["live"]                 # an old server would store target=orca as the Bambu live folder
     assert "does not take Orca Slicer presets" in _log(dirs)
-    assert sync.load_state(dirs)["orca"]["note"].startswith("the server does not take Orca Slicer presets")
+    assert sync_io.load_state(dirs)["orca"]["note"].startswith("the server does not take Orca Slicer presets")
     _run(c, folders, orca, dirs, now=T0 + 60)
     assert _log(dirs).count("does not take Orca Slicer presets") == 1   # noted once, not every run
 
@@ -138,7 +138,7 @@ def test_orca_upload_refused_skips_orca_quietly(env, status):
     _run(c, folders, orca, dirs, now=T0 + 60)
     assert "orca_live" not in _uploads(c)                     # not retried for a while
     if status == 404:
-        assert "Orca" in sync.load_state(dirs)["orca"]["note"]
+        assert "Orca" in sync_io.load_state(dirs)["orca"]["note"]
 
 
 def test_orca_running_does_nothing(env):
@@ -168,7 +168,7 @@ def test_server_without_orca_target_skips_orca_entirely(env, monkeypatch, target
     assert _run(c, folders, orca, dirs, orca_running=lambda: True) == "uploaded"
     assert _uploads(c) == ["live"]
     assert packed == [folders.user_filament]
-    assert "makes no Orca Slicer presets" in sync.load_state(dirs)["orca"]["note"]
+    assert "makes no Orca Slicer presets" in sync_io.load_state(dirs)["orca"]["note"]
     _run(c, folders, orca, dirs, now=T0 + 60, orca_running=lambda: True)
     assert _log(dirs).count("makes no Orca Slicer presets") == 1
 
@@ -254,13 +254,13 @@ def test_interrupted_install_not_resumed_after_orca_edit(env):
                    _zip(live_hash=live, orca_live_hash=olive))
     with pytest.raises(OSError):
         _run(c, folders, orca, dirs, install=crashing_install)
-    assert statexml.exists(sync.marker_path(dirs))
+    assert statexml.exists(sync_io.marker_path(dirs))
     data = json.loads((orca.user_filament / f"{N}.json").read_text())
     data["filament_flow_ratio"] = ["0.9"]                       # edited in Orca after the crash
     (orca.user_filament / f"{N}.json").write_text(json.dumps(data))
     c.calls.clear()
     _run(c, folders, orca, dirs, now=T0 + 60)
-    assert not statexml.exists(sync.marker_path(dirs))
+    assert not statexml.exists(sync_io.marker_path(dirs))
     assert "edited in Orca Slicer since" in _log(dirs)
 
 
@@ -287,7 +287,7 @@ def test_orca_live_upload_names_the_partial_build(env):
     st = _state(folders, orca)
     st.update(live_hash=None, orca_live_hash=None)
     c = OrcaClient(st)
-    sync._save_state(dirs, {"partial": {"stamp": STAMP, "at": T0}})
+    sync_io.save_state(dirs, {"partial": {"stamp": STAMP, "at": T0}})
     _run(c, folders, orca, dirs)
     assert ("upload", "orca_live", None, STAMP) in c.calls
     assert ("upload", "live", folders.user_id, STAMP) in c.calls
@@ -334,9 +334,9 @@ def test_orca_pack_failure_skips_the_orca_install_and_backs_off(env, monkeypatch
     assert json.loads((orca.user_filament / f"{N}.json").read_text())["nozzle_temperature"] == ["215"]
     assert "Orca presets not installed this run" in _log(dirs)
     assert "orca_live" not in _uploads(c) and tries
-    st2 = sync.load_state(dirs)
+    st2 = sync_io.load_state(dirs)
     st2["orca_live_owed"] = True
-    sync._save_state(dirs, st2)
+    sync_io.save_state(dirs, st2)
     tries.clear()
     c.calls.clear()
     _run(c, folders, orca, dirs, now=T0 + 60)
@@ -362,9 +362,9 @@ def test_orca_upload_refused_backs_off_and_bambu_studio_still_installs(env):
         "nozzle_temperature"] == ["220"]
     assert json.loads((orca.user_filament / f"{N}.json").read_text())["nozzle_temperature"] == ["215"]
     assert "Orca presets not installed this run" in _log(dirs)
-    st2 = sync.load_state(dirs)
+    st2 = sync_io.load_state(dirs)
     st2["orca_live_owed"] = True
-    sync._save_state(dirs, st2)
+    sync_io.save_state(dirs, st2)
     c.st.update(installed={"stamp": STAMP})
     c.calls.clear()
     assert _run(c, folders, orca, dirs, now=T0 + 60) in ("up_to_date", "uploaded")
@@ -406,7 +406,7 @@ def test_resumed_install_reports_the_trees_it_was_started_with(env):
                    _zip(live_hash=live, orca_live_hash="older"))
     with pytest.raises(OSError):
         _run(c, folders, orca, dirs, install=crashing_install)
-    assert statexml.read(sync.marker_path(dirs))["orca"] is False
+    assert statexml.read(sync_io.marker_path(dirs))["orca"] is False
     assert _run(c, folders, orca, dirs, now=T0 + 60) == "installed"
     assert c.trees == [["base"]]
     assert json.loads((orca.user_filament / f"{N}.json").read_text())["nozzle_temperature"] == ["215"]
@@ -426,10 +426,10 @@ def test_owed_report_keeps_its_trees(env):
     c.installed = failing
     with pytest.raises(client.ApiError):
         _run(c, folders, orca, dirs)
-    assert sync.load_state(dirs)["report_trees"] == ["base", "orca"]
+    assert sync_io.load_state(dirs)["report_trees"] == ["base", "orca"]
     c.installed = real
     _run(c, folders, orca, dirs, now=T0 + 60)
-    assert c.trees[0] == ["base", "orca"] and "report_trees" not in sync.load_state(dirs)
+    assert c.trees[0] == ["base", "orca"] and "report_trees" not in sync_io.load_state(dirs)
 
 
 # ---------- B-I1: an Orca upload that was refused recovers: the installed build's Orca presets catch up ----------

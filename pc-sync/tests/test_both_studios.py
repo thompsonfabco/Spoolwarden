@@ -10,7 +10,7 @@ import pytest
 
 import studio_fixture
 from fksync import statexml
-from fksync import client, installer, store, studio, sync, treehash
+from fksync import client, installer, store, studio, sync, sync_io, treehash
 from test_sync import INFO, PRESET, STAMP, T0, FakeClient, _build_zip
 
 UID = "1234567890"
@@ -112,8 +112,8 @@ def test_install_goes_into_the_primary_and_each_secondary(two):
     sd = _sec(dirs)
     assert statexml.read(sd.installed / "BUILD.json")["stamp"] == STAMP
     assert len(list(sd.backups.iterdir())) == 1 and len(list(dirs.backups.iterdir())) == 1
-    assert not statexml.exists(sync.marker_path(sd))
-    rec = sync.load_state(sd)
+    assert not statexml.exists(sync_io.marker_path(sd))
+    rec = sync_io.load_state(sd)
     assert rec["installed"]["stamp"] == STAMP and rec["variant"] == "BambuStudioBeta" and rec["user_id"] == UID
     assert f"installed build {STAMP} into BambuStudioBeta user {UID}" in _log(dirs)
 
@@ -143,8 +143,8 @@ def test_secondary_never_replaces_and_lists_what_differs(two):
     lines = [ln for ln in _log(dirs).splitlines() if "differ from build" in ln]
     assert len(lines) == 2                                                # one per folder
     assert any(f"BambuStudioBeta user {UID}" in ln and "1 presets" in ln and A in ln for ln in lines)
-    assert sync.load_state(_sec(dirs))["differing"] == [A]
-    assert sync.load_state(dirs)["differing"] == [A]
+    assert sync_io.load_state(_sec(dirs))["differing"] == [A]
+    assert sync_io.load_state(dirs)["differing"] == [A]
 
 
 def _both_have_build1(two, install=installer.install):
@@ -171,7 +171,7 @@ def test_accepted_updates_reach_the_primary_and_the_kits_own_presets_of_a_second
     assert _bs(stable, A)["nozzle_temperature"] == ["240"] and _bs(stable, NEW)["nozzle_temperature"] == ["240"]
     assert _bs(beta, NEW)["nozzle_temperature"] == ["240"]              # the kit wrote it there: Beta's snapshot says so
     assert _bs(beta, A)["nozzle_temperature"] == ["230"]                # Beta's own A: never replaced, listed
-    assert sync.load_state(_sec(dirs))["differing"] == [A]
+    assert sync_io.load_state(_sec(dirs))["differing"] == [A]
 
 
 def test_updates_accepted_after_the_install_reach_the_secondary_too(two):
@@ -203,7 +203,7 @@ def test_accepted_updates_are_owed_to_a_secondary_that_failed(two):
     c.st["live_hash"] = _live(stable)
     assert _run(c, stable, dirs, [beta], now=T0 + 600 + sync.UPLOAD_BACKOFF, install=flaky) == "up_to_date"
     assert _bs(beta, NEW)["nozzle_temperature"] == ["240"]               # still written: it was owed
-    assert "owed_accept" not in sync.load_state(_sec(dirs))
+    assert "owed_accept" not in sync_io.load_state(_sec(dirs))
 
 
 # --- a secondary never blocks the primary ----------------------------------------------------
@@ -220,13 +220,13 @@ def test_a_failed_secondary_does_not_block_the_primary(two):
     assert _run(c, stable, dirs, [beta], install=broken) == "installed"
     assert [x[0] for x in c.calls] == ["state", "build", "installed", "upload"]
     assert _bs(stable, NEW) == _p(NEW)
-    rec = sync.load_state(_sec(dirs))
+    rec = sync_io.load_state(_sec(dirs))
     assert "could not back up" in rec["error"] and "installed" not in rec
     assert "BambuStudioBeta" in _log(dirs) and "could not back up" in _log(dirs)
     # retried later (after the back-off)
     c.st["live_hash"] = _live(stable)
     assert _run(c, stable, dirs, [beta], now=T0 + sync.UPLOAD_BACKOFF) == "up_to_date"
-    rec = sync.load_state(_sec(dirs))
+    rec = sync_io.load_state(_sec(dirs))
     assert rec["installed"]["stamp"] == STAMP and "error" not in rec
 
 
@@ -241,12 +241,12 @@ def test_a_secondary_refused_for_a_running_slicer_is_tried_again_next_run(two):
 
     c = Client2(_state(stable, build=_build(STAMP, stable)), _zip(live_hash=_live(stable)))
     assert _run(c, stable, dirs, [beta], install=busy) == "installed"
-    rec = sync.load_state(_sec(dirs))
+    rec = sync_io.load_state(_sec(dirs))
     assert "error_stamp" not in rec and "installed" not in rec
     state["open"] = False
     c.st["live_hash"] = _live(stable)
     assert _run(c, stable, dirs, [beta], now=T0 + 600, install=busy) == "up_to_date"     # not 6 h later
-    assert sync.load_state(_sec(dirs))["installed"]["stamp"] == STAMP
+    assert sync_io.load_state(_sec(dirs))["installed"]["stamp"] == STAMP
 
 
 def test_a_failing_secondary_backs_off_and_a_new_build_retries_at_once(two):
@@ -306,11 +306,11 @@ def test_an_interrupted_secondary_install_is_resumed(two):
     _build2(c, stable, [NEW])
     calls.append(0)
     assert _run(c, stable, dirs, [beta], now=T0 + 600, install=crash) == "installed"
-    m = statexml.read(sync.marker_path(_sec(dirs)))
+    m = statexml.read(sync_io.marker_path(_sec(dirs)))
     assert m["stamp"] == STAMP2 and m["accept"] == {"base": [NEW]}
     c.st["live_hash"] = _live(stable)
     assert _run(c, stable, dirs, [beta], now=T0 + 600 + sync.UPLOAD_BACKOFF, install=crash) == "up_to_date"
-    assert not statexml.exists(sync.marker_path(_sec(dirs)))
+    assert not statexml.exists(sync_io.marker_path(_sec(dirs)))
     assert _bs(beta, NEW)["nozzle_temperature"] == ["240"] and _bs(beta, A)["nozzle_temperature"] == ["230"]
     assert "interrupted install" in _log(dirs)
 
@@ -374,7 +374,7 @@ def _installed_into_beta(two):
     stable, beta, dirs = two
     c = Client2(_state(beta, build=_build(STAMP, beta)), _zip(live_hash=_live(beta)))
     assert _run(c, beta, dirs) == "installed"                         # the single-folder PC sync of before
-    assert sync.load_state(dirs)["folder"]["key"] == BETA_KEY
+    assert sync_io.load_state(dirs)["folder"]["key"] == BETA_KEY
     return c
 
 
@@ -390,13 +390,13 @@ def test_a_primary_change_is_that_folders_first_sync(two):
     assert ups == [("upload", "live", UID, "fresh")]                     # that folder's first sync, said so
     i = [x[0] for x in c.calls]
     assert i.index("upload") < i.index("state", 1)                       # the state is read again after it
-    st = sync.load_state(dirs)
+    st = sync_io.load_state(dirs)
     assert st["folder"]["key"] == f"BambuStudio-{UID}" and "fresh_owed" not in st
     assert "installed" not in st and not dirs.installed.exists()         # Beta's snapshot is not stable's
     # Beta's record moved into its own secondary record, with its snapshot and backup
     sd = _sec(dirs)
     assert statexml.read(sd.installed / "BUILD.json")["stamp"] == STAMP
-    assert sync.load_state(sd)["installed"]["stamp"] == STAMP and list(sd.backups.iterdir())
+    assert sync_io.load_state(sd)["installed"]["stamp"] == STAMP and list(sd.backups.iterdir())
     assert "Bambu Studio folder changed from BambuStudioBeta" in _log(dirs)
     # stable is never written by a build made from Beta's live presets
     assert not (stable.user_filament / "base" / f"{NEW}.json").exists()
@@ -413,11 +413,11 @@ def test_primary_change_back_and_forth_never_pairs_folders(two):
     _run(c, beta, dirs, [stable], now=T0 + 1200)
     ups = [x for x in c.calls if x[0] == "upload" and x[1] == "live"]
     assert ups[0] == ("upload", "live", UID, "fresh") and all("fresh" not in x for x in ups[1:])
-    assert sync.load_state(dirs)["folder"]["key"] == BETA_KEY
+    assert sync_io.load_state(dirs)["folder"]["key"] == BETA_KEY
     assert (dirs.base / "folders" / f"BambuStudio-{UID}").is_dir()     # stable's (empty) record, kept apart
     # the server forgot the pairing and asks for a rebuild from Beta's live presets: until it is installed, the primary
     # has no snapshot at all (neither stable's nor a stale Beta one)
-    assert "installed" not in sync.load_state(dirs) and not dirs.installed.exists()
+    assert "installed" not in sync_io.load_state(dirs) and not dirs.installed.exists()
 
 
 def test_an_older_server_that_ignores_fresh_is_logged(two):
@@ -433,28 +433,28 @@ def test_upgrade_from_a_single_folder_pc_sync_finds_where_it_installed(two):
     """An older state.json has no `folder`: the install snapshot tells which folder it belongs to."""
     stable, beta, dirs = two
     c = _installed_into_beta(two)
-    st = sync.load_state(dirs)
+    st = sync_io.load_state(dirs)
     st.pop("folder")
-    sync._save_state(dirs, st)
+    sync_io.save_state(dirs, st)
     c.st["live_hash"] = _live(beta)
     c.calls.clear()
     _run(c, stable, dirs, [beta], now=T0 + 600)
     assert [x for x in c.calls if x[0] == "upload" and x[1] == "live"] == [("upload", "live", UID, "fresh")]
-    assert sync.load_state(_sec(dirs))["installed"]["stamp"] == STAMP
+    assert sync_io.load_state(_sec(dirs))["installed"]["stamp"] == STAMP
 
 
 def test_upgrade_where_the_snapshot_is_the_primarys_is_adopted(two):
     stable, beta, dirs = two
     c = Client2(_state(stable, build=_build(STAMP, stable)), _zip(live_hash=_live(stable)))
     assert _run(c, stable, dirs) == "installed"
-    st = sync.load_state(dirs)
+    st = sync_io.load_state(dirs)
     st.pop("folder")
-    sync._save_state(dirs, st)
+    sync_io.save_state(dirs, st)
     c.st["live_hash"] = _live(stable)
     c.calls.clear()
     assert _run(c, stable, dirs, [beta], now=T0 + 600) == "up_to_date"
     assert not [x for x in c.calls if x[0] == "upload"]
-    assert sync.load_state(dirs)["folder"]["key"] == f"BambuStudio-{UID}"
+    assert sync_io.load_state(dirs)["folder"]["key"] == f"BambuStudio-{UID}"
 
 
 # --- a visible wait for a running Bambu Studio ------------------------------------------------
@@ -466,7 +466,7 @@ def test_waiting_is_recorded_and_one_heartbeat_an_hour(two):
         assert _run(c, stable, dirs, now=now, running=lambda: True) == "studio_running"
     assert c.calls == [("heartbeat", "studio_running")]                  # nothing else, and only once
     assert c.beats == [{"outcome": "studio_running", "waiting_since": T0, "app": "Bambu Studio"}]
-    w = sync.load_state(dirs)["waiting"]
+    w = sync_io.load_state(dirs)["waiting"]
     assert w == {"since": T0, "skipped_runs": 3, "app": "Bambu Studio"}
     assert _run(c, stable, dirs, now=T0 + 3600, running=lambda: True) == "studio_running"
     assert c.calls.count(("heartbeat", "studio_running")) == 2
@@ -489,7 +489,7 @@ def test_the_wait_ends_with_one_clearing_heartbeat(two):
     _run(c, stable, dirs, now=T0, running=lambda: True)
     assert _run(c, stable, dirs, now=T0 + 600) == "no_build"
     assert c.beats[-1] == {"outcome": "no_build", "waiting_since": None, "app": None}
-    assert "waiting" not in sync.load_state(dirs)
+    assert "waiting" not in sync_io.load_state(dirs)
     n = len(c.beats)
     _run(c, stable, dirs, now=T0 + 1200)
     assert len(c.beats) == n                                             # only once
@@ -512,7 +512,7 @@ def test_orca_open_is_named_in_the_wait(two):
     def refuse(build_dir, folders, d, **kw):
         raise installer.Refused(installer.ORCA_RUNNING, "studio_running")
     assert _run(c, stable, dirs, install=refuse) == "studio_running"
-    assert sync.load_state(dirs)["waiting"]["app"] == "Orca Slicer"
+    assert sync_io.load_state(dirs)["waiting"]["app"] == "Orca Slicer"
     assert c.beats[-1]["app"] == "Orca Slicer"
 
 
@@ -524,9 +524,9 @@ def test_status_shows_the_wait_and_every_folder(two, capsys):
     c = Client2(_state(stable, build=_build(STAMP, stable)), _zip(live_hash=_live(stable)))
     assert _run(c, stable, dirs, [beta]) == "installed"
     since = time.mktime((2026, 11, 3, 10, 0, 0, 0, 0, -1))
-    st = sync.load_state(dirs)
+    st = sync_io.load_state(dirs)
     st["waiting"] = {"since": since, "skipped_runs": 612, "app": "Bambu Studio"}
-    sync._save_state(dirs, st)
+    sync_io.save_state(dirs, st)
     cli.cmd_status(dirs, stable.root.parent)
     out = capsys.readouterr().out
     assert "Waiting:         for Bambu Studio to close since 2026-11-03 10:00 (612 runs skipped)" in out
@@ -570,7 +570,7 @@ def test_switching_apps_never_flips_the_primary(two):
         newer, older = (beta, stable) if day % 2 == 0 else (stable, beta)
         os.utime(newer.root / "BambuStudio.conf", (T0 + day * 86400 + 10,) * 2)
         os.utime(older.root / "BambuStudio.conf", (T0 + day * 86400,) * 2)
-        f, why = studio.primary(appdata, {}, sync.load_state(dirs).get("folder"))
+        f, why = studio.primary(appdata, {}, sync_io.load_state(dirs).get("folder"))
         if day == 0:
             assert f.variant == "BambuStudioBeta"              # nothing recorded yet: the newest conf
             first = f
@@ -578,7 +578,7 @@ def test_switching_apps_never_flips_the_primary(two):
         c.st["live_hash"] = _live(f)
         c.st["build"] = _build(STAMP, f)
         _run(c, f, dirs, studio.secondaries(appdata, f), now=T0 + day * 86400)
-        assert sync.load_state(dirs)["folder"]["key"] == studio.folder_key(first)
+        assert sync_io.load_state(dirs)["folder"]["key"] == studio.folder_key(first)
     assert not [x for x in c.calls if "fresh" in x]
     assert "folder changed" not in _log(dirs)
 
@@ -587,7 +587,7 @@ def test_a_pinned_change_is_logged_with_its_reason(two):
     stable, beta, dirs = two
     c = _installed_into_beta(two)
     c.st["live_hash"] = _live(beta)
-    f, why = studio.primary(stable.root.parent, {"variant": "BambuStudio"}, sync.load_state(dirs)["folder"])
+    f, why = studio.primary(stable.root.parent, {"variant": "BambuStudio"}, sync_io.load_state(dirs)["folder"])
     assert f == stable
     _run(c, f, dirs, [beta], now=T0 + 600, change_reason=why)
     line = next(ln for ln in _log(dirs).splitlines() if "folder changed" in ln)
@@ -611,9 +611,9 @@ def _legacy(two, edit=None):
     stable, beta, dirs = two
     c = Client2(_state(stable, build=_build(STAMP, stable)), _zip(live_hash=_live(stable)))
     assert _run(c, stable, dirs) == "installed"
-    st = sync.load_state(dirs)
+    st = sync_io.load_state(dirs)
     st.pop("folder")
-    sync._save_state(dirs, st)
+    sync_io.save_state(dirs, st)
     c.st["live_hash"] = _live(stable)
     return c
 
@@ -628,7 +628,7 @@ def test_legacy_snapshot_edited_everywhere_still_belongs_to_the_primary(two):
     _run(c, stable, dirs, [beta], now=T0 + 600)
     assert not [x for x in c.calls if "fresh" in x]
     assert (dirs.installed / "base" / f"{NEW}.json").is_file()      # the snapshot is kept: edits stay edits
-    assert sync.load_state(dirs)["folder"]["key"] == f"BambuStudio-{UID}"
+    assert sync_io.load_state(dirs)["folder"]["key"] == f"BambuStudio-{UID}"
 
 
 def test_legacy_snapshot_matching_no_folder_is_kept_apart(two):
@@ -661,7 +661,7 @@ def closed(monkeypatch):
 def test_apply_updates_for_one_folder(two, closed, capsys):
     stable, beta, dirs = two
     _both_have_build1(two)
-    assert sync.load_state(_sec(dirs))["differing"] == [A]
+    assert sync_io.load_state(_sec(dirs))["differing"] == [A]
     before = (beta.user_filament / "base" / f"{A}.json").read_bytes()
     assert _cli(two, "apply-updates", "--folder", BETA_KEY, "--all", "--dry-run") == 0
     assert A in capsys.readouterr().out
@@ -671,7 +671,7 @@ def test_apply_updates_for_one_folder(two, closed, capsys):
     assert _bs(beta, A)["nozzle_temperature"] == ["220"]                     # the build's copy
     assert installer.read_info(beta.user_filament / "base" / f"{A}.info")["user_id"] == UID
     assert len(list(_sec(dirs).backups.iterdir())) == n + 1                  # backed up first
-    rec = sync.load_state(_sec(dirs))
+    rec = sync_io.load_state(_sec(dirs))
     assert rec["differing"] == []
     assert json.loads((_sec(dirs).installed / "base" / f"{A}.json").read_text())["nozzle_temperature"] == ["220"]
     assert A not in statexml.read(_sec(dirs).installed / installer.KEPT)["base"]   # the kit's now

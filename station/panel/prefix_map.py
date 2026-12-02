@@ -1,5 +1,6 @@
-# Rewrites the build host's directories in __FILE__ and assert strings (-fmacro-prefix-map), so the committed
-# firmware/intake-panel.bin holds no user or machine paths. The compiler sees forward-slash paths, so the maps are too.
+"""PlatformIO extra script: rewrite build-host directories in __FILE__ and assert strings (-fmacro-prefix-map),
+so the committed firmware/intake-panel.bin holds no user or machine paths. The compiler sees forward-slash paths,
+so the maps are too."""
 from pathlib import Path
 
 Import("env")  # noqa: F821  (SCons injects it)
