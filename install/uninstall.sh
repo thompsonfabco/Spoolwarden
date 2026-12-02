@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Remove Spoolwarden, its Spoolman and its station. Run as root: sudo ./uninstall.sh
-# Keeps settings (/etc/filament-kit), data (/var/lib/filament-kit,
-# /var/lib/spoolman) and backups (/var/backups/filament-kit) unless --purge.
+# Keeps settings (/etc/filament-kit), data (/var/lib/filament-kit, /var/lib/spoolman),
+# any local Enterprise PostgreSQL cluster (`spoolwarden`) and backups (/var/backups/filament-kit) unless --purge.
 set -euo pipefail
 
 PURGE=0
@@ -39,7 +39,7 @@ if [ -x /opt/filament-kit/venv/bin/filament-kit ]; then
     UNITS=$(/opt/filament-kit/venv/bin/filament-kit modules units 2>/dev/null) || UNITS=""
 fi
 if [ -z "$UNITS" ]; then
-    UNITS="filament-kit-setup.socket filament-kit-setup@.service filament-kit-setup-job@.service filament-kit-setup-apply.service filament-kit-web.service filament-kit-station.service filament-kit-station-pair.path filament-kit-station-pair.service filament-kit-build.path filament-kit-build.service filament-kit-library.timer filament-kit-library.service filament-kit-backup.timer filament-kit-backup.service filament-kit-update.timer filament-kit-update.service filament-kit.service spoolman.service"
+    UNITS="filament-kit-setup.socket filament-kit-setup@.service filament-kit-setup-job@.service filament-kit-setup-apply.service filament-kit-web.service filament-kit-station.service filament-kit-station-pair.path filament-kit-station-pair.service filament-kit-build.path filament-kit-build.service filament-kit-library.timer filament-kit-library.service filament-kit-backup.timer filament-kit-backup.service filament-kit-update.timer filament-kit-update.service filament-kit-egress.timer filament-kit-egress.service filament-kit-db-maint.timer filament-kit-db-maint.service filament-kit-ldap-sync.timer filament-kit-ldap-sync.service filament-kit.service spoolman.service"
 fi
 for u in $UNITS; do
     if [ "$u" = spoolman.service ] && [ "$KIT_SPOOLMAN" -eq 0 ]; then
@@ -49,6 +49,70 @@ for u in $UNITS; do
     rm -f "/etc/systemd/system/$u"
 done
 rm -rf /etc/systemd/system/filament-kit-station.service.d
+
+# BEGIN enterprise-db check
+# Default uninstall stops and disables the local `spoolwarden` PostgreSQL cluster while keeping its data and config.
+# Remote databases are never touched; we capture the DBA drop script before /opt/filament-kit is removed.
+FK_ETC_DIR=${FK_ETC:-/etc/filament-kit}
+PG_ETC=${PG_ETC:-/etc/postgresql}
+PG_COMMON_DIR=${PG_COMMON_DIR:-/etc/postgresql-common}
+TMPFILES_DIR=${TMPFILES_DIR:-/etc/tmpfiles.d}
+SYSTEMD_DIR=${SYSTEMD_DIR:-/etc/systemd/system}
+CREDSTORE_DIR=${CREDSTORE_DIR:-/etc/credstore.encrypted}
+RUN_DB_DIR=${RUN_DB_DIR:-/run/spoolwarden-db}
+DB_XML="$FK_ETC_DIR/enterprise/database.xml"
+REMOTE_DBA_DROP=""
+if [ -f "$DB_XML" ] && grep -qs 'mode="remote"' "$DB_XML"; then
+    PY_BIN=""
+    if [ -x /opt/filament-kit/venv/bin/python ]; then
+        PY_BIN=/opt/filament-kit/venv/bin/python
+    elif command -v python3 >/dev/null 2>&1; then
+        PY_BIN=$(command -v python3)
+    fi
+    if [ -n "$PY_BIN" ]; then
+        REMOTE_DBA_DROP=$("$PY_BIN" -I - "$DB_XML" <<'PYEOF' 2>/dev/null || true
+import re
+import sys
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+raw = Path(sys.argv[1]).read_bytes()
+root = ET.fromstring(raw)
+server = root.find("server")
+roles_el = root.find("roles")
+srv = dict(server.attrib) if server is not None else {}
+roles = dict(roles_el.attrib) if roles_el is not None else {}
+cfg = {**srv, "server": srv, "roles": roles}
+try:
+    from filament_kit.enterprise.store import remote as store_remote
+    print(store_remote.render_dba_drop_script(cfg))
+except Exception:
+    ident = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+    dbname = srv.get("dbname", "spoolwarden")
+    if ident.match(dbname):
+        print(f"DROP DATABASE IF EXISTS {dbname};")
+    for role in roles.values():
+        if ident.match(role):
+            print(f"DROP ROLE IF EXISTS {role};")
+PYEOF
+        )
+    fi
+    if [ -z "$REMOTE_DBA_DROP" ]; then
+        REMOTE_DBA_DROP="-- Drop the Spoolwarden database and roles configured in $DB_XML on your PostgreSQL server."
+    fi
+fi
+PG_MAJORS=""
+for d in "$PG_ETC"/*/spoolwarden; do
+    [ -d "$d" ] || continue
+    ver=$(basename "$(dirname "$d")")
+    case "$ver" in *[!0-9]*|"") continue ;; esac
+    PG_MAJORS="$PG_MAJORS $ver"
+done
+for v in $PG_MAJORS; do
+    systemctl disable --now "postgresql@${v}-spoolwarden.service" 2>/dev/null || true
+done
+# END enterprise-db check
+
 systemctl daemon-reload
 # The station's udev rule. Its other system changes (brltty removed, ModemManager off, sleep masked,
 # audio levels) are left as they are.
@@ -144,6 +208,45 @@ fi
 
 if [ "$PURGE" -eq 1 ]; then
     rm -rf /etc/filament-kit /etc/filament-kit-station /var/lib/filament-kit /var/lib/filament-kit-web /var/lib/filament-kit-station /var/backups/filament-kit
+    # BEGIN enterprise-db purge
+    # Local Enterprise PostgreSQL cluster: drop ONLY clusters with the .fk-installed marker and remove ONLY the
+    # packages recorded in that marker as installed by Spoolwarden (design §15.3).
+    KIT_PG_PKGS=""
+    for v in $PG_MAJORS; do
+        MARKER="$PG_ETC/$v/spoolwarden/.fk-installed"
+        if [ -f "$MARKER" ]; then
+            PKGS_LINE=$(sed -n 's/^installed_packages=//p' "$MARKER" | head -n 1)
+            for p in $PKGS_LINE; do
+                case "$p" in
+                    "" | *[!a-z0-9.+-]*) continue ;;
+                esac
+                KIT_PG_PKGS="$KIT_PG_PKGS $p"
+            done
+            if command -v pg_dropcluster >/dev/null 2>&1; then
+                pg_dropcluster --stop "$v" spoolwarden || true
+            fi
+            rm -f "$PG_COMMON_DIR/createcluster.d/50-spoolwarden.conf"
+        else
+            echo "Left PostgreSQL cluster $v/spoolwarden: not installed by Spoolwarden (no .fk-installed marker)."
+        fi
+    done
+    if [ -n "$KIT_PG_PKGS" ] && command -v apt-get >/dev/null 2>&1; then
+        # shellcheck disable=SC2086
+        DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 remove -y -q $KIT_PG_PKGS </dev/null || true
+    fi
+    rm -f "$TMPFILES_DIR/spoolwarden-db.conf"
+    rm -rf "$RUN_DB_DIR"
+    if getent group spoolwarden-db >/dev/null 2>&1; then
+        groupdel spoolwarden-db || true
+    fi
+    for d in "$SYSTEMD_DIR"/filament-kit*.service.d "$SYSTEMD_DIR"/postgresql@*-spoolwarden.service.d; do
+        [ -e "$d" ] || continue
+        rm -rf "$d"
+    done
+    rm -f "$CREDSTORE_DIR/spoolwarden-enterprise-master-key"
+    systemctl daemon-reload 2>/dev/null || true
+    # END enterprise-db purge
+
     # the local label reader's data, under its current and its old name
     rm -rf /var/lib/spoolwarden-vision /var/lib/filament-kit-vision
     if [ "$KIT_SPOOLMAN" -eq 1 ]; then
@@ -154,7 +257,7 @@ if [ "$PURGE" -eq 1 ]; then
     if [ -f /etc/systemd/system/certbot.timer.d/acme-window.conf ]; then
         rm -f /etc/systemd/system/certbot.timer.d/acme-window.conf
         rmdir /etc/systemd/system/certbot.timer.d 2>/dev/null || true
-        systemctl daemon-reload
+        systemctl daemon-reload 2>/dev/null || true
     fi
     KIT_USERS="filament-kit filament-kit-web"
     if [ "$KIT_SPOOLMAN" -eq 1 ]; then
@@ -169,6 +272,13 @@ if [ "$PURGE" -eq 1 ]; then
     echo "$REMOVED removed, including all data."
 else
     echo "$REMOVED removed."
-    echo "Kept: /etc/filament-kit /etc/filament-kit-station /var/lib/filament-kit /var/lib/filament-kit-web$KEPT_SPOOLMAN /var/backups/filament-kit"
+    KEPT_PG=""
+    for v in $PG_MAJORS; do
+        KEPT_PG="$KEPT_PG postgresql:$v/spoolwarden"
+    done
+    echo "Kept: /etc/filament-kit /etc/filament-kit-station /var/lib/filament-kit /var/lib/filament-kit-web$KEPT_SPOOLMAN /var/backups/filament-kit$KEPT_PG"
     echo "Run again with --purge to delete them too."
+fi
+if [ -n "$REMOTE_DBA_DROP" ]; then
+    printf '\nRemote Enterprise PostgreSQL database was not modified. Ask your DBA to run:\n\n%s\n' "$REMOTE_DBA_DROP"
 fi

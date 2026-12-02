@@ -1,0 +1,10 @@
+[Unit]
+Description=Spoolwarden Enterprise: run the LDAP sync pass hourly
+
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=1h
+RandomizedDelaySec=5min
+
+[Install]
+WantedBy=timers.target

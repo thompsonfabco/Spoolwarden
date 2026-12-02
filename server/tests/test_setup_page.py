@@ -171,7 +171,7 @@ def test_the_registry_mounts_the_section_routes_and_assets_once(app):
     assert c.get("/setup/api/start").status_code == c.get("/setup/api/devices").status_code == 200
     assert post(c, "start", {"hide": True}, code=None).status_code == 403
     assert c.get("/setup/api/state").json()["history"] == {
-        "exports": ["activity", "lines", "locations", "printers", "recent", "spoolman-filaments",
+        "exports": ["activity", "enterprise_activity", "lines", "locations", "printers", "recent", "spoolman-filaments",
                     "spoolman-spools", "usage"], "event_undo": True, "activity": True, "report": True,
     }
 
@@ -639,7 +639,8 @@ def test_helper_accepts_only_its_own_operations(env):
 
 def test_helper_reply_never_holds_the_value(env):
     r = setup_helper.handle({"op": "key_set", "code": CODE, "key": KEY})
-    assert r == {"ok": True, "status": 200}
+    events = r.pop("events", [])            # F-072: the helper's own events come back in its reply, without values
+    assert r == {"ok": True, "status": 200} and KEY not in json.dumps(events)
 
 
 def test_helper_main_reads_one_line_and_answers_one(env, monkeypatch):
@@ -651,7 +652,9 @@ def test_helper_main_reads_one_line_and_answers_one(env, monkeypatch):
     monkeypatch.setattr(sys, "stdin", In)
     monkeypatch.setattr(sys, "stdout", Out)
     assert setup_helper.main([]) == 0
-    assert json.loads(Out.buffer.getvalue()) == {"ok": True, "status": 200}
+    reply = json.loads(Out.buffer.getvalue())
+    events = reply.pop("events", [])        # F-072: the helper's own events come back in its reply, without values
+    assert reply == {"ok": True, "status": 200} and KEY not in json.dumps(events)
     assert _etc(cli.KEY_FILE).read_text(encoding="utf-8") == KEY + "\n"
 
 

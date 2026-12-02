@@ -43,7 +43,7 @@ def preview(mode: str) -> dict:
 def routes(page) -> list[tuple]:
     async def set_mode(request, body):
         mode = body.get("mode")
-        r = await page._helper({"op": "mode", "code": body["code"], "mode": mode, "settings": body.get("settings")})
+        r = await page._helper({"op": "mode", "code": body.get("code", ""), "mode": mode, "settings": body.get("settings")})
         if r.get("changed"):
             page.audit(request, f"mode set to {mode}")
         return {"ok": True, "changed": bool(r.get("changed")), "notes": r.get("notes") or []}

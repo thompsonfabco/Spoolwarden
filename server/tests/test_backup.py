@@ -725,7 +725,8 @@ def test_the_restore_command_writes_its_six_steps(kit, monkeypatch, capsys):
 def test_a_restore_onto_an_empty_machine_has_five_steps(kit, monkeypatch, capsys):
     monkeypatch.setattr(cli, "_is_root", lambda: True)
     z = backup.create()
-    (kit / "etc" / "config.json").unlink()
+    (kit / "etc" / "config.json").unlink(missing_ok=True)
+    (kit / "etc" / "config.xml").unlink(missing_ok=True)
     monkeypatch.setattr(backup, "default_run", Runner())
     assert backup.restore_steps() == 5
     assert cli.main(["restore", "--yes", str(z)]) == 0

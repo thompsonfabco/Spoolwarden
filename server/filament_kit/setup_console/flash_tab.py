@@ -106,7 +106,7 @@ def routes(page) -> list[tuple]:
     async def server(request, body):
         not_in_demo()
         _printer_choice(page, body)             # the helper checks it again, with the same words
-        req = {"op": "reader_usb", "code": body["code"]}
+        req = {"op": "reader_usb", "code": body.get("code", "")}
         for k in ("ssid", "pass", "buzzer", "port", "name", "printer"):
             if k in body:
                 req[k] = body[k]

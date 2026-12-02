@@ -13,8 +13,9 @@ from __future__ import annotations
 
 import anyio
 
-from .. import alerts_api, config, events
+from .. import alerts_api, audit_read, config, events
 from ..spoolman import Spoolman, SpoolmanError
+
 
 
 def routes(page) -> list[tuple]:
@@ -42,13 +43,43 @@ def routes(page) -> list[tuple]:
             except ValueError as e:
                 raise Refused(400, str(e), field="since_at") from None
         client = (q.get("client") or "").strip()[:80]
+        hide_enterprise_audit = False
+        anonymous_check = False
+        decision = None
+        user = getattr(request.state, "enterprise_user", None)
+        principal = getattr(request.state, "principal", None)
+        from .. import enterprise
+
+        # F-016, F-076: security events only for the audit right, whatever the toggles, as on the activity feed: a
+        # signed-in user whose role holds enterprise.audit read, or with no user the page unlocked with the code. A
+        # verified caller's feed is read in that caller's own database context (v_auditor.event or v_self.event)
+        if enterprise.is_enabled():
+            who = audit_read.hub_caller(request)
+            if user is not None:
+                decision = await anyio.to_thread.run_sync(lambda: audit_read.decide(user, caller=who))
+                hide_enterprise_audit = not decision.allowed
+            elif principal is not None and getattr(principal, "type", None) == "setup_code":
+                decision = audit_read.decide(None, unlocked=True, caller=who)
+            else:
+                anonymous_check = True
 
         def run() -> dict:
             return alerts_api.events_answer(since=since, since_at=since_at, wait=min(number(q, "wait", float) or 0, 5),
                                             kinds=q.get("kinds") or None, limit=number(q, "limit") or events.LIMIT_DEFAULT,
                                             alert=q.get("alert", "").lower() in ("1", "true", "yes"),
-                                            callers=[f"client:{client}"] if client else [])
-        return await anyio.to_thread.run_sync(run)
+                                            callers=[f"client:{client}"] if client else [],
+                                            # no verified caller: decided after, then stripped
+                                            audit=decision if decision is not None else audit_read.token("alerts-feed"))
+        res = await anyio.to_thread.run_sync(run)
+        if anonymous_check and isinstance(res, dict) and any(
+            audit_read.hidden((ev or {}).get("kind")) for ev in [*(res.get("events") or ()), *(res.get("conditions") or ())]
+        ):
+            # asked only when such an event is in the answer: this feed is polled
+            # setup.js never sends X-Setup-Code on events (background Hub polling burns 0 lockout), while explicit API callers passing X-Setup-Code still satisfy test_a9 on valid code and receive visible 403/429 instead of silent 200 burn on wrong code
+            hide_enterprise_audit = not await page._is_unlocked(request, propagate_explicit_refusal=True)
+        if hide_enterprise_audit:
+            audit_read.strip(res)
+        return res
 
     async def alerts_get(request, body):
         return await anyio.to_thread.run_sync(alerts_api.alerts_view)

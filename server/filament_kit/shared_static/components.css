@@ -443,6 +443,8 @@ dialog .detail__close{display:inline-flex;margin-left:auto}
   .coll__row{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s1) var(--s2);padding:var(--s3)}
   .coll__cell{display:block;min-height:0;padding:0}
   .coll__cell[data-col="title"]{flex:1}
+  .coll__head .coll__cell,.coll__head .coll__cell[data-col="title"]{flex:none;max-width:100%}
+  .coll__head .coll__sort{max-width:100%}
   .coll__item .coll__cell:not([data-col="expand"],[data-col="title"],[data-col="status"]){width:100%}
   .coll__cell[data-col="actions"] .btn--primary{flex:1}
   .coll__key{display:inline;color:var(--muted)}
@@ -481,11 +483,10 @@ dialog>.detail .detail__body{grid-template-columns:minmax(0,1fr)}
 /* profile: collection=cards */
 :root[data-look="workbench"] .coll{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,18rem),1fr));gap:var(--s4);border:0;background:none}
 :root[data-look="workbench"] .coll__head{grid-column:1 / -1;display:block;border:0;border-radius:0;background:none}
-:root[data-look="workbench"] .coll__head:not(:has(.coll__sort)){position:absolute;width:var(--hairline);height:var(--hairline);overflow:hidden;clip-path:inset(50%)}
 :root[data-look="workbench"] .coll__head .coll__row{gap:var(--s2);padding:0}
 :root[data-look="workbench"] .coll__sortlabel{display:block}
 :root[data-look="workbench"] .coll__head .coll__cell{font-size:var(--fs-m);letter-spacing:normal;text-transform:none}
-:root[data-look="workbench"] .coll__head .coll__cell:not(:has(.coll__sort)){position:absolute;width:var(--hairline);height:var(--hairline);overflow:hidden;clip-path:inset(50%)}
+:root[data-look="workbench"] .coll__head:not(:has(.coll__sort)),:root[data-look="workbench"] .coll__head .coll__cell:not(:has(.coll__sort)){position:absolute;width:var(--hairline);height:var(--hairline);overflow:hidden;clip-path:inset(50%)}
 :root[data-look="workbench"] .coll__sort{padding:0 var(--s3);border:var(--hairline) solid var(--border-strong);border-radius:var(--r);background:var(--surface);color:var(--text);font-weight:var(--fw-label)}
 :root[data-look="workbench"] .coll__sort:hover{background:var(--surface-2)}
 :root[data-look="workbench"] .coll__head [aria-sort]>.coll__sort{border-color:var(--accent-text);background:var(--accent-soft);color:var(--accent-text)}
@@ -501,6 +502,7 @@ dialog>.detail .detail__body{grid-template-columns:minmax(0,1fr)}
 :root[data-look="workbench"] .coll__cell[data-prio="3"]{display:none}
 :root[data-look="workbench"] .coll__cell[data-col="go"]{display:none}
 :root[data-look="workbench"] .coll__cell[data-col="title"]{flex:1;min-width:0}
+:root[data-look="workbench"] .coll__head [data-col="title"]{flex:none;max-width:100%}
 :root[data-look="workbench"] .coll__item .coll__cell:not([data-col="expand"]):not([data-col="title"]):not([data-col="status"]):not([data-col="select"]):not([data-col="visual"]){width:100%}
 :root[data-look="workbench"] .coll__cell[data-col="actions"]{display:flex;flex-wrap:wrap;gap:var(--s2);justify-content:flex-start}
 :root[data-look="workbench"] .coll__key{display:inline;color:var(--muted)}
@@ -530,11 +532,10 @@ dialog>.detail .detail__body{grid-template-columns:minmax(0,1fr)}
 /* profile: collection=tiles */
 :root[data-look="palette"] .coll{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,14rem),1fr));gap:var(--s4);border:0;background:none}
 :root[data-look="palette"] .coll__head{grid-column:1 / -1;display:block;border:0;border-radius:0;background:none}
-:root[data-look="palette"] .coll__head:not(:has(.coll__sort)){position:absolute;width:var(--hairline);height:var(--hairline);overflow:hidden;clip-path:inset(50%)}
 :root[data-look="palette"] .coll__head .coll__row{gap:var(--s2);padding:0}
 :root[data-look="palette"] .coll__sortlabel{display:block}
 :root[data-look="palette"] .coll__head .coll__cell{font-size:var(--fs-m);letter-spacing:normal;text-transform:none}
-:root[data-look="palette"] .coll__head .coll__cell:not(:has(.coll__sort)){position:absolute;width:var(--hairline);height:var(--hairline);overflow:hidden;clip-path:inset(50%)}
+:root[data-look="palette"] .coll__head:not(:has(.coll__sort)),:root[data-look="palette"] .coll__head .coll__cell:not(:has(.coll__sort)){position:absolute;width:var(--hairline);height:var(--hairline);overflow:hidden;clip-path:inset(50%)}
 :root[data-look="palette"] .coll__sort{padding:0 var(--s3);border:var(--hairline) solid var(--border-strong);border-radius:var(--r);background:var(--surface);color:var(--text);font-weight:var(--fw-label)}
 :root[data-look="palette"] .coll__sort:hover{background:var(--surface-2)}
 :root[data-look="palette"] .coll__head [aria-sort]>.coll__sort{border-color:var(--accent-text);background:var(--accent-soft);color:var(--accent-text)}

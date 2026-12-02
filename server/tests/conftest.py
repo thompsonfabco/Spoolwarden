@@ -1,21 +1,58 @@
 import logging
 import os
+from pathlib import Path
 import platform
 import socket
+import sys
 
 import pytest
 
-from fakes import spoolman_fake
+from fakes import loopback_pair, spoolman_fake
+
+loopback_pair.install()     # Windows: a socketpair whose wait is bounded, so a used-up loopback cannot hang a worker
+# a skip, skipif or xfail in test_enterprise_*.py fails the run (enterprise_no_skip.py)
+from enterprise_no_skip import (  # noqa: F401
+    pytest_make_collect_report,
+    pytest_runtest_call,
+    pytest_runtest_makereport,
+    pytest_runtest_setup,
+)
+
+# Throwaway PostgreSQL fixtures (tools/testenv_plugin/fk_pg.py); psycopg is imported lazily inside fixtures only
+_TESTENV_PLUGIN_DIR = str(Path(__file__).resolve().parents[2] / "tools" / "testenv_plugin")
+if _TESTENV_PLUGIN_DIR not in sys.path:
+    sys.path.insert(0, _TESTENV_PLUGIN_DIR)
+from fk_pg import (  # noqa: E402, F401
+    pg_cluster,
+    pg_db,
+    pg_ident_db,
+    pg_ro_db,
+    pg_role_conn,
+    pg_store,
+    pg_template_db,
+)
+from fk_lanes import is_browser_file  # noqa: E402
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_collection_modifyitems(config, items):
+    """Every test of a browser lane file (tools/testenv_plugin/fk_lanes.py) gets the browser_audit mark before `-m`
+    selects: the recipes run it on the browser workers, never in the big non-browser run."""
+    for item in items:
+        if is_browser_file(item.path.name):
+            item.add_marker(pytest.mark.browser_audit)
 
 
 @pytest.fixture(autouse=True)
 def _restore_app_logger():
-    """main() gives the filament_kit logger its own handler and stops propagation; put it back after every test
-    so later caplog-based tests still see records, whatever order the tests run in."""
-    log = logging.getLogger("filament_kit")
-    saved = (list(log.handlers), log.level, log.propagate)
+    """main() gives the filament_kit logger, and the station's start-up the intake-station logger, its own handler and
+    stops propagation; put both back after every test so later caplog-based tests still see records, whatever order
+    the tests run in."""
+    logs = [logging.getLogger(n) for n in ("filament_kit", "intake-station")]
+    saved = [(list(log.handlers), log.level, log.propagate) for log in logs]
     yield
-    log.handlers[:], log.level, log.propagate = saved
+    for log, (handlers, level, propagate) in zip(logs, saved):
+        log.handlers[:], log.level, log.propagate = handlers, level, propagate
 
 
 @pytest.fixture
@@ -349,3 +386,13 @@ def _no_running_kit_server(monkeypatch):
     whatever kit may run on this machine: no server, unless the test sets up its own."""
     from filament_kit import cli
     monkeypatch.setattr(cli, "_server_api", lambda: None)
+
+
+@pytest.fixture(autouse=True)
+def _fresh_trusted_proxy_cache():
+    """setup_page caches the trusted proxies for a few seconds; each test starts with none cached (only when a test
+    before it imported setup_page: importing it here would change what the base-install tests see loaded)."""
+    import sys
+    mod = sys.modules.get("filament_kit.setup_page")
+    if mod is not None:
+        mod._proxy_cache.update({"until": 0.0, "gen": -1, "nets": None, "last": None})

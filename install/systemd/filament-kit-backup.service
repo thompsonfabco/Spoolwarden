@@ -6,3 +6,23 @@ Type=oneshot
 ExecStart=/opt/filament-kit/backup.sh
 Nice=10
 IOSchedulingClass=idle
+# Hardening that leaves the backup's root work alone (F-059, F-107): it reads the kit's folders and the Spoolman
+# database and writes /var/backups/filament-kit and the event store; its scratch folder is a private /tmp. Everything
+# else is read-only (ProtectSystem=strict). The event store is written through the state folder: never list a folder
+# the service user owns below it (events/), since systemd follows a link there when it sets the paths up; the state
+# folder itself sits in root's /var/lib, and the store works through descriptors inside it (F-062). Spoolman's folder:
+# SQLite may need its -shm/-wal files beside the database even for a read-only copy. "-": skipped when not there.
+ProtectSystem=strict
+ReadWritePaths=/var/backups/filament-kit -/var/lib/filament-kit -/var/lib/spoolman
+ProtectHome=yes
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHostname=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictRealtime=yes
+SystemCallArchitectures=native

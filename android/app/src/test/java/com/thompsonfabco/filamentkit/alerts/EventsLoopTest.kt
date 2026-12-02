@@ -6,12 +6,14 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class EventsLoopTest {
     private class MemoryCursor(var id: Long? = null, var hub: String? = "hub-a", var dismissed: Set<String> = emptySet()) : CursorStore {
+        var restarts: Int = 0
         override suspend fun lastSeen() = id
         override suspend fun setLastSeen(id: Long) {
             this.id = id
@@ -24,6 +26,7 @@ class EventsLoopTest {
             }
         }
         override suspend fun restart(next: Long) {
+            restarts++
             id = next
             dismissed = emptySet()
         }
@@ -191,7 +194,67 @@ class EventsLoopTest {
         )
         assertEquals(3L, cursor.id)
         assertEquals(3L, queries[1].since)
+        assertEquals(1, cursor.restarts)
         assertTrue(cursor.dismissed.isEmpty())
         assertTrue("nothing shown for the new store's old ids", delivered.isEmpty())
+    }
+
+    @Test fun eventIdContinuityAcrossEnterpriseEnableDisableAndRestoreNeverTriggersNewStore() {
+        // Recorded event-ID sequence across storage revision 5 lifecycle transitions:
+        // 1. Base XML file store reached id 100.
+        // 2. Enterprise enabled -> XML imported to PG; new PG events at 101..102.
+        // 3. Enterprise disabled while DB reachable -> carried to XML at 103.
+        // 4. Enterprise re-enabled -> PG events at 104..105 (db-high.xml = 105).
+        // 5. Temporary DB outage returns HTTP 503 ent_db_unavailable (backs off, never revokes).
+        // 6. Enterprise disabled while DB unreachable -> XML skips +10,000 past db-high.xml to 10,106 (gap=true).
+        // 7. Re-enable merges chain (audit.chain_merge at 10,107) and continues PG events to 10,120.
+        // 8. Restore from an older backup (last_id 105) raises chain_head past live 10,120 -> audit.restored at 10,121.
+        val afterEnable = answer(
+            """{"events":[{"id":101,"kind":"spool.low","severity":"warn","alert":true,"title":"Spool low"}],"next":102}""",
+        )
+        val afterDisableReachable = answer(
+            """{"events":[{"id":103,"kind":"printer.error","severity":"bad","alert":true,"title":"Printer error"}],"next":103}""",
+        )
+        val afterReenable = answer(
+            """{"events":[{"id":105,"kind":"spool.low","severity":"warn","alert":true,"title":"Spool low 2"}],"next":105}""",
+        )
+        val dbUnavailable = ApiError(503, "ent_db_unavailable", "Enterprise database is unavailable.")
+        val afterDisableDbUnreachable = answer(
+            """{"events":[{"id":10106,"kind":"printer.offline","severity":"bad","alert":true,"title":"Printer offline"}],"next":10106,"oldest":10106,"gap":true}""",
+        )
+        val afterChainMerge = answer(
+            """{"events":[{"id":10120,"kind":"storage.low","severity":"warn","alert":true,"title":"Storage low"}],"next":10120}""",
+        )
+        val afterRestore = answer(
+            """{"events":[{"id":10121,"kind":"audit.restored","severity":"info","alert":true,"title":"Database restored"}],"next":10121}""",
+        )
+
+        // Direct isNewStore assertions across every single transition boundary.
+        assertFalse(isNewStore(100L, afterEnable))
+        assertFalse(isNewStore(102L, afterDisableReachable))
+        assertFalse(isNewStore(103L, afterReenable))
+        assertFalse(isNewStore(105L, afterDisableDbUnreachable))
+        assertFalse(isNewStore(10106L, afterChainMerge))
+        assertFalse(isNewStore(10120L, afterRestore))
+
+        val cursor = MemoryCursor(id = 100L, hub = "hub-a", dismissed = setOf("alert:printer:p-1"))
+        val end = run(
+            cursor,
+            afterEnable,
+            afterDisableReachable,
+            afterReenable,
+            dbUnavailable,
+            afterDisableDbUnreachable,
+            afterChainMerge,
+            afterRestore,
+        )
+
+        assertNull("503 ent_db_unavailable must not revoke the loop", end)
+        assertEquals("isNewStore must never fire across enable, disable, +10,000 gap, or restore", 0, cursor.restarts)
+        assertEquals(10121L, cursor.id)
+        assertEquals(setOf("alert:printer:p-1"), cursor.dismissed)
+        assertEquals(listOf<Long?>(100L, 102L, 103L, 105L, 105L, 10106L, 10120L, 10121L), queries.map { it.since })
+        val shownIds = delivered.flatten().filterIsInstance<NotifyAction.Show>().map { it.event.id }
+        assertEquals(listOf(101L, 103L, 105L, 10106L, 10120L, 10121L), shownIds)
     }
 }

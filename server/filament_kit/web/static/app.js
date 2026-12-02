@@ -55,13 +55,25 @@ function h(tag, props, ...kids) {
 
 // The Hub request helper is the shared one (SW.api, base set with SW.configure below). A request that gets no answer within the
 // time of the design, web app (30 s; 90 s for a label read; 180 s for a preset build) is a request that cannot reach the Hub.
-let markHubDown = null;
+let markHubDown = null, markDbDown = null, markDbUp = null;
+const isEntDbUnavailable = (e) => e instanceof SW.HubError && e.status === 503
+  && (e.error === "ent_db_unavailable" || e.data?.error === "ent_db_unavailable");
+const entDbBannerText = (fallback = "") => (window.SW_TEXT && window.SW_TEXT.ent_db_unavailable_banner
+  ? SW.t("ent_db_unavailable_banner") : fallback);
 const waitFor = (path) => (/^read$|\/revise$/.test(path) ? 90000 : path === "generate" ? 180000 : 30000);
 async function api(path, opts = {}) {
   const stop = new AbortController(), timer = setTimeout(() => stop.abort(), waitFor(path));
-  try { return await SW.api(path, { ...opts, signal: stop.signal }); }
+  try {
+    const res = await SW.api(path, { ...opts, signal: stop.signal });
+    if (markDbUp) markDbUp();
+    return res;
+  }
   catch (e) {
     if (e && e.name === "AbortError") throw new SW.HubError({ unreachable: true, timeout: true, message: SW.t("common_timeout") });
+    if (isEntDbUnavailable(e)) {
+      if (markDbDown) markDbDown(e.data?.message || "");
+      throw e;
+    }
     if (e instanceof SW.HubError && (e.status === 502 || e.status === 503 || e.status === 504)
         && !(e.data && (e.data.error || e.data.message))) {
       if (markHubDown) markHubDown();
@@ -124,15 +136,45 @@ function says(e, o = {}) {
   if (!(e instanceof SW.HubError)) text = (e && e.message) || String(e);
   else if (e.timeout) text = SW.t("common_timeout");
   else if (e.unreachable) text = SW.t("common_hub_unreachable");
+  else if (e.status === 503 && (e.error === "ent_db_unavailable" || e.data?.error === "ent_db_unavailable")) {
+    text = (typeof window !== "undefined" && window.SW_TEXT && window.SW_TEXT.ent_db_unavailable_banner
+      ? SW.t("ent_db_unavailable_banner") : e.text("")) || SW.t("shell_error_status", { status: e.status });
+  }
   else if (e.status === 403 && e.error === "bad origin") text = SW.t("shell_error_bad_origin");
+  // the policy's step-up: this app cannot verify a second factor, so it says what the action needs
+  else if (e.status === 403 && e.data?.error === "step_up_required" && reauthAtIdp(e)) text = SW.t("ent_auth_step_up_reauth_text");
+  else if (e.status === 403 && e.data?.error === "step_up_required") text = SW.t("ent_auth_step_up_text");
+  else if (e.status === 403 && e.data?.error === "step_up_unavailable") text = SW.t("ent_auth_step_up_unavailable");
   else if (e.status === 403 && (e.error === "home network only" || e.data?.error === "home network only")) text = SW.t("common_offline_text");
   else if (e.status === 500) text = SW.t("shell_error_internal");
   else text = e.text("") || SW.t("shell_error_status", { status: e.status });
   return o.kept && e instanceof SW.HubError && e.status === 502 ? `${text} ${SW.t("add_read_kept")}` : text;
 }
+// an SSO session short of the policy's step-up: it steps up only by signing in again at its identity provider
+function reauthAtIdp(e) {
+  return e instanceof SW.HubError && e.status === 403 && e.data?.error === "step_up_required"
+    && Array.isArray(e.data?.options) && e.data.options.includes("reauthenticate_at_idp");
+}
+// a provider sign-in again that still fell short comes back with `sso_error=step_up_unavailable`: said once, then
+// the marker leaves the address
+function ssoErrorNotice() {
+  const params = new URLSearchParams(location.search || "");
+  if (params.get("sso_error") !== "step_up_unavailable") return;
+  params.delete("sso_error");
+  const qs = params.toString();
+  history.replaceState(history.state, "", location.pathname + (qs ? "?" + qs : "") + location.hash);
+  SW.toast(SW.t("ent_auth_step_up_sso_unavailable"), "bad");
+}
 // what to offer beside it: Try again when trying again can help, Reload for a page opened from another address
 function offer(e, again) {
   if (!(e instanceof SW.HubError)) return undefined;
+  if (reauthAtIdp(e)) {
+    const provider = e.data.provider === "saml" ? "saml" : "oidc";
+    const aal = Number(e.data.required_aal) || 1;                 // how strong a sign-in the provider is asked for
+    const next = location.pathname + location.search + location.hash;
+    return { label: SW.t("ent_auth_step_up_reauth_btn"),
+             run: () => location.assign(`/auth/${provider}/login?next=${encodeURIComponent(next)}&reauth=${aal}`) };
+  }
   if (e.status === 403 && e.error === "bad origin") return { label: SW.t("common_reload"), run: () => location.reload() };
   if (again && (e.unreachable || e.status >= 500 || !e.text(""))) return { label: SW.t("common_try_again"), run: again };
   return undefined;
@@ -1222,6 +1264,7 @@ function navigation() {
   nav.append(moreBtn);                                       // after SW.shell: this More has its own sheet
   paintMore();
   if (PRINTERS) watchPrinters();
+  ssoErrorNotice();
   matchMedia("(max-width: 600px)").addEventListener("change", () => route());   // Settings: a sheet or a page
 }
 
@@ -1878,6 +1921,7 @@ if ("serviceWorker" in navigator) {
   chip.hidden = true;
   document.querySelector(".topbar__tools").prepend(chip);
   let down = false, lanRefused = false, banner = null, timer = 0, probing = false, answered = Date.now(), tick = 0;
+  let dbDown = false, dbBanner = null, dbMessage = "";
   const sentence = () => (lanRefused ? SW.t("common_offline_text") : navigator.onLine === false ? SW.t("shell_banner_no_network") : `${SW.t("shell_banner_offline")} ${SW.t("shell_banner_retrying")}`);
   function paintOffline() {
     if (banner) banner.remove();
@@ -1886,6 +1930,26 @@ if ("serviceWorker" in navigator) {
     banner.classList.add("offline-banner");
     banner.querySelector(".icon").replaceWith(SW.icon("wifi-off"));
     document.getElementById("main").prepend(banner);
+  }
+  function paintDbDown(msg) {
+    if (msg) dbMessage = msg;
+    if (dbBanner) dbBanner.remove();
+    const text = h("span", {}, h("span", { class: "sr" }, SW.t("status_needs_look") + ": "),
+      entDbBannerText(dbMessage) || SW.t("shell_error_status", { status: 503 }));
+    dbBanner = SW.banner({ kind: "warn", text, inline: true, late: true, actions: SW.btn(SW.t("common_try_now"), { action: "try-now", run: () => probe() }) });
+    dbBanner.classList.add("ent-db-banner");
+    document.getElementById("main").prepend(dbBanner);
+  }
+  function dbUnavailable(msg) {
+    dbDown = true;
+    paintDbDown(msg);
+    later();
+  }
+  function dbRestored() {
+    if (!dbDown) return;
+    dbDown = false; dbMessage = "";
+    if (dbBanner) dbBanner.remove();
+    dbBanner = null;
   }
   // the marks: every [data-needs-hub] button and [data-hub-group] group on the page, redrawn screens included
   const reasonOf = (b) => SW.t(b.dataset.needsHub === "reach" ? "shell_hub_cannot_be_reached" : "shell_needs_hub");
@@ -1935,8 +1999,15 @@ if ("serviceWorker" in navigator) {
     try {
       const resp = await fetch(BASE + "/api/vendors", { credentials: "same-origin", cache: "no-store", signal: stop.signal });
       if (resp.status === 502 || resp.status === 503 || resp.status === 504) {
-        let hasHub = false;
-        try { const d = await resp.clone().json(); hasHub = !!(d && (d.error || d.message)); } catch {}
+        let d = null;
+        try { d = await resp.clone().json(); } catch {}
+        if (resp.status === 503 && d && d.error === "ent_db_unavailable") {
+          lanRefused = false;
+          hubUp();
+          dbUnavailable(d.message || "");
+          return;
+        }
+        const hasHub = !!(d && (d.error || d.message));
         if (!hasHub) throw new Error("unreachable");
       }
       if (resp.status === 403) {
@@ -1950,6 +2021,7 @@ if ("serviceWorker" in navigator) {
         }
       }
       lanRefused = false;
+      dbRestored();
       hubUp();
     }
     catch { lanRefused = false; if (down) later(); else hubDown(); }
@@ -1985,10 +2057,12 @@ if ("serviceWorker" in navigator) {
     for (const f of hubBack) f();
   }
   markHubDown = hubDown;
+  markDbDown = dbUnavailable;
+  markDbUp = dbRestored;
   SW.configure({ down: hubDown, up: hubUp });
   window.addEventListener("offline", hubDown);
-  window.addEventListener("online", () => { if (down) { paintOffline(); probe(); } });
-  document.addEventListener("visibilitychange", () => { if (down && !document.hidden) probe(); });
+  window.addEventListener("online", () => { if (down || dbDown) { if (down) paintOffline(); probe(); } });
+  document.addEventListener("visibilitychange", () => { if ((down || dbDown) && !document.hidden) probe(); });
   probe();                                                   // a page opened from the copy learns at once that the Hub is away
 }
 

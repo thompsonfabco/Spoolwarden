@@ -7,7 +7,6 @@ set -euo pipefail
 umask 077
 
 DEST=/var/backups/filament-kit
-SPOOLMAN_DB=/var/lib/spoolman/spoolman.db
 PYTHON=/opt/filament-kit/venv/bin/python
 
 mkdir -p "$DEST"
@@ -27,42 +26,18 @@ on_err() {
 trap 'on_err' ERR
 trap 'rm -rf "$work"' EXIT
 
-if [ -f "$SPOOLMAN_DB" ]; then
-    # sqlite3 online backup: safe while Spoolman is writing.
-    "$PYTHON" -I - "$SPOOLMAN_DB" "$work/spoolman.db" <<'EOF'
-import sqlite3
-import sys
-
-src = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)
-dst = sqlite3.connect(sys.argv[2])
-with dst:
-    src.backup(dst)
-dst.close()
-src.close()
-EOF
-else
-    echo "note: $SPOOLMAN_DB not found, backing up settings and state only" >&2
-fi
-
-paths=()
-for p in etc/filament-kit var/lib/filament-kit var/lib/filament-kit-web; do
-    if [ -e "/$p" ]; then
-        paths+=("$p")
-    fi
-done
-
 base="$DEST/$(date +%F).tar.gz"
 tmp=$(mktemp "$DEST/.nightly-XXXXXXXX.tar.gz.tmp")
 trap 'rm -f -- "$tmp" "$tmp.enc"; rm -rf -- "$work"' EXIT
-# Skipped: data that is downloaded again (the uploaded Bambu system presets, earlier library versions),
-# half-written builds, and the backup password itself.
-# --acls/--xattrs: the web unit's grants (filament_kit/web_access.py) come back with a restore
-tar -czf "$tmp" --acls --xattrs \
-    --exclude='etc/filament-kit/backup_password' \
-    --exclude='var/lib/filament-kit/profiles/live/system' \
-    --exclude='var/lib/filament-kit/library/versions' \
-    --exclude='var/lib/filament-kit/profiles/builds/*.tmp' \
-    -C "$work" . -C / "${paths[@]}"
+# One walk writes the archive (filament_kit/backup.py nightly-tar, the walk its zip uses), never a list of names that
+# find makes and tar reads later: the Spoolman database by an online copy, opened by descriptor and refused when it is
+# a link or another user's file (F-101); every folder entered below its parent without following a link; a file read
+# through its own descriptor, and left out when it is not a regular file with one name (a hard link, whatever
+# fs.protected_hardlinks says, F-098); the names backup.EXCLUDE lists left out (data that is downloaded again,
+# half-written builds, the backup password, the session seals, the reader's Wi-Fi answers and the enterprise master
+# key, which is in no backup: `enterprise key-export` moves it, I14); ACLs and extended attributes kept as GNU
+# tar's --acls --xattrs keep them (the web unit's grants, filament_kit/web_access.py).
+"$PYTHON" -I -m filament_kit.backup nightly-tar "$tmp" "$work"
 
 rc=0
 "$PYTHON" -I -m filament_kit.backup encrypt "$tmp" "$tmp.enc" || rc=$?
@@ -72,6 +47,7 @@ if [ "$rc" -eq 0 ]; then
     mv -f "$tmp.enc" "$out"
     encrypted=true
 elif [ "$rc" -eq 2 ]; then
+    # no backup password (base install only; Enterprise requires one and exits 1): archive stays plain (F-097)
     out="$base"
     mv -f "$tmp" "$out"
     encrypted=false
@@ -83,7 +59,7 @@ else
 fi
 
 # Keep backup.keep_days days (14 unless set on the setup page): the nightly ones, the page's and a restore's own.
-if ! find "$DEST" -maxdepth 1 -type f \( -name '*.tar.gz' -o -name '*.tar.gz.enc' -o -name 'filament-kit-backup-*.zip' -o -name 'filament-kit-backup-*.zip.enc' -o -name 'pre-restore-*.zip' -o -name 'pre-restore-*.zip.enc' \) \
+if ! find "$DEST" -maxdepth 1 -type f \( -name '*.tar.gz' -o -name '*.tar.gz.enc' -o -name 'filament-kit-backup-*.zip' -o -name 'filament-kit-backup-*.zip.enc' -o -name 'spoolwarden-backup-*.zip' -o -name 'spoolwarden-backup-*.zip.enc' -o -name 'pre-restore-*.zip' -o -name 'pre-restore-*.zip.enc' \) \
     -mtime +$((KEEP - 1)) -delete; then
     echo "warning: backup retention could not finish" >&2
 fi

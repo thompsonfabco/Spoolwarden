@@ -5,12 +5,20 @@
 #
 # Default: the server suite and pc-sync in parallel, then printer-pack + orca-spool-sync + the reader's tools, the design tokens and the get.sh end
 # to end. --root adds the tests that need root (sudo without a password), --klipper the Klipper end to end (tools/e2e/klipper.sh),
-# --lint shellcheck. PYTEST-ARGS go to the server suite (for example --durations=30). Every suite runs even after a failure, and
+# --lint shellcheck. The printer-pack, orca-spool-sync, reader and tests/ run ("other") is on FK_TESTENV_OTHER_WORKERS workers
+# (default 8, worksteal) with no second try alone, so what fails there in the crowd fails the suite. PYTEST-ARGS go to the server suite (for example --durations=30). Every suite runs even after a failure, and
 # the last lines are each suite's counts and wall time; the exit code is non-zero if any of them failed.
+#
+# Timing: every pytest run passes --durations=60 first, so its 60 slowest test phases are listed (a --durations in PYTEST-ARGS
+# comes later and wins), and writes a junit XML (<run>.xml; a second try alone is <run>-again.xml) to FK_TESTENV_RESULTS, by
+# default results/ in the run folder under ~/.cache/filament-kit, which is kept when the rest of the run folder goes; the
+# summary's last line names it, and run folders older than 7 days are removed at the next start. Each run prints its clock time
+# at start and at end.
 #
 # CI splits the server suite into parallel jobs, because on a 4-core runner the whole of it outlasts any sensible time limit:
 # --shard I/N runs the not-browser_audit tests of shard I of N (1-based), a fixed split of the test files (tools/testenv_plugin/
-# fk_shard.py), and --shard audit runs the browser_audit tests alone. Both run the server suite only. Every file is in exactly one
+# fk_shard.py), and --shard audit runs the browser_audit tests alone (every test of a browser lane file in fk_lanes.py carries the
+# mark, so the non-browser runs never start a browser). Both run the server suite only. Every file is in exactly one
 # shard and the audit group takes the marked tests of all of them, so the shards and the audit group together are the whole
 # suite (server/tests/test_testenv_shards.py proves that, and that the workflow runs every shard). --list prints a shard's files
 # and exits. No --shard: everything, as above.
@@ -27,6 +35,11 @@
 # Linux or WSL, from a tree on a Linux file system: on /mnt/c every test's file work goes through the Windows bridge. It reuses a
 # venv in ~/.cache/filament-kit while server/pyproject.toml, pc-sync/pyproject.toml and the Python version stay the same, and the
 # program under test is always this tree's (PYTHONPATH), never the copy in that venv, so clones can share one.
+#
+# Enterprise PostgreSQL tests require PostgreSQL 16-18 binaries (initdb, pg_ctl, psql) in /usr/lib/postgresql/16..18/bin,
+# PATH, or FK_PG_BIN. On Ubuntu/Debian, write create_main_cluster = false to
+# /etc/postgresql-common/createcluster.d/50-spoolwarden.conf before installing:
+#   postgresql-common postgresql-16 postgresql-client-16 libpq5
 set -uo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -36,6 +49,7 @@ WITH_KLIPPER=0
 WITH_LINT=0
 RETRY=1
 WORKERS=${FK_TESTENV_WORKERS:-auto}
+OTHER_WORKERS=${FK_TESTENV_OTHER_WORKERS:-8}
 SUITE_TIMEOUT=${FK_SUITE_TIMEOUT:-1500}
 EXTRA=()
 SHARD=
@@ -100,7 +114,7 @@ fi
 
 CACHE=$HOME/.cache/filament-kit
 mkdir -p "$CACHE"
-key=$( { cat "$ROOT/server/pyproject.toml" "$ROOT/pc-sync/pyproject.toml"; python3 --version; } | sha256sum | cut -c1-16)
+key=$( { cat "$ROOT/server/pyproject.toml" "$ROOT/server/filament_kit/enterprise-requirements.txt" "$ROOT/pc-sync/pyproject.toml"; python3 --version; } | sha256sum | cut -c1-16)
 VENV=${FK_TEST_VENV:-$CACHE/venv-$key}   # FK_TEST_VENV: the recipe's own tests, which have one already
 export PIP_CACHE_DIR=$CACHE/pip
 (
@@ -110,9 +124,12 @@ export PIP_CACHE_DIR=$CACHE/pip
         rm -rf "$VENV"
         # from a copy: pip leaves build/ in what it builds, and server/build on PYTHONPATH would hide the `build` package
         src=$(mktemp -d "$CACHE/src.XXXXXX")
+        # the enterprise extra first, from the hashed file `modules apply` installs: the SAML and LDAP tests need it
         cp -r "$ROOT/server" "$ROOT/pc-sync" "$src/" \
             && python3 -m venv "$VENV" \
-            && "$VENV/bin/python" -m pip install -q "$src/server[test,web]" "$src/pc-sync[test]" \
+            && "$VENV/bin/python" -m pip install -q --require-hashes --only-binary :all: \
+                -r "$src/server/filament_kit/enterprise-requirements.txt" \
+            && "$VENV/bin/python" -m pip install -q "$src/server[test,web,enterprise]" "$src/pc-sync[test]" \
             && touch "$VENV/.done"
         rm -rf "$src"
     fi
@@ -120,11 +137,30 @@ export PIP_CACHE_DIR=$CACHE/pip
 [ -f "$VENV/.done" ] || { echo "error: could not build the test venv" >&2; exit 2; }
 
 # In the home folder: /tmp can be a small tmpfs shared with everything else on the machine.
-RUN=$(mktemp -d "$CACHE/run.XXXXXX")
+find "$CACHE" -mindepth 1 -maxdepth 1 -type d -name 'run.*' -mtime +7 -exec rm -rf {} + 2>/dev/null   # kept junit XML of old runs
+KEEP=$(mktemp -d "$CACHE/run.XXXXXX")
+RUN=$KEEP
+# FK_TEST_RAMDIR names a memory file system of the test box's own (a tmpfs mount sized for a run): the run folder, every
+# --basetemp, the throwaway PostgreSQL clusters and TMPDIR then live there, and the junit XML stays in the home folder so
+# it outlives the run. Unset, or not a writable folder: the home folder, as before.
+if [ -n "${FK_TEST_RAMDIR:-}" ]; then
+    if [ -d "$FK_TEST_RAMDIR" ] && [ -w "$FK_TEST_RAMDIR" ]; then
+        RUN=$(mktemp -d "$FK_TEST_RAMDIR/run.XXXXXX")
+        mkdir -p "$RUN/temp"
+        export TMPDIR=$RUN/temp
+    else
+        echo "note: FK_TEST_RAMDIR=$FK_TEST_RAMDIR is not a writable folder; the run stays in $CACHE" >&2
+    fi
+fi
+RESULTS=${FK_TESTENV_RESULTS:-$KEEP/results}
+mkdir -p "$RESULTS"
 # shellcheck disable=SC2317,SC2329  # the trap below calls it (SC2317 is what shellcheck before 0.10 says)
 cleanup() {
     if [ "$WITH_ROOT" -eq 1 ] && [ "$(id -u)" -ne 0 ]; then sudo -n rm -rf "$RUN/t-root"; fi
-    rm -rf "$RUN"
+    # the junit XML stays; the rest of the run folder goes
+    if [ "$RUN" != "$KEEP" ]; then rm -rf "$RUN"; fi
+    find "$KEEP" -mindepth 1 -maxdepth 1 ! -name results -exec rm -rf {} +
+    rmdir "$KEEP/results" "$KEEP" 2>/dev/null
 }
 trap cleanup EXIT
 export PYTHONPATH=$ROOT/server:$ROOT/pc-sync:$ROOT/tools/testenv_plugin
@@ -139,9 +175,10 @@ run() {
     FAILED_BEFORE=$FAILED
     if [ "${SUITE_NAME:-}" != "$name" ]; then SUITE_NAME=$name; SUITE_START=$start; fi
     echo
-    echo "==> $name"
+    echo "==> $name start $(date +%H:%M:%S)"
     (cd "$dir" && timeout "$SUITE_TIMEOUT" "$@") 2>&1 | tee "$RUN/$name.log"
     rc=${PIPESTATUS[0]}
+    echo "==> $name end $(date +%H:%M:%S), exit $rc"
     counts=$(grep -E '[0-9]+ (passed|failed|error|errors|skipped)' "$RUN/$name.log" | tail -n 1 | sed -E 's/^=+ *//; s/ *=+$//; s/ in [0-9.]+s.*$//')
     [ -n "$counts" ] || counts="$(grep -cE '^ok[: ]' "$RUN/$name.log") checks ok"
     [ "$rc" -eq 0 ] || FAILED=1
@@ -158,7 +195,7 @@ has_selector() {
     done
     return 1
 }
-PYTEST=("$VENV/bin/python" -m pytest -q -rfEs -p no:cacheprovider)
+PYTEST=("$VENV/bin/python" -m pytest -q -rfEs -p no:cacheprovider --durations=60)
 FLAKY=()
 
 OUTCOMES=("$VENV/bin/python" "$ROOT/tools/testenv_plugin/fk_outcomes.py")
@@ -169,7 +206,7 @@ parallel() {
     local name=$1 dir=$2 ids passed why kept first
     local first_out=$RUN/$name.outcomes again_out=$RUN/$name.outcomes-again
     shift 2
-    run "$name" "$dir" "${PYTEST[@]}" -p fk_outcomes --fk-outcomes="$first_out" -n "$WORKERS" --dist=worksteal --basetemp="$RUN/t-$name" "$@"
+    run "$name" "$dir" "${PYTEST[@]}" -p fk_outcomes --fk-outcomes="$first_out" --junitxml="$RESULTS/$name.xml" -n "$WORKERS" --dist=worksteal --basetemp="$RUN/t-$name" "$@"
     case "${LAST_RC:-0}:$RETRY" in 0:*|1:1) ;; *) return 0 ;; esac    # exit 0 must have reached every test as well
     if ! why=$("${OUTCOMES[@]}" complete "$first_out"); then     # what wasn't reached can't pass by what was: no second try
         FAILED=1
@@ -184,7 +221,7 @@ parallel() {
     FAILED=$first
     unset 'SUMMARY[-1]'
     kept=$LAST_COUNTS
-    run "$name" "$dir" "${PYTEST[@]}" -p fk_outcomes --fk-outcomes="$again_out" --basetemp="$RUN/t-$name-again" "${ids[@]}"
+    run "$name" "$dir" "${PYTEST[@]}" -p fk_outcomes --fk-outcomes="$again_out" --junitxml="$RESULTS/$name-again.xml" --basetemp="$RUN/t-$name-again" "${ids[@]}"
     unset 'SUMMARY[-1]'
     mapfile -t passed < <("${OUTCOMES[@]}" passed "$again_out")
     [ -n "${passed[0]:-}" ] || passed=()
@@ -197,14 +234,35 @@ parallel() {
     fi
 }
 
+has_pg_bin() {
+    local d ver
+    if [ -n "${FK_PG_BIN:-}" ]; then
+        [ -x "$FK_PG_BIN/initdb" ] && [ -x "$FK_PG_BIN/pg_ctl" ] && [ -x "$FK_PG_BIN/psql" ]
+        return $?
+    fi
+    for d in /usr/lib/postgresql/1[6-8]/bin; do
+        if [ -x "$d/initdb" ] && [ -x "$d/pg_ctl" ] && [ -x "$d/psql" ]; then
+            return 0
+        fi
+    done
+    if command -v initdb >/dev/null 2>&1 && command -v pg_ctl >/dev/null 2>&1 && command -v psql >/dev/null 2>&1; then
+        ver=$(initdb --version 2>/dev/null || true)
+        [[ "$ver" =~ [[:space:]](16|17|18)([.[:space:]]|$|beta|rc|devel) ]] && return 0
+    fi
+    return 1
+}
+
 if wanted server; then
+    if ! has_pg_bin; then
+        echo "note: PostgreSQL 16-18 binaries (initdb, pg_ctl, psql) not found in /usr/lib/postgresql/16..18/bin, PATH, or FK_PG_BIN; Enterprise PostgreSQL tests will fail on Linux (install postgresql-common postgresql-16 postgresql-client-16 libpq5 with create_main_cluster = false)." >&2
+    fi
     if [ "$SHARD" != audit ]; then
-        parallel server "$ROOT/server" -m "not browser_audit" "${SHARD_FILES[@]}" "${EXTRA[@]}"
+        parallel server "$ROOT/server" -p fk_pg -m "not browser_audit" "${SHARD_FILES[@]}" "${EXTRA[@]}"
     fi
     if { [ -z "$SHARD" ] || [ "$SHARD" = audit ]; } && grep -rqs --include='*.py' browser_audit "$ROOT/server/tests"; then      # a tree without any has nothing to run as a group
         saved=$WORKERS
         WORKERS=${FK_TESTENV_AUDIT_WORKERS:-2}
-        parallel server-audit "$ROOT/server" -m browser_audit "${EXTRA[@]}"
+        parallel server-audit "$ROOT/server" -p fk_pg -m browser_audit "${EXTRA[@]}"
         if [ "${LAST_RC:-0}" -eq 5 ] && has_selector; then       # exit 5 = nothing selected: the person's own -k or path asked for that
             FAILED=$FAILED_BEFORE
             unset 'SUMMARY[-1]'
@@ -217,15 +275,25 @@ if wanted pc-sync; then
     parallel pc-sync "$ROOT/pc-sync"
 fi
 if wanted other; then
-    run other "$ROOT" "${PYTEST[@]}" --basetemp="$RUN/t-other" printer-pack/tests integrations/orca-spool-sync/tests reader/tools tests
+    run other "$ROOT" "${PYTEST[@]}" --junitxml="$RESULTS/other.xml" -n "$OTHER_WORKERS" --dist=worksteal --basetemp="$RUN/t-other" printer-pack/tests integrations/orca-spool-sync/tests reader/tools tests
 fi
 if wanted get; then
     run get "$ROOT" "$VENV/bin/python" tools/test_get_e2e.py
 fi
 if [ "$WITH_ROOT" -eq 1 ]; then
     SUDO=()
-    [ "$(id -u)" -eq 0 ] || SUDO=(sudo -n env "PYTHONPATH=$PYTHONPATH" PYTHONDONTWRITEBYTECODE=1 ${LD_LIBRARY_PATH:+"LD_LIBRARY_PATH=$LD_LIBRARY_PATH"})
-    run root "$ROOT/server" "${SUDO[@]}" "${PYTEST[@]}" --basetemp="$RUN/t-root" tests/test_root_links.py
+    [ "$(id -u)" -eq 0 ] || SUDO=(sudo -n env "PYTHONPATH=$PYTHONPATH" PYTHONDONTWRITEBYTECODE=1 ${LD_LIBRARY_PATH:+"LD_LIBRARY_PATH=$LD_LIBRARY_PATH"} ${FK_PG_BIN:+"FK_PG_BIN=$FK_PG_BIN"})
+    # The tests that need real root, in one list: test_root_links.py, and the Enterprise cases collected only in a
+    # run as root (enterprise_no_skip.py fails a root skip on Linux, so a run that is not root leaves them out)
+    ROOT_TESTS=(
+        tests/test_root_links.py
+        tests/test_enterprise_c2_a_rootfs.py::test_f062_root_written_alerts_files_keep_the_state_folders_owner
+        tests/test_enterprise_c2_a_rootfs.py::test_f062_a_folder_of_another_owner_renamed_in_as_events_is_refused
+        "tests/test_enterprise_c2_a_rootfs.py::test_p1_root_commands_and_helper_ops_touch_service_folders_only_through_the_wrappers[real-root]"
+        "tests/test_enterprise_c2_a_rootfs.py::test_p1_modules_apply_steps_and_pairing_touch_service_folders_only_through_the_wrappers[real-root]"
+        tests/test_enterprise_pg_root_install.py
+    )
+    run root "$ROOT/server" "${SUDO[@]}" "${PYTEST[@]}" -p fk_pg --junitxml="$RESULTS/root.xml" --basetemp="$RUN/t-root" "${ROOT_TESTS[@]}"
 fi
 if [ "$WITH_KLIPPER" -eq 1 ]; then
     run klipper "$ROOT" bash tools/e2e/klipper.sh
@@ -239,4 +307,5 @@ echo
 echo "==> summary"
 printf '%s\n' "${SUMMARY[@]}"
 for t in "${FLAKY[@]}"; do echo "FLAKY $t"; done
+echo "junit XML: $RESULTS"
 exit "$FAILED"

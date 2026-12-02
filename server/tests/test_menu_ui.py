@@ -587,6 +587,9 @@ def _run_in_pty(tmp_path, keys: list[bytes]):
         try:
             os.close(rd)
             os.dup2(wr, 1)
+            # a runner started in the background hands down SIGINT ignored, and Python then installs no Ctrl-C
+            # handler: a menu in a real terminal always has the default
+            signal.signal(signal.SIGINT, signal.SIG_DFL)
             os.execve(sys.executable, [sys.executable, "-c", "import sys; from filament_kit import cli; "
                                        "sys.exit(cli.main(['modules', 'menu', '--raw']))"], env)
         finally:

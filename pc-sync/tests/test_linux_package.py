@@ -112,7 +112,7 @@ def test_release_builds_signs_and_publishes_the_tarball():
     assert "runs-on: [self-hosted, Linux, X64, testbox-linux]" in job and "bash pc-sync/linux/build.sh" in job
     assert 'pytest -n 16 --basetemp="$RUNNER_TEMP/pt" -rfEs pc-sync/tests' in job
     assert "secrets." not in job
-    assert "needs: [version, server, sync, sync-linux]" in text
+    assert "needs: [version, tests, server, sync, sync-linux]" in text
     assert re.search(r'assets="[^"]*spoolwarden-sync-linux-x86_64-\$VERSION\.tar\.gz', text)
 
 

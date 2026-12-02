@@ -447,7 +447,7 @@ Run these in a Terminal on the Ubuntu computer, after `spoolwarden` (for example
 | `backup list` | Backups on this Hub | Backups on the Hub |
 | `backup keep <days>` | Keep nightly backups for N days | Keep nightly backups for |
 | `backup password [--remove \| --show]` | Set the backup password (typed twice), remove it (asks) or print it; new backups are encrypted while one is set (root) | Set a backup password / Change the backup password / Remove the backup password |
-| `restore <zip> \| --uploaded [--password-file FILE]` | Restore (asks for the typed word); `--password-file` holds the password of an encrypted backup | Restore |
+| `restore <zip> \| --uploaded [--password-file FILE] [--with-host-files]` | Restore (asks for the typed word); `--password-file` holds the password of an encrypted backup; `--with-host-files` also brings back this Hub's host-bound files (database settings, TLS and mTLS keys, the setup code, trusted computers, the audit spools), for moving to a new host | Restore |
 | `web status` | Access from outside: rows as in `status` | Settings > Network and addresses |
 | `web passphrase` | Set or replace the web passphrase | Settings > Security, Web passphrase |
 | `remote firewall` | Print the firewall rules (changes nothing) | Show the firewall rules |

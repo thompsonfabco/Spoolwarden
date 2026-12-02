@@ -5,6 +5,8 @@ on:
     branches: ['**']
     tags: ['**']
   pull_request:
+  # release.yml runs these same jobs before it builds or signs anything (F-119)
+  workflow_call:
 
 permissions:
   contents: read
@@ -13,9 +15,16 @@ env:
   FK_TESTENV_WORKERS: "10"
   FK_TESTENV_AUDIT_WORKERS: "8"
 
-# The one recipe, tools/testenv.sh, the same as a builder's run, a review and the merge gate: [test,web], every suite, -rs. Without
+# A newer push to a branch cancels that branch's run still going: its result is about a commit nobody tests any more. A tag's
+# run is never cancelled (each tag is its own ref, and cancel-in-progress is false for it), nor is a pull request's or a
+# release's call in progress. Called from release.yml, github.workflow is the caller's name, so its group is the caller's own.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/') }}
+
+# The one recipe, tools/testenv.sh, the same as a builder's run, a review and the merge gate: [test,web,enterprise], every suite, -rs. Without
 # [web] the web module's tests skip themselves, and that is the module facing the internet. Run whole on a 4-core runner the server
-# suite took more than 25 minutes, so it is split over parallel jobs: the not-browser_audit tests in 4 shards (--shard I/4, a fixed
+# suite took more than 25 minutes, so it is split over parallel jobs: the not-browser_audit tests in 6 shards (--shard I/6, a fixed
 # split of the test files), the browser_audit tests in one job of their own, and the other suites in a third. The job `test` at the
 # end is what a required check names: it passes only when all of them did. server/tests/test_testenv_shards.py proves that the
 # shards, the audit job and the rest together run every test file and that this file runs every one of them.
@@ -38,7 +47,25 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Server tests, shard ${{ matrix.shard }} of 4
+      - name: Ensure PostgreSQL 16 binaries
+        run: |
+          pg_ready=0
+          if command -v pg_createcluster >/dev/null 2>&1; then
+            for d in /usr/lib/postgresql/1[6-8]/bin; do
+              if [ -x "$d/initdb" ] && [ -x "$d/pg_ctl" ] && [ -x "$d/psql" ] && [ -x "$d/pg_dump" ] && [ -x "$d/pg_restore" ]; then
+                pg_ready=1
+                break
+              fi
+            done
+          fi
+          if [ "$pg_ready" -eq 0 ]; then
+            sudo install -d -m 0755 /etc/postgresql-common/createcluster.d
+            printf 'create_main_cluster = false\n' | sudo tee /etc/postgresql-common/createcluster.d/50-spoolwarden.conf >/dev/null
+            sudo apt-get -o DPkg::Lock::Timeout=300 update -qq
+            sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y -qq --no-install-recommends postgresql-common postgresql-16 postgresql-client-16 libpq5
+          fi
+
+      - name: Server tests, shard ${{ matrix.shard }} of 6
         run: bash tools/testenv.sh --shard ${{ matrix.shard }}/6
 
   server-audit:
@@ -53,6 +80,24 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
         with:
           python-version: "3.12"
+
+      - name: Ensure PostgreSQL 16 binaries
+        run: |
+          pg_ready=0
+          if command -v pg_createcluster >/dev/null 2>&1; then
+            for d in /usr/lib/postgresql/1[6-8]/bin; do
+              if [ -x "$d/initdb" ] && [ -x "$d/pg_ctl" ] && [ -x "$d/psql" ] && [ -x "$d/pg_dump" ] && [ -x "$d/pg_restore" ]; then
+                pg_ready=1
+                break
+              fi
+            done
+          fi
+          if [ "$pg_ready" -eq 0 ]; then
+            sudo install -d -m 0755 /etc/postgresql-common/createcluster.d
+            printf 'create_main_cluster = false\n' | sudo tee /etc/postgresql-common/createcluster.d/50-spoolwarden.conf >/dev/null
+            sudo apt-get -o DPkg::Lock::Timeout=300 update -qq
+            sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y -qq --no-install-recommends postgresql-common postgresql-16 postgresql-client-16 libpq5
+          fi
 
       - name: Server tests, the browser audits
         run: bash tools/testenv.sh --shard audit
@@ -69,6 +114,24 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
         with:
           python-version: "3.12"
+
+      - name: Ensure PostgreSQL 16 binaries
+        run: |
+          pg_ready=0
+          if command -v pg_createcluster >/dev/null 2>&1; then
+            for d in /usr/lib/postgresql/1[6-8]/bin; do
+              if [ -x "$d/initdb" ] && [ -x "$d/pg_ctl" ] && [ -x "$d/psql" ] && [ -x "$d/pg_dump" ] && [ -x "$d/pg_restore" ]; then
+                pg_ready=1
+                break
+              fi
+            done
+          fi
+          if [ "$pg_ready" -eq 0 ]; then
+            sudo install -d -m 0755 /etc/postgresql-common/createcluster.d
+            printf 'create_main_cluster = false\n' | sudo tee /etc/postgresql-common/createcluster.d/50-spoolwarden.conf >/dev/null
+            sudo apt-get -o DPkg::Lock::Timeout=300 update -qq
+            sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y -qq --no-install-recommends postgresql-common postgresql-16 postgresql-client-16 libpq5
+          fi
 
       - name: pc-sync, printer-pack, the design tokens, get.sh, the root tests and shellcheck
         run: bash tools/testenv.sh --only pc-sync,other,get --root --lint

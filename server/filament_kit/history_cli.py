@@ -177,6 +177,25 @@ def _need_root(command: str) -> int | None:
     return output.need_sudo(cli._sudo_command(command))
 
 
+def _cli_actors() -> list[str]:
+    """The actor filters of this command line's changes: `cli`, and with Enterprise on also the command line's own
+    pairing (`device:<id>`), whose Hub changes the audit trail keeps under that device (api._actor_name). A settings
+    read that fails counts as Enterprise on."""
+    from . import config, modules, pairing
+    from .web.slots import CLI_DEVICE
+    try:
+        enterprise_on = "enterprise" in modules.enabled(config.load())
+    except Exception:  # noqa: BLE001
+        enterprise_on = True
+    if not enterprise_on:
+        return ["cli"]
+    try:
+        own = [d["id"] for d in pairing.devices() if d.get("name") == CLI_DEVICE]
+    except Exception:  # noqa: BLE001
+        own = []
+    return ["cli", *(f"device:{i}" for i in own)]
+
+
 def cmd_undo(api, sm_factory, *, event_id: int | None = None, yes: bool = False) -> int:
     rc = _need_root("sudo spoolwarden undo" + (f" {event_id}" if event_id is not None else ""))
     if rc is not None:
@@ -186,16 +205,21 @@ def cmd_undo(api, sm_factory, *, event_id: int | None = None, yes: bool = False)
     from .web.slots import SlotError
     target = None
     if event_id is None:
+        found: dict = {}
         try:        # `newest` alone: the Hub refuses it together with since_at; the 7 days are cut here
-            r = api.get("/api/events?" + urllib.parse.urlencode([
-                ("activity", "1"), ("actor", "cli"), ("newest", str(UNDO_LOOK)),
-            ]))
+            for actor in _cli_actors():
+                r = api.get("/api/events?" + urllib.parse.urlencode([
+                    ("activity", "1"), ("actor", actor), ("newest", str(UNDO_LOOK)),
+                ]))
+                for e in r.get("events") or []:
+                    found[e.get("id")] = e
         except SlotError as e:
             return fail(e)
         cutoff = _since_at(7)
         # D15: plain `undo` is for the NEWEST change of this command line and never skips to an older one: when that one is already
         # undone (a compensating event of an earlier undo is the newest, too) or cannot be undone, it says so and names `activity`
-        evs = [e for e in reversed(r.get("events") or []) if str(e.get("at") or "") >= cutoff]
+        evs = [e for e in sorted(found.values(), key=lambda e: int(e.get("id") or 0), reverse=True)
+               if str(e.get("at") or "") >= cutoff]
         if not evs:
             output.emit({"ok": False, "none": True})
             output.out(CLI_UNDO_NONE)
@@ -314,7 +338,8 @@ def cmd_export(sm_factory, *, dataset: str, out_file: str | None = None, days: i
     try:
         if dataset.startswith("spoolman-"):
             params["sm"] = sm_factory()
-        data = csv_io.export_csv(dataset, **params)
+        from . import audit_read
+        data = csv_io.export_csv(dataset, **params, audit=audit_read.token("cli"))   # root reads the files anyway
     except csv_io.CsvError as e:
         output.error(e.message)
         return output.FAILED

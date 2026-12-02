@@ -322,6 +322,11 @@ def grant(web_uid: int, kit_uid: int) -> list[str]:
     one(etc_parent, p.etc.name, X)
     for name in ETC_FILES:
         one(p.etc, name, R)
+    # PostgreSQL connection config and the restore marker (no secrets, no Enterprise XML data stores). Never the
+    # break-glass switch: the service and the helper read it (revision 5 §10.2); the web unit answers 503 (§10.1).
+    one(p.etc, "enterprise", X)
+    for name in ("enterprise/database.xml", "enterprise/restore-pending.xml"):
+        one(p.etc, name, R)
     one(state_parent, p.state.name, X)
     one(p.state, "web", R | X)
     for name in LOCK_FILES:

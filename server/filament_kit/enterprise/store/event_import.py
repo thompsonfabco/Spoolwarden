@@ -1,0 +1,501 @@
+"""Enable-import and disable-carry continuity between the XML event store and PostgreSQL `audit.*` (§3.4)."""
+from __future__ import annotations
+
+import logging
+import re
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from ... import event_kinds, events, iso_time
+from .repos.events import DB_HIGH_NOTE, _clean_text, _truncate_party
+
+log = logging.getLogger("filament_kit.enterprise.store.event_import")
+
+UNREACHABLE_CARRY_MARGIN = 10000
+_HEX64 = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _read_all_file_events(file_store: events.EventStore) -> list[dict[str, Any]]:
+    """Read all kept events directly from the XML month files, oldest id first."""
+    out: list[dict[str, Any]] = []
+    with file_store._reader() as d:
+        if d is None:
+            return []
+        for name in file_store._months(d):
+            out.extend(events._read_file(d, name))
+    out.sort(key=lambda e: (e["id"], e["at"]))
+    return [e for i, e in enumerate(out) if i == 0 or e["id"] != out[i - 1]["id"]]
+
+
+def _chain_starts_from_file(file_store: events.EventStore) -> dict[str, int]:
+    el = file_store.read_note("chain-start.xml")
+    if el is None:
+        return {}
+    out: dict[str, int] = {}
+    for k in el.findall("kind"):
+        try:
+            out[str(k.get("name"))] = int(k.get("from"))
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def _read_db_high_note(file_store: events.EventStore) -> tuple[int, int, str]:
+    """Return `(last_id, chain_id, hash_hex)` from `events/db-high.xml`, or `(0, 0, ZERO_HASH)`."""
+    el = file_store.read_note(DB_HIGH_NOTE)
+    if el is None:
+        return 0, 0, events.ZERO_HASH
+    try:
+        high_id = max(int(el.get("id", "0")), 0)
+    except ValueError:
+        high_id = 0
+    try:
+        chain_id = max(int(el.get("chain-id", el.get("id", "0"))), 0)
+    except ValueError:
+        chain_id = high_id
+    hash_hex = str(el.get("hash") or "").strip().lower()
+    if not _HEX64.match(hash_hex):
+        hash_hex = events.ZERO_HASH
+    return high_id, chain_id, hash_hex
+
+
+def _verify_file_events(
+    file_events: list[dict[str, Any]],
+    chain_starts: dict[str, int],
+) -> None:
+    """Verify the v1 hash chain over `file_events`; raises ValueError on tampering or broken links."""
+    prev_hash: str | None = None
+    for ev in file_events:
+        kind = str(ev.get("kind") or "")
+        is_sec = event_kinds.is_security(kind)
+        entry_hash = str(ev.get("entry_hash") or "")
+        ev_prev = str(ev.get("prev_hash") or "")
+        if not entry_hash:
+            if not is_sec:
+                continue
+            start = chain_starts.get(kind)
+            if kind in event_kinds.LATE_SECURITY_KINDS and start is not None and int(ev["id"]) < start:
+                continue
+            raise ValueError(f"File event {ev['id']} ({kind}) is missing its security chain hash")
+        if not _HEX64.match(ev_prev) or not _HEX64.match(entry_hash):
+            raise ValueError(f"File event {ev['id']} has malformed hash fields")
+        expected = events.chain_hash(ev_prev, events.chain_payload(ev))
+        if expected != entry_hash:
+            raise ValueError(f"File event {ev['id']} failed v1 hash-chain verification")
+        if prev_hash is not None and ev_prev != prev_hash:
+            raise ValueError(
+                f"File event {ev['id']} prev_hash does not match preceding chained file event"
+            )
+        prev_hash = entry_hash
+
+
+def _file_high_water(file_store: events.EventStore) -> int:
+    """The file store's high-water mark: the highest id its prune, a restore or a disable's carry accounted for."""
+    with file_store._reader() as d:
+        return file_store._high_water(d)
+
+
+def _refuse_owner_kinds(cur: Any, file_events: list[dict[str, Any]]) -> None:
+    """Raise ValueError when a file event has a kind only the database owner writes (`audit.kind.writer = 'owner'`:
+    a merge, a prune, a restore): the file store never writes one, and imported as is it would bypass the writer
+    check of `api.event_append`."""
+    cur.execute("SELECT name FROM audit.kind WHERE writer = 'owner'")
+    owner_kinds = {str(r[0]) for r in cur.fetchall()}
+    for ev in file_events:
+        if str(ev.get("kind") or "") in owner_kinds:
+            raise ValueError(f"File event {ev['id']} has kind {ev['kind']}, which only the database writes")
+
+
+def _backup_role_name(cur: Any) -> str | None:
+    cur.execute("SELECT role FROM ops.process_role WHERE process = 'backup' LIMIT 1")
+    row = cur.fetchone()
+    if row and row[0]:
+        return str(row[0])
+    cur.execute("SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'sw_backup'")
+    if cur.fetchone():
+        return "sw_backup"
+    return None
+
+
+def _ensure_event_month_partition(cur: Any, dt: datetime, backup_role: str | None) -> None:
+    from psycopg import sql
+
+    utc = dt.astimezone(timezone.utc)
+    start = datetime(utc.year, utc.month, 1, tzinfo=timezone.utc)
+    if utc.month == 12:
+        end = datetime(utc.year + 1, 1, 1, tzinfo=timezone.utc)
+    else:
+        end = datetime(utc.year, utc.month + 1, 1, tzinfo=timezone.utc)
+    part_name = f"event_y{utc.year:04d}m{utc.month:02d}"
+    cur.execute("SELECT to_regclass(%s) IS NOT NULL", (f"audit.{part_name}",))
+    exists = bool((cur.fetchone() or [False])[0])
+    if not exists:
+        # DDL takes no bound parameters: the bounds go in as literals
+        stmt = sql.SQL("CREATE TABLE {} PARTITION OF audit.event FOR VALUES FROM ({}) TO ({})").format(
+            sql.Identifier("audit", part_name), sql.Literal(start.isoformat()), sql.Literal(end.isoformat())
+        )
+        cur.execute(stmt)
+    cur.execute(sql.SQL("REVOKE ALL ON TABLE ") + sql.Identifier("audit", part_name) + sql.SQL(" FROM PUBLIC"))
+    if backup_role:
+        cur.execute(
+            sql.SQL("GRANT SELECT ON TABLE ")
+            + sql.Identifier("audit", part_name)
+            + sql.SQL(" TO ")
+            + sql.Identifier(backup_role)
+        )
+
+
+def _parse_ev_at(raw: Any) -> datetime:
+    if isinstance(raw, datetime):
+        return raw.astimezone(timezone.utc) if raw.tzinfo else raw.replace(tzinfo=timezone.utc)
+    parsed = iso_time.parse_utc(str(raw or ""))
+    if parsed is None:
+        return datetime.now(timezone.utc).replace(microsecond=0)
+    return parsed
+
+
+def _insert_file_event(cur: Any, ev: dict[str, Any], ev_at: datetime) -> None:
+    sub = ev.get("subject") or {}
+    act = ev.get("actor") or {}
+    cond = ev.get("condition")
+    cond_key = str(cond["key"]) if isinstance(cond, dict) and cond.get("key") else None
+    cond_state = str(cond["state"]) if isinstance(cond, dict) and cond.get("state") in ("raised", "cleared") else None
+    data = ev.get("data") or {}
+    names = [str(k) for k, v in data.items() if v is not None]
+    values = [_clean_text(v) for k, v in data.items() if v is not None]
+    entry_hash = str(ev.get("entry_hash") or "")
+    has_hash = bool(entry_hash and _HEX64.match(entry_hash))
+    prev_bytes = bytes.fromhex(str(ev.get("prev_hash") or events.ZERO_HASH)) if has_hash else None
+    hash_bytes = bytes.fromhex(entry_hash) if has_hash else None
+    undo_of = int(ev["undo_of"]) if ev.get("undo_of") is not None else None
+
+    cur.execute(
+        "INSERT INTO audit.event ("
+        "id, stored_at, at, kind, severity, "
+        "subject_type, subject_id, subject_name, "
+        "actor_type, actor_id, actor_name, "
+        "actor_user_id, condition_key, condition_state, undo_of, security, "
+        "value_names, value_values, chain_version, prev_hash, hash"
+        ") VALUES ("
+        "%s, %s, %s, %s, %s, "
+        "%s, %s, %s, "
+        "%s, %s, %s, "
+        "NULL, %s, %s, %s, %s, "
+        "%s, %s, 1, %s, %s"
+        ")",
+        (
+            int(ev["id"]),
+            ev_at,
+            ev_at,
+            str(ev["kind"]),
+            str(ev.get("severity") or "info"),
+            _clean_text(sub.get("type") or "hub"),
+            _truncate_party(sub.get("id") or ""),
+            _truncate_party(sub.get("name") or ""),
+            _clean_text(act.get("type") or "hub"),
+            _truncate_party(act.get("id") or ""),
+            _truncate_party(act.get("name") or ""),
+            cond_key,
+            cond_state,
+            undo_of,
+            has_hash,
+            names,
+            values,
+            prev_bytes,
+            hash_bytes,
+        ),
+    )
+
+
+def _upsert_condition(cur: Any, ev: dict[str, Any]) -> None:
+    cond = ev.get("condition")
+    if not isinstance(cond, dict) or not cond.get("key"):
+        return
+    sub = ev.get("subject") or {}
+    act = ev.get("actor") or {}
+    data = ev.get("data") or {}
+    names = [str(k) for k, v in data.items() if v is not None]
+    values = [_clean_text(v) for k, v in data.items() if v is not None]
+    ev_at = _parse_ev_at(ev.get("at"))
+    cur.execute(
+        "INSERT INTO audit.condition ("
+        "key, state, event_id, event_at, event_kind, event_severity, "
+        "subject_type, subject_id, subject_name, "
+        "actor_type, actor_id, actor_name, "
+        "value_names, value_values"
+        ") VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
+        "ON CONFLICT (key) DO UPDATE SET "
+        "state = EXCLUDED.state, event_id = EXCLUDED.event_id, event_at = EXCLUDED.event_at, "
+        "event_kind = EXCLUDED.event_kind, event_severity = EXCLUDED.event_severity, "
+        "subject_type = EXCLUDED.subject_type, subject_id = EXCLUDED.subject_id, "
+        "subject_name = EXCLUDED.subject_name, actor_type = EXCLUDED.actor_type, "
+        "actor_id = EXCLUDED.actor_id, actor_name = EXCLUDED.actor_name, "
+        "value_names = EXCLUDED.value_names, value_values = EXCLUDED.value_values "
+        "WHERE audit.condition.event_id <= EXCLUDED.event_id",
+        (
+            str(cond["key"]),
+            "raised" if cond.get("state") != "cleared" else "cleared",
+            int(ev["id"]),
+            ev_at,
+            str(ev["kind"]),
+            str(ev.get("severity") or "info"),
+            _clean_text(sub.get("type") or "hub"),
+            _truncate_party(sub.get("id") or ""),
+            _truncate_party(sub.get("name") or ""),
+            _clean_text(act.get("type") or "hub"),
+            _truncate_party(act.get("id") or ""),
+            _truncate_party(act.get("name") or ""),
+            names,
+            values,
+        ),
+    )
+
+
+def import_from_files(conn: Any, *, events_dir: Path | None = None) -> int:
+    """Import kept XML file events into PostgreSQL `audit.event` (preserving ids and v1 hashes).
+
+    On first enable (`audit.chain_head.last_id == 0`), imports all kept file events and sets
+    `audit.chain_head` to the file store's head. On re-enable, imports only file events with
+    `id > audit.chain_head.last_id`; if the file chain diverged from the database head (after
+    an unreachable disable), appends an `audit.chain_merge` v2 security event committing both heads.
+
+    Returns the number of file events imported.
+    """
+    file_store = events.EventStore(events_dir)
+    all_file_events = _read_all_file_events(file_store)
+    file_last_id = file_store.last_id()
+    file_head = file_store.chain_head()
+    file_conditions = file_store.conditions()
+    chain_starts = _chain_starts_from_file(file_store)
+    _note_id, note_chain_id, note_hash = _read_db_high_note(file_store)
+    high_water = _file_high_water(file_store)
+
+    with conn.transaction():
+        with conn.cursor() as cur:
+            cur.execute("INSERT INTO audit.chain_head (singleton) VALUES (true) ON CONFLICT (singleton) DO NOTHING")
+            cur.execute("SELECT last_id, chain_id, chain_hash FROM audit.chain_head FOR UPDATE")
+            hrow = cur.fetchone()
+            db_last_id = int(hrow[0])
+            db_chain_id = int(hrow[1])
+            db_chain_hash = bytes(hrow[2])
+            db_chain_hash_hex = db_chain_hash.hex()
+
+            to_import = [ev for ev in all_file_events if int(ev["id"]) > db_last_id]
+            _verify_file_events(to_import, chain_starts)
+            _refuse_owner_kinds(cur, to_import)
+
+            backup_role = _backup_role_name(cur)
+            ensured_months: set[tuple[int, int]] = set()
+            for ev in to_import:
+                ev_at = _parse_ev_at(ev.get("at"))
+                ym = (ev_at.year, ev_at.month)
+                if ym not in ensured_months:
+                    _ensure_event_month_partition(cur, ev_at, backup_role)
+                    ensured_months.add(ym)
+                _insert_file_event(cur, ev, ev_at)
+
+            for kind_name, from_id in chain_starts.items():
+                cur.execute(
+                    "INSERT INTO audit.chain_start (kind, from_id) VALUES (%s, %s) ON CONFLICT (kind) DO NOTHING",
+                    (kind_name, int(from_id)),
+                )
+
+            for cond_ev in file_conditions:
+                if db_last_id == 0 or int(cond_ev["id"]) > db_last_id:
+                    _upsert_condition(cur, cond_ev)
+
+            max_imported_id = max((int(e["id"]) for e in to_import), default=0)
+            new_last_id = max(db_last_id, file_last_id, max_imported_id)
+            chained_imported = [e for e in to_import if e.get("entry_hash")]
+
+            # first enable of a file trail whose oldest events were pruned: its first chained event follows a hash
+            # the database never holds, so record it as a prune (prune_log, the chain head, and a chained
+            # audit.pruned event appended below: the only record the verifier trusts). Only when the file store's
+            # own high-water mark (its prune, a restore or a disable's carry) covers the missing ids: a start missing
+            # otherwise was never pruned, and stays unaccounted for, so `enterprise audit verify` reports it
+            first_prev = str(chained_imported[0].get("prev_hash") or "") if chained_imported else ""
+            files_pruned_below = 0
+            if db_last_id == 0 and _HEX64.match(first_prev) and first_prev != events.ZERO_HASH:
+                if high_water < int(chained_imported[0]["id"]) - 1:
+                    log.warning("the imported file trail starts at event %s after a hash nothing in the file store "
+                                "accounts for; it is not recorded as a prune", chained_imported[0]["id"])
+                else:
+                    files_pruned_below = int(chained_imported[0]["id"]) - 1
+            if files_pruned_below:
+                below_id = files_pruned_below
+                anchor = bytes.fromhex(first_prev)
+                cur.execute(
+                    "INSERT INTO audit.prune_log (partition_name, below_id, anchor_hash, removed, keep_days) "
+                    "VALUES ('events-files', %s, %s, 0, 0)",
+                    (below_id, anchor),
+                )
+                cur.execute(
+                    "UPDATE audit.chain_head SET pruned_below = greatest(pruned_below, %s), "
+                    "pruned_anchor_hash = coalesce(pruned_anchor_hash, %s)",
+                    (below_id, anchor),
+                )
+
+            needs_merge = bool(
+                db_chain_id > 0
+                and chained_imported
+                and str(chained_imported[0].get("prev_hash") or "") != db_chain_hash_hex
+            )
+
+            if needs_merge:
+                file_base_hash = str(chained_imported[0]["prev_hash"])
+                file_base_id = note_chain_id if file_base_hash == note_hash else 0
+                file_head_ev = chained_imported[-1]
+                file_head_id = int(file_head_ev["id"])
+                file_head_hash = str(file_head_ev["entry_hash"])
+                file_head_bytes = bytes.fromhex(file_head_hash)
+
+                merge_id = new_last_id + 1
+                merge_at = datetime.now(timezone.utc).replace(microsecond=0)
+                if (merge_at.year, merge_at.month) not in ensured_months:
+                    _ensure_event_month_partition(cur, merge_at, backup_role)
+
+                merge_data = {
+                    "db_head_id": str(db_chain_id),
+                    "db_head_hash": db_chain_hash_hex,
+                    "file_base_id": str(file_base_id),
+                    "file_base_hash": file_base_hash,
+                    "file_head_id": str(file_head_id),
+                    "file_head_hash": file_head_hash,
+                    "imported": str(len(to_import)),
+                }
+                m_names = list(merge_data.keys())
+                m_values = list(merge_data.values())
+                subj_arr = ["hub", "audit", ""]
+                act_arr = ["hub", "", ""]
+
+                cur.execute(
+                    "SELECT sha256(%s || audit.payload_v2(%s, %s, %s, %s, %s, %s, NULL, NULL, %s, %s))",
+                    (
+                        file_head_bytes,
+                        merge_id,
+                        merge_at,
+                        "audit.chain_merge",
+                        "warn",
+                        subj_arr,
+                        act_arr,
+                        m_names,
+                        m_values,
+                    ),
+                )
+                merge_hash = bytes(cur.fetchone()[0])
+
+                cur.execute(
+                    "INSERT INTO audit.event ("
+                    "id, stored_at, at, kind, severity, "
+                    "subject_type, subject_id, subject_name, "
+                    "actor_type, actor_id, actor_name, "
+                    "actor_user_id, condition_key, condition_state, undo_of, security, "
+                    "value_names, value_values, chain_version, prev_hash, hash"
+                    ") VALUES ("
+                    "%s, %s, %s, 'audit.chain_merge', 'warn', "
+                    "'hub', 'audit', '', 'hub', '', '', "
+                    "NULL, NULL, NULL, NULL, true, "
+                    "%s, %s, 2, %s, %s"
+                    ")",
+                    (merge_id, merge_at, merge_at, m_names, m_values, file_head_bytes, merge_hash),
+                )
+                cur.execute(
+                    "UPDATE audit.chain_head SET last_id = %s, chain_id = %s, chain_hash = %s",
+                    (merge_id, merge_id, merge_hash),
+                )
+            else:
+                if chained_imported:
+                    new_chain_id = int(chained_imported[-1]["id"])
+                    new_chain_hash = bytes.fromhex(str(chained_imported[-1]["entry_hash"]))
+                elif db_last_id == 0 and int(file_head.get("id") or 0) > 0:
+                    new_chain_id = int(file_head["id"])
+                    new_chain_hash = bytes.fromhex(str(file_head["hash"]))
+                else:
+                    new_chain_id = db_chain_id
+                    new_chain_hash = db_chain_hash
+                cur.execute(
+                    "UPDATE audit.chain_head SET last_id = %s, chain_id = %s, chain_hash = %s",
+                    (new_last_id, new_chain_id, new_chain_hash),
+                )
+
+            if files_pruned_below:
+                _append_files_pruned(cur, files_pruned_below, first_prev, ensured_months, backup_role)
+
+    return len(to_import)
+
+
+def _append_files_pruned(
+    cur: Any, below_id: int, anchor_hex: str, ensured_months: set, backup_role: str | None
+) -> None:
+    """Append the chained `audit.pruned` event (partition `events-files`) recording where an imported file trail
+    starts, on the chain head, as the owner's retention job does for a dropped partition."""
+    # stored no earlier than the event before it (api.event_append's rule): ids and partitions advance together
+    cur.execute("SELECT last_id, chain_hash, greatest(clock_timestamp(), last_stored_at) FROM audit.chain_head "
+                "FOR UPDATE")
+    last_id, chain_hash, stored_at = cur.fetchone()
+    nid = int(last_id) + 1
+    at = datetime.now(timezone.utc).replace(microsecond=0)
+    stored_at = stored_at or at
+    if (stored_at.year, stored_at.month) not in ensured_months:
+        _ensure_event_month_partition(cur, stored_at, backup_role)
+    values_map = {"anchor_hash": anchor_hex, "below_id": str(below_id), "keep_days": "0", "partition": "events-files",
+                  "removed": "0"}
+    names = sorted(values_map)
+    vals = [values_map[k] for k in names]
+    subject, actor = ["hub", "audit", "audit"], ["hub", "import", "import"]
+    cur.execute(
+        "SELECT sha256(%s || audit.payload_v2(%s, %s, 'audit.pruned', 'info', %s, %s, NULL, NULL, %s, %s))",
+        (bytes(chain_hash), nid, at, subject, actor, names, vals),
+    )
+    new_hash = bytes(cur.fetchone()[0])
+    cur.execute(
+        "INSERT INTO audit.event ("
+        "id, stored_at, at, kind, severity, subject_type, subject_id, subject_name, "
+        "actor_type, actor_id, actor_name, actor_user_id, condition_key, condition_state, "
+        "undo_of, security, value_names, value_values, chain_version, prev_hash, hash"
+        ") VALUES (%s, %s, %s, 'audit.pruned', 'info', %s, %s, %s, %s, %s, %s, NULL, NULL, NULL, NULL, true, "
+        "%s, %s, 2, %s, %s)",
+        (nid, stored_at, at, *subject, *actor, names, vals, bytes(chain_hash), new_hash),
+    )
+    cur.execute("UPDATE audit.chain_head SET last_id = %s, chain_id = %s, chain_hash = %s, last_stored_at = %s",
+                (nid, nid, new_hash, stored_at))
+
+
+def carry_to_files(*, conn: Any | None = None, events_dir: Path | None = None) -> int:
+    """Carry the event id high-water mark and chain head from PostgreSQL back to the XML file store on disable.
+
+    - Database reachable (`conn` provided and readable): carries `max(file_last_id, db_last_id)` and
+      writes the database's `chain_head` to `chain-head.xml` so the next v1 file security event chains from it.
+    - Database unreachable (`conn is None` or unreadable): reads `events/db-high.xml`, carries
+      `max(file_last_id, db_high_id) + 10000`, and seeds `chain-head.xml` with the note's hash so re-enable
+      can record `audit.chain_merge`.
+
+    Returns the carried high-water event id.
+    """
+    file_store = events.EventStore(events_dir)
+    file_last_id = file_store.last_id()
+
+    if conn is not None:
+        try:
+            with conn.cursor() as cur:
+                cur.execute("SELECT last_id, chain_id, chain_hash FROM audit.chain_head LIMIT 1")
+                row = cur.fetchone()
+            if row is not None:
+                db_last_id = int(row[0])
+                db_chain_id = int(row[1])
+                db_chain_hash_hex = bytes(row[2]).hex()
+                high_id = max(file_last_id, db_last_id)
+                file_store.carry(high_id)
+                if db_chain_id > 0 and _HEX64.match(db_chain_hash_hex) and db_chain_hash_hex != events.ZERO_HASH:
+                    file_store._put_chain_head_raw(db_chain_id, db_chain_hash_hex)
+                return high_id
+        except Exception as exc:  # noqa: BLE001 - fall back to unreachable carry path
+            log.warning("Enterprise database unreachable during disable carry (%s); using db-high note", exc)
+
+    db_high_id, note_chain_id, note_hash = _read_db_high_note(file_store)
+    high_id = max(file_last_id, db_high_id) + UNREACHABLE_CARRY_MARGIN
+    file_store.carry(high_id)
+    if _HEX64.match(note_hash) and note_hash != events.ZERO_HASH:
+        file_store._put_chain_head_raw(note_chain_id or db_high_id, note_hash)
+    return high_id

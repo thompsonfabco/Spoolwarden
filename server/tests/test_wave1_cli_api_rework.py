@@ -318,11 +318,11 @@ def test_backup_password_from_the_command_line_is_recorded_as_cli(monkeypatch):
     monkeypatch.setattr(secret_input, "ask", lambda prompt: "correct horse battery")
     with event_sink.acting("cli"):
         assert history_cli.run_backup_password() == 0
-    ev = events.read(kinds="settings.changed")["events"][-1]
+    ev = events.read(kinds="settings.changed", audit=__import__("filament_kit.audit_read", fromlist=["x"]).decide(None, module_on=False))["events"][-1]
     assert ev["actor"]["type"] == "cli" and ev["data"]["names"] == "backup_password"
     from filament_kit import setup_helper
     setup_helper._backup_password_remove({})                # a request over the helper socket: the Hub page
-    assert events.read(kinds="settings.changed")["events"][-1]["actor"]["type"] == "page"
+    assert events.read(kinds="settings.changed", audit=__import__("filament_kit.audit_read", fromlist=["x"]).decide(None, module_on=False))["events"][-1]["actor"]["type"] == "page"
 
 
 # ---------- plain undo finds the newest change that can be undone ----------
@@ -397,15 +397,15 @@ def test_the_nightly_encrypt_fails_closed_when_the_password_file_cannot_be_read(
     src.write_bytes(b"archive")
     assert backup.nightly_encrypt(src, dst) == 2                          # no password: plain, as before
     backup.write_password("correct horse battery")
-    real = Path.read_text
+    real = backup.bio.read_bytes                                        # the password is read by descriptor there
 
-    def unreadable(self, *a, **k):
-        if self == backup.password_path():
+    def unreadable(path, *a, **k):
+        if Path(path) == backup.password_path():
             raise PermissionError(13, "Permission denied")
-        return real(self, *a, **k)
-    monkeypatch.setattr(Path, "read_text", unreadable)
+        return real(path, *a, **k)
+    monkeypatch.setattr(backup.bio, "read_bytes", unreadable)
     assert backup.nightly_encrypt(src, dst) == 1 and not dst.exists()   # never "no password" (2): no plain archive
-    monkeypatch.setattr(Path, "read_text", real)
+    monkeypatch.setattr(backup.bio, "read_bytes", real)
     assert backup.nightly_encrypt(src, dst) == 0 and dst.read_bytes() != b"archive"
 
 

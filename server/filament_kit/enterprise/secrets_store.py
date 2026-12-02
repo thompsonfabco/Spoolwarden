@@ -1,0 +1,694 @@
+"""AES-256-GCM envelope encryption for enterprise secrets (`etc/enterprise/master.key`) and PostgreSQL config secrets."""
+from __future__ import annotations
+
+import base64
+import binascii
+import io
+import logging
+import os
+import re
+import secrets
+import shutil
+import subprocess
+import threading
+from pathlib import Path
+from typing import Any
+
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+from .. import config, pairing, perms as perm_table, safe_fs
+
+log = logging.getLogger("filament_kit.enterprise.secrets_store")
+
+ENC_PREFIX = "enc:v1:"
+_NONCE_LEN = 12
+_KEY_LEN = 32
+
+# Config secret names stored in PostgreSQL `policy.config_secret` (rev 5 §3.1).
+CONFIG_SECRET_NAMES = frozenset(
+    {
+        "ldap_bind_pw",
+        "saml_sp_key",
+        "saml_sp_cert",
+        "ca_bundle",
+        "siem_webhook_secret",
+        "oidc_client_secret",
+    }
+)
+
+# I13 (F-052): where systemd loads encrypted credentials (systemd 250 and later, with systemd-creds), the master key
+# is an encrypted systemd credential that every unit reading or writing secrets loads (apply writes their drop-ins,
+# the root command line decrypts it with systemd-creds), and no key file is kept; elsewhere the key file stays. The
+# switch (`sudo spoolwarden enterprise key-mode auto|credential|file`, root only) chooses; KEY_MODE_DEFAULT is the one
+# place of the default.
+KEY_MODES = ("auto", "credential", "file")
+KEY_MODE_DEFAULT = "auto"
+CREDENTIAL_NAME = "enterprise_master_key"
+CREDENTIAL_MIN_SYSTEMD = 250
+MODE_ENV = "SPOOLWARDEN_KEY_MODE"      # "credential" in every unit the drop-in gives the credential to
+
+_KEY_LOCK = threading.RLock()
+
+
+class SecretsError(ValueError):
+    """Raised when master key loading, encryption, decryption, or rotation fails."""
+
+
+def _master_key_path() -> Path:
+    return config.paths().etc / "enterprise" / "master.key"
+
+
+def credential_path() -> Path:
+    """The encrypted credential (systemd-creds, bound to this host): root only, outside every backup and restore."""
+    return Path(os.environ.get("FK_CREDSTORE", "/etc/credstore.encrypted")) / "spoolwarden-enterprise-master-key"
+
+
+def _key_mode_path() -> Path:
+    """The switch: written by root only (the command line), read by root (apply, the command line)."""
+    return config.paths().etc / "enterprise" / "key_mode"
+
+
+def _new_master_key_path() -> Path:
+    path = _master_key_path()
+    return path.with_name(f"{path.name}.new")
+
+
+def _read_root_file(path: Path, max_bytes: int = 1024 * 1024) -> bytes:
+    try:
+        return safe_fs.read_bytes(path, max_bytes=max_bytes)
+    except FileNotFoundError:
+        return b""
+
+
+def _write_root_file(path: Path, data: bytes, mode: int) -> None:
+    safe_fs.makedirs(path.parent)
+    pairing._write_atomic(path, data, mode)
+    if perm_table.supported() and safe_fs.supported():
+        key = perm_table.key_of(path)
+        if perm_table.lookup(key) is not None:
+            try:
+                perm_table.fix(path, key)
+            except OSError:
+                pass
+
+
+def _check_rotatable() -> None:
+    if os.environ.get("SPOOLWARDEN_SECRETS_KEY", "").strip():
+        raise SecretsError("Cannot rotate master key while SPOOLWARDEN_SECRETS_KEY is set")
+    cred_dir = os.environ.get("CREDENTIALS_DIRECTORY", "").strip()
+    if cred_dir and (Path(cred_dir) / "enterprise_master_key").is_file():
+        raise SecretsError("Cannot rotate master key while systemd credential enterprise_master_key is active")
+    if credential_configured():         # a rotation writes master.key.new: never a key file in credential mode (I13)
+        raise SecretsError(
+            "Cannot rotate master key while it is a systemd credential "
+            "(sudo spoolwarden enterprise key-mode file, rotate, then key-mode auto)"
+        )
+
+
+def _credential_dir_path() -> Path | None:
+    """The credential a unit loaded (LoadCredentialEncrypted=), None when this process has none."""
+    cred_dir = os.environ.get("CREDENTIALS_DIRECTORY", "").strip()
+    if cred_dir:
+        cred_path = Path(cred_dir) / CREDENTIAL_NAME
+        if cred_path.is_file():
+            return cred_path
+    return None
+
+
+def credential_configured() -> bool:
+    """A credential holds the master key on this host: this unit loaded it, its drop-in says it does, or the encrypted
+    credential apply made is there (root sees it; the kit's user cannot, but every kit unit has the drop-in). Then no
+    process reads or makes a key file (fail closed, I13)."""
+    if os.environ.get(MODE_ENV, "").strip() == "credential" or _credential_dir_path() is not None:
+        return True
+    return os.path.lexists(credential_path())
+
+
+def _is_root() -> bool:
+    return hasattr(os, "geteuid") and os.geteuid() == 0
+
+
+def _systemd_creds(args: list[str], data: bytes | None = None) -> bytes:
+    """Run `systemd-creds <args>` (root), `data` on its input; its output. SecretsError when it fails."""
+    exe = shutil.which("systemd-creds")
+    if not exe:
+        raise SecretsError("systemd-creds is not installed")
+    try:
+        r = subprocess.run(
+            [exe, *args],
+            input=data if data is not None else b"",
+            capture_output=True,
+            timeout=60,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise SecretsError(f"systemd-creds could not run ({type(exc).__name__})") from exc
+    if r.returncode != 0:
+        why = r.stderr.decode("utf-8", "replace").strip().splitlines()
+        raise SecretsError(f"systemd-creds {args[0]} failed ({why[-1][:200] if why else r.returncode})")
+    return r.stdout
+
+
+def credentials_supported() -> bool:
+    """This host's systemd loads encrypted credentials: systemd-creds exists and systemd is 250 or later."""
+    if os.name == "nt" or not shutil.which("systemd-creds") or not shutil.which("systemctl"):
+        return False
+    try:
+        r = subprocess.run(["systemctl", "--version"], capture_output=True, text=True, timeout=10, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    m = re.match(r"systemd (\d+)", r.stdout or "")
+    return bool(m) and int(m.group(1)) >= CREDENTIAL_MIN_SYSTEMD
+
+
+def key_mode_setting() -> str:
+    """The switch as root last set it (KEY_MODE_DEFAULT when it never did, or the file is not one of KEY_MODES)."""
+    try:
+        text = _read_root_file(_key_mode_path(), max_bytes=64).decode("ascii", "replace").strip().lower()
+    except OSError:
+        return KEY_MODE_DEFAULT
+    return text if text in KEY_MODES else KEY_MODE_DEFAULT
+
+
+def set_key_mode_setting(mode: str) -> None:
+    """Root command line only: the directory is root's, so the kit server cannot write this file."""
+    if mode not in KEY_MODES:
+        raise SecretsError(f"key mode must be one of {', '.join(KEY_MODES)}")
+    _write_root_file(_key_mode_path(), (mode + "\n").encode("ascii"), 0o600)
+
+
+def effective_key_mode(setting: str | None = None, supported: bool | None = None) -> str:
+    """"credential" or "file" for the switch `setting` on this host (credential needs systemd's support)."""
+    setting = key_mode_setting() if setting is None else setting
+    if setting == "file":
+        return "file"
+    return "credential" if (credentials_supported() if supported is None else supported) else "file"
+
+
+def _decrypt_credential() -> bytes:
+    if not _is_root():
+        raise SecretsError(
+            "The enterprise master key is a systemd credential here and this process was not given "
+            "it; no key file is read or made in its place"
+        )
+    return _systemd_creds(["decrypt", f"--name={CREDENTIAL_NAME}", str(credential_path()), "-"])
+
+
+def _write_credential(kek: bytes) -> None:
+    """The key as the encrypted credential (root only, 0600), checked to decrypt to the same key before it is kept."""
+    blob = _systemd_creds(["encrypt", f"--name={CREDENTIAL_NAME}", "-", "-"], base64.b64encode(kek) + b"\n")
+    _write_root_file(credential_path(), blob, 0o600)
+    if _parse_kek_bytes(_decrypt_credential(), str(credential_path())) != kek:
+        raise SecretsError("The new systemd credential does not decrypt to the master key")
+
+
+def _remove_key_files() -> None:
+    path = _master_key_path()
+    with _KEY_LOCK:
+        for p in (path, _new_master_key_path()):
+            try:
+                p.unlink()
+            except FileNotFoundError:
+                pass
+
+
+def use_credential() -> bool:
+    """Root (apply): keep the master key in the encrypted credential and no key file. The key file's key moves into
+    it (a new key when there is neither); with both there, they must be the same key (SecretsError otherwise: nothing
+    is removed). True when something changed. An unfinished rotation is finished first (or this refuses)."""
+    _settle_unfinished_rotation()
+    path = _master_key_path()
+    with _KEY_LOCK:
+        raw = _read_root_file(path)
+    file_kek = _parse_kek_bytes(raw, str(path)) if raw.strip() else None
+    if os.path.lexists(credential_path()):
+        cred_kek = _parse_kek_bytes(_decrypt_credential(), str(credential_path()))
+        if file_kek is not None and file_kek != cred_kek:
+            raise SecretsError(
+                f"{path} and the systemd credential hold different master keys; nothing was changed "
+                "(remove the one that does not open the stored secrets)"
+            )
+        if file_kek is None and not os.path.lexists(_new_master_key_path()):
+            return False
+    else:
+        _write_credential(file_kek if file_kek is not None else secrets.token_bytes(_KEY_LEN))
+    _remove_key_files()
+    return True
+
+
+def use_key_file() -> bool:
+    """Root (apply): back to the key file (root:filament-kit 0640: the kit reads it), the credential's key written to
+    it, then the credential removed. True when something changed."""
+    if not os.path.lexists(credential_path()):
+        return False
+    _settle_unfinished_rotation()
+    kek = _parse_kek_bytes(_decrypt_credential(), str(credential_path()))
+    path = _master_key_path()
+    with _KEY_LOCK:
+        raw = _read_root_file(path)
+        if raw.strip() and _parse_kek_bytes(raw, str(path)) != kek:
+            raise SecretsError(f"{path} and the systemd credential hold different master keys; nothing was changed")
+        _write_root_file(path, base64.b64encode(kek) + b"\n", 0o640)
+    os.unlink(credential_path())
+    return True
+
+
+def _parse_kek_text(raw_text: str, source: str) -> bytes:
+    text = raw_text.strip()
+    if not text:
+        raise SecretsError(f"Empty master key in {source}")
+    if len(text) == _KEY_LEN * 2:
+        try:
+            key = bytes.fromhex(text)
+            if len(key) == _KEY_LEN:
+                return key
+        except ValueError:
+            pass
+    padded = text + ("=" * ((4 - len(text) % 4) % 4))
+    for decoder in (base64.urlsafe_b64decode, base64.b64decode):
+        try:
+            key = decoder(padded.encode("ascii"))
+            if len(key) == _KEY_LEN:
+                return key
+        except (binascii.Error, ValueError, UnicodeEncodeError):
+            continue
+    raise SecretsError(f"Invalid 32-byte master key in {source}")
+
+
+def _parse_kek_bytes(raw: bytes, source: str) -> bytes:
+    if len(raw) == _KEY_LEN:
+        return raw
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise SecretsError(f"Invalid master key encoding in {source}") from exc
+    return _parse_kek_text(text, source)
+
+
+def _load_or_create_kek(*, create: bool = True) -> bytes:
+    env_key = os.environ.get("SPOOLWARDEN_SECRETS_KEY", "").strip()
+    if env_key:
+        return _parse_kek_text(env_key, "SPOOLWARDEN_SECRETS_KEY")
+
+    cred_path = _credential_dir_path()
+    if cred_path is not None:
+        return _parse_kek_bytes(cred_path.read_bytes(), str(cred_path))
+    if credential_configured():         # never the key file, never a new one beside the credential (I13)
+        return _parse_kek_bytes(_decrypt_credential(), str(credential_path()))
+
+    path = _master_key_path()
+    with _KEY_LOCK:
+        raw = _read_root_file(path)
+        if raw.strip():
+            return _parse_kek_bytes(raw, str(path))
+        if not create:
+            raise SecretsError("Enterprise master key not found")
+        kek = secrets.token_bytes(_KEY_LEN)
+        encoded = base64.b64encode(kek) + b"\n"
+        _write_root_file(path, encoded, 0o640)
+        return kek
+
+
+def _encrypt_with_kek(kek: bytes, key_name: str, plaintext: str) -> str:
+    nonce = secrets.token_bytes(_NONCE_LEN)
+    aes = AESGCM(kek)
+    ct = aes.encrypt(nonce, str(plaintext).encode("utf-8"), key_name.encode("utf-8"))
+    # Standard base64 matches policy.config_secret CHECK (^enc:v1:[A-Za-z0-9+/=]+$).
+    token = base64.b64encode(nonce + ct).decode("ascii")
+    return f"{ENC_PREFIX}{token}"
+
+
+def encrypt_secret(key_name: str, plaintext: str, *, kek: bytes | None = None) -> str:
+    """Encrypt `plaintext` with AES-256-GCM bound to `key_name` as AAD. While a rotation is unfinished
+    (`master.key.new` there) a new value goes under the new key: `finish_key_rotation` then moves every row to it,
+    so nothing saved meanwhile is left under a key that goes away."""
+    active_kek = kek if kek is not None else (_pending_new_kek() or _load_or_create_kek())
+    return _encrypt_with_kek(active_kek, key_name, plaintext)
+
+
+def _pending_new_kek() -> bytes | None:
+    """The key an unfinished rotation left in `master.key.new`, or None (none there, or the key is held elsewhere)."""
+    if os.environ.get("SPOOLWARDEN_SECRETS_KEY", "").strip() or credential_configured():
+        return None
+    new_path = _new_master_key_path()
+    if not os.path.lexists(new_path):
+        return None
+    with _KEY_LOCK:
+        raw = _read_root_file(new_path)
+    return _parse_kek_bytes(raw, str(new_path)) if raw.strip() else None
+
+
+def decrypt_secret(key_name: str, stored: str) -> str:
+    """Decrypt an `enc:v1:` secret, or return legacy plaintext as-is."""
+    if not isinstance(stored, str) or not stored.startswith(ENC_PREFIX):
+        if isinstance(stored, str) and stored:
+            log.warning("Reading unencrypted plaintext secret for %r", key_name)
+        return stored
+    payload = stored[len(ENC_PREFIX):]
+    padded = payload + ("=" * ((4 - len(payload) % 4) % 4))
+    try:
+        if "-" in payload or "_" in payload:
+            blob = base64.urlsafe_b64decode(padded.encode("ascii"))
+        else:
+            blob = base64.b64decode(padded.encode("ascii"), validate=True)
+    except (binascii.Error, ValueError, UnicodeEncodeError) as exc:
+        raise SecretsError(f"Malformed encrypted secret for {key_name!r}") from exc
+    if len(blob) < _NONCE_LEN + 16:
+        raise SecretsError(f"Truncated encrypted secret for {key_name!r}")
+    nonce, ct = blob[:_NONCE_LEN], blob[_NONCE_LEN:]
+    aad = key_name.encode("utf-8")
+    kek = _load_or_create_kek(create=False)
+    try:
+        pt = AESGCM(kek).decrypt(nonce, ct, aad)
+    except InvalidTag as exc:
+        new_path = _new_master_key_path()
+        if new_path.is_file():
+            try:
+                fallback_raw = _read_root_file(new_path)
+                if fallback_raw.strip():
+                    fallback_kek = _parse_kek_bytes(fallback_raw, str(new_path))
+                    pt = AESGCM(fallback_kek).decrypt(nonce, ct, aad)
+                    return pt.decode("utf-8")
+            except (InvalidTag, SecretsError):
+                pass
+        raise SecretsError(f"Failed to decrypt secret {key_name!r}") from exc
+    return pt.decode("utf-8")
+
+
+def get_config_secret(
+    name: str,
+    *,
+    tx: Any = None,
+    decrypt: bool = True,
+) -> str | None:
+    """Read a config secret from PostgreSQL (`policy.config_secret`) via `store.write.task("directory")`
+    (Plan Review 2 change 3: `api.config_secret_get` is restricted to task `'directory'`)."""
+    if name not in CONFIG_SECRET_NAMES:
+        raise SecretsError(f"Unknown config secret name: {name!r}")
+    from . import store
+    from .store.repos import secrets as secrets_repo
+
+    if tx is not None:
+        raw = secrets_repo.get_config_secret(tx, name)
+    elif _is_root():
+        with store.get("helper").read.helper() as rtx:
+            raw = secrets_repo.get_config_secret(rtx, name)
+    else:
+        st = store.get("service")
+        with st.write.task("directory") as wtx:
+            raw = secrets_repo.get_config_secret(wtx, name)
+    if raw is None:
+        return None
+    return decrypt_secret(name, raw) if decrypt else raw
+
+
+def set_config_secret(
+    name: str,
+    value: str,
+    *,
+    updated_by: str = "helper",
+    tx: Any = None,
+) -> None:
+    """Encrypt and store a config secret in PostgreSQL (`policy.config_secret`)."""
+    if name not in CONFIG_SECRET_NAMES:
+        raise SecretsError(f"Unknown config secret name: {name!r}")
+    from . import store
+    from .store.repos import secrets as secrets_repo
+
+    # the table lock orders this save against a rotation and its finish, so the key it picks is still there after
+    if tx is not None:
+        secrets_repo.lock_encrypted(tx)
+        secrets_repo.set_config_secret(tx, name, encrypt_secret(name, str(value)), updated_by)
+        return
+    with store.get("helper").write.helper() as wtx:
+        secrets_repo.lock_encrypted(wtx)
+        secrets_repo.set_config_secret(wtx, name, encrypt_secret(name, str(value)), updated_by)
+
+
+def delete_config_secret(name: str, *, tx: Any = None) -> bool:
+    """Delete a config secret from PostgreSQL (`policy.config_secret`)."""
+    if name not in CONFIG_SECRET_NAMES:
+        raise SecretsError(f"Unknown config secret name: {name!r}")
+    from . import store
+    from .store.repos import secrets as secrets_repo
+
+    if tx is not None:
+        return secrets_repo.delete_config_secret(tx, name)
+    with store.get("helper").write.helper() as wtx:
+        return secrets_repo.delete_config_secret(wtx, name)
+
+
+def prepare_new_kek() -> tuple[bytes, Path]:
+    """Generate a new 32-byte KEK and write it atomically to `master.key.new`."""
+    _check_rotatable()
+    new_kek = secrets.token_bytes(_KEY_LEN)
+    new_path = _new_master_key_path()
+    _write_root_file(new_path, base64.b64encode(new_kek) + b"\n", 0o600)
+    return new_kek, new_path
+
+
+def commit_new_kek(new_path: Path) -> None:
+    """Atomically promote `new_path` to `master.key`."""
+    path = _master_key_path()
+    with _KEY_LOCK:
+        _parse_kek_bytes(_read_root_file(new_path), str(new_path))
+        if perm_table.supported() and safe_fs.supported():
+            key = perm_table.key_of(path)
+            if perm_table.lookup(key) is not None:
+                try:
+                    perm_table.fix(new_path, key)
+                except OSError:
+                    pass
+        os.replace(new_path, path)
+
+
+def rotate_all_secrets(*, updated_by: str = "cli", tx: Any = None) -> int:
+    """Rotate the enterprise master key and re-encrypt all PostgreSQL `policy.config_secret` and `ops.acme_account`
+    rows in a single helper transaction.
+
+    Without `tx` the new key replaces the old one after that transaction commits. With the caller's `tx` the new key
+    stays in `master.key.new` (which `decrypt_secret` also tries) and the caller, once its transaction has ended, calls
+    `finish_key_rotation(committed=...)`: the key file is never replaced before the rows that need it are committed.
+    A rotation an earlier crash left half done is finished first."""
+    from . import store
+    from .store.repos import secrets as secrets_repo
+
+    _check_rotatable()
+    finish_key_rotation(committed=False)
+    new_kek, new_path = prepare_new_kek()
+
+    def _reencrypt(first: str, second: str | None = None) -> str:
+        if second is not None:
+            key_name, stored = first, second
+            return _encrypt_with_kek(new_kek, key_name, decrypt_secret(key_name, stored))
+        stored = first
+        for cand in (*sorted(CONFIG_SECRET_NAMES), "acme_account_key"):
+            try:
+                pt = decrypt_secret(cand, stored)
+            except SecretsError:
+                continue
+            return _encrypt_with_kek(new_kek, cand, pt)
+        raise SecretsError("Could not decrypt stored secret during master key rotation")
+
+    try:
+        if tx is not None:
+            return secrets_repo.rotate_all_encrypted(tx, _reencrypt, updated_by)
+        with store.get("helper").write.helper() as wtx:
+            count = secrets_repo.rotate_all_encrypted(wtx, _reencrypt, updated_by)
+        commit_new_kek(new_path)
+    except BaseException:
+        try:
+            new_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    return count
+
+
+def _opens_with(kek: bytes, stored: str) -> bool:
+    """True when the `enc:v1:` value `stored` decrypts under `kek` for one of the names it can be stored under."""
+    payload = stored[len(ENC_PREFIX):]
+    padded = payload + ("=" * ((4 - len(payload) % 4) % 4))
+    try:
+        if "-" in payload or "_" in payload:
+            blob = base64.urlsafe_b64decode(padded.encode("ascii"))
+        else:
+            blob = base64.b64decode(padded.encode("ascii"), validate=True)
+    except (binascii.Error, ValueError, UnicodeEncodeError):
+        return False
+    if len(blob) < _NONCE_LEN + 16:
+        return False
+    aes = AESGCM(kek)
+    for name in (*sorted(CONFIG_SECRET_NAMES), "acme_account_key"):
+        try:
+            aes.decrypt(blob[:_NONCE_LEN], blob[_NONCE_LEN:], name.encode("utf-8"))
+            return True
+        except InvalidTag:
+            continue
+    return False
+
+
+def _settle_unfinished_rotation() -> None:
+    """Before the master key is switched or replaced: an unfinished rotation (`master.key.new` there) is finished
+    first, never thrown away while stored secrets depend on it. With the database unreachable that cannot be decided,
+    so this refuses (the store's error, or SecretsError) and nothing is changed."""
+    if os.path.lexists(_new_master_key_path()):
+        finish_key_rotation(committed=False)
+
+
+def finish_key_rotation(*, committed: bool) -> bool:
+    """End a rotation whose new key waits in `master.key.new`; the stored secrets decide, read and changed in one
+    transaction that holds the secret tables' lock (no save or rotation runs meanwhile).
+
+    - Any secret that opens only with the new key (the rotation committed, even if the process died before this, or
+      a secret was saved during it): every secret still under the old key is re-encrypted under the new one, that
+      transaction commits, then the new key replaces `master.key`. True.
+    - Otherwise, with secrets under the old key only (the rotation rolled back): `master.key.new` is removed. With
+      nothing encrypted stored, `committed` decides.
+    - A secret that opens with neither key: SecretsError, and both key files stay."""
+    from . import store
+    from .store.repos import secrets as secrets_repo
+
+    new_path = _new_master_key_path()
+    with _KEY_LOCK:
+        new_raw = _read_root_file(new_path)
+        cur_raw = _read_root_file(_master_key_path())
+    if not new_raw.strip():
+        return False
+    new_kek = _parse_kek_bytes(new_raw, str(new_path))
+    cur_kek = _parse_kek_bytes(cur_raw, str(_master_key_path())) if cur_raw.strip() else None
+
+    def _key_of(stored: str) -> str:
+        if not isinstance(stored, str) or not stored.startswith(ENC_PREFIX):
+            return "plain"
+        if _opens_with(new_kek, stored):
+            return "new"
+        if cur_kek is not None and _opens_with(cur_kek, stored):
+            return "old"
+        return "neither"
+
+    with store.get("helper").write.helper() as wtx:
+        secrets_repo.lock_encrypted(wtx)
+        kinds = [_key_of(v) for v in secrets_repo.list_encrypted(wtx)]
+        lost = kinds.count("neither")
+        if lost:
+            raise SecretsError(
+                f"{lost} stored secret(s) open with neither {_master_key_path()} nor {new_path}; nothing was changed "
+                f"(keep both files; re-enter those secrets on the Hub page, then run: "
+                f"sudo spoolwarden enterprise rotate-master-key)"
+            )
+        promote = "new" in kinds or (committed and "old" not in kinds)
+        if not promote:
+            _drop_new_kek()             # under the lock: nothing can be saving under it now
+            return False
+        if "old" in kinds:
+
+            def _to_new(stored: str) -> str:
+                if _key_of(stored) != "old":
+                    return stored
+                for cand in (*sorted(CONFIG_SECRET_NAMES), "acme_account_key"):
+                    try:
+                        pt = AESGCM(cur_kek).decrypt(*_split_blob(stored), cand.encode("utf-8"))
+                    except InvalidTag:
+                        continue
+                    return _encrypt_with_kek(new_kek, cand, pt.decode("utf-8"))
+                raise SecretsError("Could not decrypt stored secret while finishing the master key rotation")
+
+            secrets_repo.rotate_all_encrypted(wtx, _to_new, "root")
+    commit_new_kek(new_path)
+    return True
+
+
+def _split_blob(stored: str) -> tuple[bytes, bytes]:
+    payload = stored[len(ENC_PREFIX):]
+    padded = payload + ("=" * ((4 - len(payload) % 4) % 4))
+    if "-" in payload or "_" in payload:
+        blob = base64.urlsafe_b64decode(padded.encode("ascii"))
+    else:
+        blob = base64.b64decode(padded.encode("ascii"), validate=True)
+    return blob[:_NONCE_LEN], blob[_NONCE_LEN:]
+
+
+def _drop_new_kek() -> None:
+    with _KEY_LOCK:
+        try:
+            _new_master_key_path().unlink()
+        except FileNotFoundError:
+            pass
+
+
+def rotate_master_key(secrets_dict: dict[str, str]) -> dict[str, str]:
+    """Generate a new 32-byte KEK in `master.key` and re-encrypt the supplied secrets mapping."""
+    _check_rotatable()
+    plaintext_map = {k: decrypt_secret(k, v) for k, v in secrets_dict.items()}
+    new_kek, new_path = prepare_new_kek()
+    commit_new_kek(new_path)
+    return {k: _encrypt_with_kek(new_kek, k, pt) for k, pt in plaintext_map.items()}
+
+
+# I14 (F-053): the master key is in no backup; `sudo spoolwarden enterprise key-export --out FILE` writes it wrapped
+# under a passphrase the administrator chooses (scrypt and AES-256-GCM, the backups' own format, backup_crypt, with a
+# higher scrypt cost: the file is small and read rarely) and `key-import FILE` puts it in place on another host.
+EXPORT_HEADER = b"spoolwarden-enterprise-master-key 1\n"
+EXPORT_N_LOG2 = 17                     # scrypt N = 2^17 (128 MiB); a backup uses 2^15
+EXPORT_MIN_PASSPHRASE = 12
+EXPORT_MAX_BYTES = 64 * 1024
+
+
+def export_wrapped(passphrase: str) -> bytes:
+    """The master key in use here, wrapped under `passphrase` (never made: SecretsError when there is none)."""
+    from .. import backup_crypt
+    if not isinstance(passphrase, str) or len(passphrase) < EXPORT_MIN_PASSPHRASE:
+        raise SecretsError(f"The passphrase must be at least {EXPORT_MIN_PASSPHRASE} characters")
+    kek = _load_or_create_kek(create=False)
+    out = io.BytesIO()
+    backup_crypt.encrypt_stream(
+        io.BytesIO(EXPORT_HEADER + base64.b64encode(kek) + b"\n"),
+        out,
+        passphrase,
+        n_log2=EXPORT_N_LOG2,
+    )
+    return out.getvalue()
+
+
+def unwrap_export(blob: bytes, passphrase: str) -> bytes:
+    """The master key in a key-export file; SecretsError for a wrong passphrase, a damaged or a foreign file."""
+    from .. import backup_crypt
+    if len(blob) > EXPORT_MAX_BYTES:
+        raise SecretsError("This is not a Spoolwarden master key file")
+    plain = io.BytesIO()
+    try:
+        backup_crypt.decrypt_stream(io.BytesIO(blob), plain, passphrase)
+    except backup_crypt.WrongPasswordOrDamaged as exc:
+        raise SecretsError("Wrong passphrase, or the key file is damaged; nothing was changed") from exc
+    data = plain.getvalue()
+    if not data.startswith(EXPORT_HEADER):
+        raise SecretsError("This is not a Spoolwarden master key file")
+    return _parse_kek_text(data[len(EXPORT_HEADER):].decode("ascii", "replace"), "the key file")
+
+
+def install_kek(kek: bytes) -> str:
+    """Root (key-import): `kek` becomes this host's master key where the key is kept here, the credential in
+    credential mode, else the key file (root:filament-kit 0640); which one, "credential" or "file"."""
+    _check_rotatable_env()
+    if len(kek) != _KEY_LEN:
+        raise SecretsError("Invalid 32-byte master key")
+    _settle_unfinished_rotation()
+    if credential_configured():
+        _write_credential(kek)
+        _remove_key_files()
+        return "credential"
+    path = _master_key_path()
+    with _KEY_LOCK:
+        _write_root_file(path, base64.b64encode(kek) + b"\n", 0o640)
+        try:
+            _new_master_key_path().unlink()
+        except FileNotFoundError:
+            pass
+    return "file"
+
+
+def _check_rotatable_env() -> None:
+    if os.environ.get("SPOOLWARDEN_SECRETS_KEY", "").strip():
+        raise SecretsError("Cannot replace the master key while SPOOLWARDEN_SECRETS_KEY is set")

@@ -57,6 +57,8 @@ def test_release_workflow_pins_every_action_by_commit():
     uses = re.findall(r"^\s*(?:- )?uses: (\S+)(.*)$", text, re.M)      # `- name: X` then `uses:` is a step too
     assert uses and len(uses) == len([ln for ln in text.splitlines() if "uses:" in ln and not ln.lstrip().startswith("#")])
     for ref, rest in uses:
+        if ref == "./.github/workflows/server.yml":     # the server tests (F-119): this repository, this commit
+            continue
         assert re.fullmatch(r"[\w.-]+/[\w.-]+@[0-9a-f]{40}", ref), ref
         assert re.fullmatch(r"\s+# v\d+\.\d+\.\d+", rest), (ref, rest)
     assert "--require-hashes --only-binary :all: -r tools/release-signing-requirements.txt" in text
@@ -1180,7 +1182,7 @@ def test_ci_runs_the_web_tests_and_the_other_suites():
     flow, recipe = _read(".github/workflows/server.yml"), _read("tools/testenv.sh")
     assert "bash tools/testenv.sh --only pc-sync,other,get --root --lint" in flow and "timeout-minutes:" in flow and "refs/tags/v0.3.0" in flow
     assert "pytest " not in flow.split("testenv.sh")[1]
-    for suite in ('server[test,web]', 'pc-sync[test]', "-n \"$WORKERS\"", "-rfEs", "printer-pack/tests", "integrations/orca-spool-sync/tests",
+    for suite in ('server[test,web,enterprise]', 'enterprise-requirements.txt', 'pc-sync[test]', "-n \"$WORKERS\"", "-rfEs", "printer-pack/tests", "integrations/orca-spool-sync/tests",
                   "reader/tools", "test_root_links.py", "tools/test_get_e2e.py", "tools/e2e/*.sh", "printer-pack/*.sh", "tools/e2e/klipper.sh"):
         assert suite in recipe, suite
 

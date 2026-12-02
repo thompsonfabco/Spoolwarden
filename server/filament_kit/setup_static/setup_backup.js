@@ -277,6 +277,8 @@ function restoreSteps() {
       line("settings_restore_summary_backup", { host: s.host || SW.t("settings_restore_summary_other_hub"), created: s.created, version: s.kit }),
       line(s.spoolman ? "settings_restore_summary_files_db" : "settings_restore_summary_files", { count: s.files }),
       line("settings_restore_summary_features", { list: s.modules.join(", ") || SW.t("common_none") }),
+      Array.isArray(s.etc_files) && s.etc_files.length && h("p", { class: "mono", textContent: SW.t("settings_restore_summary_etc_files", { list: s.etc_files.join(", ") }) }),
+      Array.isArray(s.host_files) && s.host_files.length && h("p", { class: "mono", textContent: SW.t("settings_restore_summary_host_files", { list: s.host_files.join(", ") }) }),
       s.replaces_data && h("p", {}, SW.status("needs_look", { small: true, text: SW.t("settings_restore_summary_replaces") })),
       s.other_host && h("p", {}, SW.status("note", { small: true, text: SW.t("settings_restore_summary_other_host") })),
       line("settings_restore_summary_code"),

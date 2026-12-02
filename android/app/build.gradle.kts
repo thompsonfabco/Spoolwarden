@@ -70,7 +70,9 @@ android {
             // Robolectric native graphics (Bitmap codecs) needs JDK internals on JDK 17+.
             it.jvmArgs("--add-exports=java.base/jdk.internal.access=ALL-UNNAMED")
             it.timeout.set(Duration.ofMinutes(20))
-            it.maxParallelForks = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(1, 8)
+            // half the cores, at least 1 and at most the run's Gradle worker count (--max-workers, org.gradle.workers.max)
+            it.maxParallelForks = (Runtime.getRuntime().availableProcessors() / 2)
+                .coerceIn(1, gradle.startParameter.maxWorkerCount.coerceAtLeast(1))
         }
     }
 }

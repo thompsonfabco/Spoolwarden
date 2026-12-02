@@ -292,6 +292,30 @@ def _mkdir(path: Path) -> None:
     Path(path).mkdir(parents=True, exist_ok=True)
 
 
+def _unlink(path: Path, missing_ok: bool = False) -> None:
+    Path(path).unlink(missing_ok=missing_ok)
+
+
+def _rename(src: Path, dst: Path) -> None:
+    os.replace(src, dst)
+
+
+def _link(src: Path, dst: Path) -> None:
+    os.link(src, dst)
+
+
+def _open_read(path: Path, flags: int) -> int:
+    return os.open(path, flags)
+
+
+def _exists(path: Path) -> bool:
+    return os.path.lexists(path)
+
+
+def _is_file(path: Path) -> bool:
+    return Path(path).is_file() and not Path(path).is_symlink()
+
+
 def _plain(path: Path):
     try:
         data = json.loads(_read_regular(Path(path)).decode("utf-8"))
@@ -317,18 +341,18 @@ def quarantine(path: Path) -> bool:
     (an older one `.2`, ...), the newest copy always takes `.unreadable`. At most KEEP_UNREADABLE copies are kept; the
     oldest one beyond that is deleted and noted as a problem. True when there was a file to keep."""
     xp = xml_path(path)
-    if not xp.is_file():
+    if not _is_file(xp):
         return False
     names = [xp.with_name(xp.name + ".unreadable" + (f".{i}" if i else "")) for i in range(KEEP_UNREADABLE)]
     dropped = None
     try:
-        if names[-1].exists():
-            names[-1].unlink()
+        if _exists(names[-1]):
+            _unlink(names[-1])
             dropped = names[-1]
         for i in range(KEEP_UNREADABLE - 1, 0, -1):
-            if names[i - 1].exists():
-                os.replace(names[i - 1], names[i])
-        os.replace(xp, names[0])
+            if _exists(names[i - 1]):
+                _rename(names[i - 1], names[i])
+        _rename(xp, names[0])
     except OSError:
         return False
     clear_problem(xp)
@@ -337,7 +361,8 @@ def quarantine(path: Path) -> bool:
     return True
 
 
-# ---- shared block: identical in both copies (a test holds them to it); OLD_FORMAT, _put, _mkdir are each copy's own ----
+# ---- shared block: identical in both copies (a test holds them to it); OLD_FORMAT, _put, _mkdir, _unlink, _link,
+# _open_read, _exists and _is_file are each copy's own ----
 
 def _json_path(path: Path, old_name) -> Path:
     """The old (JSON) form of state file `path`: its own name, or `old_name` (a file name next to it, or a path) when the
@@ -372,7 +397,7 @@ def _read_regular(path: Path) -> bytes:
     has no O_NOFOLLOW: there it falls back to the plain open (the regular-file check still applies)."""
     flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
-        fd = os.open(path, flags)
+        fd = _open_read(path, flags)
     except OSError as e:
         if e.errno in (errno.ELOOP, getattr(errno, "EMLINK", errno.ELOOP)):      # O_NOFOLLOW met a link
             note_problem(path, "is a link, not a regular file: not read")
@@ -436,12 +461,12 @@ def _newer_json(path: Path, xml_data, t: str, is_list: bool, keep_version: bool,
         raw = _read_regular(jp)
     except FileNotFoundError:
         try:                                    # a deletion is a deletion: no copy is kept (it may hold a secret)
-            xml_path(path).unlink(missing_ok=True)
+            _unlink(xml_path(path), missing_ok=True)
         except OSError as e:                    # not removed: keep the hash, so the next read tries again
             note_problem(path, f"deleted by an older release, but the XML form could not be removed: {e}")
             return _GONE                        # still none: the stale XML must not answer for a deleted file
         try:
-            _sha_path(jp).unlink()
+            _unlink(_sha_path(jp))
         except OSError:
             pass
         clear_problem(path)
@@ -525,11 +550,11 @@ def _move(path: Path, data, tag: str, mode: int | None, state_owned: bool, keep_
     moving = xp.with_name(xp.name + ".moving")
     m = _DEFAULT_MODE if mode is None else mode
     try:
-        if xp.exists():
+        if _exists(xp):
             return
         _put(moving, dumps_list(tag, data) if isinstance(data, list) else dumps(tag, data), m, state_owned)
         try:
-            os.link(moving, xp)
+            _link(moving, xp)
         except FileExistsError:
             return
         if keep_old_form:                       # the JSON form stays as it is when there is one; else it is written
@@ -546,7 +571,7 @@ def _move(path: Path, data, tag: str, mode: int | None, state_owned: bool, keep_
             note_problem(path, f"could not be converted: {e}")
     finally:
         try:
-            moving.unlink()
+            _unlink(moving)
         except OSError:
             pass
 
@@ -568,7 +593,7 @@ def migrate_list(path: Path, items: list, mode: int | None = None, *, tag: str |
 
 def _write_xml(path: Path, data, t: str, mode: int, state_owned: bool, is_list: bool) -> None:
     xp = xml_path(path)
-    if xp.exists():                                 # never overwrite what could not be read
+    if _exists(xp):                                 # never overwrite what could not be read
         try:
             raw = _read_regular(xp)
             loads_list(raw, t) if is_list else loads(raw, t, keep_version=True)

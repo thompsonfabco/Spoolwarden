@@ -20,10 +20,10 @@ function h(tag, props, ...kids) {
   return el;
 }
 
-async function api(path, body) {
+async function api(path, body, steppedUp = false) {
   const init = { method: body === undefined ? "GET" : "POST", credentials: "same-origin", headers: {} };
   if (body !== undefined) { init.body = JSON.stringify(body); init.headers["Content-Type"] = "application/json"; }
-  if ((path === "state" || path === "printers/states") && SW.lock && SW.lock.state !== "locked" && theCode()) {
+  if (path.startsWith("enterprise/") && SW.lock && SW.lock.state !== "locked" && theCode()) {
     init.headers["X-Setup-Code"] = theCode();
   }
   const ctrl = new AbortController();
@@ -43,14 +43,21 @@ async function api(path, body) {
   try { data = await r.json(); hubAnswered = !!(data && typeof data === "object"); } catch { data = { error: `HTTP ${r.status}` }; }
   if ((r.status === 502 || r.status === 503 || r.status === 504) && !hubAnswered) hubJobs().down();
   else hubJobs().up();
+  // a change that needs a recent second factor (the root helper's step_up_required): the step-up prompt, then once more
+  if (r.status === 403 && data && data.code === "step_up_required" && !steppedUp && path !== "auth/step-up/verify"
+      && typeof entStepUpDialog === "function" && await entStepUpDialog(data)) {
+    return api(path, body, true);
+  }
   if (!r.ok || data.error) throw Object.assign(hubError(r.status, data), { path });
   return data;
 }
 // an error reply; `locked`: refused for its setup code (none, wrong, too many tries, trust gone), so the lock asks again
 function hubError(status, data) {
   if (data.trust_gone) trustGone();
-  const e = new Error(data.error === "bad origin" ? SW.t("hub_bad_origin") : data.error || `HTTP ${status}`);
-  Object.assign(e, { data, status, locked: !!data.trust_gone || ((status === 403 || status === 429) && data.field === "code") });
+  const e = new Error(data.error === "bad origin" ? SW.t("hub_bad_origin")
+    : data.code === "own_account_self_service" ? SW.t("ent_own_account_self_service")
+    : data.error || `HTTP ${status}`);
+  Object.assign(e, { data, status, locked: !!data.trust_gone || ((status === 401 || status === 403 || status === 429) && data.field === "code") });
   return e;
 }
 
@@ -92,13 +99,13 @@ document.addEventListener("sw:lock", () => {
   if (open !== lockOpen) {
     lockOpen = open;
     if (open && S && S.printers_redacted) {
-      stateRefresh = api("state").then((fresh) => {
+      stateRefresh = (theCode() ? api("state", { code: theCode() }) : api("state")).then((fresh) => {
         if (fresh && fresh.printers) {
           S.printers = fresh.printers;
           S.printers_redacted = fresh.printers_redacted;
           document.dispatchEvent(new CustomEvent("sw:state-printers"));
         }
-      }).catch(() => {}).finally(() => { stateRefresh = null; });
+      }).catch((e) => { if (e && e.locked) SW.setLock("locked"); }).finally(() => { stateRefresh = null; });
     }
   }
 });
@@ -212,15 +219,17 @@ function readFailed(el, key, e, retry) {
 // failure is the error state with Try again, which reads again. `section` is the section's name in TABS: the screen
 // reader hears the section's name, and "<section>_error" is the catalogue's "Could not read …" text. A refusal for the
 // code is the caller's. Resolves when the region is settled.
-function readRegion(el, section, read, show) {
+function readRegion(el, section, read, show, stale) {
   const key = section + "_error";
   const go = () => {
     const L = el._loaded ? null : SW.loading(el, { thing: SW.t(TABS[section][0]), items: 3, onTry: go, title: SW.t(key, { reason: "" }).trim() });
     return Promise.resolve().then(read).then((r) => {
+      if (stale && stale()) { if (L && L.cancel) L.cancel(); return; }
       if (L) L.done();
       el._loaded = true;
       show(r);
     }, (e) => {
+      if (stale && stale()) { if (L && L.cancel) L.cancel(); return; }
       if (L) L.done();
       if (e.locked) throw e;
       el._loaded = false;
@@ -353,8 +362,9 @@ const TABS = {
   flash: ["nav_flash_device", "flash", () => [flashTab]],
   updates: ["nav_updates", "updates", () => [updatesTab]],
   logs: ["nav_logs", "logs", () => [logsTab]],
+  enterprise: ["nav_enterprise", "shield", () => [enterpriseTab]],
 };
-const GROUPS = [["everyday", "nav_everyday", 0, 7], ["system", "nav_system", 7, 12]];
+const GROUPS = [["everyday", "nav_everyday", 0, 7], ["system", "nav_system", 7, 13]];
 const BAR = new Set(["overview", "printers", "recent", "settings"]);   // the phone bottom bar; the rest are in More
 const MOVED = { modules: "features", intake: "recent" };              // the tabs' old addresses
 // the document title: the section's name, and a place inside it (a Settings group) first
@@ -371,6 +381,11 @@ function render() {
   shown = now;
   pageHead();
   page.dataset.section = now;
+  if (S && S.enterprise && S.enterprise.login_required && typeof enterpriseSignInCard === "function") {
+    pageTitle.textContent = SW.t("ent_signin_title");
+    sections.replaceChildren(draw(enterpriseSignInCard, "signin"));
+    return;
+  }
   pageTitle.textContent = SW.t(TABS[now][0]);
   const regions = TABS[now][2]().filter(Boolean).map((m, i) => draw(m, m.name || "#" + i)).filter(Boolean);
   sections.replaceChildren(...regions);
@@ -382,13 +397,28 @@ function render() {
 // drawn again, and the one its builder names in `also`; without `at` (the page opens, a job ends) the whole section is.
 async function refresh(at, sent) {
   const r = at && regionOf(at);
+  let loaded = false;
   try {
     S = await api("state");
-    if (S.printers_redacted && SW.lock && SW.lock.state !== "locked" && theCode()) S = await api("state");
+    loaded = true;
+    if (S.printers_redacted && SW.lock && SW.lock.state !== "locked" && theCode()) {
+      try {
+        S = await api("state", { code: theCode() });
+      } catch (e2) {
+        if (e2 && e2.locked) SW.setLock("locked");
+      }
+    }
   } catch (e) {
-    if (!S) { hubName.parentElement.dataset.state = "error"; hubName.replaceChildren(SW.shape("s-octagon"), SW.t("topbar_hub_unreachable")); }
-    if (!at) { const box = h("div"); readFailed(box, "overview_error", e, () => refresh()); sections.replaceChildren(box); shown = null; }
-    return;
+    if (e && e.locked) {
+      SW.setLock("locked");
+      try { S = await api("state"); loaded = true; } catch (e2) { e = e2; }
+    }
+    if (!loaded) {
+      hubName.parentElement.dataset.state = "error";
+      hubName.replaceChildren(SW.shape("s-octagon"), SW.t("topbar_hub_unreachable"));
+      if (!at) { const box = h("div"); readFailed(box, "overview_error", e, () => refresh()); sections.replaceChildren(box); shown = null; }
+      return;
+    }
   }
   hubName.replaceChildren(S.server_name);
   hubVersion.replaceChildren(SW.h("span", { class: "sr", text: SW.t("topbar_version_prefix") }), S.version);
@@ -396,6 +426,7 @@ async function refresh(at, sent) {
   hubReadHistorySummaries();
   window.startDemoBar(S.demo === true, page.parentElement);    // setup_start.js: the demo banner with Leave demo on every section
   setLangApply();                                       // setup_settings.js: the page's `lang`, from the Language choice
+  paintEnterpriseUser();
   if (!at) render();
   else if (r && r.isConnected) {
     const also = r._make.also && [...sections.children].find((x) => x._make === r._make.also);
@@ -413,7 +444,30 @@ const hubName = h("span", {}, h("span", { class: "skeleton__line", "aria-hidden"
 const pageTitle = h("h1", { class: "page-head__title", tabindex: "-1" });
 const page = h("section", { class: "page" }, h("header", { class: "page-head" }, h("div", { class: "page-head__text" }, pageTitle)));
 const navEl = h("nav", { class: "nav" });
+const entUserChip = h("span", { class: "ent__user-chip", hidden: true });
 let shellView = null;
+
+function paintEnterpriseUser() {
+  const eu = S && (S.enterprise_user || (S.enterprise && S.enterprise.user));
+  if (!eu) {
+    entUserChip.hidden = true;
+    entUserChip.replaceChildren();
+    return;
+  }
+  const label = typeof eu === "string" ? eu : (eu.display_name || eu.username || "");
+  entUserChip.hidden = false;
+  entUserChip.replaceChildren(
+    h("span", { class: "ent__user-name", textContent: SW.t("ent_user_badge", { user: label }) }),
+    SW.btn(SW.t("ent_sign_out"), { cls: "btn--ghost", run: async () => {
+      try {
+        await api("auth/logout", {});
+        SW.toast(SW.t("ent_signed_out"));
+        await refresh();
+      } catch (e) {
+        SW.toast(e.message, "bad");
+      }
+    } }));
+}
 
 function topBar() {
   const hub = h("span", { class: "topbar__hub" }, h("span", { "aria-hidden": "true" }, "/"), " ", hubName);
@@ -421,7 +475,7 @@ function topBar() {
     h("a", { class: "topbar__brand", href: "#overview" }, SW.h("svg", { class: "topbar__mark", "aria-hidden": "true", focusable: "false" }, SW.h("use", { href: "#i-spoolwarden" })),
       h("span", { class: "topbar__name" }, SW.t("app_name")), " ", hub),
     hubVersion,
-    h("div", { class: "topbar__tools" }, hubJobs().chip, SW_LOCK.lockChip({ loading: true }), appearanceControl(), appearanceButton()));
+    h("div", { class: "topbar__tools" }, entUserChip, hubJobs().chip, SW_LOCK.lockChip({ loading: true }), appearanceControl(), appearanceButton()));
 }
 
 function navigation() {
@@ -495,7 +549,11 @@ document.addEventListener("DOMContentLoaded", () => {
     h("div", { class: "toasts", "aria-live": "polite" }), h("div", { class: "sr", id: "announcer", "aria-live": "polite" }));
   pageTitle.textContent = SW.t(TABS[tabNow()][0]);
   shellView = SW.shell({ hub: document.title, home: "overview", titleOf: documentTitle,
-    off: () => !S ? [] : [!S.printers.on && "printers", S.modules && S.modules.some((m) => m.name === "presets" && !m.on) && "presets"].filter(Boolean),
+    off: () => !S ? [] : [
+      !S.printers.on && "printers",
+      S.modules && S.modules.some((m) => m.name === "presets" && !m.on) && "presets",
+      (!S.modules || !S.modules.some((m) => m.name === "enterprise" && m.on)) && "enterprise",
+    ].filter(Boolean),
     onSection: () => {
     settleAddress();
     const now = tabNow();

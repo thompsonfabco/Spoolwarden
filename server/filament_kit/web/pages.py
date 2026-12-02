@@ -94,18 +94,35 @@ def labels_page_css(size: str) -> str:
     return f"@page {{ size: {LABEL_PAPER[size]}; margin: 0; }}\n"
 
 
-def refusal(files: dict[str, bytes], prefix: str, client: str, *, reason: str | None = None) -> str:
+def refusal(files: dict[str, bytes], prefix: str, client: str, *, reason: str | None = None,
+            heading: str | None = None) -> str:
     """The refusal page. Without `reason`: outside the home network, with the IPv6 hint when the request came
     over IPv6. With `reason` (the Hub's refusal of the address the page was opened at): "Not at this address"."""
     cat = catalogue(files)
     if reason is None:
-        heading, paras = text(cat, "shell_refusal_title"), [text(cat, "shell_refusal_text")]
+        title, paras = heading or text(cat, "shell_refusal_title"), [text(cat, "shell_refusal_text")]
         if lan.over_ipv6(client):
             paras.append(lan.IPV6_HINT)
     else:
-        heading, paras = text(cat, "shell_refusal_title_address"), [reason]
+        title, paras = heading or text(cat, "shell_refusal_title_address"), [reason]
     body = "".join(f"<p>{html.escape(t)}</p>" for t in paras)
     return (head(prefix, cat.get("app_name", "")) + "<body><main class=standalone>" + brand(files, cat)
-            + f"<h1>{html.escape(heading)}</h1>{body}"
+            + f"<h1>{html.escape(title)}</h1>{body}"
+            f"<p><a class='btn btn--primary' href=''>{html.escape(text(cat, 'common_try_again'))}</a></p>"
+            "</main></body></html>")
+
+
+def db_unavailable(files: dict[str, bytes], prefix: str) -> str:
+    """Standalone HTTP 503 page shown while the Enterprise database is unavailable."""
+    from ..station.page import catalogue_text
+
+    cat = catalogue(files)
+    title = cat.get("ent_db_panel_title") or catalogue_text("ent_db_panel_title", "Database")
+    msg = cat.get("ent_db_unavailable_banner") or catalogue_text(
+        "ent_db_unavailable_banner",
+        "Enterprise database is unavailable. Sign-in and changes are paused until it returns.",
+    )
+    return (head(prefix, cat.get("app_name", "")) + "<body><main class=standalone>" + brand(files, cat)
+            + f"<h1>{html.escape(title)}</h1><p role=alert>{html.escape(msg)}</p>"
             f"<p><a class='btn btn--primary' href=''>{html.escape(text(cat, 'common_try_again'))}</a></p>"
             "</main></body></html>")

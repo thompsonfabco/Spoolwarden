@@ -1,0 +1,859 @@
+"""Local hash-chained XML audit spools for when PostgreSQL is unavailable.
+
+Two isolated spool directories (both mode 0700):
+- Root spool: `/etc/filament-kit/enterprise/audit-spool/` (root 0700) + journal mirror line.
+- Service spool: `/var/lib/filament-kit/enterprise/audit-spool/` (kit 0700).
+
+Each spooled event is one atomic XML file named `<utc>-<uuid>.xml` holding the `<event>`
+element format of `events.py` plus `spool_id`, `prev-hash`, and `hash` chained over the
+previous spooled event so a modified or removed file breaks the local chain.
+
+`drain()` replays files in spool order through `repos.events.append_via_api` (which calls
+`api.event_append` with `spool_id` so `audit.spool_seen` makes any re-drain after a crash a
+no-op), adding `spooled=1`, deleting each file only after commit, and emitting a
+high-severity `audit.spool_broken` event whenever local chain tampering or missing files are
+detected.
+"""
+from __future__ import annotations
+
+import contextlib
+import errno
+import hashlib
+import json
+import logging
+import os
+import re
+import secrets
+import stat
+import threading
+import xml.etree.ElementTree as ET
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Iterator, Literal
+from uuid import UUID, uuid4
+
+import defusedxml.ElementTree as DET
+from defusedxml import DefusedXmlException
+
+from ... import config, iso_time, safe_fs
+
+try:
+    import fcntl
+except ImportError:  # Windows fallback
+    fcntl = None
+    import msvcrt
+
+log = logging.getLogger("filament_kit.enterprise.audit_spool")
+
+# Dedicated logger for root spool journal mirroring (always >= INFO so Hub log_level cannot
+# filter root audit lines out of the systemd journal).
+_ROOT_JOURNAL_LOG = logging.getLogger("filament_kit.enterprise.audit_spool.root")
+_ROOT_JOURNAL_LOG.setLevel(logging.INFO)
+
+ZERO_HASH = "0" * 64
+DIR_MODE = 0o700
+FILE_MODE = 0o600
+MAX_SPOOL_FILE_BYTES = 262144
+HEAD_FILENAME = ".chain-head.xml"
+LOCK_FILENAME = ".lock"
+
+_VALID_SOURCES = ("root", "service")
+_SPOOL_FILE_RE = re.compile(
+    r"^\d{8}T\d{6}(?:\d{6})?Z-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.xml$"
+)
+_HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+_BAD_CHARS = re.compile("[^\u0009\u000a\u000d\u0020-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
+_OPEN_FLAGS = getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_BINARY", 0)
+REFUSED_SUFFIX = ".refused"     # a spool file the store refused, set aside under a name the drain never lists
+# Kinds only the owner may store (api.event_append refuses them to every writer) that root spools: a refused restore
+# changed nothing in the database, so its audit.restored waits in the root spool and the owner writes it at the drain.
+_OWNER_SPOOLED_KINDS = frozenset({"audit.restored"})
+
+# The service drains its own spool (design 10.3): after a write of its own reached the database again, and on the
+# scheduler's tick. True at start, since files may be left from before this process started.
+_service_drain_due = True
+_service_drain_lock = threading.Lock()
+_service_drain_thread: threading.Thread | None = None
+
+
+def spool_dir(source: Literal["root", "service"]) -> Path:
+    """Return the spool directory path for `source` (`'root'` or `'service'`)."""
+    p = config.paths()
+    if source == "root":
+        return p.etc / "enterprise" / "audit-spool"
+    if source == "service":
+        return p.state / "enterprise" / "audit-spool"
+    raise ValueError(f"unknown spool source: {source!r}")
+
+
+def _clean_xml_text(value: Any) -> str:
+    return _BAD_CHARS.sub(" ", str(value))
+
+
+def _normalize_newlines(value: str) -> str:
+    return value.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _require_utc(at: datetime | None) -> datetime:
+    if at is None:
+        return datetime.now(timezone.utc)
+    if not isinstance(at, datetime) or at.tzinfo is None:
+        raise ValueError("at must be a timezone-aware UTC datetime")
+    return at.astimezone(timezone.utc)
+
+
+def _iso_us(dt: datetime) -> str:
+    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def _filename_utc(dt: datetime) -> str:
+    return dt.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+
+
+def _party_dict(party: dict[str, str] | None, *, default_type: str = "hub") -> dict[str, str]:
+    p = party if isinstance(party, dict) else {}
+    return {
+        "type": _clean_xml_text(p.get("type") or default_type),
+        "id": _clean_xml_text(p.get("id") or ""),
+        "name": _clean_xml_text(p.get("name") or ""),
+    }
+
+
+def _spool_payload(
+    *,
+    spool_id: str,
+    at_iso: str,
+    kind: str,
+    severity: str,
+    subject: dict[str, str],
+    actor: dict[str, str],
+    data: dict[str, str],
+    condition: tuple[str, str] | None,
+    undo_of: int | None,
+) -> str:
+    body: dict[str, Any] = {
+        "spool_id": spool_id,
+        "at": at_iso,
+        "kind": kind,
+        "severity": severity,
+        "subject": {f: _normalize_newlines(subject.get(f, "")) for f in ("type", "id", "name")},
+        "actor": {f: _normalize_newlines(actor.get(f, "")) for f in ("type", "id", "name")},
+        "data": {k: _normalize_newlines(v) for k, v in data.items()},
+        "condition": {"key": condition[0], "state": condition[1]} if condition else None,
+    }
+    if undo_of is not None:
+        body["undo_of"] = int(undo_of)
+    return json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def _spool_hash(prev_hash: str, payload: str) -> str:
+    return hashlib.sha256((prev_hash + payload).encode("utf-8")).hexdigest()
+
+
+def _ensure_spool_dir(path: Path) -> None:
+    if safe_fs.is_link(path):
+        raise OSError(errno.ELOOP, f"{path} is a symbolic link")
+    if safe_fs.is_link(path.parent):
+        raise OSError(errno.ELOOP, f"{path.parent} is a symbolic link")
+    if safe_fs.supported():
+        safe_fs.makedirs(path)
+        try:
+            safe_fs.chmod(path, DIR_MODE)
+        except OSError:
+            pass
+    else:
+        path.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(path, DIR_MODE)
+        except OSError:
+            pass
+
+
+@contextlib.contextmanager
+def _dir_lock(directory: Path) -> Iterator[None]:
+    _ensure_spool_dir(directory)
+    lock_path = directory / LOCK_FILENAME
+    if safe_fs.is_link(lock_path):
+        raise OSError(errno.ELOOP, f"{lock_path} is a symbolic link")
+    flags = os.O_RDWR | os.O_CREAT | _OPEN_FLAGS
+    fd = safe_fs.open_path(lock_path, flags, FILE_MODE) if safe_fs.supported() else os.open(lock_path, flags, FILE_MODE)
+    try:
+        if os.name != "nt":
+            try:
+                os.fchmod(fd, FILE_MODE)
+            except OSError:
+                pass
+        if fcntl is not None:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        else:
+            msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+        try:
+            yield
+        finally:
+            if fcntl is not None:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            else:
+                try:
+                    os.lseek(fd, 0, os.SEEK_SET)
+                    msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+                except OSError:
+                    pass
+    finally:
+        os.close(fd)
+
+
+def _write_file_atomic(path: Path, payload: bytes) -> None:
+    if safe_fs.is_link(path):
+        raise OSError(errno.ELOOP, f"{path} is a symbolic link")
+    tmp = path.with_name(f".{path.name}.{secrets.token_hex(6)}.tmp")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | _OPEN_FLAGS
+    fd = -1
+    try:
+        fd = safe_fs.open_path(tmp, flags, FILE_MODE) if safe_fs.supported() else os.open(tmp, flags, FILE_MODE)
+        view = memoryview(payload)
+        written = 0
+        while written < len(view):
+            written += os.write(fd, view[written:])
+        os.fsync(fd)
+        if os.name != "nt":
+            try:
+                os.fchmod(fd, FILE_MODE)
+            except OSError:
+                pass
+        os.close(fd)
+        fd = -1
+        if safe_fs.supported():
+            safe_fs.rename(tmp, path)
+            safe_fs.fsync_dir(path.parent)
+        else:
+            os.replace(tmp, path)
+    except BaseException:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        try:
+            if safe_fs.supported():
+                safe_fs.unlink(tmp, missing_ok=True)
+            else:
+                tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+def _read_file_bytes(path: Path) -> bytes:
+    flags = os.O_RDONLY | _OPEN_FLAGS
+    fd = safe_fs.open_path(path, flags) if safe_fs.supported() else os.open(path, flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise OSError(errno.EINVAL, f"{path} is not a regular file")
+        if st.st_size > MAX_SPOOL_FILE_BYTES:
+            raise ValueError(f"{path} exceeds {MAX_SPOOL_FILE_BYTES} bytes")
+        with os.fdopen(fd, "rb") as fh:
+            fd = -1
+            return fh.read(MAX_SPOOL_FILE_BYTES + 1)
+    finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
+def _unlink_file(path: Path) -> None:
+    if safe_fs.supported():
+        safe_fs.unlink(path)
+        safe_fs.fsync_dir(path.parent)
+    else:
+        path.unlink(missing_ok=True)
+
+
+def _list_spool_files(directory: Path) -> list[str]:
+    try:
+        names = safe_fs.listdir(directory) if safe_fs.supported() else os.listdir(directory)
+    except (FileNotFoundError, PermissionError, OSError):
+        return []
+    return sorted(n for n in names if _SPOOL_FILE_RE.match(n))
+
+
+def _read_chain_head(directory: Path) -> tuple[str, str | None]:
+    """Return `(last_drained_hash, last_spooled_hash)` from `.chain-head.xml`."""
+    head_path = directory / HEAD_FILENAME
+    try:
+        raw = _read_file_bytes(head_path)
+    except (FileNotFoundError, OSError, ValueError):
+        return ZERO_HASH, None
+    try:
+        el = DET.fromstring(raw)
+    except (ET.ParseError, DefusedXmlException, ValueError):
+        return ZERO_HASH, None
+    if el.tag != "spool-chain":
+        return ZERO_HASH, None
+    drained = (el.get("last-drained-hash") or "").strip().lower()
+    spooled = (el.get("last-spooled-hash") or "").strip().lower()
+    if not _HEX64_RE.match(drained):
+        drained = ZERO_HASH
+    if not _HEX64_RE.match(spooled):
+        spooled_out: str | None = None
+    else:
+        spooled_out = spooled
+    return drained, spooled_out
+
+
+def _write_chain_head(directory: Path, *, last_drained_hash: str, last_spooled_hash: str) -> None:
+    el = ET.Element(
+        "spool-chain",
+        {
+            "version": "1",
+            "last-drained-hash": last_drained_hash,
+            "last-spooled-hash": last_spooled_hash,
+        },
+    )
+    payload = ET.tostring(el, encoding="utf-8", xml_declaration=False) + b"\n"
+    _write_file_atomic(directory / HEAD_FILENAME, payload)
+
+
+def _parse_spool_xml(raw: bytes) -> dict[str, Any]:
+    el = DET.fromstring(raw)
+    if el.tag != "event":
+        raise ValueError(f"unexpected root tag {el.tag!r}")
+    raw_sid = (el.get("spool_id") or el.get("spool-id") or "").strip()
+    if not raw_sid:
+        raise ValueError("missing spool_id")
+    sid = UUID(raw_sid)
+    at_iso = (el.get("at") or "").strip()
+    at_dt = iso_time.parse_utc(at_iso)
+    if at_dt is None:
+        raise ValueError(f"invalid timestamp {at_iso!r}")
+    kind = (el.get("kind") or "").strip()
+    if not kind:
+        raise ValueError("missing kind")
+    severity = (el.get("severity") or "info").strip()
+    subject = {
+        "type": el.get("subject", "hub"),
+        "id": el.get("subject-id", ""),
+        "name": el.get("subject-name", ""),
+    }
+    actor = {
+        "type": el.get("actor", "hub"),
+        "id": el.get("actor-id", ""),
+        "name": el.get("actor-name", ""),
+    }
+    cond_key = el.get("condition")
+    cond_state = el.get("state")
+    condition: tuple[str, str] | None = None
+    if cond_key:
+        if cond_state not in ("raised", "cleared"):
+            raise ValueError(f"invalid condition state {cond_state!r}")
+        condition = (cond_key, cond_state)
+    undo_raw = el.get("undo-of")
+    undo_of = int(undo_raw) if undo_raw not in (None, "") else None
+    data = {str(v.get("name") or ""): str(v.text or "") for v in el.findall("v") if v.get("name")}
+    prev_hash = (el.get("prev-hash") or "").strip().lower()
+    entry_hash = (el.get("hash") or "").strip().lower()
+    return {
+        "spool_id": sid,
+        "spool_id_str": str(sid),
+        "at": at_dt,
+        "at_iso": at_iso,
+        "kind": kind,
+        "severity": severity,
+        "subject": subject,
+        "actor": actor,
+        "condition": condition,
+        "undo_of": undo_of,
+        "data": data,
+        "prev_hash": prev_hash,
+        "hash": entry_hash,
+    }
+
+
+def _last_existing_hash(directory: Path, files: list[str]) -> str | None:
+    if not files:
+        return None
+    try:
+        parsed = _parse_spool_xml(_read_file_bytes(directory / files[-1]))
+        h = parsed["hash"]
+        return h if _HEX64_RE.match(h) else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def spool_event(
+    *,
+    kind: str,
+    severity: str,
+    subject: dict[str, str],
+    actor: dict[str, str],
+    data: dict[str, Any] | None = None,
+    condition: tuple[str, Literal["raised", "cleared"]] | None = None,
+    undo_of: int | None = None,
+    at: datetime | None = None,
+    spool_id: UUID | None = None,
+    source: Literal["root", "service"] = "service",
+) -> UUID:
+    """Append one hash-chained XML event file to the root or service audit spool.
+
+    Root-spooled events are also written to the root journal logger. Returns the event's
+    `spool_id` UUID.
+    """
+    if source not in _VALID_SOURCES:
+        raise ValueError(f"unknown spool source: {source!r}")
+    if condition is not None:
+        if not isinstance(condition, tuple) or len(condition) != 2 or condition[1] not in ("raised", "cleared"):
+            raise ValueError("condition must be (key, 'raised'|'cleared')")
+    if not kind or not isinstance(kind, str):
+        raise ValueError("kind must be a non-empty string")
+
+    at_dt = _require_utc(at)
+    at_iso = _iso_us(at_dt)
+    sid = spool_id if isinstance(spool_id, UUID) else (UUID(str(spool_id)) if spool_id is not None else uuid4())
+    sid_str = str(sid)
+
+    clean_kind = _clean_xml_text(kind).strip()
+    clean_sev = _clean_xml_text(severity or "info").strip()
+    subj = _party_dict(subject, default_type="hub")
+    act = _party_dict(actor, default_type="hub")
+    clean_data = {
+        _clean_xml_text(k): _clean_xml_text(v)
+        for k, v in (data or {}).items()
+        if v is not None
+    }
+    cond_clean = (_clean_xml_text(condition[0]), condition[1]) if condition is not None else None
+
+    directory = spool_dir(source)
+    with _dir_lock(directory):
+        last_drained, last_spooled = _read_chain_head(directory)
+        files = _list_spool_files(directory)
+        if last_spooled is not None:
+            prev_hash = last_spooled
+        else:
+            prev_hash = _last_existing_hash(directory, files) or last_drained
+
+        payload = _spool_payload(
+            spool_id=sid_str,
+            at_iso=at_iso,
+            kind=clean_kind,
+            severity=clean_sev,
+            subject=subj,
+            actor=act,
+            data=clean_data,
+            condition=cond_clean,
+            undo_of=undo_of,
+        )
+        entry_hash = _spool_hash(prev_hash, payload)
+
+        attrs: dict[str, str] = {
+            "at": at_iso,
+            "kind": clean_kind,
+            "severity": clean_sev,
+            "actor": act["type"],
+            "subject": subj["type"],
+            "spool_id": sid_str,
+            "prev-hash": prev_hash,
+            "hash": entry_hash,
+        }
+        for tag, party in (("actor", act), ("subject", subj)):
+            for field in ("id", "name"):
+                if party[field]:
+                    attrs[f"{tag}-{field}"] = party[field]
+        if cond_clean is not None:
+            attrs["condition"] = cond_clean[0]
+            attrs["state"] = cond_clean[1]
+        if undo_of is not None:
+            attrs["undo-of"] = str(int(undo_of))
+
+        el = ET.Element("event", attrs)
+        for name, value in sorted(clean_data.items()):
+            ET.SubElement(el, "v", {"name": name}).text = value
+
+        raw_xml = ET.tostring(el, encoding="utf-8", short_empty_elements=False) + b"\n"
+        filename = f"{_filename_utc(at_dt)}-{sid_str}.xml"
+        _write_file_atomic(directory / filename, raw_xml)
+        _write_chain_head(
+            directory,
+            last_drained_hash=last_drained,
+            last_spooled_hash=entry_hash,
+        )
+
+    if source == "service":
+        _mark_service_drain_due()
+
+    if source == "root":
+        kv = " ".join(f"{k}={v}" for k, v in sorted(clean_data.items()))
+        _ROOT_JOURNAL_LOG.warning(
+            "audit-spool root event kind=%s severity=%s spool_id=%s at=%s subject=%s:%s actor=%s:%s %s",
+            clean_kind,
+            clean_sev,
+            sid_str,
+            at_iso,
+            subj["type"],
+            subj["id"],
+            act["type"],
+            act["id"],
+            kv,
+        )
+
+    return sid
+
+
+def _open_drain_tx(store: Any, source: Literal["root", "service"]):
+    if store.write is None:
+        raise RuntimeError(f"store for {source!r} has no write handle")
+    if source == "root":
+        return store.write.helper()
+    return store.write.task("maintenance")
+
+
+def _emit_spool_broken(
+    store: Any,
+    *,
+    source: Literal["root", "service"],
+    reason: str,
+    filename: str = "",
+    expected_prev: str = "",
+    actual_prev: str = "",
+    spool_id: str = "",
+    kind: str = "",
+) -> None:
+    from .repos import events as events_repo
+
+    data: dict[str, str] = {"source": source, "reason": reason}
+    if filename:
+        data["file"] = filename
+    if kind:
+        data["kind"] = kind
+    if expected_prev:
+        data["expected_prev"] = expected_prev
+    if actual_prev:
+        data["actual_prev"] = actual_prev
+    if spool_id:
+        data["spool_id"] = spool_id
+
+    with _open_drain_tx(store, source) as tx:
+        events_repo.append_via_api(
+            tx,
+            at=datetime.now(timezone.utc),
+            kind="audit.spool_broken",
+            severity="bad",
+            subject=("hub", "audit_spool", f"{source} audit spool"),
+            actor=("hub", "audit_spool", "audit-spool"),
+            data=data,
+        )
+
+
+def _emit_spool_broken_kept(store: Any, **kw: Any) -> None:
+    """`_emit_spool_broken` for a file the drain sets aside: a store that refuses this event too is logged and the
+    drain goes on (an unreachable store still stops it)."""
+    from .errors import StoreError, StoreUnavailable
+
+    try:
+        _emit_spool_broken(store, **kw)
+    except StoreUnavailable:
+        raise
+    except StoreError as exc:
+        log.error("audit spool (%s): audit.spool_broken for %s could not be written: %s",
+                  kw.get("source"), kw.get("filename"), exc)
+
+
+def _append_as_owner(ev: dict[str, Any], data: dict[str, str]) -> int | None:
+    """Store one spooled event of an owner-only kind through the owner connection, as the restore stores its own
+    audit.restored: chained, under the head lock, with this spool's id in audit.spool_seen so a second drain of the same
+    file adds nothing (None then). Database errors arrive as their StoreError."""
+    from .errors import translate_db_error
+    from .health import _open_owner_conn
+
+    conn = _open_owner_conn()
+    try:
+        try:
+            with conn.transaction():
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "SELECT EXISTS (SELECT 1 FROM audit.spool_seen WHERE spool_id = %s AND written_by = session_user)",
+                        (ev["spool_id"],),
+                    )
+                    if cur.fetchone()[0]:
+                        return None
+                    cur.execute(
+                        "SELECT last_id, chain_hash, greatest(clock_timestamp(), last_stored_at) "
+                        "FROM audit.chain_head WHERE singleton FOR UPDATE"
+                    )
+                    last_id, prev_hash, stored_at = cur.fetchone()
+                    nid = int(last_id) + 1
+                    names = sorted(data)
+                    values = [data[n] for n in names]
+                    subj = [ev["subject"]["type"], ev["subject"]["id"][:1000], ev["subject"]["name"][:1000]]
+                    act = [ev["actor"]["type"], ev["actor"]["id"][:1000], ev["actor"]["name"][:1000]]
+                    cur.execute(
+                        "SELECT sha256(%s || audit.payload_v2(%s, %s, %s, %s, %s, %s, NULL::text[], NULL::bigint, "
+                        "%s, %s))",
+                        (bytes(prev_hash), nid, ev["at"], ev["kind"], ev["severity"], subj, act, names, values),
+                    )
+                    entry_hash = bytes(cur.fetchone()[0])
+                    cur.execute(
+                        "UPDATE audit.chain_head SET last_id = %s, chain_id = %s, chain_hash = %s, last_stored_at = %s "
+                        "WHERE singleton",
+                        (nid, nid, entry_hash, stored_at),
+                    )
+                    cur.execute(
+                        "INSERT INTO audit.event (id, stored_at, at, kind, severity, subject_type, subject_id, "
+                        "subject_name, actor_type, actor_id, actor_name, security, value_names, value_values, "
+                        "chain_version, prev_hash, hash) "
+                        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, true, %s, %s, 2, %s, %s)",
+                        (nid, stored_at, ev["at"], ev["kind"], ev["severity"], *subj, *act, names, values,
+                         bytes(prev_hash), entry_hash),
+                    )
+                    cur.execute(
+                        "INSERT INTO audit.spool_seen (spool_id, event_id) VALUES (%s, %s)", (ev["spool_id"], nid)
+                    )
+                    return nid
+        except Exception as exc:
+            translated = translate_db_error(exc)
+            if translated is None or translated is exc:
+                raise
+            raise translated from exc
+    finally:
+        conn.close()
+
+
+def _quarantine_file(path: Path) -> None:
+    """Set a refused spool file aside in its own folder as `<name>.refused`: kept for the operator, never drained
+    again, so it cannot hold up the files after it."""
+    dest = path.with_name(path.name + REFUSED_SUFFIX)
+    if safe_fs.supported():
+        safe_fs.rename(path, dest)
+        safe_fs.fsync_dir(path.parent)
+    else:
+        os.replace(path, dest)
+
+
+def drain(*, source: Literal["root", "service"] = "service") -> tuple[int, int]:
+    """Drain spooled events in order into PostgreSQL via `api.event_append`.
+
+    Returns `(drained_count, broken_count)`.
+    - Each file is deleted only after its database transaction commits.
+    - `audit.spool_seen` guarantees idempotency across crashes/re-drains.
+    - Broken local chains or corrupt files emit a high-severity `audit.spool_broken` event.
+    - A file the store refuses for a reason that may pass (a lost transaction, a timeout, a month with no partition
+      yet: `errors.is_transient_refusal`) stays where it is, and the drain stops there, so it and the files after it
+      are tried again, in order, on the next pass.
+    - A file the store refuses for good (a bad kind, value or size) is set aside as `<name>.refused` with an
+      `audit.spool_broken` event (reason `refused:<error>`, and the kind), and the drain goes on with the next file.
+    - An owner-only kind in the root spool (`_OWNER_SPOOLED_KINDS`) is written by the owner connection.
+    """
+    if source not in _VALID_SOURCES:
+        raise ValueError(f"unknown spool source: {source!r}")
+
+    directory = spool_dir(source)
+    if not directory.exists():
+        return (0, 0)
+
+    drained_count = 0
+    broken_count = 0
+
+    with _dir_lock(directory):
+        files = _list_spool_files(directory)
+        last_drained, last_spooled = _read_chain_head(directory)
+        tail_missing_only = not files and last_spooled is not None and last_spooled != last_drained
+        if not files and not tail_missing_only:
+            return (0, 0)
+
+        from . import get as get_store
+        from .errors import StoreError, StoreUnavailable, is_transient_refusal
+        from .repos import events as events_repo
+
+        store = get_store("helper" if source == "root" else "service")
+        expected_prev = last_drained
+
+        for name in files:
+            path = directory / name
+            try:
+                raw = _read_file_bytes(path)
+                ev = _parse_spool_xml(raw)
+            except Exception as exc:  # noqa: BLE001 - corrupt XML file breaks local chain
+                broken_count += 1
+                _emit_spool_broken(
+                    store,
+                    source=source,
+                    reason=f"corrupt_xml:{type(exc).__name__}",
+                    filename=name,
+                    expected_prev=expected_prev,
+                )
+                _unlink_file(path)
+                continue
+
+            payload = _spool_payload(
+                spool_id=ev["spool_id_str"],
+                at_iso=ev["at_iso"],
+                kind=ev["kind"],
+                severity=ev["severity"],
+                subject=ev["subject"],
+                actor=ev["actor"],
+                data=ev["data"],
+                condition=ev["condition"],
+                undo_of=ev["undo_of"],
+            )
+            computed_hash = _spool_hash(ev["prev_hash"], payload)
+            hash_ok = _HEX64_RE.match(ev["hash"]) is not None and ev["hash"] == computed_hash
+            link_ok = _HEX64_RE.match(ev["prev_hash"]) is not None and ev["prev_hash"] == expected_prev
+
+            if not hash_ok or not link_ok:
+                broken_count += 1
+                reason = "hash_mismatch" if not hash_ok else "chain_gap"
+                _emit_spool_broken(
+                    store,
+                    source=source,
+                    reason=reason,
+                    filename=name,
+                    expected_prev=expected_prev,
+                    actual_prev=ev["prev_hash"],
+                    spool_id=ev["spool_id_str"],
+                )
+
+            out_data = dict(ev["data"])
+            out_data["spooled"] = "1"
+            subj = (ev["subject"]["type"], ev["subject"]["id"], ev["subject"]["name"])
+            act = (ev["actor"]["type"], ev["actor"]["id"], ev["actor"]["name"])
+
+            try:
+                if source == "root" and ev["kind"] in _OWNER_SPOOLED_KINDS and ev["condition"] is None \
+                        and ev["undo_of"] is None:
+                    event_id = _append_as_owner(ev, out_data)
+                else:
+                    with _open_drain_tx(store, source) as tx:
+                        event_id = events_repo.append_via_api(
+                            tx,
+                            at=ev["at"],
+                            kind=ev["kind"],
+                            severity=ev["severity"],
+                            subject=subj,
+                            actor=act,
+                            condition=ev["condition"],
+                            undo_of=ev["undo_of"],
+                            data=out_data,
+                            spool_id=ev["spool_id"],
+                        )
+            except StoreUnavailable:
+                raise
+            except StoreError as exc:
+                if is_transient_refusal(exc):
+                    # Refused for now, not for good: this file and the ones after it wait for the next pass.
+                    log.warning("audit spool (%s): %s is kept for the next drain: %s", source, name, exc)
+                    if source == "service":
+                        _mark_service_drain_due()
+                    return (drained_count, broken_count)
+                # The store refuses this one event: set it aside, record that, and go on with the rest.
+                broken_count += 1
+                _quarantine_file(path)
+                _emit_spool_broken_kept(
+                    store,
+                    source=source,
+                    reason=f"refused:{type(exc).__name__}",
+                    filename=name,
+                    spool_id=ev["spool_id_str"],
+                    kind=ev["kind"],
+                )
+                event_id = None
+            else:
+                # Commit succeeded; remove the file.
+                _unlink_file(path)
+            # Advance the chain anchor past this file either way.
+            if event_id is not None:
+                drained_count += 1
+            if _HEX64_RE.match(ev["hash"]):
+                expected_prev = ev["hash"]
+                _write_chain_head(
+                    directory,
+                    last_drained_hash=expected_prev,
+                    last_spooled_hash=last_spooled or expected_prev,
+                )
+
+        if last_spooled is not None and expected_prev != last_spooled:
+            broken_count += 1
+            _emit_spool_broken(
+                store,
+                source=source,
+                reason="tail_missing",
+                expected_prev=last_spooled,
+                actual_prev=expected_prev,
+            )
+            _write_chain_head(
+                directory,
+                last_drained_hash=last_spooled,
+                last_spooled_hash=last_spooled,
+            )
+
+    return (drained_count, broken_count)
+
+
+def backlog_count(*, source: Literal["root", "service", "all"] = "all") -> int:
+    """Return the count of spooled XML files waiting to drain for `source`."""
+    if source == "all":
+        return backlog_count(source="root") + backlog_count(source="service")
+    if source not in _VALID_SOURCES:
+        raise ValueError(f"unknown spool source: {source!r}")
+    return len(_list_spool_files(spool_dir(source)))
+
+
+def refused_count(*, source: Literal["root", "service", "all"] = "all") -> int:
+    """Return the count of spool files the store refused for good, set aside as `<name>.refused` for `source`: events
+    that never reached the trail, kept for the operator (Checks names them)."""
+    if source == "all":
+        return refused_count(source="root") + refused_count(source="service")
+    if source not in _VALID_SOURCES:
+        raise ValueError(f"unknown spool source: {source!r}")
+    directory = spool_dir(source)
+    try:
+        names = safe_fs.listdir(directory) if safe_fs.supported() else os.listdir(directory)
+    except (FileNotFoundError, PermissionError, OSError):
+        return 0
+    return sum(1 for n in names if n.endswith(REFUSED_SUFFIX))
+
+
+def _mark_service_drain_due() -> None:
+    global _service_drain_due
+    _service_drain_due = True
+
+
+def drain_service_spool() -> tuple[int, int]:
+    """Drain the service's own spool now, in this thread (the scheduler's tick). One drain at a time: while one is
+    running this returns `(0, 0)`. A drain that fails leaves the spool due, so the next write or tick tries again."""
+    global _service_drain_due
+    if not _service_drain_lock.acquire(blocking=False):
+        return (0, 0)
+    try:
+        _service_drain_due = False
+        try:
+            return drain(source="service")
+        except BaseException:
+            _service_drain_due = True
+            raise
+    finally:
+        _service_drain_lock.release()
+
+
+def _service_drain_worker() -> None:
+    try:
+        drained, broken = drain_service_spool()
+        if drained or broken:
+            log.info("audit spool (service): drained %d event(s), %d broken", drained, broken)
+    except Exception as exc:  # noqa: BLE001 - the spool stays due; the next write or tick tries again
+        log.warning("audit spool (service) could not be drained: %s", exc)
+
+
+def after_service_write() -> None:
+    """A write of the service reached the database: when its spool may hold events (spooled while the store was
+    unreachable, or left from before this process started), drain it in the background. Never raises."""
+    global _service_drain_due, _service_drain_thread
+    if not _service_drain_due or _service_drain_lock.locked():
+        return
+    _service_drain_due = False          # one worker per due spool, however many writes end meanwhile
+    try:
+        worker = threading.Thread(target=_service_drain_worker, name="spoolwarden-audit-spool", daemon=True)
+        _service_drain_thread = worker
+        worker.start()
+    except Exception:  # noqa: BLE001 - the spool stays due
+        _service_drain_due = True

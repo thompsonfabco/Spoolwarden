@@ -2,7 +2,8 @@
 
 `inventory.py`, the loading code, the usage code and the watcher never call the event store themselves: they call
 `emit(...)`, which hands the event to the sink in force. In the Hub the sink is the store (`StoreSink`), in the
-command line as root also the store, and in the web unit the hand-over to the Hub (EA4 gives it with `set_sink`).
+command line as root also the store, in the web unit the hand-over to the Hub (EA4 gives it with `set_sink`), in the
+root setup helper its reply to the Hub (`ReplySink`).
 Until a sink is given nothing is written (`NullSink`): code that runs in a short-lived process or a test needs no
 event store. A sink never raises into the code that reports to it: an event that cannot be written is logged and
 dropped (a spool change must not fail because its history could not be kept).
@@ -19,11 +20,12 @@ import logging
 import secrets
 import threading
 
-from . import events
+from . import event_kinds, events
 
 log = logging.getLogger("filament_kit.event_sink")
 
 HUB = {"type": "hub"}
+REJECTED = "enterprise.audit_rejected"
 _actor: contextvars.ContextVar = contextvars.ContextVar("event_actor", default=None)
 _batch: contextvars.ContextVar = contextvars.ContextVar("event_batch", default=None)
 _spool_extra: contextvars.ContextVar = contextvars.ContextVar("event_spool_extra", default=None)
@@ -49,32 +51,164 @@ class StoreSink(NullSink):
     """The event store itself (the Hub, and the command line as root): errors are logged, never raised."""
 
     def __init__(self, store=None):
-        self.store = store if store is not None else events.store()
+        self._store = store
+
+    @property
+    def store(self):
+        return self._store if self._store is not None else events.store()
+
+    @store.setter
+    def store(self, value) -> None:
+        self._store = value
+
+    @staticmethod
+    def _is_store_error(exc: Exception) -> bool:
+        return type(exc).__module__.startswith("filament_kit.enterprise.store")
 
     def write(self, kind, subject, actor=None, data=None, **kw):
         try:
-            return self.store.write(kind, subject, actor or current_actor(), data, **kw)
-        except (events.EventError, OSError) as e:
+            st = self.store
+        except events.EventError as e:
+            # the store cannot be chosen (settings unreadable on a Hub with an Enterprise database): the event waits in
+            # this process's audit spool, which the drain writes to the database; it is never dropped with a log line
+            log.error("event %s goes to the audit spool: %s", kind, e)
+            events.spool_unplaced(kind, subject, actor or current_actor(), data, **kw)
+            return None
+        if event_kinds.is_security(kind) and not isinstance(st, events.PgEventStore):
+            record_chain_start(st, kind)
+        try:
+            return st.write(kind, subject, actor or current_actor(), data, **kw)
+        except events.EventError as e:
+            if not event_kinds.is_security(kind) or kind == REJECTED:
+                log.warning("event %s not written: %s", kind, e)
+                return None
+            # a security event the store refuses is never dropped in silence: the refusal is itself recorded
+            log.error("security event %s refused by the event store: %s", kind, e)
+            try:
+                return st.write(REJECTED, HUB, HUB, {"rejected": str(kind)[:64], "error": str(e)[:300]})
+            except Exception as e2:  # noqa: BLE001
+                if not isinstance(e2, (events.EventError, OSError)) and not self._is_store_error(e2):
+                    raise
+                log.error("the refusal of security event %s could not be recorded either: %s", kind, e2)
+                return None
+        except OSError as e:
             log.warning("event %s not written: %s", kind, e)
             return None
+        except Exception as e:  # noqa: BLE001 - PG StoreUnavailable (already spooled by PgEventStore) / StoreError
+            if not self._is_store_error(e):
+                raise
+            from .enterprise.store.errors import StoreUnavailable
+            if isinstance(e, StoreUnavailable) or not event_kinds.is_security(kind) or kind == REJECTED:
+                log.warning("event %s not written to Enterprise database: %s", kind, e)
+                return None
+            # any other refusal of a security event (a missing partition, a value too long): recorded, never dropped
+            log.error("security event %s refused by the Enterprise database: %s", kind, e)
+            return self._record_refusal(st, kind, e)
+
+    def _record_refusal(self, st, kind, err):
+        """`enterprise.audit_rejected` for a security event the database refused; when that is refused too, it goes
+        to this process's audit spool, which the drain retries (and sets aside, with `audit.spool_broken`, if the
+        store still refuses it)."""
+        data = {"rejected": str(kind)[:64], "error": f"{type(err).__name__}: {err}"[:300]}
+        try:
+            return st.write(REJECTED, HUB, HUB, data)
+        except Exception as e2:  # noqa: BLE001
+            if not isinstance(e2, (events.EventError, OSError)) and not self._is_store_error(e2):
+                raise
+            from .enterprise.store.errors import StoreUnavailable
+            if isinstance(e2, StoreUnavailable):        # PgEventStore spooled it
+                return None
+            log.error("the refusal of security event %s could not be recorded in the database: %s", kind, e2)
+        try:
+            from .enterprise.store import audit_spool
+            audit_spool.spool_event(kind=REJECTED, severity="bad", subject=dict(HUB), actor=dict(HUB), data=data,
+                                    source="root" if events._is_root() else "service")
+        except Exception as e3:  # noqa: BLE001
+            log.error("the refusal of security event %s could not be spooled either: %s", kind, e3)
+        return None
 
     def next_id(self) -> int:
         try:
             return self.store.last_id() + 1
-        except (events.EventError, OSError):
+        except Exception as e:  # noqa: BLE001
+            if not isinstance(e, (events.EventError, OSError)) and not self._is_store_error(e):
+                raise
             return 0
 
     def is_raised(self, key: str) -> bool:
         try:
             return self.store.is_raised(key)
-        except (events.EventError, OSError):
+        except Exception as e:  # noqa: BLE001
+            if not isinstance(e, (events.EventError, OSError)) and not self._is_store_error(e):
+                raise
             return False
 
     def conditions(self) -> list:
         try:
             return self.store.conditions()
-        except (events.EventError, OSError):
+        except Exception as e:  # noqa: BLE001
+            if not isinstance(e, (events.EventError, OSError)) and not self._is_store_error(e):
+                raise
             return []
+
+
+class ReplySink(NullSink):
+    """A confined process that may not write the store (the root setup helper's unit, F-072): every event goes to
+    `hand(kind, subject, data, actor)`, which carries it back to the Hub (the helper's reply; the Hub stores it through
+    its own sink: setup_helper.store_reply_events) and leaves a journal line. One path for all of the process's
+    events: nothing it raises is written, or lost, beside it."""
+
+    def __init__(self, hand):
+        self.hand = hand
+
+    def write(self, kind, subject, actor=None, data=None, **kw):
+        try:
+            self.hand(kind, {"type": subject} if isinstance(subject, str) else dict(subject or {"type": "hub"}),
+                      {k: v for k, v in (data or {}).items() if v is not None}, actor or current_actor())
+        except Exception:  # noqa: BLE001
+            log.exception("event %s not handed over", kind)
+        return None
+
+
+CHAIN_START_NOTE = "chain-start.xml"
+_chain_kinds_seen: set = set()
+
+
+def chain_starts(store) -> dict[str, int]:
+    """{kind: the first event id from which the store hash-chains that kind} (DECISIONS E10): an unhashed event of a
+    kind below its start was written before chaining covered the kind (an older version, or before F-095 made it a
+    security kind) and is outside the chain; at or above it, a missing hash is a failure. {} when unreadable."""
+    el = store.read_note(CHAIN_START_NOTE)
+    out: dict[str, int] = {}
+    for k in (el.findall("kind") if el is not None else ()):
+        try:
+            out[str(k.get("name"))] = int(k.get("from"))
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def record_chain_start(store, kind: str | None = None) -> None:
+    """Record, once per kind, where the chain of each kind of event_kinds.LATE_SECURITY_KINDS starts (the kinds that
+    were not chained before F-095; the prefixed kinds were always chained and get no start): every such kind not yet
+    in the note starts at the store's next id. Never raises."""
+    key = (str(getattr(store, "root", "")), kind)
+    if key in _chain_kinds_seen:
+        return
+    try:
+        import xml.etree.ElementTree as ET
+        have = chain_starts(store)
+        wanted = set(event_kinds.LATE_SECURITY_KINDS) | ({kind} if kind in event_kinds.LATE_SECURITY_KINDS else set())
+        missing = sorted(wanted - set(have))
+        if missing:
+            start = store.last_id() + 1
+            root = ET.Element("chain-start", version="1")
+            for name, frm in sorted({**have, **{m: start for m in missing}}.items()):
+                ET.SubElement(root, "kind", name=name, **{"from": str(frm)})
+            store.write_note(CHAIN_START_NOTE, root)
+        _chain_kinds_seen.add(key)
+    except Exception as e:  # noqa: BLE001 - recorded at the next security event
+        log.warning("the chain start of %s could not be recorded: %s", kind, e)
 
 
 _sink = NullSink()
@@ -123,16 +257,52 @@ def held():
             _write(kind, subject, actor, data, kw)
 
 
-def _write(kind, subject, actor, data, kw):
+def _should_audit(kind: str) -> bool:
+    """Security kinds (event_kinds.is_security: sign-ins, users, roles, policy, sessions, SSO, certificates, the
+    audit trail itself) are always recorded; the activity-audit switch governs only the other kinds."""
+    if event_kinds.is_security(kind):
+        return True
     try:
-        ev = _sink.write(kind, subject, actor, data, **kw)
-    except Exception:  # noqa: BLE001
+        from . import enterprise
+
+        if enterprise.is_enabled() and not enterprise.policy.get_toggles().get("activity_audit", True):
+            return False
+    except Exception:  # noqa: BLE001 - never block event emission on policy read error
+        pass
+    return True
+
+
+def _is_root() -> bool:
+    import os
+    return getattr(os, "geteuid", lambda: -1)() == 0
+
+
+def _write(kind, subject, actor, data, kw, to=None):
+    if not _should_audit(kind):
+        return None
+    try:
+        ev = (to or _sink).write(kind, subject, actor, data, **kw)
+    except Exception as e:  # noqa: BLE001
+        from . import safe_fs
+        if isinstance(e, safe_fs.LockWaitExpired) and event_kinds.is_security(kind) and _is_root():
+            # root gave up on the store's lock (another process holds it): a security event is never dropped in
+            # silence, the caller fails (E13); the change it reports may already be made, so say so
+            raise safe_fs.LockWaitExpired(f"the security event {kind} was not written: {e}. The change it records "
+                                          f"may already be made; check it, then run the command again.") from e
         log.exception("event %s not written", kind)
         return None
     if ev is not None:
         buf = _captured.get()
         if buf is not None:
             buf.append(ev)
+        try:
+            from . import enterprise
+            from .enterprise import siem
+
+            if enterprise.is_enabled() and enterprise.policy.get_toggles().get("siem_forwarding", False):
+                siem.enqueue(ev)
+        except Exception:  # noqa: BLE001
+            pass
     return ev
 
 
@@ -206,6 +376,16 @@ def batch_scope():
 
 def current_batch() -> str:
     return _batch.get() or ""
+
+
+def emit_stored(kind: str, subject, data: dict | None = None, *, actor=None, **kw):
+    """`emit` for code that also runs where no sink is given: the root setup helper and its jobs, the backup. Without a
+    sink the event store is written directly (as the command line as root does), so the event is kept, follows the
+    audit rules and reaches the SIEM (the Hub forwards from the store)."""
+    if type(_sink) is NullSink:                       # nothing given: this process writes the store itself
+        actor = actor or current_actor()
+        return _write(kind, subject, actor, data, kw, StoreSink())
+    return emit(kind, subject, data, actor=actor, **kw)
 
 
 def emit(kind: str, subject, data: dict | None = None, *, actor=None, **kw):

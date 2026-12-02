@@ -14,7 +14,7 @@ from dataclasses import dataclass
 
 SEVERITIES = ("info", "ok", "warn", "bad")
 SUBJECT_TYPES = ("printer", "spool", "device", "location", "hub")
-ACTOR_TYPES = ("hub", "device", "page", "cli", "connector")
+ACTOR_TYPES = ("hub", "device", "page", "cli", "connector", "user", "service")
 RAISES, CLEARS = "raises", "clears"
 
 
@@ -97,6 +97,52 @@ def _kinds() -> dict[str, Kind]:
         choices=(("what", ("entry_added", "entry_removed", "updated", "rolled_back")),))
     add("usage.undone", "info", ("printer", "job", "spool", "grams", "entry"))
     add("record.changed", "info", ("record", "what"), choices=(("what", ("revised", "undone")),))
+    add("auth.login", "info", ("method", "ip", "surface"))
+    add("auth.login_failed", "warn", ("username", "method", "ip", "reason"))
+    add("auth.logout", "info", ("surface",))
+    add("auth.denied", "warn", ("method", "path", "required", "ip", "user"))     # user: whom the web unit names
+    add("auth.mfa_enrolled", "info", ("username", "method"))
+    add("auth.mfa_failed", "warn", ("username", "method", "ip", "reason"))
+    # reason, directory: a change refused (ldap_disable_refused: why, and what the directory says of the account)
+    add("enterprise.user_changed", "info", ("target", "action", "role", "old_role", "active", "ip", "reason",
+                                            "directory", "delegated"))
+    add("enterprise.policy_changed", "info", ("setting", "state", "changes"))
+    add("enterprise.role_changed", "info", ("role", "action"))
+    add("enterprise.session_revoked", "info", ("target", "session_id", "reason"))
+    add("enterprise.sso_changed", "info", ("provider", "action"))
+    add("enterprise.service_account_changed", "info", ("target", "action", "role", "delegated"))
+    add("cert.changed", "ok", ("action", "subject", "expires", "fingerprint"))
+    add("cert.expiring", ("warn", "bad"), ("subject", "expires", "days_left", "fingerprint"))
+    # F-006 / I4: the setup code taken in place of (or to confirm) an enterprise login, and its break-glass switch
+    add("auth.setup_code_used", "bad", ("op", "ip", "reason"))
+    add("enterprise.setup_code_fallback", "warn", ("state",))
+    # multi-user login is on and no administrator can sign in (raised with its Checks row `hub.admin-sign-in`; reason:
+    # what found it). Events from before name the account whose removal left none (`target`).
+    add("enterprise.admin_login_lost", "bad", ("target", "reason"))
+    # the audit trail itself: an event the store refused, events the SIEM never got, the chain head sent to the SIEM
+    add("enterprise.audit_rejected", "bad", ("rejected", "error"))
+    # cursor_lost: the forwarding's cursor was missing or damaged, the range is sent again; quarantined: one event
+    # (`kind`) the target kept refusing while it took the next one, set aside
+    add("siem.gap", "warn", ("count", "first", "last", "reason", "kind"),
+        choices=(("reason", ("pruned", "backlog", "cursor_lost", "quarantined")),))
+    add("siem.anchor", "info", ("head_id", "head_hash"))
+    add("auth.factor_enrolled", "info", ("username", "method", "provider", "credential_id", "name"))
+    add("auth.factor_revoked", "info", ("username", "method", "provider", "credential_id", "target", "reason"))
+    add("auth.step_up", ("info", "warn"), ("username", "method", "provider", "aal", "ip", "surface", "reason"))
+    add("audit.pruned", "info", ("partition", "below_id", "anchor_hash", "removed", "keep_days"))
+    add("audit.restored", "info", ("restore_id", "mode", "dump_sha256", "removed_accounts", "role_changes", "allow_wider"))
+    add("audit.spool_broken", ("bad", "warn"), ("source", "file", "reason", "count"))
+    add("audit.chain_merge", ("warn", "info"),
+        ("db_head_id", "db_head_hash", "file_base_id", "file_base_hash", "file_head_id", "file_head_hash", "imported"))
+    add("enterprise.db_state", ("info", "warn", "bad", "ok"), ("state", "reason", "check", "major", "schema", "detail"))
+    add("enterprise.db_drill", ("ok", "warn", "bad"), ("ok", "duration_s", "failures", "reason", "removed"))
+    add("enterprise.db_upgraded", ("ok", "info"), ("from_major", "to_major", "cluster", "dropped_old"))
+    # Enterprise is on and database.xml is missing: the store refused to open (fails closed), written to the spool
+    add("enterprise.db_config_missing", "bad", ("process", "path", "reason"))
+    # db_reachable: the command line's break-glass (cli.py); login: the break-glass file's state (store/break_glass.py)
+    add("enterprise.break_glass", ("bad", "warn", "info"), ("action", "state", "reason", "actor", "db_reachable",
+                                                             "login"))
+    add("enterprise.context_key_rotated", "info", ("actor", "reason"))
     return out
 
 
@@ -114,7 +160,56 @@ ACTIVITY_KINDS: frozenset[str] = frozenset({
     "printer.added", "printer.changed", "printer.removed",
     "catalog.changed",
     "record.changed",
+    "auth.login", "auth.login_failed", "auth.logout", "auth.denied", "auth.mfa_enrolled", "auth.mfa_failed",
+    "auth.factor_enrolled", "auth.factor_revoked", "auth.step_up",
+    "enterprise.user_changed", "enterprise.policy_changed", "enterprise.role_changed",
+    "enterprise.session_revoked", "enterprise.sso_changed", "enterprise.service_account_changed",
+    "cert.changed", "cert.expiring",
+    "auth.setup_code_used", "enterprise.setup_code_fallback",
+    "enterprise.admin_login_lost",
+    "enterprise.audit_rejected", "siem.gap", "siem.anchor",
+    "audit.pruned", "audit.restored", "audit.spool_broken", "audit.chain_merge",
+    "enterprise.db_state", "enterprise.db_drill", "enterprise.db_upgraded", "enterprise.db_config_missing",
+    "enterprise.break_glass", "enterprise.context_key_rotated",
 })
+
+# Security kinds: always stored and forwarded, whatever the activity-audit switch says (only the other kinds follow
+# it), hash-chained when written, checked so a shape the store refuses is itself reported, and shown only to callers
+# with the audit right (audit_read.py). Every kind of the catalogue is in exactly one of SECURITY_KINDS and
+# NON_SECURITY_KINDS (test_enterprise_c2_d_audit fails on a kind in neither): sign-ins, users, roles, policy,
+# sessions, SSO, certificates and the audit trail (the prefixes), and what hands out a credential or rewinds or
+# changes the Hub's state: pairing and removing a device, a restore, a settings change (F-095).
+SECURITY_PREFIXES: tuple[str, ...] = ("auth.", "enterprise.", "cert.", "siem.", "audit.")
+SECURITY_KINDS: frozenset[str] = frozenset(
+    {n for n in KINDS if n.startswith(SECURITY_PREFIXES)}
+    | {"device.paired", "device.removed", "hub.restored", "settings.changed"})
+NON_SECURITY_KINDS: frozenset[str] = frozenset({
+    "print.started", "print.paused", "print.runout", "print.resumed", "print.finished", "print.failed",
+    "printer.error", "printer.offline", "printer.online", "printer.added", "printer.changed", "printer.removed",
+    "usage.recorded", "usage.undone", "spool.low", "spool.ok",
+    "spool.added", "spool.opened", "spool.weighed", "spool.moved", "spool.emptied", "spool.loaded", "spool.unloaded",
+    "spool.returned", "slot.cleared", "storage.low", "storage.ok", "condition.cleared", "location.renamed",
+    "device.down", "device.up", "humidity.high", "humidity.ok", "check.failed", "check.ok",
+    "hub.started", "hub.updated", "backup.finished", "backup.failed", "catalog.changed", "record.changed",
+})
+# The security kinds chained only since F-095 made them security kinds (no security prefix): the only kinds whose
+# events from before an upgrade may be outside the hash chain (DECISIONS E10, event_sink.record_chain_start). The
+# prefixed kinds were always chained, so a missing hash on one of them is always a failure.
+LATE_SECURITY_KINDS: frozenset[str] = frozenset(n for n in SECURITY_KINDS if not n.startswith(SECURITY_PREFIXES))
+# What the store's `kinds` filter (prefixes) takes to match every security kind and no other
+SECURITY_MATCH: tuple[str, ...] = SECURITY_PREFIXES + tuple(sorted(n for n in SECURITY_KINDS
+                                                                   if not n.startswith(SECURITY_PREFIXES)))
+
+
+# The security kinds the web unit raises itself (the phone web app's role denials) and hands over to the Hub with its
+# spool events (web/event_outbox.py, POST api/events/web); the Hub sets their actor to the unit (F-093)
+WEB_HANDOVER_SECURITY_KINDS: frozenset[str] = frozenset({"auth.denied"})
+
+
+def is_security(name: str) -> bool:
+    """A kind of SECURITY_KINDS; a name the catalogue does not hold counts by its prefix (fails closed for auth.* ...)."""
+    name = str(name)
+    return name in SECURITY_KINDS or name.startswith(SECURITY_PREFIXES)
 
 
 def get(name: str) -> Kind | None:

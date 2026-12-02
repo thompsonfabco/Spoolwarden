@@ -165,12 +165,26 @@ def enrich(evs: list[dict], *, all_evs: list[dict] | None = None,
            now: datetime | None = None, sm=None) -> list[dict]:
     """Attach `undone` and `undo` to each event dict in `evs`."""
     if all_evs is None:
-        all_evs = events.store().all_events()
+        st = events.store()
+        if isinstance(st, events.PgEventStore):
+            all_evs = st.all_events(kinds=tuple(sorted(UNDOABLE_KINDS)))
+        else:
+            all_evs = st.all_events()
     undone_ids = {e["undo_of"] for e in all_evs if e.get("undo_of") is not None}
     for ev in evs:
         ev["undone"] = ev["id"] in undone_ids
         ev["undo"] = evaluate(ev, all_evs=all_evs, undone_ids=undone_ids, now=now, sm=sm)
     return evs
+
+
+def _undo_view(st, eid: int) -> tuple[dict | None, list[dict], bool]:
+    """The event `eid` and the events its undo is checked against, and whether the store read only part of them (a
+    bounded read: PgEventStore.undo_window). The file store reads its kept month files."""
+    window = getattr(st, "undo_window", None)
+    if window is not None:
+        return window(eid)
+    all_evs = st.all_events()
+    return next((e for e in all_evs if e["id"] == eid), None), all_evs, False
 
 
 def undo_event(event_id: int, sm, *, store=None, now: datetime | None = None, actor=None) -> dict:
@@ -180,18 +194,18 @@ def undo_event(event_id: int, sm, *, store=None, now: datetime | None = None, ac
         eid = int(event_id)
     except (TypeError, ValueError):
         raise EventNotFound(say("undo_no_event", id=event_id)) from None
-    all_evs = st.all_events()
-    ev = next((e for e in all_evs if e["id"] == eid), None)
+    ev, _later, _partial = _undo_view(st, eid)
     if ev is None:
         raise EventNotFound(say("undo_no_event", id=event_id))
 
     from . import inventory                                 # the lock every spool change takes
     with inventory._LOCK:                                   # check and change as one step: two undos, or an undo
-        all_evs = st.all_events()                           # and a change, cannot both pass the check
-        ev = next((e for e in all_evs if e["id"] == eid), None)
+        ev, all_evs, partial = _undo_view(st, eid)          # and a change, cannot both pass the check
         if ev is None:
             raise EventNotFound(say("undo_no_event", id=event_id))
         res = evaluate(ev, all_evs=all_evs, now=now, sm=sm)
+        if res["possible"] and partial:                     # more later changes than one read holds: not guessed
+            res = {"possible": False, "why_not": "changed_since"}
         if not res["possible"]:
             raise UndoError(res["why_not"])
         out = _apply(ev, sm, st, now, actor)

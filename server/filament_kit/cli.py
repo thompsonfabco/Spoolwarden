@@ -26,6 +26,7 @@ from pathlib import Path
 from . import __version__
 from . import storage, storage_api
 from . import address_cli, address_texts, firstrun, getting_started, history_cli, hostaddr, hubport, alerts, alerts_api, alerts_cli, apply, config, demo, event_sink, inventory, klipper_cli, library, locations_cli, menu_ui, modules, output, pairing, qr, secret_input, spools_cli, steps, voice_cli
+from . import safe_fs
 from . import status as status_rows
 from .bridge import registry
 from .profiles import builds, lines as lines_mod
@@ -511,7 +512,9 @@ def _restore_out(text: str) -> None:
 
 
 def cmd_restore(zip_path: str | None, *, uploaded: bool = False, yes: bool = False,
-                password_file: str | None = None) -> int:
+                password_file: str | None = None, with_host_files: bool = False) -> int:
+    """`with_host_files`: also bring back this Hub's host-bound files (moving to a new host); backup.restore decides
+    who may (the built-in administrator with a fresh proof or the code)."""
     from . import backup
     if not _is_root():
         return output.need_sudo(_sudo_command("sudo spoolwarden restore <backup.zip>"))
@@ -547,6 +550,8 @@ def cmd_restore(zip_path: str | None, *, uploaded: bool = False, yes: bool = Fal
         with waiting:
             kw = {"yes": yes, "ask": ask, "out": say, "step": steps.Steps(backup.restore_steps()).next,
                   "password_file": Path(password_file) if password_file else None, "actor": _cli_actor()}
+            if with_host_files:
+                kw["with_host_files"] = True
             rc = backup.restore(path, **kw)
         if rc == 0:                     # a restored Hub starts with Getting started hidden
             firstrun.hide_after_restore()
@@ -828,7 +833,8 @@ def write_key(key: str) -> Path:
         else:
             fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o640)
             with os.fdopen(fd, "wb") as fh:
-                os.fchmod(fh.fileno(), 0o640)
+                if not config._give_by_table(dest, fh.fileno()):     # perms.TABLE: root:filament-kit 640
+                    os.fchmod(fh.fileno(), 0o640)
                 fh.write(data)
                 fh.flush()
                 os.fsync(fh.fileno())
@@ -1242,7 +1248,7 @@ class _ConfigMenu:
             return locations_cli.summary(self.storage_editor().rows), False
         if gid == "alerts":
             now = {k: self.value(_ITEMS["alert_" + k]) for k in alerts.KEYS}
-            return alerts_api.say("cli_alerts_summary", count=sum(1 for v in now.values() if v),
+            return alerts_api.say("cli_alerts_summary", count=sum(1 for v in now.values() if v), total=len(now),
                                   grams=self.value(it["alert_low"]), warn=self.value(it["alert_warn"])).replace(
                 " · ", sep), False
         if gid == "reader":
@@ -5077,6 +5083,7 @@ def _run_apply(*, pairing: bool = True) -> int:
     except apply.ApplyError as e:
         _err_line(str(e))
         return 1
+    _remember_network_lkg()
     return 0
 
 
@@ -5192,7 +5199,8 @@ def _tty_confirm(text: str) -> bool:
 _FEATURE_KEYS = {"spoolman": "spoolman", "hub": "server", "label-reader": "ai_intake",
                  "label-reader-local": "local_intake", "printers": "printers", "klipper": "klipper",
                  "presets": "presets", "catalog": "library", "backups": "backup", "weigh-station": "station",
-                 "web": "web", "remote": "remote", "orders": "orders", "updates": "updates"}
+                 "web": "web", "remote": "remote", "orders": "orders", "updates": "updates",
+                 "enterprise": "enterprise"}
 _KEY_OF = {old: new for new, old in _FEATURE_KEYS.items()}
 # What a feature needs besides other features, as the table shows it (the registry's longer sentence is for the checklist).
 _NEEDS_SHOWN = {"server": ["Spoolman"], "ai_intake": ["API key"]}
@@ -6044,6 +6052,7 @@ def write_passphrase(text: str) -> Path:
             fh.write(hashed + "\n")
             fh.flush()
             os.fsync(fh.fileno())
+            config._give_by_table(dest, fh.fileno())     # perms.TABLE: root:filament-kit 640
         os.chmod(tmp, 0o640)          # O_CREAT's mode does not apply to a leftover tmp file
         try:
             shutil.chown(tmp, user="root", group="filament-kit")
@@ -6083,6 +6092,724 @@ def cmd_web_passphrase() -> int:
         _err_line(f"{e}; nothing was changed")
         return 1
     output.result("Passphrase saved.")
+    return 0
+
+
+def _ask_new_password(prompt: str = "New password: ") -> str | int:
+    """Read a hidden password twice; returns the password string or a CLI exit code."""
+    try:
+        first = secret_input.ask(prompt)
+        second = secret_input.ask("Confirm password: ")
+    except EOFError:
+        return _input_ended()
+    if first != second:
+        _err_line("the two passwords do not match.")
+        return 1
+    return first
+
+
+def _cli_enterprise_actor() -> dict[str, str]:
+    uid = str(getattr(os, "getuid", lambda: "")())
+    who = os.environ.get("SUDO_USER") or uid
+    return {"type": "cli", "id": os.environ.get("SUDO_UID") or uid, "name": who}
+
+
+def _queue_enterprise_event(tx, kind: str, data: dict) -> None:
+    clean = {k: v for k, v in data.items() if v is not None}
+    tx.event(
+        kind,
+        {"type": "hub", "id": "enterprise", "name": "Enterprise"},
+        _cli_enterprise_actor(),
+        clean,
+        has_state_change=True,
+    )
+
+
+def _enterprise_audit(kind: str, data: dict) -> None:
+    """The audit event of a state-changing `enterprise` command (break-glass: it bypasses the Hub page): an
+    `enterprise.*` kind, actor the command line with the user who ran it (sudo's caller, else the uid). Written to the
+    event store (the command line as root writes it), so it is kept and the Hub forwards it to the SIEM. When the
+    Enterprise database is unreachable, falls back to the root audit spool."""
+    actor = _cli_enterprise_actor()
+    clean = {k: v for k, v in data.items() if v is not None}
+    try:
+        event_sink.emit_stored(kind, {"type": "hub", "id": "enterprise"}, clean, actor=actor)
+    except Exception as exc:  # noqa: BLE001
+        try:
+            from .enterprise.store.errors import StoreError
+        except ImportError:
+            raise exc from None
+        if not isinstance(exc, StoreError):
+            raise
+        from .enterprise.store import audit_spool
+        audit_spool.spool_event(
+            kind=kind,
+            severity="warning" if kind == "enterprise.break_glass" else "info",
+            subject={"type": "hub", "id": "enterprise", "name": "Enterprise"},
+            actor=actor,
+            data=clean,
+            source="root",
+        )
+
+
+def _enterprise_db_unavailable(exc: Exception) -> int:
+    """Emit the §10.2 Enterprise database-unavailable refusal and return non-zero."""
+    from .enterprise import db_cli
+    from .enterprise.store.errors import RestorePendingError
+
+    if isinstance(exc, RestorePendingError):
+        output.emit({"ok": False, "error": "restore_incomplete", "message": db_cli.RESTORE_INCOMPLETE_MSG})
+        _err_line(db_cli.RESTORE_INCOMPLETE_MSG)
+        return 1
+    output.emit({"ok": False, "error": "ent_db_unavailable", "message": db_cli.DB_UNAVAILABLE_MSG})
+    _err_line(db_cli.DB_UNAVAILABLE_MSG)
+    return 1
+
+
+_DEVICE_ROLE_KINDS = (("legacy", "legacy_role"), ("web", "web_role"), ("intake", "intake_role"),
+                      ("station", "station_role"), ("cli", "cli_role"), ("ha", "ha_role"))
+
+
+def _enterprise_devices(args) -> int:
+    """`enterprise devices [--legacy allow|block] [--role KIND=ROLE ...]`: how paired devices are let in while
+    multi-user sign-in or RBAC is on (policy toggle allow_legacy_device_tokens and section `devices`). Without
+    options it shows them; a change needs root."""
+    from .enterprise import policy, rbac
+    from .enterprise.store import get as get_store
+    legacy, changes = getattr(args, "legacy", None), list(getattr(args, "role", None) or [])
+    if legacy is None and not changes:
+        pol = policy.load_policy()
+        allowed = bool(pol["toggles"].get("allow_legacy_device_tokens"))
+        roles = pol.get("devices") or {}
+        output.emit({"allow_legacy_device_tokens": allowed, "devices": roles})
+        output.out(f"Devices paired before multi-user sign-in: {'allowed' if allowed else 'blocked'}")
+        for kind, key in _DEVICE_ROLE_KINDS:
+            output.out(f"  {kind}: role {roles.get(key, '')}")
+        return 0
+    if not _is_root():
+        return output.need_sudo(_sudo_command("sudo spoolwarden enterprise devices"))
+    keys = dict(_DEVICE_ROLE_KINDS)
+    parsed_changes: list[tuple[str, str]] = []
+    for item in changes:
+        kind, sep, role = item.partition("=")
+        kind, role = kind.strip(), role.strip()
+        if not sep or kind not in keys or not role:
+            _err_line(f"--role takes KIND=ROLE, KIND one of {', '.join(keys)}; nothing was changed")
+            return output.USAGE
+        parsed_changes.append((kind, role))
+    try:
+        with get_store("helper").write.helper() as tx:
+            pol = policy.load_policy(tx=tx, apply_break_glass=False)     # the stored policy, never break-glass's overlay
+            for kind, role in parsed_changes:
+                if rbac.get_role(role, tx=tx) is None:
+                    _err_line(f"There is no role {role!r}; nothing was changed")
+                    return 1
+                pol.setdefault("devices", {})[keys[kind]] = role
+            problem = policy.device_role_problem(pol.get("devices") or {}, tx=tx)
+            if problem:
+                _err_line(f"{problem}; nothing was changed")
+                return 1
+            if legacy is not None:
+                pol["toggles"]["allow_legacy_device_tokens"] = legacy == "allow"
+            saved = policy.save_policy(pol, tx=tx)
+            _queue_enterprise_event(tx, "enterprise.policy_changed", {"setting": "devices", "state": "updated"})
+    except policy.PolicyError as e:
+        _err_line(f"{e}; nothing was changed")
+        return 1
+    policy.remember_network_policy(saved)                   # committed: the last known network policy follows
+    output.emit({"allow_legacy_device_tokens": saved["toggles"]["allow_legacy_device_tokens"],
+                 "devices": saved["devices"]})
+    output.result("Device sign-in settings saved.")
+    return 0
+
+
+def _enterprise_key(args, sub: str) -> int:
+    """`enterprise key-export --out FILE`, `key-import FILE` and `key-mode [auto|credential|file]` (root): the master
+    key is in no backup (I14), so it moves to another host wrapped under a passphrase; where it is kept here (the
+    systemd credential or the key file, I13) the switch decides. Every key-mode change and every key-import attempt
+    is an audit event, whatever happens after it (written in a finally: a failed restart after the key moved is
+    still recorded)."""
+    from .enterprise import secrets_store
+    if sub == "key-mode":
+        mode = getattr(args, "mode", None)
+        if mode is not None:
+            failed = ""
+            try:
+                secrets_store.set_key_mode_setting(mode)
+                apply.refresh_enterprise_key_mode()
+            except (secrets_store.SecretsError, apply.ApplyError, OSError) as e:
+                failed = str(e) or type(e).__name__
+                _err_line(failed)
+                return 1
+            finally:
+                _enterprise_audit("enterprise.policy_changed", {"setting": "master_key_mode", "state": mode,
+                                                                "changes": f"failed: {failed}" if failed else None})
+        setting = secrets_store.key_mode_setting()
+        held = "credential" if secrets_store.credential_configured() else "file"
+        output.emit({"key_mode": setting, "key_held_in": held})
+        output.out(f"Key mode: {setting}")
+        output.result("The enterprise master key is " + ("an encrypted systemd credential." if held == "credential"
+                                                         else f"the key file {secrets_store._master_key_path()}."))
+        return 0
+    if sub == "key-export":
+        dest = Path(args.out)
+        pw = _ask_new_password("Passphrase for the key file: ")
+        if isinstance(pw, int):
+            return pw
+        try:
+            blob = secrets_store.export_wrapped(pw)
+            fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+                         | getattr(os, "O_BINARY", 0), 0o600)       # never over a file or through a link
+        except FileExistsError:
+            _err_line(f"{dest} exists; nothing was written")
+            return 1
+        except (secrets_store.SecretsError, OSError) as e:
+            _err_line(f"{e}; nothing was written")
+            return 1
+        with os.fdopen(fd, "wb") as fh:
+            if hasattr(os, "fchmod"):
+                os.fchmod(fh.fileno(), 0o600)
+            fh.write(blob)
+            fh.flush()
+            os.fsync(fh.fileno())
+        _enterprise_audit("enterprise.policy_changed", {"setting": "master_key", "state": "exported"})
+        output.emit({"exported": str(dest)})
+        output.result(f"Master key written to {dest} (root only, wrapped under the passphrase). Keep it and the "
+                      "passphrase apart, off this Hub.")
+        return 0
+    state, why = "import_refused", ""
+    if "enterprise" in modules.enabled(config.load()) and (config.paths().etc / "enterprise" / "database.xml").exists():
+        from .enterprise.store import get as get_store
+        from .enterprise.store.errors import StoreUnavailable
+        try:
+            st = get_store("helper")
+            h = st.health()
+            if isinstance(h, dict) and not h.get("connected"):
+                raise StoreUnavailable(str(h.get("error") or "Enterprise database unavailable"))
+        except StoreUnavailable as e:
+            return _enterprise_db_unavailable(e)
+    try:
+        try:
+            with open(args.file, "rb") as fh:
+                blob = fh.read(secrets_store.EXPORT_MAX_BYTES + 1)
+        except OSError as e:
+            why = f"{args.file}: {e.strerror or e}"
+            _err_line(f"{why}; nothing was changed")
+            return 1
+        try:
+            pw = secret_input.ask("Passphrase of the key file: ")
+        except EOFError:
+            why = "no passphrase"
+            return _input_ended()
+        try:
+            kek = secrets_store.unwrap_export(blob, pw)
+        except secrets_store.SecretsError as e:
+            why = str(e)
+            _err_line(why)
+            return 1
+        stop = _confirm("Replace this Hub's enterprise master key with the one in the file? Secrets encrypted with "
+                        "the current key cannot be read afterwards.", "replacing the master key",
+                        yes=getattr(args, "yes", False))
+        if stop is not None:
+            state = "import_cancelled"
+            return stop
+        try:
+            state = "import_failed"
+            held = secrets_store.install_kek(kek)
+            state = "imported"              # the key is replaced: recorded whatever the restart does
+            apply.refresh_enterprise_key_mode()
+        except (secrets_store.SecretsError, apply.ApplyError, OSError) as e:
+            why = str(e) or type(e).__name__
+            _err_line(why)
+            return 1
+        output.emit({"imported": True, "key_held_in": held})
+        output.result("Master key imported; the Hub service was restarted with it.")
+        return 0
+    finally:
+        _enterprise_audit("enterprise.policy_changed", {"setting": "master_key", "state": state,
+                                                        "changes": f"failed: {why}" if why else None})
+
+
+def cmd_enterprise(args) -> int:
+    """Root decisions read and write the real places only: a demo marker the service user plants must not move them
+    to the demo's folder."""
+    with demo.real_paths():
+        return _cmd_enterprise(args)
+
+
+def _cmd_enterprise(args) -> int:
+    """`spoolwarden enterprise` subcommands: status, devices, create-admin, reset-password, reset-mfa, mfa-enrol-code, disable-login, emergency-unlock, enable-local-accounts, rotate-master-key, key-export, key-import, key-mode, clear-allowlist, revoke-all-sessions, setup-code-fallback, egress, ldap-sync, ldap-claim, db, break-glass, audit, policy."""
+    sub = args.enterprise_cmd
+    if sub in ("db", "break-glass", "audit", "policy"):
+        from .enterprise import db_cli
+        return db_cli.dispatch(
+            args,
+            is_root=_is_root,
+            sudo_command=_sudo_command,
+            confirm=_confirm,
+            err_line=_err_line,
+            audit_fn=_enterprise_audit,
+        )
+
+    try:
+        return _cmd_enterprise_core(args)
+    except Exception as exc:  # noqa: BLE001
+        try:
+            from .enterprise.store.errors import StoreUnavailable
+        except ImportError:
+            raise exc from None
+        if isinstance(exc, StoreUnavailable):
+            return _enterprise_db_unavailable(exc)
+        raise
+
+
+_BREAK_GLASS_CLEAR_HINT = "Login comes back as the saved policy has it with: sudo spoolwarden enterprise break-glass clear"
+
+
+def _enterprise_module_on() -> bool:
+    return "enterprise" in modules.enabled(config.load())
+
+
+def _enterprise_off_refusal(what: str) -> int:
+    """`enterprise disable-login` / `emergency-unlock` on a base install: nothing is written (no break-glass file, no
+    Enterprise folder, no spool), so nothing is left behind to turn login off once Enterprise is switched on."""
+    _err_line(f"Enterprise is off on this Hub, so there is no login to {what}; nothing was changed")
+    return 1
+
+
+def _enterprise_module_off_refusal() -> int:
+    """An Enterprise command on a base install: nothing is read or written (no Enterprise file, no spool, no
+    database)."""
+    _err_line("Enterprise is off on this Hub; nothing was changed")
+    return 1
+
+
+def _remember_network_lkg() -> None:
+    """Root, Enterprise on: write the stored policy's network controls to network-lkg.xml, the copy the Hub uses while
+    the database is down. An upgraded Hub, or one restored from a zip, has none until then. The store being down
+    leaves the file as it is."""
+    if not _enterprise_module_on():
+        return
+    from .enterprise import policy
+    try:
+        pol = policy.load_policy(apply_break_glass=False)
+    except Exception as e:  # noqa: BLE001 - the apply itself stands; the next save or apply writes it
+        output.note(f"The last known Enterprise network policy was not written ({type(e).__name__}); the next policy "
+                    "save or modules apply writes it.")
+        return
+    policy.remember_network_policy(pol)
+
+
+def _enterprise_db_reachable() -> bool:
+    from .enterprise import policy
+    from .enterprise.store.errors import StoreUnavailable
+    try:
+        policy.load_policy(apply_break_glass=False)
+    except StoreUnavailable:
+        return False
+    return True
+
+
+def _cmd_enterprise_core(args) -> int:
+    from .enterprise import policy, sessions, users
+
+    sub = args.enterprise_cmd
+    if sub == "devices":
+        return _enterprise_devices(args)
+    if sub == "status":
+        on = "enterprise" in modules.enabled(config.load())
+        if not on:          # a base install: nothing of Enterprise's is read or made
+            output.emit({"enabled": False})
+            output.out("Enterprise: off")
+            return 0
+        pol = policy.load_policy()
+        user_list = users.list_users()
+        sess_list = sessions.list_sessions()
+        multiuser = bool(pol.get("toggles", {}).get("multiuser_login", False))
+        data = {"enabled": on, "policy": pol, "users": len(user_list), "active_sessions": len(sess_list)}
+        output.emit(data)
+        output.out(f"Enterprise: {'on' if on else 'off'}")
+        output.out(f"Login required: {'yes' if multiuser else 'no'}")
+        output.out(f"Users: {len(user_list)}")
+        output.out(f"Active sessions: {len(sess_list)}")
+        return 0
+
+    if not _is_root():
+        return output.need_sudo(_sudo_command(f"sudo spoolwarden enterprise {sub}"))
+
+    if sub == "create-admin":
+        pw = _ask_new_password("Admin password: ")
+        if isinstance(pw, int):
+            return pw
+        from .enterprise.store import get as get_store
+        try:
+            with get_store("helper").write.helper() as tx:
+                user = users.create_user(
+                    args.username,
+                    "administrator",
+                    password=pw,
+                    display_name=getattr(args, "display_name", None) or args.username,
+                    tx=tx,
+                )
+                _queue_enterprise_event(
+                    tx,
+                    "enterprise.user_changed",
+                    {"target": args.username, "action": "created", "role": "administrator"},
+                )
+        except (users.UserError, ValueError, KeyError) as e:
+            _err_line(f"{e}; nothing was changed")
+            return 1
+        output.emit({"username": args.username, "role": "administrator", "user": user})
+        output.result(f"Admin user {args.username!r} created.")
+        output.out("Enrolling an authenticator (MFA) needs a one-time code from:")
+        output.out(f"  sudo spoolwarden enterprise mfa-enrol-code {args.username}")
+        return 0
+
+    if sub == "reset-password":
+        target = users.get_by_username(args.username)
+        if target is None:
+            _err_line(f"User {args.username!r} not found; nothing was changed")
+            return 1
+        pw = _ask_new_password("New password: ")
+        if isinstance(pw, int):
+            return pw
+        from .enterprise.store import get as get_store
+        from .enterprise.store.repos import sessions as sessions_repo
+        try:
+            with get_store("helper").write.helper() as tx:
+                min_len = int(policy.load_policy(tx=tx)["password"].get("min_length", 12))
+                users.set_password(target["id"], pw, min_length=min_len, tx=tx)
+                sessions.clear_seals(target["id"], tx=tx)
+                sessions_repo.delete_user_sessions(tx, target["id"])
+                _queue_enterprise_event(
+                    tx,
+                    "enterprise.user_changed",
+                    {"target": args.username, "action": "password_reset"},
+                )
+        except (users.UserError, ValueError, KeyError) as e:
+            _err_line(f"{e}; nothing was changed")
+            return 1
+        output.emit({"username": args.username, "reset": True})
+        output.result(f"Password updated for {args.username!r}.")
+        return 0
+
+    if sub == "disable-login":
+        if not _enterprise_module_on():
+            return _enterprise_off_refusal("disable")
+        stop = _confirm("Disable login requirement for the Hub?", "disabling enterprise login", yes=getattr(args, "yes", False))
+        if stop is not None:
+            return stop
+        from .enterprise.store import break_glass
+
+        uid = str(getattr(os, "getuid", lambda: "")())
+        who = os.environ.get("SUDO_USER") or uid or "root"
+        # the break-glass file is the whole switch (an overlay on the saved policy, design 10.2): the policy in the
+        # database keeps its multi-user login, so `break-glass clear` brings login back as it was
+        break_glass.set_login_off(reason="disable_login", actor=who)
+        db_reachable = _enterprise_db_reachable()
+        if not db_reachable:
+            output.note("Enterprise database is unreachable; break-glass file written to pause login enforcement.")
+        _enterprise_audit("enterprise.break_glass", {"action": "set_login_off", "reason": "disable_login",
+                                                     "db_reachable": "true" if db_reachable else "false"})
+        output.emit({"multiuser_login": False, "break_glass": True, "db_reachable": db_reachable})
+        output.result(
+            "Enterprise login requirement disabled (break-glass)."
+            if db_reachable
+            else "Enterprise login enforcement paused via break-glass (database unreachable)."
+        )
+        output.out(_BREAK_GLASS_CLEAR_HINT)
+        return 0
+
+    if sub == "emergency-unlock":
+        if not _enterprise_module_on():
+            return _enterprise_off_refusal("unlock")
+        stop = _confirm("Unlock all lockouts, revoke active sessions, and disable login requirement?",
+                        "emergency unlock", yes=getattr(args, "yes", False))
+        if stop is not None:
+            return stop
+        from .enterprise.store import break_glass
+        from .enterprise.store.errors import StoreUnavailable
+
+        uid = str(getattr(os, "getuid", lambda: "")())
+        who = os.environ.get("SUDO_USER") or uid or "root"
+        # login goes off through the break-glass file alone (see disable-login); the saved policy is left as it is
+        break_glass.set_login_off(reason="emergency_unlock", actor=who)
+        db_reachable = True
+        try:
+            if hasattr(sessions, "revoke_all_sessions"):
+                sessions.revoke_all_sessions()
+            else:
+                for sess in sessions.list_sessions():
+                    sessions.revoke_session(sess["id"])
+            sessions.clear_seals()
+            if hasattr(users, "clear_user_fails"):
+                users.clear_user_fails()
+            if hasattr(sessions, "clear_rate_limits"):
+                sessions.clear_rate_limits()
+        except StoreUnavailable:
+            db_reachable = False
+            output.note("Enterprise database is unreachable; break-glass file written. Sessions and lockout counters "
+                        "were not cleared in the database.")
+        _enterprise_audit("enterprise.break_glass", {"action": "set_login_off", "reason": "emergency_unlock",
+                                                     "db_reachable": "true" if db_reachable else "false"})
+        if db_reachable:
+            _enterprise_audit("enterprise.session_revoked", {"target": "all", "reason": "emergency_unlock"})
+        output.emit({"unlocked": True, "break_glass": True, "db_reachable": db_reachable})
+        output.result(
+            "Emergency unlock complete."
+            if db_reachable
+            else "Emergency unlock complete (break-glass active; database unreachable)."
+        )
+        output.out(_BREAK_GLASS_CLEAR_HINT)
+        return 0
+
+    if sub == "enable-local-accounts":
+        stop = _confirm("Turn local account sign-in back on, so a local administrator can sign in?",
+                        "turning local accounts on", yes=getattr(args, "yes", False))
+        if stop is not None:
+            return stop
+        from .enterprise.store import get as get_store
+        try:
+            with get_store("helper").write.helper() as tx:
+                # the stored policy: break-glass's overlay (login and RBAC off) is never saved as the policy
+                pol = policy.load_policy(tx=tx, apply_break_glass=False)
+                pol["toggles"]["local_accounts"] = True
+                saved = policy.save_policy(pol, tx=tx)
+                _queue_enterprise_event(tx, "enterprise.policy_changed", {"setting": "local_accounts", "state": "on"})
+        except policy.PolicyError as e:
+            _err_line(f"{e}; nothing was changed")
+            return 1
+        policy.remember_network_policy(saved)
+        output.emit({"local_accounts": True})
+        output.result("Local account sign-in is on again.")
+        return 0
+
+    if sub == "reset-mfa":
+        target = users.get_by_username(args.username)
+        if target is None:
+            _err_line(f"User {args.username!r} not found; nothing was changed")
+            return 1
+        from .enterprise import root_mfa
+        from .enterprise.store import get as get_store
+        from .enterprise.store.repos import sessions as sessions_repo
+        try:
+            with get_store("helper").write.helper() as tx:
+                root_mfa.clear(target["id"], tx=tx)
+                sessions.clear_seals(target["id"], tx=tx)
+                sessions_repo.delete_user_sessions(tx, target["id"])
+                _queue_enterprise_event(tx, "enterprise.user_changed", {"target": args.username, "action": "mfa_reset"})
+        except (users.UserError, ValueError, KeyError, OSError) as e:
+            _err_line(f"{e}; nothing was changed")
+            return 1
+        output.emit({"username": args.username, "mfa_reset": True})
+        output.result(f"MFA reset for {args.username!r}.")
+        return 0
+
+    if sub == "mfa-enrol-code":
+        from .enterprise import mfa, root_mfa
+
+        target = users.get_by_username(args.username)
+        if target is None:
+            _err_line(f"User {args.username!r} not found; nothing was changed")
+            return 1
+        try:
+            if (target.get("source") or "local") != "local":
+                raise users.UserError("MFA of an SSO account is handled by its identity provider")
+            # kept and checked by the root helper (I11 in the helper, E11 c)
+            code, expires_at = root_mfa.issue_enrol_code(target["id"])
+        except (users.UserError, ValueError, KeyError, root_mfa.RootMfaError) as e:
+            _err_line(f"{e}; nothing was changed")
+            return 1
+        _enterprise_audit("enterprise.user_changed", {"target": target["username"], "action": "mfa_enrol_code_issued",
+                                                      "role": target.get("role", "")})
+        minutes = mfa.ENROL_CODE_TTL_S // 60
+        output.emit({"username": args.username, "enrol_code": code, "expires_at": int(expires_at)})
+        output.out(f"MFA enrolment code for {args.username!r}: {code}")
+        output.result(f"Single use, valid for {minutes} minutes; typed when enrolling an authenticator.")
+        return 0
+
+    if sub == "rotate-master-key":
+        stop = _confirm("Rotate the enterprise secrets master key?", "rotating the master key", yes=getattr(args, "yes", False))
+        if stop is not None:
+            return stop
+        from .enterprise import secrets_store
+        from .enterprise.store import get as get_store
+        committed = False
+        try:
+            with get_store("helper").write.helper() as tx:
+                count = users.rotate_secrets_master_key(tx=tx)
+                _queue_enterprise_event(tx, "enterprise.policy_changed", {"setting": "master_key", "state": "rotated"})
+            committed = True
+        finally:
+            # the new key file replaces the old one only once the re-encrypted rows are committed, never before
+            secrets_store.finish_key_rotation(committed=committed)
+        output.emit({"rotated": True, "secrets_count": count})
+        output.result(f"Enterprise secrets master key rotated ({count} secret(s) re-encrypted).")
+        return 0
+
+    if sub in ("key-export", "key-import", "key-mode"):
+        return _enterprise_key(args, sub)
+
+    if sub == "clear-allowlist":
+        stop = _confirm("Clear the enterprise admin IP allowlist?", "clearing the admin allowlist", yes=getattr(args, "yes", False))
+        if stop is not None:
+            return stop
+        from .enterprise.store import get as get_store
+        try:
+            with get_store("helper").write.helper() as tx:
+                pol = policy.load_policy(tx=tx, apply_break_glass=False)     # never break-glass's overlay
+                was = list(pol.setdefault("network", {}).get("admin_allowlist") or [])
+                pol["network"]["admin_allowlist"] = []
+                saved = policy.save_policy(pol, tx=tx)
+                _queue_enterprise_event(
+                    tx,
+                    "enterprise.policy_changed",
+                    {
+                        "setting": "admin_allowlist",
+                        "state": "cleared",
+                        "changes": f"network.admin_allowlist: {json.dumps(was)} -> []",
+                    },
+                )
+        except policy.PolicyError as e:
+            _err_line(f"{e}; nothing was changed")
+            return 1
+        policy.remember_network_policy(saved)                   # committed: the outage copy has no allow-list either
+        output.emit({"admin_allowlist": []})
+        output.result("Enterprise admin IP allowlist cleared.")
+        return 0
+
+    if sub == "setup-code-fallback":
+        if not _enterprise_module_on():
+            return _enterprise_module_off_refusal()
+        # break-glass (I4): the only way to let the setup code stand in for a login again once an administrator exists
+        on = args.state == "on"
+        if on:
+            stop = _confirm("Let the setup code stand in for an administrator login under multi-user login?",
+                            "turning the setup code fallback on", yes=getattr(args, "yes", False))
+            if stop is not None:
+                return stop
+        policy.set_setup_code_fallback_break_glass(on)
+        _enterprise_audit("enterprise.setup_code_fallback", {"state": "on" if on else "off"})
+        output.emit({"setup_code_fallback": on})
+        output.result("Setup code fallback " + ("on: every use is recorded as a bad event." if on else "off."))
+        return 0
+
+    if sub == "revoke-all-sessions":
+        stop = _confirm("Revoke all active enterprise sessions?", "revoking all sessions", yes=getattr(args, "yes", False))
+        if stop is not None:
+            return stop
+        from .enterprise.store import get as get_store
+        with get_store("helper").write.helper() as tx:
+            count = sessions.revoke_all_sessions(tx=tx)
+            sessions.clear_seals(tx=tx)
+            _queue_enterprise_event(tx, "enterprise.session_revoked", {"target": "all", "reason": "cli"})
+        output.emit({"revoked": count})
+        output.result(f"Revoked {count} active session(s).")
+        return 0
+
+    if sub == "egress":
+        return _enterprise_egress(args, policy)
+
+    if sub == "ldap-sync":
+        from .enterprise import scheduler
+        if getattr(args, "scheduled", False):
+            # filament-kit-ldap-sync.timer (hourly, root): the pass the kit server no longer runs itself; nothing
+            # while LDAP sign-in or its sync interval is off
+            if "enterprise" not in modules.enabled(config.load()):
+                return 0
+            checked = scheduler._sync_ldap_users(policy.load_policy())
+            output.emit({"checked": checked})
+            return 0
+        if not _enterprise_module_on():
+            return _enterprise_module_off_refusal()
+        confirm = bool(getattr(args, "confirm", False))
+        if confirm:
+            stop = _confirm("Apply the removals of the LDAP sync even if many directory entries look gone?",
+                            "confirming the LDAP sync", yes=getattr(args, "yes", False))
+            if stop is not None:
+                return stop
+        res = scheduler.ldap_sync_pass(policy.load_policy(), confirm=confirm)
+        _enterprise_audit("enterprise.sso_changed", {"provider": "ldap",
+                                                     "action": f"{'sync_confirmed' if confirm else 'sync_run'}:"
+                                                               f"{res['gone']}/{res['checked']}"})
+        output.emit(res)
+        if res["stopped"]:
+            output.result(f"LDAP sync: {res['gone']} gone, {res['disabled']} disabled by the directory and "
+                          f"{res['role_changes']} role changes of {res['checked']} accounts; "
+                          f"{len(res['held_ids'])} of these changes are more than the guard allows and were not "
+                          "made. Check the directory, then run with --confirm.")
+        else:
+            output.result(f"LDAP sync: {res['checked']} checked, {res['removed']} removed, {res['disabled']} disabled "
+                          "by the directory.")
+        return 0
+
+    if sub == "ldap-claim":
+        stop = _confirm(f"Re-key the LDAP accounts of {args.old_host} to the directory configured now?",
+                        "claiming the LDAP accounts", yes=getattr(args, "yes", False))
+        if stop is not None:
+            return stop
+        from .enterprise.store import admin_ops
+
+        uid = str(getattr(os, "getuid", lambda: "")())
+        who = os.environ.get("SUDO_USER") or uid
+        actor = {"type": "cli", "id": os.environ.get("SUDO_UID") or uid, "name": who}
+        try:
+            claimed = admin_ops.claim_ldap_accounts(args.old_host, actor=actor)
+        except (admin_ops.AdminOpError, users.UserError) as e:
+            _err_line(f"{e}; nothing was changed")
+            return 1
+        output.emit({"claimed": [u["username"] for u in claimed], "claimed_ids": [u["id"] for u in claimed]})
+        output.result(f"Claimed {len(claimed)} LDAP account(s) for the configured directory.")
+        return 0
+
+    return output.USAGE
+
+
+def _enterprise_egress(args, policy) -> int:
+    """`enterprise egress [--proxy HOST:PORT | --no-proxy]`: set the egress proxy (network.egress_proxy), then rewrite
+    the kit service's egress drop-in from the policy and the endpoints' current addresses (apply.refresh_enterprise_egress),
+    restarting the service when it changed. `--scheduled` (filament-kit-egress.timer, hourly): the same rewrite with
+    nothing said when nothing changed; a change of the addresses is an audit event (apply._egress_addresses_event)."""
+    if getattr(args, "scheduled", False):
+        if "enterprise" not in modules.enabled(config.load()):
+            return 0
+        try:
+            changed = apply.refresh_enterprise_egress()
+        except apply.ApplyError as e:
+            _err_line(str(e))
+            return 1
+        output.emit({"changed": changed})
+        if changed:
+            output.result("Enterprise egress rewritten: an endpoint's addresses changed.")
+        return 0
+    proxy = "" if getattr(args, "no_proxy", False) else getattr(args, "proxy", None)
+    if proxy is not None:
+        pol = policy.load_policy(apply_break_glass=False)       # the stored policy, never break-glass's overlay
+        before = copy.deepcopy(pol)
+        pol.setdefault("network", {})["egress_proxy"] = proxy
+        try:
+            from .enterprise import siem
+            siem.notice_delivery_change(before, policy._normalize_policy(pol))   # the SIEM hears of it first (F-065)
+        except policy.PolicyError:
+            pass                                    # save_policy refuses it below: nothing changes
+        try:
+            saved = policy.save_policy(pol)
+        except policy.PolicyError as e:
+            _err_line(f"{e}; nothing was changed")
+            return 1
+        _enterprise_audit("enterprise.policy_changed",
+                          {"setting": "egress_proxy", "state": "set" if saved["network"]["egress_proxy"] else "cleared"})
+    try:
+        changed = apply.refresh_enterprise_egress()
+    except apply.ApplyError as e:
+        _err_line(str(e))
+        return 1
+    if proxy is None:                   # the drop-in was rewritten from the policy alone: that is a change too
+        _enterprise_audit("enterprise.policy_changed", {"setting": "egress", "state": "rewritten" if changed else "unchanged"})
+    current = policy.load_policy()["network"].get("egress_proxy") or ""
+    output.emit({"egress_proxy": current, "changed": changed})
+    output.result(f"Enterprise egress {'rewritten' if changed else 'unchanged'}"
+                  + (f", through the proxy {current}." if current else "."))
     return 0
 
 
@@ -6874,7 +7601,83 @@ _COMMAND_TABLE = [('`status`', 'Checks everything and prints one row per check',
  ('`label-reader corrections package <file>`',
   'Save the exact zip that `send` would send, to look at it first', '(none)'),
  ('`label-reader corrections send`',
-  'Ask the Label Reader to send the corrections waiting (it does the upload)', '(none)')]
+  'Ask the Label Reader to send the corrections waiting (it does the upload)', '(none)'),
+ ('`enterprise status`', 'Enterprise status, login policy, user and session counts', '(none)'),
+ ('`enterprise create-admin <username> [--display-name NAME]`',
+  'Create an enterprise admin user (root; password typed twice, hidden)', '(none)'),
+ ('`enterprise reset-password <username>`',
+  "Reset a local user's password (root; typed twice, hidden)", '(none)'),
+ ('`enterprise disable-login [-y]`',
+  'Disable login requirement in enterprise policy (root)', '(none)'),
+ ('`enterprise emergency-unlock [-y]`',
+  'Emergency recovery: disable login and revoke sessions (root)', '(none)'),
+ ('`enterprise enable-local-accounts [-y]`',
+  'Break-glass: turn local account sign-in back on (root)', '(none)'),
+ ('`enterprise reset-mfa <username>`',
+  'Clear MFA enrollment for a local or SSO user (root)', '(none)'),
+ ('`enterprise mfa-enrol-code <username>`',
+  "Issue a local user's single-use MFA enrolment code (root)", '(none)'),
+ ('`enterprise rotate-master-key [-y]`',
+  'Rotate the enterprise secrets master key (root)', '(none)'),
+ ('`enterprise key-export --out FILE`',
+  'Write the enterprise master key wrapped under a passphrase you choose, for another host (root)', '(none)'),
+ ('`enterprise key-import FILE [-y]`',
+  "Make the master key in a key-export file this Hub's (root)", '(none)'),
+ ('`enterprise key-mode [auto\\|credential\\|file]`',
+  'Show or choose where the master key is kept: an encrypted systemd credential or the key file (root)', '(none)'),
+ ('`enterprise clear-allowlist [-y]`',
+  'Clear the enterprise admin IP allowlist (root)', '(none)'),
+ ('`enterprise devices [--legacy allow\\|block] [--role KIND=ROLE]`',
+  'Show or set how paired devices sign in under multi-user login (root to change)', '(none)'),
+ ('`enterprise revoke-all-sessions [-y]`',
+  'Revoke all active enterprise sessions (root)', '(none)'),
+ ('`enterprise setup-code-fallback on|off [-y]`',
+  'Let the setup code stand in for a login once an admin exists (break-glass), or stop it (root)', '(none)'),
+ ('`enterprise egress [--proxy HOST:PORT \\| --no-proxy]`',
+  'Rewrite the kit service outbound allow-list from the enterprise endpoints, or set or clear its egress proxy (root)',
+  '(none)'),
+ ('`enterprise ldap-sync [--confirm] [-y]`',
+  'Run one LDAP sync pass now; --confirm applies the removals of a pass the share guard stopped (root)',
+  '(none)'),
+ ('`enterprise ldap-claim <old-host> [-y]`',
+  'The LDAP server was renamed: re-key the accounts of its old host to the directory configured now (root)',
+  '(none)'),
+ ('`enterprise db status`',
+  'Show Enterprise database health, cluster state, audit spool backlog and last restore drill (root)',
+  '(none)'),
+ ('`enterprise db start`',
+  'Start the local Enterprise PostgreSQL cluster (root)',
+  '(none)'),
+ ('`enterprise db migrate [--to N] [--no-render]`',
+  'Apply pending Enterprise database schema migrations (root)',
+  '(none)'),
+ ('`enterprise db maintain [--drill]`',
+  'Drain audit spools, prune old audit partitions and run database maintenance (root)',
+  '(none)'),
+ ('`enterprise db restore [<dump>] [--allow-wider] [--resume] [--abandon] [-y]`',
+  'Restore the Enterprise database from a dump file, or resume or abandon an interrupted restore (root)',
+  '(none)'),
+ ('`enterprise db drill [--dump FILE]`',
+  'Run an Enterprise restore verification drill into a throwaway cluster (root)',
+  '(none)'),
+ ('`enterprise db upgrade [--drop-old] [--target-major N] [-y]`',
+  'Upgrade the local Enterprise PostgreSQL cluster to a newer major version (root)',
+  '(none)'),
+ ('`enterprise db rotate-context-key [-y]`',
+  'Rotate the HMAC key protecting per-transaction Enterprise database security contexts (root)',
+  '(none)'),
+ ('`enterprise break-glass clear [-y]`',
+  'Clear the Enterprise break-glass override and resume normal login enforcement (root)',
+  '(none)'),
+ ('`enterprise audit export [--out FILE] [--format FORMAT] [--since ID] [--until ID] [--kind PREFIX] [--security-only] [--limit N]`',
+  'Export audit.event from PostgreSQL as root, even when Enterprise is off (root)',
+  '(none)'),
+ ('`enterprise audit verify [--anchors FILE]`',
+  'Verify the whole kept audit hash chain in PostgreSQL, from its start, against the SIEM anchors in FILE (root)',
+  '(none)'),
+ ('`enterprise policy set admins_local_only <on or off> [-y]`',
+  'Require Enterprise administrators to be local accounts, or allow federated administrator accounts (root)',
+  '(none)')]
 
 _ALIASES = [('pair --pc', 'pair --slicer-sync'),
  ('pair --station', 'pair --weigh-station'),
@@ -7036,6 +7839,9 @@ def main(argv: list[str] | None = None, *, client_factory=None, manager_factory=
             return output.NEEDS_SUDO
         except demo.NotInDemo as e:
             output.error(e.message)
+            return 1
+        except safe_fs.LockWaitExpired as e:     # root gave up on a lock another process holds: never a success (E9)
+            output.error(str(e), "find the process that holds it (fuser -v), stop it, and run the command again.")
             return 1
         except KeyboardInterrupt:
             output.out("Stopped.")
@@ -7502,6 +8308,9 @@ def _build_parser():
     rs_what.add_argument("zip", nargs="?", help="the backup zip")
     rs_what.add_argument("--uploaded", action="store_true", help="the zip the setup page received")
     rs.add_argument("--password-file", default=None, help="read the backup password from this file")
+    rs.add_argument("--with-host-files", action="store_true",
+                    help="also restore this Hub's host-bound files (database settings, TLS and mTLS keys, the setup "
+                         "code, trusted computers, the audit spools): for moving to a new host")
     _add_yes(rs, "ask nothing, the typed word included (no terminal: the installer, the setup page)")
     rm_ = sub.add_parser("remote", help="remote access: get the certificate, show the firewall rules")
     rmsub = rm_.add_subparsers(dest="remote_cmd", required=True)
@@ -7530,6 +8339,69 @@ def _build_parser():
     _add_yes(sc)
     klipper_cli.add_parser(sub)       # its own module (Klipper printers), see klipper_cli.py
     history_cli.add_parser(sub)       # activity, undo, usage, export, import, report
+    ent = sub.add_parser("enterprise", help="multi-user logins, roles, and recovery (enterprise module)")
+    entsub = ent.add_subparsers(dest="enterprise_cmd", required=True)
+    entsub.add_parser("status", help="show enterprise status, login policy, user and session counts")
+    ent_ca = entsub.add_parser("create-admin", help="create an admin user (root; password typed twice, hidden)")
+    ent_ca.add_argument("username", help="username for the new admin")
+    ent_ca.add_argument("--display-name", help="optional display name")
+    ent_rp = entsub.add_parser("reset-password", help="reset a local user's password (root; typed twice, hidden)")
+    ent_rp.add_argument("username", help="username whose password to reset")
+    ent_dl = entsub.add_parser("disable-login", help="disable login requirement in enterprise policy (root)")
+    _add_yes(ent_dl)
+    ent_eu = entsub.add_parser("emergency-unlock", help="emergency recovery: disable login and revoke sessions (root)")
+    _add_yes(ent_eu)
+    ent_ela = entsub.add_parser("enable-local-accounts", help="break-glass: turn local account sign-in back on (root)")
+    _add_yes(ent_ela)
+    ent_rm = entsub.add_parser("reset-mfa", help="clear MFA enrollment for a user (root)")
+    ent_rm.add_argument("username", help="username whose MFA to reset")
+    ent_ec = entsub.add_parser("mfa-enrol-code", help="issue a local user's single-use MFA enrolment code (root)")
+    ent_ec.add_argument("username", help="username who will enrol an authenticator")
+    ent_rk = entsub.add_parser("rotate-master-key", help="rotate the enterprise secrets master key (root)")
+    _add_yes(ent_rk)
+    ent_kx = entsub.add_parser("key-export", help="write the master key wrapped under a passphrase you choose (root)")
+    ent_kx.add_argument("--out", required=True, metavar="FILE", help="the file to write (never an existing one)")
+    ent_ki = entsub.add_parser("key-import", help="make the master key in a key-export file this Hub's (root)")
+    ent_ki.add_argument("file", help="the file key-export wrote")
+    _add_yes(ent_ki)
+    ent_km = entsub.add_parser("key-mode", help="show or choose where the master key is kept (root)")
+    ent_km.add_argument("mode", nargs="?", choices=("auto", "credential", "file"),
+                        help="auto (the credential where systemd supports it), credential or file")
+    ent_ca_al = entsub.add_parser("clear-allowlist", help="clear the enterprise admin IP allowlist (root)")
+    _add_yes(ent_ca_al)
+    ent_dev = entsub.add_parser("devices", help="show or set how paired devices sign in under multi-user login "
+                                                "(root to change)")
+    ent_dev.add_argument("--legacy", choices=("allow", "block"),
+                         help="devices paired before multi-user sign-in: allow (with their role) or block")
+    ent_dev.add_argument("--role", action="append", metavar="KIND=ROLE",
+                         help="the role a kind of device gets: legacy, web, intake, station, cli or ha (repeatable)")
+    ent_ras = entsub.add_parser("revoke-all-sessions", help="revoke all active enterprise sessions (root)")
+    _add_yes(ent_ras)
+    ent_scf = entsub.add_parser("setup-code-fallback",
+                                help="let the setup code stand in for a login once an admin exists, or stop it (root)")
+    ent_scf.add_argument("state", choices=("on", "off"), help="on (break-glass) or off")
+    _add_yes(ent_scf)
+    ent_ls = entsub.add_parser("ldap-sync", help="run one LDAP sync pass now; --confirm applies removals the share "
+                                                 "guard stopped (root)")
+    ent_ls.add_argument("--confirm", action="store_true", help="the directory is right: remove the accounts whose "
+                                                              "entries are gone, however many")
+    ent_ls.add_argument("--scheduled", action="store_true", help="the hourly timer's run (filament-kit-ldap-sync.timer): "
+                                                                "only while LDAP sign-in and its sync interval are on")
+    _add_yes(ent_ls)
+    ent_lc = entsub.add_parser("ldap-claim", help="the LDAP server was renamed: re-key the accounts of its old host "
+                                                  "to the directory configured now (root)")
+    ent_lc.add_argument("old_host", help="the old directory host name or ldap(s):// URL")
+    _add_yes(ent_lc)
+    ent_eg = entsub.add_parser("egress", help="rewrite the kit service's outbound allow-list from the enterprise "
+                                              "endpoints, or set its egress proxy (root)")
+    ent_eg_p = ent_eg.add_mutually_exclusive_group()
+    ent_eg_p.add_argument("--proxy", metavar="HOST:PORT", help="send OIDC, ACME and SIEM traffic through this "
+                                                              "HTTP CONNECT proxy; only its address is allowed")
+    ent_eg_p.add_argument("--no-proxy", action="store_true", help="connect to the endpoints directly again")
+    ent_eg_p.add_argument("--scheduled", action="store_true", help="the hourly timer's run (filament-kit-egress.timer): "
+                                                                   "rewrite only when an address changed")
+    from .enterprise import db_cli
+    db_cli.add_parsers(entsub, add_yes=_add_yes)
     return ap, sub
 
 
@@ -7605,7 +8477,7 @@ def _sub_of(a) -> str | None:
     """The word after the command: `backup create` is `create`."""
     for name in ("station_cmd", "recent_cmd", "devices_cmd", "printer_cmd", "library_cmd", "presets_cmd", "features_cmd",
                  "web_cmd", "li_cmd", "lr_cmd", "tag_reader_cmd", "backup_cmd", "remote_cmd", "klipper_cmd",
-                 "config_cmd", "spoolman_cmd", "loc_cmd", "alerts_cmd", "spool_cmd"):
+                 "config_cmd", "spoolman_cmd", "loc_cmd", "alerts_cmd", "spool_cmd", "enterprise_cmd"):
         if hasattr(a, name):
             return getattr(a, name)
     return None
@@ -7811,7 +8683,8 @@ def _dispatch(args, *, client_factory=None, manager_factory=None, sm_factory=Non
                           yes=getattr(args, "yes", False))
     if args.cmd == "restore":
         return cmd_restore(args.zip, uploaded=args.uploaded, yes=args.yes,
-                           password_file=getattr(args, "password_file", None))
+                           password_file=getattr(args, "password_file", None),
+                           with_host_files=bool(getattr(args, "with_host_files", False)))
     if args.cmd == "remote":
         from . import remote
         cfg = config.load()
@@ -7864,6 +8737,8 @@ def _dispatch(args, *, client_factory=None, manager_factory=None, sm_factory=Non
         return cmd_modules_apply(pair=not args.no_pair)
     if args.cmd == "setup-code":
         return cmd_setup_code(args.new, args.revoke_trusted, yes=args.yes)
+    if args.cmd == "enterprise":
+        return cmd_enterprise(args)
     if args.cmd == "port":
         return address_cli.cmd_port(args.number, yes=args.yes)
     return cmd_ensure_fields()

@@ -11,11 +11,13 @@ browser sends none, its cookie (SetupPage.guard).
 """
 from __future__ import annotations
 
-from .. import trusted
+import anyio
+
+from .. import config, modules, trusted
 
 
 def routes(page) -> list[tuple]:
-    from ..setup_page import Refused
+    from ..setup_page import Refused, _public_policy, _toggles_from_public
 
     hw = lambda fn: page.guard(fn, write="helper")  # noqa: E731
 
@@ -26,6 +28,12 @@ def routes(page) -> list[tuple]:
         return did
 
     async def state(request, body):
+        cfg = await anyio.to_thread.run_sync(config.load)
+        if "enterprise" in modules.enabled(cfg):
+            pub = await anyio.to_thread.run_sync(_public_policy)
+            toggles = _toggles_from_public(pub) if pub is not None else {}
+            if bool(toggles.get("multiuser_login")):
+                return {"enabled": False, "trusted": False, "id": None, "name": None, "expires": None}
         token = request.cookies.get(trusted.COOKIE)
         try:
             return await page._helper({"op": "trust_status", "token": token if isinstance(token, str) else None})
@@ -33,33 +41,33 @@ def routes(page) -> list[tuple]:
             return {"enabled": False, "trusted": False, "id": None, "name": None, "expires": None}
 
     async def add(request, body):
-        if body["code"].startswith(trusted.PREFIX):
+        if body.get("code", "").startswith(trusted.PREFIX):
             raise Refused(403, "type the setup code to trust another browser")
         name = body.get("name") or trusted.name_from_agent(request.headers.get("user-agent"))
-        r = await page._helper({"op": "trust_add", "code": body["code"], "name": name})
+        r = await page._helper({"op": "trust_add", "code": body.get("code", ""), "name": name})
         request.state.set_trust = r["token"]
         page.audit(request, f"computer {r['id']} trusted")
         return {"ok": True, "id": r["id"], "name": trusted.clean_name(name)}
 
     async def listing(request, body):
-        r = await page._helper({"op": "trust_list", "code": body["code"]})
+        r = await page._helper({"op": "trust_list", "code": body.get("code", "")})
         return {"enabled": r["enabled"], "devices": r["devices"], "this": r.get("this")}
 
     async def rename(request, body):
         did = device_id(request)
-        await page._helper({"op": "trust_rename", "code": body["code"], "id": did, "name": body.get("name")})
+        await page._helper({"op": "trust_rename", "code": body.get("code", ""), "id": did, "name": body.get("name")})
         page.audit(request, f"trusted computer {did} renamed")
         return {"ok": True}
 
     async def revoke(request, body):
         did = device_id(request)
-        r = await page._helper({"op": "trust_revoke", "code": body["code"], "id": did})
+        r = await page._helper({"op": "trust_revoke", "code": body.get("code", ""), "id": did})
         request.state.clear_trust = bool(r.get("self"))
         page.audit(request, f"trusted computer {did} revoked")
         return {"ok": True, "self": bool(r.get("self"))}
 
     async def revoke_all(request, body):
-        r = await page._helper({"op": "trust_revoke_all", "code": body["code"]})
+        r = await page._helper({"op": "trust_revoke_all", "code": body.get("code", "")})
         request.state.clear_trust = bool(request.cookies.get(trusted.COOKIE))
         page.audit(request, f"all trusted computers revoked ({r.get('count', 0)})")
         return {"ok": True, "count": r.get("count", 0)}
@@ -68,7 +76,7 @@ def routes(page) -> list[tuple]:
         on = body.get("enabled")
         if not isinstance(on, bool):
             raise Refused(400, "enabled must be true or false")
-        r = await page._helper({"op": "trust_enabled", "code": body["code"], "enabled": on})
+        r = await page._helper({"op": "trust_enabled", "code": body.get("code", ""), "enabled": on})
         if not on:
             request.state.clear_trust = bool(request.cookies.get(trusted.COOKIE))
         page.audit(request, f"trusted computers turned {'on' if on else 'off'}")

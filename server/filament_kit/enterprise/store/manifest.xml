@@ -1,0 +1,611 @@
+<?xml version="1.0" encoding="utf-8"?>
+<store-manifest version="1">
+  <!-- 13 schemas (public dropped; restore_state never dropped during restore step 2) -->
+  <schema name="restore_state" backup="none" usage="sw_owner sw_service_r sw_service_w sw_web_r sw_helper_r sw_helper_w sw_backup"/>
+  <schema name="ops"           backup="data" usage="sw_owner sw_views sw_ctx sw_mint sw_api sw_service_r sw_service_w sw_web_r sw_helper_r sw_helper_w sw_backup"/>
+  <schema name="policy"        backup="data" usage="sw_owner sw_views sw_ctx sw_mint sw_api sw_helper_r sw_helper_w sw_backup"/>
+  <schema name="identity"      backup="data" usage="sw_owner sw_views sw_ctx sw_mint sw_api sw_helper_r sw_helper_w sw_backup"/>
+  <schema name="auth"          backup="data" usage="sw_owner sw_views sw_ctx sw_mint sw_api sw_helper_r sw_helper_w sw_backup"/>
+  <schema name="federation"    backup="data" usage="sw_owner sw_api sw_helper_r sw_helper_w sw_backup"/>
+  <schema name="audit"         backup="data" usage="sw_owner sw_views sw_api sw_helper_r sw_helper_w sw_backup"/>
+  <schema name="ctx"           backup="none" usage="sw_owner sw_views sw_ctx sw_api sw_service_r sw_service_w sw_web_r sw_helper_r sw_helper_w"/>
+  <schema name="api"           backup="none" usage="sw_owner sw_api sw_service_w sw_helper_w"/>
+  <schema name="v_self"        backup="none" usage="sw_owner sw_views sw_service_r sw_web_r"/>
+  <schema name="v_manager"     backup="none" usage="sw_owner sw_views sw_service_r"/>
+  <schema name="v_auditor"     backup="none" usage="sw_owner sw_views sw_service_r"/>
+  <schema name="v_admin"       backup="none" usage="sw_owner sw_views sw_service_r"/>
+
+  <!-- ================================================================ restore_state (1 table) -->
+  <table schema="restore_state" name="restore_pending" template="ops" backup="none">
+    <read role="owner service_r service_w web_r helper_r helper_w backup" access="direct"/>
+    <policy name="restore_pending_login_select" command="select"
+            roles="sw_owner sw_service_r sw_service_w sw_web_r sw_helper_r sw_helper_w sw_backup"
+            using="true"/>
+  </table>
+
+  <!-- ================================================================ ops (9 tables) -->
+  <table schema="ops" name="schema_state" template="ops" backup="schema-only">
+    <read role="owner service_r service_w web_r helper_r helper_w backup" access="direct"/>
+  </table>
+
+  <table schema="ops" name="schema_migration" template="ops" backup="schema-only">
+    <read role="owner service_r service_w web_r helper_r helper_w backup" access="direct"/>
+  </table>
+
+  <table schema="ops" name="process" template="ops" backup="schema-only">
+    <read role="owner service_r service_w web_r helper_r helper_w backup" access="direct"/>
+  </table>
+
+  <table schema="ops" name="process_role" template="ops" backup="schema-only">
+    <read role="owner service_r service_w web_r helper_r helper_w backup" access="direct"/>
+    <definer role="sw_ctx"  ops="select"/>
+    <definer role="sw_mint" ops="select"/>
+    <definer role="sw_api"  ops="select"/>
+    <policy name="process_role_mint_select" command="select" roles="sw_mint" using="true"/>
+  </table>
+
+  <table schema="ops" name="task" template="ops" backup="schema-only">
+    <read role="owner service_r service_w web_r helper_r helper_w backup" access="direct"/>
+  </table>
+
+  <table schema="ops" name="task_grant" template="ops" backup="schema-only">
+    <read role="owner service_r service_w web_r helper_r helper_w backup" access="direct"/>
+    <definer role="sw_ctx" ops="select"/>
+  </table>
+
+  <table schema="ops" name="note" template="ops" backup="data">
+    <write role="service_w" access="api" functions="note_set"/>
+    <write role="helper_w" access="direct" ops="select insert update delete"/>
+    <read role="service_r" access="views" levels="self admin" consistency="lagging"/>
+    <read role="helper_r" access="direct"/>
+    <definer role="sw_api" ops="select insert update"/>
+  </table>
+
+  <!-- The stopped LDAP sync pass's gone-entry snapshot (typed, never JSON in ops.note); a pending pass, so schema-only -->
+  <table schema="ops" name="ldap_sync_snapshot" template="ops" backup="schema-only">
+    <write role="service_w" access="api" functions="ldap_snapshot_put ldap_snapshot_clear"/>
+    <write role="helper_w" access="direct" ops="select insert update delete"/>
+    <read role="service_w" access="api" functions="ldap_snapshot_get"/>
+    <read role="helper_r" access="direct"/>
+    <definer role="sw_api" ops="select insert update delete" tasks="ldap_sync"/>
+    <task name="ldap_sync" ops="select insert update delete"/>
+  </table>
+
+  <table schema="ops" name="acme_account" template="ops" backup="data">
+    <column name="key_enc" class="secret"/>
+    <write role="service_w" access="api" functions="acme_account_put"/>
+    <write role="helper_w" access="direct" ops="select update(key_enc)"/>
+    <read role="service_w" access="api" functions="acme_account_get"/>
+    <read role="service_r" access="views" levels="admin" consistency="fresh"/>
+    <read role="helper_r" access="direct"/>
+    <definer role="sw_api" ops="select insert update" tasks="acme"/>
+    <task name="acme" ops="select insert update"/>
+  </table>
+
+  <!-- ================================================================ policy (8 tables) -->
+  <table schema="policy" name="document" template="config" backup="data">
+    <column name="written_by" class="internal"/>
+    <write role="helper_w" access="direct" ops="select insert"/>
+    <read role="service_r" access="views" levels="self admin" view-alias="policy" consistency="fresh"/>
+    <read role="web_r" access="views" levels="self" view-alias="policy" consistency="fresh"/>
+    <read role="helper_r" access="direct"/>
+    <definer role="sw_ctx"  ops="select"/>
+    <definer role="sw_mint" ops="select"/>
+    <definer role="sw_api"  ops="select"/>
+    <policy name="document_mint_select" command="select" roles="sw_mint" using="true"/>
+  </table>
+
+  <table schema="policy" name="source_setting" template="config" backup="data">
+    <write role="helper_w" access="direct" ops="select insert"/>
+    <read role="service_r" access="views" levels="self" consistency="fresh"/>
+    <read role="web_r" access="views" levels="self" consistency="fresh"/>
+    <read role="helper_r" access="direct"/>
+    <definer role="sw_api" ops="select"/>
+  </table>
+
+  <table schema="policy" name="group_rule" template="config" backup="data">
+    <write role="helper_w" access="direct" ops="select insert"/>
+    <read role="service_r" access="views" levels="self" consistency="fresh"/>
+    <read role="web_r" access="views" levels="self" consistency="fresh"/>
+    <read role="helper_r" access="direct"/>
+    <definer role="sw_api" ops="select"/>
+  </table>
+
+  <table schema="policy" name="device_role" template="config" backup="data">
+    <write role="helper_w" access="direct" ops="select insert"/>
+    <read role="service_r" access="views" levels="self" consistency="fresh"/>
+    <read role="web_r" access="views" levels="self" consistency="fresh"/>
+    <read role="helper_r" access="direct"/>
+    <definer role="sw_ctx" ops="select"/>
+  </table>
+
+  <table schema="policy" name="function" template="config" backup="schema-only">
+    <write role="helper_w" access="direct" ops="select"/>
+    <read role="service_r" access="views" levels="self" consistency="fresh"/>
+    <read role="web_r" access="views" levels="self" consistency="fresh"/>
+    <read role="helper_r" access="direct"/>
+    <definer role="sw_ctx" ops="select"/>
+  </table>
+
+  <table schema="policy" name="role" template="config" backup="data">
+    <column name="written_by" class="internal"/>
+    <write role="helper_w" access="direct" ops="select insert update(name,updated_at,admin_class) delete"/>
+    <read role="service_r" access="views" levels="self" consistency="fresh"/>
+    <read role="web_r" access="views" levels="self" consistency="fresh"/>
+    <read role="helper_r" access="direct"/>
+    <definer role="sw_ctx"  ops="select"/>
+    <definer role="sw_mint" ops="select"/>
+    <definer role="sw_api"  ops="select"/>
+    <policy name="role_mint_select" command="select" roles="sw_mint" using="true"/>
+  </table>
+
+  <table schema="policy" name="role_grant" template="config" backup="data">
+    <write role="helper_w" access="direct" ops="select insert update delete"/>
+    <read role="service_r" access="views" levels="self" consistency="fresh"/>
+    <read role="web_r" access="views" levels="self" consistency="fresh"/>
+    <read role="helper_r" access="direct"/>
+    <definer role="sw_ctx" ops="select"/>
+  </table>
+
+  <table schema="policy" name="config_secret" template="secret" backup="data">
+    <column name="value_enc" class="secret"/>
+    <write role="helper_w" access="direct" ops="select insert update delete"/>
+    <read role="service_w" access="api" functions="config_secret_get"/>
+    <read role="helper_r" access="direct"/>
+    <definer role="sw_api" ops="select" tasks="directory"/>
+    <task name="directory" ops="select"/>
+  </table>
+
+  <!-- ================================================================ identity (12 tables) -->
+  <table schema="identity" name="app_user" template="owned" owner-column="id" manager-scope="enterprise.users" backup="data">
+    <column name="email" class="personal"/>
+    <column name="webauthn_handle" class="internal"/>
+    <column name="written_by" class="internal"/>
+    <write role="helper_w" access="direct" ops="select insert update delete"/>
+    <write role="service_w" access="api" functions="user_upsert_federated user_touch_login"/>
+    <read role="service_r" access="views" levels="self manager admin" consistency="fresh"/>
+    <read role="helper_r" access="direct"/>
+    <definer role="sw_ctx"  ops="select"/>
+    <definer role="sw_mint" ops="select"/>
+    <definer role="sw_api"  ops="select insert update" tasks="signin ldap_sync"/>
+    <policy name="app_user_mint_select" command="select" roles="sw_mint" using="true"/>
+    <task name="signin"    ops="select insert update"/>
+    <task name="ldap_sync" ops="select insert update"/>
+  </table>
+
+  <table schema="identity" name="credential_type" template="config" backup="schema-only">
+    <write role="helper_w" access="direct" ops="select"/>
+    <read role="service_r" access="views" levels="self" consistency="fresh"/>
+    <read role="helper_r" access="direct"/>
+    <definer role="sw_ctx" ops="select"/>
+  </table>
+
+  <table schema="identity" name="credential" template="owned" owner-column="user_id" manager-scope="enterprise.users" backup="data">
+    <column name="written_by" class="internal"/>
+    <write role="helper_w" access="direct" ops="select insert update delete"/>
+    <read role="service_r" access="views" levels="self manager admin" consistency="fresh"/>
+    <read role="helper_r" access="direct"/>
+    <definer role="sw_ctx" ops="select"/>
+    <definer role="sw_api" ops="select(user_id,type,state)" tasks="signin"/>
+    <task name="signin" ops="select"/>
+  </table>
+
+  <table schema="identity" name="credential_password" template="secret" backup="data">
+    <column name="phc" class="secret_hash"/>
+    <write role="helper_w" access="direct" ops="select insert update delete"/>
+    <read role="helper_r" access="direct"/>
+  </table>
+
+  <table schema="identity" name="credential_totp" template="secret" backup="data">
+    <column name="seed_enc" class="secret"/>
+    <write role="helper_w" access="direct" ops="select insert update delete"/>
+    <read role="helper_r" access="direct"/>
+  </table>
+
+  <table schema="identity" name="recovery_code" template="secret" backup="data">
+    <column name="code_hash" class="secret_hash"/>
+    <write role="helper_w" access="direct" ops="select insert update delete"/>
+    <read role="helper_r" access="direct"/>
+  </table>
+
+  <table schema="identity" name="enrol_code" template="secret" backup="schema-only">
+    <column name="code_hash" class="secret_hash"/>
+    <write role="helper_w" access="direct" ops="select insert update delete"/>
+    <read role="helper_r" access="direct"/>
+  </table>
+
+  <table schema="identity" name="helper_attempt" template="secret" backup="schema-only">
+    <write role="helper_w" access="direct" ops="select insert update delete"/>
+    <read role="helper_r" access="direct"/>
+  </table>
+
+  <table schema="identity" name="service_account" template="owned" owner-column="owner_id" manager-scope="enterprise.users" backup="data">
+    <column name="token_hash" class="secret_hash"/>
+    <write role="helper_w" access="direct" ops="select insert update delete"/>
+    <read role="service_r" access="views" levels="manager admin" consistency="lagging"/>
+    <read role="service_w" access="function" functions="ctx.begin_service_account" consistency="fresh"/>
+    <read role="helper_r" access="direct"/>
+    <definer role="sw_ctx" ops="select"/>
+  </table>
+
+  <table schema="identity" name="service_account_cidr" template="owned" owner-column="service_account_id"
+         owner-via="identity.service_account:id:owner_id" manager-scope="enterprise.users" backup="data">
+    <write role="helper_w" access="direct" ops="select insert update delete"/>
+    <read role="service_r" access="views" levels="manager admin" consistency="lagging"/>
+    <read role="helper_r" access="direct"/>
+    <definer role="sw_ctx" ops="select"/>
+  </table>
+
+  <table schema="identity" name="service_account_disable" template="config" backup="data">
+    <column name="written_by" class="internal"/>
+    <write role="service_w" access="api" functions="sa_disable"/>
+    <write role="helper_w" access="direct" ops="select insert delete"/>
+    <read role="service_r" access="views" levels="admin" consistency="fresh"/>
+    <read role="helper_r" access="direct"/>
+    <definer role="sw_ctx" ops="select"/>
+    <definer role="sw_api" ops="select insert" tasks="maintenance"/>
+    <task name="maintenance" ops="select insert"/>
+  </table>
+
+  <table schema="identity" name="service_account_use" template="owned" owner-column="service_account_id"
+         owner-via="identity.service_account:id:owner_id" manager-scope="enterprise.users"
+         partition="month" partition-key="at" retention-days="365" backup="data">
+    <column name="ip" class="personal"/>
+    <write role="service_w" access="api" functions="sa_use_note"/>
+    <read role="service_r" access="views" levels="manager admin" consistency="lagging"/>
+    <read role="helper_r" access="direct"/>
+    <definer role="sw_api" ops="insert" tasks="signin"/>
+    <task name="signin" ops="insert"/>
+  </table>
+
+  <!-- ================================================================ auth (11 tables) -->
+  <table schema="auth" name="session" template="owned" owner-column="user_id" manager-scope="enterprise.users"
+         vacuum="churn" fillfactor="80" backup="schema-only">
+    <column name="token_hash" class="secret_hash"/>
+    <column name="client_ip" class="personal"/>
+    <column name="user_agent" class="personal"/>
+    <column name="minted_by" class="internal"/>
+    <write role="helper_w" access="direct" ops="select delete update(last_seen_at,expires_at,aal,amr,phishing_resistant,auth_time)"/>
+    <write role="helper_w" access="function" functions="auth.session_mint"/>
+    <write role="service_w" access="api" functions="session_from_federated pkce_exchange session_touch session_revoke session_revoke_user session_revoke_by_sid"/>
+    <read role="service_r" access="views" levels="self manager admin" consistency="fresh"/>
+    <read role="web_r" access="function" functions="ctx.begin_user" consistency="fresh"/>
+    <read role="helper_r" access="direct"/>
+    <definer role="sw_ctx"  ops="select"/>
+    <definer role="sw_mint" ops="select insert delete"/>
+    <definer role="sw_api"  ops="select update(last_seen_at,expires_at) delete" tasks="signin maintenance ldap_sync"/>
+    <policy name="session_mint_select" command="select" roles="sw_mint" using="true"/>
+    <policy name="session_mint_insert" command="insert" roles="sw_mint" with-check="true"/>
+    <policy name="session_mint_delete" command="delete" roles="sw_mint" using="true"/>
+    <task name="signin"      ops="select delete"/>
+    <task name="maintenance" ops="select delete"/>
+    <task name="ldap_sync"   ops="delete"/>
+  </table>
+
+  <table schema="auth" name="session_seal" template="secret" vacuum="churn" fillfactor="80" backup="schema-only">
+    <column name="token_hash" class="secret_hash"/>
+    <write role="helper_w" access="direct" ops="select insert update delete"/>
+    <read role="helper_r" access="direct"/>
+    <definer role="sw_ctx" ops="select"/>
+  </table>
+
+  <table schema="auth" name="seal_credential" template="secret" backup="schema-only">
+    <write role="helper_w" access="direct" ops="select insert delete"/>
+    <read role="helper_r" access="direct"/>
+    <definer role="sw_ctx" ops="select"/>
+  </table>
+
+  <table schema="auth" name="signin_pending" template="capability" vacuum="churn" backup="schema-only">
+    <column name="ref_hash" class="secret_hash"/>
+    <column name="client_ip" class="personal"/>
+    <column name="reauth" class="internal"/>
+    <column name="reauth_min_aal" class="internal"/>
+    <column name="reauth_requested_at" class="internal"/>
+    <write role="service_w" access="api" functions="pending_put pending_add_satisfied pending_fail pending_take cleanup_expired_flows"/>
+    <read role="service_w" access="api" functions="pending_get"/>
+    <definer role="sw_api" ops="select insert update delete" tasks="signin maintenance"/>
+    <task name="signin"      ops="select insert update delete"/>
+    <task name="maintenance" ops="delete"/>
+  </table>
+
+  <table schema="auth" name="signin_proof" template="secret" vacuum="churn" backup="schema-only">
+    <column name="ref_hash" class="secret_hash"/>
+    <write role="helper_w" access="direct" ops="select insert update delete"/>
+    <read role="helper_r" access="direct"/>
+  </table>
+
+  <table schema="auth" name="pkce_code" template="capability" vacuum="churn" backup="schema-only">
+    <column name="code_hash" class="secret_hash"/>
+    <column name="minted_by" class="internal"/>
+    <write role="helper_w" access="direct" ops="select insert delete"/>
+    <write role="service_w" access="api" functions="pkce_put_federated pkce_exchange cleanup_expired_flows"/>
+    <read role="service_w" access="api" functions="pkce_exchange"/>
+    <read role="helper_r" access="direct"/>
+    <definer role="sw_api" ops="select insert delete" tasks="signin maintenance"/>
+    <task name="signin"      ops="select insert delete"/>
+    <task name="maintenance" ops="delete"/>
+  </table>
+
+  <table schema="auth" name="code_grant" template="secret" vacuum="churn" backup="schema-only">
+    <column name="ref_hash" class="secret_hash"/>
+    <write role="helper_w" access="direct" ops="select insert delete"/>
+    <read role="helper_r" access="direct"/>
+    <definer role="sw_ctx" ops="select"/>
+    <definer role="sw_api" ops="select delete" tasks="maintenance"/>
+    <task name="maintenance" ops="select delete"/>
+  </table>
+
+  <table schema="auth" name="session_revocation" template="config" backup="data">
+    <write role="service_w" access="api" functions="revocation_note"/>
+    <write role="helper_w" access="direct" ops="select insert update"/>
+    <read role="service_w" access="api" functions="revoked_at"/>
+    <read role="helper_r" access="direct"/>
+    <definer role="sw_ctx" ops="select"/>
+    <definer role="sw_api" ops="select insert update" tasks="maintenance"/>
+    <task name="maintenance" ops="select insert update"/>
+  </table>
+
+  <table schema="auth" name="attempt_counter" template="capability" vacuum="churn" fillfactor="70" backup="schema-only">
+    <write role="service_w" access="api" functions="attempt_reserve attempt_refund attempt_clear account_unlock cleanup_expired_flows"/>
+    <write role="helper_w" access="direct" ops="select delete"/>
+    <read role="helper_r" access="direct"/>
+    <definer role="sw_api" ops="select insert update delete" tasks="signin maintenance"/>
+    <task name="signin"      ops="select insert update delete"/>
+    <task name="maintenance" ops="delete"/>
+    <policy name="attempt_counter_api_admin_select" command="select" roles="sw_api" using="(SELECT ctx.is_admin())"/>
+    <policy name="attempt_counter_api_admin_delete" command="delete" roles="sw_api" using="(SELECT ctx.is_admin())"/>
+    <!-- a manager's unlock (api.account_unlock, which binds the rows to one non-administrator account it manages) -->
+    <policy name="attempt_counter_api_manager_select" command="select" roles="sw_api" using="(SELECT ctx.kind()) = 'user' AND (SELECT ctx.at_least('manager', 'enterprise.users'))"/>
+    <policy name="attempt_counter_api_manager_delete" command="delete" roles="sw_api" using="(SELECT ctx.kind()) = 'user' AND (SELECT ctx.at_least('manager', 'enterprise.users'))"/>
+  </table>
+
+  <table schema="auth" name="attempt" template="capability" vacuum="churn" fillfactor="70" backup="schema-only">
+    <write role="service_w" access="api" functions="attempt_reserve attempt_refund cleanup_expired_flows"/>
+    <write role="helper_w" access="direct" ops="select delete"/>
+    <read role="helper_r" access="direct"/>
+    <definer role="sw_api" ops="select insert delete" tasks="signin maintenance"/>
+    <task name="signin"      ops="select insert delete"/>
+    <task name="maintenance" ops="delete"/>
+  </table>
+
+  <table schema="auth" name="network_marker" template="capability" backup="schema-only">
+    <write role="service_w" access="api" functions="marker_set marker_delete_prefix account_unlock account_markers_clear signin_admin_delay_clear signin_address_delay_clear cleanup_expired_flows"/>
+    <write role="helper_w" access="direct" ops="select delete"/>
+    <read role="service_w" access="api" functions="marker_live"/>
+    <read role="helper_r" access="direct"/>
+    <definer role="sw_api" ops="select insert update delete" tasks="signin maintenance"/>
+    <task name="signin"      ops="select insert update delete"/>
+    <task name="maintenance" ops="delete"/>
+    <!-- a manager's unlock (api.account_unlock, which binds the rows to one non-administrator account it manages) -->
+    <policy name="network_marker_api_manager_select" command="select" roles="sw_api" using="(SELECT ctx.kind()) = 'user' AND (SELECT ctx.at_least('manager', 'enterprise.users'))"/>
+    <policy name="network_marker_api_manager_delete" command="delete" roles="sw_api" using="(SELECT ctx.kind()) = 'user' AND (SELECT ctx.at_least('manager', 'enterprise.users'))"/>
+  </table>
+
+  <!-- ================================================================ federation (5 tables) -->
+  <table schema="federation" name="saml_request" template="capability" vacuum="churn" backup="schema-only">
+    <write role="service_w" access="api" functions="saml_request_put saml_request_take cleanup_expired_flows"/>
+    <read role="service_w" access="api" functions="saml_request_take"/>
+    <definer role="sw_api" ops="select insert delete" tasks="signin maintenance"/>
+    <task name="signin"      ops="select insert delete"/>
+    <task name="maintenance" ops="delete"/>
+  </table>
+
+  <table schema="federation" name="saml_assertion_seen" template="capability" vacuum="churn" backup="data">
+    <write role="service_w" access="api" functions="saml_assertion_claim cleanup_expired_flows"/>
+    <definer role="sw_api" ops="select insert delete" tasks="signin maintenance"/>
+    <task name="signin"      ops="select insert delete"/>
+    <task name="maintenance" ops="delete"/>
+  </table>
+
+  <table schema="federation" name="oidc_flow" template="capability" vacuum="churn" backup="schema-only">
+    <column name="state_hash" class="secret_hash"/>
+    <column name="code_verifier" class="secret"/>
+    <write role="service_w" access="api" functions="oidc_flow_put oidc_flow_take cleanup_expired_flows"/>
+    <read role="service_w" access="api" functions="oidc_flow_take"/>
+    <definer role="sw_api" ops="select insert delete" tasks="signin maintenance"/>
+    <task name="signin"      ops="select insert delete"/>
+    <task name="maintenance" ops="delete"/>
+  </table>
+
+  <table schema="federation" name="oidc_logout_jti" template="capability" vacuum="churn" backup="data">
+    <column name="jti_hash" class="secret_hash"/>
+    <write role="service_w" access="api" functions="oidc_jti_claim cleanup_expired_flows"/>
+    <definer role="sw_api" ops="select insert delete" tasks="signin maintenance"/>
+    <task name="signin"      ops="select insert delete"/>
+    <task name="maintenance" ops="delete"/>
+  </table>
+
+  <table schema="federation" name="scim_token" template="secret" backup="data">
+    <column name="token_hash" class="secret_hash"/>
+    <write role="helper_w" access="direct" ops="select insert update delete"/>
+    <read role="helper_r" access="direct"/>
+  </table>
+
+  <!-- ================================================================ audit (8 tables) -->
+  <table schema="audit" name="kind" template="config" backup="schema-only">
+    <read role="service_r" access="views" levels="self" consistency="fresh"/>
+    <read role="helper_r" access="direct"/>
+    <definer role="sw_api" ops="select"/>
+    <policy name="kind_api_select" command="select" roles="sw_api" using="true"/>
+  </table>
+
+  <table schema="audit" name="event" template="audit" partition="month" partition-key="stored_at"
+         retention="audit_keep_days" backup="data">
+    <column name="written_by" class="internal"/>
+    <write role="service_w" access="api" functions="event_append"/>
+    <write role="helper_w" access="api" functions="event_append"/>
+    <read role="service_r" access="views" levels="self auditor" consistency="lagging"/>
+    <read role="helper_r" access="direct"/>
+    <!-- R5-03: sw_api holds INSERT only on audit.event, ZERO SELECT -->
+    <definer role="sw_api" ops="insert"/>
+    <policy name="event_api_insert" command="insert" roles="sw_api" with-check="true"/>
+  </table>
+
+  <table schema="audit" name="chain_head" template="audit" vacuum="churn" fillfactor="50" backup="data">
+    <write role="service_w" access="api" functions="event_append"/>
+    <write role="helper_w" access="api" functions="event_append"/>
+    <read role="service_r" access="views" levels="auditor" consistency="fresh"/>
+    <read role="helper_r" access="direct"/>
+    <definer role="sw_api" ops="select update"/>
+    <policy name="chain_head_api_select" command="select" roles="sw_api" using="true"/>
+    <policy name="chain_head_api_update" command="update" roles="sw_api" using="true" with-check="true"/>
+  </table>
+
+  <table schema="audit" name="condition" template="audit" backup="data">
+    <column name="raised_by" class="internal"/>
+    <write role="service_w" access="api" functions="event_append"/>
+    <write role="helper_w" access="api" functions="event_append"/>
+    <read role="service_r" access="views" levels="self auditor" consistency="lagging"/>
+    <read role="helper_r" access="direct"/>
+    <!-- R5-03: sw_api directly upserts/deletes audit.condition from api.event_append. ON CONFLICT (key) and
+         DELETE ... WHERE key need SELECT on the key column and a SELECT policy (4 single-command policies) -->
+    <definer role="sw_api" ops="select(key,raised_by) insert update delete"/>
+    <policy name="condition_api_select" command="select" roles="sw_api" using="true"/>
+    <policy name="condition_api_insert" command="insert" roles="sw_api" with-check="true"/>
+    <policy name="condition_api_update" command="update" roles="sw_api" using="true" with-check="true"/>
+    <policy name="condition_api_delete" command="delete" roles="sw_api" using="true"/>
+  </table>
+
+  <table schema="audit" name="chain_start" template="config" backup="data">
+    <read role="service_r" access="views" levels="self" consistency="fresh"/>
+    <read role="helper_r" access="direct"/>
+  </table>
+
+  <table schema="audit" name="spool_seen" template="audit" backup="data">
+    <column name="written_by" class="internal"/>
+    <write role="service_w" access="api" functions="event_append"/>
+    <write role="helper_w" access="api" functions="event_append"/>
+    <read role="helper_r" access="direct"/>
+    <definer role="sw_api" ops="select insert"/>
+    <policy name="spool_seen_api_select" command="select" roles="sw_api" using="true"/>
+    <policy name="spool_seen_api_insert" command="insert" roles="sw_api" with-check="true"/>
+  </table>
+
+  <table schema="audit" name="prune_log" template="audit" backup="data">
+    <column name="by_role" class="internal"/>
+    <read role="service_r" access="views" levels="auditor" consistency="lagging"/>
+    <read role="helper_r" access="direct"/>
+  </table>
+
+  <table schema="audit" name="siem_target" template="audit" backup="data">
+    <write role="service_w" access="api" functions="siem_target_update"/>
+    <read role="service_r" access="views" levels="auditor" consistency="fresh"/>
+    <read role="helper_r" access="direct"/>
+    <definer role="sw_api" ops="select insert update" tasks="siem maintenance"/>
+    <task name="siem"        ops="select insert update"/>
+    <task name="maintenance" ops="select insert update"/>
+  </table>
+
+  <!-- ================================================================ ctx (1 table; created in 0002_ctx_rls.sql) -->
+  <table schema="ctx" name="key" template="secret" backup="none" backup-select="false" helper-access="false">
+    <column name="ikey" class="secret"/>
+    <column name="okey" class="secret"/>
+    <definer role="sw_ctx" ops="select"/>
+  </table>
+
+  <!-- ================================================================ functions (CONTRACT.md §5.4) -->
+  <functions>
+    <!-- Owned by sw_owner -->
+    <function schema="ops"   name="new_id"           args="text"              owner="sw_owner" execute="sw_owner sw_mint sw_api sw_helper_w"/>
+    <function schema="audit" name="values_ok"        args="text[], text[]"    owner="sw_owner" execute="sw_owner sw_api sw_helper_w"/>
+
+    <!-- Owned by sw_ctx (ctx._mac, ctx._set, ctx._get and the ctx._*_p helpers NEVER granted) -->
+    <function schema="ctx"  name="public_policy"         args=""                                                        owner="sw_ctx" execute="sw_service_r sw_service_w sw_web_r sw_helper_r sw_helper_w"/>
+    <function schema="ctx"  name="_mac"                  args="bytea"                                                   owner="sw_ctx" execute=""/>
+    <function schema="ctx"  name="_set"                  args="text, text, text, smallint, text, text, boolean, boolean" owner="sw_ctx" execute=""/>
+    <function schema="ctx"  name="_get"                  args=""                                                        owner="sw_ctx" execute=""/>
+    <function schema="ctx"  name="_has_p"                args="text[], text, smallint"                                  owner="sw_ctx" execute=""/>
+    <function schema="ctx"  name="_floor_ok_p"           args="text[], text, boolean"                                   owner="sw_ctx" execute=""/>
+    <function schema="ctx"  name="_own_account_p"        args="text[]"                                                  owner="sw_ctx" execute=""/>
+    <function schema="ctx"  name="_is_admin_p"           args="text[]"                                                  owner="sw_ctx" execute=""/>
+    <function schema="ctx"  name="_at_least_p"           args="text[], text, text"                                      owner="sw_ctx" execute=""/>
+    <function schema="ctx"  name="_visible_users_p"      args="text[], text"                                            owner="sw_ctx" execute=""/>
+    <function schema="ctx"  name="_may_manage_p"         args="text[], text, text"                                      owner="sw_ctx" execute=""/>
+    <function schema="ctx"  name="kind"                  args=""                                                        owner="sw_ctx" execute="sw_views sw_api sw_service_r sw_service_w sw_web_r sw_helper_r sw_helper_w"/>
+    <function schema="ctx"  name="user_id"               args=""                                                        owner="sw_ctx" execute="sw_views sw_api sw_service_r sw_service_w sw_web_r sw_helper_r sw_helper_w"/>
+    <function schema="ctx"  name="role_id"               args=""                                                        owner="sw_ctx" execute="sw_views sw_api sw_service_r sw_service_w sw_web_r sw_helper_r sw_helper_w"/>
+    <function schema="ctx"  name="aal"                   args=""                                                        owner="sw_ctx" execute="sw_views sw_api sw_service_r sw_service_w sw_web_r sw_helper_r sw_helper_w"/>
+    <function schema="ctx"  name="session_id"            args=""                                                        owner="sw_ctx" execute="sw_views sw_api sw_service_r sw_service_w sw_web_r sw_helper_r sw_helper_w"/>
+    <function schema="ctx"  name="task"                  args=""                                                        owner="sw_ctx" execute="sw_views sw_api sw_service_r sw_service_w sw_web_r sw_helper_r sw_helper_w"/>
+    <function schema="ctx"  name="is_root_task"          args=""                                                        owner="sw_ctx" execute="sw_views sw_api sw_service_r sw_service_w sw_web_r sw_helper_r sw_helper_w"/>
+    <function schema="ctx"  name="restricted"            args=""                                                        owner="sw_ctx" execute="sw_views sw_api sw_service_r sw_service_w sw_web_r sw_helper_r sw_helper_w"/>
+    <function schema="ctx"  name="has"                   args="text, smallint"                                          owner="sw_ctx" execute="sw_views sw_api sw_service_r sw_service_w sw_web_r sw_helper_r sw_helper_w"/>
+    <function schema="ctx"  name="is_admin"              args=""                                                        owner="sw_ctx" execute="sw_views sw_api sw_service_r sw_service_w sw_web_r sw_helper_r sw_helper_w"/>
+    <function schema="ctx"  name="at_least"              args="text, text"                                              owner="sw_ctx" execute="sw_views sw_api sw_service_r sw_service_w sw_web_r sw_helper_r sw_helper_w"/>
+    <function schema="ctx"  name="visible_users"         args="text"                                                    owner="sw_ctx" execute="sw_views sw_api sw_service_r sw_service_w sw_web_r sw_helper_r sw_helper_w"/>
+    <function schema="ctx"  name="is_builtin_admin"      args=""                                                        owner="sw_ctx" execute="sw_views sw_api sw_service_r sw_service_w sw_web_r sw_helper_r sw_helper_w"/>
+    <function schema="ctx"  name="may_manage"            args="text, text"                                              owner="sw_ctx" execute="sw_api sw_helper_r sw_helper_w"/>
+    <function schema="ctx"  name="may_disable_service_account" args="text"                                              owner="sw_ctx" execute="sw_api"/>
+    <function schema="ctx"  name="own_account"           args=""                                                        owner="sw_ctx" execute="sw_api"/>
+    <function schema="ctx"  name="role_is_subset"       args="text, text"                                              owner="sw_ctx" execute="sw_ctx sw_helper_r sw_helper_w"/>
+    <function schema="auth" name="second_factor_required" args="text"                                                   owner="sw_ctx" execute="sw_ctx sw_api sw_helper_r sw_helper_w"/>
+    <function schema="ctx"  name="begin_user"            args="bytea"                                                   owner="sw_ctx" execute="sw_service_r sw_service_w sw_web_r sw_helper_r sw_helper_w"/>
+    <function schema="ctx"  name="begin_service_account" args="bytea, inet"                                             owner="sw_ctx" execute="sw_service_r sw_service_w"/>
+    <function schema="ctx"  name="begin_setup_code"      args="bytea, text"                                             owner="sw_ctx" execute="sw_service_r sw_service_w"/>
+    <function schema="ctx"  name="begin_device"          args="text"                                                    owner="sw_ctx" execute="sw_service_r sw_service_w"/>
+    <function schema="ctx"  name="begin_task"            args="text"                                                    owner="sw_ctx" execute="sw_service_r sw_service_w sw_helper_r sw_helper_w"/>
+
+    <!-- Owned by sw_mint -->
+    <function schema="auth" name="session_mint"
+              args="text, bytea, text, text, text, text[], smallint, boolean, timestamptz, text, inet, text, text, text, text"
+              owner="sw_mint" execute="sw_helper_w sw_api"/>
+
+    <!-- Owned by sw_api (ZERO api.* grants to any read role; api.revoked_at sw_service_w only; config_secret_get task directory only) -->
+    <function schema="policy" name="role_for_groups"        args="text, text[]"                                                                                                  owner="sw_api" execute="sw_api"/>
+    <function schema="policy" name="federated_aal"          args="text, text[], text"                                                                                            owner="sw_api" execute="sw_api"/>
+    <function schema="api"    name="session_from_federated" args="bytea, text, text, text, text, text[], text, timestamptz, inet, text, text, text, text"                        owner="sw_api" execute="sw_service_w" context="task:signin"/>
+    <function schema="api"    name="pkce_put_federated"     args="bytea, text, text, text, text, text, text[], text, timestamptz, text, text, text, integer"                     owner="sw_api" execute="sw_service_w" context="task:signin"/>
+    <function schema="api"    name="pkce_exchange"          args="bytea, text, text, bytea, inet, text"                                                                          owner="sw_api" execute="sw_service_w" context="task:signin"/>
+    <function schema="api"    name="session_touch"          args="text"                                                                                                          owner="sw_api" execute="sw_service_w" context="user"/>
+    <function schema="api"    name="session_revoke"         args="text"                                                                                                          owner="sw_api" execute="sw_service_w" context="user|manager|admin|task:maintenance"/>
+    <function schema="api"    name="session_revoke_user"    args="text, text"                                                                                                    owner="sw_api" execute="sw_service_w" context="self|manager|admin|task:maintenance"/>
+    <function schema="api"    name="session_revoke_by_sid"  args="text, text, text"                                                                                              owner="sw_api" execute="sw_service_w" context="task:signin|task:maintenance"/>
+    <function schema="api"    name="session_revoke_by_subject" args="text, text, text"                                                                                        owner="sw_api" execute="sw_service_w" context="task:signin"/>
+    <function schema="api"    name="revocation_note"        args="text"                                                                                                          owner="sw_api" execute="sw_service_w" context="manager|admin|task:maintenance"/>
+    <function schema="api"    name="revoked_at"             args="text"                                                                                                          owner="sw_api" execute="sw_service_w" context="any"/>
+    <function schema="api"    name="pending_put"            args="bytea, text, text, text, inet, text, text, text, text, text[], boolean, text[], integer, smallint"             owner="sw_api" execute="sw_service_w" context="task:signin"/>
+    <function schema="api"    name="pending_get"            args="bytea"                                                                                                         owner="sw_api" execute="sw_service_w" context="task:signin"/>
+    <function schema="api"    name="pending_add_satisfied"  args="bytea, text, text, text, text[], boolean"                                                                      owner="sw_api" execute="sw_service_w" context="task:signin"/>
+    <function schema="api"    name="pending_fail"           args="bytea"                                                                                                         owner="sw_api" execute="sw_service_w" context="task:signin"/>
+    <function schema="api"    name="pending_take"           args="bytea"                                                                                                         owner="sw_api" execute="sw_service_w" context="task:signin"/>
+    <function schema="api"    name="attempt_reserve"        args="text, integer, integer"                                                                                        owner="sw_api" execute="sw_service_w" context="task:signin"/>
+    <function schema="api"    name="attempt_count"          args="text, integer"                                                                                                 owner="sw_api" execute="sw_service_w" context="task:signin"/>
+    <function schema="api"    name="attempt_refund"         args="uuid, boolean"                                                                                                 owner="sw_api" execute="sw_service_w" context="task:signin"/>
+    <function schema="api"    name="marker_set"             args="text, timestamptz"                                                                                             owner="sw_api" execute="sw_service_w" context="task:signin"/>
+    <function schema="api"    name="marker_live"            args="text"                                                                                                          owner="sw_api" execute="sw_service_w" context="task:signin"/>
+    <function schema="api"    name="marker_delete_prefix"   args="text"                                                                                                          owner="sw_api" execute="sw_service_w"/>
+    <function schema="api"    name="attempt_clear"          args="text[], text[]"                                                                                                owner="sw_api" execute="sw_service_w"/>
+    <function schema="api"    name="account_unlock"         args="text, text[]"                                                                                                  owner="sw_api" execute="sw_service_w"/>
+    <function schema="api"    name="account_markers_clear"  args="text"                                                                                                          owner="sw_api" execute="sw_service_w" context="manager|admin|task:maintenance"/>
+    <function schema="api"    name="signin_admin_delay_clear" args="text, text"                                                                                                    owner="sw_api" execute="sw_service_w" context="task:signin"/>
+    <function schema="api"    name="signin_address_delay_clear" args="text"                                                                                                          owner="sw_api" execute="sw_service_w" context="task:signin"/>
+    <function schema="api"    name="_account_own_keys"      args="text"                                                                                                          owner="sw_api" execute="sw_api"/>
+    <function schema="api"    name="_account_self_keys"     args="text"                                                                                                          owner="sw_api" execute="sw_api"/>
+    <function schema="api"    name="_signin_fresh"          args="text, timestamptz"                                                                                             owner="sw_api" execute="sw_api"/>
+    <function schema="api"    name="saml_request_put"       args="text, text, text, integer"                                                                                     owner="sw_api" execute="sw_service_w" context="task:signin"/>
+    <function schema="api"    name="saml_request_take"      args="text"                                                                                                          owner="sw_api" execute="sw_service_w" context="task:signin"/>
+    <function schema="api"    name="saml_assertion_claim"   args="text, timestamptz"                                                                                             owner="sw_api" execute="sw_service_w" context="task:signin"/>
+    <function schema="api"    name="oidc_flow_put"          args="bytea, text, text, text, text, text, bytea, integer"                                                           owner="sw_api" execute="sw_service_w" context="task:signin"/>
+    <function schema="api"    name="oidc_flow_take"         args="bytea"                                                                                                         owner="sw_api" execute="sw_service_w" context="task:signin"/>
+    <function schema="api"    name="oidc_jti_claim"         args="bytea, timestamptz"                                                                                            owner="sw_api" execute="sw_service_w" context="task:signin"/>
+    <function schema="api"    name="signin_account_lookup"  args="text, text"                                                                                                    owner="sw_api" execute="sw_service_w" context="task:signin"/>
+    <function schema="api"    name="signin_account_by_subject" args="text, text, text"                                                                                              owner="sw_api" execute="sw_service_w" context="task:signin"/>
+    <function schema="api"    name="user_upsert_federated"  args="text, text, text, text, text, text, text[]"                                                                    owner="sw_api" execute="sw_service_w" context="task:signin|task:ldap_sync"/>
+    <function schema="api"    name="user_touch_login"       args="text"                                                                                                          owner="sw_api" execute="sw_service_w" context="task:signin"/>
+    <function schema="api"    name="sa_disable"             args="text, text"                                                                                                    owner="sw_api" execute="sw_service_w"/>
+    <function schema="api"    name="sa_use_note"            args="text, inet"                                                                                                    owner="sw_api" execute="sw_service_w" context="task:signin"/>
+    <function schema="api"    name="config_secret_get"      args="text"                                                                                                          owner="sw_api" execute="sw_service_w" context="task:directory"/>
+    <function schema="api"    name="acme_account_get"       args="text"                                                                                                          owner="sw_api" execute="sw_service_w" context="task:acme"/>
+    <function schema="api"    name="acme_account_put"       args="text, text, text, bigint"                                                                                      owner="sw_api" execute="sw_service_w" context="task:acme"/>
+    <function schema="api"    name="note_set"               args="text, text"                                                                                                    owner="sw_api" execute="sw_service_w" context="non_restricted"/>
+    <function schema="api"    name="ldap_snapshot_put"      args="text, text, integer, text[], integer"                                                                          owner="sw_api" execute="sw_service_w" context="task:ldap_sync"/>
+    <function schema="api"    name="ldap_snapshot_get"      args=""                                                                                                              owner="sw_api" execute="sw_service_w" context="task:ldap_sync"/>
+    <function schema="api"    name="ldap_snapshot_clear"    args=""                                                                                                              owner="sw_api" execute="sw_service_w" context="task:ldap_sync"/>
+    <function schema="api"    name="cleanup_expired_flows"  args="integer"                                                                                                       owner="sw_api" execute="sw_service_w sw_helper_w" context="task:maintenance"/>
+    <function schema="audit"  name="_f"                     args="text"                                                                                                          owner="sw_api" execute="sw_api sw_owner"/>
+    <function schema="audit"  name="payload_v2"             args="bigint, timestamptz, text, text, text[], text[], text[], bigint, text[], text[]"                               owner="sw_api" execute="sw_api sw_owner"/>
+    <function schema="api"    name="kind_security"          args="text[]"                                                                                                        owner="sw_api" execute="sw_service_w sw_helper_w" context="any"/>
+    <function schema="api"    name="event_append"           args="timestamptz, text, text, text[], text[], text[], bigint, text[], text[], uuid"                                 owner="sw_api" execute="sw_service_w sw_helper_w" context="any"/>
+    <function schema="api"    name="siem_target_update"     args="text, bigint, integer, integer, timestamptz, bigint, timestamptz, bigint, integer, text, bigint"               owner="sw_api" execute="sw_service_w" context="task:siem|task:maintenance"/>
+  </functions>
+</store-manifest>

@@ -73,6 +73,9 @@ case "${1:-}" in
         | setup-code | logs)
         run_as_root "$@"
         ;;
+    enterprise)
+        run_as_root "$@"
+        ;;
 esac
 # Let the CLI validate a supplied port as the original caller. Reading the port stays unprivileged.
 if [ "${1:-}" = port ]; then

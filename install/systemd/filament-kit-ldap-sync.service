@@ -1,0 +1,33 @@
+[Unit]
+Description=Spoolwarden Enterprise: LDAP sync pass (leavers deactivated, roles from the directory's groups)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# root: account changes are the helper role's (pg_ident maps it to root only), so the scheduled pass runs here and
+# not in the kit service; it does nothing while LDAP sign-in or its sync interval is off
+ExecStart=/opt/filament-kit/venv/bin/filament-kit enterprise ldap-sync --scheduled
+Nice=10
+# writes only the settings folder (root audit spool) and the kit state folder through its top-level path, like
+# filament-kit-db-maint.service; connecting to /run/spoolwarden-db is unaffected by ProtectSystem=strict
+ProtectSystem=strict
+ReadWritePaths=/etc/filament-kit -/var/lib/filament-kit
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectHostname=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictRealtime=yes
+SystemCallArchitectures=native
+LimitCORE=0
+# enterprise egress (I8) as the kit service: loopback (the database socket needs none) and the home network; the
+# directory's own addresses, and a remote database's pinned one, come from the drop-in apply writes from the policy
+# (filament-kit-ldap-sync.service.d/20-enterprise-egress.conf), never every address
+IPAddressDeny=any
+IPAddressAllow=localhost 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fe80::/10 fc00::/7

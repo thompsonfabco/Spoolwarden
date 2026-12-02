@@ -169,6 +169,17 @@ MESSAGES: dict[str, str | dict] = {
     "check_reader_cert_changed": "The Label Reader at {address} presents a different certificate than the one the Hub "
                                  "trusts.",
     "check_reader_cert_fix": "Press Test in Settings > Label Reader to trust the new certificate.",
+    # Spoolman's listener while the Enterprise module is on (status.py)
+    "check_spoolman_open": "Spoolman answers on port 7912 from other machines, with no sign-in, while Enterprise is on.",
+    "check_spoolman_open_fix": "To keep it to this machine, set spoolman.host to 127.0.0.1 in "
+                               "/etc/filament-kit/config.json, then: sudo {command} modules apply (printers and other "
+                               "machines then can't reach Spoolman directly).",
+    # A reverse proxy on this machine that is not a trusted proxy while the Enterprise module is on (status.py)
+    "check_proxy_untrusted": "Requests from this machine reach the Hub carrying X-Forwarded-For, but 127.0.0.1 is not a "
+                             "trusted proxy: every client behind that proxy counts as the home network.",
+    "check_proxy_untrusted_fix": "If a reverse proxy on this machine forwards to the Hub, add 127.0.0.1/32 (and ::1/128) "
+                                 "to Trusted proxies in Enterprise > Network Posture on the Hub page. If none should, "
+                                 "find the program on this machine that sends X-Forwarded-For.",
 }
 
 # What the code of and holds under a catalogue key: {key: (module, constant)}. The catalogue holds these texts

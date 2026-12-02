@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import io
 import json
 import os
 import re
@@ -37,7 +38,9 @@ import shutil
 import signal
 import subprocess
 import sys
+import tarfile
 import time
+import zipfile
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable
@@ -508,7 +511,9 @@ def job_refusal(name: str, *, verified: str | None = None) -> str | None:
         on = _modules_unfit(target)
     except (OSError, ValueError, ReleaseError) as e:
         return f"cannot check the settings' modules for the rollback: {e}"
-    return _unfit_text(target, on) if on else None
+    if on:
+        return _unfit_text(target, on)
+    return _schema_unfit_text(target)
 
 
 def update(cfg: dict, *, scheduled: bool = False, fetcher: release.Fetcher | None = None,
@@ -573,6 +578,8 @@ def _update(cfg: dict, *, scheduled: bool, fetcher: release.Fetcher | None,
         job = steps.Steps(3)
         job.next(f"Downloading {latest}")
         _download(fetcher, s["repo"], latest)
+        if not _schema_fits(latest):
+            return 1
         with printers_idle():
             kept = _kept(cur) and not nightly_now       # a nightly in place is never a rollback target
             old_previous = st.get("previous")
@@ -851,6 +858,97 @@ def _modules_fit(target: str) -> bool:
     return True
 
 
+def _enterprise_on() -> bool:
+    """True when the Enterprise module is enabled in the hub's settings."""
+    try:
+        raw = config.load_raw()
+    except (OSError, ValueError):
+        return False
+    return "enterprise" in modules.enabled(raw)
+
+
+def _target_schema_requirement(target: str) -> tuple[int, int] | None:
+    """Read `(version, compatible_from)` from the kept release `target`'s `schema.xml`, or None if absent."""
+    from .enterprise.store import migrate
+
+    tarball = release.verify_dir(store() / target, target)
+    max_xml = 64 * 1024
+    max_whl = 64 * 1024 * 1024
+    with tarfile.open(tarball, "r:gz") as tf:
+        members = tf.getmembers()
+        first = members[0].name.split("/", 1)[0] if members else ""
+        top = first if first in (f"spoolwarden-{target}", f"filament-kit-{target}") else f"spoolwarden-{target}"
+        for m in members:
+            if not release._member_ok(m, top) or not m.isfile():
+                continue
+            rel_name = m.name[len(top) + 1:]
+            if rel_name.startswith("filament_kit-") and rel_name.endswith(".whl") and "/" not in rel_name:
+                if m.size > max_whl:
+                    raise ReleaseError(f"{rel_name} in release {target} is too large to inspect")
+                fh = tf.extractfile(m)
+                if fh is None:
+                    continue
+                with zipfile.ZipFile(io.BytesIO(fh.read())) as zf:
+                    try:
+                        info = zf.getinfo("filament_kit/enterprise/store/schema.xml")
+                    except KeyError:
+                        continue
+                    if info.file_size > max_xml:
+                        raise ReleaseError(f"schema.xml in {target} is too large")
+                    return migrate.parse_schema_xml(zf.read(info))
+        for m in members:
+            if not release._member_ok(m, top) or not m.isfile():
+                continue
+            if m.name.endswith("/enterprise/store/schema.xml") or m.name == f"{top}/schema.xml":
+                if m.size > max_xml:
+                    raise ReleaseError(f"schema.xml in {target} is too large")
+                fh = tf.extractfile(m)
+                if fh is not None:
+                    return migrate.parse_schema_xml(fh.read())
+    return None
+
+
+def _schema_unfit_text(target: str) -> str | None:
+    """Why `target` cannot run on the current Enterprise database schema, or None when it fits (or Enterprise is off)."""
+    if not _enterprise_on():
+        return None
+    from .enterprise.store import errors as store_errors, migrate
+
+    try:
+        db_state = migrate.read_schema_state()
+    except (store_errors.StoreError, OSError, ValueError) as e:
+        return f"cannot check the Enterprise database schema for Spoolwarden {target}: {e}"
+    if db_state is None:
+        return None
+    db_version, db_compat = db_state
+    try:
+        target_req = _target_schema_requirement(target)
+    except (OSError, ValueError, ReleaseError, zipfile.BadZipFile, tarfile.TarError) as e:
+        return f"cannot read schema.xml from Spoolwarden {target}: {e}"
+    if target_req is None:
+        return (
+            f"Spoolwarden {target} has no Enterprise database schema version "
+            f"(the database requires schema {db_compat} or newer; restore a pre-migrate backup first)"
+        )
+    target_version, _target_compat = target_req
+    if target_version < db_compat:
+        return (
+            f"Spoolwarden {target} requires schema {target_version}, but the Enterprise database is at "
+            f"schema {db_version} (compatible from {db_compat}); restore a pre-migrate backup first"
+        )
+    return None
+
+
+def _schema_fits(target: str) -> bool:
+    """Before installing `target`: refuse when Enterprise is enabled and the release's schema.xml cannot run
+    against the database's `ops.schema_state`. Untouched (returns True) when Enterprise is off."""
+    problem = _schema_unfit_text(target)
+    if problem:
+        output.err(f"error: {problem}")
+        return False
+    return True
+
+
 def rollback(cfg: dict, *, run: Callable[[list[str]], int] = default_run) -> int:
     demo.stop()                  # no install and no restart in the demo
     if not _require_root():
@@ -864,6 +962,8 @@ def rollback(cfg: dict, *, run: Callable[[list[str]], int] = default_run) -> int
         output.error("no earlier version is kept, so there is nothing to roll back to.")
         return output.FAILED
     if not _modules_fit(target):
+        return 1
+    if not _schema_fits(target):
         return 1
     job.next(f"Installing {target}")
     try:

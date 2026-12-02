@@ -257,7 +257,7 @@ def test_analytics_view_full_aggregation_insights_and_notes(monkeypatch):
 
     # Spool emptied event in current month
     store = events.store()
-    store.write("spool.emptied", {"type": "spool", "id": "1", "name": "#1"}, {"type": "hub"}, {"spool": 1})
+    store.write("spool.emptied", {"type": "spool", "id": "1", "name": "#1"}, {"type": "hub"}, {"spool": 1}, now=dt.datetime.fromtimestamp(now, tz=dt.timezone.utc))
 
     sm = FakeSpoolman([{"id": 9, "filament": {"material": "ABS"}}])
     res = analytics.view(months=12, sm=sm, now=now)

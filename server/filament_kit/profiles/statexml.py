@@ -31,6 +31,7 @@ import re
 import stat
 from pathlib import Path
 
+from .. import safe_fs
 from ..bridge import xmlfile
 
 FORMAT = 1
@@ -270,6 +271,48 @@ def _mkdir(path: Path) -> None:
     make_state_dir(path)
 
 
+def _unlink(path: Path, missing_ok: bool = False) -> None:
+    """Remove the name (never a link's target); as root through the folder's descriptor (safe_fs: P1)."""
+    try:
+        safe_fs.unlink(path, missing_ok=missing_ok)
+    finally:
+        _MOVING.pop(str(path), None)
+
+
+def _rename(src: Path, dst: Path) -> None:
+    """os.replace within one folder; as root through its descriptor (safe_fs.rename, P1)."""
+    safe_fs.rename(src, dst)
+
+
+_MOVING: dict[str, tuple[int, int]] = {}      # `.moving` name -> (dev, ino): this process's moves in progress (E13)
+
+
+def _link(src: Path, dst: Path) -> None:
+    """A second name for `src`, never for what a link swapped in at `src` points to; as root through the folder's
+    descriptor (safe_fs.link: follow_symlinks=False, P1). The file is known as this process's own move until `src`
+    goes, so root's reads of it (two names for a moment) are not refused."""
+    ident = safe_fs.link(src, dst)
+    if ident is not None:
+        _MOVING[str(src)] = ident
+
+
+def _open_read(path: Path, flags: int) -> int:
+    """A read descriptor; as root through the folder's descriptor from its trusted root, never a link, a FIFO or a
+    file with a second name (a hard link to a file of root's) but this process's own move (safe_fs.open_read: P1,
+    E13)."""
+    return safe_fs.open_read(path, flags, transient=frozenset(_MOVING.values()))
+
+
+def _exists(path: Path) -> bool:
+    """A name is there (an lstat: a link counts, nothing is followed); as root through the folder's descriptor."""
+    return safe_fs.lstat(path) is not None
+
+
+def _is_file(path: Path) -> bool:
+    """A regular file is there (a link is none); as root through the folder's descriptor."""
+    return safe_fs.is_file(path)
+
+
 def _plain(path: Path):
     try:
         data = json.loads(_read_regular(Path(path)).decode("utf-8"))
@@ -295,18 +338,18 @@ def quarantine(path: Path) -> bool:
     (an older one `.2`, ...), the newest copy always takes `.unreadable`. At most KEEP_UNREADABLE copies are kept; the
     oldest one beyond that is deleted and noted as a problem. True when there was a file to keep."""
     xp = xml_path(path)
-    if not xp.is_file():
+    if not _is_file(xp):
         return False
     names = [xp.with_name(xp.name + ".unreadable" + (f".{i}" if i else "")) for i in range(KEEP_UNREADABLE)]
     dropped = None
     try:
-        if names[-1].exists():
-            names[-1].unlink()
+        if _exists(names[-1]):
+            _unlink(names[-1])
             dropped = names[-1]
         for i in range(KEEP_UNREADABLE - 1, 0, -1):
-            if names[i - 1].exists():
-                os.replace(names[i - 1], names[i])
-        os.replace(xp, names[0])
+            if _exists(names[i - 1]):
+                _rename(names[i - 1], names[i])
+        _rename(xp, names[0])
     except OSError:
         return False
     clear_problem(xp)
@@ -315,7 +358,8 @@ def quarantine(path: Path) -> bool:
     return True
 
 
-# ---- shared block: identical in both copies (a test holds them to it); OLD_FORMAT, _put, _mkdir are each copy's own ----
+# ---- shared block: identical in both copies (a test holds them to it); OLD_FORMAT, _put, _mkdir, _unlink, _link,
+# _open_read, _exists and _is_file are each copy's own ----
 
 def _json_path(path: Path, old_name) -> Path:
     """The old (JSON) form of state file `path`: its own name, or `old_name` (a file name next to it, or a path) when the
@@ -350,7 +394,7 @@ def _read_regular(path: Path) -> bytes:
     has no O_NOFOLLOW: there it falls back to the plain open (the regular-file check still applies)."""
     flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
-        fd = os.open(path, flags)
+        fd = _open_read(path, flags)
     except OSError as e:
         if e.errno in (errno.ELOOP, getattr(errno, "EMLINK", errno.ELOOP)):      # O_NOFOLLOW met a link
             note_problem(path, "is a link, not a regular file: not read")
@@ -414,12 +458,12 @@ def _newer_json(path: Path, xml_data, t: str, is_list: bool, keep_version: bool,
         raw = _read_regular(jp)
     except FileNotFoundError:
         try:                                    # a deletion is a deletion: no copy is kept (it may hold a secret)
-            xml_path(path).unlink(missing_ok=True)
+            _unlink(xml_path(path), missing_ok=True)
         except OSError as e:                    # not removed: keep the hash, so the next read tries again
             note_problem(path, f"deleted by an older release, but the XML form could not be removed: {e}")
             return _GONE                        # still none: the stale XML must not answer for a deleted file
         try:
-            _sha_path(jp).unlink()
+            _unlink(_sha_path(jp))
         except OSError:
             pass
         clear_problem(path)
@@ -503,11 +547,11 @@ def _move(path: Path, data, tag: str, mode: int | None, state_owned: bool, keep_
     moving = xp.with_name(xp.name + ".moving")
     m = _DEFAULT_MODE if mode is None else mode
     try:
-        if xp.exists():
+        if _exists(xp):
             return
         _put(moving, dumps_list(tag, data) if isinstance(data, list) else dumps(tag, data), m, state_owned)
         try:
-            os.link(moving, xp)
+            _link(moving, xp)
         except FileExistsError:
             return
         if keep_old_form:                       # the JSON form stays as it is when there is one; else it is written
@@ -524,7 +568,7 @@ def _move(path: Path, data, tag: str, mode: int | None, state_owned: bool, keep_
             note_problem(path, f"could not be converted: {e}")
     finally:
         try:
-            moving.unlink()
+            _unlink(moving)
         except OSError:
             pass
 
@@ -546,7 +590,7 @@ def migrate_list(path: Path, items: list, mode: int | None = None, *, tag: str |
 
 def _write_xml(path: Path, data, t: str, mode: int, state_owned: bool, is_list: bool) -> None:
     xp = xml_path(path)
-    if xp.exists():                                 # never overwrite what could not be read
+    if _exists(xp):                                 # never overwrite what could not be read
         try:
             raw = _read_regular(xp)
             loads_list(raw, t) if is_list else loads(raw, t, keep_version=True)
@@ -601,7 +645,7 @@ def write_plain(path: Path, obj: dict, *, also_json: bool = False) -> None:
     the JSON form too: the two forms of a marker file stay for one release."""
     from .. import pairing
     xp = xml_path(path)
-    xp.parent.mkdir(parents=True, exist_ok=True)
+    safe_fs.makedirs(xp.parent)
     pairing._write_atomic(xp, dumps(tag_of(path), obj), 0o644)
     if also_json:
         pairing._write_atomic(
@@ -612,15 +656,12 @@ def write_plain(path: Path, obj: dict, *, also_json: bool = False) -> None:
 
 
 def exists(path: Path) -> bool:
-    return xml_path(path).is_file() or Path(path).is_file()
+    return _is_file(xml_path(path)) or _is_file(Path(path))
 
 
 def unlink(path: Path) -> None:
     for p in (xml_path(path), Path(path), _sha_path(Path(path))):
-        try:
-            p.unlink()
-        except FileNotFoundError:
-            pass
+        _unlink(p, missing_ok=True)
 
 
 def json_bytes(path: Path) -> bytes | None:
@@ -628,7 +669,7 @@ def json_bytes(path: Path) -> bytes | None:
     there, else the XML form turned back; None when there is neither."""
     path = Path(path)
     try:
-        return path.read_bytes()
+        return safe_fs.read_bytes(path)
     except FileNotFoundError:
         pass
     obj = read(path, keep_version=False)
@@ -639,7 +680,7 @@ def xml_bytes(path: Path) -> bytes | None:
     """The XML form's bytes: the file's own when it is there, else made from the JSON form."""
     path = Path(path)
     try:
-        return xml_path(path).read_bytes()
+        return safe_fs.read_bytes(xml_path(path))
     except FileNotFoundError:
         pass
     obj = _plain(path)

@@ -8,13 +8,13 @@
 // ----- the data: the Hub's own routes -----
 // GET alerts answers {types: [{key, title, on}] (the eight fixed keys), last_spool_only, running_low_g, storage_warn_percent,
 // storage_bad_percent}; POST settings/alerts (code) takes the same fields; POST alerts/test (no code) takes {client}.
-const ALERT_TYPES = ["runout", "paused", "failed", "printer_error", "finished", "storage", "running_low", "humidity", "device_down"];
+const ALERT_TYPES = ["runout", "paused", "failed", "printer_error", "finished", "storage", "running_low", "humidity", "device_down", "setup_code", "admin_login_lost"];
 const loadAlerts = () => api("alerts");
 // the group's row of SET_GROUPS: id, catalogue key of the name, icon, builder, the read it needs
 const ALERTS_GROUP = ["alerts", "settings_group_alerts", "warning", (d) => alertsGroup(d), "alerts"];
 const alertsOnCount = (al) => (al.types || []).filter((x) => x.on).length;
 // the phone list's one-line state and the title-row badge
-const alertsState = (al) => axt("settings_alerts_summary", { count: alertsOnCount(al) });
+const alertsState = (al) => axt("settings_alerts_summary", { count: alertsOnCount(al), total: (al.types || []).length });
 
 const alertsRange = (min, max) => (v) => (/^\d+$/.test(v.trim()) && +v >= min && +v <= max ? null : axt("alerts_error_whole", { low: min, high: max }));
 

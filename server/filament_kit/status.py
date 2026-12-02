@@ -429,6 +429,10 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
                       "sudo systemctl start spoolman" if "spoolman" in on
                       else "check that the remote Spoolman is running and spoolman_url is right",
                       group="Spoolman", key="spoolman.reachable")
+    if "enterprise" in on and "spoolman" in on:
+        yield from _spoolman_open_rows(cfg)
+    if "enterprise" in on and "server" in on:
+        yield from _forwarded_loopback_rows()
 
     if "ai_intake" in on:
         yield from _key_rows(client_factory, live_key)
@@ -445,6 +449,10 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
                       group="Hub", key="hub.certificate")
         yield from storage_rows(api_up)
         yield from alerts_rows(cfg)
+        yield from siem_rows(cfg)
+    if "enterprise" in on:
+        yield from enterprise_db_rows(cfg)
+        yield from admin_sign_in_rows(cfg)
 
     station_url = (cfg.get("station") or {}).get("url")
     if station_url:
@@ -470,6 +478,26 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
         yield from _library_safe()
 
 
+def _spoolman_open_rows(cfg: dict) -> Iterator[Row]:
+    """With the Enterprise module on: a row while this machine's Spoolman listens beyond localhost, as its unit stands
+    (apply.spoolman_open: the drop-in apply wrote, not the setting), since its port has no sign-in, role or audit. The
+    same row reaches `spoolwarden status`, the Overview, the apps' checks and the health history (they all use rows())."""
+    from . import apply
+    if apply.spoolman_open():
+        yield Row(FAIL, address_texts.say("check_spoolman_open"), address_texts.say("check_spoolman_open_fix"),
+                  group="Spoolman", key="spoolman.open")
+
+
+def _forwarded_loopback_rows() -> Iterator[Row]:
+    """With the Enterprise module on: a row while requests from this machine carrying X-Forwarded-For reached the Hub
+    in the last week and loopback is not in network.trusted_proxies (enterprise/forwarded.py, F-110): a reverse proxy
+    on the Hub itself then makes every client look like the home network. Same row in every view (they use rows())."""
+    from .enterprise import forwarded
+    if forwarded.warning_due():
+        yield Row(FAIL, address_texts.say("check_proxy_untrusted"), address_texts.say("check_proxy_untrusted_fix"),
+                  group="Hub", key="hub.proxy-untrusted")
+
+
 def storage_rows(hub_running: bool = False) -> Iterator[Row]:
     """The storage locations' one row, when the list could not be saved or read (storage.checks_row): the same row for
     `spoolwarden status` and the Overview's answer, filed under Hub. Nothing when all is well."""
@@ -488,6 +516,14 @@ def low_spools(cfg: dict | None = None) -> int | None:
         return sum(1 for c in events.conditions() if c["condition"]["key"].startswith("spool-low:"))
     except (events.EventError, OSError):
         return None
+    except Exception as exc:  # noqa: BLE001
+        try:
+            from .enterprise.store.errors import RoleCheckError, SchemaIncompatibleError, StoreUnavailable
+            if isinstance(exc, (StoreUnavailable, RoleCheckError, SchemaIncompatibleError)):
+                return None
+        except ImportError:
+            pass
+        raise
 
 
 def alerts_rows(cfg: dict | None = None) -> Iterator[Row]:
@@ -513,6 +549,81 @@ def alerts_rows(cfg: dict | None = None) -> Iterator[Row]:
     if low:
         yield Row(INFO, say("status_running_low", count=low), say("status_running_low_fix"), group="Hub",
                   key="hub.running-low")
+
+
+def siem_rows(cfg: dict | None = None) -> Iterator[Row]:
+    """With the Enterprise module on and SIEM forwarding on: whether delivery works (needs a look after repeated
+    failures: the Hub alert, through the Checks row's check.failed), how many events never reached the SIEM, and a
+    warning when syslog goes without TLS."""
+    cfg = cfg if cfg is not None else config.load()
+    if "enterprise" not in modules.enabled(cfg):
+        return
+    from . import alerts_api
+    try:
+        from .enterprise import siem
+        st = siem.status()
+    except Exception as e:  # noqa: BLE001 - a status view never fails because one row could not be built
+        yield Row(INFO, alerts_api.say("check_siem_unknown", reason=f"{e.__class__.__name__}: {e}"), group="Hub",
+                  key="hub.siem-forwarding")
+        return
+    if not st["forwarding"]:
+        return
+    say = alerts_api.say
+    if st["failing"]:
+        yield Row(FAIL, say("check_siem_failing", count=st["failures"], waiting=st["waiting"]),
+                  say("check_siem_fix"), group="Hub", key="hub.siem-forwarding")
+    else:
+        yield Row(OK, say("check_siem_ok", waiting=st["waiting"]), group="Hub", key="hub.siem-forwarding")
+    if st.get("cursor_error"):               # F-078: the position is only in memory
+        yield Row(FAIL, say("check_siem_cursor", error=st["cursor_error"]), say("check_siem_cursor_fix"), group="Hub",
+                  key="hub.siem-cursor")
+    if st["not_delivered"]:
+        yield Row(INFO, say("check_siem_not_delivered", count=st["not_delivered"]), group="Hub",
+                  key="hub.siem-not-delivered")
+    if "syslog_without_tls" in st["warnings"]:
+        yield Row(FAIL, say("check_siem_no_tls"), say("check_siem_no_tls_fix"), group="Hub", key="hub.siem-tls")
+
+
+def enterprise_db_rows(cfg: dict | None = None) -> Iterator[Row]:
+    """With the Enterprise module on: the PostgreSQL store's Checks row (`hub.enterprise-db`), filed under Hub.
+    Nothing is imported or yielded while the Enterprise module is off."""
+    cfg = cfg if cfg is not None else config.load()
+    if "enterprise" not in modules.enabled(cfg):
+        return
+    try:
+        from .enterprise.store import health
+        row = health.status_row()
+    except Exception:  # noqa: BLE001 - a status view never fails because one row could not be built
+        from .station.page import say
+        yield Row(FAIL, say("ent_db_unavailable_banner"),
+                  say("ent_db_check_unreachable_fix", command="spoolwarden"),
+                  group="Hub", key="hub.enterprise-db")
+        return
+    raw_state = str(row.get("state") or "fail")
+    state = OK if raw_state == "ok" else INFO if raw_state == "info" else FAIL
+    yield Row(state, str(row.get("text") or ""), str(row.get("fix") or ""),
+              group="Hub", key=str(row.get("key") or "hub.enterprise-db"))
+
+
+def admin_sign_in_rows(cfg: dict | None = None) -> Iterator[Row]:
+    """With the Enterprise module on: the `enterprise.admin_login_lost` condition's Checks row (`hub.admin-sign-in`),
+    as the state check (database maintenance, an LDAP pass that could not disable the last administrator) left it.
+    Nothing when the condition cannot be read."""
+    cfg = cfg if cfg is not None else config.load()
+    if "enterprise" not in modules.enabled(cfg):
+        return
+    from . import alerts_api
+    try:
+        from .enterprise import users
+        lost = users.admin_sign_in_condition_raised()
+    except Exception:  # noqa: BLE001 - a status view never fails because one row could not be built
+        return
+    say = alerts_api.say
+    if lost:
+        yield Row(FAIL, say("check_admin_sign_in_lost"), say("check_admin_sign_in_lost_fix"), group="Hub",
+                  key=users.ADMIN_SIGN_IN_CHECK)
+    else:
+        yield Row(OK, say("check_admin_sign_in_ok"), group="Hub", key=users.ADMIN_SIGN_IN_CHECK)
 
 
 def _oauth_state(old: Path) -> dict:

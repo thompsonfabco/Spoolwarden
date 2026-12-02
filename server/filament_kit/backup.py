@@ -14,32 +14,24 @@ name the certificate is made again, so phones and the PC sync pair again.
 """
 from __future__ import annotations
 
-import getpass
 import hashlib
 import hmac
-import io
 import logging
-import os
 import re
-import shutil
+import secrets
 import socket
-import sqlite3
 import stat
-import subprocess
 import sys
-import tarfile
-import tempfile
 import time
-import xml.etree.ElementTree as ET
-import zipfile
-import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Iterable
+from typing import Callable, Iterable, NamedTuple
 
-from defusedxml import ElementTree as SafeET
-
-from . import API_VERSION, __version__, backup_crypt, config, demo, event_sink, events, modules, output, release
+# Every file this module reads, writes, renames, removes or changes goes through backup_io (descriptor-anchored, the one
+# wrapper) or safe_fs / nofollow; server/tests/test_enterprise_c2_f_backup.py fails on any other way in (P1).
+from . import (API_VERSION, __version__, backup_crypt, config, demo, event_sink, events, modules, nofollow, output,
+    release, safe_fs)
+from . import backup_io as bio
 
 log = logging.getLogger(__name__)
 
@@ -49,15 +41,47 @@ PREFIX = "filament-kit-backup"
 PRE_RESTORE = "pre-restore"
 NEW, OLD = ".fk-restore-new", ".fk-restore-old"
 MAX_MANIFEST = 16 * 2**20
+MAX_REL = 1024                 # the longest path below a root a backup holds (verify refuses longer; the walk skips it)
 MAX_TOTAL = 8 * 2**30          # what a zip may unpack to
 CHUNK = 2**20
 UPLOAD = "restore-upload"      # in the state folder: what the setup page received, until the restore job takes it
-# Relative to their root: left out, as install/backup.sh leaves them out.
+# The root helper's own second-factor key and seed store (enterprise/root_mfa.py, group b): root only, never in a
+# backup, never brought back by a restore; this Hub's copy is kept across a restore (_carry_root_mfa).
+ROOT_MFA = "root-mfa"
+ROOT_MFA_FILES = ("mfa.key", "store.xml")
+# Relative to their root: left out of every backup (the zip and the nightly, which install/backup.sh has this module
+# write), and left out of every restore and download too, so a crafted backup cannot bring one back (F-099).
 EXCLUDE = {
-    "etc/filament-kit": ("backup_password", "reader-setup.json"),
-    "var/lib/filament-kit": ("profiles/live/system", "library/versions", UPLOAD),
+    # the root helper's session seals never go into a backup: a restore must not bring old ones back (F-002); nor do
+    # the reader's pending Wi-Fi answers (reader_flash.PENDING), per-unit DB credentials (enterprise/db/*), the
+    # restore-pending marker, local audit spools, or the enterprise master key, which moves to another host only by
+    # `enterprise key-export` (I14)
+    "etc/filament-kit": ("backup_password", "reader-setup.json", "reader-setup.xml", "enterprise/session_seals.xml",
+                         "enterprise/session_seals.lock", "enterprise/master.key", "enterprise/master.key.new",
+                         "enterprise/key_mode", "enterprise/db", "enterprise/restore-pending.xml",
+                         "enterprise/break-glass.xml", "enterprise/network-lkg.xml", "enterprise/setup_code_fallback",
+                         "enterprise/audit-spool", ROOT_MFA),
+    "var/lib/filament-kit": ("profiles/live/system", "library/versions", UPLOAD, "enterprise/audit-spool"),
 }
-EXCLUDE_GLOB = {"var/lib/filament-kit": (re.compile(r"profiles/builds/[^/]+\.tmp(/.*)?"),)}
+# The master key's, key-mode switch's, and restore marker's files in every form a writer leaves them (`.new`, a crash's
+# `<name>.<pid>.<hex>.tmp`, the `.lock`): the key moves only by key-export, the switch changes only by the root
+# command line (I13, I14), so no backup holds one and no restore brings one back.
+KEY_FILES = re.compile(
+    r"enterprise/(master\.key|key_mode|restore-pending\.xml)(\..*)?|enterprise/(master|key_mode)\.lock"
+)
+EXCLUDE_GLOB = {"var/lib/filament-kit": (re.compile(r"profiles/builds/[^/]+\.tmp(/.*)?"),),
+                "etc/filament-kit": (KEY_FILES,)}
+# This Hub's host-bound files in etc/filament-kit: a zip restore keeps the live copies and brings a backup's back only
+# with `with_host_files` (moving to a new host). The Enterprise ones always; the base install's (its certificate, the
+# setup code, trusted computers and lockout) when Enterprise is on here or in the backup, so a restore with Enterprise
+# off on both sides is as it was. enterprise/db, network-lkg.xml, break-glass.xml and the audit spools are in no
+# backup (EXCLUDE) and are kept too.
+HOST_FILES = ("enterprise/database.xml", "enterprise/csr_key.pem", "enterprise/acme_csr_key.pem",
+              "enterprise/mtls_ca.pem", "enterprise/network-lkg.xml", "enterprise/break-glass.xml")
+HOST_FILES_GLOB = re.compile(r"enterprise/mtls_client\.[^/]+")
+BASE_HOST_FILES = ("cert.pem", "key.pem", "setup_code", "setup_code.plain", "setup_trusted.xml", "setup_lockout.xml")
+HOST_SPOOLS = (("etc/filament-kit", "enterprise/audit-spool"), ("var/lib/filament-kit", "enterprise/audit-spool"))
+BREAK_GLASS = "enterprise/break-glass.xml"
 NAME = re.compile(r"(filament-kit-backup|spoolwarden-backup|pre-restore)-[A-Za-z0-9-]{1,63}-\d{8}-\d{4}(-\d+)?-v\d+\.\d+\.\d+\.zip(\.enc)?")
 DAILY = re.compile(r"\d{4}-\d{2}-\d{2}\.tar\.gz(\.enc)?")
 PASSWORD_FILE = "backup_password"
@@ -97,9 +121,8 @@ def password_set() -> bool:
 
 
 def read_password() -> str | None:
-    p = password_path()
     try:
-        text = p.read_text(encoding="utf-8").rstrip("\r\n")
+        text = bio.read_bytes(password_path(), 64 * 1024).decode("utf-8").rstrip("\r\n")
     except (OSError, UnicodeDecodeError):
         return None
     return text or None
@@ -118,32 +141,12 @@ def write_password(password: str) -> Path:
 def _put_password_file(data: bytes) -> Path:
     """The password file with exactly these bytes, owner only (a restore puts back what it found, as it was)."""
     dest = password_path()
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dest.with_name(dest.name + ".tmp")
-    try:
-        if os.name == "nt":
-            tmp.write_bytes(data)
-        else:
-            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
-            with os.fdopen(fd, "wb") as fh:
-                os.fchmod(fh.fileno(), 0o600)
-                fh.write(data)
-                fh.flush()
-                os.fsync(fh.fileno())
-            if _is_root():
-                os.chown(tmp, 0, 0, follow_symlinks=False)
-        os.replace(tmp, dest)
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
+    bio.write_file(dest, data, 0o600, owner_root=True)
     return dest
 
 
 def remove_password() -> bool:
-    p = password_path()
-    existed = p.exists()
-    p.unlink(missing_ok=True)
-    return existed
+    return bio.unlink(password_path())
 
 
 def _emit_event(kind: str, actor: str | None, data: dict[str, str]) -> None:
@@ -151,10 +154,29 @@ def _emit_event(kind: str, actor: str | None, data: dict[str, str]) -> None:
         return
     if actor == "hub":                  # the default: the request's own actor (the page, the command line) when it has one
         actor = event_sink.current_actor()
+    # through the sink (the store when this process has none): the audit rules apply and the Hub forwards it
+    event_sink.emit_stored(kind, "hub", data, actor=actor)
+
+
+def _audit_state() -> dict | None:
+    if "enterprise" not in modules.enabled(config.load()):
+        return None
     try:
-        events.write(kind, "hub", actor, data)
-    except (events.EventError, OSError) as e:
-        log.debug("event %s not written (%s)", kind, e)
+        from .enterprise import siem
+        return siem.audit_state()
+    except Exception:  # noqa: BLE001 - the restore goes on; the notice is a courtesy to the SIEM
+        log.warning("restore: SIEM state could not be read", exc_info=True)
+        return None
+
+
+def _audit_restore(before: dict | None) -> None:
+    if before is None:
+        return
+    try:
+        from .enterprise import siem
+        siem.notice_restore(before)
+    except Exception:  # noqa: BLE001
+        log.warning("restore: SIEM notice failed", exc_info=True)
 
 
 def roots() -> list[tuple[str, Path]]:
@@ -165,7 +187,7 @@ def roots() -> list[tuple[str, Path]]:
 
 
 def spoolman_db() -> Path:
-    return Path(os.environ.get("FK_SPOOLMAN_DB", "/var/lib/spoolman/spoolman.db"))
+    return Path(bio.env("FK_SPOOLMAN_DB", "/var/lib/spoolman/spoolman.db"))
 
 
 def backups_dir() -> Path:
@@ -179,34 +201,21 @@ def host() -> str:
 
 
 def _is_root() -> bool:
-    return hasattr(os, "geteuid") and os.geteuid() == 0
+    return bio.is_root()
 
 
 def _no_systemd() -> bool:
-    return os.environ.get("FK_NO_SYSTEMD") == "1"
+    return bio.env("FK_NO_SYSTEMD") == "1"
 
 
 def default_run(cmd: list[str]) -> int:
-    return subprocess.run(cmd, stdin=subprocess.DEVNULL, check=False).returncode
+    return bio.run(cmd)
 
 
 # ---------------------------------------------------------------- owners
 
-def _names(st: os.stat_result) -> tuple[str, str]:
-    try:
-        import grp
-        import pwd
-    except ImportError:                 # Windows (tests): no owners to keep
-        return "", ""
-    try:
-        owner = pwd.getpwuid(st.st_uid).pw_name
-    except KeyError:
-        owner = str(st.st_uid)
-    try:
-        group = grp.getgrgid(st.st_gid).gr_name
-    except KeyError:
-        group = str(st.st_gid)
-    return owner, group
+_names = bio.names
+_id_name = bio.id_name
 
 
 def _ids(owner: str, group: str) -> tuple[int, int] | None:
@@ -230,42 +239,68 @@ def _excluded(root: str, rel: str) -> bool:
     return any(rx.fullmatch(rel) for rx in EXCLUDE_GLOB.get(root, ()))
 
 
+def _host_bound(root: str, rel: str, base_too: bool) -> bool:
+    """`rel` below `root` is one of this Hub's host-bound files (HOST_FILES; BASE_HOST_FILES when `base_too`)."""
+    if root != "etc/filament-kit":
+        return False
+    return rel in HOST_FILES or bool(HOST_FILES_GLOB.fullmatch(rel)) or (base_too and rel in BASE_HOST_FILES)
+
+
+def _base_host_files_kept(m_modules: Iterable[str]) -> bool:
+    """The base install's host-bound files are kept when Enterprise is on here or in the backup (fail closed: settings
+    that cannot be read count as on)."""
+    if "enterprise" in m_modules:
+        return True
+    try:
+        return "enterprise" in _modules_here()
+    except Exception:  # noqa: BLE001 - unreadable settings: keep this Hub's files
+        return True
+
+
 def _octal(mode: int) -> str:
     return f"{mode & 0o7777:04o}"
 
 
 class _Writer:
     def __init__(self, fh):
-        self.zf = zipfile.ZipFile(fh, "w", zipfile.ZIP_DEFLATED, allowZip64=True)
-        self.root = ET.Element("filament-kit-backup", format=FORMAT)
-        self.files = ET.SubElement(self.root, "files")
+        self.zf = bio.zip_writer(fh)
+        self.root = bio.Element("filament-kit-backup", format=FORMAT)
+        self.files = bio.SubElement(self.root, "files")
 
     def folder(self, root: str, rel: str, mode: int, owner: str, group: str) -> None:
         tag = "root" if rel == "" else "dir"
-        el = ET.SubElement(self.files, tag, root=root, mode=_octal(mode), owner=owner, group=group)
+        el = bio.SubElement(self.files, tag, root=root, mode=_octal(mode), owner=owner, group=group)
         if rel:
             el.set("path", rel)
 
+    def enter(self, root: str, rel: str, fd: int) -> None:
+        """The walk is in the folder `rel` (its read descriptor `fd`): the zip keeps nothing more of it."""
+
     def stream(self, name: str, src, mtime: float, mode: int) -> tuple[str, int]:
-        zi = zipfile.ZipInfo(name, date_time=time.localtime(max(mtime, 315532800))[:6])
-        zi.compress_type = zipfile.ZIP_DEFLATED
+        # ZIP dates start at 1980 in local time: clamp the date itself, as 1980-01-01 UTC is 1979 west of Greenwich
+        zi = bio.ZipInfo(name, date_time=max(time.localtime(max(mtime, 0))[:6], (1980, 1, 1, 0, 0, 0)))
+        zi.compress_type = bio.ZIP_DEFLATED
         zi.external_attr = (0o100000 | (mode & 0o777)) << 16
-        h, n = hashlib.sha256(), 0
-        with self.zf.open(zi, "w", force_zip64=True) as out:
-            while chunk := src.read(CHUNK):
-                h.update(chunk)
-                n += len(chunk)
-                out.write(chunk)
+        h = hashlib.sha256()
+        with bio.member(self.zf, zi, "w", force_zip64=True) as out:
+            n = bio.copy_stream(src, out, hasher=h)
         return h.hexdigest(), n
 
     def file(self, root: str, rel: str, src, mtime: float, mode: int, owner: str, group: str) -> None:
         sha, size = self.stream(f"files/{root}/{rel}", src, mtime, mode)
-        ET.SubElement(self.files, "file", root=root, path=rel, sha256=sha, size=str(size), mode=_octal(mode),
-                      owner=owner, group=group)
+        bio.SubElement(self.files, "file", root=root, path=rel, sha256=sha, size=str(size), mode=_octal(mode),
+                       owner=owner, group=group)
 
-    def spoolman(self, src, mtime: float, mode: int, owner: str, group: str) -> None:
+    def spoolman(self, src, mtime: float, mode: int, owner: str, group: str, like: bio.StatResult | None = None) -> None:
         sha, size = self.stream("spoolman/spoolman.db", src, mtime, mode)
-        ET.SubElement(self.root, "spoolman", sha256=sha, size=str(size), mode=_octal(mode), owner=owner, group=group)
+        bio.SubElement(self.root, "spoolman", sha256=sha, size=str(size), mode=_octal(mode), owner=owner, group=group)
+
+    def enterprise_db(self, src, manifest) -> None:
+        sha, size = self.stream("enterprise/spoolwarden.dump", src, time.time(), 0o600)
+        el = bio.enterprise_dump_manifest_element(manifest)
+        el.set("sha256", sha)
+        el.set("size", str(size))
+        self.root.append(el)
 
     def finish(self, *, kit: str, created: float, mods: Iterable[str], units: dict[str, str], source: str) -> None:
         r = self.root
@@ -274,15 +309,110 @@ class _Writer:
         r.set("host", host())
         r.set("created", time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(created)))
         r.set("source", source)
-        el = ET.SubElement(r, "modules")
+        el = bio.SubElement(r, "modules")
         for m in sorted(mods):
-            ET.SubElement(el, "module", name=m)
-        el = ET.SubElement(r, "units")
+            bio.SubElement(el, "module", name=m)
+        el = bio.SubElement(r, "units")
         for u, state in sorted(units.items()):
-            ET.SubElement(el, "unit", name=u, enabled=state)
-        ET.indent(r)
-        self.zf.writestr("manifest.xml", ET.tostring(r, encoding="utf-8", xml_declaration=True) + b"\n")
+            bio.SubElement(el, "unit", name=u, enabled=state)
+        bio.indent(r)
+        self.zf.writestr("manifest.xml", bio.tostring(r, encoding="utf-8", xml_declaration=True) + b"\n")
         self.zf.close()
+
+
+_ACL_TAGS = {0x01: "user", 0x02: "user", 0x04: "group", 0x08: "group", 0x10: "mask", 0x20: "other"}
+
+
+def _acl_text(blob: bytes) -> str | None:
+    """A POSIX ACL as the kernel keeps it (system.posix_acl_*: version 2, then tag, permissions, id per entry) in the
+    text form GNU tar keeps in SCHILY.acl.* (acl_from_text reads it back); None when it is not one."""
+    if len(blob) < 4 or (len(blob) - 4) % 8 or int.from_bytes(blob[:4], "little") != 2:
+        return None
+    out = []
+    for off in range(4, len(blob), 8):
+        tag, perm = int.from_bytes(blob[off:off + 2], "little"), blob[off + 2]
+        ident = int.from_bytes(blob[off + 4:off + 8], "little")
+        kind = _ACL_TAGS.get(tag)
+        if kind is None:
+            return None
+        who = _id_name(ident, user=tag == 0x02) if tag in (0x02, 0x08) else ""
+        out.append(f"{kind}:{who}:" + "".join(c if perm & b else "-" for c, b in (("r", 4), ("w", 2), ("x", 1))))
+    return ",".join(out)
+
+
+def _pax_attrs(fd: int, folder: bool) -> dict[str, str]:
+    """The ACLs and extended attributes of the open file or folder `fd`, as GNU tar's --acls --xattrs keep them (the
+    web unit's grants, filament_kit/web_access.py). Nothing where the system has none."""
+    out: dict[str, str] = {}
+    for n, value in bio.xattrs_fd(fd):
+        if n == "system.posix_acl_access" or (folder and n == "system.posix_acl_default"):
+            text = _acl_text(value)
+            if text:
+                out["SCHILY.acl.access" if n.endswith("access") else "SCHILY.acl.default"] = text
+        elif not n.startswith("system.posix_acl"):
+            out[f"SCHILY.xattr.{n}"] = value.decode("utf-8", "surrogateescape")
+    return out
+
+
+class _TarWriter:
+    """The nightly's tar.gz (install/backup.sh), written by the same walk as the zip (`_walk`): every folder entered
+    below its parent's descriptor without following a link, a file read only when it is a regular file with one name
+    through a descriptor (whatever fs.protected_hardlinks says: no line-based exclusion list, no find before tar,
+    F-098), the EXCLUDE names left out, the master key never in it (I14). A folder is written when it is entered, with
+    its ACLs and extended attributes; a file is copied to `scratch` first, so its size is what was read."""
+
+    def __init__(self, fh, scratch: Path):
+        self.tf = bio.tar_writer(fh)
+        self.scratch = scratch
+
+    def folder(self, root: str, rel: str, mode: int, owner: str, group: str) -> None:
+        pass                    # written by enter, once the walk has the folder's own descriptor
+
+    def enter(self, root: str, rel: str, fd: int) -> None:
+        st = bio.fstat(fd)
+        ti = self._info(f"{root}/{rel}" if rel else root, st, bio.DIRTYPE)
+        ti.pax_headers = _pax_attrs(fd, True)
+        self.tf.addfile(ti)
+
+    def _info(self, name: str, st: bio.StatResult, kind: bytes) -> bio.TarInfo:
+        ti = bio.TarInfo(name)
+        ti.type = kind
+        ti.mode = stat.S_IMODE(st.st_mode)
+        ti.uid, ti.gid = st.st_uid, st.st_gid
+        ti.uname, ti.gname = _names(st)
+        ti.mtime = int(st.st_mtime)
+        return ti
+
+    def _add(self, name: str, src, like: bio.StatResult | None = None) -> None:
+        """`src` as the member `name`, with its own metadata (or that of `like`, the file it is a copy of)."""
+        st = bio.fstat(src.fileno())
+        attrs = {} if like is not None else _pax_attrs(src.fileno(), False)
+        with bio.spooled(self.scratch) as tmp:
+            bio.copy_stream(src, tmp)
+            ti = self._info(name, like if like is not None else st, bio.REGTYPE)
+            ti.size = tmp.tell()
+            ti.pax_headers = attrs
+            tmp.seek(0)
+            self.tf.addfile(ti, tmp)
+
+    def file(self, root: str, rel: str, src, mtime: float, mode: int, owner: str, group: str) -> None:
+        self._add(f"{root}/{rel}", src)
+
+    def spoolman(self, src, mtime: float, mode: int, owner: str, group: str, like: bio.StatResult | None = None) -> None:
+        self._add("spoolman.db", src, like)
+
+    def enterprise_db(self, src, manifest) -> None:
+        self._add("enterprise/spoolwarden.dump", src)
+        meta = bio.enterprise_dump_manifest_bytes(manifest)
+        ti = bio.TarInfo("enterprise/spoolwarden.dump.manifest.xml")
+        ti.type = bio.REGTYPE
+        ti.mode = 0o600
+        ti.size = len(meta)
+        ti.mtime = int(time.time())
+        self.tf.addfile(ti, bio.BytesIO(meta))
+
+    def finish(self, **_kw) -> None:
+        self.tf.close()
 
 
 def _modules_here() -> list[str]:
@@ -299,68 +429,205 @@ def _units(mods: Iterable[str]) -> dict[str, str]:
     from . import apply
     names = sorted({f for m in mods if m in modules.MODULES for u in modules.MODULES[m].units
                     for f in apply._unit_files(u) if "@" not in f})
-    out = {}
-    for u in names:
+    return {u: bio.unit_enabled(u) for u in names}
+
+
+def _walk_one(w: _Writer, name: str, dfd: int, rel_dir: str) -> list[tuple[str, bio.StatResult, str]]:
+    """One folder of `_walk` through its descriptor `dfd`, as os.walk lists it (its folders, then its files); the
+    folders to go into next, with what lstat saw of each. A file is read only when it is a regular file with one name
+    opened without following a link (X-01)."""
+    try:
+        rfd = safe_fs.reopen_dir(dfd, rel_dir or name)
         try:
-            r = subprocess.run(["systemctl", "is-enabled", u], stdin=subprocess.DEVNULL, capture_output=True,
-                               text=True, timeout=10, check=False)
-            out[u] = (r.stdout.strip() or "unknown")[:40]
-        except (OSError, subprocess.SubprocessError):
-            out[u] = "unknown"
-    return out
+            entries = sorted(bio.listdir_fd(rfd))
+        except BaseException:
+            bio.close(rfd)
+            raise
+    except OSError as e:            # as os.walk: a folder that cannot be listed is left out, said in the log
+        nofollow.skipped(f"{name}/{rel_dir}" if rel_dir else name, f"not listed, the walk stops here ({e.strerror or e})")
+        return []
+    try:
+        w.enter(name, rel_dir, rfd)     # the nightly's folder entry, with its ACLs (a write error stops the backup)
+    finally:
+        bio.close(rfd)
+    folders, files = [], []
+    for e in entries:
+        st = nofollow.lstat_at(e, dfd)
+        if st is None:
+            continue
+        (folders if stat.S_ISDIR(st.st_mode) else files).append((e, st))
+    keep = []
+    for d, dst in folders:
+        rel = f"{rel_dir}/{d}" if rel_dir else d
+        if _excluded(name, rel):
+            continue
+        if _bad_rel(rel):           # a name or depth the restore refuses would make the whole backup unrestorable
+            nofollow.skipped(f"{name}/{rel}", f"a path a restore refuses (longer than {MAX_REL} characters or a bad name)")
+            continue
+        w.folder(name, rel, dst.st_mode, *_names(dst))
+        keep.append((d, dst, rel))
+    for f, fst in files:
+        rel = f"{rel_dir}/{f}" if rel_dir else f
+        if _excluded(name, rel):
+            continue
+        if not stat.S_ISREG(fst.st_mode):
+            continue        # sockets, links: nothing to keep
+        if _bad_rel(rel):
+            nofollow.skipped(f"{name}/{rel}", f"a path a restore refuses (longer than {MAX_REL} characters or a bad name)")
+            continue
+        fd = nofollow.open_node(f, dfd, f"{name}/{rel}", dirs=False)
+        if fd is None:
+            continue        # a link, a hard link or a swap: logged, nothing read through it
+        with bio.fdopen(fd, "rb") as src:
+            got = bio.fstat(src.fileno())
+            if (got.st_dev, got.st_ino) != (fst.st_dev, fst.st_ino):
+                nofollow.skipped(f"{name}/{rel}", "changed while it was being read")
+                continue
+            w.file(name, rel, src, fst.st_mtime, fst.st_mode, *_names(fst))
+    return keep
+
+
+def _walk_fd(w: _Writer, name: str, top: int) -> None:
+    """`_walk` below the root folder `top`, in os.walk's order, with an explicit stack (no recursion: any depth of
+    folders the service user makes is walked, X-01). Each folder is entered by name below its parent's descriptor
+    without following a link and must still be the folder that was listed. A parent's descriptor is closed as soon as
+    none of its folders is left to enter, so a chain of folders holds a few descriptors, not one per level."""
+    frames: list[list] = [[top, False, _walk_one(w, name, top, ""), 0]]   # [fd, close it, folders, next]
+    try:
+        while frames:
+            fr = frames[-1]
+            if fr[3] >= len(fr[2]):
+                frames.pop()
+                if fr[1]:
+                    bio.close(fr[0])
+                continue
+            d, dst, rel = fr[2][fr[3]]
+            fr[3] += 1
+            try:
+                sub = safe_fs.open_dir_at(fr[0], d, dst, f"{name}/{rel}")
+            except OSError as e:
+                nofollow.skipped(f"{name}/{rel}", f"not walked ({e.strerror or e})")
+                continue
+            if fr[3] >= len(fr[2]):         # nothing more to enter in the parent: let it go now
+                frames.pop()
+                if fr[1]:
+                    bio.close(fr[0])
+            frames.append([sub, True, [], 0])
+            frames[-1][2] = _walk_one(w, name, sub, rel)
+    finally:
+        for fr in frames:
+            if fr[1]:
+                bio.close(fr[0])
 
 
 def _walk(w: _Writer) -> None:
-    for name, base in roots():
+    if safe_fs.supported():
+        for name, base in roots():
+            try:
+                dfd = safe_fs.open_dir(base)
+            except OSError:         # missing, a link or not a folder: nothing to keep
+                continue
+            try:
+                st = bio.fstat(dfd)
+                w.folder(name, "", st.st_mode, *_names(st))
+                _walk_fd(w, name, dfd)
+            finally:
+                bio.close(dfd)
+        return
+    for name, base in roots():       # Windows (tests): by name, no link followed
+        for kind, rel, st in bio.plain_walk(base, lambda rel, name=name: _excluded(name, rel)):
+            if kind == "file":
+                with bio.plain_open_file(base / rel) as src:
+                    w.file(name, rel, src, st.st_mtime, st.st_mode, *_names(st))
+            else:
+                w.folder(name, rel, st.st_mode, *_names(st))
+
+
+SPOOLMAN_USER = "spoolman"
+
+
+_fds_on = bio.fds_on
+
+
+def _spoolman_pin(db: Path) -> bio.StatResult | None:
+    """Root's look at Spoolman's database before it reads it (F-101): its folder opened without following a link,
+    the file through that folder's descriptor, a regular file with one name owned by root or Spoolman's user
+    (BackupError otherwise: no backup is written from a planted link). What fstat saw, None when there is none."""
+    try:
+        dfd = safe_fs.open_dir(db.parent)
+    except FileNotFoundError:
+        return None
+    except OSError as e:
+        raise BackupError(f"the Spoolman database's folder cannot be opened safely ({e.strerror or e})") from None
+    try:
         try:
-            st = os.lstat(base)
+            fd = bio.open_read_at(dfd, db.name, db)
         except FileNotFoundError:
-            continue
-        if not os.path.isdir(base) or os.path.islink(base):
-            continue
-        w.folder(name, "", st.st_mode, *_names(st))
-        for dirpath, dirnames, filenames in os.walk(base, followlinks=False):
-            rel_dir = Path(dirpath).relative_to(base).as_posix()
-            rel_dir = "" if rel_dir == "." else rel_dir
-            keep = []
-            for d in sorted(dirnames):
-                rel = f"{rel_dir}/{d}" if rel_dir else d
-                full = Path(dirpath) / d
-                if os.path.islink(full) or _excluded(name, rel):
-                    continue
-                dst = os.lstat(full)
-                w.folder(name, rel, dst.st_mode, *_names(dst))
-                keep.append(d)
-            dirnames[:] = keep
-            for f in sorted(filenames):
-                rel = f"{rel_dir}/{f}" if rel_dir else f
-                full = Path(dirpath) / f
-                if _excluded(name, rel):
-                    continue
-                fst = os.lstat(full)
-                if not os.path.isfile(full) or os.path.islink(full):
-                    continue        # sockets, links: nothing to keep
-                fd = os.open(full, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
-                with os.fdopen(fd, "rb") as src:
-                    w.file(name, rel, src, fst.st_mtime, fst.st_mode, *_names(fst))
+            return None
+        except OSError as e:
+            raise BackupError(f"the Spoolman database cannot be opened safely ({e.strerror or e})") from None
+    finally:
+        bio.close(dfd)
+    try:
+        st = bio.fstat(fd)
+    finally:
+        bio.close(fd)
+    if st.st_uid not in safe_fs.owners(SPOOLMAN_USER):
+        raise BackupError(f"the Spoolman database is owned by another user (uid {st.st_uid})")
+    return st
+
+
+def _sqlite_pinned(db: Path, pinned: bio.StatResult | None):
+    """A read-only connection to `db`, checked to have opened the very file `pinned` (SQLite opens by name, so a name
+    swapped after the look is caught here: the file it holds open must be the one that was looked at)."""
+    before = _fds_on(pinned) if pinned is not None else None
+    src = bio.sqlite_ro(db)       # an online copy: Spoolman may be writing
+    try:
+        src.execute("SELECT count(*) FROM sqlite_master").fetchone()       # SQLite opens the file now
+        if before is not None and pinned is not None:
+            if not (_fds_on(pinned) or set()) - before:
+                raise BackupError("the Spoolman database changed while it was being opened; no backup was written")
+    except BaseException:
+        src.close()
+        raise
+    return src
 
 
 def _spoolman_copy(w: _Writer, scratch: Path) -> None:
     db = spoolman_db()
-    if not db.is_file():
-        return
-    st = os.stat(db)
+    if safe_fs.supported():
+        pinned = _spoolman_pin(db)
+        if pinned is None:
+            return
+        st = pinned
+    else:                       # Windows (tests): no descriptor walk there
+        st, pinned = bio.lstat(db), None
+        if st is None or not stat.S_ISREG(st.st_mode):
+            return
     copy = scratch / "spoolman.db"
-    src = sqlite3.connect(f"file:{db}?mode=ro", uri=True)       # an online copy: Spoolman may be writing
-    dst = sqlite3.connect(copy)
+    src = _sqlite_pinned(db, pinned)
+    dst = bio.sqlite_scratch(copy)
     try:
         with dst:
             src.backup(dst)
     finally:
         dst.close()
         src.close()
-    with open(copy, "rb") as fh:
-        w.spoolman(fh, st.st_mtime, st.st_mode, *_names(st))
+    with bio.open_scratch_read(copy) as fh:
+        w.spoolman(fh, st.st_mtime, st.st_mode, *_names(st), like=st)
+
+
+def _enterprise_dump(w: _Writer, scratch: Path) -> None:
+    """Write a snapshot-consistent Enterprise PostgreSQL dump into `w` when Enterprise is enabled (rev 5 §11.1)."""
+    if "enterprise" not in _modules_here():
+        return
+    dump_file = scratch / "spoolwarden.dump"
+    try:
+        manifest = bio.enterprise_dump(dump_file)
+    except Exception as e:  # noqa: BLE001 - fail closed: Enterprise backup must include its database dump
+        raise BackupError(f"Enterprise database dump failed ({type(e).__name__}: {e})") from None
+    with bio.open_scratch_read(dump_file) as fh:
+        w.enterprise_db(fh, manifest)
 
 
 def zip_name(prefix: str = PREFIX, now: float | None = None, *, encrypted: bool = False) -> str:
@@ -370,37 +637,40 @@ def zip_name(prefix: str = PREFIX, now: float | None = None, *, encrypted: bool 
 
 
 def create(dest: Path | None = None, *, prefix: str = PREFIX, now: float | None = None,
-           step: Callable[[str], None] | None = None, actor: str = "hub") -> Path:
+           step: Callable[[str], None] | None = None, actor: str = "hub", password: str | None = None) -> Path:
     """Write a backup zip (or `.zip.enc` when a backup password is set) into `dest` (default the backups folder);
     its path. Root, on an install. `step(sentence)` is told when each of the three steps of the backup job starts.
-    `InDemo` while the demo is on: nothing is written."""
+    `password`: encrypt with this one instead of the Hub's (the restore's own backup of what is here, when the Hub
+    has none). `InDemo` while the demo is on: nothing is written."""
     if demo.is_on():
         raise InDemo()
     step = step or (lambda _text: None)
     dest = Path(dest) if dest is not None else backups_dir()
-    dest.mkdir(mode=0o700, parents=True, exist_ok=True)
+    bio.make_dirs(dest, 0o700)
     if dest == backups_dir():
-        os.chmod(dest, 0o700)       # root only: a backup holds the setup code and the TLS key; the page gets one via the helper
-    pwd = read_password()
+        bio.chmod_folder(dest, 0o700)   # root only: a backup holds the setup code and the TLS key; the page gets one via the helper
+    pwd = password if password else read_password()
+    mods = _modules_here()
+    if "enterprise" in mods and pwd is None:
+        raise BackupError("a backup password is required while the Enterprise module is enabled")
     encrypted = pwd is not None
     name = zip_name(prefix, now, encrypted=encrypted)
     out, n = dest / name, 1
     suffix = f"-v{__version__}.zip.enc" if encrypted else f"-v{__version__}.zip"
-    while out.exists():
+    while bio.exists(out):
         n += 1
-        out = dest / name.replace(suffix, f"-{n}{suffix}")
+        out = dest / (name[:-len(suffix)] + f"-{n}{suffix}")
     part = out.with_name(out.name + ".part")
-    mods = _modules_here()
     try:
-        with tempfile.TemporaryDirectory(dir=dest, prefix=".backup-") as scratch:
-            scratch_dir = Path(scratch)
+        with bio.scratch_dir(dest, ".backup-") as scratch_dir:
             zip_target = scratch_dir / "plain.zip" if encrypted else part
-            fd = os.open(zip_target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+            fh = bio.create_excl(zip_target)
             try:
-                with os.fdopen(fd, "wb") as fh:
+                with fh:
                     w = _Writer(fh)
                     step("Copying the Spoolman database")
                     _spoolman_copy(w, scratch_dir)
+                    _enterprise_dump(w, scratch_dir)
                     step("Collecting the settings and pairings")
                     _walk(w)
                     step("Writing the zip")
@@ -408,36 +678,66 @@ def create(dest: Path | None = None, *, prefix: str = PREFIX, now: float | None 
                              units=_units(mods), source="made")
                 if encrypted:
                     assert pwd is not None
-                    backup_crypt.encrypt_file(zip_target, part, pwd)
-                os.replace(part, out)
+                    bio.encrypt_file(zip_target, part, pwd)
+                bio.replace(part, out)
             except BaseException:
-                part.unlink(missing_ok=True)
+                bio.unlink(part)
                 raise
     except Exception as e:
         _emit_event("backup.failed", actor, {"reason": str(e) or type(e).__name__, "nightly": "false"})
         raise
     _emit_event("backup.finished", actor, {
         "file": out.name,
-        "bytes": str(out.stat().st_size),
+        "bytes": str(bio.lstat(out).st_size),
         "encrypted": "true" if encrypted else "false",
         "nightly": "false",
     })
     return out
 
 
+def nightly_tar(dest: Path, scratch: Path) -> None:
+    """install/backup.sh: the nightly `<date>.tar.gz` written to `dest` (the empty file mktemp made in the root-only
+    backups folder), with `scratch` (root only) for the Spoolman copy and Enterprise database dump: the Spoolman
+    database as `spoolman.db`, the Enterprise dump (when Enterprise is enabled) as `enterprise/spoolwarden.dump`,
+    then every root folder through `_walk`, as the zip has them (_TarWriter); the real folders, as the nightly always
+    kept them, whether the demo is on or not."""
+    with bio.open_trunc(dest) as fh:
+        w = _TarWriter(fh, scratch)
+        _spoolman_copy(w, scratch)
+        _enterprise_dump(w, scratch)
+        _walk(w)
+        w.finish()
+        bio.write_all(fh, b"")
+
+
 def from_daily(tar_path: Path, out) -> None:
     """A daily `<date>.tar.gz` (install/backup.sh) as the same zip, written to the file object `out`, for a download.
-    The tar names no kit version: the version that runs here made it, at most `keep_days` ago."""
+    The tar names no kit version: the version that runs here made it, at most `keep_days` ago. Reads modules from
+    `config.xml` (preferred) or `config.json` (B-07)."""
     w = _Writer(out)
     names = dict(roots())
-    mods: list[str] = []
-    with tarfile.open(tar_path, "r:gz") as tf:
+    xml_mods: list[str] | None = None
+    json_mods: list[str] | None = None
+    dump_sha: str | None = None
+    dump_size = 0
+    dump_el = None
+    with bio.open_tar(tar_path) as tf:
         for m in tf:
             name = m.name[2:] if m.name.startswith("./") else m.name
             if name in ("", "."):
                 continue
             if name == "spoolman.db" and m.isfile():
                 w.spoolman(tf.extractfile(m), m.mtime, m.mode, m.uname, m.gname)
+                continue
+            if name == "enterprise/spoolwarden.dump" and m.isfile():
+                dump_sha, dump_size = w.stream("enterprise/spoolwarden.dump", tf.extractfile(m), m.mtime, 0o600)
+                continue
+            if name == "enterprise/spoolwarden.dump.manifest.xml" and m.isfile():
+                raw_meta = tf.extractfile(m).read(MAX_MANIFEST)
+                try:
+                    dump_el = bio.parse_xml(raw_meta)
+                except Exception:  # noqa: BLE001
+                    dump_el = None
                 continue
             root = next((r for r in names if name == r or name.startswith(r + "/")), None)
             if root is None or not (m.isfile() or m.isdir()):
@@ -449,16 +749,30 @@ def from_daily(tar_path: Path, out) -> None:
                 w.folder(root, rel, m.mode, m.uname, m.gname)
                 continue
             data = tf.extractfile(m)
-            if root == "etc/filament-kit" and rel == "config.json":
+            if root == "etc/filament-kit" and rel == "config.xml":
+                raw = data.read(16 * 2**20)
+                try:
+                    xml_mods = sorted(modules.enabled(bio.parse_statexml(raw, "config")))
+                except (ValueError, UnicodeDecodeError, AttributeError, TypeError):
+                    xml_mods = None
+                data = bio.BytesIO(raw)
+            elif root == "etc/filament-kit" and rel == "config.json":
                 raw = data.read(16 * 2**20)
                 try:
                     import json
-                    mods = sorted(modules.enabled(json.loads(raw.decode("utf-8"))))
+                    json_mods = sorted(modules.enabled(json.loads(raw.decode("utf-8"))))
                 except (ValueError, UnicodeDecodeError, AttributeError, TypeError):
-                    mods = []
-                data = io.BytesIO(raw)
+                    json_mods = []
+                data = bio.BytesIO(raw)
             w.file(root, rel, data, m.mtime, m.mode, m.uname, m.gname)
-    w.finish(kit=__version__, created=os.stat(tar_path).st_mtime, mods=mods, units={}, source=f"daily {tar_path.name}")
+    if dump_sha is not None:
+        if dump_el is None:
+            dump_el = bio.Element("enterprise-db", version="1")
+        dump_el.set("sha256", dump_sha)
+        dump_el.set("size", str(dump_size))
+        w.root.append(dump_el)
+    mods = xml_mods if xml_mods is not None else (json_mods or [])
+    w.finish(kit=__version__, created=bio.lstat(tar_path).st_mtime, mods=mods, units={}, source=f"daily {tar_path.name}")
 
 
 # ---------------------------------------------------------------- listing
@@ -477,7 +791,7 @@ def _scratch_parent() -> Path | None:
     """Where the decrypted copies of a backup go: the backups folder (root only, on the disk the backups are on), not
     the system temporary folder, which may be memory. None (the system's) when the folder does not exist."""
     folder = backups_dir()
-    return folder if folder.is_dir() else None
+    return folder if bio.is_dir(folder) else None
 
 
 def open_for_download(name: str, password: str | None = None) -> tuple[int, str]:
@@ -491,60 +805,51 @@ def open_for_download(name: str, password: str | None = None) -> tuple[int, str]
         raise BackupError("no such backup")
     path = backups_dir() / found.name
     if found.kind != "daily":
-        return os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)), found.download
-    tmp = tempfile.TemporaryFile(dir=_scratch_parent())
+        return bio.open_read(path), found.download
+    tmp = bio.temp_file(_scratch_parent())
     try:
         if found.encrypted:
             tries = [p for p in (password, read_password()) if p]
             if not tries:
                 raise BackupError(backup_crypt.WRONG_MESSAGE)
-            with tempfile.TemporaryDirectory(dir=_scratch_parent(), prefix=".daily-dl-") as scratch:
-                tar_plain = Path(scratch) / "daily.tar.gz"
-                zip_plain = Path(scratch) / "daily.zip"
+            with bio.scratch_dir(_scratch_parent(), ".daily-dl-") as scratch:
+                tar_plain = scratch / "daily.tar.gz"
+                zip_plain = scratch / "daily.zip"
                 pwd, wrong = None, None
                 for cand in tries:
                     try:
-                        backup_crypt.decrypt_file(path, tar_plain, cand)
+                        bio.decrypt_file(path, tar_plain, cand)
                         pwd = cand
                         break
                     except backup_crypt.WrongPasswordOrDamaged as e:
                         wrong = e
                 if pwd is None:
                     raise BackupError(str(wrong)) from None
-                with open(zip_plain, "wb") as zfh:
+                with bio.create_excl(zip_plain) as zfh:
                     from_daily(tar_plain, zfh)
-                with open(zip_plain, "rb") as in_fh:
+                with bio.open_scratch_read(zip_plain) as in_fh:
                     backup_crypt.encrypt_stream(in_fh, tmp, pwd)
         else:
             from_daily(path, tmp)
         tmp.flush()
-        fd = os.dup(tmp.fileno())
+        fd = bio.dup_rewound(tmp.fileno())
     finally:
         tmp.close()
-    os.lseek(fd, 0, os.SEEK_SET)
     return fd, found.download
 
 
 def listing(folder: Path | None = None) -> list[Entry]:
     folder = folder or backups_dir()
     out = []
-    try:
-        names = os.listdir(folder)
-    except OSError:
-        return []
-    for n in names:
-        p = folder / n
-        if not p.is_file() or p.is_symlink():
-            continue
+    for n, st in bio.list_regular(folder):
         encrypted = n.endswith(".enc")
         if NAME.fullmatch(n):
             kind, download = ("pre-restore" if n.startswith(PRE_RESTORE) else "made"), n
         elif DAILY.fullmatch(n):
             kind = "daily"
-            download = zip_name(now=p.stat().st_mtime, encrypted=encrypted)
+            download = zip_name(now=st.st_mtime, encrypted=encrypted)
         else:
             continue
-        st = p.stat()
         out.append(Entry(n, download, st.st_size, st.st_mtime, kind, encrypted=encrypted))
     return sorted(out, key=lambda e: e.at, reverse=True)
 
@@ -574,20 +879,35 @@ class Manifest:
     units: dict[str, str]
     items: list[Item] = field(default_factory=list)
     spoolman: Item | None = None
+    enterprise_db: Item | None = None
+    enterprise_db_xml: bytes = b""
+    left_out: list[str] = field(default_factory=list)      # EXCLUDE names the zip holds: never restored (F-099)
+    host_etc_files: list[str] = field(default_factory=list)  # host-bound etc/filament-kit paths in the archive
 
     @property
     def files(self) -> list[Item]:
         return [i for i in self.items if i.kind == "file"]
 
+    def etc_files(self) -> list[str]:
+        """Every file the restore writes under /etc/filament-kit, by name (the pin lists them)."""
+        return sorted(i.path for i in self.files if i.root == "etc/filament-kit")
+
+    def host_files(self) -> list[str]:
+        """Every host-bound file under /etc/filament-kit in the archive that `--with-host-files` would write."""
+        return sorted(self.host_etc_files)
+
     def summary(self) -> dict:
         return {"kit": self.kit, "host": self.host, "created": self.created, "modules": self.modules,
                 "files": len(self.files), "spoolman": self.spoolman is not None,
-                "size": sum(i.size for i in self.files) + (self.spoolman.size if self.spoolman else 0)}
+                "enterprise_db": self.enterprise_db is not None,
+                "size": (sum(i.size for i in self.files)
+                         + (self.spoolman.size if self.spoolman else 0)
+                         + (self.enterprise_db.size if self.enterprise_db else 0))}
 
 
 def _bad_rel(rel: str) -> bool:
     parts = rel.split("/")
-    return (not rel or rel.startswith("/") or "\\" in rel or "\0" in rel or len(rel) > 1024
+    return (not rel or rel.startswith("/") or "\\" in rel or "\0" in rel or len(rel) > MAX_REL
             or any(p in ("", ".", "..") for p in parts))
 
 
@@ -605,12 +925,34 @@ def _who(text: str | None) -> str:
     return text
 
 
-def verify(path: Path) -> Manifest:
-    """Read and check a backup zip: its manifest, that it lists exactly what the zip holds, and every hash."""
+def _size(text: str | None) -> int:
+    try:
+        return int(text or "-1")
+    except (ValueError, OverflowError):
+        return -1
+
+
+DAMAGED = bio.DAMAGED     # what a damaged or crafted zip may raise: each one is a BackupError (F-112)
+
+
+def verify(path: Path, *, with_host_files: bool = False) -> Manifest:
+    """Read and check a backup zip: its manifest, that it lists exactly what the zip holds, and every hash. Anything
+    damaged is a BackupError. The EXCLUDE names (written by an older kit, or crafted) are left out of the manifest's
+    items, so no restore puts one back (F-099); so are this Hub's host-bound files (_host_bound) unless
+    `with_host_files`."""
+    try:
+        return _verify(path, with_host_files=with_host_files)
+    except BackupError:
+        raise
+    except DAMAGED as e:
+        raise BackupError(f"the backup is damaged ({type(e).__name__})") from None
+
+
+def _verify(path: Path, *, with_host_files: bool = False) -> Manifest:
     names = {r for r, _ in roots()}
     try:
-        zf = zipfile.ZipFile(path)
-    except (zipfile.BadZipFile, OSError) as e:
+        zf = bio.open_zip(path)
+    except (bio.BadZip, OSError) as e:
         raise BackupError(f"not a zip file ({type(e).__name__})") from None
     with zf:
         try:
@@ -620,7 +962,7 @@ def verify(path: Path) -> Manifest:
         if info.file_size > MAX_MANIFEST:
             raise BackupError("the manifest is too large")
         try:
-            root = SafeET.fromstring(zf.read(info))
+            root = bio.parse_xml(zf.read(info))
         except Exception:  # noqa: BLE001 - defusedxml raises its own and the parser's errors
             raise BackupError("the manifest cannot be read") from None
         if root.tag not in ("filament-kit-backup", "spoolwarden-backup") or root.get("format") != FORMAT:
@@ -636,6 +978,7 @@ def verify(path: Path) -> Manifest:
                                      if e.get("name") in modules.MODULES}),
                      units={e.get("name"): (e.get("enabled") or "")[:40] for e in root.iterfind("units/unit")
                             if re.fullmatch(r"[A-Za-z0-9@._-]{1,100}", e.get("name") or "")})
+        base_too = _base_host_files_kept(m.modules)
         expected = {"manifest.xml"}
         seen_paths = set()
         for e in root.iterfind("files/*"):
@@ -648,44 +991,66 @@ def verify(path: Path) -> Manifest:
             key = (e.get("root"), rel)
             if key in seen_paths:
                 raise BackupError("the manifest names one path twice")
-            seen_paths.add(key)
+            seen_paths |= {key}
             item = Item(e.get("root"), rel, kind, _mode(e.get("mode"), kind), _who(e.get("owner")), _who(e.get("group")))
             if kind == "file":
                 item.sha256 = e.get("sha256") or ""
-                try:
-                    item.size = int(e.get("size") or "-1")
-                except ValueError:
-                    item.size = -1
+                item.size = _size(e.get("size"))
                 if not re.fullmatch(r"[0-9a-f]{64}", item.sha256) or item.size < 0:
                     raise BackupError("the manifest has a bad hash or size")
-                expected.add(f"files/{item.root}/{rel}")
+                expected |= {f"files/{item.root}/{rel}"}
+            if rel and _excluded(item.root, rel):
+                m.left_out.append(f"{item.root}/{rel}")         # in the zip, never restored
+                continue
+            if rel and _host_bound(item.root, rel, base_too):
+                if item.kind == "file":
+                    m.host_etc_files.append(rel)
+                if not with_host_files:
+                    m.left_out.append(f"{item.root}/{rel}")     # kept from this Hub unless --with-host-files
+                    continue
             m.items.append(item)
         sp = root.find("spoolman")
         if sp is not None:
             m.spoolman = Item("", "spoolman.db", "file", _mode(sp.get("mode"), "file"), _who(sp.get("owner")),
-                              _who(sp.get("group")), sp.get("sha256") or "", int(sp.get("size") or "-1"))
+                              _who(sp.get("group")), sp.get("sha256") or "", _size(sp.get("size")))
             if not re.fullmatch(r"[0-9a-f]{64}", m.spoolman.sha256) or m.spoolman.size < 0:
                 raise BackupError("the manifest has a bad hash or size")
-            expected.add("spoolman/spoolman.db")
+            expected |= {"spoolman/spoolman.db"}
+        edb = root.find("enterprise-db")
+        if edb is not None:
+            m.enterprise_db = Item("", "enterprise/spoolwarden.dump", "file", 0o600, "root", "root",
+                                   edb.get("sha256") or "", _size(edb.get("size")))
+            if not re.fullmatch(r"[0-9a-f]{64}", m.enterprise_db.sha256) or m.enterprise_db.size < 0:
+                raise BackupError("the manifest has a bad Enterprise database hash or size")
+            m.enterprise_db_xml = bio.tostring(edb, encoding="utf-8", xml_declaration=True) + b"\n"
+            expected |= {"enterprise/spoolwarden.dump"}
         held = {i.filename for i in zf.infolist()}
         if held != expected:
             raise BackupError("the zip and its manifest do not match: "
                               + ("files not listed are in it" if held - expected else "listed files are missing"))
-        total = sum(i.size for i in m.files) + (m.spoolman.size if m.spoolman else 0)
+        total = (sum(i.size for i in m.files)
+                 + (m.spoolman.size if m.spoolman else 0)
+                 + (m.enterprise_db.size if m.enterprise_db else 0))
         if total > MAX_TOTAL:
             raise BackupError("the backup is larger than Spoolwarden restores")
-        for it in m.files + ([m.spoolman] if m.spoolman else []):
-            name = "spoolman/spoolman.db" if it is m.spoolman else f"files/{it.root}/{it.path}"
+        extra_items = ([m.spoolman] if m.spoolman else []) + ([m.enterprise_db] if m.enterprise_db else [])
+        for it in m.files + extra_items:
+            if it is m.spoolman:
+                name = "spoolman/spoolman.db"
+            elif it is m.enterprise_db:
+                name = "enterprise/spoolwarden.dump"
+            else:
+                name = f"files/{it.root}/{it.path}"
             h, n = hashlib.sha256(), 0
             try:
-                with zf.open(name) as src:
+                with bio.member(zf, name) as src:
                     while chunk := src.read(CHUNK):
                         n += len(chunk)
                         if n > it.size:
                             break
                         h.update(chunk)
-            except (zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError):
-                n = -1                      # damaged compressed data: the same answer as a changed file
+            except DAMAGED:
+                n = -1                      # damaged or encrypted member data: the same answer as a changed file
             if n != it.size or h.hexdigest() != it.sha256:
                 raise BackupError(f"a file in the backup is damaged or changed ({it.root or 'spoolman'}/{it.path})")
     return m
@@ -702,13 +1067,15 @@ def refusal(m: Manifest) -> str | None:
 # ---------------------------------------------------------------- restoring
 
 def _has_data() -> bool:
-    return (config.paths().etc / "config.json").exists()
+    etc = config.paths().etc
+    return bio.exists(etc / "config.xml") or bio.exists(etc / "config.json")
 
 
 # Who owns a restored file is never read from the zip (audit v0.5.0, finding 1: a zip written by a compromised service
-# user could give it the setup code). Under /etc the kit's own files keep the modes the kit gives them; every other
-# file there is root's alone, 600 (folders 700), and `modules apply` afterwards sets what a module needs. The state
-# folders belong to their service user, as on any install; their modes come from the zip, never above 666/777.
+# user could give it the setup code). Under /etc the kit's own files keep the modes the kit gives them (the Enterprise
+# folders' files those perms.TABLE gives them, B-05); every other file there is root's alone, 600 (folders 700), and
+# `modules apply` afterwards sets what a module needs.
+# The state folders belong to their service user, as on any install; their modes come from the zip, never above 666/777.
 SERVICE_READS = {"config.json": 0o640, "config.xml": 0o640, "anthropic_key": 0o640, "web_passphrase": 0o640,
                  "github_token": 0o640,
                  "key.pem": 0o640,                              # root:filament-kit, as the kit writes them
@@ -719,63 +1086,117 @@ STATE_OWNER = {"var/lib/filament-kit": "filament-kit", "var/lib/filament-kit-web
 
 
 def _policy(it: Item, folder: tuple[int, int, int] | None = None) -> tuple[str, str, int]:
-    """(owner, group, mode) a restored item gets here. `folder`: (uid, gid, mode) of the root folder the install in
-    place has, kept for the root folder itself."""
+    """(owner, group, mode) a restored item gets here. Below the Enterprise folders perms.TABLE is consulted first so
+    `_own()` never relaxes `acme_csr_key.pem` or `*.lock` from 0600 to 0640 or narrows `mtls_ca.pem` from 0644 (B-05);
+    every other item keeps the base install's rules below (cert.pem stays root:root).
+    `folder`: (uid, gid, mode) of the root folder the install in place has, kept for the root folder itself."""
     if it.kind == "root" and folder is not None:
         return str(folder[0]), str(folder[1]), folder[2] & 0o2755
+    if it.kind != "root" and (it.path == "enterprise" or it.path.startswith("enterprise/")):
+        table_perm = bio.perms_lookup(it.root, it.path)
+        if table_perm is not None:
+            return table_perm
     if it.root in STATE_OWNER:
         user = STATE_OWNER[it.root]
         return user, user, it.mode & (0o777 if it.kind != "file" else 0o666)
     if it.kind == "root":
         return "root", "root", 0o755
     if it.kind == "dir":
+        if it.root == "etc/filament-kit" and (it.path == "enterprise" or it.path.startswith("enterprise/")):
+            if (it.path in ("enterprise/db", "enterprise/audit-spool")
+                    or it.path.startswith("enterprise/db/")):
+                return "root", "root", 0o700
+            return "root", "filament-kit", 0o750
         return "root", "root", 0o700
-    if it.root == "etc/filament-kit" and "/" not in it.path:
-        if it.path in SERVICE_READS:
-            return "root", "filament-kit", SERVICE_READS[it.path]
-        if it.path in WORLD_READS:
-            return "root", "root", WORLD_READS[it.path]
+    if it.root == "etc/filament-kit":
+        if it.path.startswith("enterprise/"):
+            if (it.path in ("enterprise/csr_key.pem", "enterprise/acme_csr_key.pem")
+                    or it.path.endswith(".lock")
+                    or it.path.startswith("enterprise/db/")
+                    or it.path.startswith("enterprise/audit-spool/")):
+                return "root", "root", 0o600
+            if it.path == "enterprise/mtls_ca.pem":
+                return "root", "filament-kit", 0o644
+            return "root", "filament-kit", 0o640
+        if "/" not in it.path:
+            if it.path in SERVICE_READS:
+                return "root", "filament-kit", SERVICE_READS[it.path]
+            if it.path in WORLD_READS:
+                return "root", "root", WORLD_READS[it.path]
     return "root", "root", 0o600
 
 
-def _own(path: Path, it: Item, folder: tuple[int, int, int] | None = None) -> bool:
-    """The policy's mode, and its owners when they exist here; False when one does not exist yet."""
-    owner, group, mode = _policy(it, folder)
-    os.chmod(path, mode)
-    if not _is_root():
-        return True
-    if owner.isdigit() and group.isdigit():
-        ids = (int(owner), int(group))
-    else:
-        ids = _ids(owner, group) or (_ids(owner, owner) if group != owner else None)
-    if ids is None:
-        return False
-    os.chown(path, *ids, follow_symlinks=False)
-    return True
+class _PathKey(NamedTuple):
+    """What a restored item's owner and mode depend on: the item as the manifest names it and the install's own root
+    folder (_policy). The key of perms.apply(path_key, fd), the owner and mode table of the root file writers, is the
+    path; until that table is merged, _perms_apply below takes this one."""
+    item: Item
+    folder: tuple[int, int, int] | None = None
 
 
-def _spoolman_own(path: Path, it: Item) -> None:
-    """The Spoolman database: owned like the folder it sits in (Spoolman's), never more open than 664."""
-    os.chmod(path, it.mode & 0o664)
+def _decide(key: _PathKey) -> tuple[int, tuple[int, int] | None, bool]:
+    """(mode, (uid, gid) or None, an owner is missing here) for `key`: _policy's choice, never setuid or sticky (only a
+    root folder keeps the setgid bit the install in place has); owners only when root."""
+    it = key.item
+    owner, group, mode = _policy(it, key.folder)
+    mode &= 0o2777 if it.kind == "root" else 0o777
+    ids = None
+    missing = False
     if _is_root():
-        st = os.stat(path.parent)
-        os.chown(path, st.st_uid, st.st_gid, follow_symlinks=False)
+        if owner.isdigit() and group.isdigit():
+            ids = (int(owner), int(group))
+        else:
+            ids = _ids(owner, group) or (_ids(owner, owner) if group != owner else None)
+        missing = ids is None
+    return mode, ids, missing
 
 
-def _extract(zf: zipfile.ZipFile, items: list[Item], target: Path, folder=None) -> None:
+def _perms_apply(path_key: _PathKey, fd: int) -> bool:
+    """The restore's mode and owners for `path_key`, set through the descriptor `fd` (the signature of perms.apply);
+    False when an owner does not exist here yet."""
+    mode, ids, missing = _decide(path_key)
+    bio.fchmod(fd, mode)
+    if ids is not None:
+        bio.fchown(fd, *ids)
+    return not missing
+
+
+def _own(base: Path, it: Item, folder: tuple[int, int, int] | None = None) -> bool:
+    """The policy's mode, and its owners when they exist here, for `it` in the root folder `base`; False when one does
+    not exist yet. Never through a link: the folders on the way are opened one part at a time without following one,
+    the item through its own descriptor, a hard-linked file is refused (safe_fs.Refused), so a name the restarted
+    service swapped for a link to a file of root's never has that file's mode or owner changed (F-003); the mode and
+    owners are set through that descriptor (_perms_apply)."""
+    key = _PathKey(it, folder)
+    path = base / it.path if it.path else base
+    if not safe_fs.supported():
+        mode, ids, missing = _decide(key)
+        bio.plain_chmod_chown(path, mode, ids)
+        return not missing
+    fd = safe_fs.open_node(path, base=base, allowed=safe_fs.owners(STATE_OWNER.get(it.root)))
+    try:
+        return _perms_apply(key, fd)
+    finally:
+        bio.close(fd)
+
+
+def _put_spoolman_db(zf, db_target: Path, it: Item) -> Path | None:
+    """The backup's Spoolman database in place of `db_target`, by descriptor (backup_io.put_spoolman_db, F-017); the
+    earlier one's new name (None when there was none)."""
+    return bio.put_spoolman_db(zf, db_target, it.mode & 0o664, new_suffix=NEW, old_suffix=OLD,
+                               token=secrets.token_hex(8))
+
+
+def _extract(zf, items: list[Item], target: Path, folder=None) -> None:
     """Every item of one root into the empty folder `target`; `folder`: the install's own root folder (_policy)."""
     for it in sorted((i for i in items if i.kind != "file"), key=lambda i: i.path.count("/") if i.path else -1):
-        d = target / it.path if it.path else target
-        d.mkdir(parents=True, exist_ok=True)
+        bio.make_dirs(target / it.path if it.path else target)
     for it in (i for i in items if i.kind == "file"):
         dst = target / it.path
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0),
-                     0o600)
-        with os.fdopen(fd, "wb") as out, zf.open(f"files/{it.root}/{it.path}") as src:
-            shutil.copyfileobj(src, out, CHUNK)
+        bio.make_dirs(dst.parent)
+        bio.extract_member(zf, f"files/{it.root}/{it.path}", dst)
     for it in sorted(items, key=lambda i: -i.path.count("/") if i.path else 1):     # folders last, deepest first
-        _own(target / it.path if it.path else target, it, folder)
+        _own(target, it, folder)
 
 
 def _stop_kit(run: Callable[[list[str]], int]) -> None:
@@ -813,16 +1234,196 @@ def _carry_event_ids(last: int) -> None:
 def _password_bytes() -> bytes | None:
     """The password file as it is now (None when there is none)."""
     try:
-        data = password_path().read_bytes()
+        data = bio.read_bytes(password_path(), 64 * 1024)
     except OSError:
         return None
     return data if data.strip() else None
 
 
+MASTER_KEY = "enterprise/master.key"     # in etc/filament-kit: the enterprise secrets' key (secrets_store)
+
+
+def _master_key_path() -> Path:
+    return config.paths().etc / MASTER_KEY
+
+
+def _master_key_bytes() -> bytes | None:
+    """The enterprise master key file as it is now (None when there is none or it cannot be read)."""
+    try:
+        data = bio.read_nofollow(_master_key_path())
+    except OSError as e:
+        log.warning("restore: the enterprise master key could not be read (%s)", e)
+        return None
+    return data if data.strip() else None
+
+
+KEY_MODE = "enterprise/key_mode"       # in etc/filament-kit: the I13 switch (secrets_store._key_mode_path)
+
+
+def _key_mode_bytes() -> bytes | None:
+    """The key-mode switch as it is now (None when it was never set)."""
+    try:
+        data = bio.read_nofollow(config.paths().etc / KEY_MODE, max_bytes=64)
+    except OSError as e:
+        log.warning("restore: the enterprise key mode could not be read (%s)", e)
+        return None
+    return data or None
+
+
+def _carry_key_mode(kept: bytes | None) -> None:
+    """The folder swap took this Hub's key-mode switch with the old etc/ (a backup never holds one): put the same
+    bytes back, so the apply after the restore keeps the key where it is (never a credential turned into the key
+    file by a restore, I13)."""
+    if kept is None:
+        return
+    try:
+        bio.write_atomic(config.paths().etc / KEY_MODE, kept, 0o600)
+    except OSError as e:
+        log.error("restore: could not put the enterprise key mode back (%s)", e)
+
+
+def _root_mfa_bytes() -> dict[str, bytes]:
+    """This Hub's root MFA key and seed store as they are now (the files that are there)."""
+    out = {}
+    for name in ROOT_MFA_FILES:
+        try:
+            data = bio.read_nofollow(config.paths().etc / ROOT_MFA / name)
+        except OSError as e:
+            log.warning("restore: the root MFA %s could not be read (%s)", name, e)
+            continue
+        if data:
+            out[name] = data
+    return out
+
+
+def _carry_root_mfa(kept: dict[str, bytes]) -> None:
+    """The folder swap took this Hub's root MFA files with the old etc/ (a backup never holds them): put the same bytes
+    back, root only (folder 700, files 600)."""
+    if not kept:
+        return
+    folder = config.paths().etc / ROOT_MFA
+    try:
+        bio.make_dirs(folder, 0o700)
+        for name, data in kept.items():
+            bio.write_atomic(folder / name, data, 0o600)
+        bio.chmod_folder(folder, 0o700)
+    except OSError as e:
+        log.error("restore: could not put the root MFA files back (%s)", e)
+
+
+def _carry_master_key(m: Manifest, kept: bytes | None) -> None:
+    """A backup without the master key (a plain zip or nightly leaves it out) keeps this Hub's: the folder swap took it
+    away with the old etc/, and without it every enterprise secret and TOTP seed is unreadable (F-041). A backup that
+    holds one brings its own."""
+    if kept is None or any(i.root == "etc/filament-kit" and i.path == MASTER_KEY for i in m.files):
+        return
+    try:
+        bio.write_atomic(_master_key_path(), kept, 0o640)      # root:filament-kit 640, as the restore gives it
+    except OSError as e:
+        log.warning("restore: could not put the enterprise master key back (%s)", e)
+
+
+ENTERPRISE_DB_DIR = "enterprise/db"
+
+
+def _enterprise_db_files() -> dict[str, bytes]:
+    """This Hub's per-unit Enterprise database credentials (never in a backup; kept across same-host restore)."""
+    try:
+        return bio.list_dir_files(config.paths().etc / ENTERPRISE_DB_DIR)
+    except OSError as e:
+        log.warning("restore: Enterprise database credentials could not be read (%s)", e)
+        return {}
+
+
+def _carry_enterprise_db(kept: dict[str, bytes]) -> None:
+    """Put this Hub's per-unit Enterprise database credentials back after the etc/ folder swap (root 0700/0600)."""
+    if not kept:
+        return
+    try:
+        bio.restore_dir_files(config.paths().etc / ENTERPRISE_DB_DIR, kept, dir_mode=0o700, file_mode=0o600)
+    except OSError as e:
+        log.error("restore: could not put the Enterprise database credentials back (%s)", e)
+
+
+class _HostFiles(NamedTuple):
+    files: dict[tuple[str, str], bytes]               # (root, path) -> this Hub's bytes
+    spools: dict[tuple[str, str], dict[str, bytes]]   # (root, spool folder) -> its files
+
+
+def _host_files_bytes(base_too: bool) -> _HostFiles:
+    """This Hub's host-bound files and audit spools as they are now, read after the services stopped. A file or spool
+    that is there but cannot be read raises OSError: the restore stops before it swaps anything (fail closed)."""
+    here = dict(roots())
+    etc = here["etc/filament-kit"]
+    names = list(HOST_FILES) + (list(BASE_HOST_FILES) if base_too else [])
+    names += [f"enterprise/{n}" for n, _st in bio.list_regular(etc / "enterprise")
+              if HOST_FILES_GLOB.fullmatch(f"enterprise/{n}")]
+    files: dict[tuple[str, str], bytes] = {}
+    for rel in names:
+        path = etc / rel
+        if bio.lstat(path) is None:
+            continue
+        files[("etc/filament-kit", rel)] = bio.read_nofollow(path, max_bytes=16 * 2**20)
+    spools = {(root, rel): bio.read_dir_files(here[root] / rel) for root, rel in HOST_SPOOLS if root in here}
+    return _HostFiles(files, spools)
+
+
+def _carry_host_files(m: Manifest, kept: _HostFiles) -> bool:
+    """Put this Hub's host-bound files and audit spools back after the folder swap. A file the backup brought (only
+    with `with_host_files`) stays the backup's; a spool keeps every file of this Hub's, beside any the restored folder
+    has. False when one could not be put back (the earlier folders are kept then); an active break-glass that could not
+    be put back is a security event, never silent."""
+    here = dict(roots())
+    restored = {(i.root, i.path) for i in m.files}
+    ok = True
+    for (root, rel), data in sorted(kept.files.items()):
+        if (root, rel) in restored:
+            continue
+        try:
+            bio.write_atomic(here[root] / rel, data, 0o600)
+        except OSError as e:
+            ok = False
+            log.error("restore: could not put this Hub's %s back (%s)", rel, e)
+            if rel == BREAK_GLASS:
+                bio.break_glass_dropped(type(e).__name__)
+    for (root, rel), files in sorted(kept.spools.items()):
+        try:
+            bio.carry_dir_files(here[root] / rel, files)
+        except OSError as e:
+            ok = False
+            log.error("restore: could not put the audit spool %s/%s back (%s)", root, rel, e)
+    return ok
+
+
+def _revoke_sessions() -> None:
+    """Ensure no enterprise session or seal survives a restore (F-002, F-040): legacy XML files are removed, and on a
+    Hub with an Enterprise database every PostgreSQL session and seal is ended. A dump excludes them (`backup=
+    'schema-only'`), but a backup without a dump leaves the live database untouched, and every restore signs everyone
+    out (storage design 11.1). Before the services start."""
+    bio.remove_legacy_enterprise_sessions()
+    if "enterprise" not in _modules_here():
+        return                      # module off: nothing in the base install opens the store, data or not
+    from .enterprise.store import conninfo
+    if not bio.is_file(conninfo.database_xml_path()):
+        return
+    from .enterprise import sessions
+    try:                            # every root seal goes, whatever the sessions look like (F-002)
+        sessions.clear_seals(all_seals=True)
+    except Exception as e:  # noqa: BLE001 - logged; the sessions below are revoked all the same
+        log.error("restore: the enterprise session seals could not be cleared (%s)", e)
+    try:
+        sessions.revoke_all_sessions()
+    except Exception as e:  # noqa: BLE001 - logged; the restore goes on
+        log.error("restore: the enterprise sessions could not be revoked (%s)", e)
+
+
+_copy_in = bio.copy_in
+
+
 def _prompt_password(ask: Callable[[str], str]) -> str:
     if ask is input:
         try:
-            return getpass.getpass("Password of this backup: ")
+            return bio.ask_hidden("Password of this backup: ")
         except (EOFError, OSError, RuntimeError):
             return ""
     try:
@@ -839,23 +1440,19 @@ def _open_encrypted_for_restore(
     password_file: Path | None = None,
     yes: bool = False,
     ask: Callable[[str], str] = input,
+    job_password: str | None = None,
 ) -> tuple[Path, str]:
     """Decrypt `enc_path` into `dec_dir / 'backup.zip'` and return `(decrypted_path, opening_password)`.
+    `job_password`: the one the page's unlock left for the root job (_take_job_password).
     Raises `backup_crypt.WrongPasswordOrDamaged` if no password opens it."""
     candidates: list[str] = []
     if password is not None:
         candidates.append(password)
-    sidecar = enc_path.with_name(enc_path.name + ".password")
-    if sidecar.is_file():
-        try:
-            candidates.append(sidecar.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError):
-            pass
-        finally:
-            sidecar.unlink(missing_ok=True)
+    if job_password:
+        candidates.append(job_password)
     if password_file is not None:
         try:
-            candidates.append(Path(password_file).read_text(encoding="utf-8").rstrip("\r\n"))
+            candidates.append(bio.read_named_file(Path(password_file)).decode("utf-8").rstrip("\r\n"))
         except (OSError, UnicodeDecodeError):
             raise backup_crypt.WrongPasswordOrDamaged() from None
     stored = read_password()
@@ -867,7 +1464,7 @@ def _open_encrypted_for_restore(
         if not cand:
             continue
         try:
-            backup_crypt.decrypt_file(enc_path, dec_zip, cand)
+            bio.decrypt_file(enc_path, dec_zip, cand)
             return dec_zip, cand
         except backup_crypt.WrongPasswordOrDamaged:
             continue
@@ -875,19 +1472,40 @@ def _open_encrypted_for_restore(
     if not yes and password is None and password_file is None:
         entered = _prompt_password(ask)
         if entered:
-            backup_crypt.decrypt_file(enc_path, dec_zip, entered)
+            bio.decrypt_file(enc_path, dec_zip, entered)
             return dec_zip, entered
 
     raise backup_crypt.WrongPasswordOrDamaged()
+
+
+JOB_UPLOAD = re.compile(r"\.restore-\d+\.zip")     # take_upload's name for the job's copy of the page's upload
+
+
+def _take_job_password(zip_path: Path) -> str | None:
+    """The password take_upload left beside the job's own copy of the upload (`.restore-<time>.zip.password`, in the
+    root-only backups folder), read and removed through that folder's descriptor. Only that one: a restore of a file
+    the administrator names elsewhere never reads or removes a file beside it."""
+    folder = backups_dir()
+    if not JOB_UPLOAD.fullmatch(zip_path.name) or not bio.same_folder(zip_path.parent, folder):
+        return None
+    data = bio.take_note(folder, zip_path.name + ".password", 4 * MAX_PASSWORD_LEN + 16)
+    if data is None:
+        return None
+    try:
+        return data.decode("utf-8") or None
+    except UnicodeDecodeError:
+        return None
 
 
 def restore(zip_path: Path, *, yes: bool = False, ask: Callable[[str], str] = input,
             run: Callable[[list[str]], int] | None = None, out=print,
             step: Callable[[str], None] | None = None,
             password: str | None = None, password_file: Path | None = None,
-            actor: str = "hub") -> int:
+            actor: str = "hub", with_host_files: bool = False) -> int:
     """Bring this machine to the state in the backup. 0 when the data is back and the apply worked. `step(sentence)` is
-    told when each of the restore_steps() steps starts (steps.py). 1 while the demo is on: nothing is restored."""
+    told when each of the restore_steps() steps starts (steps.py). 1 while the demo is on: nothing is restored.
+    This Hub's host-bound files and audit spools are kept (_host_bound, HOST_SPOOLS); `with_host_files` brings the
+    backup's host-bound files back instead (moving to a new host; the caller checks who may)."""
     if demo.is_on():
         out(f"Error: {demo.NOT_IN_DEMO}")
         return 1
@@ -895,24 +1513,44 @@ def restore(zip_path: Path, *, yes: bool = False, ask: Callable[[str], str] = in
     step = step or (lambda _text: None)
     zip_path = Path(zip_path)
     step("Checking the backup")
-    with tempfile.TemporaryDirectory(dir=_scratch_parent(), prefix=".restore-dec-") as dec_dir:
+    job_password = _take_job_password(zip_path)
+    with bio.scratch_dir(_scratch_parent(), ".restore-dec-") as dec_dir:
         opened_with: str | None = None
-        work_zip = zip_path
-        if backup_crypt.is_encrypted(zip_path):
+        # root's own copy first (root-only scratch): what is checked below is what is restored, whatever happens to
+        # the file named on the command line after it is read (F-100)
+        try:
+            work_zip = _copy_in(zip_path, dec_dir / "restore.zip")
+        except OSError as e:
+            out(f"error: the backup cannot be read ({e.strerror or type(e).__name__}). Nothing was changed.")
+            return 1
+        if bio.is_encrypted(work_zip):
             try:
                 work_zip, opened_with = _open_encrypted_for_restore(
-                    zip_path, Path(dec_dir),
+                    work_zip, dec_dir,
                     password=password, password_file=password_file, yes=yes, ask=ask,
+                    job_password=job_password,
                 )
             except backup_crypt.WrongPasswordOrDamaged as e:
                 out(f"Error: {e}")
                 return 1
         try:
-            m = verify(work_zip)
+            m = verify(work_zip, with_host_files=with_host_files)
         except BackupError as e:
             out(f"error: {e}. Nothing was changed.")
             return 1
-        why = refusal(m)
+        why = refusal(m) or bio.enterprise_restore_unfinished("enterprise" in _modules_here(),
+                                                              has_dump=m.enterprise_db is not None)
+        if not why and m.enterprise_db is not None and "enterprise" in _modules_here():
+            # the last-administrator rule is decided before any file is swapped in (the database step comes last);
+            # a check that cannot decide is a refusal (fail closed): nothing is swapped in
+            try:
+                with bio.open_zip(work_zip) as zf:
+                    bio.extract_member(zf, "enterprise/spoolwarden.dump", dec_dir / "check.dump")
+                why = bio.enterprise_restore(dec_dir / "check.dump", check_only=True)
+            except Exception as e:  # noqa: BLE001 - undecided: refused
+                log.warning("restore: the Enterprise database could not be checked first (%s)", type(e).__name__)
+                why = (f"this backup's Enterprise database could not be checked against this Hub first "
+                       f"({type(e).__name__})")
         if why:
             out(f"error: {why}. Nothing was changed.")
             return 1
@@ -926,7 +1564,14 @@ def restore(zip_path: Path, *, yes: bool = False, ask: Callable[[str], str] = in
                 "What is here now is saved as a backup first.")
         if opened_with is not None and not password_set():
             out("This backup's password will become this Hub's backup password if none is set.")
-        out("The Hub restarts, and afterwards the setup code is the one from the backup.")
+        if m.left_out:
+            out(f"Left out ({len(m.left_out)}): files a backup never brings back, such as a backup password or the "
+                "enterprise master key (sudo spoolwarden enterprise key-import moves that one).")
+        base_kept = _base_host_files_kept(m.modules) and not with_host_files
+        if base_kept:
+            out("The Hub restarts and keeps its own setup code, certificate and database connection.")
+        else:
+            out("The Hub restarts, and afterwards the setup code is the one from the backup.")
         if not yes:
             try:
                 said = ask("Type restore to go on: ")
@@ -938,58 +1583,77 @@ def restore(zip_path: Path, *, yes: bool = False, ask: Callable[[str], str] = in
         if _has_data():
             step("Keeping what is here now as a backup")
             try:
-                kept = create(prefix=PRE_RESTORE, actor=actor)
+                # Enterprise with no password here: what is here is kept under the one that opened the backup, which
+                # becomes this Hub's below (an Enterprise backup is never written in the clear)
+                kept_pw = opened_with if "enterprise" in _modules_here() and not password_set() else None
+                kept = create(prefix=PRE_RESTORE, actor=actor, password=kept_pw)
                 out(f"What was here is kept in {kept}.")
-            except (OSError, sqlite3.Error) as e:
+            except (OSError, bio.SqliteError, BackupError) as e:
                 out(f"error: could not keep a backup of what is here first ({type(e).__name__}). Nothing was changed.")
                 return 1
+        audit_before = _audit_state()       # forwarding as it is now: a restore that stops or moves it says so
         step("Stopping the services")
         _stop_kit(run)
         step("Putting the backup in place")
         kept_password = _password_bytes()   # a restore never replaces the Hub's backup password (it is not in the backup)
+        kept_master_key = _master_key_bytes()   # nor loses the enterprise master key a plain backup leaves out
+        kept_key_mode = _key_mode_bytes()       # nor changes where the key is kept (the switch is in no backup)
+        kept_root_mfa = _root_mfa_bytes()       # nor loses the root helper's own MFA key and seeds (in no backup)
+        kept_enterprise_db = _enterprise_db_files()   # nor loses per-unit remote DB credentials (in no backup)
+        try:                                    # nor its host-bound files, network-lkg.xml, break-glass and spools
+            kept_host = _host_files_bytes(_base_host_files_kept(m.modules))
+        except OSError as e:
+            if _has_data() and run([WRAPPER, "modules", "apply", "--no-pair"]) == 0:      # it was stopped above
+                out(f"error: this Hub's own files could not be read ({type(e).__name__}); nothing was changed and "
+                    "the Hub is running again.")
+            else:
+                out(f"error: this Hub's own files could not be read ({type(e).__name__}); nothing was changed. "
+                    "Start Spoolwarden again with: sudo spoolwarden features apply")
+            return 1
         last_event = _last_event_id()       # the ids this Hub has given: the restored store must go on above them
         here = dict(roots())
         folders = {}            # each root folder's owner and mode on this install: the restored one keeps them
         for name, target in here.items():
             try:
-                st = os.stat(target)
-                folders[name] = (st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode))
+                folders[name] = bio.folder_owner_mode(target)
             except OSError:
                 folders[name] = None
         swapped: list[tuple[Path, Path | None]] = []        # (target, its old copy or None)
         db_target, db_old = spoolman_db(), None
+        ent_dump: Path | None = None
         try:
-            with zipfile.ZipFile(work_zip) as zf:
+            with bio.open_zip(work_zip) as zf:
                 for name in sorted({i.root for i in m.items}):
                     target = here[name]
                     new = target.with_name(target.name + NEW)
-                    shutil.rmtree(new, ignore_errors=True)
+                    bio.rmtree(new)
                     _extract(zf, [i for i in m.items if i.root == name], new, folders.get(name))
                     old = target.with_name(target.name + OLD)
-                    shutil.rmtree(old, ignore_errors=True)
-                    if target.exists():
-                        os.replace(target, old)
+                    bio.rmtree(old)
+                    if bio.exists(target):
+                        bio.replace_folder(target, old)
                         swapped.append((target, old))
                     else:
                         swapped.append((target, None))
-                    os.replace(new, target)
-                if m.spoolman:
-                    db_target.parent.mkdir(parents=True, exist_ok=True)
-                    tmp = db_target.with_name(db_target.name + NEW)
-                    with open(tmp, "wb") as fh, zf.open("spoolman/spoolman.db") as src:
-                        shutil.copyfileobj(src, fh, CHUNK)
-                    if db_target.exists():
-                        db_old = db_target.with_name(db_target.name + OLD)
-                        os.replace(db_target, db_old)
-                    os.replace(tmp, db_target)
-                    _spoolman_own(db_target, m.spoolman)
-        except (OSError, zipfile.BadZipFile, KeyError, zlib.error, EOFError, NotImplementedError) as e:
+                    bio.replace_folder(new, target)
+                if m.spoolman and safe_fs.supported():
+                    bio.make_dirs(db_target.parent)
+                    db_old = _put_spoolman_db(zf, db_target, m.spoolman)
+                elif m.spoolman:            # Windows (tests)
+                    db_old = bio.plain_put_spoolman_db(zf, db_target, m.spoolman.mode & 0o664, new_suffix=NEW,
+                                                       old_suffix=OLD)
+                if m.enterprise_db is not None:
+                    ent_dump = dec_dir / "spoolwarden.dump"
+                    bio.extract_member(zf, "enterprise/spoolwarden.dump", ent_dump)
+                    if m.enterprise_db_xml:
+                        bio.write_file(dec_dir / "spoolwarden.dump.manifest.xml", m.enterprise_db_xml, 0o600)
+        except bio.RESTORE_ERRORS as e:
             for target, old in reversed(swapped):
-                shutil.rmtree(target, ignore_errors=True)
+                bio.rmtree(target)
                 if old is not None:
-                    os.replace(old, target)
+                    bio.replace_folder(old, target)
             if db_old is not None:
-                os.replace(db_old, db_target)
+                bio.replace(db_old, db_target)
             why = f"{type(e).__name__}: {e.strerror if isinstance(e, OSError) else e}"
             if _has_data() and run([WRAPPER, "modules", "apply", "--no-pair"]) == 0:      # it was stopped above
                 out(f"error: the restore stopped ({why}); what was here is back in place and running again.")
@@ -998,6 +1662,14 @@ def restore(zip_path: Path, *, yes: bool = False, ask: Callable[[str], str] = in
                     "sudo spoolwarden features apply")
             return 1
         _carry_event_ids(last_event)
+        _carry_master_key(m, kept_master_key)
+        _carry_key_mode(kept_key_mode)
+        _carry_root_mfa(kept_root_mfa)
+        _carry_enterprise_db(kept_enterprise_db)
+        host_carried = _carry_host_files(m, kept_host)
+        _revoke_sessions()
+        if ent_dump is None:                # before the services start: to the SIEM that was set before
+            _audit_restore(audit_before)
         if kept_password is not None:       # the folder swap took it away with the old etc/: put the same bytes back
             try:
                 _put_password_file(kept_password)
@@ -1008,9 +1680,12 @@ def restore(zip_path: Path, *, yes: bool = False, ask: Callable[[str], str] = in
                 write_password(opened_with)
             except (OSError, ValueError) as e:
                 log.warning("restore: could not save backup password (%s)", e)
-        if other_host:
+        if other_host and base_kept:        # this Hub's own certificate stayed
+            out(f"The backup is from {m.host}, this machine is {host()}: pair the phones and Slicer Sync again (Devices "
+                "on the Hub page). Tag Readers set up for this Hub must be set up again.")
+        elif other_host:
             for n in ("cert.pem", "key.pem"):
-                (config.paths().etc / n).unlink(missing_ok=True)
+                bio.unlink(config.paths().etc / n)
             out(f"The backup is from {m.host}, this machine is {host()}: the Hub gets a new certificate. Pair the phones "
                 "and Slicer Sync again (Devices on the Hub page). Tag Readers set up for this Hub must be set up again.")
         out("The data is back. Setting up the features it names (this installs their packages and may take a while)...")
@@ -1019,9 +1694,45 @@ def restore(zip_path: Path, *, yes: bool = False, ask: Callable[[str], str] = in
         # the apply made the users the kit's modules need: the files restored before them get their owners now
         for i in m.items:
             try:
-                _own(here[i.root] / i.path if i.path else here[i.root], i, folders.get(i.root))
+                _own(here[i.root], i, folders.get(i.root))
+            except safe_fs.Refused as e:
+                log.warning("restore: %s", e)
             except OSError:
                 pass
+        if rc == 0 and ent_dump is not None and "enterprise" in _modules_here():
+            hub_stop_units: list[str] = []
+            hub_start_units: list[str] = []
+            if not _no_systemd():
+                from . import apply
+                hub_stop_units = sorted({
+                    f
+                    for n in m.modules
+                    if n in modules.MODULES and n != "spoolman"
+                    for u in modules.MODULES[n].units
+                    for f in apply._unit_files(u)
+                    if "@" not in f
+                })
+                hub_start_units = sorted({
+                    u
+                    for n in m.modules
+                    if n in modules.MODULES and n != "spoolman"
+                    for u in modules.MODULES[n].units
+                    if "@" not in u
+                })
+                if hub_stop_units:
+                    run(["systemctl", "stop", *hub_stop_units])
+            try:
+                bio.enterprise_restore(ent_dump)
+            except Exception as e:  # noqa: BLE001
+                out(f"error: Enterprise database restore failed ({type(e).__name__}: {e}). "
+                    + bio.enterprise_restore_next_step())
+                return 1
+            # the policy in force now is the restored database's: compared with it, before the Hub starts again
+            _audit_restore(audit_before)
+            if not _no_systemd() and hub_start_units:
+                run(["systemctl", "start", *hub_start_units])
+        elif ent_dump is not None:      # no database restored: the state the files put in place
+            _audit_restore(audit_before)
         if not _no_systemd():          # they started under the apply, perhaps before their files were theirs
             from . import apply
             services = sorted({f for n in m.modules if n in modules.MODULES for u in modules.MODULES[n].units
@@ -1032,11 +1743,15 @@ def restore(zip_path: Path, *, yes: bool = False, ask: Callable[[str], str] = in
             out("error: the data is back, but setting up the features failed. Finish with: sudo spoolwarden features apply"
                 + "".join(f"\n  the earlier {t} is in {o}" for t, o in swapped if o is not None))
             return 1
+        if not host_carried:                # the earlier folders hold what could not be put back: they are kept
+            out("error: the data is back, but some of this Hub's own files or audit spools could not be put back"
+                + "".join(f"\n  the earlier {t} is in {o}" for t, o in swapped if o is not None))
+            return 1
         for _target, old in swapped:
             if old is not None:
-                shutil.rmtree(old, ignore_errors=True)
+                bio.rmtree(old)
         if db_old is not None:
-            db_old.unlink(missing_ok=True)
+            bio.unlink(db_old)
         _emit_event("hub.restored", actor, {"backup": zip_path.name, "made_at": m.created})
         out("Restored. The Hub is back.")
         step("Checking that everything answers")
@@ -1059,27 +1774,15 @@ def pending() -> Path:
 
 
 def _write_pending_password(password: str) -> None:
-    p = backups_dir() / PENDING_PASSWORD
-    tmp = p.with_name(p.name + ".tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(password)
-        os.replace(tmp, p)
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
+    bio.write_file(backups_dir() / PENDING_PASSWORD, password.encode("utf-8"), 0o600)
 
 
 def take_pending_password() -> str | None:
-    p = backups_dir() / PENDING_PASSWORD
+    data = bio.take_note(backups_dir(), PENDING_PASSWORD, 4 * MAX_PASSWORD_LEN + 16)
     try:
-        pwd = p.read_text(encoding="utf-8")
-    except OSError:
+        return (data or b"").decode("utf-8") or None
+    except UnicodeDecodeError:
         return None
-    finally:
-        p.unlink(missing_ok=True)
-    return pwd or None
 
 
 def _verify_pending_zip(path: Path) -> Manifest:
@@ -1090,29 +1793,22 @@ def _verify_pending_zip(path: Path) -> Manifest:
     return m
 
 
-def _sha256(path: Path) -> str:
-    h = hashlib.sha256()
-    with open(path, "rb") as fh:
-        while chunk := fh.read(CHUNK):
-            h.update(chunk)
-    return h.hexdigest()
+def _refuse_pending(e: BackupError) -> None:
+    """A checked upload that is refused (damaged, crafted, from a newer kit): the pinned copy and its notes go, and
+    the refusal is an event (F-112)."""
+    forget_pending()
+    _emit_event("backup.failed", "hub", {"reason": f"the uploaded backup was refused: {e}", "nightly": "false"})
+
+
+_sha256 = bio.sha256_file
 
 
 def _open_upload() -> int:
-    """The page's upload, opened by root without following a link anywhere in the folders the service user owns."""
+    """The page's upload, opened by root as every safe_fs reader opens a name in the service user's folders: the
+    folders walked from the state folder without following a link, the file through its folder's descriptor, refused
+    when it is a link, not a regular file, or has a second name (a hard link to a file of root's, F-104)."""
     src = uploaded()
-    if not (hasattr(os, "O_DIRECTORY") and os.open in os.supports_dir_fd):
-        return os.open(src, os.O_RDONLY | getattr(os, "O_BINARY", 0))       # Windows: only the tests run there
-    nofollow = os.O_RDONLY | os.O_NOFOLLOW
-    top = os.open(src.parent.parent.parent, os.O_RDONLY | os.O_DIRECTORY)    # /var/lib: root's
-    fds = [top]
-    try:
-        for name in (src.parent.parent.name, src.parent.name):
-            fds.append(os.open(name, nofollow | os.O_DIRECTORY, dir_fd=fds[-1]))
-        return os.open(src.name, nofollow | os.O_NONBLOCK, dir_fd=fds[-1])
-    finally:
-        for fd in fds:
-            os.close(fd)
+    return bio.open_read(src)       # its folder from the state folder down (safe_fs.open_dir_of), then open_file
 
 
 def pin_upload() -> tuple[Manifest, str]:
@@ -1128,47 +1824,37 @@ def pin_upload() -> tuple[Manifest, str]:
     except OSError as e:
         raise BackupError(f"the uploaded backup cannot be opened safely ({type(e).__name__})") from None
     dest = backups_dir()
-    dest.mkdir(parents=True, exist_ok=True)
-    out, tmp = dest / PENDING, dest / (PENDING + ".tmp")
-    (dest / CONFIRMED).unlink(missing_ok=True)
-    (dest / PENDING_PASSWORD).unlink(missing_ok=True)
-    tmp.unlink(missing_ok=True)
-    h = hashlib.sha256()
+    bio.make_dirs(dest)
+    out = dest / PENDING
+    bio.unlink(dest / CONFIRMED)
+    bio.unlink(dest / PENDING_PASSWORD)
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise BackupError("the upload is not a plain file")
-        wfd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0),
-                      0o600)
-        with os.fdopen(wfd, "wb") as w:
-            while chunk := os.read(fd, CHUNK):
-                h.update(chunk)
-                w.write(chunk)
-        os.replace(tmp, out)
+        sha = bio.pin_copy(fd, out)
+    except ValueError:
+        raise BackupError("the upload is not a plain file") from None
     finally:
-        os.close(fd)
-        tmp.unlink(missing_ok=True)
-    sha = h.hexdigest()
-    if backup_crypt.is_encrypted(out):
+        bio.close(fd)
+    if bio.is_encrypted(out):
         pwd = read_password()
         if pwd is None:
             raise NeedsPassword(sha)
-        with tempfile.TemporaryDirectory(dir=dest, prefix=".pin-dec-") as scratch:
-            dec = Path(scratch) / "backup.zip"
+        with bio.scratch_dir(dest, ".pin-dec-") as scratch:
+            dec = scratch / "backup.zip"
             try:
-                backup_crypt.decrypt_file(out, dec, pwd)
+                bio.decrypt_file(out, dec, pwd)
             except backup_crypt.WrongPasswordOrDamaged:
                 raise NeedsPassword(sha) from None
             try:
                 m = _verify_pending_zip(dec)
-            except BackupError:
-                out.unlink(missing_ok=True)
+            except BackupError as e:
+                _refuse_pending(e)
                 raise
         _write_pending_password(pwd)
         return m, sha
     try:
         m = _verify_pending_zip(out)
-    except BackupError:
-        out.unlink(missing_ok=True)
+    except BackupError as e:
+        _refuse_pending(e)
         raise
     return m, sha
 
@@ -1176,17 +1862,25 @@ def pin_upload() -> tuple[Manifest, str]:
 def unlock_pending(password: str) -> tuple[Manifest, str]:
     """Decrypt the pinned encrypted upload with `password` and verify its manifest and hashes."""
     p = pending()
-    if not p.is_file():
+    if not bio.is_file(p):
         raise BackupError("upload the backup zip first")
-    if not backup_crypt.is_encrypted(p):
-        m = _verify_pending_zip(p)
+    if not bio.is_encrypted(p):
+        try:
+            m = _verify_pending_zip(p)
+        except BackupError as e:
+            _refuse_pending(e)
+            raise
         return m, _sha256(p)
     if not isinstance(password, str) or not password:
         raise backup_crypt.WrongPasswordOrDamaged()
-    with tempfile.TemporaryDirectory(dir=backups_dir(), prefix=".unlock-dec-") as scratch:
-        dec = Path(scratch) / "backup.zip"
-        backup_crypt.decrypt_file(p, dec, password)
-        m = _verify_pending_zip(dec)
+    with bio.scratch_dir(backups_dir(), ".unlock-dec-") as scratch:
+        dec = scratch / "backup.zip"
+        bio.decrypt_file(p, dec, password)     # a wrong password keeps the upload: the owner may try again
+        try:
+            m = _verify_pending_zip(dec)
+        except BackupError as e:
+            _refuse_pending(e)
+            raise
     _write_pending_password(password)
     return m, _sha256(p)
 
@@ -1197,18 +1891,16 @@ def confirm_pending(sha: str) -> None:
     p = pending()
     if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{64}", sha):
         raise BackupError("upload and check the backup again (the page did not say which one it showed)")
-    if not p.is_file():
+    if not bio.is_file(p):
         raise BackupError("upload the backup zip first")
     if not hmac.compare_digest(_sha256(p), sha):
         raise BackupError("the uploaded backup is not the one that was checked; upload it again")
-    fd = os.open(backups_dir() / CONFIRMED, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
-    with os.fdopen(fd, "w", encoding="ascii") as fh:
-        fh.write(sha + "\n")
+    bio.write_file(backups_dir() / CONFIRMED, (sha + "\n").encode("ascii"), 0o600)
 
 
 def forget_pending() -> None:
     for name in (PENDING, CONFIRMED, PENDING_PASSWORD):
-        (backups_dir() / name).unlink(missing_ok=True)
+        bio.unlink(backups_dir() / name)
 
 
 def take_upload() -> Path:
@@ -1216,36 +1908,45 @@ def take_upload() -> Path:
     restore (which replaces the state folder)."""
     p, c = pending(), backups_dir() / CONFIRMED
     try:
-        want = c.read_text(encoding="ascii").strip()
+        want = bio.read_bytes(c, 256).decode("ascii", "replace").strip()
     except OSError:
         raise BackupError("no checked and confirmed backup is waiting; upload it on the Hub page again") from None
-    if not p.is_file() or not hmac.compare_digest(_sha256(p), want):
+    if not bio.is_file(p) or not hmac.compare_digest(_sha256(p), want):
         forget_pending()
         raise BackupError("the uploaded backup changed since it was confirmed; nothing was restored")
     out = backups_dir() / f".restore-{int(time.time())}.zip"
-    os.replace(p, out)
+    bio.replace(p, out)
     pw_src = backups_dir() / PENDING_PASSWORD
-    if pw_src.is_file():
-        os.replace(pw_src, out.with_name(out.name + ".password"))
-    c.unlink(missing_ok=True)
+    if bio.is_file(pw_src):
+        bio.replace(pw_src, out.with_name(out.name + ".password"))
+    bio.unlink(c)
     return out
 
 
 def nightly_encrypt(src: Path, dst: Path) -> int:
-    """`encrypt` for install/backup.sh: 0 written encrypted to `dst`; 2 no backup password is set (the archive stays
-    plain); 1 a password file is there but cannot be read: fail closed, so a password the owner set never yields a
-    plain archive (backup.sh then reports the failure and writes nothing)."""
+    """`encrypt` for install/backup.sh: 0 written encrypted to `dst`; 2 no backup password is set and Enterprise is
+    off (the archive stays plain); 1 a password file is missing/empty while Enterprise is on, or cannot be read:
+    fail closed, so an Enterprise backup or password-protected backup never yields a plain archive."""
+    enterprise_on = "enterprise" in _modules_here()
     try:
-        text = password_path().read_text(encoding="utf-8").rstrip("\r\n")
+        text = bio.read_bytes(password_path(), 64 * 1024).decode("utf-8").rstrip("\r\n")
     except FileNotFoundError:
+        if enterprise_on:
+            log.error("nightly backup: a backup password is required while the Enterprise module is enabled; "
+                      "no backup was written")
+            return 1
         return 2
     except (OSError, UnicodeDecodeError) as e:
         log.error("nightly backup: the backup password file cannot be read (%s); no backup was written",
                   type(e).__name__)
         return 1
     if not text:
+        if enterprise_on:
+            log.error("nightly backup: a backup password is required while the Enterprise module is enabled; "
+                      "no backup was written")
+            return 1
         return 2                # an empty file is no password, as read_password says
-    backup_crypt.encrypt_file(src, dst, text)
+    bio.encrypt_file(src, dst, text)
     return 0
 
 
@@ -1263,6 +1964,12 @@ if __name__ == "__main__":     # pragma: no cover - `python -m filament_kit.back
             print(14)
     elif len(args) == 3 and args[0] == "encrypt":
         sys.exit(nightly_encrypt(Path(args[1]), Path(args[2])))
+    elif len(args) == 3 and args[0] == "nightly-tar":
+        try:
+            nightly_tar(Path(args[1]), Path(args[2]))
+        except (OSError, bio.SqliteError, bio.TarError, BackupError) as e:
+            print(f"error: the nightly backup could not be written ({type(e).__name__}: {e})", file=sys.stderr)
+            sys.exit(1)
     elif len(args) == 5 and args[0] == "event-finished":
         _emit_event("backup.finished", "hub", {
             "file": args[1],

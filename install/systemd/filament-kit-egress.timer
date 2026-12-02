@@ -1,0 +1,10 @@
+[Unit]
+Description=Spoolwarden Enterprise: refresh the kit service's egress addresses hourly
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=1h
+RandomizedDelaySec=5min
+
+[Install]
+WantedBy=timers.target

@@ -499,7 +499,9 @@ def routes(page) -> list[tuple]:
 
     async def states(request, body):
         """Every printer's state, job and slots in one read: what the Hub already holds, no new connection."""
-        unlocked = await page._is_unlocked(request)
+        unlocked = True if request.method == "POST" else await page._is_unlocked(
+            request, allow_explicit_in_enterprise=(request.method == "POST"), propagate_explicit_refusal=True
+        )
         return {"printers": await anyio.to_thread.run_sync(lambda: printer_states(page, unlocked=unlocked)),
                 "printers_redacted": not unlocked}
 
@@ -516,7 +518,7 @@ def routes(page) -> list[tuple]:
         return Response(data, media_type="text/csv", headers={"Content-Disposition": 'attachment; filename="printers.csv"'})
 
     one = "/printers/{serial}"
-    return [("/printers/states", g(states), "GET"), ("/printers/klipper", w(klipper_add), "POST"), ("/printers/scan", w(scan), "POST"),
+    return [("/printers/states", g(states), "GET"), ("/printers/states", w(states), "POST"), ("/printers/klipper", w(klipper_add), "POST"), ("/printers/scan", w(scan), "POST"),
             ("/printers/klipper/probe", w(klipper_probe), "POST"), ("/export/printers.csv", g(export_csv), "GET"),
             ("/printers/pack", g(pack), "POST"),
             (one + "/rename", w(rename), "POST"), (one + "/address", w(change_address), "POST"),

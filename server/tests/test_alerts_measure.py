@@ -11,8 +11,9 @@ GB = 1000 ** 3
 
 @pytest.fixture(autouse=True)
 def state(tmp_path, monkeypatch):
-    for name in ("state", "backups", "opt"):
+    for name in ("etc", "state", "backups", "opt"):
         (tmp_path / name).mkdir()
+    monkeypatch.setenv("FK_ETC", str(tmp_path / "etc"))
     monkeypatch.setenv("FK_STATE", str(tmp_path / "state"))
     monkeypatch.setenv("FK_BACKUPS", str(tmp_path / "backups"))
     monkeypatch.setenv("FK_OPT", str(tmp_path / "opt"))

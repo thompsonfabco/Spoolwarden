@@ -24,7 +24,7 @@ import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from .. import config, event_sink, events
+from .. import config, event_kinds, event_sink, events
 from .slots import SlotError
 
 log = logging.getLogger(__name__)
@@ -149,8 +149,8 @@ class Outbox:
             log.warning("event %s of %s dropped: the Hub did not take it within %d days", it["kind"], it["at"],
                         round(self.max_age / 86400))
             items.remove(it)
-        while len(items) > self.max_items:
-            it = items.pop(0)
+        while len(items) > self.max_items:          # the oldest non-security item first: a flood never pushes out a denial
+            it = items.pop(next((n for n, i in enumerate(items) if not event_kinds.is_security(i["kind"])), 0))
             log.warning("event %s of %s dropped: more than %d events wait for the Hub", it["kind"], it["at"],
                         self.max_items)
         return len(items) != before
@@ -202,20 +202,24 @@ class Outbox:
     @staticmethod
     def body(item: dict) -> dict:
         out = {"kind": item["kind"], "at": item["at"], "subject": item["subject"], "data": item["data"]}
-        if item["actor"].get("type") in ("device", "connector"):    # no actor: the Hub names the unit's own pairing
+        if item["actor"].get("type") in ("device", "connector", "user"):    # no actor: the Hub names the unit's own pairing
             out["actor"] = item["actor"]
         return out
 
 
 class OutboxSink(event_sink.NullSink):
-    """The web unit's event sink: `spool.*` events into the outbox; anything else is not the web unit's to hand over."""
+    """The web unit's event sink: `spool.*` events and the security events it raises itself (its role denials,
+    event_kinds.WEB_HANDOVER_SECURITY_KINDS: F-093) into the outbox; anything else is not the web unit's to hand over
+    (a security kind outside that set is logged, never dropped in silence)."""
 
     def __init__(self, outbox: Outbox, wake=None):
         self.outbox, self.wake = outbox, wake
 
     def write(self, kind, subject, actor=None, data=None, **kw):
         try:
-            if not str(kind).startswith("spool."):
+            if not (str(kind).startswith("spool.") or kind in event_kinds.WEB_HANDOVER_SECURITY_KINDS):
+                if event_kinds.is_security(kind):
+                    log.error("security event %s raised in the web unit cannot be handed to the Hub", kind)
                 return None
             if isinstance(subject, str):
                 subject = {"type": subject}

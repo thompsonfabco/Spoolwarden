@@ -140,18 +140,55 @@ async def read(page, request, body):
     return await anyio.to_thread.run_sync(view, _from(request.query_params.get("from", "0")))
 
 
+_JOB_PERMISSIONS: dict[str, str] = {
+    "backup": "system.backups",
+    "restore": "system.backups",
+    "update": "system.updates",
+    "rollback": "system.updates",
+    "report": "system.logs",
+    "remote_issue": "system.logs",
+    "station_pair": "devices.stations",
+    "local_intake_install": "devices.paired",
+    "library_update": "spools.inventory",
+}
+
+
 def routes(page) -> list[tuple]:
     from ..setup_page import Refused
 
     async def read_whole(request, body):
         start = _from(body.get("from", 0))
-        return await anyio.to_thread.run_sync(lambda: view(start, whole=True))
+        # an Enterprise user (multi-user login) gets the log redacted like GET job: the role check is not the code
+        whole = getattr(request.state, "enterprise_user", None) is None
+        return await anyio.to_thread.run_sync(lambda: view(start, whole=whole))
 
     async def start(request, body):
         name = body.get("name")
         if not isinstance(name, str) or name not in setup_helper.JOBS:
             raise Refused(400, "job must be one of: " + ", ".join(setup_helper.JOBS))
-        req = {"op": "job", "code": body["code"], "name": name}
+        user = getattr(request.state, "enterprise_user", None)
+        principal = getattr(request.state, "principal", None)
+        if user is not None:
+            from .. import enterprise
+            from ..enterprise import policy, rbac
+
+            if enterprise.is_enabled():
+                toggles = await anyio.to_thread.run_sync(policy.get_toggles)
+                fn_key = _JOB_PERMISSIONS.get(name, "system.features")
+                if toggles.get("multiuser_login") and toggles.get("rbac"):
+                    role = str(user.get("role") or "")
+                    if not await anyio.to_thread.run_sync(rbac.allows, role, fn_key, rbac.RW):
+                        raise Refused(403, "insufficient permission")
+                if toggles.get("multiuser_login") and principal is not None and getattr(principal, "type", None) in (
+                    "user", "service", "service_account"
+                ):
+                    from ..enterprise.auth import signin
+                    pol = await anyio.to_thread.run_sync(policy.load_policy)
+                    step_up = await anyio.to_thread.run_sync(signin.step_up_requirement, fn_key, rbac.RW, principal, pol)
+                    if step_up is not None:
+                        su_body = signin.step_up_body(step_up)
+                        raise Refused(403, su_body.pop("error"), **su_body)
+        req = {"op": "job", "code": body.get("code", ""), "name": name}
         if name == "restore":           # the typed word and the hash shown, checked by the helper
             req["confirm"] = body.get("confirm")
             req["sha256"] = body.get("sha256")

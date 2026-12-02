@@ -124,10 +124,13 @@ def test_station_service():
 
 
 def test_backup_excludes():
+    # the nightly is written by filament_kit/backup.py (nightly-tar), with the zip's own exclusion list (F-098, F-099)
+    from filament_kit import backup
     text = _text(INSTALL / "backup.sh")
-    for p in ("var/lib/filament-kit/profiles/live/system", "var/lib/filament-kit/library/versions",
-              "var/lib/filament-kit/profiles/builds/*.tmp"):
-        assert f"--exclude='{p}'" in text, p
+    assert "filament_kit.backup nightly-tar" in text and "--exclude" not in text
+    for root, rel in (("var/lib/filament-kit", "profiles/live/system"), ("var/lib/filament-kit", "library/versions"),
+                      ("var/lib/filament-kit", "profiles/builds/b1.tmp")):
+        assert backup._excluded(root, rel), rel
 
 
 def test_cli_wrapper_library_add_uses_stdin():

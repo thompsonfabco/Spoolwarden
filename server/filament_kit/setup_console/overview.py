@@ -37,7 +37,7 @@ def routes(page) -> list[tuple]:
         return await anyio.to_thread.run_sync(answer, page, False)
 
     async def read_whole(request, body):
-        r = await page._helper({"op": "station_pairing", "code": body["code"]})
+        r = await page._helper({"op": "station_pairing", "code": body.get("code", "")})
         return await anyio.to_thread.run_sync(answer, page, True, r.get("state"))
 
     async def fields(request, body):

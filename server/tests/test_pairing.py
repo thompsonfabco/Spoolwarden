@@ -271,7 +271,16 @@ def test_root_state_write_gives_file_to_state_dir_owner(tmp_path, monkeypatch):
     monkeypatch.setattr(_os, "geteuid", lambda: 0, raising=False)
     monkeypatch.setattr(_os, "chown", lambda p, u, g, **kw: calls.append((_os.fspath(p), u, g)), raising=False)
     fchowns = []
-    monkeypatch.setattr(_os, "fchown", lambda fd, u, g: fchowns.append((u, g)), raising=False)
+    def fchown(fd, u, g):          # a temp file before its rename; a lock through its descriptor (root, never by name)
+        try:
+            name = _os.readlink(f"/proc/self/fd/{fd}")
+        except OSError:
+            name = ".tmp"
+        if name.endswith(".tmp"):
+            fchowns.append((u, g))
+        else:
+            calls.append((name, u, g))
+    monkeypatch.setattr(_os, "fchown", fchown, raising=False)
     pairing._write("devices.json", [])
     assert fchowns == [(st.st_uid, st.st_gid)] * 3     # XML, JSON and its hash; on the open temp file, never by name
     if _os.name != "nt":

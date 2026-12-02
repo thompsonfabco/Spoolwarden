@@ -39,12 +39,20 @@ class CertChanged(Exception):
         self.actual = actual
 
 
+ENT_DB_UNAVAILABLE_CODE = "ent_db_unavailable"
+ENT_DB_UNAVAILABLE_MSG = "Enterprise database is unavailable. Sign-in and changes are paused until it returns."
+
+
 class ApiError(Exception):
     def __init__(self, status: int, code: str, message: str):
         super().__init__(f"server said {status} {code}: {message}")
         self.status = status
         self.code = code
         self.message = message
+
+    @property
+    def is_db_unavailable(self) -> bool:
+        return self.status == 503 and self.code == ENT_DB_UNAVAILABLE_CODE
 
 
 @dataclass(frozen=True)
@@ -230,10 +238,12 @@ class Client:
             try:
                 body = json.loads(data)
                 if isinstance(body, dict):
-                    code = str(body.get("error") or code)
+                    code = str(body.get("code") or body.get("error") or code)
                     message = str(body.get("message") or "")
             except ValueError:
                 pass
+            if status == 503 and code == ENT_DB_UNAVAILABLE_CODE and not message:
+                message = ENT_DB_UNAVAILABLE_MSG
             raise ApiError(status, code, message)
         if raw:
             return data
@@ -246,6 +256,66 @@ class Client:
 
     def info(self) -> dict:
         return self._request("GET", "/api/info", auth=False)
+
+    def enterprise_info(self) -> dict:
+        res = self.info()
+        ent = res.get("enterprise") if isinstance(res, dict) else None
+        if isinstance(ent, dict):
+            return {
+                "enabled": bool(ent.get("enabled")),
+                "login_required": bool(ent.get("login_required")),
+                "methods": list(ent.get("methods") or ()),
+            }
+        return {"enabled": False, "login_required": False, "methods": []}
+
+    def login_required(self) -> bool:
+        return bool(self.enterprise_info().get("login_required"))
+
+    def login_password(self, username: str, password: str, client: str = "fksync",
+                       mfa_token: str | None = None) -> dict:
+        payload: dict[str, object] = {"username": username, "password": password, "client": client}
+        if mfa_token:
+            payload["mfa_token"] = mfa_token
+        res = self._request(
+            "POST",
+            "/api/auth/login",
+            json.dumps(payload).encode(),
+            "application/json",
+            auth=False,
+        )
+        if isinstance(res, dict):
+            if res.get("mfa_required"):
+                raise ApiError(200, "mfa_required",
+                               str(res.get("message") or "multi-factor authentication required; provide mfa_token"))
+            if res.get("must_change_password") or res.get("password_change_required"):
+                raise ApiError(200, "password_change_required",
+                               str(res.get("message") or "password change required before signing in"))
+        token = res.get("token") if isinstance(res, dict) else None
+        if not isinstance(token, str) or not token:
+            raise ApiError(200, "bad_response", "the Hub did not return a token")
+        return res
+
+    def exchange_pkce(self, code: str, verifier: str, redirect_uri: str | None = None) -> dict:
+        payload = {"code": code, "code_verifier": verifier}
+        if redirect_uri:
+            payload["redirect_uri"] = redirect_uri
+        res = self._request(
+            "POST",
+            "/api/auth/exchange",
+            json.dumps(payload).encode(),
+            "application/json",
+            auth=False,
+        )
+        token = res.get("token") if isinstance(res, dict) else None
+        if not isinstance(token, str) or not token:
+            raise ApiError(200, "bad_response", "the Hub did not return a token")
+        return res
+
+    def me(self) -> dict:
+        return self._request("GET", "/api/auth/me")
+
+    def logout(self) -> dict:
+        return self._request("POST", "/api/auth/logout", b"{}", "application/json")
 
     def pair(self, code: str) -> str:
         res = self._request("POST", "/api/pair", json.dumps({"code": code}).encode(), "application/json", auth=False)

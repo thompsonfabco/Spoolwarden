@@ -338,12 +338,20 @@ def test_open_lock_does_not_follow_a_link(kit, tmp_path):
 
 
 @LINUX
-def test_give_to_state_owner_does_not_follow_a_link(kit, monkeypatch):
+def test_give_to_state_owner_does_not_follow_a_link(kit, tmp_path, monkeypatch):
+    target = tmp_path / "root-file"
+    target.write_text("x", encoding="utf-8")
+    (kit / "state" / "anything").symlink_to(target)
     calls = []
     monkeypatch.setattr(pairing.os, "geteuid", lambda: 0)
-    monkeypatch.setattr(pairing.os, "chown", lambda p, u, g, **kw: calls.append(kw))
-    pairing.give_to_state_owner(kit / "state" / "anything")
-    assert calls == [{"follow_symlinks": False}]
+    monkeypatch.setattr(pairing.os, "chown", lambda p, u, g, **kw: calls.append(("chown", kw)))
+    monkeypatch.setattr(pairing.os, "fchown", lambda fd, u, g: calls.append(("fchown", os.fstat(fd).st_ino)))
+    try:        # by name without following the link (lchown), or through a descriptor that refuses the link
+        pairing.give_to_state_owner(kit / "state" / "anything")
+    except OSError:
+        pass
+    assert all(c == ("chown", {"follow_symlinks": False}) for c in calls if c[0] == "chown"), calls
+    assert ("fchown", os.stat(target).st_ino) not in calls, calls
 
 
 @LINUX
@@ -394,6 +402,19 @@ def test_read_cap_is_replaced_atomically_again(kit):
     assert not list(f.parent.glob("reads.xml.*tmp*"))
 
 
-def test_backup_keeps_the_acls():
+def test_backup_keeps_the_acls(monkeypatch):
+    # the nightly is written by filament_kit/backup.py (nightly-tar), which keeps ACLs and extended attributes as GNU
+    # tar's --acls --xattrs keep them (SCHILY.acl.access, SCHILY.xattr.*)
+    from filament_kit import backup
     text = (ROOT / "install/backup.sh").read_text(encoding="utf-8")
-    assert "--acls" in text and "--xattrs" in text
+    assert "filament_kit.backup nightly-tar" in text
+    entries = ((0x01, 6, 0xFFFFFFFF), (0x02, 4, 4242), (0x04, 4, 0xFFFFFFFF), (0x10, 4, 0xFFFFFFFF),
+               (0x20, 0, 0xFFFFFFFF))
+    blob = (2).to_bytes(4, "little") + b"".join(t.to_bytes(2, "little") + bytes([p, 0]) + i.to_bytes(4, "little")
+                                                for t, p, i in entries)
+    monkeypatch.setattr(os, "listxattr", lambda fd: ["system.posix_acl_access", "user.grant"], raising=False)
+    monkeypatch.setattr(os, "getxattr", lambda fd, n: blob if n.startswith("system.") else b"v", raising=False)
+    got = backup._pax_attrs(0, False)
+    acl = got["SCHILY.acl.access"]
+    assert acl.startswith("user::rw-,user:") and acl.endswith(":r--,group::r--,mask::r--,other::---"), acl
+    assert got["SCHILY.xattr.user.grant"] == "v"

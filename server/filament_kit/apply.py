@@ -38,6 +38,20 @@ SETUP_TMPFILES = "/etc/tmpfiles.d/filament-kit-setup.conf"
 SETUP_TMPFILES_TEXT = "d /run/filament-kit-setup 0750 root filament-kit -\n"
 DROPIN = "/etc/systemd/system/filament-kit-station.service.d/kit.conf"
 SPOOLMAN_DROPIN = "/etc/systemd/system/spoolman.service.d/kit.conf"
+ENTERPRISE_EGRESS_DROPIN = "/etc/systemd/system/filament-kit.service.d/20-enterprise-egress.conf"
+# the root LDAP sync unit (filament-kit-ldap-sync.service): the directory's addresses only (I8)
+LDAP_SYNC_EGRESS_DROPIN = "/etc/systemd/system/filament-kit-ldap-sync.service.d/20-enterprise-egress.conf"
+# I13 (F-052): every unit that reads or writes enterprise secrets loads the master key as the encrypted credential
+# (enterprise/secrets_store.py) through this drop-in; the backup unit no longer reads the master key (design §11.1),
+# and the root command line decrypts it itself (systemd-creds)
+ENTERPRISE_KEY_UNITS = ("filament-kit.service", "filament-kit-setup@.service", "filament-kit-setup-job@.service")
+_RETIRED_ENTERPRISE_KEY_UNITS = ("filament-kit-backup.service",)
+ENTERPRISE_KEY_DROPIN = "/etc/systemd/system/{unit}.d/30-enterprise-master-key.conf"
+ENTERPRISE_DB_UNITS = ("filament-kit.service", "filament-kit-web.service", "filament-kit-setup@.service")
+ENTERPRISE_DB_DROPIN = "/etc/systemd/system/{unit}.d/40-enterprise-db.conf"
+ENTERPRISE_DB_REMOTE_DROPIN = "/etc/systemd/system/{unit}.d/41-enterprise-db-remote.conf"
+POSTGRES_CORE_DROPIN = "/etc/systemd/system/postgresql@{major}-spoolwarden.service.d/40-spoolwarden.conf"
+_ENTERPRISE_EGRESS_TOGGLES = ("oidc_sso", "acme_enabled", "ldap_sso", "siem_forwarding")
 # station.page_from: which addresses the station's unit admits for its page, besides station.allow
 PAGE_FROM = ("home", "subnets", "allowed")
 LOOPBACK_RANGES = ("127.0.0.0/8", "::1/128")
@@ -64,6 +78,12 @@ _COMPANION = {
     "filament-kit-library.timer": "filament-kit-library.service",
     "filament-kit-backup.timer": "filament-kit-backup.service",
     "filament-kit-update.timer": "filament-kit-update.service",
+    # Enterprise: the egress drop-in rewritten hourly from the endpoints' current addresses (refresh_enterprise_egress)
+    "filament-kit-egress.timer": "filament-kit-egress.service",
+    # Enterprise: database maintenance every 15 minutes (spool drain, partitions, retention, cleanup, drill)
+    "filament-kit-db-maint.timer": "filament-kit-db-maint.service",
+    # Enterprise: the hourly LDAP sync pass, as root (account changes are the helper role's, not the kit service's)
+    "filament-kit-ldap-sync.timer": "filament-kit-ldap-sync.service",
     # reverse pairing: the root side that saves a pairing the station received
     "filament-kit-station-pair.path": "filament-kit-station-pair.service",
     # the setup page's root helper: one instance per request, and the page's background jobs
@@ -156,10 +176,58 @@ def spoolman_allow(cfg: dict) -> list[str]:
     return _uniq(out)
 
 
+# spoolman.host: the address Spoolman listens on. The default (every address) is the one place to change if it ever
+# changes: printers and other machines reach port 7912 today. 127.0.0.1 keeps it to this machine.
+SPOOLMAN_HOST_DEFAULT = "0.0.0.0"
+# the one value that keeps Spoolman to this machine: apply accepts only it besides the default, and the status warning
+# (spoolman_open) treats only it as closed, read back from the unit apply wrote (spoolman_bind)
+SPOOLMAN_LOCAL_HOST = "127.0.0.1"
+SPOOLMAN_HOSTS = (SPOOLMAN_HOST_DEFAULT, SPOOLMAN_LOCAL_HOST)
+SPOOLMAN_EXEC = "/opt/spoolman/venv/bin/python -m uvicorn spoolman.main:app --host {host} --port 7912"
+UNIT_ROOT = Path("/")       # where spoolman_bind reads the unit files (tests point it at a folder)
+
+
+def spoolman_host(cfg: dict) -> str:
+    """`spoolman.host`, else SPOOLMAN_HOST_DEFAULT; refuses any other value (the Hub calls Spoolman on 127.0.0.1)."""
+    host = (cfg.get("spoolman") or {}).get("host")
+    if host is None:
+        return SPOOLMAN_HOST_DEFAULT
+    if host not in SPOOLMAN_HOSTS:
+        raise modules.ModuleError(f"spoolman.host: {host!r} is not one of {', '.join(SPOOLMAN_HOSTS)} "
+                                  "(0.0.0.0: every address; 127.0.0.1: this machine only)")
+    return host
+
+
+def _spoolman_local(cfg: dict) -> bool:
+    """spoolman.host keeps Spoolman to this machine."""
+    return (cfg.get("spoolman") or {}).get("host") == SPOOLMAN_LOCAL_HOST
+
+
+def spoolman_bind() -> str:
+    """The address Spoolman listens on as its unit stands now: the --host of the last ExecStart in the kit's drop-in
+    (what apply wrote), else the unit's own 0.0.0.0. Not the setting: a value apply refused, or one not applied yet,
+    does not count."""
+    text = _read_text(_under(UNIT_ROOT, SPOOLMAN_DROPIN)) or ""
+    starts = [ln[len("ExecStart="):] for ln in text.splitlines() if ln.startswith("ExecStart=")]
+    found = re.search(r"--host (\S+)", starts[-1]) if starts and starts[-1] else None
+    return found[1] if found else SPOOLMAN_HOST_DEFAULT
+
+
+def spoolman_open() -> bool:
+    """Spoolman answers beyond this machine: the status warning's one rule."""
+    return spoolman_bind() != SPOOLMAN_LOCAL_HOST
+
+
 def spoolman_dropin(cfg: dict) -> str:
     """Spoolman's listener has no sign-in, so the unit answers only these. The same rule covers what Spoolman sends, so
-    its external filament database (not used by the kit) needs its address in `spoolman.allow`."""
-    return f"[Service]\nIPAddressDeny=any\nIPAddressAllow={' '.join(['localhost', *spoolman_allow(cfg)])}\n"
+    its external filament database (not used by the kit) needs its address in `spoolman.allow`. A spoolman.host other
+    than the unit's own 0.0.0.0 replaces the unit's listen address."""
+    text = f"[Service]\nIPAddressDeny=any\nIPAddressAllow={' '.join(['localhost', *spoolman_allow(cfg)])}\n"
+    host = spoolman_host(cfg)
+    if host != SPOOLMAN_HOST_DEFAULT:
+        text += f"Environment=SPOOLMAN_HOST={host}\nExecStart=\nExecStart={SPOOLMAN_EXEC.format(host=host)}\n"
+    _check_unit_text(text)
+    return text
 
 
 def _volume(v) -> int:
@@ -325,6 +393,8 @@ def plan(cfg: dict, *, resolve: Callable[[str], list[str]] = default_resolve,
 
     A = Action
     acts: list[Action] = []
+    if "enterprise" in on:
+        acts.append(A("enterprise_db_prep"))
     full = _uniq(p for n in MODULES if n in on for p in MODULES[n].apt)
     acts += [A("apt", pkg) for pkg in full]
     # --no-install-recommends packages; one another module installs in full is left to that install
@@ -339,7 +409,7 @@ def plan(cfg: dict, *, resolve: Callable[[str], list[str]] = default_resolve,
         acts.append(A("server_setup", "key" if "ai_intake" in on else ""))
         acts += [A("install_file", (SETUP_TMPFILES, SETUP_TMPFILES_TEXT, "0644", "root:root")),
                  A("tmpfiles", SETUP_TMPFILES)]
-    for name in ("presets", "library", "backup", "updates"):
+    for name in ("presets", "library", "backup", "updates", "enterprise"):
         if name in on:
             for unit in MODULES[name].units:
                 acts += [A("install_unit", u) for u in _unit_files(unit)]
@@ -381,6 +451,13 @@ def plan(cfg: dict, *, resolve: Callable[[str], list[str]] = default_resolve,
     # Remote off: remove the router route this kit made; nginx, certbot and other routes stay.
     if "remote" not in on and "remote" in configured:
         acts.append(A("remote_off", remote.route_name(cfg)))
+    if "enterprise" in on:
+        acts.append(A("enterprise_deps"))
+        acts.append(A("enterprise_key_mode"))
+        acts.append(A("enterprise_db", "on"))
+    elif "enterprise" in configured:
+        acts.append(A("enterprise_db", "off"))
+    acts.append(A("enterprise_egress_dropin", "on" if "enterprise" in on else "off"))
     acts.append(A("daemon_reload"))
 
     # Phase 2: start things, Spoolman first.
@@ -390,7 +467,7 @@ def plan(cfg: dict, *, resolve: Callable[[str], list[str]] = default_resolve,
         acts.append(A("ensure_fields"))
         acts.append(A("enable", "filament-kit.service"))
         acts.append(A("enable", "filament-kit-setup.socket"))
-    for name in ("presets", "library", "backup", "updates"):
+    for name in ("presets", "library", "backup", "updates", "enterprise"):
         if name in on:
             acts += [A("enable", u) for u in MODULES[name].units]
     if "web" in on:
@@ -446,6 +523,8 @@ _HINTS = {
     "remote_off": ("remove the kit's files by hand: sudo /usr/local/sbin/mcp-route rm <arg>; sudo rm "
                    "/etc/nginx/conf.d/filament-kit-router.conf /etc/letsencrypt/renewal-hooks/deploy/filament-kit"),
     "ensure_fields": "check Spoolman answers, then: sudo spoolwarden ensure-fields",
+    "enterprise_db_prep": f"check /etc/postgresql-common/createcluster.d is writable, then {_AGAIN}",
+    "enterprise_db": f"check the database service with `sudo spoolwarden enterprise db status`, then {_AGAIN}",
 }
 
 
@@ -498,6 +577,16 @@ def _https_local_ok(url: str) -> bool:
     ctx = ssl.create_default_context()
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE  # the kit's own self-signed certificate, on localhost (curl -k today)
+    client_cert = config.paths().etc / "enterprise" / "mtls_client.pem"
+    if client_cert.is_file():
+        client_key = config.paths().etc / "enterprise" / "mtls_client.key"
+        try:
+            ctx.load_cert_chain(
+                certfile=str(client_cert),
+                keyfile=str(client_key) if client_key.is_file() else None,
+            )
+        except (OSError, ssl.SSLError):
+            pass
     try:
         with urllib.request.urlopen(url, timeout=3, context=ctx) as r:
             return 200 <= r.status < 300
@@ -505,8 +594,8 @@ def _https_local_ok(url: str) -> bool:
         return False
 
 
-def _under(root: Path, path: str) -> Path:
-    return root / path.lstrip("/")
+def _under(root: Path, path: str | Path) -> Path:
+    return root / Path(path).as_posix().lstrip("/\\")
 
 
 class _Exec:
@@ -517,6 +606,7 @@ class _Exec:
         self._run = run
         self.resources = resources
         self.root = root
+        self.pg_prep: dict = {}
 
     def cmd(self, cmd: list[str]) -> None:
         if self.dry:
@@ -656,8 +746,15 @@ def _server_setup(ex: _Exec, arg: str) -> None:
         del key
     for f in (etc / "config.json", etc / "config.xml", key_file):
         if f.exists():
-            ex.cmd(["chown", "root:filament-kit", str(f)])
-            ex.cmd(["chmod", "640", str(f)])
+            _own_by_table(ex, f)
+    enterprise_dir = etc / "enterprise"
+    if enterprise_dir.exists():
+        _own_by_table(ex, enterprise_dir)
+        for p in sorted(enterprise_dir.rglob("*")):
+            if p.is_dir() or p.is_file():
+                _own_by_table(ex, p)
+
+    _make_demo_lock(ex, etc)
 
     # the setup page's code (setup_code.py): made once, shown at the end (finish) and by `setup-code`
     from . import setup_code
@@ -669,13 +766,44 @@ def _server_setup(ex: _Exec, arg: str) -> None:
         raise ApplyError("certificate not created")
     cert, key_pem = etc / "cert.pem", etc / "key.pem"
     if cert.exists():
-        ex.cmd(["chown", "root:filament-kit", str(cert), str(key_pem)])
-        ex.cmd(["chmod", "644", str(cert)])
-        ex.cmd(["chmod", "640", str(key_pem)])
+        _own_by_table(ex, cert)
+        _own_by_table(ex, key_pem)
 
     port = int(config.load()["port"])
     write_hub_dropin(ex, port)
     write_avahi(ex, port)
+
+
+def _make_demo_lock(ex: _Exec, etc: Path) -> None:
+    """The demo's lock in the settings folder (root:filament-kit 0640: the Hub flocks it read-only; X-a-06)."""
+    from . import demo, safe_fs
+    path = etc / demo.LOCK_FILE
+    if ex.dry:
+        print(f"would make {path}")
+        return
+    if not safe_fs.is_file(path):
+        demo._open_demo_lock(path).close()
+    _own_by_table(ex, path)
+
+
+def _own_by_table(ex: _Exec, path: Path) -> None:
+    """Give a settings file or folder the owner, group and mode perms.TABLE has for it (root-only files stay root's:
+    F-114), through descriptors from the settings folder (perms.fix: never a link or a hard link). A name the table does
+    not have is left as it is, and said."""
+    from . import perms
+    perm = perms.lookup(perms.key_of(path))
+    if perm is None:
+        print(f"note: {path} is not in the owner and mode table; left as it is")
+        return
+    if ex.dry:
+        print(f"would set {perm.owner}:{perm.group} {perm.mode:o} {path}")
+        return
+    if os.name != "posix":
+        return  # owners, groups and POSIX modes do not exist here (a dev or test run on Windows); the kit installs on Linux
+    try:
+        perms.fix(path)
+    except OSError as e:
+        raise ApplyError(f"cannot set the owner and mode of {path} ({e.strerror or e})") from None
 
 
 def write_hub_dropin(ex: _Exec, port: int) -> None:
@@ -925,6 +1053,581 @@ def _station_voice(ex: _Exec, name: str) -> None:
     ex.ok(["chmod", "-R", "a+rX,go-w", vdir])   # the station's user reads it whatever root's umask was
 
 
+# The [enterprise] extra and all it needs, == pinned with sha256 hashes: package data, so it is inside the signed
+# release (the wheel in the tarball). Nothing else is installed for the module, and nothing is built from source.
+ENTERPRISE_REQUIREMENTS = Path(__file__).with_name("enterprise-requirements.txt")
+
+
+def enterprise_pip_command(requirements: Path = ENTERPRISE_REQUIREMENTS) -> list[str]:
+    """The one pip command that installs the Enterprise dependencies: hashes required, wheels only, from the file."""
+    return [sys.executable, "-m", "pip", "install", "-q", "--require-hashes", "--only-binary", ":all:",
+            "-r", str(requirements)]
+
+
+_PIN = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)==([^\s;\\]+)")
+
+
+def _version_key(text: str) -> tuple:
+    """A release number as a comparable tuple (50.0.2 -> (50, 0, 2)); packaging's ordering when it is there."""
+    try:
+        from packaging.version import Version
+        return (Version(text),)
+    except Exception:  # noqa: BLE001 - no packaging, or a number it cannot read: compare the leading numbers
+        return tuple(int(p) for p in re.findall(r"\d+", text.split("+")[0])[:4])
+
+
+def enterprise_downgrades(requirements: Path = ENTERPRISE_REQUIREMENTS,
+                          installed: Callable[[str], str] = importlib.metadata.version) -> list[tuple[str, str, str]]:
+    """(name, installed version, pinned version) for each package the enterprise lock pins older than the copy this
+    venv already has (F-118): cryptography, cffi and certifi are shared with the base install, which takes the newest
+    its own ranges allow, so `pip install -r` would downgrade them. A package not installed yet is no conflict."""
+    out = []
+    for line in requirements.read_text(encoding="utf-8").splitlines():
+        m = _PIN.match(line.strip())
+        if not m:
+            continue
+        name, pin = m[1], m[2]
+        try:
+            have = installed(name)
+        except importlib.metadata.PackageNotFoundError:
+            continue
+        try:
+            if _version_key(have) > _version_key(pin):
+                out.append((name, have, pin))
+        except TypeError:
+            continue
+    return out
+
+
+def _enterprise_deps(ex: _Exec) -> None:
+    """Install the [enterprise] dependencies into this venv from the hashed requirements file of the installed release
+    (pip leaves a package that already has the pinned version as it is)."""
+    print("\n==> Enterprise dependencies")
+    if not ENTERPRISE_REQUIREMENTS.is_file():
+        print(f"warning: {ENTERPRISE_REQUIREMENTS} is missing (reinstall the kit); LDAP and SAML need ldap3, signxml, "
+              "lxml, and nothing was installed")
+        return
+    downgrades = enterprise_downgrades()
+    if downgrades:
+        print("error: the Enterprise dependencies were not installed: their pinned versions are older than what the "
+              "base install already has, and installing them would downgrade it: "
+              + ", ".join(f"{name} {have} (pinned {pin})" for name, have, pin in downgrades)
+              + ". Nothing was changed; install a release whose enterprise-requirements.txt pins these versions or "
+              "newer, then: sudo spoolwarden modules apply")
+        return
+    if not ex.ok(enterprise_pip_command()):
+        print("warning: could not install [enterprise] dependencies (offline, or a file did not match its pinned "
+              "hash); LDAP and SAML will be unavailable until installed")
+
+
+def _oidc_discover(pol: dict) -> Callable[[str], dict]:
+    """The OIDC discovery fetch for egress: apply runs as root, outside the service's firewall, and trusts what the
+    service trusts (the enterprise CA bundle, as the OIDC sign-in does)."""
+    def discover(issuer: str) -> dict:
+        from .enterprise import oidc_auth, users
+        return oidc_auth.discover(issuer, users.get_secret("ca_bundle") or "",
+                                  allow_private_ip=bool((pol.get("oidc") or {}).get("allow_private_ip")))
+    return discover
+
+
+def enterprise_egress_text(pol: dict, *, resolve: Callable[[str], list[str]] = default_resolve,
+                           discover: Callable[[str], dict] | None = None, keep: list[str] | None = None,
+                           failed: list[str] | None = None) -> tuple[str | None, list[str]]:
+    """The egress drop-in for `pol` and the notes about it: (None, notes) when no drop-in is needed. It allows the
+    resolved addresses of the configured endpoints (enterprise/egress.py), or with network.egress_proxy set only the
+    proxy's (and LDAP's: ldap3 cannot use the proxy); never every address. A name that does not resolve gets no
+    address and a note, and is added to `failed`; then the addresses of `keep` (the drop-in as it is) stay allowed
+    beside the new ones, so a DNS failure never takes away egress that worked (F-096). The list is sorted: the order
+    a resolver answers in is no change."""
+    from .enterprise import egress
+    toggles = pol.get("toggles") or {}
+    if not any(bool(toggles.get(k)) for k in _ENTERPRISE_EGRESS_TOGGLES):
+        return None, []
+    proxy = egress.proxy_from_policy(pol)
+    notes: list[str] = []
+    targets = egress.endpoints(pol, discover=None if proxy else discover, notes=notes, failed=failed)
+    if proxy:
+        targets = [("network.egress_proxy", proxy[0]), *[t for t in targets if t[0] == "ldap.url"]]
+    addrs: list[str] = []
+    for what, host in targets:
+        try:
+            found = resolve(host)
+        except (OSError, UnicodeError) as e:
+            found, why = [], str(e)
+        else:
+            why = "no address"
+        good, dropped = [], []
+        for a in found:
+            try:
+                ip = ipaddress.ip_address(str(a).split("%")[0])
+            except ValueError:
+                continue
+            # the one egress filter (egress.refused_address): never every address, loopback, link-local, metadata
+            refused = egress.refused_address(ip)
+            if refused is None:
+                good.append(str(ip))
+            else:
+                dropped.append(f"{ip} ({refused})")
+        if dropped:
+            notes.append(f"{what} {host}: left out {', '.join(dropped)[:200]}, an address class enterprise egress "
+                         "may not reach")
+        if not good:
+            notes.append(f"{what} {host} could not be resolved ({why}): the kit service cannot reach it; fix the "
+                         "name, then: sudo spoolwarden enterprise egress")
+            if failed is not None:
+                failed.append(f"{what} {host}")
+        addrs += good
+    if failed and keep:
+        notes.append("a name did not resolve: the addresses allowed before stay allowed until it does")
+        addrs += [a for a in keep if _egress_ip(a) is not None and egress.refused_address(_egress_ip(a)) is None]
+    addrs = sorted(_uniq(addrs), key=lambda a: (_egress_ip(a).version, int(_egress_ip(a))))
+    if not addrs:
+        return None, notes
+    # only parsed addresses and fixed words reach the unit file: no host name from a policy or a discovery document
+    said = ", ".join(_uniq(w.split()[0] for w, _ in targets))
+    text = ("[Service]\n"
+            f"# Written from the enterprise policy ({said}). An address that changes needs: "
+            "sudo spoolwarden enterprise egress\n"
+            f"IPAddressAllow={' '.join(addrs)}\n")
+    _check_unit_text(text)
+    return text, notes
+
+
+_UNIT_LINE = re.compile(r"[\x20-\x7e]*")
+
+
+def _egress_ip(text: str):
+    try:
+        return ipaddress.ip_address(text)
+    except ValueError:
+        return None
+
+
+def _check_unit_text(text: str) -> None:
+    """A drop-in apply writes holds printable ASCII lines only (no NUL, CR or other control character a value could
+    smuggle a directive with); anything else is refused."""
+    for line in text.split("\n"):
+        if not _UNIT_LINE.fullmatch(line):
+            raise ApplyError(f"refused to write a unit line with a control character: {line[:60]!r}")
+
+
+def _write_enterprise_egress(ex: _Exec, enterprise_on: bool, *, resolve: Callable[[str], list[str]] = default_resolve,
+                             discover: bool = True) -> bool:
+    """Write or remove the egress drop-in; True when the file changed. An unreadable policy removes it (fail closed:
+    the unit's own rules stay)."""
+    text: str | None = None
+    f = _under(ex.root, ENTERPRISE_EGRESS_DROPIN)
+    old = _read_text(f)
+    failed: list[str] = []
+    if enterprise_on:
+        from .enterprise import policy
+        try:
+            pol = policy.load_policy()
+        except policy.PolicyError as e:
+            print(f"warning: the enterprise policy could not be read ({e}); the kit service gets no enterprise egress")
+            pol = None
+        if pol is not None:
+            text, notes = enterprise_egress_text(pol, resolve=resolve,
+                                                 discover=_oidc_discover(pol) if discover and not ex.dry else None,
+                                                 keep=egress_allowed(old), failed=failed)
+            for n in notes:
+                print(f"warning: {n}")
+            if failed and not ex.dry:
+                _egress_lookup_event(failed, old)
+    if text is not None:
+        if old == text or (old is not None and set(egress_allowed(old)) == set(egress_allowed(text))):
+            return False                # the same addresses (in any order): nothing to rewrite or restart
+        ex.write(ENTERPRISE_EGRESS_DROPIN, text.encode("utf-8"), 0o644)
+        if not ex.dry:
+            _egress_addresses_event(old, text)
+        return True
+    if old is not None and not ex.dry:
+        f.unlink()
+        _egress_addresses_event(old, None)
+        return True
+    return False
+
+
+def egress_allowed(text: str | None) -> list[str]:
+    """The addresses an egress drop-in's IPAddressAllow line names ([] for no drop-in)."""
+    m = re.search(r"^IPAddressAllow=(.*)$", text or "", re.M)
+    return m[1].split() if m else []
+
+
+def _egress_addresses_event(old: str | None, new: str | None) -> None:
+    """An audit event when the addresses the kit service may reach change (at apply, `enterprise egress` and its
+    hourly timer, filament-kit-egress.timer): an endpoint that moved, or a DNS answer that changed."""
+    before, after = egress_allowed(old), egress_allowed(new)
+    if set(before) == set(after):
+        return
+    from . import event_sink
+    event_sink.emit_stored("enterprise.policy_changed", {"type": "hub", "id": "enterprise"},
+                           {"setting": "egress_addresses", "state": "changed" if after else "removed",
+                            "changes": f"IPAddressAllow: {' '.join(before) or 'none'} -> {' '.join(after) or 'none'}"})
+
+
+def _egress_lookup_event(failed: list[str], old: str | None) -> None:
+    """An audit event when an endpoint's name did not resolve: its last addresses stay allowed (F-096)."""
+    from . import event_sink
+    event_sink.emit_stored("enterprise.policy_changed", {"type": "hub", "id": "enterprise"},
+                           {"setting": "egress_addresses", "state": "lookup_failed",
+                            "changes": f"{', '.join(failed)[:200]} did not resolve; still allowed: "
+                                       f"{' '.join(egress_allowed(old)) or 'none'}"})
+
+
+def _enterprise_egress_dropin(ex: _Exec, enterprise_on: str | bool) -> None:
+    """Write or remove the filament-kit.service outbound egress drop-in from the enterprise policy (apply restarts
+    the service after it), and the LDAP sync unit's."""
+    _write_enterprise_egress(ex, enterprise_on == "on" or enterprise_on is True)
+    _write_ldap_sync_egress(ex, enterprise_on == "on" or enterprise_on is True)
+
+
+def refresh_enterprise_egress(*, run: Callable[[list[str]], None] = run_checked, root: Path = Path("/"),
+                              resolve: Callable[[str], list[str]] = default_resolve, restart: bool = True,
+                              discover: bool = True) -> bool:
+    """After a policy change or an endpoint's new address: rewrite the egress drop-in and, when it changed, reload
+    systemd and restart the kit service (`restart` False: the caller restarts it). True when it changed."""
+    ex = _Exec(run, Path("."), Path(root))
+    on = "enterprise" in modules.enabled(config.load())
+    changed = _write_enterprise_egress(ex, on, resolve=resolve, discover=discover)
+    if _write_ldap_sync_egress(ex, on, resolve=resolve) and not changed:
+        try:
+            ex.cmd(["systemctl", "daemon-reload"])     # the LDAP sync unit is a oneshot: its next run reads it
+        except (subprocess.CalledProcessError, OSError) as e:
+            raise ApplyError(f"LDAP sync egress drop-in: {e}") from e
+    if changed:
+        try:
+            ex.cmd(["systemctl", "daemon-reload"])
+            if restart:
+                ex.cmd(["systemctl", "try-restart", "filament-kit.service"])
+        except (subprocess.CalledProcessError, OSError) as e:
+            raise ApplyError(f"enterprise egress drop-in: {e}") from e
+    return changed
+
+
+def ldap_sync_egress_text(pol: dict, *, resolve: Callable[[str], list[str]] = default_resolve,
+                          keep: list[str] | None = None, extra: list[str] | tuple[str, ...] = ()) -> str | None:
+    """The LDAP sync unit's egress drop-in (I8): the directory's resolved addresses, filtered as the kit service's
+    (`enterprise_egress_text`; ldap3 never uses the proxy), and `extra` (the remote database's pinned address, which
+    root reaches from this unit as from the helper's). None when there is nothing to allow: the unit's own rules stay
+    (loopback and the home network)."""
+    toggles = pol.get("toggles") or {}
+    ldap_only = {"toggles": {"ldap_sso": bool(toggles.get("ldap_sso"))}, "ldap": pol.get("ldap") or {}}
+    failed: list[str] = []
+    text, _notes = enterprise_egress_text(ldap_only, resolve=resolve, keep=keep, failed=failed)
+    addrs = egress_allowed(text)
+    for a in extra:
+        try:
+            net = ipaddress.ip_network(str(a), strict=False)
+        except ValueError:
+            continue
+        if str(net) not in addrs:
+            addrs.append(str(net))
+    if not addrs:
+        return None
+    text = ("[Service]\n"
+            "# Written from the enterprise policy (ldap.url) and the remote database's address. An address that "
+            "changes needs: sudo spoolwarden enterprise egress\n"
+            f"IPAddressAllow={' '.join(addrs)}\n")
+    _check_unit_text(text)
+    return text
+
+
+def _write_ldap_sync_egress(ex: _Exec, enterprise_on: bool, *,
+                            resolve: Callable[[str], list[str]] = default_resolve) -> bool:
+    """Write or remove the LDAP sync unit's egress drop-in; True when the file changed. Enterprise off, or a policy
+    that cannot be read, removes it (fail closed: the unit's own rules stay). The kit service's drop-in already
+    reports lookups and address changes; this one says nothing of its own."""
+    f = _under(ex.root, LDAP_SYNC_EGRESS_DROPIN)
+    old = _read_text(f)
+    text: str | None = None
+    if enterprise_on:
+        from .enterprise import policy
+        try:
+            pol = policy.load_policy()
+        except policy.PolicyError:
+            pol = None
+        if pol is not None:
+            remote = _read_text(_under(ex.root, ENTERPRISE_DB_REMOTE_DROPIN.format(unit="filament-kit-setup@.service")))
+            text = ldap_sync_egress_text(pol, resolve=resolve, keep=egress_allowed(old), extra=egress_allowed(remote))
+    if text is not None:
+        if old == text:
+            return False
+        ex.write(LDAP_SYNC_EGRESS_DROPIN, text.encode("utf-8"), 0o644)
+        return True
+    if old is not None and not ex.dry:
+        f.unlink()
+        return True
+    return False
+
+
+def enterprise_was_on(root: Path = Path("/")) -> bool:
+    """Whether the last apply left Enterprise on. Its database drop-ins are written while it is on and removed by the
+    apply that turns it off, after the events are carried; so with the module off they mark that one apply."""
+    return any(_under(root, tmpl.format(unit=unit)).exists()
+               for unit in ENTERPRISE_DB_UNITS for tmpl in (ENTERPRISE_DB_DROPIN, ENTERPRISE_DB_REMOTE_DROPIN))
+
+
+def enterprise_key_dropin_text() -> str:
+    """The drop-in that gives a unit the master key as the encrypted credential (I13)."""
+    from .enterprise import secrets_store
+    text = ("# Written by spoolwarden modules apply: the enterprise master key as an encrypted systemd credential\n"
+            "# (sudo spoolwarden enterprise key-mode file turns it back into the key file)\n"
+            "[Service]\n"
+            f"LoadCredentialEncrypted={secrets_store.CREDENTIAL_NAME}:{secrets_store.credential_path()}\n"
+            f"Environment={secrets_store.MODE_ENV}=credential\n")
+    _check_unit_text(text)
+    return text
+
+
+def _write_enterprise_key_dropins(ex: _Exec, on: bool) -> bool:
+    """Each ENTERPRISE_KEY_UNITS drop-in written (`on`) or removed; True when one changed. Also removes any stale
+    master-key drop-in left on retired units such as filament-kit-backup.service."""
+    changed = False
+    text = enterprise_key_dropin_text() if on else None
+    for unit in ENTERPRISE_KEY_UNITS:
+        dest = ENTERPRISE_KEY_DROPIN.format(unit=unit)
+        f = _under(ex.root, dest)
+        old = _read_text(f)
+        if text is not None and old != text:
+            ex.write(dest, text.encode("utf-8"), 0o644)
+            changed = True
+        elif text is None and old is not None and not ex.dry:
+            f.unlink()
+            changed = True
+    for unit in _RETIRED_ENTERPRISE_KEY_UNITS:
+        f = _under(ex.root, ENTERPRISE_KEY_DROPIN.format(unit=unit))
+        if f.exists() and not ex.dry:
+            f.unlink()
+            changed = True
+    return changed
+
+
+def enterprise_db_dropin_text(unit: str, *, major: int | None = 16, local: bool = True) -> str:
+    """Render 40-enterprise-db.conf for a Hub unit (design §7.1, §7.5, §13.3)."""
+    if not local:
+        text = "[Service]\nLimitCORE=0\n"
+    elif unit in ("filament-kit.service", "filament-kit-web.service"):
+        pg_unit = f"postgresql@{int(major or 16)}-spoolwarden.service"
+        text = (
+            "[Unit]\n"
+            f"Wants={pg_unit}\n"
+            f"After={pg_unit}\n"
+            "[Service]\n"
+            "SupplementaryGroups=spoolwarden-db\n"
+            "LimitCORE=0\n"
+        )
+    elif unit == "filament-kit-setup@.service":
+        pg_unit = f"postgresql@{int(major or 16)}-spoolwarden.service"
+        text = (
+            "[Unit]\n"
+            f"After={pg_unit}\n"
+            "[Service]\n"
+            "LimitCORE=0\n"
+        )
+    else:
+        text = "[Service]\nLimitCORE=0\n"
+    _check_unit_text(text)
+    return text
+
+
+def postgres_core_dropin_text() -> str:
+    """Render 40-spoolwarden.conf disabling core dumps on the local PostgreSQL cluster (design §7.1, §13.3)."""
+    text = "[Service]\nLimitCORE=0\n"
+    _check_unit_text(text)
+    return text
+
+
+def _write_enterprise_db_dropins(
+    ex: _Exec,
+    *,
+    on: bool,
+    major: int | None = None,
+    local: bool = True,
+    remote_dropins: dict[Path, str] | None = None,
+) -> bool:
+    """Write or remove 40-enterprise-db.conf, 40-spoolwarden.conf, and 41-enterprise-db-remote.conf drop-ins."""
+    changed = False
+    if on:
+        for unit in ENTERPRISE_DB_UNITS:
+            dest = ENTERPRISE_DB_DROPIN.format(unit=unit)
+            text = enterprise_db_dropin_text(unit, major=major, local=local)
+            if _read_text(_under(ex.root, dest)) != text:
+                ex.write(dest, text.encode("utf-8"), 0o644)
+                changed = True
+        if local and major is not None:
+            pg_dest = POSTGRES_CORE_DROPIN.format(major=int(major))
+            pg_text = postgres_core_dropin_text()
+            if _read_text(_under(ex.root, pg_dest)) != pg_text:
+                ex.write(pg_dest, pg_text.encode("utf-8"), 0o644)
+                changed = True
+            for unit in ENTERPRISE_DB_UNITS:
+                rf = _under(ex.root, ENTERPRISE_DB_REMOTE_DROPIN.format(unit=unit))
+                if rf.exists() and not ex.dry:
+                    rf.unlink()
+                    changed = True
+        elif not local and remote_dropins:
+            for dest_path, content in remote_dropins.items():
+                _check_unit_text(content)
+                dest = str(dest_path)
+                if _read_text(_under(ex.root, dest)) != content:
+                    ex.write(dest, content.encode("utf-8"), 0o644)
+                    changed = True
+        return changed
+
+    for unit in ENTERPRISE_DB_UNITS:
+        for tmpl in (ENTERPRISE_DB_DROPIN, ENTERPRISE_DB_REMOTE_DROPIN):
+            f = _under(ex.root, tmpl.format(unit=unit))
+            if f.exists() and not ex.dry:
+                f.unlink()
+                changed = True
+    sysd = _under(ex.root, "/etc/systemd/system")
+    if sysd.is_dir() and not ex.dry:
+        for pg_drop in sysd.glob("postgresql@*-spoolwarden.service.d/40-spoolwarden.conf"):
+            pg_drop.unlink()
+            changed = True
+    return changed
+
+
+def _enterprise_db_prep(ex: _Exec) -> None:
+    """Prepare /etc/postgresql-common/createcluster.d/50-spoolwarden.conf before apt installs PostgreSQL (§7.2#1)."""
+    from .enterprise.store import cluster
+    if ex.dry:
+        print("would prepare /etc/postgresql-common/createcluster.d/50-spoolwarden.conf")
+        return
+    try:
+        ex.pg_prep = cluster.snapshot_preexisting_pg(run=ex._run)
+        cluster.ensure_createcluster_conf(root=ex.root, run=ex._run)
+    except cluster.ClusterError as e:
+        raise ApplyError(str(e)) from e
+
+
+def _regrant_web_access() -> None:
+    """Re-grant web_access ACLs when the web user exists (e.g. after database.xml is written)."""
+    try:
+        import pwd
+
+        web = pwd.getpwnam(config.WEB_USER)
+    except (ImportError, KeyError):
+        return
+    from . import web_access
+
+    state = config.paths().state
+    try:
+        kit_uid = os.stat(state).st_uid if state.exists() else (config.uid_of(config.KIT_USER) or 0)
+    except OSError:
+        kit_uid = config.uid_of(config.KIT_USER) or 0
+    web_access.grant(web.pw_uid, kit_uid)
+
+
+def _enterprise_db(ex: _Exec, state: str | bool, *, resolve: Callable[[str], list[str]] = default_resolve) -> None:
+    """Provision/migrate/import Enterprise PostgreSQL on enable, or carry events, stop cluster & clean drop-ins on disable."""
+    from .enterprise.store import cluster
+
+    on = state == "on" or state is True
+    if ex.dry:
+        print("would set up the Enterprise PostgreSQL database and drop-ins" if on
+              else "would stop the Enterprise PostgreSQL cluster, carry event IDs and remove DB/key drop-ins")
+        return
+
+    if not on:
+        # only the apply that turns Enterprise off carries the events: a later apply with the module still off
+        # connects to nothing and leaves the file store's chain head as it is
+        was_on = enterprise_was_on(ex.root)
+        has_db_xml = cluster.database_xml_path().is_file()
+        info = cluster.cluster_info(root=ex.root, run=ex._run)
+        if was_on and (has_db_xml or info is not None):
+            cluster.carry_events_to_files()
+        if info is not None:
+            ex.ok(["systemctl", "disable", "--now", cluster.cluster_unit(info.major)])
+        _write_enterprise_key_dropins(ex, False)
+        _write_enterprise_db_dropins(ex, on=False)
+        return
+
+    print("\n==> Enterprise database")
+    # off to on: the drop-ins below are written only by this action and removed only by the off one
+    was_off = _enterprise_db_was_off(ex)
+    try:
+        db_cfg = cluster.read_database_config()
+        if db_cfg is not None and db_cfg.get("mode") == "remote":
+            from .enterprise.store import remote as store_remote
+            eff_cfg = dict(db_cfg)
+            if not eff_cfg.get("hostaddr") and eff_cfg.get("host"):
+                addrs = resolve(str(eff_cfg["host"]))
+                if not addrs:
+                    raise ApplyError(f"cannot resolve remote PostgreSQL host {eff_cfg['host']!r}")
+                eff_cfg["hostaddr"] = addrs[0]
+            remote_dropins = store_remote.render_remote_dropins(eff_cfg)
+            cluster.migrate_and_import_events(db_cfg=eff_cfg, end_sessions=was_off)
+            _write_enterprise_db_dropins(ex, on=True, local=False, remote_dropins=remote_dropins)
+            _regrant_web_access()
+            return
+
+        info, _changed = cluster.provision_local_cluster(
+            root=ex.root,
+            run=ex._run,
+            preexisting_packages=ex.pg_prep.get("preexisting_packages", ()),
+            preexisting_main_clusters=ex.pg_prep.get("preexisting_main_clusters", ()),
+        )
+        cluster.migrate_and_import_events(end_sessions=was_off)
+        _write_enterprise_db_dropins(ex, on=True, major=info.major, local=True)
+        _regrant_web_access()
+    except ApplyError:
+        raise
+    except RuntimeError as e:
+        raise ApplyError(str(e)) from e
+
+
+def _enterprise_db_was_off(ex: _Exec) -> bool:
+    """Whether the Enterprise module is going from off to on: no unit has its Enterprise database drop-in, which
+    the "on" action writes and the "off" action removes (a first enable counts as well)."""
+    return not any(
+        _under(ex.root, tmpl.format(unit=unit)).exists()
+        for unit in ENTERPRISE_DB_UNITS
+        for tmpl in (ENTERPRISE_DB_DROPIN, ENTERPRISE_DB_REMOTE_DROPIN)
+    )
+
+
+def _enterprise_key_mode(ex: _Exec) -> bool:
+    """The master key where the switch puts it (I13): the credential with the units' drop-ins, or the key file
+    without them. A credential is never left without its drop-ins, and a drop-in never names a missing credential
+    (the unit would not start). A failure keeps the key where it was and says so. True when anything changed."""
+    from .enterprise import secrets_store
+    if ex.dry:
+        print("would put the enterprise master key where `enterprise key-mode` says")
+        return False
+    setting = secrets_store.key_mode_setting()
+    mode = secrets_store.effective_key_mode(setting)
+    if setting == "credential" and mode != "credential":
+        print("warning: enterprise key-mode is credential, but this host's systemd cannot load encrypted credentials "
+              f"(it needs systemd {secrets_store.CREDENTIAL_MIN_SYSTEMD} or later with systemd-creds); the key file "
+              "stays")
+    try:
+        moved = secrets_store.use_credential() if mode == "credential" else secrets_store.use_key_file()
+    except (secrets_store.SecretsError, OSError) as e:
+        print(f"warning: the enterprise master key stays where it is ({e})")
+        moved = False
+    have = os.path.lexists(secrets_store.credential_path())
+    changed = _write_enterprise_key_dropins(ex, have)
+    if moved:
+        print("Enterprise master key: " + ("an encrypted systemd credential (no key file is kept)" if have
+                                           else f"the key file {secrets_store._master_key_path()}"))
+    return moved or changed
+
+
+def refresh_enterprise_key_mode(*, run: Callable[[list[str]], None] = run_checked, root: Path = Path("/")) -> bool:
+    """`enterprise key-mode` and `key-import`: the key where the switch puts it, systemd reloaded and the units that
+    hold the key restarted, so every one has the same key. True when anything changed."""
+    ex = _Exec(run, Path("."), Path(root))
+    changed = _enterprise_key_mode(ex)
+    try:
+        ex.cmd(["systemctl", "daemon-reload"])
+        ex.cmd(["systemctl", "try-restart", "filament-kit.service"])
+    except (subprocess.CalledProcessError, OSError) as e:
+        raise ApplyError(f"enterprise master key: {e}") from e
+    return changed
+
+
 def _station_pairing_owner(ex: _Exec) -> None:
     """A pairing kept across a plain uninstall (it keeps /etc/filament-kit-station, it removes the user): the
     reinstalled station user may have another uid, so hand the folder and token to the user there is now."""
@@ -953,7 +1656,7 @@ def _step(ex: _Exec, a: Action) -> None:
         ex.write(SPOOLMAN_DROPIN, arg.encode("utf-8"), 0o644)
         if first:
             print("\nSpoolman now answers only this machine and these networks: "
-                  f"{arg.split('IPAddressAllow=localhost')[1].strip() or 'none'}. A client elsewhere (Tailscale, Docker, "
+                  f"{arg.split('IPAddressAllow=localhost')[1].split(chr(10))[0].strip() or 'none'}. A client elsewhere (Tailscale, Docker, "
                   "another subnet) needs its network in spoolman.allow in /etc/filament-kit/config.json, then: "
                   "sudo spoolwarden modules apply")
     elif k == "install_unit":
@@ -1027,6 +1730,19 @@ def _step(ex: _Exec, a: Action) -> None:
             _station_voice(ex, arg)
         except Exception as e:  # noqa: BLE001
             print(f"warning: the Piper voice step failed ({type(e).__name__}: {e}); the panel speaks with espeak-ng")
+    elif k == "enterprise_deps":
+        try:
+            _enterprise_deps(ex)
+        except Exception as e:  # noqa: BLE001
+            print(f"warning: the Enterprise dependency step failed ({type(e).__name__}: {e})")
+    elif k == "enterprise_egress_dropin":
+        _enterprise_egress_dropin(ex, arg)
+    elif k == "enterprise_key_mode":
+        _enterprise_key_mode(ex)
+    elif k == "enterprise_db_prep":
+        _enterprise_db_prep(ex)
+    elif k == "enterprise_db":
+        _enterprise_db(ex, arg)
     elif k == "first_build":
         # Before the PC sync has uploaded the Bambu Studio presets this only prints what to do next;
         # it never stops apply.
@@ -1055,7 +1771,7 @@ def step_name(a: Action) -> str:
     """The sentence of the job step an action belongs to (the design, components 8.4): the actions of the plan, grouped by what
     the person is waiting for."""
     k, arg = a.kind, a.arg
-    if k in ("apt", "apt_lean"):
+    if k in ("apt", "apt_lean", "enterprise_db_prep"):
         return "Installing the packages the features need"
     if k == "wait_http" or (k == "enable" and arg == "spoolman.service"):
         return "Starting Spoolman"
@@ -1225,7 +1941,7 @@ def finish(cfg: dict, *, run: Callable[[list[str]], None] = run_checked, pairing
             print("\n".join(lines))
     parts = ["Done."]
     guided = _guided() and "server" in on
-    if "spoolman" in on and not guided:
+    if "spoolman" in on and not guided and not _spoolman_local(cfg):
         parts.append(f"Spoolman: http://{host}.local:7912")
     if "server" in on and not guided:
         parts.append("Pair another phone: sudo spoolwarden pair")
@@ -1266,7 +1982,7 @@ def _firewall_note(cfg: dict, on: set) -> None:
     ports = []
     if "server" in on:
         ports += hubport.firewall_ports(cfg)
-    if "spoolman" in on:
+    if "spoolman" in on and not _spoolman_local(cfg):      # spoolman.host 127.0.0.1: nothing to open
         ports.append("7912/tcp")
     if "remote" in on:        # nginx's; the web unit listens on 127.0.0.1 only
         ports.append("443/tcp")

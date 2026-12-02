@@ -65,12 +65,14 @@ async function until(look, what, ms = 15000) {
 }
 // what the page sends (the path after /setup/api/ and the body), and the replies this test changes
 const sent = [];
-const tweak = { delay: {}, fail: {}, refuse: {}, newDevice: null, expires: null };
+// delay: a fixed wait before the request; hold: a promise the test settles when the request may go on
+const tweak = { delay: {}, hold: {}, fail: {}, refuse: {}, newDevice: null, expires: null };
 const real = window.fetch;
 window.fetch = async (u, o) => {
   const path = String(u).replace(/^.*\\/setup\\/api\\//, "");
   if (o && o.method === "POST") sent.push([path, JSON.parse(o.body || "{}")]);
   if (tweak.delay[path]) await sleep(tweak.delay[path]);
+  if (tweak.hold[path]) await tweak.hold[path];
   if (tweak.fail[path] > 0) { tweak.fail[path]--; return new Response(JSON.stringify({ error: "the store is busy" }), { status: 500 }); }
   if (tweak.refuse[path] > 0) { tweak.refuse[path]--; return new Response(JSON.stringify({ error: "this is not the setup code", field: "code" }), { status: 403 }); }
   const r = await real(u, o);
@@ -290,11 +292,13 @@ out.label = $('[data-action="unpair"]', row()).getAttribute("aria-label");
 $('[data-action="unpair"]', row()).click();
 await until(dlg, "the Unpair dialog");
 out.dialog = [text($(".dialog__title", dlg())), text($(".dialog__text", dlg())), $$(".dialog__foot .btn", dlg()).map(text)];
-tweak.delay["devices/d1/revoke"] = 1500;
+let release;                        // the revoke is held until the redraw is done, however long the reads take
+tweak.hold["devices/d1/revoke"] = new Promise((r) => { release = r; });
 $('.dialog__foot [data-action="confirm"]').click();
 await sleep(200);
 await refresh();                    // a redraw while the change is under way
 await until(() => row(), "the row after the mid-change redraw");
+release();
 await until(() => !row() && !$('[aria-busy="true"]', card("Paired devices")), "the device to go");
 out.toast = await until(() => text($(".toast")), "the result");
 out.sent = sentTo("devices/d1/revoke");

@@ -1,0 +1,811 @@
+"""Per-handle PostgreSQL pools, on-demand connectors, and §7.7 start-up self-check."""
+from __future__ import annotations
+
+import threading
+import xml.etree.ElementTree as ET
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import defusedxml.ElementTree as DET
+from defusedxml import DefusedXmlException
+
+from . import conninfo
+from .conninfo import DatabaseConfig, PROCESS_ROLE_MAP
+from .errors import (
+    RestorePendingError,
+    RoleCheckError,
+    SchemaIncompatibleError,
+    StoreUnavailable,
+    translate_db_error,
+)
+from .handles import ReadHandle, WriteHandle
+from .types import ProcessName
+
+MIN_SERVER_VERSION_NUM = 160000
+DEFAULT_SCHEMA_REQUIRES = 4
+
+
+@dataclass(frozen=True)
+class PoolSpec:
+    pooled: bool
+    max_size: int
+    timeout: float = 2.0
+    max_idle: float = 300.0
+    max_lifetime: float = 3600.0
+
+
+POOL_SPECS: dict[ProcessName, tuple[PoolSpec, PoolSpec | None]] = {
+    "service": (
+        PoolSpec(pooled=True, max_size=6, timeout=2.0, max_idle=300.0, max_lifetime=3600.0),
+        PoolSpec(pooled=True, max_size=4, timeout=2.0, max_idle=300.0, max_lifetime=3600.0),
+    ),
+    "web": (
+        PoolSpec(pooled=True, max_size=3, timeout=2.0, max_idle=300.0, max_lifetime=3600.0),
+        None,
+    ),
+    "helper": (
+        PoolSpec(pooled=False, max_size=1, timeout=2.0),
+        PoolSpec(pooled=False, max_size=1, timeout=2.0),
+    ),
+    "owner": (
+        PoolSpec(pooled=False, max_size=1, timeout=2.0),
+        PoolSpec(pooled=False, max_size=1, timeout=2.0),
+    ),
+    "backup": (
+        PoolSpec(pooled=False, max_size=1, timeout=2.0),
+        None,
+    ),
+}
+
+
+@dataclass(frozen=True)
+class SelfCheckInfo:
+    role_name: str
+    server_version_num: int
+    server_encoding: str
+    schema_version: int
+    compatible_from: int
+
+
+def _import_psycopg() -> tuple[Any, Any]:
+    """Lazily import psycopg and psycopg_pool only when the store is opened."""
+    try:
+        import psycopg
+        import psycopg_pool
+    except ImportError as exc:
+        raise StoreUnavailable(
+            f"PostgreSQL driver (psycopg / psycopg_pool) is not installed: {exc}",
+            reason="driver_missing",
+        ) from exc
+    return psycopg, psycopg_pool
+
+
+def _schema_xml_path() -> Path:
+    return Path(__file__).resolve().parent / "schema.xml"
+
+
+def _required_schema_version(schema_xml: Path | None = None) -> int:
+    target = schema_xml if schema_xml is not None else _schema_xml_path()
+    try:
+        if target.exists():
+            root = DET.fromstring(target.read_text(encoding="utf-8"))
+            ver = root.attrib.get("version")
+            if ver is not None and ver.strip():
+                return int(ver.strip())
+    except (OSError, DefusedXmlException, ET.ParseError, ValueError):
+        pass
+    return DEFAULT_SCHEMA_REQUIRES
+
+
+def check_restore_pending_file(marker_path: Path | None = None) -> None:
+    """Raise RestorePendingError immediately if the host restore-pending.xml file exists."""
+    found = conninfo.read_restore_pending_file(marker_path)
+    if found is not None:
+        restore_id, step = found
+        raise RestorePendingError(
+            f"a restore has not finished (step: {step}): "
+            "sudo spoolwarden enterprise db restore --resume (or --abandon)",
+            step=step,
+            restore_id=restore_id,
+        )
+
+
+def run_self_check(
+    conn: Any,
+    cfg: DatabaseConfig,
+    role_key: str,
+    *,
+    restore_pending_file: Path | None = None,
+    schema_xml: Path | None = None,
+) -> SelfCheckInfo:
+    """Execute the §7.7 start-up self-check on an open connection."""
+    check_restore_pending_file(restore_pending_file)
+    expected_role = cfg.roles[role_key]
+
+    try:
+        with conn.cursor() as cur:
+            # 1. Database-level restore-pending check (restore_state.restore_pending).
+            try:
+                cur.execute("SELECT restore_id, step FROM restore_state.restore_pending LIMIT 1")
+                pending_row = cur.fetchone()
+            except Exception as exc:
+                sqlstate = getattr(exc, "sqlstate", None)
+                if sqlstate in ("42P01", "3F000"):
+                    raise SchemaIncompatibleError(
+                        "Enterprise database schema is not initialized (restore_state.restore_pending missing)"
+                    ) from exc
+                raise
+
+            if pending_row is not None:
+                restore_id = str(pending_row[0] or "")
+                step = str(pending_row[1] or "unknown")
+                raise RestorePendingError(
+                    f"a restore has not finished (step: {step}): "
+                    "sudo spoolwarden enterprise db restore --resume (or --abandon)",
+                    step=step,
+                    restore_id=restore_id,
+                )
+
+            # 2. current_user, session_user, server version, encoding, pg_roles flags.
+            cur.execute(
+                "SELECT current_user::text, session_user::text, "
+                "current_setting('server_version_num')::integer, "
+                "pg_catalog.pg_encoding_to_char(d.encoding), "
+                "r.rolsuper, r.rolcreaterole, r.rolcreatedb, r.rolreplication, r.rolbypassrls "
+                "FROM pg_catalog.pg_roles r "
+                "JOIN pg_catalog.pg_database d ON d.datname = current_database() "
+                "WHERE r.rolname = current_user"
+            )
+            row = cur.fetchone()
+            if row is None:
+                raise RoleCheckError(
+                    f"current_user missing from pg_catalog.pg_roles for {role_key}",
+                    check="role_missing",
+                )
+
+            (
+                cur_user,
+                sess_user,
+                server_version_num,
+                server_encoding,
+                rolsuper,
+                rolcreaterole,
+                rolcreatedb,
+                rolreplication,
+                rolbypassrls,
+            ) = row
+
+            cur_user = str(cur_user)
+            sess_user = str(sess_user)
+            server_version_num = int(server_version_num)
+            server_encoding = str(server_encoding)
+
+            if cur_user != expected_role or sess_user != expected_role:
+                raise RoleCheckError(
+                    f"role mismatch for {role_key}: expected {expected_role}, "
+                    f"got current_user={cur_user} session_user={sess_user}",
+                    check="current_user",
+                )
+
+            bad_flags: list[str] = []
+            if rolsuper:
+                bad_flags.append("SUPERUSER")
+            if rolcreaterole:
+                bad_flags.append("CREATEROLE")
+            if rolcreatedb:
+                bad_flags.append("CREATEDB")
+            if rolreplication:
+                bad_flags.append("REPLICATION")
+            if rolbypassrls:
+                bad_flags.append("BYPASSRLS")
+            if bad_flags:
+                raise RoleCheckError(
+                    f"role {cur_user} has forbidden privilege(s): {', '.join(bad_flags)}",
+                    check="role_privileges",
+                )
+
+            if server_version_num < MIN_SERVER_VERSION_NUM:
+                raise RoleCheckError(
+                    f"PostgreSQL server version {server_version_num} is below required {MIN_SERVER_VERSION_NUM}",
+                    check="server_version",
+                )
+
+            if server_encoding != "UTF8":
+                raise RoleCheckError(
+                    f"PostgreSQL database encoding {server_encoding!r} must be 'UTF8'",
+                    check="server_encoding",
+                )
+
+            owns_objects = False
+            member_of_configured: str | None = None
+
+            # Transitive role memberships for all roles (runtime + owner).
+            cur.execute(
+                "SELECT r.rolname::text "
+                "FROM pg_catalog.pg_roles r "
+                "WHERE r.rolname <> current_user "
+                "  AND pg_catalog.pg_has_role(current_user, r.oid, 'MEMBER')"
+            )
+            members = [str(r[0]) for r in cur.fetchall()]
+            allowed_pg_roles = (
+                {"pg_use_reserved_connections"}
+                if role_key in ("helper_w", "owner")
+                else set()
+            )
+            if role_key == "owner":
+                forbidden_configured = {
+                    cfg.roles[k] for k in conninfo.LOGIN_ROLE_KEYS if k in cfg.roles and k != "owner"
+                }
+            else:
+                forbidden_configured = {
+                    rname for rname in cfg.roles.values() if rname != cur_user
+                }
+            for mem in members:
+                if mem in forbidden_configured:
+                    member_of_configured = mem
+                    raise RoleCheckError(
+                        f"role {cur_user} is a member of configured role {mem}",
+                        check="role_membership",
+                    )
+                if mem.startswith("pg_") and mem not in allowed_pg_roles:
+                    raise RoleCheckError(
+                        f"role {cur_user} is a member of disallowed predefined role {mem}",
+                        check="role_membership",
+                    )
+
+            if role_key != "owner":
+                # 3. Runtime roles must own nothing (pg_class.relowner, pg_proc.proowner).
+                cur.execute(
+                    "SELECT EXISTS ("
+                    "  SELECT 1 FROM pg_catalog.pg_class c "
+                    "  JOIN pg_catalog.pg_roles r ON r.oid = c.relowner "
+                    "  WHERE r.rolname = current_user"
+                    ") OR EXISTS ("
+                    "  SELECT 1 FROM pg_catalog.pg_proc p "
+                    "  JOIN pg_catalog.pg_roles r ON r.oid = p.proowner "
+                    "  WHERE r.rolname = current_user"
+                    ")"
+                )
+                owns_row = cur.fetchone()
+                owns_objects = bool(owns_row[0]) if owns_row is not None else False
+                if owns_objects:
+                    raise RoleCheckError(
+                        f"runtime role {cur_user} owns database objects",
+                        check="owns_nothing",
+                    )
+
+                # 4. ops.process_role match.
+                try:
+                    cur.execute(
+                        "SELECT role::text FROM ops.process_role WHERE process = %s",
+                        (role_key,),
+                    )
+                    pr_row = cur.fetchone()
+                except Exception as exc:
+                    sqlstate = getattr(exc, "sqlstate", None)
+                    if sqlstate in ("42P01", "3F000"):
+                        raise SchemaIncompatibleError(
+                            "Enterprise database schema is not initialized (ops.process_role missing)"
+                        ) from exc
+                    raise
+                if pr_row is None or str(pr_row[0]) != cur_user:
+                    actual_pr = str(pr_row[0]) if pr_row is not None else None
+                    raise RoleCheckError(
+                        f"ops.process_role mismatch for {role_key}: "
+                        f"expected {cur_user}, got {actual_pr!r}",
+                        check="process_role",
+                    )
+
+            # 5. Remote-mode post-connect validation via remote.validate_remote_config (§7.5).
+            if cfg.mode == "remote":
+                role_attrs = {
+                    "role_key": role_key,
+                    "role": cur_user,
+                    "current_user": cur_user,
+                    "session_user": sess_user,
+                    "expected_role": expected_role,
+                    "rolsuper": bool(rolsuper),
+                    "rolcreaterole": bool(rolcreaterole),
+                    "rolcreatedb": bool(rolcreatedb),
+                    "rolreplication": bool(rolreplication),
+                    "rolbypassrls": bool(rolbypassrls),
+                    "owns_objects": owns_objects,
+                    "member_of": members,
+                    "member_of_configured": member_of_configured,
+                }
+                conninfo._validate_remote_delegate(
+                    cfg.raw,
+                    server_version_num=server_version_num,
+                    server_encoding=server_encoding,
+                    role_attrs=role_attrs,
+                )
+
+            # 7. Schema compatibility check (§7.7, §9.3).
+            try:
+                cur.execute(
+                    "SELECT version, compatible_from FROM ops.schema_state WHERE singleton = true"
+                )
+                sch_row = cur.fetchone()
+            except Exception as exc:
+                sqlstate = getattr(exc, "sqlstate", None)
+                if sqlstate in ("42P01", "3F000"):
+                    raise SchemaIncompatibleError(
+                        "Enterprise database schema is not initialized (ops.schema_state missing)"
+                    ) from exc
+                raise
+
+            if sch_row is None:
+                raise SchemaIncompatibleError(
+                    "Enterprise database ops.schema_state has no version row"
+                )
+
+            actual_version = int(sch_row[0])
+            actual_compat = int(sch_row[1])
+            req_version = _required_schema_version(schema_xml)
+
+            if actual_version < req_version:
+                raise SchemaIncompatibleError(
+                    f"Enterprise database schema ({actual_version}) is older than required ({req_version})",
+                    actual=actual_version,
+                    required=req_version,
+                    compatible_from=actual_compat,
+                )
+            if actual_compat > req_version:
+                raise SchemaIncompatibleError(
+                    f"Enterprise database schema ({actual_version}, compatible_from={actual_compat}) "
+                    f"is newer than supported ({req_version})",
+                    actual=actual_version,
+                    required=req_version,
+                    compatible_from=actual_compat,
+                )
+
+        return SelfCheckInfo(
+            role_name=cur_user,
+            server_version_num=server_version_num,
+            server_encoding=server_encoding,
+            schema_version=actual_version,
+            compatible_from=actual_compat,
+        )
+    except (RestorePendingError, RoleCheckError, SchemaIncompatibleError, StoreUnavailable):
+        raise
+    except Exception as exc:
+        translated = translate_db_error(exc)
+        if translated is not None:
+            raise translated from exc
+        raise
+    finally:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+
+
+class _PooledConnector:
+    """psycopg_pool.ConnectionPool wrapper with §7.7 start-up self-check."""
+
+    def __init__(
+        self,
+        cfg: DatabaseConfig,
+        role_key: str,
+        spec: PoolSpec,
+        *,
+        prepare_threshold: int | None | object = conninfo._UNSET,
+    ) -> None:
+        self._cfg = cfg
+        self._role_key = role_key
+        self._spec = spec
+        self._prepare_threshold = prepare_threshold
+        self._pool: Any = None
+        self._closed = False
+        self.self_check_info: SelfCheckInfo | None = None
+        self._checkout = threading.local()
+
+    def _check_checkout(self, conn: Any) -> None:
+        """The pool's check on every checkout, in the caller's thread: the liveness round trip also reads
+        `restore_state.restore_pending`, whose row (kept by an abandoned disaster restore without the host file)
+        closes the store as the start-up self-check does. Noted here, raised by `connection()`: a raising check only
+        makes the pool try other connections until it times out."""
+        prev = conn.autocommit
+        if not prev:
+            conn.autocommit = True
+        try:
+            row = conn.execute("SELECT restore_id, step FROM restore_state.restore_pending LIMIT 1").fetchone()
+        finally:
+            if not prev:
+                try:
+                    conn.autocommit = False
+                except Exception:
+                    pass
+        self._checkout.pending = (str(row[0] or ""), str(row[1] or "unknown")) if row is not None else None
+
+    def open(self) -> SelfCheckInfo:
+        check_restore_pending_file()
+        psycopg, psycopg_pool = _import_psycopg()
+        dsn = conninfo.build_conninfo(self._cfg, self._role_key)
+        kwargs = conninfo.build_connect_kwargs(
+            self._cfg,
+            self._role_key,
+            prepare_threshold=self._prepare_threshold,
+        )
+        # the start-up self-check runs first on a connection of its own: inside the pool a failing `configure` only
+        # counts as a failed connection attempt, so the caller would get a PoolTimeout in place of the reason
+        # (restore pending, wrong role, incompatible schema)
+        try:
+            first = psycopg.connect(dsn, **kwargs)
+        except Exception as exc:
+            translated = translate_db_error(exc)
+            if translated is not None:
+                raise translated from exc
+            raise StoreUnavailable(str(exc), reason="connect_failed") from exc
+        try:
+            run_self_check(first, self._cfg, self._role_key)
+        finally:
+            try:
+                first.close()
+            except Exception:
+                pass
+        pool = psycopg_pool.ConnectionPool(
+            conninfo=dsn,
+            kwargs=kwargs,
+            min_size=0,
+            max_size=self._spec.max_size,
+            timeout=self._spec.timeout,
+            max_idle=self._spec.max_idle,
+            max_lifetime=self._spec.max_lifetime,
+            check=self._check_checkout,
+            configure=lambda conn: run_self_check(conn, self._cfg, self._role_key),
+            open=False,
+        )
+        try:
+            pool.open(wait=False)
+            with pool.connection(timeout=self._spec.timeout) as conn:
+                info = run_self_check(conn, self._cfg, self._role_key)
+            self._pool = pool
+            self._closed = False
+            self.self_check_info = info
+            return info
+        except BaseException as exc:
+            try:
+                pool.close()
+            except Exception:
+                pass
+            translated = translate_db_error(exc)
+            if translated is not None:
+                raise translated from exc
+            raise
+
+    @contextmanager
+    def connection(self) -> Iterator[Any]:
+        if self._closed or self._pool is None:
+            raise StoreUnavailable("connection pool is closed", reason="pool_closed")
+        check_restore_pending_file()
+        self._checkout.pending = None
+        try:
+            with self._pool.connection(timeout=self._spec.timeout) as conn:
+                pending = getattr(self._checkout, "pending", None)
+                if pending is not None:
+                    raise RestorePendingError(
+                        f"a restore has not finished (step: {pending[1]}): "
+                        "sudo spoolwarden enterprise db restore --resume (or --abandon)",
+                        step=pending[1],
+                        restore_id=pending[0],
+                    )
+                yield conn
+        except Exception as exc:
+            translated = translate_db_error(exc)
+            if translated is not None and translated is not exc:
+                raise translated from exc
+            raise
+
+    def stats(self) -> dict[str, int]:
+        if self._closed or self._pool is None:
+            return {"used": 0, "max": self._spec.max_size}
+        try:
+            raw = self._pool.get_stats()
+            size = int(raw.get("pool_size", 0))
+            avail = int(raw.get("pool_available", 0))
+            return {"used": max(0, size - avail), "max": self._spec.max_size}
+        except Exception:
+            return {"used": 0, "max": self._spec.max_size}
+
+    def close(self) -> None:
+        self._closed = True
+        pool = self._pool
+        self._pool = None
+        if pool is not None:
+            try:
+                pool.close()
+            except Exception:
+                pass
+
+
+class _OnDemandConnector:
+    """Single on-demand connection connector for helper / owner / backup processes."""
+
+    def __init__(
+        self,
+        cfg: DatabaseConfig,
+        role_key: str,
+        spec: PoolSpec,
+        *,
+        prepare_threshold: int | None | object = conninfo._UNSET,
+    ) -> None:
+        self._cfg = cfg
+        self._role_key = role_key
+        self._spec = spec
+        self._prepare_threshold = prepare_threshold
+        self._lock = threading.Lock()
+        self._conn: Any = None
+        self._in_use = False
+        self._closed = False
+        self.self_check_info: SelfCheckInfo | None = None
+
+    def _ensure_connected_locked(self) -> Any:
+        if self._closed:
+            raise StoreUnavailable("on-demand connector is closed", reason="pool_closed")
+        check_restore_pending_file()
+
+        if self._conn is not None and not getattr(self._conn, "closed", False):
+            # a reused connection passed its self-check before any restore began: the row is read again
+            conn = self._conn
+            try:
+                with conn.cursor() as cur:
+                    cur.execute("SELECT restore_id, step FROM restore_state.restore_pending LIMIT 1")
+                    row = cur.fetchone()
+                conn.rollback()
+            except Exception:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+                self._conn = None
+                row = None
+            else:
+                if row is not None:
+                    raise RestorePendingError(
+                        f"a restore has not finished (step: {row[1] or 'unknown'}): "
+                        "sudo spoolwarden enterprise db restore --resume (or --abandon)",
+                        step=str(row[1] or "unknown"),
+                        restore_id=str(row[0] or ""),
+                    )
+                return conn
+
+        if self._conn is not None:
+            try:
+                self._conn.close()
+            except Exception:
+                pass
+            self._conn = None
+
+        psycopg, _psycopg_pool = _import_psycopg()
+        dsn = conninfo.build_conninfo(self._cfg, self._role_key)
+        kwargs = conninfo.build_connect_kwargs(
+            self._cfg,
+            self._role_key,
+            prepare_threshold=self._prepare_threshold,
+        )
+        try:
+            conn = psycopg.connect(dsn, **kwargs)
+        except Exception as exc:
+            translated = translate_db_error(exc)
+            if translated is not None:
+                raise translated from exc
+            raise StoreUnavailable(str(exc), reason="connect_failed") from exc
+
+        try:
+            info = run_self_check(conn, self._cfg, self._role_key)
+        except BaseException:
+            try:
+                conn.close()
+            except Exception:
+                pass
+            raise
+
+        self._conn = conn
+        self.self_check_info = info
+        return conn
+
+    @contextmanager
+    def connection(self) -> Iterator[Any]:
+        acquired = self._lock.acquire(timeout=self._spec.timeout)
+        if not acquired:
+            raise StoreUnavailable("on-demand connection busy (timeout)", reason="pool_timeout")
+        try:
+            conn = self._ensure_connected_locked()
+            self._in_use = True
+            try:
+                yield conn
+            except BaseException as exc:
+                if getattr(conn, "closed", False) or getattr(conn, "broken", False):
+                    self._conn = None
+                translated = translate_db_error(exc)
+                if translated is not None and translated is not exc:
+                    raise translated from exc
+                raise
+            finally:
+                self._in_use = False
+        finally:
+            self._lock.release()
+
+    def stats(self) -> dict[str, int]:
+        return {"used": 1 if self._in_use else 0, "max": 1}
+
+    def close(self) -> None:
+        self._closed = True
+        with self._lock:
+            conn = self._conn
+            self._conn = None
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+
+
+class Store:
+    """Process-scoped PostgreSQL store holding a ReadHandle and optional WriteHandle."""
+
+    def __init__(
+        self,
+        *,
+        process: ProcessName,
+        config: DatabaseConfig,
+        read_connector: Any,
+        write_connector: Any | None,
+    ) -> None:
+        self.process: ProcessName = process
+        self.config: DatabaseConfig = config
+        self._read_connector = read_connector
+        self._write_connector = write_connector
+        self.read: ReadHandle = ReadHandle(read_connector, process=process)
+        self.write: WriteHandle | None = (
+            WriteHandle(write_connector, process=process)
+            if write_connector is not None
+            else None
+        )
+        self._closed = False
+
+    @property
+    def closed(self) -> bool:
+        return self._closed
+
+    def close(self) -> None:
+        self._closed = True
+        self._read_connector.close()
+        if self._write_connector is not None and self._write_connector is not self._read_connector:
+            self._write_connector.close()
+
+    def health(self) -> dict[str, Any]:
+        """Return a structured health dictionary without raising on DB outage."""
+        read_stats = self._read_connector.stats()
+        write_stats = (
+            self._write_connector.stats()
+            if self._write_connector is not None and self._write_connector is not self._read_connector
+            else None
+        )
+        total_used = read_stats["used"] + (write_stats["used"] if write_stats else 0)
+        total_max = read_stats["max"] + (write_stats["max"] if write_stats else 0)
+
+        info: SelfCheckInfo | None = getattr(self._read_connector, "self_check_info", None)
+        if self._closed:
+            return {
+                "process": self.process,
+                "mode": self.config.mode,
+                "connected": False,
+                "closed": True,
+                "pg_major": info.server_version_num // 10000 if info else None,
+                "server_version_num": info.server_version_num if info else None,
+                "schema_version": info.schema_version if info else None,
+                "compatible_from": info.compatible_from if info else None,
+                "pool_used": total_used,
+                "pool_max": total_max,
+                "read_pool": read_stats,
+                "write_pool": write_stats,
+                "error": "store is closed",
+            }
+
+        try:
+            with self._read_connector.connection() as conn:
+                with conn.cursor() as cur:
+                    cur.execute("SELECT 1")
+                    cur.fetchone()
+                conn.rollback()
+            info = getattr(self._read_connector, "self_check_info", None)
+            return {
+                "process": self.process,
+                "mode": self.config.mode,
+                "connected": True,
+                "closed": False,
+                "pg_major": info.server_version_num // 10000 if info else None,
+                "server_version_num": info.server_version_num if info else None,
+                "schema_version": info.schema_version if info else None,
+                "compatible_from": info.compatible_from if info else None,
+                "pool_used": total_used,
+                "pool_max": total_max,
+                "read_pool": read_stats,
+                "write_pool": write_stats,
+                "error": None,
+            }
+        except Exception as exc:
+            return {
+                "process": self.process,
+                "mode": self.config.mode,
+                "connected": False,
+                "closed": False,
+                "pg_major": info.server_version_num // 10000 if info else None,
+                "server_version_num": info.server_version_num if info else None,
+                "schema_version": info.schema_version if info else None,
+                "compatible_from": info.compatible_from if info else None,
+                "pool_used": total_used,
+                "pool_max": total_max,
+                "read_pool": read_stats,
+                "write_pool": write_stats,
+                "error": str(exc),
+            }
+
+
+def open_store(
+    process: ProcessName = "service",
+    *,
+    config: DatabaseConfig | None = None,
+    prepare_threshold: int | None | object = conninfo._UNSET,
+) -> Store:
+    """Open a Store for the given process with §7.7 start-up self-checks."""
+    if process not in PROCESS_ROLE_MAP:
+        raise ValueError(f"unknown process name: {process!r}")
+
+    check_restore_pending_file()
+    cfg = config if config is not None else conninfo.require_config(process=process)
+    read_role_key, write_role_key = PROCESS_ROLE_MAP[process]
+    read_spec, write_spec = POOL_SPECS[process]
+
+    if read_spec.pooled:
+        read_conn: Any = _PooledConnector(
+            cfg, read_role_key, read_spec, prepare_threshold=prepare_threshold
+        )
+        read_conn.open()
+    else:
+        read_conn = _OnDemandConnector(
+            cfg, read_role_key, read_spec, prepare_threshold=prepare_threshold
+        )
+
+    write_conn: Any | None = None
+    if write_role_key is not None and write_spec is not None:
+        if write_role_key == read_role_key and not write_spec.pooled:
+            write_conn = read_conn
+        elif write_spec.pooled:
+            write_conn = _PooledConnector(
+                cfg, write_role_key, write_spec, prepare_threshold=prepare_threshold
+            )
+            try:
+                write_conn.open()
+            except BaseException:
+                read_conn.close()
+                raise
+        else:
+            write_conn = _OnDemandConnector(
+                cfg, write_role_key, write_spec, prepare_threshold=prepare_threshold
+            )
+
+    return Store(
+        process=process,
+        config=cfg,
+        read_connector=read_conn,
+        write_connector=write_conn,
+    )
+
+
+__all__ = [
+    "MIN_SERVER_VERSION_NUM",
+    "DEFAULT_SCHEMA_REQUIRES",
+    "PoolSpec",
+    "POOL_SPECS",
+    "SelfCheckInfo",
+    "check_restore_pending_file",
+    "run_self_check",
+    "Store",
+    "open_store",
+]

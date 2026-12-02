@@ -392,6 +392,9 @@ async function manualMap(p, box, start = true) {
     if (starting.has(p.serial)) return;
     starting.add(p.serial);
   }
+  // opened by its address, the drawer waits for the session read: until it opens, the row says it is busy (the page's
+  // title is still the last view's then, and a reader is told the page is not ready yet)
+  if (!start) box.setAttribute("aria-busy", "true");
   try {
     if (start) await coded(box, async () => { v = await api(base + "/start", { code: theCode() }); });
     else {
@@ -400,7 +403,10 @@ async function manualMap(p, box, start = true) {
     if (start && !v) return;
     await closeDrawerAsync();
     openLoadDrawer(p, box, v);
-  } finally { if (start) starting.delete(p.serial); }
+  } finally {
+    if (start) starting.delete(p.serial);
+    else box.removeAttribute("aria-busy");
+  }
 }
 function openLoadDrawer(p, box, first) {
   const base = printerPath(p, "manual-map");
@@ -858,11 +864,24 @@ function paintLive(body, r) {
   const meta = body.querySelector(".printers-meta");
   if (meta) meta.replaceWith(printersMeta(S.printers.list, S.printers.list.filter((p) => klipperOf(p) && !p.configured)));
 }
+function readPrinterStates() {
+  const signedIn = !!(S && (S.enterprise_user || (S.enterprise && S.enterprise.user)));
+  if (!signedIn && SW.lock && SW.lock.state !== "locked" && theCode()) {
+    return api("printers/states", { code: theCode() }).catch((e) => {
+      if (e && e.locked) {
+        SW.setLock("locked");
+        return api("printers/states");
+      }
+      throw e;
+    });
+  }
+  return api("printers/states");
+}
 function printersList() {
   const body = E("div", "printers-list");
   listEl = body;
   if (live) { body._loaded = true; drawList(body); }
-  later(readRegion(body, PRINTERS, () => api("printers/states"), (r) => paintLive(body, r)));
+  later(readRegion(body, PRINTERS, () => readPrinterStates(), (r) => paintLive(body, r)));
   return body;
 }
 // the states again every 10 s while the section is shown; a hidden tab waits and reads at once when it is shown
@@ -871,7 +890,7 @@ function poll() {
   if (tabNow() !== PRINTERS) return;
   pollTimer = setTimeout(async () => {
     if (tabNow() !== PRINTERS) return;
-    if (!document.hidden && listEl && listEl.isConnected) { try { paintLive(listEl, await api("printers/states")); } catch (e) { /* the next read tells */ } }
+    if (!document.hidden && listEl && listEl.isConnected) { try { paintLive(listEl, await readPrinterStates()); } catch (e) { /* the next read tells */ } }
     poll();
   }, 10000);
 }
@@ -895,11 +914,11 @@ document.addEventListener("sw:state-printers", () => {
     }
   }
   drawList(listEl, true);
-  api("printers/states").then((r) => paintLive(listEl, r), () => {});
+  readPrinterStates().then((r) => paintLive(listEl, r), () => {});
 });
 document.addEventListener("visibilitychange", () => {
   if (document.hidden || tabNow() !== PRINTERS || !listEl || !listEl.isConnected) return;
-  api("printers/states").then((r) => paintLive(listEl, r), () => {});
+  readPrinterStates().then((r) => paintLive(listEl, r), () => {});
   poll();
 });
 

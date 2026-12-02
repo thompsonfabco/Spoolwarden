@@ -4,7 +4,8 @@
       /mcp                      MCP streamable HTTP (bearer token from the OAuth flow; Host = the public host,
                                 Origin = claude.ai / claude.com only)
       /authorize /token /register /revoke /.well-known/...   the SDK's OAuth routes over auth.Provider
-      /login                    the passphrase page that approves a sign-in (LAN only)
+      /login                    the passphrase page that approves a sign-in (LAN only; with the Enterprise module's
+                                multi-user login on, an administrator's sign-in too, checked by the Hub)
       /health                   "ok"
       /intake ...               the phone web app (LAN only, no sign-in; POSTs need its Origin)
       /reader/...               the Printer Station reader API (LAN only, reader token; reader.py)
@@ -17,6 +18,13 @@ older release is read once); the passphrase hash
 from __future__ import annotations
 
 import contextlib
+import functools
+import hashlib
+import json
+import logging
+import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -27,8 +35,10 @@ from starlette.responses import PlainTextResponse
 
 from .. import __version__, config, event_sink
 from ..spoolman import Spoolman
-from . import auth, event_outbox, mcp_tools, reader
+from . import auth, event_outbox, mcp_tools, reader, slots
 from .intake_app import IntakeApp
+
+log = logging.getLogger(__name__)
 
 ALLOWED_ORIGINS = ["https://claude.ai", "https://claude.com"]
 
@@ -73,14 +83,18 @@ def build_app(cfg: dict | None = None, *, sm: Spoolman | None = None, claude=Non
     tools = tools if tools is not None else mcp_tools.Tools(sm, kit_api=kit_api, kit_writes=True)
 
     mcp = MCPServer("filament-kit", title="Filament inventory", instructions=mcp_tools.instructions(cfg, tools.storage_list() if live else None),
-                    version=__version__, auth_server_provider=auth.Provider(store, public),
+                    version=__version__, auth_server_provider=auth.Provider(
+                        store, public, admin_required=enterprise_login_required,
+                        approver_ok=functools.partial(hub_approver_ok, lambda: tools.kit())),
                     auth=auth.auth_settings(public))
     mcp_tools.register(mcp, tools)
 
     async def health(request: Request):
         return PlainTextResponse("ok")
 
-    routes = [*auth.login_routes(store, public, passphrase_file(), lan_cidrs=lan, lockout=lockout),
+    routes = [*auth.login_routes(store, public, passphrase_file(), lan_cidrs=lan, lockout=lockout,
+                                 admin_required=enterprise_login_required,
+                                 admin_check=functools.partial(hub_admin_approval, lambda: tools.kit())),
               *IntakeApp(tools, public_url=public, lan_cidrs=lan,
                          claude=claude, kit_api=kit_api).routes(),
               *reader.Reader(tools, sm, lan_cidrs=lan, queue=reader_queue).routes()]
@@ -92,6 +106,170 @@ def build_app(cfg: dict | None = None, *, sm: Spoolman | None = None, claude=Non
     handover = handover if handover is not None else event_outbox.Handover(kit_api)
     with_handover(app, handover)
     return auth.lan_only(with_root_path(app, urlparse(public).path.rstrip("/")), lan)
+
+
+def _is_store_unavailable(exc: BaseException) -> bool:
+    try:
+        from ..enterprise.store.errors import StoreUnavailable
+        return isinstance(exc, StoreUnavailable)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def enterprise_login_required() -> bool:
+    """The Enterprise module's multi-user login is on: approving a connector then needs an administrator.
+
+    Uses `sw_web_r` (`ctx.public_policy()`, zero write role, zero `api.*` calls). Lets `StoreUnavailable` /
+    `RestorePendingError` propagate so `/login` returns HTTP 503 `ent_db_unavailable` and OAuth fails closed.
+    Break-glass never turns login off here: the web unit does not read that switch (revision 5 §10.1, §10.2).
+    """
+    from .. import modules
+    if "enterprise" not in modules.enabled(config.load()):
+        return False
+    from ..enterprise import store
+    row = store.get("web").read.public_policy()
+    return "multiuser_login" in row.toggles_on
+
+
+def hub_admin_check(kit_factory, username: str, password: str, code: str, client: str = "") -> str | None:
+    """`hub_admin_approval` without the approver's identity: None when accepted, else the refusal's catalogue key."""
+    got = hub_admin_approval(kit_factory, username, password, code, client)
+    return None if isinstance(got, dict) else got
+
+
+def _ask_approver(kit_factory, body: dict) -> dict | None:
+    """POST /api/auth/approver with this unit's own token (so `sw_web_r` never calls `api.*`): the Hub's answer
+    when it approves, else None (fail closed, F-069)."""
+    kit = kit_factory()
+    req = urllib.request.Request(kit.base + "/api/auth/approver",
+                                 data=json.dumps(body).encode(),
+                                 method="POST", headers={"Content-Type": "application/json",
+                                                         "Authorization": f"Bearer {kit._token()}"})
+    try:
+        r = slots._http_json(req, 5, kit._ctx())
+    except (urllib.error.URLError, OSError, ValueError):
+        return None
+    return r if isinstance(r, dict) and r.get("approver") is True else None
+
+
+def hub_approver_ok(kit_factory, user_id: str, approved_at: float = 0.0, approval: str = "") -> bool:
+    """A grant's re-check: whether the account `user_id` that approved a connector grant at `approved_at` is still
+    an active enterprise administrator whose sessions the Hub has not revoked since. `approval` is the Hub's stamp
+    the grant kept from the approval (`hub_approval`): without the stamp the Hub gave this account for this approval
+    the answer is False, since a re-check applies no floor. False on any failure (fail closed, F-069)."""
+    if not approval:
+        return False
+    return _ask_approver(kit_factory, {"user_id": user_id, "approved_at": approved_at, "recheck": True,
+                                       "approval": approval}) is not None
+
+
+def hub_approval(kit_factory, user_id: str, approved_at: float, token: str) -> str | None:
+    """The approval itself: `token` is the approval sign-in's session token, whose assurance the Hub reads itself
+    and holds to the floor of an admin-class function write (`admin_min_aal`). The Hub's `approval` stamp for the
+    grant to keep when `user_id` approves at `approved_at`, else None (fail closed, F-069)."""
+    got = _ask_approver(kit_factory, {"user_id": user_id, "approved_at": approved_at, "token": token})
+    stamp = got.get("approval") if got is not None else None
+    return stamp if isinstance(stamp, str) and stamp else None
+
+
+def _approval_error_key(exc: urllib.error.HTTPError) -> str:
+    try:
+        refused = json.loads(exc.read() or b"{}").get("error")
+    except (ValueError, AttributeError):
+        refused = None
+    if exc.code == 503 or refused == "ent_db_unavailable":
+        return "ent_db_unavailable_banner"
+    if refused == "admins_local_only":
+        return "ent_auth_admins_local_only_denied"
+    if refused == "admin_ip_denied":
+        return "signin_admin_ip_denied"
+    return "signin_admin_wrong"
+
+
+def _approval_session_status(token: str) -> tuple[bool, bool, str] | None:
+    """Read `(may_approve, restricted, user_id)` for an approval session via `sw_web_r` (`ctx.begin_user`).
+    `may_approve` is plain RBAC: the account's role holds `devices.paired` RW. The floor of an admin-class function
+    write (`admin_min_aal`) on the approval session and the subset rule against the web unit's device role are the
+    Hub's (`hub_approval`, the root helper's `enterprise_approver_check`, which reads the session itself), asked
+    next."""
+    from ..enterprise import rbac, store
+    token_hash = hashlib.sha256(token.encode("utf-8")).digest()
+    with store.get("web").read.user(token_hash) as (tx, row):
+        if row is None:
+            return None
+        may = rbac.allows(row.role_id, "devices.paired", rbac.RW, tx=tx)
+        return bool(may), bool(row.restrictions), row.user_id
+
+
+def hub_admin_approval(kit_factory, username: str, password: str, code: str, client: str = "") -> str | dict:
+    """An administrator's sign-in, checked by the Hub itself (its lockout, allow-list and second factor, R5 relay):
+    POST /api/auth/login (then /api/auth/mfa/verify with `code`), verified via `GET /api/auth/me` and `sw_web_r`
+    `ctx.begin_user`, and the short-lived approval session ended. The browser's address `client` goes with it as one
+    more proxy hop (X-Forwarded-For, vouched for by this unit's own token in X-Spoolwarden-Web-Unit), so the Hub's
+    admin allow-list is checked against the browser, not the loopback. `{"id": <account id>}` when the account is an
+    administrator's (with `approved_at` and the Hub's `approval` stamp, which the grant keeps for its re-checks),
+    else the catalogue key of the refusal."""
+    if not username or not password:
+        return "signin_admin_wrong"
+    kit = kit_factory()
+    hop = {"X-Forwarded-For": client, "X-Spoolwarden-Web-Unit": kit._token()}
+
+    def call(method: str, path: str, body: dict | None = None, token: str | None = None) -> dict:
+        req = urllib.request.Request(kit.base + path, data=json.dumps(body).encode() if body is not None else None,
+                                     method=method, headers={"Content-Type": "application/json", **hop,
+                                                             **({"Authorization": f"Bearer {token}"} if token else {})})
+        return slots._http_json(req, 30, kit._ctx())
+
+    try:
+        r = call("POST", "/api/auth/login", {"username": username, "password": password, "client": "mcp-approval"})
+        if r.get("mfa_required"):
+            if not code:
+                return "signin_admin_code_needed"
+            r = call("POST", "/api/auth/mfa/verify", {"mfa_token": r.get("mfa_token", ""), "code": code})
+    except urllib.error.HTTPError as e:
+        return _approval_error_key(e)
+    except (urllib.error.URLError, OSError, ValueError):
+        return "signin_admin_unreachable"
+    token = r.get("token") if isinstance(r, dict) else None
+    if not isinstance(token, str) or not token:
+        return "signin_admin_wrong"
+    try:
+        if r.get("restrictions") or r.get("mfa_enroll_required") or r.get("must_change_password"):
+            return "signin_admin_wrong"
+        me = call("GET", "/api/auth/me", token=token)
+        uid = ((me.get("user") or {}).get("id") if isinstance(me, dict) else None) or ""
+        try:
+            status = _approval_session_status(token)
+        except Exception as exc:  # noqa: BLE001
+            if _is_store_unavailable(exc):
+                return "ent_db_unavailable_banner"
+            raise
+        if status is None:
+            return "signin_admin_wrong"
+        is_admin, restricted, row_uid = status
+        if restricted:
+            return "signin_admin_wrong"
+        if not is_admin:
+            return "signin_admin_not_admin"
+        uid = uid or row_uid
+        if not isinstance(uid, str) or not uid:
+            return "signin_admin_wrong"
+        # the whole approver rule (devices.paired RW, the subset of the web unit's role and the approval session at
+        # admin_min_aal) is the Hub's to answer, on the approval session itself
+        approved_at = time.time()
+        stamp = hub_approval(kit_factory, uid, approved_at, token)
+        if stamp is None:
+            return "signin_admin_not_admin"
+        return {"id": uid, "approved_at": approved_at, "approval": stamp}
+    except urllib.error.HTTPError as e:
+        return _approval_error_key(e)
+    except (urllib.error.URLError, OSError, ValueError):
+        return "signin_admin_unreachable"
+    finally:
+        try:
+            call("POST", "/api/auth/logout", {}, token=token)
+        except (urllib.error.URLError, OSError, ValueError):
+            log.debug("login: the approval's Hub session was not ended")
 
 
 def as_phone(endpoint):

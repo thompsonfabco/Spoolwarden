@@ -103,7 +103,8 @@ class KitApi:
         its state folder); by default the web unit's."""
         cfg = config.load()
         self._file, self._device, self._role = token_file, device, role
-        self.base = (base_url or f"https://127.0.0.1:{cfg['port']}").rstrip("/")
+        port = cfg.get("port", config.DEFAULTS["port"])     # a settings file without one runs on the default port
+        self.base = (base_url or f"https://127.0.0.1:{port}").rstrip("/")
         self._context = context
         self._lock = threading.Lock()
         self._refused = False
@@ -157,10 +158,17 @@ class KitApi:
             self._refused = True
             self._token_file().unlink(missing_ok=True)
 
-    def _call(self, method: str, path: str, body: dict | None = None):
+    def for_reader(self, reader_id: str) -> "ReaderKit":
+        """This API as called for one Printer Station reader: the Hub checks those calls with the reader role (E14)."""
+        return ReaderKit(self, reader_id)
+
+    def _call(self, method: str, path: str, body: dict | None = None, headers: dict | None = None, *,
+              bearer: str | None = None):
+        """`bearer`: a signed-in user's own session token, sent instead of this process's pairing, so the Hub reads in
+        that user's context; the Hub refusing it is that session's end, never this pairing's."""
         data = json.dumps(body).encode() if body is not None else None
         req = urllib.request.Request(self.base + path, data=data, method=method, headers={
-            "Authorization": f"Bearer {self._token()}", "Content-Type": "application/json"})
+            "Authorization": f"Bearer {bearer or self._token()}", "Content-Type": "application/json", **(headers or {})})
         try:
             return _http_json(req, 30, self._ctx())
         except urllib.error.HTTPError as e:
@@ -168,6 +176,11 @@ class KitApi:
                 err = json.loads(e.read() or b"{}")
             except ValueError:
                 err = {}
+            if e.code == 401 and bearer:
+                err = err if isinstance(err, dict) else {}
+                raise SlotError(err.get("message") or f"the kit server answered {e.code}",
+                                code=err.get("error") if isinstance(err.get("error"), str) else "session_expired",
+                                http=401) from None
             if e.code == 401:
                 self._refuse()
                 raise SlotError(UNPAIRED, code="unpaired", http=401) from None
@@ -204,8 +217,8 @@ class KitApi:
             raise SlotError(f"the kit server ({self.base}) is not reachable: {e}", code="unreachable") from None
         return r.status, r.headers.get_content_type(), r
 
-    def get(self, path: str):
-        return self._call("GET", path)
+    def get(self, path: str, *, bearer: str | None = None):
+        return self._call("GET", path, bearer=bearer)
 
     def post(self, path: str, body: dict):
         return self._call("POST", path, body)
@@ -271,6 +284,20 @@ def letters(n: int) -> str:
         n, r = divmod(n - 1, 26)
         out = chr(ord("A") + r) + out
     return out
+
+
+class ReaderKit:
+    """`KitApi` calls made for one Printer Station reader: each names it in `X-Spoolwarden-Reader`, so the Hub holds
+    them to the reader role under multi-user login (api.READER_HEADER, E14)."""
+
+    def __init__(self, kit: KitApi, reader_id: str):
+        self._kit, self._headers = kit, {"X-Spoolwarden-Reader": str(reader_id or "reader")}
+
+    def get(self, path: str):
+        return self._kit._call("GET", path, headers=self._headers)
+
+    def post(self, path: str, body: dict):
+        return self._kit._call("POST", path, body, headers=self._headers)
 
 
 def kit_printers(kit) -> list[dict]:

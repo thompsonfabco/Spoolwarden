@@ -33,7 +33,11 @@ TYPES = (("runout", ("print.runout",), True),
          ("storage", ("storage.low",), True),
          ("running_low", ("spool.low",), True),
          ("device_down", ("device.down", "printer.offline"), False),
-         ("humidity", ("humidity.high",), True))
+         ("humidity", ("humidity.high",), True),
+         # F-006 / I4: the setup code taken in place of (or to confirm) an enterprise sign-in, on by default
+         ("setup_code", ("auth.setup_code_used",), True),
+         # deprovisioning took away the last administrator able to sign in, on by default
+         ("admin_login_lost", ("enterprise.admin_login_lost",), True))
 KEYS = tuple(t[0] for t in TYPES)
 LOW_G_MIN, LOW_G_MAX, LOW_G = 10, 2000, 150
 WARN_PERCENT, BAD_PERCENT = 85, 95

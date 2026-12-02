@@ -157,6 +157,54 @@ MESSAGES = {
     "event_record_changed": "changed",
     "event_title_location_renamed": "Storage location renamed",
     "event_text_location_renamed": "{from} is now {to}. {spools} spools were updated.",
+    "event_auth_login": "{user} signed in ({method}).",
+    "event_auth_login_failed": "Failed sign-in for {user} ({method}).",
+    "event_auth_logout": "{user} signed out.",
+    "event_enterprise_user_changed": "User {user} was {action}.",
+    "event_enterprise_policy_changed": "Enterprise policy {policy} was updated.",
+    "event_cert_changed": "Certificate was {action}.",
+    "event_auth_setup_code_used": "The setup code was used in place of a sign-in ({op}).",
+    "event_enterprise_setup_code_fallback": "The setup code fallback was turned {state} at the Hub.",
+    "event_enterprise_admin_login_lost": "Removing {target} left no administrator able to sign in ({reason}).",
+    "event_enterprise_admin_sign_in_lost": "No administrator can sign in ({reason}).",
+    "event_enterprise_db_config_missing": "Enterprise database configuration missing: Enterprise sign-in is closed ({process})",
+    "event_siem_gap": "{count} events were not sent to the SIEM ({reason}).",
+    "event_siem_anchor": "Audit chain anchor sent to the SIEM (event {head_id}).",
+    "event_audit_rejected": "A security event was refused by the event store: {kind}.",
+    "event_auth_factor_enrolled": "Factor enrolled for {username}",
+    "event_auth_factor_enrolled_anon": "Factor enrolled",
+    "event_auth_factor_revoked": "Factor revoked for {username}",
+    "event_auth_factor_revoked_anon": "Factor revoked",
+    "event_auth_step_up": "Step-up verification for {username}",
+    "event_auth_step_up_anon": "Step-up verification",
+    "event_audit_pruned": "Audit partition pruned: {partition}",
+    "event_audit_pruned_anon": "Audit partition pruned",
+    "event_audit_restored": "Enterprise database restored ({mode})",
+    "event_audit_restored_anon": "Enterprise database restored",
+    "event_audit_spool_broken": "Audit spool chain broken ({source})",
+    "event_audit_spool_broken_anon": "Audit spool chain broken",
+    "event_audit_chain_merge": "Audit hash chain merged",
+    "event_enterprise_db_state": "Enterprise database state: {state}",
+    "event_enterprise_db_state_anon": "Enterprise database state changed",
+    "event_enterprise_db_drill_ok": "Enterprise restore drill passed",
+    "event_enterprise_db_drill_failed": "Enterprise restore drill failed",
+    "event_enterprise_db_upgraded": "Enterprise database upgraded to PostgreSQL {major}",
+    "event_enterprise_db_upgraded_anon": "Enterprise database upgraded",
+    "event_enterprise_break_glass": "Enterprise break-glass {action}",
+    "event_enterprise_break_glass_anon": "Enterprise break-glass changed",
+    "event_enterprise_context_key_rotated": "Enterprise context key rotated",
+    "check_siem_ok": "SIEM forwarding working ({waiting} events waiting)",
+    "check_siem_failing": "SIEM forwarding failing ({count} attempts in a row, {waiting} events waiting; they are kept and sent again)",
+    "check_siem_fix": "check the SIEM target under Enterprise, SIEM Forwarding",
+    "check_siem_cursor": "SIEM forwarding cannot save how far it got ({error}); the position is kept in memory until the Hub restarts",
+    "check_siem_cursor_fix": "Check the Enterprise database connection and permissions: sudo {command} enterprise db status",
+    "check_siem_not_delivered": "SIEM forwarding: {count} events never reached the SIEM (see the siem.gap events)",
+    "check_admin_sign_in_ok": "Administrator sign-in: no alarm raised",
+    "check_admin_sign_in_lost": "No administrator can sign in: multi-user login is on and no active built-in administrator has a sign-in method that is on",
+    "check_admin_sign_in_lost_fix": "Turn on an administrator's sign-in method, or make a local administrator active, then run: sudo {command} enterprise db maintain",
+    "check_siem_no_tls": "SIEM syslog is sent without TLS",
+    "check_siem_no_tls_fix": "turn on Use TLS for Syslog under Enterprise, SIEM Forwarding",
+    "check_siem_unknown": "SIEM forwarding state could not be read ({reason})",
     # undo (the history: what undoing says, and why it cannot)
     "undo_why_changed_since": "This changed again since, so it cannot be undone.",
     "undo_why_too_old": "This is older than 7 days, so it cannot be undone.",
@@ -221,6 +269,8 @@ MESSAGES = {
     "alerts_type_device_down": "Device stopped answering",
     "alerts_type_device_down_hint": "A Weigh Station or a printer stopped answering.",
     "alerts_type_humidity": "High humidity",
+    "alerts_type_setup_code": "Setup code used in place of a sign-in",
+    "alerts_type_admin_login_lost": "No administrator can sign in any more",
     # refusals of a change to the alert settings (the Hub page, the command line)
     "alerts_error_body": "Send the alert settings as named values.",
     "alerts_error_unknown": "{field} is not an alert setting.",
@@ -245,15 +295,17 @@ MESSAGES = {
     "status_alerts_unsaved_fix": "Check that the Hub's state folder can be written, then change an alert setting again.",
     "status_alerts_unreadable": "Alerts settings could not be read ({reason}).",
     "status_alerts_unreadable_fix": "Fix or remove alerts.xml in the Hub's state folder; the defaults apply meanwhile.",
+    "ent_db_unavailable_banner": "Enterprise database is unavailable. Sign-in and changes are paused until it returns.",
+    "ent_db_check_unreachable_fix": "Check the database service: sudo {command} enterprise db status",
     # the command line
-    "cli_alerts_heading": "Alerts · {count} of 8 on",
+    "cli_alerts_heading": "Alerts · {count} of {total} on",
     "cli_alerts_columns": "Key|Alert|Events|State",
     "cli_alerts_state_on": "on",
     "cli_alerts_state_off": "off",
     "cli_alerts_last_spool": "Spool running low only when it is the last spool of that filament: {state}",
     "cli_alerts_limits": "Running low under {grams} g · Storage warning at {warn} % used (bad at {bad} %, or under 1 GB free)",
     "cli_alerts_change": "Change them: sudo {command} alerts set -h",
-    "cli_alerts_summary": "{count} of 8 on · running low under {grams} g · storage warning at {warn} % used",
+    "cli_alerts_summary": "{count} of {total} on · running low under {grams} g · storage warning at {warn} % used",
     "cli_alerts_set_on": "{alert} alerts are on.",
     "cli_alerts_set_off": "{alert} alerts are off.",
     "cli_alerts_set_low": "Running low under {grams} g.",
@@ -331,10 +383,10 @@ def number(v) -> str:
 
 def when(at: str) -> str:
     """An event's time in the Hub's own clock: `14:02` today, `17 Nov 14:02` another day."""
-    try:
-        t = datetime.strptime(at, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).astimezone()
-    except (TypeError, ValueError):
+    parsed = iso_time.parse_utc(at)
+    if parsed is None:
         return str(at)
+    t = parsed.astimezone()
     today = datetime.now(t.tzinfo).date()
     return t.strftime("%H:%M") if t.date() == today else f"{t.day} {t.strftime('%b %H:%M')}"
 
@@ -368,6 +420,13 @@ def _more(*parts: str) -> str:
 def _spool_name(ev: dict) -> str:
     s = ev.get("subject") or {}
     return s.get("name") or f"Spool {s.get('id', '')}".strip()
+
+
+def _actor_name(ev: dict) -> str:
+    a = ev.get("actor") or {}
+    if a.get("type") == "user":
+        return a.get("name") or a.get("id") or "user"
+    return a.get("name") or a.get("id") or a.get("type") or ""
 
 
 def words(ev: dict) -> tuple[str, str]:
@@ -507,6 +566,144 @@ def words(ev: dict) -> tuple[str, str]:
     if kind == "record.changed":
         what = _d(ev, "what") or say("event_record_changed")
         return say("event_title_record_changed"), say("event_text_record_changed", what=what)
+    if kind == "auth.login":
+        user = _actor_name(ev)
+        method, ip, surface = _d(ev, "method"), _d(ev, "ip"), _d(ev, "surface")
+        title = say("event_auth_login", user=user, method=method)
+        return title, ", ".join(p for p in (user, method, surface, ip) if p)
+    if kind == "auth.login_failed":
+        username = _d(ev, "username") or _actor_name(ev)
+        method, ip, reason = _d(ev, "method"), _d(ev, "ip"), _d(ev, "reason")
+        title = say("event_auth_login_failed", user=username, method=method)
+        return title, ", ".join(p for p in (username, method, reason, ip) if p)
+    if kind == "auth.logout":
+        user = _actor_name(ev)
+        surface = _d(ev, "surface")
+        title = say("event_auth_logout", user=user)
+        return title, ", ".join(p for p in (user, surface) if p)
+    if kind == "auth.denied":
+        user = _actor_name(ev)
+        method, path, required = _d(ev, "method"), _d(ev, "path"), _d(ev, "required")
+        title = f"Access denied for {user}" if user else "Access denied"
+        return title, ", ".join(p for p in (method, path, required) if p)
+    if kind == "auth.mfa_enrolled":
+        username = _d(ev, "username") or _actor_name(ev)
+        method = _d(ev, "method")
+        title = f"MFA enrolled for {username}" if username else "MFA enrolled"
+        return title, ", ".join(p for p in (username, method) if p)
+    if kind == "auth.mfa_failed":
+        username = _d(ev, "username") or _actor_name(ev)
+        method, ip, reason = _d(ev, "method"), _d(ev, "ip"), _d(ev, "reason")
+        title = f"MFA failed for {username}" if username else "MFA verification failed"
+        return title, ", ".join(p for p in (username, method, reason, ip) if p)
+    if kind == "enterprise.user_changed":
+        target = _d(ev, "target") or sub.get("name") or sub.get("id") or ""
+        action, role = _d(ev, "action"), _d(ev, "role")
+        title = say("event_enterprise_user_changed", user=target, action=action)
+        return title, ", ".join(p for p in (target, action, role, _d(ev, "reason"), _d(ev, "directory")) if p)
+    if kind == "enterprise.policy_changed":
+        setting, state = _d(ev, "setting"), _d(ev, "state")
+        title = say("event_enterprise_policy_changed", policy=setting)
+        return title, ", ".join(p for p in (setting, state) if p)
+    if kind == "enterprise.role_changed":
+        role, action = _d(ev, "role"), _d(ev, "action")
+        title = f"Role {role} {action}".strip() if (role or action) else "Enterprise role changed"
+        return title, ", ".join(p for p in (role, action) if p)
+    if kind == "enterprise.session_revoked":
+        target = _d(ev, "target") or sub.get("name") or sub.get("id") or ""
+        sid, reason = _d(ev, "session_id"), _d(ev, "reason")
+        title = f"Session revoked for {target}" if target else "Enterprise session revoked"
+        return title, ", ".join(p for p in (target, sid, reason) if p)
+    if kind == "enterprise.sso_changed":
+        provider, action = _d(ev, "provider"), _d(ev, "action")
+        title = f"SSO {provider} {action}".strip() if (provider or action) else "Enterprise SSO updated"
+        return title, ", ".join(p for p in (provider, action) if p)
+    if kind == "enterprise.service_account_changed":
+        target = _d(ev, "target") or sub.get("name") or sub.get("id") or ""
+        action, role = _d(ev, "action"), _d(ev, "role")
+        title = f"Service account {target} {action}".strip() if (target or action) else "Service account changed"
+        return title, ", ".join(p for p in (target, action, role) if p)
+    if kind == "auth.setup_code_used":
+        op, ip, reason = _d(ev, "op"), _d(ev, "ip"), _d(ev, "reason")
+        return say("event_auth_setup_code_used", op=op), ", ".join(p for p in (op, reason, ip) if p)
+    if kind == "enterprise.setup_code_fallback":
+        return say("event_enterprise_setup_code_fallback", state=_d(ev, "state")), ""
+    if kind == "enterprise.admin_login_lost":
+        target, reason = _d(ev, "target"), _d(ev, "reason")
+        if not target:          # the state check: no account's removal, the Hub's state
+            return say("event_enterprise_admin_sign_in_lost", reason=reason), reason
+        return (say("event_enterprise_admin_login_lost", target=target, reason=reason),
+                ", ".join(p for p in (target, reason) if p))
+    if kind == "enterprise.db_config_missing":
+        return say("event_enterprise_db_config_missing", process=_d(ev, "process")), _d(ev, "path")
+    if kind == "cert.changed":
+        action, subject = _d(ev, "action"), _d(ev, "subject")
+        expires = _d(ev, "expires")
+        title = say("event_cert_changed", action=action)
+        return title, ", ".join(p for p in (action, subject, expires) if p)
+    if kind == "cert.expiring":
+        subject, expires, days_left = _d(ev, "subject"), _d(ev, "expires"), _d(ev, "days_left")
+        title = f"Certificate expiring for {subject}" if subject else "Certificate expiring"
+        return title, ", ".join(p for p in (subject, expires, days_left) if p)
+    if kind == "siem.gap":
+        count, reason = _d(ev, "count"), _d(ev, "reason")
+        first, last = _d(ev, "first"), _d(ev, "last")
+        return say("event_siem_gap", count=count, reason=reason), ", ".join(p for p in (first, last) if p)
+    if kind == "siem.anchor":
+        return say("event_siem_anchor", head_id=_d(ev, "head_id")), _d(ev, "head_hash")
+    if kind == "enterprise.audit_rejected":
+        return say("event_audit_rejected", kind=_d(ev, "rejected")), _d(ev, "error")
+    if kind == "auth.factor_enrolled":
+        username = _d(ev, "username") or _actor_name(ev)
+        provider = _d(ev, "provider") or _d(ev, "method")
+        title = say("event_auth_factor_enrolled", username=username) if username else say("event_auth_factor_enrolled_anon")
+        return title, ", ".join(p for p in (username, provider, _d(ev, "name")) if p)
+    if kind == "auth.factor_revoked":
+        username = _d(ev, "username") or _d(ev, "target") or _actor_name(ev)
+        provider = _d(ev, "provider") or _d(ev, "method")
+        title = say("event_auth_factor_revoked", username=username) if username else say("event_auth_factor_revoked_anon")
+        return title, ", ".join(p for p in (username, provider, _d(ev, "reason")) if p)
+    if kind == "auth.step_up":
+        username = _d(ev, "username") or _actor_name(ev)
+        provider = _d(ev, "provider") or _d(ev, "method")
+        title = say("event_auth_step_up", username=username) if username else say("event_auth_step_up_anon")
+        return title, ", ".join(p for p in (username, provider, _d(ev, "surface"), _d(ev, "ip")) if p)
+    if kind == "audit.pruned":
+        part = _d(ev, "partition")
+        title = say("event_audit_pruned", partition=part) if part else say("event_audit_pruned_anon")
+        return title, ", ".join(p for p in (part, _d(ev, "below_id"), _d(ev, "removed")) if p)
+    if kind == "audit.restored":
+        mode = _d(ev, "mode")
+        title = say("event_audit_restored", mode=mode) if mode else say("event_audit_restored_anon")
+        return title, ", ".join(p for p in (_d(ev, "restore_id"), mode) if p)
+    if kind == "audit.spool_broken":
+        src = _d(ev, "source")
+        title = say("event_audit_spool_broken", source=src) if src else say("event_audit_spool_broken_anon")
+        return title, ", ".join(p for p in (src, _d(ev, "file"), _d(ev, "reason")) if p)
+    if kind == "audit.chain_merge":
+        return say("event_audit_chain_merge"), ", ".join(
+            p for p in (_d(ev, "db_head_id"), _d(ev, "file_head_id"), _d(ev, "imported")) if p
+        )
+    if kind == "enterprise.db_state":
+        state = _d(ev, "state")
+        title = say("event_enterprise_db_state", state=state) if state else say("event_enterprise_db_state_anon")
+        return title, ", ".join(p for p in (state, _d(ev, "check"), _d(ev, "reason"), _d(ev, "detail")) if p)
+    if kind == "enterprise.db_drill":
+        ok = _d(ev, "ok")
+        title = say("event_enterprise_db_drill_ok") if ok in ("true", "1", "yes") else say("event_enterprise_db_drill_failed")
+        return title, ", ".join(p for p in (_d(ev, "duration_s"), _d(ev, "reason")) if p)
+    if kind == "enterprise.db_upgraded":
+        to_m = _d(ev, "to_major")
+        title = say("event_enterprise_db_upgraded", major=to_m) if to_m else say("event_enterprise_db_upgraded_anon")
+        return title, ", ".join(p for p in (_d(ev, "from_major"), to_m, _d(ev, "cluster")) if p)
+    if kind == "enterprise.break_glass":
+        action = _d(ev, "action") or _d(ev, "state")
+        title = say("event_enterprise_break_glass", action=action) if action else say("event_enterprise_break_glass_anon")
+        return title, ", ".join(p for p in (action, _d(ev, "reason"), _d(ev, "actor")) if p)
+    if kind == "enterprise.context_key_rotated":
+        return say("event_enterprise_context_key_rotated"), ", ".join(
+            p for p in (_d(ev, "actor"), _d(ev, "reason")) if p
+        )
     return kind, ""
 
 
@@ -552,14 +749,17 @@ def parse_time(text: str) -> str:
     dt = iso_time.parse_utc(str(text))
     if dt is None:
         raise ValueError(f"{text!r} is not a time (2026-11-17T04:00:00Z)") from None
+    if dt.microsecond:
+        return dt.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
     return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def events_answer(*, since: int | None = None, since_at: str | None = None, wait: float = 0, kinds=None,
                   limit: int = events.LIMIT_DEFAULT, alert: bool = False, callers=(),
                   activity: bool = False, subject: str | None = None, actor: str | None = None,
-                  newest: int | None = None) -> dict:
-    """`GET api/events`: {events, next, oldest, gap, test, conditions}. `since` (an id) or `since_at` (a time, UTC);
+                  newest: int | None = None, audit=None) -> dict:
+    """`GET api/events`: {events, next, oldest, gap, test, conditions}; security events only with `audit` (an
+    audit_read Decision or token, F-076). `since` (an id) or `since_at` (a time, UTC);
     `wait` up to 55 s waits for news; `alert` keeps only the events an alert type that is on covers (the cursor still
     moves over the others); `callers` are the keys this caller is known by (`device:<id>`, `client:<browser id>`),
     for the test alert it may be waiting for. `newest=N` answers the newest N matching events (oldest of them first)
@@ -572,7 +772,7 @@ def events_answer(*, since: int | None = None, since_at: str | None = None, wait
     while True:
         res = store.read(cur, limit, kinds, max(0.0, deadline - time.monotonic()),
                          since_at=since_at, activity=activity, subject=subject, actor=actor,
-                         newest=events.LIMIT_MAX if newest and alert else newest)
+                         newest=events.LIMIT_MAX if newest and alert else newest, audit=audit)
         found = res["events"]
         shown = [e for e in found if alerts.is_alert(e, settings)] if alert else found
         if newest:
@@ -586,10 +786,11 @@ def events_answer(*, since: int | None = None, since_at: str | None = None, wait
             "test": take_test(callers), "conditions": [event_view(c, settings) for c in store.conditions()]}
 
 
-def newest(n: int = 50, kinds=None) -> list[dict]:
-    """The last `n` events (oldest first) with their views."""
+def newest(n: int = 50, kinds=None, *, audit=None) -> list[dict]:
+    """The last `n` events (oldest first) with their views; security events only with `audit`."""
     settings = alerts.load()
-    return [event_view(e, settings) for e in events.store().read(kinds=kinds, newest=max(int(n), 1))["events"]]
+    return [event_view(e, settings)
+            for e in events.store().read(kinds=kinds, newest=max(int(n), 1), audit=audit)["events"]]
 
 
 # ---------------------------------------------------------------- the test alert
@@ -718,6 +919,20 @@ def changes_of(body) -> dict:
         else:
             raise AlertsRefused(say("alerts_error_unknown", field=field), field)
     return out
+
+
+def security_types() -> tuple[str, ...]:
+    """The alert types fed by security event kinds (event_kinds.is_security: setup_code, admin_login_lost): switching
+    one on or off is an administrator action (E8a; api._security_alerts_denied)."""
+    from . import event_kinds
+    return tuple(k for k, kinds, _on in alerts.TYPES if any(event_kinds.is_security(kind) for kind in kinds))
+
+
+def security_changes(body) -> list[str]:
+    """The security alert types `body` would switch (on to off or off to on); [] when it leaves them as they are."""
+    wanted = changes_of(body).get("types") or {}
+    now = alerts.load()["types"]
+    return [k for k in security_types() if k in wanted and bool(wanted[k]) != bool(now.get(k))]
 
 
 def save(body) -> dict:

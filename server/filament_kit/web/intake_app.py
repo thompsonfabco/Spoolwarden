@@ -15,6 +15,7 @@ The page's CSP allows only its own script and style; the script never puts serve
 """
 from __future__ import annotations
 
+import hashlib
 import html
 import json
 import logging
@@ -30,11 +31,12 @@ import anyio
 from pydantic import ValidationError
 from starlette.datastructures import UploadFile
 from starlette.requests import Request
-from starlette.responses import HTMLResponse, JSONResponse, Response
+from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.routing import Route
 
-from .. import (__version__, config, demo, hubport, intake, inventory, lan, modules, pairing, shared_files, storage, storage_api,
-                tagsources)
+from .. import (__version__, config, demo, event_sink, hubport, intake, inventory, lan, modules, pairing, shared_files,
+                storage, storage_api, tagsources)
+from .. import audit_read
 from ..intake import CapReached, ReadError
 from ..spoolman import SpoolmanError
 from ..station_client import StationClient
@@ -162,7 +164,7 @@ def _colours(shared: dict) -> dict:
 
 class IntakeApp:
     def __init__(self, tools: Tools, *, public_url: str | None, lan_cidrs, claude=None, kit_api=None, host_ok=None,
-                 push: bool = True, host_refusal=None):
+                 push: bool = True, host_refusal=None, store_process: str | None = None):
         """`public_url`: the web unit's address (its Origin is the only one a POST may carry); None in the kit server,
         where the page is opened by the server's own names and a POST carries that same page's Origin. `host_ok`
         (the kit server): the setup page's Host rule, checked with the address on every route. `push`: the Printers
@@ -171,6 +173,7 @@ class IntakeApp:
         # the intake history lives in the kit server's state: only the page the kit server serves itself (no public
         # URL: home network, this process) records and shows it; the web module's page is another process and user
         self.history = public_url is None
+        self._store_process = store_process or ("web" if public_url else "service")
         self.nets = lan.parse_lan(lan_cidrs)
         u = urlparse(public_url) if public_url else None
         self.origin = f"{u.scheme}://{u.netloc}" if u else None
@@ -210,9 +213,9 @@ class IntakeApp:
         """The kit server: every route (the page, its assets and its API) answers the home network only, by the
         server's own names (setup_page.host_ok), as the web unit's outer wrapper does there."""
         async def route(request: Request):
-            if self._public_asset(request.url.path):
+            if self._public_asset(request.scope["path"]):
                 return await fn(request)
-            page = request.method == "GET" and request.url.path.rstrip("/") == "/intake"
+            page = request.method == "GET" and request.scope["path"].rstrip("/") == "/intake"
             if not self._lan(request):
                 if page:
                     return self._refusal(request)
@@ -248,7 +251,7 @@ class IntakeApp:
             ("/intake/labels.js", self.asset, ["GET"]),
             ("/intake/labels", self.labels_page, ["GET"]),            # the print page
             ("/intake/labels/page.css", self.labels_paper, ["GET"]),  # its paper, per size
-            ("/intake/sw.js", self.api(self.service_worker), ["GET"]),   # scope is the app; Printers tab or not
+            ("/intake/sw.js", self.service_worker, ["GET"]),   # scope is the app; static script, no session cookie needed
             ("/intake/signin.js", self.asset, ["GET"]),   # the sign-in page's Show button (auth.py, web unit)
             ("/intake/shared/{name}", self.shared_asset, ["GET"]),
             ("/intake/icon.png", self.icon_route, ["GET"]),
@@ -550,17 +553,251 @@ class IntakeApp:
         data = self._cached_kit("hub", "/api/hub", 10)      # the Hub's own object carries `demo`; the web token may read it
         return isinstance(data, dict) and data.get("demo") is True
 
-    async def page(self, request: Request):
+    @staticmethod
+    def _is_store_unavailable(exc: BaseException) -> bool:
+        try:
+            from ..enterprise.store.errors import RoleCheckError, SchemaIncompatibleError, StoreUnavailable
+            return isinstance(exc, (StoreUnavailable, RoleCheckError, SchemaIncompatibleError))
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _db_unavailable_page(self) -> HTMLResponse:
+        return HTMLResponse(pages.db_unavailable(self.shared, self.base), 503, headers=HEADERS)
+
+    @staticmethod
+    def _db_unavailable_json() -> JSONResponse:
+        from ..station.page import catalogue_text
+
+        msg = catalogue_text(
+            "ent_db_unavailable_banner",
+            "Enterprise database is unavailable. Sign-in and changes are paused until it returns.",
+        )
+        return JSONResponse(
+            {"error": "ent_db_unavailable", "code": "ent_db_unavailable", "message": msg},
+            status_code=503,
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @staticmethod
+    def _rel_path(request: Request) -> str | None:
+        root_path = (request.scope.get("root_path") or "").rstrip("/")
+        raw_path = request.scope["path"]
+        if root_path and not (raw_path == root_path or raw_path.startswith(root_path + "/")):
+            return None
+        return raw_path[len(root_path):] if root_path else raw_path
+
+    def _public_policy(self):
+        """Read `ctx.public_policy()` via this unit's read handle (`sw_web_r` or `sw_service_r`).
+        Returns None when the Enterprise module is off, or in the kit service when break-glass is active (the web
+        unit never reads that switch: revision 5 §10.2); propagates `StoreUnavailable` / `RestorePendingError` so
+        callers answer HTTP 503 `ent_db_unavailable` (§10.1)."""
+        cfg = self.tools.cfg()
+        if "enterprise" not in modules.enabled(cfg):
+            return None
+        from ..enterprise.store import break_glass
+        if self._store_process != "web" and break_glass.is_active():
+            return None
+        from ..enterprise import store
+        return store.get(self._store_process).read.public_policy()
+
+    def _enterprise_login_required(self) -> bool:
+        pub = self._public_policy()
+        return pub is not None and "multiuser_login" in pub.toggles_on
+
+    @staticmethod
+    def _builtin_permissions(role_id: str) -> dict[str, int] | None:
+        from ..enterprise import rbac
+        role = rbac.BUILTIN_ROLES.get(role_id)
+        if role is None:
+            return None
+        sec_levels = role.get("sections", {})
+        fn_overrides = role.get("functions", {})
+        return {
+            fn: int(fn_overrides.get(fn, sec_levels.get(sec, rbac.NA)))
+            for sec, fns in rbac.SECTIONS.items()
+            for fn in fns
+        }
+
+    def _session_user(self, request: Request) -> dict | None:
+        from ..enterprise.sessions import SESSION_COOKIE
+        tok = request.cookies.get(SESSION_COOKIE)
+        if not tok:
+            return None
+        from ..enterprise import store
+        from ..enterprise.store.errors import RoleCheckError, SchemaIncompatibleError, StoreUnavailable
+        token_hash = hashlib.sha256(tok.encode("utf-8")).digest()
+        try:
+            with store.get(self._store_process).read.user(token_hash) as (_tx, row):
+                if row is None:
+                    return None
+                restrictions = tuple(row.restrictions)
+                perms = self._builtin_permissions(row.role_id) or {}
+                principal = None
+                try:
+                    from ..enterprise.auth.types import Principal
+                    principal = Principal.from_session(row, perms)
+                except Exception:  # noqa: BLE001
+                    principal = None
+                return {
+                    "id": row.user_id,
+                    "session_id": row.session_id,
+                    "username": row.username,
+                    "source": row.source,
+                    "role": row.role_id,
+                    "role_admin_class": bool(row.role_admin_class),
+                    "kind": row.kind,
+                    "client_type": row.client_type,
+                    "auth_method": row.auth_method,
+                    "amr": list(row.amr),
+                    "aal": int(row.aal),
+                    "phishing_resistant": bool(row.phishing_resistant),
+                    "restrictions": list(restrictions),
+                    "must_change_password": "change_password" in restrictions,
+                    "mfa_enroll_required": "enrol_factor" in restrictions,
+                    "mfa_enrolled": bool(row.has_second_factor),
+                    "mfa_satisfied": int(row.aal) >= 2,
+                    "sealed": bool(row.sealed),
+                    "policy_version": int(row.policy_version),
+                    "active": True,
+                    "principal": principal,
+                }
+        except (StoreUnavailable, RoleCheckError, SchemaIncompatibleError):
+            raise
+        except Exception:  # noqa: BLE001 - invalid/expired session cookie -> None
+            return None
+
+    @staticmethod
+    def _emit_auth_denied(path: str, method: str, actor: dict) -> None:
+        try:
+            event_sink.emit("auth.denied", {"type": "hub", "id": path}, {"method": method, "path": path}, actor=actor)
+        except Exception:
+            pass
+
+    @staticmethod
+    def _rbac_denied(user: dict, method: str, path: str, *,
+                     toggles_on: frozenset[str] | set[str] | None = None) -> bool:
+        from ..enterprise import rbac
+        if toggles_on is not None:
+            if not ("multiuser_login" in toggles_on or "rbac" in toggles_on):
+                return False
+        else:
+            from ..enterprise import policy
+            toggles = policy.get_toggles()
+            if not (toggles.get("multiuser_login") or toggles.get("rbac")):
+                return False
+        perm = rbac.route_permission(method, path)
+        if perm is None:
+            return True
+        fn_key, need = perm
+        role_id = str(user.get("role") or "")
+        builtin_perms = IntakeApp._builtin_permissions(role_id)
+        if builtin_perms is not None:
+            return builtin_perms.get(fn_key, rbac.NA) < need
+        return not rbac.allows(role_id, fn_key, need)
+
+    @staticmethod
+    def _step_up_denied(user: dict, method: str, path: str) -> dict | None:
+        """`signin.step_up_requirement` for the session's principal on this route (None: no step-up needed). A session
+        whose principal could not be built counts as aal 1 signed in long ago, so any floor or freshness refuses it."""
+        from ..enterprise import policy, rbac
+        from ..enterprise.auth import signin
+        perm = rbac.route_permission(method, path)
+        if perm is None:
+            return None
+        fn_key, need = perm
+        if need < rbac.RW:
+            return None         # the floors and freshness are rules on changes (step_up_requirement: level RW)
+        principal = user.get("principal")
+        if principal is None:
+            from datetime import datetime, timezone
+            from types import SimpleNamespace
+            principal = SimpleNamespace(
+                type="user", source=str(user.get("source") or "local"),
+                assurance=SimpleNamespace(aal=int(user.get("aal") or 1),
+                                          auth_time=datetime.fromtimestamp(0, tz=timezone.utc)),
+            )
+        return signin.step_up_requirement(fn_key, need, principal, policy.load_policy())
+
+    @staticmethod
+    def _login_redirect(request: Request) -> RedirectResponse:
+        target = request.url.path + (("?" + request.url.query) if request.url.query else "")
+        return RedirectResponse(f"/auth/login?next={quote(target or '/intake', safe='/')}", status_code=302)
+
+    async def _check_page_access(self, request: Request) -> tuple[dict | None, Response | None]:
         if not self._lan(request):
-            return self._refusal(request)
+            return None, self._refusal(request)
+        user = None
+        try:
+            pub = await anyio.to_thread.run_sync(self._public_policy)
+        except Exception as exc:  # noqa: BLE001
+            if self._is_store_unavailable(exc):
+                return None, self._db_unavailable_page()
+            raise
+        if pub is not None and "multiuser_login" in pub.toggles_on:
+            try:
+                user = await anyio.to_thread.run_sync(self._session_user, request)
+            except Exception as exc:  # noqa: BLE001
+                if self._is_store_unavailable(exc):
+                    return None, self._db_unavailable_page()
+                raise
+            if user is None:
+                if self.origin is not None:
+                    client = request.client.host if request.client else ""
+                    return None, HTMLResponse(
+                        pages.refusal(
+                            self.shared,
+                            self.base,
+                            client,
+                            reason="sign in required — open the Hub Setup Console to sign in",
+                        ),
+                        401,
+                        headers=HEADERS,
+                    )
+                return None, self._login_redirect(request)
+            if user.get("role_admin_class"):
+                try:
+                    ip_denied = await anyio.to_thread.run_sync(self._admin_allowlist_denied, request)
+                except Exception as exc:  # noqa: BLE001
+                    if self._is_store_unavailable(exc):
+                        return None, self._db_unavailable_page()
+                    raise
+                if ip_denied:
+                    return None, self._refusal(request, reason="admin IP not allowed")
+            rel_path = self._rel_path(request) or request.scope["path"]
+            user_restrictions = tuple(user.get("restrictions") or ())
+            if user_restrictions:
+                from ..enterprise.auth import restrictions as auth_restrictions
+                if not auth_restrictions.allowed_during_restriction(
+                    "web_intake", request.method, rel_path, user_restrictions
+                ):
+                    code = auth_restrictions.denial_code(user_restrictions)
+                    if code == "must_change_password":
+                        return None, self._refusal(request, reason="password change required")
+                    if code == "mfa_enroll_required":
+                        return None, self._refusal(request, reason="MFA enrollment required")
+                    return None, self._refusal(request, reason=code)
+            request.state.user = user
+            if user.get("principal") is not None:
+                request.state.principal = user["principal"]
+        return user, None
+
+    async def page(self, request: Request):
+        user, denied = await self._check_page_access(request)
+        if denied is not None:
+            return denied
         lang = await anyio.to_thread.run_sync(self._language_for, request)
+        if user is not None:
+            with event_sink.acting({"type": "user", "id": user["id"], "name": user["username"]}):
+                return self._html(await anyio.to_thread.run_sync(self._shell, request), app=True, lang=lang,
+                                  strings_src=self._strings_src(lang))
         return self._html(await anyio.to_thread.run_sync(self._shell, request), app=True, lang=lang,
                           strings_src=self._strings_src(lang))
 
     async def labels_page(self, request: Request):
         """The print page: the size choice, the labels the Hub draws, the line about the printed address and Print."""
-        if not self._lan(request):
-            return self._refusal(request)
+        _user, denied = await self._check_page_access(request)
+        if denied is not None:
+            return denied
         ids, size = request.query_params.get("ids", ""), request.query_params.get("size", "62x29")
         if not self.LABEL_IDS.fullmatch(ids) or size not in self.LABEL_SIZES:
             text = self._say("labels_bad_ids" if not self.LABEL_IDS.fullmatch(ids) else "labels_bad_size")
@@ -677,14 +914,101 @@ class IntakeApp:
     async def manifest_dark(self, request: Request):
         return self._manifest("dark")
 
+    def _admin_allowlist_denied(self, request: Request) -> bool:
+        cfg = self.tools.cfg()
+        if "enterprise" not in modules.enabled(cfg):
+            return False
+        from .. import enterprise
+        from ..setup_page import SetupPage
+        pol = enterprise.policy.load_policy()
+        allowlist = (pol.get("network") or {}).get("admin_allowlist") or []
+        if not allowlist:
+            return False
+        return not SetupPage._admin_ip_allowed(request, allowlist)
+
     def api(self, fn):
         async def route(request: Request):
             if not self._lan(request):
                 return JSONResponse({"error": "home network only"}, 403)
             if request.method in ("POST", "PATCH") and not self._origin_ok(request):
                 return JSONResponse({"error": "bad origin"}, 403)
+            user = None
             try:
-                res = await fn(request)
+                pub = await anyio.to_thread.run_sync(self._public_policy)
+            except Exception as exc:  # noqa: BLE001
+                if self._is_store_unavailable(exc):
+                    return self._db_unavailable_json()
+                raise
+            if pub is not None and "multiuser_login" in pub.toggles_on:
+                try:
+                    user = await anyio.to_thread.run_sync(self._session_user, request)
+                except Exception as exc:  # noqa: BLE001
+                    if self._is_store_unavailable(exc):
+                        return self._db_unavailable_json()
+                    raise
+                if user is None:
+                    return JSONResponse({"error": "session_expired", "code": "session_expired",
+                                         "message": "sign in required"}, 401)
+                if user.get("role_admin_class"):
+                    try:
+                        ip_denied = await anyio.to_thread.run_sync(self._admin_allowlist_denied, request)
+                    except Exception as exc:  # noqa: BLE001
+                        if self._is_store_unavailable(exc):
+                            return self._db_unavailable_json()
+                        raise
+                    if ip_denied:
+                        return JSONResponse({"error": "admin_ip_denied"}, 403)
+                # the path the router matched (the scope's), never the URL's text; one outside the root path is refused
+                rel_path = self._rel_path(request)
+                if rel_path is None:
+                    return JSONResponse({"error": "forbidden", "message": "insufficient permission"}, 403)
+                user_restrictions = tuple(user.get("restrictions") or ())
+                if user_restrictions:
+                    from ..enterprise.auth import restrictions as auth_restrictions
+                    if not auth_restrictions.allowed_during_restriction(
+                        "web_intake", request.method, rel_path, user_restrictions
+                    ):
+                        code = auth_restrictions.denial_code(user_restrictions)
+                        if code == "must_change_password":
+                            return JSONResponse({"error": "password_change_required"}, 403)
+                        if code == "mfa_enroll_required":
+                            return JSONResponse({"error": "mfa_enroll_required", "mfa_enroll_required": True}, 403)
+                        return JSONResponse({"error": code}, 403)
+                if rel_path.startswith("/intake/api/"):
+                    try:
+                        denied = await anyio.to_thread.run_sync(
+                            lambda: self._rbac_denied(user, request.method, rel_path, toggles_on=pub.toggles_on)
+                        )
+                    except Exception as exc:  # noqa: BLE001
+                        if self._is_store_unavailable(exc):
+                            return self._db_unavailable_json()
+                        raise
+                    if denied:
+                        actor = {"type": "user", "id": user["id"], "name": user["username"]}
+                        await anyio.to_thread.run_sync(self._emit_auth_denied, rel_path, request.method, actor)
+                        return JSONResponse({"error": "forbidden", "message": "insufficient permission"}, 403)
+                    # the policy's step-up (admin_min_aal on admin-class functions, freshness) holds here as on the Kit API
+                    # and the Hub page: the handlers act through this app's own device token, which has none
+                    try:
+                        step_up = await anyio.to_thread.run_sync(
+                            lambda: self._step_up_denied(user, request.method, rel_path)
+                        )
+                    except Exception as exc:  # noqa: BLE001
+                        if self._is_store_unavailable(exc):
+                            return self._db_unavailable_json()
+                        raise
+                    if step_up is not None:
+                        from ..enterprise.auth import signin
+                        return JSONResponse(signin.step_up_body(step_up), 403, headers={"Cache-Control": "no-store"})
+                request.state.user = user
+                if user.get("principal") is not None:
+                    request.state.principal = user["principal"]
+            try:
+                if user is not None:
+                    with event_sink.acting({"type": "user", "id": user["id"], "name": user["username"]}):
+                        res = await fn(request)
+                else:
+                    res = await fn(request)
                 if isinstance(res, Response):      # a stream or a binary (the Printers tab's camera and events)
                     return res
                 return JSONResponse(res, headers={"Cache-Control": "no-store"})
@@ -693,6 +1017,8 @@ class IntakeApp:
             except ReadError as e:
                 return JSONResponse({"error": e.message, "read_id": e.read_id}, 502)
             except Exception as e:  # noqa: BLE001 - a refusal is shown on the phone; a crash is logged only
+                if self._is_store_unavailable(e):
+                    return self._db_unavailable_json()
                 from .. import http_body
                 if isinstance(e, http_body.BodyTooLarge):
                     return JSONResponse({"error": "too_large", "message": http_body.too_large_text()}, 413)
@@ -956,6 +1282,39 @@ class IntakeApp:
         except SlotError as e:
             return self._kit_refusal(e)
 
+    async def _hub_get_as_user(self, request: Request, path: str):
+        """`_hub_get` for a feed: a signed-in user's own session goes to the Hub in place of this app's pairing, so the
+        Hub's read opens in that user's context (v_auditor.event at auditor level, else v_self.event); nobody signed
+        in, the pairing as before. The Hub refusing the session answers 401 with its code."""
+        tok = None
+        if getattr(request.state, "user", None) is not None:
+            from ..enterprise.sessions import SESSION_COOKIE
+            tok = request.cookies.get(SESSION_COOKIE) or None
+        if tok is None:
+            return await self._hub_get(path)
+        try:
+            return await anyio.to_thread.run_sync(lambda: self.kit.get(path, bearer=tok))
+        except SlotError as e:
+            if e.http == 401:
+                return JSONResponse({"error": e.code or "session_expired", "message": str(e)}, 401)
+            return self._kit_refusal(e)
+
+    async def _filter_audit_events(self, request: Request, res):
+        """With the Enterprise module on, strip the security events unless the signed-in user's role holds
+        enterprise.audit read (audit_read.may_read), whatever the toggles: without multi-user login nobody is signed
+        in here, so nobody on the phone reads them (F-076)."""
+        if not isinstance(res, dict):
+            return res
+
+        def _can_read_audit() -> bool:
+            if "enterprise" not in modules.enabled(self.tools.cfg()):
+                return True
+            return audit_read.may_read(getattr(request.state, "user", None))
+
+        if not await anyio.to_thread.run_sync(_can_read_audit):
+            audit_read.strip(res)
+        return res
+
     async def events_twin(self, request: Request):
         """The twin of GET api/events: the Hub's answer, for the parameters the Hub's route has."""
         q = {k: request.query_params[k] for k in self.EVENT_PARAMS if k in request.query_params}
@@ -964,7 +1323,8 @@ class IntakeApp:
             q["wait"] = f"{wait:g}"
         except (KeyError, ValueError):
             pass
-        return await self._hub_get("/api/events" + ("?" + urlencode(q) if q else ""))
+        res = await self._hub_get_as_user(request, "/api/events" + ("?" + urlencode(q) if q else ""))
+        return await self._filter_audit_events(request, res)
 
     async def alerts_twin(self, request: Request):
         return await self._hub_get("/api/alerts")
@@ -1003,7 +1363,8 @@ class IntakeApp:
             if "limit" in q and not q["limit"].isdigit():
                 return self._refuse("bad_request", "activity_limit_number")
             q["limit"] = str(min(int(q.get("limit") or 50), 200))
-        return await self._hub_get("/api/events?" + urlencode({"activity": "1", **q}))
+        res = await self._hub_get_as_user(request, "/api/events?" + urlencode({"activity": "1", **q}))
+        return await self._filter_audit_events(request, res)
 
     async def undo_twin(self, request: Request):
         """Put one action back; the Hub's refusal ("changed_since", "too_old", "already_undone", "not_undoable") keeps its code."""

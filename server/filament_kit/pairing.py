@@ -27,7 +27,7 @@ from pathlib import Path
 # cryptography is imported where a certificate is read or made, so the file helpers below (_write_atomic,
 # open_lock ...) import without it: the release job's library build uses them with a plain Python.
 
-from . import config, event_sink
+from . import config, event_sink, nofollow, safe_fs
 
 log = logging.getLogger(__name__)
 
@@ -53,7 +53,7 @@ def _locked():
         state = config.paths().state
         state.mkdir(parents=True, exist_ok=True)
         with open_lock(state / "pairing.lock") as fh:
-            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+            safe_fs.flock(fh.fileno(), fcntl.LOCK_EX, state / "pairing.lock")     # root: bounded (F-077, E9)
             try:
                 yield
             finally:
@@ -92,6 +92,13 @@ def fingerprint(cert_pem: bytes) -> str:
     return cert.fingerprint(hashes.SHA256()).hex()
 
 
+def _root_safe() -> bool:
+    """Root on POSIX: the writers below then go through safe_fs, so no link or hard link the service user put in its
+    folders is followed (X-02)."""
+    return (getattr(os, "geteuid", lambda: -1)() == 0 and safe_fs.supported() and hasattr(os, "fchown")
+            and hasattr(os, "fchmod"))
+
+
 def give_to_state_owner(path) -> None:
     """Run as root (`sudo spoolwarden config`), a new state file would belong to root and the service user
     could not read it: hand it to the owner of the state directory instead. A no-op for everyone else."""
@@ -101,6 +108,9 @@ def give_to_state_owner(path) -> None:
         st = os.stat(config.paths().state)
     except FileNotFoundError:
         return
+    if _root_safe():                # through descriptors from the trusted root: no link on the way, no hard link
+        safe_fs.change(path, uid=st.st_uid, gid=st.st_gid)
+        return
     os.chown(path, st.st_uid, st.st_gid, follow_symlinks=False)      # never through a planted link
 
 
@@ -109,6 +119,23 @@ def make_state_dir(path) -> None:
     directory's owner (as `give_to_state_owner` does for files), so a root-run CLI that creates
     `printers/<serial>/` first does not lock the service user out of it."""
     path = Path(path)
+    if _root_safe():                # each part opened without following a link; the ones made here handed over
+        state = Path(config.paths().state)
+        try:
+            owner = os.stat(state)
+        except FileNotFoundError:
+            owner = None
+
+        def own(fd: int, where: Path) -> None:
+            if owner is not None and safe_fs.below(where, state) and Path(os.path.abspath(where)) != Path(
+                    os.path.abspath(state)):
+                rfd = safe_fs.reopen_dir(fd, where)
+                try:
+                    os.fchown(rfd, owner.st_uid, owner.st_gid)
+                finally:
+                    os.close(rfd)
+        os.close(safe_fs.open_dir_of(path, create=True, on_made=own))
+        return
     missing = []
     p = path
     while not p.exists() and p.parent != p:
@@ -131,6 +158,19 @@ class LockUnavailable(OSError):
 def open_lock(path: Path):
     """Open (creating if needed) a lock file in the state directory, owned like the state directory."""
     nofollow = getattr(os, "O_NOFOLLOW", 0)
+    if _root_safe():                # root: the folder walked and the lock opened without following a link
+        dfd = safe_fs.open_dir_of(Path(path).parent)
+        try:
+            fh = os.fdopen(safe_fs.open_file(dfd, Path(path).name, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644,
+                                             where=path), "a")
+        finally:
+            os.close(dfd)
+        try:
+            give_to_state_owner(path)
+        except BaseException:
+            fh.close()
+            raise
+        return fh
     try:
         fh = os.fdopen(os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | nofollow, 0o644), "a")
     except OSError as e:
@@ -153,7 +193,11 @@ def open_lock(path: Path):
 
 def _write_atomic(path: Path, data: bytes, mode: int, state_owned: bool = False) -> None:
     """Write via a temp file and a rename. `state_owned`: a state file, handed to the state directory's owner
-    before the rename when running as root."""
+    before the rename when running as root. As root the folder is walked, the temp file made and the rename done through
+    descriptors (safe_fs), never through a link or over a hard-linked file (X-02)."""
+    if _root_safe():
+        _write_atomic_root(Path(path), data, mode, state_owned)
+        return
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
     try:
         with os.fdopen(fd, "wb") as fh:
@@ -173,6 +217,35 @@ def _write_atomic(path: Path, data: bytes, mode: int, state_owned: bool = False)
         if os.path.exists(tmp):
             os.unlink(tmp)
         raise
+
+
+def _write_atomic_root(path: Path, data: bytes, mode: int, state_owned: bool) -> None:
+    dfd = safe_fs.open_dir_of(path.parent)
+    tmp = f"{path.name}.{secrets.token_hex(6)}.tmp"
+    made = False
+    try:
+        fd = safe_fs.open_file(dfd, tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, where=path.parent / tmp)
+        made = True
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+            os.fchmod(fh.fileno(), mode)
+            if state_owned:
+                st = os.stat(config.paths().state)
+                os.fchown(fh.fileno(), st.st_uid, st.st_gid)
+        seen = nofollow.lstat_at(path.name, dfd)
+        if seen is not None and stat.S_ISLNK(seen.st_mode):
+            os.unlink(path.name, dir_fd=dfd)        # a planted link: removed itself (never its target), then replaced
+        safe_fs.replace(dfd, tmp, path.name, where=path)
+        made = False
+    finally:
+        if made:
+            try:
+                os.unlink(tmp, dir_fd=dfd)
+            except OSError:
+                pass
+        os.close(dfd)
 
 
 _BRIDGE_IFACES = ("docker", "br-", "veth", "virbr", "cni", "flannel", "kube", "podman", "tun", "tap", "wsl", "vethernet")
@@ -291,7 +364,7 @@ def hub_id() -> str:
         return hid
 
 
-def make_cert(hostname: str, ips: list[str], dest: Path, extra_dns: list[str] = ()) -> str:
+def make_cert(hostname: str, ips: list[str], dest: Path, extra_dns: list[str] = (), days: int = 3650) -> str:
     from cryptography import x509
     from cryptography.hazmat.primitives import hashes, serialization
     from cryptography.hazmat.primitives.asymmetric import ec
@@ -304,6 +377,7 @@ def make_cert(hostname: str, ips: list[str], dest: Path, extra_dns: list[str] = 
     sans: list[x509.GeneralName] = [x509.DNSName(n) for n in dns]
     sans += [x509.IPAddress(ipaddress.ip_address(ip)) for ip in dict.fromkeys(ips) if _usable(ip)]
     now = dt.datetime.now(dt.timezone.utc)
+    lifetime_days = max(1, min(3650, int(days)))
     cert = (
         x509.CertificateBuilder()
         .subject_name(name)
@@ -311,7 +385,7 @@ def make_cert(hostname: str, ips: list[str], dest: Path, extra_dns: list[str] = 
         .public_key(key.public_key())
         .serial_number(x509.random_serial_number())
         .not_valid_before(now - dt.timedelta(days=1))
-        .not_valid_after(now + dt.timedelta(days=3650))
+        .not_valid_after(now + dt.timedelta(days=lifetime_days))
         .add_extension(x509.SubjectAlternativeName(sans), critical=False)
         .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
         .sign(key, hashes.SHA256())
@@ -348,20 +422,16 @@ def _read(name: str) -> list:
 
 
 def _refuse_links(paths) -> None:
-    """OSError(ELOOP) when any of `paths` is a link. Opened with O_NOFOLLOW where the system has it (the open itself
-    refuses a link: no check, then a read); the lstat is the fallback."""
+    """OSError(ELOOP) when any of `paths` is a link. Through safe_fs.lstat: nothing is opened (a name swapped for a
+    device is never opened), and as root the folder is walked from its trusted root, never through a link (P1, E16);
+    one branch for every process, so no by-path open is left to fall back to."""
     for p in paths:
         try:
-            if getattr(os, "O_NOFOLLOW", 0):
-                os.close(os.open(p, os.O_RDONLY | os.O_NOFOLLOW))
-            elif stat.S_ISLNK(os.lstat(p).st_mode):
-                raise OSError(errno.ELOOP, "a state file is a link", str(p))
-        except FileNotFoundError:
-            pass
-        except OSError as e:
-            if e.errno == errno.ELOOP:
-                raise OSError(errno.ELOOP, "a state file is a link", str(p)) from None
-            raise
+            st = safe_fs.lstat(p)
+        except safe_fs.Refused:
+            raise OSError(errno.ELOOP, "a state file is a link", str(p)) from None
+        if st is not None and stat.S_ISLNK(st.st_mode):
+            raise OSError(errno.ELOOP, "a state file is a link", str(p))
 
 
 def _write(name: str, obj: list) -> None:

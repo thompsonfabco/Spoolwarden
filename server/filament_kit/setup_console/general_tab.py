@@ -109,7 +109,7 @@ def routes(page) -> list[tuple]:
 
     async def write(request, body):
         if "values" in body:
-            r, deleted = await _save_with_delete(page, body, {"op": "general_group", "code": body["code"],
+            r, deleted = await _save_with_delete(page, body, {"op": "general_group", "code": body.get("code", ""),
                                                               "values": body["values"]})
             if "log_level" in r.get("keys", ()):
                 logging_cfg.apply_level(body["values"]["log_level"])
@@ -117,7 +117,7 @@ def routes(page) -> list[tuple]:
             return {"ok": True, "keys": r["keys"], "restarts": r["restarts"], "applies": r["applies"],
                     **({"jobs": r["jobs"]} if r.get("jobs") else {}), **_deleted(deleted)}
         key = body.get("key")
-        r, deleted = await _save_with_delete(page, body, {"op": "general", "code": body["code"], "key": key,
+        r, deleted = await _save_with_delete(page, body, {"op": "general", "code": body.get("code", ""), "key": key,
                                                           "value": body.get("value")})
         if r.get("key") == "log_level":
             logging_cfg.apply_level(body.get("value"))
@@ -144,7 +144,7 @@ def routes(page) -> list[tuple]:
         if why:
             raise Refused(400, f"nothing was changed: no Spoolman answered at that address ({why})",
                           field="url")
-        await page._helper({"op": "spoolman_url", "code": body["code"], "url": url})
+        await page._helper({"op": "spoolman_url", "code": body.get("code", ""), "url": url})
         page.audit(request, "Spoolman address changed")
         return {"ok": True}
 
@@ -176,7 +176,7 @@ def routes(page) -> list[tuple]:
             return num
 
         port_num = await anyio.to_thread.run_sync(validate)
-        await page._helper({"op": "port_change", "code": body["code"], "port": port_num})
+        await page._helper({"op": "port_change", "code": body.get("code", ""), "port": port_num})
         page.audit(request, f"Hub port change to {port_num} started")
         return {"ok": True, "port": port_num, "job": "port_change"}
 

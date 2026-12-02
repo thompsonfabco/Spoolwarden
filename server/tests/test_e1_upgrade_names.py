@@ -53,8 +53,14 @@ def _upgraded_host(tmp_path):
     return etc
 
 
+# Units added after v0.6.8 (they have no old name to replace).
+ADDED = {"filament-kit-egress.service", "filament-kit-egress.timer",
+         "filament-kit-db-maint.service", "filament-kit-db-maint.timer",
+         "filament-kit-ldap-sync.service", "filament-kit-ldap-sync.timer"}
+
+
 def test_no_unit_is_renamed_or_dropped_so_the_upgrade_keeps_working():
-    assert sorted(p.name for p in UNITS.iterdir()) == sorted(V068)
+    assert sorted(p.name for p in UNITS.iterdir()) == sorted(set(V068) | ADDED)
 
 
 def test_the_v068_list_is_what_it_was():
