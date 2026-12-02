@@ -1,0 +1,140 @@
+# SpoolWarden / Filament Kit — Maintainability Refactor Log
+
+> **Purpose:** Running architectural ledger and Claude Code handoff log for the maintainability & modularity refactor.
+> **Standards Reference:** [MAINTAINABILITY_STANDARDS.md](MAINTAINABILITY_STANDARDS.md)
+
+---
+
+## 1. Locked Architectural Decisions
+
+These decisions are **locked** across all waves. Do not reverse them without an explicit design-authority update:
+
+1. **Hard Break per Wave:** Zero lingering internal compatibility shims, re-export aliases, or parallel legacy code paths across waves. When a wave extracts or replaces an internal module, all in-repo callers and tests are updated in the same wave.
+2. **Native ES Modules:** Hub and Setup UI JavaScript migrates to native ES modules (`<script type="module">` + dynamic `import()`), eliminating global namespace pollution and monolithic script bundles without introducing a Node build step.
+3. **Hub Plugin Auto-Discovery + Option 1 Typed Core Provider Ports with `seal()`:**
+   - Leaf Hub modules live in `server/filament_kit/plugins/<name>/` and export `PLUGIN = HubPlugin(...)` for zero-edit auto-discovery.
+   - Cross-cutting subsystems (`enterprise`) bind into the 6 typed Core Provider Ports in `server/filament_kit/core/hooks.py` (`AuthProvider`, `AuthorizationProvider`, `StorageProvider`, `AuditSink`, `BackupRestoreGuard`, `NetworkPolicyProvider`), locked at boot via `hooks.seal()`.
+4. **Advisory Size Targets:** `<= 500 LOC/file` (advisory flag `> 750 LOC`), `<= 60 LOC/function` (advisory flag `> 100 LOC`), max closure nesting depth `1`, enforced as an advisory report via `py -3 tools/check_maintainability.py` (never a blocking test).
+5. **Base Branch & Worktree:** Branch `refactor/maintainability` rooted at tag `v0.7.0` (commit `c1a203a50`) in worktree `C:\CODING\fk-wt\maint-refactor`.
+
+---
+
+## 2. Wave & Track Status Table
+
+| Wave / Track | Worktree & Branch | Scope / Target Files | Status | Commit | Refuter | Testbox Verification |
+| --- | --- | --- | --- | --- | --- | --- |
+| **Wave 0** | `C:\CODING\fk-wt\maint-refactor`<br>`refactor/maintainability` | Docs (`MAINTAINABILITY_STANDARDS.md`, `REFACTOR_LOG.md`), `tools/check_maintainability.py`, `filament_kit/core/{constants,hooks,plugins}.py`, `test_core_plugins_and_hooks.py`, `v0.7.0` baseline metrics | `DONE` | Pending commit | `ACCEPT` (`1645ae4c`) | `testbox-linux`: tokens OK, `tests/` 166p/0f, `test_core_plugins_and_hooks` 11p/0f |
+| **Track A / Wave 1** | `C:\CODING\fk-wt\maint-w1-server`<br>`maint-w1-server` | Server Core Split + Standard Hub Plugins: `cli.py`, `setup_helper.py`, `api.py`, `apply.py`, `backup.py`, `setup_page.py`, `events.py`, `inventory.py`, `plugins/*` | `IN_PROGRESS` | — | Pending | Pending |
+| **Track D / Wave 2** | `C:\CODING\fk-wt\maint-w2-enterprise`<br>`maint-w2-enterprise` | Enterprise Plugin & CISO-Preserved Modularization: `enterprise_tab.py`, `restore.py`, `signin.py`, `render.py`, `users.py`, `siem.py`, `policy.py`, `health.py` wired to `CoreProviderRegistry` | `IN_PROGRESS` | — | Pending | Pending |
+| **Wave 3** | `C:\CODING\fk-wt\maint-w3-js`<br>`maint-w3-js` | Hub & Setup Web JS (Native ES Modules + dynamic plugin loader): `app.js`, `printers.js`, `setup_printers.js`, `setup_settings.js`, `setup_enterprise.js`, `web-shared/` | `PLANNED` | — | — | — |
+| **Track B / Wave 4** | `C:\CODING\fk-wt\maint-w4-android`<br>`maint-w4-android` | Android App: `MainActivity.kt`, `net/Models.kt`, `net/Api.kt`, `ui/add/AddViewModel.kt`, `ui/printers/` | `IN_PROGRESS` | — | Pending | Pending |
+| **Track C / Wave 5** | `C:\CODING\fk-wt\maint-w5-satellites`<br>`maint-w5-satellites` | Satellites: ESP32 `reader/src/main.cpp`, `pc-sync/fksync/{sync,config_gui}.py`, `tools/e2e/e2e.py`, `install/`, `get.sh`, `station/`, `printer-pack/` | `IN_PROGRESS` | — | Pending | Pending |
+| **Wave 6** | `C:\CODING\fk-wt\maint-refactor`<br>`refactor/maintainability` | Cross-cutting efficiency pass, zero-core-edits plugin test, readability audit, final `check_maintainability.py` & full cross-platform E2E matrix | `PLANNED` | — | — | — |
+
+---
+
+## 3. Detailed File & Subsystem Checklist
+
+Check off each target monolith as its wave lands and passes testbox verification.
+
+### Server Core & Hub (`server/filament_kit/`)
+- [ ] `server/filament_kit/cli.py` (~442 KB) — split into `CommandSpec` subcommand modules
+- [ ] `server/filament_kit/setup_helper.py` (~309 KB) — split into `OpSpec` handler modules
+- [ ] `server/filament_kit/setup_console/enterprise_tab.py` (~203 KB) — split into cohesive console sections
+- [ ] `server/filament_kit/api.py` (~179 KB) — split into `RouteSpec` route modules
+- [ ] `server/filament_kit/setup_page.py` (~105 KB) — split into declarative `SettingGroupSpec` / template modules
+- [ ] `server/filament_kit/apply.py` (~98 KB) — decompose apply pipeline stages
+- [ ] `server/filament_kit/backup.py` (~93 KB) — decompose backup/restore stages & guard hooks
+- [ ] `server/filament_kit/web/intake_app.py` (~81 KB) — extract intake routes/handlers
+- [ ] `server/filament_kit/events.py` (~79 KB) — extract event bus / stream handlers
+- [ ] `server/filament_kit/bridge/calib3mf.py` (~69 KB) — separate 3MF parsing, calibration math, and bridge I/O
+
+### Enterprise (`server/filament_kit/enterprise/`)
+- [ ] `server/filament_kit/enterprise/store/restore.py` (~168 KB) — split restore verification, staging, and apply
+- [ ] `server/filament_kit/enterprise/auth/signin.py` (~132 KB) — split local/SSO/MFA auth flows & bind `AuthProvider`
+- [ ] `server/filament_kit/enterprise/store/render.py` (~105 KB) — split store rendering & bind `StorageProvider`
+- [ ] `server/filament_kit/enterprise/siem.py` (~78 KB) — split SIEM formatters/transports & bind `AuditSink`
+- [ ] `server/filament_kit/enterprise/users.py` (~71 KB) — split user/group CRUD & directory sync
+- [ ] `server/filament_kit/enterprise/policy.py` (~71 KB) — split RBAC evaluation & bind `AuthorizationProvider` / `NetworkPolicyProvider`
+
+### Hub & Setup Web JS (`server/filament_kit/web/static/`, `setup_static/`, `web-shared/`)
+- [ ] `server/filament_kit/web/static/app.js` (~254 KB) — decompose into native ES modules (`<script type="module">`)
+- [ ] `server/filament_kit/web/static/printers.js` (~93 KB) — decompose printer cards/telemetry/actions into ES modules
+- [ ] `server/filament_kit/setup_static/setup_printers.js` (~84 KB) — decompose using `setup_form_kit.js` descriptors
+- [ ] `server/filament_kit/setup_static/setup_settings.js` (~82 KB) — decompose using `web-shared/constants.js` + `setup_form_kit.js`
+- [ ] `server/filament_kit/setup_static/setup_enterprise.js` (~72 KB) — decompose enterprise setup tabs into ES modules
+
+### Android (`android/`)
+- [ ] `android/app/src/main/java/com/thompsonfabco/filamentkit/MainActivity.kt` (~103 KB) — extract navigation, viewmodels, and screen composables
+- [ ] `android/app/src/test/java/com/thompsonfabco/filamentkit/ui/ScreenSemanticsTest.kt` (~79 KB) — align semantics tests cleanly per screen module
+
+### Reader C++ (`reader/`)
+- [ ] `reader/src/main.cpp` (~68 KB) — split Wi-Fi/MQTT, PN532 NFC state machine, LED/buzzer feedback, and OTA/config into cohesive `.cpp`/`.h` modules
+
+### PC Sync (`pc-sync/`)
+- [ ] `pc-sync/fksync/sync.py` (~76 KB) — split slicer profile discovery, diff/sync engine, and CLI/daemon loop
+
+### Tools & Install (`tools/`, `install/`)
+- [ ] `tools/e2e/e2e.py` (~95 KB) — split scenario runners and fixtures
+- [ ] `install/install.sh` (~28 KB) & `install/uninstall.sh` (~13 KB) — modularize step functions and shared helpers
+- [ ] `tools/capture_bambu.py` (~19 KB), `tools/testenv.sh` (~17 KB), `tools/testenv.ps1` (~9 KB) — clean up helper structure
+
+---
+
+## 4. Maintainability Metrics (Before vs. After)
+
+Baseline captured on `v0.7.0` (`c1a203a50`) using `py -3 tools/check_maintainability.py`.
+
+| Metric | `v0.7.0` Baseline (`c1a203a50`) | Post-Wave 3 | Final (`refactor/maintainability`) | Delta |
+| --- | --- | --- | --- | --- |
+| Files scanned (total LOC) | `611` (`226,784` LOC) | — | — | — |
+| Files `> 500 LOC` (Warn) | `63` | — | — | — |
+| Files `> 750 LOC` (Flagged) | `71` | — | — | — |
+| Functions scanned | `11,336` | — | — | — |
+| Functions `> 60 LOC` (Warn) | `257` | — | — | — |
+| Functions `> 100 LOC` (Flagged) | `172` | — | — | — |
+| Python docstring coverage (module + top-level funcs) | `62.6%` | — | — | — |
+| Python inline magic literals | `timeout=<N>`: `124`, `<N>*1024`: `84`, `0o...`: `352`, role strings (`administrator`/`operator`/`viewer`/`sync`): `99` | — | — | — |
+| Banned short helpers (`1–3` chars, excl. `el`, Python/JS) | `382` | — | — | — |
+| Closure nesting `> 1` | _Not emitted by `check_maintainability.py`_ | — | — | — |
+| Max file LOC (excluding vendored) | `8,744` (`server/filament_kit/cli.py`) | — | — | — |
+
+### Baseline Top Functions (`v0.7.0`)
+
+| Rank | Function | File | LOC |
+| --- | --- | --- | --- |
+| 1 | `create_app` | `server/filament_kit/api.py:1913` | `1,641` |
+| 2 | `_auth_endpoints` | `server/filament_kit/setup_console/enterprise_tab.py:2124` | `1,592` |
+| 3 | `routes` | `server/filament_kit/setup_console/enterprise_tab.py:572` | `1,535` |
+| 4 | `SpoolwardenApp` | `android/app/src/main/java/com/thompsonfabco/filamentkit/MainActivity.kt:405` | `1,360` |
+| 5 | `printersTab` | `server/filament_kit/web/static/printers.js:6` | `1,278` |
+| 6 | `addTab` | `server/filament_kit/web/static/app.js:2074` | `832` |
+| 7 | `printerLive` | `server/filament_kit/setup_static/setup_printer_live.js:43` | `698` |
+| 8 | `_render_table_grants_and_rls` | `server/filament_kit/enterprise/store/render.py:771` | `620` |
+| 9 | `run_gui` | `pc-sync/fksync/config_gui.py:163` | `593` |
+| 10 | `historyTab` | `server/filament_kit/web/static/app.js:365` | `590` |
+| 11 | `openTab` | `server/filament_kit/web/static/app.js:2908` | `577` |
+| 12 | `continue_step` | `server/filament_kit/enterprise/auth/signin.py:1390` | `461` |
+| 13 | `begin` | `server/filament_kit/enterprise/auth/signin.py:857` | `450` |
+| 14 | `routes` | `server/filament_kit/setup_console/printer_live_tab.py:62` | `446` |
+| 15 | `_apply_never_wider` | `server/filament_kit/enterprise/store/restore.py:1987` | `385` |
+
+---
+
+## 5. Claude Handoff Resume Point
+
+- **Active Branch:** `refactor/maintainability` (based on `v0.7.0` / `c1a203a50`)
+- **Primary Worktree:** `C:\CODING\fk-wt\maint-refactor`
+- **Current Wave:** `Wave 0` (`IN_PROGRESS`)
+
+### Verification Commands
+```powershell
+# 1. Run advisory maintainability report (from worktree root)
+py -3 tools/check_maintainability.py
+
+# 2. Fast local syntax checks before testbox sync
+py -3 -m py_compile server/filament_kit/core/constants.py server/filament_kit/core/hooks.py tools/check_maintainability.py
+```
+
+- **Testbox Verification:** Sync worktree delta to `testbox-linux` / `testbox-windows` using the `testbox-batch-testing` skill (respecting partitioned `-n 24` / `-n 12` worker budgets; never `-n auto`).
+- **Immediate Next Step:** Complete Wave 0 (`tools/check_maintainability.py`, `server/filament_kit/core/constants.py`, `server/filament_kit/core/hooks.py`), then begin **Track A / Wave 1**.
