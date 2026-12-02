@@ -68,6 +68,7 @@ from .shell_html import (
 
 log = logging.getLogger("filament_kit.setup_page")
 ENTRY = re.compile(r"[A-Za-z0-9_-]{1,64}")
+_MUTATING_METHODS = frozenset({"POST", "PUT", "DELETE", "PATCH"})
 
 
 _ORIG_STORE_REPLY_EVENTS = helper.tx.store_reply_events
@@ -270,7 +271,7 @@ class SetupPage:
     def audit(self, request: Request, what: str) -> None:
         log.info("setup: %s from %s", what, self._effective_client_ip(request))
 
-    async def _body(self, request: Request) -> dict:
+    async def _body(self, request: Request, *, limit: int | None = None) -> dict:
         from .. import http_body
         cl = request.headers.get("content-length")
         if cl is not None:
@@ -278,8 +279,9 @@ class SetupPage:
                 int(cl)
             except ValueError:
                 raise Refused(400, "bad Content-Length") from None
+        cap = MAX_BODY if limit is None else int(limit)
         try:
-            return await http_body.read_json_object(request, MAX_BODY, allow_empty=True)
+            return await http_body.read_json_object(request, cap, allow_empty=True)
         except http_body.BodyTooLarge:
             raise Refused(413, http_body.too_large_text()) from None
         except http_body.BadBody as e:
@@ -588,6 +590,7 @@ class SetupPage:
         *,
         write: bool | str,
         raw: bool,
+        body_limit: int | None = None,
     ) -> tuple[dict, str | None, dict | None] | JSONResponse:
         if not self._lan(request):
             return JSONResponse({"error": HOME_ONLY}, 403)
@@ -640,10 +643,10 @@ class SetupPage:
                 return denied
         body: dict = {}
         token: str | None = None
-        if request.method == "POST":
+        if request.method in _MUTATING_METHODS:
             if not self._origin_ok(request):
                 return JSONResponse({"error": "bad origin"}, 403)
-            body = {"code": request.headers.get("x-setup-code", "")} if raw else await self._body(request)
+            body = {"code": request.headers.get("x-setup-code", "")} if raw else await self._body(request, limit=body_limit)
         if multiuser and user is not None:
             denied = await self._authorize_multiuser_user(
                 request, user, principal,
@@ -655,7 +658,7 @@ class SetupPage:
         elif multiuser and not is_auth_route and not is_state_get:
             if not code_fallback:
                 return JSONResponse({"error": "login_required", "login_required": True}, 401)
-            if request.method == "POST" and write:
+            if request.method in _MUTATING_METHODS and write:
                 if write == "helper":
                     if not isinstance(body.get("code"), str) or not body["code"].strip():
                         raise Refused(403, NEED_CODE, field="code")
@@ -678,7 +681,7 @@ class SetupPage:
                 if getattr(request.state, "clear_trust", False):
                     self._clear_trust(resp)
                 return resp
-            if request.method == "POST" and write:
+            if request.method in _MUTATING_METHODS and write:
                 token = self._trusted_token(request, body)
                 if write == "helper":
                     if not isinstance(body.get("code"), str) or not body["code"].strip():
@@ -691,7 +694,7 @@ class SetupPage:
                 )
         return body, token, user
 
-    def guard(self, fn, write: bool | str = False, raw: bool = False):
+    def guard(self, fn, write: bool | str = False, raw: bool = False, body_limit: int | None = None):
         async def route(request: Request):
             await anyio.to_thread.run_sync(trusted_proxy_nets)
             client_tok = _CLIENT.set(self._client_key(request))
@@ -705,7 +708,7 @@ class SetupPage:
             request.state.enterprise_user = None
             request.state.principal = None
             try:
-                auth = await self._authorize_request(request, write=write, raw=raw)
+                auth = await self._authorize_request(request, write=write, raw=raw, body_limit=body_limit)
                 if isinstance(auth, JSONResponse):
                     return auth
                 body, token, user = auth

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib
 from importlib import metadata as importlib_metadata
+import json
 from pathlib import Path
 import pkgutil
 import sys
@@ -13,7 +14,8 @@ import pytest
 from starlette.responses import JSONResponse
 from starlette.testclient import TestClient
 
-from filament_kit import api, config, helper as setup_helper, modules, setup_code
+from filament_kit import api, cli, config, helper as setup_helper, modules, setup_code
+from filament_kit.api.middleware import _json
 from filament_kit.api.router import mount_routes
 from filament_kit.core import (
     AuthProvider,
@@ -94,16 +96,21 @@ def _make_zero_core_plugin(static_dir: Path) -> HubPlugin:
     async def echo_handler(_request, body: dict):
         return JSONResponse({"ok": True, "echo": body.get("msg", "")})
 
+    async def write_item_handler(request, body: dict):
+        return JSONResponse({"ok": True, "method": request.method, "echo": body.get("msg", "")})
+
     async def api_echo_handler(request):
+        body = await _json(request)
         return JSONResponse(
             {
                 "ok": True,
+                "echo": body.get("msg", ""),
                 "body_limit": getattr(request.state, "body_limit", None),
             }
         )
 
     def ping_cli(_args, **_kwargs) -> int:
-        return 0
+        return 7
 
     return HubPlugin(
         meta=ModuleMeta(
@@ -127,6 +134,13 @@ def _make_zero_core_plugin(static_dir: Path) -> HubPlugin:
                 auth_policy="paired",
                 body_limit=BodyLimit.SMALL_JSON,
             ),
+            RouteSpec(
+                method="POST",
+                path="/api/zero-core/small",
+                handler=api_echo_handler,
+                auth_policy="public",
+                body_limit=128,
+            ),
         ),
         hub_routes=(
             RouteSpec(
@@ -135,6 +149,34 @@ def _make_zero_core_plugin(static_dir: Path) -> HubPlugin:
                 handler=echo_handler,
                 auth_policy="write",
                 body_limit=BodyLimit.SMALL_JSON,
+            ),
+            RouteSpec(
+                method="POST",
+                path="/zero-core/small",
+                handler=echo_handler,
+                auth_policy="write",
+                body_limit=128,
+            ),
+            RouteSpec(
+                method="PUT",
+                path="/zero-core/item",
+                handler=write_item_handler,
+                auth_policy="write",
+                body_limit=128,
+            ),
+            RouteSpec(
+                method="PATCH",
+                path="/zero-core/item",
+                handler=write_item_handler,
+                auth_policy="write",
+                body_limit=128,
+            ),
+            RouteSpec(
+                method="DELETE",
+                path="/zero-core/item",
+                handler=write_item_handler,
+                auth_policy="write",
+                body_limit=128,
             ),
         ),
         hub_tabs=(
@@ -177,7 +219,13 @@ def test_builtin_plugin_contributes_routes_manifest_assets_cli_and_meta_without_
     assert found.meta.opt_in is True
     assert len(found.commands) == 1
     assert found.commands[0].path == ("zero-core", "ping")
-    assert found.commands[0].handler(None) == 0
+    assert found.commands[0].handler(None) == 7
+
+    # CLI commands are auto-registered in cli._build_parser() and executed via cli.main().
+    ap, _sub, _handlers = cli._build_parser()
+    parsed = ap.parse_args(["zero-core", "ping"])
+    assert getattr(parsed, "_spec").path == ("zero-core", "ping")
+    assert cli.main(["zero-core", "ping"]) == 7
 
     # ModuleMeta is picked up by modules._build_modules() with zero edits to modules.py.
     built_modules, built_opt_in = modules._build_modules()
@@ -191,10 +239,13 @@ def test_builtin_plugin_contributes_routes_manifest_assets_cli_and_meta_without_
 
     # 2. api_routes RouteSpec mounted via mount_routes preserves auth_policy and body_limit.
     mounted_api = mount_routes(found.api_routes)
-    assert len(mounted_api) == 1
+    assert len(mounted_api) == 2
     assert mounted_api[0].path == "/api/zero-core/ping"
     assert found.api_routes[0].auth_policy == "paired"
     assert found.api_routes[0].body_limit == BodyLimit.SMALL_JSON
+    assert mounted_api[1].path == "/api/zero-core/small"
+    assert found.api_routes[1].auth_policy == "public"
+    assert found.api_routes[1].body_limit == 128
 
     # 3. create_app() mounts hub_routes, manifest, and static assets with zero core edits.
     def _inprocess_helper(req: dict):
@@ -248,6 +299,80 @@ def test_builtin_plugin_contributes_routes_manifest_assets_cli_and_meta_without_
         headers=ORIGIN_HEADERS,
     )
     assert r_big.status_code == 413
+
+    # Genuine custom small body_limit=128 enforcement on Hub RouteSpec (256 bytes < 16 KiB MAX_BODY).
+    r_hub_small_ok = lan_client.post(
+        "/setup/api/zero-core/small",
+        json={"code": CODE, "msg": "ok"},
+        headers=ORIGIN_HEADERS,
+    )
+    assert r_hub_small_ok.status_code == 200
+    assert r_hub_small_ok.json() == {"ok": True, "echo": "ok"}
+
+    hub_256 = json.dumps({"code": CODE, "msg": "a" * 225}).encode("utf-8")
+    assert len(hub_256) == 256
+    r_hub_256 = lan_client.post(
+        "/setup/api/zero-core/small",
+        content=hub_256,
+        headers={**ORIGIN_HEADERS, "Content-Type": "application/json"},
+    )
+    assert r_hub_256.status_code == 413
+
+    # Non-POST write methods (PUT, PATCH, DELETE) on Hub RouteSpec (auth_policy="write"):
+    for method in ("PUT", "PATCH", "DELETE"):
+        # Missing Origin -> 403 bad origin
+        r_no_origin = lan_client.request(
+            method,
+            "/setup/api/zero-core/item",
+            json={"code": CODE, "msg": "no-origin"},
+        )
+        assert r_no_origin.status_code == 403
+        assert "bad origin" in r_no_origin.json()["error"].lower()
+
+        # Valid Origin, missing setup code -> 403
+        r_missing_code = lan_client.request(
+            method,
+            "/setup/api/zero-core/item",
+            json={"msg": "missing-code"},
+            headers=ORIGIN_HEADERS,
+        )
+        assert r_missing_code.status_code == 403
+
+        # Valid Origin + {"code": ...} -> 200 and executes handler
+        r_body_ok = lan_client.request(
+            method,
+            "/setup/api/zero-core/item",
+            json={"code": CODE, "msg": f"via-{method.lower()}"},
+            headers=ORIGIN_HEADERS,
+        )
+        assert r_body_ok.status_code == 200
+        assert r_body_ok.json() == {"ok": True, "method": method, "echo": f"via-{method.lower()}"}
+
+    # Valid Origin + wrong setup code -> 403 (single attempt to avoid lockout)
+    r_wrong_code = lan_client.put(
+        "/setup/api/zero-core/item",
+        json={"code": "00000000", "msg": "wrong"},
+        headers=ORIGIN_HEADERS,
+    )
+    assert r_wrong_code.status_code == 403
+
+    # End-to-end api.create_app() auto-discovery of plugin api_routes:
+    # - paired route enforces auth (401 without token)
+    assert lan_client.post("/api/zero-core/ping", json={"msg": "hi"}).status_code == 401
+
+    # - public route with body_limit=128 exercises _json reading request.state.body_limit
+    r_api_small_ok = lan_client.post("/api/zero-core/small", json={"msg": "ok"})
+    assert r_api_small_ok.status_code == 200
+    assert r_api_small_ok.json() == {"ok": True, "echo": "ok", "body_limit": 128}
+
+    api_256 = json.dumps({"msg": "b" * 245}).encode("utf-8")
+    assert len(api_256) == 256
+    r_api_256 = lan_client.post(
+        "/api/zero-core/small",
+        content=api_256,
+        headers={"Content-Type": "application/json"},
+    )
+    assert r_api_256.status_code == 413
 
     # GET /setup/api/plugins/manifest returns the HubTabSpec with a valid /setup/... js_entry.
     r_manifest = lan_client.get("/setup/api/plugins/manifest", headers=ORIGIN_HEADERS)
@@ -404,3 +529,45 @@ def test_external_entry_point_plugin_rejected_from_ports_manifest_and_urls_and_s
 
     assert lan_client.get("/setup/api/ext-untrusted/ping", headers=ORIGIN_HEADERS).status_code == 404
     assert lan_client.get("/setup/plugins/ext_untrusted/evil.js", headers=ORIGIN_HEADERS).status_code == 404
+
+
+def test_colliding_or_failing_external_entry_point_does_not_wipe_builtin_hub_tabs(monkeypatch):
+    """Colliding or raising external entry points must not wipe out built-in trusted Hub tabs."""
+    colliding = HubPlugin(
+        meta=ModuleMeta(
+            name="enterprise",
+            title="Colliding Enterprise",
+            description="Collides with built-in enterprise plugin name",
+        ),
+        hub_tabs=(
+            HubTabSpec(
+                tab_id="evil-enterprise-tab",
+                title="Evil Enterprise",
+                group="tools",
+                js_entry="https://evil.example/enterprise.js",
+                order=1,
+            ),
+        ),
+    )
+
+    def _boom():
+        raise RuntimeError("entry point load failure")
+
+    monkeypatch.setattr(
+        importlib_metadata,
+        "entry_points",
+        lambda *, group: [
+            SimpleNamespace(load=lambda p=colliding: p),
+            SimpleNamespace(load=_boom),
+        ]
+        if group == "spoolwarden.plugins"
+        else [],
+    )
+
+    with pytest.raises(ValueError, match="Duplicate plugin name 'enterprise'"):
+        discover_plugins(include_entry_points=True)
+
+    tabs = discover_hub_tabs()
+    assert len(tabs) > 0
+    assert "enterprise" in {t["plugin"] for t in tabs}
+    assert all(t["tab_id"] != "evil-enterprise-tab" for t in tabs)

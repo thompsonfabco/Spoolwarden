@@ -1126,9 +1126,11 @@ def _authed(fn):
     return _handle(wrapper)
 
 
-async def _json(request: Request, limit: int = http_body.DEFAULT_JSON_CAP) -> dict:
+async def _json(request: Request, cap: int | None = None) -> dict:
+    if cap is None:
+        cap = getattr(getattr(request, "state", None), "body_limit", None) or http_body.DEFAULT_JSON_CAP
     try:
-        return await http_body.read_json_object(request, limit)
+        return await http_body.read_json_object(request, int(cap))
     except http_body.BadBody as e:
         raise BadRequest(str(e)) from None
 

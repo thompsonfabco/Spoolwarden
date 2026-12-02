@@ -19,13 +19,15 @@ What lives here & how to add a route:
 """
 from __future__ import annotations
 
+import logging
+
 from starlette.applications import Starlette
 from starlette.exceptions import HTTPException
 from starlette.routing import Route
 
 from .. import config, labels, profiles_api, setup_page
 from ..bridge import camera, mapping
-from ..core.plugins import bootstrap_core_providers
+from ..core.plugins import RouteSpec, bootstrap_core_providers, discover_plugins
 from ..setup_console import languages_tab, voice_tab
 from ..spoolman import Spoolman
 from . import (
@@ -60,6 +62,36 @@ __all__ = [
     "create_app",
 ]
 
+log = logging.getLogger(__name__)
+
+
+def _plugin_api_routes(existing_routes: list[Route]) -> list[Route]:
+    """Mount non-colliding ``api_routes`` from trusted built-in plugins."""
+    existing: set[tuple[str, str]] = set()
+    for r in existing_routes:
+        path = getattr(r, "path", None)
+        methods = getattr(r, "methods", None) or ()
+        if path is not None:
+            for m in methods:
+                if m.upper() != "HEAD":
+                    existing.add((m.upper(), path))
+    try:
+        discovered = discover_plugins(include_entry_points=False)
+    except Exception:  # noqa: BLE001
+        log.warning("api: plugin discovery failed", exc_info=True)
+        return []
+    specs: list[RouteSpec] = []
+    for plugin in discovered.values():
+        if not plugin.trusted:
+            continue
+        for spec in plugin.api_routes:
+            key = (spec.method.upper(), spec.path)
+            if key in existing:
+                continue
+            existing.add(key)
+            specs.append(spec)
+    return mount_routes(specs) if specs else []
+
 
 def create_app(
     sm: Spoolman | None = None,
@@ -88,30 +120,32 @@ def create_app(
         *mount_routes(routes_bridge.ROUTES),
         *camera.routes(ctx.camera_hub, _authed),
     ]
-    app = Starlette(
-        routes=[
-            *mount_routes(routes_core.ROUTES),
-            *mount_routes(routes_enterprise.ROUTES),
-            *mount_routes(routes_spools.ROUTES),
-            *mount_routes(routes_alerts.ROUTES),
-            *routes_intake.intake_routes(ctx),
-            *voice_tab.kit_routes(_authed),
-            *languages_tab.kit_routes(_authed),
-            *[
-                Route(r.path, _authed(r.handler) if r.auth == "token" else r.handler, methods=[r.method])
-                for r in labels.kit_routes(lambda: ctx.sm, config.load)
-            ],
-            *_gated(printer_routes, printer_mod, on),
-            *_gated(profiles_api.routes(_authed, ctx.sm), "presets", on),
-            *setup_page.routes(
-                ctx.printers if on & {"printers", "klipper"} else None,
-                families={f for m, f in (("printers", "bambu"), ("klipper", "klipper")) if m in on},
-                mapper=ctx.mapper if "printers" in on else None,
-                spoolman=ctx.sm,
-                camera_hub=ctx.camera_hub,
-                **(ctx.setup or {}),
-            ),
+    routes: list[Route] = [
+        *mount_routes(routes_core.ROUTES),
+        *mount_routes(routes_enterprise.ROUTES),
+        *mount_routes(routes_spools.ROUTES),
+        *mount_routes(routes_alerts.ROUTES),
+        *routes_intake.intake_routes(ctx),
+        *voice_tab.kit_routes(_authed),
+        *languages_tab.kit_routes(_authed),
+        *[
+            Route(r.path, _authed(r.handler) if r.auth == "token" else r.handler, methods=[r.method])
+            for r in labels.kit_routes(lambda: ctx.sm, config.load)
         ],
+        *_gated(printer_routes, printer_mod, on),
+        *_gated(profiles_api.routes(_authed, ctx.sm), "presets", on),
+        *setup_page.routes(
+            ctx.printers if on & {"printers", "klipper"} else None,
+            families={f for m, f in (("printers", "bambu"), ("klipper", "klipper")) if m in on},
+            mapper=ctx.mapper if "printers" in on else None,
+            spoolman=ctx.sm,
+            camera_hub=ctx.camera_hub,
+            **(ctx.setup or {}),
+        ),
+    ]
+    routes.extend(_plugin_api_routes(routes))
+    app = Starlette(
+        routes=routes,
         exception_handlers={HTTPException: routes_core.http_error},
     )
     app.state.ctx = ctx

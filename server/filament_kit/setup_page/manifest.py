@@ -17,7 +17,7 @@ log = logging.getLogger(__name__)
 
 def _safe_discover() -> dict[str, HubPlugin]:
     try:
-        return discover_plugins(include_entry_points=True)
+        return discover_plugins(include_entry_points=False)
     except Exception:  # noqa: BLE001
         log.warning("setup_page: plugin discovery failed", exc_info=True)
         return {}
@@ -93,12 +93,25 @@ def _gate_handler(handler, module_name: str):
     return _gated
 
 
-def _guard_handler(page, handler, *, write: bool | str, raw: bool = False, gate_module: str | None = None):
+def _guard_handler(
+    page,
+    handler,
+    *,
+    write: bool | str,
+    raw: bool = False,
+    gate_module: str | None = None,
+    body_limit: int | None = None,
+):
     if getattr(handler, "_guarded", False):
         if gate_module:
             if hasattr(handler, "_inner_fn") and hasattr(handler, "_guard_opts"):
                 w, r = handler._guard_opts
-                return page.guard(_gate_handler(handler._inner_fn, gate_module), write=w, raw=r)
+                return page.guard(
+                    _gate_handler(handler._inner_fn, gate_module),
+                    write=w,
+                    raw=r,
+                    body_limit=body_limit,
+                )
 
             async def _gated_guarded(request: Request) -> Response:
                 from .. import config, modules
@@ -111,7 +124,7 @@ def _guard_handler(page, handler, *, write: bool | str, raw: bool = False, gate_
             return _gated_guarded
         return handler
     inner = _gate_handler(handler, gate_module) if gate_module else handler
-    return page.guard(inner, write=write, raw=raw)
+    return page.guard(inner, write=write, raw=raw, body_limit=body_limit)
 
 
 def _wrap_hub_route_entry(
@@ -145,7 +158,14 @@ def _wrap_hub_route_entry(
         else:
             write = False
         raw = entry.auth_policy == "raw"
-        wrapped = _guard_handler(page, entry.handler, write=write, raw=raw, gate_module=gate_module)
+        wrapped = _guard_handler(
+            page,
+            entry.handler,
+            write=write,
+            raw=raw,
+            gate_module=gate_module,
+            body_limit=entry.body_limit,
+        )
         return Route(full_path, wrapped, methods=[method])
     if isinstance(entry, tuple) and len(entry) >= 3:
         path, handler, method = entry[0], entry[1], str(entry[2]).upper()

@@ -34,6 +34,7 @@ from .. import (
     safe_fs,
     spools_cli,
 )
+from ..core.plugins import discover_plugins
 from ..spoolman import Spoolman, SpoolmanError
 from ..station_client import StationClient, StationUnreachable
 from . import (
@@ -221,8 +222,37 @@ def _add_spools(sub) -> None:
             action.required = False
 
 
+def _to_arg_spec(raw) -> ArgSpec:
+    if isinstance(raw, ArgSpec):
+        return raw
+    d = dict(raw)
+    flags_val = d.pop("flags", None)
+    if flags_val is None:
+        flags_val = d.pop("names", None) or d.pop("name", ())
+    flags = (flags_val,) if isinstance(flags_val, str) else tuple(flags_val)
+    group = d.pop("group", None)
+    group_required = bool(d.pop("group_required", False))
+    kwargs = d.pop("kwargs", None)
+    kwargs = d if kwargs is None else {**d, **kwargs}
+    return ArgSpec(flags=flags, kwargs=kwargs, group=group, group_required=group_required)
+
+
+def _wrap_plugin_handler(fn):
+    def _wrapped(
+        args,
+        *,
+        client_factory=None,
+        manager_factory=None,
+        sm_factory=None,
+    ) -> int:
+        rc = fn(args)
+        return 0 if rc is None else int(rc)
+
+    return _wrapped
+
+
 def _all_specs() -> tuple[CommandSpec, ...]:
-    return (
+    core_specs: list[CommandSpec] = [
         *cmd_core.COMMANDS,
         *cmd_config.COMMANDS,
         *cmd_devices.COMMANDS,
@@ -242,7 +272,30 @@ def _all_specs() -> tuple[CommandSpec, ...]:
                 ArgSpec(("--markdown",), {"action": "store_true", "help": "the command table for the user guide"}),
             ),
         ),
-    )
+    ]
+    seen_paths = {spec.path for spec in core_specs}
+    try:
+        discovered = discover_plugins(include_entry_points=False)
+    except Exception:  # noqa: BLE001
+        discovered = {}
+    for plugin in discovered.values():
+        if not plugin.trusted:
+            continue
+        for cmd in plugin.commands:
+            path = tuple(cmd.path)
+            if path in seen_paths:
+                continue
+            seen_paths.add(path)
+            core_specs.append(
+                CommandSpec(
+                    path=path,
+                    help=cmd.help,
+                    args=tuple(_to_arg_spec(a) for a in cmd.args),
+                    requires_root=cmd.requires_root,
+                    handler=_wrap_plugin_handler(cmd.handler) if cmd.handler is not None else None,
+                )
+            )
+    return tuple(core_specs)
 
 
 def _build_parser():
