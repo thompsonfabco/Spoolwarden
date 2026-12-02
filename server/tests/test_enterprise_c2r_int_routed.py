@@ -33,7 +33,7 @@ from test_enterprise_r12_helper_ops import (  # noqa: F401  (enterprise_env is a
 )
 from test_enterprise_surfaces_api_hub import _build_app, _fake_store
 
-from filament_kit import event_kinds, events, history_cli, setup_helper, setup_page, undo
+from filament_kit import event_kinds, events, history_cli, helper as setup_helper, setup_page, undo
 from filament_kit.enterprise import db_cli, policy, siem, users
 from filament_kit.enterprise.auth import signin
 from filament_kit.enterprise.auth.types import ClientContext

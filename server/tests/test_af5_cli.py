@@ -8,6 +8,7 @@ import socket
 import pytest
 
 from filament_kit import cli, config, firstrun, getting_started, hubport, output, pairing
+from filament_kit.cli import cmd_spools
 
 
 @pytest.fixture(autouse=True)
@@ -17,7 +18,7 @@ def env(tmp_path, monkeypatch):
         (tmp_path / d).mkdir()
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
     monkeypatch.setenv("COLUMNS", "100")
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     monkeypatch.setattr(pairing, "local_ips", lambda: ["192.0.2.10"])
     return tmp_path
 
@@ -66,12 +67,12 @@ def test_port_json(capsys):
 
 
 def test_reading_needs_no_sudo(capsys, monkeypatch):
-    monkeypatch.setattr(cli, "_is_root", lambda: False)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: False)
     assert run(capsys, ["port"])[0] == 0
 
 
 def test_a_change_needs_sudo(capsys, monkeypatch):
-    monkeypatch.setattr(cli, "_is_root", lambda: False)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: False)
     rc, _, err = run(capsys, ["port", "8710", "--yes"])
     assert rc == output.NEEDS_SUDO and "sudo" in err
 
@@ -151,9 +152,9 @@ def test_port_is_in_the_help_and_the_help_table(capsys):
 
 def test_the_addresses_of_the_commands_have_no_port_on_443():
     set_config(port=443)
-    assert cli._intake_url() == "https://192.0.2.10/intake"
+    assert cmd_spools._intake_url() == "https://192.0.2.10/intake"
     set_config(port=8710)
-    assert cli._intake_url() == "https://192.0.2.10:8710/intake"
+    assert cmd_spools._intake_url() == "https://192.0.2.10:8710/intake"
 
 
 # ---------- Getting started in status ----------
@@ -243,7 +244,8 @@ def test_a_restore_that_worked_hides_getting_started(capsys, monkeypatch, tmp_pa
     firstrun.install_first()
     z = tmp_path / "b.zip"
     z.write_bytes(b"x")
-    monkeypatch.setattr(backup, "restore", lambda *a, **k: 0)
+    for mod in (backup, backup.restore_flow):
+        monkeypatch.setattr(mod, "restore", lambda *a, **k: 0)
     rc, _, _ = run(capsys, ["restore", str(z), "--yes"])
     assert rc == 0 and firstrun.load().hidden and firstrun.load().present
 
@@ -252,7 +254,8 @@ def test_a_restore_from_a_backup_without_the_file_makes_a_hidden_one(capsys, mon
     from filament_kit import backup
     z = tmp_path / "b.zip"
     z.write_bytes(b"x")
-    monkeypatch.setattr(backup, "restore", lambda *a, **k: 0)
+    for mod in (backup, backup.restore_flow):
+        monkeypatch.setattr(mod, "restore", lambda *a, **k: 0)
     assert not firstrun.load().present
     run(capsys, ["restore", str(z), "--yes"])
     assert firstrun.load().present and firstrun.load().hidden and not firstrun.load().shows
@@ -264,7 +267,8 @@ def test_a_restore_that_failed_or_was_declined_changes_nothing(capsys, monkeypat
     z = tmp_path / "b.zip"
     z.write_bytes(b"x")
     for code in (1, output.CANCELLED):
-        monkeypatch.setattr(backup, "restore", lambda *a, _c=code, **k: _c)
+        for mod in (backup, backup.restore_flow):
+            monkeypatch.setattr(mod, "restore", lambda *a, _c=code, **k: _c)
         assert run(capsys, ["restore", str(z), "--yes"])[0] == code
         assert firstrun.load().shows
 
@@ -278,7 +282,7 @@ def test_switching_the_local_reader_on_ends_with_next_and_the_install_command(ca
     from filament_kit import apply, local_intake_install
     hub_on()
     monkeypatch.setattr(local_intake_install, "installed", lambda: None)
-    monkeypatch.setattr(cli, "_save_and_apply", lambda cfg, notes=(): config.save(cfg) or 0)
+    monkeypatch.setattr(cli.context, "_save_and_apply", lambda cfg, notes=(): config.save(cfg) or 0)
     rc, out, _ = run(capsys, ["features", "on", "label-reader-local", "--yes"])
     assert rc == 0, out
     lines = out.strip().splitlines()
@@ -288,7 +292,7 @@ def test_switching_the_local_reader_on_ends_with_next_and_the_install_command(ca
 def test_no_next_line_when_the_reader_is_installed_or_was_already_on(capsys, monkeypatch):
     from filament_kit import local_intake_install
     hub_on()
-    monkeypatch.setattr(cli, "_save_and_apply", lambda cfg, notes=(): config.save(cfg) or 0)
+    monkeypatch.setattr(cli.context, "_save_and_apply", lambda cfg, notes=(): config.save(cfg) or 0)
     monkeypatch.setattr(local_intake_install, "installed", lambda: {"version": "1.0.0", "tier": "cpu"})
     assert "Next:" not in run(capsys, ["features", "on", "label-reader-local", "--yes"])[1]
 

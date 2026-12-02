@@ -27,7 +27,7 @@ from filament_kit import (
     event_sink,
     events,
     pairing,
-    setup_helper,
+    helper as setup_helper,
     setup_page,
 )
 from filament_kit.enterprise import mfa, policy, root_mfa, service_accounts, sessions, users

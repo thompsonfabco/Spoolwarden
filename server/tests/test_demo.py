@@ -585,8 +585,8 @@ def test_the_parser(env):
 def test_on_and_off_need_root_without_the_test_switch(env, monkeypatch, capsys):
     monkeypatch.delenv("FK_NO_SYSTEMD")
     from filament_kit import cli
-    monkeypatch.setattr(cli, "_is_root", lambda: False)
-    monkeypatch.setattr(cli, "_invoked", [])                  # what an earlier test's main() left would name its command
+    monkeypatch.setattr(cli.context, "_is_root", lambda: False)
+    monkeypatch.setattr(cli.context, "_invoked", [])                  # what an earlier test's main() left would name its command
     assert demo_cli.run_demo(Args("on")) == 3 and not demo.is_on()
     assert demo_cli.run_demo(Args("off")) == 3
     assert "sudo spoolwarden demo on" in capsys.readouterr().err

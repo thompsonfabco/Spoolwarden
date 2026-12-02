@@ -306,7 +306,7 @@ def _body_attrs(text):
 def _home_client(sm, host="hub.local:8710", ok=True):
     from starlette.applications import Starlette
     from filament_kit.web import mcp_tools
-    from filament_kit.web.intake_app import IntakeApp
+    from filament_kit.web.intake import IntakeApp
     tools = mcp_tools.Tools(sm, kit_api=CapKit(), kit_writes=True)
     routes = IntakeApp(tools, public_url=None, lan_cidrs=["192.168.1.0/24"], push=False, host_ok=lambda r: ok).routes()
     return TestClient(Starlette(routes=routes), base_url=f"https://{host}", client=HOME)
@@ -1330,7 +1330,7 @@ def test_the_twins_pass_the_hub_overview_and_the_own_catalog_entries_on(sm):
     """GET hub, GET and POST library/local (the form) and library/local/<id>/remove reach the kit routes unchanged."""
     from starlette.applications import Starlette
     from filament_kit.web import mcp_tools
-    from filament_kit.web.intake_app import IntakeApp
+    from filament_kit.web.intake import IntakeApp
     kit = LibraryKit()
     tools = mcp_tools.Tools(sm, kit_api=kit, kit_writes=True)
     routes = IntakeApp(tools, public_url=None, lan_cidrs=["192.168.1.0/24"], push=False, host_ok=lambda r: True, kit_api=kit).routes()

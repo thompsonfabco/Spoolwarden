@@ -17,7 +17,9 @@ import time
 import pytest
 from fakes import local_reader_fake as lrf
 
-from filament_kit import cli, config, intake, intake_history, local_intake_install, local_reader, reader_corrections, setup_helper, share_corrections, share_queue
+from filament_kit import cli, config, intake, intake_history, local_intake_install, local_reader, reader_corrections, helper as setup_helper, share_corrections, share_queue
+from filament_kit.cli import intake_corrections
+from filament_kit.helper import _jobs as helper_jobs
 from filament_kit.spoolman import Spoolman
 
 from test_hub_page_audit import ALLOW, _run, hub_app, hub_change, ITEM  # noqa: F401
@@ -74,7 +76,7 @@ def _jobs(monkeypatch, data):
     """The Hub's helper starts jobs: here each is a thread that writes the log as a unit would. The reader's own state follows
     `local_intake_share` (it restarts with the value the Hub saved); `corrections_send` runs the command line's own send."""
     started: list[str] = []
-    monkeypatch.setattr(cli, "_require_root", lambda: True)
+    monkeypatch.setattr(cli.context, "_require_root", lambda: True)
 
     def start(name, why="", checked=False):
         started.append(name)
@@ -91,11 +93,11 @@ def _jobs(monkeypatch, data):
                 lrf.feedback_health(data)            # the restarted reader tells its new state
             elif name == "corrections_send":
                 with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
-                    code = cli.cmd_local_intake_corrections_send()
+                    code = intake_corrections.cmd_local_intake_corrections_send()
             with log.open("a") as f:
                 f.write(out.getvalue() + f"==> finished (exit {code})\n")
         threading.Thread(target=job, daemon=True).start()
-    monkeypatch.setattr(setup_helper, "_start_job", start)
+    monkeypatch.setattr(helper_jobs, "_start_job", start)
     return started
 
 

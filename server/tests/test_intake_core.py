@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from filament_kit import api, config
+from filament_kit import config
+from filament_kit.api import routes_intake as api
 from test_setup_page import BASE, HOME, Helper, client, env, make  # noqa: F401  (env is a fixture)
 
 ORIGIN = BASE           # https://kit.local:8710: the page's own origin in the kit server
@@ -41,14 +42,14 @@ def test_a_post_needs_the_pages_own_origin(app):
 
 def test_it_pairs_as_its_own_device_and_sends_no_push(monkeypatch, env):  # noqa: F811
     made = {}
-    from filament_kit.web import intake_app, slots
+    from filament_kit.web import intake, slots
 
-    real = intake_app.IntakeApp.__init__
+    real = intake.IntakeApp.__init__
 
     def spy(self, tools, **kw):
         made.update(kw)
         real(self, tools, **kw)
-    monkeypatch.setattr(intake_app.IntakeApp, "__init__", spy)
+    monkeypatch.setattr(intake.IntakeApp, "__init__", spy)
     make(env, Helper())
     assert made["public_url"] is None and made["push"] is False and callable(made["host_ok"])
     kit = made["kit_api"]

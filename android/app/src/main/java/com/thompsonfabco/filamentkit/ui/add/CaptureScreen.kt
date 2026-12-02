@@ -125,30 +125,7 @@ fun CaptureScreen(
     val onOpen = { i: Int -> viewing = state.photos[i].path }
     AddPage(
         AddStep.Photos, state, modifier,
-        bar = {
-            state.error?.let { AddErrorNotice(it, vm, onPairAgain, onAddByHand, kept = state.draftId != null) }
-            if (reading) {
-                SwButton(
-                    stringResource(R.string.add_photos_cancel_reading), vm::cancelRead, Modifier.fillMaxWidth(),
-                )
-            } else {
-                if (state.photos.isEmpty()) {
-                    Text(
-                        stringResource(R.string.add_photos_need_photo), style = MaterialTheme.typography.bodySmall,
-                        color = SpoolwardenTheme.colors.muted,
-                    )
-                }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(space.s2)) {
-                    if (state.items.isNotEmpty()) {
-                        SwButton(stringResource(R.string.add_back_to_check), vm::showReview, Modifier.weight(1f))
-                    }
-                    SwButton(
-                        pluralStringResource(R.plurals.add_photos_read, state.photos.size, state.photos.size), vm::read,
-                        Modifier.weight(1f), kind = SwButtonKind.Main, enabled = state.photos.isNotEmpty() && !state.weightInvalid,
-                    )
-                }
-            }
-        },
+        bar = { CaptureBottomBar(state, vm, reading, onPairAgain, onAddByHand) },
     ) {
         Text(stringResource(R.string.add_photos_intro), style = MaterialTheme.typography.bodyMedium)
         if (reading) {
@@ -171,6 +148,39 @@ fun CaptureScreen(
             if (showCamera) camera(state.photos.size, vm::addPhoto)
             Controls(state, vm, onOpen)
         }
+    }
+}
+
+@Composable
+private fun CaptureBottomBar(
+    state: AddUiState,
+    vm: AddViewModel,
+    reading: Boolean,
+    onPairAgain: () -> Unit,
+    onAddByHand: () -> Unit,
+) {
+    val space = SpoolwardenTheme.space
+    state.error?.let { AddErrorNotice(it, vm, onPairAgain, onAddByHand, kept = state.draftId != null) }
+    if (reading) {
+        SwButton(
+            stringResource(R.string.add_photos_cancel_reading), vm::cancelRead, Modifier.fillMaxWidth(),
+        )
+        return
+    }
+    if (state.photos.isEmpty()) {
+        Text(
+            stringResource(R.string.add_photos_need_photo), style = MaterialTheme.typography.bodySmall,
+            color = SpoolwardenTheme.colors.muted,
+        )
+    }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(space.s2)) {
+        if (state.items.isNotEmpty()) {
+            SwButton(stringResource(R.string.add_back_to_check), vm::showReview, Modifier.weight(1f))
+        }
+        SwButton(
+            pluralStringResource(R.plurals.add_photos_read, state.photos.size, state.photos.size), vm::read,
+            Modifier.weight(1f), kind = SwButtonKind.Main, enabled = state.photos.isNotEmpty() && !state.weightInvalid,
+        )
     }
 }
 
@@ -330,7 +340,6 @@ private fun decodeThumbnail(file: File, maxSide: Int): ImageBitmap? {
 @Composable
 internal fun CameraCapture(photos: Int, onPhoto: (ByteArray) -> Unit) {
     val context = LocalContext.current
-    val space = SpoolwardenTheme.space
     val lifecycleOwner = LocalLifecycleOwner.current
     var granted by remember { mutableStateOf(hasCamera(context)) }
     var noAsk by remember { mutableStateOf(false) }
@@ -349,24 +358,37 @@ internal fun CameraCapture(photos: Int, onPhoto: (ByteArray) -> Unit) {
     }
     LaunchedEffect(Unit) { if (!granted) ask.launch(Manifest.permission.CAMERA) }
     if (!granted) {
-        AddPanel {
-            Column(Modifier.padding(space.s4), verticalArrangement = Arrangement.spacedBy(space.s2)) {
-                Text(
-                    stringResource(if (noAsk) R.string.add_photos_camera_no_ask else R.string.add_photos_camera_needed),
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                SwButton(
-                    stringResource(if (noAsk) R.string.common_open_app_settings else R.string.add_photos_camera_allow),
-                    { if (noAsk) context.openAppSettings() else ask.launch(Manifest.permission.CAMERA) },
-                    Modifier.fillMaxWidth(),
-                    // "Read labels" is the main action once there is a photo
-                    kind = if (photos == 0) SwButtonKind.Main else SwButtonKind.Plain,
-                )
-            }
-        }
+        CameraPermissionPanel(noAsk, photos, onRequest = { ask.launch(Manifest.permission.CAMERA) }, onOpenSettings = { context.openAppSettings() })
         return
     }
+    CameraPreviewCapture(photos, onPhoto)
+}
 
+@Composable
+private fun CameraPermissionPanel(noAsk: Boolean, photos: Int, onRequest: () -> Unit, onOpenSettings: () -> Unit) {
+    val space = SpoolwardenTheme.space
+    AddPanel {
+        Column(Modifier.padding(space.s4), verticalArrangement = Arrangement.spacedBy(space.s2)) {
+            Text(
+                stringResource(if (noAsk) R.string.add_photos_camera_no_ask else R.string.add_photos_camera_needed),
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            SwButton(
+                stringResource(if (noAsk) R.string.common_open_app_settings else R.string.add_photos_camera_allow),
+                { if (noAsk) onOpenSettings() else onRequest() },
+                Modifier.fillMaxWidth(),
+                // "Read labels" is the main action once there is a photo
+                kind = if (photos == 0) SwButtonKind.Main else SwButtonKind.Plain,
+            )
+        }
+    }
+}
+
+@Composable
+private fun CameraPreviewCapture(photos: Int, onPhoto: (ByteArray) -> Unit) {
+    val context = LocalContext.current
+    val space = SpoolwardenTheme.space
+    val lifecycleOwner = LocalLifecycleOwner.current
     val capture = remember { ImageCapture.Builder().setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY).build() }
     val previewView = remember { PreviewView(context) }
     var problem by remember { mutableStateOf(false) }
@@ -390,11 +412,7 @@ internal fun CameraCapture(photos: Int, onPhoto: (ByteArray) -> Unit) {
             problem = true
         }
     }
-    DisposableEffect(lifecycleOwner) {
-        onDispose {
-            provider?.unbindAll()
-        }
-    }
+    DisposableEffect(lifecycleOwner) { onDispose { provider?.unbindAll() } }
 
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(space.s2)) {
         AndroidView(
@@ -402,45 +420,58 @@ internal fun CameraCapture(photos: Int, onPhoto: (ByteArray) -> Unit) {
             Modifier.fillMaxWidth().aspectRatio(3f / 4f).clip(SpoolwardenTheme.shapes.r)
                 .border(SpoolwardenTheme.sizes.hairline, SpoolwardenTheme.colors.border, SpoolwardenTheme.shapes.r),
         )
-        if (problem) {
-            NoticeCard(
-                NoticeKind.Bad, stringResource(R.string.add_photos_camera_error),
-                actions = listOf(SwAction(stringResource(R.string.common_try_again)) { attempt++ }),
-            )
-        }
-        if (shotFailed) NoticeCard(NoticeKind.Bad, stringResource(R.string.add_photos_photo_failed))
-        SwButton(
-            stringResource(if (shooting) R.string.add_photos_taking else R.string.add_photos_take),
-            {
-                shooting = true
-                shotFailed = false
-                scope.launch {
-                    try {
-                        val file = withContext(Dispatchers.IO) { File.createTempFile("shot", ".jpg", context.cacheDir) }
-                        val bytes = try {
-                            takePicture(capture, file, context)
-                            withContext(Dispatchers.IO) { file.readBytes() }
-                        } finally {
-                            withContext(NonCancellable + Dispatchers.IO) { file.delete() }
-                        }
-                        onPhoto(bytes)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        shotFailed = true
-                    } finally {
-                        shooting = false
-                    }
+        CameraPreviewNotices(problem, shotFailed) { attempt++ }
+        TakePhotoButton(photos, shooting, problem) {
+            shooting = true
+            shotFailed = false
+            scope.launch {
+                try {
+                    onPhoto(captureShotBytes(capture, context))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    shotFailed = true
+                } finally {
+                    shooting = false
                 }
-            },
-            Modifier.fillMaxWidth(),
-            // "Read labels" becomes the main action once there is a photo
-            kind = if (photos == 0) SwButtonKind.Main else SwButtonKind.Plain,
-            enabled = !shooting && !problem,
-            busy = shooting,
-            icon = R.drawable.sw_ic_camera,
-            trailing = stringResource(R.string.add_photos_count, photos, AddViewModel.MAX_PHOTOS),
+            }
+        }
+    }
+}
+
+@Composable
+private fun CameraPreviewNotices(problem: Boolean, shotFailed: Boolean, onRetry: () -> Unit) {
+    if (problem) {
+        NoticeCard(
+            NoticeKind.Bad, stringResource(R.string.add_photos_camera_error),
+            actions = listOf(SwAction(stringResource(R.string.common_try_again), onRetry)),
         )
+    }
+    if (shotFailed) NoticeCard(NoticeKind.Bad, stringResource(R.string.add_photos_photo_failed))
+}
+
+@Composable
+private fun TakePhotoButton(photos: Int, shooting: Boolean, problem: Boolean, onTake: () -> Unit) {
+    SwButton(
+        stringResource(if (shooting) R.string.add_photos_taking else R.string.add_photos_take),
+        onTake,
+        Modifier.fillMaxWidth(),
+        // "Read labels" becomes the main action once there is a photo
+        kind = if (photos == 0) SwButtonKind.Main else SwButtonKind.Plain,
+        enabled = !shooting && !problem,
+        busy = shooting,
+        icon = R.drawable.sw_ic_camera,
+        trailing = stringResource(R.string.add_photos_count, photos, AddViewModel.MAX_PHOTOS),
+    )
+}
+
+private suspend fun captureShotBytes(capture: ImageCapture, context: Context): ByteArray {
+    val file = withContext(Dispatchers.IO) { File.createTempFile("shot", ".jpg", context.cacheDir) }
+    return try {
+        takePicture(capture, file, context)
+        withContext(Dispatchers.IO) { file.readBytes() }
+    } finally {
+        withContext(NonCancellable + Dispatchers.IO) { file.delete() }
     }
 }
 

@@ -17,7 +17,7 @@ from filament_kit import cli, pairing, station_requests as sr
 from filament_kit.api import create_app
 from filament_kit.spoolman import Spoolman
 
-STATIC = Path(cli.__file__).parent / "setup_static"
+STATIC = Path(cli.__file__).parent.parent / "setup_static"
 
 
 class Mgr:

@@ -332,8 +332,8 @@ def _default_journal(unit: str, n: int) -> list[str]:
 
 def _service_logs_section(cfg: dict, journal_fn=None) -> list[str]:
     try:
-        from . import setup_helper
-        units = setup_helper.journal_units(cfg)
+        from . import helper
+        units = helper.journal_units(cfg)
     except Exception:  # noqa: BLE001
         return ["(unavailable)"]
     if not units:

@@ -9,7 +9,7 @@ import pytest
 import orca_fixture
 import studio_fixture
 from fksync import __main__ as cli
-from fksync import installer, statexml, store, studio, sync
+from fksync import installer, statexml, store, studio, sync, sync_io
 from tls_helper import TlsServer, make_cert
 
 STAMP1 = "20261120-010203"
@@ -137,7 +137,7 @@ def test_secondary_pull_only_installs_and_tracks_local_stamp(tmp_path):
 
     assert sync.run_once(c, folders, dirs, running=lambda: False, now=T0, role="secondary") == "installed"
     assert c.calls == [("state",), ("build", STAMP1)]
-    st = sync.load_state(dirs)
+    st = sync_io.load_state(dirs)
     assert st["installed"]["stamp"] == STAMP1
     assert "report" not in st and "live_owed" not in st
     live_file = folders.user_filament / "base" / "Acme PLA @BBL H2D.json"
@@ -153,7 +153,7 @@ def test_secondary_pull_only_installs_and_tracks_local_stamp(tmp_path):
     c.calls.clear()
     assert sync.run_once(c, folders, dirs, running=lambda: False, now=T0 + 120, role="secondary") == "installed"
     assert c.calls == [("state",), ("build", STAMP2)]
-    assert sync.load_state(dirs)["installed"]["stamp"] == STAMP2
+    assert sync_io.load_state(dirs)["installed"]["stamp"] == STAMP2
 
 
 def test_secondary_no_build_and_studio_running_never_call_owner_endpoints(tmp_path):
@@ -234,7 +234,7 @@ def test_secondary_orca_only_sync(tmp_path):
     assert sync.run_once(c, None, dirs, running=lambda: False, now=T0,
                          orca=orca, orca_running=lambda: False, role="secondary") == "installed"
     assert c.calls == [("state",), ("build", STAMP1)]
-    assert sync.load_state(dirs)["installed"]["trees"] == ["orca"]
+    assert sync_io.load_state(dirs)["installed"]["trees"] == ["orca"]
     assert json.loads((orca.user_filament / "Acme PLA @Orca.json").read_text(encoding="utf-8"))["nozzle_temperature"] == ["222"]
 
 

@@ -24,7 +24,7 @@ from filament_kit import config, intake_history, inventory, modules
 from filament_kit.profiles import lines
 from filament_kit.spoolman import Spoolman
 from filament_kit.web import mcp_tools
-from filament_kit.web.intake_app import IntakeApp
+from filament_kit.web.intake import IntakeApp
 from test_web_printers import SERIAL, FakeKit
 
 pytestmark = pytest.mark.browser_audit      # tools/testenv runs the browser audits as a group of 2 workers

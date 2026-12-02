@@ -53,7 +53,10 @@ def test_the_constant_of_af1_and_af2_is_its_catalogue_text(key):
 def test_every_say_in_the_code_names_a_text():
     here = Path(address_texts.__file__).parent
     own = "".join((here / n).read_text(encoding="utf-8") for n in ("address_cli.py", "getting_started.py"))
-    shared = "".join((here / n).read_text(encoding="utf-8") for n in ("status.py", "cli.py", "klipper_cli.py"))
+    shared = "".join(
+        p.read_text(encoding="utf-8")
+        for p in [(here / "status.py"), (here / "klipper_cli.py"), *sorted((here / "cli").glob("*.py"))]
+    )
     names = set(re.findall(r'\bsay\("([a-z_]+)"', own)) | set(re.findall(r'\bsay\(f"([a-z_]+)', own))
     names |= set(re.findall(r'\baddress_texts\.say\("([a-z_]+)"', shared))
     assert names, "no say() found"

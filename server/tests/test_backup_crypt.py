@@ -13,7 +13,7 @@ import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
-from filament_kit import backup, backup_crypt, config, setup_code, setup_helper, setup_page
+from filament_kit import backup, backup_crypt, config, setup_code, helper as setup_helper, setup_page
 
 
 @pytest.fixture
@@ -24,7 +24,8 @@ def kit(tmp_path, monkeypatch):
     monkeypatch.setenv("FK_BACKUPS", str(tmp_path / "backups"))
     monkeypatch.setenv("FK_SPOOLMAN_DB", str(tmp_path / "spoolman" / "spoolman.db"))
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
-    monkeypatch.setattr(backup, "host", lambda: "kitbox")
+    for mod in (backup, backup.archive, backup.policy, backup.restore_flow):
+        monkeypatch.setattr(mod, "host", lambda: "kitbox")
     cfg = config.load()
     cfg["modules"] = {"spoolman": True, "server": True, "printers": True}
     config.save(cfg)

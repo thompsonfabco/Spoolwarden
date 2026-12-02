@@ -6,7 +6,7 @@ import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
-from filament_kit import audit_read, config, events, pairing, setup_helper, setup_page
+from filament_kit import audit_read, config, events, pairing, helper as setup_helper, setup_page
 from filament_kit.enterprise import mfa, policy, root_mfa, sessions, users
 from filament_kit.enterprise.auth import helper_client
 from filament_kit.enterprise.store import get as get_store

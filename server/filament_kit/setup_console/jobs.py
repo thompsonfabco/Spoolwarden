@@ -1,4 +1,4 @@
-"""The background jobs (setup_helper.JOBS) as the page sees them.
+"""The background jobs (helper.JOBS) as the page sees them.
 
     GET  job?from=N             the log with addresses and serials taken out, from character N of that redacted text, and
                                 whether it finished
@@ -27,7 +27,7 @@ import time
 
 import anyio
 
-from .. import __version__, redact, setup_helper
+from .. import __version__, helper, redact
 
 MAX_LOG = 64 * 1024
 STALE_AFTER = 65 * 60       # past the unit's TimeoutStartSec: a job with no last line is not running any more
@@ -43,7 +43,7 @@ _gone_memo: tuple | None = None  # (when it was asked, the answer)
 def stamp():
     """Changes when a job has written (see Cached)."""
     try:
-        return setup_helper.job_log().stat().st_mtime
+        return helper.job_log().stat().st_mtime
     except OSError:
         return None
 
@@ -65,13 +65,13 @@ def _unit_gone(age: float) -> bool:
     only while a log looks unfinished. Where it can't be told, the answer is no, and STALE_AFTER decides. Asking takes
     four systemctl runs and several places ask per poll, so an answer stands for GONE_MEMO seconds."""
     global _gone_memo
-    if setup_helper._no_systemd() or age < GONE_AFTER:
+    if helper._no_systemd() or age < GONE_AFTER:
         return False
     now = time.monotonic()
     if _gone_memo is not None and now - _gone_memo[0] < GONE_MEMO:
         return _gone_memo[1]
     try:
-        gone = not setup_helper._applying()
+        gone = not helper._applying()
     except (OSError, subprocess.SubprocessError):
         gone = False
     _gone_memo = (now, gone)
@@ -100,7 +100,7 @@ def view(start: int, *, with_text: bool = True, whole: bool = False) -> dict:
     empty = {"seen": False, "name": None, "running": False, "exit": None, "lost": False, "text": "", "next": 0,
              "version": __version__, "redacted": not whole, "progress": None,
              "step": None}
-    path = setup_helper.job_log()
+    path = helper.job_log()
     try:
         data, age = path.read_bytes(), time.time() - path.stat().st_mtime
     except OSError:
@@ -109,7 +109,7 @@ def view(start: int, *, with_text: bool = True, whole: bool = False) -> dict:
     done = bool(ends)
     lost = not done and (age > STALE_AFTER or _unit_gone(age))
     exit_code = int(ends[-1].group(1)) if done else None
-    out = {"seen": True, "name": setup_helper.job_name_of(data.split(b"\n", 1)[0].decode("utf-8", "replace")),
+    out = {"seen": True, "name": helper.job_name_of(data.split(b"\n", 1)[0].decode("utf-8", "replace")),
            "running": not done and not lost, "exit": exit_code, "lost": lost,
            "version": __version__, "redacted": not whole, "text": "", "next": 0,
            "progress": None, "step": None}
@@ -164,8 +164,8 @@ def routes(page) -> list[tuple]:
 
     async def start(request, body):
         name = body.get("name")
-        if not isinstance(name, str) or name not in setup_helper.JOBS:
-            raise Refused(400, "job must be one of: " + ", ".join(setup_helper.JOBS))
+        if not isinstance(name, str) or name not in helper.JOBS:
+            raise Refused(400, "job must be one of: " + ", ".join(helper.JOBS))
         user = getattr(request.state, "enterprise_user", None)
         principal = getattr(request.state, "principal", None)
         if user is not None:

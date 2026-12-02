@@ -9,6 +9,8 @@ from pathlib import Path
 import pytest
 
 from filament_kit import cli, config, hostaddr, klipper_cli
+from filament_kit import secret_input
+from filament_kit.cli import printer_ops
 from filament_kit.bridge import registry
 from filament_kit.bridge.klipper import discovery
 from filament_kit.bridge.klipper import hardware as kh
@@ -24,7 +26,7 @@ def env(tmp_path, monkeypatch):
     kh._reset_cache()
     config.save({**config.load(), "modules": {"printers": True, "klipper": True}})       # Klipper is opt-in
     # the test before a Klipper printer is saved is test_af5_printer_add.py's; these are about the address
-    monkeypatch.setattr(cli, "_klipper_test", lambda host, port, key: True)
+    monkeypatch.setattr(printer_ops, "_klipper_test", lambda host, port, key: True)
     yield
     kh._reset_cache()
 
@@ -140,7 +142,7 @@ def test_cli_add_keeps_an_ipv6_address_without_its_brackets(monkeypatch):
 
 def test_cli_api_key_not_echoed(capsys, monkeypatch):
     registry.add_klipper("P", "h")
-    monkeypatch.setattr(cli.secret_input, "ask", lambda prompt="": "s3cretkey")
+    monkeypatch.setattr(secret_input, "ask", lambda prompt="": "s3cretkey")
     assert klipper_cli.main(["api-key", "p"]) == 0
     assert "s3cretkey" not in capsys.readouterr().out
     assert registry.load()["p"].api_key == "s3cretkey"

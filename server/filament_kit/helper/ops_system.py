@@ -1,0 +1,413 @@
+"""System, feature/mode, job, journal, port, report, and trusted-device helper ops."""
+
+from __future__ import annotations
+
+import ipaddress
+import logging
+import os
+from pathlib import Path
+import re
+import secrets
+import stat
+import subprocess
+import time
+
+from filament_kit import config, modules, trusted
+from filament_kit.core.plugins import AccessRule, OpSpec
+
+from .access import TRUST_OFF, _CODE_GRANT_TTL_S, _code_grant_admin_level
+from .protocol import Refused, _n_flag, _n_int, _n_obj, _n_port, _n_raw, _n_text, _text
+from . import _jobs, server
+from .server import JOBS, JOURNAL_LINES, JOURNAL_MAX
+from .tx import (
+    _break_glass_active,
+    _emit_settings_changed,
+    _helper_write_tx,
+    _incomplete,
+    _is_enterprise_request,
+    _pg_get_toggles,
+    _repos,
+    _sha256_bytes,
+)
+
+log = logging.getLogger(__name__)
+_PROMPT_KEYS = {v: k for k, v in modules._SETTING_PROMPTS.items()}
+_SETUP_NAME = {old: new for new, old in modules.MODE_ALIASES.items()}
+_HOSTNAME = re.compile(r"(?=.{1,253}$)([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}"
+                       r"[A-Za-z0-9])?)*\.?")
+
+
+def _no_dns(host: str) -> list[str]:
+    """apply.plan's `resolve` here: the helper has no network (PrivateNetwork)."""
+    try:
+        ipaddress.ip_address(host)
+        return [host]
+    except ValueError:
+        pass
+    if not _HOSTNAME.fullmatch(str(host)):
+        raise OSError(f"{host!r} is not a host name")
+    return [host]
+
+
+def _plan_error(cfg: dict) -> str | None:
+    """cli._plan_error without name lookups (see _no_dns)."""
+    from filament_kit import apply
+    try:
+        apply.plan(cfg, resolve=_no_dns)
+    except modules.ModuleError as e:
+        return str(e)
+    return None
+
+
+def _restart_kit() -> None:
+    if not _jobs._no_systemd():
+        try:
+            subprocess.run(["systemctl", "restart", "--no-block", "filament-kit.service"], stdin=subprocess.DEVNULL,
+                           capture_output=True, timeout=30, check=False)
+        except (subprocess.TimeoutExpired, OSError) as e:
+            _incomplete(f"the change is saved, but the Hub did not restart ({type(e).__name__}); at the Hub: "
+                        "sudo systemctl restart filament-kit")
+
+
+def _check(req: dict) -> dict:
+    """Base install: {}. Enterprise ON: issues a 60 s per-request `auth.code_grant`."""
+    if not _is_enterprise_request():
+        return {}
+    from filament_kit.enterprise.store import errors as store_errors
+    try:
+        toggles = _pg_get_toggles()
+        admin_level = _code_grant_admin_level(toggles)
+        grant_ref = secrets.token_urlsafe(32)
+        ref_hash = _sha256_bytes(grant_ref)
+        client = req["client"] if isinstance(req.get("client"), str) else "?"
+        with _helper_write_tx() as tx:
+            expires_at = _repos().sessions.code_grant_issue(
+                tx, ref_hash=ref_hash, client=client, admin_level=admin_level, ttl_s=_CODE_GRANT_TTL_S,
+            )
+        return {
+            "grant_ref": grant_ref,
+            "admin_level": bool(admin_level),
+            "expires_at": float(expires_at.timestamp()),
+        }
+    except store_errors.StoreUnavailable:
+        if _break_glass_active():
+            return {"db_unavailable": True}
+        raise
+
+
+def _orders_file(value: str) -> None:
+    state = config.paths().state.resolve()
+    p = Path(value)
+    try:
+        real = p.resolve(strict=True)
+    except (OSError, RuntimeError):
+        real = None
+    if (not p.is_absolute() or p.suffix.lower() != ".json" or real is None or not real.is_file()
+            or state not in real.parents):
+        raise Refused(400, f"orders.file must be an existing .json file in {state}")
+
+
+def _answers(raw) -> dict[str, str]:
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise Refused(400, "settings must be an object")
+    out = {}
+    for key, value in raw.items():
+        if key not in _PROMPT_KEYS.values() or not isinstance(value, str) or len(value) > 300:
+            raise Refused(400, f"unknown or unusable setting {str(key)[:40]!r}")
+        err = modules.check_setting(key, value)
+        if err:
+            raise Refused(400, f"{key}: {err}")
+        if key == "orders.file":
+            _orders_file(value.strip())
+        out[key] = value.strip()
+    return out
+
+
+def _module(req: dict) -> dict:
+    from filament_kit import cli
+    name, want = req.get("name"), req.get("on")
+    if name not in modules.MODULES or not isinstance(want, bool):
+        raise Refused(400, "name must be a Feature and on true or false")
+    if name == "server" and not want:
+        raise Refused(409, "this page is the Hub's: switch it off at the Hub: sudo spoolwarden features off server")
+    answers = _answers(req.get("settings"))
+    _jobs._not_applying()
+    cfg = config.load()
+    on = modules.enabled(cfg)
+    if (name in on) == want:
+        return {"changed": False, "notes": []}
+    chosen, notes = modules.toggle(on, name)
+    need = [k for k in modules.missing_settings(chosen, cfg) if k not in answers and k != "station.allow"]
+    if need:
+        raise Refused(400, f"{name} needs {', '.join(need)} first", needs=need)
+    err = cli._apply_selection(cfg, chosen, ask=lambda prompt: answers.get(_PROMPT_KEYS.get(prompt, "")))
+    if err is None:
+        err = _plan_error(cfg)
+    if err:
+        raise Refused(400, err)
+    config.save(cfg)
+    _emit_settings_changed(group="modules", feature=name, on="true" if want else "false",
+                           names=",".join(sorted(answers)) if answers else None)
+    _jobs._start_apply(checked=True)
+    return {"changed": True, "notes": notes, "modules": sorted(modules.enabled(cfg))}
+
+
+def _mode(req: dict) -> dict:
+    mode = modules.canonical_mode(req.get("mode"))
+    if mode not in modules.MODES:
+        raise Refused(400, "setup must be one of: " + ", ".join(modules.MODE_ALIASES))
+    if "server" not in modules.MODES[mode]:
+        raise Refused(409, "this page is the Hub's, and that setup has none: at the Hub: "
+                           f"sudo spoolwarden features setup {_SETUP_NAME[mode]} --hub ADDRESS")
+    answers = _answers(req.get("settings"))
+    _jobs._not_applying()
+    cfg = config.load()
+    notes: list[str] = []
+    try:
+        out = modules.set_mode(cfg, mode, say=notes.append)
+        for key, value in answers.items():
+            modules.set_setting(out, key, value)
+        need = [k for k in modules.missing_settings(modules.enabled(out), out)
+                if k not in answers and k != "station.allow"]
+        if need:
+            raise Refused(400, f"{mode} needs {', '.join(need)} first", needs=need)
+        modules.validate(out)
+    except modules.ModuleError as e:
+        raise Refused(400, str(e)) from None
+    if out == cfg:
+        return {"changed": False, "notes": notes}
+    err = _plan_error(out)
+    if err:
+        raise Refused(400, err)
+    config.save(out)
+    _emit_settings_changed(group="modules", names="mode")
+    _jobs._start_apply(checked=True)
+    return {"changed": True, "notes": notes, "modules": sorted(modules.enabled(out))}
+
+
+def _apply(req: dict) -> dict:
+    _jobs._not_applying()
+    _jobs._start_apply(checked=True)
+    return {}
+
+
+def journal_units(cfg: dict) -> list[str]:
+    from filament_kit import apply
+    on = modules.enabled(cfg)
+    units = [f for n, m in modules.MODULES.items() if n in on for u in m.units for f in apply._unit_files(u)]
+    return sorted({u for u in units if u.endswith(".service") and "@" not in u})
+
+
+def _journal(req: dict) -> dict:
+    unit, lines = req.get("unit"), req.get("lines", 100)
+    if not isinstance(unit, str) or unit not in journal_units(config.load()):
+        raise Refused(400, "unit must be a service of a Feature that is on")
+    if not isinstance(lines, int) or isinstance(lines, bool) or not 1 <= lines <= JOURNAL_LINES:
+        raise Refused(400, f"lines must be a whole number from 1 to {JOURNAL_LINES}")
+    if _jobs._no_systemd():
+        return {"unit": unit, "text": "", "truncated": False}
+    r = subprocess.run(["journalctl", "-u", unit, "-n", str(lines), "-o", "short-iso", "--no-pager"],
+                       stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=False)
+    if r.returncode != 0:
+        log.error("setup helper: journalctl for %s exited %s", unit, r.returncode)
+        raise Refused(500, f"could not read the log; at the Hub: sudo journalctl -u {unit}")
+    out = r.stdout
+    cut = len(out) > JOURNAL_MAX
+    if cut:
+        out = out[-JOURNAL_MAX:]
+        out = out[out.find(b"\n") + 1:]
+    return {"unit": unit, "text": out.decode("utf-8", "replace"), "truncated": cut}
+
+
+def _report_open(req: dict) -> dict:
+    from filament_kit import report
+    fd = None
+    try:
+        path = report.latest()
+        if path is None:
+            raise Refused(404, "no Hub report has been collected yet")
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise OSError("report is not a regular file")
+    except OSError:
+        if fd is not None:
+            os.close(fd)
+        raise Refused(500, "could not read the Hub report") from None
+    return {"download": path.name, "size": info.st_size, "fd": fd}
+
+
+def _job(req: dict) -> dict:
+    name = req.get("name")
+    if not isinstance(name, str) or name not in JOBS:
+        raise Refused(400, "job must be one of: " + ", ".join(JOBS))
+    if name == "reader_setup":
+        raise Refused(400, "the Tag Reader is set up from the Flash a device tab (op reader_usb)")
+    if name == "port_change":
+        raise Refused(400, "change the Hub port using the port_change operation")
+    if name == "restore_host_files":
+        raise Refused(400, "ask the restore job with with_host_files")
+    _jobs._not_applying()
+    if name in ("update", "rollback"):
+        from filament_kit import updates
+        why = updates.job_refusal(name)
+        if why:
+            raise Refused(409, why)
+    if name == "restore":
+        from filament_kit import backup
+        if req.get("confirm") != "restore":
+            raise Refused(400, "type restore to confirm: it replaces what is on this machine")
+        try:
+            backup.confirm_pending(req.get("sha256"))
+        except (backup.BackupError, OSError) as e:
+            raise Refused(409, str(e)) from None
+    if name == "restore" and req.get("with_host_files") is True:
+        name = "restore_host_files"
+    if name == "apply":
+        _jobs._start_apply(checked=True)
+    else:
+        _jobs._start_job(name, checked=True)
+    return {"name": name}
+
+
+def _pending_port_path() -> Path:
+    return config.paths().etc / "pending_port"
+
+
+def _write_pending_port(port: int) -> Path:
+    path = _pending_port_path()
+    path.parent.mkdir(mode=0o750, parents=True, exist_ok=True)
+    if path.is_symlink():
+        raise Refused(400, "pending port file is a symbolic link")
+    tmp = path.parent / f".pending_port.{os.getpid()}.{time.monotonic_ns()}.tmp"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(tmp, flags, 0o600)
+    try:
+        if hasattr(os, "fchmod"):
+            os.fchmod(fd, 0o600)
+        os.write(fd, f"{port}\n".encode("ascii"))
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    try:
+        os.replace(tmp, path)
+    except OSError:
+        tmp.unlink(missing_ok=True)
+        raise
+    return path
+
+
+def _consume_pending_port() -> int:
+    path = _pending_port_path()
+    if path.is_symlink():
+        raise ValueError("pending port is a symbolic link")
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    try:
+        raw = os.read(fd, 32).decode("ascii", errors="strict").strip()
+    finally:
+        os.close(fd)
+        path.unlink(missing_ok=True)
+    if not raw.isdigit():
+        raise ValueError("pending port is not a number")
+    port = int(raw)
+    if port != 443 and not (1024 <= port <= 65535):
+        raise ValueError(f"pending port out of range: {port}")
+    return port
+
+
+def _port_change(req: dict) -> dict:
+    from filament_kit import hubport
+    raw = req.get("port")
+    if isinstance(raw, bool) or not isinstance(raw, (int, str)):
+        raise Refused(400, "give the port number", field="port")
+    text = str(raw).strip()
+    cfg = config.load()
+    cur = hubport.parse_port(cfg.get("port")) or hubport.FALLBACK_PORT
+    num, why = hubport.check_port(text, current=cur, allow_443=("remote" not in modules.enabled(cfg)),
+                                  state=lambda _p: False)
+    if num is None or (num != 443 and not (1024 <= num <= 65535)):
+        raise Refused(400, why or "invalid port", field="port")
+    _jobs._not_applying()
+    path = _write_pending_port(num)
+    try:
+        _jobs._start_job("port_change", checked=True)
+    except Exception:
+        path.unlink(missing_ok=True)
+        raise
+    _emit_settings_changed(group="general", names="port")
+    return {"name": "port_change"}
+
+
+def _trust_status(req: dict) -> dict:
+    return trusted.status(req.get("token"))
+
+
+def _trust_add(req: dict) -> dict:
+    if str(req.get("code")).startswith(trusted.PREFIX):
+        raise Refused(403, "type the setup code to trust another browser")
+    got = trusted.add(_text(req, "name", trusted.MAX_NAME * 4), req["client"] if isinstance(req.get("client"), str) else "?")
+    if got is None:
+        raise Refused(409, TRUST_OFF)
+    return {"id": got[0], "token": got[1]}
+
+
+def _trust_list(req: dict) -> dict:
+    return {"enabled": trusted.enabled(), "devices": trusted.listing(), "this": req.get("device")}
+
+
+def _trust_id(req: dict) -> str:
+    did = req.get("id")
+    if not isinstance(did, str) or not trusted.ID.fullmatch(did):
+        raise Refused(404, "no such trusted computer")
+    return did
+
+
+def _trust_rename(req: dict) -> dict:
+    if not trusted.rename(_trust_id(req), _text(req, "name", trusted.MAX_NAME * 4)):
+        raise Refused(404, "no such trusted computer")
+    return {}
+
+
+def _trust_revoke(req: dict) -> dict:
+    did = _trust_id(req)
+    if not trusted.revoke(did):
+        raise Refused(404, "no such trusted computer")
+    return {"self": did == req.get("device")}
+
+
+def _trust_revoke_all(req: dict) -> dict:
+    return {"count": trusted.revoke_all()}
+
+
+def _trust_enabled(req: dict) -> dict:
+    if not isinstance(req.get("enabled"), bool):
+        raise Refused(400, "enabled must be true or false")
+    forgotten = trusted.set_enabled(req["enabled"])
+    _emit_settings_changed(group="trusted", names="enabled")
+    return {"forgotten": forgotten}
+
+
+_ADMIN_RULE = AccessRule(min_role="administrator", allow_local_setup=True, step_up=False, allow_setup_code=True)
+_FEAT_RULE = AccessRule(min_role="system.features", allow_local_setup=True, step_up=False, allow_setup_code=True)
+_LOG_RULE = AccessRule(min_role="system.logs", allow_local_setup=True, step_up=False, allow_setup_code=True)
+_SET_RULE = AccessRule(min_role="system.settings", allow_local_setup=True, step_up=False, allow_setup_code=True)
+
+OP_SPECS: tuple[OpSpec, ...] = (
+    OpSpec("check", {}, _ADMIN_RULE, _check),
+    OpSpec("module", {"name": _n_text(64), "on": _n_flag, "settings": _n_obj}, _FEAT_RULE, _module, "settings.changed"),
+    OpSpec("mode", {"mode": _n_text(64), "settings": _n_obj}, _FEAT_RULE, _mode, "settings.changed"),
+    OpSpec("apply", {}, _FEAT_RULE, _apply),
+    OpSpec("job", {"name": _n_text(64), "confirm": _n_text(32), "sha256": _n_text(128), "with_host_files": _n_flag}, _FEAT_RULE, _job),
+    OpSpec("journal", {"unit": _n_text(200), "lines": _n_int}, _LOG_RULE, _journal),
+    OpSpec("report_open", {}, _LOG_RULE, _report_open),
+    OpSpec("port_change", {"port": _n_port}, _SET_RULE, _port_change, "settings.changed"),
+    OpSpec("trust_status", {"token": _n_raw(512)}, AccessRule(), _trust_status),
+    OpSpec("trust_add", {"name": _n_raw(400)}, _ADMIN_RULE, _trust_add),
+    OpSpec("trust_list", {}, _ADMIN_RULE, _trust_list),
+    OpSpec("trust_rename", {"id": _n_text(64), "name": _n_raw(400)}, _ADMIN_RULE, _trust_rename),
+    OpSpec("trust_revoke", {"id": _n_text(64)}, _ADMIN_RULE, _trust_revoke),
+    OpSpec("trust_revoke_all", {}, _ADMIN_RULE, _trust_revoke_all),
+    OpSpec("trust_enabled", {"enabled": _n_flag}, _ADMIN_RULE, _trust_enabled, "settings.changed"),
+)

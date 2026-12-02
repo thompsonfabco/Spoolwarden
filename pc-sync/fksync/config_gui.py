@@ -7,9 +7,10 @@ import subprocess
 import sys
 import threading
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
-from fksync import paths_config, store, studio, sync
+from fksync import paths_config, store, studio, sync_io
 
 _KIND_LABELS = {
     "bambu": "Bambu Studio",
@@ -21,8 +22,33 @@ _BASE_TITLE = "Spoolwarden Slicer Sync — Configuration"
 BROWSER_SIGNIN_LABEL = "Sign in with browser"
 
 
+@dataclass(frozen=True)
+class FormFieldSpec:
+    """Declarative descriptor for a labeled form row in a modal dialog."""
+
+    key: str
+    label: str
+    widget: str  # "combobox", "entry", "password", or "path"
+    width: int = 42
+    required: bool = False
+
+
+_ENTRY_FORM_FIELDS: tuple[FormFieldSpec, ...] = (
+    FormFieldSpec(key="kind", label="Kind:", widget="combobox", width=24, required=True),
+    FormFieldSpec(key="label", label="Label:", widget="entry", width=42, required=False),
+    FormFieldSpec(key="path", label="Path:", widget="path", width=42, required=True),
+)
+
+_AUTH_FORM_FIELDS: tuple[FormFieldSpec, ...] = (
+    FormFieldSpec(key="username", label="Username:", widget="entry", width=28, required=True),
+    FormFieldSpec(key="password", label="Password:", widget="password", width=28, required=True),
+)
+
+
 def _format_auth_error(exc: Exception) -> str:
+    """Format an authentication exception into a user-facing error message."""
     from fksync import client
+
     if isinstance(exc, client.ApiError):
         if exc.is_db_unavailable:
             return exc.message or client.ENT_DB_UNAVAILABLE_MSG
@@ -56,6 +82,7 @@ class ConfigController:
         self.entries: list[paths_config.SlicerEntry] = []
 
     def load(self) -> list[paths_config.SlicerEntry]:
+        """Load saved slicer paths, or auto-detect them when none are saved yet."""
         loaded = paths_config.load_slicer_paths(self.dirs)
         if loaded:
             self.entries = loaded
@@ -69,6 +96,7 @@ class ConfigController:
         return self.entries
 
     def autodetect(self) -> int:
+        """Detect slicer paths and merge any newly discovered entries; return count added."""
         detected = paths_config.detect_slicer_paths(
             self.appdata,
             layout=self.layout,
@@ -81,9 +109,11 @@ class ConfigController:
         return added
 
     def set_enabled(self, index: int, enabled: bool) -> None:
+        """Set the enabled state of the entry at `index`."""
         self.entries[index].enabled = bool(enabled)
 
     def toggle(self, index: int) -> bool:
+        """Toggle the enabled state of the entry at `index` and return its new value."""
         self.entries[index].enabled = not self.entries[index].enabled
         return self.entries[index].enabled
 
@@ -95,6 +125,7 @@ class ConfigController:
         kind: str | None = None,
         label: str | None = None,
     ) -> None:
+        """Update the path (and optionally kind/label) of the entry at `index`."""
         entry = self.entries[index]
         if kind is not None:
             if kind not in paths_config.VALID_KINDS:
@@ -117,6 +148,7 @@ class ConfigController:
         label: str | None = None,
         enabled: bool = True,
     ) -> paths_config.SlicerEntry:
+        """Append a new custom slicer entry and return it."""
         if kind not in paths_config.VALID_KINDS:
             raise ValueError(f"invalid slicer kind {kind!r}; expected one of {', '.join(paths_config.VALID_KINDS)}")
         clean_path = str(path).strip()
@@ -136,19 +168,23 @@ class ConfigController:
         return entry
 
     def remove(self, index: int) -> paths_config.SlicerEntry:
+        """Remove and return the entry at `index`."""
         return self.entries.pop(index)
 
     def save(self) -> dict:
+        """Persist current slicer entries to config."""
         return paths_config.save_slicer_paths(self.dirs, self.entries)
 
 
 def _looks_like_slicer_dir(kind: str, folder: Path) -> bool:
+    """Return True if `folder` resembles a valid directory for `kind`."""
     if kind == "orca_install":
         return (folder / "orca-slicer.exe").is_file() or (folder / "resources").is_dir()
     return (folder / "user").is_dir() or any(folder.glob("*.json"))
 
 
 def _open_log_file(log_path: Path) -> bool:
+    """Open `log_path` in the OS default viewer if it exists; return True when launched."""
     if not log_path.exists():
         return False
     if sys.platform == "win32":
@@ -160,602 +196,711 @@ def _open_log_file(log_path: Path) -> bool:
     return True
 
 
-def run_gui(controller: ConfigController) -> int:
-    if sys.platform == "win32":
-        try:
-            import ctypes
-            ctypes.windll.shcore.SetProcessDpiAwareness(1)
-        except Exception:
-            pass
+def _build_form_rows(
+    parent,
+    specs: tuple[FormFieldSpec, ...],
+    initial: dict[str, str],
+    *,
+    tk,
+    ttk,
+    filedialog=None,
+    dialog=None,
+    combo_values: dict[str, list[str]] | None = None,
+) -> tuple[dict[str, object], dict[str, object]]:
+    """Build grid form rows from `specs`, returning `(vars_by_key, widgets_by_key)`."""
+    vars_by_key: dict[str, object] = {}
+    widgets_by_key: dict[str, object] = {}
+    has_browse = any(s.widget == "path" for s in specs)
+    for row_idx, spec in enumerate(specs):
+        ttk.Label(parent, text=spec.label).grid(row=row_idx, column=0, sticky="w", pady=4)
+        var = tk.StringVar(value=initial.get(spec.key, ""))
+        vars_by_key[spec.key] = var
+        if spec.widget == "combobox":
+            widget = ttk.Combobox(
+                parent,
+                textvariable=var,
+                values=(combo_values or {}).get(spec.key, []),
+                state="readonly",
+                width=spec.width,
+            )
+            widget.grid(row=row_idx, column=1, columnspan=2 if has_browse else 1, sticky="we", pady=4, padx=(8, 0))
+        elif spec.widget == "path":
+            widget = ttk.Entry(parent, textvariable=var, width=spec.width)
+            widget.grid(row=row_idx, column=1, sticky="we", pady=4, padx=(8, 4))
+            if filedialog is not None:
+                ttk.Button(
+                    parent,
+                    text="Browse...",
+                    command=lambda v=var: _browse_directory(v, filedialog, dialog),
+                ).grid(row=row_idx, column=2, pady=4)
+        else:
+            show = "*" if spec.widget == "password" else ""
+            widget = ttk.Entry(parent, textvariable=var, show=show, width=spec.width)
+            widget.grid(row=row_idx, column=1, columnspan=2 if has_browse else 1, sticky="we", pady=4, padx=(8, 0))
+        widgets_by_key[spec.key] = widget
+    return vars_by_key, widgets_by_key
 
-    import tkinter as tk
-    from tkinter import filedialog, messagebox, simpledialog, ttk
 
-    root = tk.Tk()
-    root.title(_BASE_TITLE)
-    root.geometry("800x540")
-    root.minsize(640, 420)
-
-    style = ttk.Style(root)
-    bg_normal = style.lookup("TFrame", "background") or "SystemButtonFace"
-    fg_normal = style.lookup("TLabel", "foreground") or "SystemWindowText"
-    bg_sel = style.lookup("Treeview", "background", ("selected",)) or "SystemHighlight"
-    fg_sel = style.lookup("Treeview", "foreground", ("selected",)) or "SystemHighlightText"
-
-    selected_idx: list[int | None] = [0 if controller.entries else None]
-    row_vars: list[tk.BooleanVar] = []
-    row_frames: list[tk.Frame] = []
-    dirty: list[bool] = [False]
-    busy: list[bool] = [False]
-
-    def set_dirty(val: bool) -> None:
-        dirty[0] = val
-        root.title(f"*{_BASE_TITLE}" if val else _BASE_TITLE)
-
-    main_frame = ttk.Frame(root, padding=12)
-    main_frame.pack(fill="both", expand=True)
-
-    # --- Status banner (UI-33) ---
-    banner = ttk.LabelFrame(main_frame, text="Sync Status", padding=8)
-    banner.pack(fill="x", pady=(0, 8))
-
-    hub_var = tk.StringVar(value="Hub: checking...")
-    sync_var = tk.StringVar(value="Last sync: checking...")
-    task_var = tk.StringVar(value="Schedule: checking...")
-    auth_var = tk.StringVar(value="Account: checking...")
-
-    banner_info = ttk.Frame(banner)
-    banner_info.pack(side="left", fill="x", expand=True)
-    ttk.Label(banner_info, textvariable=hub_var).pack(anchor="w")
-    ttk.Label(banner_info, textvariable=sync_var).pack(anchor="w")
-    ttk.Label(banner_info, textvariable=task_var).pack(anchor="w")
-    ttk.Label(banner_info, textvariable=auth_var).pack(anchor="w")
-
-    banner_btns = ttk.Frame(banner)
-    banner_btns.pack(side="right", anchor="e")
-    sync_btn = ttk.Button(banner_btns, text="Sync Now")
-    sync_btn.pack(side="left", padx=(0, 6))
-    pair_btn = ttk.Button(banner_btns, text="Pair...")
-    pair_btn.pack(side="left", padx=(0, 6))
-    auth_btn = ttk.Button(banner_btns, text="Sign In...")
-    auth_btn.pack(side="left", padx=(0, 6))
-    log_btn = ttk.Button(banner_btns, text="Open Log")
-    log_btn.pack(side="left")
-
-    header = ttk.Label(
-        main_frame,
-        text="Select the slicer folders to sync and configure custom paths:",
+def _browse_directory(var, filedialog, parent_dlg) -> None:
+    """Open a directory picker and store the selected folder in `var`."""
+    chosen = filedialog.askdirectory(
+        parent=parent_dlg,
+        initialdir=var.get() or None,
+        title="Select Slicer Folder",
     )
-    header.pack(anchor="w", pady=(0, 6))
+    if chosen:
+        var.set(chosen)
 
-    list_container = ttk.Frame(main_frame)
-    list_container.pack(fill="both", expand=True)
 
-    canvas = tk.Canvas(list_container, highlightthickness=1, background=bg_normal)
-    scrollbar = ttk.Scrollbar(list_container, orient="vertical", command=canvas.yview)
-    rows_frame = ttk.Frame(canvas)
+class ConfigWindow:
+    """Tkinter configuration window for Spoolwarden Slicer Sync."""
 
-    rows_frame.bind(
-        "<Configure>",
-        lambda _e: canvas.configure(scrollregion=canvas.bbox("all")),
-    )
-    canvas_window = canvas.create_window((0, 0), window=rows_frame, anchor="nw")
-    canvas.bind(
-        "<Configure>",
-        lambda e: canvas.itemconfigure(canvas_window, width=e.width),
-    )
-    canvas.configure(yscrollcommand=scrollbar.set)
+    def __init__(self, controller: ConfigController):
+        self.controller = controller
+        self.selected_idx: int | None = 0 if controller.entries else None
+        self.dirty = False
+        self.busy = False
+        self.row_vars: list = []
+        self.row_frames: list = []
 
-    canvas.pack(side="left", fill="both", expand=True)
-    scrollbar.pack(side="right", fill="y")
+        if sys.platform == "win32":
+            try:
+                import ctypes
+                ctypes.windll.shcore.SetProcessDpiAwareness(1)
+            except Exception:
+                pass
 
-    def _on_mousewheel(event) -> None:
+        import tkinter as tk
+        from tkinter import filedialog, messagebox, simpledialog, ttk
+
+        self.tk = tk
+        self.ttk = ttk
+        self.filedialog = filedialog
+        self.messagebox = messagebox
+        self.simpledialog = simpledialog
+
+        self.root = tk.Tk()
+        self.root.title(_BASE_TITLE)
+        self.root.geometry("800x540")
+        self.root.minsize(640, 420)
+
+        style = ttk.Style(self.root)
+        self.bg_normal = style.lookup("TFrame", "background") or "SystemButtonFace"
+        self.fg_normal = style.lookup("TLabel", "foreground") or "SystemWindowText"
+        self.bg_sel = style.lookup("Treeview", "background", ("selected",)) or "SystemHighlight"
+        self.fg_sel = style.lookup("Treeview", "foreground", ("selected",)) or "SystemHighlightText"
+
+        self.hub_var = tk.StringVar(value="Hub: checking...")
+        self.sync_var = tk.StringVar(value="Last sync: checking...")
+        self.task_var = tk.StringVar(value="Schedule: checking...")
+        self.auth_var = tk.StringVar(value="Account: checking...")
+        self.status_var = tk.StringVar(value="")
+
+        self._build_ui()
+
+    def _build_ui(self) -> None:
+        """Construct the main window layout, banner, path list, and action buttons."""
+        main_frame = self.ttk.Frame(self.root, padding=12)
+        main_frame.pack(fill="both", expand=True)
+
+        self._build_banner(main_frame)
+        self.ttk.Label(
+            main_frame,
+            text="Select the slicer folders to sync and configure custom paths:",
+        ).pack(anchor="w", pady=(0, 6))
+        self._build_list(main_frame)
+        self._build_controls(main_frame)
+        self.ttk.Label(main_frame, textvariable=self.status_var).pack(anchor="w", pady=(4, 0))
+
+        self.root.bind("<Up>", self.on_key)
+        self.root.bind("<Down>", self.on_key)
+        self.root.bind("<Delete>", self.on_key)
+        self.root.protocol("WM_DELETE_WINDOW", self.on_close)
+
+    def _build_banner(self, parent) -> None:
+        """Build the sync status banner and top-level Hub/auth action buttons."""
+        banner = self.ttk.LabelFrame(parent, text="Sync Status", padding=8)
+        banner.pack(fill="x", pady=(0, 8))
+
+        banner_info = self.ttk.Frame(banner)
+        banner_info.pack(side="left", fill="x", expand=True)
+        for var in (self.hub_var, self.sync_var, self.task_var, self.auth_var):
+            self.ttk.Label(banner_info, textvariable=var).pack(anchor="w")
+
+        banner_btns = self.ttk.Frame(banner)
+        banner_btns.pack(side="right", anchor="e")
+        self.sync_btn = self.ttk.Button(banner_btns, text="Sync Now", command=self.on_sync_now)
+        self.sync_btn.pack(side="left", padx=(0, 6))
+        self.pair_btn = self.ttk.Button(banner_btns, text="Pair...", command=self.on_pair_or_unpair)
+        self.pair_btn.pack(side="left", padx=(0, 6))
+        self.auth_btn = self.ttk.Button(banner_btns, text="Sign In...", command=self.on_sign_in_or_out)
+        self.auth_btn.pack(side="left", padx=(0, 6))
+        self.log_btn = self.ttk.Button(banner_btns, text="Open Log", command=self.on_open_log)
+        self.log_btn.pack(side="left")
+
+    def _build_list(self, parent) -> None:
+        """Build the scrollable slicer path list canvas."""
+        list_container = self.ttk.Frame(parent)
+        list_container.pack(fill="both", expand=True)
+
+        self.canvas = self.tk.Canvas(list_container, highlightthickness=1, background=self.bg_normal)
+        scrollbar = self.ttk.Scrollbar(list_container, orient="vertical", command=self.canvas.yview)
+        self.rows_frame = self.ttk.Frame(self.canvas)
+
+        self.rows_frame.bind(
+            "<Configure>",
+            lambda _e: self.canvas.configure(scrollregion=self.canvas.bbox("all")),
+        )
+        self.canvas_window = self.canvas.create_window((0, 0), window=self.rows_frame, anchor="nw")
+        self.canvas.bind(
+            "<Configure>",
+            lambda e: self.canvas.itemconfigure(self.canvas_window, width=e.width),
+        )
+        self.canvas.configure(yscrollcommand=scrollbar.set)
+        self.canvas.pack(side="left", fill="both", expand=True)
+        scrollbar.pack(side="right", fill="y")
+
+        for seq in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+            self.canvas.bind(seq, self.on_mousewheel)
+
+    def _build_controls(self, parent) -> None:
+        """Build the bottom row of path editing and Save/Close buttons."""
+        controls = self.ttk.Frame(parent)
+        controls.pack(fill="x", pady=(10, 4))
+
+        self.ttk.Button(controls, text="Auto-detect paths", command=self.on_autodetect).pack(side="left", padx=(0, 6))
+        self.ttk.Button(controls, text="Modify...", command=self.on_modify).pack(side="left", padx=(0, 6))
+        self.ttk.Button(controls, text="Add...", command=self.on_add).pack(side="left", padx=(0, 6))
+        self.ttk.Button(controls, text="Remove", command=self.on_remove).pack(side="left", padx=(0, 6))
+
+        self.ttk.Button(controls, text="Close", command=self.on_close).pack(side="right")
+        self.ttk.Button(controls, text="Save", command=self.on_save).pack(side="right", padx=(0, 6))
+
+    def set_dirty(self, val: bool) -> None:
+        """Update dirty state and window title indicator."""
+        self.dirty = val
+        self.root.title(f"*{_BASE_TITLE}" if val else _BASE_TITLE)
+
+    def set_busy(self, val: bool, msg: str = "") -> None:
+        """Enable/disable banner action buttons while a background operation runs."""
+        self.busy = val
+        state = "disabled" if val else "normal"
+        for btn in (self.sync_btn, self.pair_btn, self.auth_btn):
+            btn.configure(state=state)
+        if msg:
+            self.status_var.set(msg)
+
+    def on_mousewheel(self, event) -> None:
+        """Scroll the slicer path list on mouse wheel events."""
         if getattr(event, "num", None) == 4:
-            canvas.yview_scroll(-1, "units")
+            self.canvas.yview_scroll(-1, "units")
         elif getattr(event, "num", None) == 5:
-            canvas.yview_scroll(1, "units")
+            self.canvas.yview_scroll(1, "units")
         elif getattr(event, "delta", 0):
-            canvas.yview_scroll(-1 if event.delta > 0 else 1, "units")
+            self.canvas.yview_scroll(-1 if event.delta > 0 else 1, "units")
 
-    canvas.bind("<MouseWheel>", _on_mousewheel)
-    canvas.bind("<Button-4>", _on_mousewheel)
-    canvas.bind("<Button-5>", _on_mousewheel)
-
-    status_var = tk.StringVar(value="")
-
-    def refresh_status_banner(check_task: bool = False) -> None:
+    def refresh_status_banner(self, check_task: bool = False) -> None:
+        """Refresh Hub pairing, account session, last sync outcome, and optional schedule status."""
         try:
-            cfg = store.load_config(controller.dirs)
+            cfg = store.load_config(self.controller.dirs)
         except ValueError:
             cfg = {}
-        tok = store.load_token(controller.dirs)
-        user_sess = store.load_user_session(controller.dirs)
+        tok = store.load_token(self.controller.dirs)
+        user_sess = store.load_user_session(self.controller.dirs)
         if tok and cfg.get("host"):
             port = cfg.get("port", "")
             dev = cfg.get("device") or ""
-            hub_var.set(f"Hub: Paired to {cfg['host']}:{port}" + (f" ({dev})" if dev else ""))
-            pair_btn.configure(text="Unpair")
+            self.hub_var.set(f"Hub: Paired to {cfg['host']}:{port}" + (f" ({dev})" if dev else ""))
+            self.pair_btn.configure(text="Unpair")
         else:
-            hub_var.set("Hub: Not paired")
-            pair_btn.configure(text="Pair...")
+            self.hub_var.set("Hub: Not paired")
+            self.pair_btn.configure(text="Pair...")
+
         if user_sess:
             uname = user_sess.get("username") or "user"
             urole = user_sess.get("role") or "user"
-            auth_var.set(f"Account: Signed in as {uname} ({urole})")
-            auth_btn.configure(text="Sign Out")
+            self.auth_var.set(f"Account: Signed in as {uname} ({urole})")
+            self.auth_btn.configure(text="Sign Out")
         else:
-            auth_var.set("Account: Not signed in (device token)" if tok else "Account: Not signed in")
-            auth_btn.configure(text="Sign In...")
+            self.auth_var.set("Account: Not signed in (device token)" if tok else "Account: Not signed in")
+            self.auth_btn.configure(text="Sign In...")
 
-        st = sync.load_state(controller.dirs)
+        st = sync_io.load_state(self.controller.dirs)
         w = st.get("waiting")
         failed = st.get("last_error") if isinstance(st.get("last_error"), dict) else None
         last = st.get("last") or {}
         if isinstance(w, dict) and w.get("since"):
-            app_name = w.get("app") or "slicer"
-            sync_var.set(f"Last sync: Waiting for {app_name} to close")
+            self.sync_var.set(f"Last sync: Waiting for {w.get('app') or 'slicer'} to close")
         elif failed:
             when = time.strftime("%Y-%m-%d %H:%M", time.localtime(float(failed.get("at") or 0)))
-            sync_var.set(f"Last sync: Error at {when} — {failed.get('detail', '')}")
+            self.sync_var.set(f"Last sync: Error at {when} — {failed.get('detail', '')}")
         elif last:
             when = time.strftime("%Y-%m-%d %H:%M", time.localtime(float(last.get("at") or 0)))
-            sync_var.set(f"Last sync: {last.get('outcome', 'done')} at {when}")
+            self.sync_var.set(f"Last sync: {last.get('outcome', 'done')} at {when}")
         else:
-            sync_var.set("Last sync: None yet")
+            self.sync_var.set("Last sync: None yet")
 
         if check_task:
-            def _probe_task() -> None:
-                from fksync import __main__ as cli_main
-                reg = cli_main._task_registered()
-                if reg is True:
-                    msg = "Schedule: Active (runs every 10 minutes)"
-                elif reg is False:
-                    msg = "Schedule: Not registered"
-                else:
-                    msg = "Schedule: N/A"
-                root.after(0, lambda: task_var.set(msg))
-            threading.Thread(target=_probe_task, daemon=True).start()
+            threading.Thread(target=self._probe_task_bg, daemon=True).start()
 
-    def set_busy(val: bool, msg: str = "") -> None:
-        busy[0] = val
-        state = "disabled" if val else "normal"
-        sync_btn.configure(state=state)
-        pair_btn.configure(state=state)
-        auth_btn.configure(state=state)
-        if msg:
-            status_var.set(msg)
+    def _probe_task_bg(self) -> None:
+        """Probe scheduled task registration off the UI thread."""
+        from fksync import __main__ as cli_main
 
-    def on_sync_now() -> None:
-        if busy[0]:
+        reg = cli_main._task_registered()
+        if reg is True:
+            msg = "Schedule: Active (runs every 10 minutes)"
+        elif reg is False:
+            msg = "Schedule: Not registered"
+        else:
+            msg = "Schedule: N/A"
+        self.root.after(0, lambda: self.task_var.set(msg))
+
+    def on_sync_now(self) -> None:
+        """Trigger an immediate background sync run."""
+        if self.busy:
             return
-        set_busy(True, "Syncing with Spoolwarden...")
+        self.set_busy(True, "Syncing with Spoolwarden...")
 
         def _work() -> None:
             from fksync import __main__ as cli_main
-            rc = cli_main.cmd_run(controller.dirs, controller.appdata, quiet=True, layout=controller.layout)
-            def _done() -> None:
-                set_busy(False, "Sync complete." if rc == 0 else f"Sync finished with code {rc}.")
-                refresh_status_banner(check_task=False)
-            root.after(0, _done)
+
+            rc = cli_main.cmd_run(self.controller.dirs, self.controller.appdata, quiet=True, layout=self.controller.layout)
+            self.root.after(0, lambda: self._on_sync_done(rc))
 
         threading.Thread(target=_work, daemon=True).start()
 
-    def on_pair_or_unpair() -> None:
-        if busy[0]:
+    def _on_sync_done(self, rc: int) -> None:
+        """Handle completion of a background Sync Now run."""
+        self.set_busy(False, "Sync complete." if rc == 0 else f"Sync finished with code {rc}.")
+        self.refresh_status_banner(check_task=False)
+
+    def on_pair_or_unpair(self) -> None:
+        """Pair with a Hub via pasted fkit: link, or unpair if already paired."""
+        if self.busy:
             return
-        tok = store.load_token(controller.dirs)
-        if tok:
-            if not messagebox.askyesno("Unpair", "Unpair this PC from Spoolwarden? (Your slicer folders will be kept.)", parent=root):
+        if store.load_token(self.controller.dirs):
+            if not self.messagebox.askyesno(
+                "Unpair",
+                "Unpair this PC from Spoolwarden? (Your slicer folders will be kept.)",
+                parent=self.root,
+            ):
                 return
             from fksync import __main__ as cli_main
-            rc = cli_main.cmd_unpair(controller.dirs, yes=True)
-            refresh_status_banner(check_task=False)
-            status_var.set("Unpaired from Spoolwarden." if rc == 0 else "Could not unpair (sync may be running).")
+
+            rc = cli_main.cmd_unpair(self.controller.dirs, yes=True)
+            self.refresh_status_banner(check_task=False)
+            self.status_var.set("Unpaired from Spoolwarden." if rc == 0 else "Could not unpair (sync may be running).")
             return
 
-        link_text = simpledialog.askstring(
+        link_text = self.simpledialog.askstring(
             "Pair with Spoolwarden",
             "Paste the fkit: pairing link from 'sudo spoolwarden pair --pc':",
-            parent=root,
+            parent=self.root,
         )
         if not link_text or not link_text.strip():
             return
         raw = link_text.strip()
-        set_busy(True, "Pairing with Spoolwarden...")
+        self.set_busy(True, "Pairing with Spoolwarden...")
+        threading.Thread(target=self._pair_bg, args=(raw,), daemon=True).start()
 
-        def _work() -> None:
-            from fksync import __main__ as cli_main, client
-            err_msg = ""
-            rc = 1
-            try:
-                if raw.lower().startswith("fkit:"):
-                    link = client.parse_link(raw)
-                    cfg = {"host": link.host, "port": link.port, "fp": link.fp, "ips": list(link.ips)}
-                    controller.dirs.ensure()
-                    with store.single_instance(controller.dirs):
-                        store.recover_interrupted_pair(controller.dirs)
-                        rc = cli_main._finish_pair(controller.dirs, cfg, link.token, controller.appdata, controller.layout)
-                else:
-                    err_msg = "Please paste an fkit: pairing link."
-            except Exception as exc:
-                err_msg = str(exc)
+    def _pair_bg(self, raw: str) -> None:
+        """Execute pairing in a background thread and report back to the UI thread."""
+        from fksync import __main__ as cli_main, client
 
-            def _done() -> None:
-                set_busy(False, "Paired with Spoolwarden." if rc == 0 else (err_msg or "Pairing failed."))
-                refresh_status_banner(check_task=False)
-            root.after(0, _done)
-
-        threading.Thread(target=_work, daemon=True).start()
-
-    def on_open_log() -> None:
-        if not _open_log_file(controller.dirs.log_file):
-            messagebox.showinfo("Open Log", f"No log file yet at:\n{controller.dirs.log_file}", parent=root)
-
-    def on_sign_in_or_out() -> None:
-        if busy[0]:
-            return
-        sess = store.load_user_session(controller.dirs)
-        if sess:
-            if messagebox.askyesno("Sign Out", f"Sign out {sess.get('username') or 'current user'}?", parent=root):
-                set_busy(True, "Signing out...")
-                def _work_logout() -> None:
-                    tok = sess.get("token")
-                    if tok:
-                        try:
-                            cfg = store.load_config(controller.dirs)
-                        except ValueError:
-                            cfg = {}
-                        if cfg.get("host") and cfg.get("fp"):
-                            from fksync import client
-                            try:
-                                client.Client(cfg, tok, timeout=5).logout()
-                            except Exception:  # noqa: BLE001 - best-effort remote logout
-                                pass
-                    store.clear_user_session(controller.dirs)
-                    def _done_logout() -> None:
-                        set_busy(False, "Signed out.")
-                        refresh_status_banner(check_task=False)
-                    root.after(0, _done_logout)
-                threading.Thread(target=_work_logout, daemon=True).start()
-            return
+        err_msg = ""
+        rc = 1
         try:
-            cfg = store.load_config(controller.dirs)
+            if raw.lower().startswith("fkit:"):
+                link = client.parse_link(raw)
+                cfg = {"host": link.host, "port": link.port, "fp": link.fp, "ips": list(link.ips)}
+                self.controller.dirs.ensure()
+                with store.single_instance(self.controller.dirs):
+                    store.recover_interrupted_pair(self.controller.dirs)
+                    rc = cli_main._finish_pair(self.controller.dirs, cfg, link.token, self.controller.appdata, self.controller.layout)
+            else:
+                err_msg = "Please paste an fkit: pairing link."
+        except Exception as exc:  # noqa: BLE001
+            err_msg = str(exc)
+        self.root.after(0, lambda: self._on_pair_done(rc, err_msg))
+
+    def _on_pair_done(self, rc: int, err_msg: str) -> None:
+        """Handle completion of background pairing."""
+        self.set_busy(False, "Paired with Spoolwarden." if rc == 0 else (err_msg or "Pairing failed."))
+        self.refresh_status_banner(check_task=False)
+
+    def on_open_log(self) -> None:
+        """Open the sync log file or inform the user if none exists yet."""
+        if not _open_log_file(self.controller.dirs.log_file):
+            self.messagebox.showinfo("Open Log", f"No log file yet at:\n{self.controller.dirs.log_file}", parent=self.root)
+
+    def on_sign_in_or_out(self) -> None:
+        """Sign out of the active user session, or open the sign-in dialog."""
+        if self.busy:
+            return
+        sess = store.load_user_session(self.controller.dirs)
+        if sess:
+            if self.messagebox.askyesno("Sign Out", f"Sign out {sess.get('username') or 'current user'}?", parent=self.root):
+                self.set_busy(True, "Signing out...")
+                threading.Thread(target=self._logout_bg, args=(sess,), daemon=True).start()
+            return
+
+        try:
+            cfg = store.load_config(self.controller.dirs)
         except ValueError:
             cfg = {}
         if not cfg.get("host") or not cfg.get("fp"):
-            messagebox.showinfo("Sign In", "Pair this PC with a Hub first before signing in.", parent=root)
+            self.messagebox.showinfo("Sign In", "Pair this PC with a Hub first before signing in.", parent=self.root)
             return
+        self._open_sign_in_dialog(cfg)
 
-        dlg = tk.Toplevel(root)
+    def _logout_bg(self, sess: dict) -> None:
+        """Best-effort remote logout followed by clearing local user session."""
+        tok = sess.get("token")
+        if tok:
+            try:
+                cfg = store.load_config(self.controller.dirs)
+            except ValueError:
+                cfg = {}
+            if cfg.get("host") and cfg.get("fp"):
+                from fksync import client
+
+                try:
+                    client.Client(cfg, tok, timeout=5).logout()
+                except Exception:  # noqa: BLE001
+                    pass
+        store.clear_user_session(self.controller.dirs)
+        self.root.after(0, self._on_logout_done)
+
+    def _on_logout_done(self) -> None:
+        """Update UI state after sign-out completes."""
+        self.set_busy(False, "Signed out.")
+        self.refresh_status_banner(check_task=False)
+
+    def _open_sign_in_dialog(self, cfg: dict) -> None:
+        """Open the modal sign-in dialog using `_AUTH_FORM_FIELDS`."""
+        dlg = self.tk.Toplevel(self.root)
         dlg.title("Sign In to Spoolwarden")
-        dlg.transient(root)
+        dlg.transient(self.root)
         dlg.grab_set()
-        frm = ttk.Frame(dlg, padding=14)
+        frm = self.ttk.Frame(dlg, padding=14)
         frm.pack(fill="both", expand=True)
-        ttk.Label(frm, text="Username:").grid(row=0, column=0, sticky="w", pady=(0, 6))
-        user_var = tk.StringVar()
-        ttk.Entry(frm, textvariable=user_var, width=28).grid(row=0, column=1, sticky="ew", pady=(0, 6))
-        ttk.Label(frm, text="Password:").grid(row=1, column=0, sticky="w", pady=(0, 8))
-        pass_var = tk.StringVar()
-        ttk.Entry(frm, textvariable=pass_var, show="*", width=28).grid(row=1, column=1, sticky="ew", pady=(0, 8))
-        err_var = tk.StringVar(value="")
-        ttk.Label(frm, textvariable=err_var, foreground="red").grid(row=2, column=0, columnspan=2, sticky="w")
 
-        def _finish_auth(res: dict) -> None:
+        form_vars, _widgets = _build_form_rows(frm, _AUTH_FORM_FIELDS, {}, tk=self.tk, ttk=self.ttk)
+        err_var = self.tk.StringVar(value="")
+        self.ttk.Label(frm, textvariable=err_var, foreground="red").grid(
+            row=len(_AUTH_FORM_FIELDS), column=0, columnspan=2, sticky="w"
+        )
+
+        def finish_auth(res: dict) -> None:
             u = res.get("user") or {}
-            uname = u.get("username") if isinstance(u, dict) else str(u or user_var.get().strip())
-            store.save_user_session(controller.dirs, {
-                "token": res["token"],
-                "username": uname,
-                "role": res.get("role"),
-                "permissions": res.get("permissions") or [],
-            })
+            uname = u.get("username") if isinstance(u, dict) else str(u or form_vars["username"].get().strip())
+            store.save_user_session(
+                self.controller.dirs,
+                {
+                    "token": res["token"],
+                    "username": uname,
+                    "role": res.get("role"),
+                    "permissions": res.get("permissions") or [],
+                },
+            )
             dlg.destroy()
-            refresh_status_banner(check_task=False)
-            status_var.set(f"Signed in as {uname}.")
+            self.refresh_status_banner(check_task=False)
+            self.status_var.set(f"Signed in as {uname}.")
 
-        def _do_pw() -> None:
-            uname, pw = user_var.get().strip(), pass_var.get()
+        def do_password() -> None:
+            uname, pw = form_vars["username"].get().strip(), form_vars["password"].get()
             if not uname or not pw:
                 err_var.set("Enter username and password.")
                 return
             err_var.set("Signing in...")
-            def _work() -> None:
-                from fksync import client
-                try:
-                    res = client.Client(cfg, None).login_password(uname, pw)
-                    root.after(0, lambda: _finish_auth(res))
-                except Exception as exc:  # noqa: BLE001
-                    root.after(0, lambda msg=_format_auth_error(exc): err_var.set(msg))
-            threading.Thread(target=_work, daemon=True).start()
+            threading.Thread(
+                target=self._login_password_bg,
+                args=(cfg, uname, pw, finish_auth, err_var),
+                daemon=True,
+            ).start()
 
-        def _do_browser() -> None:
+        def do_browser() -> None:
             err_var.set("Opening browser to sign in...")
-            def _work() -> None:
-                from fksync import __main__ as cli_main, client
-                try:
-                    res = cli_main._loopback_browser_login(cfg, client.Client(cfg, None))
-                    root.after(0, lambda: _finish_auth(res))
-                except Exception as exc:  # noqa: BLE001
-                    root.after(0, lambda msg=_format_auth_error(exc): err_var.set(msg))
-            threading.Thread(target=_work, daemon=True).start()
+            threading.Thread(
+                target=self._login_browser_bg,
+                args=(cfg, finish_auth, err_var),
+                daemon=True,
+            ).start()
 
-        btns = ttk.Frame(frm)
-        btns.grid(row=3, column=0, columnspan=2, sticky="e", pady=(8, 0))
-        ttk.Button(btns, text="Sign In", command=_do_pw).pack(side="left", padx=(0, 6))
-        ttk.Button(btns, text=BROWSER_SIGNIN_LABEL, command=_do_browser).pack(side="left", padx=(0, 6))
-        ttk.Button(btns, text="Cancel", command=dlg.destroy).pack(side="left")
+        btns = self.ttk.Frame(frm)
+        btns.grid(row=len(_AUTH_FORM_FIELDS) + 1, column=0, columnspan=2, sticky="e", pady=(8, 0))
+        self.ttk.Button(btns, text="Sign In", command=do_password).pack(side="left", padx=(0, 6))
+        self.ttk.Button(btns, text=BROWSER_SIGNIN_LABEL, command=do_browser).pack(side="left", padx=(0, 6))
+        self.ttk.Button(btns, text="Cancel", command=dlg.destroy).pack(side="left")
 
-    sync_btn.configure(command=on_sync_now)
-    pair_btn.configure(command=on_pair_or_unpair)
-    auth_btn.configure(command=on_sign_in_or_out)
-    log_btn.configure(command=on_open_log)
+    def _login_password_bg(self, cfg: dict, uname: str, pw: str, on_ok, err_var) -> None:
+        """Perform password login in a background thread."""
+        from fksync import client
 
-    def update_selection_highlight() -> None:
-        sel = selected_idx[0]
-        for idx, rf in enumerate(row_frames):
-            is_sel = (idx == sel)
-            bg = bg_sel if is_sel else bg_normal
-            fg = fg_sel if is_sel else fg_normal
+        try:
+            res = client.Client(cfg, None).login_password(uname, pw)
+            self.root.after(0, lambda: on_ok(res))
+        except Exception as exc:  # noqa: BLE001
+            self.root.after(0, lambda msg=_format_auth_error(exc): err_var.set(msg))
+
+    def _login_browser_bg(self, cfg: dict, on_ok, err_var) -> None:
+        """Perform loopback browser login in a background thread."""
+        from fksync import __main__ as cli_main, client
+
+        try:
+            res = cli_main._loopback_browser_login(cfg, client.Client(cfg, None))
+            self.root.after(0, lambda: on_ok(res))
+        except Exception as exc:  # noqa: BLE001
+            self.root.after(0, lambda msg=_format_auth_error(exc): err_var.set(msg))
+
+    def update_selection_highlight(self) -> None:
+        """Highlight the currently selected row in the slicer path list."""
+        for idx, rf in enumerate(self.row_frames):
+            is_sel = idx == self.selected_idx
+            bg = self.bg_sel if is_sel else self.bg_normal
+            fg = self.fg_sel if is_sel else self.fg_normal
             rf.configure(bg=bg)
             for child in rf.winfo_children():
-                if isinstance(child, tk.Label):
+                if isinstance(child, self.tk.Label):
                     child.configure(bg=bg, fg=fg)
 
-    def select_row(idx: int) -> None:
-        selected_idx[0] = idx
-        update_selection_highlight()
+    def select_row(self, idx: int) -> None:
+        """Select row `idx` and refresh selection highlighting."""
+        self.selected_idx = idx
+        self.update_selection_highlight()
 
-    def refresh_list() -> None:
-        for child in rows_frame.winfo_children():
+    def _on_row_toggle(self, idx: int, var) -> None:
+        """Handle checkbox toggle for row `idx`."""
+        self.select_row(idx)
+        self.controller.set_enabled(idx, var.get())
+        self.set_dirty(True)
+
+    def refresh_list(self) -> None:
+        """Rebuild the slicer path rows from `self.controller.entries`."""
+        for child in self.rows_frame.winfo_children():
             child.destroy()
-        row_vars.clear()
-        row_frames.clear()
+        self.row_vars.clear()
+        self.row_frames.clear()
 
-        if selected_idx[0] is not None and selected_idx[0] >= len(controller.entries):
-            selected_idx[0] = len(controller.entries) - 1 if controller.entries else None
+        if self.selected_idx is not None and self.selected_idx >= len(self.controller.entries):
+            self.selected_idx = len(self.controller.entries) - 1 if self.controller.entries else None
 
-        for idx, entry in enumerate(controller.entries):
-            rf = tk.Frame(rows_frame, bg=bg_normal, padx=6, pady=4)
+        for idx, entry in enumerate(self.controller.entries):
+            rf = self.tk.Frame(self.rows_frame, bg=self.bg_normal, padx=6, pady=4)
             rf.pack(fill="x", expand=True, pady=1)
-            row_frames.append(rf)
+            self.row_frames.append(rf)
 
-            var = tk.BooleanVar(value=entry.enabled)
-            row_vars.append(var)
+            var = self.tk.BooleanVar(value=entry.enabled)
+            self.row_vars.append(var)
 
-            def _on_toggle(i=idx, v=var) -> None:
-                select_row(i)
-                controller.set_enabled(i, v.get())
-                set_dirty(True)
-
-            cb = ttk.Checkbutton(rf, variable=var, command=_on_toggle)
+            cb = self.ttk.Checkbutton(rf, variable=var, command=lambda i=idx, v=var: self._on_row_toggle(i, v))
             cb.pack(side="left", padx=(0, 6))
 
-            kind_lbl = tk.Label(
+            kind_lbl = self.tk.Label(
                 rf,
                 text=_KIND_LABELS.get(entry.kind, entry.kind),
                 width=14,
                 anchor="w",
-                bg=bg_normal,
-                fg=fg_normal,
+                bg=self.bg_normal,
+                fg=self.fg_normal,
                 font=("TkDefaultFont", 9, "bold"),
             )
             kind_lbl.pack(side="left", padx=(0, 8))
 
-            name_lbl = tk.Label(rf, text=entry.label, width=20, anchor="w", bg=bg_normal, fg=fg_normal)
+            name_lbl = self.tk.Label(rf, text=entry.label, width=20, anchor="w", bg=self.bg_normal, fg=self.fg_normal)
             name_lbl.pack(side="left", padx=(0, 8))
 
-            path_lbl = tk.Label(rf, text=entry.path, anchor="w", bg=bg_normal, fg=fg_normal)
+            path_lbl = self.tk.Label(rf, text=entry.path, anchor="w", bg=self.bg_normal, fg=self.fg_normal)
             path_lbl.pack(side="left", fill="x", expand=True)
 
             for widget in (rf, kind_lbl, name_lbl, path_lbl):
-                widget.bind("<Button-1>", lambda _e, i=idx: select_row(i))
-                widget.bind("<Double-Button-1>", lambda _e, i=idx: (select_row(i), on_modify()))
-                widget.bind("<MouseWheel>", _on_mousewheel)
-                widget.bind("<Button-4>", _on_mousewheel)
-                widget.bind("<Button-5>", _on_mousewheel)
+                widget.bind("<Button-1>", lambda _e, i=idx: self.select_row(i))
+                widget.bind("<Double-Button-1>", lambda _e, i=idx: (self.select_row(i), self.on_modify()))
+                for seq in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+                    widget.bind(seq, self.on_mousewheel)
 
-        update_selection_highlight()
+        self.update_selection_highlight()
 
     def open_entry_dialog(
+        self,
         title: str,
         initial_kind: str = "bambu",
         initial_label: str = "",
         initial_path: str = "",
     ) -> tuple[str, str, str] | None:
+        """Open a modal dialog described by `_ENTRY_FORM_FIELDS` to add or edit a slicer path."""
         result: list[tuple[str, str, str] | None] = [None]
-        dlg = tk.Toplevel(root)
+        dlg = self.tk.Toplevel(self.root)
         dlg.title(title)
-        dlg.transient(root)
+        dlg.transient(self.root)
         dlg.grab_set()
         dlg.resizable(False, False)
 
-        body = ttk.Frame(dlg, padding=12)
+        body = self.ttk.Frame(dlg, padding=12)
         body.pack(fill="both", expand=True)
 
-        ttk.Label(body, text="Kind:").grid(row=0, column=0, sticky="w", pady=4)
-        kind_var = tk.StringVar(value=_KIND_LABELS.get(initial_kind, _KIND_LABELS["bambu"]))
-        kind_combo = ttk.Combobox(
+        form_vars, widgets = _build_form_rows(
             body,
-            textvariable=kind_var,
-            values=[_KIND_LABELS[k] for k in paths_config.VALID_KINDS],
-            state="readonly",
-            width=24,
+            _ENTRY_FORM_FIELDS,
+            {
+                "kind": _KIND_LABELS.get(initial_kind, _KIND_LABELS["bambu"]),
+                "label": initial_label,
+                "path": initial_path,
+            },
+            tk=self.tk,
+            ttk=self.ttk,
+            filedialog=self.filedialog,
+            dialog=dlg,
+            combo_values={"kind": [_KIND_LABELS[k] for k in paths_config.VALID_KINDS]},
         )
-        kind_combo.grid(row=0, column=1, columnspan=2, sticky="we", pady=4, padx=(8, 0))
 
-        ttk.Label(body, text="Label:").grid(row=1, column=0, sticky="w", pady=4)
-        label_var = tk.StringVar(value=initial_label)
-        ttk.Entry(body, textvariable=label_var, width=42).grid(
-            row=1, column=1, columnspan=2, sticky="we", pady=4, padx=(8, 0)
-        )
-
-        ttk.Label(body, text="Path:").grid(row=2, column=0, sticky="w", pady=4)
-        path_var = tk.StringVar(value=initial_path)
-        path_entry = ttk.Entry(body, textvariable=path_var, width=42)
-        path_entry.grid(row=2, column=1, sticky="we", pady=4, padx=(8, 4))
-
-        def browse() -> None:
-            chosen = filedialog.askdirectory(
-                parent=dlg,
-                initialdir=path_var.get() or None,
-                title="Select Slicer Folder",
-            )
-            if chosen:
-                path_var.set(chosen)
-
-        ttk.Button(body, text="Browse...", command=browse).grid(row=2, column=2, pady=4)
-
-        btn_row = ttk.Frame(body)
-        btn_row.grid(row=3, column=0, columnspan=3, sticky="e", pady=(10, 0))
+        btn_row = self.ttk.Frame(body)
+        btn_row.grid(row=len(_ENTRY_FORM_FIELDS), column=0, columnspan=3, sticky="e", pady=(10, 0))
 
         def on_ok(_event=None) -> None:
-            raw_path = path_var.get().strip()
+            raw_path = form_vars["path"].get().strip()
             if not raw_path:
-                messagebox.showerror("Invalid Path", "Please enter or browse to a folder path.", parent=dlg)
+                self.messagebox.showerror("Invalid Path", "Please enter or browse to a folder path.", parent=dlg)
                 return
             folder = Path(raw_path)
             if not folder.is_dir():
-                messagebox.showerror("Invalid Path", f"Folder does not exist:\n{raw_path}", parent=dlg)
+                self.messagebox.showerror("Invalid Path", f"Folder does not exist:\n{raw_path}", parent=dlg)
                 return
-            kind_key = _LABEL_TO_KIND.get(kind_var.get(), "bambu")
+            kind_key = _LABEL_TO_KIND.get(form_vars["kind"].get(), "bambu")
             if not _looks_like_slicer_dir(kind_key, folder):
-                if not messagebox.askyesno(
+                if not self.messagebox.askyesno(
                     "Confirm Folder",
                     f"'{raw_path}' does not look like a {_KIND_LABELS[kind_key]} folder.\nUse it anyway?",
                     parent=dlg,
                 ):
                     return
-            result[0] = (kind_key, label_var.get(), raw_path)
+            result[0] = (kind_key, form_vars["label"].get(), raw_path)
             dlg.destroy()
 
-        ttk.Button(btn_row, text="OK", command=on_ok).pack(side="left", padx=(0, 6))
-        ttk.Button(btn_row, text="Cancel", command=dlg.destroy).pack(side="left")
+        self.ttk.Button(btn_row, text="OK", command=on_ok).pack(side="left", padx=(0, 6))
+        self.ttk.Button(btn_row, text="Cancel", command=dlg.destroy).pack(side="left")
 
         dlg.bind("<Return>", on_ok)
         dlg.bind("<Escape>", lambda _e: dlg.destroy())
-        path_entry.focus_set()
-
+        widgets["path"].focus_set()
         dlg.wait_window()
         return result[0]
 
-    def on_autodetect() -> None:
-        added = controller.autodetect()
+    def on_autodetect(self) -> None:
+        """Auto-detect slicer paths and append any newly discovered entries."""
+        added = self.controller.autodetect()
         if added:
-            set_dirty(True)
-        refresh_list()
-        status_var.set(f"Added {added} new path(s)." if added else "No new paths found.")
+            self.set_dirty(True)
+        self.refresh_list()
+        self.status_var.set(f"Added {added} new path(s)." if added else "No new paths found.")
 
-    def on_modify() -> None:
-        idx = selected_idx[0]
-        if idx is None or not (0 <= idx < len(controller.entries)):
-            messagebox.showinfo("Modify Path", "Select a path entry first.", parent=root)
+    def on_modify(self) -> None:
+        """Open the edit dialog for the currently selected slicer path entry."""
+        idx = self.selected_idx
+        if idx is None or not (0 <= idx < len(self.controller.entries)):
+            self.messagebox.showinfo("Modify Path", "Select a path entry first.", parent=self.root)
             return
-        entry = controller.entries[idx]
-        edited = open_entry_dialog("Modify Slicer Path", entry.kind, entry.label, entry.path)
+        entry = self.controller.entries[idx]
+        edited = self.open_entry_dialog("Modify Slicer Path", entry.kind, entry.label, entry.path)
         if edited is None:
             return
         kind, label, path = edited
         try:
-            controller.modify(idx, path, kind=kind, label=label)
+            self.controller.modify(idx, path, kind=kind, label=label)
         except ValueError as e:
-            messagebox.showerror("Modify Path", str(e), parent=root)
+            self.messagebox.showerror("Modify Path", str(e), parent=self.root)
             return
-        set_dirty(True)
-        refresh_list()
-        status_var.set("Updated path entry.")
+        self.set_dirty(True)
+        self.refresh_list()
+        self.status_var.set("Updated path entry.")
 
-    def on_add() -> None:
-        added = open_entry_dialog("Add Slicer Path")
+    def on_add(self) -> None:
+        """Open the add dialog to append a custom slicer path entry."""
+        added = self.open_entry_dialog("Add Slicer Path")
         if added is None:
             return
         kind, label, path = added
         try:
-            controller.add(kind, path, label=label)
+            self.controller.add(kind, path, label=label)
         except ValueError as e:
-            messagebox.showerror("Add Path", str(e), parent=root)
+            self.messagebox.showerror("Add Path", str(e), parent=self.root)
             return
-        selected_idx[0] = len(controller.entries) - 1
-        set_dirty(True)
-        refresh_list()
-        status_var.set("Added custom path.")
+        self.selected_idx = len(self.controller.entries) - 1
+        self.set_dirty(True)
+        self.refresh_list()
+        self.status_var.set("Added custom path.")
 
-    def on_remove() -> None:
-        idx = selected_idx[0]
-        if idx is None or not (0 <= idx < len(controller.entries)):
-            messagebox.showinfo("Remove Path", "Select a path entry first.", parent=root)
+    def on_remove(self) -> None:
+        """Remove the currently selected slicer path entry."""
+        idx = self.selected_idx
+        if idx is None or not (0 <= idx < len(self.controller.entries)):
+            self.messagebox.showinfo("Remove Path", "Select a path entry first.", parent=self.root)
             return
-        controller.remove(idx)
-        set_dirty(True)
-        refresh_list()
-        status_var.set("Removed path entry.")
+        self.controller.remove(idx)
+        self.set_dirty(True)
+        self.refresh_list()
+        self.status_var.set("Removed path entry.")
 
-    def on_save() -> bool:
+    def on_save(self) -> bool:
+        """Save current slicer entries to disk; return False if a sync lock blocks saving."""
         try:
-            controller.save()
+            self.controller.save()
         except store.AlreadyRunning as e:
-            messagebox.showerror(
+            self.messagebox.showerror(
                 "Save",
                 f"Cannot save while another sync is running ({e}). Try again in a moment.",
-                parent=root,
+                parent=self.root,
             )
-            status_var.set("Save skipped: sync is running.")
+            self.status_var.set("Save skipped: sync is running.")
             return False
-        set_dirty(False)
-        status_var.set(f"Saved {len(controller.entries)} path(s).")
+        self.set_dirty(False)
+        self.status_var.set(f"Saved {len(self.controller.entries)} path(s).")
         return True
 
-    def on_close() -> None:
-        if dirty[0]:
-            ans = messagebox.askyesnocancel(
+    def on_close(self) -> None:
+        """Prompt to save unsaved changes before closing the window."""
+        if self.dirty:
+            ans = self.messagebox.askyesnocancel(
                 "Unsaved Changes",
                 "You have unsaved slicer path changes. Save before closing?",
-                parent=root,
+                parent=self.root,
             )
             if ans is None:
                 return
-            if ans and not on_save():
+            if ans and not self.on_save():
                 return
-        root.destroy()
+        self.root.destroy()
 
-    def _on_key(event) -> None:
-        if isinstance(root.focus_get(), (ttk.Entry, ttk.Combobox)):
+    def on_key(self, event) -> None:
+        """Handle Up, Down, and Delete keyboard navigation when not focused on an input."""
+        if isinstance(self.root.focus_get(), (self.ttk.Entry, self.ttk.Combobox)):
             return
-        if not controller.entries:
+        if not self.controller.entries:
             return
-        cur = selected_idx[0] if selected_idx[0] is not None else 0
+        cur = self.selected_idx if self.selected_idx is not None else 0
         if event.keysym == "Up":
-            select_row(max(0, cur - 1))
+            self.select_row(max(0, cur - 1))
         elif event.keysym == "Down":
-            select_row(min(len(controller.entries) - 1, cur + 1))
+            self.select_row(min(len(self.controller.entries) - 1, cur + 1))
         elif event.keysym == "Delete":
-            on_remove()
+            self.on_remove()
 
-    root.bind("<Up>", _on_key)
-    root.bind("<Down>", _on_key)
-    root.bind("<Delete>", _on_key)
-    root.protocol("WM_DELETE_WINDOW", on_close)
+    def run(self) -> int:
+        """Populate the list and status banner and enter the Tkinter main loop."""
+        self.refresh_list()
+        self.refresh_status_banner(check_task=True)
+        self.root.mainloop()
+        return 0
 
-    controls = ttk.Frame(main_frame)
-    controls.pack(fill="x", pady=(10, 4))
 
-    ttk.Button(controls, text="Auto-detect paths", command=on_autodetect).pack(side="left", padx=(0, 6))
-    ttk.Button(controls, text="Modify...", command=on_modify).pack(side="left", padx=(0, 6))
-    ttk.Button(controls, text="Add...", command=on_add).pack(side="left", padx=(0, 6))
-    ttk.Button(controls, text="Remove", command=on_remove).pack(side="left", padx=(0, 6))
-
-    ttk.Button(controls, text="Close", command=on_close).pack(side="right")
-    ttk.Button(controls, text="Save", command=on_save).pack(side="right", padx=(0, 6))
-
-    ttk.Label(main_frame, textvariable=status_var).pack(anchor="w", pady=(4, 0))
-
-    refresh_list()
-    refresh_status_banner(check_task=True)
-    root.mainloop()
-    return 0
+def run_gui(controller: ConfigController) -> int:
+    """Launch the Tkinter configuration window for `controller` and return its exit code."""
+    return ConfigWindow(controller).run()
 
 
 def _resolve_env(appdata_arg: str | None, localappdata_arg: str | None):
+    """Resolve `(appdata, dirs, layout)` for Windows, Linux, or macOS."""
     if sys.platform.startswith("linux") and not appdata_arg and not localappdata_arg:
         layout = studio.LinuxLayout.from_env(os.environ)
         return None, store.AppDirs(store.linux_data_dir(os.environ)), layout
@@ -768,6 +913,7 @@ def _resolve_env(appdata_arg: str | None, localappdata_arg: str | None):
 
 
 def main(argv: list[str] | None = None) -> int:
+    """CLI entry point for `filament-kit-sync-config`."""
     parser = argparse.ArgumentParser(prog="filament-kit-sync-config", description="Configure Spoolwarden Slicer Sync paths.")
     parser.add_argument("--appdata", help=argparse.SUPPRESS)
     parser.add_argument("--localappdata", help=argparse.SUPPRESS)

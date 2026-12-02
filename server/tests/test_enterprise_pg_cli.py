@@ -19,6 +19,7 @@ from types import SimpleNamespace
 import pytest
 
 from filament_kit import cli, config, event_sink, output
+from filament_kit.cli import enterprise_ops, help_text
 from filament_kit.enterprise import db_cli
 from filament_kit.enterprise.store import admin_ops
 from filament_kit.enterprise.store.errors import (
@@ -39,7 +40,7 @@ from filament_kit.enterprise.store.types import (
 def _run_cli(monkeypatch, capsys, argv: list[str], *, root: bool = True):
     from filament_kit.enterprise.auth import helper_client
 
-    monkeypatch.setattr(cli, "_is_root", lambda: root)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: root)
     # the helper-role paths ask helper_client.root_process (the euid), not the command line's own check
     monkeypatch.setattr(helper_client, "root_process", lambda: root)
     rc = cli.main(argv)
@@ -50,7 +51,7 @@ def _run_cli(monkeypatch, capsys, argv: list[str], *, root: bool = True):
 # ---------------------------------------------------------------- 1. Parser, help table & hygiene
 
 def test_new_enterprise_subcommands_parse_and_cover_command_table():
-    ap, _ = cli._build_parser()
+    ap, _, _ = cli._build_parser()
     cases = [
         ["enterprise", "db", "status"],
         ["enterprise", "db", "start"],
@@ -82,7 +83,7 @@ def test_new_enterprise_subcommands_parse_and_cover_command_table():
     # Every new leaf under `enterprise` must appear in cli._COMMAND_TABLE.
     import re
 
-    table_spans = [re.sub(r"\s+", " ", sp) for row in cli._COMMAND_TABLE for sp in re.findall(r"`([^`]+)`", row[0])]
+    table_spans = [re.sub(r"\s+", " ", sp) for row in help_text._COMMAND_TABLE for sp in re.findall(r"`([^`]+)`", row[0])]
     expected_leaves = [
         "enterprise db status",
         "enterprise db start",
@@ -268,7 +269,7 @@ def test_emergency_unlock_with_db_reachable_revokes_and_clears(monkeypatch, caps
 def test_db_dependent_commands_refuse_clearly_when_db_down(monkeypatch, capsys, argv):
     from filament_kit.enterprise import policy, users
 
-    monkeypatch.setattr(cli, "_ask_new_password", lambda prompt="": "LongEnoughPassphrase-99!")
+    monkeypatch.setattr(enterprise_ops, "_ask_new_password", lambda prompt="": "LongEnoughPassphrase-99!")
     monkeypatch.setattr(users, "get_by_username", lambda _u: (_ for _ in ()).throw(StoreUnavailable("pg down")))
     monkeypatch.setattr(users, "create_user", lambda *a, **kw: (_ for _ in ()).throw(StoreUnavailable("pg down")))
     monkeypatch.setattr(users, "list_users", lambda: (_ for _ in ()).throw(StoreUnavailable("pg down")))
@@ -385,7 +386,7 @@ def test_db_start_local_and_refuses_remote(monkeypatch, capsys):
     monkeypatch.setattr(admin_ops, "read_database_config", lambda path=None: {"mode": "local", "server": {}, "roles": {}})
     monkeypatch.setattr(cluster, "start_cluster", lambda: started.append(True))
     monkeypatch.setattr(cluster, "cluster_info", lambda: ClusterInfo(16, "spoolwarden", Path("/run/spoolwarden-db"), 5433, Path("/var/lib/postgresql/16/spoolwarden"), True, True))
-    monkeypatch.setattr(cli, "_enterprise_audit", lambda kind, data: started.append((kind, data)))
+    monkeypatch.setattr(enterprise_ops, "_enterprise_audit", lambda kind, data: started.append((kind, data)))
 
     rc, out, _err = _run_cli(monkeypatch, capsys, ["enterprise", "db", "start", "--json"])
     assert rc == 0
@@ -409,7 +410,7 @@ def test_db_migrate_passes_to_and_no_render(monkeypatch, capsys):
         )
         or (to_version or 4),
     )
-    monkeypatch.setattr(cli, "_enterprise_audit", lambda kind, data: None)
+    monkeypatch.setattr(enterprise_ops, "_enterprise_audit", lambda kind, data: None)
 
     rc, out, _err = _run_cli(monkeypatch, capsys, ["enterprise", "db", "migrate", "--to", "4", "--no-render", "--json"])
     assert rc == 0

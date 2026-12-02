@@ -12,6 +12,7 @@ from defusedxml import ElementTree
 
 from fakes.fake_paho import FakeClient, FakePrinter
 from filament_kit import cli, config
+from filament_kit.cli import printer_map
 from filament_kit.bridge import ams, calib3mf, connection, mapping, printer_report, registry
 from filament_kit.bridge.connection import Manager, PrinterOffline
 from filament_kit.bridge.registry import Printer
@@ -391,7 +392,7 @@ def test_a_printer_the_kit_never_saw_is_refused():
 
 
 def test_the_cli_says_the_report_is_from_saved_records(capsys, monkeypatch):
-    monkeypatch.setattr(cli, "CONNECT_WAIT", 0.3)        # an unreachable printer is waited for that long first
+    monkeypatch.setattr(printer_map, "CONNECT_WAIT", 0.3)        # an unreachable printer is waited for that long first
     _saved_map()
     assert cli.main(["printer", "report", SERIAL], manager_factory=lambda s: Gone()) == 0
     out = capsys.readouterr().out
@@ -423,7 +424,7 @@ class ServerApi:
 def test_the_cli_report_asks_the_running_server(monkeypatch, capsys):
     registry.upsert(registry.Printer(SERIAL, "", "N6", "192.0.2.5", "12345678", True))
     api = ServerApi()
-    monkeypatch.setattr(cli, "_server_api", lambda: api)
+    monkeypatch.setattr(cli.context, "_server_api", lambda: api)
     assert cli.main(["printer", "report", SERIAL], manager_factory=lambda s: pytest.fail("a second connection")) == 0
     assert api.posts == [f"/api/printers/{SERIAL}/report"]
     out = capsys.readouterr().out
@@ -432,12 +433,12 @@ def test_the_cli_report_asks_the_running_server(monkeypatch, capsys):
 
 def test_the_cli_map_follows_the_servers_job(monkeypatch, capsys):
     registry.upsert(registry.Printer(SERIAL, "", "N6", "192.0.2.5", "12345678", True))
-    monkeypatch.setattr(cli.time, "sleep", lambda s: None)
+    monkeypatch.setattr(time, "sleep", lambda s: None)
     done = {"state": "done", "step": "", "slots": [{"label": "A1", "ams_id": 0, "tray_id": 0, "global": 0}],
             "problems": [], "notes": [], "outcome": "confirmed", "outcome_text": "Mapped and confirmed.", "next_step": ""}
     api = ServerApi([{"state": "running", "step": "Reading the AMS slots"}, {"state": "running", "step": "Reading the AMS slots"},
                      {"state": "running", "step": "Running the calibration job"}, done])
-    monkeypatch.setattr(cli, "_server_api", lambda: api)
+    monkeypatch.setattr(cli.context, "_server_api", lambda: api)
     assert cli.main(["printer", "map", SERIAL, "--yes"], manager_factory=lambda s: pytest.fail("a second connection")) == 0
     out = capsys.readouterr().out
     assert api.posts == [f"/api/printers/{SERIAL}/map"]
@@ -452,7 +453,7 @@ def test_the_cli_says_what_the_server_refused(monkeypatch, capsys):
     class Busy(ServerApi):
         def post(self, path, body):
             raise SlotError("slot mapping is already running for this printer", code="already_running", http=409)
-    monkeypatch.setattr(cli, "_server_api", lambda: Busy())
+    monkeypatch.setattr(cli.context, "_server_api", lambda: Busy())
     assert cli.main(["printer", "map", SERIAL, "--yes"], manager_factory=lambda s: pytest.fail("a second connection")) == 1
     assert "already running" in capsys.readouterr().err
 
@@ -527,7 +528,7 @@ def test_a_refused_first_attempt_does_not_end_the_wait(slow, monkeypatch, capsys
 
 
 def test_a_printer_that_never_comes_up_is_said_after_the_wait(slow, monkeypatch, capsys):
-    monkeypatch.setattr(cli, "CONNECT_WAIT", 0.6)
+    monkeypatch.setattr(printer_map, "CONNECT_WAIT", 0.6)
     m = slow(copy.deepcopy(REPORT))
     m.sync = Manager.sync.__get__(m)          # the connection starts; the printer never answers
     t = time.monotonic()
@@ -537,7 +538,7 @@ def test_a_printer_that_never_comes_up_is_said_after_the_wait(slow, monkeypatch,
 
 
 def test_a_wrong_access_code_stops_the_wait_at_once(slow, monkeypatch, capsys):
-    monkeypatch.setattr(cli, "CONNECT_WAIT", 10.0)
+    monkeypatch.setattr(printer_map, "CONNECT_WAIT", 10.0)
     m = slow(copy.deepcopy(REPORT), rc=5)
     t = time.monotonic()
     assert cli.main(["printer", "report", SERIAL], manager_factory=lambda s: m) == 1

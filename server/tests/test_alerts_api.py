@@ -98,8 +98,10 @@ DYNAMIC = ("alerts_type_", "event_title_spool_", "event_text_spool_", "event_rea
 def test_every_server_text_is_built_somewhere_and_every_say_names_a_text():
     here = Path(alerts_api.__file__).parent
     code = "".join((here / n).read_text(encoding="utf-8")
-                   for n in ("alerts_api.py", "alerts_cli.py", "status.py", "cli.py", "api.py", "watch.py",
-                             "undo.py", "analytics.py", "csv_io.py", "health.py"))
+                   for n in ("alerts_api.py", "alerts_cli.py", "status.py", "watch.py",
+                             "undo.py", "analytics.py", "csv_io.py", "health.py",
+                             *(f"cli/{p.name}" for p in sorted((here / "cli").glob("*.py"))),
+                             *(f"api/{p.name}" for p in sorted((here / "api").glob("*.py")))))
     block = Path(alerts_api.__file__).read_text(encoding="utf-8").split("MESSAGES = {", 1)[1].split(chr(10) + "}" + chr(10), 1)[0]
     outside = code.replace(block, "")
     unused = [k for k in alerts_api.MESSAGES if f'"{k}"' not in outside and not k.startswith(DYNAMIC)

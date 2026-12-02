@@ -14,7 +14,8 @@ from starlette.testclient import TestClient
 import enterprise_seal
 import pytest
 
-from filament_kit import backup, config, events, pairing, report, setup_code, setup_helper, setup_page, trusted
+from filament_kit import backup, config, events, pairing, report, setup_code, helper as setup_helper, setup_page, trusted
+from filament_kit.helper import _jobs as helper_jobs
 from filament_kit.enterprise import policy, rbac, service_accounts, sessions, users
 from filament_kit.enterprise.users import roles_binding as users_rb
 from filament_kit.enterprise.auth import helper_client, signin
@@ -112,7 +113,9 @@ def test_rh001_unsealed_local_builtin_admin_with_code_succeeds_while_federated_a
         admins_local_only=False,
     )
     started: list[str] = []
-    monkeypatch.setattr(setup_helper, "_start_job", lambda name, why="", checked=False: started.append(name))
+    from filament_kit.helper import server as helper_server
+    for mod in (helper_jobs, helper_server):
+        monkeypatch.setattr(mod, "_start_job", lambda name, why="", checked=False: started.append(name))
 
     tok_local, _ = enterprise_seal.mint_test_session(boss, kind="browser", auth_method="local", seal=False)
     r_chk = _call("check", tok_local, code=CODE)

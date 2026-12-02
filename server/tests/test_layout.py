@@ -59,7 +59,7 @@ def test_sixteen_units_mixed_with_ht_and_two_externals_get_unique_labels():
 
 def test_clash_suffix_fits_the_load_route_label_pattern():
     """FA-013: a clashing unit's labels must still pass api.LABEL, or the slot could never be loaded."""
-    from filament_kit import api
+    from filament_kit.api import routes_bridge as api
 
     def u(label):
         return layout.UnitInfo(3, "ams", "AMS", label, (), True, None,

@@ -195,10 +195,10 @@ def test_add_connected_keeps_code(client, mgr):
 
 def test_wrong_code_printer_rekeyed_with_real_manager(monkeypatch):
     import threading
-    from filament_kit.api import FIRST_STATE_WAIT  # noqa: F401
+    from filament_kit.api.routes_printers import FIRST_STATE_WAIT  # noqa: F401
     from filament_kit.bridge.connection import Manager
     from test_connection import FakeClient
-    monkeypatch.setattr("filament_kit.api.FIRST_STATE_WAIT", 3.0)
+    monkeypatch.setattr("filament_kit.api.routes_printers.FIRST_STATE_WAIT", 3.0)
 
     class Client(FakeClient):
         def connect_async(self, host, port, keepalive):

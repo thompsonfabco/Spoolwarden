@@ -10,7 +10,7 @@ import pytest
 from test_cli import LINK_TOKEN, _dirs, _link, _main, _respond, _studio_closed, paths, srv  # noqa: F401
 
 from fksync import statexml
-from fksync import client, store, studio, sync
+from fksync import client, store, studio, sync, sync_io
 from tls_helper import TlsServer, make_cert
 
 NEW_TOKEN = "NewToken-Secret-aaaaaaaaaaaaaaaa"
@@ -180,7 +180,7 @@ def test_a_full_disk_does_not_turn_a_failure_into_a_traceback(srv, paths, monkey
 
     def full(*a, **k):
         raise OSError(28, "No space left on device")
-    monkeypatch.setattr(sync, "_save_state", full)
+    monkeypatch.setattr(sync_io, "save_state", full)
     cli._remember_error(dirs, "crash", "x")            # no exception
 
 
@@ -292,9 +292,9 @@ def test_a_run_that_gets_to_its_end_clears_the_failure(srv, paths, monkeypatch, 
     with monkeypatch.context() as m:
         _down_for(m, RuntimeError("boom"))
         _main(paths, "run", "--quiet")
-    assert sync.load_state(_dirs(paths)).get("last_error")
+    assert sync_io.load_state(_dirs(paths)).get("last_error")
     assert _main(paths, "run", "--quiet") == 0
-    assert "last_error" not in sync.load_state(_dirs(paths))
+    assert "last_error" not in sync_io.load_state(_dirs(paths))
     capsys.readouterr()
     _main(paths, "status")
     assert "FAILED" not in capsys.readouterr().out
@@ -321,10 +321,10 @@ def test_offline_is_said_as_a_try_and_stays_exit_0(srv, paths, capsys):  # noqa:
 def test_status_shows_a_refused_upload_and_a_stopped_install(srv, paths, capsys):  # noqa: F811
     assert _main(paths, "pair", stdin=_link(srv) + "\n") == 0
     dirs = _dirs(paths)
-    st = sync.load_state(dirs)
+    st = sync_io.load_state(dirs)
     st["rejected"] = {"live": {"kind": "live", "hash": "x", "at": 1.0, "error": "too many presets"}}
     st["partial"] = {"stamp": "20261108-120000", "at": 1.0}
-    sync._save_state(dirs, st)
+    sync_io.save_state(dirs, st)
     capsys.readouterr()
     _main(paths, "status")
     out = capsys.readouterr().out
@@ -353,7 +353,7 @@ def test_the_server_hears_a_class_and_never_the_detail(srv, paths, monkeypatch):
     monkeypatch.setattr(client.Client, "heartbeat", lambda self, outcome, *a: sent.append((outcome, a)) or {})
     assert _main(paths, "run", "--quiet") == 1
     assert sent == [("error_crash", ())]
-    assert "1234567" in sync.load_state(_dirs(paths))["last_error"]["detail"]     # kept here, on the PC
+    assert "1234567" in sync_io.load_state(_dirs(paths))["last_error"]["detail"]     # kept here, on the PC
 
 
 def test_it_hears_once_an_hour_and_when_it_is_over(srv, paths, monkeypatch):  # noqa: F811
@@ -385,7 +385,7 @@ def test_a_heartbeat_that_fails_changes_nothing(srv, paths, monkeypatch):  # noq
         raise client.Offline("no")
     monkeypatch.setattr(client.Client, "heartbeat", down)
     assert _main(paths, "run", "--quiet") == 1
-    assert json.dumps(sync.load_state(_dirs(paths))["last_error"]["class"]) == '"crash"'
+    assert json.dumps(sync_io.load_state(_dirs(paths))["last_error"]["class"]) == '"crash"'
 
 
 

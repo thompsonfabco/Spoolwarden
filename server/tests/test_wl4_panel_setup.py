@@ -11,6 +11,7 @@ import pytest
 from filament_kit import apply, config, status
 from filament_kit.profiles import statexml
 from filament_kit.station import panel_setup as ps
+from filament_kit.apply import station_sync as apply_station_sync, systemd_units as apply_systemd_units
 
 PASSWORD = "hunter2-wifi-pass"
 SSID = "Workshop net"
@@ -78,7 +79,7 @@ def test_a_low_listener_port_gets_the_bind_capability_only_with_wifi():
 
 @pytest.mark.parametrize("st", [{"panel_link": "bluetooth"}, {"panel_port": 0}, {"panel_port": "5004"}])
 def test_a_bad_link_or_port_stops_the_apply(st):
-    with pytest.raises(apply.ModuleError):
+    with pytest.raises(apply_systemd_units.ModuleError):
         _dropin(**st)
 
 
@@ -308,7 +309,7 @@ def test_the_panel_port_must_differ_from_the_stations_own(env):
         ps.enable(panel, **{**GOOD, "port": 5003})
     assert str(e.value) == "The panel's port must differ from the Weigh Station's own port (5003)."
     assert panel.lines == [] and ps.stored_token() is None
-    with pytest.raises(apply.ModuleError, match="panel_port"):
+    with pytest.raises(apply_systemd_units.ModuleError, match="panel_port"):
         _dropin(panel_link="wifi", panel_port=5003)
 
 
@@ -342,7 +343,7 @@ def test_the_unit_admits_the_home_ranges_only_while_the_link_is_wifi():
     assert "192.168.0.0/16" not in usb
     wifi = _dropin(page_from="allowed", panel_link="wifi")
     allow = [l for l in wifi.splitlines() if l.startswith("IPAddressAllow=")][0]
-    for r in apply.HOME_RANGES:
+    for r in apply_station_sync.HOME_RANGES:
         assert r in allow
     assert allow.count("192.168.0.0/16") == 1
     home = _dropin(panel_link="wifi")                    # page_from=home already holds them: no duplicate

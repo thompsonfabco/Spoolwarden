@@ -3,13 +3,14 @@ registration, and the run holding 443 so every other scenario's Hub installs on 
 real host in the batch gate."""
 from __future__ import annotations
 
-import importlib.util
-import sys
+import importlib
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-E2E_DIR = Path(__file__).resolve().parents[2] / "tools" / "e2e"
+ROOT = Path(__file__).resolve().parents[2]
+E2E_DIR = ROOT / "tools" / "e2e"
 
 STATUS_443 = """Name:\tpython
 Uid:\t999\t999\t999\t999
@@ -24,29 +25,28 @@ CapAmb:\t0000000000000400
 
 @pytest.fixture
 def e2e(monkeypatch):
-    monkeypatch.syspath_prepend(str(E2E_DIR))
-    spec = importlib.util.spec_from_file_location("e2e_under_test", E2E_DIR / "e2e.py")
-    mod = importlib.util.module_from_spec(spec)
+    monkeypatch.syspath_prepend(str(ROOT))
     try:
-        spec.loader.exec_module(mod)
+        fixtures = importlib.import_module("tools.e2e.fixtures")
+        registry = importlib.import_module("tools.e2e.registry")
+        runner = importlib.import_module("tools.e2e.runner")
     except Exception as e:  # noqa: BLE001 - a Linux-only import on this machine
-        pytest.skip(f"tools/e2e/e2e.py does not load here ({type(e).__name__}: {e})")
-    sys.modules.pop("e2e_under_test", None)
-    return mod
+        pytest.skip(f"tools.e2e does not load here ({type(e).__name__}: {e})")
+    return SimpleNamespace(fixtures=fixtures, registry=registry, runner=runner)
 
 
 def test_the_status_reader(e2e):
-    caps = e2e.parse_proc_status(STATUS_443)
-    assert caps["CapEff"] == caps["CapBnd"] == caps["CapAmb"] == e2e.CAP_NET_BIND_SERVICE_BIT == 0x400
+    caps = e2e.fixtures.parse_proc_status(STATUS_443)
+    assert caps["CapEff"] == caps["CapBnd"] == caps["CapAmb"] == e2e.fixtures.CAP_NET_BIND_SERVICE_BIT == 0x400
     assert caps["NoNewPrivs"] == 1
-    empty = e2e.parse_proc_status(STATUS_443.replace("0000000000000400", "0000000000000000"))
+    empty = e2e.fixtures.parse_proc_status(STATUS_443.replace("0000000000000400", "0000000000000000"))
     assert empty["CapEff"] == 0 and "Uid" not in empty
-    assert e2e.parse_proc_status("") == {}
+    assert e2e.fixtures.parse_proc_status("") == {}
 
 
 def test_scenario_i_is_registered_and_needs_a_clean_host(e2e):
-    assert e2e.SCENARIOS["i"][1] == "i_install_port" and hasattr(e2e.E2E, "i_install_port")
-    assert e2e.NEEDS["i"] == "clean"
+    assert e2e.registry.SCENARIOS["i"][1] == "i_install_port" and hasattr(e2e.runner.E2E, "i_install_port")
+    assert e2e.registry.NEEDS["i"] == "clean"
 
 
 def test_the_run_holds_443_and_scenario_i_lets_go(e2e, monkeypatch):
@@ -68,8 +68,8 @@ def test_the_run_holds_443_and_scenario_i_lets_go(e2e, monkeypatch):
         def close(self):
             self.closed = True
 
-    monkeypatch.setattr(e2e.socket, "socket", FakeSocket)      # restored after the test
-    run = e2e.E2E.__new__(e2e.E2E)
+    monkeypatch.setattr(e2e.runner.socket, "socket", FakeSocket)      # restored after the test
+    run = e2e.runner.E2E.__new__(e2e.runner.E2E)
     run._port443 = None
     run.hold443()
     first = run._port443

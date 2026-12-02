@@ -30,7 +30,7 @@ from filament_kit import (
     events,
     pairing,
     setup_code,
-    setup_helper,
+    helper as setup_helper,
     setup_page,
 )
 from filament_kit.enterprise import (
@@ -46,7 +46,7 @@ from filament_kit.enterprise import (
 )
 from filament_kit.spoolman import Spoolman
 from filament_kit.web import app as web_app
-from filament_kit.web import intake_app
+from filament_kit.web import intake
 
 ORIGIN = {"Origin": "https://workshop-hub:8710"}
 OP_PW = "Lm2-violet-anchor-77"
@@ -850,7 +850,7 @@ def test_intake_web_app_session_restrictions_and_rbac_denial():
             return config.load()
 
     app = Starlette(
-        routes=intake_app.IntakeApp(
+        routes=intake.IntakeApp(
             _StubTools(),
             public_url=None,
             lan_cidrs=["127.0.0.0/8"],

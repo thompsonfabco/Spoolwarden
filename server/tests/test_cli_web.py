@@ -8,6 +8,8 @@ import sys
 
 import pytest
 
+from pathlib import Path
+from filament_kit.cli import context
 from filament_kit import cli, config, modules, secret_input
 
 pytest.importorskip("mcp")
@@ -34,7 +36,7 @@ def env(tmp_path, monkeypatch):
 @pytest.fixture
 def chown(monkeypatch):
     calls = []
-    monkeypatch.setattr(cli.shutil, "chown", lambda path, user=None, group=None: calls.append((user, group)))
+    monkeypatch.setattr(context.shutil, "chown", lambda path, user=None, group=None: calls.append((user, group)))
     return calls
 
 
@@ -50,17 +52,17 @@ def _prompts(monkeypatch, *answers):
 
 
 def test_web_passphrase_needs_root(monkeypatch, capsys):
-    monkeypatch.setattr(cli, "_is_root", lambda: False)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: False)
     assert cli.main(["web", "passphrase"]) == 3
     assert "administrator rights" in capsys.readouterr().err
     assert not (config.paths().etc / "web_passphrase").exists()
 
 
 def test_web_passphrase_writes_640_root_group(monkeypatch, chown, capsys):
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     modes = []
     real_chmod = os.chmod
-    monkeypatch.setattr(cli.os, "chmod", lambda p, m: (modes.append(m), real_chmod(p, m)))
+    monkeypatch.setattr(context.os, "chmod", lambda p, m: (modes.append(m), real_chmod(p, m)))
     asked = _prompts(monkeypatch, PASS, PASS)
     assert cli.main(["web", "passphrase"]) == 0
     f = config.paths().etc / "web_passphrase"
@@ -74,7 +76,7 @@ def test_web_passphrase_writes_640_root_group(monkeypatch, chown, capsys):
 
 
 def test_web_passphrase_mismatch_or_short(monkeypatch, chown, capsys):
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     _prompts(monkeypatch, PASS, PASS + "x")
     assert cli.main(["web", "passphrase"]) == 1
     assert "do not match" in capsys.readouterr().err
@@ -112,23 +114,23 @@ def test_web_status_effective_port_and_unreadable_oauth(monkeypatch, capsys):
     f = config.paths().web / "oauth.json"
     f.parent.mkdir(parents=True, exist_ok=True)
     f.write_text("{}", encoding="utf-8")
-    real = cli.Path.read_text
+    real = Path.read_text
 
     def denied(self, *a, **kw):
         if self.name == "oauth.json":
             raise PermissionError(13, "Permission denied")
         return real(self, *a, **kw)
-    monkeypatch.setattr(cli.Path, "read_text", denied)
+    monkeypatch.setattr(Path, "read_text", denied)
     cli.main(["web", "status"])
     assert "cannot read (run as root)" in capsys.readouterr().out
 
 
 def test_web_passphrase_without_the_group(monkeypatch, capsys):
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
 
     def no_group(path, user=None, group=None):
         raise LookupError(f"no such group: {group!r}")
-    monkeypatch.setattr(cli.shutil, "chown", no_group)
+    monkeypatch.setattr(context.shutil, "chown", no_group)
     _prompts(monkeypatch, PASS, PASS)
     assert cli.main(["web", "passphrase"]) == 1
     err = capsys.readouterr().err
@@ -139,7 +141,7 @@ def test_web_passphrase_without_the_group(monkeypatch, capsys):
 
 @pytest.mark.parametrize("argv", [["web", "passphrase"], ["local-intake", "token"]])
 def test_the_end_of_input_at_a_secret_prompt_is_input_ended_with_5(monkeypatch, chown, capsys, argv):
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     monkeypatch.setattr(sys, "stdin", io.StringIO(""))
     assert cli.main(argv) == 5
     cap = capsys.readouterr()

@@ -8,7 +8,8 @@ import time
 
 import pytest
 
-from filament_kit import config, setup_code, setup_helper
+from filament_kit import config, setup_code, helper as setup_helper
+from filament_kit.helper import access as helper_access
 from test_setup_page import CODE, SERIAL, client, env, helper, make, manager, post  # noqa: F401
 
 KL_NAME = "printer.example.com"
@@ -41,11 +42,11 @@ def test_a_wrong_code_says_how_many_tries_are_left_and_names_its_field(app):
     left = []
     for _ in range(setup_code.LOCK_MAX):
         r = _check(c, "00000000")
-        assert r.status_code == 403 and r.json()["error"] == setup_helper.WRONG and r.json()["field"] == "code"
+        assert r.status_code == 403 and r.json()["error"] == helper_access.WRONG and r.json()["field"] == "code"
         left.append(r.json()["tries_left"])
     assert left == [4, 3, 2, 1, 0]
     r = _check(c, "00000000")                                  # the sixth: locked, with the time it ends
-    assert r.status_code == 429 and r.json()["error"] == setup_helper.LOCKED and r.json()["field"] == "code"
+    assert r.status_code == 429 and r.json()["error"] == helper_access.LOCKED and r.json()["field"] == "code"
     assert "tries_left" not in r.json()
     assert LOCAL_MINUTE.fullmatch(r.json()["retry_at"])
     ends = time.mktime(time.strptime(r.json()["retry_at"], "%Y-%m-%dT%H:%M"))

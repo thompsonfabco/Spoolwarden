@@ -19,8 +19,9 @@ from filament_kit import (
     local_intake_install,
     local_reader,
     modules,
-    setup_helper,
+    helper as setup_helper,
 )
+from filament_kit.helper import _jobs as helper_jobs
 from filament_kit.setup_console import start_tab
 from filament_kit.setup_page import SetupPage
 from test_setup_page import AWAY, BASE, CODE, H, HOME, HOSTNAME, STATIC, Helper, client, env, helper, make, post  # noqa: F401
@@ -205,7 +206,7 @@ def test_helper_port_change_writes_pending_port_and_run_job_consumes_it(env, mon
     assert r443["ok"] is False and r443["status"] in (400, 409)
 
     # If _start_job fails, pending_port is removed
-    monkeypatch.setattr(setup_helper, "_start_job", lambda *a, **k: (_ for _ in ()).throw(setup_helper.Refused(500, "boom")))
+    monkeypatch.setattr(helper_jobs, "_start_job", lambda *a, **k: (_ for _ in ()).throw(setup_helper.Refused(500, "boom")))
     r8888 = setup_helper.handle({"op": "port_change", "code": CODE, "port": 8888})
     assert r8888["ok"] is False and r8888["status"] == 500
     assert not pending.exists()

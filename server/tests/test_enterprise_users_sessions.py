@@ -12,7 +12,7 @@ import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
-from filament_kit import config, pairing, setup_helper, setup_page
+from filament_kit import config, pairing, helper as setup_helper, setup_page
 from filament_kit.api import create_app
 from filament_kit.enterprise import policy, sessions, users
 from filament_kit.enterprise.auth import helper_client, password_hash, signin

@@ -10,6 +10,7 @@ import types
 import pytest
 from test_cli_modules import _deep, _stdin, _terminal, applied, env  # noqa: F401  (fixtures and helpers)
 
+from filament_kit.cli import cmd_station, context, modules_menu, reader_usb
 from filament_kit import apply, cli, config, modules, output
 from filament_kit.station import server_api
 
@@ -34,11 +35,11 @@ def flat(text: str) -> str:
 # ---------------------------------------------------------------- the keys
 
 def test_every_feature_has_one_key_and_the_titles_are_the_hub_pages():
-    assert list(cli._FEATURE_KEYS) == ["spoolman", "hub", "label-reader", "label-reader-local", "printers", "klipper",
+    assert list(modules_menu._FEATURE_KEYS) == ["spoolman", "hub", "label-reader", "label-reader-local", "printers", "klipper",
                                        "presets", "catalog", "backups", "weigh-station", "web", "remote", "orders",
                                        "updates", "enterprise"]
-    assert sorted(cli._FEATURE_KEYS.values()) == sorted(modules.MODULES)             # each module has exactly one key
-    assert [modules.MODULES[old].title for old in cli._FEATURE_KEYS.values()] == [
+    assert sorted(modules_menu._FEATURE_KEYS.values()) == sorted(modules.MODULES)             # each module has exactly one key
+    assert [modules.MODULES[old].title for old in modules_menu._FEATURE_KEYS.values()] == [
         "Spoolman", "Hub service", "Label Reader: Cloud (Claude)", "Label Reader: On this Hub", "Bambu Lab printers",
         "Klipper printers", "Slicer presets", "Filament Catalog", "Nightly backup", "Weigh Station", "Web access",
         "Remote access", "Order history", "Automatic updates", "Enterprise"]
@@ -46,8 +47,8 @@ def test_every_feature_has_one_key_and_the_titles_are_the_hub_pages():
 
 def test_a_key_the_old_name_or_the_title_names_the_same_feature(applied, capsys):
     for word in ("label-reader-local", "local_intake", "Label Reader: On this Hub", "LABEL-READER-LOCAL"):
-        assert cli._feature_named(word) == "local_intake", word
-    assert cli._feature_named("nope") is None and 'Error: "nope" is not a Feature.' in capsys.readouterr().err
+        assert modules_menu._feature_named(word) == "local_intake", word
+    assert modules_menu._feature_named("nope") is None and 'Error: "nope" is not a Feature.' in capsys.readouterr().err
 
 
 # ---------------------------------------------------------------- features (list)
@@ -78,8 +79,8 @@ def test_on_asks_one_question_for_each_feature_it_needs_then_the_plan_then_appli
     cfg["spoolman_url"] = "http://spoolman.example:7912"
     config.save(cfg)
     asked = []
-    monkeypatch.setattr(cli.apply, "_tty", lambda: True)
-    monkeypatch.setattr(cli, "_tty_confirm", lambda q: asked.append(q) or True)
+    monkeypatch.setattr(context.apply, "_tty", lambda: True)
+    monkeypatch.setattr(cli.context, "_tty_confirm", lambda q: asked.append(q) or True)
     rc, out, _ = run(capsys, "features", "on", "printers")
     assert rc == 0 and asked == ["Also turn on Hub service? Bambu Lab printers needs it. [y/N] "]
     lines = flat(out)
@@ -90,8 +91,8 @@ def test_on_asks_one_question_for_each_feature_it_needs_then_the_plan_then_appli
 
 def test_off_with_dependants_asks_each_and_a_no_stops_with_exit_5(applied, capsys, monkeypatch):
     asked, answers = [], iter([True, False])
-    monkeypatch.setattr(cli.apply, "_tty", lambda: True)
-    monkeypatch.setattr(cli, "_tty_confirm", lambda q: asked.append(q) or next(answers))
+    monkeypatch.setattr(context.apply, "_tty", lambda: True)
+    monkeypatch.setattr(cli.context, "_tty_confirm", lambda q: asked.append(q) or next(answers))
     before = config.load()
     rc, out, _ = run(capsys, "features", "off", "hub")
     assert rc == 5 and out.strip().endswith("Nothing changed.") and len(asked) == 2
@@ -205,16 +206,16 @@ def test_apply_keeps_the_pairing_unless_no_pair(applied, capsys):
 
 def test_run_apply_names_the_setup_and_its_features(monkeypatch, capsys):
     cfg = config.load()
-    monkeypatch.setattr(cli, "_require_root", lambda: True)
+    monkeypatch.setattr(cli.context, "_require_root", lambda: True)
     monkeypatch.setattr(apply, "plan", lambda cfg, **kw: [])
     monkeypatch.setattr(apply, "execute", lambda actions, **kw: None)
     monkeypatch.setattr(apply, "finish", lambda cfg, **kw: None)
-    assert cli._run_apply(pairing=False) == 0
+    assert context._run_apply(pairing=False) == 0
     out = flat(capsys.readouterr().out)
     assert out.startswith("Setup: Hub (Spoolman, Hub service, ") and "Slicer presets" in out
     drop = types.SimpleNamespace(kind="install_file", arg=(apply.DROPIN, "[Service]\nIPAddressAllow=127.0.0.1 192.0.2.10\n"))
     monkeypatch.setattr(apply, "plan", lambda cfg, **kw: [drop])
-    assert cli._run_apply(pairing=False) == 0
+    assert context._run_apply(pairing=False) == 0
     assert "Weigh Station answers at: 127.0.0.1 192.0.2.10" in capsys.readouterr().out
 
 
@@ -292,9 +293,9 @@ def test_the_old_pairing_state_keeps_the_line_the_root_wrapper_passes_to_status(
 
 def test_the_old_station_spellings_run_the_same_functions(monkeypatch, capsys):
     seen = []
-    monkeypatch.setattr(cli, "cmd_station_flash_panel", lambda **kw: seen.append(("flash", kw)) or 0)
-    monkeypatch.setattr(cli, "cmd_station_pair_local", lambda: seen.append("local") or 0)
-    monkeypatch.setattr(cli, "cmd_station_pair", lambda: seen.append("pair") or 0)
+    monkeypatch.setattr(cli.cmd_station, "cmd_station_flash_panel", lambda **kw: seen.append(("flash", kw)) or 0)
+    monkeypatch.setattr(cli.cmd_station, "cmd_station_pair_local", lambda: seen.append("local") or 0)
+    monkeypatch.setattr(cli.cmd_station, "cmd_station_pair", lambda: seen.append("pair") or 0)
     for argv in (["flash-display", "--port", "/dev/ttyACM0", "--yes"], ["flash-panel", "--port", "/dev/ttyACM0", "--yes"],
                  ["pair", "--local"], ["pair"]):
         assert run(capsys, "weigh-station" if argv[0] != "flash-panel" else "station", *argv)[0] == 0
@@ -309,8 +310,8 @@ def test_pair_takes_no_yes_a_person_compares_the_fingerprint(capsys):
 
 
 def test_pair_without_a_terminal_stops_before_asking_with_exit_2(monkeypatch, capsys):
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
-    monkeypatch.setattr(cli.os, "geteuid", lambda: 0, raising=False)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
+    monkeypatch.setattr(cmd_station.os, "geteuid", lambda: 0, raising=False)
     monkeypatch.setattr(output, "terminal", lambda: False)
     rc, out, err = run(capsys, "weigh-station", "pair")
     assert rc == 2 and out == "" and "there is no terminal to ask." in flat(err)
@@ -318,7 +319,7 @@ def test_pair_without_a_terminal_stops_before_asking_with_exit_2(monkeypatch, ca
 
 
 def test_pair_asks_for_the_link_then_the_fingerprint_and_names_the_hub(monkeypatch, capsys):
-    monkeypatch.setattr(cli.os, "geteuid", lambda: 0, raising=False)
+    monkeypatch.setattr(cmd_station.os, "geteuid", lambda: 0, raising=False)
     link = server_api.Link("hub.example", 8710, "t" * 43, "ab" * 32, ["192.0.2.10"])
     monkeypatch.setattr(server_api, "parse_link", lambda text: link)
     seen = {}
@@ -329,7 +330,7 @@ def test_pair_asks_for_the_link_then_the_fingerprint_and_names_the_hub(monkeypat
                                      message="Paired. The station was restarted and uses the server now.")
     monkeypatch.setattr(server_api, "pair_with_link", pair_with_link)
     prompts, answers = [], iter(["link", "y"])
-    assert cli.cmd_station_pair(ask=lambda p: prompts.append(p) or next(answers)) == 0
+    assert cmd_station.cmd_station_pair(ask=lambda p: prompts.append(p) or next(answers)) == 0
     assert prompts == ["Paste the link from the Hub (sudo spoolwarden pair --weigh-station): ",
                        "Does it match the fingerprint the Hub shows? [y/N] "]
     out = capsys.readouterr().out
@@ -337,7 +338,7 @@ def test_pair_asks_for_the_link_then_the_fingerprint_and_names_the_hub(monkeypat
     assert out.splitlines()[2:] == ["Paired with the Hub at hub.example.",
                                     "The station was restarted and uses the server now."]
     answers = iter(["link", "n"])
-    assert cli.cmd_station_pair(ask=lambda p: next(answers)) == 5
+    assert cmd_station.cmd_station_pair(ask=lambda p: next(answers)) == 5
     assert capsys.readouterr().out.splitlines()[-1] == "Not paired. Nothing changed."
 
 
@@ -345,8 +346,8 @@ def test_pair_asks_for_the_link_then_the_fingerprint_and_names_the_hub(monkeypat
 
 def test_the_old_reader_spellings_run_the_same_functions(monkeypatch, capsys):
     seen = []
-    monkeypatch.setattr(cli, "cmd_reader", lambda action, name=None, ref=None, yes=False: seen.append((action, name, ref, yes)) or 0)
-    monkeypatch.setattr(cli, "cmd_reader_setup", lambda a: seen.append(("setup", a.name, a.port, a.password)) or 0)
+    monkeypatch.setattr(cli.cmd_reader, "cmd_reader", lambda action, name=None, ref=None, yes=False: seen.append((action, name, ref, yes)) or 0)
+    monkeypatch.setattr(cli.cmd_reader, "cmd_reader_setup", lambda a: seen.append(("setup", a.name, a.port, a.password)) or 0)
     for new, old in ((["tag-reader", "list"], ["reader", "tokens"]), (["tag-reader", "new-token", "--name", "bench"], ["reader", "token", "--name", "bench"]),
                      (["tag-reader", "revoke", "r1", "-y"], ["reader", "revoke", "r1", "-y"]),
                      (["tag-reader", "flash", "--name", "bench", "--port", "/dev/ttyACM0", "--password", "-"],
@@ -364,18 +365,18 @@ def test_a_wifi_password_is_never_an_argument_only_standard_input(capsys):
 def test_password_dash_reads_one_line_of_standard_input_and_asks_nothing_else(monkeypatch):
     _stdin(monkeypatch, "my wifi pass\nnext line\n")
     a = types.SimpleNamespace(password="-")
-    assert cli._wifi_password(a, lambda prompt: pytest.fail("asked " + prompt)) == "my wifi pass"
+    assert reader_usb._wifi_password(a, lambda prompt: pytest.fail("asked " + prompt)) == "my wifi pass"
     _stdin(monkeypatch, "  spaced pass \r\nnext\n")                  # spaces are part of a Wi-Fi password; the line ending is not
-    assert cli._wifi_password(a, lambda prompt: pytest.fail("asked " + prompt)) == "  spaced pass "
+    assert reader_usb._wifi_password(a, lambda prompt: pytest.fail("asked " + prompt)) == "  spaced pass "
     asked = []
     a = types.SimpleNamespace(password=None)
-    assert cli._wifi_password(a, lambda prompt: asked.append(prompt) or "pw") == "pw"
+    assert reader_usb._wifi_password(a, lambda prompt: asked.append(prompt) or "pw") == "pw"
     assert asked == ["Its Wi-Fi password: ", "The password again: "]
 
 
 def test_tag_reader_new_token_is_audited_and_json_gives_the_token_once(env, capsys, monkeypatch, caplog):
     caplog.set_level("INFO")
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     rc, out, _ = run(capsys, "tag-reader", "new-token", "--name", "bench", "--json")
     got = json.loads(out)
     assert rc == 0 and set(got) == {"ok", "id", "name", "token"} and got["name"] == "bench"
@@ -387,7 +388,7 @@ def test_tag_reader_new_token_is_audited_and_json_gives_the_token_once(env, caps
 
 
 def test_tag_reader_revoke_asks_and_without_a_terminal_stops(env, capsys, monkeypatch):
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     run(capsys, "tag-reader", "new-token", "--name", "bench")
     monkeypatch.setattr(output, "terminal", lambda: False)
     rc, out, err = run(capsys, "tag-reader", "revoke", "bench")
@@ -397,7 +398,7 @@ def test_tag_reader_revoke_asks_and_without_a_terminal_stops(env, capsys, monkey
 
 @pytest.mark.parametrize("argv", [["tag-reader", "list"], ["tag-reader", "list", "--json"]])
 def test_aut9_tag_reader_list_fits_79_columns_with_no_escape_byte(env, argv, capsys, monkeypatch):
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     run(capsys, "tag-reader", "new-token", "--name", "a bench Tag Reader with a very long name that goes on and on")
     monkeypatch.setenv("COLUMNS", "80")
     monkeypatch.setattr(output, "_is_tty", lambda stream: True)

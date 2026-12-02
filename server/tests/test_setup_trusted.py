@@ -8,7 +8,7 @@ import sys
 
 import pytest
 
-from filament_kit import config, setup_helper, trusted
+from filament_kit import config, helper as setup_helper, trusted
 from test_setup_page import BASE, CODE, H, HOME, STATIC, client, env, helper, make, manager, post  # noqa: F401
 
 SET_COOKIE = "set-cookie"
@@ -273,7 +273,7 @@ def test_the_first_name_comes_from_the_browser(agent, name):
 def _root_at_a_terminal(monkeypatch):
     import io
     from filament_kit import cli
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     s = io.StringIO("")
     s.isatty = lambda: True
     monkeypatch.setattr(sys, "stdin", s)

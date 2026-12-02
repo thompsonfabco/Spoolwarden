@@ -1247,10 +1247,11 @@ def test_the_avahi_file_announces_the_old_and_the_new_service_type():
 
 
 def test_e2e_scenario_f_checks_installed_unit_descriptions_and_rename_notice(tmp_path):
-    import importlib.util
-    spec = importlib.util.spec_from_file_location("e2e_mod", ROOT / "tools" / "e2e" / "e2e.py")
-    e2e_mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(e2e_mod)
+    import importlib
+    import sys
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    runner_mod = importlib.import_module("tools.e2e.runner")
     u = tmp_path / "systemd"
     u.mkdir()
     (u / "filament-kit.service").write_text("[Unit]\nDescription=Spoolwarden Hub\n", encoding="utf-8")
@@ -1262,12 +1263,12 @@ def test_e2e_scenario_f_checks_installed_unit_descriptions_and_rename_notice(tmp
         val = "Spoolwarden Hub" if name == "filament-kit.service" else name
         return type("R", (), {"returncode": 0, "stdout": val + "\n"})()
 
-    descs = e2e_mod.E2E._installed_unit_descriptions(unit_dir=u, run_cmd=fake_run)
+    descs = runner_mod.E2E._installed_unit_descriptions(unit_dir=u, run_cmd=fake_run)
     assert descs == {
         "filament-kit.service": "Spoolwarden Hub",
         "filament-kit-setup@.service": "Spoolwarden Hub page helper",
     }
-    src = (ROOT / "tools" / "e2e" / "e2e.py").read_text(encoding="utf-8")
+    src = (ROOT / "tools" / "e2e" / "scenarios_enterprise.py").read_text(encoding="utf-8")
     assert "once-only new-name line appears" in src and "rb_descs == old_descs" in src
 
 

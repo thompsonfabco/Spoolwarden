@@ -14,6 +14,9 @@ import types
 import pytest
 
 from filament_kit import cli, modules, output, reader_tokens, release, updates
+from filament_kit import secret_input
+from filament_kit.cli import cmd_catalog_presets, printer_manual_map, printer_map
+from filament_kit.cli import cmd_core
 from filament_kit.bridge import registry
 from filament_kit.profiles import builds
 
@@ -36,7 +39,7 @@ class Rec:
 @pytest.fixture
 def rec(monkeypatch):
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")        # no systemctl, and root is not asked for
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     return Rec()
 
 
@@ -71,7 +74,7 @@ def _unpair(m, rec, tmp_path):
 def _unpin(m, rec, tmp_path):
     p = registry.Printer(SERIAL, "Workshop X1", "X1C", "192.0.2.40", "12345678", True, "ab" * 32)
     m.setattr(registry, "load", lambda: {SERIAL: p})
-    m.setattr(cli.secret_input, "ask", lambda prompt: "24681357")
+    m.setattr(secret_input, "ask", lambda prompt: "24681357")
     m.setattr(registry, "check_fields", lambda serial, code: None)
     m.setattr(registry, "set_code", rec("set_code"))
     return ["printer", "unpin", SERIAL], "Forget the certificate of Workshop X1? The next connection trusts whatever"
@@ -80,15 +83,15 @@ def _unpin(m, rec, tmp_path):
 def _map(m, rec, tmp_path):
     p = registry.Printer(SERIAL, "Workshop X1", "X1C", "192.0.2.40", "12345678", True)
     m.setattr(registry, "load", lambda: {SERIAL: p})
-    m.setattr(cli, "_server_api", lambda: object())
-    m.setattr(cli, "_map_via_server", rec("map"))
+    m.setattr(cli.context, "_server_api", lambda: object())
+    m.setattr(printer_map, "_map_via_server", rec("map"))
     return ["printer", "map", SERIAL], "Map the slots of Workshop X1? The printer changes its slot colours briefly"
 
 
 def _library_rollback(m, rec, tmp_path):
     m.setattr(cli.library, "rollback", lambda: rec("rollback")() or 3)
     m.setattr(cli.library, "rolled_back_from", lambda: None)
-    m.setattr(cli, "_request_rebuild", lambda reason: None)
+    m.setattr(cmd_catalog_presets, "_request_rebuild", lambda reason: None)
     return ["library", "rollback"], "Go back to the previous Filament Catalog? The version before the last update comes"
 
 
@@ -151,10 +154,10 @@ def _uninstall(m, rec, tmp_path):
     root = tmp_path / "kept"
     root.mkdir()
     (root / "uninstall.sh").write_text("# example\n")
-    m.setattr(cli, "_kept_release", lambda: ("1.2.0", tmp_path / "1.2.0.tar.gz"))
+    m.setattr(cli.cmd_core, "_kept_release", lambda: ("1.2.0", tmp_path / "1.2.0.tar.gz"))
     m.setattr(updates, "current_version", lambda: "1.2.0")
     m.setattr(release, "extract", lambda tarball, ver, work: root)
-    m.setattr(cli, "_run_removal", lambda cmd, stdin_file: (rec("uninstall")() or 0, ""))
+    m.setattr(cli.cmd_core, "_run_removal", lambda cmd, stdin_file: (rec("uninstall")() or 0, ""))
     return ["uninstall"], "Remove Spoolwarden from this machine? Its data stays unless you add --purge."
 
 
@@ -183,7 +186,7 @@ def _local_intake_remove(m, rec, tmp_path):
     m.setattr(lii, "installed", lambda: {"version": "0.2.0"})
     m.setattr(lii, "remove", lambda **k: rec("remove")())
     m.setattr(modules, "enabled", lambda cfg: {"server", "local_intake"})
-    m.setattr(cli, "_save_and_apply", lambda cfg, notes=(): 0)
+    m.setattr(cli.context, "_save_and_apply", lambda cfg, notes=(): 0)
     return ["local-intake", "remove"], "Remove the local label reader 0.2.0 from this machine? Its settings are kept."
 
 
@@ -352,7 +355,7 @@ def test_scheduled_update_and_check_never_ask(rec, monkeypatch, terminal, capsys
 
 def test_the_manual_map_does_not_ask(rec, monkeypatch, terminal, capsys, tmp_path):
     _map(monkeypatch, rec, tmp_path)
-    monkeypatch.setattr(cli, "_manual_map_via_server", rec("manual"))
+    monkeypatch.setattr(printer_manual_map, "_manual_map_via_server", rec("manual"))
     terminal(False)
     assert run(capsys, ["printer", "map", "--manual", SERIAL])[0] == 0 and rec.acted == ["manual"]
 
@@ -402,7 +405,7 @@ def test_the_config_menu_asks_in_the_hub_pages_words_and_a_no_removes_nothing(re
 
 
 def test_nothing_in_the_setup_helper_jobs_waits_for_an_answer():
-    from filament_kit import setup_helper
+    from filament_kit import helper as setup_helper
     for name in ("update", "rollback", "library_rollback", "remote_issue", "restore"):
         assert "--yes" in setup_helper.JOBS[name], name
 
@@ -424,10 +427,10 @@ def test_update_without_root_is_left_to_the_command_even_when_piped(rec, monkeyp
     """Not root and piped: nothing is asked, so `updates.update` says it needs sudo (exit 3), not exit 2."""
     _update(monkeypatch, rec, tmp_path)
     monkeypatch.delenv("FK_NO_SYSTEMD")
-    monkeypatch.setattr(cli, "_is_root", lambda: False)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: False)
     terminal(False)
-    assert cli._confirm_update({}, rollback=False, yes=False) is None
-    assert cli._confirm_update({}, rollback=True, yes=False) is None
+    assert cmd_core._confirm_update({}, rollback=False, yes=False) is None
+    assert cmd_core._confirm_update({}, rollback=True, yes=False) is None
     assert capsys.readouterr().err == ""
 
 

@@ -1230,6 +1230,78 @@ def _file_sha(path: Path) -> str | None:
         return None
 
 
+def _fetch_library_index(fetch: _Fetcher, base: str, step):
+    step("Downloading the Filament Catalog")
+    if _is_archive(base):
+        table, note = _signed_sums(fetch, base)
+        data = fetch.get(base, "library archive", ARCHIVE_LIMIT)
+        step("Checking its signature")
+        if table is not None:
+            _check_archive(table, base, data)
+        archive = _read_archive(data, fetch.remaining)
+        return archive["index.json"], archive, table, note
+    note = f"{base} is a folder URL: it is not signature-checked (only the hashes in its index.json are)"
+    return fetch.get(base + "index.json", "index.json", INDEX_LIMIT), None, None, note
+
+
+def _stage_library_entries(
+    rows: list[dict],
+    tmp: Path,
+    *,
+    cur_root: Path,
+    cur_rows: dict,
+    archive: dict | None,
+    signed: bool,
+    fetch: _Fetcher,
+    base: str,
+) -> tuple[list[dict], list[str], int, int]:
+    kept: list[dict] = []
+    dropped: list[str] = []
+    fields_gone = 0
+    downloaded = 0
+    for r in rows:
+        fetch.remaining()
+        path, sha = r["path"], r["sha256"]
+        src = cur_root / path
+        if cur_rows.get(path) == sha and _file_sha(src) == sha:
+            data = src.read_bytes()
+        elif archive is not None:
+            data = archive.get(path)
+            if data is None:
+                raise _Abort(f"{path}: listed in index.json but missing from the archive")
+            downloaded += 1
+        else:
+            data = fetch.get(base + path, path, ENTRY_LIMIT)
+            downloaded += 1
+        if hashlib.sha256(data).hexdigest() != sha:
+            raise _Abort(f"{path}: sha256 does not match index.json")
+        try:
+            entry = json.loads(data.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            raise _Abort(f"{path}: not valid JSON") from None
+        problems = validate(entry)
+        if problems and not signed:
+            raise _Abort(f"{path}: " + "; ".join(problems))
+        if problems:
+            entry, gone = salvage(entry)
+            if entry is None:
+                log.warning("library: %s: this kit can't read it: %s", path, "; ".join(problems)[:300])
+                dropped.append(path)
+                continue
+            fields_gone += gone
+            log.warning("library: %s: kept without what this kit can't read: %s", path, "; ".join(problems)[:300])
+            data = (json.dumps(entry, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+            sha = hashlib.sha256(data).hexdigest()
+        if rel_path(entry) != path:
+            raise _Abort(f"{path}: the entry belongs at {rel_path(entry)}")
+        kept.append({**r, "sha256": sha})
+        dest = tmp / path
+        make_state_dir(dest.parent)
+        dest.write_bytes(data)
+        give_to_state_owner(dest)
+    return kept, dropped, fields_gone, downloaded
+
+
 def update(url: str | None = None, *, opener=None, now: float | None = None, scheduled: bool = False,
            step=None) -> UpdateResult:
     """Fetch the index at `url` (default: config, else DEFAULT_LIBRARY_URL) and swap to it only if every entry
@@ -1254,26 +1326,10 @@ def update(url: str | None = None, *, opener=None, now: float | None = None, sch
         tmp = None
         downloaded = 0
         fetch = _Fetcher(opener or _safe_opener(), cur_version)
-        note = None
         try:
-            archive = None
-            step("Downloading the Filament Catalog")
-            if _is_archive(base):
-                table, note = _signed_sums(fetch, base)
-                data = fetch.get(base, "library archive", ARCHIVE_LIMIT)
-                step("Checking its signature")
-                if table is not None:
-                    _check_archive(table, base, data)
-                archive = _read_archive(data, fetch.remaining)
-                raw = archive["index.json"]
-            else:
-                note = (f"{base} is a folder URL: it is not signature-checked (only the hashes in its index.json "
-                        "are)")
-                raw = fetch.get(base + "index.json", "index.json", INDEX_LIMIT)
+            raw, archive, table, note = _fetch_library_index(fetch, base, step)
             idx, rows = _parse_index(raw, cur_version)
             new_rows = {r["path"]: r["sha256"] for r in rows}
-            # what this kit dropped from a signed library is on disk changed: compare with what was published, and this kit
-            # (a newer one may read more of it)
             held = rolled_back_from()
             if scheduled and held is not None and idx["library_version"] <= held:
                 _record_check(now, None)
@@ -1283,53 +1339,14 @@ def update(url: str | None = None, *, opener=None, now: float | None = None, sch
                 _record_check(now, None)
                 return UpdateResult(False, cur_version, 0, None, note=note)
             signed = archive is not None and table is not None
-            kept: list[dict] = []
-            dropped: list[str] = []
-            fields_gone = 0
             step("Putting it in place")
             name = _new_dir_name(idx["library_version"], now)
             tmp = _dir() / "versions" / (name + ".tmp")
             make_state_dir(tmp)
-            for r in rows:
-                fetch.remaining()
-                path, sha = r["path"], r["sha256"]
-                src = cur_root / path
-                if cur_rows.get(path) == sha and _file_sha(src) == sha:
-                    data = src.read_bytes()
-                elif archive is not None:
-                    data = archive.get(path)
-                    if data is None:
-                        raise _Abort(f"{path}: listed in index.json but missing from the archive")
-                    downloaded += 1
-                else:
-                    data = fetch.get(base + path, path, ENTRY_LIMIT)
-                    downloaded += 1
-                if hashlib.sha256(data).hexdigest() != sha:
-                    raise _Abort(f"{path}: sha256 does not match index.json")
-                try:
-                    entry = json.loads(data.decode("utf-8"))
-                except (UnicodeDecodeError, ValueError):
-                    raise _Abort(f"{path}: not valid JSON") from None
-                problems = validate(entry)
-                if problems and not signed:
-                    raise _Abort(f"{path}: " + "; ".join(problems))
-                if problems:
-                    entry, gone = salvage(entry)
-                    if entry is None:
-                        log.warning("library: %s: this kit can't read it: %s", path, "; ".join(problems)[:300])
-                        dropped.append(path)
-                        continue
-                    fields_gone += gone
-                    log.warning("library: %s: kept without what this kit can't read: %s", path, "; ".join(problems)[:300])
-                    data = (json.dumps(entry, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
-                    sha = hashlib.sha256(data).hexdigest()
-                if rel_path(entry) != path:
-                    raise _Abort(f"{path}: the entry belongs at {rel_path(entry)}")
-                kept.append({**r, "sha256": sha})
-                dest = tmp / path
-                make_state_dir(dest.parent)
-                dest.write_bytes(data)
-                give_to_state_owner(dest)
+            kept, dropped, fields_gone, downloaded = _stage_library_entries(
+                rows, tmp, cur_root=cur_root, cur_rows=cur_rows,
+                archive=archive, signed=signed, fetch=fetch, base=base,
+            )
             if rows and len(dropped) > MAX_DROPPED * len(rows):
                 raise _Abort(f"this kit can't read {len(dropped)} of the library's {len(rows)} entries, which looks like a "
                              "broken release rather than newer rules; keeping the current library (a kit update may help)")
@@ -1339,8 +1356,7 @@ def update(url: str | None = None, *, opener=None, now: float | None = None, sch
                                   "skipped": skipped}, indent=2).encode("utf-8")
             (tmp / "index.json").write_bytes(raw)
             give_to_state_owner(tmp / "index.json")
-            final = _dir() / "versions" / name
-            os.replace(tmp, final)
+            os.replace(tmp, _dir() / "versions" / name)
             tmp = None
             old = _read_state("current.json") if _pointer("current.json") else None
             if old is not None:

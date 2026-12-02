@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from fksync import client, installer, statexml, store, sync, zips
+from fksync import client, installer, statexml, store, sync, sync_io, zips
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -62,24 +62,24 @@ def test_note_problem_feeds_problems_like_the_hubs():
 def test_json_is_read_once_moved_and_the_xml_wins(tmp_path):
     p = tmp_path / "state.json"
     p.write_text(json.dumps({"installed": {"stamp": "s", "at": 2.0}, "last": {"outcome": "installed"}}), encoding="utf-8")
-    st = sync.load_state(store.AppDirs(tmp_path))
+    st = sync_io.load_state(store.AppDirs(tmp_path))
     assert st["installed"] == {"stamp": "s", "at": 2.0}
     assert (tmp_path / "state.xml").is_file()
     p.write_text(json.dumps({"installed": {"stamp": "stale"}}), encoding="utf-8")     # an older Sync changed it: wins once
-    assert sync.load_state(store.AppDirs(tmp_path))["installed"]["stamp"] == "stale"
-    assert sync.load_state(store.AppDirs(tmp_path))["installed"]["stamp"] == "stale"
+    assert sync_io.load_state(store.AppDirs(tmp_path))["installed"]["stamp"] == "stale"
+    assert sync_io.load_state(store.AppDirs(tmp_path))["installed"]["stamp"] == "stale"
     d = store.AppDirs(tmp_path)
-    sync._save_state(d, {"installed": {"stamp": "new"}})
-    assert sync.load_state(d) == {"installed": {"stamp": "new"}}
+    sync_io.save_state(d, {"installed": {"stamp": "new"}})
+    assert sync_io.load_state(d) == {"installed": {"stamp": "new"}}
 
 
 def test_an_xml_file_that_cannot_be_read_is_kept(tmp_path):
     (tmp_path / "state.xml").write_bytes(b"<state version=")
     d = store.AppDirs(tmp_path)
-    assert sync.load_state(d) == {}
-    sync._save_state(d, {"x": 1})
+    assert sync_io.load_state(d) == {}
+    sync_io.save_state(d, {"x": 1})
     assert (tmp_path / "state.xml.unreadable").read_bytes() == b"<state version="
-    assert sync.load_state(d) == {"x": 1}
+    assert sync_io.load_state(d) == {"x": 1}
 
 
 def test_config_is_written_in_both_forms_and_xml_is_read_first(tmp_path):
@@ -189,14 +189,14 @@ def test_the_marker_is_xml_and_moves_with_the_folder_record(tmp_path):
     a, b = store.AppDirs(tmp_path / "a"), store.AppDirs(tmp_path / "b")
     a.ensure()
     b.ensure()
-    statexml.write(sync.marker_path(a), {"stamp": "s", "backup": "bk", "at": 1.5, "orca": False, "accept": {"base": {"N": "h"}}})
-    assert statexml.xml_path(sync.marker_path(a)).is_file() and sync.marker_path(a).is_file()
-    assert sync._read_marker(a)["accept"] == {"base": {"N": "h"}}
-    sync._move_marker(a, b)
-    assert not statexml.exists(sync.marker_path(a)) and sync._read_marker(b)["stamp"] == "s"
-    sync.marker_path(b).write_text(json.dumps({"stamp": "old"}), encoding="utf-8")      # an older Sync's marker is read
-    statexml.unlink(statexml.xml_path(sync.marker_path(b)))
-    assert sync._read_marker(b)["stamp"] == "old"
+    statexml.write(sync_io.marker_path(a), {"stamp": "s", "backup": "bk", "at": 1.5, "orca": False, "accept": {"base": {"N": "h"}}})
+    assert statexml.xml_path(sync_io.marker_path(a)).is_file() and sync_io.marker_path(a).is_file()
+    assert sync_io.read_marker(a)["accept"] == {"base": {"N": "h"}}
+    sync_io.move_marker(a, b)
+    assert not statexml.exists(sync_io.marker_path(a)) and sync_io.read_marker(b)["stamp"] == "s"
+    sync_io.marker_path(b).write_text(json.dumps({"stamp": "old"}), encoding="utf-8")      # an older Sync's marker is read
+    statexml.unlink(statexml.xml_path(sync_io.marker_path(b)))
+    assert sync_io.read_marker(b)["stamp"] == "old"
 
 
 def test_kept_is_written_in_both_forms(tmp_path):

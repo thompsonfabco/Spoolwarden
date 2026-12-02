@@ -13,6 +13,7 @@ import pytest
 from filament_kit import apply, config, modules, perms
 from filament_kit.apply import Action
 from filament_kit.enterprise.store import cluster
+from filament_kit.apply import systemd_units as apply_systemd_units
 
 ROOT = Path(__file__).resolve().parents[2]
 INSTALL = ROOT / "install"
@@ -140,8 +141,8 @@ def test_plan_enterprise_explicitly_off_disables_timer_and_emits_db_off():
 
 
 def test_enterprise_key_units_excludes_backup_service():
-    assert "filament-kit-backup.service" not in apply.ENTERPRISE_KEY_UNITS
-    assert apply.ENTERPRISE_KEY_UNITS == (
+    assert "filament-kit-backup.service" not in apply_systemd_units.ENTERPRISE_KEY_UNITS
+    assert apply_systemd_units.ENTERPRISE_KEY_UNITS == (
         "filament-kit.service",
         "filament-kit-setup@.service",
         "filament-kit-setup-job@.service",
@@ -150,20 +151,20 @@ def test_enterprise_key_units_excludes_backup_service():
 
 def test_local_db_dropin_text_has_wants_after_supplementary_group_and_limit_core():
     for unit in ("filament-kit.service", "filament-kit-web.service"):
-        text = apply.enterprise_db_dropin_text(unit, major=16, local=True)
+        text = apply_systemd_units.enterprise_db_dropin_text(unit, major=16, local=True)
         assert "Wants=postgresql@16-spoolwarden.service\n" in text
         assert "After=postgresql@16-spoolwarden.service\n" in text
         assert "SupplementaryGroups=spoolwarden-db\n" in text
         assert "LimitCORE=0\n" in text
         assert "Requires=" not in text
 
-    helper_text = apply.enterprise_db_dropin_text("filament-kit-setup@.service", major=16, local=True)
+    helper_text = apply_systemd_units.enterprise_db_dropin_text("filament-kit-setup@.service", major=16, local=True)
     assert "After=postgresql@16-spoolwarden.service\n" in helper_text
     assert "LimitCORE=0\n" in helper_text
     assert "SupplementaryGroups=" not in helper_text
     assert "Wants=" not in helper_text
 
-    assert apply.postgres_core_dropin_text() == "[Service]\nLimitCORE=0\n"
+    assert apply_systemd_units.postgres_core_dropin_text() == "[Service]\nLimitCORE=0\n"
 
 
 def test_execute_enterprise_db_on_local_provisions_migrates_imports_and_writes_dropins(tmp_path, monkeypatch):

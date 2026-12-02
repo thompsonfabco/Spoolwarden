@@ -6,11 +6,11 @@ from pathlib import Path
 import pytest
 from test_setup_page import Helper, client, env, make, post  # noqa: F401
 
-from filament_kit import cli, library, setup_helper
+from filament_kit import cli, library, helper as setup_helper
 from filament_kit.profiles import builds
 from filament_kit.setup_console import library_tab
 
-STATIC = Path(cli.__file__).parent / "setup_static"
+STATIC = Path(cli.__file__).parent.parent / "setup_static"
 
 
 class Mgr:

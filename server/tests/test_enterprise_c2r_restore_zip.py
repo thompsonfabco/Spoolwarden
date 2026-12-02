@@ -39,7 +39,8 @@ def kit(tmp_path, monkeypatch, pg_store):
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
     for var in ("CREDENTIALS_DIRECTORY", "SPOOLWARDEN_SECRETS_KEY", "SPOOLWARDEN_KEY_MODE"):
         monkeypatch.delenv(var, raising=False)
-    monkeypatch.setattr(backup, "host", lambda: "kitbox")
+    for mod in (backup, backup.archive, backup.policy, backup.restore_flow):
+        monkeypatch.setattr(mod, "host", lambda: "kitbox")
     enterprise_seal.fast_scrypt(monkeypatch)
     cfg = config.load()
     cfg["modules"] = {"spoolman": True, "server": True, "enterprise": True}

@@ -18,7 +18,7 @@ from types import SimpleNamespace
 import enterprise_seal
 import pytest
 
-from filament_kit import config, pairing, setup_helper
+from filament_kit import config, pairing, helper as setup_helper
 from filament_kit.enterprise import ldap_auth, policy, sessions, users
 from filament_kit.enterprise.auth import helper_client, signin
 from filament_kit.enterprise.auth.types import ClientContext

@@ -40,8 +40,11 @@ class _Ui:
         yield
 
 
+from filament_kit.cli import config_items, config_menu
+
+
 def _menu():
-    return cli._ConfigMenu(config.load(), _Ui())
+    return config_menu._ConfigMenu(config.load(), _Ui())
 
 
 def test_share_corrections_stands_under_its_own_sub_heading_and_adds_the_waiting_count(monkeypatch):
@@ -65,21 +68,21 @@ def test_the_deleted_corrections_are_counted_in_the_singular_too(monkeypatch, ca
     monkeypatch.setattr(sc, "delete_waiting", lambda cfg: n)
     monkeypatch.setattr(sc, "apply", lambda cfg, run=None, say=print: None)
     menu = _menu()
-    menu.stage(cli._ITEMS["share_corrections"], False)
+    menu.stage(config_items._ITEMS["share_corrections"], False)
     menu._delete_waiting = True
     menu.save()
     assert said in capsys.readouterr().out
 
 
 def test_the_program_name_in_these_texts_is_the_constant_not_a_literal():
-    text = (ROOT / "server" / "filament_kit" / "cli.py").read_text(encoding="utf-8")
+    text = "".join(p.read_text(encoding="utf-8") for p in (ROOT / "server" / "filament_kit" / "cli").glob("*.py"))
     assert not re.findall(r'output\.fill\([^\n]*command="spoolwarden"', text)
 
 
 def test_the_share_corrections_description_names_the_command(monkeypatch):
     monkeypatch.setattr(sc, "state", lambda cfg, h=None: {"count": 0})
     menu = _menu()
-    menu.edit(cli._ITEMS["share_corrections"])
+    menu.edit(config_items._ITEMS["share_corrections"])
     assert any(f"sudo {spools_cli.COMMAND} label-reader corrections send" in s for s in menu.ui.said)
 
 

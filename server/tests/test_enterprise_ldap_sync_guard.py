@@ -17,7 +17,8 @@ from types import SimpleNamespace
 import enterprise_seal
 import pytest
 
-from filament_kit import config, event_sink, pairing, setup_helper
+from filament_kit import config, event_sink, pairing, helper as setup_helper
+from filament_kit.helper import _auth_scim
 from filament_kit.enterprise import ldap_auth, policy, scheduler, sessions, users
 from filament_kit.enterprise.auth import helper_client
 
@@ -234,7 +235,7 @@ def test_a_leaver_or_an_administrators_disable_is_never_undone_by_the_directory(
     assert res["reactivated"] == 0
     assert _active(made) == [False, False, True, True]
     # nor through the helper's op (a Hub-started pass), whatever the kit server asks
-    out = setup_helper._enterprise_ldap_sync_op({"action": "apply", "changes": [
+    out = _auth_scim._enterprise_ldap_sync_op({"action": "apply", "changes": [
         {"user_id": made[0]["id"], "reactivate": True}, {"user_id": made[1]["id"], "reactivate": True}]})
     assert {r["result"] for r in out["results"].values()} == {"skipped"}
     assert _active(made) == [False, False, True, True]
@@ -244,12 +245,12 @@ def test_the_helper_op_lists_the_mark_and_takes_only_known_changes(monkeypatch):
     _ldap_on()
     made = _people(2)
     users.update_user(made[0]["id"], active=False, disabled_by=scheduler.LDAP_SYNC_DIRECTORY_DISABLED)
-    listed = setup_helper._enterprise_ldap_sync_op({"action": "accounts"})["accounts"]
+    listed = _auth_scim._enterprise_ldap_sync_op({"action": "accounts"})["accounts"]
     assert {u["id"]: u["disabled_by"] for u in listed}[made[0]["id"]] == scheduler.LDAP_SYNC_DIRECTORY_DISABLED
     with pytest.raises(setup_helper.Refused):
-        setup_helper._enterprise_ldap_sync_op({"action": "apply", "changes": [
+        _auth_scim._enterprise_ldap_sync_op({"action": "apply", "changes": [
             {"user_id": made[1]["id"], "deactivate": True, "reason": "anything"}]})
-    out = setup_helper._enterprise_ldap_sync_op({"action": "apply", "changes": [
+    out = _auth_scim._enterprise_ldap_sync_op({"action": "apply", "changes": [
         {"user_id": made[0]["id"], "reactivate": True}]})
     assert out["results"][made[0]["id"]]["result"] == "reactivated"
     assert _active(made) == [True, True]

@@ -1,0 +1,266 @@
+"""Setup page authentication gate, setup-code grants, RBAC, and step-up checks."""
+from __future__ import annotations
+
+import contextvars
+from datetime import datetime, timezone
+import html
+import logging
+import time
+
+import anyio
+from starlette.requests import Request
+from starlette.responses import HTMLResponse, JSONResponse, Response
+
+from .. import config, demo, modules, setup_code, trusted
+from ..enterprise import policy, rbac, sessions
+from .proxy import Refused, _load_admin_allowlist
+from .shell_html import HEADERS
+
+log = logging.getLogger(__name__)
+
+NEED_CODE = "this change needs the setup code (shown when the kit was installed; at the server: sudo spoolwarden setup-code)"
+DB_UNAVAILABLE_HEADERS = {"Cache-Control": "no-store", "Retry-After": "30"}
+_STEP_UP_KEYS = ("options", "max_age_s", "required_aal", "pending_ref")
+
+_CLIENT: contextvars.ContextVar[str] = contextvars.ContextVar("setup_client", default="?")
+_ENTERPRISE_SESSION: contextvars.ContextVar[str] = contextvars.ContextVar("setup_enterprise_session", default="")
+_SETUP_CODE_GRANT: contextvars.ContextVar[str] = contextvars.ContextVar("setup_code_grant_ref", default="")
+_UNLOCK_CODE: contextvars.ContextVar[str] = contextvars.ContextVar("_UNLOCK_CODE", default="")
+
+
+def current_setup_code_grant() -> str:
+    """Return the per-request 60 s setup-code grant_ref bound to the current request, or empty string."""
+    return _SETUP_CODE_GRANT.get()
+
+
+def _db_unavailable_banner() -> str:
+    from ..station.page import catalogue_text
+    return catalogue_text(
+        "ent_db_unavailable_banner",
+        "Enterprise database is unavailable. Sign-in and changes are paused until it returns.",
+    )
+
+
+def db_unavailable_reply(request: Request, *, page: bool = False) -> Response:
+    if page and "text/html" in (request.headers.get("accept") or "").lower():
+        return HTMLResponse(
+            "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
+            "<meta name='viewport' content='width=device-width,initial-scale=1'><title>Sign in</title></head>"
+            f"<body><main><p>{html.escape(_db_unavailable_banner())}</p></main></body></html>",
+            503,
+            headers={**HEADERS, **DB_UNAVAILABLE_HEADERS},
+        )
+    return JSONResponse(
+        {"error": "ent_db_unavailable", "code": "ent_db_unavailable", "message": _db_unavailable_banner()},
+        503,
+        headers=DB_UNAVAILABLE_HEADERS,
+    )
+
+
+def _grant_denied_text() -> str:
+    from ..station.page import catalogue_text
+    return catalogue_text(
+        "ent_setup_code_grant_denied",
+        "This change is not allowed with the setup code. Sign in with an account that may make it.",
+    )
+
+
+def _is_store_unavailable(exc: BaseException) -> bool:
+    try:
+        from ..enterprise.store.errors import RoleCheckError, SchemaIncompatibleError, StoreUnavailable
+        return isinstance(exc, (StoreUnavailable, RoleCheckError, SchemaIncompatibleError))
+    except ImportError:
+        return False
+
+
+def _store_error_json(exc: BaseException) -> JSONResponse | None:
+    try:
+        from ..enterprise.store.errors import PermissionDenied, RoleCheckError, SchemaIncompatibleError, StoreUnavailable
+    except ImportError:
+        StoreUnavailable = SchemaIncompatibleError = RoleCheckError = PermissionDenied = ()  # type: ignore[assignment]
+    try:
+        from ..enterprise.auth.helper_client import HelperRefused
+    except ImportError:
+        HelperRefused = ()  # type: ignore[assignment]
+    if (StoreUnavailable and isinstance(exc, StoreUnavailable)) or (RoleCheckError and isinstance(exc, RoleCheckError)):
+        return JSONResponse(
+            {"error": "ent_db_unavailable", "code": "ent_db_unavailable", "message": _db_unavailable_banner()},
+            503,
+            headers=DB_UNAVAILABLE_HEADERS,
+        )
+    if SchemaIncompatibleError and isinstance(exc, SchemaIncompatibleError):
+        return JSONResponse(
+            {"error": "schema_incompatible", "code": "schema_incompatible", "message": str(exc) or "schema_incompatible"},
+            503,
+            headers={"Cache-Control": "no-store"},
+        )
+    if PermissionDenied and isinstance(exc, PermissionDenied):
+        return JSONResponse(
+            {"error": "session_expired", "code": "session_expired", "message": "your session has expired; sign in again"},
+            401,
+            headers={"Cache-Control": "no-store"},
+        )
+    if HelperRefused and isinstance(exc, HelperRefused):
+        if exc.status == 503:
+            code = exc.code or "ent_db_unavailable"
+            msg = _db_unavailable_banner() if code == "ent_db_unavailable" else (exc.error or "service unavailable")
+            return JSONResponse({"error": code, "code": code, "message": msg}, 503, headers={"Cache-Control": "no-store"})
+        extra = dict(exc.extra)
+        headers = {"Cache-Control": "no-store"}
+        if exc.status == 429 and extra.get("wait_s"):
+            headers["Retry-After"] = str(max(1, int(extra["wait_s"])))
+        return JSONResponse(
+            {"error": exc.code or exc.error or "forbidden", "code": exc.code or "forbidden", "message": exc.error or "", **extra},
+            exc.status,
+            headers=headers,
+        )
+    return None
+
+
+def _public_policy():
+    from ..enterprise import store
+    from ..enterprise.store import break_glass
+    from ..enterprise.store.errors import StoreUnavailable
+    try:
+        return store.get("service").read.public_policy()
+    except StoreUnavailable:
+        if break_glass.is_active():
+            return None
+        raise
+
+
+def _toggles_from_public(pub) -> dict[str, bool]:
+    toggles = {k: (k in pub.toggles_on) for k in policy.TOGGLE_KEYS}
+    for k in pub.toggles_on:
+        toggles[k] = True
+    toggles["admins_local_only"] = bool(pub.admins_local_only)
+    try:
+        from ..enterprise.store import break_glass
+        toggles = break_glass.overlay_toggles(toggles)
+    except ImportError:
+        pass
+    return toggles
+
+
+def _fallback_effective_from_public(pub, toggles: dict[str, bool]) -> bool:
+    if not bool(toggles.get("setup_code_fallback", True)):
+        return False
+    if not bool(pub.active_admin_exists):
+        return True
+    glass = policy.setup_code_fallback_break_glass()
+    return policy.SETUP_CODE_FALLBACK_AFTER_ADMIN if glass is None else bool(glass)
+
+
+def _principal_from_session_dict(sess: dict, perms: dict[str, int]):
+    from ..enterprise.auth.types import Assurance, Principal
+    raw_at = sess.get("auth_time")
+    if isinstance(raw_at, datetime):
+        auth_dt = raw_at if raw_at.tzinfo is not None else raw_at.replace(tzinfo=timezone.utc)
+    else:
+        auth_dt = datetime.fromtimestamp(float(raw_at or time.time()), tz=timezone.utc)
+    raw_aal = int(sess.get("aal") or 1)
+    aal = 3 if raw_aal >= 3 else (2 if raw_aal == 2 else 1)
+    return Principal(
+        type="user",
+        id=str(sess.get("user_id") or sess.get("id") or ""),
+        username=str(sess.get("username") or ""),
+        role_id=str(sess.get("role") or ""),
+        admin_class=bool(sess.get("role_admin_class")),
+        assurance=Assurance(
+            amr=tuple(sess.get("amr") or ()),
+            aal=aal,
+            phishing_resistant=bool(sess.get("phishing_resistant")),
+            auth_time=auth_dt,
+        ),
+        session_id=str(sess.get("id") or ""),
+        source=str(sess.get("source") or "local"),
+        auth_method=str(sess.get("auth_method") or "local"),
+        restrictions=tuple(sess.get("restrictions") or ()),
+        sealed=bool(sess.get("sealed")),
+        permissions=dict(perms or {}),
+    )
+
+
+def _setup_code_principal(admin_level: bool):
+    from ..enterprise.auth.types import Principal
+    perms = rbac.effective_permissions("administrator") if admin_level else {}
+    return Principal.from_setup_code(bool(admin_level), perms)
+
+
+class GrantRefused(Exception):
+    """The database refused the request's setup-code grant (`ctx.begin_setup_code` false: unknown or expired)."""
+
+
+def run_under_setup_code_grant(grant_ref: str, fn, *, write: bool = True, client: str | None = None):
+    import hashlib
+    from ..enterprise import store
+    from ..enterprise.store.errors import PermissionDenied
+    if not isinstance(grant_ref, str) or not grant_ref:
+        raise GrantRefused("no setup code grant for this request")
+    grant_hash = hashlib.sha256(grant_ref.encode("utf-8")).digest()
+    who = client if client is not None else _CLIENT.get()
+    st = store.get("service")
+    entered = False
+    try:
+        if write:
+            if st.write is None:
+                raise GrantRefused("this process has no write handle")
+            with st.write.setup_code(grant_hash, who) as tx:
+                entered = True
+                return fn(tx)
+        with st.read.setup_code(grant_hash, who) as (tx, ok):
+            if not ok:
+                raise GrantRefused("setup code grant rejected by ctx.begin_setup_code")
+            entered = True
+            return fn(tx)
+    except PermissionDenied as exc:
+        if entered:
+            raise
+        raise GrantRefused(str(exc)) from exc
+
+
+_ADMIN_ALLOWLIST_PREFIXES = (
+    "/setup/api/enterprise/",
+    "/setup/api/logs",
+    "/setup/api/report",
+    "/setup/api/export/enterprise_activity.csv",
+    "/setup/api/import",
+    "/setup/api/events",
+    "/setup/api/devices",
+    "/setup/api/device/",
+    "/setup/api/remote/firewall",
+)
+
+_ADMIN_WRITE_PREFIXES = (
+    "/setup/api/settings",
+    "/setup/api/modules",
+    "/setup/api/backups",
+    "/setup/api/updates",
+    "/setup/api/trust",
+    "/setup/api/pair",
+    "/setup/api/restore",
+    "/setup/api/job",
+    "/setup/api/apply",
+    "/setup/api/mode",
+    "/setup/api/passphrase",
+    "/setup/api/key",
+    "/setup/api/local_intake_token",
+)
+
+
+def is_admin_allowlist_path(path: str, method: str) -> bool:
+    return (
+        path.startswith(_ADMIN_ALLOWLIST_PREFIXES)
+        or path == "/setup/api/printers"
+        or path.startswith("/setup/api/printers/")
+        or path == "/setup/api/readers"
+        or path.startswith("/setup/api/readers/")
+        or (method not in ("GET", "HEAD", "OPTIONS") and path.startswith(_ADMIN_WRITE_PREFIXES))
+    )
+
+
+async def check_admin_allowlist(page, request: Request) -> JSONResponse | None:
+    allowlist = await anyio.to_thread.run_sync(_load_admin_allowlist)
+    if not page._admin_ip_allowed(request, allowlist):
+        return JSONResponse({"error": "admin_ip_denied"}, 403)
+    return None

@@ -20,7 +20,8 @@ from pathlib import Path
 import enterprise_seal
 import pytest
 
-from filament_kit import config, event_sink, pairing, setup_helper
+from filament_kit import config, event_sink, pairing, helper as setup_helper
+from filament_kit.helper import _auth_factors, ops_enterprise_policy
 from filament_kit.enterprise import policy, rbac, service_accounts, sessions, users
 from filament_kit.enterprise.auth import helper_client
 
@@ -41,7 +42,9 @@ AUTH_CORE_FILES = (
 )
 # Invariant 9: adding a provider changes none of these. The root helper takes its providers from the registry,
 # so it is a core file too.
-INVARIANT_9_CORE_FILES = AUTH_CORE_FILES + ("setup_helper.py",)
+INVARIANT_9_CORE_FILES = AUTH_CORE_FILES + tuple(
+    f"helper/{p.name}" for p in sorted((PKG / "helper").glob("*.py"))
+)
 BUILTIN_PROVIDER_IDS = frozenset({"password", "totp", "recovery", "ldap", "saml", "oidc", "webauthn"})
 RETIRED_XML_NAMES = (
     "enterprise.xml",
@@ -207,16 +210,16 @@ def test_invariant_9_helper_accepts_registered_helper_providers_only(monkeypatch
         return added[pid] if pid in added else real_get(pid)
 
     monkeypatch.setattr(registry, "get", _get)
-    assert setup_helper._helper_provider("inv9_helper") is added["inv9_helper"]
-    assert setup_helper._provider_kind("inv9_helper") == "inherence"
-    assert setup_helper._provider_kind("password") == "knowledge"
+    assert _auth_factors._helper_provider("inv9_helper") is added["inv9_helper"]
+    assert _auth_factors._provider_kind("inv9_helper") == "inherence"
+    assert _auth_factors._provider_kind("password") == "knowledge"
     for refused in ("inv9_kit", "no_such_provider"):
         with pytest.raises(setup_helper.Refused) as exc:
-            setup_helper._helper_provider(refused)
+            _auth_factors._helper_provider(refused)
         assert exc.value.extra.get("code") == "provider_unknown"
-        assert setup_helper._provider_kind(refused) == ""
-    assert setup_helper._compute_aal_from_satisfied(("password", "inv9_helper")) == 2
-    assert setup_helper._compute_aal_from_satisfied(("password", "inv9_kit")) == 1
+        assert _auth_factors._provider_kind(refused) == ""
+    assert _auth_factors._compute_aal_from_satisfied(("password", "inv9_helper")) == 2
+    assert _auth_factors._compute_aal_from_satisfied(("password", "inv9_kit")) == 1
 
 
 # The root helper's sign-in and step-up decision code: every factor, the built-in ones included, is its provider's.
@@ -237,18 +240,23 @@ def test_invariant_9_helper_factor_decisions_name_no_provider_and_trust_no_servi
     """setup_helper.py decides a factor's begin, verify and step-up without naming a provider id (the password, TOTP
     and recovery checks live in their providers), and resolves the account itself: none of these functions takes the
     account from the service's `user_id` through the request resolver."""
-    tree = ast.parse((PKG / "setup_helper.py").read_text(encoding="utf-8"), filename="setup_helper.py")
-    funcs = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
+    funcs: dict[str, tuple[str, ast.FunctionDef]] = {}
+    for p in sorted((PKG / "helper").rglob("*.py")):
+        tree = ast.parse(p.read_text(encoding="utf-8"), filename=p.name)
+        for n in tree.body:
+            if isinstance(n, ast.FunctionDef):
+                funcs[n.name] = (f"helper/{p.name}", n)
     for entry in ("_enterprise_factor_begin", "_enterprise_factor_verify", "_enterprise_factor_step_up"):
         assert entry in funcs, f"missing helper function {entry}"
     violations: list[str] = []
     for name in (n for n in HELPER_FACTOR_DECISION_FUNCS if n in funcs):
-        for lineno, literal in _collect_executable_string_comparisons(funcs[name]):
+        rel, fn_node = funcs[name]
+        for lineno, literal in _collect_executable_string_comparisons(fn_node):
             if literal in BUILTIN_PROVIDER_IDS:
-                violations.append(f"setup_helper.py:{lineno} {name} compares against provider ID {literal!r}")
-        for node in ast.walk(funcs[name]):
+                violations.append(f"{rel}:{lineno} {name} compares against provider ID {literal!r}")
+        for node in ast.walk(fn_node):
             if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "_pg_resolve_target_user_optional":
-                violations.append(f"setup_helper.py:{node.lineno} {name} takes the account from the request")
+                violations.append(f"{rel}:{node.lineno} {name} takes the account from the request")
     assert violations == [], "invariant 9:\n" + "\n".join(violations)
 
 
@@ -258,7 +266,10 @@ def test_client_proofs_merged_with_the_session_are_sanitized_first():
     through `_sanitize_proof` (no override keys, no underscore keys, no forged enterprise_session)."""
     sites: list[str] = []
     bad: list[str] = []
-    for rel in ("api.py", *(str(p.relative_to(PKG).as_posix()) for p in sorted((PKG / "setup_console" / "enterprise").rglob("*.py")))):
+    for rel in (
+        *(f"api/{p.name}" for p in sorted((PKG / "api").glob("*.py"))),
+        *(str(p.relative_to(PKG).as_posix()) for p in sorted((PKG / "setup_console" / "enterprise").rglob("*.py"))),
+    ):
         tree = ast.parse((PKG / rel).read_text(encoding="utf-8"), filename=rel)
         for node in ast.walk(tree):
             if not isinstance(node, ast.Dict):
@@ -568,7 +579,7 @@ def test_phishing_resistant_toggles_are_refused_while_no_provider_is_phishing_re
         with pytest.raises(policy.PolicyError):
             policy.validate_policy_change(asked, [])
         with pytest.raises(setup_helper.Refused) as exc:      # refused before any store access
-            setup_helper._enterprise_policy_set({"toggles": {key: True}})
+            ops_enterprise_policy._enterprise_policy_set({"toggles": {key: True}})
         assert exc.value.status == 400 and exc.value.extra.get("field") == "toggles"
     phr = SimpleNamespace(id="phr_key", phishing_resistant=True)
     monkeypatch.setattr(registry, "all_providers", lambda: (plain, phr))

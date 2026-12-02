@@ -1,0 +1,108 @@
+"""Core server status, hub overview, health, analytics, and APK download routes."""
+from __future__ import annotations
+
+import functools
+
+from starlette.concurrency import run_in_threadpool
+from starlette.exceptions import HTTPException
+from starlette.requests import Request
+from starlette.responses import FileResponse, JSONResponse
+
+from .. import API_VERSION, __version__, analytics, config, health, hub_view, pairing
+from .context import get_ctx
+from .middleware import APK_TYPE, BadRequest, _apk_version, _current_checks, _enterprise_info, _err, _http_error
+from .router import route
+from .routes_enterprise import _client_ctx
+
+
+def _caller_host(request: Request) -> str | None:
+    raw = (request.headers.get("host") or "").split(",")[0].strip()
+    host = raw.rsplit(":", 1)[0] if ":" in raw and not raw.endswith("]") else raw
+    return host or None
+
+
+def _number(q, name: str, kind=int):
+    raw = q.get(name)
+    if raw in (None, ""):
+        return None
+    try:
+        return kind(raw)
+    except ValueError:
+        raise BadRequest(f"{name} must be a number", name) from None
+
+
+def info_body(ctx, request: Request | None = None) -> dict:
+    c = config.load()
+    client = _client_ctx(request, client_type="api", surface="api") if request is not None and "enterprise" in ctx.on else None
+    return {
+        "name": c["server_name"],
+        "version": __version__,
+        "api": API_VERSION,
+        "apk_version": _apk_version(),
+        "modules": sorted(ctx.on),
+        "look": config.look(c),
+        "hub_id": pairing.hub_id(),
+        "enterprise": _enterprise_info(c, ctx.on, client),
+    }
+
+
+async def info(request: Request):
+    ctx = get_ctx(request)
+    return JSONResponse(await run_in_threadpool(info_body, ctx, request))
+
+
+async def hub_get(request: Request):
+    host = _caller_host(request)
+    return JSONResponse(
+        await run_in_threadpool(
+            lambda: hub_view.build(
+                host=host,
+                this_device=request.state.device,
+                getting_started=hub_view.getting_started_counts(),
+            )
+        )
+    )
+
+
+async def health_get(request: Request):
+    days = _number(request.query_params, "days")
+    if days is None:
+        days = 7
+    if days not in (7, 30):
+        raise BadRequest("days must be 7 or 30", "days")
+    return JSONResponse(
+        await run_in_threadpool(functools.partial(health.health_view, days=days, current_checks=_current_checks()))
+    )
+
+
+async def analytics_get(request: Request):
+    ctx = get_ctx(request)
+    months = _number(request.query_params, "months")
+    if months is None:
+        months = 12
+    if not 1 <= months <= 13:
+        raise BadRequest("months must be 1 to 13", "months")
+    printer = (request.query_params.get("printer") or "").strip() or None
+    return JSONResponse(
+        await run_in_threadpool(functools.partial(analytics.view, months=months, printer=printer, sm=ctx.sm))
+    )
+
+
+async def apk(request: Request):
+    f = config.paths().opt / "app" / "filament-kit.apk"
+    if not await run_in_threadpool(f.is_file):
+        return _err(404, "not_found", "no app package is installed on this server")
+    return FileResponse(f, media_type=APK_TYPE, filename="filament-kit.apk")
+
+
+async def http_error(request: Request, exc: HTTPException):
+    return _http_error(exc)
+
+
+ROUTES = (
+    route("GET", "/api/info", info, auth_policy="public"),
+    route("GET", "/api/hub", hub_get),
+    route("GET", "/api/health", health_get),
+    route("GET", "/api/analytics", analytics_get),
+    route("GET", "/app.apk", apk, auth_policy="public"),
+)

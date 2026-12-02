@@ -16,7 +16,8 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit import __version__, backup, cli, config, release, setup_helper
+from filament_kit import __version__, backup, cli, config, release, helper as setup_helper
+from filament_kit.helper import _jobs as helper_jobs, ops_backup, ops_system
 from step_lines import sentences
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -31,7 +32,8 @@ def kit(tmp_path, monkeypatch):
     monkeypatch.setenv("FK_BACKUPS", str(tmp_path / "backups"))
     monkeypatch.setenv("FK_SPOOLMAN_DB", str(tmp_path / "spoolman" / "spoolman.db"))
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
-    monkeypatch.setattr(backup, "host", lambda: "kitbox")
+    for mod in (backup, backup.archive, backup.policy, backup.restore_flow):
+        monkeypatch.setattr(mod, "host", lambda: "kitbox")
     cfg = config.load()
     cfg["modules"] = {"spoolman": True, "server": True, "printers": True}
     config.save(cfg)
@@ -305,16 +307,26 @@ def test_restore_puts_the_modes_back(kit):
 
 def test_a_backup_from_another_host_makes_a_new_certificate(kit, monkeypatch, capsys):
     z = backup.create()
-    monkeypatch.setattr(backup, "host", lambda: "newbox")
+    for mod in (backup, backup.archive, backup.policy, backup.restore_flow):
+        monkeypatch.setattr(mod, "host", lambda: "newbox")
     assert backup.restore(z, yes=True, run=Runner()) == 0
     assert not (kit / "etc" / "cert.pem").exists() and not (kit / "etc" / "key.pem").exists()
     out = capsys.readouterr().out
     assert "the Hub gets a new certificate. Pair the phones and Slicer Sync again (Devices on the Hub page)" in out
 
 
+def _verify_mod():
+    import importlib
+    try:
+        return importlib.import_module("filament_kit.backup.verifier")
+    except ModuleNotFoundError:
+        return importlib.import_module("filament_kit.backup.verify")
+
+
 def test_a_newer_kits_backup_is_refused_with_what_to_install(kit, monkeypatch, capsys):
     z = backup.create()
-    monkeypatch.setattr(backup, "__version__", "0.0.1")
+    for mod in (backup.archive, _verify_mod()):
+        monkeypatch.setattr(mod, "__version__", "0.0.1")
     run = Runner()
     assert backup.restore(z, yes=True, run=run) == 1
     out = capsys.readouterr().out
@@ -370,7 +382,7 @@ def test_a_failure_halfway_puts_everything_back(kit, monkeypatch, capsys, error)
         if items and items[0].root == "var/lib/filament-kit-web":
             raise error
         return real(zf, items, target, folder)
-    monkeypatch.setattr(backup, "_extract", extract)
+    monkeypatch.setattr(backup.restore_flow, "_extract", extract)
     assert backup.restore(z, yes=True, run=Runner()) == 1
     assert (kit / "state" / "devices.json").read_text() == "[]\n"                  # swapped back
     assert "running again" in capsys.readouterr().out                               # and the kit started again
@@ -492,14 +504,15 @@ def test_listing_names_each_kind(kit, tmp_path):
 # ---------------------------------------------------------------- the commands and the scripts
 
 def test_the_commands_need_root(kit, monkeypatch, capsys):
-    monkeypatch.setattr(cli, "_is_root", lambda: False)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: False)
     assert cli.main(["backup", "create"]) == 3 and cli.main(["restore", "x.zip"]) == 3
     assert "sudo spoolwarden" in capsys.readouterr().err
 
 
 def test_backup_create_and_restore_through_the_cli(kit, monkeypatch, capsys):
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
-    monkeypatch.setattr(backup, "default_run", Runner())
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
+    for mod in (backup.policy, backup.restore_flow):
+        monkeypatch.setattr(mod, "default_run", Runner())
     assert cli.main(["backup", "create", "--out", str(kit / "elsewhere")]) == 0
     z = next((kit / "elsewhere").glob("*.zip"))
     assert cli.main(["backup", "list"]) == 0
@@ -509,10 +522,11 @@ def test_backup_create_and_restore_through_the_cli(kit, monkeypatch, capsys):
 
 def test_restore_piped_without_yes_is_refused_with_exit_2_and_changes_nothing(kit, monkeypatch, capsys):
     """/ AUT-9: the typed word cannot be asked, so nothing is read, printed on standard output or changed."""
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     z = backup.create()
     run = Runner()
-    monkeypatch.setattr(backup, "default_run", run)
+    for mod in (backup.policy, backup.restore_flow):
+        monkeypatch.setattr(mod, "default_run", run)
     monkeypatch.setattr(cli.output, "terminal", lambda: False)
     capsys.readouterr()
     assert cli.main(["restore", str(z)]) == 2
@@ -523,10 +537,11 @@ def test_restore_piped_without_yes_is_refused_with_exit_2_and_changes_nothing(ki
 
 
 def test_restore_at_a_terminal_goes_on_only_for_its_word_and_otherwise_exits_5(kit, monkeypatch, capsys):
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     z = backup.create()
     run = Runner()
-    monkeypatch.setattr(backup, "default_run", run)
+    for mod in (backup.policy, backup.restore_flow):
+        monkeypatch.setattr(mod, "default_run", run)
     monkeypatch.setattr(cli.output, "terminal", lambda: True)
     answers = iter(["yes", "RESTORE"])
     monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
@@ -543,8 +558,9 @@ def _uploaded(kit):
 
 
 def test_the_page_upload_is_pinned_confirmed_and_restored(kit, monkeypatch):
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
-    monkeypatch.setattr(backup, "default_run", Runner())
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
+    for mod in (backup.policy, backup.restore_flow):
+        monkeypatch.setattr(mod, "default_run", Runner())
     z = _uploaded(kit)
     m, sha = backup.pin_upload()
     assert sha == hashlib.sha256(z.read_bytes()).hexdigest() and m.files
@@ -556,7 +572,7 @@ def test_the_page_upload_is_pinned_confirmed_and_restored(kit, monkeypatch):
 
 def test_a_pinned_upload_swapped_after_the_owner_saw_it_is_not_restored(kit, monkeypatch):
     """Audit v0.5.0 finding 1: what the root job restores is exactly what the owner was shown."""
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     _uploaded(kit)
     _, sha = backup.pin_upload()
     other = b"PK not the zip the owner was shown"
@@ -571,7 +587,7 @@ def test_a_pinned_upload_swapped_after_the_owner_saw_it_is_not_restored(kit, mon
 
 
 def test_without_a_confirmation_the_job_restores_nothing(kit, monkeypatch):
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     _uploaded(kit)
     backup.pin_upload()
     assert cli.main(["restore", "--uploaded", "--yes"]) == 1
@@ -588,7 +604,8 @@ def test_the_upload_refusals_name_the_hub_page(kit, monkeypatch):
 
 def test_a_backup_larger_than_the_limit_names_spoolwarden(kit, monkeypatch):
     z = backup.create()
-    monkeypatch.setattr(backup, "MAX_TOTAL", 1)
+    for mod in (backup.policy, _verify_mod()):
+        monkeypatch.setattr(mod, "MAX_TOTAL", 1)
     with pytest.raises(backup.BackupError, match="larger than Spoolwarden restores"):
         backup.verify(z)
 
@@ -599,7 +616,7 @@ def test_a_stopped_restore_with_a_failed_apply_says_how_to_start_again(kit, monk
 
     def extract(zf, items, target, folder=None):
         raise OSError(28, "No space left on device")
-    monkeypatch.setattr(backup, "_extract", extract)
+    monkeypatch.setattr(backup.restore_flow, "_extract", extract)
     assert backup.restore(z, yes=True, run=Runner(rc=1)) == 1
     out = capsys.readouterr().out
     assert "Start Spoolwarden again with: sudo spoolwarden features apply" in out and "the kit" not in out
@@ -629,7 +646,8 @@ def test_owners_and_modes_never_come_from_the_zip():
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX modes")
 def test_a_restore_gives_root_files_their_fixed_modes_whatever_the_zip_says(kit, monkeypatch):
-    monkeypatch.setattr(backup, "default_run", Runner())
+    for mod in (backup.policy, backup.restore_flow):
+        monkeypatch.setattr(mod, "default_run", Runner())
     (config.paths().etc / "setup_code.plain").write_text("1234-5678\n")
     z = backup.create(kit / "elsewhere")
     with zipfile.ZipFile(z) as zf:                              # the zip claims a world-readable setup code
@@ -655,29 +673,29 @@ def test_the_helper_knows_the_jobs_and_the_restore_needs_the_word(kit):
     assert setup_helper.JOBS["backup"] == ("backup", "create")
     assert setup_helper.JOBS["restore"] == ("restore", "--uploaded", "--yes")
     with pytest.raises(setup_helper.Refused, match="type restore"):
-        setup_helper._job({"name": "restore", "confirm": "yes"})
+        ops_system._job({"name": "restore", "confirm": "yes"})
     with pytest.raises(setup_helper.Refused, match="upload and check the backup"):
-        setup_helper._job({"name": "restore", "confirm": "restore"})
+        ops_system._job({"name": "restore", "confirm": "restore"})
     with pytest.raises(setup_helper.Refused, match="upload the backup zip first"):
-        setup_helper._job({"name": "restore", "confirm": "restore", "sha256": "a" * 64})
+        ops_system._job({"name": "restore", "confirm": "restore", "sha256": "a" * 64})
 
 
 @pytest.mark.parametrize("days,ok", [(1, True), (365, True), (0, False), (366, False), ("7", False), (True, False)])
 def test_backup_keep_op(kit, days, ok):
     if ok:
-        assert setup_helper._backup_keep({"days": days}) == {"days": days}
+        assert ops_backup._backup_keep({"days": days}) == {"days": days}
         assert config.load()["backup"]["keep_days"] == days
     else:
         with pytest.raises(setup_helper.Refused):
-            setup_helper._backup_keep({"days": days})
+            ops_backup._backup_keep({"days": days})
 
 
 def test_backup_keep_waits_for_a_running_job_and_runs_under_the_lock(kit, monkeypatch):
     assert "backup_keep" in setup_helper.LOCKED_OPS
-    monkeypatch.setattr(setup_helper, "_applying", lambda: True)
+    monkeypatch.setattr(helper_jobs, "_applying", lambda: True)
     before = config.load()
     with pytest.raises(setup_helper.Refused) as e:
-        setup_helper._backup_keep({"days": 9})
+        ops_backup._backup_keep({"days": 9})
     assert e.value.status == 409
     assert config.load() == before
 
@@ -706,16 +724,17 @@ def test_zip_bytes_are_a_standard_zip(kit):
 # ---------------------------------------------------------------- the job's step lines (the design, components 8.4)
 
 def test_the_backup_command_writes_its_three_steps(kit, monkeypatch, capsys):
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     assert cli.main(["backup", "create"]) == 0
     assert sentences(capsys.readouterr().out, 3) == [
         "Copying the Spoolman database", "Collecting the settings and pairings", "Writing the zip"]
 
 
 def test_the_restore_command_writes_its_six_steps(kit, monkeypatch, capsys):
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     z = backup.create()
-    monkeypatch.setattr(backup, "default_run", Runner())
+    for mod in (backup.policy, backup.restore_flow):
+        monkeypatch.setattr(mod, "default_run", Runner())
     assert cli.main(["restore", "--yes", str(z)]) == 0
     assert sentences(capsys.readouterr().out, 6) == [
         "Checking the backup", "Keeping what is here now as a backup", "Stopping the services",
@@ -723,11 +742,12 @@ def test_the_restore_command_writes_its_six_steps(kit, monkeypatch, capsys):
 
 
 def test_a_restore_onto_an_empty_machine_has_five_steps(kit, monkeypatch, capsys):
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     z = backup.create()
     (kit / "etc" / "config.json").unlink(missing_ok=True)
     (kit / "etc" / "config.xml").unlink(missing_ok=True)
-    monkeypatch.setattr(backup, "default_run", Runner())
+    for mod in (backup.policy, backup.restore_flow):
+        monkeypatch.setattr(mod, "default_run", Runner())
     assert backup.restore_steps() == 5
     assert cli.main(["restore", "--yes", str(z)]) == 0
     assert "Keeping what is here now as a backup" not in sentences(capsys.readouterr().out, 5)

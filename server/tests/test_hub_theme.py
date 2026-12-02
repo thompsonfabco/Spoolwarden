@@ -16,7 +16,7 @@ from test_setup_page import Helper, client, env, make, post  # noqa: E402, F401
 
 from filament_kit import config  # noqa: E402
 from filament_kit.web import mcp_tools  # noqa: E402
-from filament_kit.web.intake_app import IntakeApp  # noqa: E402
+from filament_kit.web.intake import IntakeApp  # noqa: E402
 
 LOOKS = ["console", "workbench", "palette", "panes"]
 HOME = ("192.168.1.20", 50000)
@@ -179,7 +179,7 @@ def test_a_device_that_has_chosen_keeps_its_choice():
     js = (root / "shared_static" / "theme-init.js").read_text(encoding="utf-8")
     assert 'getItem("spoolwarden.look")' in js and 'r.setAttribute("data-look", l)' in js
     assert js.index("setAttribute(\"data-look\"") > js.index("indexOf(l) >= 0")      # only a known look is applied
-    for path in ("setup_page.py", "web/intake_app.py"):
+    for path in ("setup_page/shell_html.py", "web/intake/app.py"):
         src = (root / path).read_text(encoding="utf-8")
         assert src.index("theme-init.js") < src.index("/tokens.css")
 

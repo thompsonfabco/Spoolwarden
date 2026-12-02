@@ -19,6 +19,7 @@ from filament_kit.enterprise.store.errors import (
     StoreUnavailable,
 )
 from filament_kit.enterprise.store.types import DrillResult, MaintenanceReport
+from filament_kit.helper import ops_enterprise_policy
 
 
 @pytest.fixture
@@ -452,14 +453,14 @@ def test_pg_run_maintenance_retention_siem_guard_cleanup_analyze_and_drill(
     )
 
     # The syslog target is the one forwarding sends to (the guard waits for active targets only).
-    from filament_kit import setup_helper
+    from filament_kit import helper as setup_helper
     from filament_kit.enterprise import policy
 
     with pg_store["helper"].write.helper() as tx:
         pol = policy._normalize_policy(policy.DEFAULTS)
         pol["toggles"]["siem_forwarding"] = True
         pol["siem"]["syslog_host"] = "203.0.113.20"
-        setup_helper._pg_save_policy(tx, pol, actor_type="installer", actor_id="test", actor_name="test")
+        ops_enterprise_policy._pg_save_policy(tx, pol, actor_type="installer", actor_id="test", actor_name="test")
 
     # Pass 1: SIEM lags at id 5 -> old partition must NOT be dropped.
     rep1 = health.run_maintenance(include_drill=False)

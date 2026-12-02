@@ -26,7 +26,12 @@ import enterprise_seal
 import pytest
 
 from filament_kit import config, events, nofollow, safe_fs
+from filament_kit.events import schema as events_schema, sqlite_backend as events_sqlite
+from filament_kit.cli import enterprise_ops
 from filament_kit.enterprise import certs, policy, users
+from filament_kit.apply import executor as apply_executor
+import filament_kit.apply.plan
+apply_plan_mod = sys.modules["filament_kit.apply.plan"]
 
 if sys.platform != "win32":         # POSIX only, as the whole file (pytestmark): Windows has no fcntl
     import fcntl
@@ -212,7 +217,8 @@ def test_f062_root_store_files_get_the_state_owner_through_descriptors(kit, monk
     state = kit / "state"
     os.chmod(state, 0o750)
     calls = _fake_root(monkeypatch)
-    monkeypatch.setattr(events, "_state_owner", lambda d: (KIT_UID, KIT_UID))
+    monkeypatch.setattr(events_schema, "_state_owner", lambda d: (KIT_UID, KIT_UID))
+    monkeypatch.setattr(events_sqlite, "_state_owner", lambda d: (KIT_UID, KIT_UID))
     _write_one(state)
     monkeypatch.undo()
     assert not [c for c in calls if c[0] in ("chown", "lchown", "chmod")]      # nothing by path
@@ -449,14 +455,14 @@ def test_f114_apply_keeps_root_only_files_root_only(kit, monkeypatch, capsys):
     ex = apply._Exec(lambda cmd: None, kit / "opt", Path("/"))
     ex.dry = True
     for name in ROOT_ONLY:
-        apply._own_by_table(ex, ent / name)
+        apply_executor._own_by_table(ex, ent / name)
     printed = capsys.readouterr().out
     for name in ROOT_ONLY:
         assert f"would set root:root 600 {ent / name}" in printed
     calls = _fake_root(monkeypatch)
     ex.dry = False
     for name in (*ROOT_ONLY, "database.xml"):
-        apply._own_by_table(ex, ent / name)
+        apply_executor._own_by_table(ex, ent / name)
     monkeypatch.undo()
     for name in ROOT_ONLY:
         owners = [(c[3], c[4]) for c in calls if c[0] == "fchown" and c[2] == _ident(ent / name)]
@@ -618,13 +624,16 @@ def _etc_and_state_names() -> dict[str, list[str]]:
     """Every settings-folder and Enterprise-state name the code builds (`<...>.etc / "name"`, `.etc / CONST`,
     `.etc / module.CONST`, `.state / "enterprise" / ...`, `.state / "events"`): key -> where it is built."""
     consts: dict[str, dict[str, str]] = {}
+    consts_by_stem: dict[str, dict[str, str]] = collections.defaultdict(dict)
     trees = {}
     for mod in _all_modules():
         tree = ast.parse((PKG / mod).read_text(encoding="utf-8"))
         trees[mod] = tree
-        consts[Path(mod).stem] = {t.id: n.value.value for n in tree.body if isinstance(n, ast.Assign)
-                                  for t in n.targets if isinstance(t, ast.Name)
-                                  and isinstance(n.value, ast.Constant) and isinstance(n.value.value, str)}
+        mod_consts = {t.id: n.value.value for n in tree.body if isinstance(n, ast.Assign)
+                      for t in n.targets if isinstance(t, ast.Name)
+                      and isinstance(n.value, ast.Constant) and isinstance(n.value.value, str)}
+        consts[mod] = mod_consts
+        consts_by_stem[Path(mod).stem].update(mod_consts)
 
     def flat(node):
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
@@ -635,9 +644,9 @@ def _etc_and_state_names() -> dict[str, list[str]]:
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
             return node.value
         if isinstance(node, ast.Name):
-            return consts[Path(mod).stem].get(node.id)
+            return consts[mod].get(node.id)
         if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
-            return consts.get(node.value.id, {}).get(node.attr)
+            return consts_by_stem.get(node.value.id, {}).get(node.attr)
         return None
 
     out: dict[str, list[str]] = collections.defaultdict(list)
@@ -881,7 +890,7 @@ WHO = ["fake-root", "real-root"] if AS_ROOT else ["fake-root"]
 
 def _drive_root_cli(monkeypatch) -> list:
     from filament_kit import cli, secret_input
-    monkeypatch.setattr(cli, "_ask_new_password", lambda *a, **k: PW, raising=False)
+    monkeypatch.setattr(enterprise_ops, "_ask_new_password", lambda *a, **k: PW, raising=False)
     monkeypatch.setattr(secret_input, "ask", lambda *a, **k: PW, raising=False)
     monkeypatch.setattr("builtins.input", lambda *a, **k: "y")
     rcs = []
@@ -894,7 +903,7 @@ def _drive_root_cli(monkeypatch) -> list:
 
 
 def _drive_helper_ops() -> list:
-    from filament_kit import setup_helper
+    from filament_kit import helper as setup_helper
     out = []
     for op in sorted(setup_helper.OPS):
         if op in ("job", "apply", "module", "mode", "general", "general_group", "spoolman_url", "reader_usb",
@@ -908,7 +917,7 @@ def _drive_helper_ops() -> list:
 
 def test_p1_the_drive_covers_every_enterprise_subcommand_and_helper_op():
     from filament_kit import cli
-    src = (PKG / "cli.py").read_text(encoding="utf-8")
+    src = "".join(p.read_text(encoding="utf-8") for p in sorted((PKG / "cli").rglob("*.py")))
     subs = set(re.findall(r'entsub\.add_parser\("([a-z-]+)"', src))
     covered = {a[1] for a in ROOT_CLI if a[0] == "enterprise"}
     assert subs <= covered, f"uncovered enterprise subcommands: {sorted(subs - covered)}"
@@ -956,15 +965,15 @@ def _drive_apply_and_pairing(kit, monkeypatch) -> list:
     (res / "avahi" / "filament-kit.service").write_text("<port>8710</port>\n")
     monkeypatch.setattr(pwd, "getpwnam", lambda n: _types.SimpleNamespace(pw_uid=NOBODY, pw_gid=NOBODY,
                                                                            pw_name=n, pw_dir="/nonexistent"))
-    monkeypatch.setattr(apply, "_can_ask", lambda: False)
+    monkeypatch.setattr(apply_executor, "_can_ask", lambda: False)
     ran: list = []
     ex = apply._Exec(lambda cmd: ran.append(cmd), res, sysroot)
     ex.dry = False                                     # the steps act (on the temporary root), the runner records
-    out = [("plan:_library_missing", apply._library_missing())]
+    out = [("plan:_library_missing", apply_plan_mod._library_missing())]
     for a in (apply.Action("server_setup", ""), apply.Action("web_state"), apply.Action("station_pairing_owner"),
               apply.Action("enterprise_egress_dropin", "on")):
         try:
-            apply._step(ex, a)
+            apply_executor._step(ex, a)
             out.append((a.kind, "ok"))
         except BaseException as e:  # noqa: BLE001 - only the file events matter here
             out.append((a.kind, type(e).__name__))
@@ -1077,7 +1086,7 @@ def test_f107_the_setup_job_unit_protects_what_an_installer_may_leave_alone():
     assert d["ProtectHome"] == "read-only" and d["NoNewPrivileges"] == "yes"
     for k in ("RestrictSUIDSGID", "ProtectKernelTunables", "ProtectKernelModules", "User"):
         assert k not in d, k
-    assert d["ExecStart"].endswith("-m filament_kit.setup_helper job-run %i")
+    assert d["ExecStart"].endswith("-m filament_kit.helper job-run %i")
 
 
 # ---------------------------------------------------------------- P1 class: every path-based file operation in root code
@@ -1263,7 +1272,9 @@ TOOL = 'release and build tooling, run by a developer or CI on their own checkou
 READ = 'a read only (O_NOFOLLOW where it matters), nothing is changed'
 
 MODULE_REASON: dict[str, str] = {
-    'backup.py': GROUP_F,
+    'backup/archive.py': GROUP_F,
+    'backup/policy.py': GROUP_F,
+    'backup/restore_flow.py': GROUP_F,
     'backup_crypt.py': GROUP_F,
     'backup_io.py': ("group f's wrapper (E12): backup.py reaches files only through it (test_enterprise_c2_f_backup.py "
                      "holds that); by name only where safe_fs is not supported (Windows: the plain_* forms and the "
@@ -1295,7 +1306,7 @@ MODULE_REASON: dict[str, str] = {
     'intake.py': K,
     'intake_history.py': K,
     'languages.py': READ,
-    'library.py': "traced (X-a-05): root reaches it in-process from `modules apply` (apply._library_missing -> load: the pointers through statexml, index.json and the owner's entries through safe_fs.read_bytes/is_file) and from `catalog token` (write_token/remove_token: etc/github_token, the settings folder, root's). The listed writes below state/library (update, rollback, adopt, add, remove_local, _prune, _drop_state) run as filament-kit: the library unit is User=filament-kit and the CLI wrapper runs `catalog update/rollback/add/adopt` through runuser",
+    'library.py': "traced (X-a-05): root reaches it in-process from `modules apply` (apply_plan._library_missing -> load: the pointers through statexml, index.json and the owner's entries through safe_fs.read_bytes/is_file) and from `catalog token` (write_token/remove_token: etc/github_token, the settings folder, root's). The listed writes below state/library (update, rollback, adopt, add, remove_local, _prune, _drop_state) run as filament-kit: the library unit is User=filament-kit and the CLI wrapper runs `catalog update/rollback/add/adopt` through runuser",
     'local_intake_install.py': "root's own paths only (/opt, /etc/systemd, a mkdtemp folder of root's, the root-only report and backups folders): no service user can plant a name there (the local reader's /opt folder and its unit)",
     'local_reader.py': "the local reader's token in the settings folder (root's) and its HTTP",
     'menu_ui.py': 'the terminal (/dev/tty), no state file',
@@ -1347,13 +1358,13 @@ MODULE_REASON: dict[str, str] = {
 }
 
 OTHER_SITES: dict[tuple[str, str, str], int] = {
-    ('backup.py', '_revoke_sessions', '.unlink'): 1,
-    ('backup.py', 'create', '.unlink'): 1,
-    ('backup.py', 'forget_pending', '.unlink'): 1,
-    ('backup.py', 'pin_upload', '.unlink'): 2,
-    ('backup.py', 'remove_password', '.unlink'): 1,
-    ('backup.py', 'restore', '.unlink'): 2,
-    ('backup.py', 'take_upload', '.unlink'): 1,
+    ('backup/restore_flow.py', '_revoke_sessions', '.unlink'): 1,
+    ('backup/archive.py', 'create', '.unlink'): 1,
+    ('backup/restore_flow.py', 'forget_pending', '.unlink'): 1,
+    ('backup/restore_flow.py', 'pin_upload', '.unlink'): 2,
+    ('backup/policy.py', 'remove_password', '.unlink'): 1,
+    ('backup/restore_flow.py', 'restore', '.unlink'): 2,
+    ('backup/restore_flow.py', 'take_upload', '.unlink'): 1,
     ('backup_crypt.py', 'decrypt_file', '.mkdir'): 1,
     ('backup_crypt.py', 'decrypt_file', '.unlink'): 1,
     ('backup_crypt.py', 'decrypt_file', 'open'): 1,
@@ -1768,12 +1779,25 @@ def _listed() -> dict[tuple[str, str, str], tuple[int, str]]:
 PG_MODULE_REASONS: dict[str, str] = {
     "alerts.py": TRUSTED,
     "alerts_api.py": TRUSTED,
-    "apply.py": SYS,
-    "cli.py": OPERATOR,
+    "apply/egress.py": SYS,
+    "apply/executor.py": SYS,
+    "apply/station_sync.py": SYS,
+    "apply/systemd_units.py": SYS,
+    "cli/cmd_backup.py": OPERATOR,
+    "cli/cmd_catalog_presets.py": OPERATOR,
+    "cli/cmd_certs.py": OPERATOR,
+    "cli/cmd_core.py": OPERATOR,
+    "cli/cmd_reader.py": OPERATOR,
+    "cli/context.py": OPERATOR,
+    "cli/enterprise_ops.py": OPERATOR,
+    "cli/intake_corrections.py": OPERATOR,
     "config.py": ETC,
     "pairing.py": TRUSTED,
     "setup_code.py": ETC,
-    "setup_helper.py": ROOTONLY,
+    "helper/_auth_crypto.py": ETC,
+    "helper/_jobs.py": ROOTONLY,
+    "helper/ops_certs.py": ETC,
+    "helper/ops_system.py": ROOTONLY,
     "web_access.py": TRUSTED,
     "nofollow.py": PRIMITIVE,
     "safe_fs.py": NONROOT,
@@ -1850,7 +1874,7 @@ def test_p1_the_scope_modules_have_no_listed_site_left():
 # calls that touches the file system itself must be on AREA_WRAPPERS. The rest of the package stays under the listed
 # walk above (OTHER_SITES): extending SCOPE is the lead's call (report a-03).
 
-SCOPE = ("events.py", "profiles/statexml.py", "demo/__init__.py", "bridge/printer_report.py")
+SCOPE = ("events/__init__.py", "events/schema.py", "events/sink.py", "events/sqlite_backend.py", "profiles/statexml.py", "demo/__init__.py", "bridge/printer_report.py")
 WRAPPERS = ("safe_fs.py", "nofollow.py")
 FORBIDDEN = {"os", "shutil", "pathlib", "zipfile", "tarfile", "sqlite3", "tempfile", "io", "glob", "fcntl", "subprocess",
              "importlib", "builtins", "xml", "defusedxml", "codecs", "mmap"}

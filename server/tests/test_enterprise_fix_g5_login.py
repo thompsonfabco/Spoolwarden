@@ -12,7 +12,7 @@ import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
-from filament_kit import api, cli, config, pairing, setup_helper, setup_page
+from filament_kit import api, cli, config, pairing, helper as setup_helper, setup_page
 from filament_kit.enterprise import ldap_auth, login_gate, mfa, policy, root_mfa, secrets_store, sessions, users
 from filament_kit.enterprise.auth import helper_client, password_hash, pending as auth_pending, signin
 from filament_kit.enterprise.auth.types import ClientContext
@@ -611,7 +611,7 @@ def test_f047_console_issue_and_enrol(monkeypatch):
 
 def test_f047_root_cli_issues_a_code_for_the_create_admin_flow(monkeypatch, capsys):
     """The command-line path: create-admin, then mfa-enrol-code gives a code the enrolment accepts."""
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     boss = users.create_user("chief", "administrator", password="Tq7-zebra-lantern-93")
     capsys.readouterr()
     assert cli.main(["enterprise", "mfa-enrol-code", "chief"]) == 0

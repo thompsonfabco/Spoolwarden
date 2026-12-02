@@ -15,6 +15,7 @@ from starlette.testclient import TestClient
 from filament_kit import api, config, intake, modules, pairing, web_access
 from filament_kit.profiles import statexml
 from filament_kit.spoolman import Spoolman
+from filament_kit.apply import executor as apply_executor
 
 ROOT = Path(__file__).resolve().parents[2]
 LINUX = pytest.mark.skipif(sys.platform == "win32", reason="POSIX only")
@@ -138,14 +139,14 @@ def test_apply_marks_the_web_units_old_pairing(kit, monkeypatch):
     for name in ("migrate", "shared_files", "pair", "grant"):
         monkeypatch.setattr(web_access, name, lambda *a, _n=name, **k: seen.append(_n) or [])
     monkeypatch.setattr(web_access, "mark_web_device", lambda: seen.append("mark") or 0)
-    apply._web_state(apply._Exec(lambda cmd: None, Path("."), Path("/")))
+    apply_executor._web_state(apply._Exec(lambda cmd: None, Path("."), Path("/")))
     assert seen.index("mark") < seen.index("pair")
 
 
 def test_web_cap_asks_the_kit():
     pytest.importorskip("mcp")  # the web extra
     from filament_kit.web import slots
-    from filament_kit.web.intake_app import KitCap
+    from filament_kit.web.intake import KitCap
 
     class Kit:
         def __init__(self):

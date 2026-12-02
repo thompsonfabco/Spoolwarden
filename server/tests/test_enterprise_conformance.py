@@ -15,7 +15,7 @@ from typing import Any
 import enterprise_seal
 import pytest
 
-from filament_kit import config, event_kinds, pairing, setup_helper
+from filament_kit import config, event_kinds, pairing, helper as setup_helper
 from filament_kit.enterprise import ldap_auth, mfa, oidc_auth, policy, saml_auth, sessions, users
 from filament_kit.enterprise.auth import helper_client, registry, signin
 from filament_kit.enterprise.auth.types import (

@@ -1,0 +1,798 @@
+"""Backup restore orchestration, host-file carry-over, and pending upload state machine."""
+from __future__ import annotations
+
+import hmac
+import logging
+import re
+import secrets
+import time
+from pathlib import Path
+from typing import Callable, NamedTuple
+
+from .. import backup_crypt, backup_io as bio, config, demo, events, modules, output, safe_fs
+from ..core.hooks import get_providers
+from .archive import create
+from .policy import (
+    BASE_HOST_FILES,
+    BREAK_GLASS,
+    CONFIRMED,
+    ENTERPRISE_DB_DIR,
+    HOST_FILES,
+    HOST_FILES_GLOB,
+    HOST_SPOOLS,
+    JOB_UPLOAD,
+    KEY_MODE,
+    MASTER_KEY,
+    MAX_PASSWORD_LEN,
+    NEW,
+    OLD,
+    PENDING,
+    PENDING_PASSWORD,
+    PRE_RESTORE,
+    ROOT_MFA,
+    ROOT_MFA_FILES,
+    UPLOAD,
+    WRAPPER,
+    BackupError,
+    InDemo,
+    NeedsPassword,
+    Unfit,
+    _audit_restore,
+    _audit_state,
+    _base_host_files_kept,
+    _emit_event,
+    _has_data,
+    _modules_here,
+    _no_systemd,
+    _own,
+    _put_password_file,
+    _scratch_parent,
+    backups_dir,
+    default_run,
+    host,
+    password_path,
+    password_set,
+    read_password,
+    roots,
+    spoolman_db,
+    write_password,
+)
+from .verifier import Item, Manifest, refusal, verify
+
+log = logging.getLogger(__name__)
+_copy_in = bio.copy_in
+_sha256 = bio.sha256_file
+
+
+def _put_spoolman_db(zf, db_target: Path, it: Item) -> Path | None:
+    return bio.put_spoolman_db(
+        zf, db_target, it.mode & 0o664, new_suffix=NEW, old_suffix=OLD, token=secrets.token_hex(8),
+    )
+
+
+def _extract(zf, items: list[Item], target: Path, folder=None) -> None:
+    for it in sorted((i for i in items if i.kind != "file"), key=lambda i: i.path.count("/") if i.path else -1):
+        bio.make_dirs(target / it.path if it.path else target)
+    for it in (i for i in items if i.kind == "file"):
+        dst = target / it.path
+        bio.make_dirs(dst.parent)
+        bio.extract_member(zf, f"files/{it.root}/{it.path}", dst)
+    for it in sorted(items, key=lambda i: -i.path.count("/") if i.path else 1):
+        _own(target, it, folder)
+
+
+def _stop_kit(run: Callable[[list[str]], int]) -> None:
+    if _no_systemd():
+        return
+    from .. import apply
+    units = sorted({f for m in modules.MODULES.values() for u in m.units for f in apply._unit_files(u) if "@" not in f})
+    run(["systemctl", "stop", *units])
+
+
+def restore_steps() -> int:
+    """How many steps `restore` tells `step` about on this machine."""
+    return 6 if _has_data() else 5
+
+
+def _last_event_id() -> int:
+    try:
+        return events.last_id()
+    except (events.EventError, OSError) as e:
+        log.warning("restore: the last event id could not be read (%s)", e)
+        return 0
+
+
+def _carry_event_ids(last: int) -> None:
+    if last <= 0:
+        return
+    try:
+        events.carry(last)
+    except (events.EventError, OSError) as e:
+        log.warning("restore: the event counter could not be carried over (%s)", e)
+
+
+def _password_bytes() -> bytes | None:
+    try:
+        data = bio.read_bytes(password_path(), 64 * 1024)
+    except OSError:
+        return None
+    return data if data.strip() else None
+
+
+def _master_key_path() -> Path:
+    return config.paths().etc / MASTER_KEY
+
+
+def _master_key_bytes() -> bytes | None:
+    try:
+        data = bio.read_nofollow(_master_key_path())
+    except OSError as e:
+        log.warning("restore: the enterprise master key could not be read (%s)", e)
+        return None
+    return data if data.strip() else None
+
+
+def _key_mode_bytes() -> bytes | None:
+    try:
+        data = bio.read_nofollow(config.paths().etc / KEY_MODE, max_bytes=64)
+    except OSError as e:
+        log.warning("restore: the enterprise key mode could not be read (%s)", e)
+        return None
+    return data or None
+
+
+def _carry_key_mode(kept: bytes | None) -> None:
+    if kept is None:
+        return
+    try:
+        bio.write_atomic(config.paths().etc / KEY_MODE, kept, 0o600)
+    except OSError as e:
+        log.error("restore: could not put the enterprise key mode back (%s)", e)
+
+
+def _root_mfa_bytes() -> dict[str, bytes]:
+    out = {}
+    for name in ROOT_MFA_FILES:
+        try:
+            data = bio.read_nofollow(config.paths().etc / ROOT_MFA / name)
+        except OSError as e:
+            log.warning("restore: the root MFA %s could not be read (%s)", name, e)
+            continue
+        if data:
+            out[name] = data
+    return out
+
+
+def _carry_root_mfa(kept: dict[str, bytes]) -> None:
+    if not kept:
+        return
+    folder = config.paths().etc / ROOT_MFA
+    try:
+        bio.make_dirs(folder, 0o700)
+        for name, data in kept.items():
+            bio.write_atomic(folder / name, data, 0o600)
+        bio.chmod_folder(folder, 0o700)
+    except OSError as e:
+        log.error("restore: could not put the root MFA files back (%s)", e)
+
+
+def _carry_master_key(m: Manifest, kept: bytes | None) -> None:
+    if kept is None or any(i.root == "etc/filament-kit" and i.path == MASTER_KEY for i in m.files):
+        return
+    try:
+        bio.write_atomic(_master_key_path(), kept, 0o640)
+    except OSError as e:
+        log.warning("restore: could not put the enterprise master key back (%s)", e)
+
+
+def _enterprise_db_files() -> dict[str, bytes]:
+    try:
+        return bio.list_dir_files(config.paths().etc / ENTERPRISE_DB_DIR)
+    except OSError as e:
+        log.warning("restore: Enterprise database credentials could not be read (%s)", e)
+        return {}
+
+
+def _carry_enterprise_db(kept: dict[str, bytes]) -> None:
+    if not kept:
+        return
+    try:
+        bio.restore_dir_files(config.paths().etc / ENTERPRISE_DB_DIR, kept, dir_mode=0o700, file_mode=0o600)
+    except OSError as e:
+        log.error("restore: could not put the Enterprise database credentials back (%s)", e)
+
+
+class _HostFiles(NamedTuple):
+    files: dict[tuple[str, str], bytes]
+    spools: dict[tuple[str, str], dict[str, bytes]]
+
+
+def _host_files_bytes(base_too: bool) -> _HostFiles:
+    here = dict(roots())
+    etc = here["etc/filament-kit"]
+    names = list(HOST_FILES) + (list(BASE_HOST_FILES) if base_too else [])
+    names += [
+        f"enterprise/{n}" for n, _st in bio.list_regular(etc / "enterprise")
+        if HOST_FILES_GLOB.fullmatch(f"enterprise/{n}")
+    ]
+    files: dict[tuple[str, str], bytes] = {}
+    for rel in names:
+        path = etc / rel
+        if bio.lstat(path) is None:
+            continue
+        files[("etc/filament-kit", rel)] = bio.read_nofollow(path, max_bytes=16 * 2**20)
+    spools = {(root, rel): bio.read_dir_files(here[root] / rel) for root, rel in HOST_SPOOLS if root in here}
+    return _HostFiles(files, spools)
+
+
+def _carry_host_files(m: Manifest, kept: _HostFiles) -> bool:
+    here = dict(roots())
+    restored = {(i.root, i.path) for i in m.files}
+    ok = True
+    for (root, rel), data in sorted(kept.files.items()):
+        if (root, rel) in restored:
+            continue
+        try:
+            bio.write_atomic(here[root] / rel, data, 0o600)
+        except OSError as e:
+            ok = False
+            log.error("restore: could not put this Hub's %s back (%s)", rel, e)
+            if rel == BREAK_GLASS:
+                bio.break_glass_dropped(type(e).__name__)
+    for (root, rel), files in sorted(kept.spools.items()):
+        try:
+            bio.carry_dir_files(here[root] / rel, files)
+        except OSError as e:
+            ok = False
+            log.error("restore: could not put the audit spool %s/%s back (%s)", root, rel, e)
+    return ok
+
+
+def _revoke_sessions() -> None:
+    bio.remove_legacy_enterprise_sessions()
+    if "enterprise" not in _modules_here():
+        return
+    from ..enterprise.store import conninfo
+    if not bio.is_file(conninfo.database_xml_path()):
+        return
+    from ..enterprise import sessions
+    try:
+        sessions.clear_seals(all_seals=True)
+    except Exception as e:  # noqa: BLE001
+        log.error("restore: the enterprise session seals could not be cleared (%s)", e)
+    try:
+        sessions.revoke_all_sessions()
+    except Exception as e:  # noqa: BLE001
+        log.error("restore: the enterprise sessions could not be revoked (%s)", e)
+
+
+def _prompt_password(ask: Callable[[str], str]) -> str:
+    if ask is input:
+        try:
+            return bio.ask_hidden("Password of this backup: ")
+        except (EOFError, OSError, RuntimeError):
+            return ""
+    try:
+        return ask("Password of this backup: ")
+    except (EOFError, OSError, RuntimeError):
+        return ""
+
+
+def _open_encrypted_for_restore(
+    enc_path: Path,
+    dec_dir: Path,
+    *,
+    password: str | None = None,
+    password_file: Path | None = None,
+    yes: bool = False,
+    ask: Callable[[str], str] = input,
+    job_password: str | None = None,
+) -> tuple[Path, str]:
+    candidates: list[str] = []
+    if password is not None:
+        candidates.append(password)
+    if job_password:
+        candidates.append(job_password)
+    if password_file is not None:
+        try:
+            candidates.append(bio.read_named_file(Path(password_file)).decode("utf-8").rstrip("\r\n"))
+        except (OSError, UnicodeDecodeError):
+            raise backup_crypt.WrongPasswordOrDamaged() from None
+    stored = read_password()
+    if stored is not None and stored not in candidates:
+        candidates.append(stored)
+
+    dec_zip = dec_dir / "backup.zip"
+    for cand in candidates:
+        if not cand:
+            continue
+        try:
+            bio.decrypt_file(enc_path, dec_zip, cand)
+            return dec_zip, cand
+        except backup_crypt.WrongPasswordOrDamaged:
+            continue
+
+    if not yes and password is None and password_file is None:
+        entered = _prompt_password(ask)
+        if entered:
+            bio.decrypt_file(enc_path, dec_zip, entered)
+            return dec_zip, entered
+
+    raise backup_crypt.WrongPasswordOrDamaged()
+
+
+def _take_job_password(zip_path: Path) -> str | None:
+    folder = backups_dir()
+    if not JOB_UPLOAD.fullmatch(zip_path.name) or not bio.same_folder(zip_path.parent, folder):
+        return None
+    data = bio.take_note(folder, zip_path.name + ".password", 4 * MAX_PASSWORD_LEN + 16)
+    if data is None:
+        return None
+    try:
+        return data.decode("utf-8") or None
+    except UnicodeDecodeError:
+        return None
+
+
+def _prepare_and_verify_restore(
+    zip_path: Path,
+    dec_dir: Path,
+    *,
+    password: str | None,
+    password_file: Path | None,
+    yes: bool,
+    ask: Callable[[str], str],
+    job_password: str | None,
+    with_host_files: bool,
+    out,
+) -> tuple[Path, Manifest, str | None] | None:
+    try:
+        work_zip = _copy_in(zip_path, dec_dir / "restore.zip")
+    except OSError as e:
+        out(f"error: the backup cannot be read ({e.strerror or type(e).__name__}). Nothing was changed.")
+        return None
+    opened_with: str | None = None
+    if bio.is_encrypted(work_zip):
+        try:
+            work_zip, opened_with = _open_encrypted_for_restore(
+                work_zip, dec_dir, password=password, password_file=password_file,
+                yes=yes, ask=ask, job_password=job_password,
+            )
+        except backup_crypt.WrongPasswordOrDamaged as e:
+            out(f"Error: {e}")
+            return None
+    try:
+        m = verify(work_zip, with_host_files=with_host_files)
+    except BackupError as e:
+        out(f"error: {e}. Nothing was changed.")
+        return None
+    why = refusal(m) or bio.enterprise_restore_unfinished(
+        "enterprise" in _modules_here(), has_dump=m.enterprise_db is not None,
+    )
+    if not why and m.enterprise_db is not None and "enterprise" in _modules_here():
+        try:
+            with bio.open_zip(work_zip) as zf:
+                bio.extract_member(zf, "enterprise/spoolwarden.dump", dec_dir / "check.dump")
+            why = bio.enterprise_restore(dec_dir / "check.dump", check_only=True)
+        except Exception as e:  # noqa: BLE001
+            log.warning("restore: the Enterprise database could not be checked first (%s)", type(e).__name__)
+            why = f"this backup's Enterprise database could not be checked against this Hub first ({type(e).__name__})"
+    if why:
+        out(f"error: {why}. Nothing was changed.")
+        return None
+    try:
+        get_providers().backup_guard.pre_restore({
+            "kit": m.kit,
+            "host": m.host,
+            "created": m.created,
+            "modules": list(m.modules),
+            "with_host_files": with_host_files,
+            "has_enterprise_db": m.enterprise_db is not None,
+        })
+    except Exception as e:  # noqa: BLE001
+        out(f"error: {e}. Nothing was changed.")
+        return None
+    return work_zip, m, opened_with
+
+
+def _confirm_restore_prompt(
+    m: Manifest, opened_with: str | None, *, with_host_files: bool, yes: bool, ask: Callable[[str], str], out,
+) -> tuple[bool, bool, bool]:
+    s = m.summary()
+    titles = [modules.MODULES[n].title for n in m.modules if n in modules.MODULES]
+    out(
+        f"Backup of {m.host or 'a Hub'} made {m.created} by Spoolwarden {m.kit}:\n{s['files']} files"
+        + (" and the Spoolman database" if m.spoolman else "")
+        + f". Features: {', '.join(titles) or 'none'}."
+    )
+    other_host = bool(m.host) and m.host != host()
+    if _has_data():
+        out("This replaces the spools, settings, printers and pairings on this Hub.\nWhat is here now is saved as a backup first.")
+    if opened_with is not None and not password_set():
+        out("This backup's password will become this Hub's backup password if none is set.")
+    if m.left_out:
+        out(
+            f"Left out ({len(m.left_out)}): files a backup never brings back, such as a backup password or the "
+            "enterprise master key (sudo spoolwarden enterprise key-import moves that one)."
+        )
+    base_kept = _base_host_files_kept(m.modules) and not with_host_files
+    if base_kept:
+        out("The Hub restarts and keeps its own setup code, certificate and database connection.")
+    else:
+        out("The Hub restarts, and afterwards the setup code is the one from the backup.")
+    if not yes:
+        try:
+            said = ask("Type restore to go on: ")
+        except (EOFError, OSError, RuntimeError):
+            said = ""
+        if said.strip().lower() != "restore":
+            out("Nothing changed.")
+            return False, other_host, base_kept
+    return True, other_host, base_kept
+
+
+def _swap_in_archive(
+    work_zip: Path, m: Manifest, dec_dir: Path, here: dict[str, Path], folders: dict,
+    run: Callable[[list[str]], int], out,
+) -> tuple[list[tuple[Path, Path | None]], Path, Path | None, Path | None] | None:
+    swapped: list[tuple[Path, Path | None]] = []
+    db_target, db_old = spoolman_db(), None
+    ent_dump: Path | None = None
+    try:
+        with bio.open_zip(work_zip) as zf:
+            for name in sorted({i.root for i in m.items}):
+                target = here[name]
+                new = target.with_name(target.name + NEW)
+                bio.rmtree(new)
+                _extract(zf, [i for i in m.items if i.root == name], new, folders.get(name))
+                old = target.with_name(target.name + OLD)
+                bio.rmtree(old)
+                if bio.exists(target):
+                    bio.replace_folder(target, old)
+                    swapped.append((target, old))
+                else:
+                    swapped.append((target, None))
+                bio.replace_folder(new, target)
+            if m.spoolman and safe_fs.supported():
+                bio.make_dirs(db_target.parent)
+                db_old = _put_spoolman_db(zf, db_target, m.spoolman)
+            elif m.spoolman:
+                db_old = bio.plain_put_spoolman_db(zf, db_target, m.spoolman.mode & 0o664, new_suffix=NEW, old_suffix=OLD)
+            if m.enterprise_db is not None:
+                ent_dump = dec_dir / "spoolwarden.dump"
+                bio.extract_member(zf, "enterprise/spoolwarden.dump", ent_dump)
+                if m.enterprise_db_xml:
+                    bio.write_file(dec_dir / "spoolwarden.dump.manifest.xml", m.enterprise_db_xml, 0o600)
+    except bio.RESTORE_ERRORS as e:
+        for target, old in reversed(swapped):
+            bio.rmtree(target)
+            if old is not None:
+                bio.replace_folder(old, target)
+        if db_old is not None:
+            bio.replace(db_old, db_target)
+        why = f"{type(e).__name__}: {e.strerror if isinstance(e, OSError) else e}"
+        if _has_data() and run([WRAPPER, "modules", "apply", "--no-pair"]) == 0:
+            out(f"error: the restore stopped ({why}); what was here is back in place and running again.")
+        else:
+            out(
+                f"error: the restore stopped ({why}); what was here is back in place. Start Spoolwarden again with: "
+                "sudo spoolwarden features apply"
+            )
+        return None
+    return swapped, db_target, db_old, ent_dump
+
+
+def _finish_enterprise_and_services(
+    m: Manifest, ent_dump: Path | None, audit_before: dict | None,
+    rc: int, run: Callable[[list[str]], int], out,
+) -> bool:
+    if rc == 0 and ent_dump is not None and "enterprise" in _modules_here():
+        hub_stop_units: list[str] = []
+        hub_start_units: list[str] = []
+        if not _no_systemd():
+            from .. import apply
+            hub_stop_units = sorted({
+                f for n in m.modules if n in modules.MODULES and n != "spoolman"
+                for u in modules.MODULES[n].units for f in apply._unit_files(u) if "@" not in f
+            })
+            hub_start_units = sorted({
+                u for n in m.modules if n in modules.MODULES and n != "spoolman"
+                for u in modules.MODULES[n].units if "@" not in u
+            })
+            if hub_stop_units:
+                run(["systemctl", "stop", *hub_stop_units])
+        try:
+            bio.enterprise_restore(ent_dump)
+        except Exception as e:  # noqa: BLE001
+            out(f"error: Enterprise database restore failed ({type(e).__name__}: {e}). " + bio.enterprise_restore_next_step())
+            return False
+        _audit_restore(audit_before)
+        if not _no_systemd() and hub_start_units:
+            run(["systemctl", "start", *hub_start_units])
+    elif ent_dump is not None:
+        _audit_restore(audit_before)
+    if not _no_systemd():
+        from .. import apply
+        services = sorted({
+            f for n in m.modules if n in modules.MODULES for u in modules.MODULES[n].units
+            for f in apply._unit_files(u) if f.endswith(".service") and "@" not in f
+        })
+        if services:
+            run(["systemctl", "try-restart", *services])
+    return True
+
+
+def restore(
+    zip_path: Path,
+    *,
+    yes: bool = False,
+    ask: Callable[[str], str] = input,
+    run: Callable[[list[str]], int] | None = None,
+    out=print,
+    step: Callable[[str], None] | None = None,
+    password: str | None = None,
+    password_file: Path | None = None,
+    actor: str = "hub",
+    with_host_files: bool = False,
+) -> int:
+    """Bring this machine to the state in the backup. 0 when the data is back and the apply worked."""
+    if demo.is_on():
+        out(f"Error: {demo.NOT_IN_DEMO}")
+        return 1
+    run = run or default_run
+    step = step or (lambda _text: None)
+    zip_path = Path(zip_path)
+    step("Checking the backup")
+    job_password = _take_job_password(zip_path)
+    with bio.scratch_dir(_scratch_parent(), ".restore-dec-") as dec_dir:
+        prep = _prepare_and_verify_restore(
+            zip_path, dec_dir, password=password, password_file=password_file,
+            yes=yes, ask=ask, job_password=job_password, with_host_files=with_host_files, out=out,
+        )
+        if prep is None:
+            return 1
+        work_zip, m, opened_with = prep
+        ok, other_host, base_kept = _confirm_restore_prompt(
+            m, opened_with, with_host_files=with_host_files, yes=yes, ask=ask, out=out,
+        )
+        if not ok:
+            return output.CANCELLED
+        if _has_data():
+            step("Keeping what is here now as a backup")
+            try:
+                kept_pw = opened_with if "enterprise" in _modules_here() and not password_set() else None
+                kept = create(prefix=PRE_RESTORE, actor=actor, password=kept_pw)
+                out(f"What was here is kept in {kept}.")
+            except (OSError, bio.SqliteError, BackupError) as e:
+                out(f"error: could not keep a backup of what is here first ({type(e).__name__}). Nothing was changed.")
+                return 1
+        audit_before = _audit_state()
+        step("Stopping the services")
+        _stop_kit(run)
+        step("Putting the backup in place")
+        kept_password = _password_bytes()
+        kept_master_key = _master_key_bytes()
+        kept_key_mode = _key_mode_bytes()
+        kept_root_mfa = _root_mfa_bytes()
+        kept_enterprise_db = _enterprise_db_files()
+        try:
+            kept_host = _host_files_bytes(_base_host_files_kept(m.modules))
+        except OSError as e:
+            if _has_data() and run([WRAPPER, "modules", "apply", "--no-pair"]) == 0:
+                out(f"error: this Hub's own files could not be read ({type(e).__name__}); nothing was changed and the Hub is running again.")
+            else:
+                out(f"error: this Hub's own files could not be read ({type(e).__name__}); nothing was changed. Start Spoolwarden again with: sudo spoolwarden features apply")
+            return 1
+        last_event = _last_event_id()
+        here = dict(roots())
+        folders = {}
+        for name, target in here.items():
+            try:
+                folders[name] = bio.folder_owner_mode(target)
+            except OSError:
+                folders[name] = None
+        swapped_res = _swap_in_archive(work_zip, m, dec_dir, here, folders, run, out)
+        if swapped_res is None:
+            return 1
+        swapped, db_target, db_old, ent_dump = swapped_res
+        _carry_event_ids(last_event)
+        _carry_master_key(m, kept_master_key)
+        _carry_key_mode(kept_key_mode)
+        _carry_root_mfa(kept_root_mfa)
+        _carry_enterprise_db(kept_enterprise_db)
+        host_carried = _carry_host_files(m, kept_host)
+        _revoke_sessions()
+        if ent_dump is None:
+            _audit_restore(audit_before)
+        if kept_password is not None:
+            try:
+                _put_password_file(kept_password)
+            except OSError as e:
+                log.warning("restore: could not put the backup password back (%s)", e)
+        elif opened_with is not None and not password_set():
+            try:
+                write_password(opened_with)
+            except (OSError, ValueError) as e:
+                log.warning("restore: could not save backup password (%s)", e)
+        if other_host and base_kept:
+            out(f"The backup is from {m.host}, this machine is {host()}: pair the phones and Slicer Sync again (Devices on the Hub page). Tag Readers set up for this Hub must be set up again.")
+        elif other_host:
+            for n in ("cert.pem", "key.pem"):
+                bio.unlink(config.paths().etc / n)
+            out(f"The backup is from {m.host}, this machine is {host()}: the Hub gets a new certificate. Pair the phones and Slicer Sync again (Devices on the Hub page). Tag Readers set up for this Hub must be set up again.")
+        out("The data is back. Setting up the features it names (this installs their packages and may take a while)...")
+        step("Starting the services")
+        rc = run([WRAPPER, "modules", "apply", "--no-pair"])
+        for i in m.items:
+            try:
+                _own(here[i.root], i, folders.get(i.root))
+            except safe_fs.Refused as e:
+                log.warning("restore: %s", e)
+            except OSError:
+                pass
+        if not _finish_enterprise_and_services(m, ent_dump, audit_before, rc, run, out):
+            return 1
+        if rc != 0:
+            out("error: the data is back, but setting up the features failed. Finish with: sudo spoolwarden features apply" + "".join(f"\n  the earlier {t} is in {o}" for t, o in swapped if o is not None))
+            return 1
+        if not host_carried:
+            out("error: the data is back, but some of this Hub's own files or audit spools could not be put back" + "".join(f"\n  the earlier {t} is in {o}" for t, o in swapped if o is not None))
+            return 1
+        for _target, old in swapped:
+            if old is not None:
+                bio.rmtree(old)
+        if db_old is not None:
+            bio.unlink(db_old)
+        get_providers().backup_guard.post_restore({
+            "kit": m.kit,
+            "host": m.host,
+            "created": m.created,
+            "modules": list(m.modules),
+            "actor": actor,
+        })
+        _emit_event("hub.restored", actor, {"backup": zip_path.name, "made_at": m.created})
+        out("Restored. The Hub is back.")
+        step("Checking that everything answers")
+        run([WRAPPER, "status"])
+        return 0
+
+
+def uploaded() -> Path:
+    return config.paths().state / UPLOAD / "backup.zip"
+
+
+def pending() -> Path:
+    return backups_dir() / PENDING
+
+
+def _write_pending_password(password: str) -> None:
+    bio.write_file(backups_dir() / PENDING_PASSWORD, password.encode("utf-8"), 0o600)
+
+
+def take_pending_password() -> str | None:
+    data = bio.take_note(backups_dir(), PENDING_PASSWORD, 4 * MAX_PASSWORD_LEN + 16)
+    try:
+        return (data or b"").decode("utf-8") or None
+    except UnicodeDecodeError:
+        return None
+
+
+def _verify_pending_zip(path: Path) -> Manifest:
+    m = verify(path)
+    why = refusal(m)
+    if why:
+        raise Unfit(why)
+    return m
+
+
+def _refuse_pending(e: BackupError) -> None:
+    forget_pending()
+    _emit_event("backup.failed", "hub", {"reason": f"the uploaded backup was refused: {e}", "nightly": "false"})
+
+
+def _open_upload() -> int:
+    return bio.open_read(uploaded())
+
+
+def pin_upload() -> tuple[Manifest, str]:
+    if demo.is_on():
+        raise InDemo()
+    try:
+        fd = _open_upload()
+    except FileNotFoundError:
+        raise BackupError("no backup was uploaded on the Hub page") from None
+    except OSError as e:
+        raise BackupError(f"the uploaded backup cannot be opened safely ({type(e).__name__})") from None
+    dest = backups_dir()
+    bio.make_dirs(dest)
+    out = dest / PENDING
+    bio.unlink(dest / CONFIRMED)
+    bio.unlink(dest / PENDING_PASSWORD)
+    try:
+        sha = bio.pin_copy(fd, out)
+    except ValueError:
+        raise BackupError("the upload is not a plain file") from None
+    finally:
+        bio.close(fd)
+    if bio.is_encrypted(out):
+        pwd = read_password()
+        if pwd is None:
+            raise NeedsPassword(sha)
+        with bio.scratch_dir(dest, ".pin-dec-") as scratch:
+            dec = scratch / "backup.zip"
+            try:
+                bio.decrypt_file(out, dec, pwd)
+            except backup_crypt.WrongPasswordOrDamaged:
+                raise NeedsPassword(sha) from None
+            try:
+                m = _verify_pending_zip(dec)
+            except BackupError as e:
+                _refuse_pending(e)
+                raise
+        _write_pending_password(pwd)
+        return m, sha
+    try:
+        m = _verify_pending_zip(out)
+    except BackupError as e:
+        _refuse_pending(e)
+        raise
+    return m, sha
+
+
+def unlock_pending(password: str) -> tuple[Manifest, str]:
+    p = pending()
+    if not bio.is_file(p):
+        raise BackupError("upload the backup zip first")
+    if not bio.is_encrypted(p):
+        try:
+            m = _verify_pending_zip(p)
+        except BackupError as e:
+            _refuse_pending(e)
+            raise
+        return m, _sha256(p)
+    if not isinstance(password, str) or not password:
+        raise backup_crypt.WrongPasswordOrDamaged()
+    with bio.scratch_dir(backups_dir(), ".unlock-dec-") as scratch:
+        dec = scratch / "backup.zip"
+        bio.decrypt_file(p, dec, password)
+        try:
+            m = _verify_pending_zip(dec)
+        except BackupError as e:
+            _refuse_pending(e)
+            raise
+    _write_pending_password(password)
+    return m, _sha256(p)
+
+
+def confirm_pending(sha: str) -> None:
+    p = pending()
+    if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{64}", sha):
+        raise BackupError("upload and check the backup again (the page did not say which one it showed)")
+    if not bio.is_file(p):
+        raise BackupError("upload the backup zip first")
+    if not hmac.compare_digest(_sha256(p), sha):
+        raise BackupError("the uploaded backup is not the one that was checked; upload it again")
+    bio.write_file(backups_dir() / CONFIRMED, (sha + "\n").encode("ascii"), 0o600)
+
+
+def forget_pending() -> None:
+    for name in (PENDING, CONFIRMED, PENDING_PASSWORD):
+        bio.unlink(backups_dir() / name)
+
+
+def take_upload() -> Path:
+    p, c = pending(), backups_dir() / CONFIRMED
+    try:
+        want = bio.read_bytes(c, 256).decode("ascii", "replace").strip()
+    except OSError:
+        raise BackupError("no checked and confirmed backup is waiting; upload it on the Hub page again") from None
+    if not bio.is_file(p) or not hmac.compare_digest(_sha256(p), want):
+        forget_pending()
+        raise BackupError("the uploaded backup changed since it was confirmed; nothing was restored")
+    out = backups_dir() / f".restore-{int(time.time())}.zip"
+    bio.replace(p, out)
+    pw_src = backups_dir() / PENDING_PASSWORD
+    if bio.is_file(pw_src):
+        bio.replace(pw_src, out.with_name(out.name + ".password"))
+    bio.unlink(c)
+    return out

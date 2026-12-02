@@ -18,7 +18,8 @@ import enterprise_seal
 import pytest
 from starlette.testclient import TestClient
 
-from filament_kit import api, config, pairing, setup_helper
+from filament_kit import api, config, pairing, helper as setup_helper
+from filament_kit.helper import _auth_factors
 from filament_kit.enterprise import ldap_auth, policy, sessions, users
 from filament_kit.enterprise.auth import helper_client, signin
 from filament_kit.enterprise.auth.signin import factor_dispatch as signin_fd, lockout as signin_lockout
@@ -353,9 +354,9 @@ def test_rf040_the_generic_helper_path_does_the_providers_work_for_an_unknown_ac
 
     prov = SimpleNamespace(id="otherfactor", verifier="helper", phishing_resistant=False, verify=verify,
                            applicable=lambda *a: True)
-    monkeypatch.setattr(setup_helper, "_helper_provider", lambda provider_id: prov)
+    monkeypatch.setattr(_auth_factors, "_helper_provider", lambda provider_id: prov)
     with pytest.raises(setup_helper.Refused) as exc:
-        setup_helper._enterprise_factor_verify({"pending_ref": "ref-1", "provider": "otherfactor",
+        _auth_factors._enterprise_factor_verify({"pending_ref": "ref-1", "provider": "otherfactor",
                                                 "proof": {"assertion": "x"}, "username": "nobody-here"})
     assert exc.value.status == 401
     assert ran == [None]

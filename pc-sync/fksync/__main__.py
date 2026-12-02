@@ -20,7 +20,7 @@ import sys
 import time
 from pathlib import Path
 
-from fksync import __version__, client, statexml, store, studio, sync, timer  # absolute: PyInstaller runs this file as a script
+from fksync import __version__, client, statexml, store, studio, sync, sync_io, timer  # absolute: PyInstaller runs this file as a script
 
 BUSY_PAIR = "A sync run is in progress; try again in a minute. Nothing was changed."
 APP = "filament-kit-sync"
@@ -182,7 +182,7 @@ def _finish_pair(dirs: store.AppDirs, cfg: dict, token: str, appdata: Path | Non
              f"sudo spoolwarden unpair {owner}")
     if appdata is not None or layout is not None:   # information only: the pairing is done whatever this finds
         try:
-            folders, _why = studio.primary(appdata, cfg, sync.load_state(dirs).get("folder"), layout=layout)
+            folders, _why = studio.primary(appdata, cfg, sync_io.load_state(dirs).get("folder"), layout=layout)
             _out(f"Bambu Studio folder: {folders.user_filament}")
         except studio.NotFound as e:
             orca = _locate_orca(appdata, cfg, layout=layout)
@@ -285,7 +285,7 @@ def cmd_run(dirs: store.AppDirs, appdata: Path | None, quiet: bool,
                     return 1
                 folders, why = None, None
                 try:
-                    folders, why = studio.primary(appdata, cfg, sync.load_state(dirs).get("folder"), layout=layout)
+                    folders, why = studio.primary(appdata, cfg, sync_io.load_state(dirs).get("folder"), layout=layout)
                     others, on = _secondaries(appdata, cfg, folders, layout)
                     orca = _locate_orca(appdata, cfg, warn=lambda m: _warn(dirs, echo, m), layout=layout)
                 except studio.NotFound as bambu_err:
@@ -405,9 +405,9 @@ def _warn(dirs: store.AppDirs, echo, msg: str) -> None:
 def _remember_error(dirs: store.AppDirs, kind: str, detail: str) -> None:
     """For `status`: what the last run hit. The next run that gets to its end clears it (sync.Run.finish)."""
     with contextlib.suppress(OSError):      # a full disk: the reason is in the log, and it must not change the run's end
-        st = sync.load_state(dirs)
+        st = sync_io.load_state(dirs)
         st["last_error"] = {"class": kind, "detail": detail, "at": time.time()}
-        sync._save_state(dirs, st)
+        sync_io.save_state(dirs, st)
 
 
 def _fail(dirs: store.AppDirs, echo, msg: str, kind: str, cfg: dict | None = None, token: str | None = None,
@@ -474,7 +474,7 @@ def cmd_status(dirs: store.AppDirs, appdata: Path | None,
                  "pairing comes back")
     else:
         _out(f"Hub:             not paired; run '{APP} pair'")
-    st = sync.load_state(dirs)
+    st = sync_io.load_state(dirs)
     f = None
     bambu_err = None
     try:
@@ -506,7 +506,7 @@ def cmd_status(dirs: store.AppDirs, appdata: Path | None,
             _out("Also installs:   none (secondaries is off in the config; "
                  + "; ".join(f"{o.variant}, user {o.user_id}" for o in others) + " is not synced)")
         for sec in others if on else []:
-            rec = sync.load_state(store.AppDirs(dirs.base / "folders" / studio.folder_key(sec)))
+            rec = sync_io.load_state(store.AppDirs(dirs.base / "folders" / studio.folder_key(sec)))
             stamp = (rec.get("installed") or {}).get("stamp")
             err = f"; last try failed: {rec['error']}" if rec.get("error") else ""
             _out(f"Also installs:   {sec.variant}, user {sec.user_id}: "
@@ -558,7 +558,7 @@ def cmd_status(dirs: store.AppDirs, appdata: Path | None,
         _differ_line(f.variant, st.get("differing"))
         others, on = _secondaries(appdata, cfg, f, layout)
         for o in others if on else []:
-            rec = sync.load_state(store.AppDirs(dirs.base / "folders" / studio.folder_key(o)))
+            rec = sync_io.load_state(store.AppDirs(dirs.base / "folders" / studio.folder_key(o)))
             _differ_line(o.variant, rec.get("differing"), studio.folder_key(o))
     stale = st.get("stale") or []
     if stale:
@@ -576,7 +576,7 @@ def cmd_apply_updates(dirs: store.AppDirs, key: str, names: list[str] | None, dr
     dirs.ensure()
     try:
         with store.single_instance(dirs):
-            return sync.apply_folder_updates(dirs, key, names, dry_run=dry_run, running=studio.running,
+            return sync_io.apply_folder_updates(dirs, key, names, dry_run=dry_run, running=studio.running,
                                              now=time.time(), echo=_out)
     except store.AlreadyRunning:
         _out("A sync run is in progress; try again in a minute.")

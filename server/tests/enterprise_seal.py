@@ -16,7 +16,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Iterator
 
-from filament_kit import setup_helper
+from filament_kit import helper as setup_helper
 from filament_kit.enterprise import mfa, root_mfa, sessions, users
 from filament_kit.enterprise.auth import helper_client, password_hash
 from filament_kit.enterprise.store import get as get_store

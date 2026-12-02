@@ -25,7 +25,8 @@ from cryptography.x509.oid import NameOID
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
-from filament_kit import api, apply, config, event_sink, pairing, setup_helper, setup_page
+from filament_kit import api, apply, config, event_sink, pairing, helper as setup_helper, setup_page
+from filament_kit.helper import access as helper_access
 from filament_kit.enterprise import (
     acme_client,
     certs,
@@ -629,7 +630,7 @@ def test_round2_c2_setup_helper_accepts_enterprise_session():
     # F-002 / I15: only a root-minted AAL-2 session reaches root helper operations
     tok, _ = enterprise_seal.seal_local_browser_session("helper_admin", "helper-password-123")
 
-    assert setup_helper._access({"op": "enterprise_get", "enterprise_session": tok}) is None
+    assert helper_access._access({"op": "enterprise_get", "enterprise_session": tok}) is None
 
 
 def test_round2_c3_intake_rbac_and_set_toggles_escalation_blocked():
@@ -1198,19 +1199,19 @@ def test_round12_safe_redirect_uri_rejects_backslash_and_userinfo():
 
 
 def test_round12_intake_rbac_enforced_when_multiuser_on_rbac_off():
-    from filament_kit.web import intake_app
+    from filament_kit.web import intake
 
     _enable_enterprise_policy(multiuser_login=True, rbac=False)
     u_view = users.create_user("viewer_intake_r12", "viewer", password="correct-horse-battery-1")
     tok_view, _ = enterprise_seal.mint_test_session(u_view, kind="browser", auth_method="local")
 
-    assert intake_app.IntakeApp._rbac_denied({"role": "viewer"}, "POST", "/intake/api/add") is True
+    assert intake.IntakeApp._rbac_denied({"role": "viewer"}, "POST", "/intake/api/add") is True
 
     class _StubTools:
         def cfg(self):
             return config.load()
 
-    app = Starlette(routes=intake_app.IntakeApp(
+    app = Starlette(routes=intake.IntakeApp(
         _StubTools(),
         public_url=None,
         lan_cidrs=["127.0.0.0/8"],

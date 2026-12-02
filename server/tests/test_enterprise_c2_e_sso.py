@@ -23,7 +23,8 @@ import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
-from filament_kit import audit_read, config, event_sink, events, pairing, setup_helper, setup_page
+from filament_kit import audit_read, config, event_sink, events, pairing, helper as setup_helper, setup_page
+from filament_kit.helper import _auth_users, ops_certs, ops_enterprise_policy, ops_enterprise_secrets, ops_system
 from filament_kit.enterprise import (
     ldap_auth,
     oidc_auth,
@@ -88,9 +89,9 @@ def _stored_events() -> list[tuple[str, dict]]:
 def _helper_call(req: dict) -> dict:
     """The real setup-helper ops behind the page (the access check is the page's business here)."""
     ops = {
-        "enterprise_policy_set": setup_helper._enterprise_policy_set,
-        "enterprise_secret_set": setup_helper._enterprise_secret_set,
-        "enterprise_ldap_claim": setup_helper._enterprise_ldap_claim,
+        "enterprise_policy_set": ops_enterprise_policy._enterprise_policy_set,
+        "enterprise_secret_set": ops_enterprise_secrets._enterprise_secret_set,
+        "enterprise_ldap_claim": _auth_users._enterprise_ldap_claim,
     }
     fn = ops.get(req.get("op"))
     if fn is None:
@@ -350,7 +351,7 @@ def test_f070_real_ldap3_says_no_such_object_for_a_gone_dn(monkeypatch):
 _LDAP_ONLY = "enterprise/ldap_auth.py"
 _LDAP_SEARCHERS = {(_LDAP_ONLY, "_search"), (_LDAP_ONLY, "_entry_at_dn"), (_LDAP_ONLY, "lookup_only")}
 # other places where the word "search" is a string: each with its reason
-_P5_SEARCH_WORDS = {("setup_page.py", "_home_domains"): 'the "search" line of resolv.conf'}
+_P5_SEARCH_WORDS = {("setup_page/proxy.py", "_home_domains"): 'the "search" line of resolv.conf'}
 # places where `.search` is called on a compiled regex that a loop hands out (the receiver is no module-level name)
 _P5_REGEX_LOOPS = {("enterprise/store/migrate.py", "lint_migration_sql"):
                    "`pattern.search` over the migration lint's tables of compiled regexes"}
@@ -537,7 +538,7 @@ def test_f071_save_and_test_share_one_rule():
     src = (PKG / "setup_console" / "enterprise" / "routes_sso.py").read_text(encoding="utf-8")
     assert src.count("_ldap_retargeted(") == 3          # the definition, ldap_save, ldap_test
     assert "return ldap_auth.retargets(saved, changes)" in src
-    helper = (PKG / "setup_helper.py").read_text(encoding="utf-8")
+    helper = "".join(p.read_text(encoding="utf-8") for p in sorted((PKG / "helper").rglob("*.py")))
     assert "ldap_auth.retargets(" in helper              # the root helper keeps the same rule (DECISIONS E7)
 
 
@@ -562,7 +563,7 @@ def test_f071_root_helper_refuses_a_retarget_without_a_fresh_password(change, mo
     _helper_ldap_configured()
     before = policy.load_policy()["ldap"]
     with pytest.raises(setup_helper.Refused) as exc:
-        setup_helper._enterprise_policy_set({"op": "enterprise_policy_set", "ldap": dict(change)})
+        ops_enterprise_policy._enterprise_policy_set({"op": "enterprise_policy_set", "ldap": dict(change)})
     assert exc.value.status == 400 and "ldap_bind_password" in exc.value.message
     assert policy.load_policy()["ldap"] == before
     assert users.get_secret("ldap_bind_pw") == "stored-bind-secret"
@@ -572,15 +573,15 @@ def test_f071_root_helper_refuses_a_retarget_without_a_fresh_password(change, mo
 
 def test_f071_root_helper_takes_a_retarget_with_a_fresh_password_and_other_edits():
     _helper_ldap_configured()
-    setup_helper._enterprise_policy_set({"op": "enterprise_policy_set", "ldap": {"base_dn": "ou=p,dc=example,dc=test"}})
-    setup_helper._enterprise_policy_set({"op": "enterprise_policy_set",
+    ops_enterprise_policy._enterprise_policy_set({"op": "enterprise_policy_set", "ldap": {"base_dn": "ou=p,dc=example,dc=test"}})
+    ops_enterprise_policy._enterprise_policy_set({"op": "enterprise_policy_set",
                                          "ldap": {"url": "ldaps://dir.example.test"}})        # unchanged target
-    setup_helper._enterprise_policy_set({"op": "enterprise_policy_set", "ldap": {"url": "ldaps://dir2.example.test"},
+    ops_enterprise_policy._enterprise_policy_set({"op": "enterprise_policy_set", "ldap": {"url": "ldaps://dir2.example.test"},
                                          "ldap_bind_password": "typed-now"})
     assert policy.load_policy()["ldap"]["url"] == "ldaps://dir2.example.test"
     assert users.get_secret("ldap_bind_pw") == "typed-now"
     users.delete_secret("ldap_bind_pw")                 # nothing stored: nothing to send elsewhere
-    setup_helper._enterprise_policy_set({"op": "enterprise_policy_set", "ldap": {"url": "ldaps://dir3.example.test"}})
+    ops_enterprise_policy._enterprise_policy_set({"op": "enterprise_policy_set", "ldap": {"url": "ldaps://dir3.example.test"}})
     assert policy.load_policy()["ldap"]["url"] == "ldaps://dir3.example.test"
 
 
@@ -1333,8 +1334,8 @@ def test_r2_f071_a7_a_ca_bundle_change_drops_the_stored_bind_password(monkeypatc
     """Refuter A7: the trusted CA swapped while the bind password stayed stored (a CA change counts as a
     re-target); the stored password is not sent under the new trust."""
     _helper_ldap_configured()
-    monkeypatch.setattr(setup_helper, "_restart_kit", lambda: None)
-    out = setup_helper._cert_ca_bundle({"op": "cert_ca_bundle", "bundle": _ca_pem()})
+    monkeypatch.setattr(ops_certs, "_restart_kit", lambda: None)
+    out = ops_certs._cert_ca_bundle({"op": "cert_ca_bundle", "bundle": _ca_pem()})
     assert out.get("ldap_bind_password_cleared") is True
     assert not users.get_secret("ldap_bind_pw")
     assert ("enterprise.policy_changed", {"setting": "ldap", "state": "bind_password_cleared",
@@ -1343,11 +1344,11 @@ def test_r2_f071_a7_a_ca_bundle_change_drops_the_stored_bind_password(monkeypatc
 
 def test_r2_f071_a7_a_fresh_password_with_the_ca_change_is_kept(monkeypatch):
     _helper_ldap_configured()
-    monkeypatch.setattr(setup_helper, "_restart_kit", lambda: None)
+    monkeypatch.setattr(ops_certs, "_restart_kit", lambda: None)
     pem = _ca_pem()
-    setup_helper._cert_ca_bundle({"op": "cert_ca_bundle", "bundle": pem, "ldap_bind_password": "typed-now"})
+    ops_certs._cert_ca_bundle({"op": "cert_ca_bundle", "bundle": pem, "ldap_bind_password": "typed-now"})
     assert users.get_secret("ldap_bind_pw") == "typed-now"
-    setup_helper._cert_ca_bundle({"op": "cert_ca_bundle", "bundle": pem})       # the same bundle: no change
+    ops_certs._cert_ca_bundle({"op": "cert_ca_bundle", "bundle": pem})       # the same bundle: no change
     assert users.get_secret("ldap_bind_pw") == "typed-now"
 
 
@@ -1397,7 +1398,7 @@ def test_r2_f120_a6_claim_from_the_page_and_the_command_line(monkeypatch):
     # the root helper re-keys the accounts by id; the page names them by username, as the command line does
     assert r.status_code == 200 and r.json()["claimed"] == ["kim"], r.text
     assert users.get_user(a["id"])["external_id"] == f"ldap:dc2.example.test|{KIM_DN}"
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     assert cli._main(["enterprise", "ldap-claim", "ldaps://old3.example.test:636", "--yes"]) == 0
     assert users.get_user(b["id"])["external_id"] == "ldap:dc2.example.test|uid=lee,dc=example,dc=test"
 
@@ -1439,10 +1440,10 @@ def test_r3_b1_the_generic_secret_op_never_writes_the_ca_bundle():
     _helper_ldap_configured()
     for name in ("ca_bundle", "saml_sp_key", "saml_sp_cert", "acme_account_key"):
         with pytest.raises(setup_helper.Refused) as exc:
-            setup_helper._enterprise_secret_set({"op": "enterprise_secret_set", "name": name, "value": _ca_pem()})
+            ops_enterprise_secrets._enterprise_secret_set({"op": "enterprise_secret_set", "name": name, "value": _ca_pem()})
         assert exc.value.status == 400 and "unknown enterprise secret" in exc.value.message
     assert not users.get_secret("ca_bundle") and users.get_secret("ldap_bind_pw") == "stored-bind-secret"
-    setup_helper._enterprise_secret_set({"op": "enterprise_secret_set", "name": "scim_token", "value": "t-123"})
+    ops_enterprise_secrets._enterprise_secret_set({"op": "enterprise_secret_set", "name": "scim_token", "value": "t-123"})
     # the other names still go through; the SCIM token is kept only as a hash of its SHA-256: the kit sends
     # sha256(token) and the database stores sha256 of that, so a stored value cannot be presented (storage design 3.3)
     assert users.get_secret("scim_token") == hashlib.sha256(hashlib.sha256(b"t-123").digest()).hexdigest()
@@ -1462,7 +1463,7 @@ def test_r3_b2_directory_disabled_accounts_are_disabled_once_confirmed(monkeypat
     _fake_dir(monkeypatch, entries)
     scheduler._sync_ldap_users(policy.load_policy())
     assert [users.get_user(u["id"])["active"] for u, _ in made] == [True, True, True, True]
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     assert cli._main(["enterprise", "ldap-sync", "--confirm", "--yes"]) == 0
     assert [users.get_user(u["id"])["active"] for u, _ in made] == [False, False, True, True]
     assert sessions.validate_session(made[0][1]) is None
@@ -1475,7 +1476,7 @@ def test_r3_b2_a_stopped_pass_is_applied_by_the_confirm_command(monkeypatch, emi
     _fake_dir(monkeypatch, [])                        # every entry gone: more than the guard allows
     res = scheduler.ldap_sync_pass(policy.load_policy())
     assert res["stopped"] and res["gone"] == 4 and all(users.get_user(u["id"])["active"] for u in made)
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     assert cli._main(["enterprise", "ldap-sync", "--confirm", "--yes"]) == 0
     assert not any(users.get_user(u["id"])["active"] for u in made)
     assert ("enterprise.sso_changed", {"provider": "ldap", "action": "sync_confirmed:4/4"}) in emitted

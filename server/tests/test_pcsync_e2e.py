@@ -30,7 +30,7 @@ from test_builds import FakeSm, SUNLU
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "pc-sync"))
 
-from fksync import __main__ as fkmain, client as fkclient, installer, store, studio, sync  # noqa: E402
+from fksync import __main__ as fkmain, client as fkclient, installer, store, studio, sync, sync_io  # noqa: E402
 
 _spec = importlib.util.spec_from_file_location("pcsync_studio_fixture", REPO / "pc-sync" / "tests" / "studio_fixture.py")
 studio_fixture = importlib.util.module_from_spec(_spec)
@@ -308,7 +308,7 @@ def test_full_cycle(tmp_path, server, monkeypatch):
     assert store.load_config(other.dirs)["device"] != me
     (other.base / "mine.json").write_text("{}", encoding="utf-8")
     assert other.run() == "other_pc"
-    assert sync.load_state(other.dirs).get("uploaded") is None
+    assert sync_io.load_state(other.dirs).get("uploaded") is None
     after = pc.client.state()
     assert (after["owner"], after["live_hash"], after["system_hash"]) == \
         (me, before["live_hash"], before["system_hash"])
@@ -467,13 +467,13 @@ def test_interrupted_install_is_resumed(tmp_path, server, monkeypatch):
         _crash_after(m, 2)                       # the first preset's .json + .info, then the disk is full
         with pytest.raises(OSError):
             pc.run()
-    assert statexml.exists(sync.marker_path(pc.dirs))
+    assert statexml.exists(sync_io.marker_path(pc.dirs))
     first, *rest = sorted(p["name"] for p in manifest(b2["stamp"])["presets"])
     assert pc.preset(first)["filament_density"] == ["1.31"]
     assert all(pc.preset(n)["filament_density"] != ["1.31"] for n in rest)
 
     assert pc.run() == "installed"               # resumed: the same build, no live-hash gate
-    assert not statexml.exists(sync.marker_path(pc.dirs))
+    assert not statexml.exists(sync_io.marker_path(pc.dirs))
     assert pc.client.state()["installed"]["stamp"] == b2["stamp"]
     for n in [first, *rest]:
         assert pc.preset(n)["filament_density"] == ["1.31"], n
@@ -502,11 +502,11 @@ def test_interrupted_install_values_are_not_inapp_edits(tmp_path, server, monkey
     pc.write(edited, cfg)
     _density(sm, 1.35)                            # and Spoolman changed again meanwhile
     assert pc.run() == "rebuild_requested"
-    assert not statexml.exists(sync.marker_path(pc.dirs))
+    assert not statexml.exists(sync_io.marker_path(pc.dirs))
     b3 = build(sm)
     accept_all()
     out = pc.run()
-    assert out == "installed", (out, sync.load_state(pc.dirs).get("last"))
+    assert out == "installed", (out, sync_io.load_state(pc.dirs).get("last"))
     assert pc.client.state()["installed"]["stamp"] == b3["stamp"]
     assert pc.preset(edited)["filament_flow_ratio"] == flow                # the real in-app edit is kept
     edits = manifest(b3["stamp"]).get("edits", [])
@@ -537,7 +537,7 @@ def test_failed_reupload_after_a_reported_install_is_sent_next_run(tmp_path, ser
     r = builds.run_build(sm)
     assert r["waiting"] is True and r["error"] == builds.WAIT_LIVE
     assert pc.run() in ("uploaded", "up_to_date")
-    assert sync.load_state(pc.dirs).get("live_owed") is None
+    assert sync_io.load_state(pc.dirs).get("live_owed") is None
     b3 = build(sm)
     m3 = manifest(b3["stamp"])
     assert m3["edits"] == [] and m3["inapp"] == {}, m3["edits"]
@@ -556,7 +556,7 @@ def test_unparsable_system_preset_is_a_problem_not_a_refusal(tmp_path, server, m
     pc = Pc(tmp_path / "pc1", port, BBL)
     assert pc.pair(monkeypatch, pairing.issue("pc").code) == 0
     assert pc.run() == "uploaded"
-    assert "rejected" not in sync.load_state(pc.dirs)
+    assert "rejected" not in sync_io.load_state(pc.dirs)
     st = pc.client.state()
     assert st["system_hash"] == builds.tree_hash(pc.folders.system_filament) and st["live_hash"] is not None
     assert pc.run() == "no_build"
@@ -672,7 +672,7 @@ def test_stable_after_beta_is_a_first_sync_and_beta_stays_current(tmp_path, serv
     assert {p.name: p.read_bytes() for p in (stable.user_filament / "base").iterdir() if p.name in before} == before
     names = {p["name"] for p in m["presets"]}
     assert {u["name"] for u in builds.updates_view()["updates"]} == names & set(old_gen)
-    rec = sync.load_state(store.AppDirs(pc.dirs.base / "folders" / studio.folder_key(beta)))
+    rec = sync_io.load_state(store.AppDirs(pc.dirs.base / "folders" / studio.folder_key(beta)))
     assert rec["installed"]["stamp"] == b2               # Beta got the new build too, as a secondary
     # the owner accepts the updates: written into stable, with the line's own id, and owed to Beta as well
     accept_all()

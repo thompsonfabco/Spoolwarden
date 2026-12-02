@@ -15,22 +15,27 @@ import urllib.request
 
 MOONRAKER = "http://localhost:7125"
 DEFAULTS = (("PLA", 220), ("PETG", 235), ("PCTG", 235), ("TPU", 235), ("ABS", 250), ("ASA", 250))
+MIN_EXTRUDER_TEMP = 150
+MAX_EXTRUDER_TEMP = 400
+HTTP_TIMEOUT_S = 5
+CONFIG_TIMEOUT_S = 3
+GCODE_TIMEOUT_S = 30
 
 
-def get_json(url, timeout=5):
+def get_json(url, timeout=HTTP_TIMEOUT_S):
     with urllib.request.urlopen(url, timeout=timeout) as resp:
         return json.load(resp)
 
 
 def spoolman_url():
-    cfg = get_json(MOONRAKER + "/server/config", 3)["result"]["config"]
+    cfg = get_json(MOONRAKER + "/server/config", CONFIG_TIMEOUT_S)["result"]["config"]
     return cfg["spoolman"]["server"].rstrip("/")
 
 
 def post_gcode(script):
     req = urllib.request.Request(MOONRAKER + "/printer/gcode/script", data=json.dumps({"script": script}).encode(),
                                  headers={"Content-Type": "application/json"}, method="POST")
-    urllib.request.urlopen(req, timeout=30).read()
+    urllib.request.urlopen(req, timeout=GCODE_TIMEOUT_S).read()
 
 
 def temp_for(filament):
@@ -46,7 +51,7 @@ def temp_for(filament):
         if nums:
             return (min(nums) + max(nums)) // 2
     t = filament.get("settings_extruder_temp")
-    if isinstance(t, int) and 150 <= t <= 400:
+    if isinstance(t, int) and MIN_EXTRUDER_TEMP <= t <= MAX_EXTRUDER_TEMP:
         return t
     m = (filament.get("material") or "").upper()
     for prefix, temp in DEFAULTS:

@@ -4,6 +4,25 @@
 # any local Enterprise PostgreSQL cluster (`spoolwarden`) and backups (/var/backups/filament-kit) unless --purge.
 set -euo pipefail
 
+# ---- Configuration ----
+FK_OPT=/opt/filament-kit
+FK_VENV="$FK_OPT/venv"
+SYSTEMD_DIR=${SYSTEMD_DIR:-/etc/systemd/system}
+AVAHI_SERVICE=/etc/avahi/services/filament-kit.service
+TMPFILES_DIR=${TMPFILES_DIR:-/etc/tmpfiles.d}
+CREDSTORE_DIR=${CREDSTORE_DIR:-/etc/credstore.encrypted}
+RUN_DB_DIR=${RUN_DB_DIR:-/run/spoolwarden-db}
+PG_ETC=${PG_ETC:-/etc/postgresql}
+PG_COMMON_DIR=${PG_COMMON_DIR:-/etc/postgresql-common}
+SPOOLMAN_OPT=${SPOOLMAN_OPT:-/opt/spoolman}
+SPOOLMAN_UNIT=${SPOOLMAN_UNIT:-$SYSTEMD_DIR/spoolman.service}
+DPKG_LOCK_TIMEOUT=300
+
+UDEV_RULE_FILES=(
+    /etc/udev/rules.d/99-zz-filament-kit-station.rules
+    /etc/udev/rules.d/99-filament-kit-station.rules
+)
+
 PURGE=0
 case "${1:-}" in
     "") ;;
@@ -23,8 +42,6 @@ fi
 # BEGIN foreign-spoolman check
 # A Spoolman the kit did not install is someone's, wherever its program is: its program, unit, data and user all stay. The
 # kit's own has the marker (from its first release), or, if an install stopped between the swap and the marker, the kit's unit.
-SPOOLMAN_OPT=${SPOOLMAN_OPT:-/opt/spoolman}
-SPOOLMAN_UNIT=${SPOOLMAN_UNIT:-/etc/systemd/system/spoolman.service}
 KIT_SPOOLMAN=1
 if [ ! -f "$SPOOLMAN_OPT/.fk-installed" ] && { [ -d "$SPOOLMAN_OPT" ] || [ -f "$SPOOLMAN_UNIT" ]; } \
         && ! grep -qs '^Description=Spoolman filament inventory' "$SPOOLMAN_UNIT"; then
@@ -34,9 +51,9 @@ fi
 
 # Every unit of every module, from the installed program; the list below if it is already gone.
 UNITS=""
-if [ -x /opt/filament-kit/venv/bin/filament-kit ]; then
+if [ -x "$FK_VENV/bin/filament-kit" ]; then
     # one per line; `for u in $UNITS` splits on newlines too
-    UNITS=$(/opt/filament-kit/venv/bin/filament-kit modules units 2>/dev/null) || UNITS=""
+    UNITS=$("$FK_VENV/bin/filament-kit" modules units 2>/dev/null) || UNITS=""
 fi
 if [ -z "$UNITS" ]; then
     UNITS="filament-kit-setup.socket filament-kit-setup@.service filament-kit-setup-job@.service filament-kit-setup-apply.service filament-kit-web.service filament-kit-station.service filament-kit-station-pair.path filament-kit-station-pair.service filament-kit-build.path filament-kit-build.service filament-kit-library.timer filament-kit-library.service filament-kit-backup.timer filament-kit-backup.service filament-kit-update.timer filament-kit-update.service filament-kit-egress.timer filament-kit-egress.service filament-kit-db-maint.timer filament-kit-db-maint.service filament-kit-ldap-sync.timer filament-kit-ldap-sync.service filament-kit.service spoolman.service"
@@ -46,21 +63,14 @@ for u in $UNITS; do
         continue
     fi
     systemctl disable --now "$u" 2>/dev/null || true
-    rm -f "/etc/systemd/system/$u"
+    rm -f "$SYSTEMD_DIR/$u"
 done
 rm -rf /etc/systemd/system/filament-kit-station.service.d
 
 # BEGIN enterprise-db check
 # Default uninstall stops and disables the local `spoolwarden` PostgreSQL cluster while keeping its data and config.
 # Remote databases are never touched; we capture the DBA drop script before /opt/filament-kit is removed.
-FK_ETC_DIR=${FK_ETC:-/etc/filament-kit}
-PG_ETC=${PG_ETC:-/etc/postgresql}
-PG_COMMON_DIR=${PG_COMMON_DIR:-/etc/postgresql-common}
-TMPFILES_DIR=${TMPFILES_DIR:-/etc/tmpfiles.d}
-SYSTEMD_DIR=${SYSTEMD_DIR:-/etc/systemd/system}
-CREDSTORE_DIR=${CREDSTORE_DIR:-/etc/credstore.encrypted}
-RUN_DB_DIR=${RUN_DB_DIR:-/run/spoolwarden-db}
-DB_XML="$FK_ETC_DIR/enterprise/database.xml"
+DB_XML="${FK_ETC:-/etc/filament-kit}/enterprise/database.xml"
 REMOTE_DBA_DROP=""
 if [ -f "$DB_XML" ] && grep -qs 'mode="remote"' "$DB_XML"; then
     PY_BIN=""
@@ -102,7 +112,7 @@ PYEOF
     fi
 fi
 PG_MAJORS=""
-for d in "$PG_ETC"/*/spoolwarden; do
+for d in "${PG_ETC:-/etc/postgresql}"/*/spoolwarden; do
     [ -d "$d" ] || continue
     ver=$(basename "$(dirname "$d")")
     case "$ver" in *[!0-9]*|"") continue ;; esac
@@ -117,8 +127,8 @@ systemctl daemon-reload
 # The station's udev rule. Its other system changes (brltty removed, ModemManager off, sleep masked,
 # audio levels) are left as they are.
 # (99-filament-kit-station.rules is its name before it was renamed to sort after the ops station's rule.)
-if [ -f /etc/udev/rules.d/99-zz-filament-kit-station.rules ] || [ -f /etc/udev/rules.d/99-filament-kit-station.rules ]; then
-    rm -f /etc/udev/rules.d/99-zz-filament-kit-station.rules /etc/udev/rules.d/99-filament-kit-station.rules
+if [ -f "${UDEV_RULE_FILES[0]}" ] || [ -f "${UDEV_RULE_FILES[1]}" ]; then
+    rm -f "${UDEV_RULE_FILES[@]}"
     udevadm control --reload 2>/dev/null || true
 fi
 # The station user owns no data; its unit is gone, so it goes on every uninstall.
@@ -126,7 +136,7 @@ if id -u filament-kit-station >/dev/null 2>&1; then
     userdel filament-kit-station || true
 fi
 
-rm -f /etc/avahi/services/filament-kit.service
+rm -f "$AVAHI_SERVICE"
 systemctl reload avahi-daemon 2>/dev/null || true
 rm -f /usr/local/bin/spoolwarden /usr/local/bin/filament-kit
 # remote: the kit's own nginx and certbot files, as `modules disable remote` removes them: its routes (only files
@@ -155,14 +165,14 @@ for f in /etc/nginx/mcp.d/*.conf; do
     [ -f "$f" ] || continue
     OTHER_ROUTES="$OTHER_ROUTES $(basename "$f" .conf)"
 done
-REMOTE_FILES="/etc/letsencrypt/renewal-hooks/deploy/filament-kit /etc/systemd/system/nginx.service.d/filament-kit-pair.conf"
+REMOTE_FILES=(/etc/letsencrypt/renewal-hooks/deploy/filament-kit /etc/systemd/system/nginx.service.d/filament-kit-pair.conf)
 if [ -z "$OTHER_ROUTES" ]; then
-    REMOTE_FILES="/etc/nginx/conf.d/filament-kit-router.conf $REMOTE_FILES"
+    REMOTE_FILES=(/etc/nginx/conf.d/filament-kit-router.conf "${REMOTE_FILES[@]}")
 elif [ -f /etc/nginx/conf.d/filament-kit-router.conf ]; then
     echo "Remote: kept the kit's router conf /etc/nginx/conf.d/filament-kit-router.conf: it serves the other"
     echo "routes in /etc/nginx/mcp.d (${OTHER_ROUTES# }). Remove it by hand once nothing needs them."
 fi
-for f in $REMOTE_FILES; do
+for f in "${REMOTE_FILES[@]}"; do
     [ -e "$f" ] && rm -f "$f" && REMOTE_GONE=1
 done
 if [ "$REMOTE_GONE" -eq 1 ]; then
@@ -213,7 +223,7 @@ if [ "$PURGE" -eq 1 ]; then
     # packages recorded in that marker as installed by Spoolwarden (design §15.3).
     KIT_PG_PKGS=""
     for v in $PG_MAJORS; do
-        MARKER="$PG_ETC/$v/spoolwarden/.fk-installed"
+        MARKER="${PG_ETC:-/etc/postgresql}/$v/spoolwarden/.fk-installed"
         if [ -f "$MARKER" ]; then
             PKGS_LINE=$(sed -n 's/^installed_packages=//p' "$MARKER" | head -n 1)
             for p in $PKGS_LINE; do
@@ -225,25 +235,25 @@ if [ "$PURGE" -eq 1 ]; then
             if command -v pg_dropcluster >/dev/null 2>&1; then
                 pg_dropcluster --stop "$v" spoolwarden || true
             fi
-            rm -f "$PG_COMMON_DIR/createcluster.d/50-spoolwarden.conf"
+            rm -f "${PG_COMMON_DIR:-/etc/postgresql-common}/createcluster.d/50-spoolwarden.conf"
         else
             echo "Left PostgreSQL cluster $v/spoolwarden: not installed by Spoolwarden (no .fk-installed marker)."
         fi
     done
     if [ -n "$KIT_PG_PKGS" ] && command -v apt-get >/dev/null 2>&1; then
         # shellcheck disable=SC2086
-        DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 remove -y -q $KIT_PG_PKGS </dev/null || true
+        DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout="${DPKG_LOCK_TIMEOUT:-300}" remove -y -q $KIT_PG_PKGS </dev/null || true
     fi
-    rm -f "$TMPFILES_DIR/spoolwarden-db.conf"
-    rm -rf "$RUN_DB_DIR"
+    rm -f "${TMPFILES_DIR:-/etc/tmpfiles.d}/spoolwarden-db.conf"
+    rm -rf "${RUN_DB_DIR:-/run/spoolwarden-db}"
     if getent group spoolwarden-db >/dev/null 2>&1; then
         groupdel spoolwarden-db || true
     fi
-    for d in "$SYSTEMD_DIR"/filament-kit*.service.d "$SYSTEMD_DIR"/postgresql@*-spoolwarden.service.d; do
+    for d in "${SYSTEMD_DIR:-/etc/systemd/system}"/filament-kit*.service.d "${SYSTEMD_DIR:-/etc/systemd/system}"/postgresql@*-spoolwarden.service.d; do
         [ -e "$d" ] || continue
         rm -rf "$d"
     done
-    rm -f "$CREDSTORE_DIR/spoolwarden-enterprise-master-key"
+    rm -f "${CREDSTORE_DIR:-/etc/credstore.encrypted}/spoolwarden-enterprise-master-key"
     systemctl daemon-reload 2>/dev/null || true
     # END enterprise-db purge
 
@@ -252,7 +262,7 @@ if [ "$PURGE" -eq 1 ]; then
     if [ "$KIT_SPOOLMAN" -eq 1 ]; then
         rm -rf /var/lib/spoolman
     fi
-    rm -f /etc/tmpfiles.d/filament-kit-setup.conf
+    rm -f "$TMPFILES_DIR/filament-kit-setup.conf"
     # the certbot timer pin (remote.acme_window) is a setting of the kit's
     if [ -f /etc/systemd/system/certbot.timer.d/acme-window.conf ]; then
         rm -f /etc/systemd/system/certbot.timer.d/acme-window.conf

@@ -19,7 +19,8 @@ import pytest
 from starlette.testclient import TestClient
 from test_enterprise_pg_backup_restore import _conninfo, _dump_as_backup, _release, _seed_local_user, _seed_policy
 
-from filament_kit import api, config, event_sink, pairing, setup_code, setup_helper
+from filament_kit import api, config, event_sink, pairing, setup_code, helper as setup_helper
+from filament_kit.helper import _auth_scim, ops_enterprise_policy
 from filament_kit.enterprise import policy, rbac, scheduler, scim, sessions, users
 from filament_kit.enterprise.auth import helper_client
 from filament_kit.enterprise.store import get as get_store
@@ -254,13 +255,13 @@ def test_the_helper_admins_local_only_check_counts_the_built_in_administrator_on
     with get_store("helper").read.helper() as tx:
         recs = users_repo.list_users(tx)
     with pytest.raises(policy.PolicyError) as helper_err:
-        setup_helper._validate_admins_local_only_policy(new_pol, recs)
+        ops_enterprise_policy._validate_admins_local_only_policy(new_pol, recs)
     with pytest.raises(policy.PolicyError) as policy_err:
         policy.validate_policy_change(new_pol, users.list_users())
     assert str(helper_err.value) == str(policy_err.value)
     users.create_user("boss", "administrator", password=ADMIN_PW)
     with get_store("helper").read.helper() as tx:
-        setup_helper._validate_admins_local_only_policy(new_pol, users_repo.list_users(tx))
+        ops_enterprise_policy._validate_admins_local_only_policy(new_pol, users_repo.list_users(tx))
 
 
 # ---------------------------------------------------------------- connector approval at admin_min_aal
@@ -287,9 +288,9 @@ def test_the_hub_holds_the_approval_session_to_admin_min_aal(env):
     _admin_min_aal(2)
     tok1, _ = enterprise_seal.mint_test_session(pairer, aal=1)
     tok2, _ = enterprise_seal.mint_test_session(pairer, aal=2, amr=("pwd", "otp"))
-    check = setup_helper._enterprise_approver_check
+    check = _auth_scim._enterprise_approver_check
     assert check({"user_id": pairer["id"], "recheck": True, "approved_at": 1.0,          # a grant's later re-check
-                  "approval": setup_helper._approval_stamp(pairer["id"], 1.0)}) == {"approver": True}
+                  "approval": _auth_scim._approval_stamp(pairer["id"], 1.0)}) == {"approver": True}
     assert check({"user_id": pairer["id"], "token": tok1}) == {"approver": False}
     assert check({"user_id": pairer["id"], "token": tok2}) == {"approver": True}
 
@@ -315,7 +316,7 @@ def test_the_kit_route_passes_the_approval_session_to_the_helper(env, spoolman_u
     assert ask(token=tok1) is False
     assert ask(token=tok2) is True
     at = time.time()
-    assert ask(recheck=True, approved_at=at, approval=setup_helper._approval_stamp(pairer["id"], at)) is True
+    assert ask(recheck=True, approved_at=at, approval=_auth_scim._approval_stamp(pairer["id"], at)) is True
     assert ask() is False                                                     # no approval session: no approval
     assert ask(aal=2, auth_method="local") is False                           # an assurance level is never taken
 
@@ -585,7 +586,8 @@ def kit(tmp_path, monkeypatch, pg_store):
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
     for var in ("CREDENTIALS_DIRECTORY", "SPOOLWARDEN_SECRETS_KEY", "SPOOLWARDEN_KEY_MODE"):
         monkeypatch.delenv(var, raising=False)
-    monkeypatch.setattr(backup, "host", lambda: "kitbox")
+    for mod in (backup, backup.archive, backup.policy, backup.restore_flow):
+        monkeypatch.setattr(mod, "host", lambda: "kitbox")
     enterprise_seal.fast_scrypt(monkeypatch)
     cfg = config.load()
     cfg["modules"] = {"spoolman": True, "server": True, "enterprise": True}

@@ -13,7 +13,10 @@ from starlette.testclient import TestClient
 from test_setup_page import BASE, CODE, H, HOSTNAME, Helper, client, env, make, post  # noqa: F401  (env is a fixture)
 
 from filament_kit import api, cli, config, intake_history, local_reader, modules, output, pairing, reader_corrections
-from filament_kit import setup_helper, share_queue
+import os
+from filament_kit.cli import cmd_intake, intake_corrections
+from filament_kit import helper as setup_helper, share_queue
+from filament_kit.helper import _jobs as helper_jobs
 from filament_kit.spoolman import Spoolman
 
 JPEG = b"\xff\xd8\xff\xe0" + b"x" * 100
@@ -32,7 +35,7 @@ def hub(env, fake_reader, monkeypatch):  # noqa: F811
     lrf.feedback_health(data)
     helper = Helper()
     started = []
-    monkeypatch.setattr(setup_helper, "_start_job", lambda name, why="", checked=False: started.append(name))
+    monkeypatch.setattr(helper_jobs, "_start_job", lambda name, why="", checked=False: started.append(name))
     app = make(env, helper)
     return client(app), data, started
 
@@ -216,7 +219,7 @@ def test_the_job_is_on_the_closed_list_with_its_command_and_busy_text():
 def test_the_job_command_sends_through_the_reader_with_steps_and_a_result(hub, capsys):
     _, data, _ = hub
     add(data, "r1"), add(data, "r2")
-    assert cli.cmd_local_intake_corrections_send() == 0
+    assert intake_corrections.cmd_local_intake_corrections_send() == 0
     out = capsys.readouterr().out
     assert "==> step 1 of 2 " in out and "==> step 2 of 2 Sending 2 corrections." in out
     assert "Sent 2 corrections. Thank you." in out
@@ -227,7 +230,7 @@ def test_the_job_command_keeps_the_corrections_when_the_upload_fails(hub, capsys
     _, data, _ = hub
     add(data, "r1")
     data["submit"] = (502, "feedback_upload_failed")
-    assert cli.cmd_local_intake_corrections_send() == output.FAILED
+    assert intake_corrections.cmd_local_intake_corrections_send() == output.FAILED
     err = capsys.readouterr().err
     assert "still waiting" in err and err.startswith("Error: ")
     assert len(data["queue"]) == 1
@@ -235,18 +238,18 @@ def test_the_job_command_keeps_the_corrections_when_the_upload_fails(hub, capsys
 
 def test_the_job_command_with_nothing_waiting_or_no_reader(hub, capsys):
     _, data, _ = hub
-    assert cli.cmd_local_intake_corrections_send() == output.FAILED
+    assert intake_corrections.cmd_local_intake_corrections_send() == output.FAILED
     assert "No corrections are waiting." in capsys.readouterr().err
     cfg = config.load()
     cfg["modules"]["local_intake"] = False
     config.save(cfg)
-    assert cli.cmd_local_intake_corrections_send() == output.FAILED
+    assert intake_corrections.cmd_local_intake_corrections_send() == output.FAILED
     assert "not on" in capsys.readouterr().err
 
 
 def test_the_command_is_wired_in_the_parser(hub, monkeypatch):
     seen = []
-    monkeypatch.setattr(cli, "cmd_local_intake_corrections_send", lambda: seen.append(1) or 0)
+    monkeypatch.setattr(cmd_intake, "cmd_local_intake_corrections_send", lambda: seen.append(1) or 0)
     assert cli.main(["label-reader", "corrections", "send"]) == 0 and seen == [1]
 
 
@@ -326,7 +329,7 @@ def test_the_apps_api_says_when_the_reader_is_off(phone):
 
 def _web(public_url=None):
     from starlette.applications import Starlette
-    from filament_kit.web.intake_app import IntakeApp
+    from filament_kit.web.intake import IntakeApp
 
     class Tools:
         sm = None
@@ -436,7 +439,7 @@ def test_cli_corrections_need_root_exit_3_with_the_sudo_fix(hub, capsys, monkeyp
     _, data, _ = hub
     add(data, "r1")
     monkeypatch.delenv("FK_NO_SYSTEMD", raising=False)
-    monkeypatch.setattr(cli.os, "geteuid", lambda: 1000, raising=False)
+    monkeypatch.setattr(os, "geteuid", lambda: 1000, raising=False)
     for args in (["remove", "fb-1"], ["send"]):
         assert cli.main(["label-reader", "corrections", *args]) == output.NEEDS_SUDO == 3
         err = capsys.readouterr().err
@@ -536,7 +539,7 @@ def test_cli_retry_that_fails_again_exits_1(hub, capsys, monkeypatch):
 
 def test_cli_retry_needs_root(hub, capsys, monkeypatch):
     monkeypatch.delenv("FK_NO_SYSTEMD", raising=False)
-    monkeypatch.setattr(cli.os, "geteuid", lambda: 1000, raising=False)
+    monkeypatch.setattr(os, "geteuid", lambda: 1000, raising=False)
     assert cli.main(["label-reader", "corrections", "retry", "abc"]) == output.NEEDS_SUDO
     assert "sudo spoolwarden label-reader corrections retry abc" in capsys.readouterr().err
 

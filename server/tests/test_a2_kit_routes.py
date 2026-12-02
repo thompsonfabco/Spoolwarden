@@ -187,7 +187,8 @@ def test_auto_location_spoolman_url_and_getting_started_counts(sm, monkeypatch):
     sid = _seed_spool(sm, location="", comment="")
     firstrun.set_hidden(False)
     from filament_kit import backup
-    monkeypatch.setattr(backup, "listing", lambda *a, **k: (_ for _ in ()).throw(AssertionError("must not list backups")))
+    for mod in (backup, backup.archive):
+        monkeypatch.setattr(mod, "listing", lambda *a, **k: (_ for _ in ()).throw(AssertionError("must not list backups")))
 
     app = create_app(sm=sm)
     c = TestClient(app, raise_server_exceptions=False)

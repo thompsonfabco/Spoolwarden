@@ -23,7 +23,15 @@ from test_enterprise_r12_helper_ops import (  # noqa: F401  (enterprise_env is a
     enterprise_env,
 )
 
-from filament_kit import audit_read, backup, config, events, setup_helper
+from filament_kit import audit_read, backup, config, events, helper as setup_helper
+from filament_kit.helper import (
+    _access_floors,
+    _auth_users,
+    access as helper_access,
+    ops_backup,
+    ops_enterprise_secrets,
+    tx as helper_tx,
+)
 from filament_kit.enterprise import mfa, policy, rbac, scheduler, sessions, users
 from filament_kit.enterprise.store.errors import PermissionDenied
 
@@ -71,13 +79,13 @@ def test_rg002_admin_min_aal_3_is_applied_to_ops_that_name_no_account(enterprise
 
 
 def test_rg002_reads_and_everyday_ops_keep_no_floor():
-    assert setup_helper._needs_admin_function_floor("enterprise_user_op", {"action": "list"}) is False
-    assert setup_helper._needs_admin_function_floor("enterprise_get", {}) is False
-    assert setup_helper._needs_admin_function_floor("journal", {}) is False
-    assert setup_helper._needs_admin_function_floor("job", {"name": "library_update"}) is False
-    assert setup_helper._needs_admin_function_floor("enterprise_role_op", {"action": "create"}) is True
-    assert setup_helper._needs_admin_function_floor("setting", {}) is True
-    assert setup_helper._needs_admin_function_floor("job", {"name": "backup"}) is True
+    assert _access_floors._needs_admin_function_floor("enterprise_user_op", {"action": "list"}) is False
+    assert _access_floors._needs_admin_function_floor("enterprise_get", {}) is False
+    assert _access_floors._needs_admin_function_floor("journal", {}) is False
+    assert _access_floors._needs_admin_function_floor("job", {"name": "library_update"}) is False
+    assert _access_floors._needs_admin_function_floor("enterprise_role_op", {"action": "create"}) is True
+    assert _access_floors._needs_admin_function_floor("setting", {}) is True
+    assert _access_floors._needs_admin_function_floor("job", {"name": "backup"}) is True
 
 
 # ---------------------------------------------------------------- RG-028: the pairing jobs in the window
@@ -86,7 +94,7 @@ def test_rg002_reads_and_everyday_ops_keep_no_floor():
 @pytest.mark.parametrize("name", ["station_pair", "local_intake_install"])
 def test_rg028_the_pairing_jobs_are_in_the_recent_proof_window(name):
     """Before: `_FRESH_PROOF_JOBS` held only update and rollback; both pairing jobs ran on a seal of any age."""
-    assert setup_helper._needs_fresh_proof("job", {"name": name}) is True
+    assert _access_floors._needs_fresh_proof("job", {"name": name}) is True
 
 
 def test_rg028_a_stale_seal_cannot_pair_a_station(enterprise_env, pg_role_conn):
@@ -130,14 +138,14 @@ def test_rg029_the_last_admin_check_reads_the_target_in_the_writing_transaction(
     boss = users.create_user("boss", "administrator", password=ADMIN_PW)
     tgt = users.create_user("tess", "viewer", password=OPS_PW)
     _toggles(local_accounts=True)
-    real = setup_helper._resolve_enterprise_user_pg
+    real = _auth_users._resolve_enterprise_user_pg
 
     def stale_then_promote(req, tx=None):
         rec = real(req, tx=tx)                      # read as a viewer
         users.update_user(tgt["id"], role="administrator")
         users.update_user(boss["id"], role="viewer")
         return rec
-    monkeypatch.setattr(setup_helper, "_resolve_enterprise_user_pg", stale_then_promote)
+    monkeypatch.setattr(_auth_users, "_resolve_enterprise_user_pg", stale_then_promote)
     r = _call("enterprise_user_op", code=CODE, action="update", user_id=tgt["id"], active=False)
     assert r.get("ok") is False and r["status"] == 400 and "last active built-in administrator" in r["error"], r
     assert users.get_user(tgt["id"])["active"] is True
@@ -147,14 +155,14 @@ def test_rg029_a_delete_reads_the_target_in_the_writing_transaction(enterprise_e
     boss = users.create_user("boss", "administrator", password=ADMIN_PW)
     tgt = users.create_user("tess", "viewer", password=OPS_PW)
     _toggles(local_accounts=True)
-    real = setup_helper._resolve_enterprise_user_pg
+    real = _auth_users._resolve_enterprise_user_pg
 
     def stale_then_promote(req, tx=None):
         rec = real(req, tx=tx)
         users.update_user(tgt["id"], role="administrator")
         users.update_user(boss["id"], role="viewer")
         return rec
-    monkeypatch.setattr(setup_helper, "_resolve_enterprise_user_pg", stale_then_promote)
+    monkeypatch.setattr(_auth_users, "_resolve_enterprise_user_pg", stale_then_promote)
     r = _call("enterprise_user_op", code=CODE, action="delete", user_id=tgt["id"])
     assert r.get("ok") is False and r["status"] == 400, r
     assert users.get_user(tgt["id"]) is not None
@@ -239,7 +247,7 @@ def test_rg032_an_unreadable_settings_file_counts_as_enterprise_on(enterprise_en
     def unreadable():
         raise ValueError("config.xml: not well-formed")
     monkeypatch.setattr(config, "load", unreadable)
-    assert setup_helper._enterprise_enabled() is True
+    assert helper_tx._enterprise_enabled() is True
     r = _call("enterprise_user_op", code=CODE, action="list")
     assert r.get("ok") is False and r["status"] == 401 and "users" not in r, r
 
@@ -354,13 +362,13 @@ def test_rg031_a_delegated_key_is_capped_at_the_delegated_maximum(enterprise_env
     ev = [e for e in _events("enterprise.service_account_changed") if e["data"].get("target") == "k1"]
     assert ev and ev[-1]["data"].get("delegated") == "1", ev
     # the site's cap at the global maximum turns the control off
-    real = setup_helper._pg_load_policy
+    real = ops_enterprise_secrets._pg_load_policy
 
     def with_cap(tx=None):
         pol = real(tx)
         pol["service_accounts"] = {"delegated_max_days": 3650}
         return pol
-    monkeypatch.setattr(setup_helper, "_pg_load_policy", with_cap)
+    monkeypatch.setattr(ops_enterprise_secrets, "_pg_load_policy", with_cap)
     r = _call("enterprise_service_account_op", tok, action="create", name="k2", role="viewer", expires_in_days=3650)
     assert r.get("ok") is True and abs(_days(r["service_account"]) - 3650) < 0.01, r
 
@@ -498,14 +506,14 @@ def test_rg006_the_pin_names_every_file_the_restore_writes_under_etc():
              backup.Item("etc/filament-kit", "enterprise/saml_sp_cert.pem", "file", 0o640, "root", "root"),
              backup.Item("var/lib/filament-kit", "state.xml", "file", 0o640, "root", "root")]
     m = backup.Manifest(kit="0", api="1", host="", created="", source="", modules=[], units={}, items=items)
-    got = setup_helper._pin_summary(m, "a" * 64)
+    got = ops_backup._pin_summary(m, "a" * 64)
     assert got["etc_files"] == ["config.xml", "enterprise/saml_sp_cert.pem"], got
 
 
 def test_rg006_host_files_are_the_builtin_administrators_with_proof():
     req = {"name": "restore", "with_host_files": True}
-    assert setup_helper._enterprise_requires_admin("job", req) is True
-    assert setup_helper._needs_fresh_proof("job", req) is True
+    assert helper_access._enterprise_requires_admin("job", req) is True
+    assert _access_floors._needs_fresh_proof("job", req) is True
     assert setup_helper.JOBS["restore_host_files"][-1] == "--with-host-files"
     assert setup_helper.JOBS["restore"] == ("restore", "--uploaded", "--yes")
 

@@ -196,7 +196,7 @@ class _ScimHelper:
     def ask(self, action: str, **fields) -> dict:
         import json
         from ...enterprise.auth import helper_client
-        from ...setup_helper import MAX_REQUEST
+        from ...helper import MAX_REQUEST
         req = {"op": "enterprise_scim_op", "auth": self.auth, "action": action, **fields}
         if self.client:
             req["client"] = self.client     # the address the helper records with the change it makes

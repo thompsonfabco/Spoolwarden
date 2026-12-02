@@ -16,7 +16,7 @@ from test_enterprise_a1_alarm_state import (  # noqa: F401  (enterprise_env is a
     enterprise_env,
 )
 
-from filament_kit import setup_helper, status
+from filament_kit import helper as setup_helper, status
 from filament_kit.enterprise import scheduler, siem, users
 from filament_kit.enterprise.auth import helper_client
 

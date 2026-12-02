@@ -511,8 +511,9 @@ def kit_env(tmp_path, monkeypatch):
     monkeypatch.setenv("FK_BACKUPS", str(tmp_path / "backups"))
     monkeypatch.setenv("FK_SPOOLMAN_DB", str(tmp_path / "spoolman" / "spoolman.db"))
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
-    monkeypatch.setattr(backup, "host", lambda: "hub1")
-    monkeypatch.setattr(backup, "_emit_event", lambda *a, **k: None)
+    for mod in (backup, backup.archive, backup.policy, backup.restore_flow):
+        monkeypatch.setattr(mod, "host", lambda: "hub1")
+        monkeypatch.setattr(mod, "_emit_event", lambda *a, **k: None)
 
     (tmp_path / "spoolman").mkdir()
     db = sqlite3.connect(tmp_path / "spoolman" / "spoolman.db")
@@ -636,7 +637,8 @@ def test_f100_cli_restore_uses_pinned_copy_not_mutated_source(kit_env, tmp_path,
         good.write_bytes(bad.read_bytes())
         return m
 
-    monkeypatch.setattr(backup, "verify", swap_after_verify)
+    for mod in (backup, backup.restore_flow):
+        monkeypatch.setattr(mod, "verify", swap_after_verify)
     assert backup.restore(good, yes=True, run=lambda _cmd: 0) == 0
     assert "d1" in (kit_env / "state" / "devices.json").read_text(encoding="utf-8")
 

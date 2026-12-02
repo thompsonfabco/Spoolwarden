@@ -286,7 +286,7 @@ def test_audit_verify_command_checks_the_chain_start_and_anchors(pg_store, pg_ro
     res = admin_ops.audit_verify(helper_store=pg_store["helper"])
     assert res.ok and res.count == 5 and (res.first_id, res.last_id) == (1, 5) and res.anchors == 0
 
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     monkeypatch.setattr(helper_client, "root_process", lambda: True)
     good = tmp_path / "anchors.jsonl"
     good.write_text(json.dumps({"kind": "siem.anchor", "data": {"head_id": "4", "head_hash": h[4][1]}}) + "\n",
@@ -379,7 +379,7 @@ def test_a_start_hash_the_database_names_is_no_merge_base(pg_store, pg_role_conn
                             "file_head_hash": h[5][1]})
 
     assert not admin_ops.audit_verify(anchors=anchors, helper_store=pg_store["helper"]).ok
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     monkeypatch.setattr(helper_client, "root_process", lambda: True)
     path = tmp_path / "anchors.json"
     path.write_text(json.dumps(anchors), encoding="utf-8")
@@ -516,7 +516,7 @@ def test_an_imported_file_record_cannot_wipe_the_trail(pg_store, pg_role_conn, m
     else:
         res = admin_ops.audit_verify(helper_store=pg_store["helper"])
         assert not res.start_proven
-        monkeypatch.setattr(cli, "_is_root", lambda: True)
+        monkeypatch.setattr(cli.context, "_is_root", lambda: True)
         monkeypatch.setattr(helper_client, "root_process", lambda: True)
         capsys.readouterr()
         cli.main(["enterprise", "audit", "verify"])
@@ -550,6 +550,6 @@ def test_a_planted_future_anchor_time_removes_nothing(pg_store, pg_role_conn, mo
     path.write_text("".join(json.dumps(ev) + "\n" for ev in forwarded), encoding="utf-8")
 
     assert not admin_ops.audit_verify(anchors=admin_ops.read_anchors_file(path), helper_store=pg_store["helper"]).ok
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     monkeypatch.setattr(helper_client, "root_process", lambda: True)
     assert cli.main(["enterprise", "audit", "verify", "--anchors", str(path)]) == 1

@@ -465,7 +465,7 @@ def test_users_create_and_roles_upsert_reject_privilege_escalation(enterprise_en
 
 
 def test_api_rbac_denied_fail_closed(enterprise_env):
-    from filament_kit import api
+    from filament_kit.api import middleware as api
 
     pol = policy.load_policy()
     pol["toggles"]["rbac"] = True
@@ -487,7 +487,8 @@ def test_api_rbac_denied_fail_closed(enterprise_env):
 
 
 def test_api_legacy_device_tokens_disabled(enterprise_env, monkeypatch):
-    from filament_kit import api, config, modules
+    from filament_kit import config, modules
+    from filament_kit.api import middleware as api
 
     monkeypatch.setattr(config, "load", lambda: {})
     monkeypatch.setattr(modules, "enabled", lambda _cfg: {"enterprise"})
