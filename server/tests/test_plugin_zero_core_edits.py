@@ -14,7 +14,7 @@ import pytest
 from starlette.responses import JSONResponse
 from starlette.testclient import TestClient
 
-from filament_kit import api, cli, config, helper as setup_helper, modules, setup_code
+from filament_kit import api, cli, config, helper as setup_helper, modules, pairing, setup_code
 from filament_kit.api.middleware import _json
 from filament_kit.api.router import mount_routes
 from filament_kit.core import (
@@ -571,3 +571,67 @@ def test_colliding_or_failing_external_entry_point_does_not_wipe_builtin_hub_tab
     assert len(tabs) > 0
     assert "enterprise" in {t["plugin"] for t in tabs}
     assert all(t["tab_id"] != "evil-enterprise-tab" for t in tabs)
+
+
+def test_opt_in_plugin_api_routes_gated_when_disabled(isolated_hub_env: Path, monkeypatch):
+    """Trusted opt_in=True plugin api_routes return 409 module_off when disabled, 200 when enabled."""
+
+    async def ping_handler(_request):
+        return JSONResponse({"ok": True})
+
+    plugin = HubPlugin(
+        meta=ModuleMeta(
+            name="disabled_optin",
+            title="Disabled Opt-In",
+            description="Synthetic opt-in plugin for gating test",
+            opt_in=True,
+        ),
+        api_routes=(
+            RouteSpec(
+                method="GET",
+                path="/api/disabled-optin/ping",
+                handler=ping_handler,
+                auth_policy="public",
+            ),
+            RouteSpec(
+                method="POST",
+                path="/api/disabled-optin/action",
+                handler=ping_handler,
+                auth_policy="paired",
+            ),
+        ),
+        trusted=True,
+    )
+    _install_synthetic_builtin_plugin(monkeypatch, "disabled_optin", plugin)
+    pairing.make_cert("fkhost", [], config.paths().etc)
+    auth_headers = {"Authorization": f"Bearer {pairing.redeem_code(pairing.issue().code)}"}
+
+    # Excluded from enabled_modules -> 409 module_off (with paired auth)
+    app_off = api.create_app(
+        Spoolman("http://127.0.0.1:9"),
+        printers=object(),
+        camera_hub=object(),
+        mapper=object(),
+        enabled_modules=frozenset(modules.MODES["server"]),
+        setup={"hosts": lambda: {HOSTNAME}},
+    )
+    client_off = TestClient(app_off, base_url=BASE, client=HOME)
+    for method, path in (("GET", "/api/disabled-optin/ping"), ("POST", "/api/disabled-optin/action")):
+        r_off = client_off.request(method, path, headers=auth_headers)
+        assert r_off.status_code == 409
+        body = r_off.json()
+        assert body["error"] == "module_off"
+        assert body["module"] == "disabled_optin"
+
+    # Included in enabled_modules -> 200
+    app_on = api.create_app(
+        Spoolman("http://127.0.0.1:9"),
+        printers=object(),
+        camera_hub=object(),
+        mapper=object(),
+        enabled_modules=frozenset((*modules.MODES["server"], "disabled_optin")),
+        setup={"hosts": lambda: {HOSTNAME}},
+    )
+    client_on = TestClient(app_on, base_url=BASE, client=HOME)
+    assert client_on.get("/api/disabled-optin/ping").status_code == 200
+    assert client_on.post("/api/disabled-optin/action", headers=auth_headers).status_code == 200

@@ -65,8 +65,8 @@ __all__ = [
 log = logging.getLogger(__name__)
 
 
-def _plugin_api_routes(existing_routes: list[Route]) -> list[Route]:
-    """Mount non-colliding ``api_routes`` from trusted built-in plugins."""
+def _plugin_api_routes(existing_routes: list[Route], on: frozenset[str]) -> list[Route]:
+    """Mount non-colliding ``api_routes`` from trusted built-in plugins, gated by module."""
     existing: set[tuple[str, str]] = set()
     for r in existing_routes:
         path = getattr(r, "path", None)
@@ -80,17 +80,20 @@ def _plugin_api_routes(existing_routes: list[Route]) -> list[Route]:
     except Exception:  # noqa: BLE001
         log.warning("api: plugin discovery failed", exc_info=True)
         return []
-    specs: list[RouteSpec] = []
+    routes: list[Route] = []
     for plugin in discovered.values():
         if not plugin.trusted:
             continue
+        fresh: list[RouteSpec] = []
         for spec in plugin.api_routes:
             key = (spec.method.upper(), spec.path)
             if key in existing:
                 continue
             existing.add(key)
-            specs.append(spec)
-    return mount_routes(specs) if specs else []
+            fresh.append(spec)
+        if fresh:
+            routes.extend(_gated(mount_routes(fresh), plugin.meta.name, on))
+    return routes
 
 
 def create_app(
@@ -143,7 +146,7 @@ def create_app(
             **(ctx.setup or {}),
         ),
     ]
-    routes.extend(_plugin_api_routes(routes))
+    routes.extend(_plugin_api_routes(routes, on))
     app = Starlette(
         routes=routes,
         exception_handlers={HTTPException: routes_core.http_error},
