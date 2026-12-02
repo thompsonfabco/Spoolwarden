@@ -425,7 +425,7 @@ def test_port_move_navigates_on_disconnect_only_after_the_job_has_started():
     node = _node()
     if not node:
         _missing("the port navigation check needs Node 22 or later")
-    source = (STATIC / "setup_settings.js").read_text(encoding="utf-8")
+    source = (STATIC / "setup_settings_system.js").read_text(encoding="utf-8")
     wait = source[source.index("function waitNewPort("):source.index("function openPortDialog(")]
     script = wait + """
 const prior = { name: "port_change", running: false, exit: 0, next: 20, text: "earlier move" };

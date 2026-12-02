@@ -1,7 +1,6 @@
 // The sign-in page's Show / Hide passphrase button. The page is rendered by the Hub with no other
 // script; without this file the field stays a plain password field and the button stays hidden.
-"use strict";
-(() => {
+function initSignin() {
   const btn = document.querySelector(".field__action"), input = btn && document.getElementById(btn.getAttribute("aria-controls"));
   if (!btn || !input) return;
   const set = (shown) => {
@@ -27,4 +26,6 @@
       if (e.persisted) { submit.disabled = false; submit.removeAttribute("aria-busy"); }
     });
   }
-})();
+}
+
+initSignin();

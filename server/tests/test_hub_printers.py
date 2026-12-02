@@ -232,6 +232,9 @@ out.lockedAttrs = [...list().querySelectorAll("[data-id], [data-sort], [href], [
   ["data-id", "data-sort", "href", "id", "aria-controls", "aria-labelledby", "name"].map((a) => e.getAttribute(a)).filter(Boolean).join(" ")).join(" | ");
 out.lockedExpanded = rowOf("Workshop X1").querySelector(".coll__expand").getAttribute("aria-expanded");
 // a test result read back while Locked has no address in it
+const { hubText } = await import("/setup/setup_core.js");
+const { klipperOf, lockedNow, scrub } = await import("/setup/setup_printers_actions.js");
+__TEST_RESULT__
 const bambu = { family: "bambu", ip: "192.0.2.40", serial: "00M00A000000001", name: "Workshop X1" };
 const klip = { family: "klipper", host: "voron.example.com", port: 7125, serial: "k1", name: "Garage Voron" };
 out.results = [
@@ -250,7 +253,10 @@ return out;
 
 def test_lock_now_hides_addresses_and_serials_and_unlock_shows_them(printers_hub, tmp_path):
     url, _ = printers_hub
-    page = _drive(url, tmp_path, LOCK_SCRIPT)
+    actions = (STATIC / "setup_printers_actions.js").read_text(encoding="utf-8")
+    i = actions.index("function testResult(p, r) {")
+    test_result_js = actions[i:actions.index("\nconst lastTest =", i)]
+    page = _drive(url, tmp_path, LOCK_SCRIPT.replace("__TEST_RESULT__", test_result_js))
     assert page["startLocked"] == "locked" and page["lockedAtStart"] == [], page
     assert len(page["unlocked"]) >= 5 and page["unlockedHidden"] is False, page
     assert page["hrefUnlocked"].startswith("#printers/"), page
@@ -810,7 +816,6 @@ return { links, addBtn, csv };
 def test_ev4b_mounts_printer_live_above_facts_and_stops_polling_and_camera_on_collapse_and_redraw(printers_hub, tmp_path):
     """phase 2 mounts window.printerLive(p) above facts(p, box), drops slotsBox/detailSlots, and stops polling and
     camera sessions cleanly on detail collapse, re-open and leaving the section, and keeps the live view across a lock redraw."""
-    live_js = (STATIC / "setup_printer_live.js").read_text(encoding="utf-8")
     url, _ = printers_hub
     script = PRE + UNLOCK + """
 const realFetch = window.fetch.bind(window);
@@ -838,8 +843,8 @@ window.fetch = async (u, init) => {
   return realFetch(u, init);
 };
 Object.defineProperty(HTMLImageElement.prototype, "src", { configurable: true, get() { return this.getAttribute("data-src") || ""; }, set(v) { this.setAttribute("data-src", v); } });
-if (typeof window.printerLive !== "function") {
-""" + live_js + """
+if (typeof globalThis.printerLive !== "function") {
+  await import("/setup/setup_printer_live.js");
 }
 const origLive = window.printerLive;
 const created = [], stopped = [];

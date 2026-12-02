@@ -1420,7 +1420,7 @@ def test_r2_f086_a4_a_hundred_addresses_never_push_out_a_neighbour():
 def test_r3_the_setup_page_offers_the_claim_and_says_when_the_bind_password_went():
     """The LDAP claim on the Hub setup page (Enterprise tab, LDAP section, behind a confirmation dialog), and the CA
     save's message when the stored bind password was removed (X-e-06)."""
-    js = (PKG / "setup_static" / "setup_enterprise.js").read_text(encoding="utf-8")
+    js = (PKG / "setup_static" / "setup_enterprise_sso.js").read_text(encoding="utf-8")
     assert 'asking(ldapBox, "enterprise/ldap/claim"' in js and "ldapSave, ldapTest, ldapClaim" in js
     assert "ldap_bind_password_cleared" in js and "ent_cert_ca_saved_ldap_pw_cleared" in js
     cat = json.loads((PKG.parents[1] / "strings" / "en.json").read_text(encoding="utf-8"))
@@ -1501,7 +1501,7 @@ def test_r3_b2_the_page_applies_a_stopped_pass_for_an_administrator(monkeypatch)
                                                             json={"confirm": True})
     assert r.status_code == 200 and r.json()["removed"] == 4, r.text
     assert not any(users.get_user(u["id"])["active"] for u in made)
-    js = (PKG / "setup_static" / "setup_enterprise.js").read_text(encoding="utf-8")
+    js = (PKG / "setup_static" / "setup_enterprise_sso.js").read_text(encoding="utf-8")
     assert 'asking(ldapBox, "enterprise/ldap/sync"' in js and "ldapClaim, ldapConfirm" in js
 
 

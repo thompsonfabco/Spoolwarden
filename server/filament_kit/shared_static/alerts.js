@@ -1,13 +1,22 @@
 // Spoolwarden shared alerts: the alert banner host, the
-// Alerts list, the events poller and the browser-notification helper. Loaded after components.js (window.SW) and, with
-// alerts.css, by every interface that shows alerts. It adds window.SW_ALERTS. It reads GET api/events with
-// SW.api; nothing here writes to the Hub. Texts: the `alert_*` keys of the string catalogue.
-(() => {
-"use strict";
-const SW = window.SW, doc = document;
-const { h, t, banner, btn, icon, toast, ask, openModal } = SW;
+// Alerts list, the events poller and the browser-notification helper.
+// With alerts.css, loaded by every interface that shows alerts.
+// Exports alert helpers and sets globalThis.SW_ALERTS. It reads GET api/events with
+// api(); nothing here writes to the Hub. Texts: the `alert_*` keys of the string catalogue.
+import {
+  ALERTS_DEFAULT_LIMIT,
+  ALERTS_PAINT_INTERVAL_MS,
+  ALERTS_POLL_INTERVAL_MS,
+  ALERTS_ROLE_CLEAR_MS,
+  ALERTS_SKEW_MS,
+  DAY_MS,
+  WEEK_MS,
+} from "./constants.js";
+import { api, ask, banner, btn, h, icon, openModal, t, toast } from "./components.js";
+
+const doc = document;
 const E = (tag, cls, ...kids) => h(tag, { class: cls }, ...kids);
-const DAY = 86400000, WEEK = 7 * DAY, KEEP = "spoolwarden.dismissed.alert.", FLAG = "spoolwarden.alerts.notifications";
+const KEEP = "spoolwarden.dismissed.alert.", FLAG = "spoolwarden.alerts.notifications";
 
 // ----- CONTRACT NAMES TO CHECK AGAINST EA3 -----
 // Names this file GUESSES because the design left them open; when EA3 lands, check each against the real event `data`.
@@ -72,7 +81,7 @@ function words(e) {
   }
 }
 const have = (vars) => Object.values(vars).every((v) => v != null);
-function describe(e) {
+export function describe(e) {
   const w = words(e);
   let title = e.title || "", text = e.text || "";
   if (w && have(w[0][1])) {
@@ -95,10 +104,9 @@ function actionOf(e) {
 const HUB_HREF = { printer: "#printers", "storage-use": "#overview/storage-use", storage: "#overview/storage-use", "running-low": "#overview/running-low", devices: "#devices" };
 
 // ----- state -----
-const state = { cursor: null, events: new Map(), conditions: [], raised: new Set(), first: true, painted: false };
-const opts = { host: null, interval: 10000, href: (a) => HUB_HREF[a.place] || null, open: null, limit: 200 };
+const alertState = { cursor: null, events: new Map(), conditions: [], raised: new Set(), first: true, painted: false };
+const opts = { host: null, interval: ALERTS_POLL_INTERVAL_MS, href: (a) => HUB_HREF[a.place] || null, open: null, limit: ALERTS_DEFAULT_LIMIT };
 let loaded = 0;                 // the clock when the page started polling; events from before it (less the clock skew allowed) never arrive as new
-const SKEW = 10 * 60000;
 let timer = 0, tick = 0, running = false, polling = false, pollPending = false, host = null, dlg = null;
 const shown = new Map();      // banner key -> {ver, el}
 const rank = (s) => (s === "bad" ? 2 : s === "warn" ? 1 : 0);
@@ -106,12 +114,12 @@ const rank = (s) => (s === "bad" ? 2 : s === "warn" ? 1 : 0);
 // the banners wanted now: raised conditions (alert types that are on), then moments (warn or bad, at most 24 h old)
 function candidates() {
   const out = [];
-  for (const c of state.conditions) {
+  for (const c of alertState.conditions) {
     if (c.alert === false || !c.condition) continue;
     out.push({ key: c.condition.key, ver: `${c.id}:${c.severity}`, e: c, at: at(c), condition: true });
   }
-  for (const e of state.events.values()) {
-    if (e.alert !== true || rank(e.severity) === 0 || (e.condition && e.condition.state !== "cleared") || clock() - at(e) > DAY) continue;
+  for (const e of alertState.events.values()) {
+    if (e.alert !== true || rank(e.severity) === 0 || (e.condition && e.condition.state !== "cleared") || clock() - at(e) > DAY_MS) continue;
     out.push({ key: "e" + e.id, ver: `${e.id}:${e.severity}`, e, at: at(e), condition: false });
   }
   return out.sort((a, b) => rank(b.e.severity) - rank(a.e.severity) || b.at - a.at || b.e.id - a.e.id);
@@ -137,10 +145,10 @@ function makeBanner(c, late) {
     actions: actionEl(d.action, d.title, true), dismiss: "alert." + c.key, version: c.ver });
   if (!el) return null;
   el.dataset.alert = c.key;
-  if (late) setTimeout(() => el.removeAttribute("role"), 4000);       // announced once; later time changes are not
+  if (late) setTimeout(() => el.removeAttribute("role"), ALERTS_ROLE_CLEAR_MS);       // announced once; later time changes are not
   return el;
 }
-function paint() {
+export function paint() {
   if (!host) return;
   const all = candidates(), live = new Set(all.map((c) => c.key));
   for (const k of keep.keys()) if (!live.has(k.slice(KEEP.length))) keep.del(k);
@@ -149,7 +157,7 @@ function paint() {
   for (const c of top) {
     let s = shown.get(c.key);
     if (!s || !s.el.isConnected) {
-      const el = makeBanner(c, state.painted);
+      const el = makeBanner(c, alertState.painted);
       if (!el) continue;
       shown.set(c.key, s = { ver: c.ver, el });
     }
@@ -167,7 +175,7 @@ function paint() {
     els.push(more);
   }
   if (els.length !== host.children.length || els.some((el, i) => host.children[i] !== el)) host.replaceChildren(...els);
-  state.painted = true;
+  alertState.painted = true;
 }
 
 // ----- the Alerts list: raised conditions first, then the alert events of the last 7 days, newest first -----
@@ -181,16 +189,16 @@ function row(c) {
       time), act);
 }
 function listBody() {
-  const raised = state.conditions.filter((c) => c.condition).map((c) => ({ key: c.condition.key, e: c, at: at(c), condition: true }))
+  const raised = alertState.conditions.filter((c) => c.condition).map((c) => ({ key: c.condition.key, e: c, at: at(c), condition: true }))
     .sort((a, b) => rank(b.e.severity) - rank(a.e.severity) || b.at - a.at);
   const ids = new Set(raised.map((c) => c.e.id));
-  const events = [...state.events.values()].filter((e) => e.alert === true && !ids.has(e.id) && clock() - at(e) <= WEEK)
+  const events = [...alertState.events.values()].filter((e) => e.alert === true && !ids.has(e.id) && clock() - at(e) <= WEEK_MS)
     .sort((a, b) => at(b) - at(a) || b.id - a.id).map((e) => ({ key: "e" + e.id, e, at: at(e), condition: false }));
   const group = (title, rows) => (rows.length ? [h("h3", { class: "alert-list__heading", text: title }), E("ul", "alert-list__items", rows.map(row))] : []);
   if (!raised.length && !events.length) return E("div", "alert-list", E("p", "alert-list__empty", tx("alert_list_empty")));
   return E("div", "alert-list", group(tx("alert_list_raised"), raised), group(tx("alert_list_earlier"), events));
 }
-function openList(opener) {
+export function openList(opener) {
   return ask({ kind: "info", wide: true, title: tx("alert_list_title"), body: listBody(), opener, open: (d, op) => { dlg = d; openModal(d, op); } })
     .then((r) => { dlg = null; return r; });
 }
@@ -198,33 +206,33 @@ function openList(opener) {
 // ----- arrival: a toast and a browser notification per new alert; a condition only when it is raised, not while it lasts -----
 function arrive(e) {
   if (e.alert !== true) return;
-  if (e.condition && e.condition.state === "raised" && state.raised.has(e.condition.key)) return;
+  if (e.condition && e.condition.state === "raised" && alertState.raised.has(e.condition.key)) return;
   const d = describe(e), a = d.action, href = a && hrefOf(a);
   toast(d.title, d.kind, a && (opts.open || href) ? { action: { label: t("common_show"), name: `${a.label}: ${d.title}`, run: () => { if (opts.open) opts.open(a); else location.href = href; } } } : {});
   notifications.show(e, d, href);
 }
-function ingest(res) {
-  const first = state.first || res.gap === true, seen = state.events;      // a gap: older events were dropped, so resync from the conditions, no replay
+export function ingest(res) {
+  const first = alertState.first || res.gap === true, seen = alertState.events;      // a gap: older events were dropped, so resync from the conditions, no replay
   const list = (res.events || []).slice().sort((a, b) => a.id - b.id);
   // the first answers are the backfill of the last 7 days, oldest first: a full one means more follow, and all of it is history
-  const full = state.first && res.gap !== true && list.length >= opts.limit;
+  const full = alertState.first && res.gap !== true && list.length >= opts.limit;
   const fresh = [];
   for (const e of list) {
     if (seen.has(e.id)) continue;
     seen.set(e.id, e);
-    if (!first && at(e) >= loaded - SKEW) fresh.push(e);          // an event from before the page opened is history, whatever its place in the answer
+    if (!first && at(e) >= loaded - ALERTS_SKEW_MS) fresh.push(e);          // an event from before the page opened is history, whatever its place in the answer
   }
-  if (first && Array.isArray(res.conditions)) state.raised = new Set(res.conditions.filter((c) => c.condition).map((c) => c.condition.key));
+  if (first && Array.isArray(res.conditions)) alertState.raised = new Set(res.conditions.filter((c) => c.condition).map((c) => c.condition.key));
   for (const e of fresh) {
     arrive(e);
-    if (e.condition) state.raised[e.condition.state === "raised" ? "add" : "delete"](e.condition.key);
+    if (e.condition) alertState.raised[e.condition.state === "raised" ? "add" : "delete"](e.condition.key);
   }
   if (Array.isArray(res.conditions)) {
-    state.conditions = res.conditions;
-    state.raised = new Set(res.conditions.filter((c) => c.condition).map((c) => c.condition.key));
+    alertState.conditions = res.conditions;
+    alertState.raised = new Set(res.conditions.filter((c) => c.condition).map((c) => c.condition.key));
   }
   for (const e of list) if (e.condition && e.condition.state === "cleared") notifications.close(e.condition.key);
-  notifications.sync(state.raised);
+  notifications.sync(alertState.raised);
   if (res.gap === true && res.oldest != null) for (const id of [...seen.keys()]) if (id < res.oldest) seen.delete(id);
   if (res.test && (res.test.title || res.test.text)) {        // "Send a test alert": once, to this browser only
     const d = { kind: "ok", title: res.test.title || tx("alert_test_title"), text: res.test.text || "", action: null };
@@ -232,14 +240,14 @@ function ingest(res) {
     notifications.show({ id: "test" }, d, null);
   }
   const top = Math.max(0, ...[...seen.keys()]);
-  if (full) state.cursor = Math.max(state.cursor || 0, list[list.length - 1].id);      // page on from the last id of this answer, not from `next`
-  else state.cursor = Math.max(Number(res.next) || 0, state.cursor || 0, top);
-  for (const [id, e] of seen) if (clock() - at(e) > WEEK) seen.delete(id);
-  state.first = full;
+  if (full) alertState.cursor = Math.max(alertState.cursor || 0, list[list.length - 1].id);      // page on from the last id of this answer, not from `next`
+  else alertState.cursor = Math.max(Number(res.next) || 0, alertState.cursor || 0, top);
+  for (const [id, e] of seen) if (clock() - at(e) > WEEK_MS) seen.delete(id);
+  alertState.first = full;
   paint();
 }
 // the page's own id (random, kept in this browser; the Hub stores nothing about it)
-function clientId() {
+export function clientId() {
   let id = keep.get("spoolwarden.browser");
   if (!id) {
     id = (window.crypto && crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).slice(2) + Date.now().toString(36));
@@ -247,26 +255,26 @@ function clientId() {
   }
   return id;
 }
-async function poll() {
+export async function poll() {
   if (polling) { pollPending = true; return; }
   polling = true;
   try {
     // the first call asks for the last 7 days by time, and pages on (since the last id, same limit) while the answer is full; the
     // next ones ask for what is after the cursor; `client` is this browser's own id
     for (let more = true; more;) {
-      const before = state.cursor, lim = `&limit=${opts.limit}`;
-      const from = state.cursor == null ? `since_at=${new Date(clock() - WEEK).toISOString().replace(/\.\d+Z$/, "Z")}${lim}` : `since=${state.cursor}${state.first ? lim : ""}`;
+      const before = alertState.cursor, lim = `&limit=${opts.limit}`;
+      const from = alertState.cursor == null ? `since_at=${new Date(clock() - WEEK_MS).toISOString().replace(/\.\d+Z$/, "Z")}${lim}` : `since=${alertState.cursor}${alertState.first ? lim : ""}`;
       const q = `${from}&alert=1&wait=0&client=${encodeURIComponent(clientId())}`;
-      const res = await (opts.api || SW.api)("events?" + q);
+      const res = await (opts.api || api)("events?" + q);
       // the Hub's ids went back (restored from a backup, or reinstalled): our cursor is from another store, so start over as the first call does
-      if (state.cursor != null && res && res.next != null && Number(res.next) < state.cursor) {
-        Object.assign(state, { cursor: null, events: new Map(), first: true });
+      if (alertState.cursor != null && res && res.next != null && Number(res.next) < alertState.cursor) {
+        Object.assign(alertState, { cursor: null, events: new Map(), first: true });
         more = true;
         continue;
       }
       ingest(res);
-      more = state.first && state.cursor !== before;
-      if (state.first && !more) state.first = false;          // a full answer that moved nothing: stop paging
+      more = alertState.first && alertState.cursor !== before;
+      if (alertState.first && !more) alertState.first = false;          // a full answer that moved nothing: stop paging
     }
   } catch (err) {
     if (opts.onError) opts.onError(err);
@@ -278,9 +286,9 @@ async function poll() {
     }
   }
 }
-function stop() { running = false; pollPending = false; clearTimeout(timer); clearInterval(tick); }
+export function stop() { running = false; pollPending = false; clearTimeout(timer); clearInterval(tick); }
 // start({host, interval, href(action) -> address | null, open(action), api(path), now(), Notification, onError}): the first poll's promise
-function start(o = {}) {
+export function start(o = {}) {
   stop();
   Object.assign(opts, { api: null, open: null, onError: null, Notification: null }, o);
   clock = opts.now || (() => Date.now());
@@ -291,7 +299,7 @@ function start(o = {}) {
     const main = doc.querySelector("main");
     if (main) main.prepend(host = E("div", "alert-host"));
   }
-  Object.assign(state, { cursor: null, events: new Map(), conditions: [], raised: new Set(), first: true, painted: false });
+  Object.assign(alertState, { cursor: null, events: new Map(), conditions: [], raised: new Set(), first: true, painted: false });
   shown.clear();
   if (host) {
     host.replaceChildren();
@@ -301,13 +309,13 @@ function start(o = {}) {
   const loop = () => { timer = setTimeout(async () => { await poll(); if (running) loop(); }, opts.interval); };
   const first = poll();
   first.then(() => { if (running) loop(); });
-  tick = setInterval(paint, 30000);           // the times and the 24 h end
+  tick = setInterval(paint, ALERTS_PAINT_INTERVAL_MS);           // the times and the 24 h end
   return first;
 }
 
 // ----- browser notifications: only while a page tab is open; the Hub's own address needs its certificate accepted -----
 const Note = () => opts.Notification || window.Notification;
-const notifications = {
+export const notifications = {
   // "unsupported" | "denied" | "granted" | "default"
   permission() { const N = Note(); return !N || window.isSecureContext === false ? "unsupported" : N.permission; },
   on() { return SW_FLAG.get() && this.permission() === "granted"; },
@@ -348,6 +356,12 @@ const notifications = {
 const SW_FLAG = { get() { try { return localStorage.getItem(FLAG) === "1"; } catch (e) { return false; } },
   set(on) { try { on ? localStorage.setItem(FLAG, "1") : localStorage.removeItem(FLAG); } catch (e) { /* none */ } } };
 
-window.SW_ALERTS = Object.freeze({ start, stop, poll, ingest, paint, openList, describe, notifications, clientId, state: () => ({
-  cursor: state.cursor, events: [...state.events.values()], conditions: state.conditions.slice() }) });
-})();
+export const state = () => ({
+  cursor: alertState.cursor,
+  events: [...alertState.events.values()],
+  conditions: alertState.conditions.slice(),
+});
+
+export const SW_ALERTS = Object.freeze({ start, stop, poll, ingest, paint, openList, describe, notifications, clientId, state });
+globalThis.SW_ALERTS = SW_ALERTS;
+export default SW_ALERTS;

@@ -56,7 +56,10 @@ class IntakeApp(IntakeStateMixin, IntakeUploadMixin, IntakeRoutesMixin):
         self.base = (u.path.rstrip("/") if u else "") + "/intake"
         self.host_ok = host_ok
         self.host_refusal = host_refusal
-        self.static = {n: (STATIC / n).read_bytes() for n in ("app.js", "app.css", "printers.js", "signin.js", "labels.js")}
+        self.static = {
+            **{p.name: p.read_bytes() for p in sorted(STATIC.glob("*.js")) if p.name != "sw.js"},
+            "app.css": (STATIC / "app.css").read_bytes(),
+        }
         self.shared = shared_files.load()
         self.icon = icon_png()
         self.icon_512 = icon_png(512)
@@ -80,6 +83,16 @@ class IntakeApp(IntakeStateMixin, IntakeUploadMixin, IntakeRoutesMixin):
 
             self._kit = KitApi()
         return self._kit
+
+    def _asset_routes(self) -> list[Route]:
+        base = super()._asset_routes()
+        known = {r.path for r in base}
+        extra = [
+            Route(f"/intake/{name}", self.asset, methods=["GET"])
+            for name in sorted(self.static)
+            if f"/intake/{name}" not in known
+        ]
+        return base + extra
 
     def routes(self) -> list[Route]:
         rs = self._routes()
@@ -121,12 +134,16 @@ class IntakeApp(IntakeStateMixin, IntakeUploadMixin, IntakeRoutesMixin):
         name = html.escape(self.app_name, quote=True)
         look = self._look()
         light, dark = self.colours[look]["light"][0], self.colours[look]["dark"][0]
-        printers_js = f"<script src='{b}/shared/hls.min.js'></script><script src='{b}/printers.js'></script>" if self.printers else ""
+        printers_js = (
+            f"<script src='{b}/shared/hls.min.js'></script><script type='module' src='{b}/printers.js'></script>"
+            if self.printers
+            else ""
+        )
         scripts = (
             pages.strings_scripts(self.base, strings_src)
-            + f"<script src='{b}/shared/components.js'></script>"
+            + f"<script type='module' src='{b}/shared/components.js'></script>"
             + printers_js
-            + f"<script src='{b}/app.js'></script>"
+            + f"<script type='module' src='{b}/app.js'></script>"
         ) if app else ""
         return HTMLResponse(
             f"<!doctype html><html lang={html.escape(lang, quote=True)} data-look={look}><meta charset=utf-8>"

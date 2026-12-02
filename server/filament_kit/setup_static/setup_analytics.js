@@ -1,7 +1,8 @@
-// The Analytics section: the six insight sentences, filament used per month as bars (inline SVG, no chart
-// library) or a table, and a table per material for one month. Loaded after setup.js; everything from the server goes in
-// through textContent, as there. The section is opened by the registry (TABS in setup.js), which is not this file's.
-"use strict";
+// The Analytics section: six insight sentences, filament used per month as bars or a table, and a table per material.
+import { h, api, S, needCode, theCode, hubText } from "./setup_core.js";
+import { later } from "./setup_regions.js";
+
+const SW = globalThis.SW;
 
 // The texts of this section until the catalogue has them (only opens strings/): a key the catalogue has wins.
 const AN_TEXT = {
@@ -81,7 +82,7 @@ const anMonth = (key, long) => {
   const [y, m] = key.split("-").map(Number);
   return new Date(Date.UTC(y, m - 1, 15)).toLocaleDateString(undefined, { month: long ? "long" : "short", year: "numeric", timeZone: "UTC" });
 };
-const anGrams = (g) => (g >= 1000 ? anT("analytics_kilograms", { kg: (g / 1000).toFixed(2) }) : anT("analytics_grams", { grams: Math.round(g) }));
+export const anGrams = (g) => (g >= 1000 ? anT("analytics_kilograms", { kg: (g / 1000).toFixed(2) }) : anT("analytics_grams", { grams: Math.round(g) }));
 const anMoney = (v, currency) => {
   const n = Number(v || 0), code = String(currency || "").trim().toUpperCase();
   if (/^[A-Z]{3}$/.test(code)) {
@@ -154,7 +155,7 @@ function anNotes(data, rows) {
     bare ? anT(bare === 1 ? "analytics_note_no_weight_one" : "analytics_note_no_weight_other", { count: bare }) : null].filter(Boolean);
 }
 
-function analyticsTab() {
+export function analyticsTab() {
   const out = h("div", { class: "an" });
   const gate = h("div", { class: "an__gate" }), main = h("div", { class: "an__main", hidden: true });
   const insights = h("section", { class: "card an__insights", hidden: true });

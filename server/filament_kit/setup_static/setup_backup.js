@@ -1,7 +1,10 @@
-// The Settings section's Backups and restore group. Loaded after setup.js and setup_settings.js; everything from
-// the server goes in through textContent. A backup holds every secret of the Hub: listing, downloading and restoring take
-// the setup code (or this computer's trust, as every change does).
-"use strict";
+// The Settings section's Backups and restore group.
+import { h, api, S, hubError, needCode, coded, theCode, codeRead, say, working, secret, boxFor, hubText } from "./setup_core.js";
+import { destroy } from "./setup_form_kit.js";
+import { fmtDate, followApply } from "./setup_tabs.js";
+import { SET_KEY, setGroup, sbox, badge, heading, whole, plainField, requiredField, megabytes, setRefusal, settingAct, confirmed, runJob, callLoadGroup } from "./setup_settings_ui.js";
+
+const SW = globalThis.SW;
 
 // Texts of the backup section that the catalogue does not hold yet (only opens it): the catalogue's own text wins once the key is there.
 const BK_TEXT = {
@@ -33,7 +36,7 @@ const BK_TEXT = {
 const bkT = (key, vars) => { const v = SW.t(key, vars); return v !== key ? v : BK_TEXT[key]; };
 
 // A reply that is a file: saved by the browser under the name the server gives.
-async function download(path, body, fallback, code = "") {
+export async function download(path, body, fallback, code = "") {
   const init = body === undefined ? { method: "GET", headers: { "X-Setup-Code": code } }
     : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
   const r = await fetch("/setup/api/" + path, { ...init, credentials: "same-origin" });
@@ -301,7 +304,7 @@ function restoreSteps() {
   return steps;
 }
 
-function backupsGroup() {
+export function backupsGroup() {
   const feature = S.modules.find((m) => m.name === "backup"), box = boxFor("backup"), list = h("div");
   const warn = SW.banner({ kind: "warn", inline: true, text: SW.t("settings_backups_warning") });
   let said = null;
@@ -315,7 +318,7 @@ function backupsGroup() {
       warn.hidden = !!r.password_set;                // "the zip is not encrypted" holds only while no password is set
       list.replaceChildren(passwordPane(r, async (text) => {
         said = text; await show(); const s1 = list.querySelector(".backup-password > p"); if (s1) s1.focus();
-        loadGroup("security", { quiet: true });       // Settings > Security shows whether backups are encrypted
+        callLoadGroup("security", { quiet: true });
       }, result), backupList(r), keepForm(r));
     } catch (e) { if (e.locked) throw e; say(list, hubText(e.message), false); }
   };

@@ -176,8 +176,8 @@ def test_catalogue_keys_of_built_rows_exist():
 
 
 def security_page():
-    page = (ROOT / "server" / "filament_kit" / "setup_static" / "setup_settings.js").read_text(encoding="utf-8")
-    return page[page.index("const secRow"):page.index("// ----- Filament Catalog")]
+    page = (ROOT / "server" / "filament_kit" / "setup_static" / "setup_settings_system.js").read_text(encoding="utf-8")
+    return page[page.index("const secRow"):page.index("function openCustomEntriesDialog")]
 
 
 def page_always_keys():

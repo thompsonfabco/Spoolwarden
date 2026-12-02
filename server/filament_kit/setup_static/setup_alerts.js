@@ -1,20 +1,16 @@
-// The Settings section's Alerts group: eight switches, the last-spool-only switch, Running low under, Storage warning
-// at (one Save, the Hub's alerts.xml) and the part "On this device" (the browser switch kept in this browser, Send a test alert,
-// Recent alerts) that applies at once. Loaded after setup_settings.js and setup_alertbar.js (its texts, axt). It is the pattern of
-// setup_storage.js: loadAlerts() is the group's read, alertsGroup(data) its builder, ALERTS_GROUP its row for SET_GROUPS.
-// Everything from the Hub goes in through textContent.
-"use strict";
+// The Settings section's Alerts group.
+import { h, api, theCode, say, hubText } from "./setup_core.js";
+import { axt } from "./setup_alertbar.js";
+import { sbox, requiredField, setGroup, setRefusal, wireGroup } from "./setup_settings_ui.js";
 
-// ----- the data: the Hub's own routes -----
-// GET alerts answers {types: [{key, title, on}] (the eight fixed keys), last_spool_only, running_low_g, storage_warn_percent,
-// storage_bad_percent}; POST settings/alerts (code) takes the same fields; POST alerts/test (no code) takes {client}.
+const SW = globalThis.SW;
+const SW_ALERTS = globalThis.SW_ALERTS;
+
 const ALERT_TYPES = ["runout", "paused", "failed", "printer_error", "finished", "storage", "running_low", "humidity", "device_down", "setup_code", "admin_login_lost"];
-const loadAlerts = () => api("alerts");
-// the group's row of SET_GROUPS: id, catalogue key of the name, icon, builder, the read it needs
-const ALERTS_GROUP = ["alerts", "settings_group_alerts", "warning", (d) => alertsGroup(d), "alerts"];
+export const loadAlerts = () => api("alerts");
+export const ALERTS_GROUP = ["alerts", "settings_group_alerts", "warning", (d) => alertsGroup(d), "alerts"];
 const alertsOnCount = (al) => (al.types || []).filter((x) => x.on).length;
-// the phone list's one-line state and the title-row badge
-const alertsState = (al) => axt("settings_alerts_summary", { count: alertsOnCount(al), total: (al.types || []).length });
+export const alertsState = (al) => axt("settings_alerts_summary", { count: alertsOnCount(al), total: (al.types || []).length });
 
 const alertsRange = (min, max) => (v) => (/^\d+$/.test(v.trim()) && +v >= min && +v <= max ? null : axt("alerts_error_whole", { low: min, high: max }));
 
@@ -66,7 +62,7 @@ function alertsDevice() {
 }
 
 // ----- the group -----
-function alertsGroup({ al }) {
+export function alertsGroup({ al }) {
   const sw = (key, label, hint, on) => {
     const t1 = SW.toggle({ label, hint, checked: !!on });
     t1._control.name = key;                                   // the form group reads the named controls

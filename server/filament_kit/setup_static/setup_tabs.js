@@ -1,21 +1,26 @@
-// What the console's own sections share: the wiring of the background job strip, dates, links and starting a job.
-// Loaded after setup.js; everything from the server goes in through textContent, as there.
-"use strict";
+// What the console's own sections share: background job strip, dates, links and starting a job.
+import { h, api, S, coded, theCode } from "./setup_core.js";
+import { fill } from "./setup_regions.js";
+import { change, asking } from "./setup_form_kit.js";
 
-const fmtDate = (t) => (t ? new Date(t * 1000).toLocaleString() : null);
-const link = (tab, text) => h("a", { href: "#" + tab, textContent: text });
+const SW_JOBS = globalThis.SW_JOBS;
+let refreshHook = async () => {};
 
-// ----- a background job (apply, update, rollback, check): it outlives the server, so the page waits for it -----
-// The strip, the top-bar indicator, the restarting state and the not-answering banner are SW_JOBS'; this is the page's part: its requests, the whole log behind the lock, and what is read again when a job ends.
+export function registerTabsHooks({ refresh }) {
+  if (refresh) refreshHook = refresh;
+}
+
+export const fmtDate = (t) => (t ? new Date(t * 1000).toLocaleString() : null);
+export const link = (tab, text) => h("a", { href: "#" + tab, textContent: text });
+
 let hubJobsMade = null;
-const hubJobs = () => hubJobsMade || (hubJobsMade = SW_JOBS.create({
+export const hubJobs = () => hubJobsMade || (hubJobsMade = SW_JOBS.create({
   job: (from) => api(`job?from=${from}`),
   state: () => api("state"),
   version: () => (S ? S.version : null),
   banners: () => document.querySelector("main"),
-  onEnd: () => refresh(),
-  onBack: () => refresh(),
-  // read only when pressed, it can be long; while Locked it asks for the code in place
+  onEnd: () => refreshHook(),
+  onBack: () => refreshHook(),
   wholeLog: async (box) => {
     let text = null;
     await coded(box, async () => {
@@ -31,11 +36,10 @@ const hubJobs = () => hubJobsMade || (hubJobsMade = SW_JOBS.create({
     return text;
   },
 }));
-const followApply = (fresh) => hubJobs().follow(fresh);
 
-// ----- Updates -----
-// `question`: the ask options of its dialog (10.11, 12.3); the job starts once it is confirmed
-function startJob(box, name, question) {
+export const followApply = (fresh) => hubJobs().follow(fresh);
+
+export function startJob(box, name, question) {
   const started = () => { fill(box); followApply(true); };
   if (question) asking(box, "job", question, () => ({ name }), started); else change(box, "job", { name }, started);
 }

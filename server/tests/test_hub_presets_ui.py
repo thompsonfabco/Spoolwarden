@@ -112,6 +112,7 @@ def test_every_control_of_the_section_reaches_its_hub_route(hub, monkeypatch, tm
     monkeypatch.setattr(builds, "restore_deleted_next", lambda: seen.append(("restore flag",)))
     monkeypatch.setattr(builds, "apply_updates", apply_updates)
     monkeypatch.setattr(cmd_catalog_presets, "set_parent_checked", set_parent_checked)
+    monkeypatch.setattr(cli, "set_parent_checked", set_parent_checked)
     monkeypatch.setattr(profiles_api, "_status_view", status_view)
     monkeypatch.setattr(presets_tab, "_parents", parents)
 

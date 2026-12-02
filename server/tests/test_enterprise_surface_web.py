@@ -777,7 +777,7 @@ def test_pages_db_unavailable_renders_exact_catalogue_text():
 
 
 def test_web_static_app_js_handles_503_ent_db_unavailable():
-    src = (PKG / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    src = "".join((PKG / "web" / "static" / n).read_text(encoding="utf-8") for n in ("app-core.js", "app-offline.js"))
     assert "ent_db_unavailable" in src
     assert "ent_db_unavailable_banner" in src
     assert "ent-db-banner" in src

@@ -519,13 +519,17 @@ def test_auto_reserved_label_and_auto_routes_and_live_annotations(stub, monkeypa
 CATALOGUE = json.loads((ROOT / "strings" / "en.json").read_text(encoding="utf-8"))
 
 
+def _live_src() -> str:
+    return "\n".join((STATIC / n).read_text(encoding="utf-8") for n in ("setup_printer_live.js", "setup_printer_live_slots.js"))
+
+
 def _stub_table() -> dict:
-    body = re.search(r"const STUB = \{(.*?)\n\};", JS.read_text(encoding="utf-8"), re.S).group(1)
-    return dict(re.findall(r'(live_[a-z_]+): "((?:[^"\\]|\\.)*)"', body))
+    m = re.search(r"const STUB = \{(.*?)\n\};", _live_src(), re.S)
+    return dict(re.findall(r'(live_[a-z_]+): "((?:[^"\\]|\\.)*)"', m.group(1))) if m else {}
 
 
 def _keys_used() -> set:
-    src = JS.read_text(encoding="utf-8")
+    src = _live_src()
     keys = set(re.findall(r'"((?:printers?|slot|common|spools?|status|live)_[a-z0-9_]+)"', src))
     keys |= {f"live_{w}_slot" for w in ("load", "unload", "clear")}          # built from the action's name
     return {k for k in keys if k != "live_" and not k.endswith("_reason_") and not k.startswith("printer_usage_reason_")}
@@ -537,7 +541,7 @@ def test_every_text_is_in_the_catalogue_or_in_the_local_table_and_the_table_hold
     assert not missing, missing
     assert sorted(k for k in table if k in CATALOGUE) == [], "the catalogue has these now: drop them from the table"
     built = {f"live_{w}_slot" for w in ("load", "unload", "clear")}                    # named by the action, in one place
-    src = JS.read_text(encoding="utf-8")
+    src = _live_src()
     assert sorted(k for k in table if k not in built and k not in src.replace(f'{k}: "', "")) == []    # each is used
     for k, v in table.items():
         assert v and not v.endswith(" ") and "  " not in v, k
@@ -636,8 +640,7 @@ const answer = async (action) => { const d = await dialog(); $(`[data-action="${
 
 def _live(body: str, width: int = 1280, look: str = "console") -> dict:
     css = json.dumps(CSS.read_text(encoding="utf-8"))
-    js = JS.read_text(encoding="utf-8")
-    return {"script": PRELUDE.replace("__CSS__", css) + js + f'\nsetLook("{look}");\nconst out = {{}};\n' + body + "\nreturn out;\n", "width": width}
+    return {"script": PRELUDE.replace("__CSS__", css) + 'await import("/setup/setup_printer_live.js");\n' + f'setLook("{look}");\nconst out = {{}};\n' + body + "\nreturn out;\n", "width": width}
 
 
 def drive(hub, tmp_path, body, width=1280, look="console"):

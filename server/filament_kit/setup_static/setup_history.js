@@ -1,14 +1,23 @@
 // History-backed summaries for the Hub's navigation and Overview.
-"use strict";
+import { h, api, S } from "./setup_core.js";
+import { later } from "./setup_regions.js";
+import { anGrams } from "./setup_analytics.js";
 
-const hubCanExport = (name) => !S || !S.history || (S.history.exports || []).includes(name);
-const hubHasHistory = (kind) => !S || !S.history || !!S.history[kind];
-const hubHistorySummary = {};
+const SW = globalThis.SW;
+let summariesHook = () => {};
+
+export function registerHistoryHooks({ summaries }) {
+  if (summaries) summariesHook = summaries;
+}
+
+export const hubCanExport = (name) => !S || !S.history || (S.history.exports || []).includes(name);
+export const hubHasHistory = (kind) => !S || !S.history || !!S.history[kind];
+export const hubHistorySummary = {};
 let hubMonthUsage = Promise.resolve(null);
 
-function hubReadHistorySummaries() {
+export function hubReadHistorySummaries() {
   const state = S;
-  const set = (name, text) => { if (S === state) { hubHistorySummary[name] = text; summaries(); } };
+  const set = (name, text) => { if (S === state) { hubHistorySummary[name] = text; summariesHook(); } };
   hubMonthUsage = api("analytics?months=1").then((r) => {
     const grams = r.months?.[0]?.grams;
     return grams > 0 ? anGrams(grams) : "";
@@ -21,7 +30,7 @@ function hubReadHistorySummaries() {
   }).then((text) => set("spools", text), () => set("spools", ""));
 }
 
-function hubFilamentLine() {
+export function hubFilamentLine() {
   const line = h("p", { class: "muted", hidden: true });
   later(hubMonthUsage.then((weight) => {
     if (!weight) return;

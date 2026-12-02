@@ -390,16 +390,17 @@ def test_the_vendored_esptool_js_is_the_published_bundle():
 
 def test_the_page_says_what_to_do_without_web_serial():
     js = (STATIC / "setup_flash.js").read_text(encoding="utf-8")
-    assert 'const webSerialOk = () => "serial" in navigator && window.isSecureContext;' in js
+    serial = (STATIC / "setup_flash_serial.js").read_text(encoding="utf-8")
+    assert 'const webSerialOk = () => "serial" in navigator && globalThis.isSecureContext;' in serial
     assert '"flash_no_serial"' in js and '"flash_phone_note"' in js
-    assert 'import("/setup/esptool.bundle.js")' in js
-    assert "innerHTML" not in js
+    assert 'import("/setup/esptool.bundle.js")' in serial
+    assert "innerHTML" not in js and "innerHTML" not in serial
 
 
 @pytest.mark.skipif(not shutil.which("node"), reason="needs node")
 def test_the_tab_script_parses_and_reads_the_readers_answer():
-    js = (STATIC / "setup_flash.js").read_text(encoding="utf-8")
-    subprocess.run([shutil.which("node"), "--check", str(STATIC / "setup_flash.js")], check=True, timeout=30)
+    js = (STATIC / "setup_flash_serial.js").read_text(encoding="utf-8")
+    subprocess.run([shutil.which("node"), "--check", str(STATIC / "setup_flash_serial.js")], check=True, timeout=30)
     fn = js.split("function parseHello(line) {")[1].split("\n}\n")[0]
     probe = ["FK-READER 1794501335 configured=1 wifi=ok server=unauth", "FK-READER x", "HELLO intake-panel 11"]
     code = f"function parseHello(line) {{{fn}\n}}\nconsole.log(JSON.stringify({json.dumps(probe)}.map(parseHello)));"
@@ -411,7 +412,9 @@ def test_the_tab_script_parses_and_reads_the_readers_answer():
 # after FK-OK (the port goes away, then comes back) and then reports its first start.
 FAKE_SERIAL = r"""
 const vm = require("vm");
-const src = require("fs").readFileSync(process.argv[2], "utf8");
+const src = require("fs").readFileSync(process.argv[2], "utf8")
+  .replace(/^\s*import\s+[\s\S]*?from\s+["'][^"']+["'];\s*/gm, "")
+  .replace(/^\s*export\s+(?=(?:const|let|var|function|async\s+function|class)\b)/gm, "");
 const scenario = JSON.parse(process.argv[3]);
 const board = { settings: null, gone: false, lines: [], opens: 0 };
 function makePort() {
@@ -454,7 +457,7 @@ vm.createContext(ctx);
 vm.runInContext(src, ctx);
 const settings = { ssid: "Home", pass: "pw", base: "https://kit.example.net/filament/reader", token: "t".repeat(43), buzzer_low: false };
 const steps = [];
-ctx.provisionOverSerial({ usbVendorId: 0x303a, usbProductId: 0x1001 }, settings, (s) => steps.push(s)).then((r) => {
+ctx.provisionOverSerial({ usbVendorId: 0x303a, usbProductId: 0x1001 }, settings, (s) => steps.push(s), () => {}).then((r) => {
   console.log(JSON.stringify({ ...r, steps, settings: board.settings, sent: board.lines.filter((l) => l !== "FK?") }));
 });
 """
@@ -471,7 +474,7 @@ ctx.provisionOverSerial({ usbVendorId: 0x303a, usbProductId: 0x1001 }, settings,
 def test_the_browser_provisioning_against_a_fake_board(tmp_path, scenario, ok, code):
     script = tmp_path / "fake.js"
     script.write_text(FAKE_SERIAL, encoding="utf-8")
-    out = subprocess.run([shutil.which("node"), str(script), str(STATIC / "setup_flash.js"), json.dumps(scenario)],
+    out = subprocess.run([shutil.which("node"), str(script), str(STATIC / "setup_flash_serial.js"), json.dumps(scenario)],
                          capture_output=True, text=True, timeout=120, check=True).stdout
     r = json.loads(out)
     assert r["ok"] is ok and r.get("code") == code and r.get("steps") == (["restarting", "sending", "report"] if ok or code != "refused" else ["restarting", "sending"]), r
@@ -493,7 +496,7 @@ def test_a_late_or_cut_short_report_from_a_reader_that_joined_the_wifi_never_say
     "could not reach the Hub"); the page's answer for a report that does not come is its own "late"."""
     script = tmp_path / "fake.js"
     script.write_text(FAKE_SERIAL, encoding="utf-8")
-    out = subprocess.run([shutil.which("node"), str(script), str(STATIC / "setup_flash.js"), json.dumps({"line": line})],
+    out = subprocess.run([shutil.which("node"), str(script), str(STATIC / "setup_flash_serial.js"), json.dumps({"line": line})],
                          capture_output=True, text=True, timeout=120, check=True).stdout
     r = json.loads(out)
     assert r["ok"] is False and r["code"] == "late", r
@@ -502,7 +505,7 @@ def test_a_late_or_cut_short_report_from_a_reader_that_joined_the_wifi_never_say
 
 
 def test_the_flash_form_offers_the_printer_and_writes_the_homes_settings():
-    js = (STATIC / "setup_flash.js").read_text(encoding="utf-8")
+    js = (STATIC / "setup_flash.js").read_text(encoding="utf-8") + "\n" + (STATIC / "setup_flash_serial.js").read_text(encoding="utf-8")
     # "Choose on the reader" first, so it is the default; then the Hub's printers by name
     assert 'options: [{ value: "", label: SW.t("flash_printer_reader") }, ...(F.printers || []).map(' in js
     assert 'printer: printer._control.value' in js
@@ -518,7 +521,7 @@ def test_the_flash_form_offers_the_printer_and_writes_the_homes_settings():
 
 @pytest.mark.skipif(not shutil.which("node"), reason="needs node")
 def test_the_hub_unreachable_text_names_the_home_address_it_tried(tmp_path):
-    js = (STATIC / "setup_flash.js").read_text(encoding="utf-8")
+    js = (STATIC / "setup_flash_serial.js").read_text(encoding="utf-8")
     fn = "function provisionText" + js.split("function provisionText")[1].split("\n}\n")[0] + "\n}\n"
     texts = json.loads((ROOT / "strings" / "en.json").read_text(encoding="utf-8"))
     code = ("const T = " + json.dumps({k: texts[k] for k in ("flash_error_hub_unreachable", "flash_error_wifi")}) + ";\n"
@@ -534,7 +537,7 @@ def test_the_hub_unreachable_text_names_the_home_address_it_tried(tmp_path):
 def test_every_text_the_flash_section_says_is_in_the_catalogue():
     """The section says nothing of its own: each key it asks the catalogue for exists, with the words the design, Hub page gives."""
     import re
-    js = (STATIC / "setup_flash.js").read_text(encoding="utf-8")
+    js = (STATIC / "setup_flash.js").read_text(encoding="utf-8") + "\n" + (STATIC / "setup_flash_serial.js").read_text(encoding="utf-8")
     texts = json.loads((ROOT / "strings" / "en.json").read_text(encoding="utf-8"))
     keys = set(re.findall(r'SW\.t\("([a-z_]+)"', js)) | {"flash_step_" + k for k in re.findall(r'"(connecting|writing|restarting|sending|report)"', js)}
     keys |= {k for k in re.findall(r'"((?:flash|common)_[a-z_]+)"', js)}

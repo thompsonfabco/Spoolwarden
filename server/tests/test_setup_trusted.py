@@ -322,7 +322,8 @@ def test_the_page_offers_it_in_the_unlock_dialog_and_keeps_the_rules():
     setup = (STATIC / "setup.js").read_text(encoding="utf-8")
     assert "offerTrust" not in setup and "codeIn" not in setup and "readersCard, trustCard]" in setup
     # the code is held in memory by the shared script and sent in the body, never stored by the page
-    assert "const theCode = () => SW.lock.code" in setup and "code: theCode()" in setup
+    core = (STATIC / "setup_core.js").read_text(encoding="utf-8")
+    assert "const theCode = () => SW.lock.code" in core and "code: theCode()" in setup
     every = "".join(p.read_text(encoding="utf-8") for p in STATIC.glob("setup*.js"))
     # the only things a setup script keeps in the browser are the language (SET_LANG_KEY) and appearance/look preferences: never a code
     # counted per CALL, not per line: every localStorage use is a call whose first argument is one of those keys

@@ -1,0 +1,189 @@
+// Core DOM helper, API transport, lock guards, status slots, and shared Hub state.
+const SW = globalThis.SW;
+const SW_LOCK = globalThis.SW_LOCK;
+
+export let S = null;
+export const getState = () => S;
+export const setState = (next) => { S = next; return S; };
+Object.defineProperty(globalThis, "S", { get: () => S, set: (v) => { setState(v); }, configurable: true });
+
+const hooks = {
+  refresh: async () => {},
+  pageTitle: () => null,
+  hubJobs: () => ({ down() {}, up() {} }),
+  trustGone: () => {},
+  entStepUpDialog: null,
+};
+
+export function registerShellHooks(next) {
+  Object.assign(hooks, next);
+}
+
+export function h(tag, props, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v === undefined) continue;
+    if (k === "on") for (const [ev, fn] of Object.entries(v)) el.addEventListener(ev, fn);
+    else if (k === "class") el.className = v;
+    else if (k in el && k !== "list" && k !== "style") el[k] = v;
+    else el.setAttribute(k, v);
+  }
+  if (tag === "button" && !el.className) el.className = "btn--primary";
+  for (const kid of kids.flat()) if (kid != null && kid !== false) el.append(kid instanceof Node ? kid : String(kid));
+  return el;
+}
+
+function _hubErrorImpl(status, data) {
+  if (data.trust_gone) hooks.trustGone();
+  const msg = data.error === "bad origin" ? SW.t("hub_bad_origin")
+    : data.code === "own_account_self_service" ? SW.t("ent_own_account_self_service")
+    : data.error || `HTTP ${status}`;
+  const e = new Error(msg);
+  Object.assign(e, {
+    data,
+    status,
+    locked: !!data.trust_gone || ((status === 401 || status === 403 || status === 429) && data.field === "code"),
+  });
+  return e;
+}
+
+async function _apiImpl(path, body, steppedUp = false) {
+  const init = { method: body === undefined ? "GET" : "POST", credentials: "same-origin", headers: {} };
+  if (body !== undefined) { init.body = JSON.stringify(body); init.headers["Content-Type"] = "application/json"; }
+  if (path.startsWith("enterprise/") && SW.lock && SW.lock.state !== "locked" && theCode()) {
+    init.headers["X-Setup-Code"] = theCode();
+  }
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort("timeout"), 30000);
+  init.signal = ctrl.signal;
+  let r;
+  try { r = await fetch("/setup/api/" + path, init); } catch (e) {
+    clearTimeout(timer);
+    hooks.hubJobs().down();
+    if (e && (e.name === "AbortError" || e.name === "TimeoutError") || ctrl.signal.aborted) {
+      throw Object.assign(new Error(SW.t("common_timeout")), { timeout: true });
+    }
+    throw Object.assign(new Error(SW.t("common_hub_no_answer")), { unreachable: true });
+  }
+  clearTimeout(timer);
+  let data, hubAnswered = false;
+  try { data = await r.json(); hubAnswered = !!(data && typeof data === "object"); } catch { data = { error: `HTTP ${r.status}` }; }
+  if ((r.status === 502 || r.status === 503 || r.status === 504) && !hubAnswered) hooks.hubJobs().down();
+  else hooks.hubJobs().up();
+  if (r.status === 403 && data && data.code === "step_up_required" && !steppedUp && path !== "auth/step-up/verify"
+      && typeof hooks.entStepUpDialog === "function" && await hooks.entStepUpDialog(data)) {
+    return api(path, body, true);
+  }
+  if (!r.ok || data.error) throw Object.assign(hubError(r.status, data), { path });
+  return data;
+}
+
+globalThis.api = _apiImpl;
+globalThis.hubError = _hubErrorImpl;
+export function api(...args) { return globalThis.api(...args); }
+export function hubError(...args) { return globalThis.hubError(...args); }
+
+export const theCode = () => SW.lock.code || "";
+globalThis.theCode = theCode;
+
+export function asked() {
+  const b = document.activeElement;
+  const w = b && b.matches("main button, .dialog__foot button") ? b.textContent.trim() : "";
+  return w ? w[0].toLowerCase() + w.slice(1) : null;
+}
+
+export const needCode = (run, onCancel) => SW.guard(asked(), run, onCancel);
+
+export const coded = (box, run, onCancel) => needCode(async () => {
+  try { await run(); } catch (e) { if (e.locked) throw e; say(box, e.message, false); }
+}, onCancel);
+
+const places = new Set();
+export function whenOpen(el, paint) {
+  for (const p of places) if (!p.el.isConnected) places.delete(p);
+  const p = { el, open: null, paint() {
+    const open = SW.lock.state !== "locked";
+    if (open === p.open) return;
+    p.open = open;
+    Promise.resolve(paint(open)).catch((e) => (e.locked ? SW.setLock("locked") : say(el, e.message, false)));
+  } };
+  places.add(p);
+  p.paint();
+}
+
+let lockOpen = false;
+let stateRefresh = null;
+globalThis._swFreshPrinters = () => stateRefresh;
+
+document.addEventListener("sw:lock", () => {
+  for (const p of places) if (p.el.isConnected) p.paint(); else places.delete(p);
+  const open = !!(SW.lock && SW.lock.state !== "locked");
+  if (open !== lockOpen) {
+    lockOpen = open;
+    if (open && S && S.printers_redacted) {
+      stateRefresh = (theCode() ? api("state", { code: theCode() }) : api("state")).then((fresh) => {
+        if (fresh && fresh.printers) {
+          S.printers = fresh.printers;
+          S.printers_redacted = fresh.printers_redacted;
+          document.dispatchEvent(new CustomEvent("sw:state-printers"));
+        }
+      }).catch((e) => { if (e && e.locked) SW.setLock("locked"); }).finally(() => { stateRefresh = null; });
+    }
+  }
+});
+
+export const unlockToShow = () => SW.btn(SW.t("common_unlock_to_show"), {
+  run: (e) => SW_LOCK.unlock(null, null, null, e.currentTarget),
+});
+
+export const lockNote = (key) => h("div", { class: "banner banner--info banner--inline" }, SW.icon("lock", "icon--s"),
+  h("p", { class: "banner__text" }, SW.t(key)), h("div", { class: "actions" }, unlockToShow()));
+
+export function codeRead(key, body, load) {
+  const note = h("div", { role: "status" });
+  whenOpen(body, (open) => {
+    if (open) { note.replaceChildren(); return load(); }
+    body.replaceChildren();
+    note.replaceChildren(lockNote(key));
+  });
+  return h("div", {}, note, body);
+}
+
+export function say(box, text, ok) {
+  const kind = ok === true ? "ok" : ok === false ? "bad" : ok;
+  box._said = kind === "run" ? null : [kind, text];
+  return SW.result(box, kind, text);
+}
+
+export const working = (box, text) => say(box, text, "run");
+
+export function gone(box) {
+  if (box.isConnected || !box._said) return;
+  SW.toast(box._said[1], box._said[0]);
+  const a = document.activeElement;
+  const titleEl = hooks.pageTitle();
+  if ((!a || a === document.body) && titleEl) titleEl.focus({ preventScroll: true });
+}
+
+export const secret = (placeholder) => h("input", { type: "password", autocomplete: "new-password", placeholder });
+export const sentWith = (ctl) => (ctl && ctl.closest ? ctl.closest("[data-group], .row") : null);
+
+export const slot = () => h("div", { class: "result result--block", role: "status" });
+export const boxes = {};
+export const boxFor = (key) => boxes[key] || (boxes[key] = slot());
+export const clearBoxResults = () => { for (const b of Object.values(boxes)) if (b.dataset.state) SW.result(b, null); };
+
+export const hubText = (m) => {
+  const s = String(m || "").trim();
+  return s ? s[0].toUpperCase() + s.slice(1) + (/[.!?…]$/.test(s) ? "" : ".") : s;
+};
+
+export const switchedOff = (section) => SW.empty({
+  shape: "s-hollow",
+  title: SW.t(section + "_off_title"),
+  text: SW.t(section + "_off_text"),
+  actions: [h("a", { class: "btn btn--primary", href: "#features", textContent: SW.t("common_go_to_features") })],
+});
+
+export const pill = (on, yes, no) => h("span", { class: "pill " + (on ? "ok" : "no"), textContent: on ? yes : no });
+export const card = (title, ...kids) => h("section", { class: "card" }, h("h2", {}, title), ...kids);

@@ -1,13 +1,10 @@
-// The Settings section's Weigh Station voice group: Speak, Voice, Speaker, Speed, Volume
-// and Test. No Save button: each row applies as it is changed (a slider when it is let go). Loaded after setup_settings.js (setGroup,
-// sbox, offNote, paintList, setSeen, followApply) and setup.js. It is the pattern of
-// setup_alerts.js: voiceGroup(data) is the group's builder, and the group's row in SET_GROUPS names it. The data is the read of
-// settings/general for the Voice row only (`values` station.tts and station.voice, applied through the settings route) and
-// `station_on`. Speak, Speaker, Speed and Volume live in voice.xml: the group reads them, `remote` and `voice` from
-// the view read `G station/voice` (no code: looking needs nothing, so a locked page shows the values) and saves each changed
-// one with `P station/voice` (code); on a locked page a change or Test asks for the code in place, as every group does, and goes back if it is not given; a value out of range is refused by the Hub, and the control goes back. Test calls `P station/voice/test` (code) with the values as they stand in the form. Everything
-// from the Hub goes in through textContent.
-"use strict";
+// The Settings section's Weigh Station voice group: Speak, Voice, Speaker, Speed, Volume and Test.
+import { h, api, needCode, theCode, say, working, hubText } from "./setup_core.js";
+import { later } from "./setup_regions.js";
+import { followApply } from "./setup_tabs.js";
+import { setGroup, sbox, offNote, callPaintList, setSeen } from "./setup_settings_ui.js";
+
+const SW = globalThis.SW;
 
 
 // ----- the choices of the Voice row: what each one writes -----
@@ -55,7 +52,7 @@ function voiceTestText(e) {
 // ----- the group -----
 // The head and a body that fills itself once from the view read `G station/voice`, locked or not; the controls stay enabled while
 // Locked: a change or Test asks for the code in place (needCode), then applies.
-function voiceGroup({ g }) {
+export function voiceGroup({ g }) {
   if (!g.station_on) return setGroup("voice", { desc: SW.t("settings_voice_desc"), body: [offNote("settings_voice_off")] });
   const body = h("div", { class: "voice__rows" });
   const el = setGroup("voice", { desc: SW.t("settings_voice_desc"), body: [body] });
@@ -90,7 +87,7 @@ function voiceRows(v, a) {
     if (setSeen.g && setSeen.g.values) Object.assign(setSeen.g.values, values);
     say(box, SW.t("common_saved"), true);
     if (after) after();
-    paintList();
+    callPaintList();
   }, back);
   // one write of a value in voice.xml, only the changed one; the Hub refuses a value out of range and `back` puts the control back
   const putVoice = (values, back, after) => needCode(async () => {

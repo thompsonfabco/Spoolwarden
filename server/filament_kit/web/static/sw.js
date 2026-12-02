@@ -5,9 +5,21 @@ const VERSION = "__VERSION__";   // the server writes its version here when it s
 const CACHE = "fk-shell-" + VERSION;
 // the web app's address as this worker sees it: its scope is the app's path (/intake/, or under the public path)
 const BASE = new URL(self.registration.scope).pathname.replace(/\/+$/, "");
-const SHELL = [BASE, BASE + "/", ...["app.css", "app.js", "printers.js", "icon.png", "icon-512.png", "manifest-light.webmanifest",
-  "manifest-dark.webmanifest", "shared/theme-init.js", "shared/tokens.css", "shared/components.css", "shared/strings.js",
-  "shared/components.js", "shared/hls.min.js", "shared/alerts.js", "shared/alerts.css", "shared/sprite.svg"].map((f) => BASE + "/" + f)];
+const SHELL = [BASE, BASE + "/", ...[
+  "app.css", "app.js",
+  "app-add-card.js", "app-add-helpers.js", "app-add.js", "app-alerts.js", "app-core.js",
+  "app-hub.js", "app-offline.js", "app-presets.js", "app-recent-corr.js", "app-recent-helpers.js",
+  "app-recent.js", "app-settings-groups.js", "app-spools-sheet.js", "app-spools.js",
+  "printers.js", "printers-add.js", "printers-helpers.js", "printers-live.js",
+  "printers-mapping.js", "printers-slots.js", "printers-usage.js",
+  "icon.png", "icon-512.png", "manifest-light.webmanifest", "manifest-dark.webmanifest",
+  "shared/theme-init.js", "shared/tokens.css", "shared/components.css", "shared/strings.js",
+  "shared/constants.js", "shared/components.js",
+  "shared/components-collection.js", "shared/components-core.js", "shared/components-forms.js",
+  "shared/components-jobs.js", "shared/components-lock.js", "shared/components-media.js",
+  "shared/components-modal.js", "shared/components-render.js", "shared/components-shell.js",
+  "shared/hls.min.js", "shared/alerts.js", "shared/alerts.css", "shared/sprite.svg",
+].map((f) => BASE + "/" + f)];
 self.addEventListener("install", (event) => {
   // a file the Hub does not serve (printers.js without the Printers tab) is skipped, not fatal; so is an answer that was
   // redirected (to the sign-in page): it is not the shell

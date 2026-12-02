@@ -108,6 +108,6 @@ def test_an_entry_under_the_page_body_limit_goes_to_the_library(app, monkeypatch
 def test_the_settings_tab_has_the_card():
     src = (STATIC / "setup.js").read_text(encoding="utf-8")
     assert "[settingsTab]" in src
-    tabs = (STATIC / "setup_settings.js").read_text(encoding="utf-8")
+    tabs = (STATIC / "setup_settings_system.js").read_text(encoding="utf-8")
     assert "function groupCatalog(" in tabs and '"library_update"' in tabs and '"library_rollback"' in tabs
     assert library_tab.routes

@@ -1,24 +1,32 @@
-// The Slicer presets section. Loaded after setup.js; everything from the server goes in through textContent, as there.
-// Add or accept only: the one thing here that replaces a preset in a slicer is Accept, and Slicer Sync does that.
-"use strict";
+// The Slicer presets section.
+import { h, api, S, hubError, needCode, theCode, say, working, card, boxFor, switchedOff, hubText } from "./setup_core.js";
+import { later, fill, readRegion } from "./setup_regions.js";
+import { change, asking } from "./setup_form_kit.js";
+import { hubCanExport } from "./setup_history.js";
 
-// the section's one region; a change draws it again and waits for its read (later) before it says the result
+const SW = globalThis.SW;
 let presetsBody = null;
-const PRESETS = "presets";       // the section's name in TABS; its catalogue keys start with it
+const PRESETS = "presets";
 const TARGET = { bambu: "presets_target_bambu", orca: "presets_target_orca" };
-const LIST_KEYS = 6;             // keys named per update in the change list
+const LIST_KEYS = 6;
+let pageHeadHook = () => {};
+let refreshHook = async () => {};
+let hubWebMenuItemHook = null;
 
-// A control that is pressed again while its change is under way does nothing (one request per press)
+export function registerPresetsHooks({ pageHead, refresh, hubWebMenuItem }) {
+  if (pageHead) pageHeadHook = pageHead;
+  if (refresh) refreshHook = refresh;
+  if (hubWebMenuItem) hubWebMenuItemHook = hubWebMenuItem;
+}
+
 const once = (run) => { let on = false; return async (e) => { if (on) return; on = true; try { await run(e); } finally { on = false; } }; };
 
-// a line of the change list: "<slicer>: <name> (in your file <file>): <up to 6 keys>, …"
 function updateLine(u) {
   const keys = u.keys.slice(0, LIST_KEYS).join(", ") + (u.keys.length > LIST_KEYS ? ", …" : "");
   return SW.t(u.file ? "presets_updates_line" : "presets_updates_line_nofile",
     { target: SW.t(TARGET[u.target === "orca" ? "orca" : "bambu"]), name: u.name, file: u.file, keys });
 }
 
-// what Show what would change found: the list, and under it Accept these (a dry run changes nothing)
 function updatesList(box, r) {
   if (!r.chosen.length) { say(box, SW.t("presets_updates_nothing"), "info"); return; }
   say(box, [h("p", {}, SW.t("presets_updates_would", { count: r.chosen.length })),
@@ -26,24 +34,21 @@ function updatesList(box, r) {
     SW.btn(SW.t("presets_updates_accept"), { cls: "btn--primary", action: "accept", run: once(() => accept(box, r)) })], "info");
 }
 
-// Accepts what the list showed, by name and build: the Hub refuses once a newer build has changed it (409): the list is then
-// cleared and the person is asked to show it again. The change reads the section again (its region).
 async function accept(box, shown) {
   await needCode(async () => {
     working(box, SW.t("common_saving"));
     let r;
     try { r = await api("presets/updates", { all: true, dry_run: false, stamp: shown.stamp, names: shown.chosen.map((u) => u.name), code: theCode() }); } catch (e) {
       if (e.locked) { SW.result(box, null); throw e; }
-      if (e.status === 409 && /show them again/.test(e.message)) say(box, SW.t("presets_updates_stale"), "warn");     // not the module being off
+      if (e.status === 409 && /show them again/.test(e.message)) say(box, SW.t("presets_updates_stale"), "warn");
       else say(box, hubText(e.message), false);
       return;
     }
-    await refresh(box);
+    await refreshHook(box);
     say(box, SW.t("presets_updates_accepted_result", { count: r.chosen.length }), true);
   });
 }
 
-// Set parent: reads the parents Slicer Sync reported for the line's material, then asks in a dialog
 async function setParent(line, target, box, opener) {
   const name = SW.t("presets_line_title", { vendor: line.vendor, line: line.product });
   working(box, SW.t("common_reading"));
@@ -59,13 +64,12 @@ async function setParent(line, target, box, opener) {
     (values) => ({ parent: values[0], target }), () => say(box, SW.t("presets_parent_saved"), true));
 }
 
-// ----- Download as CSV: the file the Hub gives for GET export/lines.csv, unlocked as a file leaves the Hub -----
-// Texts the catalogue does not have yet (only opens it): the catalogue's own wins once the key is there.
 const PRESETS_STUB = { presets_download_csv: "Download as CSV", presets_csv_failed: "Could not download the file: {reason}" };
 const presetsT = (key, vars) => {
   const v = SW.t(key, vars);
   return v !== key || !(key in PRESETS_STUB) ? v : PRESETS_STUB[key].replace(/\{([a-z]+)\}/g, (m, n) => (vars && vars[n] != null ? String(vars[n]) : m));
 };
+
 async function presetsDownloadCsv(set, fallback) {
   const r = await fetch(`/setup/api/export/${set}.csv`, { credentials: "same-origin", headers: { "X-Setup-Code": theCode() } });
   if (!r.ok) { let d = {}; try { d = await r.json(); } catch { /* not JSON */ } throw hubError(r.status, d); }
@@ -77,6 +81,7 @@ async function presetsDownloadCsv(set, fallback) {
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
+
 function presetsHeadMore() {
   const canCsv = hubCanExport("lines"), canWeb = !!S?.passphrase?.web;
   if (!canCsv && !canWeb) return null;
@@ -86,29 +91,28 @@ function presetsHeadMore() {
     const items = [];
     if (hubCanExport("lines")) items.push({ label: presetsT("presets_download_csv"), icon: "download", action: "download-csv",
       run: () => needCode(async () => { try { await presetsDownloadCsv("lines", "lines.csv"); } catch (e) { if (e.locked) throw e; SW.toast(presetsT("presets_csv_failed", { reason: hubText(e.message) }), "bad"); } }) });
-    if (S?.passphrase?.web) {
+    if (S?.passphrase?.web && hubWebMenuItemHook) {
       if (items.length) items.push({ separator: true });
-      items.push(hubWebMenuItem());
+      items.push(hubWebMenuItemHook());
     }
     return items;
   }, { label: SW.t("common_actions_for", { name: SW.t("presets_lines_title") }) });
   return more;
 }
 
-// ----- the section header: a line under the title and the main action at the right -----
+const buildNow = () => { const box = boxFor("presets"); return change(box, "presets/build", {}, () => say(box, SW.t("presets_build_asked"), true)); };
+
 function drawHead(v) {
-  if (!v.on) { pageHead(); return; }
+  if (!v.on) { pageHeadHook(); return; }
   const b = v.build, orca = v.orca_presets;
-  pageHead(h("p", { class: "page-head__meta" },
+  pageHeadHook(h("p", { class: "page-head__meta" },
     h("span", { class: "mono" }, b ? (orca == null ? SW.t("presets_meta_build_plain", { stamp: b.stamp, count: v.presets })
       : SW.t("presets_meta_build", { stamp: b.stamp, count: v.presets, orca })) : SW.t("presets_build_none")),
     v.pc ? SW.status("ok", { text: SW.t("presets_meta_sync") }) : null),
-    h("div", { class: "page-head__actions" },
-      SW.btn(SW.t("presets_build_now"), { cls: "btn--primary", action: "build", run: once(() => buildNow()) }), presetsHeadMore()));
+  h("div", { class: "page-head__actions" },
+    SW.btn(SW.t("presets_build_now"), { cls: "btn--primary", action: "build", run: once(() => buildNow()) }), presetsHeadMore()));
 }
-const buildNow = () => { const box = boxFor("presets"); return change(box, "presets/build", {}, () => say(box, SW.t("presets_build_asked"), true)); };
 
-// ----- Build -----
 function buildCard(v) {
   const box = boxFor("presets"), a = v.last_attempt, b = v.build;
   return card(SW.t("presets_build_title"),
@@ -127,7 +131,6 @@ function buildCard(v) {
     box);
 }
 
-// ----- Updates (address #presets/updates) -----
 function updatesCard(v) {
   const up = v.updates, box = boxFor("presetUpdates");
   const el = card(SW.t("presets_updates_title"),
@@ -141,7 +144,6 @@ function updatesCard(v) {
   return el;
 }
 
-// ----- Product lines: a collection; the parents of a narrow screen are in the row's expansion -----
 const sortHead = (col, label) => h("div", { class: "coll__cell", role: "columnheader", "data-col": col, "aria-sort": col === "title" ? "ascending" : undefined },
   h("button", { class: "coll__sort", type: "button", "data-sort": col }, label, SW.icon("chevron", "icon--s")));
 const plainHead = (col, label, prio) => h("div", { class: "coll__cell", role: "columnheader", "data-col": col, "data-prio": prio }, label);
@@ -150,33 +152,28 @@ const cell = (col, prio, key, ...kids) => h("div", { class: "coll__cell", role: 
 
 let openLineId = null;
 function lineItem(line, canOrca, cols) {
-  const box = boxFor(`line:${line.line_id}`), id = "preset-line-" + line.line_id;       // a message here outlives the redraw a change brings
+  const box = boxFor(`line:${line.line_id}`), id = "preset-line-" + line.line_id;
   const name = SW.t("presets_line_title", { vendor: line.vendor, line: line.product });
   const parentText = (p, source) => (p ? SW.t("presets_parent_value", { name: p, source }) : SW.t("common_none"));
   const bambu = parentText(line.bambu_parent, line.parent_source), orca = parentText(line.orca_parent, line.orca_parent_source);
   const expand = SW.iconBtn("chevron", SW.t("detail_for", { name }), { cls: "coll__expand" });
-  expand.setAttribute("aria-expanded", "false");
-  expand.setAttribute("aria-controls", id);
+  expand.setAttribute("aria-expanded", "false"); expand.setAttribute("aria-controls", id);
   const parentBtn = () => {
     if (!canOrca) return SW.btn(SW.t("presets_set_parent"), { name: SW.t("presets_set_parent_for", { name }), action: "set-parent", run: (e) => setParent(line, "bambu", box, e.currentTarget) });
     const b = SW.btn(SW.t("presets_set_parent"), { name: SW.t("presets_set_parent_for", { name }), icon: "chevron", action: "set-parent" });
     SW.menu(b, [["bambu", true], ["orca", canOrca]].filter((t) => t[1]).map(([target]) => ({ label: SW.t(TARGET[target]), run: () => setParent(line, target, box, b) })), { label: SW.t("presets_set_parent") });
     return b;
   };
-  const more = parentBtn(), detailMore = parentBtn();
   const facts = h("dl", { class: "kv" },
     h("div", { class: "kv__row panes-only" }, h("dt", { class: "kv__key" }, SW.t("common_field_material")), h("dd", { class: "kv__value" }, line.material)),
     h("div", { class: "kv__row" }, h("dt", { class: "kv__key" }, SW.t("common_field_bambu_parent")), h("dd", { class: "kv__value" }, bambu)),
     canOrca ? h("div", { class: "kv__row" }, h("dt", { class: "kv__key" }, SW.t("presets_col_orca_parent")), h("dd", { class: "kv__value" }, orca)) : null);
   return h("div", { class: "coll__item", role: "rowgroup", "data-key": line.line_id, "data-id": line.line_id },
     h("div", { class: "coll__row", role: "row" },
-      cell("expand", undefined, null, expand),
-      cell("title", 1, null, h("span", { class: "coll__title" }, name)),
-      cell("material", 2, SW.t("common_field_material"), line.material),
-      cell("presets", 1, SW.t("presets_col_presets"), String(line.presets)),
-      cell("bambu_parent", 3, SW.t("common_field_bambu_parent"), bambu),
-      canOrca ? cell("orca_parent", 3, SW.t("presets_col_orca_parent"), orca) : null,
-      cell("actions", 1, null, h("div", { class: "actions" }, more))),
+      cell("expand", undefined, null, expand), cell("title", 1, null, h("span", { class: "coll__title" }, name)),
+      cell("material", 2, SW.t("common_field_material"), line.material), cell("presets", 1, SW.t("presets_col_presets"), String(line.presets)),
+      cell("bambu_parent", 3, SW.t("common_field_bambu_parent"), bambu), canOrca ? cell("orca_parent", 3, SW.t("presets_col_orca_parent"), orca) : null,
+      cell("actions", 1, null, h("div", { class: "actions" }, parentBtn()))),
     h("div", { class: "coll__row coll__row--result", role: "row", hidden: !box.dataset.state }, h("div", { class: "coll__cell", role: "cell", "aria-colspan": cols }, box)),
     h("div", { class: "coll__row coll__row--detail", role: "row", hidden: true }, h("div", { class: "coll__cell", role: "cell", "aria-colspan": cols },
       h("section", { class: "detail", id, hidden: true, "aria-labelledby": id + "-title" },
@@ -184,8 +181,7 @@ function lineItem(line, canOrca, cols) {
           SW.iconBtn("chevron", SW.t("detail_back", { name: SW.t("presets_lines_title") }), { cls: "detail__back" }),
           h("h2", { class: "detail__title", id: id + "-title", tabindex: "-1" }, name),
           SW.iconBtn("close", SW.t("detail_close", { name }), { cls: "detail__close" })),
-        facts,
-        h("div", { class: "actions panes-only" }, detailMore)))));
+        facts, h("div", { class: "actions panes-only" }, parentBtn())))));
 }
 
 function linesCard(v) {
@@ -195,11 +191,8 @@ function linesCard(v) {
   const table = h("div", { class: "coll coll--lines" + (canOrca ? "" : " coll--lines-one"), role: "table", "aria-label": SW.t("presets_lines_title") },
     h("div", { class: "coll__head", role: "rowgroup" }, h("div", { class: "coll__row", role: "row" },
       h("div", { class: "coll__cell", role: "columnheader", "data-col": "expand" }, h("span", { class: "sr" }, SW.t("common_details"))),
-      sortHead("title", SW.t("common_field_line")),
-      sortHead("material", SW.t("common_field_material")),
-      sortHead("presets", SW.t("presets_col_presets")),
-      plainHead("bambu_parent", SW.t("common_field_bambu_parent"), 3),
-      canOrca ? plainHead("orca_parent", SW.t("presets_col_orca_parent"), 3) : null,
+      sortHead("title", SW.t("common_field_line")), sortHead("material", SW.t("common_field_material")), sortHead("presets", SW.t("presets_col_presets")),
+      plainHead("bambu_parent", SW.t("common_field_bambu_parent"), 3), canOrca ? plainHead("orca_parent", SW.t("presets_col_orca_parent"), 3) : null,
       h("div", { class: "coll__cell", role: "columnheader", "data-col": "actions" }, h("span", { class: "sr" }, SW.t("common_actions"))))),
     ...v.lines.map((l) => lineItem(l, canOrca, cols)));
   const emptyFiltered = SW.empty({ title: SW.t("spools_empty_filtered") });
@@ -208,8 +201,7 @@ function linesCard(v) {
     const needle = String(q || "").trim().toLowerCase();
     let shown = 0;
     for (const item of table.querySelectorAll(".coll__item")) {
-      const text = item.textContent.toLowerCase();
-      const match = !needle || text.includes(needle);
+      const match = !needle || item.textContent.toLowerCase().includes(needle);
       item.hidden = !match;
       if (match) shown++;
     }
@@ -221,10 +213,7 @@ function linesCard(v) {
     const x = e.target.closest(".coll__expand");
     if (x) openLineId = x.getAttribute("aria-expanded") === "true" ? x.closest(".coll__item").dataset.id : null;
   });
-  table.addEventListener("sw:detail-close", (e) => {
-    const it = e.target.closest(".coll__item");
-    if (it && it.dataset.id === openLineId) openLineId = null;
-  });
+  table.addEventListener("sw:detail-close", (e) => { const it = e.target.closest(".coll__item"); if (it && it.dataset.id === openLineId) openLineId = null; });
   if (openLineId && SW.profile().detail === "pane") {
     const reg = table.querySelector(`.coll__item[data-id="${CSS.escape(openLineId)}"] .detail`);
     if (reg) setTimeout(() => SW.openDetail(reg, { focusTitle: false }), 0);
@@ -232,12 +221,9 @@ function linesCard(v) {
   return card(SW.t("presets_lines_title"), h("div", { class: "coll__toolbar" }, search), table, emptyFiltered);
 }
 
-// #presets/updates scrolls to the Updates card once each time the address is opened, not at every redraw
 let scrolled = false;
-window.addEventListener("hashchange", () => { scrolled = false; });
+globalThis.addEventListener("hashchange", () => { scrolled = false; });
 
-// `body` is the region this read belongs to: one that left the page (another section opened, or a newer drawing took its
-// place) draws nothing, and above all leaves the page header alone
 function drawPresets(body, v) {
   if (!body.isConnected) return;
   drawHead(v);
@@ -250,7 +236,7 @@ function loadPresets(body = presetsBody) {
   return readRegion(body, PRESETS, () => api("presets"), (v) => drawPresets(body, v));
 }
 
-function presetsTab() {
+export function presetsTab() {
   const body = presetsBody = h("div");
   later(loadPresets(body));
   return [body];

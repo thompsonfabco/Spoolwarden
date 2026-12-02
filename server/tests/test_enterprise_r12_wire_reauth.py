@@ -267,7 +267,7 @@ def test_rc4_federated_pkce_code_keeps_a_given_auth_time(monkeypatch):
 # ---------------------------------------------------------------- RC-4: both browser clients (source; no browser test covers them)
 
 
-@pytest.mark.parametrize("rel", ["setup_static/setup_enterprise.js", "web/static/app.js"])
+@pytest.mark.parametrize("rel", ["setup_static/setup_enterprise_auth.js", "web/static/app-core.js"])
 def test_rc4_clients_ask_for_the_required_aal_and_say_a_short_answer(rel):
     from pathlib import Path
 

@@ -76,10 +76,12 @@ def qr_svg(payload: str) -> str | None:
 
 
 def load_static_assets() -> dict[str, bytes]:
-    return {
-        n: (STATIC / n).read_bytes()
-        for n in (*SHELL_SCRIPTS, "esptool.bundle.js", "setup.css", *CSS_SECTIONS)
-    }
+    assets: dict[str, bytes] = {}
+    for pattern in ("*.js", "*.css"):
+        for path in sorted(STATIC.glob(pattern)):
+            if path.is_file():
+                assets[path.name] = path.read_bytes()
+    return assets
 
 
 def render_page_html(
@@ -97,7 +99,7 @@ def render_page_html(
     lang_tag = html.escape(lang)
     lang_script = f"<script defer src='/setup/api/strings/{lang_tag}.js'></script>" if lang != "en" else ""
     extra_css = "".join(f"<link rel=stylesheet href='{html.escape(href, quote=True)}'>" for href in plugin_css)
-    extra_js = "".join(f"<script src='{html.escape(src, quote=True)}'></script>" for src in plugin_scripts)
+    extra_js = "".join(f"<script type=\"module\" src='{html.escape(src, quote=True)}'></script>" for src in plugin_scripts)
     return HTMLResponse(
         f"<!doctype html><html lang={lang_tag} data-look={look}><meta charset=utf-8>"
         "<meta name=viewport content='width=device-width,initial-scale=1'>"
@@ -105,15 +107,15 @@ def render_page_html(
         f"<meta name=theme-color content='{colours['dark'][0]}' media='(prefers-color-scheme: dark)'>"
         "<script src='/setup/shared/theme-init.js'></script><script defer src='/setup/shared/strings.js'></script>"
         + lang_script
-        + "<script defer src='/setup/shared/components.js'></script><script defer src='/setup/shared/components-lock.js'></script>"
-        "<script defer src='/setup/shared/components-jobs.js'></script><script defer src='/setup/shared/alerts.js'></script><script defer src='/setup/shared/hls.min.js'></script>"
+        + "<script type=\"module\" src='/setup/shared/components.js'></script><script type=\"module\" src='/setup/shared/components-lock.js'></script>"
+        "<script type=\"module\" src='/setup/shared/components-jobs.js'></script><script type=\"module\" src='/setup/shared/alerts.js'></script><script defer src='/setup/shared/hls.min.js'></script>"
         f"<title>{name}</title><link rel=stylesheet href='/setup/shared/tokens.css'>"
         "<link rel=stylesheet href='/setup/shared/components.css'><link rel=stylesheet href='/setup/shared/components-jobs.css'><link rel=stylesheet href='/setup/shared/alerts.css'>"
         "<link rel=stylesheet href='/setup/setup.css'>"
         + "".join(f"<link rel=stylesheet href='/setup/{n}'>" for n in CSS_SECTIONS)
         + extra_css
         + f"<body>{shared_files.sprite_inline(shared)}<div id=app></div>"
-        + "".join(f"<script src='/setup/{n}'></script>" for n in SHELL_SCRIPTS)
+        + "".join(f"<script type=\"module\" src='/setup/{n}'></script>" for n in SHELL_SCRIPTS)
         + extra_js
         + "</body></html>",
         headers=HEADERS,

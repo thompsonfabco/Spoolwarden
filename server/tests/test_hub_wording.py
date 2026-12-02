@@ -38,8 +38,12 @@ KEPT = {
 }
 
 
+HTML_MODULE = re.compile(r"""type=(?:'module'|"module")""")
+
+
 def old_names(text):
-    return [m.group(0) for m in OLD_RX.finditer(COMMAND.sub(" ", text))]
+    cleaned = HTML_MODULE.sub(" ", COMMAND.sub(" ", text))
+    return [m.group(0) for m in OLD_RX.finditer(cleaned)]
 
 
 def messages(source):

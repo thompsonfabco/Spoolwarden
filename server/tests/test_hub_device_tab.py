@@ -697,7 +697,7 @@ def test_an_empty_status_key_is_dropped_and_ids_that_are_properties_of_the_form_
 
 
 def test_the_script_reads_the_settings_form_by_a_map_not_by_form_elements():
-    src = (SP.STATIC / "setup_devices.js").read_text(encoding="utf-8")
+    src = (SP.STATIC / "setup_devices_detail.js").read_text(encoding="utf-8")
     assert "form.elements[" not in src and "ctl.get(id)" in src
 
 
@@ -708,7 +708,7 @@ def test_the_label_of_a_status_key_handles_an_empty_or_missing_key():
     node = _node()
     if not node:
         _missing("needs Node 22 or later")
-    src = (SP.STATIC / "setup_devices.js").read_text(encoding="utf-8")
+    src = (SP.STATIC / "setup_devices_detail.js").read_text(encoding="utf-8")
     line = re.search(r"^const devLabel = .*$", src, re.M).group(0)
     run = subprocess.run([node, "-e", "const SW = { t: (k) => k };" + line + "; console.log(JSON.stringify([devLabel(''), devLabel(null), devLabel(undefined), devLabel('  '), devLabel('last_weight')]))"],
                          capture_output=True, encoding="utf-8", timeout=60)

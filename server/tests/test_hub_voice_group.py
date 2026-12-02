@@ -14,35 +14,45 @@ from test_hub_settings import PRELUDE
 
 HELPERS = r"""
 // the stub Hub: every request the group makes is recorded; a saved value is kept and shown on the next read
+const { callLoadGroup: loadGroup } = await import("/setup/setup_settings_ui.js");
 const calls = [], reads = [], codeFree = {};
 const voice = { speech: true, speaker: 0, speed: 100, volume: 50, voice: "Piper, many speakers", speaker_range: [0, 903] };
 const general = { "station.tts": "auto", "station.voice": "en_US-libritts_r-medium" };
+// the withdrawn settings keys carry other values than the answer: a group that read them would show them
+const decoys = { "station.speech": false, "station.voice_speaker": 999, "station.voice_speed": 200, "station.speaker_volume": 5 };
 const plan = { remote: false, test: null, save: null };
-const realApi = api;
-api = async (path, body) => {
-  if (path === "station/voice" && body === undefined) { reads.push(codeFree); return { station: true, ...voice, remote: plan.remote }; }   // G, the view read
+const jsonResp = (status, data) => new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } });
+const realFetch = globalThis.fetch.bind(globalThis);
+globalThis.fetch = async (input, init = {}) => {
+  const url = typeof input === "string" ? input : input.url;
+  const prefix = "/setup/api/";
+  if (!url.startsWith(prefix)) return realFetch(input, init);
+  const path = url.slice(prefix.length);
+  const body = init.body ? JSON.parse(init.body) : undefined;
+  if (path === "settings/general" && body === undefined) {
+    const r = await realFetch(input, init);
+    const g = await r.json();
+    return jsonResp(r.status, { ...g, station_on: true, values: { ...g.values, ...decoys, ...general } });
+  }
+  if (path === "station/voice" && body === undefined) { reads.push(codeFree); return jsonResp(200, { station: true, ...voice, remote: plan.remote }); }   // G, the view read
   if (path === "station/voice") {
     const { code, ...rest } = body;
-    if (plan.save) { calls.push(["refused", rest]); throw hubError(400, { error: "no way", code: "bad_value", field: Object.keys(rest)[0] }); }
+    if (plan.save) { calls.push(["refused", rest]); return jsonResp(400, { error: "no way", code: "bad_value", field: Object.keys(rest)[0] }); }
     calls.push(["save", rest]);
     const { tts, voice: vname, ...other } = rest;
     Object.assign(voice, other);
     if (tts !== undefined || vname !== undefined) {
       voice.voice = tts === "espeak" ? "espeak-ng, robotic, no download" : vname === "en_US-ljspeech-medium" ? "Piper, one clear speaker" : "Piper, many speakers";
     }
-    return { station: true, ...voice, remote: plan.remote };
+    return jsonResp(200, { station: true, ...voice, remote: plan.remote });
   }
   if (path === "settings/general" && body && body.values) {
-    if (plan.save) { calls.push(["refused", body.values]); throw hubError(400, { error: "no way", field: "x" }); }
-    calls.push(["general", body.values]); Object.assign(general, body.values); return { values: body.values };
+    if (plan.save) { calls.push(["refused", body.values]); return jsonResp(400, { error: "no way", field: "x" }); }
+    calls.push(["general", body.values]); Object.assign(general, body.values); return jsonResp(200, { values: body.values });
   }
-  if (path === "station/voice/test") { const { code, ...rest } = body; calls.push(["test", rest]); if (plan.test) throw hubError(plan.test[0], plan.test[1]); return {}; }
-  return realApi(path, body);
+  if (path === "station/voice/test") { const { code, ...rest } = body; calls.push(["test", rest]); if (plan.test) return jsonResp(plan.test[0], plan.test[1]); return jsonResp(200, {}); }
+  return realFetch(input, init);
 };
-const entry = SET_GROUPS.find((x) => x[0] === "voice");
-// the withdrawn settings keys carry other values than the answer: a group that read them would show them
-const decoys = { "station.speech": false, "station.voice_speaker": 999, "station.voice_speed": 200, "station.speaker_volume": 5 };
-entry[3] = (d) => voiceGroup({ g: { ...d.g, station_on: true, values: { ...d.g.values, ...decoys, ...general } } });
 const redraw = async () => { await loadGroup("voice", { fresh: true }); await until(() => $("#set-voice .voice__test"), "the voice group"); await sleep(100); };
 const grp = () => $("#set-voice");
 const sw = () => $('#set-voice input[role="switch"]');
@@ -339,8 +349,8 @@ out.back = { speed: sliders()[0].value, readout: readout(sliders()[0]), speaker:
 
 def test_while_locked_a_slow_code_check_leaves_the_prompt_busy_until_its_refusal_shows_then_cancel_works(hub, tmp_path):
     page = _drive_voice(hub, tmp_path, LOCKED + r"""
-const realFetch = window.fetch;                            // the Hub's code check answers 800 ms late, as it does on a box under load
-window.fetch = async (u, i) => { if (String(u).includes("code/check")) await sleep(800); return realFetch(u, i); };
+const baseFetch = window.fetch;                            // the Hub's code check answers 800 ms late, as it does on a box under load
+window.fetch = async (u, i) => { if (String(u).includes("code/check")) await sleep(800); return baseFetch(u, i); };
 change(sliders()[0], "60");
 await giveCode("00000000");
 const dlg = $("dialog[open]");
