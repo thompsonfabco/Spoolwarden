@@ -185,6 +185,7 @@ def test_login_roles_cannot_hold_the_sign_in_lock_or_write_large_objects(pg_role
 
 
 def test_rls_gate_refuses_a_login_role_or_public_holding_a_lock_function(pg_role_conn):
+    from filament_kit.enterprise.store import errors as store_errors
     owner = pg_role_conn("sw_owner")
     render.check_rls_gate(owner)
     owner.commit()
@@ -192,7 +193,7 @@ def test_rls_gate_refuses_a_login_role_or_public_holding_a_lock_function(pg_role
     for grantee, label in (("PUBLIC", "PUBLIC"), ("sw_web_r", "sw_web_r")):
         su.execute(f"GRANT EXECUTE ON FUNCTION pg_catalog.pg_advisory_lock(bigint) TO {grantee}")
         try:
-            with pytest.raises(render.RoleCheckError, match=f"{label} may execute pg_advisory_lock"):
+            with pytest.raises(store_errors.RoleCheckError, match=f"{label} may execute pg_advisory_lock"):
                 render.check_rls_gate(owner)
             owner.rollback()
         finally:
@@ -249,15 +250,16 @@ def test_an_undeclared_scope_lists_no_accounts(pg_role_conn):
 
 
 def test_rls_gate_refuses_an_undeclared_or_unmarked_manager_scope(pg_role_conn):
+    from filament_kit.enterprise.store import errors as store_errors
     owner = pg_role_conn("sw_owner")
     with owner.cursor() as cur:
         cur.execute("UPDATE policy.function SET manager_scope = true WHERE name = 'spools.inventory'")
-        with pytest.raises(render.RoleCheckError, match="undeclared manager scope spools.inventory"):
+        with pytest.raises(store_errors.RoleCheckError, match="undeclared manager scope spools.inventory"):
             render.check_rls_gate(owner)
     owner.rollback()
     with owner.cursor() as cur:
         cur.execute("UPDATE policy.function SET manager_scope = false WHERE name = 'enterprise.users'")
-        with pytest.raises(render.RoleCheckError, match="manager scope enterprise.users not marked"):
+        with pytest.raises(store_errors.RoleCheckError, match="manager scope enterprise.users not marked"):
             render.check_rls_gate(owner)
     owner.rollback()
     # a render puts both back as the manifest declares them
@@ -624,15 +626,17 @@ def test_rls_gate_finds_one_missing_or_one_added_policy(pg_role_conn):
             "ORDER BY policyname LIMIT 1"
         )
         victim = cur.fetchone()[0]
+    from filament_kit.enterprise.store import errors as store_errors
+    with owner.cursor() as cur:
         cur.execute("SELECT count(*) FROM pg_catalog.pg_policies WHERE schemaname = 'auth' AND tablename = 'session'")
         assert cur.fetchone()[0] >= 3
         cur.execute(sql.SQL("DROP POLICY {} ON auth.session").format(sql.Identifier(victim)))
-        with pytest.raises(render.RoleCheckError, match=f"missing RLS policy {victim} on auth.session"):
+        with pytest.raises(store_errors.RoleCheckError, match=f"missing RLS policy {victim} on auth.session"):
             render.check_rls_gate(owner)
     owner.rollback()
     with owner.cursor() as cur:
         cur.execute("CREATE POLICY rogue_read ON ops.note FOR SELECT TO sw_service_r USING (true)")
-        with pytest.raises(render.RoleCheckError, match="unexpected RLS policy rogue_read on ops.note"):
+        with pytest.raises(store_errors.RoleCheckError, match="unexpected RLS policy rogue_read on ops.note"):
             render.check_rls_gate(owner)
     owner.rollback()
     render.check_rls_gate(owner)

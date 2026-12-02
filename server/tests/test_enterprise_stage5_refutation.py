@@ -41,7 +41,7 @@ from filament_kit.enterprise.store.errors import (
 )
 from filament_kit.enterprise.store.types import PublicPolicyRow, UserRecord
 
-STORE_DIR = Path(render.__file__).resolve().parent
+STORE_DIR = Path(render.__file__).resolve().parent.parent
 MANIFEST_PATH = STORE_DIR / "manifest.xml"
 MIGRATIONS_DIR = STORE_DIR / "migrations"
 

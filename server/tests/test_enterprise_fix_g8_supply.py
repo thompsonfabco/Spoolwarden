@@ -26,6 +26,7 @@ from test_setup_page import env  # noqa: F401
 
 from filament_kit import apply, cli, config, event_sink, events, health, hub_view, setup_helper, status, watch
 from filament_kit.enterprise import acme_client, oidc_auth, policy, saml_auth, siem, users
+from filament_kit.enterprise.siem import transport as siem_transport
 
 ROOT = Path(__file__).resolve().parents[2]
 REQS = ROOT / "server" / "filament_kit" / "enterprise-requirements.txt"
@@ -781,7 +782,7 @@ def test_create_connection_reads_the_saved_proxy(monkeypatch, pg_store):
     assert px.request.startswith(b"CONNECT [2001:db8::9]:443 HTTP/1.1\r\n")
 
 
-@pytest.mark.parametrize("module", [oidc_auth, acme_client, siem])
+@pytest.mark.parametrize("module", [oidc_auth, acme_client, siem_transport])
 def test_the_https_clients_connect_through_egress(module, monkeypatch, pg_store):
     egress = _egress()
     seen = []
@@ -806,7 +807,7 @@ def test_siem_syslog_connects_through_egress(monkeypatch, pg_store):
         raise OSError("recorded")
     monkeypatch.setattr(egress, "create_connection", record)
     with pytest.raises(OSError, match="recorded"):
-        siem._send_syslog({"kind": "x"}, {"syslog_host": "203.0.113.9", "syslog_port": 6514, "syslog_tls": True})
+        siem_transport._send_syslog({"kind": "x"}, {"syslog_host": "203.0.113.9", "syslog_port": 6514, "syslog_tls": True})
     assert seen == [("203.0.113.9", 6514)]
 
 
@@ -851,8 +852,8 @@ def test_with_a_proxy_the_clients_leave_names_to_it(monkeypatch, pg_store):
     _no_local_dns(monkeypatch)
     assert oidc_auth._resolve_and_pin_ip("https://login.example.com/t") == "login.example.com"
     assert acme_client._resolve_and_pin_ip("https://acme.example.org/directory") == "acme.example.org"
-    assert siem._validate_syslog_host("siem.example.net", 6514) == "siem.example.net"
-    assert siem._validate_webhook_url("https://hook.example.io/in") == "hook.example.io"
+    assert siem_transport._validate_syslog_host("siem.example.net", 6514) == "siem.example.net"
+    assert siem_transport._validate_webhook_url("https://hook.example.io/in") == "hook.example.io"
 
 
 def test_with_a_proxy_a_literal_address_is_still_checked(monkeypatch, pg_store):
@@ -861,9 +862,9 @@ def test_with_a_proxy_a_literal_address_is_still_checked(monkeypatch, pg_store):
     with pytest.raises(oidc_auth.OidcError):
         oidc_auth._resolve_and_pin_ip("https://127.0.0.1/t")
     with pytest.raises(siem.SiemError):
-        siem._validate_syslog_host("169.254.169.254", 6514)
+        siem_transport._validate_syslog_host("169.254.169.254", 6514)
     with pytest.raises(siem.SiemError):
-        siem._validate_webhook_url("https://localhost/in")
+        siem_transport._validate_webhook_url("https://localhost/in")
 
 
 def test_syslog_through_the_proxy_connects_by_host_name(monkeypatch, pg_store):
@@ -871,7 +872,7 @@ def test_syslog_through_the_proxy_connects_by_host_name(monkeypatch, pg_store):
     _with_proxy(px.port)
     _proxy_is_local(monkeypatch, px.port)
     _no_local_dns(monkeypatch)
-    siem._send_syslog({"kind": "x", "at": "2026-01-01T00:00:00Z"},
+    siem_transport._send_syslog({"kind": "x", "at": "2026-01-01T00:00:00Z"},
                       {"syslog_host": "siem.example.net", "syslog_port": 6514, "syslog_tls": False})
     assert px.request.startswith(b"CONNECT siem.example.net:6514 HTTP/1.1\r\n")
 
@@ -956,12 +957,12 @@ def test_with_a_proxy_every_address_spelling_is_still_refused(host, monkeypatch,
     with pytest.raises(acme_client.AcmeError):
         acme_client._resolve_and_pin_ip(f"https://{host}/directory")
     with pytest.raises(siem.SiemError):
-        siem._validate_webhook_url(f"https://{host}/in")
+        siem_transport._validate_webhook_url(f"https://{host}/in")
     if host == "10.1":      # syslog allows private collectors, with or without a proxy: the same rule, plain form
-        assert siem._validate_syslog_host(host, 6514) == siem._validate_syslog_host("10.0.0.1", 6514) == "10.0.0.1"
+        assert siem_transport._validate_syslog_host(host, 6514) == siem_transport._validate_syslog_host("10.0.0.1", 6514) == "10.0.0.1"
     else:
         with pytest.raises(siem.SiemError):
-            siem._validate_syslog_host(host, 6514)
+            siem_transport._validate_syslog_host(host, 6514)
 
 
 def test_the_shared_check_reads_every_address_spelling():
@@ -996,9 +997,9 @@ def _all_clients_refuse(host: str) -> None:
     with pytest.raises(acme_client.AcmeError):
         acme_client._resolve_and_pin_ip(f"https://{url_host}/directory")
     with pytest.raises(siem.SiemError):
-        siem._validate_webhook_url(f"https://{url_host}/in")
+        siem_transport._validate_webhook_url(f"https://{url_host}/in")
     with pytest.raises(siem.SiemError):
-        siem._validate_syslog_host(host, 6514)
+        siem_transport._validate_syslog_host(host, 6514)
 
 
 @pytest.mark.parametrize("proxied", [True, False])

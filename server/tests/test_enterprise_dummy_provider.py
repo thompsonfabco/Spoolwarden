@@ -52,7 +52,7 @@ CORE_FILES = (
     "enterprise/auth/policy_eval.py",
     "enterprise/auth/registry.py",
     "enterprise/auth/restrictions.py",
-    "enterprise/auth/signin.py",
+    *tuple(p.relative_to(PKG).as_posix() for p in sorted((PKG / "enterprise" / "auth" / "signin").rglob("*.py"))),
     "enterprise/auth/types.py",
     "setup_helper.py",
 )

@@ -38,7 +38,7 @@ from filament_kit.enterprise.auth import helper_client, signin
 from filament_kit.enterprise.auth.types import ClientContext
 from filament_kit.enterprise.store import get as get_store
 from filament_kit.enterprise.store.repos import federation as fed_repos
-from filament_kit.setup_console import enterprise_tab
+from filament_kit.setup_console import enterprise as enterprise_tab
 
 BASE = "https://workshop-hub:8710"
 ORIGIN = {"Origin": BASE}
@@ -534,7 +534,7 @@ def test_f071_ldap_save_retarget_with_a_fresh_password_and_other_edits_go_throug
 
 
 def test_f071_save_and_test_share_one_rule():
-    src = (PKG / "setup_console" / "enterprise_tab.py").read_text(encoding="utf-8")
+    src = (PKG / "setup_console" / "enterprise" / "routes_sso.py").read_text(encoding="utf-8")
     assert src.count("_ldap_retargeted(") == 3          # the definition, ldap_save, ldap_test
     assert "return ldap_auth.retargets(saved, changes)" in src
     helper = (PKG / "setup_helper.py").read_text(encoding="utf-8")
@@ -732,7 +732,7 @@ def _bar_strings(trees):
 def _p3_strays(trees, listed: dict) -> list[str]:
     stray = []
     for rel, fn, value in _bar_strings(trees):
-        if rel == "enterprise/users.py" and fn in _P3_HOME:
+        if rel == "enterprise/users/external_sync.py" and fn in _P3_HOME:
             continue
         if rel.startswith(("enterprise/store/", "enterprise/auth/")):
             continue

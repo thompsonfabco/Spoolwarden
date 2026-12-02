@@ -15,10 +15,11 @@ def test_no_signing_key_or_signed_marker_remains():
     for name in ("_device_signing_key", "_FALLBACK_DEVICE_KEY", "_FALLBACK_DEVICE_KEY_LOCK", "sign_device_marker",
                  "verify_device_marker", "_SIGNED_DEVICE_RE"):
         assert not hasattr(users, name), name
+    from filament_kit.enterprise.users import roles_binding as users_roles_binding
     marker = users.issue_device_marker()
     assert marker != users.issue_device_marker()
     assert users.clean_device_marker(marker) == marker
-    key = users._known_device_key("usr_a", marker)
+    key = users_roles_binding._known_device_key("usr_a", marker)
     assert key == "known:usr_a|dev:" + hashlib.sha256(marker.encode("utf-8")).hexdigest()
     assert marker not in key
 

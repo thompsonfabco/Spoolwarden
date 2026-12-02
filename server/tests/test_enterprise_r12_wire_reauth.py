@@ -32,7 +32,7 @@ from filament_kit.enterprise.auth.pending import PendingSignIn
 from filament_kit.enterprise.auth.providers import OidcProvider, SamlProvider
 from filament_kit.enterprise.auth.types import ClientContext
 from filament_kit.enterprise.store.repos import sessions as sessions_repo
-from filament_kit.setup_console import enterprise_tab
+from filament_kit.setup_console import enterprise as enterprise_tab
 
 BASE = "https://workshop-hub:8710"
 MFA_CONTEXTS = [

@@ -131,7 +131,8 @@ def test_with_enterprise_off_the_command_line_pairing_still_writes_as_cli(monkey
 def test_a_refused_restore_reaches_the_chained_trail_with_its_dump_hash_and_outcome(ent, pg_role_conn):
     """B-147: the refused restore's audit.restored went to the root spool, and the helper's drain could not append an
     owner-only kind (42501), so it was set aside at every drain. The drain now writes it through the owner connection."""
-    restore._record_refused_restore("the dump would widen access", DUMP_SHA)
+    from filament_kit.enterprise.store.restore import steps as restore_steps
+    restore_steps._record_refused_restore("the dump would widen access", DUMP_SHA)
     assert len(_spool_files("root")) == 1
     health.run_maintenance(include_drill=False)
     health.run_maintenance(include_drill=False)                # a second pass adds nothing

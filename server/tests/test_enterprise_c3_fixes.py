@@ -16,6 +16,7 @@ import pytest
 
 from filament_kit import backup, config, events, pairing, report, setup_code, setup_helper, setup_page, trusted
 from filament_kit.enterprise import policy, rbac, service_accounts, sessions, users
+from filament_kit.enterprise.users import roles_binding as users_rb
 from filament_kit.enterprise.auth import helper_client, signin
 from filament_kit.enterprise.store import break_glass, errors as store_errors, network_lkg
 
@@ -351,7 +352,7 @@ def test_rh005_check_admin_sign_in_keeps_condition_raised_during_break_glass(ent
     users.create_user("boss", "administrator", password=ADMIN_PW)
     _multiuser(local_accounts=False, setup_code_fallback=False)
     break_glass.set_login_off(reason="locked out", actor="pytest")
-    monkeypatch.setattr(users, "_require_root", lambda *_a, **_kw: None)
+    monkeypatch.setattr(users_rb, "_require_root", lambda *_a, **_kw: None)
 
     assert users.check_admin_sign_in("maintenance") is True
     assert users.admin_sign_in_condition_raised() is True

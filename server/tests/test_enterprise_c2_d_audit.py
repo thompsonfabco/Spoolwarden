@@ -27,9 +27,10 @@ from filament_kit import (cli, config, event_kinds, event_sink, events, pairing,
                           setup_page)
 from filament_kit.api import create_app
 from filament_kit.enterprise import policy, sessions, siem, users
+from filament_kit.enterprise.siem import pump as siem_pump, transport as siem_transport
 from filament_kit.enterprise.auth import helper_client
 from filament_kit.enterprise.store import get as get_store
-from filament_kit.setup_console import enterprise_tab
+from filament_kit.setup_console import enterprise as enterprise_tab
 from filament_kit.spoolman import Spoolman
 from filament_kit.web import event_outbox as eo
 
@@ -64,12 +65,12 @@ def enterprise_env(tmp_path, monkeypatch, pg_store):
     pairing.make_cert("fkhost", [], tmp_path / "etc")
     config.save({"placement": {"box_count": 2}, "modules": {"enterprise": True}})
     enterprise_seal.fast_scrypt(monkeypatch)
-    monkeypatch.setattr(siem, "_ensure_worker", lambda: None)
-    monkeypatch.setattr(siem, "_retry_at", 0.0, raising=False)
-    monkeypatch.setattr(siem, "_last_anchor", 0.0, raising=False)
-    monkeypatch.setattr(siem, "_since_hint", None, raising=False)
-    monkeypatch.setattr(siem, "_mem_cursor", None, raising=False)
-    monkeypatch.setattr(siem, "_cursor_error", "", raising=False)
+    monkeypatch.setattr(siem_pump, "_ensure_worker", lambda: None)
+    monkeypatch.setattr(siem_pump, "_retry_at", 0.0, raising=False)
+    monkeypatch.setattr(siem_pump, "_last_anchor", 0.0, raising=False)
+    monkeypatch.setattr(siem_pump, "_since_hint", None, raising=False)
+    monkeypatch.setattr(siem_pump, "_mem_cursor", None, raising=False)
+    monkeypatch.setattr(siem_pump, "_cursor_error", "", raising=False)
     setup_code.write(CODE)
     setup_helper._REPLY_EVENTS.clear()
     helper_client.set_transport(setup_helper.handle)
@@ -98,7 +99,7 @@ def test_f065_an_egress_proxy_change_is_announced_to_the_current_siem_first(monk
     """Reviewer A's proof (test_poc_a2_audit.py::test_egress_proxy_change_is_not_announced), now expecting one."""
     _forwarding_on()
     said = []
-    monkeypatch.setattr(siem, "notice", lambda *a, **kw: said.append(a))
+    monkeypatch.setattr(siem_pump, "notice", lambda *a, **kw: said.append(a))
     monkeypatch.setattr(siem, "mark_start", lambda *a, **kw: None)
     before = policy.load_policy()
     asyncio.run(enterprise_tab._before_audit_change(before, {"op": "enterprise_policy_set",
@@ -113,7 +114,7 @@ def test_f065_an_egress_proxy_change_is_announced_to_the_current_siem_first(monk
 def test_f065_the_command_line_egress_change_is_announced_too(monkeypatch):
     _forwarding_on()
     said = []
-    monkeypatch.setattr(siem, "notice", lambda *a, **kw: said.append(a))
+    monkeypatch.setattr(siem_pump, "notice", lambda *a, **kw: said.append(a))
     monkeypatch.setattr(cli.apply, "refresh_enterprise_egress", lambda: False)
     args = types.SimpleNamespace(proxy="192.0.2.1:3128", no_proxy=False)
     assert cli._enterprise_egress(args, policy) == 0
@@ -145,7 +146,7 @@ def test_f065_every_policy_field_is_classified_for_delivery():
 def test_f065_each_delivery_field_change_is_announced(name, monkeypatch):
     _forwarding_on()
     said = []
-    monkeypatch.setattr(siem, "notice", lambda *a, **kw: said.append(a))
+    monkeypatch.setattr(siem_pump, "notice", lambda *a, **kw: said.append(a))
     monkeypatch.setattr(siem, "mark_start", lambda *a, **kw: None)
     before = policy.load_policy()
     section, field = name.split(".", 1)
@@ -204,7 +205,7 @@ def test_f078_a_missing_cursor_keeps_the_last_safe_position_and_reports_a_gap(mo
         conn.execute("DELETE FROM audit.siem_target")
         conn.commit()
     sent = []
-    monkeypatch.setattr(siem, "_deliver_event", lambda ev, cfg: sent.append(ev))
+    monkeypatch.setattr(siem_transport, "_deliver_event", lambda ev, cfg: sent.append(ev))
     assert siem._pump() is True
     ids = [e["id"] for e in sent]
     assert [i for i in ids if i <= top] == list(range(1, top + 1)), "the backlog was skipped"
@@ -219,14 +220,14 @@ def test_f078_a_damaged_cursor_is_the_same_as_a_missing_one(monkeypatch, pg_role
         conn.execute("DELETE FROM audit.siem_target")
         conn.commit()
     sent = []
-    monkeypatch.setattr(siem, "_deliver_event", lambda ev, cfg: sent.append(ev))
+    monkeypatch.setattr(siem_transport, "_deliver_event", lambda ev, cfg: sent.append(ev))
     siem._pump()
     assert [e["id"] for e in sent][:4] == [1, 2, 3, 4]
 
 
 def test_f073_a_backlog_never_skips_an_unsent_security_event(monkeypatch):
     """B: fail delivery once, write one auth.login, then more than _BACKLOG_MAX spool events: auth.login is delivered."""
-    monkeypatch.setattr(siem, "_BACKLOG_MAX", 50)
+    monkeypatch.setattr(siem_pump, "_BACKLOG_MAX", 50)
     _forwarding_on()
     siem.mark_start()
     down = [True]
@@ -237,7 +238,7 @@ def test_f073_a_backlog_never_skips_an_unsent_security_event(monkeypatch):
             raise OSError("collector unreachable")
         sent.append(ev)
 
-    monkeypatch.setattr(siem, "_deliver_event", deliver)
+    monkeypatch.setattr(siem_transport, "_deliver_event", deliver)
     events.write("auth.login", {"type": "hub", "id": "boss"}, event_sink.HUB, {"method": "local"})
     assert siem._pump() is False
     for i in range(51):
@@ -261,7 +262,7 @@ def test_f073_a_poison_event_is_set_aside_with_a_gap_and_the_head_moves_on(monke
             raise OSError("403 Forbidden by the WAF")
         sent.append(ev)
 
-    monkeypatch.setattr(siem, "_deliver_event", deliver)
+    monkeypatch.setattr(siem_transport, "_deliver_event", deliver)
     events.write("enterprise.policy_changed", {"type": "hub", "id": "e"}, event_sink.HUB,
                  {"setting": "poison", "state": "saved"})
     bad = events.store().last_id()
@@ -276,7 +277,7 @@ def test_f073_a_poison_event_is_set_aside_with_a_gap_and_the_head_moves_on(monke
 def test_f073_an_outage_quarantines_nothing(monkeypatch):
     _forwarding_on()
     siem.mark_start()
-    monkeypatch.setattr(siem, "_deliver_event", lambda ev, cfg: (_ for _ in ()).throw(OSError("down")))
+    monkeypatch.setattr(siem_transport, "_deliver_event", lambda ev, cfg: (_ for _ in ()).throw(OSError("down")))
     _policy_events(3)
     for _ in range(_QUARANTINE_AFTER + 2):
         assert siem._pump() is False
@@ -286,11 +287,11 @@ def test_f073_an_outage_quarantines_nothing(monkeypatch):
 def test_f079_a_heartbeat_anchor_goes_out_each_period_when_nothing_changed(monkeypatch):
     _forwarding_on()
     _policy_events(1)
-    siem._maybe_anchor()
-    siem._maybe_anchor()                                            # inside the period: none
+    siem_pump._maybe_anchor()
+    siem_pump._maybe_anchor()                                            # inside the period: none
     assert len(_kinds_stored("siem.anchor")) == 1
-    monkeypatch.setattr(siem, "_last_anchor", siem._last_anchor - _HEARTBEAT_S - 1)
-    siem._maybe_anchor()                                            # nothing new but the anchor itself: still sent
+    monkeypatch.setattr(siem_pump, "_last_anchor", siem_pump._last_anchor - _HEARTBEAT_S - 1)
+    siem_pump._maybe_anchor()                                            # nothing new but the anchor itself: still sent
     assert len(_kinds_stored("siem.anchor")) == 2
 
 
@@ -662,7 +663,7 @@ def test_f065_r2_a_restore_that_only_moves_the_egress_proxy_is_announced_over_th
     pol["network"]["egress_proxy"] = "192.0.2.1:3128"
     policy.save_policy(pol)
     routes = []
-    monkeypatch.setattr(siem, "_deliver_event", lambda ev, cfg: routes.append((ev["kind"], siem._ROUTE.proxy)))
+    monkeypatch.setattr(siem_transport, "_deliver_event", lambda ev, cfg: routes.append((ev["kind"], siem_transport._ROUTE.proxy)))
     ev = siem.notice_restore(before)
     assert ev is not None and "network.egress_proxy" in ev["data"]["changes"]
     assert routes == [("enterprise.policy_changed", None)], routes       # direct, as before the restore
@@ -693,8 +694,8 @@ def test_f065_r2_every_announce_site_uses_the_one_classification():
                 if {"syslog_host", "syslog_port", "syslog_tls", "webhook_url"} <= {v.split(".")[-1] for v in vals}:
                     private.append(f"{path.name}:{node.lineno}")
     assert sites and all(sites.values()), sites
-    assert {"siem.py:notice_restore", "enterprise_tab.py:_before_audit_change", "cli.py:_enterprise_egress"} <= set(sites)
-    assert len(private) == 1 and private[0].startswith("siem.py:"), f"a private list of delivery fields: {private}"
+    assert {"pump.py:notice_restore", "routes_audit_siem.py:_before_audit_change", "cli.py:_enterprise_egress"} <= set(sites)
+    assert len(private) == 1 and private[0].startswith("config.py:"), f"a private list of delivery fields: {private}"
 
 
 @pytest.mark.parametrize("n", [2, 7])
@@ -709,7 +710,7 @@ def test_f073_r2_poison_events_in_a_row_never_block_the_head(monkeypatch, n):
             raise OSError("403 Forbidden by the WAF")
         sent.append(ev)
 
-    monkeypatch.setattr(siem, "_deliver_event", deliver)
+    monkeypatch.setattr(siem_transport, "_deliver_event", deliver)
     for i in range(n):
         events.write("auth.login_failed", {"type": "hub", "id": f"x{i}"}, event_sink.HUB,
                      {"username": f"<script>{i}", "method": "local", "reason": "bad_password"})
@@ -732,7 +733,7 @@ def test_f078_r2_an_unwritable_cursor_reports_once_holds_its_place_and_fails_the
         lambda *a, **kw: (_ for _ in ()).throw(OSError("db write failed")),
     )
     sent = []
-    monkeypatch.setattr(siem, "_deliver_event", lambda ev, cfg: sent.append(ev))
+    monkeypatch.setattr(siem_transport, "_deliver_event", lambda ev, cfg: sent.append(ev))
     siem._pump()
     rows = {r.key: r for r in status.siem_rows()}
     assert "hub.siem-cursor" in rows and rows["hub.siem-cursor"].state == status.FAIL      # status has no warn state
@@ -912,7 +913,7 @@ def test_f076_r4_every_named_reader_is_listed_and_still_reads():
                 arg = c.args[0].value if c.args and isinstance(c.args[0], ast.Constant) else None
                 uses.add((path.name, inner.name if inner else "<module>", name, arg))
     assert uses == {("events.py", "_bookkeeping", "token", "store-bookkeeping"),
-                    ("siem.py", "_pump", "token", "siem-forwarder"),
+                    ("pump.py", "_pump", "token", "siem-forwarder"),
                     ("alerts_tab.py", "run", "token", "alerts-feed"),
                     ("report.py", "_events_section", "token", "hub-report"),
                     ("alerts_cli.py", "_cli_audit", "token", "cli"),
@@ -927,7 +928,7 @@ def test_f076_r4_every_named_reader_is_listed_and_still_reads():
     _forwarding_on()
     sent = []
     import unittest.mock as mock
-    with mock.patch.object(siem, "_deliver_event", lambda ev, cfg: sent.append(ev["kind"])):
+    with mock.patch.object(siem_transport, "_deliver_event", lambda ev, cfg: sent.append(ev["kind"])):
         siem._pump()
     assert {"auth.login_failed", "siem.gap", "device.paired"} <= set(sent)
     assert any("security events left out" in ln for ln in report._events_section())

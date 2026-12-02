@@ -158,10 +158,11 @@ def test_a1_16_a_step_4_disagreement_leaves_the_store_closed_at_loaded_and_aband
 ):
     """Before: step 4 checked the rows it wrote rather than the forecast's own function on the same inputs, and its
     refusal offered only --abandon."""
+    from filament_kit.enterprise.store.restore import never_wider as restore_never_wider
     dump = _newboss_live_oldboss_in_dump(pg_role_conn, tmp_path)
     ci = _conninfo(pg_cluster, pg_db, "sw_owner")
     marker = tmp_path / "restore-pending.xml"
-    real = restore._accounts_after_never_wider
+    real = restore_never_wider._accounts_after_never_wider
     seen: list[tuple] = []
 
     def forecast(dump_accounts, live, *, allow_wider):
@@ -169,7 +170,7 @@ def test_a1_16_a_step_4_disagreement_leaves_the_store_closed_at_loaded_and_aband
         if len(seen) == 1:                                      # before step 2: someone could still sign in
             return [{"id": "usr_x", "source": "local", "active": True, "role": "administrator"}]
         return real(dump_accounts, live, allow_wider=allow_wider)
-    monkeypatch.setattr(restore, "_accounts_after_never_wider", forecast)
+    monkeypatch.setattr(restore_never_wider, "_accounts_after_never_wider", forecast)
     with pytest.raises(StoreError) as err:
         restore.run(dump, target_conninfo=ci, live_conninfo=ci, marker_path=marker, work_dir=tmp_path / "work")
     assert "step 4 was rolled back" in str(err.value)

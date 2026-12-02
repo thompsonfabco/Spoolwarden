@@ -13,7 +13,7 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 
 from filament_kit.enterprise import oidc_auth, saml_auth, sessions
-from filament_kit.setup_console import enterprise_tab
+from filament_kit.setup_console import enterprise as enterprise_tab
 from test_enterprise_fix_g4_sso_net import (  # noqa: F401  (enterprise_env is an autouse fixture)
     ORIGIN,
     _client,
@@ -28,7 +28,7 @@ _RESP = base64.b64encode(b"<x/>").decode()
 @pytest.fixture
 def emitted(monkeypatch):
     seen: list[tuple[str, dict]] = []
-    monkeypatch.setattr(enterprise_tab, "_emit", lambda kind, subject, data=None, **kw: seen.append((kind, data or {})))
+    monkeypatch.setattr(enterprise_tab.context, "_emit", lambda kind, subject, data=None, **kw: seen.append((kind, data or {})))
     return seen
 
 

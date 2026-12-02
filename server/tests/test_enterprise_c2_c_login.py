@@ -20,6 +20,7 @@ from starlette.testclient import TestClient
 
 from filament_kit import api, config, event_sink, pairing, setup_code, setup_helper, setup_page, trusted
 from filament_kit.enterprise import ldap_auth, mfa, policy, rbac, root_mfa, secrets_store, service_accounts, sessions, users
+from filament_kit.enterprise.users import roles_binding as users_rb
 from filament_kit.enterprise.auth import helper_client, pending as auth_pending, signin
 from filament_kit.enterprise.auth.types import ClientContext
 from filament_kit.enterprise.store import get as get_store
@@ -279,12 +280,12 @@ NOT_CREDENTIALS = {
     "enterprise/sessions.py:create_pkce_code": "pkce_code",
     "enterprise/sessions.py:create_session": "session",
     "enterprise/sessions.py:create_mfa_challenge": "mfa_challenge",
-    "enterprise/users.py:_hash_password": "a salt",
+    "enterprise/users/passwords.py:_hash_password": "a salt",
     "enterprise/users.py:create_user": "an account id",
     "enterprise/users.py:upsert_external_user": "an account id",
     "enterprise/users.py:new_device_marker": "a counter hint (P9), never accepted as a sign-in",
-    "enterprise/users.py:issue_device_marker": "a device marker the server issues and keeps only as its SHA-256: a "
-                                               "counter hint (P9), never accepted as a sign-in",
+    "enterprise/users/roles_binding.py:issue_device_marker": "a device marker the server issues and keeps only as its SHA-256: a "
+                                                             "counter hint (P9), never accepted as a sign-in",
     "enterprise/mfa.py:issue_enrol_code": "enrol_code",
     "enterprise/mfa.py:generate_recovery_codes": "recovery_code",
     "event_sink.py:new_batch": "a batch id",
@@ -301,12 +302,12 @@ NOT_CREDENTIALS = {
     "setup_code.py:_hash": "a salt",
     "setup_code.py:take": "a refund ticket of the setup-code lockout (no right)",
     "setup_code.py:_write": "a temporary file name",
-    "setup_console/enterprise_tab.py:_oidc_refused": "an error reference",
-    "setup_console/enterprise_tab.py:_refuse": "an error reference",
-    "setup_console/enterprise_tab.py:oidc_backchannel_logout": "an error reference",
-    "setup_console/enterprise_tab.py:_pkce_consent_reply": "the consent record: 5 minutes, bound to the browser; it "
-                                                          "becomes a pkce_code, re-checked there",
-    "setup_console/enterprise_tab.py:scim_token": "scim_token",
+    "setup_console/enterprise/routes_sso.py:_oidc_refused": "an error reference",
+    "setup_console/enterprise/routes_sso.py:_refuse": "an error reference",
+    "setup_console/enterprise/routes_sso.py:oidc_backchannel_logout": "an error reference",
+    "setup_console/enterprise/context.py:_pkce_consent_reply": "the consent record: 5 minutes, bound to the browser; it "
+                                                             "becomes a pkce_code, re-checked there",
+    "setup_console/enterprise/routes_sso.py:scim_token": "scim_token",
     "station/page.py:make_proof": "a proof nonce of the station's own page",
     "station/page.py:new_ticket": "the station's own LAN page (station process, no Hub or Enterprise right)",
     "station/page.py:open_session": "the station's own LAN page (station process, no Hub or Enterprise right)",
@@ -921,7 +922,7 @@ def test_f067_a_day_of_wrong_codes_from_17_networks_is_accepted_fewer_than_720_t
     admin = users.create_user("chief_a", "administrator", password=ADMIN_PW)
     pol = _toggles()
     clock = _Clock()
-    monkeypatch.setattr(users, "time", clock)
+    monkeypatch.setattr(users_rb, "time", clock)
     nets = [f"2001:db8:{n:x}::7" for n in range(17)]
     start, accepted = clock.now, 0
     for step in range(0, 86400, 30):
@@ -990,7 +991,7 @@ def test_f068_a_host_on_the_admins_own_network_cannot_keep_the_admin_out(monkeyp
     admin = users.create_user("chief_c", "administrator", password=ADMIN_PW)
     pol = _toggles()
     clock = _Clock()
-    monkeypatch.setattr(users, "time", clock)
+    monkeypatch.setattr(users_rb, "time", clock)
     users.remember_network(admin["id"], admin_ip)          # the admin signed in from here before
     start, attacker_tries, admin_in = clock.now, 0, 0
     for step in range(0, 86400, 30):
@@ -1028,7 +1029,7 @@ def test_f067_ceiling_spares_a_network_that_signed_in_and_raises_an_event(monkey
     seen: list = []
     monkeypatch.setattr(event_sink, "emit", lambda kind, *a, **k: seen.append((kind, a)))
     clock = _Clock()
-    monkeypatch.setattr(users, "time", clock)
+    monkeypatch.setattr(users_rb, "time", clock)
     users.remember_network(admin["id"], "198.51.100.7")
     for n in range(16):                                            # 16 networks, 5 tries each: 80 > the ceiling
         for _ in range(5):
@@ -1047,10 +1048,11 @@ def test_f106_networks_inside_web_lan_share_one_known_lane_counter():
     20 /24s gave 20 counters. Now every network inside web.lan or the administrator allow-list counts on one shared
     known-lane counter, so guessers outside it (the account counter) cannot push the home networks onto a delayed
     counter."""
+    from filament_kit.enterprise.users import roles_binding as users_roles_binding
     admin = users.create_user("chief_f", "administrator", password=ADMIN_PW)
     pol = _toggles()
     assert "10.0.0.0/8" in (config.load().get("web") or {}).get("lan", [])
-    lane_key = users._known_lane_key(admin["id"])
+    lane_key = users_roles_binding._known_lane_key(admin["id"])
     for n in range(20):
         _reserve(admin["id"], pol, f"10.{n}.0.7")
     assert len(_lockouts().get(lane_key, [])) == 20
@@ -1088,10 +1090,12 @@ def test_p9_worst_case_store_with_known_addresses_stays_under_the_read_cap():
 
 
 def test_p9_every_admin_counter_decision_goes_through_one_function():
-    """Class check (AST over enterprise/users.py): lockout decisions use the centralized counter helpers."""
-    tree = ast.parse((PKG / "enterprise" / "users.py").read_text(encoding="utf-8"))
-    funcs = {n.name: n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
-    pickers = {name for name, fn in funcs.items() if _calls(fn, "_net_counter_key")}
+    """Class check (AST over enterprise/users/*.py): lockout decisions use the centralized counter helpers."""
+    pickers: set[str] = set()
+    for path in sorted((PKG / "enterprise" / "users").glob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        funcs = {n.name: n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
+        pickers.update(name for name, fn in funcs.items() if _calls(fn, "_net_counter_key"))
     assert pickers <= {"_admin_counter_keys", "_admin_refusal", "reserve_attempt"}, pickers
 
 
@@ -1104,20 +1108,36 @@ def test_f105_no_session_bound_check_reads_the_lockout_then_records_after():
     """Class check (AST): the kit API and the console never pair a lockout read with a failure record; every
     secret check that verifies a session-bound code or password lives in the sign-in engine and reserves its try
     first (`_reserve_attempt`)."""
-    for rel in ("api.py", "setup_console/enterprise_tab.py", "setup_page.py", "web/intake_app.py"):
+    for rel in (
+        "api.py",
+        *(str(p.relative_to(PKG).as_posix()) for p in sorted((PKG / "setup_console" / "enterprise").rglob("*.py"))),
+        "setup_page.py",
+        "web/intake_app.py",
+    ):
         tree = ast.parse((PKG / rel).read_text(encoding="utf-8"))
         for name in ("check_lockout", "record_auth_failure", "clear_auth_failures"):
             assert not _calls(tree, name), f"{rel} calls {name}"
-    engine = ast.parse((PKG / "enterprise" / "auth" / "signin.py").read_text(encoding="utf-8"))
-    # a step-up factor is verified by the root helper, never in the kit (storage design 8.4, step-up row): the helper
-    # call that carries it, or the step-up proof handed on with a factor's removal, counts as the verification
-    verifying = {fn.name for fn in ast.walk(engine) if isinstance(fn, ast.FunctionDef)
-                 and any((isinstance(n, ast.Attribute) and n.attr == "verify")
-                         or (isinstance(n, ast.Constant) and n.value == "enterprise_factor_step_up")
-                         or (isinstance(n, ast.keyword) and n.arg == "step_up_proof")
-                         for n in ast.walk(fn))}
-    reserving = {fn.name for fn in ast.walk(engine) if isinstance(fn, ast.FunctionDef) and fn.name != "_reserve_attempt"
-                 and any(isinstance(n, ast.Name) and n.id == "_reserve_attempt" for n in ast.walk(fn))}
+    verifying: set[str] = set()
+    reserving: set[str] = set()
+    for path in sorted((PKG / "enterprise" / "auth" / "signin").glob("*.py")):
+        engine = ast.parse(path.read_text(encoding="utf-8"))
+        # a step-up factor is verified by the root helper, never in the kit (storage design 8.4, step-up row): the helper
+        # call that carries it, or the step-up proof handed on with a factor's removal, counts as the verification
+        verifying.update(
+            fn.name for fn in ast.walk(engine) if isinstance(fn, ast.FunctionDef)
+            and any((isinstance(n, ast.Attribute) and n.attr == "verify")
+                    or (isinstance(n, ast.Constant) and n.value == "enterprise_factor_step_up")
+                    or (isinstance(n, ast.keyword) and n.arg == "step_up_proof")
+                    for n in ast.walk(fn))
+        )
+        reserving.update(
+            fn.name for fn in ast.walk(engine) if isinstance(fn, ast.FunctionDef) and fn.name != "_reserve_attempt"
+            and any(
+                (isinstance(n, ast.Name) and n.id == "_reserve_attempt")
+                or (isinstance(n, ast.Attribute) and n.attr == "_reserve_attempt")
+                for n in ast.walk(fn)
+            )
+        )
     # sign-in, second step, re-check, a factor's removal
     assert verifying == {"begin", "continue_step", "step_up_verify", "revoke_credential"}, verifying
     assert reserving == verifying, reserving
@@ -1339,7 +1359,7 @@ def test_f067_ldap_administrator_reaches_the_account_ceiling(monkeypatch):
     ceiling applied: 2880 of 2880 wrong tries a day from 17 networks were tried."""
     _admin, pol = _ldap_admin(monkeypatch)
     clock = _Clock()
-    monkeypatch.setattr(users, "time", clock)
+    monkeypatch.setattr(users_rb, "time", clock)
     start, tried = clock.now, 0
     for step in range(0, 86400, 30):
         clock.now = start + step
@@ -1352,7 +1372,7 @@ def test_f068_ldap_administrator_keeps_its_known_address(monkeypatch):
     directory administrator at its own known 192.0.2.10 got in 3 of 144 times with an attacker at 192.0.2.9."""
     admin, pol = _ldap_admin(monkeypatch)
     clock = _Clock()
-    monkeypatch.setattr(users, "time", clock)
+    monkeypatch.setattr(users_rb, "time", clock)
     # the per-address sign-in rate limit (sessions.check_ip_rate_limit) runs on the same simulated day: the admin's
     # one try every 600 s is far inside it, as on a real day
     mono = _MonoClock()
@@ -1390,7 +1410,7 @@ def test_f067_allowlist_networks_reach_their_own_ceiling(monkeypatch):
     policy.save_policy(pol)
     pol = policy.load_policy()
     clock = _Clock()
-    monkeypatch.setattr(users, "time", clock)
+    monkeypatch.setattr(users_rb, "time", clock)
     start, accepted = clock.now, 0
     for step in range(0, 86400, 30):
         clock.now = start + step
@@ -1408,7 +1428,7 @@ def test_f068_a_known_device_on_a_new_address_in_its_network_is_not_kept_out(mon
     admin = users.create_user("chief_j", "administrator", password=ADMIN_PW)
     pol = _toggles()
     clock = _Clock()
-    monkeypatch.setattr(users, "time", clock)
+    monkeypatch.setattr(users_rb, "time", clock)
     device = users.remember_network(admin["id"], known, users.new_device_marker())
     start, admin_in, attacker_tries = clock.now, 0, 0
     for step in range(0, 86400, 30):
@@ -1458,8 +1478,8 @@ RESERVATIONS = ("reserve_attempt", "attempt")
 # secret checks with a reason not to reserve
 UNRESERVED_OK = {
     ("api.py", "_do_confirm", "verify_totp"): "the code of the secret this caller was just given (enrolment)",
-    ("setup_console/enterprise_tab.py", "mfa_confirm_post", "verify_totp"): "the code of the secret this caller was "
-                                                                            "just given (enrolment)",
+    ("setup_console/enterprise/routes_auth.py", "mfa_confirm_post", "verify_totp"): "the code of the secret this caller was "
+                                                                                    "just given (enrolment)",
 }
 
 

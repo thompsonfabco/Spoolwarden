@@ -539,13 +539,14 @@ def test_f039_admin_is_delayed_not_locked():
 
 
 def test_f039_backoff_grows_and_is_capped():
+    from filament_kit.enterprise.auth.signin import lockout as signin_lockout
     base = signin.ADMIN_BACKOFF_BASE_S
-    assert signin._admin_delay_seconds(4, 5) == 0
-    assert signin._admin_delay_seconds(5, 5) == 0                    # up to lock_max tries: no delay
-    assert signin._admin_delay_seconds(6, 5) == base
-    assert signin._admin_delay_seconds(7, 5) == 2 * base             # and it doubles with every further failure
-    assert signin._admin_delay_seconds(8, 5) == 4 * base
-    assert signin._admin_delay_seconds(60, 5) == signin.ADMIN_BACKOFF_CAP_S
+    assert signin_lockout._admin_delay_seconds(4, 5) == 0
+    assert signin_lockout._admin_delay_seconds(5, 5) == 0                    # up to lock_max tries: no delay
+    assert signin_lockout._admin_delay_seconds(6, 5) == base
+    assert signin_lockout._admin_delay_seconds(7, 5) == 2 * base             # and it doubles with every further failure
+    assert signin_lockout._admin_delay_seconds(8, 5) == 4 * base
+    assert signin_lockout._admin_delay_seconds(60, 5) == signin.ADMIN_BACKOFF_CAP_S
 
 
 # ---------------------------------------------------------------------------
@@ -809,7 +810,8 @@ def _guesses_per_day(admin: bool) -> int:
         fails.append(float(t))
         tries += 1
         if admin:
-            wait_until = t + signin._admin_delay_seconds(len(fails), lock_max)
+            from filament_kit.enterprise.auth.signin import lockout as signin_lockout
+            wait_until = t + signin_lockout._admin_delay_seconds(len(fails), lock_max)
     return tries
 
 
@@ -911,8 +913,9 @@ def test_q2_slow_attacker_cannot_keep_the_admin_out_from_another_network(monkeyp
 
     admin = users.create_user("chief2", "administrator", password="Tq7-zebra-lantern-94")
     pol = _toggles()
+    from filament_kit.enterprise.users import roles_binding as users_roles_binding
     clock = _Clock()
-    monkeypatch.setattr(users, "time", clock)
+    monkeypatch.setattr(users_roles_binding, "time", clock)
     per_client = "client" in inspect.signature(users.reserve_attempt).parameters
 
     def reserve(client):

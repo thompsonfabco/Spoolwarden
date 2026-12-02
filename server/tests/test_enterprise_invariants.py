@@ -36,7 +36,7 @@ AUTH_CORE_FILES = (
     "enterprise/auth/policy_eval.py",
     "enterprise/auth/registry.py",
     "enterprise/auth/restrictions.py",
-    "enterprise/auth/signin.py",
+    *tuple(p.relative_to(PKG).as_posix() for p in sorted((PKG / "enterprise" / "auth" / "signin").rglob("*.py"))),
     "enterprise/auth/types.py",
 )
 # Invariant 9: adding a provider changes none of these. The root helper takes its providers from the registry,
@@ -102,9 +102,9 @@ def test_invariant_2_sole_python_session_mint():
                     mint_callers.append(f"{rel}:{node.lineno}")
 
     assert public_create_defs == [], f"public sessions.create_session must be deleted: {public_create_defs}"
-    assert mint_callers, "expected enterprise/auth/signin.py to call _mint_session"
-    outside = [c for c in mint_callers if not c.startswith("enterprise/auth/signin.py:")]
-    assert outside == [], f"_mint_session called outside enterprise/auth/signin.py: {outside}"
+    assert mint_callers, "expected enterprise/auth/signin/ to call _mint_session"
+    outside = [c for c in mint_callers if not c.startswith("enterprise/auth/signin/")]
+    assert outside == [], f"_mint_session called outside enterprise/auth/signin/: {outside}"
 
 
 # ---------------------------------------------------------------------------
@@ -144,9 +144,8 @@ def test_invariant_3_zero_provider_ids_in_auth_core():
         path = PKG / rel
         assert path.exists(), f"missing auth core file: {rel}"
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=rel)
-        # In signin.py / policy_eval.py / registry.py / pending.py / restrictions.py, no branching on provider IDs
-        if rel in (
-            "enterprise/auth/signin.py",
+        # In signin/ / policy_eval.py / registry.py / pending.py / restrictions.py, no branching on provider IDs
+        if rel.startswith("enterprise/auth/signin/") or rel in (
             "enterprise/auth/policy_eval.py",
             "enterprise/auth/registry.py",
             "enterprise/auth/pending.py",
@@ -259,7 +258,7 @@ def test_client_proofs_merged_with_the_session_are_sanitized_first():
     through `_sanitize_proof` (no override keys, no underscore keys, no forged enterprise_session)."""
     sites: list[str] = []
     bad: list[str] = []
-    for rel in ("api.py", "setup_console/enterprise_tab.py"):
+    for rel in ("api.py", *(str(p.relative_to(PKG).as_posix()) for p in sorted((PKG / "setup_console" / "enterprise").rglob("*.py")))):
         tree = ast.parse((PKG / rel).read_text(encoding="utf-8"), filename=rel)
         for node in ast.walk(tree):
             if not isinstance(node, ast.Dict):

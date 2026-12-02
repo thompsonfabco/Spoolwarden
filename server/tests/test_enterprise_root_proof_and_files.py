@@ -687,7 +687,8 @@ def _lock_out(uid: str) -> str:
     """Failed tries and a delay marker on the account, as the sign-in engine leaves them; the marker key."""
     from datetime import datetime, timedelta, timezone
     from filament_kit.enterprise.store.repos import lockout as lockout_repo
-    marker = users._delay_marker_prefix(uid) + "probe"
+    from filament_kit.enterprise.users import roles_binding as users_roles_binding
+    marker = users_roles_binding._delay_marker_prefix(uid) + "probe"
     with get_store("service").write.task("signin") as tx:
         for _ in range(3):
             lockout_repo.attempt_reserve(tx, users.lockout_key_for_account(uid), 600, 100)
@@ -855,7 +856,7 @@ def test_no_console_or_api_handler_writes_an_account_twice():
                 todo.extend(ast.iter_child_nodes(n))
         return out
 
-    for rel in ("setup_console/enterprise_tab.py", "api.py"):
+    for rel in (*(str(p.relative_to(pkg).as_posix()) for p in sorted((pkg / "setup_console" / "enterprise").rglob("*.py"))), "api.py"):
         tree = ast.parse((pkg / rel).read_text(encoding="utf-8"))
         for fn in ast.walk(tree):
             if not isinstance(fn, (ast.AsyncFunctionDef, ast.FunctionDef)):
