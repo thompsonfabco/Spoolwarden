@@ -47,6 +47,8 @@ ROOT_ONLY_FUNCTIONS: dict[tuple[str, str], str] = {
     ("cli/cmd_enterprise.py", "_rotate_master_key"): "`enterprise rotate-master-key` is a root command",
     ("cli/cmd_enterprise.py", "_clear_allowlist"): "`enterprise clear-allowlist` is a root command",
     ("cli/cmd_enterprise.py", "_revoke_all_sessions"): "`enterprise revoke-all-sessions` is a root command",
+    ("cli/cmd_enterprise.py", "_passkey_list"): "`enterprise passkey list` is a root command",
+    ("cli/cmd_enterprise.py", "_passkey_remove"): "`enterprise passkey remove` is a root command",
     ("cli/enterprise_ops.py", "_enterprise_key"): "`enterprise key-export / key-import / key-mode` are root commands",
     ("cli/enterprise_ops.py", "_enterprise_key_import"): "`enterprise key-import` is a root command",
     ("cli/enterprise_ops.py", "_enterprise_create_admin"): "`enterprise create-admin` is a root command",
@@ -72,6 +74,8 @@ ROOT_ONLY_FUNCTIONS: dict[tuple[str, str], str] = {
                                                                     "in verify(); the kit forwards to the helper",
     ("enterprise/auth/providers/totp.py", "_verify_in_helper"): "as password.py",
     ("enterprise/auth/providers/recovery.py", "_verify_in_helper"): "as password.py",
+    ("enterprise/auth/providers/webauthn.py", "helper_begin"): "called only by filament_kit.helper (_auth_factors) as root",
+    ("enterprise/auth/providers/webauthn.py", "helper_verify"): "called only by filament_kit.helper (_auth_factors) as root",
 }
 
 ROOT_CHECKS = frozenset({"_is_root", "root_process", "geteuid"})

@@ -210,6 +210,7 @@ THIRD_PARTY = {
     "certifi": "the CA bundle's file path (data only, no connection)",
     "PIL": "images", "anthropic": "network: the Claude label reader", "anyio": "threads and locks (its connect_*"
     " functions are refused in the Enterprise module)", "cryptography": "crypto", "defusedxml": "XML parsing",
+    "fido2": "WebAuthn / FIDO2 assertion and attestation verification (offline, no network)",
     "importlib_metadata": "vendored segno's version lookup", "jwt": "OIDC ID token verification (PyJWT)",
     "ldap3": "network: LDAP, through egress.ldap_*",
     "lxml": "XML", "mcp": "network: the connector (web unit)", "mcp_types": "the connector's types", "nfc": "the NFC "

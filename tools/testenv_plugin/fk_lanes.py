@@ -19,6 +19,7 @@ BROWSER_LANE = (
     "test_webapp_offline_marks.py",
     "test_languages.py",
     "test_vodev_devices.py",
+    "test_enterprise_ldap_live.py",
 )
 
 

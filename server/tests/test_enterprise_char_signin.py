@@ -537,6 +537,9 @@ def test_hub_console_local_login_cookies_me_logout_and_lockout():
             "role": "operator",
             "mfa_enroll_required": False,
             "must_change_password": False,
+            "phr_enroll_required": False,
+            "restrictions": [],
+            "phishing_resistant": False,
         },
     }
 

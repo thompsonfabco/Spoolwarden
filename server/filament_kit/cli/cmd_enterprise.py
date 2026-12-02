@@ -359,6 +359,7 @@ def _passkey_remove(args, sessions, users) -> int:
                 },
                 has_state_change=True,
             )
+            _queue_enterprise_event(tx, "enterprise.user_changed", {"target": target["username"], "action": "passkey_removed"})
     output.emit({"username": args.username, "credential_id": args.credential_id, "removed": bool(revoked)})
     output.result(f"Removed passkey {args.credential_id!r} for {args.username!r}.")
     return 0

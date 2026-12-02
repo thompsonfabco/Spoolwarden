@@ -188,8 +188,6 @@ def continue_step(
                 return SignInOutcome(state="REFUSED", error_code="factor_not_applicable", http_status=400)
 
             if isinstance(proof, dict) and proof.get("init_only"):
-                if not pend.satisfied and provider.kind != Kind.FEDERATED:
-                    return SignInOutcome(state="REFUSED", error_code="factor_not_applicable", http_status=400)
                 try:
                     challenge = provider.begin(pend, account, pol, client)
                 except HelperRefused as exc:

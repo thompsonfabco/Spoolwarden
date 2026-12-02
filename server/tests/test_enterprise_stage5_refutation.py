@@ -23,7 +23,7 @@ from xml.etree import ElementTree as ET
 import pytest
 
 from filament_kit import backup, config, helper as setup_helper
-from filament_kit.helper import _auth_enrol, server as helper_server, tx as helper_tx
+from filament_kit.helper import _auth_enrol, _auth_factors, server as helper_server, tx as helper_tx
 from filament_kit.enterprise import policy, scim
 from filament_kit.enterprise.auth import helper_client, password_hash, providers as auth_providers
 from filament_kit.enterprise.auth.providers import (
@@ -441,9 +441,12 @@ def test_enterprise_factor_revoke_excludes_recovery_codes_from_remaining_second(
         credentials=SimpleNamespace(
             list_meta=lambda tx, uid, state="active": list(creds),
             second_factor_required=lambda tx, uid: True,
-        )
+        ),
+        policy=SimpleNamespace(
+            current=lambda tx: SimpleNamespace(document="<enterprise-policy/>", admins_local_only=True),
+        ),
     )
-    for mod in (helper_tx, _auth_enrol):
+    for mod in (helper_tx, _auth_enrol, _auth_factors):
         monkeypatch.setattr(mod, "_store", lambda: _FakeStore())
         monkeypatch.setattr(mod, "_repos", lambda: fake_repos)
         monkeypatch.setattr(mod, "_pg_get_user", lambda uid, tx=None: target_user)

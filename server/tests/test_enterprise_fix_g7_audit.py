@@ -351,7 +351,7 @@ def test_f024_every_literal_security_emit_in_the_tree_passes_the_store_schema(tm
 
 # ---------------------------------------------------------------- F-046
 
-READ_ONLY = {"status", "db status", "audit export", "audit verify"}
+READ_ONLY = {"status", "db status", "audit export", "audit verify", "passkey list"}
 # the cluster commands run PostgreSQL itself (pg_ctl, pg_dump, pg_upgrade): test_enterprise_pg_cli.py drives them
 CLUSTER = "db "
 # `devices` only shows its settings without options; the state-changing form is the one that must leave an event
@@ -377,6 +377,7 @@ def _enterprise_subcommands():
 
 def test_f046_every_state_changing_enterprise_command_leaves_an_audit_event(monkeypatch, tmp_path):
     from filament_kit.enterprise import store as ent_store
+    from filament_kit.enterprise.store.repos import credentials as cred_repo
 
     monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     # as root the command line writes its events through the helper role (the only writer of the command-line actor)
@@ -384,11 +385,28 @@ def test_f046_every_state_changing_enterprise_command_leaves_an_audit_event(monk
     monkeypatch.setattr(enterprise_ops, "_ask_new_password", lambda prompt="": "another-long-passphrase-42")
     monkeypatch.setattr(secret_input, "ask", lambda prompt="": "another-long-passphrase-42")
     monkeypatch.setenv("SUDO_USER", "opsadmin")
-    users.create_user("alice_g7", "viewer", password=PASSWORD)
+    alice = users.create_user("alice_g7", "viewer", password=PASSWORD)
+    pk_user = users.create_user("pk_user_g7", "viewer", password=PASSWORD)
+    with ent_store.get("helper").write.helper() as tx:
+        seeded_cred = cred_repo.create_webauthn_credential(
+            tx,
+            pk_user["id"],
+            name="Seeded Passkey",
+            cred_id=b"seeded-cred-id",
+            public_key=b"seeded-pub-key",
+            sign_count=0,
+            rp_id="localhost",
+            aaguid=None,
+            transports=("internal",),
+            uv=True,
+            backup_eligible=False,
+            backup_state=False,
+        )
     # key-export writes the file key-import (parsed after it) reads
     key_file = str(tmp_path / "hub.key")
     forms = {**CHANGING_FORM, "key-export": ["--out", key_file]}
     files = {"key-import": key_file}
+    positional_overrides = {**POSITIONAL, "passkey remove": ["pk_user_g7", seeded_cred.id]}
     pol = policy.load_policy()          # ldap-claim re-keys accounts to the configured directory: one must be set
     pol["ldap"]["url"] = "ldaps://dir.example.test"
     policy.save_policy(pol)
@@ -405,7 +423,7 @@ def test_f046_every_state_changing_enterprise_command_leaves_an_audit_event(monk
         rc = None
         for who in ("alice_g7", f"new_{name.replace('-', '_')}"):
             # a positional with fixed choices (setup-code-fallback on|off) takes its first choice
-            values = POSITIONAL.get(name) or [a.choices[0] if a.choices else files.get(name, who) for a in positional]
+            values = positional_overrides.get(name) or [a.choices[0] if a.choices else files.get(name, who) for a in positional]
             argv = ["enterprise", *name.split(" ")] + list(values) + flags
             rc = cli._main(argv)
             if rc == 0 or not positional:
