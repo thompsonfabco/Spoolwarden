@@ -87,7 +87,7 @@ fk_classic_sudo() {
         exe=$(readlink "/proc/$pid/exe" 2>/dev/null) || exe=""
         case "${exe##*/}" in
             sudo | sudo.ws | sudo-ws | sudo-rs)
-                case "$(LC_ALL=C LANGUAGE= "$exe" --version 2>/dev/null)" in "Sudo version"*) return 0 ;; esac
+                case "$(LC_ALL=C LANGUAGE='' "$exe" --version 2>/dev/null)" in "Sudo version"*) return 0 ;; esac
                 return 1
                 ;;
         esac
