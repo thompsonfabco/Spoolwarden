@@ -165,7 +165,11 @@ def enrich(evs: list[dict], *, all_evs: list[dict] | None = None,
            now: datetime | None = None, sm=None) -> list[dict]:
     """Attach `undone` and `undo` to each event dict in `evs`."""
     if all_evs is None:
-        all_evs = events.store().all_events()
+        st = events.store()
+        if isinstance(st, events.PgEventStore):
+            all_evs = st.all_events(kinds=tuple(sorted(UNDOABLE_KINDS)))
+        else:
+            all_evs = st.all_events()
     undone_ids = {e["undo_of"] for e in all_evs if e.get("undo_of") is not None}
     for ev in evs:
         ev["undone"] = ev["id"] in undone_ids

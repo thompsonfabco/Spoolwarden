@@ -145,7 +145,9 @@ class PasswordProvider:
         policy: dict[str, Any],
         client: ClientContext,
     ) -> None:
-        _ = proof
+        clean_proof = _clean_proof(proof)
+        if not str(clean_proof.get("password") or ""):
+            return
         try:
             self.verify(pending, None, {"username": "__admin_ip_denied_dummy__", "password": "dummy"}, policy, client)
         except Exception:

@@ -1564,7 +1564,7 @@ def routes(page) -> list[tuple]:
         user = (q.get("user") or "").strip() or None
         actor = f"user:{user}" if user and ":" not in user else user
         category = (q.get("category") or "").strip() or None
-        kinds = category[:-2] if category and category.endswith(".*") else category
+        kinds = category[:-1] if category and category.endswith(".*") else category
         window = {"since": since, "limit": limit} if since is not None else {"newest": limit}
         return await anyio.to_thread.run_sync(
             lambda: alerts_api.events_answer(**window, kinds=kinds, activity=True, actor=actor, audit=decision)

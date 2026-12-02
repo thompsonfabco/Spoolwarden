@@ -653,6 +653,11 @@ def route_permission(method: str, path: str) -> tuple[str, int] | None:
         if clean_path == prefix or clean_path.startswith(prefix + "/"):
             return (fn_key, need)
 
+    if clean_path == "/setup/api/state":
+        return None
+    if clean_path == "/setup/api/printers/states":
+        return ("printers.manage", RO)
+
     for base in ("/intake/api/printers", "/api/printers", "/setup/api/printers"):
         if clean_path.startswith(base):
             return (_printer_permission(clean_path[len(base):]), need)

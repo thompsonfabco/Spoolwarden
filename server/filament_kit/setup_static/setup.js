@@ -23,7 +23,7 @@ function h(tag, props, ...kids) {
 async function api(path, body, steppedUp = false) {
   const init = { method: body === undefined ? "GET" : "POST", credentials: "same-origin", headers: {} };
   if (body !== undefined) { init.body = JSON.stringify(body); init.headers["Content-Type"] = "application/json"; }
-  if ((path === "state" || path === "printers/states" || path.startsWith("enterprise/")) && SW.lock && SW.lock.state !== "locked" && theCode()) {
+  if (path.startsWith("enterprise/") && SW.lock && SW.lock.state !== "locked" && theCode()) {
     init.headers["X-Setup-Code"] = theCode();
   }
   const ctrl = new AbortController();
@@ -99,13 +99,13 @@ document.addEventListener("sw:lock", () => {
   if (open !== lockOpen) {
     lockOpen = open;
     if (open && S && S.printers_redacted) {
-      stateRefresh = api("state").then((fresh) => {
+      stateRefresh = (theCode() ? api("state", { code: theCode() }) : api("state")).then((fresh) => {
         if (fresh && fresh.printers) {
           S.printers = fresh.printers;
           S.printers_redacted = fresh.printers_redacted;
           document.dispatchEvent(new CustomEvent("sw:state-printers"));
         }
-      }).catch(() => {}).finally(() => { stateRefresh = null; });
+      }).catch((e) => { if (e && e.locked) SW.setLock("locked"); }).finally(() => { stateRefresh = null; });
     }
   }
 });
@@ -219,15 +219,17 @@ function readFailed(el, key, e, retry) {
 // failure is the error state with Try again, which reads again. `section` is the section's name in TABS: the screen
 // reader hears the section's name, and "<section>_error" is the catalogue's "Could not read …" text. A refusal for the
 // code is the caller's. Resolves when the region is settled.
-function readRegion(el, section, read, show) {
+function readRegion(el, section, read, show, stale) {
   const key = section + "_error";
   const go = () => {
     const L = el._loaded ? null : SW.loading(el, { thing: SW.t(TABS[section][0]), items: 3, onTry: go, title: SW.t(key, { reason: "" }).trim() });
     return Promise.resolve().then(read).then((r) => {
+      if (stale && stale()) { if (L && L.cancel) L.cancel(); return; }
       if (L) L.done();
       el._loaded = true;
       show(r);
     }, (e) => {
+      if (stale && stale()) { if (L && L.cancel) L.cancel(); return; }
       if (L) L.done();
       if (e.locked) throw e;
       el._loaded = false;
@@ -395,13 +397,28 @@ function render() {
 // drawn again, and the one its builder names in `also`; without `at` (the page opens, a job ends) the whole section is.
 async function refresh(at, sent) {
   const r = at && regionOf(at);
+  let loaded = false;
   try {
     S = await api("state");
-    if (S.printers_redacted && SW.lock && SW.lock.state !== "locked" && theCode()) S = await api("state");
+    loaded = true;
+    if (S.printers_redacted && SW.lock && SW.lock.state !== "locked" && theCode()) {
+      try {
+        S = await api("state", { code: theCode() });
+      } catch (e2) {
+        if (e2 && e2.locked) SW.setLock("locked");
+      }
+    }
   } catch (e) {
-    if (!S) { hubName.parentElement.dataset.state = "error"; hubName.replaceChildren(SW.shape("s-octagon"), SW.t("topbar_hub_unreachable")); }
-    if (!at) { const box = h("div"); readFailed(box, "overview_error", e, () => refresh()); sections.replaceChildren(box); shown = null; }
-    return;
+    if (e && e.locked) {
+      SW.setLock("locked");
+      try { S = await api("state"); loaded = true; } catch (e2) { e = e2; }
+    }
+    if (!loaded) {
+      hubName.parentElement.dataset.state = "error";
+      hubName.replaceChildren(SW.shape("s-octagon"), SW.t("topbar_hub_unreachable"));
+      if (!at) { const box = h("div"); readFailed(box, "overview_error", e, () => refresh()); sections.replaceChildren(box); shown = null; }
+      return;
+    }
   }
   hubName.replaceChildren(S.server_name);
   hubVersion.replaceChildren(SW.h("span", { class: "sr", text: SW.t("topbar_version_prefix") }), S.version);

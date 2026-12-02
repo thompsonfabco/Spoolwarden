@@ -1244,6 +1244,18 @@ def _record_to_event_dict(rec) -> dict:
     return ev
 
 
+def _expand_sql_kinds(prefixes: tuple[str, ...]) -> tuple[str, ...]:
+    if not prefixes:
+        return ()
+    out: list[str] = []
+    for p in prefixes:
+        matched = [k for k in event_kinds.KINDS if k.startswith(p)]
+        if not matched:
+            return ()
+        out.extend(matched)
+    return tuple(dict.fromkeys(out))
+
+
 def _condition_record_to_dict(rec) -> dict:
     return {
         "id": int(rec.event_id),
@@ -1444,9 +1456,9 @@ class PgEventStore:
         from .enterprise.store.repos import events as events_repo
 
         since_dt = _since_dt(since_at)
-        sql_kinds = kinds if all(k in event_kinds.KINDS for k in kinds) else ()
+        sql_kinds = _expand_sql_kinds(kinds)
         want = first if first is not None else last
-        filtered = match is not None or since_dt is not None or (bool(kinds) and (not sql_kinds or any(k.endswith(".") for k in kinds)))
+        filtered = match is not None or since_dt is not None or (bool(kinds) and not sql_kinds)
         batch_n = min(max(int(want), 1), LIMIT_MAX) if want is not None and not filtered else LIMIT_MAX
         if rows is not None:
             batch_n = min(batch_n, max(int(rows), 1))
@@ -1499,8 +1511,8 @@ class PgEventStore:
         return out
 
     def all_events(self, since_at: datetime | str | None = None, *, audit=None,
-                   rows: int | None = READ_ROWS_MAX) -> list[dict]:
-        return self._events_after(0, (), _since_dt(since_at), last=rows, audit=audit, rows=rows)
+                   kinds: tuple[str, ...] = (), rows: int | None = None) -> list[dict]:
+        return self._events_after(0, kinds, _since_dt(since_at), audit=audit, rows=rows)
 
     def _enrich(self, evs: list[dict], audit) -> list[dict]:
         """`undo.enrich` for `evs` from what it needs and nothing more: the changes of undoable kinds from the first of
@@ -1574,13 +1586,8 @@ class PgEventStore:
                 match = ((lambda e: EventStore._matches(e, activity, subject, actor))
                          if (activity or subject or actor) else None)
                 # a filtered read reads at most READ_ROWS_MAX rows; when it stops short, `next` is where it stopped
-                sql_kinds = prefixes if all(k in event_kinds.KINDS for k in prefixes) else ()
-                filtered = (
-                    match is not None
-                    or since_dt is not None
-                    or any(k.endswith(".") for k in prefixes)
-                    or (bool(prefixes) and not sql_kinds)
-                )
+                sql_kinds = _expand_sql_kinds(prefixes)
+                filtered = match is not None or since_dt is not None or (bool(prefixes) and not sql_kinds)
                 rows = READ_ROWS_MAX if filtered else None
                 stop: list[int] = []
                 # the limit goes to the database: one more than asked shows whether more follow

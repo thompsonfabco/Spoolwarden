@@ -228,7 +228,7 @@ def routes(page) -> list[tuple]:
             decision = await anyio.to_thread.run_sync(
                 lambda: audit_read.decide(user, caller=audit_read.hub_caller(request)))
         else:
-            unlocked = await page._is_unlocked(request)         # the code checked here leaves this request's grant
+            unlocked = await page._is_unlocked(request, propagate_explicit_refusal=True)         # the code checked here leaves this request's grant
             decision = audit_read.decide(None, unlocked=unlocked, caller=audit_read.hub_caller(request))
         hide_enterprise_audit = not decision.allowed
         if hide_enterprise_audit and category in _ENTERPRISE_ACTIVITY_CATEGORIES:

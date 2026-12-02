@@ -35,6 +35,7 @@ _BASE_ROUTES: dict[str, frozenset[tuple[str, str]]] = {
             ("GET", "/setup/api/auth/me"),
             ("POST", "/setup/api/auth/logout"),
             ("GET", "/setup/api/state"),
+            ("POST", "/setup/api/state"),
         }
     ),
     "web_intake": frozenset(

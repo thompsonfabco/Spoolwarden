@@ -940,6 +940,7 @@ function errorState(o) {
     o.details ? E("details", "error-state__details", E("summary", null, t("common_details")), E("pre", "mono", o.details)) : null);
 }
 function loading(region, o = {}) {
+  if (region._swCancelLoading) region._swCancelLoading();
   attr(region, "aria-busy", "true");
   const sk = E("div", "skeleton", E("span", "sr", t("common_loading_thing", { thing: o.thing || "" })),
     Array.from({ length: o.items || 5 }, () => h("div", { class: "skeleton__item", ...AH },
@@ -947,8 +948,10 @@ function loading(region, o = {}) {
   region.replaceChildren(sk);
   const slow = setTimeout(() => sk.append(E("p", "skeleton__slow", t("common_slow"), " ", o.onTry ? btn(t("common_try_again"), { run: o.onTry }) : null)), 10000);
   const late = setTimeout(() => done(errorState({ title: o.title || t("common_timeout"), text: t("common_timeout"), onTry: o.onTry })), 30000);
-  function done(...content) { clearTimeout(slow); clearTimeout(late); attr(region, "aria-busy", "false"); region.replaceChildren(...content); }
-  return { done };
+  function cancel() { clearTimeout(slow); clearTimeout(late); if (region._swCancelLoading === cancel) region._swCancelLoading = null; }
+  region._swCancelLoading = cancel;
+  function done(...content) { cancel(); attr(region, "aria-busy", "false"); region.replaceChildren(...content); }
+  return { done, cancel };
 }
 
 // ----- the shell (2.1 to 2.5): shell({hub, home, titleOf(section), onSection(section)}) -----

@@ -1807,7 +1807,7 @@ def _check(req: dict) -> dict:
         }
     except store_errors.StoreUnavailable:
         if _break_glass_active():
-            return {}
+            return {"db_unavailable": True}
         raise
 
 

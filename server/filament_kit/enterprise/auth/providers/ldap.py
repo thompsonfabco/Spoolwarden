@@ -257,14 +257,23 @@ class LdapProvider:
         _ = pending, client
         from ... import ldap_auth
 
+        username = str((proof or {}).get("username") or "").strip()
+        password = str((proof or {}).get("password") or "")
+        if not username or not password:
+            return
+
+        def _never_bind(_user_dn: str, _subject: str = "") -> None:
+            raise ldap_auth.LdapError("Invalid username or password")
+
         try:
             bind_pw, ca_pem = ldap_auth.get_ldap_secrets()
             ldap_auth.authenticate_ldap(
-                str((proof or {}).get("username") or "").strip(),
-                str((proof or {}).get("password") or ""),
+                "__admin_ip_denied_dummy__",
+                "dummy",
                 (policy or {}).get("ldap") or {},
                 bind_pw=bind_pw,
                 ca_pem=ca_pem,
+                before_bind=_never_bind,
             )
         except Exception:
             pass

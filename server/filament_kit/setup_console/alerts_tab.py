@@ -75,7 +75,8 @@ def routes(page) -> list[tuple]:
             audit_read.hidden((ev or {}).get("kind")) for ev in [*(res.get("events") or ()), *(res.get("conditions") or ())]
         ):
             # asked only when such an event is in the answer: this feed is polled
-            hide_enterprise_audit = not await page._is_unlocked(request)
+            # setup.js never sends X-Setup-Code on events (background Hub polling burns 0 lockout), while explicit API callers passing X-Setup-Code still satisfy test_a9 on valid code and receive visible 403/429 instead of silent 200 burn on wrong code
+            hide_enterprise_audit = not await page._is_unlocked(request, propagate_explicit_refusal=True)
         if hide_enterprise_audit:
             audit_read.strip(res)
         return res

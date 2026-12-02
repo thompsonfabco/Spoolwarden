@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import sys
 import time
+from types import SimpleNamespace
 
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
@@ -578,27 +579,43 @@ def test_ri002_state_and_users_wrong_code_propagate_403_and_429(enterprise_env, 
     assert r_state_none.status_code == 200, r_state_none.text
     assert r_state_none.json().get("printers_redacted") is True, r_state_none.json()
 
-    r_state_ok = client.get("/setup/api/state", headers={"X-Setup-Code": CODE})
+    for _ in range(6):
+        r_s = client.get("/setup/api/state", headers={"X-Setup-Code": "00000000"})
+        assert r_s.status_code == 200, r_s.text
+        assert r_s.json().get("printers_redacted") is True, r_s.json()
+        r_p = client.get("/setup/api/printers/states", headers={"X-Setup-Code": "00000000"})
+        assert r_p.status_code == 200, r_p.text
+        assert r_p.json().get("printers_redacted") is True, r_p.json()
+
+    r_chk = client.post("/setup/api/code/check", headers=ORIGIN, json={"code": CODE})
+    assert r_chk.status_code == 200, r_chk.text
+
+    r_state_ok = client.post("/setup/api/state", headers=ORIGIN, json={"code": CODE})
     assert r_state_ok.status_code == 200, r_state_ok.text
     assert r_state_ok.json().get("printers_redacted") is False, r_state_ok.json()
 
-    r_state_bad = client.get("/setup/api/state", headers={"X-Setup-Code": "00000000"})
-    assert r_state_bad.status_code == 403, r_state_bad.text
-    assert r_state_bad.json().get("field") == "code", r_state_bad.json()
-    assert "tries_left" in r_state_bad.json(), r_state_bad.json()
+    r_printers_ok = client.post("/setup/api/printers/states", headers=ORIGIN, json={"code": CODE})
+    assert r_printers_ok.status_code == 200, r_printers_ok.text
+    assert r_printers_ok.json().get("printers_redacted") is False, r_printers_ok.json()
 
-    seen_tries = [r_state_bad.json()["tries_left"]]
+    r_act_bad = client.get("/setup/api/activity", headers={"X-Setup-Code": "00000000"})
+    assert r_act_bad.status_code == 403, r_act_bad.text
+    assert r_act_bad.json().get("field") == "code", r_act_bad.json()
+    assert "tries_left" in r_act_bad.json(), r_act_bad.json()
+
+    seen_tries = [r_act_bad.json()["tries_left"]]
     locked_out = False
-    for _ in range(10):
-        r_users = client.get("/setup/api/enterprise/users", headers={"X-Setup-Code": "00000000"})
-        if r_users.status_code == 429:
-            assert "retry_at" in r_users.json(), r_users.json()
+    for ep in ("/setup/api/enterprise/users", "/setup/api/activity") * 5:
+        r_bad = client.get(ep, headers={"X-Setup-Code": "00000000"})
+        if r_bad.status_code == 429:
+            assert "retry_at" in r_bad.json(), r_bad.json()
             locked_out = True
             break
-        assert r_users.status_code == 403, r_users.text
-        assert "tries_left" in r_users.json(), r_users.json()
-        assert r_users.json()["tries_left"] < seen_tries[-1], (seen_tries, r_users.json())
-        seen_tries.append(r_users.json()["tries_left"])
+        assert r_bad.status_code == 403, (ep, r_bad.text)
+        assert r_bad.json().get("field") == "code", (ep, r_bad.json())
+        assert "tries_left" in r_bad.json(), (ep, r_bad.json())
+        assert r_bad.json()["tries_left"] < seen_tries[-1], (seen_tries, r_bad.json())
+        seen_tries.append(r_bad.json()["tries_left"])
     assert locked_out and len(seen_tries) >= 2, seen_tries
 
 
@@ -770,33 +787,64 @@ def test_ri005_signin_begin_off_allowlist_invokes_helper_factor_verify(enterpris
     assert helper_attempts_after == helper_attempts_before
     assert signin_proofs_after == signin_proofs_before
 
+    calls.clear()
+    out_empty = signin.begin("password", {"username": "boss", "password": ""}, ctx)
+    assert out_empty.http_status == 401 and out_empty.error_code == "invalid_credentials"
+    assert not any(op == "enterprise_factor_verify" for op, _ in calls), calls
+
+    pend_out = signin.begin("password", {"init_only": True}, ctx)
+    assert pend_out.state == "CHALLENGE" and pend_out.pending_ref
+    calls.clear()
+    out_cont_empty = signin.continue_step(
+        pend_out.pending_ref, "password", {"username": "boss", "password": ""}, ctx
+    )
+    assert out_cont_empty.http_status == 401 and out_cont_empty.error_code == "invalid_credentials"
+    assert not any(op == "enterprise_factor_verify" for op, _ in calls), calls
+
+    out_cont_init = signin.continue_step(pend_out.pending_ref, "password", {"init_only": True}, ctx)
+    assert out_cont_init.state == "CHALLENGE"
+    assert not any(op == "enterprise_factor_verify" for op, _ in calls), calls
+
     from filament_kit.enterprise import ldap_auth
 
     pol = policy.load_policy()
     pol["toggles"].update({"ldap_sso": True, "admins_local_only": False})
-    pol["ldap"] = {"url": "ldaps://ldap.example.test:636"}
+    pol["ldap"] = {
+        "url": "ldaps://ldap.example.test:636",
+        "base_dn": "dc=example,dc=test",
+        "bind_dn": "cn=svc,dc=example,dc=test",
+    }
     policy.save_policy(pol)
     users.create_user("fed_ldap", "administrator", source="ldap", external_id="ext_ldap")
 
     monkeypatch.setattr(ldap_auth, "get_ldap_secrets", lambda: ("", ""))
     monkeypatch.setattr(ldap_auth, "resolve_subject", lambda *a, **kw: None)
 
-    ldap_calls: list[str] = []
+    ldap_binds: list[tuple[str, str]] = []
 
-    def _spy_ldap_auth(*args, **kwargs):
-        ldap_calls.append(args[0])
-        if args[0] != "fed_ldap":
-            raise ldap_auth.LdapError("Invalid username or password")
-        return {
-            "issuer": "ldaps://ldap.example.test:636",
-            "subject": "ext_ldap",
-            "username": "fed_ldap",
-            "display_name": "Fed LDAP",
-            "email": "",
-            "groups": [],
-        }
+    class _FakeLdapConn:
+        def __init__(self):
+            self.entries = []
+            self.result = {"result": 0}
 
-    monkeypatch.setattr(ldap_auth, "authenticate_ldap", _spy_ldap_auth)
+        def search(self, **kwargs):
+            flt = kwargs.get("search_filter", "")
+            if "__admin_ip_denied_dummy__" in flt:
+                self.entries = []
+            elif "fed_ldap" in flt:
+                self.entries = [SimpleNamespace(entry_dn="uid=fed_ldap,ou=people,dc=example,dc=com")]
+            else:
+                self.entries = []
+            return True
+
+        def unbind(self):
+            return True
+
+    def _spy_open_connection(ldap3, server, use_ssl, starttls, bind_dn="", bind_pw="", *, allow_insecure=False):
+        ldap_binds.append((bind_dn, bind_pw))
+        return _FakeLdapConn()
+
+    monkeypatch.setattr(ldap_auth, "_open_connection", _spy_open_connection)
     with pg_role_conn("sw_owner") as conn:
         display_before = conn.execute(
             "SELECT display_name FROM identity.app_user WHERE username = %s",
@@ -806,10 +854,32 @@ def test_ri005_signin_begin_off_allowlist_invokes_helper_factor_verify(enterpris
 
     out_ldap_unk = signin.begin("ldap", {"username": "nobody_ldap_ri5", "password": "wrong-password"}, ctx)
     assert out_ldap_unk.http_status == 401 and out_ldap_unk.error_code == "invalid_credentials"
+    assert len(ldap_binds) == 1 and ldap_binds[0][0] == "cn=svc,dc=example,dc=test", ldap_binds
+    ldap_binds.clear()
 
     out_ldap = signin.begin("ldap", {"username": "fed_ldap", "password": "wrong-password"}, ctx)
     assert out_ldap.http_status == 401 and out_ldap.error_code == "invalid_credentials"
-    assert len(ldap_calls) == 2, ldap_calls
+    assert len(ldap_binds) == 1 and ldap_binds[0][0] == "cn=svc,dc=example,dc=test", ldap_binds
+    assert not any("fed_ldap" in dn for dn, _ in ldap_binds), ldap_binds
+    ldap_binds.clear()
+
+    out_ldap_cont = signin.continue_step(
+        pend_out.pending_ref, "ldap", {"username": "fed_ldap", "password": "wrong-password"}, ctx
+    )
+    assert out_ldap_cont.http_status == 401 and out_ldap_cont.error_code == "invalid_credentials"
+    assert len(ldap_binds) == 1 and ldap_binds[0][0] == "cn=svc,dc=example,dc=test", ldap_binds
+    assert not any("fed_ldap" in dn for dn, _ in ldap_binds), ldap_binds
+    ldap_binds.clear()
+
+    out_ldap_empty = signin.begin("ldap", {"username": "fed_ldap", "password": ""}, ctx)
+    assert out_ldap_empty.http_status == 401 and out_ldap_empty.error_code == "invalid_credentials"
+    assert ldap_binds == [], ldap_binds
+
+    out_ldap_cont_empty = signin.continue_step(
+        pend_out.pending_ref, "ldap", {"username": "fed_ldap", "password": ""}, ctx
+    )
+    assert out_ldap_cont_empty.http_status == 401 and out_ldap_cont_empty.error_code == "invalid_credentials"
+    assert ldap_binds == [], ldap_binds
 
     with pg_role_conn("sw_owner") as conn:
         display_after = conn.execute(
@@ -825,6 +895,7 @@ def test_ri005_signin_begin_off_allowlist_invokes_helper_factor_verify(enterpris
 
 
 def test_ri006_pg_event_store_read_prefix_kind_stops_at_read_rows_max(enterprise_env, monkeypatch):
+    from filament_kit import audit_read, health
     from filament_kit.enterprise.store import get as get_store
 
     monkeypatch.setattr(events.PgEventStore, "_open_write", staticmethod(lambda _st: get_store("helper").write.helper()))
@@ -849,21 +920,162 @@ def test_ri006_pg_event_store_read_prefix_kind_stops_at_read_rows_max(enterprise
 
     monkeypatch.setattr(st, "_events_after", _spy_events_after)
 
-    res = st.read(kinds=("backup.",), limit=5)
+    res = st.read(kinds=("bogus.",), limit=5)
     assert res["events"] == []
     assert res["next"] <= events.READ_ROWS_MAX
     assert scanned_rows == [events.READ_ROWS_MAX]
 
     t0 = time.monotonic()
-    res_wait = st.read(kinds=("backup.",), limit=5, wait=1.5)
+    res_wait = st.read(kinds=("bogus.",), limit=5, wait=1.5)
     assert time.monotonic() - t0 < 1.0
     assert res_wait["next"] <= events.READ_ROWS_MAX
 
-    evs = st.all_events()
-    assert len(evs) <= events.READ_ROWS_MAX
+    monkeypatch.setattr(st, "_events_after", real_events_after)
+
+    st.write("check.failed", {"type": "hub"}, {"type": "hub"}, {"text": "Spoolman is down"}, key="spoolman_ri6")
+    st.write("check.ok", {"type": "hub"}, {"type": "hub"}, {"text": "Spoolman is ok"}, key="spoolman_ri6")
+
+    mixed_batch = (
+        [
+            {
+                "kind": "backup.finished",
+                "subject": {"type": "hub", "id": f"m_bak_early_{i}"},
+                "actor": {"type": "hub", "id": "test"},
+                "data": {"file": "b.zip", "bytes": 1024},
+            }
+            for i in range(5)
+        ]
+        + [
+            {
+                "kind": "settings.changed",
+                "subject": {"type": "hub", "id": f"m_set_{i}"},
+                "actor": {"type": "hub", "id": "test"},
+                "data": {"group": "general", "names": ["k"]},
+            }
+            for i in range(252)
+        ]
+        + [
+            {
+                "kind": "hub.started",
+                "subject": {"type": "hub", "id": f"m_hub_{i}"},
+                "actor": {"type": "hub", "id": "test"},
+                "data": {"version": f"4.0.{i}"},
+            }
+            for i in range(1120)
+        ]
+        + [
+            {
+                "kind": "backup.finished",
+                "subject": {"type": "hub", "id": f"m_bak2_{i}"},
+                "actor": {"type": "hub", "id": "test"},
+                "data": {"file": "b.zip", "bytes": 1024},
+            }
+            for i in range(253)
+        ]
+    )
+    st.write_many(mixed_batch)
+
+    r_bak = st.read(since=0, limit=1000, kinds=("backup.",))
+    early_subjects = {f"m_bak_early_{i}" for i in range(5)}
+    got_subjects = {e["subject"]["id"] for e in r_bak["events"]}
+    assert early_subjects <= got_subjects, (early_subjects - got_subjects, len(r_bak["events"]))
+    assert len(r_bak["events"]) >= 258, len(r_bak["events"])
+    assert all(e["kind"].startswith("backup.") for e in r_bak["events"])
+
+    audit_ok = audit_read.decide(None, unlocked=True)
+    r_set = st.read(since=0, newest=10, kinds=("settings.",), audit=audit_ok)
+    assert len(r_set["events"]) == 10, len(r_set["events"])
+    assert all(e["kind"].startswith("settings.") for e in r_set["events"])
+
+    st.write(
+        "auth.login",
+        {"type": "hub", "id": "u_ri6"},
+        {"type": "user", "id": "u_ri6"},
+        {"method": "code", "ip": "127.0.0.1", "surface": "hub"},
+    )
+    st.write(
+        "auth.login_failed",
+        {"type": "hub", "id": "u_ri6"},
+        {"type": "user", "id": "u_ri6"},
+        {"username": "u_ri6", "method": "code", "ip": "127.0.0.1", "reason": "bad_code"},
+    )
+    r_auth = st.read(since=0, kinds=("auth.login",), audit=audit_ok)
+    assert {e["kind"] for e in r_auth["events"]} == {"auth.login", "auth.login_failed"}, r_auth["events"]
+    r_auth_newest = st.read(since=0, newest=10, kinds=("auth.login",), audit=audit_ok)
+    assert {e["kind"] for e in r_auth_newest["events"]} == {"auth.login", "auth.login_failed"}, r_auth_newest["events"]
+
+    evs = st.all_events(audit=audit_ok)
+    assert len(evs) >= 2100, len(evs)
     ids = [e["id"] for e in evs]
     assert ids == sorted(ids)
-    assert evs[-1]["data"]["version"] == f"3.0.{total - 1}"
+
+    hv = health.health_view(30, store=st)
+    matching_checks = [c for c in hv["checks"] if c["key"] == "spoolman_ri6"]
+    assert matching_checks and matching_checks[0]["spans"], hv["checks"]
+
+
+# ---------------------------------------------------------------- RJ-005
+
+
+def test_rj005_http_events_since_at_preserves_subseconds(enterprise_env, monkeypatch):
+    from filament_kit import alerts_api
+    from filament_kit.enterprise.store import get as get_store
+    from filament_kit.enterprise.store.repos import events as events_repo
+
+    monkeypatch.setattr(events.PgEventStore, "_open_write", staticmethod(lambda _st: get_store("helper").write.helper()))
+    with get_store("helper").write.helper() as tx:
+        h0 = events_repo.append_via_api(
+            tx,
+            at=datetime(2026, 12, 1, 10, 0, 0, tzinfo=timezone.utc),
+            kind="hub.started",
+            severity="info",
+            subject=("hub", "rj0", "Hub"),
+            actor=("hub", "test", "Test"),
+            data={"version": "1.0.0"},
+        )
+        h1 = events_repo.append_via_api(
+            tx,
+            at=datetime(2026, 12, 1, 10, 0, 0, 200000, tzinfo=timezone.utc),
+            kind="hub.started",
+            severity="info",
+            subject=("hub", "rj1", "Hub"),
+            actor=("hub", "test", "Test"),
+            data={"version": "1.0.1"},
+        )
+        h2 = events_repo.append_via_api(
+            tx,
+            at=datetime(2026, 12, 1, 10, 0, 0, 800000, tzinfo=timezone.utc),
+            kind="hub.started",
+            severity="info",
+            subject=("hub", "rj2", "Hub"),
+            actor=("hub", "test", "Test"),
+            data={"version": "1.0.2"},
+        )
+
+    assert alerts_api.parse_time("2026-12-01T10:00:00.500000Z") == "2026-12-01T10:00:00.500000Z"
+
+    _, client = _make_page_and_client()
+    r = client.get(
+        "/setup/api/events",
+        params={"since_at": "2026-12-01T10:00:00.500000Z"},
+        headers={"X-Setup-Code": CODE},
+    )
+    assert r.status_code == 200, r.text
+    ids = [e["id"] for e in r.json().get("events", [])]
+    assert ids == [h2] and h0 not in ids and h1 not in ids, (ids, h0, h1, h2)
+
+    from filament_kit import api
+
+    api_client = TestClient(api.create_app())
+    tok = pairing.redeem_code(pairing.issue("Pixel").code)
+    r_api = api_client.get(
+        "/api/events",
+        params={"since_at": "2026-12-01T10:00:00.500000Z"},
+        headers={"Authorization": f"Bearer {tok}"},
+    )
+    assert r_api.status_code == 200, r_api.text
+    api_ids = [e["id"] for e in r_api.json().get("events", [])]
+    assert api_ids == [h2] and h0 not in api_ids and h1 not in api_ids, (api_ids, h0, h1, h2)
 
 
 # ---------------------------------------------------------------- RI-007
@@ -897,9 +1109,77 @@ def test_ri007_real_pg_stop_break_glass_routes_and_sanitized_503(enterprise_env,
             assert r.json().get("message") == setup_page._db_unavailable_banner(), (ep, r.json())
             assert ".s.PGSQL" not in r.text
 
+        for post_ep in (
+            "/setup/api/enterprise/users/u_fake0001/delete",
+            "/setup/api/enterprise/sessions/s_fake0001/revoke",
+        ):
+            r = client.post(post_ep, headers=ORIGIN, json={"code": CODE})
+            assert r.status_code == 503, (post_ep, r.text)
+            assert r.json().get("code") == "ent_db_unavailable", (post_ep, r.json())
+            assert r.json().get("message") == setup_page._db_unavailable_banner(), (post_ep, r.json())
+            assert ".s.PGSQL" not in r.text
+
         for static_path in ("/setup/shared/tokens.css", "/setup/shared/strings.js"):
             r = client.get(static_path)
             assert r.status_code == 200, (static_path, r.status_code)
     finally:
         pg_cluster.start()
         store_pkg.reset_for_tests()
+
+
+def test_viewer_and_must_change_password_can_post_state_and_printers_states(enterprise_env):
+    users.create_user("boss", "administrator", password=ADMIN_PW)
+    _multiuser(mfa_require_admins=False, mfa_require_all_local=False, setup_code_fallback=False)
+    viewer = users.create_user("viewer_st", "viewer", password=OPS_PW)
+    _, client = _make_page_and_client()
+    _signed_in(client, viewer, kind="browser", auth_method="local", seal=False)
+    r_ps = client.post("/setup/api/printers/states", headers=ORIGIN, json={"code": CODE})
+    assert r_ps.status_code == 200, r_ps.text
+    r_st = client.post("/setup/api/state", headers=ORIGIN, json={"code": CODE})
+    assert r_st.status_code == 200, r_st.text
+
+    restricted = users.create_user("mcp_st", "viewer", password=OPS_PW, must_change_password=True)
+    _signed_in(client, restricted, kind="browser", auth_method="local", seal=False)
+    r_mcp = client.post("/setup/api/state", headers=ORIGIN, json={"code": CODE})
+    assert r_mcp.status_code == 200, r_mcp.text
+
+
+def test_non_enterprise_wrong_code_on_state_and_printers_states_does_not_burn_lockout(enterprise_env):
+    cfg = config.load()
+    cfg["modules"]["enterprise"] = False
+    config.save(cfg)
+    _, client = _make_page_and_client()
+    for _ in range(6):
+        r_st = client.get("/setup/api/state")
+        assert r_st.status_code == 200, r_st.text
+        assert r_st.json().get("printers_redacted") is True, r_st.json()
+        r_ps = client.get("/setup/api/printers/states")
+        assert r_ps.status_code == 200, r_ps.text
+        assert r_ps.json().get("printers_redacted") is True, r_ps.json()
+    r_ok = client.post("/setup/api/code/check", headers=ORIGIN, json={"code": CODE})
+    assert r_ok.status_code == 200, r_ok.text
+
+    for ep in ("/setup/api/state", "/setup/api/printers/states"):
+        r_good = client.get(ep, headers={"X-Setup-Code": CODE})
+        assert r_good.status_code == 200, (ep, r_good.text)
+        assert r_good.json().get("printers_redacted") is False, (ep, r_good.json())
+
+        r_bad = client.get(ep, headers={"X-Setup-Code": "00000000"})
+        assert r_bad.status_code == 403, (ep, r_bad.text)
+        assert r_bad.json().get("field") == "code", (ep, r_bad.json())
+
+    cfg["modules"]["enterprise"] = True
+    config.save(cfg)
+    pol = policy.load_policy()
+    pol["toggles"]["multiuser_login"] = False
+    policy.save_policy(pol)
+    _, ent_client = _make_page_and_client(peer="127.0.0.2")
+    for _ in range(6):
+        r_st = ent_client.get("/setup/api/state", headers={"X-Setup-Code": "00000000"})
+        assert r_st.status_code == 200, r_st.text
+        assert r_st.json().get("printers_redacted") is True, r_st.json()
+        r_ps = ent_client.get("/setup/api/printers/states", headers={"X-Setup-Code": "00000000"})
+        assert r_ps.status_code == 200, r_ps.text
+        assert r_ps.json().get("printers_redacted") is True, r_ps.json()
+    r_ent_ok = ent_client.post("/setup/api/code/check", headers=ORIGIN, json={"code": CODE})
+    assert r_ent_ok.status_code == 200, r_ent_ok.text

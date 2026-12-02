@@ -749,6 +749,8 @@ def parse_time(text: str) -> str:
     dt = iso_time.parse_utc(str(text))
     if dt is None:
         raise ValueError(f"{text!r} is not a time (2026-11-17T04:00:00Z)") from None
+    if dt.microsecond:
+        return dt.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
     return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 

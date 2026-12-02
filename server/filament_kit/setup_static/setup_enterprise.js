@@ -1425,21 +1425,30 @@ function enterpriseTab() {
   });
   const body = h("div", { class: "ent__panel" });
   let lockedOut = false;
+  let lastOpen = !!(SW.lock && SW.lock.state !== "locked");
+  let loadGen = 0;
 
-  const runRead = (read, show) => later(
-    readRegion(body, "enterprise", read, (d) => {
-      if (d && d.counts_locked) lockedOut = true;
-      return show(d);
-    }).catch((e) => {
-      if (e && e.locked) {
-        lockedOut = true;
-        SW.setLock("locked");
-        body.replaceChildren(lockNote("lock_hidden_note"));
-        return;
-      }
-      throw e;
-    }),
-  );
+  const runRead = (read, show) => {
+    const gen = ++loadGen;
+    const startedOpen = !!(SW.lock && SW.lock.state !== "locked");
+    return later(
+      readRegion(body, "enterprise", read, (d) => {
+        if (!body.isConnected || gen !== loadGen) return;
+        if (d && d.counts_locked) lockedOut = true;
+        return show(d);
+      }, () => !body.isConnected || gen !== loadGen).catch((e) => {
+        if (!body.isConnected || gen !== loadGen) return;
+        if (e && e.locked) {
+          lockedOut = true;
+          lastOpen = false;
+          if (startedOpen) SW.setLock("locked");
+          body.replaceChildren(lockNote("lock_hidden_note"));
+          return;
+        }
+        throw e;
+      }),
+    );
+  };
 
   const loadSubTab = () => {
     lockedOut = false;
@@ -1448,10 +1457,13 @@ function enterpriseTab() {
     }
     if (entSubTab === "users") {
       return runRead(async () => {
-        const [u, r, sa] = await Promise.all([
-          api("enterprise/users"),
+        const u = await api("enterprise/users");
+        const [r, sa] = await Promise.all([
           api("enterprise/roles"),
-          api("enterprise/service-accounts").catch(() => ({ accounts: [] })),
+          api("enterprise/service-accounts").catch((e) => {
+            if (e && (e.locked || e.status === 503)) throw e;
+            return { accounts: [] };
+          }),
         ]);
         return {
           users: u.users || [],
@@ -1467,10 +1479,11 @@ function enterpriseTab() {
     }
     if (entSubTab === "certs") {
       return runRead(async () => {
-        const [c, net] = await Promise.all([
-          api("enterprise/certs"),
-          api("enterprise/network").catch(() => ({})),
-        ]);
+        const c = await api("enterprise/certs");
+        const net = await api("enterprise/network").catch((e) => {
+          if (e && (e.locked || e.status === 503)) throw e;
+          return {};
+        });
         return { ...c, network: c.network || net.network || net };
       }, (d) => entCertsPanel(d, body));
     }
@@ -1479,10 +1492,11 @@ function enterpriseTab() {
     if (entActFilters.user) qs.set("user", entActFilters.user);
     const path = "enterprise/activity" + (qs.toString() ? "?" + qs.toString() : "");
     return runRead(async () => {
-      const [act, siem] = await Promise.all([
-        api(path),
-        api("enterprise/siem").catch(() => ({})),
-      ]);
+      const act = await api(path);
+      const siem = await api("enterprise/siem").catch((e) => {
+        if (e && (e.locked || e.status === 503)) throw e;
+        return {};
+      });
       return { ...act, siem: act.siem || siem.siem || siem };
     }, (d) => entActivityPanel(d, body, loadSubTab));
   };
@@ -1492,10 +1506,20 @@ function enterpriseTab() {
       document.removeEventListener("sw:lock", onLock);
       return;
     }
-    if (lockedOut && SW.lock && SW.lock.state !== "locked") {
-      lockedOut = false;
+    const open = !!(SW.lock && SW.lock.state !== "locked");
+    if (open === lastOpen && !(lockedOut && open)) return;
+    lastOpen = open;
+    if (!open) {
+      lockedOut = true;
+      loadGen++;
+      body._loaded = false;
+      body.replaceChildren();
       loadSubTab();
+      return;
     }
+    lockedOut = false;
+    body._loaded = false;
+    loadSubTab();
   };
   document.addEventListener("sw:lock", onLock);
 

@@ -817,6 +817,7 @@ class SetupPage:
         """Keep the helper's 60 s per-request grant_ref strictly in request memory for this request only."""
         if not isinstance(reply, dict):
             return
+        request.state.setup_code_db_unavailable = bool(reply.get("db_unavailable"))
         grant_ref = reply.get("grant_ref")
         if isinstance(grant_ref, str) and grant_ref:
             request.state.setup_code_grant_ref = grant_ref
@@ -828,6 +829,7 @@ class SetupPage:
         request.state.setup_code_grant_ref = None
         request.state.setup_code_admin_level = False
         request.state.setup_code_grant_checked = None
+        request.state.setup_code_db_unavailable = False
         _SETUP_CODE_GRANT.reset(grant_tok)
 
     async def code_grant(self, request: Request) -> str | None:
@@ -844,6 +846,8 @@ class SetupPage:
         if grant and grant == getattr(state, "setup_code_grant_checked", None):
             return grant
         if not grant or grant != getattr(state, "setup_code_grant_ref", None):
+            if getattr(state, "setup_code_db_unavailable", False):
+                raise Refused(503, _db_unavailable_banner(), code="ent_db_unavailable")
             return await self._refuse_grant(request, "no grant for this request")
         if not getattr(state, "setup_code_admin_level", False):
             return await self._refuse_grant(request, "the grant is not administrator-level")
@@ -903,6 +907,7 @@ class SetupPage:
         request: Request,
         *,
         propagate_explicit_refusal: bool = False,
+        allow_explicit_in_enterprise: bool = True,
     ) -> bool:
         """True when no setup code is set, a trusted-computer cookie verifies, or X-Setup-Code verifies."""
         cfg = await anyio.to_thread.run_sync(config.load)
@@ -911,6 +916,8 @@ class SetupPage:
         toggles = _toggles_from_public(pub) if pub is not None else {}
         multiuser = ent_on and bool(toggles.get("multiuser_login"))
         if multiuser:
+            if not allow_explicit_in_enterprise:
+                return getattr(request.state, "enterprise_user", None) is not None
             if getattr(request.state, "enterprise_user", None) is not None:
                 return True
             if pub is None or not await anyio.to_thread.run_sync(_fallback_effective_from_public, pub, toggles):
@@ -931,8 +938,12 @@ class SetupPage:
             return True
         if not setup_code.is_set():
             return True
-        explicit_hdr = request.headers.get("x-setup-code", "")
-        has_explicit = isinstance(explicit_hdr, str) and bool(explicit_hdr.strip())
+        if ent_on and not allow_explicit_in_enterprise:
+            explicit_hdr = ""
+            has_explicit = False
+        else:
+            explicit_hdr = request.headers.get("x-setup-code", "")
+            has_explicit = isinstance(explicit_hdr, str) and bool(explicit_hdr.strip())
         check_body: dict = {"code": explicit_hdr}
         token = self._trusted_token(request, check_body)
         code = check_body.get("code")
@@ -1142,6 +1153,7 @@ class SetupPage:
 
                 is_auth_route = path.startswith("/setup/api/auth/")
                 is_state_get = request.method == "GET" and path == "/setup/api/state"
+                is_state_read = path == "/setup/api/state" and request.method in ("GET", "POST")
                 # F-016: with multi-user login off, the Enterprise reads need the code (or an unlocked page)
                 is_enterprise_get = (request.method in ("GET", "HEAD")
                                      and path.startswith("/setup/api/enterprise/"))
@@ -1169,7 +1181,7 @@ class SetupPage:
                 if multiuser and user is not None:
                     _ENTERPRISE_SESSION.set(request.cookies.get(sessions.SESSION_COOKIE, "") or "")
                     restrictions = principal.restrictions if principal is not None else tuple(user.get("restrictions") or ())
-                    if restrictions and not is_state_get:
+                    if restrictions and not is_state_read:
                         from .enterprise.auth import restrictions as ent_restrictions
                         if not ent_restrictions.allowed_during_restriction("hub", request.method, path, restrictions):
                             code = ent_restrictions.denial_code(restrictions)
@@ -1178,7 +1190,7 @@ class SetupPage:
                             if code == "mfa_enroll_required":
                                 return JSONResponse({"error": "mfa_enroll_required", "mfa_enroll_required": True}, 403)
                             return JSONResponse({"error": code, code: True}, 403)
-                    if not is_auth_route and not is_state_get:
+                    if not is_auth_route and not is_state_read:
                         if rbac_on:
                             if not (request.method == "POST" and path == "/setup/api/job"):
                                 if not await anyio.to_thread.run_sync(self._rbac_allowed, user, request.method, path):
@@ -1566,7 +1578,9 @@ class SetupPage:
         return out
 
     async def state(self, request: Request, body: dict):
-        unlocked = True if request.method == "POST" else await self._is_unlocked(request, propagate_explicit_refusal=True)
+        unlocked = True if request.method == "POST" else await self._is_unlocked(
+            request, allow_explicit_in_enterprise=False, propagate_explicit_refusal=True
+        )
         user = getattr(request.state, "enterprise_user", None)
         return await anyio.to_thread.run_sync(lambda: self._state(unlocked=unlocked, user=user))
 
