@@ -383,8 +383,7 @@ o.sideways = sideways;
 
 def _live(body, width=1280, look="console"):
     css = json.dumps(LIVE_CSS.read_text(encoding="utf-8"))
-    js = LIVE_JS.read_text(encoding="utf-8")
-    return {"script": LIVE_PRELUDE.replace("__CSS__", css) + js + LIB + f'\nsetLook("{look}");\nconst out = {{}};\n' + body + "\nreturn out;\n", "width": width}
+    return {"script": LIVE_PRELUDE.replace("__CSS__", css) + 'await import("/setup/setup_printer_live.js");\n' + LIB + f'\nsetLook("{look}");\nconst out = {{}};\n' + body + "\nreturn out;\n", "width": width}
 
 
 def _drive_live(hub, tmp_path, body, width=1280, look="console"):

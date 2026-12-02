@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-SCRIPT = ROOT / "server" / "filament_kit" / "setup_static" / "setup_devices.js"
+SCRIPT = ROOT / "server" / "filament_kit" / "setup_static" / "setup_devices_detail.js"
 SENTENCE = "This Weigh Station answers only the addresses on its allow-list."
 
 
@@ -25,7 +25,7 @@ def test_the_sentence_is_drawn_only_for_the_allow_list(tmp_path):
     if not node:
         pytest.fail("this test needs Node")
     js = SCRIPT.read_text(encoding="utf-8")
-    snippet = js[js.index("function devOwnPage("):js.index("function devDetail(")]
+    snippet = js[js.index("function devOwnPage("):js.index("export function devDetail(")]
     harness = r"""
 const h = (tag, props, ...kids) => ({ tag, ...props, kids: kids.flat() });
 const SW = { btn: () => ({}), result() {}, t: (k) => k };

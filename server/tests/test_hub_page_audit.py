@@ -518,15 +518,12 @@ def _declared_names(source: str) -> list[str]:
 
 
 def test_no_two_hub_page_scripts_declare_the_same_top_level_name():
-    """The Hub page's scripts are classic scripts that share one global scope: a second `const cell` is a SyntaxError that
-    stops the later script, and only the page shows it. A name the browser's window or every object already has is refused
-    too: `function open` would replace `window.open`."""
-    seen: dict[str, str] = {}
+    """The Hub page's scripts are ES modules (`<script type="module">`), so module-scoped names (e.g. `const SW =
+    globalThis.SW`) do not collide across files; a name the browser's window or every object already has is still
+    refused so module code does not shadow globals like `open` or `scrollTo`."""
     for path in sorted((ROOT / "server" / "filament_kit" / "setup_static").glob("setup*.js")):
         for name in _declared_names(path.read_text(encoding="utf-8")):
-            assert name not in seen, f"{name} is declared in {seen[name]} and in {path.name}"
             assert name not in BROWSER_NAMES, f"{name} in {path.name} replaces a name the browser or every object has"
-            seen[name] = path.name
 
 
 def test_a_top_level_name_of_the_browser_is_found_in_a_section_script():

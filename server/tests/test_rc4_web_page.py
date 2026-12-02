@@ -5,6 +5,7 @@ service worker keeping a language's texts. The page's own functions are cut out 
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 
@@ -60,9 +61,13 @@ const corrLink = h("p", { hidden: true }), corr = h("section", {});
 let shareOn = false, records = [];
 const hp = (id, what) => `history/${encodeURIComponent(id)}${what ? "/" + what : ""}`;
 const photo = (id, n) => `${BASE}/api/${hp(id, "photos/" + n)}`;
+const photoUrl = (id, n) => photo(id, n);
+const recNames = () => "";
+const act = async (line, _label, fn) => { try { const r = await fn(); if (r) SW.result(line, r.kind || "ok", r.text || r); } catch (e) { SW.result(line, "bad", says(e)); } };
 const HUB_PAGE = "";
 const fill = async (region, thing, fn) => { try { region.kids = [await fn()]; } catch (e) { region.failed = String(e); } };
 %(corr)s
+const _loadCorr = loadCorr; loadCorr = () => _loadCorr(corr, () => records);
 %(run)s
 const ENTRY = %(entry)s;
 (async () => {
@@ -185,7 +190,7 @@ const pj = async (path, body) => { if (answer instanceof Error) throw answer; re
 %(klipper)s
 (async () => {
   const out = [];
-  for (const a of [{ reachable: false }, { reachable: true }, new Error("no route"), { ok: false }]) { answer = a; out.push(await klipperTest(v)); }
+  for (const a of [{ reachable: false }, { reachable: true }, new Error("no route"), { ok: false }]) { answer = a; out.push(await klipperTest(f, v)); }
   console.log(JSON.stringify(out));
 })();
 """
@@ -258,11 +263,11 @@ console.log(JSON.stringify(out));
 
 def _cut(text: str, start: str, end: str) -> str:
     i = text.index(start)
-    return text[i:text.index(end, i)]
+    return re.sub(r"^export ", "", text[i:text.index(end, i)], flags=re.M)
 
 
 def _app() -> str:
-    return (STATIC / "app.js").read_text(encoding="utf-8")
+    return "\n".join(p.read_text(encoding="utf-8") for p in sorted(STATIC.glob("app*.js")))
 
 
 def _node(tmp_path, script, *args):
@@ -287,10 +292,10 @@ def _page(tmp_path, *run, entry=None):
     js = _app()
     return _node(tmp_path, HARNESS % {
         "entry": json.dumps(entry),
-        "says": _cut(js, "function says(e, o = {}) {", "// Data that loads for a block"),
-        "leave": _cut(js, "async function leaveDemo(opener) {", "// The own entries of the Filament Catalog"),
-        "share": _maybe(js, "let SHARE = null;", "function historyTab() {"),
-        "corr": _cut(js, "  async function loadShare() {", "  function showCorr(on) {"),
+        "says": _cut(js, "export function reauthAtIdp(e) {", "export function ssoErrorNotice()"),
+        "leave": _cut(js, "export async function leaveDemo(opener) {", "const CATALOG_MATERIALS ="),
+        "share": _maybe(js, "let SHARE = null;", "// Recently Added tab:"),
+        "corr": _cut(js, "const reasonOf = (r) =>", "export function viewer(") + _cut(js, "  async function loadShare() {", "  function applyFilter("),
         "run": f"const RUN = new Set({json.dumps(list(run))});"})
 
 
@@ -335,15 +340,16 @@ def test_the_reader_down_offers_try_again_and_the_link_follows_sharing(tmp_path)
 
 def test_the_add_spools_read_summary_says_corrections_will_wait(tmp_path):
     js = _app()
-    out = _node(tmp_path, FOUND_HARNESS % {"share": _cut(js, "let SHARE = null;", "function historyTab() {"),
-                                           "found": _cut(js, "  function drawFound() {", "  // ============ By hand")})
+    out = _node(tmp_path, FOUND_HARNESS % {"share": _cut(js, "let SHARE = null;", "// Recently Added tab:"),
+                                           "found": _cut(js, "export function drawFoundSummary(", "// Add spools tab:") + "\nconst drawFound = () => drawFoundSummary(foundBox, found, line, group);"})
     assert out["on"].rstrip().endswith("corr_add_on")              # under the summary's last line, while sharing is on
     assert "corr_add_on" not in out["off"] and "corr_add_on" not in out["noTwin"] and "corr_add_on" not in out["none"]
 
 
 def test_the_push_subscription_is_sent_again_in_the_language_the_page_is_in(tmp_path):
     js = _app()
-    out = _node(tmp_path, PUSH_HARNESS % {"push": _cut(js, "const PUSH_LANG_KEY", "function languageGroup(group) {")})
+    sg_js = (STATIC / "app-settings-groups.js").read_text(encoding="utf-8")
+    out = _node(tmp_path, PUSH_HARNESS % {"push": _cut(sg_js, "const LANG_KEY =", 'if (langChoice() !== "auto")')})
     assert [c[0] for c in out["first"]] == ["printers/push/subscribe"] and out["first"][0][2]["lang"] == "de" and out["kept"] == "de"
     assert out["again"] == []                                       # once per language, not at every load
     assert out["noSub"] == [[], "de"]                               # no subscription: nothing sent, nothing marked
@@ -351,13 +357,13 @@ def test_the_push_subscription_is_sent_again_in_the_language_the_page_is_in(tmp_
 
 
 def test_a_klipper_printer_that_does_not_answer_is_not_added_without_asking(tmp_path):
-    pj = (STATIC / "printers.js").read_text(encoding="utf-8")
-    out = _node(tmp_path, KLIPPER_HARNESS % {"klipper": _cut(pj, "    async function klipperTest(v) {", "    async function submit(force) {")})
+    pj = (STATIC / "printers-add.js").read_text(encoding="utf-8")
+    out = _node(tmp_path, KLIPPER_HARNESS % {"klipper": _cut(pj, "async function klipperTest(f, v) {", "function renderWhichStep(")})
     assert out == [False, True, True, True]                         # {reachable: false} is the printer's answer
-    which = _cut(pj, '      if (step === "which") {', '      } else if (step === "details") {')
+    which = _cut(pj, "function renderWhichStep(", "function renderDetailsStep(")
     assert "family-bambu" not in which and "family-klipper" not in which       # no family choice
     assert which.index('"type-bambu"') < which.index('"type-klipper"')          # the two buttons, Bambu Lab first
-    assert 'tg("printer_guided_type_bambu")' in which and 'tg("printer_guided_type_klipper")' in which
+    assert 't("printer_guided_type_bambu")' in which and 't("printer_guided_type_klipper")' in which
     en = json.loads((STATIC.parents[3] / "strings" / "en.json").read_text(encoding="utf-8"))
     assert en["printer_guided_type_bambu"] == "Type a Bambu Lab printer's address"
     assert en["printer_guided_type_klipper"] == "Type a Klipper printer's address"
@@ -393,7 +399,7 @@ def test_the_print_pages_leave_demo_and_spool_reads(tmp_path):
     lj = (STATIC / "labels.js").read_text(encoding="utf-8")
     out = _node(tmp_path, LABELS_HARNESS % {
         "leave": _cut(lj, "      const r = await fetch(`${base}/api/demo/leave`", "    } });\n    if (done)"),
-        "views": _cut(lj, "const views = new Map();", "async function one(id) {")})
+        "views": _cut(lj, "const views = new Map();", "  return async function one(id) {")})
     assert out["200"] is True and out["409not_in_demo"] is True
     assert out["409busy"] == "refused: The Hub is restoring a backup."              # another 409 is the Hub's refusal
     assert out["views"] == 2                                                       # spools 3 and 4, once each
@@ -401,7 +407,7 @@ def test_the_print_pages_leave_demo_and_spool_reads(tmp_path):
 
 def test_type_a_klipper_address_after_back_starts_empty(tmp_path):
     """Re-review: a found row's values do not follow into "Type a Klipper printer's address"; what was typed stays."""
-    pj = (STATIC / "printers.js").read_text(encoding="utf-8")
-    out = _node(tmp_path, GUIDED_HARNESS % {"guided": _cut(pj, "    function pickFamily(fam)", "    function invalid(fields) {")})
+    pj = (STATIC / "printers-add.js").read_text(encoding="utf-8")
+    out = _node(tmp_path, GUIDED_HARNESS % {"guided": _cut(pj, "  function typeKlipper()", "  async function submit(force)")})
     assert out["cleared"] == ["", "7125", ""]
     assert out["typed"] == ["trident.local", "7125"]

@@ -285,7 +285,7 @@ def test_page_needs_no_sign_in_and_has_csp(app):
         assert "default-src 'none'" in csp and "script-src 'self'" in csp and "frame-ancestors 'none'" in csp
         assert r.headers["x-frame-options"] == "DENY" and r.headers["cache-control"] == "no-store"
         assert "set-cookie" not in r.headers
-        assert c.get("/intake/app.js").text.startswith("// Spool intake")
+        assert c.get("/intake/app.js").text.startswith("// Spoolwarden web intake app entrypoint")
         assert c.get("/intake/icon.png").content[:4] == bytes([0x89]) + b"PNG"
         assert c.get("/intake/manifest-light.webmanifest").json()["start_url"] == BASE
 
@@ -645,9 +645,9 @@ def test_density_lookup_matches_by_prefix():
     import re
     import subprocess
     from pathlib import Path
-    src = (Path(web_app.__file__).parent / "static" / "app.js").read_text(encoding="utf-8")
-    table = re.search(r"^const DENSITY = .*?;$", src, re.M).group(0)
-    fn = re.search(r"^function densityFor\(.*?^}$", src, re.M | re.S).group(0)
+    src = (Path(web_app.__file__).parent / "static" / "app-core.js").read_text(encoding="utf-8")
+    table = re.search(r"^(?:export )?(const DENSITY = .*?;)$", src, re.M).group(1)
+    fn = re.search(r"^(?:export )?(function densityFor\(.*?^})$", src, re.M | re.S).group(1)
     probe = ["PLA", "pla+", "PLA Silk", "PETG-CF", "PA6-GF", "ASA", "Wood", "", " petg ", "PCTG", "pctg-cf", "PC"]
     js = f"{table}\n{fn}\nconsole.log(JSON.stringify({json.dumps(probe)}.map(densityFor)));"
     out = subprocess.run([_node(), "-e", js], capture_output=True, encoding="utf-8", timeout=30, check=True).stdout
@@ -662,10 +662,10 @@ def test_picker_names_filaments_without_a_vendor():
 # ---------- Add spools in the new design ----------
 
 def _add_src() -> str:
-    """The Add spools part of app.js: from its heading to Open spool."""
+    """The Add spools modules of the web app."""
     from pathlib import Path
-    src = (Path(web_app.__file__).parent / "static" / "app.js").read_text(encoding="utf-8")
-    return src[src.index("// ---------- Add spools"):src.index("// ---------- Open spool")]
+    static = Path(web_app.__file__).parent / "static"
+    return "\n".join((static / n).read_text(encoding="utf-8") for n in ("app-add.js", "app-add-card.js", "app-add-helpers.js"))
 
 
 def test_add_spools_keeps_every_action_of_today_and_the_requests():
@@ -676,7 +676,7 @@ def test_add_spools_keeps_every_action_of_today_and_the_requests():
     assert "const ADD_MAX_PHOTOS = 8" in src and "MAX_EDGE / Math.max(" in src and 'c.toBlob(ok, "image/jpeg", QUALITY)' in src   # 8 photos, 1568 px, JPEG 0.85
     assert 'k[0] !== "_"' in src                                                    # the page's own keys never reach the Hub
     for feature in ("existing_filament_id: f.id", 'match: "existing filament"', 'match: "new filament"', "hand: true", "sealed_reason", "price_line", "densityFor(it.material)",
-                    "vendorTare.get(", "add_summary_error_preview", "add_added_set_up_presets", "add_replace_title", "link_tag"):
+                    "getVendorTare().get(", "add_summary_error_preview", "add_added_set_up_presets", "add_replace_title", "link_tag"):
         assert feature in src, feature
 
 
@@ -694,7 +694,7 @@ def test_try_again_after_a_failed_read_or_a_failed_add_starts_that_request_again
     from pathlib import Path
     src = _add_src()
     assert "again: read }" in src and "again: () => submit(true) }" in src       # a failed Add is tried again as a preview, never as a second Add
-    shared = (Path(web_app.__file__).parent / "static" / "app.js").read_text(encoding="utf-8")
+    shared = (Path(web_app.__file__).parent / "static" / "app-core.js").read_text(encoding="utf-8")
     assert "o.again || (() => act(box, label, fn, o))" in shared
 
 
@@ -748,6 +748,12 @@ def _app_js():
     return (Path(web_app.__file__).parent / "static" / "app.js").read_text(encoding="utf-8")
 
 
+def _app_src():
+    from pathlib import Path
+    static = Path(web_app.__file__).parent / "static"
+    return "\n".join((static / n).read_text(encoding="utf-8") for n in ("app.js", "app-core.js"))
+
+
 def test_a_link_can_open_a_place_by_its_hash():
     """The setup page's "Open the live printer view" links /intake#printers; today's addresses keep working."""
     src = _app_js()
@@ -758,7 +764,7 @@ def test_a_link_can_open_a_place_by_its_hash():
 
 
 def test_the_shell_is_built_from_the_catalogue_and_the_page_attributes():
-    src = _app_js()
+    src = _app_src()
     assert "SW.shell(" in src and "SW.segmented(" in src and "SW.sheet(" in src
     for key in ("app_name", "nav_label", "nav_more", "nav_add", "nav_spools", "nav_printers", "nav_recent", "nav_recently_added",
                 "nav_slicer_presets", "nav_settings", "common_skip_to_content", "home_add_title", "nav_printers_off", "nav_recent_public",
@@ -772,7 +778,7 @@ def test_the_shell_is_built_from_the_catalogue_and_the_page_attributes():
 
 
 def test_settings_is_never_the_stored_place_and_sheets_push_an_entry():
-    src = _app_js()
+    src = _app_src()
     assert 'if (key !== "settings") { try { localStorage.setItem(PLACE_KEY, key); } catch {} }' in src
     assert 'history.pushState({ sheet: true }, "", location.href)' in src            # a sheet: Back closes it
     assert 'window.addEventListener("popstate"' in src
@@ -780,14 +786,17 @@ def test_settings_is_never_the_stored_place_and_sheets_push_an_entry():
 
 def test_the_print_alert_controls_moved_to_settings():
     from pathlib import Path
-    printers = (Path(web_app.__file__).parent / "static" / "printers.js").read_text(encoding="utf-8")
-    tab = printers[printers.index("function printersTab()"):printers.index("// ----- Print alerts on this phone")]
+    static = Path(web_app.__file__).parent / "static"
+    printers = (static / "printers.js").read_text(encoding="utf-8")
+    tab = printers[printers.index("export function printersTab()"):printers.index("export function alertsPanel(")]
     assert "push/" not in tab and "pushBox" not in tab and "Notify this phone" not in tab      # not on the Printers page any more
-    panel = printers[printers.index("function alertsPanel("):]
+    panel = printers[printers.index("export function alertsPanel("):]
     for call in ('"push/key"', '"push/subscribe"', '"push/unsubscribe"', '"push/test"'):
         assert call in panel, call                                                     # what a subscription does is unchanged
-    assert "SW.toggle(" in panel and "alertsPanel(" in _app_js() and "PUSH &&" in _app_js()   # only when alerts are offered
-    assert 'const KEY = "spoolwarden.printer"' in printers and "localStorage.getItem(KEY)" in printers
+    alerts = (static / "app-alerts.js").read_text(encoding="utf-8")
+    helpers = (static / "printers-helpers.js").read_text(encoding="utf-8")
+    assert "SW.toggle(" in panel and "alertsPanel(" in alerts and "PUSH &&" in alerts   # only when alerts are offered
+    assert 'const KEY = "spoolwarden.printer"' in helpers and "localStorage.getItem(KEY)" in printers
 
 
 # ---------- the add preview per item, colour in find, search paging ----------
@@ -975,9 +984,8 @@ def test_every_text_key_built_from_a_prefix_in_the_page_scripts_exists():
 # ---------- Spools in the new design ----------
 
 def _spools_src() -> str:
-    """The Spools part of app.js: from its heading to Slicer presets."""
-    src = _app_js()
-    return src[src.index("// ---------- Open spool"):src.index("// ---------- Presets")]
+    """The Spools part of the web app: app-spools.js and app-spools-sheet.js."""
+    return "\n".join((STATIC / name).read_text(encoding="utf-8") for name in ("app-spools.js", "app-spools-sheet.js"))
 
 
 def test_spools_keeps_every_action_of_today_and_the_requests():
@@ -1004,7 +1012,7 @@ def test_spools_poll_the_tag_every_3_s_only_while_shown_and_visible():
 
 def test_spools_remember_sealed_only_under_its_key_and_wrap_storage():
     src = _spools_src()
-    assert 'const SEALED_KEY = "spoolwarden.sealedOnly"' in src
+    assert 'SEALED_KEY = "spoolwarden.sealedOnly"' in src
     for call in ("localStorage.getItem(SEALED_KEY)", "localStorage.setItem(SEALED_KEY,"):
         i = src.index(call)
         assert "try {" in src[max(0, i - 120):i], call                              # every read and write is in a try
@@ -1014,8 +1022,8 @@ def test_spools_other_actions_follow_what_the_hub_offers():
     src = _spools_src()
     assert 'document.body.dataset.spoolEdit === "1"' in src
     # editing, Return (only while checked out), Print a label (always), Load with the Printers Feature
-    assert "EDIT ? weightBtn : null, EDIT ? moveBtn : null, retBtn, printBtn, PRINTERS ? loadBtn : null" in src
-    assert "const other = part(" in src and "EDIT ? h(\"div\", { class: \"spools__danger\" }, emptyBtn)" in src
+    assert "ctx.EDIT ? weightBtn : null, ctx.EDIT ? moveBtn : null, retBtn, printBtn, PRINTERS ? loadBtn : null" in src
+    assert "const other = part(" in src and "ctx.EDIT ? h(\"div\", { class: \"spools__danger\" }, emptyBtn)" in src
     assert "history.pushState({ sheet: true }, \"\", `#spools/${id}`)" in src and "document.title" not in src   # the title comes from the shell
 
 
@@ -1127,8 +1135,10 @@ def test_the_service_worker_keeps_the_whole_shell_and_nothing_else():
     code = _sw_code()
     listed = re.search(r"const SHELL = \[(.*?)\];", code, re.S).group(1)
     files = set(re.findall(r'"([^"]+)"', listed))
-    assert {"app.css", "app.js", "printers.js", "icon.png", "icon-512.png", "manifest-light.webmanifest", "manifest-dark.webmanifest",
-            "shared/theme-init.js", "shared/tokens.css", "shared/components.css", "shared/strings.js", "shared/components.js",
+    assert {"app.css", "app.js", "app-core.js", "app-spools.js", "app-spools-sheet.js", "printers.js",
+            "icon.png", "icon-512.png", "manifest-light.webmanifest", "manifest-dark.webmanifest",
+            "shared/theme-init.js", "shared/tokens.css", "shared/components.css", "shared/strings.js",
+            "shared/constants.js", "shared/components.js", "shared/components-core.js",
             "shared/alerts.js", "shared/alerts.css", "shared/sprite.svg"} <= files
     assert listed.startswith("BASE,")                              # the page itself, at the app's path
     assert all(not f.startswith("api") and "/api" not in f for f in files)
@@ -1161,7 +1171,8 @@ def test_the_service_worker_falls_back_to_the_copy_when_the_hub_does_not_answer(
 
 def test_the_page_registers_the_worker_for_the_app_path():
     js = (STATIC / "app.js").read_text(encoding="utf-8")
-    assert 'navigator.serviceWorker.register(BASE + "/sw.js", { scope: BASE })' in js
+    offline = (STATIC / "app-offline.js").read_text(encoding="utf-8")
+    assert 'navigator.serviceWorker.register(BASE + "/sw.js", { scope: BASE })' in offline
     assert 'register(BASE + "/sw.js", { scope: BASE })' in (STATIC / "printers.js").read_text(encoding="utf-8")
     assert "install_step_" in js and "web_install_step_" not in js
 
@@ -1282,10 +1293,10 @@ def test_the_page_closes_the_notifications_of_conditions_that_are_over(tmp_path)
     node = shutil.which("node")
     if not node:
         pytest.skip("needs Node")
-    js = (STATIC / "app.js").read_text(encoding="utf-8")
-    start = js.index("async function closeStaleNotifications")
+    js = (STATIC / "app-alerts.js").read_text(encoding="utf-8")
+    start = js.index("export async function closeStaleNotifications")
     end = js.index("function startAlerts()")
-    harness = js[start:end] + r"""
+    harness = js[start:end].replace("export async function", "async function", 1) + r"""
 const closed = [];
 const n = (tag) => ({ tag, close() { closed.push(tag); } });
 const reg = { getNotifications: async () => [n("sw-condition-print-paused:p-3"), n("sw-condition-storage-use"), n("sw-event-41"), n("printer"), { close() { closed.push("untagged"); } }] };
@@ -1354,10 +1365,10 @@ def test_the_web_app_reads_the_hubs_iso_times_and_whole_seconds(tmp_path):
     node = shutil.which("node")
     if not node:
         pytest.skip("needs Node")
-    js = (STATIC / "app.js").read_text(encoding="utf-8")
-    start = js.index("function whenText")
-    end = js.index("const gettingStartedText")
-    harness = "Date.prototype.toLocaleString = function () { return this.toISOString(); };\n" + js[start:end] + r"""
+    js = (STATIC / "app-hub.js").read_text(encoding="utf-8")
+    start = js.index("export function whenText")
+    end = js.index("export const gettingStartedText")
+    harness = "Date.prototype.toLocaleString = function () { return this.toISOString(); };\n" + js[start:end].replace("export function", "function", 1) + r"""
 const at = [whenText("2026-11-17T22:05:00-05:00"), whenText("2026-11-18T03:05:00Z"), whenText("2026-11-18T03:05:00+00:00"), whenText(1794971100), whenText("1794971100"),
             whenText(1794971100000), whenText(null), whenText(""), whenText("last Tuesday")];
 console.log(JSON.stringify(at));
@@ -1373,9 +1384,9 @@ console.log(JSON.stringify(at));
 def test_running_low_draws_only_the_newest_answer():
     """Gate 1, area 9: the address turned the filter on while an older spools/low question was still out; the older answer came back
     last and brought the rows back. Each question has a stamp and only the newest answer is drawn."""
-    js = (STATIC / "app.js").read_text(encoding="utf-8")
+    js = (STATIC / "app-spools.js").read_text(encoding="utf-8")
     start = js.index("async function loadLow()")
-    body = js[start:js.index("function setLow(")]
+    body = js[start:js.index("const setLow =", start)]
     assert "const mine = ++lowStamp" in body and body.count("mine !== lowStamp") == 2
 
 
@@ -1383,5 +1394,5 @@ def test_the_spools_chips_are_drawn_in_the_ruled_order_checked_out_before_runnin
     """Sealed, Opened, In a printer, Checked out, Running low in every interface."""
     from filament_kit.web import app as _app   # noqa: F401  (the module exists; the order is in its script)
     import pathlib
-    src = (pathlib.Path(_app.__file__).parent / "static" / "app.js").read_text(encoding="utf-8")
+    src = (pathlib.Path(_app.__file__).parent / "static" / "app-spools.js").read_text(encoding="utf-8")
     assert 'class: "spools__chips" }, co.chip, lowBtn)' in src and "lowBtn, co.chip" not in src

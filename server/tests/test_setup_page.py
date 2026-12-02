@@ -164,7 +164,7 @@ def test_the_base_address_serves_the_hub_page_like_setup(app):
 def test_the_registry_mounts_the_section_routes_and_assets_once(app):
     c = client(app)
     page = c.get("/setup").text
-    scripts = re.findall(r"<script src='/setup/(setup_[^']+|setup\.js)'>", page)
+    scripts = re.findall(r"<script type=\"module\" src='/setup/(setup_[^']+|setup\.js)'>", page)
     assert scripts == list(SHELL_SCRIPTS)
     assert scripts.index("setup_start.js") < scripts.index("setup_overview.js")
     assert scripts.index("setup_printer_live.js") < scripts.index("setup_printers.js")
@@ -211,8 +211,8 @@ def test_shared_files_are_served_and_the_sprite_comes_first(app):
     assert all(c.get(x).status_code == 200 and c.get(x).headers["content-type"].startswith("text/css") for x in sections)
     assert head.index("/setup/shared/theme-init.js") < head.index("/setup/shared/strings.js") < head.index("/setup/shared/tokens.css")
     assert head.index("/setup/shared/strings.js") < head.index("/setup/shared/components.js")   # the shared shell
-    assert re.search(r"<script defer src='/setup/shared/components\.js'>", head)
-    assert re.search(r"components\.js'></script><script defer src='/setup/shared/components-lock\.js'>", head)   # the lock
+    assert re.search(r"<script type=\"module\" src='/setup/shared/components\.js'>", head)
+    assert re.search(r"components\.js'></script><script type=\"module\" src='/setup/shared/components-lock\.js'>", head)   # the lock
     assert re.search(r"<title>[^<]+</title>", head) and "filament-kit setup" not in head   # the Hub name; the script adds the page
     js = c.get("/setup/setup.js").text                                         # /the shared appearance control in the top bar
     assert "spoolwarden.appearance" in js and "SW.segmented" in js and "appearance--menu" in js
@@ -775,7 +775,7 @@ def test_setup_scripts_never_use_innerhtml():
         # (setup_backup.js posts to it by itself, setup_flash.js reads the firmware image from it)
         for target in re.findall(r"fetch\(([^,)]*)", src):
             assert re.match(r"""\s*["`]/setup/api/""", target), (script.name, target)
-    assert re.findall(r"fetch\(([^,)]*)", _script_text(STATIC / "setup.js")) == ['"/setup/api/" + path']
+    assert re.findall(r"fetch\(([^,)]*)", _script_text(STATIC / "setup_core.js")) == ['"/setup/api/" + path']
 
 
 @pytest.mark.skipif(not hasattr(__import__("socket"), "AF_UNIX") or sys.platform == "win32",

@@ -1,0 +1,1 @@
+server/filament_kit/web/static/app-add-card.js | color | 1 | identifier, not shown

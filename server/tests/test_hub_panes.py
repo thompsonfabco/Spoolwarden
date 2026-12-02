@@ -48,9 +48,9 @@ def test_the_core_stylesheet_stays_under_60_kb_with_panes():
 
 def test_the_shared_script_has_the_panes_tile_and_only_the_navigation_part_grew():
     from pathlib import Path
-    js = (Path(__file__).resolve().parents[2] / "web-shared" / "components.js").read_text(encoding="utf-8")
-    assert 'const THEMES = ["console", "workbench", "palette", "panes"];' in js
-    assert (Path(__file__).resolve().parents[2] / "server" / "filament_kit" / "shared_static" / "components.js").read_text(encoding="utf-8") == js
+    js = (Path(__file__).resolve().parents[2] / "web-shared" / "constants.js").read_text(encoding="utf-8")
+    assert 'export const THEMES = ["console", "workbench", "palette", "panes"];' in js
+    assert (Path(__file__).resolve().parents[2] / "server" / "filament_kit" / "shared_static" / "constants.js").read_text(encoding="utf-8") == js
 
 
 # the metrics of the Hub page under each look at one width (the driver opens the page at that width, so its media queries answer);

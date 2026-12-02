@@ -18,43 +18,49 @@ from test_setup_page import STATIC
 
 # the "Always on" lines of the page, in order (SEC_ALWAYS); tests/test_security_table.py holds the table to the same keys
 ALWAYS = re.findall(r'"(settings_security_always_[a-z_]+)"', re.search(r"^const SEC_ALWAYS = \[(.*?)\];",
-                    (STATIC / "setup_settings.js").read_text(encoding="utf-8"), re.S | re.M).group(1))
+                    (STATIC / "setup_settings_system.js").read_text(encoding="utf-8"), re.S | re.M).group(1))
 
 
 HELPERS = r"""
 // the stub Hub: every request the group makes is recorded; the trust switch and the backup password are the test's
+const { callLoadGroup: loadGroup } = await import("/setup/setup_settings_ui.js");
+const { getState, setState } = await import("/setup/setup_core.js");
 const calls = [];
 const codes = [];             // [route, whether it carried the unlocked code], one per Security write
+const jsonResp = (status, data) => new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } });
 const coded = (path, body) => { const ok = !!body && body.code === "__CODE__"; codes.push([path, ok]);
-  if (!ok) throw hubError(403, { error: "wrong code", field: "code" }); const { code, ...rest } = body; return rest; };
+  if (!ok) return { err: jsonResp(403, { error: "wrong code", field: "code" }) }; const { code, ...rest } = body; return { rest }; };
 const trust = { enabled: true };
 const plan = { web: true, remote: false, password: false, backupsFail: false, backupsLocked: false, trustFail: false };
 const modules = {};          // the features the test switched; a fresh read of the state (loadGroup fresh) keeps them
 const withModules = (list) => [...list.filter((m) => !(m.name in modules)), ...Object.entries(modules).map(([name, on]) =>
   ({ name, title: name, description: "", needs: [], optional_ai: false, on }))];
-const realApi = api;
-api = async (path, body) => {
-  if (path === "state" && body === undefined) { const s = await realApi(path); return { ...s, modules: withModules(s.modules) }; }
+const realFetch = globalThis.fetch.bind(globalThis);
+globalThis.fetch = async (input, init = {}) => {
+  const url = typeof input === "string" ? input : input.url;
+  const prefix = "/setup/api/";
+  if (!url.startsWith(prefix)) return realFetch(input, init);
+  const path = url.slice(prefix.length);
+  const body = init.body ? JSON.parse(init.body) : undefined;
+  if (path === "state" && body === undefined) { const r = await realFetch(input, init); const s = await r.json(); return jsonResp(r.status, { ...s, modules: withModules(s.modules) }); }
+  if (path === "settings/general" && body === undefined) { const r = await realFetch(input, init); const g = await r.json(); return jsonResp(r.status, { ...g, web_on: plan.web, remote_on: plan.remote }); }
   if (path === "trust" && body === undefined) {
-    if (plan.trustFail) throw hubError(500, { error: "no answer" });
-    return { enabled: trust.enabled, trusted: false, id: null, name: null, expires: null };
+    if (plan.trustFail) return jsonResp(500, { error: "no answer" });
+    return jsonResp(200, { enabled: trust.enabled, trusted: false, id: null, name: null, expires: null });
   }
-  if (path === "trust/enabled") { const rest = coded(path, body); calls.push(["trust/enabled", rest]); trust.enabled = rest.enabled; return {}; }
+  if (path === "trust/enabled") { const r = coded(path, body); if (r.err) return r.err; calls.push(["trust/enabled", r.rest]); trust.enabled = r.rest.enabled; return jsonResp(200, {}); }
   if (path === "backups/list") {
     calls.push(["backups/list"]);
-    if (plan.backupsLocked) throw hubError(403, { error: "wrong code", field: "code" });
-    if (plan.backupsFail) throw hubError(500, { error: "no answer" });
-    return { backups: [], keep_days: 30, folder: "/var/backups", password_set: plan.password };
+    if (plan.backupsLocked) return jsonResp(403, { error: "wrong code", field: "code" });
+    if (plan.backupsFail) return jsonResp(500, { error: "no answer" });
+    return jsonResp(200, { backups: [], keep_days: 30, folder: "/var/backups", password_set: plan.password });
   }
-  if (path === "settings/general" && body && body.values) { calls.push(["general", coded(path, body).values]); return { ok: true, keys: Object.keys(body.values), restarts: false, applies: false }; }
-  if (path === "backups/password") { calls.push(["backups/password"]); plan.password = true; return {}; }
-  if (path === "passphrase") { calls.push(["passphrase", coded(path, body)]); return {}; }
-  return realApi(path, body);
+  if (path === "settings/general" && body && body.values) { const r = coded(path, body); if (r.err) return r.err; calls.push(["general", r.rest.values]); return jsonResp(200, { ok: true, keys: Object.keys(body.values), restarts: false, applies: false }); }
+  if (path === "backups/password") { calls.push(["backups/password"]); plan.password = true; return jsonResp(200, {}); }
+  if (path === "passphrase") { const r = coded(path, body); if (r.err) return r.err; calls.push(["passphrase", r.rest]); return jsonResp(200, {}); }
+  return realFetch(input, init);
 };
-const entry = SET_GROUPS.find((x) => x[0] === "security");
-const draw = entry[3];
-entry[3] = (d) => draw({ ...d, g: { ...d.g, web_on: plan.web, remote_on: plan.remote } });
-const setModule = (name, on) => { modules[name] = on; S.modules = withModules(S.modules); };
+const setModule = (name, on) => { modules[name] = on; const cur = getState(); if (cur) setState({ ...cur, modules: withModules(cur.modules) }); };
 const redraw = async () => {
   await loadGroup("security", { fresh: true });
   await until(() => $('#set-security [data-row="backup_password"][data-read]'), "the security group");
@@ -343,8 +349,8 @@ out.wide = document.documentElement.scrollWidth <= document.documentElement.clie
 
 def test_the_catalogue_has_every_text_the_group_names():
     """The keys the group reads, by name, are in en.json (the rest are shared keys of other groups)."""
-    src = (STATIC / "setup_settings.js").read_text(encoding="utf-8")
-    start, end = src.index("// ----- Security:"), src.index("// ----- Filament Catalog -----")
+    src = (STATIC / "setup_settings_system.js").read_text(encoding="utf-8")
+    start, end = src.index("function secTrust("), src.index("function openCustomEntriesDialog(")
     keys = set(re.findall(r'"((?:settings_security|settings_group_security)[a-z_]*)"', src[start:end]))
     keys |= {"settings_group_security"}
     assert len(keys) > 20 and not sorted(k for k in keys if k not in TEXTS), sorted(k for k in keys if k not in TEXTS)

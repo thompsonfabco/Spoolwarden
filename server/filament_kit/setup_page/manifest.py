@@ -47,6 +47,16 @@ def discover_hub_tabs(plugins: dict[str, HubPlugin] | None = None) -> list[dict[
     ]
 
 
+def _plugin_asset_url(plugin_name: str, asset: str) -> str | None:
+    if not asset or "\\" in asset or asset.startswith("//"):
+        return None
+    if "://" in asset or ":" in asset.split("/", 1)[0]:
+        return None
+    if asset.startswith("/") and not asset.startswith("//"):
+        return asset
+    return f"/setup/plugins/{plugin_name}/{asset}"
+
+
 def plugin_asset_urls(plugins: dict[str, HubPlugin] | None = None) -> tuple[list[str], list[str]]:
     """Return `(css_urls, js_urls)` declared by discovered plugins' HubTabSpecs."""
     found = plugins if plugins is not None else _safe_discover()
@@ -58,13 +68,13 @@ def plugin_asset_urls(plugins: dict[str, HubPlugin] | None = None) -> tuple[list
         if plugin is not None and not plugin.trusted:
             continue
         for css in tab["css_files"]:
-            url = css if css.startswith("/") else f"/setup/plugins/{plugin_name}/{css}"
-            if url not in css_urls:
+            url = _plugin_asset_url(plugin_name, css)
+            if url and url not in css_urls:
                 css_urls.append(url)
         js = tab["js_entry"]
         if js:
-            url = js if js.startswith("/") else f"/setup/plugins/{plugin_name}/{js}"
-            if url not in js_urls:
+            url = _plugin_asset_url(plugin_name, js)
+            if url and url not in js_urls:
                 js_urls.append(url)
     return css_urls, js_urls
 

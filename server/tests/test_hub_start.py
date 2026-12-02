@@ -257,7 +257,6 @@ def test_reader_health_and_test_forward_trust(env, helper, monkeypatch):
 def test_setup_start_static_assets_present_and_iife_scoped():
     js = (STATIC / "setup_start.js").read_text(encoding="utf-8")
     css = (STATIC / "setup_start.css").read_text(encoding="utf-8")
-    assert "window.gettingStartedCard" in js
-    assert re.search(r"^\s*\(\(\)\s*=>\s*\{", js, re.M)
-    assert not re.search(r"^(?:function|const|let|var)\s+", js, re.M)
+    assert "globalThis.gettingStartedCard = gettingStartedCard" in js
+    assert "export { gettingStartedCard" in js
     assert ".start__step" in css

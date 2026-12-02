@@ -974,7 +974,7 @@ def test_the_page_loads_both_scripts_under_its_csp(app):
 
 
 def test_the_tab_script_never_uses_innerhtml_or_talks_elsewhere():
-    lines = [ln for name in ("setup_tabs.js", "setup_overview.js", "setup_features.js", "setup_updates.js", "setup_settings.js", "setup_devices.js")
+    lines = [ln for name in ("setup_tabs.js", "setup_overview.js", "setup_features.js", "setup_updates.js", "setup_settings.js", "setup_settings_general.js", "setup_devices.js", "setup_devices_pair.js")
              for ln in (STATIC / name).read_text(encoding="utf-8").splitlines()]
     src = " ".join(ln for ln in lines if not ln.lstrip().startswith("//"))
     assert not re.search(r"innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(|fetch\(", src)
@@ -985,7 +985,7 @@ def test_the_tab_script_never_uses_innerhtml_or_talks_elsewhere():
 
 
 def test_the_devices_card_says_when_a_pairing_is_claimed():
-    src = (STATIC / "setup_devices.js").read_text(encoding="utf-8")
+    src = (STATIC / "setup_devices_pair.js").read_text(encoding="utf-8")
     assert "newcomer(await readState())" in src and 'SW.t("qr_paired", { name: st.name })' in src
     assert 'startJob(boxFor("pair"), "station_pair")' in src
 
@@ -1023,7 +1023,7 @@ def test_every_tab_the_shell_lists_has_its_view():
         "nav_enterprise",
     ]
     for fn in re.findall(r"(\w+(?:Card|Tab))\(\)", block):
-        assert f"function {fn}(" in every or f"window.{fn} =" in every, fn
+        assert f"function {fn}(" in every or f"globalThis.{fn} =" in every, fn
 
 
 def test_the_klipper_hint_no_longer_promises_an_app_screen():

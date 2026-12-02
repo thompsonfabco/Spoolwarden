@@ -3,6 +3,7 @@ the downloads, run in Node without a browser (the page's own functions are cut o
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 
@@ -83,10 +84,10 @@ const window = {};
 
 
 def _source() -> str:
-    js = (STATIC / "app.js").read_text(encoding="utf-8")
+    js = (STATIC / "app-hub.js").read_text(encoding="utf-8")
     start = js.index("const undoWhy = ")
-    end = js.index("// the downloads of a phone")
-    return js[start:end]
+    end = js.index("export const downloadLink = ")
+    return re.sub(r"^\s*export\s+", "", js[start:end], flags=re.M)
 
 
 def _run(tmp_path, body):
@@ -116,15 +117,16 @@ def test_a_spools_events_are_listed_with_who_and_a_put_back_mark(tmp_path):
     assert "Moved." in out["row"] and 'history_by{\\"who\\":\\"Sam phone\\"}' in out["row"]
     assert "history_undone" in out["undoneRow"] and "Weighed" in out["undoneRow"]
     assert out["listed"][0] is True and out["empty"] is True and out["none"] is False      # no route: no list, no error
-    js = (STATIC / "app.js").read_text(encoding="utf-8")
+    js = (STATIC / "app-hub.js").read_text(encoding="utf-8")
     assert "activity?subject=spool:${id}&newest=10" in js and "limit=10" not in js and "limit=1`" not in js       # D1: the newest, shown newest first
-    assert ".slice().reverse()" in js[js.index("function historyBox"):js.index("// the downloads of a phone")]
+    assert ".slice().reverse()" in js[js.index("export function historyBox"):js.index("export const downloadLink")]
 
 
 def test_the_downloads_and_by_month_are_wired_to_the_twins():
-    js = (STATIC / "app.js").read_text(encoding="utf-8")
+    js = (STATIC / "app-hub.js").read_text(encoding="utf-8")
     assert "`${BASE}/api/export/${key}.csv" in js and 'downloadLink("spoolman-spools"' in js and 'downloadLink("recent"' in js
     assert "health?days=${days}" in js and 'tt("health_col_" + k)' in js          # the table, never colour alone
-    pj = (STATIC / "printers.js").read_text(encoding="utf-8")
-    assert "usage?by=month" in pj and 'downloadLink("usage"' in pj and "undoToast(" in pj
-    assert "SW_HISTORY" in js and "SW_HISTORY" in pj
+    pu = (STATIC / "printers-usage.js").read_text(encoding="utf-8")
+    ph = (STATIC / "printers-helpers.js").read_text(encoding="utf-8")
+    assert "usage?by=month" in pu and 'downloadLink("usage"' in pu and "undoToast(" in ph
+    assert "SW_HISTORY" in js and "SW_HISTORY" in pu and "SW_HISTORY" in ph

@@ -361,17 +361,18 @@ def test_a_bambu_printer_is_added_by_the_address_typed_and_a_klipper_key_is_kept
 
 def test_the_add_sheet_sends_the_address_and_no_serial_field():
     from pathlib import Path
-    text = (Path(__file__).resolve().parents[1] / "filament_kit" / "web" / "static" / "printers.js").read_text(encoding="utf-8")
+    text = (Path(__file__).resolve().parents[1] / "filament_kit" / "web" / "static" / "printers-add.js").read_text(encoding="utf-8")
     assert "address: v(f.bAddr)" in text and "bSerial" not in text and "printer_guided_serial_missing" not in text
     assert "printer_guided_found_at" in text
 
 
 def test_the_scripts_hold_the_new_places():
     from pathlib import Path
-    text = (Path(__file__).resolve().parents[1] / "filament_kit" / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    static = Path(__file__).resolve().parents[1] / "filament_kit" / "web" / "static"
+    text = "\n".join(p.read_text(encoding="utf-8") for p in sorted(static.glob("app*.js")))
     for words in ("function languageGroup(", 'api("languages")', "spoolwarden.language", 'api("demo/leave"', 'tt("demo_banner")',
                   'action: "print-label"', "/labels?ids=", 'api("share-corrections")',
-                  'api("label-reader/corrections")', '"#recent/corrections"', "function loadCorr(", "window.SW_LANG"):
+                  'api("label-reader/corrections")', '"#recent/corrections"', "function loadCorr(", "globalThis.SW_LANG"):
         assert words in text, words
     # one label at a time in the web app; Print labels for several is the Hub page's
     assert 'action: "print-labels"' not in text and "labels_button_many" not in text

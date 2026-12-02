@@ -227,7 +227,7 @@ def test_no_legacy_helper_ops_or_direct_repo_calls_in_surfaces():
 
 
 def test_setup_enterprise_js_has_admins_local_only_and_db_panel_keys():
-    js = (SERVER_PKG / "setup_static" / "setup_enterprise.js").read_text(encoding="utf-8")
+    js = "".join((SERVER_PKG / "setup_static" / n).read_text(encoding="utf-8") for n in ("setup_enterprise.js", "setup_enterprise_auth.js"))
     for key in (
         "admins_local_only",
         "ent_policy_admins_local_only",

@@ -1,9 +1,16 @@
 // The Getting started checklist card shown on Overview until every step is done or hidden. Also the demo's two parts of the
 // page: "Just looking? Try the demo" in the card, and the demo banner with Leave demo that setup.js keeps on every section.
-(() => {
-  "use strict";
+import { api, getState, needCode, theCode, hubText } from "./setup_core.js";
 
-  const ACTION_KEYS = {
+let refreshHook = async () => {};
+let pageTitleHook = () => null;
+
+export function registerStartHooks({ refresh, pageTitle }) {
+  if (refresh) refreshHook = refresh;
+  if (pageTitle) pageTitleHook = pageTitle;
+}
+
+const ACTION_KEYS = {
     features: "start_go_features",
     printer: "printers_add",
     slots: "printers_map_slots",
@@ -120,7 +127,7 @@
       },
     });
     if (!out) return null;
-    if (typeof refresh === "function") await refresh();
+    await refreshHook();
     if (after) after(out);
     return out;
   }
@@ -294,7 +301,8 @@
 
     // "Just looking? Try the demo": refused on a Hub with data (409 `not_empty`), said here; otherwise the page reads its state again
     function demoRow() {
-      if (typeof S !== "undefined" && S && S.demo) return null;
+      const S = getState();
+      if (S && S.demo) return null;
       const box = el("div", { class: "result result--block", role: "status" });
       const go = button(t("start_demo_try"), {
         cls: "btn--ghost btn--small start__demo-go",
@@ -307,7 +315,7 @@
           showResult(box, null, "");
           try {
             const r = await (options.demo || demoSend)(true);
-            if (r && typeof refresh === "function") await refresh();
+            if (r) await refreshHook();
           } catch (e) {
             showResult(box, "bad", demoRefusal(e));
           } finally {
@@ -429,8 +437,9 @@
       if (allSet) {
         hideTimer = setTimeout(() => {
           hideTimer = null;
-          if (mount.contains(document.activeElement) && typeof pageTitle !== "undefined" && pageTitle && pageTitle.isConnected) {
-            pageTitle.focus({ preventScroll: true });
+          const titleEl = pageTitleHook();
+          if (mount.contains(document.activeElement) && titleEl && titleEl.isConnected) {
+            titleEl.focus({ preventScroll: true });
           }
           mount.replaceChildren();
         }, completeDelayMs);
@@ -460,9 +469,10 @@
     return { refresh: load };
   }
 
-  window.gettingStartedCard = gettingStartedCard;
-  window.startDemoBar = demoBar;
-  window.startDemoSend = demoSend;
-  window.startDemoLeave = demoLeave;
-  window.startDemoRefusal = demoRefusal;
-})();
+  globalThis.gettingStartedCard = gettingStartedCard;
+  globalThis.startDemoBar = demoBar;
+  globalThis.startDemoSend = demoSend;
+  globalThis.startDemoLeave = demoLeave;
+  globalThis.startDemoRefusal = demoRefusal;
+
+export { gettingStartedCard, demoBar as startDemoBar, demoSend as startDemoSend, demoLeave as startDemoLeave, demoRefusal as startDemoRefusal };

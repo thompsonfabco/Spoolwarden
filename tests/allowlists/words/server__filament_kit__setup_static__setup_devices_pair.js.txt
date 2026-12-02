@@ -1,0 +1,1 @@
+server/filament_kit/setup_static/setup_devices_pair.js | "station" | 1 | identifier, not shown (device type / scope value)

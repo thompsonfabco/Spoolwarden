@@ -23,8 +23,8 @@ ACCENT_ALLOWLIST = TESTS / "allowlists" / "accent"
 
 # The field component: inside this file only the bodies of these builders may create fields; each renders a
 # visible label.
-FIELD_COMPONENT_FILE = "web-shared/components.js"
-FIELD_BUILDERS = ("field", "check", "toggle", "segmented")
+FIELD_COMPONENT_FILE = "web-shared/components-forms.js"
+FIELD_BUILDERS = ("createFieldControl", "field", "check", "toggle", "segmented")
 TOKEN_CSS = frozenset({"tokens.css"})       # the generated token block: literals belong there (foundations 12.5)
 
 # ---- Reading the sources ----

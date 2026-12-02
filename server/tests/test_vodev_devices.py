@@ -59,7 +59,7 @@ def _node_field(rows):
     node = _node()
     if not node:
         _missing("needs Node 22 or later")
-    src = (SP.STATIC / "setup_devices.js").read_text(encoding="utf-8")
+    src = (SP.STATIC / "setup_devices_detail.js").read_text(encoding="utf-8")
     fn = re.search(r"^function devSettingField\(s\) \{.*?^\}", src, re.M | re.S).group(0)
     prog = ("const SW = { t: (k) => k, field: (o) => o }; const devT = (k) => k;" + fn
             + ";console.log(JSON.stringify(" + json.dumps(rows) + ".map(devSettingField)))")
@@ -132,7 +132,8 @@ def test_the_devices_page_draws_the_panel_text_and_nothing_when_it_is_null():
     if not node:
         _missing("needs Node 22 or later")
     src = (SP.STATIC / "setup_devices.js").read_text(encoding="utf-8")
-    fn = re.search(r"^function devPanelLine\(d\) \{.*?^\}", src, re.M | re.S).group(0)
+    expr = re.search(r"d\.panel \? h\([^\n]+", src).group(0).rstrip(",")
+    fn = f"function devPanelLine(d) {{ return {expr}; }}"
     rows = [{"panel": "Panel: on Wi-Fi"}, {"panel": "Panel: on USB"}, {"panel": None}, {}]
     prog = ("const h = (tag, o) => ({ tag, ...o });" + fn
             + ";console.log(JSON.stringify(" + json.dumps(rows) + ".map(devPanelLine)))")
@@ -141,7 +142,7 @@ def test_the_devices_page_draws_the_panel_text_and_nothing_when_it_is_null():
     wifi, usb, null, absent = json.loads(run.stdout)
     assert wifi["textContent"] == "Panel: on Wi-Fi" and usb["textContent"] == "Panel: on USB"
     assert null is None and absent is None
-    assert "panel: r.panel," in src and "devPanelLine(d)" in src
+    assert "panel: r.panel," in src and "d.panel ? h(" in src
 
 
 def test_every_catalogue_key_of_the_station_and_hub_modules_is_in_the_catalogue_with_the_same_english():

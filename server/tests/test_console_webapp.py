@@ -91,7 +91,7 @@ def test_the_state_carries_the_public_address_for_the_settings_field(app):
 
 
 def test_the_page_copes_with_the_missing_address_and_a_wrong_code_keeps_the_card():
-    src = "".join((STATIC / n).read_text(encoding="utf-8") for n in ("setup_devices.js", "setup_settings.js"))
+    src = "".join((STATIC / n).read_text(encoding="utf-8") for n in ("setup_devices.js", "setup_settings.js", "setup_settings_system.js"))
     assert 'value: S.web.public_url || ""' in src and "S.web.public_set" in src
     # the public address is a hidden value: read with the code once the page is open, its note beside the card
     assert "devWhenOpen(body, (open) =>" in src and 'lockNote("lock_hidden_note")' in src
