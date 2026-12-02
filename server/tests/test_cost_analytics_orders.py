@@ -177,3 +177,41 @@ def test_analytics_tab_routes_and_import(env):
     # Invalid input returns 400
     r_bad = post(c, "orders/import", {"data": "", "format": "auto"})
     assert r_bad.status_code == 400
+
+
+def test_orders_import_duplicate_rows_and_order_number_line_items():
+    dup_csv = (
+        "date,seller,material,color,weight_g,price,currency,qty\n"
+        "2026-11-01,Bambu Lab,PLA,Black,1000,19.99,USD,1\n"
+        "2026-11-01,Bambu Lab,PLA,Black,1000,19.99,USD,1\n"
+    )
+    res1 = orders_import.import_orders(dup_csv, fmt="csv", replace=False)
+    assert res1["imported"] == 2
+    assert res1["skipped"] == 0
+    assert res1["total"] == 2
+
+    # Re-importing the exact same duplicate CSV skips both cleanly
+    res2 = orders_import.import_orders(dup_csv, fmt="csv", replace=False)
+    assert res2["imported"] == 0
+    assert res2["skipped"] == 2
+    assert res2["total"] == 2
+
+    # With replace=True, both identical rows still import
+    res3 = orders_import.import_orders(dup_csv, fmt="csv", replace=True)
+    assert res3["imported"] == 2
+    assert res3["skipped"] == 0
+    assert res3["total"] == 2
+
+    # Multi-item CSV sharing one order_number keeps all items, while identical items with distinct order_numbers stay distinct
+    multi_csv = (
+        "order_number,date,seller,material,color,weight_g,price,currency,qty\n"
+        "ORD-100,2026-11-02,Polymaker,PLA,Red,1000,22.00,USD,1\n"
+        "ORD-100,2026-11-02,Polymaker,PETG,Blue,1000,24.00,USD,1\n"
+        "ORD-101,2026-11-02,Polymaker,PLA,Red,1000,22.00,USD,1\n"
+    )
+    res4 = orders_import.import_orders(multi_csv, fmt="csv", replace=True)
+    assert res4["imported"] == 3
+    assert res4["skipped"] == 0
+    assert res4["total"] == 3
+    ids = [o["id"] for o in res4["orders"]]
+    assert len(set(ids)) == 3

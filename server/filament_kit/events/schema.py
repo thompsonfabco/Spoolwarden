@@ -161,7 +161,9 @@ def _replace(tmp: Path, f: Path) -> None:
             time.sleep(REPLACE_PAUSE)
 
 
-_cache: dict[str, tuple[tuple, list[dict]]] = {}       # month file -> (its size and time, its events)
+_cache_lock = threading.Lock()
+_parse_state = threading.local()
+_cache: dict[str, tuple[tuple[int, int, int], bool, bytes, list[dict]]] = {}  # month file -> (sig, clean, sentinel, events)
 
 
 def _iso(t) -> str | None:
@@ -301,9 +303,11 @@ def _parse(raw: bytes) -> list[dict]:
     <event> element on its own, so a torn last element (or one damaged in the middle) costs only itself."""
     text = raw.decode("utf-8", errors="replace")
     out: list[dict] = []
+    clean = False
     try:
         root = ET.fromstring(text.rstrip() + ("" if text.rstrip().endswith("</events>") else "\n</events>"))
         elements = list(root.iter("event"))
+        clean = True
     except ET.ParseError:
         elements = []
         for m in _EVENT.finditer(text):
@@ -315,6 +319,7 @@ def _parse(raw: bytes) -> list[dict]:
         ev = _event(el)
         if ev:
             out.append(ev)
+    _parse_state.clean = clean
     return out
 
 
@@ -327,14 +332,48 @@ def _read_file(d: "_Dir", name: str) -> list[dict]:
         if st is None:
             raise FileNotFoundError(name)
         sig = (st.st_size, st.st_mtime_ns, st.st_ino)
-        hit = _cache.get(key)
-        if hit and hit[0] == sig:
-            return hit[1]
-        evs = _parse(d.read_name(name))
-        _cache[key] = (sig, evs)
+        with _cache_lock:
+            hit = _cache.get(key)
+        if hit is not None and hit[0] == sig:
+            return hit[3]
+        fd = d.open_name(name, _READ)
+        try:
+            fh = os.fdopen(fd, "rb")
+        except BaseException:
+            os.close(fd)
+            raise
+        with fh:
+            st = os.fstat(fh.fileno())
+            new_sig = (st.st_size, st.st_mtime_ns, st.st_ino)
+            if hit is not None:
+                prev_sig, hit_clean, sentinel, prev_evs = hit
+                prev_size, _prev_mtime, prev_ino = prev_sig
+                if hit_clean and st.st_size > prev_size and (prev_ino == 0 or st.st_ino == prev_ino):
+                    fh.seek(prev_size - len(sentinel))
+                    if fh.read(len(sentinel)) == sentinel:
+                        tail = fh.read()
+                        if tail.endswith(_END):
+                            try:
+                                root = ET.fromstring("<events>\n" + tail.decode("utf-8", errors="replace") + "</events>")
+                                tail_evs = [ev for ev in (_event(el) for el in root.iter("event")) if ev]
+                                evs = prev_evs + tail_evs
+                                new_sentinel = (sentinel + tail)[-64:]
+                                with _cache_lock:
+                                    _cache[key] = (new_sig, True, new_sentinel, evs)
+                                return evs
+                            except ET.ParseError:
+                                pass
+            fh.seek(0)
+            raw = fh.read()
+        _parse_state.clean = False
+        evs = _parse(raw)
+        clean = bool(getattr(_parse_state, "clean", False) and raw.endswith(_END))
+        with _cache_lock:
+            _cache[key] = (new_sig, clean, raw[-64:], evs)
         return evs
     except (OSError, EventError):
-        _cache.pop(key, None)
+        with _cache_lock:
+            _cache.pop(key, None)
         return []
 
 

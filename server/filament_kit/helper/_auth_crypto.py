@@ -61,16 +61,25 @@ def _verify_password_phc(password: str, phc: str) -> tuple[bool, bool]:
         try:
             params = dict(kv.split("=", 1) for kv in parts[2].split(","))
             ln, r, p = int(params["ln"]), int(params["r"]), int(params["p"])
-            salt = base64.b64decode(parts[3] + "=" * ((4 - len(parts[3]) % 4) % 4))
-            expected = base64.b64decode(parts[4] + "=" * ((4 - len(parts[4]) % 4) % 4))
+            salt = base64.b64decode(parts[3] + "=" * ((4 - len(parts[3]) % 4) % 4), validate=True)
+            expected = base64.b64decode(parts[4] + "=" * ((4 - len(parts[4]) % 4) % 4), validate=True)
         except (ValueError, KeyError):
             return False, False
         if not (10 <= ln <= 20 and 1 <= r <= 32 and 1 <= p <= 16):
             return False, False
-        dk = hashlib.scrypt(
-            password.encode("utf-8"), salt=salt, n=1 << ln, r=r, p=p, maxmem=max(2 ** 28, 256 * (1 << ln) * r),
-            dklen=len(expected),
-        )
+        if not (8 <= len(salt) <= 64 and 16 <= len(expected) <= 128):
+            return False, False
+        needed = 128 * r * ((1 << ln) + p + 2)
+        if needed > 256 * 1024 * 1024:
+            return False, False
+        try:
+            dk = hashlib.scrypt(
+                password.encode("utf-8"), salt=salt, n=1 << ln, r=r, p=p,
+                maxmem=min(260 * 1024 * 1024, needed + 4 * 1024 * 1024),
+                dklen=len(expected),
+            )
+        except ValueError:
+            return False, False
         ok = hmac.compare_digest(dk, expected)
         return ok, (ok and (ln < 17 or r < 8 or p < 1))
 
@@ -146,6 +155,9 @@ def _open_totp_seed(user_id: str, seed_enc: str, credential_id: str = "") -> str
 
 
 def _derive_recovery_codes(user_id: str, credential_id: str, count: int = 10) -> list[str]:
+    """Derive deterministic XXXX-XXXX-XXXX-XXXX recovery codes via HMAC-SHA256(root_mfa_key,
+    'sw:recovery:{user_id}:{credential_id}:{idx}')[:8] so pending enrolment display and
+    confirmation hashing agree without storing plaintext recovery codes in PostgreSQL."""
     key = _mfa_key(create=True)
     codes: list[str] = []
     for idx in range(count):

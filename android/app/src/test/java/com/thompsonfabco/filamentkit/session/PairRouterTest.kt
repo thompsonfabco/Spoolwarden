@@ -109,6 +109,14 @@ class PairRouterTest {
         assertEquals(PairNotice.Unpaired(null), router.notice.value)
     }
 
+    @Test fun aReportedUnauthorizedWithSentTokenKeepsSentTokenAfterClear() {
+        val router = PairRouter()
+        router.unauthorized("old")
+        router.clear()
+        router.report(ApiError(401, "unauthorized", "nope", sentToken = "new"))
+        assertEquals(PairNotice.Unpaired("new"), router.notice.value)
+    }
+
     @Test fun aLate401ForTheOldTokenAfterRePairingDoesNotRoute() = runBlocking {
         val router = PairRouter()
         var current = "old"

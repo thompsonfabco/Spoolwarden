@@ -1,12 +1,13 @@
 """What _FK_TAG_SPOOL sends for each active tool, rendered as Klipper does, with the jinja2 in Klipper's own venv: the e2e
 printer has no extruder, so the real one only ever takes the no-tool branch. Usage: python render_tag_macro.py <fk_spool.cfg>"""
-import re
+import configparser
 import sys
 
 import jinja2
 
-text = open(sys.argv[1], encoding="utf-8").read()
-body = re.search(r"\[gcode_macro _FK_TAG_SPOOL\].*?\ngcode:\n(.*?)\n\n", text, re.S).group(1)
+cfg = configparser.RawConfigParser()
+cfg.read(sys.argv[1], encoding="utf-8")
+body = cfg.get("gcode_macro _FK_TAG_SPOOL", "gcode")
 env = jinja2.Environment("{%", "%}", "{", "}", extensions=["jinja2.ext.do"])     # as klippy/extras/gcode_macro.py does
 template = env.from_string(body)
 

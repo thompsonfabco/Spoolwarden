@@ -13,32 +13,39 @@ import { setT } from "./setup_settings_general.js";
 const SW = globalThis.SW;
 
 function waitNewPort(newPort, box, previous) {
+  if (waitNewPort._stop) waitNewPort._stop();
   const next = new URL(location.href);
   next.port = newPort; next.hash = "#settings/network";
   const link = h("a", { class: "btn", href: next.href, textContent: SW.t("common_open_hub_page") });
   say(box, [SW.t("port_moving", { port: newPort }), " ", link], "run");
   followApply(true);
   const expires = Date.now() + 90000;
-  let seen = false, running = false, disconnected = false;
+  let seen = false, running = false, disconnected = false, timer = 0, stopped = false;
+  const stop = () => { stopped = true; clearTimeout(timer); timer = 0; if (waitNewPort._stop === stop) waitNewPort._stop = null; };
+  waitNewPort._stop = stop;
   const probe = async () => {
-    if (Date.now() >= expires) { say(box, [SW.t("common_wait_hub_back"), " ", link], "warn"); return; }
+    if (stopped || (box && box.isConnected === false)) { stop(); return; }
+    if (Date.now() >= expires) { stop(); say(box, [SW.t("common_wait_hub_back"), " ", link], "warn"); return; }
     try {
       const job = await api("job");
+      if (stopped || (box && box.isConnected === false)) { stop(); return; }
       running = job.name === "port_change" && job.running;
       if (job.name === "port_change") {
         seen ||= previous.name !== job.name || previous.next !== job.next || previous.text !== job.text || previous.exit !== job.exit || job.running;
         if (seen && !job.running) {
+          stop();
           if (!job.lost && job.exit === 0) { if (next.origin !== location.origin) location.replace(next.href); else say(box, SW.t("port_done", { port: newPort, address: next.href }), true); }
           else say(box, SW.t(job.lost ? "job_failed_stopped" : "job_failed", { title: SW.t("job_title_port_change") }), false);
           return;
         }
       }
     } catch (e) {
-      if (e.unreachable && running && next.origin !== location.origin) { location.replace(next.href); return; }
+      if (stopped || (box && box.isConnected === false)) { stop(); return; }
+      if (e.unreachable && running && next.origin !== location.origin) { stop(); location.replace(next.href); return; }
       if (!disconnected) say(box, [SW.t("job_lost_touch"), " ", link], "warn");
       disconnected = true;
     }
-    setTimeout(probe, 1000);
+    if (!stopped && (!box || box.isConnected !== false)) timer = setTimeout(probe, 1000);
   };
   probe();
 }

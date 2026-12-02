@@ -8,6 +8,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -70,7 +71,7 @@ class Discovery(context: Context) {
                 // discovery never started
             }
         }
-    }
+    }.conflate()
 
     /**
      * Addresses of servers found within a few seconds; the fallback source for `Endpoints.firstReachable`. Empty (never

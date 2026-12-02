@@ -24,10 +24,15 @@ log = logging.getLogger("intake-station")
 nfc_stop = threading.Event()  # set on SIGTERM: the reader loop leaves its `with`, so nfcpy's close() runs
 nfc_idle = threading.Event()  # set while nfcpy does not hold the reader
 nfc_idle.set()
+# PN532 HSU normal-frame layout:
+#   00 00 FF  preamble + start-of-packet
+#   LEN LCS   payload length (TFI + data) and checksum (-LEN & 0xFF)
+#   TFI PD*   frame identifier (0xD4 host->chip, 0xD5 chip->host) and payload bytes
+#   DCS 00    data checksum (-sum(TFI, PD*) & 0xFF) and postamble
 PN532_ACK = bytes.fromhex("0000ff00ff00")  # also cancels a command in progress
 PN532_WAKE = b"\x55\x55" + bytes(14)  # wakes the HSU from power-down, then a long preamble
 PN532_SET_115200 = bytes.fromhex("0000ff03fdd410041800")  # SetSerialBaudRate(4 = 115200)
-PN532_SET_115200_RSP = bytes.fromhex("0000ff02fed5111a00")
+PN532_SET_115200_RSP = bytes.fromhex("0000ff02fed5111a00")  # SetSerialBaudRate response (TFI=0xD5, cmd+1=0x11)
 
 
 def nfc_path():

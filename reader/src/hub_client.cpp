@@ -386,9 +386,14 @@ void syncRemoteConfig(ReaderState& st) {
   if (buzzerLowChanged) buzzIdle(st);
   bool autoOtaDue = st.g_rcfg.autoOta && st.updateReady &&
                     (!st.otaBackoffUntil || (int32_t)(millis() - st.otaBackoffUntil) >= 0);
+  bool rebootAcked = false;
   if (st.g_rcfg.otaNow || autoOtaDue) {
     String ackResp;
     apiRequest(st, st.urls.configAck, R"({"cmd":"ota"})", ackResp, true);
+    if (st.g_rcfg.rebootNow) {
+      apiRequest(st, st.urls.configAck, R"({"cmd":"reboot"})", ackResp, true);
+      rebootAcked = true;
+    }
     otaCheck(st);
     if (st.updateReady) {
       uint32_t nextTry = millis() + OTA_AUTO_BACKOFF_MS;
@@ -396,11 +401,12 @@ void syncRemoteConfig(ReaderState& st) {
     } else {
       st.otaBackoffUntil = 0;
     }
-    return;
   }
   if (st.g_rcfg.rebootNow) {
-    String ackResp;
-    apiRequest(st, st.urls.configAck, R"({"cmd":"reboot"})", ackResp, true);
+    if (!rebootAcked) {
+      String ackResp;
+      apiRequest(st, st.urls.configAck, R"({"cmd":"reboot"})", ackResp, true);
+    }
     Serial.println("remote reboot requested");
     Serial.flush();
     delay(200);

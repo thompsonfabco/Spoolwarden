@@ -21,6 +21,8 @@ LOCK = "orders.lock"
 
 _CURRENCY_SYMBOLS = {"$": "USD", "€": "EUR", "£": "GBP", "¥": "JPY"}
 _ALIASES: dict[str, tuple[str, ...]] = {
+    "id": ("id",),
+    "order_ref": ("order_id", "order_number", "order_no"),
     "date": ("date", "order_date", "purchased_at", "purchase_date"),
     "seller": ("seller", "vendor", "store", "shop", "supplier", "brand", "merchant"),
     "material": ("material", "filament", "filament_type", "type"),
@@ -170,17 +172,25 @@ def _parse_spool_id(raw: Any, idx: int) -> int | None:
         raise OrderImportError(f"Row {idx}: invalid spool_id {raw!r}", code="invalid_row") from e
 
 
-def _order_id(rec: dict[str, Any]) -> str:
-    key_fields = (
+def _order_id(rec: dict[str, Any], *, occurrence: int = 0, order_ref: str = "") -> str:
+    key_fields: tuple[Any, ...] = (
         rec["date"], rec["seller"], rec["material"], rec["color"],
         rec["weight_g"], rec["price"], rec["currency"], rec["qty"],
         rec["spool_id"], rec["notes"],
     )
+    if order_ref or occurrence:
+        key_fields = key_fields + (order_ref, occurrence)
     payload = json.dumps(key_fields, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     return hashlib.sha256(payload).hexdigest()[:12]
 
 
-def _normalize_row(row: dict[str, Any], idx: int, imported_at: str) -> dict[str, Any]:
+def _normalize_row(
+    row: dict[str, Any],
+    idx: int,
+    imported_at: str,
+    *,
+    counts: dict[str, int] | None = None,
+) -> dict[str, Any]:
     seller = str(_pick(row, "seller") or "").strip()
     material = str(_pick(row, "material") or "").strip()
     color = str(_pick(row, "color") or "").strip()
@@ -209,7 +219,16 @@ def _normalize_row(row: dict[str, Any], idx: int, imported_at: str) -> dict[str,
         "spool_id": spool_id,
         "notes": notes,
     }
-    rec["id"] = str(row.get("id") or "").strip() or _order_id(rec)
+    explicit_id = str(_pick(row, "id") or "").strip()
+    order_ref = str(_pick(row, "order_ref") or "").strip()
+    if explicit_id:
+        rec["id"] = explicit_id
+    else:
+        base_id = _order_id(rec, occurrence=0, order_ref=order_ref)
+        occ = counts.get(base_id, 0) if counts is not None else 0
+        if counts is not None:
+            counts[base_id] = occ + 1
+        rec["id"] = base_id if occ == 0 else _order_id(rec, occurrence=occ, order_ref=order_ref)
     rec["imported_at"] = imported_at
     return rec
 
@@ -267,7 +286,8 @@ def parse_orders(raw: str | bytes, fmt: str = "auto") -> list[dict[str, Any]]:
     if not raw_rows:
         raise OrderImportError("No order rows found", code="empty_input")
 
-    return [_normalize_row(row, idx, imported_at) for idx, row in enumerate(raw_rows, start=1)]
+    counts: dict[str, int] = {}
+    return [_normalize_row(row, idx, imported_at, counts=counts) for idx, row in enumerate(raw_rows, start=1)]
 
 
 def load_orders() -> list[dict[str, Any]]:

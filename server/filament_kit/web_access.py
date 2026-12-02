@@ -122,11 +122,23 @@ def _copy(src_dir: int, dst_dir: int, name: str, where, dwhere, uid: int, gid: i
             return False                                  # already there (or a name planted there): left alone
         done = False
         try:
-            with os.fdopen(out, "wb") as fo, os.fdopen(os.dup(fd), "rb") as fi:
-                chown(fo.fileno(), uid, gid)
-                shutil.copyfileobj(fi, fo)
-                fo.flush()
-                os.fchmod(fo.fileno(), stat.S_IMODE(os.fstat(fd).st_mode) & 0o777)
+            try:
+                fo = os.fdopen(out, "wb")
+            except BaseException:
+                os.close(out)
+                raise
+            with fo:
+                dup_fd = os.dup(fd)
+                try:
+                    fi = os.fdopen(dup_fd, "rb")
+                except BaseException:
+                    os.close(dup_fd)
+                    raise
+                with fi:
+                    chown(fo.fileno(), uid, gid)
+                    shutil.copyfileobj(fi, fo)
+                    fo.flush()
+                    os.fchmod(fo.fileno(), stat.S_IMODE(os.fstat(fd).st_mode) & 0o777)
             done = True
         finally:
             if not done:                                  # no half copy left behind to block the next try

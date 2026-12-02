@@ -168,6 +168,13 @@ def test_same_matches_a_type_contained_in_the_other(sc, sliced, loaded, same):
     assert sc.same(sliced, loaded) is same
 
 
+@pytest.mark.parametrize("sliced,loaded", [
+    ("---", "PLA"), ("PLA", "---"), ("---", "---"), ("", "PLA"), ("PLA", ""), ("...", "___"),
+])
+def test_same_returns_false_for_empty_normalized_strings(sc, sliced, loaded):
+    assert sc.same(sliced, loaded) is False
+
+
 def test_a_type_contained_in_the_loaded_one_does_not_cancel(sc, monkeypatch):
     _never_cancels(sc, monkeypatch)
     _fake_get(sc, monkeypatch, _spool("SUNLU", "PETG", "Grey"))

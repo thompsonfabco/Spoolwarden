@@ -261,6 +261,7 @@ globalThis.says = says;
 
 export const sheets = [];
 let settling = 0, settingsRec = null;
+const settleWaiters = [];
 let onSheetClose = null, getPlace = () => "add";
 export function configureSheets(opts) {
   if (opts.onClose) onSheetClose = opts.onClose;
@@ -292,14 +293,31 @@ export function openHere(dlg, opener, reuse) {
 
 export function backSettled() {
   return new Promise((resolve) => {
-    let waited = 0;
-    const look = () => { if (settling > 0 && waited++ < 100) setTimeout(look, 20); else resolve(); };
-    setTimeout(look, 0);
+    setTimeout(() => {
+      if (settling <= 0) { resolve(); return; }
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        const i = settleWaiters.indexOf(finish);
+        if (i >= 0) settleWaiters.splice(i, 1);
+        resolve();
+      };
+      const timer = setTimeout(finish, 2000);
+      settleWaiters.push(finish);
+    }, 0);
   });
 }
 
 window.addEventListener("popstate", () => {
-  if (settling) { settling--; return; }
+  if (settling) {
+    settling--;
+    if (settling === 0 && settleWaiters.length) {
+      for (const fn of settleWaiters.splice(0)) fn();
+    }
+    return;
+  }
   const top = sheets[sheets.length - 1];
   if (top) { top.popped = true; top.dlg.close(); }
 });

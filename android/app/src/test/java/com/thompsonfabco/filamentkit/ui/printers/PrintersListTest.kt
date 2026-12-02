@@ -20,6 +20,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -50,6 +51,9 @@ class PrintersListTest {
         var listError: Exception? = null
         var details = mutableMapOf<String, PrinterDetail>()
         val detailCalls = mutableListOf<String>()
+        var detailDelayMs = 0L
+        var inFlightDetails = 0
+        var maxInFlightDetails = 0
         val added = mutableListOf<Triple<String, Int, String?>>()
         var addResult: Printer? = null
         var addError: Exception? = null
@@ -109,7 +113,14 @@ class PrintersListTest {
         }
         override suspend fun printer(id: String): PrinterDetail {
             detailCalls += id
-            return details[id] ?: throw ApiError(404, "not_found", "no such printer")
+            inFlightDetails++
+            if (inFlightDetails > maxInFlightDetails) maxInFlightDetails = inFlightDetails
+            try {
+                if (detailDelayMs > 0) kotlinx.coroutines.delay(detailDelayMs)
+                return details[id] ?: throw ApiError(404, "not_found", "no such printer")
+            } finally {
+                inFlightDetails--
+            }
         }
         override suspend fun command(id: String, action: String): CommandResult = error("not used")
         override suspend fun unload(id: String, label: String, dryRun: Boolean): UnloadResult = error("not used")
@@ -743,5 +754,20 @@ class PrintersListTest {
         vm.openAddKlipper("192.0.2.57", 7125)
         assertNull(vm.state.value.find)
         assertEquals("192.0.2.57", vm.state.value.klipper!!.host)
+    }
+
+    @Test fun slotLooksCapsConcurrentPrinterDetailRequestsAtFour() = runTest(dispatcher) {
+        val printers = (1..10).map { printer("P$it") }
+        backend.list = printers
+        printers.forEach { p ->
+            backend.details[p.id] = detail(p, AmsSlot(0, "A1", "PLA", "FF0000", present = true))
+        }
+        backend.detailDelayMs = 50L
+        val vm = PrintersViewModel(backend)
+        vm.refresh()
+        advanceUntilIdle()
+        assertEquals(10, backend.detailCalls.size)
+        assertEquals(4, backend.maxInFlightDetails)
+        assertEquals(10, vm.state.value.swatches.size)
     }
 }

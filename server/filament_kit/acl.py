@@ -8,6 +8,7 @@ replaces the named users given and recomputes the mask. Everything is a no-op wh
 supported (Windows, a file system without ACLs): `supported()` says which."""
 from __future__ import annotations
 
+import errno
 import os
 import stat
 import struct
@@ -40,14 +41,28 @@ def decode(data: bytes) -> list[tuple[int, int, int]]:
     return [struct.unpack("<HHI", data[i:i + 8]) for i in range(4, len(data), 8)]
 
 
+_NO_ACL_ERRNOS = frozenset(
+    c
+    for c in (
+        getattr(errno, "ENODATA", None),
+        getattr(errno, "ENOATTR", None),
+        getattr(errno, "EOPNOTSUPP", None),
+        getattr(errno, "ENOTSUP", None),
+    )
+    if c is not None
+)
+
+
 def _read(target, name: str) -> list[tuple[int, int, int]] | None:
     """The ACL `name` of a path (never through a link) or an open descriptor."""
     try:
         if isinstance(target, int):
             return decode(os.getxattr(target, name))
         return decode(os.getxattr(target, name, follow_symlinks=False))
-    except OSError:
-        return None
+    except OSError as e:
+        if e.errno in _NO_ACL_ERRNOS:
+            return None
+        raise
 
 
 def _base(mode: int) -> list[tuple[int, int, int]]:

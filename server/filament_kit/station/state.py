@@ -255,5 +255,11 @@ def view() -> dict:
         if state.get("flash_notice") and panel_kind() == "wifi" and panel["ser"] is not notice_link["ser"]:
             state["flash_notice"] = None
             notice_link["ser"] = None
-        return dict(state, panel=panel_kind(), panel_version=ports["panel_version"], panel_nfc=ports["panel_nfc"],
-                    flow={k: flow[k] for k in ("step", "message", "spool", "filament")})
+        return dict(
+            state,
+            photos=list(state["photos"]) if isinstance(state.get("photos"), list) else state.get("photos"),
+            panel=panel_kind(),
+            panel_version=ports["panel_version"],
+            panel_nfc=ports["panel_nfc"],
+            flow={k: flow[k] for k in ("step", "message", "spool", "filament")},
+        )

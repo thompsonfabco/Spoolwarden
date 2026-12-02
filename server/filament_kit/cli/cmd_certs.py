@@ -28,6 +28,7 @@ def _make_hub_cert(cert_dir) -> str:
 def cmd_cert(renew: bool = False, yes: bool = False) -> int:
     """``certificate [--renew]``: make the Hub's certificate or renew it, printing its fingerprint."""
     cert = config.paths().etc / "cert.pem"
+    restarted = True
     if renew:
         if not context._no_systemd() and not context._is_root():
             return output.need_sudo(context._sudo_command("sudo spoolwarden certificate --renew"))
@@ -35,8 +36,12 @@ def cmd_cert(renew: bool = False, yes: bool = False) -> int:
         if stop is not None:
             return stop
         fp = _make_hub_cert(cert.parent)
-        context._restart_service()
-        output.emit({"ok": True, "made": True, "renewed": True, "fingerprint": fp})
+        restarted = context._restart_service()
+        if restarted:
+            output.emit({"ok": True, "made": True, "renewed": True, "fingerprint": fp})
+        else:
+            output.emit({"ok": False, "made": True, "renewed": True, "fingerprint": fp,
+                         "error": "could not restart Spoolwarden"})
         output.out("Made a new certificate.")
         output.out("Tag Readers set up for this Hub must be set up again.")
     else:
@@ -48,7 +53,7 @@ def cmd_cert(renew: bool = False, yes: bool = False) -> int:
             output.out("Tag Readers set up for this Hub must be set up again.")
     output.out("Fingerprint:")
     output.out_lines(_fingerprint_lines(fp))
-    return 0
+    return 0 if restarted else output.FAILED
 
 
 def _handle_cert(args, **_kw) -> int:

@@ -28,12 +28,11 @@ void Link::fail(LinkIo &io, Why why, uint32_t waitMs, bool count) {
 void Link::step(LinkIo &io) {
   uint32_t now = io.now();
 
-  uint32_t g = cfgGen_;  // new settings from the loop (a seqlock read: an odd or changed generation is tried again)
+  uint32_t g = cfgGen_.load(std::memory_order_acquire);  // new settings from the loop (a seqlock read: an odd or changed generation is tried again)
   if (!(g & 1) && g != seenGen_) {
-    std::atomic_signal_fence(std::memory_order_acq_rel);
     Settings tmp = pending_;
-    std::atomic_signal_fence(std::memory_order_acq_rel);
-    if (cfgGen_ == g) {
+    std::atomic_thread_fence(std::memory_order_acquire);
+    if (cfgGen_.load(std::memory_order_relaxed) == g) {
       cfg_ = tmp; seenGen_ = g;
       io.close();
       if (radioOn_) io.wifiStop();  // new settings, new join
@@ -53,7 +52,7 @@ void Link::step(LinkIo &io) {
     }
     return;
   }
-  if (usb_) {  // USB wins: the station is talking to the panel over the cable, so there is no Wi-Fi link
+  if (usb_.load(std::memory_order_relaxed)) {  // USB wins: the station is talking to the panel over the cable, so there is no Wi-Fi link
     if (phase_ != Phase::UsbWins) {
       io.close();
       helloSent_ = false; firstLen_ = 0;

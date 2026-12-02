@@ -964,6 +964,26 @@ class AddViewModelTest {
         advanceUntilIdle()
         assertEquals(listOf("PLA", "PLA"), api.parentCalls)
     }
+
+    @Test fun draftSaveReportsUnexpectedErrorsAndIgnoresDeletedDraft() = runTest(dispatcher) {
+        val errors = mutableListOf<Exception>()
+        val vm = AddViewModel(
+            api = api, store = store, taps = taps, prepare = { it }, io = dispatcher, clock = { clockMs },
+            onDraftSaveError = { errors += it },
+        )
+        vm.addPhoto(byteArrayOf(1, 2, 3))
+        advanceUntilIdle()
+        val id = store.list().single().id
+        File(File(dir, id), "draft.json.tmp").mkdirs()
+        vm.setHint("PLA")
+        advanceUntilIdle()
+        assertEquals(1, errors.size)
+        File(File(dir, id), "draft.json.tmp").deleteRecursively()
+        store.delete(id)
+        vm.setHint("PETG")
+        advanceUntilIdle()
+        assertEquals(1, errors.size)
+    }
 }
 
 internal class FakeIntakeApi : IntakeApi {

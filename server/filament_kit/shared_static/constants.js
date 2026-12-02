@@ -11,6 +11,7 @@ export const SEARCH_DEBOUNCE_MS = 300;
 export const COPY_RESET_MS = 3000;
 export const LOADING_SLOW_MS = 10000;
 export const LOADING_TIMEOUT_MS = 30000;
+export const API_TIMEOUT_MS = 30000;
 
 export const DAY_MS = 86400000;
 export const WEEK_MS = 7 * DAY_MS;

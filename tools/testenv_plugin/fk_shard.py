@@ -22,6 +22,8 @@ def _weight(data, name: str = ""):
         return 0
     lines = data.count(b"\n")
     if name == "test_demo_sealed.py":
+        # Short file with heavy runtime (sealed demo mount/unmount); +20000 forces it to be placed first
+        # so it gets its own shard headroom ahead of regular files.
         return lines + 20000
     return lines
 
@@ -34,6 +36,9 @@ def shards(test_dir, n):
     """The n shards, as lists of file names: shards(d, n)[i - 1] is shard i."""
     weight = {name: _weight((Path(test_dir) / name).read_bytes().replace(b"\r\n", b"\n"), name) for name in all_files(test_dir)}
     out, load = [[] for _ in range(n)], [0] * n
+    # Invariant: test_demo_sealed.py has weight > 20000 and browser files have weight 0, so descending
+    # sort always places test_demo_sealed.py (setting demo_idx) before any _is_browser(name) file.
+    # For n >= 2, browser files therefore never share a shard with test_demo_sealed.py.
     demo_idx = None
     for name in sorted(weight, key=lambda f: (-weight[f], f)):
         choices = [k for k in range(n) if not (n >= 2 and _is_browser(name) and k == demo_idx)]

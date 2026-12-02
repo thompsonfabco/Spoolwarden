@@ -1,6 +1,7 @@
 """Apply action executor and post-apply finish checks."""
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import re
@@ -90,7 +91,7 @@ def _http_ok(url: str) -> bool:
     try:
         with urllib.request.urlopen(url, timeout=3) as r:
             return 200 <= r.status < 300
-    except (OSError, ValueError):
+    except (OSError, ValueError, http.client.HTTPException):
         return False
 
 
@@ -111,7 +112,7 @@ def _https_local_ok(url: str) -> bool:
     try:
         with urllib.request.urlopen(url, timeout=3, context=ctx) as r:
             return 200 <= r.status < 300
-    except (OSError, ValueError):
+    except (OSError, ValueError, http.client.HTTPException):
         return False
 
 

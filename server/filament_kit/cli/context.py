@@ -75,13 +75,18 @@ def _require_root() -> bool:
     return True
 
 
-def _restart_service() -> None:
+def _restart_service() -> bool:
     if _no_systemd():
-        return
+        return True
     try:
-        subprocess.run(["systemctl", "restart", "filament-kit"], check=False, timeout=Timeouts.SYSTEM_OP)
+        res = subprocess.run(["systemctl", "restart", "filament-kit"], check=False, timeout=Timeouts.SYSTEM_OP)
     except (OSError, subprocess.SubprocessError) as e:
-        output.note(f"could not restart Spoolwarden: {e}")
+        output.error(f"could not restart Spoolwarden: {e}")
+        return False
+    if res.returncode != 0:
+        output.error(f"could not restart Spoolwarden (exit {res.returncode}).")
+        return False
+    return True
 
 
 def _cli_actor(args=None) -> str:

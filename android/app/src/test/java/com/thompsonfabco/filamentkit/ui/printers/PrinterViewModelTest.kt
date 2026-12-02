@@ -208,6 +208,24 @@ class PrinterViewModelTest {
         vm.stop()
     }
 
+    @Test fun pollRetriesWithCappedBackoffAfterAnError() = runTest(dispatcher) {
+        val vm = vm()
+        vm.start()
+        runCurrent()
+        assertEquals(1, backend.printerCalls)
+        backend.detailError = ApiError(0, "offline", "x")
+        advanceTimeBy(120_000)
+        val during = backend.printerCalls - 1
+        // backoff 2, 4, 8, 16, 30, 30 ... s: a handful of calls in two minutes, never a tight loop
+        assertTrue("retried ($during)", during in 4..9)
+        assertEquals(Problem.Unreachable, vm.state.value.problem)
+        backend.detailError = null
+        advanceTimeBy(30_001)
+        assertNull("the poll error clears once polling works again", vm.state.value.problem)
+        assertNotNull(vm.state.value.status)
+        vm.stop()
+    }
+
     @Test fun unauthorizedStopsPolling() = runTest(dispatcher) {
         backend.detailError = ApiError(401, "unauthorized", "no")
         val vm = vm()

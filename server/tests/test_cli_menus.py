@@ -264,7 +264,7 @@ def test_a_change_that_needs_the_hub_to_restart_says_so_while_staged_and_restart
     monkeypatch.setattr(cli.context, "_no_systemd", lambda: False)
     monkeypatch.setattr(cli.context, "_require_root", lambda: True)
     monkeypatch.setattr(cmd_config.os, "geteuid", lambda: 0, raising=False)
-    monkeypatch.setattr(cli.context, "_restart_service", lambda: restarted.append(1))
+    monkeypatch.setattr(cli.context, "_restart_service", lambda: restarted.append(1) or True)
     monkeypatch.setattr(cli.context, "_run_apply", lambda pairing=True: pytest.fail("a model change applies nothing"))
     assert run(monkeypatch, "5\n3\nclaude-x\nq\n5\nq\ns\nq\n") == 0           # 3 = Claude model, then look again
     out = capsys.readouterr().out
@@ -275,7 +275,7 @@ def test_a_change_that_needs_the_hub_to_restart_says_so_while_staged_and_restart
 
 def test_a_key_value_that_is_not_a_restart_does_not_restart(monkeypatch):
     restarted = []
-    monkeypatch.setattr(cli.context, "_restart_service", lambda: restarted.append(1))
+    monkeypatch.setattr(cli.context, "_restart_service", lambda: restarted.append(1) or True)
     assert run(monkeypatch, "2\n1\nMine\nq\ns\nq\n") == 0
     assert restarted == []
 

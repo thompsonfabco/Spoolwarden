@@ -75,11 +75,13 @@ def on_scale(line: bytes):
     the computer has none (the flow's own use of it is flow.py's). A malformed line is ignored."""
     parts = line.split()
     try:
+        if len(parts) != 3:
+            raise ValueError
         grams = float(parts[1])
         settled = {b"0": False, b"1": True}[parts[2]]
-        if len(parts) != 3 or not math.isfinite(grams) or abs(grams) > 100000:
+        if not math.isfinite(grams) or abs(grams) > 100000:
             raise ValueError
-    except (IndexError, KeyError, ValueError):
+    except (KeyError, ValueError):
         log.warning("button panel: ignoring W line %r", line[:40])
         return
     with st.lock:   # what the panel itself says, whichever scale the station uses (WL3 reads it)

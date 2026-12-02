@@ -11,6 +11,7 @@ makes) and returns at once.
 from __future__ import annotations
 
 import json
+import logging
 
 from .. import library as library_mod
 from ..profiles import builds, lines as lines_mod
@@ -115,16 +116,31 @@ def _join(sm, ls: dict, line, fils: list[dict], notes: list[str]) -> None:
         if _vendor(f).casefold() != line.vendor.casefold():
             raise PresetProblem(f"filament {f['id']} is {_vendor(f)}, not {line.vendor}: a line is one brand",
                                 param="ids")
-    for f in fils:
-        fid = f["id"]
-        for other in ls.values():
-            if other is not line and fid in other.filaments:
-                other.filaments = [i for i in other.filaments if i != fid]
-                notes.append(f"filament {fid} moved from line {_name(other)}")
-        line.filaments = sorted(set(line.filaments) | {fid})
-        extra = f.get("extra") or {}
-        if lines_mod._extra_line(f) != line.product:
-            sm.patch(f"filament/{fid}", {"extra": {**extra, "line": json.dumps(line.product)}})
+    patched: list[tuple[int, dict, bool]] = []
+    try:
+        for f in fils:
+            fid = f["id"]
+            for other in ls.values():
+                if other is not line and fid in other.filaments:
+                    other.filaments = [i for i in other.filaments if i != fid]
+                    notes.append(f"filament {fid} moved from line {_name(other)}")
+            line.filaments = sorted(set(line.filaments) | {fid})
+            extra = f.get("extra") or {}
+            if lines_mod._extra_line(f) != line.product:
+                prior_extra = dict(extra)
+                had_line = "line" in extra
+                sm.patch(f"filament/{fid}", {"extra": {**extra, "line": json.dumps(line.product)}})
+                patched.append((fid, prior_extra, had_line))
+    except Exception:
+        for fid, prior_extra, had_line in reversed(patched):
+            try:
+                sm.patch(
+                    f"filament/{fid}",
+                    {"extra": prior_extra if had_line else {**prior_extra, "line": json.dumps("")}},
+                )
+            except Exception as rb_exc:
+                logging.getLogger(__name__).warning("rollback failed for filament %s: %s", fid, rb_exc)
+        raise
 
 
 def add_ids(sm, line: str, filament_ids: list[int]) -> dict:

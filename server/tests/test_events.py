@@ -699,3 +699,27 @@ def test_a_hard_link_at_a_month_file_is_refused(store, tmp_path):
     os.link(store.root / "2026-11.xml", tmp_path / "second-name")
     with pytest.raises(EventError, match="hard link"):
         store.write("print.started", PRINTER, HUB, now=at(2026, 11, 18))
+
+
+def test_appending_to_cached_month_uses_incremental_tail_without_full_parse(store, monkeypatch):
+    store.write("print.started", PRINTER, HUB, now=at(2026, 11, 1))
+    assert [e["id"] for e in store.read()["events"]] == [1]
+    seen = []
+    real = events_schema._parse
+    monkeypatch.setattr(events_schema, "_parse", lambda raw: seen.append(1) or real(raw))
+    store.write("print.started", PRINTER, HUB, now=at(2026, 11, 2))
+    got = store.read()["events"]
+    assert [e["id"] for e in got] == [1, 2]
+    assert seen == []
+
+
+def test_torn_tail_cut_and_larger_append_reads_accurately(store):
+    store.write("print.started", PRINTER, HUB, now=at(2026, 11, 1))
+    assert [e["id"] for e in store.read()["events"]] == [1]
+    month_file = store.root / "2026-11.xml"
+    with month_file.open("ab") as fh:
+        fh.write(b'<event id="99" at="2026-11-01T12:00:00Z" kind="print.started"')
+    assert [e["id"] for e in store.read()["events"]] == [1]
+    store.write("print.started", PRINTER, HUB, {"job": "j2-larger-payload"}, now=at(2026, 11, 2))
+    store.write("print.started", PRINTER, HUB, {"job": "j3-larger-payload"}, now=at(2026, 11, 3))
+    assert [e["id"] for e in store.read()["events"]] == [1, 2, 3]

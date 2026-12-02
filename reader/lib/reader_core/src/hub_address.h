@@ -20,6 +20,7 @@ static const uint32_t MDNS_TIMEOUT_MS = 2000;
 // The whole bound for opening the connection to the Hub: the mDNS lookup and the TCP connects of every candidate
 // address share it (connectSliceMs). The TLS handshake after a TCP connect has its own limit, HANDSHAKE_S.
 static const uint32_t HUB_CONNECT_BUDGET_MS = 10000;
+static const uint32_t MIN_CONNECT_SLICE_MS = 100;  // below this, a TCP connect is not worth starting
 static const unsigned HANDSHAKE_S = 10;
 
 struct BaseParts {
@@ -69,7 +70,7 @@ std::vector<HubAddress> hubAddresses(const std::string& base, const std::string&
 uint32_t mdnsSliceMs(uint32_t budgetMs);
 
 // TCP connect time for the next address: what is left of the budget shared by the addresses still to try.
-// 0 = the budget is used up, do not try.
+// 0 = the budget is used up (or less than MIN_CONNECT_SLICE_MS remains), do not try.
 uint32_t connectSliceMs(uint32_t budgetMs, uint32_t elapsedMs, size_t addressesLeft);
 
 // Whether the mDNS responder (the reader's own name, and the queries) must be (re)started now: Wi-Fi is up and either

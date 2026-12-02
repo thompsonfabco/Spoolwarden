@@ -727,10 +727,40 @@ def set_section(text, section, values):
 
 
 def _set_key(text, section, key, value):
-    pat = re.compile(r"(?ms)(^\[{}\]\s*\n(?:(?!^\[).)*?)(^{}\s*=.*?$)".format(re.escape(section), re.escape(key)))
-    if pat.search(text):
-        return pat.sub(lambda mm: mm.group(1) + "{} = {}".format(key, value), text, count=1)
-    return text.replace("[{}]\n".format(section), "[{}]\n{} = {}\n".format(section, key, value), 1)
+    nl = "\r\n" if "\r\n" in text else "\n"
+    lines = text.splitlines(True)
+    key_re = re.compile(r"\s*" + re.escape(key) + r"\s*=")
+    in_triple = False
+    header_idx = None
+    in_section = False
+    for i, line in enumerate(lines):
+        triple_count = line.count('"""')
+        if in_triple:
+            if triple_count % 2 == 1:
+                in_triple = False
+            continue
+        if _is_header(line, section):
+            if header_idx is None:
+                header_idx = i
+                in_section = True
+            else:
+                in_section = False
+        elif in_section and re.match(r"\s*\[", line):
+            in_section = False
+            break
+        elif in_section and key_re.match(line):
+            eol = "\r\n" if line.endswith("\r\n") else ("\n" if line.endswith("\n") else "")
+            lines[i] = "{} = {}{}".format(key, value, eol)
+            return "".join(lines)
+        if triple_count % 2 == 1:
+            in_triple = True
+    if header_idx is not None:
+        if not lines[header_idx].endswith("\n"):
+            lines[header_idx] += nl
+        lines.insert(header_idx + 1, "{} = {}{}".format(key, value, nl))
+        return "".join(lines)
+    prefix = "" if not text or text.endswith("\n") else nl
+    return text + prefix + "[{}]{}{} = {}{}".format(section, nl, key, value, nl)
 
 
 def nfc_config(upstream, device, spoolman, moonraker, web):

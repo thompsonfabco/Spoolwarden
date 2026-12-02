@@ -8,6 +8,7 @@ and fails naming `path:line` and the kind on:
   B        a decision id (the letter R and two or three digits, in any wording around it; "ruling 11:55")
   C        a citation of such a document by its bare number ("(05 2.7)", "of 06 3.2")
   D        a hand-off file name of the form YYYY-MM-DD-HHMM-<words>.md
+  E        a bare status/decision-process word ("ruling", "ruled") or step tag outside tests/allowlists/
 
 Lines that must keep such a text (a program string the test compares, data) are listed one per line in
 tests/absent_references_exceptions.txt as `<path> | <the line, stripped> | 1 | <reason>`; a listed line that no longer
@@ -28,11 +29,13 @@ SKIP_SUFFIXES = {".lock", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".bm
                  ".ttf", ".otf", ".eot", ".tiff"}
 
 # ---- the shapes of a reference ----
+# Design doc slugs (01..09 + 10)
 SLUGS = ("0[1-9]-(?:foundations|components|hub-page|web-app|android-app|command-line|accessibility|platform-mapping"
          "|implementation-order)|10-feature-ideas")
-CLOCK = r"\d{1,2}:\d{2}(?:\.\d+)?"
-LOC1 = r"(?:\d+(?:\.\d+)*[a-z]?|[A-Z]{1,4}-?\d+(?:\.\d+)*[a-z]?)"
+CLOCK = r"\d{1,2}:\d{2}(?:\.\d+)?"                                  # HH:MM(.s) timestamp used in ruling citations
+LOC1 = r"(?:\d+(?:\.\d+)*[a-z]?|[A-Z]{1,4}-?\d+(?:\.\d+)*[a-z]?)"   # section/item locator (e.g. 2.7a, T-12)
 LOC1B = rf"(?:{CLOCK}|{LOC1})"
+# Prevent bare "10 2" / "05-a" false positives after a separator inside a multi-locator list
 GUARD = r"(?!(?:0[1-9]|10) (?:section|§|\d|[A-Z]{1,4}-?\d))(?!(?:0[1-9]|10)-[a-z])"
 SUFFIX = r"(?: (?:rule|test|point|item) \d+)?"
 
@@ -46,11 +49,13 @@ LOCITEM_B = _locitem(LOC1B, r"(?:sections?|points?|assumptions?|items?)\s|§\s?|
 LOCITEM_C = _locitem(r"(?:\d+(?:\.\d+)*[a-z]?|[A-Z]{1,4}-\d+)", r"(?:sections?|§) ?|(?:sections?) ")
 LOCS = rf" {LOCITEM}(?:(?:, |,? and |; ?){GUARD}{LOCITEM_C})*"
 LOCS_B = rf" {LOCITEM_B}(?:(?:, |,? and |; ?){GUARD}(?:{LOCITEM_B}|(?:ruling of |ruled ){CLOCK}))*(?: ruling)?"
+# Kind B: decision IDs (R123) and ruling clock citations; Kind E: bare ruling/step tags
 B_REF = rf"(?:(?:the )?(?:ruling|DECISIONS|design) )?R\d{{1,3}}\b(?:{LOCS_B})?"
 B_CLOCK = rf"(?<!\w)(?:ruling|design|ruled)(?: of)? {CLOCK}"
 B_ANY = r"(?<![A-Za-z0-9_-])R\d{2,3}(?![A-Za-z0-9_-])"
 E_RULING = re.compile(r"\b(?:ruling|ruled)\b", re.I)
 E_STEP = re.compile(r"\b(?:step\s+[A-Z]{1,4}\d+(?:\.\d+)*|(?:AF|HD|HC|HB|SL|EV|RC|CO|VO)\d+[A-Za-z]?|S\d+\.\d+)\b")
+# Kind D: dated hand-off filenames; Kind A/C: removed pages, design doc filenames, or bare doc+section citations
 D_NAME = (r"(?<!\w)(?:(?:see|per|in|the brief|the handoff|the hand-off|brief|handoff|hand-off) )?"
           r"`?20\d\d-\d\d-\d\d-\d{4}-[a-z0-9-]+\.md`?")
 PAGE = r"(?<!\w)(?:(?:see|per|in) )?`?(?:docs/)?(?:maintainer|testing-e2e|android-e2e)\.md(?::\d+)?`?"
@@ -69,6 +74,7 @@ UNIT_SEP = r"(?:, |; | and )"
 GROUP = rf"(?:{_one(1)}(?:{UNIT_SEP}{_one(2)})*)"
 CATCH = r"docs/design(?:/(?:README\.md|mockups/?[\w./-]*)?)?"
 BARE_ID = re.compile(B_ANY)
+# Alternation order: specific B/D/P forms before grouped A/C citations and catch-all docs/design paths
 UNIT_RE = re.compile(rf"(?P<B>{B_REF})|(?P<BC>{B_CLOCK})|(?P<D>{D_NAME})|(?P<P>{PAGE})|(?P<G>{GROUP})|(?P<X>{CATCH})")
 GROUP_ONE = re.compile(_one(9))
 

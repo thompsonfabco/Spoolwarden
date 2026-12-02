@@ -49,6 +49,8 @@ def norm(text):
 
 def same(sliced, loaded):
     a, b = norm(sliced), norm(loaded)
+    if not a or not b:
+        return False
     return a == b or a in b or b in a
 
 

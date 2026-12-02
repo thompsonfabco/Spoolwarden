@@ -158,6 +158,7 @@ export function toast(text, kind = "ok", o = {}) {
   if (!box) doc.body.append(box = h("div", { class: "toasts", "aria-live": "polite" }));
   const close = () => { clearTimeout(timer); el.remove(); };
   const el = h("div", { class: "toast", data: { state: kind } }, shape(KIND_SHAPE[kind] || "s-filled"), E("span", "toast__text", text));
+  el._close = close;
   if (o.action) el.append(btn(o.action.label, { name: o.action.name, run: () => { o.action.run(); close(); } }));
   el.append(h("button", { class: "btn btn--icon btn--ghost", type: "button", "aria-label": t("common_close"), on: { click: close } }, icon("close")));
   const start = () => { clearTimeout(timer); started = Date.now(); timer = setTimeout(close, left); };
@@ -165,7 +166,10 @@ export function toast(text, kind = "ok", o = {}) {
   const resume = (e) => { if (!el.matches(":hover") && !el.contains(e.type === "focusout" ? e.relatedTarget : doc.activeElement)) start(); };
   for (const [ev, fn] of [["mouseenter", pause], ["mouseleave", resume], ["focusin", pause], ["focusout", resume]]) on(el, ev, fn);
   box.prepend(el);
-  while (box.children.length > 3) box.lastElementChild.remove();
+  while (box.children.length > 3) {
+    const old = box.lastElementChild;
+    if (old._close) old._close(); else old.remove();
+  }
   start();
   return el;
 }

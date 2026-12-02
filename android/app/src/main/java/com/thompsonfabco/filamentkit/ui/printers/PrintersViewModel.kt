@@ -18,6 +18,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 
@@ -196,17 +198,20 @@ class PrintersViewModel(
 
     /** The slots of every connected printer, from each one's own screen data; a printer that does not answer has none. */
     private suspend fun slotLooks(list: List<Printer>): Map<String, List<SlotLook>> = coroutineScope {
+        val gate = Semaphore(SLOT_LOOK_CONCURRENCY)
         list.filter { it.configured && it.state == "connected" }.map { p ->
             async {
-                try {
-                    val slots = backend.printer(p.id).status?.ams.orEmpty().flatMap { it.slots }
-                    p.id to slots.map { SlotLook(it.colorHex.ifBlank { it.spool?.colorHex.orEmpty() }, PrinterHelp.slotEmpty(it), PrinterHelp.slotWaiting(it)) }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: FingerprintMismatch) {
-                    p.id to emptyList()
-                } catch (e: Exception) {
-                    p.id to emptyList()
+                gate.withPermit {
+                    try {
+                        val slots = backend.printer(p.id).status?.ams.orEmpty().flatMap { it.slots }
+                        p.id to slots.map { SlotLook(it.colorHex.ifBlank { it.spool?.colorHex.orEmpty() }, PrinterHelp.slotEmpty(it), PrinterHelp.slotWaiting(it)) }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: FingerprintMismatch) {
+                        p.id to emptyList()
+                    } catch (e: Exception) {
+                        p.id to emptyList()
+                    }
                 }
             }
         }.awaitAll().filter { it.second.isNotEmpty() }.toMap()
@@ -472,5 +477,7 @@ class PrintersViewModel(
 
         /** How long after an add the list is read again. */
         const val SETTLE_MS = 10_000L
+
+        private const val SLOT_LOOK_CONCURRENCY = 4
     }
 }

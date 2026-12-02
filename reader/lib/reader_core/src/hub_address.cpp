@@ -94,7 +94,7 @@ uint32_t mdnsSliceMs(uint32_t budgetMs) {
 uint32_t connectSliceMs(uint32_t budgetMs, uint32_t elapsedMs, size_t addressesLeft) {
   if (addressesLeft == 0 || elapsedMs >= budgetMs) return 0;
   uint32_t slice = (budgetMs - elapsedMs) / (uint32_t)addressesLeft;
-  return slice < 100 ? 0 : slice;
+  return slice < MIN_CONNECT_SLICE_MS ? 0 : slice;
 }
 
 bool mdnsNeedsStart(bool wifiUp, bool mdnsUp, bool gotIpSinceStart) {

@@ -1105,3 +1105,19 @@ def test_live_tx_event_queue_and_lock_timeout_rules(
         assert found.get("forwarded_loopback") == "committed"
     finally:
         store_pkg.reset_for_tests()
+
+
+def test_required_schema_version_fails_closed_on_missing_or_malformed(tmp_path: Path) -> None:
+    missing = tmp_path / "missing.xml"
+    with pytest.raises(SchemaIncompatibleError, match="missing or invalid"):
+        pool._required_schema_version(missing)
+
+    malformed = tmp_path / "malformed.xml"
+    malformed.write_text("<schema version='1'", encoding="utf-8")
+    with pytest.raises(SchemaIncompatibleError, match="missing or invalid"):
+        pool._required_schema_version(malformed)
+
+    bad_attr = tmp_path / "bad_attr.xml"
+    bad_attr.write_text("<schema version='notanint' compatible_from='1'/>", encoding="utf-8")
+    with pytest.raises(SchemaIncompatibleError, match="missing or invalid"):
+        pool._required_schema_version(bad_attr)

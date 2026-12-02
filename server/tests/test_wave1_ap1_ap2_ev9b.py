@@ -234,7 +234,7 @@ def test_certificate_renew_prompts_renews_restarts_and_prints_fingerprint(tmp_pa
     # With --renew, prompts the exact question; declining leaves cert unchanged
     prompts = []
     restarts = []
-    monkeypatch.setattr(cli.context, "_restart_service", lambda: restarts.append(1))
+    monkeypatch.setattr(cli.context, "_restart_service", lambda: restarts.append(1) or True)
     monkeypatch.setattr(cli.context, "_no_systemd", lambda: True)
     monkeypatch.setattr(cli.output, "terminal", lambda: True)
     monkeypatch.setattr("builtins.input", lambda p="": prompts.append(capsys.readouterr().out + " " + p) or "n")

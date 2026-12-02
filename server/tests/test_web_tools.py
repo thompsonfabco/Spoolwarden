@@ -253,6 +253,44 @@ def test_preset_tools_need_the_presets_module(tools):
             call()
 
 
+def test_add_filaments_to_line_rolls_back_extra_line_on_spoolman_error(tools, sm, spoolman_fake_store, monkeypatch):
+    from filament_kit.spoolman import SpoolmanError
+
+    (a, b, c) = add(
+        sm,
+        item(name="PLA+ Red"),
+        item(name="PLA+ Blue"),
+        item(name="PLA+ Green"),
+    )
+    fids = [sm.get(f"spool/{sid}")["filament"]["id"] for sid in (a, b, c)]
+    sm.patch(f"filament/{fids[0]}", {"extra": {"line": json.dumps("OldLine")}})
+    _ensure_saved("SUNLU", "PLA+", "PLA", bambu_parent=None, library=_lib(), store=None)
+
+    orig_patch = sm.patch
+    calls = []
+
+    def flaky_patch(path, data):
+        calls.append((path, data))
+        if path == f"filament/{fids[2]}":
+            raise SpoolmanError("boom", status=500)
+        return orig_patch(path, data)
+
+    monkeypatch.setattr(sm, "patch", flaky_patch)
+
+    with pytest.raises(SpoolmanError, match="boom"):
+        tools.add_filaments_to_line("SUNLU PLA+", fids)
+
+    # First filament had extra.line="OldLine" -> restored to "OldLine"
+    f0_extra = spoolman_fake_store["filaments"][fids[0]]["extra"]
+    assert json.loads(f0_extra["line"]) == "OldLine"
+    # Second filament had no extra.line -> cleared with json.dumps("")
+    f1_extra = spoolman_fake_store["filaments"][fids[1]]["extra"]
+    assert json.loads(f1_extra["line"]) == ""
+    # Line file transaction rolled back as well
+    (ln,) = tools.list_lines("sunlu")["lines"]
+    assert ln["filament_ids"] == []
+
+
 # ---------- printer slots ----------
 
 @pytest.mark.parametrize("label, ams", [("1", (0, 0)), ("AMS slot 4", (0, 3)), ("ht3", (130, 0)),

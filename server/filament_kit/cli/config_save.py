@@ -134,8 +134,10 @@ class _ConfigSaveMixin:
                     self.rc = self.rc or context._run_apply(pairing=False)
                 if restarts and not context._no_systemd():
                     output.out(f"{output.glyph('working')} The Hub is restarting{output.sym('ellipsis')}".strip())
-                    context._restart_service()
-                    output.out("The Hub is back.")
+                    if context._restart_service():
+                        output.out("The Hub is back.")
+                    else:
+                        self.rc = self.rc or output.FAILED
 
     def build(self, new: dict) -> str | None:
         for iid, value in self.staged.items():

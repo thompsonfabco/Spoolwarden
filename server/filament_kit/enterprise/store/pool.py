@@ -1,6 +1,7 @@
 """Per-handle PostgreSQL pools, on-demand connectors, and §7.7 start-up self-check."""
 from __future__ import annotations
 
+import logging
 import threading
 import xml.etree.ElementTree as ET
 from collections.abc import Iterator
@@ -23,6 +24,8 @@ from .errors import (
 )
 from .handles import ReadHandle, WriteHandle
 from .types import ProcessName
+
+log = logging.getLogger("filament_kit.enterprise.store.pool")
 
 MIN_SERVER_VERSION_NUM = 160000
 DEFAULT_SCHEMA_REQUIRES = 4
@@ -90,14 +93,15 @@ def _schema_xml_path() -> Path:
 def _required_schema_version(schema_xml: Path | None = None) -> int:
     target = schema_xml if schema_xml is not None else _schema_xml_path()
     try:
-        if target.exists():
-            root = DET.fromstring(target.read_text(encoding="utf-8"))
-            ver = root.attrib.get("version")
-            if ver is not None and ver.strip():
-                return int(ver.strip())
-    except (OSError, DefusedXmlException, ET.ParseError, ValueError):
-        pass
-    return DEFAULT_SCHEMA_REQUIRES
+        from . import migrate
+
+        req, _compat = migrate.parse_schema_xml(target.read_bytes())
+        return req
+    except (OSError, DefusedXmlException, ET.ParseError, ValueError) as exc:
+        log.error("Enterprise schema.xml at %s is missing or invalid: %s", target, exc)
+        raise SchemaIncompatibleError(
+            f"Enterprise schema.xml at {target} is missing or invalid: {exc}"
+        ) from exc
 
 
 def check_restore_pending_file(marker_path: Path | None = None) -> None:

@@ -334,10 +334,23 @@ internal fun fieldOfKey(key: String): ProfileField? = when (key.trim().lowercase
     else -> null
 }
 
-/** The field an old-way problem text names, by the entry key it quotes (`fields.filament_density ...`); null when it names none. */
+/**
+ * Legacy 404 fallback: the field an old-way problem text names, matching exact `library.py` key prefixes first before
+ * falling back to substring checks; null when it names none.
+ */
 internal fun fieldOf(problem: String): ProfileField? {
     val p = problem.lowercase()
     return when {
+        "fields.nozzle_temperature_range_high" in p -> ProfileField.NozzleMax
+        "fields.nozzle_temperature_range_low" in p -> ProfileField.NozzleMin
+        "fields.filament_density" in p -> ProfileField.Density
+        "fields.filament_max_volumetric_speed" in p -> ProfileField.MaxVolumetric
+        "published_ranges._notes" in p -> ProfileField.Notes
+        "published_ranges.bed_" in p -> ProfileField.BedMin
+        "bambu_parent" in p -> ProfileField.Parent
+        "'vendor'" in p -> ProfileField.Vendor
+        "'product'" in p -> ProfileField.Line
+        "'material'" in p -> ProfileField.Material
         "volumetric" in p -> ProfileField.MaxVolumetric
         "density" in p -> ProfileField.Density
         "nozzle" in p -> ProfileField.NozzleMin

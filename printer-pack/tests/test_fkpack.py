@@ -788,3 +788,36 @@ def test_a_failed_step_ends_with_one_line_and_says_to_run_install_again(tmp_path
     err = capsys.readouterr().err
     assert "error: git clone -q https://example.invalid/x.git failed (exit 128); run install again to finish" in err
     assert "Traceback" not in err
+
+
+def test_set_key_handles_header_comments():
+    cfg = "[moonraker] # trailing comment\nalways-send = false\n"
+    assert fkpack._set_key(cfg, "moonraker", "always-send", "true") == "[moonraker] # trailing comment\nalways-send = true\n"
+
+
+def test_set_key_preserves_crlf():
+    cfg = "[moonraker]\r\nalways-send = false\r\n"
+    assert fkpack._set_key(cfg, "moonraker", "always-send", "true") == "[moonraker]\r\nalways-send = true\r\n"
+    inserted = fkpack._set_key(cfg, "moonraker", "new-key", "1")
+    assert inserted == "[moonraker]\r\nnew-key = 1\r\nalways-send = false\r\n"
+
+
+def test_set_key_ignores_fake_headers_and_keys_inside_triple_quotes():
+    cfg = (
+        '[nfc]\n'
+        'setting_gcode = """\n'
+        '[moonraker]\n'
+        'always-send = false\n'
+        '"""\n'
+        '[moonraker]\n'
+        'always-send = false\n'
+    )
+    out = fkpack._set_key(cfg, "moonraker", "always-send", "true")
+    assert '"""\n[moonraker]\nalways-send = false\n"""' in out
+    assert out.endswith("[moonraker]\nalways-send = true\n")
+
+
+def test_set_key_appends_missing_section():
+    cfg = "[nfc]\nnfc-device = \"tty:USB0:pn532\"\n"
+    out = fkpack._set_key(cfg, "moonraker", "always-send", "true")
+    assert out == cfg + "[moonraker]\nalways-send = true\n"

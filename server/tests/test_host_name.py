@@ -27,3 +27,10 @@ def test_the_made_up_name_resolves_at_once_without_dns():
     assert socket.gethostbyname(HOST_NAME) == "127.0.0.1"
     assert socket.getaddrinfo(HOST_NAME, 80)[0][4][0] == "127.0.0.1"
     assert time.monotonic() - start < 0.5
+
+
+def test_the_made_up_name_resolves_ipv6_loopback_when_af_inet6_requested():
+    from conftest import HOST_NAME
+    res = socket.getaddrinfo(HOST_NAME, 80, socket.AF_INET6)
+    assert res[0][0] == socket.AF_INET6
+    assert res[0][4][0] == "::1"

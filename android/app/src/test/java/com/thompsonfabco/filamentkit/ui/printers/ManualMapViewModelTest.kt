@@ -9,8 +9,11 @@ import com.thompsonfabco.filamentkit.net.ManualPosition
 import com.thompsonfabco.filamentkit.net.ManualSeen
 import com.thompsonfabco.filamentkit.net.ManualStep
 import com.thompsonfabco.filamentkit.net.ManualStepPosition
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.resetMain
@@ -60,6 +63,7 @@ class ManualMapViewModelTest {
         var startError: Exception? = null
         var current: ManualMapState? = null
         var stateError: Exception? = null
+        var stateGate: CompletableDeferred<ManualMapState>? = null
         var answer: ManualMapState? = null
         var answerError: Exception? = null
         val confirms = mutableListOf<List<Any?>>()
@@ -73,6 +77,10 @@ class ManualMapViewModelTest {
         }
         override suspend fun state(id: String): ManualMapState {
             stateCalls++
+            stateGate?.let { gate ->
+                stateGate = null
+                return withContext(NonCancellable) { gate.await() }
+            }
             stateError?.let { throw it }
             return current!!
         }
@@ -290,6 +298,37 @@ class ManualMapViewModelTest {
         vm.start(); runCurrent()
         advanceTimeBy(3000); runCurrent()
         assertFalse(vm.state.value.unauthorized)
+        stopAll()
+    }
+
+    @Test fun aLatePollCannotRevertYesOrReopenConfirmStop() = runTest(dispatcher) {
+        backend.startResult = state(step = "A1", seen = settled, ask = "Is that A1?")
+        val vm = vm()
+        vm.start(); runCurrent()
+
+        val yesGate = CompletableDeferred<ManualMapState>()
+        backend.stateGate = yesGate
+        advanceTimeBy(1001); runCurrent()
+        backend.answer = state(step = "A2")
+        vm.yes(); runCurrent()
+        assertEquals("A2", vm.state.value.map!!.step!!.position.id)
+        yesGate.complete(state(step = "A1", seen = settled, ask = "Is that A1?"))
+        runCurrent()
+        assertEquals("A2", vm.state.value.map!!.step!!.position.id)
+
+        val stopGate = CompletableDeferred<ManualMapState>()
+        backend.stateGate = stopGate
+        advanceTimeBy(1001); runCurrent()
+        vm.askStop()
+        assertTrue(vm.state.value.confirmStop)
+        backend.answer = state(step = null, open = false)
+        vm.confirmStop(); runCurrent()
+        assertFalse(vm.state.value.confirmStop)
+        assertFalse(vm.state.value.map!!.open)
+        stopGate.complete(state(step = "A2", open = true))
+        runCurrent()
+        assertFalse(vm.state.value.confirmStop)
+        assertFalse(vm.state.value.map!!.open)
         stopAll()
     }
 }

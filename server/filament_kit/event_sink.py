@@ -268,7 +268,7 @@ def _should_audit(kind: str) -> bool:
         if enterprise.is_enabled() and not enterprise.policy.get_toggles().get("activity_audit", True):
             return False
     except Exception:  # noqa: BLE001 - never block event emission on policy read error
-        pass
+        log.debug("event_sink: policy read failed checking activity_audit for %s; defaulting to audit", kind, exc_info=True)
     return True
 
 

@@ -261,7 +261,6 @@ def _commit_config_set(session: _ConfigMenu, item: _Item, value, sentence: str, 
     context._hub_audit(f"setting {item.key} changed")
     if refresh_station and not _refresh_station_policy(new):
         return output.FAILED
-    output.emit({"ok": True, "key": item.key, "changed": True, "restarts": item.restarts, "applies": item.key in _APPLY_KEYS or refresh_station})
     output.result(f"Saved: {sentence}")
     if item.key in _APPLY_KEYS:
         rc = context._run_apply(pairing=False)
@@ -269,8 +268,11 @@ def _commit_config_set(session: _ConfigMenu, item: _Item, value, sentence: str, 
             return rc
     if item.restarts and not context._no_systemd():
         with output.wait("The Hub is restarting…", programs=True):
-            context._restart_service()
+            ok = context._restart_service()
+        if not ok:
+            return output.FAILED
         output.result("The Hub is back.")
+    output.emit({"ok": True, "key": item.key, "changed": True, "restarts": item.restarts, "applies": item.key in _APPLY_KEYS or refresh_station})
     return 0
 
 

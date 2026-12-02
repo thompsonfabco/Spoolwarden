@@ -62,7 +62,10 @@ function markGroup(g, on, answered) {
   if (!p) p = g._hubAge = h("p", { class: "hub-age" }, SW.shape("s-triangle"), h("span", { class: "hub-age__text" }));
   if (p.parentNode !== host || host.firstChild !== p) host.prepend(p);
   const said = p.querySelector(".hub-age__text");
-  if (said.textContent !== text) said.textContent = text;
+  if (said.textContent !== text) {
+    if (said.firstChild?.nodeType === 3) said.firstChild.data = text;
+    else said.textContent = text;
+  }
 }
 
 export function initOffline({ getPlace, getTabEnter, pageTitle }) {
@@ -99,6 +102,14 @@ export function initOffline({ getPlace, getTabEnter, pageTitle }) {
     for (const g of document.querySelectorAll("[data-hub-group]")) markGroup(g, down, answered);
     if (down) seen.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["aria-disabled", "data-needs-hub", "data-hub-group", "hidden"] });
   }
+  function tickAges() {
+    if (!down) return;
+    const groups = document.querySelectorAll("[data-hub-group]");
+    for (const g of groups) {
+      if (!g._hubAge || !g._hubAge.isConnected) { marks(); return; }
+    }
+    for (const g of groups) markGroup(g, true, answered);
+  }
   function later() { clearTimeout(timer); timer = setTimeout(() => { if (document.hidden) later(); else probe(); }, RETRY); }
 
   async function probe() {
@@ -123,7 +134,7 @@ export function initOffline({ getPlace, getTabEnter, pageTitle }) {
   function hubDown() {
     if (down) return;
     down = true; setHubGone(true); chip.hidden = false; paintOffline(); later(); marks();
-    tick = setInterval(() => { if (!document.hidden) marks(); }, 1000);
+    tick = setInterval(() => { if (!document.hidden) tickAges(); }, 1000);
   }
   function hubUp() {
     answered = Date.now(); lanRefused = false;

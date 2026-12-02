@@ -40,34 +40,41 @@ def routes(page) -> list[tuple]:
         except Refused:            # no helper yet: the page still works, with the code
             return {"enabled": False, "trusted": False, "id": None, "name": None, "expires": None}
 
+    def _code(body) -> str:
+        code = body.get("code", "")
+        if not isinstance(code, str):
+            raise Refused(400, "code must be text", field="code")
+        return code
+
     async def add(request, body):
-        if body.get("code", "").startswith(trusted.PREFIX):
+        code = _code(body)
+        if code.startswith(trusted.PREFIX):
             raise Refused(403, "type the setup code to trust another browser")
         name = body.get("name") or trusted.name_from_agent(request.headers.get("user-agent"))
-        r = await page._helper({"op": "trust_add", "code": body.get("code", ""), "name": name})
+        r = await page._helper({"op": "trust_add", "code": code, "name": name})
         request.state.set_trust = r["token"]
         page.audit(request, f"computer {r['id']} trusted")
         return {"ok": True, "id": r["id"], "name": trusted.clean_name(name)}
 
     async def listing(request, body):
-        r = await page._helper({"op": "trust_list", "code": body.get("code", "")})
+        r = await page._helper({"op": "trust_list", "code": _code(body)})
         return {"enabled": r["enabled"], "devices": r["devices"], "this": r.get("this")}
 
     async def rename(request, body):
         did = device_id(request)
-        await page._helper({"op": "trust_rename", "code": body.get("code", ""), "id": did, "name": body.get("name")})
+        await page._helper({"op": "trust_rename", "code": _code(body), "id": did, "name": body.get("name")})
         page.audit(request, f"trusted computer {did} renamed")
         return {"ok": True}
 
     async def revoke(request, body):
         did = device_id(request)
-        r = await page._helper({"op": "trust_revoke", "code": body.get("code", ""), "id": did})
+        r = await page._helper({"op": "trust_revoke", "code": _code(body), "id": did})
         request.state.clear_trust = bool(r.get("self"))
         page.audit(request, f"trusted computer {did} revoked")
         return {"ok": True, "self": bool(r.get("self"))}
 
     async def revoke_all(request, body):
-        r = await page._helper({"op": "trust_revoke_all", "code": body.get("code", "")})
+        r = await page._helper({"op": "trust_revoke_all", "code": _code(body)})
         request.state.clear_trust = bool(request.cookies.get(trusted.COOKIE))
         page.audit(request, f"all trusted computers revoked ({r.get('count', 0)})")
         return {"ok": True, "count": r.get("count", 0)}
@@ -76,7 +83,7 @@ def routes(page) -> list[tuple]:
         on = body.get("enabled")
         if not isinstance(on, bool):
             raise Refused(400, "enabled must be true or false")
-        r = await page._helper({"op": "trust_enabled", "code": body.get("code", ""), "enabled": on})
+        r = await page._helper({"op": "trust_enabled", "code": _code(body), "enabled": on})
         if not on:
             request.state.clear_trust = bool(request.cookies.get(trusted.COOKIE))
         page.audit(request, f"trusted computers turned {'on' if on else 'off'}")

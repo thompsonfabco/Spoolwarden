@@ -434,4 +434,29 @@ class SpoolViewModelTest {
         advanceUntilIdle()
         assertEquals(Retry.UndoMove("Shelf B"), vm.state.value.retry)
     }
+
+    @Test fun openWeightGuardsInFlightSaveAndCancelsPendingPreviewAndLeaving() = runTest(dispatcher) {
+        val handle = SavedStateHandle()
+        val vm = SpoolViewModel(214, backend, first, handle = handle)
+        vm.openWeight()
+        vm.setWeight("622")
+        vm.askLeaveWeight()
+        assertTrue(vm.state.value.weight!!.leaving)
+        vm.openWeight()
+        advanceTimeBy(500)
+        runCurrent()
+        assertTrue("pending preview was cancelled", backend.calls.isEmpty())
+        assertFalse(vm.state.value.weight!!.leaving)
+        assertFalse(SpoolViewModel(214, backend, first, handle = handle).state.value.weight!!.leaving)
+
+        vm.setWeight("622")
+        advanceTimeBy(500)
+        runCurrent()
+        vm.saveWeight()
+        assertTrue(vm.state.value.weight!!.saving)
+        vm.openWeight()
+        assertTrue("in-flight save is not reset", vm.state.value.weight!!.saving)
+        assertEquals("622", vm.state.value.weight!!.text)
+        advanceUntilIdle()
+    }
 }

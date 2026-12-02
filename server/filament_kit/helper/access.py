@@ -170,7 +170,7 @@ def _touches_builtin_administrator_role(op: str, req: dict) -> bool:
     return False
 
 
-def _enterprise_requires_admin(op: str, req: dict) -> bool:
+def _enterprise_requires_admin(op: str, req: dict, toggles: dict | None = None) -> bool:
     if op == "session_seals_drop" and req.get("all") is True:
         return True
     if op == "job" and req.get("name") == "restore":
@@ -196,7 +196,7 @@ def _enterprise_requires_admin(op: str, req: dict) -> bool:
         toggles_upd.update(req["toggles"])
     if not toggles_upd:
         return False
-    cur_toggles = _pg_get_toggles()
+    cur_toggles = _pg_get_toggles() if toggles is None else toggles
     return any(
         k in _SECURITY_CRITICAL_TOGGLES
         and (v != bool(cur_toggles.get(k)) or (k == "rbac" and v is False) or (k == "setup_code_fallback" and v is True))
@@ -346,7 +346,7 @@ def _access_enterprise_mapped(op: str, req: dict, ent_tok, code, toggles: dict) 
         if row is not None:
             _own_account_violation(op, req, row)
         if row is not None and not row.restrictions:
-            denied = _check_mapped_role(op, req, row, rbac_on)
+            denied = _check_mapped_role(op, req, row, rbac_on, toggles=toggles)
             if denied is None:
                 denied = _manage_floor_violation(op, req, row)
             if denied is None:
@@ -381,7 +381,7 @@ def _access_enterprise_mapped(op: str, req: dict, ent_tok, code, toggles: dict) 
     return False
 
 
-def _check_mapped_role(op: str, req: dict, row, rbac_on: bool) -> str | None:
+def _check_mapped_role(op: str, req: dict, row, rbac_on: bool, toggles: dict | None = None) -> str | None:
     if not rbac_on:
         return None if _is_builtin_administrator(row.role_id) else "administrator role required"
     fn_key, need_level = (
@@ -390,7 +390,7 @@ def _check_mapped_role(op: str, req: dict, row, rbac_on: bool) -> str | None:
     )
     if not _pg_role_allows(row.role_id, fn_key, need_level):
         return f"role {row.role_id!r} is not permitted to perform {op}"
-    if _enterprise_requires_admin(op, req) and not _is_builtin_administrator(row.role_id):
+    if _enterprise_requires_admin(op, req, toggles=toggles) and not _is_builtin_administrator(row.role_id):
         return "administrator role required for security-critical policy or secret changes"
     if op in ("enterprise_user_op", "enterprise_mfa_reset", "enterprise_enrol_code_issue",
               "enterprise_role_op", "enterprise_service_account_op", "session_seals_drop"):

@@ -139,9 +139,9 @@ def test_page_audit_and_sample_exist():
 @pytest.mark.skipif(not shutil.which("node"), reason="no JavaScript parser (node) on this machine")
 @pytest.mark.parametrize("path", [AUDIT, RUNNER, *SHARED_JS, SHARED / "components-jobs.js", ROOT / "tests" / "components-sample.js"], ids=lambda p: p.name)
 def test_scripts_parse(path):
-    r = subprocess.run(["node", "--check", str(path)], capture_output=True, text=True)
+    r = subprocess.run(["node", "--check", str(path)], capture_output=True, text=True, timeout=30)
     if r.returncode != 0 and ("Cannot use import statement outside a module" in r.stderr or "Unexpected token 'export'" in r.stderr):
-        r = subprocess.run(["node", "--input-type=module", "--check"], input=path.read_text(encoding="utf-8"), capture_output=True, text=True)
+        r = subprocess.run(["node", "--input-type=module", "--check"], input=path.read_text(encoding="utf-8"), capture_output=True, text=True, timeout=30)
     assert r.returncode == 0, r.stderr
 
 
@@ -150,7 +150,7 @@ def _node():
     node = shutil.which("node")
     if not node:
         return None
-    major = subprocess.run([node, "--version"], capture_output=True, text=True).stdout.strip().lstrip("v").split(".")[0]
+    major = subprocess.run([node, "--version"], capture_output=True, text=True, timeout=30).stdout.strip().lstrip("v").split(".")[0]
     return node if major.isdigit() and int(major) >= 22 else None
 
 

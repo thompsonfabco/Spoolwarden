@@ -129,8 +129,10 @@ class Outbox:
             except ValueError as e:         # not ours to guess at: keep it aside for the owner and start empty
                 log.warning("the event outbox cannot be used (%s); it is kept as %s.unreadable", e, self.path.name)
                 try:
-                    os.replace(self.path, self.path.with_name(self.path.name + ".unreadable"))
-                except OSError:
+                    with events._FileLock(self.path.with_name("events-outbox.lock"), needed=True):
+                        events._replace(self.path, self.path.with_name(self.path.name + ".unreadable"))
+                        events._sync_dir(self.path.parent)
+                except (OSError, events.EventError):
                     pass
                 self._items, self._next = [], 1
         return self._items

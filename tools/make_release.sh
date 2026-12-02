@@ -107,8 +107,13 @@ if [ -n "${FK_KEYSTORE:-}" ]; then
         export JAVA_HOME=${FK_JDK:-$ROOT/../jdk}
     fi
     rm -f "$apk_dir"/*.apk
-    (cd android && ./gradlew --no-daemon assembleRelease) \
-        || { echo "error: assembleRelease failed; release NOT signed or packaged" >&2; exit 1; }
+    if command -v timeout >/dev/null 2>&1; then
+        (cd android && timeout --kill-after=30 "${FK_GRADLE_TIMEOUT:-25m}" ./gradlew --no-daemon assembleRelease </dev/null) \
+            || { echo "error: assembleRelease failed; release NOT signed or packaged" >&2; exit 1; }
+    else
+        (cd android && ./gradlew --no-daemon assembleRelease </dev/null) \
+            || { echo "error: assembleRelease failed; release NOT signed or packaged" >&2; exit 1; }
+    fi
 elif [ "${FK_NO_APP:-}" = 1 ]; then
     echo "FK_NO_APP=1: no Android build; the tarball has no app/"
 else

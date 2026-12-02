@@ -54,10 +54,10 @@ def _redacted(data: bytes) -> str:
     with _memo_lock:
         if _memo is not None and _memo[0] == data:
             return _memo[1]
-    text = redact.text(data.decode("utf-8", "replace"))
-    with _memo_lock:
-        _memo = (data, text)
-    return text
+        text = redact.text(data.decode("utf-8", "replace"))
+        if _memo is None or not (data and _memo[0].startswith(data)):
+            _memo = (data, text)
+        return text
 
 
 def _unit_gone(age: float) -> bool:

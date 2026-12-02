@@ -111,6 +111,12 @@ export function whenOpen(el, paint) {
   p.paint();
 }
 
+/*
+ * Edge-trigger on lockOpen so unlocking only fetches /api/state once per locked->unlocked
+ * transition when S.printers_redacted is set. Exposes globalThis._swFreshPrinters() as a
+ * singleton promise for views to await, dispatches "sw:state-printers" to repaint unredacted
+ * data on success, and re-locks via SW.setLock("locked") if the request fails with 401.
+ */
 let lockOpen = false;
 let stateRefresh = null;
 globalThis._swFreshPrinters = () => stateRefresh;

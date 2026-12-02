@@ -118,9 +118,9 @@ fk_outer_tty() {
 fk_hold_printers() {
     local state="${FK_STATE:-/var/lib/filament-kit}" lock fd name
     [ -d "$state/printers" ] || return 0
-    command -v flock >/dev/null 2>&1 || return 0
     for lock in "$state"/printers/*/mapping.lock; do
         [ -e "$lock" ] || continue
+        command -v flock >/dev/null 2>&1 || fk_die "flock is missing; cannot verify printers are idle; nothing was installed"
         exec {fd}>>"$lock" || fk_die "cannot open $lock; nothing was installed"
         if ! flock -n -x "$fd"; then
             name=${lock%/mapping.lock}

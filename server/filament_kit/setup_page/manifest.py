@@ -151,6 +151,11 @@ def _wrap_hub_route_entry(
         if key in existing_keys:
             return None
         existing_keys.add(key)
+        # auth_policy trust boundaries passed to SetupPage.guard:
+        #   "helper"          -> write="helper": root-helper-backed write (code or trusted cookie; setup_code_fallback rules apply)
+        #   "write" / "admin" -> write=True ("admin" is an alias for "write"): mutating admin guard (CSRF + admin/code auth)
+        #   "raw"             -> raw=True: handler receives raw Request instead of parsed JSON body (used for uploads/webhooks)
+        #   default / None    -> write=False: read guard (LAN/enterprise session check without write-level elevation)
         if entry.auth_policy == "helper":
             write: bool | str = "helper"
         elif entry.auth_policy in ("write", "admin") or method in _WRITE_METHODS:

@@ -102,7 +102,8 @@ esac
 command -v python3 >/dev/null || { echo "error: python3 is missing" >&2; exit 2; }
 SHARD_FILES=()
 if [ -n "$SHARD" ] && [ "$SHARD" != audit ]; then
-    mapfile -t SHARD_FILES < <(python3 "$ROOT/tools/testenv_plugin/fk_shard.py" "${SHARD%/*}" "${SHARD#*/}" "$ROOT/server/tests") || exit 2
+    out=$(python3 "$ROOT/tools/testenv_plugin/fk_shard.py" "${SHARD%/*}" "${SHARD#*/}" "$ROOT/server/tests") || exit 2
+    [ -n "$out" ] && mapfile -t SHARD_FILES <<< "$out" || SHARD_FILES=()
     [ "${#SHARD_FILES[@]}" -gt 0 ] && [ -n "${SHARD_FILES[0]}" ] || { echo "error: shard $SHARD has no test file" >&2; exit 2; }
     SHARD_FILES=("${SHARD_FILES[@]/#/tests/}")      # pytest runs in server/
 fi
@@ -203,7 +204,7 @@ OUTCOMES=("$VENV/bin/python" "$ROOT/tools/testenv_plugin/fk_outcomes.py")
 # parallel NAME DIR [PYTEST-ARGS]: run, and what failed once more alone. pytest itself says what failed and what was reached, in a
 # file (fk_outcomes), so nothing here depends on how a line of its output happens to read.
 parallel() {
-    local name=$1 dir=$2 ids passed why kept first
+    local name=$1 dir=$2 ids passed why kept first out
     local first_out=$RUN/$name.outcomes again_out=$RUN/$name.outcomes-again
     shift 2
     run "$name" "$dir" "${PYTEST[@]}" -p fk_outcomes --fk-outcomes="$first_out" --junitxml="$RESULTS/$name.xml" -n "$WORKERS" --dist=worksteal --basetemp="$RUN/t-$name" "$@"
@@ -215,7 +216,8 @@ parallel() {
         return 0
     fi
     [ "${LAST_RC:-0}" -eq 1 ] || return 0
-    mapfile -t ids < <("${OUTCOMES[@]}" failed "$first_out")
+    out=$("${OUTCOMES[@]}" failed "$first_out") || return 0
+    [ -n "$out" ] && mapfile -t ids <<< "$out" || ids=()
     [ "${#ids[@]}" -gt 0 ] && [ -n "${ids[0]}" ] || return 0
     first=$FAILED_BEFORE
     FAILED=$first
@@ -223,8 +225,8 @@ parallel() {
     kept=$LAST_COUNTS
     run "$name" "$dir" "${PYTEST[@]}" -p fk_outcomes --fk-outcomes="$again_out" --junitxml="$RESULTS/$name-again.xml" --basetemp="$RUN/t-$name-again" "${ids[@]}"
     unset 'SUMMARY[-1]'
-    mapfile -t passed < <("${OUTCOMES[@]}" passed "$again_out")
-    [ -n "${passed[0]:-}" ] || passed=()
+    out=$("${OUTCOMES[@]}" passed "$again_out") || out=""
+    [ -n "$out" ] && mapfile -t passed <<< "$out" || passed=()
     [ "${#passed[@]}" -eq 0 ] || FLAKY+=("${passed[@]}")
     if [ "$LAST_RC" -eq 0 ] && [ "${#passed[@]}" -eq "${#ids[@]}" ]; then
         SUMMARY+=("$(printf '%-5s %-10s %5ss  %s; %s passed only alone' ok "$name" "$((SECONDS - SUITE_START))" "$kept" "${#ids[@]}")")

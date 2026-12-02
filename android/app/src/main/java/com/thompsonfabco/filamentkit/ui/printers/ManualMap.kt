@@ -98,6 +98,7 @@ class ManualMapViewModel(
     private var poll: Job? = null
     private var visible = false
     private var started = false
+    private var generation = 0
 
     fun start() {
         visible = true
@@ -114,6 +115,7 @@ class ManualMapViewModel(
 
     fun stop() {
         visible = false
+        generation++
         poll?.cancel()
         poll = null
     }
@@ -131,12 +133,19 @@ class ManualMapViewModel(
 
     private fun follow() {
         if (!visible || poll?.isActive == true || !_state.value.open) return
+        val mine = generation
         poll = viewModelScope.launch {
             var failures = 0
-            while (visible && _state.value.open) {
+            while (visible && _state.value.open && mine == generation) {
                 delay(if (failures == 0) pollMs else minOf(pollMs shl minOf(failures, 4), MAX_BACKOFF_MS))
+                if (mine != generation) break
                 if (_state.value.busy) continue        // an answer is under way; its reply is the newer state
-                val ok = guard(quiet = true) { set(backend.state(id)) }
+                val ok = guard(quiet = true, stale = { mine != generation }) {
+                    val m = backend.state(id)
+                    if (mine != generation) return@guard
+                    set(m)
+                }
+                if (mine != generation) break
                 val s = _state.value
                 if (s.unauthorized || s.mismatch != null) break
                 failures = if (ok) 0 else failures + 1
@@ -208,6 +217,9 @@ class ManualMapViewModel(
 
     private fun send(call: suspend () -> ManualMapState) {
         if (_state.value.busy) return
+        generation++
+        poll?.cancel()
+        poll = null
         viewModelScope.launch {
             _state.update { it.copy(busy = true, problem = null) }
             guard { set(call()) }
@@ -220,20 +232,29 @@ class ManualMapViewModel(
      * False after an error. A 409 `stale` refetches the state instead of showing anything; [quiet] (a poll) keeps a
      * network blip to the one "Lost touch" line, but still stops on an unpaired phone or a changed certificate.
      */
-    private suspend fun guard(quiet: Boolean = false, block: suspend () -> Unit): Boolean {
+    private suspend fun guard(
+        quiet: Boolean = false,
+        stale: () -> Boolean = { false },
+        block: suspend () -> Unit,
+    ): Boolean {
         try {
             block()
+            if (stale()) return false
             _state.update { it.copy(lost = false, unauthorized = false, mismatch = null) }
             return true
         } catch (e: CancellationException) {
             throw e
         } catch (e: FingerprintMismatch) {
+            if (stale()) return false
             _state.update { it.copy(mismatch = e.expected to e.actual) }
         } catch (e: ApiError) {
+            if (stale()) return false
             when {
                 e.code == "unauthorized" -> _state.update { it.copy(unauthorized = true) }
                 e.code == "stale" -> try {
-                    set(backend.state(id))
+                    val m = backend.state(id)
+                    if (stale()) return false
+                    set(m)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {}
@@ -243,6 +264,7 @@ class ManualMapViewModel(
                 else -> _state.update { it.copy(problem = printerProblem(e)) }
             }
         } catch (e: Exception) {
+            if (stale()) return false
             _state.update { if (quiet) it.copy(lost = true) else it.copy(problem = UNREADABLE) }
         }
         return false

@@ -379,9 +379,19 @@ class PrinterViewModel(
     fun start() {
         if (poll?.isActive == true) return
         poll = viewModelScope.launch {
+            var failures = 0
             while (isActive) {
-                if (!refresh()) break
-                delay(pollMs)
+                when (refresh()) {
+                    PollOutcome.Ok -> {
+                        failures = 0
+                        delay(pollMs)
+                    }
+                    PollOutcome.Retry -> {
+                        failures++
+                        delay(minOf(pollMs shl minOf(failures - 1, 10), MAX_BACKOFF_MS))
+                    }
+                    PollOutcome.Stop -> break
+                }
             }
         }
     }
@@ -396,8 +406,8 @@ class PrinterViewModel(
         viewModelScope.launch { refresh() }
     }
 
-    /** One fetch; false when polling must stop (unpaired or certificate changed). */
-    private suspend fun refresh(): Boolean = guard(onError = { p -> _state.update { it.copy(problem = p) } }) {
+    /** One fetch; returns [PollOutcome.Stop] when polling must stop (unpaired or certificate changed). */
+    private suspend fun refresh(): PollOutcome = guardOutcome(onError = { p -> _state.update { it.copy(problem = p) } }) {
         val d = backend.printer(id)
         _state.update { it.copy(printer = d.printer, status = d.status, auto = d.auto, problem = null) }
     }
@@ -636,31 +646,39 @@ class PrinterViewModel(
         }
     }
 
-    private suspend fun guard(onError: (Problem) -> Unit, block: suspend () -> Unit): Boolean {
+    private enum class PollOutcome { Ok, Retry, Stop }
+
+    private suspend fun guard(onError: (Problem) -> Unit, block: suspend () -> Unit): Boolean =
+        guardOutcome(onError, block) != PollOutcome.Stop
+
+    private suspend fun guardOutcome(onError: (Problem) -> Unit, block: suspend () -> Unit): PollOutcome {
         try {
             block()
             if (_state.value.unauthorized || _state.value.mismatch != null) clearHubNotice()
             onHubOk()
+            return PollOutcome.Ok
         } catch (e: CancellationException) {
             throw e
         } catch (e: FingerprintMismatch) {
             _state.update { it.copy(mismatch = e.expected to e.actual) }
             stop()
-            return false
+            return PollOutcome.Stop
         } catch (e: ApiError) {
             if (e.code == "unauthorized") {
                 _state.update { it.copy(unauthorized = true) }
                 stop()
-                return false
+                return PollOutcome.Stop
             }
             onError(printerProblem(e))
+            return PollOutcome.Retry
         } catch (e: Exception) {
             onError(UNREADABLE)
+            return PollOutcome.Retry
         }
-        return true
     }
 
     companion object {
+        private const val MAX_BACKOFF_MS = 30_000L
         private const val NOT_FOUND = 404
         private const val NOT_WAITING = "not_waiting"
         private const val NOTHING_TO_CHOOSE = "nothing_to_choose"

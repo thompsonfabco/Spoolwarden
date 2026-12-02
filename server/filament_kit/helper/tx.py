@@ -19,6 +19,9 @@ _ENT_ON_REQ: contextvars.ContextVar = contextvars.ContextVar("helper_ent_on", de
 # (`_recheck_in_tx`): (op, request, caller user id, caller role, the caller as the floors measure it)
 _AUTHZ_RECHECK: contextvars.ContextVar = contextvars.ContextVar("helper_authz_recheck", default=None)
 
+# Concurrency model: filament-kit-setup@.service is socket-activated with one single-threaded request per
+# process, so module globals are never shared across concurrent requests; _handle() clears _CALLER and
+# _REPLY_EVENTS for sequential in-process tests, while ContextVars manage scoped set/reset lifecycles.
 # The caller as _access resolved it from root-held state (ctx.begin_user + auth.session_seal), for the handlers:
 # caller-bound fields (an owner, the session a password change keeps) come from here, never from the request (F-090).
 _CALLER: dict = {}

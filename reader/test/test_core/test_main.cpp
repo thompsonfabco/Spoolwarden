@@ -846,6 +846,8 @@ void test_hub_connect_budget_is_shared() {
   TEST_ASSERT_TRUE(a + b <= 5000);
   TEST_ASSERT_EQUAL_UINT32(0, connectSliceMs(5000, 5000, 1)); // used up: no further try
   TEST_ASSERT_EQUAL_UINT32(0, connectSliceMs(5000, 4950, 1)); // too little to be a connect
+  TEST_ASSERT_EQUAL_UINT32(100, connectSliceMs(5000, 4900, 1)); // exactly MIN_CONNECT_SLICE_MS: still tried
+  TEST_ASSERT_EQUAL_UINT32(0, connectSliceMs(5000, 4901, 1));   // one ms below MIN_CONNECT_SLICE_MS: skipped
   TEST_ASSERT_EQUAL_UINT32(0, connectSliceMs(5000, 0, 0));
 }
 

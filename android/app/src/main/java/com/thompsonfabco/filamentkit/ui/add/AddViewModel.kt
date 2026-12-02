@@ -62,6 +62,7 @@ class AddViewModel(
     private val manual: Boolean = false,
     /** Where the flow's work runs; the app's [AddFlows] pass theirs, so a read or an add outlives the screen. */
     private val ownScope: CoroutineScope? = null,
+    private val onDraftSaveError: (Exception) -> Unit = { runCatching { android.util.Log.w("AddViewModel", "Failed to save draft", it) } },
 ) : ViewModel() {
     private val scope: CoroutineScope get() = ownScope ?: viewModelScope
 
@@ -110,7 +111,12 @@ class AddViewModel(
             saves.filterNotNull().collect { d ->
                 try {
                     store.update(d)
-                } catch (_: Exception) { // deleted after a successful add, or storage trouble: nothing to save
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: IllegalArgumentException) {
+                    // Draft was deleted after a successful add.
+                } catch (e: Exception) {
+                    onDraftSaveError(e)
                 }
             }
         }

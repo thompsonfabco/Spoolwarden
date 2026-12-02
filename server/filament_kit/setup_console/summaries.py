@@ -84,24 +84,17 @@ def _updates() -> str:
 def _enterprise(cfg: dict) -> str | None:
     if "enterprise" not in modules.enabled(cfg):
         return None
-    ent = cfg.get("enterprise") if isinstance(cfg.get("enterprise"), dict) else {}
-    users = ent.get("users") if isinstance(ent.get("users"), list) else []
-    sso = bool(ent.get("sso") or ent.get("oidc") or ent.get("saml"))
+    sso = False
     try:
-        from .. import enterprise as ent_mod
-        if hasattr(ent_mod, "summary_status"):
-            return ent_mod.summary_status(cfg) or "Enabled"
         from ..setup_page import _public_policy
         pub = _public_policy()
         sso = bool({"ldap_sso", "saml_sso", "oidc_sso"} & set(pub.toggles_on))
     except Exception as exc:  # noqa: BLE001
         from ..setup_page import _is_store_unavailable
         if _is_store_unavailable(exc):
+            # StoreUnavailable intentionally propagates to SetupPage.guard as HTTP 503 ent_db_unavailable.
             raise
-    parts = [f"{len(users)} user{'' if len(users) == 1 else 's'}"] if users else []
-    if sso:
-        parts.append("SSO on")
-    return " · ".join(parts) if parts else "Enabled"
+    return "SSO on" if sso else "Enabled"
 
 
 def build(state: dict, overview_rows: list[dict] | None) -> dict[str, str | None]:

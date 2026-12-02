@@ -55,6 +55,7 @@ class _Scan:
         return self.t.count("\n", 0, i) + 1
 
     def _regex_ok(self, i):
+        # Disambiguate JS /regex/ literals from division by checking the prior non-space token.
         j = i - 1
         while j >= 0 and self.t[j] in " \t":
             j -= 1
@@ -64,6 +65,7 @@ class _Scan:
         return bool(m)
 
     def _regex(self, i):
+        # Scan a JS /regex/flags literal until an unescaped '/' outside [...] or newline.
         j, in_class = i + 1, False
         while j < self.n and self.t[j] != "\n":
             c = self.t[j]
@@ -82,6 +84,7 @@ class _Scan:
         return i + 1
 
     def _code(self, i, nested):
+        # Main scanner: walk top-level or nested ${...} code; when nested, return after matching '}'.
         depth, t, n = 0, self.t, self.n
         while i < n:
             c = t[i]
@@ -116,6 +119,7 @@ class _Scan:
         return i
 
     def _string(self, i):
+        # Scan '...', "...", JS `...`, or Kotlin """...""" strings, recursing into _code on ${...}.
         t, n = self.t, self.n
         q = t[i]
         triple = not self.js and t.startswith('"""', i)

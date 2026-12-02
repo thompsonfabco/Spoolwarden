@@ -99,13 +99,13 @@ class Link {
 
   // From the main loop's side (a different task): the latest settings and whether USB is carrying the panel.
   void configure(const Settings &s) {
-    cfgGen_ = cfgGen_ + 1;
-    std::atomic_signal_fence(std::memory_order_acq_rel);
+    uint32_t g = cfgGen_.load(std::memory_order_relaxed);
+    cfgGen_.store(g + 1, std::memory_order_relaxed);
+    std::atomic_thread_fence(std::memory_order_release);
     pending_ = s;
-    std::atomic_signal_fence(std::memory_order_acq_rel);
-    cfgGen_ = cfgGen_ + 1;
+    cfgGen_.store(g + 2, std::memory_order_release);
   }  // a seqlock: odd while writing
-  void setUsbActive(bool on) { usb_ = on; }
+  void setUsbActive(bool on) { usb_.store(on, std::memory_order_relaxed); }
 
   // One pass: at most one LinkIo call that waits (each with its bound), plus the non-waiting ones.
   void step(LinkIo &io);
@@ -133,9 +133,9 @@ class Link {
   ByteRing<1024> &tx_;
   const char *version_;
   Settings cfg_, pending_;
-  volatile uint32_t cfgGen_ = 0;
+  std::atomic<uint32_t> cfgGen_{0};
   uint32_t seenGen_ = 0;
-  volatile bool usb_ = false;
+  std::atomic<bool> usb_{false};
   Phase phase_ = Phase::Off;
   Why why_ = Why::None;
   uint32_t phaseAt_ = 0, waitUntil_ = 0, failures_ = 0, upCount_ = 0;

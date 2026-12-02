@@ -79,8 +79,10 @@ class PairRouter {
                 _loginRequests.update { it + 1 }
             }
             // Keep the token a call already reported (StateFlow conflation must not hide it from the session).
-            e is ApiError && e.code == "unauthorized" && !stale(e.sentToken) ->
-                route(PairNotice.Unpaired((_notice.value as? PairNotice.Unpaired)?.token))
+            e is ApiError && e.code == "unauthorized" && !stale(e.sentToken) -> {
+                val tok = e.sentToken?.ifBlank { null } ?: (_notice.value as? PairNotice.Unpaired)?.token
+                route(PairNotice.Unpaired(tok))
+            }
         }
     }
 

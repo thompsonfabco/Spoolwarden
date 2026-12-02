@@ -184,6 +184,9 @@ class SpoolViewModel(
     // --- Update weight ---
 
     fun openWeight() {
+        if (_state.value.weight?.saving == true) return
+        previewJob?.cancel()
+        handle.remove<Boolean>(LEAVING_KEY)
         handle[WEIGHT_KEY] = ""
         _state.update { it.copy(weight = WeightUi()) }
     }

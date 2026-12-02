@@ -1,5 +1,5 @@
 // Spoolwarden shared components: core DOM helpers, i18n, config, API requests, and lock guard.
-import { ANNOUNCE_DELAY_MS, PROFILES } from "./constants.js";
+import { ANNOUNCE_DELAY_MS, API_TIMEOUT_MS, PROFILES } from "./constants.js";
 
 export const doc = document;
 export const root = doc.documentElement;
@@ -120,26 +120,49 @@ export function guard(what, run, onCancel) {
   });
 }
 
-// ----- the Hub request helper: api(path, {method, body, form, code, signal}) -----
+// ----- the Hub request helper: api(path, {method, body, form, code, signal, timeout}) -----
 export class HubError extends Error {
   constructor(o) { super(o.message || o.error || ""); Object.assign(this, o); }
-  text(fallback) { return this.unreachable ? t("common_hub_no_answer") : this.message || this.error || fallback; }
+  text(fallback) { return this.timeout ? (this.message || t("common_timeout")) : this.unreachable ? t("common_hub_no_answer") : this.message || this.error || fallback; }
 }
 
 export const errText = (err, fallback) => (err && err.text ? err.text(fallback) : fallback);
 
 export async function api(path, o = {}) {
   const method = o.method || (o.body !== undefined || o.form ? "POST" : "GET");
-  const init = { method, credentials: "same-origin", headers: {}, signal: o.signal };
+  const headers = {};
+  let reqBody;
   const code = method !== "GET" && o.code !== false ? lock.code : null;
-  if (o.form) { if (code) o.form.set("code", code); init.body = o.form; }
+  if (o.form) { if (code) o.form.set("code", code); reqBody = o.form; }
   else if (o.body !== undefined || code) {
-    init.body = JSON.stringify(code ? Object.assign({}, o.body, { code }) : o.body);
-    init.headers["Content-Type"] = "application/json";
+    reqBody = JSON.stringify(code ? Object.assign({}, o.body, { code }) : o.body);
+    headers["Content-Type"] = "application/json";
   }
+  const timeoutMs = o.timeout ?? API_TIMEOUT_MS;
+  const useCtrl = timeoutMs > 0 && (!o.signal || o.timeout != null);
+  const ctrl = useCtrl ? new AbortController() : null;
+  let timer = 0, timedOut = false, onAbort = null;
+  if (ctrl) {
+    if (o.signal) {
+      if (o.signal.aborted) ctrl.abort();
+      else { onAbort = () => ctrl.abort(); o.signal.addEventListener("abort", onAbort, { once: true }); }
+    }
+    timer = setTimeout(() => { timedOut = true; ctrl.abort(); }, timeoutMs);
+  }
+  const init = { method, credentials: "same-origin", headers, signal: ctrl ? ctrl.signal : o.signal };
+  if (reqBody !== undefined) init.body = reqBody;
   let r, data = null;
   try { r = await conf.fetch(conf.base + path, init); }
-  catch (e) { if (e && e.name === "AbortError") throw e; if (conf.down) conf.down(); throw new HubError({ unreachable: true }); }
+  catch (e) {
+    if (timedOut) { if (conf.down) conf.down(); throw new HubError({ unreachable: true, timeout: true, message: t("common_timeout") }); }
+    if (e && e.name === "AbortError") throw e;
+    if (conf.down) conf.down();
+    throw new HubError({ unreachable: true });
+  }
+  finally {
+    clearTimeout(timer);
+    if (onAbort) o.signal.removeEventListener("abort", onAbort);
+  }
   if (conf.up) conf.up();
   try { data = await r.json(); } catch (e) { data = null; }
   if (data && data.trust_gone && lock.state === "trusted") setLock("locked");

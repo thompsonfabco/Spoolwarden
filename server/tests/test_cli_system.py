@@ -161,9 +161,37 @@ def test_config_set_refuses_a_secret_and_names_where_to_set_it(capsys):
 def test_config_set_a_setting_that_restarts_the_hub_shows_the_restart(capsys, monkeypatch):
     seen = []
     monkeypatch.setattr(cli.context, "_no_systemd", lambda: False)
-    monkeypatch.setattr(cli.context, "_restart_service", lambda: seen.append("restart"))
+    monkeypatch.setattr(cli.context, "_restart_service", lambda: seen.append("restart") or True)
     rc, out, _ = run(capsys, ["config", "set", "reads_per_day", "50"])
     assert rc == 0 and seen == ["restart"] and "Saved: Reads per day is 50." in out and "The Hub is back." in out
+
+
+def test_config_set_restart_failure_returns_nonzero_without_hub_back(capsys, monkeypatch):
+    monkeypatch.setattr(cli.context, "_no_systemd", lambda: False)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
+    monkeypatch.setattr(
+        cli.context.subprocess,
+        "run",
+        lambda *a, **kw: subprocess.CompletedProcess(a[0], 1),
+    )
+    rc, out, err = run(capsys, ["config", "set", "reads_per_day", "50"])
+    assert rc != 0
+    assert "The Hub is back." not in out
+    assert "Error:" in err
+
+
+def test_config_set_restart_timeout_returns_nonzero_without_hub_back(capsys, monkeypatch):
+    monkeypatch.setattr(cli.context, "_no_systemd", lambda: False)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
+
+    def _timeout(*a, **kw):
+        raise subprocess.TimeoutExpired(a[0], 1)
+
+    monkeypatch.setattr(cli.context.subprocess, "run", _timeout)
+    rc, out, err = run(capsys, ["config", "set", "reads_per_day", "50"])
+    assert rc != 0
+    assert "The Hub is back." not in out
+    assert "Error:" in err
 
 
 def test_config_set_a_choice_by_its_word_and_a_bool_by_on_or_off(capsys):

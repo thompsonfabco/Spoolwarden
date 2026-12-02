@@ -218,7 +218,7 @@ internal fun AddKlipperDialog(d: KlipperDialog, onPairAgain: () -> Unit, viewMod
             error = if (d.addressMissing) stringResource(R.string.common_error_address) else if (field == PrintersScreenTokens.FIELD_HOST || field == PrintersScreenTokens.FIELD_ADDRESS) fieldText else null,
         )
         FormField(
-            port, { port = it }, stringResource(R.string.printer_field_port), enabled = !fixed, mono = true, keyboard = KeyboardType.Number,
+            port, { port = it.filter(Char::isDigit).take(MAX_PORT_DIGITS) }, stringResource(R.string.printer_field_port), enabled = !fixed, mono = true, keyboard = KeyboardType.Number,
             error = if (d.portInvalid) stringResource(R.string.common_error_port) else if (field == PrintersScreenTokens.FIELD_PORT) fieldText else null,
         )
         FormField(name, { name = it }, stringResource(R.string.common_field_name_optional), enabled = !fixed)
@@ -262,3 +262,5 @@ internal fun BusyReason(@StringRes words: Int) {
         style = MaterialTheme.typography.bodySmall, color = SpoolwardenTheme.colors.muted,
     )
 }
+
+private const val MAX_PORT_DIGITS = 5

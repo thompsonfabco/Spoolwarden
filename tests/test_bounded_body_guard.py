@@ -25,10 +25,23 @@ STREAM_EXCEPTIONS = {
 }
 
 
+def _is_request_annotation(ann: ast.expr | None) -> bool:
+    if ann is None:
+        return False
+    if isinstance(ann, ast.Name):
+        return ann.id == "Request"
+    if isinstance(ann, ast.Attribute):
+        return ann.attr == "Request"
+    if isinstance(ann, ast.Constant) and isinstance(ann.value, str):
+        return ann.value == "Request" or ann.value.endswith(".Request")
+    return False
+
+
 class _BodyReadVisitor(ast.NodeVisitor):
     def __init__(self, rel: str):
         self.rel = rel
         self.scope: list[tuple[str, str]] = []
+        self.req_stack: list[set[str]] = [{"request", "req"}]
         self.bad: list[str] = []
 
     def _current_fn(self) -> str:
@@ -39,20 +52,49 @@ class _BodyReadVisitor(ast.NodeVisitor):
                 return name
         return "<module>"
 
+    def _visit_fn(self, node: ast.FunctionDef | ast.AsyncFunctionDef):
+        req_names = set(self.req_stack[-1])
+        all_args = [*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs]
+        if node.args.vararg is not None:
+            all_args.append(node.args.vararg)
+        if node.args.kwarg is not None:
+            all_args.append(node.args.kwarg)
+        for arg in all_args:
+            if _is_request_annotation(arg.annotation):
+                req_names.add(arg.arg)
+            elif arg.arg not in ("request", "req"):
+                req_names.discard(arg.arg)
+        self.scope.append(("func", node.name))
+        self.req_stack.append(req_names)
+        self.generic_visit(node)
+        self.req_stack.pop()
+        self.scope.pop()
+
     def visit_ClassDef(self, node: ast.ClassDef):
         self.scope.append(("class", node.name))
         self.generic_visit(node)
         self.scope.pop()
 
     def visit_FunctionDef(self, node: ast.FunctionDef):
-        self.scope.append(("func", node.name))
-        self.generic_visit(node)
-        self.scope.pop()
+        self._visit_fn(node)
 
     def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef):
-        self.scope.append(("func", node.name))
+        self._visit_fn(node)
+
+    def visit_Assign(self, node: ast.Assign):
+        if isinstance(node.value, ast.Name) and node.value.id in self.req_stack[-1]:
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    self.req_stack[-1].add(target.id)
         self.generic_visit(node)
-        self.scope.pop()
+
+    def visit_AnnAssign(self, node: ast.AnnAssign):
+        if isinstance(node.target, ast.Name) and (
+            _is_request_annotation(node.annotation)
+            or (isinstance(node.value, ast.Name) and node.value.id in self.req_stack[-1])
+        ):
+            self.req_stack[-1].add(node.target.id)
+        self.generic_visit(node)
 
     def visit_Call(self, node: ast.Call):
         if isinstance(node.func, ast.Attribute) and node.func.attr in ("json", "body", "form", "stream"):
@@ -62,7 +104,7 @@ class _BodyReadVisitor(ast.NodeVisitor):
                 else target.attr if isinstance(target, ast.Attribute)
                 else None
             )
-            if name in ("request", "req"):
+            if name in self.req_stack[-1]:
                 attr = node.func.attr
                 if attr == "form":
                     if self.rel == AUTH_FORM_FILE:
@@ -95,3 +137,15 @@ def test_no_unbounded_request_body_reads_outside_http_body():
         visitor.visit(tree)
         bad.extend(visitor.bad)
     assert not bad, "Unbounded request body reads outside http_body.py:\n" + "\n".join(bad)
+
+
+def test_nested_closure_inherits_outer_request_alias():
+    src = (
+        "async def outer(r: Request):\n"
+        "    async def inner():\n"
+        "        return await r.json()\n"
+        "    return await inner()\n"
+    )
+    visitor = _BodyReadVisitor("server/filament_kit/example.py")
+    visitor.visit(ast.parse(src, filename="example.py"))
+    assert visitor.bad == ["server/filament_kit/example.py:3: r.json()"]

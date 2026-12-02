@@ -96,16 +96,27 @@ def routes(page) -> list[tuple]:
         await anyio.to_thread.run_sync(lambda: dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True))
         part = dest.with_name("backup.zip.part")
         n = 0
-        fd = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0), 0o600)
+        fd = await anyio.to_thread.run_sync(
+            lambda: os.open(part, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0), 0o600)
+        )
         try:
-            with os.fdopen(fd, "wb") as fh:
+            try:
+                fh = os.fdopen(fd, "wb")
+            except BaseException:
+                with anyio.CancelScope(shield=True):
+                    await anyio.to_thread.run_sync(os.close, fd)
+                raise
+            try:
                 async for chunk in request.stream():
                     n += len(chunk)
                     if n > MAX_UPLOAD:
                         raise Refused(413, "the backup is larger than the page takes; copy it to the Hub and run: "
                                            "sudo spoolwarden restore <file>")
                     await anyio.to_thread.run_sync(fh.write, chunk)
-            os.replace(part, dest)
+            finally:
+                with anyio.CancelScope(shield=True):
+                    await anyio.to_thread.run_sync(fh.close)
+            await anyio.to_thread.run_sync(lambda: os.replace(part, dest))
             r = await page._helper({"op": "restore_pin", "code": body.get("code", "")})
             if r.get("needs_password"):
                 await anyio.to_thread.run_sync(lambda: shutil.rmtree(dest.parent, ignore_errors=True))
@@ -116,7 +127,8 @@ def routes(page) -> list[tuple]:
             # pinned by root: the server's own copy is of no further use, and root does not touch this folder
             await anyio.to_thread.run_sync(lambda: shutil.rmtree(dest.parent, ignore_errors=True))
         except BaseException:
-            await anyio.to_thread.run_sync(lambda: shutil.rmtree(dest.parent, ignore_errors=True))
+            with anyio.CancelScope(shield=True):
+                await anyio.to_thread.run_sync(lambda: shutil.rmtree(dest.parent, ignore_errors=True))
             raise
         page.audit(request, "backup uploaded for a restore")
         return {"ok": True, **summary}

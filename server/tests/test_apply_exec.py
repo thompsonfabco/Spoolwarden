@@ -495,3 +495,15 @@ def test_remote_route_and_off_write_kit_routes_atomically(tmp_path):
     apply_station_sync._remote_off(ex, "spoolwarden")
     assert book.read_text(encoding="utf-8") == ""
     assert not book.with_name(book.name + ".tmp").exists()
+
+
+def test_http_probes_return_false_on_http_exception(monkeypatch):
+    import http.client
+
+    for exc in (http.client.BadStatusLine("bad"), http.client.IncompleteRead(b"part")):
+        def _raise(*args, _exc=exc, **kwargs):
+            raise _exc
+
+        monkeypatch.setattr(apply_executor.urllib.request, "urlopen", _raise)
+        assert apply_executor._http_ok("http://127.0.0.1:8710/api/health") is False
+        assert apply_executor._https_local_ok("https://127.0.0.1:8710/api/health") is False

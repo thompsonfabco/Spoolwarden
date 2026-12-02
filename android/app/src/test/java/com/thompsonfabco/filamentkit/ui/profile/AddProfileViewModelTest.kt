@@ -384,6 +384,23 @@ class AddProfileViewModelTest {
         assertEquals(listOf("PETG"), api.parentCalls)
         assertEquals(ParentList(listOf("Generic PETG", "SUNLU PETG"), true), vm.state.value.parents)
     }
+
+    @Test fun fieldOfMatchesExactLibraryKeysBeforeSubstringFallbacks() {
+        assertEquals(NozzleMax, fieldOf("fields.nozzle_temperature_range_high must be an integer"))
+        assertEquals(NozzleMin, fieldOf("fields.nozzle_temperature_range_low must be an integer"))
+        assertEquals(Density, fieldOf("fields.filament_density must be positive"))
+        assertEquals(MaxVolumetric, fieldOf("fields.filament_max_volumetric_speed must be positive"))
+        assertEquals(Notes, fieldOf("published_ranges._notes must be text"))
+        assertEquals(BedMin, fieldOf("published_ranges.bed_all_plates must be a range"))
+        assertEquals(Parent, fieldOf("'bambu_parent' is unknown"))
+        assertEquals(Vendor, fieldOf("missing required key 'vendor'"))
+        assertEquals(Line, fieldOf("missing required key 'product'"))
+        assertEquals(Material, fieldOf("missing required key 'material'"))
+        // legacy substring fallbacks still work
+        assertEquals(NozzleMin, fieldOf("bad nozzle value"))
+        assertEquals(BedMin, fieldOf("bad bed value"))
+        assertNull(fieldOf("unrelated failure"))
+    }
 }
 
 private class FakeProfileApi : ProfileApi {

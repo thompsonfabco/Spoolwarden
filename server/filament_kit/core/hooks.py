@@ -194,6 +194,12 @@ class DefaultAuthorizationProvider:
     def check_helper_access(
         self, caller: dict[str, Any] | None, op: str, req: dict[str, Any]
     ) -> tuple[bool, str]:
+        """Fail-closed helper access check when no Enterprise authorization provider is active.
+
+        Privileged prefixes/operations (enterprise_*, session_seals_*, cert_*, acme_*, session_unseal,
+        restore_host_files, and with_host_files=True) are unconditionally denied even when
+        caller={"root": True}.
+        """
         if not isinstance(op, str):
             return (False, "invalid_op")
         op = op.strip()
