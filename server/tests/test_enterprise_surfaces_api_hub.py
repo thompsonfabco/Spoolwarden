@@ -14,6 +14,7 @@ from filament_kit import api, config, modules, pairing, helper as setup_helper, 
 from filament_kit.helper import tx as helper_tx
 from filament_kit.enterprise import rbac
 from filament_kit.enterprise.auth import helper_client, registry, signin
+from filament_kit.enterprise.auth.signin import factor_dispatch as signin_fd
 from filament_kit.enterprise.auth.types import (
     AccountRef,
     Assurance,
@@ -188,7 +189,7 @@ def test_no_legacy_helper_ops_or_direct_repo_calls_in_surfaces():
     owned_py = [
         *sorted((SERVER_PKG / "api").glob("*.py")),
         *sorted((SERVER_PKG / "setup_page").glob("*.py")),
-        SERVER_PKG / "setup_console" / "enterprise_tab.py",
+        *sorted((SERVER_PKG / "setup_console" / "enterprise").rglob("*.py")),
         SERVER_PKG / "setup_console" / "alerts_tab.py",
         SERVER_PKG / "setup_console" / "history_tab.py",
         SERVER_PKG / "setup_console" / "jobs.py",
@@ -215,7 +216,7 @@ def test_no_legacy_helper_ops_or_direct_repo_calls_in_surfaces():
                         pytest.fail(f"{path.name} imports enterprise.store.repos directly: {alias.name}")
             if path.parent.name == "api" and isinstance(node, ast.FunctionDef) and node.name == "_call_setup_helper":
                 pytest.fail(f"{path.name} still defines _call_setup_helper")
-            if path.parent.name == "api" or path.name == "enterprise_tab.py":
+            if path.parent.name == "api" or path.parent.name == "enterprise":
                 if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value in retired_ops:
                     pytest.fail(f"{path.name} still references retired helper op {node.value!r}")
                 if isinstance(node, ast.Attribute) and node.attr == "set_user_mfa":
@@ -669,7 +670,7 @@ def test_generic_factor_routes_serve_newly_registered_provider_on_api_and_hub(mo
                 subject=None, role_id=prin.role_id, active=True, must_change_password=False, admin_class=False,
                 credential_types=frozenset({"password", "custom_key"}),
             )
-            monkeypatch.setattr(signin, "_lookup_account", lambda _tx, **kw: (own_acct, False))
+            monkeypatch.setattr(signin_fd, "_lookup_account", lambda _tx, **kw: (own_acct, False))
             avail = client.get("/api/auth/factors/available", params={"role": "second"},
                                headers={"Authorization": "Bearer fks_custom_tok"})
             assert avail.status_code == 200

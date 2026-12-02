@@ -132,7 +132,7 @@ class SetupPage:
             ("/apply", hw(self.apply_start), "POST"),
         ] + setup_console.routes(self)
         try:
-            from ..setup_console import enterprise_tab
+            from ..setup_console import enterprise as enterprise_tab
         except ImportError:
             enterprise_tab = None
         auth_routes = (

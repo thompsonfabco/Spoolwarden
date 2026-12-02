@@ -39,6 +39,7 @@ from filament_kit.core.plugins import (
     SettingFieldSpec,
     SettingGroupSpec,
     activate_plugins,
+    bootstrap_core_providers,
     discover_plugins,
     validate_plugin_dependencies,
 )
@@ -73,6 +74,7 @@ __all__ = [
     "StorageProvider",
     "Timeouts",
     "activate_plugins",
+    "bootstrap_core_providers",
     "core_providers",
     "discover_plugins",
     "get_providers",

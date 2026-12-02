@@ -11,6 +11,7 @@ import pytest
 
 from filament_kit import alerts_api, config, event_sink, events
 from filament_kit.enterprise import policy, secrets_store, siem
+from filament_kit.enterprise.siem import config as siem_config, pump as siem_pump, transport as siem_transport
 from filament_kit.enterprise.store.repos import events as events_repo
 from filament_kit.enterprise.store.repos import secrets as secrets_repo
 from filament_kit.enterprise.store.repos import siem as siem_repo
@@ -105,13 +106,13 @@ def test_siem_webhook_secret_read_via_directory_task(pg_store, monkeypatch):
     """Plan Review 2 change 3: service reads siem_webhook_secret via store.write.task('directory')."""
     config.save({"modules": {"enterprise": True}})
     hlp = pg_store["helper"]
-    monkeypatch.setattr(siem, "_is_root", lambda: False)
+    monkeypatch.setattr(siem_config, "_is_root", lambda: False)
 
     enc = secrets_store.encrypt_secret("siem_webhook_secret", "super-secret-signing-key")
     with hlp.write.helper() as tx:
         secrets_repo.set_config_secret(tx, "siem_webhook_secret", enc, "test")
 
-    got = siem._get_config_secret("siem_webhook_secret")
+    got = siem_config._get_config_secret("siem_webhook_secret")
     assert got == "super-secret-signing-key"
 
     # Verify _send_webhook signs payload with X-Spoolwarden-Signature using the directory-task secret
@@ -132,8 +133,9 @@ def test_siem_webhook_secret_read_via_directory_task(pg_store, monkeypatch):
         captured["sig"] = req.get_header("X-spoolwarden-signature")
         return _DummyResp()
 
+    from filament_kit.enterprise.siem import transport as siem_transport
     monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
-    siem._send_webhook(
+    siem_transport._send_webhook(
         {"id": 1, "kind": "auth.login", "data": {}},
         {"webhook_url": "https://siem.example.test/hook"},
     )
@@ -148,12 +150,12 @@ def test_siem_pump_on_pg_preserves_f073_f078_f079(pg_store, monkeypatch):
     config.save({"modules": {"enterprise": True}})
     svc = pg_store["service"]
 
-    monkeypatch.setattr(siem, "_is_root", lambda: False)
-    monkeypatch.setattr(siem, "_ensure_worker", lambda: None)
-    monkeypatch.setattr(siem, "_retry_at", 0.0)
-    monkeypatch.setattr(siem, "_last_anchor", 0.0)
-    monkeypatch.setattr(siem, "_mem_cursor", None)
-    monkeypatch.setattr(siem, "_cursor_error", "")
+    monkeypatch.setattr(siem_config, "_is_root", lambda: False)
+    monkeypatch.setattr(siem_pump, "_ensure_worker", lambda: None)
+    monkeypatch.setattr(siem_pump, "_retry_at", 0.0)
+    monkeypatch.setattr(siem_pump, "_last_anchor", 0.0)
+    monkeypatch.setattr(siem_pump, "_mem_cursor", None)
+    monkeypatch.setattr(siem_pump, "_cursor_error", "")
     monkeypatch.setattr(
         policy,
         "load_policy",
@@ -175,7 +177,7 @@ def test_siem_pump_on_pg_preserves_f073_f078_f079(pg_store, monkeypatch):
 
         # F-078: missing cursor row -> starts at oldest (1), reports cursor_lost gap (dropped=False)
         sent: list[dict] = []
-        monkeypatch.setattr(siem, "_deliver_event", lambda ev, cfg: sent.append(ev))
+        monkeypatch.setattr(siem_transport, "_deliver_event", lambda ev, cfg: sent.append(ev))
         assert siem._pump() is True
         assert [e["id"] for e in sent[:3]] == [1, 2, 3]
         assert any(e["kind"] == "siem.gap" and e["data"]["reason"] == "cursor_lost" for e in sent)
@@ -186,13 +188,13 @@ def test_siem_pump_on_pg_preserves_f073_f078_f079(pg_store, monkeypatch):
         assert trow is not None and trow.last_id >= 4 and trow.gaps == 0
 
         # F-079: heartbeat anchor emits siem.anchor and persists anchored_at + anchor_event_id
-        siem._maybe_anchor()
+        siem_pump._maybe_anchor()
         with svc.read.task("siem", consistency="fresh") as tx:
             trow2 = siem_repo.get_target(tx, "syslog")
         assert trow2 is not None and trow2.anchored_at is not None and (trow2.anchor_event_id or 0) > 0
 
         # F-073: backlog skips only non-security events, never security events
-        monkeypatch.setattr(siem, "_BACKLOG_MAX", 5)
+        monkeypatch.setattr(siem_pump, "_BACKLOG_MAX", 5)
         down = [True]
         sent2: list[dict] = []
 
@@ -201,7 +203,7 @@ def test_siem_pump_on_pg_preserves_f073_f078_f079(pg_store, monkeypatch):
                 raise OSError("collector down")
             sent2.append(ev)
 
-        monkeypatch.setattr(siem, "_deliver_event", flaky)
+        monkeypatch.setattr(siem_transport, "_deliver_event", flaky)
         events.write("auth.login", {"type": "hub", "id": "boss"}, event_sink.HUB, {"method": "local"})
         assert siem._pump() is False
         for i in range(7):

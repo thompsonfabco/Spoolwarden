@@ -20,7 +20,7 @@ from filament_kit import config, event_sink, setup_page, trusted
 from filament_kit.enterprise import scheduler, sessions
 from filament_kit.enterprise.store.errors import PermissionDenied
 from filament_kit.enterprise.store.types import PublicPolicyRow
-from filament_kit.setup_console import enterprise_tab
+from filament_kit.setup_console import enterprise as enterprise_tab
 
 GRANT = "gr_" + "k" * 43
 GRANT_2 = "gr_" + "m" * 43

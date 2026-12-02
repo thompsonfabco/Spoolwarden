@@ -39,6 +39,7 @@ from filament_kit.core import (
     StorageProvider,
     Timeouts,
     activate_plugins,
+    bootstrap_core_providers,
     core_providers,
     discover_plugins,
     get_providers,
@@ -663,3 +664,207 @@ def test_plugin_dataclasses_are_frozen():
         fields=(SettingFieldSpec(key="k", label_key="k.lbl", kind="bool"),),
     )
     _ = ApplyHookSpec(name="h")
+
+
+def test_enterprise_plugin_discovered_and_registers_all_providers():
+    discovered = discover_plugins(include_entry_points=False)
+    assert "enterprise" in discovered
+    ent_plugin = discovered["enterprise"]
+    assert ent_plugin.trusted is True
+    assert ent_plugin.meta.name == "enterprise"
+
+    fresh_registry = CoreProviderRegistry()
+    activate_plugins(discovered, ["enterprise"], fresh_registry, seal=True)
+    assert fresh_registry.is_sealed is True
+    assert fresh_registry.sealed is True
+
+    for port in ("auth", "authorization", "storage", "audit_sink", "backup_guard", "network_policy"):
+        assert fresh_registry.owner_of(port) == "enterprise"
+
+    assert isinstance(fresh_registry.auth, AuthProvider)
+    assert isinstance(fresh_registry.authorization, AuthorizationProvider)
+    assert isinstance(fresh_registry.storage, StorageProvider)
+    assert isinstance(fresh_registry.audit_sink, AuditSink)
+    assert isinstance(fresh_registry.backup_guard, BackupRestoreGuard)
+    assert isinstance(fresh_registry.network_policy, NetworkPolicyProvider)
+
+
+def test_bootstrap_core_providers_seals_once_and_adapters_safe_when_enterprise_off(monkeypatch):
+    from filament_kit import enterprise
+
+    monkeypatch.setattr(enterprise, "is_enabled", lambda cfg=None: False)
+    core_providers.reset_for_testing()
+    try:
+        assert core_providers.sealed is False
+        assert core_providers.is_sealed is False
+
+        first = bootstrap_core_providers()
+        assert first is core_providers
+        assert core_providers.sealed is True
+        assert core_providers.is_sealed is True
+
+        # Idempotent re-entry does not raise on sealed registry
+        second = bootstrap_core_providers()
+        assert second is core_providers
+
+        assert core_providers.auth.authenticate_request(object()) is None
+        assert core_providers.auth.login_routes() == ()
+        assert core_providers.auth.verify_step_up(object(), "rotate_key") is False
+        assert core_providers.authorization.check_api_access(None, {"auth_policy": "paired"}) == (False, "authentication_required")
+        assert core_providers.authorization.check_helper_access({"root": True}, "status", {})[0] is True
+        assert core_providers.storage.is_ready() is True
+        assert core_providers.storage.open_event_store() is None
+        assert core_providers.storage.health_check()["ok"] is True
+        assert core_providers.audit_sink.emit("auth.denied", "anon", {}) is None
+        assert core_providers.backup_guard.pre_restore({}) is None
+        assert core_providers.backup_guard.post_restore({}) is None
+        assert core_providers.network_policy.egress_rules() == ()
+        assert core_providers.network_policy.extra_units() == ()
+    finally:
+        core_providers.reset_for_testing()
+
+
+def test_enterprise_enabled_fails_closed_on_unreadable_config(monkeypatch):
+    from filament_kit import config
+    from filament_kit.plugins.enterprise.plugin import _enterprise_enabled
+
+    def _boom():
+        raise OSError("unreadable settings")
+
+    monkeypatch.setattr(config, "load", _boom)
+    assert _enterprise_enabled() is True
+
+
+def test_enterprise_authorization_provider_enforces_fail_closed_and_rbac(monkeypatch):
+    from filament_kit import enterprise
+    from filament_kit.plugins.enterprise.plugin import EnterpriseAuthorizationProvider
+
+    provider = EnterpriseAuthorizationProvider()
+
+    # Enterprise OFF: delegates fail-closed to DefaultAuthorizationProvider
+    monkeypatch.setattr(enterprise, "is_enabled", lambda cfg=None: False)
+    assert provider.check_api_access(None, {"auth_policy": "paired"}) == (False, "authentication_required")
+    assert provider.check_api_access({"type": "device", "id": "d1", "paired": True}, {"auth_policy": "paired"}) == (
+        True,
+        "local_or_paired",
+    )
+    assert provider.check_api_access({"type": "user", "id": "u1", "role": "administrator"}, {"min_role": "operator"}) == (
+        False,
+        "enterprise_auth_required",
+    )
+
+    # Enterprise ON: rejects missing/spoofed provenance, enforces min_role, step_up, and local policy
+    monkeypatch.setattr(enterprise, "is_enabled", lambda cfg=None: True)
+    monkeypatch.setattr(enterprise.rbac, "is_admin_role", lambda role_id: role_id == "administrator")
+
+    assert provider.check_api_access({"id": "spoof"}, {"auth_policy": "paired"}) == (
+        False,
+        "authentication_required",
+    )
+    assert provider.check_api_access(
+        {"type": "user", "id": "u1", "role": "viewer"},
+        {"auth_policy": "paired", "min_role": "operator"},
+    ) == (False, "insufficient_role")
+    assert provider.check_api_access(
+        {"type": "user", "id": "u1", "role": "operator"},
+        {"auth_policy": "paired", "min_role": "operator"},
+    ) == (True, "enterprise_caller")
+    assert provider.check_api_access(
+        {"type": "user", "id": "u1", "role": "operator"},
+        {"auth_policy": "paired", "step_up": True},
+    ) == (False, "step_up_required")
+    assert provider.check_api_access(
+        {"type": "user", "id": "u1", "role": "operator", "step_up_verified": True},
+        {"auth_policy": "paired", "step_up": True},
+    ) == (True, "enterprise_caller")
+    assert provider.check_api_access(
+        {"type": "user", "id": "u1", "role": "operator"},
+        {"auth_policy": "local"},
+    ) == (False, "local_required")
+    assert provider.check_api_access(
+        {"type": "user", "id": "u1", "role": "operator", "local": True},
+        {"auth_policy": "local"},
+    ) == (True, "enterprise_caller")
+
+    from filament_kit.core.plugins import AccessRule
+
+    ok, reason = provider.check_api_access(None, {"auth_policy": "public", "min_role": "administrator"})
+    assert ok is False
+    assert reason == "enterprise_auth_required"
+
+    ok, reason = provider.check_api_access(
+        {"type": "device", "id": "d1", "paired": False},
+        {"auth_policy": "paired"},
+    )
+    assert ok is False
+    assert reason == "authentication_required"
+
+    assert provider.check_api_access(
+        {"type": "device", "id": "d1", "paired": True, "setup_code": True},
+        AccessRule(allow_setup_code=False),
+    ) == (False, "setup_code_disabled")
+
+
+def test_enterprise_storage_provider_health_and_readiness(monkeypatch):
+    from filament_kit import enterprise
+    from filament_kit.enterprise import store as enterprise_store
+    from filament_kit.enterprise.store.errors import StoreUnavailable
+    from filament_kit.plugins.enterprise.plugin import EnterpriseStorageProvider
+
+    provider = EnterpriseStorageProvider()
+
+    # Enterprise OFF: reports sqlite and ready without touching PostgreSQL
+    monkeypatch.setattr(enterprise, "is_enabled", lambda cfg=None: False)
+    assert provider.health_check() == {"backend": "sqlite", "ok": True}
+    assert provider.is_ready() is True
+
+    # Enterprise ON: fails closed when PostgreSQL is unavailable
+    monkeypatch.setattr(enterprise, "is_enabled", lambda cfg=None: True)
+    from filament_kit.enterprise.store.health import probes
+
+    monkeypatch.setattr(probes, "_restore_pending_file_step", lambda: None)
+
+    def _pg_down(process="service"):
+        raise StoreUnavailable("connection refused")
+
+    monkeypatch.setattr(enterprise_store, "get", _pg_down)
+    health = provider.health_check()
+    assert health["backend"] == "postgresql"
+    assert health["ok"] is False
+    assert "connection refused" in health["error"]
+    assert provider.is_ready() is False
+
+    # Enterprise ON: fails closed when service store reports connected: False
+    class _DisconnectedStore:
+        def health(self):
+            return {"connected": False, "error": "pg_not_ready"}
+
+    monkeypatch.setattr(enterprise_store, "get", lambda process="service": _DisconnectedStore())
+    health = provider.health_check()
+    assert health == {"backend": "postgresql", "ok": False, "error": "pg_not_ready"}
+    assert provider.is_ready() is False
+
+    # Enterprise ON: succeeds when service store is healthy without calling restore_pending_row / sw_owner
+    from filament_kit.enterprise.store import restore as store_restore
+
+    def _forbidden_restore_pending_row():
+        raise AssertionError("restore_pending_row (sw_owner) must not be called")
+
+    monkeypatch.setattr(store_restore, "restore_pending_row", _forbidden_restore_pending_row)
+
+    seen_processes = []
+
+    class _HealthyStore:
+        def health(self):
+            return {"connected": True}
+
+    def _pg_up(process="service"):
+        seen_processes.append(process)
+        assert process == "service"
+        return _HealthyStore()
+
+    monkeypatch.setattr(enterprise_store, "get", _pg_up)
+    health = provider.health_check()
+    assert health == {"backend": "postgresql", "ok": True}
+    assert provider.is_ready() is True
+    assert seen_processes == ["service", "service"]

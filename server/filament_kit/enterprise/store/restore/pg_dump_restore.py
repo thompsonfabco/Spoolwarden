@@ -1,0 +1,661 @@
+"""Manifest-driven pg_dump, TOC verification, and safe COPY-stream restore loading."""
+from __future__ import annotations
+
+import logging
+import os
+import secrets
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+from typing import Any, Iterator
+
+from .... import config, safe_fs
+from .. import migrate, render
+from ..errors import StoreError
+from ..types import BackupSpec, ChainHeadRecord, DumpManifest
+from .models import (
+    _MONTH_PART_RE,
+    _SCRIPT_COPY_RE,
+    _SCRIPT_GUARD_RE,
+    _SCRIPT_SEARCH_PATH,
+    _SCRIPT_SET_RE,
+    _SCRIPT_SETTINGS,
+    _SEEDED_TABLES,
+    _SUBPROCESS_TIMEOUT_S,
+    _TOC_ENTRY_RE,
+    _atomic_write_bytes,
+    _build_conninfo_for_role,
+    _connect,
+    _default_role_name,
+    _libpq_env,
+    _params_from_conn,
+    _params_from_conninfo,
+    _pg_tool_major,
+    _psycopg,
+    _sha256_file,
+    _to_bytes,
+    _unlink_path,
+    find_pg_binary,
+    manifest_sidecar_path,
+    read_dump_manifest,
+    write_dump_manifest,
+)
+
+log = logging.getLogger(__name__)
+
+
+def _secret_table_cols(cur: Any, sch: str, tbl: str) -> list[str]:
+    cur.execute(
+        "SELECT a.attname "
+        "FROM pg_catalog.pg_attribute a "
+        "JOIN pg_catalog.pg_class c ON c.oid = a.attrelid "
+        "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+        "WHERE n.nspname = %s AND c.relname = %s "
+        "  AND a.attnum > 0 AND NOT a.attisdropped AND a.attgenerated = '' "
+        "ORDER BY a.attnum",
+        (sch, tbl),
+    )
+    return [str(r[0]) for r in cur.fetchall()]
+
+
+def _take_pre_restore_dump(live_conninfo: str, out_path: Path, *, from_config: bool) -> None:
+    """Step 1's pre-restore dump (11.1 format), taken as the backup role like every other dump.
+
+    Never as the owner: sw_owner allows two connections (bootstrap.sql), and the snapshot connection plus
+    pg_dump would be two more beside the restore's own. ``from_config`` takes the backup role's connection
+    from database.xml; otherwise the live server's parameters are kept with the backup role's name and without
+    the given password (it belongs to the given role).
+    """
+    if from_config:
+        conninfo_str, _params, _role = _build_conninfo_for_role("backup")
+    else:
+        psycopg, _sql, _ts = _psycopg()
+        params = _params_from_conninfo(live_conninfo)
+        params.pop("password", None)
+        params["user"] = _default_role_name("backup")
+        params["application_name"] = "spoolwarden-backup"
+        conninfo_str = psycopg.conninfo.make_conninfo(**params)
+    conn = _connect(conninfo_str, autocommit=False)
+    try:
+        dump_to_file(out_path, conn=conn)
+    finally:
+        conn.close()
+
+
+def _query_dump_metadata(
+    cur: Any, spec: BackupSpec
+) -> tuple[int, int, int, dict[str, int], ChainHeadRecord, dict[str, tuple[str | None, str | None]]]:
+    _psycopg_mod, sql, _ts = _psycopg()
+    cur.execute("SHOW server_version_num")
+    ver_num = int(cur.fetchone()[0])
+    pg_major = ver_num // 10000
+
+    cur.execute("SELECT version, compatible_from FROM ops.schema_state WHERE singleton")
+    row = cur.fetchone()
+    if row is None:
+        raise StoreError("ops.schema_state has no row")
+    schema_version, compatible_from = int(row[0]), int(row[1])
+
+    cur.execute(
+        "SELECT last_id, chain_id, chain_hash, pruned_below, pruned_anchor_hash "
+        "FROM audit.chain_head WHERE singleton"
+    )
+    ch_row = cur.fetchone()
+    if ch_row is None:
+        chain_head = ChainHeadRecord(
+            last_id=0,
+            chain_id=0,
+            chain_hash=bytes(32),
+            pruned_below=0,
+            pruned_anchor_hash=None,
+        )
+    else:
+        chain_head = ChainHeadRecord(
+            last_id=int(ch_row[0]),
+            chain_id=int(ch_row[1]),
+            chain_hash=_to_bytes(ch_row[2]) or bytes(32),
+            pruned_below=int(ch_row[3]),
+            pruned_anchor_hash=_to_bytes(ch_row[4]),
+        )
+
+    excluded = set(spec.exclude_table_data)
+    cur.execute(
+        "SELECT n.nspname, c.relname "
+        "FROM pg_catalog.pg_class c "
+        "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+        "WHERE n.nspname = ANY (%s) AND c.relkind IN ('r', 'p') AND NOT c.relispartition "
+        "ORDER BY n.nspname, c.relname",
+        (list(spec.schemas),),
+    )
+    row_counts: dict[str, int] = {}
+    for sch, tbl in cur.fetchall():
+        fq = f"{sch}.{tbl}"
+        if fq in excluded:
+            continue
+        cur.execute(
+            sql.SQL("SELECT count(*) FROM {}.{}").format(sql.Identifier(sch), sql.Identifier(tbl))
+        )
+        row_counts[fq] = int(cur.fetchone()[0])
+
+    cur.execute(
+        "SELECT n.nspname, c.relname, a.attname "
+        "FROM pg_catalog.pg_partitioned_table pt "
+        "JOIN pg_catalog.pg_class c ON c.oid = pt.partrelid "
+        "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+        "JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid AND a.attnum = pt.partattrs[0] "
+        "WHERE n.nspname = ANY (%s) "
+        "ORDER BY n.nspname, c.relname",
+        (list(spec.schemas),),
+    )
+    partition_ranges: dict[str, tuple[str | None, str | None]] = {}
+    for sch, tbl, col in cur.fetchall():
+        fq = f"{sch}.{tbl}"
+        if fq in excluded:
+            continue
+        cur.execute(
+            sql.SQL("SELECT min({col})::text, max({col})::text FROM {sch}.{tbl}").format(
+                col=sql.Identifier(col),
+                sch=sql.Identifier(sch),
+                tbl=sql.Identifier(tbl),
+            )
+        )
+        lo, hi = cur.fetchone()
+        partition_ranges[fq] = (str(lo) if lo is not None else None, str(hi) if hi is not None else None)
+
+    return pg_major, schema_version, compatible_from, row_counts, chain_head, partition_ranges
+
+
+def _verify_dump_toc(pg_restore_bin: Path, dump_path: Path) -> list[str]:
+    """Run ``pg_restore --list`` to verify the custom-format archive TOC and return TOC lines."""
+    try:
+        res = subprocess.run(
+            [str(pg_restore_bin), "--list", str(dump_path)],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise StoreError(f"pg_restore --list failed: {exc}") from exc
+    if res.returncode != 0:
+        raise StoreError(f"dump archive failed pg_restore --list verification: {(res.stderr or '').strip()}")
+    return (res.stdout or "").splitlines()
+
+
+def _toc_data_tables(toc_lines: list[str]) -> set[tuple[str, str]]:
+    """Parse ``TABLE DATA <schema> <relname> ...`` entries from ``pg_restore --list`` output."""
+    out: set[tuple[str, str]] = set()
+    for line in toc_lines:
+        s = line.strip()
+        if not s or s.startswith(";"):
+            continue
+        marker = "TABLE DATA "
+        idx = s.find(marker)
+        if idx < 0:
+            continue
+        parts = s[idx + len(marker):].split()
+        if len(parts) >= 2:
+            out.add((parts[0], parts[1]))
+    return out
+
+
+def restore_data_tables() -> frozenset[str]:
+    """``schema.table`` of every table whose data a restore loads: the manifest's ``backup="data"`` tables."""
+    spec = render.backup_spec()
+    excluded = set(spec.exclude_table_data)
+    schemas = set(spec.schemas)
+    return frozenset(
+        f"{sch}.{tbl}"
+        for (sch, tbl) in render._load_manifest().tables
+        if sch in schemas and f"{sch}.{tbl}" not in excluded
+    )
+
+
+def _schema_only_tables() -> tuple[tuple[str, str], ...]:
+    """The backed-up schemas' tables a dump never carries data for, minus those the migrations seed."""
+    spec = render.backup_spec()
+    seeded = set(_SEEDED_TABLES)
+    out: list[tuple[str, str]] = []
+    for fq in spec.exclude_table_data:
+        sch, tbl = fq.split(".", 1)
+        if (sch, tbl) not in seeded:
+            out.append((sch, tbl))
+    return tuple(sorted(out))
+
+
+def _load_table_allowed(sch: str, rel: str, allowed: frozenset[str]) -> bool:
+    if f"{sch}.{rel}" in allowed:
+        return True
+    m = _MONTH_PART_RE.match(rel)
+    return bool(m) and f"{sch}.{m.group(1)}" in allowed
+
+
+def _select_restore_toc(toc_lines: list[str], list_path: Path) -> set[tuple[str, str]]:
+    """Write the ``pg_restore --use-list`` file of the entries a restore loads and return their tables.
+
+    Only TABLE DATA of the manifest's ``backup="data"`` tables (and their monthly partitions) is loaded. SEQUENCE
+    SET entries are left out (step 4 sets the sequences from the loaded rows), and so is the data of the catalogs
+    the migrations seed (an older dump carries some). Any other entry, or TABLE DATA of any other table, refuses
+    the dump.
+    """
+    allowed = restore_data_tables()
+    seeded = set(_SEEDED_TABLES)
+    keep: list[str] = []
+    tables: set[tuple[str, str]] = set()
+    for line in toc_lines:
+        s = line.strip()
+        if not s or s.startswith(";"):
+            continue
+        m = _TOC_ENTRY_RE.match(s)
+        if m is None:
+            raise StoreError(f"the dump's table of contents has an entry a restore cannot read: {s[:200]!r}")
+        rest = m.group(4)
+        if rest.startswith("SEQUENCE SET "):
+            continue
+        if not rest.startswith("TABLE DATA "):
+            raise StoreError(f"the dump holds an entry a restore never loads: {s[:200]!r}")
+        parts = rest[len("TABLE DATA "):].split(" ")
+        if len(parts) == 3 and (parts[0], parts[1]) in seeded and not _load_table_allowed(parts[0], parts[1], allowed):
+            continue        # a catalog the migrations seed (task grants, credential types...): never from a dump
+        if len(parts) != 3 or not _load_table_allowed(parts[0], parts[1], allowed):
+            raise StoreError(f"the dump holds data for a table a restore never loads: {s[:200]!r}")
+        if (parts[0], parts[1]) in tables:
+            raise StoreError(f"the dump holds two data entries for {parts[0]}.{parts[1]}")
+        tables.add((parts[0], parts[1]))
+        keep.append(s)
+    _atomic_write_bytes(list_path, ("\n".join(keep) + "\n").encode("utf-8"), 0o600)
+    return tables
+
+
+def _unquote_ident(name: str) -> str:
+    return name[1:-1] if name.startswith('"') and name.endswith('"') else name
+
+
+def _restore_script_events(
+    pg_restore_bin: Path,
+    dump_path: Path,
+    list_path: Path,
+    tables: set[tuple[str, str]],
+) -> Iterator[tuple[str, Any, Any]]:
+    """Walk the text pg_restore makes of the listed entries (``pg_restore -f -``; nothing reaches a server) and yield
+    ``("copy", (schema, table), columns)``, ``("row", line_bytes, None)`` and ``("end", (schema, table), None)``.
+
+    Security invariant: only data rows are ever sent to a server, under a COPY the restore writes itself;
+    an entry's COPY statement is free text from the archive, so any statement outside pg_restore's own
+    settings/comments or any data row with the wrong column count is refused before execution.
+    """
+    err_fh = tempfile.TemporaryFile()
+    try:
+        proc = subprocess.Popen(
+            [str(pg_restore_bin), "--data-only", "--no-owner", "--no-privileges",
+             f"--use-list={list_path}", "-f", "-", str(dump_path)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=err_fh,
+        )
+    except OSError as exc:
+        err_fh.close()
+        raise StoreError(f"the dump's load script could not be read: {exc}") from exc
+    seen: set[tuple[str, str]] = set()
+    current: tuple[str, str] | None = None
+    tabs = 0
+    try:
+        assert proc.stdout is not None
+        for raw in proc.stdout:
+            # a line ends in "\n" or "\r\n" (pg_restore on Windows writes the latter); any other carriage return is
+            # inside the line, and COPY text never holds one there (it writes the two characters backslash, r)
+            body = raw[:-1] if raw.endswith(b"\n") else raw
+            if body.endswith(b"\r") and raw.endswith(b"\n"):
+                body = body[:-1]
+            if current is not None:
+                if body == b"\\.":
+                    yield "end", current, None
+                    current = None
+                    continue
+                if b"\r" in body:
+                    raise StoreError(
+                        f"the dump's load script holds a carriage return inside a row of {current[0]}.{current[1]}"
+                    )
+                if body.count(b"\t") != tabs:
+                    raise StoreError(
+                        f"the dump's load script holds a line in the data of {current[0]}.{current[1]} that is not a "
+                        f"row of its columns: {body[:200]!r}"
+                    )
+                yield "row", body + b"\n", None
+                continue
+            try:
+                line = body.decode("utf-8").rstrip("\r")
+            except UnicodeDecodeError as exc:
+                raise StoreError("the dump's load script is not UTF-8 text outside its data") from exc
+            if not line or line.startswith("--") or line == _SCRIPT_SEARCH_PATH or _SCRIPT_GUARD_RE.fullmatch(line):
+                continue
+            m = _SCRIPT_SET_RE.fullmatch(line)
+            if m is not None and m.group(1) in _SCRIPT_SETTINGS:
+                if m.group(1) == "client_encoding" and m.group(2) != "'UTF8'":
+                    raise StoreError(f"the dump's load script sets an encoding a restore refuses: {line[:200]!r}")
+                continue
+            m = _SCRIPT_COPY_RE.fullmatch(line)
+            if m is not None and (m.group(1), m.group(2)) in tables and (m.group(1), m.group(2)) not in seen:
+                current = (m.group(1), m.group(2))
+                seen.add(current)
+                cols = [_unquote_ident(c) for c in m.group(3).split(", ")]
+                tabs = len(cols) - 1
+                yield "copy", current, cols
+                continue
+            raise StoreError(f"the dump's load script holds a statement a restore never runs: {line[:200]!r}")
+        try:
+            rc = proc.wait(timeout=_SUBPROCESS_TIMEOUT_S)
+        except subprocess.TimeoutExpired as exc:
+            raise StoreError("the dump's load script did not finish") from exc
+        if rc != 0:
+            err_fh.seek(0)
+            raise StoreError(
+                "the dump's load script could not be read: "
+                + err_fh.read(2000).decode("utf-8", "replace").strip()
+            )
+        if current is not None or seen != tables:
+            raise StoreError("the dump's load script does not match its table of contents")
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            try:
+                proc.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                pass
+        if proc.stdout is not None:
+            proc.stdout.close()
+        err_fh.close()
+
+
+def _check_restore_script(pg_restore_bin: Path, dump_path: Path, list_path: Path, tables: set[tuple[str, str]]) -> None:
+    """Refuse the dump before anything changes unless its load is exactly one COPY per listed table, with data rows
+    of that COPY's columns, and pg_restore's own settings (``_restore_script_events``)."""
+    for _event in _restore_script_events(pg_restore_bin, dump_path, list_path, tables):
+        pass
+
+
+def _load_restore_data(
+    conn: Any,
+    pg_restore_bin: Path,
+    dump_path: Path,
+    list_path: Path,
+    tables: set[tuple[str, str]],
+) -> None:
+    """Step 3: stream the listed entries' data rows into the target, each under a COPY written here from the
+    table's own columns in the rebuilt schema. No statement from the archive reaches the server."""
+    _psycopg_mod, sql, _ts = _psycopg()
+    events_it = _restore_script_events(pg_restore_bin, dump_path, list_path, tables)
+    copy_cm: Any = None
+    copy: Any = None
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SET LOCAL row_security = off")
+            cur.execute("SET LOCAL statement_timeout = 0")
+            for kind, a, b in events_it:
+                if kind == "copy":
+                    sch, tbl = a
+                    if b != _secret_table_cols(cur, sch, tbl):
+                        raise StoreError(f"the dump's columns of {sch}.{tbl} are not the table's: {', '.join(b)}")
+                    copy_cm = cur.copy(
+                        sql.SQL("COPY {}.{} ({}) FROM STDIN").format(
+                            sql.Identifier(sch),
+                            sql.Identifier(tbl),
+                            sql.SQL(", ").join(sql.Identifier(c) for c in b),
+                        )
+                    )
+                    copy = copy_cm.__enter__()
+                elif kind == "row":
+                    copy.write(a)
+                else:
+                    cm, copy_cm, copy = copy_cm, None, None
+                    cm.__exit__(None, None, None)
+            cur.execute("SET LOCAL row_security = on")      # the rest of the transaction meets RLS as before
+    except BaseException as exc:
+        if copy_cm is not None:
+            try:
+                copy_cm.__exit__(type(exc), exc, exc.__traceback__)
+            except Exception:  # noqa: BLE001
+                pass
+        raise
+    finally:
+        events_it.close()
+
+
+def _prepare_restore_load(pg_restore_bin: Path, dump_path: Path, work_dir: Path) -> tuple[Path, set[tuple[str, str]]]:
+    """Check the dump's table of contents and load script; return the ``--use-list`` file and its tables."""
+    toc_lines = _verify_dump_toc(pg_restore_bin, dump_path)
+    list_path = work_dir / "restore.list"
+    tables = _select_restore_toc(toc_lines, list_path)
+    _check_restore_script(pg_restore_bin, dump_path, list_path, tables)
+    return list_path, tables
+
+
+def dump_to_file(out_path: Path, *, conn: Any | None = None) -> DumpManifest:
+    """Write a manifest-driven, snapshot-consistent data-only PostgreSQL custom dump.
+
+    Opens a ``REPEATABLE READ, READ ONLY`` transaction, calls ``pg_export_snapshot()``,
+    collects row counts, schema state, chain head, and partition ranges from the exact
+    same snapshot, invokes ``pg_dump --snapshot=<id> --data-only --format=custom
+    --compress=6 --enable-row-security``, verifies the TOC with ``pg_restore --list``,
+    and writes a sibling ``.manifest.xml`` sidecar beside ``out_path``.
+    """
+    psycopg, _sql, TransactionStatus = _psycopg()
+    out_path = Path(out_path)
+    if safe_fs.supported():
+        safe_fs.makedirs(out_path.parent)
+    else:
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+    spec = render.backup_spec()
+
+    owned_conn = None
+    prev_autocommit: bool | None = None
+    if conn is None:
+        conninfo_str, params, _role = _build_conninfo_for_role("backup")
+        owned_conn = _connect(conninfo_str, autocommit=False)
+        snap_conn = owned_conn
+    else:
+        params = _params_from_conn(conn)
+        if conn.info.transaction_status == TransactionStatus.IDLE:
+            snap_conn = conn
+            prev_autocommit = conn.autocommit
+            if prev_autocommit:
+                conn.autocommit = False
+        else:
+            # Caller is already inside an open transaction (e.g. migrate holding a table lock).
+            # Open a dedicated read-only connection so REPEATABLE READ + pg_export_snapshot() succeeds.
+            conninfo_str = psycopg.conninfo.make_conninfo(**params)
+            owned_conn = _connect(conninfo_str, autocommit=False)
+            snap_conn = owned_conn
+
+    tmp_path = out_path.with_name(f".{out_path.name}.{secrets.token_hex(6)}.tmp")
+    try:
+        with snap_conn.cursor() as cur:
+            cur.execute("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            cur.execute("SELECT pg_export_snapshot()")
+            snapshot_id = str(cur.fetchone()[0])
+
+            pg_major, schema_version, compatible_from, row_counts, chain_head, partition_ranges = (
+                _query_dump_metadata(cur, spec)
+            )
+
+            pg_dump_bin = find_pg_binary("pg_dump", preferred_major=pg_major)
+            pg_restore_bin = find_pg_binary("pg_restore", preferred_major=pg_major)
+            client_major = _pg_tool_major(pg_dump_bin)
+            if client_major < pg_major:
+                raise StoreError(
+                    f"pg_dump major version {client_major} is older than server major version {pg_major}"
+                )
+
+            cmd = [
+                str(pg_dump_bin),
+                f"--snapshot={snapshot_id}",
+                "--data-only",
+                "--format=custom",
+                "--compress=6",
+                "--enable-row-security",
+            ]
+            for sch in spec.schemas:
+                cmd.append(f"--schema={sch}")
+            for excl in spec.exclude_table_data:
+                cmd.append(f"--exclude-table-data={excl}")
+            cmd.extend(["--dbname", params.get("dbname", "spoolwarden"), "--file", str(tmp_path)])
+
+            res = subprocess.run(
+                cmd,
+                env=_libpq_env(params),
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=_SUBPROCESS_TIMEOUT_S,
+                check=False,
+            )
+            if res.returncode != 0:
+                raise StoreError(f"pg_dump failed (exit {res.returncode}): {(res.stderr or '').strip()}")
+
+        snap_conn.rollback()
+
+        _verify_dump_toc(pg_restore_bin, tmp_path)
+        sha256 = _sha256_file(tmp_path)
+        if os.name != "nt":
+            os.chmod(tmp_path, 0o600)
+        if safe_fs.supported():
+            safe_fs.rename(tmp_path, out_path)
+            safe_fs.fsync_dir(out_path.parent)
+        else:
+            os.replace(tmp_path, out_path)
+
+        manifest = DumpManifest(
+            sha256=sha256,
+            pg_major=pg_major,
+            schema_version=schema_version,
+            compatible_from=compatible_from,
+            row_counts=row_counts,
+            chain_head=chain_head,
+            partition_ranges=partition_ranges,
+        )
+        write_dump_manifest(manifest_sidecar_path(out_path), manifest)
+        return manifest
+    except BaseException:
+        try:
+            snap_conn.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            _unlink_path(tmp_path)
+        except OSError:
+            pass
+        raise
+    finally:
+        if owned_conn is not None:
+            owned_conn.close()
+        elif prev_autocommit is not None:
+            conn.autocommit = prev_autocommit
+
+
+def _infer_dump_version(dump_path: Path, pg_restore_bin: Path) -> tuple[int, DumpManifest | None]:
+    sidecar = manifest_sidecar_path(dump_path)
+    if sidecar.is_file():
+        dm = read_dump_manifest(sidecar)
+        return dm.schema_version, dm
+    # Fallback for a bare dump file without a sidecar: extract ops.schema_state COPY text.
+    try:
+        res = subprocess.run(
+            [str(pg_restore_bin), "--data-only", "--schema=ops", "--table=schema_state", "-f", "-", str(dump_path)],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        if res.returncode == 0:
+            lines = (res.stdout or "").splitlines()
+            for idx, ln in enumerate(lines):
+                if ln.startswith("COPY ops.schema_state"):
+                    if idx + 1 < len(lines) and lines[idx + 1] != "\\.":
+                        cols = lines[idx + 1].split("\t")
+                        if len(cols) >= 2 and cols[1].isdigit():
+                            return int(cols[1]), None
+    except (OSError, subprocess.SubprocessError):
+        pass
+    req_ver, _compat = migrate.schema_requirement()
+    return req_ver, None
+
+
+def _copy_dump_in(src_dump: Path, saved_dump: Path) -> Path:
+    """Copy the dump into the root-only work folder (decrypting a dump sealed with this Hub's backup password) and
+    return the sidecar manifest beside the source, which may not exist."""
+    from .... import backup_crypt
+
+    if backup_crypt.is_encrypted(src_dump):
+        from .... import backup
+
+        password = backup.read_password()
+        if password is None:
+            raise StoreError(f"{src_dump} is encrypted and this Hub has no backup password to open it")
+        try:
+            backup_crypt.decrypt_file(src_dump, saved_dump, password)
+        except Exception as exc:  # noqa: BLE001
+            raise StoreError(f"{src_dump} could not be decrypted with this Hub's backup password: {exc}") from exc
+        return manifest_sidecar_path(src_dump)
+    shutil.copyfile(src_dump, saved_dump)
+    if os.name != "nt":
+        os.chmod(saved_dump, 0o600)
+    return manifest_sidecar_path(src_dump)
+
+
+def dump_sha256(dump_path: Path) -> str:
+    """The sha256 of the dump a restore of `dump_path` loads (a dump sealed with this Hub's backup password is opened
+    first, in a private scratch folder removed again): what a preview shows is pinned by it (`run(expect_sha256=)`)."""
+    from .... import backup_crypt
+
+    src = Path(dump_path)
+    if not backup_crypt.is_encrypted(src):
+        return _sha256_file(src)
+    base = config.paths().backups
+    scratch = Path(tempfile.mkdtemp(prefix=".dump-sha-", dir=str(base) if base.is_dir() else None))
+    try:
+        _copy_dump_in(src, scratch / "dump")
+        return _sha256_file(scratch / "dump")
+    finally:
+        try:
+            if safe_fs.supported():
+                safe_fs.rmtree(scratch)
+            else:
+                shutil.rmtree(scratch, ignore_errors=True)
+        except OSError:
+            pass
+
+
+def seal_dump_at_rest(dump_path: Path) -> Path:
+    """Encrypt a dump kept in the backups folder (pre-migrate, pre-upgrade) with this Hub's backup password, as the
+    nightly backups are (revision 5 §11.3), and remove the plain file. Returns the file now holding the dump: the
+    plain one, with a warning, when no backup password is set. ``run`` opens either."""
+    from .... import backup, backup_crypt
+
+    try:
+        password = backup.read_password()
+    except Exception:  # noqa: BLE001 - an unreadable password file leaves the dump as it was, owner only
+        log.warning("the backup password could not be read", exc_info=True)
+        password = None
+    if password is None:
+        log.warning("no backup password is set: %s stays unencrypted (owner only)", dump_path)
+        return dump_path
+    sealed = dump_path.with_name(dump_path.name + ".enc")
+    # the manifest goes beside the sealed file under its name (`<name>.enc.manifest.xml`), where the drill and run
+    # look, before anything is removed: written (and synced) first, the old name removed last, so a crash at any
+    # point leaves a manifest by each dump file that exists
+    plain_sidecar = manifest_sidecar_path(dump_path)
+    sidecar_bytes = (
+        (safe_fs.read_bytes(plain_sidecar) if safe_fs.supported() else plain_sidecar.read_bytes())
+        if plain_sidecar.is_file()
+        else None
+    )
+    if sidecar_bytes is not None:
+        _atomic_write_bytes(manifest_sidecar_path(sealed), sidecar_bytes, 0o600)
+    backup_crypt.encrypt_file(dump_path, sealed, password)
+    _unlink_path(dump_path)
+    if sidecar_bytes is not None:
+        _unlink_path(plain_sidecar)
+    return sealed

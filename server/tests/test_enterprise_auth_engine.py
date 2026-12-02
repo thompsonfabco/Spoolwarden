@@ -24,6 +24,7 @@ from filament_kit.enterprise.auth import (
     restrictions,
     signin,
 )
+from filament_kit.enterprise.auth.signin import factor_dispatch as signin_fd, flow_begin as signin_fb
 from filament_kit.enterprise.auth.types import (
     AccountRef,
     Assurance,
@@ -225,11 +226,11 @@ class _InMemoryHarness:
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
         harness = self
-        monkeypatch.setattr(signin, "_store", lambda: harness)
-        monkeypatch.setattr(signin, "_store_unavailable_exc", lambda: _FakeStoreUnavailable)
-        monkeypatch.setattr(signin, "_permission_denied_exc", lambda: _FakePermissionDenied)
-        monkeypatch.setattr(signin, "_load_policy", lambda: harness.policy)
-        monkeypatch.setattr(signin, "_effective_permissions", lambda role_id: {"enterprise.users": 2} if role_id == "administrator" else {"spools.inventory": 2})
+        monkeypatch.setattr(signin_fd, "_store", lambda: harness)
+        monkeypatch.setattr(signin_fd, "_store_unavailable_exc", lambda: _FakeStoreUnavailable)
+        monkeypatch.setattr(signin_fd, "_permission_denied_exc", lambda: _FakePermissionDenied)
+        monkeypatch.setattr(signin_fd, "_load_policy", lambda: harness.policy)
+        monkeypatch.setattr(signin_fd, "_effective_permissions", lambda role_id: {"enterprise.users": 2} if role_id == "administrator" else {"spools.inventory": 2})
         # counted, not silenced: a test can see the engine pay the equal-time verify where an account is unknown
         monkeypatch.setattr(password_hash, "dummy_verify", lambda _s="": setattr(harness, "dummy_verifies",
                                                                                    harness.dummy_verifies + 1))
@@ -577,8 +578,8 @@ def _client(kind: str = "browser", surface: str = "hub", ip: str = "192.0.2.50")
 def test_invariant_3_zero_provider_ids_in_core_auth_files():
     """AST guard: zero built-in provider ID string literals anywhere in enterprise/auth/*.py."""
     auth_dir = Path(__file__).resolve().parents[1] / "filament_kit" / "enterprise" / "auth"
-    py_files = sorted(auth_dir.glob("*.py"))
-    assert len(py_files) == 9
+    py_files = sorted(auth_dir.glob("*.py")) + sorted((auth_dir / "signin").glob("*.py"))
+    assert len(py_files) == 14
     hits: list[str] = []
     for path in py_files:
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
@@ -1059,7 +1060,7 @@ def test_begin_identify_picks_the_knowledge_provider_from_the_account(isolated_r
         isolated_registry.register(prov)
 
     picked: list[str] = []
-    monkeypatch.setattr(signin, "begin", lambda pid, proof, client, **kw: picked.append(pid) or signin.SignInOutcome(state="REFUSED"))
+    monkeypatch.setattr(signin_fb, "begin", lambda pid, proof, client, **kw: picked.append(pid) or signin.SignInOutcome(state="REFUSED"))
 
     for name in ("loc", "dir", "nobody"):
         signin.begin_identify({"username": name, "password": "x"}, _client("client", "api"))
@@ -1128,7 +1129,7 @@ def _lookup_account_return_keys(tree: ast.AST) -> set[str]:
 def test_the_harness_meets_an_account_as_production_does(monkeypatch: pytest.MonkeyPatch):
     """The engine reads an account only through `repos.signin.lookup_account`; this harness answers it with exactly
     the fields the production repository returns, and signin.py keeps no test-only path that loads more."""
-    repo_src = Path(signin.__file__).resolve().parents[1] / "store" / "repos" / "signin.py"
+    repo_src = Path(signin.__file__).resolve().parents[2] / "store" / "repos" / "signin.py"
     production = _lookup_account_return_keys(ast.parse(repo_src.read_text(encoding="utf-8")))
     assert production == {"id", "username", "source", "active", "role_id", "admin_class", "credential_types",
                           "second_factor_required"}, production
@@ -1141,8 +1142,13 @@ def test_the_harness_meets_an_account_as_production_does(monkeypatch: pytest.Mon
     got = repo.lookup_account(None, username="CAROL")
     assert set(got) == production and got["id"] == "usr_0000000000000031"
     assert repo.lookup_account(None, user_id="usr_0000000000000031", username="carol") is None   # one key only
-    engine = ast.parse(Path(signin.__file__).read_text(encoding="utf-8"))
-    lookup = next(n for n in ast.walk(engine) if isinstance(n, ast.FunctionDef) and n.name == "_lookup_account_with_creds")
+    signin_dir = Path(signin.__file__).resolve().parent
+    lookup = next(
+        n
+        for p in sorted(signin_dir.rglob("*.py"))
+        for n in ast.walk(ast.parse(p.read_text(encoding="utf-8")))
+        if isinstance(n, ast.FunctionDef) and n.name == "_lookup_account_with_creds"
+    )
     called = {n.func.attr for n in ast.walk(lookup) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)}
     assert "lookup_account" in called and not called & {"get_by_id", "get_by_username"}, called
 

@@ -185,12 +185,12 @@ def _down(*a, **k):
 def test_the_kit_server_starts_with_the_database_down(dirs, monkeypatch):
     """Before: serve_options let StoreUnavailable from get_toggles out, so main() stopped and the base functions with
     it."""
-    from filament_kit.enterprise.auth import signin
+    from filament_kit.enterprise.auth.signin import factor_dispatch as signin_fd
     config.save({"placement": {"box_count": 2}, "modules": {"enterprise": True}})
     monkeypatch.setattr(policy, "get_toggles", _down)
     spooled: list[tuple[bool, str]] = []
-    monkeypatch.setattr(signin, "_spool_store_state", lambda down, reason: spooled.append((down, reason)))
-    monkeypatch.setitem(signin._STORE_STATE, "down", False)
+    monkeypatch.setattr(signin_fd, "_spool_store_state", lambda down, reason: spooled.append((down, reason)))
+    monkeypatch.setitem(signin_fd._STORE_STATE, "down", False)
     etc = config.paths().etc
     opts = kit_main.serve_options(config.load(), etc)
     assert "ssl_cert_reqs" not in opts and opts["port"] == config.load()["port"]
@@ -210,11 +210,11 @@ def test_with_the_database_down_client_certificates_stay_required_where_they_cou
 
 def test_the_kit_server_starts_against_a_real_store_that_cannot_be_reached(dirs, monkeypatch):
     from filament_kit.enterprise import store
-    from filament_kit.enterprise.auth import signin
+    from filament_kit.enterprise.auth.signin import factor_dispatch as signin_fd
     store.reset_for_tests()
     config.save({"placement": {"box_count": 2}, "modules": {"enterprise": True}})
     _database_xml()
-    monkeypatch.setattr(signin, "_spool_store_state", lambda down, reason: None)
+    monkeypatch.setattr(signin_fd, "_spool_store_state", lambda down, reason: None)
     try:
         opts = kit_main.serve_options(config.load(), config.paths().etc)
     finally:

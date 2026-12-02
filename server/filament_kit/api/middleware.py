@@ -918,7 +918,7 @@ async def _handle_device_auth(request: Request, fn, device: str, scope: str, pat
     caller, dev_principal = await run_in_threadpool(
         _device_caller, device, scope, request.headers.get(READER_HEADER, "").strip()[:64]
     )
-    authz_caller = {**caller, "scope": scope} if caller is not None else {"type": "device", "id": device, "scope": scope}
+    authz_caller = {**caller, "scope": scope, "paired": True} if caller is not None else {"type": "device", "id": device, "scope": scope, "paired": True}
     denied_authz = await _check_custom_authz(authz_caller, denied_status=403)
     if denied_authz is not None:
         return denied_authz
@@ -999,7 +999,7 @@ async def _handle_user_auth(request: Request, fn, raw_tok: str, path: str):
         )
     if user is None:
         return _err(401, "unauthorized", "pair this phone with the server first (missing or revoked token)")
-    denied_authz = await _check_custom_authz(user, denied_status=403)
+    denied_authz = await _check_custom_authz({**user, "type": user.get("type") or "user"}, denied_status=403)
     if denied_authz is not None:
         return denied_authz
     if (principal is not None and principal.admin_class) or await run_in_threadpool(
@@ -1108,9 +1108,6 @@ def _authed(fn):
             if raw_tok.startswith("fka_"):
                 return await _handle_service_account_auth(request, fn, raw_tok, path)
             return await _handle_user_auth(request, fn, raw_tok, path)
-        denied_authz = await _check_custom_authz(None, denied_status=401)
-        if denied_authz is not None:
-            return denied_authz
         return _err(401, "unauthorized", "pair this phone with the server first (missing or revoked token)")
 
     return _handle(wrapper)

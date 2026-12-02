@@ -25,6 +25,7 @@ from starlette.routing import Route
 
 from .. import config, labels, profiles_api, setup_page
 from ..bridge import camera, mapping
+from ..core.plugins import bootstrap_core_providers
 from ..setup_console import languages_tab, voice_tab
 from ..spoolman import Spoolman
 from . import (
@@ -70,6 +71,7 @@ def create_app(
     setup: dict | None = None,
 ) -> Starlette:
     """Build the Starlette ASGI application for the Hub HTTP API and setup console."""
+    bootstrap_core_providers()
     ctx = build_context(
         sm,
         claude=claude,

@@ -445,29 +445,30 @@ def test_sw_mint_and_sw_api_grants_and_single_command_policies(pg_role_conn):
 
 
 def test_render_py_has_zero_formatted_sql():
-    render_path = (
+    render_dir = (
         Path(__file__).resolve().parents[1]
         / "filament_kit"
         / "enterprise"
         / "store"
-        / "render.py"
+        / "render"
     )
-    tree = ast.parse(render_path.read_text(encoding="utf-8"), filename=str(render_path))
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "execute":
-            assert node.args, "execute() called with no SQL argument"
-            arg0 = node.args[0]
-            assert not isinstance(arg0, ast.JoinedStr), "f-string SQL passed to execute()"
-            if isinstance(arg0, ast.BinOp) and isinstance(arg0.op, (ast.Mod, ast.Add)):
-                pytest.fail("string formatting/concatenation passed directly to execute()")
-            if (
-                isinstance(arg0, ast.Call)
-                and isinstance(arg0.func, ast.Attribute)
-                and arg0.func.attr == "format"
-                and isinstance(arg0.func.value, ast.Constant)
-                and isinstance(arg0.func.value.value, str)
-            ):
-                pytest.fail("str.format() SQL passed directly to execute()")
+    for render_path in sorted(render_dir.rglob("*.py")):
+        tree = ast.parse(render_path.read_text(encoding="utf-8"), filename=str(render_path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "execute":
+                assert node.args, f"{render_path.name}: execute() called with no SQL argument"
+                arg0 = node.args[0]
+                assert not isinstance(arg0, ast.JoinedStr), f"{render_path.name}: f-string SQL passed to execute()"
+                if isinstance(arg0, ast.BinOp) and isinstance(arg0.op, (ast.Mod, ast.Add)):
+                    pytest.fail(f"{render_path.name}: string formatting/concatenation passed directly to execute()")
+                if (
+                    isinstance(arg0, ast.Call)
+                    and isinstance(arg0.func, ast.Attribute)
+                    and arg0.func.attr == "format"
+                    and isinstance(arg0.func.value, ast.Constant)
+                    and isinstance(arg0.func.value.value, str)
+                ):
+                    pytest.fail(f"{render_path.name}: str.format() SQL passed directly to execute()")
 
 
 def test_0002_ctx_rls_sql_lint_and_grant_before_reset_role():

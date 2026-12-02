@@ -9,7 +9,7 @@ from __future__ import annotations
 import time
 
 from . import (
-    alerts_tab, analytics_tab, backup_tab, corrections_tab, device_tab, enterprise_tab, flash_tab, general_tab, history_tab,
+    alerts_tab, analytics_tab, backup_tab, corrections_tab, device_tab, enterprise as enterprise_tab, flash_tab, general_tab, history_tab,
     intake_tab, jobs, labels_tab, languages_tab, library_tab, logs_tab, modes, overview, presets_tab, printer_live_tab, printers_tab,
     spools_tab, start_tab, station_tab, storage_tab, trust_tab, updates_tab, voice_tab, webapp_tab,
 )

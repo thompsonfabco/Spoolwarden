@@ -23,7 +23,7 @@ from filament_kit.enterprise import oidc_auth, pending_cap, policy, saml_auth, s
 from filament_kit.enterprise.auth import helper_client, signin
 from filament_kit.enterprise.auth.types import ClientContext
 from filament_kit.enterprise.store import get as get_store
-from filament_kit.setup_console import enterprise_tab
+from filament_kit.setup_console import enterprise as enterprise_tab
 from filament_kit.setup_page import SetupPage
 
 BASE = "https://workshop-hub:8710"
@@ -323,7 +323,7 @@ def test_f031_mfa_verify_of_a_client_sign_in_answers_the_consent_page():
 
 
 def test_f031_no_route_issues_a_pkce_code_but_the_consent_post():
-    src = Path(enterprise_tab.__file__).read_text(encoding="utf-8")
+    src = (Path(enterprise_tab.__file__).parent / "routes_auth.py").read_text(encoding="utf-8")
     assert "async def consent_post" in src
     # PKCE code issuance in enterprise_tab happens only inside consent_post
     for marker in ("enterprise_pkce_create_local", "pkce_put_federated", "create_pkce_code"):

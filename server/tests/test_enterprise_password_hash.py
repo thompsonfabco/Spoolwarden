@@ -129,11 +129,11 @@ def test_the_dummy_verifications_cost_the_same_as_a_real_password_hash():
     """The refusal paths spend one dummy verification so a refused try looks like a wrong password. Both dummy hashes
     must use the shipped default cost (ln=17, r=8, p=1), the same as a stored password; no configuration or
     environment lowers it. Tests that make thousands of tries may swap the dummy call in their own fixture only."""
-    from filament_kit.enterprise import users
+    from filament_kit.enterprise.users import passwords as users_passwords
 
     password_hash.dummy_verify("probe")
     assert password_hash._DUMMY_HASH is not None
     assert password_hash._DUMMY_HASH.startswith("$scrypt$ln=17,r=8,p=1$")
     assert password_hash.hash_password("x").split("$")[2] == password_hash._DUMMY_HASH.split("$")[2]
-    assert users._get_dummy_hash().startswith("$scrypt$ln=17,r=8,p=1$")
+    assert users_passwords._get_dummy_hash().startswith("$scrypt$ln=17,r=8,p=1$")
     assert (password_hash.DEFAULT_LN, password_hash.DEFAULT_R, password_hash.DEFAULT_P) == (17, 8, 1)

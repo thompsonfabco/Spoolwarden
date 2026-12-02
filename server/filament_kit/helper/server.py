@@ -10,6 +10,7 @@ import sys
 import time
 
 from filament_kit import config, demo, logging_cfg
+from filament_kit.core.plugins import bootstrap_core_providers
 
 from . import _jobs
 from ._jobs import (
@@ -238,6 +239,7 @@ def _handle(req) -> dict:
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     logging_cfg.configure(config.load())
+    bootstrap_core_providers()
     if len(argv) == 2 and argv[0] == "job-run":
         return job_run(argv[1])
     if argv:

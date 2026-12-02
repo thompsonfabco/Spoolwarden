@@ -1,0 +1,1117 @@
+"""6-step crash-safe in-place Enterprise PostgreSQL restore orchestration."""
+from __future__ import annotations
+
+import hmac
+import logging
+import os
+import secrets
+import shutil
+import stat
+import xml.etree.ElementTree as ET
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+from .... import config, safe_fs
+from .. import migrate, render
+from ..errors import RestorePendingError, StoreError, StoreUnavailable
+from ..types import DumpManifest, RestoreResult
+from .live_state import (
+    _capture_live_state,
+    _file_store_last_id,
+    _read_live_state,
+    _write_disaster_live_state,
+)
+from .models import (
+    _ISO_YM_RE,
+    _MONTH_PART_RE,
+    _SEEDED_TABLES,
+    WORK_KEEP_DAYS,
+    _atomic_write_bytes,
+    _build_conninfo_for_role,
+    _connect,
+    _default_role_name,
+    _marker_present,
+    _params_from_conninfo,
+    _psycopg,
+    _read_marker,
+    _sha256_file,
+    _to_bytes,
+    _unlink_path,
+    _utc_iso,
+    _utc_now,
+    _write_marker,
+    default_marker_path,
+    find_pg_binary,
+    manifest_sidecar_path,
+    read_dump_manifest,
+)
+from .never_wider import (
+    _NO_ADMIN_LEFT_STEP_4,
+    _accounts_after_never_wider,
+    _apply_disaster_invalidation,
+    _apply_never_wider,
+    _canon,
+    _carry_live_sets,
+    _dump_accounts,
+    _refuse_no_admin_left,
+    _revoke_all_restored_sessions,
+    _takes_admin_sign_in_to_zero,
+    _write_fresh_ctx_key,
+)
+from .pg_dump_restore import (
+    _copy_dump_in,
+    _infer_dump_version,
+    _load_restore_data,
+    _prepare_restore_load,
+    _schema_only_tables,
+    _secret_table_cols,
+    _take_pre_restore_dump,
+)
+
+log = logging.getLogger(__name__)
+
+
+def _month_bounds(year: int, month: int) -> tuple[str, str]:
+    start = datetime(year, month, 1, tzinfo=timezone.utc)
+    if month == 12:
+        end = datetime(year + 1, 1, 1, tzinfo=timezone.utc)
+    else:
+        end = datetime(year, month + 1, 1, tzinfo=timezone.utc)
+    return start.strftime("%Y-%m-%dT00:00:00Z"), end.strftime("%Y-%m-%dT00:00:00Z")
+
+
+def _iter_months(lo_text: str | None, hi_text: str | None) -> list[tuple[int, int]]:
+    if not lo_text or not hi_text:
+        return []
+    m_lo = _ISO_YM_RE.match(lo_text.strip())
+    m_hi = _ISO_YM_RE.match(hi_text.strip())
+    if not m_lo or not m_hi:
+        return []
+    y, m = int(m_lo.group(1)), int(m_lo.group(2))
+    ey, em = int(m_hi.group(1)), int(m_hi.group(2))
+    out: list[tuple[int, int]] = []
+    while (y, m) <= (ey, em):
+        out.append((y, m))
+        if m == 12:
+            y, m = y + 1, 1
+        else:
+            m += 1
+    return out
+
+
+def _ensure_restore_partitions(
+    cur: Any,
+    toc_tables: set[tuple[str, str]],
+    dump_manifest: DumpManifest | None,
+) -> None:
+    """Create every monthly range partition needed by the dump's data and ranges."""
+    _psycopg_mod, sql, _ts = _psycopg()
+    cur.execute(
+        "SELECT n.nspname, c.relname "
+        "FROM pg_catalog.pg_partitioned_table pt "
+        "JOIN pg_catalog.pg_class c ON c.oid = pt.partrelid "
+        "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+        "ORDER BY n.nspname, c.relname"
+    )
+    parents = {(str(sch), str(tbl)) for sch, tbl in cur.fetchall()}
+
+    needed: set[tuple[str, str, int, int]] = set()
+    for sch, rel in toc_tables:
+        m = _MONTH_PART_RE.match(rel)
+        if m and (sch, m.group(1)) in parents:
+            needed.add((sch, m.group(1), int(m.group(2)), int(m.group(3))))
+
+    if dump_manifest is not None:
+        for fq, (lo, hi) in dump_manifest.partition_ranges.items():
+            if "." not in fq:
+                continue
+            sch, parent = fq.split(".", 1)
+            if (sch, parent) not in parents:
+                continue
+            for yr, mo in _iter_months(lo, hi):
+                needed.add((sch, parent, yr, mo))
+
+    now = _utc_now()
+    next_mo_y, next_mo = (now.year + 1, 1) if now.month == 12 else (now.year, now.month + 1)
+    for sch, parent in parents:
+        needed.add((sch, parent, now.year, now.month))
+        needed.add((sch, parent, next_mo_y, next_mo))
+
+    for sch, parent, yr, mo in sorted(needed):
+        part_name = f"{parent}_y{yr:04d}m{mo:02d}"
+        lo_iso, hi_iso = _month_bounds(yr, mo)
+        cur.execute(
+            sql.SQL(
+                "CREATE TABLE IF NOT EXISTS {sch}.{part} PARTITION OF {sch}.{parent} "
+                "FOR VALUES FROM ({lo}) TO ({hi})"
+            ).format(
+                sch=sql.Identifier(sch),
+                part=sql.Identifier(part_name),
+                parent=sql.Identifier(parent),
+                lo=sql.Literal(lo_iso),
+                hi=sql.Literal(hi_iso),
+            )
+        )
+
+
+def _ensure_restore_state_table(cur: Any) -> None:
+    cur.execute("CREATE SCHEMA IF NOT EXISTS restore_state")
+    cur.execute("REVOKE ALL ON SCHEMA restore_state FROM PUBLIC")
+    cur.execute(
+        "CREATE TABLE IF NOT EXISTS restore_state.restore_pending ("
+        "singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton), "
+        "restore_id text NOT NULL, "
+        "step text NOT NULL CHECK (step IN ('started', 'schema', 'loaded')), "
+        "dump_sha256 bytea NOT NULL, "
+        "started_at timestamptz NOT NULL DEFAULT now())"
+    )
+
+
+def _delete_migration_seeded_rows(cur: Any, toc_tables: set[tuple[str, str]]) -> None:
+    """Delete migration-seeded rows right before step 3's data-only pg_restore.
+
+    Disables user triggers on ``policy.role_grant`` and ``policy.role`` so built-in
+    rows can be removed and reloaded by COPY without tripping ``role_builtin_immutable``
+    or ``role_admin_class_guard``. Step 4 re-enables them before applying never-wider rules.
+    """
+    _psycopg_mod, sql, _ts = _psycopg()
+    if ("policy", "role_grant") in toc_tables or ("policy", "role") in toc_tables:
+        cur.execute("ALTER TABLE policy.role_grant DISABLE TRIGGER USER")
+        cur.execute("ALTER TABLE policy.role DISABLE TRIGGER USER")
+    for sch, tbl in _SEEDED_TABLES:
+        if (sch, tbl) not in toc_tables:
+            continue
+        cur.execute("SELECT to_regclass(%s)", (f"{sch}.{tbl}",))
+        if cur.fetchone()[0] is None:
+            continue
+        cur.execute(
+            sql.SQL("DELETE FROM {}.{}").format(sql.Identifier(sch), sql.Identifier(tbl))
+        )
+
+
+def _sync_identity_sequences(cur: Any) -> None:
+    """Advance identity sequences past max(col) after data-only pg_restore."""
+    _psycopg_mod, sql, _ts = _psycopg()
+    for sch, tbl, col in (
+        ("policy", "document", "version"),
+        ("audit", "prune_log", "id"),
+        ("identity", "helper_attempt", "id"),
+    ):
+        cur.execute("SELECT to_regclass(%s)", (f"{sch}.{tbl}",))
+        if cur.fetchone()[0] is None:
+            continue
+        cur.execute(
+            sql.SQL(
+                "SELECT pg_catalog.setval("
+                "pg_catalog.pg_get_serial_sequence({fq}, {col}), "
+                "coalesce((SELECT max({cid}) FROM {sch}.{tbl}), 1), "
+                "(SELECT count(*) > 0 FROM {sch}.{tbl}))"
+            ).format(
+                fq=sql.Literal(f"{sch}.{tbl}"),
+                col=sql.Literal(col),
+                cid=sql.Identifier(col),
+                sch=sql.Identifier(sch),
+                tbl=sql.Identifier(tbl),
+            )
+        )
+
+
+def _read_builtin_roles(cur: Any) -> tuple[list[str], list[tuple[Any, ...]], list[str], list[tuple[Any, ...]]]:
+    """The built-in ``policy.role`` rows and their ``policy.role_grant`` rows as the migrations seeded them:
+    ``(role columns, role rows, grant columns, grant rows)``."""
+    _psycopg_mod, sql, _ts = _psycopg()
+    role_cols = _secret_table_cols(cur, "policy", "role")
+    grant_cols = _secret_table_cols(cur, "policy", "role_grant")
+    cur.execute(
+        sql.SQL("SELECT {} FROM policy.role WHERE builtin ORDER BY id").format(
+            sql.SQL(", ").join(sql.Identifier(c) for c in role_cols)
+        )
+    )
+    roles = [tuple(r) for r in cur.fetchall()]
+    cur.execute(
+        sql.SQL(
+            "SELECT {} FROM policy.role_grant WHERE role_id IN (SELECT id FROM policy.role WHERE builtin) "
+            "ORDER BY role_id, scope, name"
+        ).format(sql.SQL(", ").join(sql.Identifier(c) for c in grant_cols))
+    )
+    grants = [tuple(r) for r in cur.fetchall()]
+    return role_cols, roles, grant_cols, grants
+
+
+def _reset_builtin_roles(
+    cur: Any,
+    seed: tuple[list[str], list[tuple[Any, ...]], list[str], list[tuple[Any, ...]]] | None,
+) -> list[str]:
+    """Step 4, before the role triggers are back on: the built-in roles and their grants become the shipped ones
+    (read in step 2), whatever the dump held; a role the dump calls built-in that is not becomes a custom role (so
+    the never-wider rules treat it as one). Returns ``builtin_role_reset:<id>`` for every role that differed."""
+    if seed is None:
+        raise StoreError("the shipped built-in roles were not read before the load")
+    _psycopg_mod, sql, _ts = _psycopg()
+    role_cols, seed_roles, grant_cols, seed_grants = seed
+    id_at = role_cols.index("id")
+    rid_at = grant_cols.index("role_id")
+    seed_ids = {str(r[id_at]) for r in seed_roles}
+    changes: list[str] = []
+
+    cur.execute("SELECT id FROM policy.role WHERE builtin")
+    for (rid,) in cur.fetchall():
+        if str(rid) not in seed_ids:
+            cur.execute("UPDATE policy.role SET builtin = false WHERE id = %s", (str(rid),))
+            changes.append(f"builtin_role_reset:{rid}")
+
+    role_keys = [role_cols.index(c) for c in ("id", "builtin", "device", "admin_class") if c in role_cols]
+    grant_keys = [grant_cols.index(c) for c in ("role_id", "scope", "name", "level")]
+
+    def canon_rows(rows: list[tuple[Any, ...]], keys: list[int]) -> set[tuple[Any, ...]]:
+        return {tuple(_canon(r[i]) for i in keys) for r in rows}
+
+    for role_row in seed_roles:
+        rid = str(role_row[id_at])
+        want_grants = [g for g in seed_grants if str(g[rid_at]) == rid]
+        cur.execute(
+            sql.SQL("SELECT {} FROM policy.role WHERE id = %s").format(
+                sql.SQL(", ").join(sql.Identifier(c) for c in role_cols)
+            ),
+            (rid,),
+        )
+        have_role = cur.fetchone()
+        cur.execute(
+            sql.SQL("SELECT {} FROM policy.role_grant WHERE role_id = %s").format(
+                sql.SQL(", ").join(sql.Identifier(c) for c in grant_cols)
+            ),
+            (rid,),
+        )
+        have_grants = [tuple(r) for r in cur.fetchall()]
+        role_same = have_role is not None and canon_rows([tuple(have_role)], role_keys) == canon_rows(
+            [role_row], role_keys
+        )
+        if role_same and canon_rows(have_grants, grant_keys) == canon_rows(want_grants, grant_keys):
+            continue
+        changes.append(f"builtin_role_reset:{rid}")
+        if have_role is None:
+            cur.execute(
+                sql.SQL("INSERT INTO policy.role ({}) VALUES ({})").format(
+                    sql.SQL(", ").join(sql.Identifier(c) for c in role_cols),
+                    sql.SQL(", ").join(sql.Placeholder() for _ in role_cols),
+                ),
+                list(role_row),
+            )
+        elif not role_same:
+            cur.execute(
+                sql.SQL("UPDATE policy.role SET ({}) = ROW({}) WHERE id = %s").format(
+                    sql.SQL(", ").join(sql.Identifier(c) for c in role_cols),
+                    sql.SQL(", ").join(sql.Placeholder() for _ in role_cols),
+                ),
+                [*role_row, rid],
+            )
+        cur.execute("DELETE FROM policy.role_grant WHERE role_id = %s", (rid,))
+        for g in want_grants:
+            cur.execute(
+                sql.SQL("INSERT INTO policy.role_grant ({}) VALUES ({})").format(
+                    sql.SQL(", ").join(sql.Identifier(c) for c in grant_cols),
+                    sql.SQL(", ").join(sql.Placeholder() for _ in grant_cols),
+                ),
+                list(g),
+            )
+    return changes
+
+
+def _refuse_schema_only_rows(cur: Any) -> None:
+    """Step 4 refuses a load that left rows in a table whose data no dump carries (sessions, seals, codes...)."""
+    _psycopg_mod, sql, _ts = _psycopg()
+    for sch, tbl in _schema_only_tables():
+        cur.execute("SELECT to_regclass(%s)", (f"{sch}.{tbl}",))
+        if cur.fetchone()[0] is None:
+            continue
+        cur.execute(sql.SQL("SELECT EXISTS (SELECT 1 FROM {}.{})").format(sql.Identifier(sch), sql.Identifier(tbl)))
+        if bool(cur.fetchone()[0]):
+            raise StoreError(f"the restored data holds rows in {sch}.{tbl}, which no dump carries; restore refused")
+
+
+def _append_owner_security_event(
+    cur: Any,
+    *,
+    kind: str,
+    severity: str,
+    subject: tuple[str, str, str],
+    actor: tuple[str, str, str],
+    values: dict[str, str],
+) -> int:
+    """Append a hash-chained security event as ``sw_owner`` using ``audit.payload_v2``."""
+    at = _utc_now()
+    # stored no earlier than the event before it (api.event_append's rule): ids and partitions advance together
+    cur.execute(
+        "SELECT last_id, chain_hash, greatest(clock_timestamp(), last_stored_at) "
+        "FROM audit.chain_head WHERE singleton FOR UPDATE"
+    )
+    row = cur.fetchone()
+    if row is None:
+        cur.execute(
+            "INSERT INTO audit.chain_head (singleton, last_id, chain_id, chain_hash) "
+            "VALUES (true, 0, 0, decode(repeat('00', 32), 'hex'))"
+        )
+        prev_last, prev_hash, stored_at = 0, bytes(32), at
+    else:
+        prev_last = int(row[0])
+        prev_hash = _to_bytes(row[1]) or bytes(32)
+        stored_at = row[2] or at
+
+    nid = prev_last + 1
+    names = sorted(values.keys())
+    vals = [str(values[k])[:4000] for k in names]
+    subj_arr = [subject[0], subject[1][:1000], subject[2][:1000]]
+    act_arr = [actor[0], actor[1][:1000], actor[2][:1000]]
+
+    cur.execute(
+        "SELECT sha256(%s || audit.payload_v2(%s, %s, %s, %s, %s, %s, NULL::text[], NULL::bigint, %s, %s))",
+        (prev_hash, nid, at, kind, severity, subj_arr, act_arr, names, vals),
+    )
+    ev_hash = _to_bytes(cur.fetchone()[0]) or bytes(32)
+
+    cur.execute(
+        "UPDATE audit.chain_head SET last_id = %s, chain_id = %s, chain_hash = %s, last_stored_at = %s "
+        "WHERE singleton",
+        (nid, nid, ev_hash, stored_at),
+    )
+    cur.execute(
+        "INSERT INTO audit.event ("
+        "id, stored_at, at, kind, severity, "
+        "subject_type, subject_id, subject_name, "
+        "actor_type, actor_id, actor_name, actor_user_id, "
+        "condition_key, condition_state, undo_of, security, "
+        "value_names, value_values, chain_version, prev_hash, hash"
+        ") VALUES ("
+        "%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, NULL, NULL, NULL, NULL, true, %s, %s, 2, %s, %s"
+        ")",
+        (
+            nid,
+            stored_at,
+            at,
+            kind,
+            severity,
+            subj_arr[0],
+            subj_arr[1],
+            subj_arr[2],
+            act_arr[0],
+            act_arr[1],
+            act_arr[2],
+            names,
+            vals,
+            prev_hash,
+            ev_hash,
+        ),
+    )
+    return nid
+
+
+def _prune_old_work_dirs(parent: Path, *, keep: Path) -> None:
+    cutoff = _utc_now() - timedelta(days=WORK_KEEP_DAYS)
+    use_safe = safe_fs.supported()
+    try:
+        names = safe_fs.listdir(parent) if use_safe else os.listdir(parent)
+    except OSError:
+        return
+    for name in names:
+        if not name.startswith("restore-"):
+            continue
+        entry = parent / name
+        if entry == keep:
+            continue
+        try:
+            st = safe_fs.lstat(entry) if use_safe else os.lstat(entry)
+            if st is None or not stat.S_ISDIR(st.st_mode):
+                continue
+            mtime = datetime.fromtimestamp(st.st_mtime, tz=timezone.utc)
+            if mtime < cutoff:
+                if use_safe:
+                    safe_fs.rmtree(entry)
+                else:
+                    shutil.rmtree(entry, ignore_errors=True)
+        except OSError:
+            continue
+
+
+def _remove_work_dir(work_dir: Path) -> None:
+    """Remove a finished restore's work folder: its dumps and live.xml hold hashes and secrets in the clear."""
+    try:
+        if safe_fs.supported():
+            safe_fs.rmtree(work_dir)
+        else:
+            shutil.rmtree(work_dir, ignore_errors=True)
+    except OSError:
+        log.warning("restore: could not remove the work folder %s", work_dir, exc_info=True)
+
+
+def _restored_chain_values(
+    dump_last_id: int,
+    dump_chain_id: int,
+    dump_chain_hash: bytes,
+    live_ch: dict[str, Any] | None,
+) -> dict[str, str]:
+    """``audit.restored`` values tying the restored chain to the one it replaced."""
+    vals = {
+        "dump_last_id": str(dump_last_id),
+        "dump_chain_id": str(dump_chain_id),
+        "dump_chain_hash": dump_chain_hash.hex(),
+        "live_last_id": "",
+        "live_chain_id": "",
+        "live_chain_hash": "",
+        "erased_from_id": "",
+        "erased_to_id": "",
+    }
+    if live_ch:
+        live_last = int(live_ch.get("last_id") or 0)
+        vals["live_last_id"] = str(live_last)
+        vals["live_chain_id"] = str(int(live_ch.get("chain_id") or 0))
+        vals["live_chain_hash"] = (_to_bytes(live_ch.get("chain_hash")) or bytes(32)).hex()
+        if live_last > dump_last_id:
+            vals["erased_from_id"] = str(dump_last_id + 1)
+            vals["erased_to_id"] = str(live_last)
+    return vals
+
+
+def _restore_pending_row_state(conninfo_str: str) -> bool | None:
+    """True when ``restore_state.restore_pending`` holds a row, False when it does not, None when unreadable."""
+    try:
+        conn = _connect(conninfo_str, autocommit=True)
+    except StoreUnavailable:
+        return None
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT to_regclass('restore_state.restore_pending')")
+            if cur.fetchone()[0] is None:
+                return False
+            cur.execute("SELECT EXISTS (SELECT 1 FROM restore_state.restore_pending)")
+            return bool(cur.fetchone()[0])
+    except Exception:  # noqa: BLE001
+        return None
+    finally:
+        conn.close()
+
+
+def restore_pending_row(conninfo_str: str | None = None) -> bool | None:
+    """Whether the Enterprise database marks an unfinished restore (owner connection from database.xml by default);
+    None when it cannot be read."""
+    if conninfo_str is None:
+        try:
+            conninfo_str, _params, _role = _build_conninfo_for_role("owner")
+        except StoreError:
+            return None
+    return _restore_pending_row_state(conninfo_str)
+
+
+def _has_restore_pending_row(conninfo_str: str) -> bool:
+    return bool(_restore_pending_row_state(conninfo_str))
+
+
+def _record_refused_restore(reason: str, dump_sha256: str) -> None:
+    """A refused dump is a security event: to the root audit spool (the database was not changed)."""
+    try:
+        from .. import audit_spool
+
+        audit_spool.spool_event(
+            kind="audit.restored",
+            severity="high",
+            subject={"type": "database", "id": "restore", "name": "enterprise"},
+            actor={"type": "cli", "id": "restore", "name": "restore"},
+            data={"outcome": "refused", "dump_sha256": dump_sha256, "reason": reason[:4000]},
+            source="root",
+        )
+    except Exception:  # noqa: BLE001
+        log.warning("could not record the refused restore", exc_info=True)
+
+
+def _refuse_unpinned(expect_sha256: str | None, dump_sha256: str) -> None:
+    """A dump that is not the one the --allow-wider preview listed is refused: the consent was for that one."""
+    if expect_sha256 is not None and not hmac.compare_digest(str(expect_sha256), dump_sha256):
+        raise StoreError(
+            "the dump is not the one the --allow-wider preview listed (its sha256 changed since); "
+            "nothing was changed"
+        )
+
+
+def _fire_step_hook(step_num: int, restore_id: str) -> None:
+    from .. import restore as _restore_pkg
+    from . import models
+
+    hook = getattr(_restore_pkg, "_after_step_hook", None)
+    if hook is None:
+        hook = models._after_step_hook
+    if hook is not None:
+        hook(step_num, restore_id)
+
+
+def _call_capture_live_state(live_conninfo: str, live_xml_path: Path) -> str:
+    from .. import restore as _restore_pkg
+    from . import live_state
+
+    pkg_fn = getattr(_restore_pkg, "_capture_live_state", None)
+    if pkg_fn is not None and pkg_fn is not _capture_live_state:
+        return pkg_fn(live_conninfo, live_xml_path)
+    return live_state._capture_live_state(live_conninfo, live_xml_path)
+
+
+def _execute_steps_2_to_5(
+    *,
+    restore_id: str,
+    started_at: str,
+    dump_file: Path,
+    dump_sha256: str,
+    live_xml: Path,
+    marker_path: Path,
+    work_dir: Path,
+    pre_restore_dump: Path | None,
+    allow_wider: bool,
+    target_conninfo: str,
+    owner_role: str,
+    result_mode_override: str | None = None,
+    disaster: bool = False,
+    keep_admin: bool = False,
+    resumed: bool = False,
+) -> RestoreResult:
+    """Steps 2 to 5 of the 6-step crash-safe restore."""
+    _psycopg_mod, sql, _ts = _psycopg()
+    pg_restore_bin = find_pg_binary("pg_restore")
+    list_path, toc_tables = _prepare_restore_load(pg_restore_bin, dump_file, work_dir)
+    dump_ver, dump_manifest = _infer_dump_version(dump_file, pg_restore_bin)
+    keep_admin = keep_admin and not disaster and result_mode_override is None
+    dump_accounts: list[dict[str, Any]] = []
+    if keep_admin:
+        live_before = _read_live_state(live_xml)
+        from . import never_wider as _never_wider
+        if live_before["mode"] == "same_host":
+            dump_accounts = _dump_accounts(pg_restore_bin, dump_file, list_path, toc_tables)
+        left = _never_wider._accounts_after_never_wider(
+            dump_accounts, live_before, allow_wider=allow_wider
+        ) if live_before["mode"] == "same_host" else []
+        if live_before["mode"] == "same_host" and _takes_admin_sign_in_to_zero(live_before, left):
+            _refuse_no_admin_left(marker_path, work_dir, dump_sha256, resumed=resumed)
+
+    # Marker advances to `schema` before step 2 commits so a crash never re-runs step 1 against an emptied DB.
+    _write_marker(
+        marker_path,
+        restore_id=restore_id,
+        step="schema",
+        dump_sha256=dump_sha256,
+        dump_path=dump_file,
+        work_dir=work_dir,
+        pre_restore_dump=pre_restore_dump,
+        allow_wider=allow_wider,
+        started_at=started_at,
+        disaster=disaster,
+    )
+
+    builtin_seed: tuple[list[str], list[tuple[Any, ...]], list[str], list[tuple[Any, ...]]] | None = None
+    row_before: bool | None = None
+    committing = False
+    conn = _connect(target_conninfo, autocommit=False)
+    try:
+        with conn.cursor() as cur:
+            _ensure_restore_state_table(cur)
+            cur.execute("SELECT EXISTS (SELECT 1 FROM restore_state.restore_pending)")
+            row_before = bool(cur.fetchone()[0])
+            cur.execute(
+                "INSERT INTO restore_state.restore_pending (singleton, restore_id, step, dump_sha256, started_at) "
+                "VALUES (true, %s, 'schema', %s, now()) "
+                "ON CONFLICT (singleton) DO UPDATE "
+                "SET restore_id = EXCLUDED.restore_id, step = EXCLUDED.step, "
+                "    dump_sha256 = EXCLUDED.dump_sha256, started_at = EXCLUDED.started_at",
+                (restore_id, bytes.fromhex(dump_sha256)),
+            )
+
+            spec = render.backup_spec()
+            known_drop = list(
+                set(spec.schemas)
+                | {"identity", "auth", "federation", "policy", "audit", "ops", "ctx", "api",
+                   "v_self", "v_manager", "v_auditor", "v_admin"}
+            )
+            cur.execute(
+                "SELECT n.nspname "
+                "FROM pg_catalog.pg_namespace n "
+                "JOIN pg_catalog.pg_roles r ON r.oid = n.nspowner "
+                "WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast', 'restore_state') "
+                "  AND n.nspname NOT LIKE 'pg_temp%%' "
+                "  AND n.nspname NOT LIKE 'pg_toast_temp%%' "
+                "  AND (r.rolname = current_user OR n.nspname = ANY (%s)) "
+                "ORDER BY n.nspname",
+                (known_drop,),
+            )
+            for (nsp,) in cur.fetchall():
+                cur.execute(sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(sql.Identifier(str(nsp))))
+
+            migrate.run_migrations(conn, to_version=dump_ver, render=False, pre_dump=False)
+            _ensure_restore_partitions(cur, toc_tables, dump_manifest)
+            builtin_seed = _read_builtin_roles(cur)
+            _delete_migration_seeded_rows(cur, toc_tables)
+
+        _load_restore_data(conn, pg_restore_bin, dump_file, list_path, toc_tables)
+        with conn.cursor() as cur:
+            cur.execute("UPDATE restore_state.restore_pending SET step = 'loaded' WHERE singleton")
+        committing = True
+        conn.commit()
+    except BaseException as exc:
+        try:
+            conn.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+        refused = isinstance(exc, (StoreError, _psycopg_mod.Error))
+        commit_unknown = committing and not (
+            isinstance(exc, _psycopg_mod.Error) and not isinstance(exc, _psycopg_mod.OperationalError))
+        if row_before is False and not isinstance(exc, _psycopg_mod.OperationalError) and not commit_unknown:
+            try:
+                _unlink_path(marker_path)
+            except OSError:
+                pass
+            _remove_work_dir(work_dir)
+        if refused and not isinstance(exc, _psycopg_mod.OperationalError):
+            reason = (
+                f"the database refused the dump's data; nothing was changed: {exc}"
+                if row_before is False
+                else f"the database refused the dump's data: {exc}"
+            )
+            _record_refused_restore(reason, dump_sha256)
+            if isinstance(exc, _psycopg_mod.Error):
+                raise StoreError(reason) from exc
+        raise
+    finally:
+        conn.close()
+
+    _fire_step_hook(2, restore_id)
+
+    _write_marker(
+        marker_path,
+        restore_id=restore_id,
+        step="loaded",
+        dump_sha256=dump_sha256,
+        dump_path=dump_file,
+        work_dir=work_dir,
+        pre_restore_dump=pre_restore_dump,
+        allow_wider=allow_wider,
+        started_at=started_at,
+        disaster=disaster,
+    )
+    _fire_step_hook(3, restore_id)
+
+    # ---------------- Step 4: migrate to current, never-wider, chain_head, ctx.key, render, RLS gate, audit, clear row
+    live = _read_live_state(live_xml)
+    live_mode = "disaster" if live["mode"] != "same_host" else "same_host"
+    removed_accounts: list[str] = []
+    role_changes: list[str] = []
+    kept_live_keys: list[str] = []
+    policy_carried = False
+
+    conn = _connect(target_conninfo, autocommit=False)
+    try:
+        with conn.cursor() as cur:
+            role_changes.extend(_reset_builtin_roles(cur, builtin_seed))
+
+            cur.execute("ALTER TABLE policy.role ENABLE TRIGGER USER")
+            cur.execute("ALTER TABLE policy.role_grant ENABLE TRIGGER USER")
+            cur.execute("DELETE FROM policy.role_grant WHERE false")
+
+            _refuse_schema_only_rows(cur)
+            migrate.run_migrations(conn, to_version=None, render=False, pre_dump=False)
+            _sync_identity_sequences(cur)
+
+            if live_mode == "same_host":
+                removed_accounts, nw_role_changes, kept_live_keys, policy_carried = _apply_never_wider(
+                    cur, live, allow_wider=allow_wider
+                )
+                role_changes.extend(nw_role_changes)
+                kept_live_keys = kept_live_keys + _carry_live_sets(cur, live)
+                from . import never_wider as _never_wider
+                if keep_admin and _takes_admin_sign_in_to_zero(
+                    live, _never_wider._accounts_after_never_wider(dump_accounts, live, allow_wider=allow_wider)
+                ):
+                    raise StoreError(_NO_ADMIN_LEFT_STEP_4)
+            else:
+                kept_live_keys = _apply_disaster_invalidation(cur)
+            _revoke_all_restored_sessions(cur)
+
+            cur.execute("SELECT last_id, chain_id, chain_hash FROM audit.chain_head WHERE singleton FOR UPDATE")
+            row = cur.fetchone()
+            dump_last_id = int(row[0]) if row is not None else 0
+            dump_chain_id = int(row[1]) if row is not None else 0
+            dump_chain_hash = (_to_bytes(row[2]) or bytes(32)) if row is not None else bytes(32)
+            live_ch = live.get("chain_head") or {}
+            live_last_id = int(live_ch.get("last_id") or 0)
+            file_last_id = max(int(live.get("file_last_id") or 0), _file_store_last_id())
+            high_id = max(dump_last_id, live_last_id, file_last_id)
+            if row is None:
+                cur.execute(
+                    "INSERT INTO audit.chain_head (singleton, last_id, chain_id, chain_hash) "
+                    "VALUES (true, %s, 0, decode(repeat('00', 32), 'hex'))",
+                    (high_id,),
+                )
+            elif high_id > dump_last_id:
+                cur.execute("UPDATE audit.chain_head SET last_id = %s WHERE singleton", (high_id,))
+
+            _write_fresh_ctx_key(cur)
+            render.apply_manifest(conn, additive=False)
+            render.check_rls_gate(conn)
+            render.ensure_partitions(conn)
+
+            cur.execute("SELECT coalesce(max(version), 0) FROM policy.document")
+            active_policy_ver = int(cur.fetchone()[0])
+
+            _append_owner_security_event(
+                cur,
+                kind="audit.restored",
+                severity="high",
+                subject=("database", restore_id, "enterprise"),
+                actor=("cli", "restore", "restore"),
+                values={
+                    "mode": result_mode_override or live_mode,
+                    "restore_id": restore_id,
+                    "dump_sha256": dump_sha256,
+                    "allow_wider": "true" if allow_wider else "false",
+                    "policy_carried": "true" if policy_carried else "false",
+                    "policy_version": str(active_policy_ver),
+                    "removed_accounts": ",".join(removed_accounts),
+                    "role_changes": ",".join(role_changes),
+                    "kept_live_keys": ",".join(kept_live_keys),
+                    **_restored_chain_values(dump_last_id, dump_chain_id, dump_chain_hash, live.get("chain_head")),
+                },
+            )
+
+            cur.execute("DELETE FROM restore_state.restore_pending WHERE singleton")
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+    _fire_step_hook(4, restore_id)
+
+    # ---------------- Step 5: delete marker file, this restore's work files and old restore-* work dirs (> 7 days)
+    try:
+        _unlink_path(marker_path)
+    except OSError as exc:
+        raise StoreError(f"restore succeeded in database but marker could not be removed: {exc}") from exc
+    _remove_work_dir(work_dir)
+    _prune_old_work_dirs(work_dir.parent, keep=work_dir)
+
+    _fire_step_hook(5, restore_id)
+
+    final_mode: Any = result_mode_override if result_mode_override in ("same_host", "disaster", "abandoned") else live_mode
+    return RestoreResult(
+        ok=True,
+        mode=final_mode,
+        restore_id=restore_id,
+        removed_accounts=tuple(removed_accounts),
+        role_changes=tuple(role_changes),
+        kept_live_keys=tuple(kept_live_keys),
+        policy_carried=policy_carried,
+        details=f"restored ({final_mode})",
+    )
+
+
+def run(
+    dump_path: Path | None,
+    *,
+    allow_wider: bool = False,
+    resume: bool = False,
+    abandon: bool = False,
+    disaster: bool = False,
+    target_conninfo: str | None = None,
+    live_conninfo: str | None = None,
+    marker_path: Path | None = None,
+    work_dir: Path | None = None,
+    live_state_xml: Path | None = None,
+    expect_sha256: str | None = None,
+) -> RestoreResult:
+    """Execute the 6-step crash-safe in-place Enterprise PostgreSQL restore (§11.5)."""
+    if resume and abandon:
+        raise StoreError("cannot combine --resume and --abandon")
+    if disaster and (resume or abandon):
+        raise StoreError("--disaster applies to a fresh restore only (an unfinished one keeps its own mode)")
+    if disaster and allow_wider:
+        raise StoreError("--disaster cannot be combined with --allow-wider: disaster mode applies no never-wider rule")
+
+    marker = Path(marker_path) if marker_path is not None else default_marker_path()
+
+    if target_conninfo is None:
+        t_conninfo, _t_params, owner_role = _build_conninfo_for_role("owner")
+    else:
+        t_conninfo = target_conninfo
+        owner_role = _params_from_conninfo(t_conninfo).get("user") or _default_role_name("owner")
+
+    l_conninfo = live_conninfo if live_conninfo is not None else t_conninfo
+    from_config = target_conninfo is None and live_conninfo is None
+
+    # ---------------- --abandon
+    if abandon:
+        if not _marker_present(marker):
+            raise StoreError("no restore-pending marker file found to abandon")
+        state = _read_marker(marker)
+        restore_id = state["restore_id"]
+        step = state["step"]
+        wdir = state["work_dir"]
+        pre_dump = state["pre_restore_dump"]
+        live_xml = wdir / "live.xml"
+
+        row = _restore_pending_row_state(t_conninfo)
+        if row is None:
+            raise StoreUnavailable("the Enterprise database cannot be read, so the restore cannot be abandoned yet")
+        if step in ("started", "schema") and not row:
+            _unlink_path(marker)
+            _remove_work_dir(wdir)
+            return RestoreResult(
+                ok=True,
+                mode="abandoned",
+                restore_id=restore_id,
+                details="abandoned before schema change; database untouched",
+            )
+
+        if pre_dump is not None and pre_dump.is_file() and live_xml.is_file():
+            pre_sha = _sha256_file(pre_dump)
+            return _execute_steps_2_to_5(
+                restore_id=restore_id,
+                started_at=state["started_at"],
+                dump_file=pre_dump,
+                dump_sha256=pre_sha,
+                live_xml=live_xml,
+                marker_path=marker,
+                work_dir=wdir,
+                pre_restore_dump=pre_dump,
+                allow_wider=False,
+                target_conninfo=t_conninfo,
+                owner_role=owner_role,
+                result_mode_override="abandoned",
+                disaster=state["disaster"],
+            )
+
+        # Security invariant: --abandon in disaster mode removes only restore-pending.xml, keeping
+        # restore_state.restore_pending intact so the store stays closed until a clean restore finishes.
+        _unlink_path(marker)
+        _remove_work_dir(wdir)
+        return RestoreResult(
+            ok=True,
+            mode="abandoned",
+            restore_id=restore_id,
+            details="abandoned in disaster mode: marker removed; restore_state.restore_pending kept closed",
+        )
+
+    # ---------------- --resume
+    if resume:
+        if not _marker_present(marker):
+            row = _restore_pending_row_state(t_conninfo)
+            if row is None:
+                raise StoreUnavailable("the Enterprise database cannot be read, so the restore state is unknown")
+            if row:
+                raise RestorePendingError(
+                    "restore marker file is missing while restore_state.restore_pending is present; "
+                    "run a fresh restore with a dump file and --disaster"
+                )
+            return RestoreResult(ok=True, mode="same_host", restore_id="", details="no restore pending")
+
+        state = _read_marker(marker)
+        restore_id = state["restore_id"]
+        step = state["step"]
+        wdir = state["work_dir"]
+        dump_file = state["dump_path"]
+        dump_sha256 = state["dump_sha256"]
+        pre_dump = state["pre_restore_dump"]
+        started_at = state["started_at"]
+        was_disaster = state["disaster"]
+        live_xml = wdir / "live.xml"
+        if state["allow_wider"] and not allow_wider:
+            raise StoreError(
+                f"restore {restore_id} was started with --allow-wider: resume it with --allow-wider, "
+                "which lists again what would come back before asking"
+            )
+
+        row = _restore_pending_row_state(t_conninfo)
+        if row is None:
+            raise StoreUnavailable("the Enterprise database cannot be read, so the restore cannot resume yet")
+
+        if step == "loaded" and not row:
+            conn = _connect(t_conninfo, autocommit=True)
+            try:
+                render.check_rls_gate(conn)
+            except Exception:  # noqa: BLE001
+                pass
+            else:
+                _unlink_path(marker)
+                mode_val = "same_host"
+                if live_xml.is_file():
+                    mode_val = "disaster" if _read_live_state(live_xml)["mode"] != "same_host" else "same_host"
+                _remove_work_dir(wdir)
+                _prune_old_work_dirs(wdir.parent, keep=wdir)
+                return RestoreResult(
+                    ok=True,
+                    mode=mode_val,  # type: ignore[arg-type]
+                    restore_id=restore_id,
+                    details="resumed after step 4: verified RLS gate and removed marker",
+                )
+            finally:
+                conn.close()
+
+        if not dump_file.is_file():
+            raise StoreError(f"cannot resume restore {restore_id}: saved dump {dump_file} is missing")
+        if _sha256_file(dump_file) != dump_sha256:
+            raise StoreError(f"cannot resume restore {restore_id}: saved dump sha256 mismatch")
+        _refuse_unpinned(expect_sha256, dump_sha256)
+
+        if step in ("started", "schema") and not row:
+            if was_disaster:
+                _write_disaster_live_state(live_xml)
+            else:
+                _call_capture_live_state(l_conninfo, live_xml)
+                if l_conninfo == t_conninfo and (pre_dump is None or not pre_dump.is_file()):
+                    pre_dump = wdir / "pre-restore.dump"
+                    _take_pre_restore_dump(l_conninfo, pre_dump, from_config=from_config)
+                    _write_marker(
+                        marker,
+                        restore_id=restore_id,
+                        step="started",
+                        dump_sha256=dump_sha256,
+                        dump_path=dump_file,
+                        work_dir=wdir,
+                        pre_restore_dump=pre_dump,
+                        allow_wider=allow_wider,
+                        started_at=started_at,
+                        disaster=was_disaster,
+                    )
+            _fire_step_hook(1, restore_id)
+        elif not live_xml.is_file():
+            raise StoreError(
+                f"cannot resume restore {restore_id}: its live state ({live_xml}) is missing and the database has "
+                "already been changed; abandon it with --abandon"
+            )
+
+        return _execute_steps_2_to_5(
+            restore_id=restore_id,
+            started_at=started_at,
+            dump_file=dump_file,
+            dump_sha256=dump_sha256,
+            live_xml=live_xml,
+            marker_path=marker,
+            work_dir=wdir,
+            pre_restore_dump=pre_dump,
+            allow_wider=allow_wider,
+            target_conninfo=t_conninfo,
+            owner_role=owner_role,
+            disaster=was_disaster,
+            keep_admin=l_conninfo == t_conninfo,
+            resumed=True,
+        )
+
+    # ---------------- Fresh restore (steps 0 -> 5)
+    if _marker_present(marker):
+        raise RestorePendingError("a restore has not finished: run with --resume or --abandon")
+    if dump_path is None:
+        raise StoreError("dump_path is required")
+    src_dump = Path(dump_path)
+    if not src_dump.is_file():
+        raise StoreError(f"dump file not found: {src_dump}")
+    row = _restore_pending_row_state(t_conninfo)
+    if row is None:
+        raise StoreUnavailable("the Enterprise database cannot be read; nothing was changed")
+    if row and not disaster:
+        raise RestorePendingError(
+            "a restore has not finished (restore_state.restore_pending is present): run with --resume or --abandon; "
+            "without its marker file only a restore with --disaster can follow"
+        )
+
+    restore_id = secrets.token_hex(8)
+    started_at = _utc_iso()
+    wdir = Path(work_dir) if work_dir is not None else (config.paths().backups / f"restore-{restore_id}")
+    if safe_fs.supported():
+        safe_fs.makedirs(wdir)
+        safe_fs.chmod(wdir, 0o700)
+    else:
+        wdir.mkdir(parents=True, exist_ok=True)
+        if os.name != "nt":
+            os.chmod(wdir, 0o700)
+
+    saved_dump = wdir / "target.dump"
+    dump_sha256 = ""
+    try:
+        src_sidecar = _copy_dump_in(src_dump, saved_dump)
+        dump_sha256 = _sha256_file(saved_dump)
+        _refuse_unpinned(expect_sha256, dump_sha256)
+        if src_sidecar.is_file():
+            dm = read_dump_manifest(src_sidecar)
+            if dm.sha256 and dm.sha256 != dump_sha256:
+                raise StoreError("dump file sha256 does not match its manifest")
+            dst_sidecar = manifest_sidecar_path(saved_dump)
+            shutil.copyfile(src_sidecar, dst_sidecar)
+            if os.name != "nt":
+                os.chmod(dst_sidecar, 0o600)
+        _prepare_restore_load(find_pg_binary("pg_restore"), saved_dump, wdir)
+    except BaseException as exc:
+        _remove_work_dir(wdir)
+        if isinstance(exc, StoreError):
+            _record_refused_restore(str(exc), dump_sha256)
+            raise
+        if isinstance(exc, (OSError, ValueError, ET.ParseError)):
+            refused = StoreError(f"the dump or its manifest cannot be read: {exc}")
+            _record_refused_restore(str(refused), dump_sha256)
+            raise refused from exc
+        raise
+
+    _write_marker(
+        marker,
+        restore_id=restore_id,
+        step="started",
+        dump_sha256=dump_sha256,
+        dump_path=saved_dump,
+        work_dir=wdir,
+        pre_restore_dump=None,
+        allow_wider=allow_wider,
+        started_at=started_at,
+        disaster=disaster,
+    )
+    _fire_step_hook(0, restore_id)
+
+    live_xml = wdir / "live.xml"
+    pre_dump: Path | None = None
+    try:
+        if disaster:
+            _write_disaster_live_state(live_xml)
+        elif live_state_xml is not None:
+            if l_conninfo == t_conninfo:
+                raise StoreError("a saved live state is only for a drill onto another database")
+            raw = safe_fs.read_bytes(Path(live_state_xml)) if safe_fs.supported() else Path(live_state_xml).read_bytes()
+            _atomic_write_bytes(live_xml, raw, 0o600)
+        else:
+            _call_capture_live_state(l_conninfo, live_xml)
+            if l_conninfo == t_conninfo:
+                pre_dump = wdir / "pre-restore.dump"
+                _take_pre_restore_dump(l_conninfo, pre_dump, from_config=from_config)
+                _write_marker(
+                    marker,
+                    restore_id=restore_id,
+                    step="started",
+                    dump_sha256=dump_sha256,
+                    dump_path=saved_dump,
+                    work_dir=wdir,
+                    pre_restore_dump=pre_dump,
+                    allow_wider=allow_wider,
+                    started_at=started_at,
+                )
+    except BaseException:
+        _unlink_path(marker)
+        _remove_work_dir(wdir)
+        raise
+    _fire_step_hook(1, restore_id)
+
+    return _execute_steps_2_to_5(
+        restore_id=restore_id,
+        started_at=started_at,
+        dump_file=saved_dump,
+        dump_sha256=dump_sha256,
+        live_xml=live_xml,
+        marker_path=marker,
+        work_dir=wdir,
+        pre_restore_dump=pre_dump,
+        allow_wider=allow_wider,
+        target_conninfo=t_conninfo,
+        owner_role=owner_role,
+        disaster=disaster,
+        keep_admin=l_conninfo == t_conninfo,
+    )

@@ -211,14 +211,14 @@
    "|"
   ]
  },
- "enterprise/siem.py::_cef_escape_header": {
+ "enterprise/siem/formatters.py::_cef_escape_header": {
   "reason": "CEF header escaping",
   "values": [
    "|",
    "\\|"
   ]
  },
- "enterprise/siem.py::_format_payload": {
+ "enterprise/siem/formatters.py::_format_cef": {
   "reason": "CEF header fields",
   "values": [
    "CEF:0|ThompsonFab|Spoolwarden|1.0|",
@@ -226,116 +226,138 @@
    "|5|rt="
   ]
  },
- "enterprise/siem.py::_is_db_row": {
+ "enterprise/siem/formatters.py::_format_leef": {
+  "reason": "LEEF header fields",
+  "values": [
+   "LEEF:2.0|ThompsonFab|Spoolwarden|1.0|",
+   "|"
+  ]
+ },
+ "enterprise/siem/formatters.py::_format_payload": {
+  "reason": "CEF header fields",
+  "values": [
+   "CEF:0|ThompsonFab|Spoolwarden|1.0|",
+   "|",
+   "|5|rt="
+  ]
+ },
+ "enterprise/siem/formatters.py::_is_db_row": {
   "reason": "framing tag of the stored event payload, not a federated id",
   "values": [
    "sw-event-v2|"
   ]
  },
- "enterprise/siem.py::_parse_payload_v2_body": {
+ "enterprise/siem/formatters.py::_leef_escape": {
+  "reason": "LEEF header escaping",
+  "values": [
+   "|",
+   "\\|"
+  ]
+ },
+ "enterprise/siem/formatters.py::_parse_payload_v2_body": {
   "reason": "framing tag of the stored event payload, not a federated id",
   "values": [
    "sw-event-v2|"
   ]
  },
- "enterprise/siem.py::_verify_one_row": {
+ "enterprise/siem/formatters.py::_verify_one_row": {
   "reason": "framing tag of the stored event payload, not a federated id",
   "values": [
    "sw-event-v2|"
   ]
  },
- "enterprise/siem.py::payload_v2": {
+ "enterprise/siem/formatters.py::payload_v2": {
   "reason": "framing tag of the stored event payload, not a federated id",
   "values": [
    "sw-event-v2|"
   ]
  },
- "enterprise/users.py::<module>": {
+ "enterprise/users/roles_binding.py::<module>": {
   "reason": "lockout counter key (known-address ceiling), not a federated id",
   "values": [
    "|ceil:known"
   ]
  },
- "enterprise/users.py::_addr_key": {
+ "enterprise/users/roles_binding.py::_addr_key": {
   "reason": "lockout counter key (the address's net bucket), not a federated id",
   "values": [
    "|net:a:"
   ]
  },
- "enterprise/users.py::_delay_marker_prefix": {
+ "enterprise/users/roles_binding.py::_delay_marker_prefix": {
   "reason": "back-off delay marker prefix (delay:<account>|...), not a federated id",
   "values": [
    "|"
   ]
  },
- "enterprise/users.py::_device_key": {
+ "enterprise/users/roles_binding.py::_device_key": {
   "reason": "lockout counter key (the device's net bucket), not a federated id",
   "values": [
    "|net:d:"
   ]
  },
- "enterprise/users.py::_is_account_key": {
+ "enterprise/users/roles_binding.py::_is_account_key": {
   "reason": "lockout counter key (account|net:...), never an external id",
   "values": [
    "|net:"
   ]
  },
- "enterprise/users.py::_is_overflow_key": {
+ "enterprise/users/roles_binding.py::_is_overflow_key": {
   "reason": "lockout counter key test (net bucket), not a federated id",
   "values": [
    "|net:*",
    "|net:lan*"
   ]
  },
- "enterprise/users.py::_is_pool_key": {
+ "enterprise/users/roles_binding.py::_is_pool_key": {
   "reason": "lockout counter key (account|net:...), never an external id",
   "values": [
    "|net:"
   ]
  },
- "enterprise/users.py::_known_device_key": {
+ "enterprise/users/roles_binding.py::_known_device_key": {
   "reason": "remembered-device marker key (known:<account>|dev:<sha256>), not a federated id",
   "values": [
    "|dev:"
   ]
  },
- "enterprise/users.py::_known_key": {
+ "enterprise/users/roles_binding.py::_known_key": {
   "reason": "lockout counter key (account|net:...), never an external id",
   "values": [
    "|net:"
   ]
  },
- "enterprise/users.py::_lan_overflow_key": {
+ "enterprise/users/roles_binding.py::_lan_overflow_key": {
   "reason": "lockout counter key (the address's net bucket), not a federated id",
   "values": [
    "|net:lan*"
   ]
  },
- "enterprise/users.py::_net": {
+ "enterprise/users/roles_binding.py::_net": {
   "reason": "lockout counter key (account|net:...), never an external id",
   "values": [
    "|net:"
   ]
  },
- "enterprise/users.py::_net_counter_key": {
+ "enterprise/users/roles_binding.py::_net_counter_key": {
   "reason": "lockout counter key (account|net:...), never an external id",
   "values": [
    "|net:"
   ]
  },
- "enterprise/users.py::_net_key": {
+ "enterprise/users/roles_binding.py::_net_key": {
   "reason": "lockout counter key (account|net:...), never an external id",
   "values": [
    "|net:"
   ]
  },
- "enterprise/users.py::_overflow_key": {
+ "enterprise/users/roles_binding.py::_overflow_key": {
   "reason": "lockout counter key (account|net:...), never an external id",
   "values": [
    "|net:*"
   ]
  },
- "enterprise/users.py::_prune_lockouts": {
+ "enterprise/users/roles_binding.py::_prune_lockouts": {
   "reason": "lockout counter key (account|net:...), never an external id",
   "values": [
    "|net:",
@@ -343,25 +365,25 @@
    "|net:d:"
   ]
  },
- "enterprise/users.py::clear_user_fails": {
+ "enterprise/users/roles_binding.py::clear_user_fails": {
   "reason": "lockout counter key (account|net:...), never an external id",
   "values": [
    "|net:"
   ]
  },
- "enterprise/users.py::refund_attempt": {
+ "enterprise/users/roles_binding.py::refund_attempt": {
   "reason": "lockout counter key (account|net:...), never an external id",
   "values": [
    "|net:"
   ]
  },
- "enterprise/users.py::remember_network": {
+ "enterprise/users/roles_binding.py::remember_network": {
   "reason": "lockout counter key (account|net:...), never an external id",
   "values": [
    "|net:"
   ]
  },
- "enterprise/users.py::revoke_device_markers": {
+ "enterprise/users/roles_binding.py::revoke_device_markers": {
   "reason": "prefix of a remembered-network marker key (known:<account>|...), not a federated id",
   "values": [
    "|"

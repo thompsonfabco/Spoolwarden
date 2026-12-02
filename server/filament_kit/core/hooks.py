@@ -264,7 +264,7 @@ _ALL_PORTS: tuple[str, ...] = (
 )
 
 _PROTECTED_REGISTRY_ATTRS: frozenset[str] = frozenset(
-    {*_ALL_PORTS, *(f"_{port}" for port in _ALL_PORTS), "_sealed", "_owners", "is_sealed"}
+    {*_ALL_PORTS, *(f"_{port}" for port in _ALL_PORTS), "_sealed", "_owners", "is_sealed", "sealed"}
 )
 
 
@@ -351,6 +351,11 @@ class CoreProviderRegistry:
     @property
     def is_sealed(self) -> bool:
         """Return True once boot activation has sealed the registry."""
+        return self._sealed
+
+    @property
+    def sealed(self) -> bool:
+        """Alias for ``is_sealed``."""
         return self._sealed
 
     def owner_of(self, port: str) -> str | None:

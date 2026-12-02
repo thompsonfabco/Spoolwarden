@@ -545,8 +545,9 @@ def test_l2_l5_l6_cert_ca_constraint_siem_crlf_and_mfa_recovery_consistency():
     with pytest.raises(certs.CertError, match="not a CA"):
         certs.cert_upload(chain_pem, leaf_key_pem)
 
-    # L5: siem._format_syslog strips \r\n
-    syslog_line = siem._format_syslog(
+    from filament_kit.enterprise.siem import formatters as siem_formatters
+    # L5: siem_formatters._format_syslog strips \r\n
+    syslog_line = siem_formatters._format_syslog(
         {"kind": "auth.login\r\nFAKE", "ts": "2026-01-01T00:00:00Z\r\n", "data": {"msg": "a\r\nb"}},
         "json",
     )
@@ -977,11 +978,12 @@ def test_round9_validate_session_returns_none_for_deleted_user():
 
 
 def test_round9_ssrf_blocks_cgnat_and_ipv4_mapped_ipv6():
+    from filament_kit.enterprise.siem import transport as siem_transport
     for host in ("100.64.0.1", "[::ffff:100.64.0.1]"):
         with pytest.raises(oidc_auth.OidcError):
             oidc_auth._resolve_and_pin_ip(f"https://{host}/", allow_private_ip=False)
         with pytest.raises(siem.SiemError):
-            siem._validate_webhook_url(f"https://{host}/hook", allow_private_ip=False)
+            siem_transport._validate_webhook_url(f"https://{host}/hook", allow_private_ip=False)
         with pytest.raises(acme_client.AcmeError):
             acme_client._validate_acme_url(f"https://{host}/dir", allow_private_ip=False)
 
@@ -1188,7 +1190,7 @@ def test_round11_api_mfa_verify_uses_shared_mfa_challenge_lock(spoolman_url):
 
 
 def test_round12_safe_redirect_uri_rejects_backslash_and_userinfo():
-    from filament_kit.setup_console import enterprise_tab
+    from filament_kit.setup_console import enterprise as enterprise_tab
 
     assert enterprise_tab._safe_redirect_uri("http://evil.com\\@127.0.0.1:8080/cb") is False
     assert enterprise_tab._safe_redirect_uri("http://user@127.0.0.1:8080/cb") is False

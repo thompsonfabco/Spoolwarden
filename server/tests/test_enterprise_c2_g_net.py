@@ -229,7 +229,7 @@ CONNECTING_METHODS = {"create_connection", "sock_connect", "getaddrinfo", "open_
                       "create_tcp_listener", "start_server", "connect_ex"}
 DYNAMIC = {"__import__", "import_module", "find_spec", "find_loader", "load_module", "spec_from_file_location"}
 WRAPPER = "enterprise/egress.py"
-ENTERPRISE = ("enterprise/", "setup_console/enterprise_tab.py")
+ENTERPRISE = ("enterprise/", "setup_console/enterprise/")
 # Inside the Enterprise module, outside the wrapper, only these names of a network module may be used; anything else
 # (a call that connects, resolves, wraps a socket or opens a URL) fails. The seams named here are checked below.
 ENTERPRISE_ALLOWED = {
@@ -249,10 +249,11 @@ ENTERPRISE_PER_FILE = {
     "enterprise/sessions.py": {"socket": {"socket", "AF_UNIX", "SHUT_WR"}},    # the root helper's unix socket
     "enterprise/auth/helper_client.py": {"socket": {"socket", "AF_UNIX", "SHUT_WR"}},  # the root helper's unix socket
     "enterprise/store/drill.py": {"socket": {"socket", "AF_INET"}},            # binds 127.0.0.1:0 to pick a free port
-    "enterprise/siem.py": {"socket": {"create_connection", "gethostname"},     # the test seam (compared, never
-                           "urllib.request": {"urlopen"}},                     # called); the syslog HOSTNAME field
+    "enterprise/siem/formatters.py": {"socket": {"gethostname"}},              # the syslog HOSTNAME field
+    "enterprise/siem/transport.py": {"socket": {"create_connection"},          # the test seam (compared, never
+                                     "urllib.request": {"urlopen"}},           # called)
     "enterprise/acme_client.py": {"urllib.request": {"urlopen"}},              # the _ORIG_URLOPEN test seam
-    "setup_console/enterprise_tab.py": {"urllib.request": {"urlopen"}},        # siem's _ORIG_URLOPEN test seam
+    "setup_console/enterprise/routes_audit_siem.py": {"urllib.request": {"urlopen"}},        # siem's _ORIG_URLOPEN test seam
 }
 # Outside the Enterprise module: what each file reaches (the Hub's own LAN, loopback and release traffic). None of it
 # is Enterprise egress, whose filter refuses exactly what these need (Spoolman on 127.0.0.1, printers on the LAN).
@@ -274,7 +275,7 @@ OUTSIDE = {
     "cli/context.py": "the command line's local HTTP checks",
     "cli/printer_ops.py": "the command line's local printer operations",
     "config.py": "this machine's name",
-    "core/plugins.py": "the plugin loader (importlib)",
+    "core/plugins.py": "plugin discovery (importlib)",
     "csv_io.py": "Spoolman export",
     "hostaddr.py": "this machine",
     "hubport.py": "a free local port",
@@ -601,7 +602,8 @@ def _paths():
     """Every Enterprise outbound path (E19), each as host -> a call that reaches it: OIDC discovery, the token and
     JWKS fetches (the back-channel key fetch, when merged, is the same _fetch_json), ACME, SIEM webhook and syslog,
     LDAP, and the egress proxy by name. SCIM makes no outbound connection."""
-    from filament_kit.enterprise import acme_client, ldap_auth, oidc_auth, siem
+    from filament_kit.enterprise import acme_client, ldap_auth, oidc_auth
+    from filament_kit.enterprise.siem import transport as siem_transport
 
     def web(h):
         return f"[{h}]" if ":" in h else h
@@ -610,8 +612,8 @@ def _paths():
         "oidc token": lambda h: oidc_auth._fetch_json(f"https://{web(h)}/token", data=b"x=1"),
         "oidc jwks": lambda h: oidc_auth._fetch_json(f"https://{web(h)}/jwks"),
         "acme": lambda h: acme_client._http_request("GET", f"https://{web(h)}/directory"),
-        "siem webhook": lambda h: siem._send_webhook({"kind": "x"}, {"webhook_url": f"https://{web(h)}/in"}),
-        "siem syslog": lambda h: siem._send_syslog({"kind": "x", "at": "2026-01-01T00:00:00Z"},
+        "siem webhook": lambda h: siem_transport._send_webhook({"kind": "x"}, {"webhook_url": f"https://{web(h)}/in"}),
+        "siem syslog": lambda h: siem_transport._send_syslog({"kind": "x", "at": "2026-01-01T00:00:00Z"},
                                                    {"syslog_host": h, "syslog_port": 6514, "syslog_tls": False}),
         "ldap": lambda h: ldap_auth.test_connection({"url": f"ldaps://{web(h)}:636", "base_dn": "dc=x"}, bind_pw="pw"),
         "egress proxy": lambda h: (policy.save_policy(_pol(network={"egress_proxy": f"{web(h)}:3128"})),
@@ -899,7 +901,8 @@ def test_no_device_role_is_administrator_class():
 
 @pytest.fixture
 def sm(spoolman_url, monkeypatch, pg_store):
-    monkeypatch.setattr(users, "SCRYPT", {"n": 2 ** 10, "r": 8, "p": 1, "maxmem": 2 ** 26})
+    from filament_kit.enterprise.users import passwords as users_passwords
+    monkeypatch.setattr(users_passwords, "SCRYPT", {"n": 2 ** 10, "r": 8, "p": 1, "maxmem": 2 ** 26})
     config.save({"placement": {"box_count": 2}, "modules": {"enterprise": True}})
     pairing.make_cert("fkhost", [], config.paths().etc)
     sessions.clear_rate_limits()

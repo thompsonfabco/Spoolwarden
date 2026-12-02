@@ -51,7 +51,7 @@ ROOT_ONLY_FUNCTIONS: dict[tuple[str, str], str] = {
     ("cli/enterprise_ops.py", "_enterprise_key_import"): "`enterprise key-import` is a root command",
     ("cli/enterprise_ops.py", "_enterprise_create_admin"): "`enterprise create-admin` is a root command",
     ("cli/enterprise_ops.py", "_enterprise_reset_password"): "`enterprise reset-password` is a root command",
-    ("enterprise/policy.py", "save_policy"): "callers: cli.py and enterprise/db_cli.py (root); the Hub saves "
+    ("enterprise/policy/store.py", "save_policy"): "callers: cli.py and enterprise/db_cli.py (root); the Hub saves "
                                              "policy through the helper op enterprise_policy_set",
     ("enterprise/rbac.py", "create_role"): "no kit-server caller; the Hub uses the helper op enterprise_role_op",
     ("enterprise/rbac.py", "update_role"): "no kit-server caller; the Hub uses the helper op enterprise_role_op",
@@ -65,9 +65,9 @@ ROOT_ONLY_FUNCTIONS: dict[tuple[str, str], str] = {
                                                             "`rotate-master-key`, and the root key switches "
                                                             "(use_credential, use_key_file, install_kek)",
     ("enterprise/store/audit_spool.py", "drain"): "the helper role only for source='root', which only the root "
-                                                  "maintenance run passes (health.py); the root spool is root's",
-    ("enterprise/store/health.py", "_cleanup_expired_rows"): "the root maintenance run (`db maintain`, timer)",
-    ("enterprise/store/health.py", "_emit_maintenance_event"): "the root maintenance run (`db maintain`, timer)",
+                                                  "maintenance run passes (health/pg_checks.py); the root spool is root's",
+    ("enterprise/store/health/pg_checks.py", "_cleanup_expired_rows"): "the root maintenance run (`db maintain`, timer)",
+    ("enterprise/store/health/pg_checks.py", "_emit_maintenance_event"): "the root maintenance run (`db maintain`, timer)",
     ("enterprise/auth/providers/password.py", "_verify_in_helper"): "called only after `in_helper_context()` "
                                                                     "in verify(); the kit forwards to the helper",
     ("enterprise/auth/providers/totp.py", "_verify_in_helper"): "as password.py",

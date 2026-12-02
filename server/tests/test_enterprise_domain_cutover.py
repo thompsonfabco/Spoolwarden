@@ -52,14 +52,14 @@ WP09_OWNED_MODULES = (
     PKG / "enterprise" / "forwarded.py",
     PKG / "enterprise" / "mfa.py",
     PKG / "enterprise" / "pending_cap.py",
-    PKG / "enterprise" / "policy.py",
+    *sorted((PKG / "enterprise" / "policy").rglob("*.py")),
     PKG / "enterprise" / "rbac.py",
     PKG / "enterprise" / "root_mfa.py",
     PKG / "enterprise" / "scheduler.py",
     PKG / "enterprise" / "secrets_store.py",
     PKG / "enterprise" / "service_accounts.py",
     PKG / "enterprise" / "sessions.py",
-    PKG / "enterprise" / "users.py",
+    *sorted((PKG / "enterprise" / "users").rglob("*.py")),
 )
 
 DELETED_XML_FILES = (
@@ -358,7 +358,8 @@ def test_break_glass_overlay_applied_on_public_policy(monkeypatch):
 
 
 def test_phc_password_hashing_matches_pg_check_constraint(monkeypatch):
-    monkeypatch.setattr(users, "SCRYPT", {"n": 2 ** 10, "r": 8, "p": 1, "maxmem": 2 ** 26})
+    from filament_kit.enterprise.users import passwords as users_passwords
+    monkeypatch.setattr(users_passwords, "SCRYPT", {"n": 2 ** 10, "r": 8, "p": 1, "maxmem": 2 ** 26})
     phc = users._hash_password("correct-horse-battery-99")
     assert PHC_DB_REGEX.match(phc), phc
     assert users._verify_password("correct-horse-battery-99", phc) is True
@@ -606,7 +607,8 @@ def test_pending_cap_constants_and_check_cap():
 def test_pg_policy_roles_users_sessions_secrets_forwarded_sa_acme_cutover(pg_store, monkeypatch, tmp_path):
     _ = pg_store
     _enable_enterprise_cfg(monkeypatch, tmp_path, enabled=True)
-    monkeypatch.setattr(users, "SCRYPT", {"n": 2 ** 10, "r": 8, "p": 1, "maxmem": 2 ** 26})
+    from filament_kit.enterprise.users import passwords as users_passwords
+    monkeypatch.setattr(users_passwords, "SCRYPT", {"n": 2 ** 10, "r": 8, "p": 1, "maxmem": 2 ** 26})
 
     # 1. Policy append-only round-trip + public_policy()
     policy.save_policy(_pol(toggles={"local_accounts": True, "multiuser_login": False}), actor_type="cli")

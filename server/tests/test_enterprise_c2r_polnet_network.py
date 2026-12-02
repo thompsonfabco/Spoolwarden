@@ -22,6 +22,7 @@ from filament_kit import cli, config, pairing, helper as setup_helper, setup_pag
 from filament_kit import apply
 from filament_kit.cli import context
 from filament_kit.enterprise import policy
+from filament_kit.enterprise.auth.signin import factor_dispatch as signin_fd
 from filament_kit.enterprise.store import break_glass, network_lkg
 from filament_kit.enterprise.store.errors import StoreUnavailable
 from filament_kit.setup_page import SetupPage
@@ -145,9 +146,8 @@ def test_rg007_modules_apply_on_a_base_install_writes_nothing(tmp_path, monkeypa
 
 def _serve_with_store_down(monkeypatch):
     from filament_kit import __main__ as kit_main
-    from filament_kit.enterprise.auth import signin
-    monkeypatch.setattr(signin, "_spool_store_state", lambda down, reason: None)
-    monkeypatch.setitem(signin._STORE_STATE, "down", False)
+    monkeypatch.setattr(signin_fd, "_spool_store_state", lambda down, reason: None)
+    monkeypatch.setitem(signin_fd._STORE_STATE, "down", False)
     _store_down(monkeypatch)
     return kit_main.serve_options(config.load(), config.paths().etc)
 

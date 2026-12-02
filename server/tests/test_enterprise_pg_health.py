@@ -262,7 +262,7 @@ def test_db_panel_summary_contains_contracted_keys_local_and_remote(
     monkeypatch.setattr(store_mod, "get", lambda proc="service": _FakeStore())
     drill_at = datetime(2026, 11, 29, 2, 0, 0, tzinfo=timezone.utc)
     monkeypatch.setattr(
-        health,
+        health.probes,
         "_last_drill_safe",
         lambda: DrillResult(ok=True, at=drill_at, duration_s=3.5, failures_in_a_row=0, removed_by_never_wider={}),
     )

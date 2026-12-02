@@ -27,6 +27,7 @@ from filament_kit.core.hooks import CoreProviderRegistry, _PluginRegistryView
 
 _BUILTIN_PLUGINS_PREFIX = "filament_kit.plugins."
 _ENTRY_POINT_GROUP = "spoolwarden.plugins"
+_CORE_MODULE_DEPENDENCIES = frozenset({"server", "spoolman"})
 
 
 @dataclass(frozen=True)
@@ -252,6 +253,8 @@ def validate_plugin_dependencies(
             errors.append(f"Enabled plugin {name!r} was not discovered.")
             continue
         for dep in plugin.meta.depends:
+            if dep in _CORE_MODULE_DEPENDENCIES and dep not in plugins:
+                continue
             if dep not in plugins:
                 errors.append(f"Plugin {name!r} depends on unknown plugin {dep!r}.")
             elif dep not in enabled_set:
@@ -310,7 +313,7 @@ def _topological_order(
         state[name] = 1
         stack.append(name)
         for dep in plugins[name].meta.depends:
-            if dep in enabled_set:
+            if dep in enabled_set and dep in plugins:
                 visit(dep, stack)
         stack.pop()
         state[name] = 2
@@ -360,3 +363,17 @@ def activate_plugins(
             registry.seal()
 
     return activated
+
+
+def bootstrap_core_providers(
+    registry: CoreProviderRegistry | None = None,
+) -> CoreProviderRegistry:
+    """Discover built-in plugins, activate them into ``registry``, and seal idempotently."""
+    from filament_kit.core.hooks import get_providers
+
+    target = registry if registry is not None else get_providers()
+    if target.is_sealed:
+        return target
+    discovered = discover_plugins(include_entry_points=False)
+    activate_plugins(discovered, discovered.keys(), target, seal=True)
+    return target

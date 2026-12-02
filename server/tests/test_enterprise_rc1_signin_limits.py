@@ -22,6 +22,7 @@ from filament_kit import api, config, pairing, helper as setup_helper
 from filament_kit.helper import _auth_factors
 from filament_kit.enterprise import ldap_auth, policy, sessions, users
 from filament_kit.enterprise.auth import helper_client, signin
+from filament_kit.enterprise.auth.signin import factor_dispatch as signin_fd, lockout as signin_lockout
 from filament_kit.enterprise.auth.types import Assurance, ClientContext, Principal
 from filament_kit.enterprise.store import get as get_store
 from filament_kit.enterprise.store.errors import PermissionDenied
@@ -234,7 +235,7 @@ def test_rf031_a_directory_administrators_name_answers_as_any_wrong_password(mon
     monkeypatch.setattr(ldap_auth, "authenticate_ldap", _fake_ldap({"lchief": (DN, "right")}, calls))
     on = copy.deepcopy(policy.load_policy())
     on["toggles"]["admins_local_only"] = True
-    monkeypatch.setattr(signin, "_load_policy", lambda: copy.deepcopy(on))
+    monkeypatch.setattr(signin_fd, "_load_policy", lambda: copy.deepcopy(on))
     out = signin.begin("ldap", {"username": "lchief", "password": "wrong"}, _ctx("10.40.0.1"))
     assert (out.http_status, out.error_code) == (401, "invalid_credentials"), out
     ch = signin.begin("ldap", {}, _ctx("10.40.0.2"))
@@ -325,7 +326,7 @@ def test_rf076_another_accounts_revoke_never_reserves_a_try_on_it(monkeypatch):
         reserved.append(account.id)
         return False, None, 60, ""
 
-    monkeypatch.setattr(signin, "_reserve_attempt", spy)
+    monkeypatch.setattr(signin_lockout, "_reserve_attempt", spy)
     admin = Principal(type="user", id=boss["id"], username="boss", role_id="administrator", admin_class=True,
                       assurance=Assurance(amr=("pwd", "otp"), aal=2, phishing_resistant=False,
                                           auth_time=datetime.now(timezone.utc)),

@@ -208,12 +208,15 @@ def test_rg041_the_last_admin_check_records_a_refusal_when_it_cannot_decide(kit,
         dump = tmp_path / "check.dump"
         dump.write_bytes(zf.read("enterprise/spoolwarden.dump"))
 
+    from filament_kit.enterprise.store import errors as store_errors
+    from filament_kit.enterprise.store.restore import steps as restore_steps
+
     def no_live(*_a, **_k):
-        raise pg_restore.StoreUnavailable("the live database cannot be read")
+        raise store_errors.StoreUnavailable("the live database cannot be read")
     monkeypatch.setattr(pg_restore, "_capture_live_state", no_live)
     recorded: list[str] = []
-    monkeypatch.setattr(pg_restore, "_record_refused_restore", lambda reason, sha: recorded.append(reason))
-    with pytest.raises(pg_restore.StoreUnavailable):
+    monkeypatch.setattr(restore_steps, "_record_refused_restore", lambda reason, sha: recorded.append(reason))
+    with pytest.raises(store_errors.StoreUnavailable):
         pg_restore.last_admin_refusal(dump)
     assert len(recorded) == 1 and "could not be checked" in recorded[0], recorded
 

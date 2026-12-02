@@ -269,7 +269,7 @@ def test_rf011_the_victims_own_saml_response_completes(env):
 
 
 def test_rf011_cookie_nonce_is_dropped_from_every_client_proof():
-    from filament_kit.setup_console import enterprise_tab
+    from filament_kit.setup_console import enterprise as enterprise_tab
 
     for sanitize in (api_ent._sanitize_proof, enterprise_tab._sanitize_proof):
         assert sanitize({"cookie_nonce": "fk_x", "saml_response": "r"}) == {"saml_response": "r"}

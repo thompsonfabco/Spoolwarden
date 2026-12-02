@@ -433,7 +433,7 @@ def test_users_create_and_roles_upsert_reject_privilege_escalation(enterprise_en
     import asyncio
     from types import SimpleNamespace
 
-    from filament_kit.setup_console import enterprise_tab
+    from filament_kit.setup_console import enterprise as enterprise_tab
     from filament_kit.setup_page import Refused
 
     class _FakePage:
