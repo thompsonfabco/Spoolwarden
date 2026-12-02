@@ -7,10 +7,11 @@ from pathlib import Path
 import pytest
 from test_setup_page import Helper, client, env, make, post  # noqa: F401
 
-from filament_kit import cli, config, remote, setup_helper
+from filament_kit import cli, config, remote, helper as setup_helper
+from filament_kit.helper import _jobs as helper_jobs, ops_printers, ops_storage, ops_system, server as helper_server
 from filament_kit.setup_console import general_tab
 
-STATIC = Path(cli.__file__).parent / "setup_static"
+STATIC = Path(cli.__file__).parent.parent / "setup_static"
 
 
 class Mgr:
@@ -29,14 +30,16 @@ def app(env):  # noqa: F811
 @pytest.fixture
 def restarts(env, monkeypatch):  # noqa: F811
     seen = []
-    monkeypatch.setattr(setup_helper, "_restart_kit", lambda: seen.append(True))
+    monkeypatch.setattr(ops_system, "_restart_kit", lambda: seen.append(True))
+    monkeypatch.setattr(ops_storage, "_restart_kit", lambda: seen.append(True))
     return seen
 
 
 @pytest.fixture
 def applies(env, monkeypatch):  # noqa: F811
     seen = []
-    monkeypatch.setattr(setup_helper, "_start_apply", lambda checked=False: seen.append(True))
+    monkeypatch.setattr(helper_jobs, "_start_apply", lambda checked=False: seen.append(True))
+    monkeypatch.setattr(helper_server, "_start_apply", lambda checked=False: seen.append(True))
     return seen
 
 
@@ -125,8 +128,8 @@ def test_the_station_voice_goes_through_an_apply(app, restarts, applies):
 def test_restart_is_no_block_and_only_the_kit(env, monkeypatch):  # noqa: F811
     monkeypatch.delenv("FK_NO_SYSTEMD")
     calls = []
-    monkeypatch.setattr(setup_helper.subprocess, "run", lambda cmd, **k: calls.append(cmd) or subprocess.CompletedProcess(cmd, 0))
-    setup_helper._restart_kit()
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **k: calls.append(cmd) or subprocess.CompletedProcess(cmd, 0))
+    ops_system._restart_kit()
     assert calls == [["systemctl", "restart", "--no-block", "filament-kit.service"]]
 
 
@@ -180,7 +183,7 @@ def test_spoolman_address_is_not_probed_without_the_code(app, monkeypatch):
 
 def test_the_helper_refuses_a_spoolman_address_with_the_module_on(env):  # noqa: F811
     with pytest.raises(setup_helper.Refused):
-        setup_helper._spoolman_url({"url": "http://new.example:7912"})
+        ops_printers._spoolman_url({"url": "http://new.example:7912"})
 
 
 def test_remote_issue_is_a_job_running_the_command():

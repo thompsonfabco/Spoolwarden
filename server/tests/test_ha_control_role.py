@@ -6,6 +6,7 @@ import json
 from starlette.testclient import TestClient
 
 from filament_kit import api, cli, config, modules, pairing
+from filament_kit.cli import cmd_devices
 from filament_kit.bridge import registry
 from filament_kit.spoolman import Spoolman
 from test_setup_page import CODE, SERIAL, FakeManager, app, client, env, helper, make, manager, post  # noqa: F401
@@ -35,8 +36,9 @@ def test_ha_control_routes_and_authed_enforcement(env, manager):
         ("POST", "/api/printers/{id}/slots/{label}/unload"),
         ("POST", "/api/printers/{id}/slots/{label}/clear"),
     }
-    assert set(api.VIEWER_ROUTES) <= set(api.HA_CONTROL_ROUTES)
-    assert expected_control <= set(api.HA_CONTROL_ROUTES)
+    from filament_kit.api import middleware as api_mw
+    assert set(api_mw.VIEWER_ROUTES) <= set(api_mw.HA_CONTROL_ROUTES)
+    assert expected_control <= set(api_mw.HA_CONTROL_ROUTES)
 
     registry.upsert(registry.Printer(SERIAL, "H2D", "H2D", "192.0.2.40", "12345678", True))
     pairing.make_cert("kit", ["192.0.2.5"], config.paths().etc)
@@ -115,7 +117,7 @@ def test_cli_pair_home_assistant_control_flag(env, capsys, monkeypatch):
         .sign(key, hashes.SHA256())
     )
     (config.paths().etc / "cert.pem").write_bytes(cert.public_bytes(serialization.Encoding.PEM))
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
 
     rc = cli.main(["--json", "pair", "--home-assistant", "--control", "--no-wait"])
     assert rc == 0
@@ -125,5 +127,5 @@ def test_cli_pair_home_assistant_control_flag(env, capsys, monkeypatch):
     assert pairing.role_of(pairing.authorize(tok)[0]) == pairing.HA_CONTROL_ROLE
 
     # --control without --home-assistant is refused
-    rc_bad = cli.cmd_pair(control=True, wait=False)
+    rc_bad = cmd_devices.cmd_pair(control=True, wait=False)
     assert rc_bad == 2

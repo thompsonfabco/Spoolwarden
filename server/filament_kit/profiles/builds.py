@@ -808,6 +808,77 @@ def _predates_install(installed: dict | None, live_at) -> bool:
         and installed["at"] > live_at
 
 
+def _build_orca_target(
+    root: Path, meta: dict, installed: dict | None, models: list[str],
+    orca_printers: dict | None, ostore, orca_live, ostamp: str | None, orca_fresh: bool,
+    osnap_view: Path,
+):
+    if orca_printers is None:
+        return None
+    want = orca_printers or {}
+    oprinters, oproblems = generate.orca_printers(
+        models if want.get("bambu") else [], want.get("slicer", []), bambu_nozzles=want.get("nozzles"),
+    )
+    opart = meta.get("orca_partial")
+    obefore = _state_obj(_dir() / "deleted.json").get("orca_deleted_before")
+    osnap = root / ostamp if ostamp is not None else None
+    if osnap is not None:
+        osnap = updates_mod.view(osnap, generate.ORCA, _written(installed, "orca_written"), osnap_view)
+    oe = _owner_edits() if osnap is None else None
+    return generate.OrcaTarget(
+        store=ostore, printers=oprinters, problems=oproblems, live=orca_live, snapshot=osnap,
+        partial=(root / opart if isinstance(opart, str) and STAMP_RE.fullmatch(opart)
+                 and statexml.exists(root / opart / "BUILD.json") and opart != ostamp else None),
+        deleted_before={n for n in obefore if isinstance(n, str)} if isinstance(obefore, list) else set(),
+        owner_edits={"inapp": oe.get("orca_inapp"), "notes": oe.get("orca_notes")} if oe else None,
+        user_id=str(meta.get("orca_user_id") or ""), live_fresh=orca_fresh,
+    )
+
+
+def _snapshot_live_inputs(
+    root: Path, now: float, orca_printers: dict | None, live_copy: Path, orca_copy: Path,
+) -> tuple[dict | None, dict]:
+    with _locked("live.lock"):
+        meta = _meta()
+        store = Store.load(_live() / "system")
+        store.bases()
+        if not store.names():
+            _set_state(last_attempt={"at": now, "ok": False, "error": NO_SYSTEM})
+            return {"stamp": None, "ok": False, "error": NO_SYSTEM, "problems": [], "waiting": True}, {}
+        user = _live() / "user"
+        live = None
+        if user.is_dir():
+            shutil.copytree(user, live_copy)
+            live = generate.Live(live_copy, str(meta.get("user_id") or ""))
+        installed = _installed()
+        part = meta.get("partial")
+        orca_on = orca_printers is not None
+        ostore = orca_store() if orca_on else None
+        orca_live = None
+        ouser = _live() / "orca" / "user"
+        if orca_on and ouser.is_dir() and meta.get("orca_live_hash"):
+            shutil.copytree(ouser, orca_copy)
+            orca_live = generate.Live(orca_copy, str(meta.get("orca_user_id") or ""), sub="")
+        ostamp = (installed or {}).get("orca_stamp")
+        ostamp = (
+            ostamp if isinstance(ostamp, str) and STAMP_RE.fullmatch(ostamp)
+            and statexml.exists(root / ostamp / "BUILD.json") else None
+        )
+        olive_at, oat = meta.get("orca_live_at"), (installed or {}).get("orca_at")
+        orca_fresh = ostamp is not None and isinstance(olive_at, (int, float)) \
+            and isinstance(oat, (int, float)) and olive_at > oat
+        if _predates_install(installed, meta.get("live_at")):
+            _set_state(last_attempt={"at": now, "ok": False, "error": WAIT_LIVE}, wait_live=True)
+            return {
+                "stamp": None, "ok": False, "error": WAIT_LIVE, "problems": [],
+                "waiting": True, "keep_request": True,
+            }, {}
+        return None, {
+            "meta": meta, "store": store, "live": live, "installed": installed, "part": part,
+            "ostore": ostore, "orca_live": orca_live, "ostamp": ostamp, "orca_fresh": orca_fresh,
+        }
+
+
 def _build_once(sm, now: float) -> dict:
     root = _builds()
     make_state_dir(root)
@@ -823,102 +894,68 @@ def _build_once(sm, now: float) -> dict:
     final = root / stamp
     try:
         orca_printers = _orca_config()
-        with _locked("live.lock"):
-            meta = _meta()
-            store = Store.load(_live() / "system")
-            store.bases()                       # resolve every system preset once: problems list the bad ones
-            if not store.names():
-                _set_state(last_attempt={"at": now, "ok": False, "error": NO_SYSTEM})
-                return {"stamp": None, "ok": False, "error": NO_SYSTEM, "problems": [], "waiting": True}
-            user = _live() / "user"
-            live = None
-            if user.is_dir():
-                shutil.copytree(user, live_copy)
-                live = generate.Live(live_copy, str(meta.get("user_id") or ""))
-            installed = _installed()
-            part = meta.get("partial")
-            orca_on = orca_printers is not None         # config only
-            ostore = orca_store() if orca_on else None
-            orca_live = None
-            ouser = _live() / "orca" / "user"
-            if orca_on and ouser.is_dir() and meta.get("orca_live_hash"):
-                shutil.copytree(ouser, orca_copy)
-                orca_live = generate.Live(orca_copy, str(meta.get("orca_user_id") or ""), sub="")
-            # /AB: never wait for Orca; the Orca snapshot is the build whose orca/ went in; an Orca live
-            # folder from before that install (or with no such install) is not diffed
-            ostamp = (installed or {}).get("orca_stamp")
-            ostamp = ostamp if isinstance(ostamp, str) and STAMP_RE.fullmatch(ostamp) \
-                and statexml.exists(root / ostamp / "BUILD.json") else None
-            olive_at, oat = meta.get("orca_live_at"), (installed or {}).get("orca_at")
-            orca_fresh = ostamp is not None and isinstance(olive_at, (int, float)) \
-                and isinstance(oat, (int, float)) and olive_at > oat
-            if _predates_install(installed, meta.get("live_at")):
-                # the PC reported an install but has not uploaded the live folder since
-                _set_state(last_attempt={"at": now, "ok": False, "error": WAIT_LIVE}, wait_live=True)
-                return {"stamp": None, "ok": False, "error": WAIT_LIVE, "problems": [], "waiting": True,
-                        "keep_request": True}
+        early, ctx = _snapshot_live_inputs(root, now, orca_printers, live_copy, orca_copy)
+        if early is not None:
+            return early
+        meta, store, live = ctx["meta"], ctx["store"], ctx["live"]
+        installed, part = ctx["installed"], ctx["part"]
+        ostore, orca_live, ostamp, orca_fresh = ctx["ostore"], ctx["orca_live"], ctx["ostamp"], ctx["orca_fresh"]
         lib = library_mod.load()
         filaments = sm.get("filament")
         if not isinstance(filaments, list):
             raise ValueError("Spoolman returned no filament list")
         models = [p.model for p in registry.load().values() if p.model]
         snapshot = root / installed["stamp"] if installed and (root / installed["stamp"]).is_dir() else None
-        if snapshot is not None:                # what the slicer holds: the presets the PC kept are its own
+        if snapshot is not None:
             snapshot = updates_mod.view(snapshot, "base", _written(installed, "written"), snap_view)
-        # a build whose install stopped part-way: only while it is kept and is not the installed one
-        partial = (root / part if isinstance(part, str) and STAMP_RE.fullmatch(part)
-                   and statexml.exists(root / part / "BUILD.json") and part != (installed or {}).get("stamp") else None)
-        owner_edits = _owner_edits() if snapshot is None else None     # build-step: a re-paired / new sync PC
+        partial = (
+            root / part if isinstance(part, str) and STAMP_RE.fullmatch(part)
+            and statexml.exists(root / part / "BUILD.json") and part != (installed or {}).get("stamp") else None
+        )
+        owner_edits = _owner_edits() if snapshot is None else None
         before = _state_obj(_dir() / "deleted.json").get("deleted_before")
         deleted_before = {n for n in before if isinstance(n, str)} if isinstance(before, list) else set()
         restore_flag = _dir() / "restore-deleted"
         restore = restore_flag.exists()
-        orca = None
-        if orca_on:
-            want = orca_printers or {}
-            oprinters, oproblems = generate.orca_printers(models if want.get("bambu") else [], want.get("slicer", []),
-                                                          bambu_nozzles=want.get("nozzles"))
-            opart = meta.get("orca_partial")
-            obefore = _state_obj(_dir() / "deleted.json").get("orca_deleted_before")
-            osnap = root / ostamp if ostamp is not None else None
-            if osnap is not None:
-                osnap = updates_mod.view(osnap, generate.ORCA, _written(installed, "orca_written"), osnap_view)
-            oe = _owner_edits() if osnap is None else None      # build-step for the Orca tree
-            orca = generate.OrcaTarget(
-                store=ostore, printers=oprinters, problems=oproblems, live=orca_live, snapshot=osnap,
-                partial=(root / opart if isinstance(opart, str) and STAMP_RE.fullmatch(opart)
-                         and statexml.exists(root / opart / "BUILD.json") and opart != ostamp else None),
-                deleted_before={n for n in obefore if isinstance(n, str)} if isinstance(obefore, list) else set(),
-                owner_edits={"inapp": oe.get("orca_inapp"), "notes": oe.get("orca_notes")} if oe else None,
-                user_id=str(meta.get("orca_user_id") or ""), live_fresh=orca_fresh)
+        orca = _build_orca_target(
+            root, meta, installed, models, orca_printers, ostore, orca_live, ostamp, orca_fresh, osnap_view,
+        )
         with lines_mod.locked():
             ls = lines_mod.load()
             manifest, new_lines = generate.build_all(
                 filaments=filaments, models=models, store=store, library=lib, lines=ls, live=live,
                 snapshot=snapshot, deleted_before=deleted_before, restore_deleted=restore, out_dir=tmp, now=now,
-                partial=partial, owner_edits=owner_edits, orca=orca)
+                partial=partial, owner_edits=owner_edits, orca=orca,
+            )
             sproblems = list(store.problems)
             if orca is not None and ostore is not None and orca.printers:
                 sproblems += [f"Orca Slicer system presets: {p}" for p in ostore.problems]
             problems = sproblems + [p for p in manifest.get("problems", []) if p not in sproblems]
-            manifest.update(stamp=stamp, created=now, live_hash=meta.get("live_hash"),
-                            system_hash=meta.get("system_hash"), user_id=meta.get("user_id"), problems=problems,
-                            filaments=_filament_map(manifest))
+            manifest.update(
+                stamp=stamp, created=now, live_hash=meta.get("live_hash"),
+                system_hash=meta.get("system_hash"), user_id=meta.get("user_id"),
+                problems=problems, filaments=_filament_map(manifest),
+            )
             if orca is not None:
-                manifest.update(orca_live_hash=meta.get("orca_live_hash"),
-                                orca_system_hash=_system_hash(meta, "orca_system"),
-                                orca_user_id=meta.get("orca_user_id"))
-            with open(tmp / "BUILD.json", "w", encoding="utf-8", newline="\n") as fh:      # both forms stay for one
-                json.dump(manifest, fh, indent=2, ensure_ascii=False)                       # release: a Sync
-            statexml.write_plain(tmp / "BUILD.json", manifest)                              # or Hub of either age
-            # new / same / update against the live folders this build was made from (never sent to the PC)
-            updates_mod.record(tmp, live_copy if live is not None else None,
-                               orca_copy if orca_live is not None else None, orca is not None)
+                manifest.update(
+                    orca_live_hash=meta.get("orca_live_hash"),
+                    orca_system_hash=_system_hash(meta, "orca_system"),
+                    orca_user_id=meta.get("orca_user_id"),
+                )
+            with open(tmp / "BUILD.json", "w", encoding="utf-8", newline="\n") as fh:
+                json.dump(manifest, fh, indent=2, ensure_ascii=False)
+            statexml.write_plain(tmp / "BUILD.json", manifest)
+            updates_mod.record(
+                tmp, live_copy if live is not None else None,
+                orca_copy if orca_live is not None else None, orca is not None,
+            )
             os.replace(tmp, final)
             lines_mod.save(new_lines)
         deleted = {"deleted_before": manifest.get("deleted", [])}
-        cur = {"stamp": stamp, "created": now, "live_hash": meta.get("live_hash"),
-               "presets": len(bambu_rows(manifest)), "problems": len(problems)}
+        cur = {
+            "stamp": stamp, "created": now, "live_hash": meta.get("live_hash"),
+            "presets": len(bambu_rows(manifest)), "problems": len(problems),
+        }
         if orca is not None:
             deleted["orca_deleted_before"] = manifest.get("orca_deleted", [])
             cur["orca_live_hash"] = meta.get("orca_live_hash")
@@ -935,7 +972,7 @@ def _build_once(sm, now: float) -> dict:
         try:
             _prune()
         except OSError:
-            pass                                # retention is retried by the next build
+            pass
         return {"stamp": stamp, "ok": True, "error": None, "problems": problems}
     except Exception as e:
         error = f"{e.__class__.__name__}: {e}"

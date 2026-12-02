@@ -11,6 +11,7 @@ import pytest
 
 from filament_kit import config, event_kinds, events
 from filament_kit.events import EventError, EventStore
+from filament_kit.events import schema as events_schema, sqlite_backend as events_sqlite
 
 PRINTER = {"type": "printer", "id": "p-3", "name": "Workshop X1"}
 HUB = {"type": "hub"}
@@ -327,7 +328,8 @@ def test_a_first_write_as_root_leaves_the_hubs_owner_and_mode_and_the_hub_can_wr
     os.chmod(state, 0o750)
     chowned = []
     monkeypatch.setattr(os, "geteuid", lambda: 0)                          # root: the command line, the installer
-    monkeypatch.setattr(events, "_state_owner", lambda root: (4242, 4343))  # the Hub's user and group
+    monkeypatch.setattr(events_schema, "_state_owner", lambda root: (4242, 4343))  # the Hub's user and group
+    monkeypatch.setattr(events_sqlite, "_state_owner", lambda root: (4242, 4343))  # the Hub's user and group
     monkeypatch.setattr(os, "fchown", lambda fd, uid, gid: chowned.append(("fd", os.fstat(fd).st_ino, uid, gid)))
     monkeypatch.setattr(os, "lchown", lambda path, uid, gid: chowned.append(("dir", Path(path).name, uid, gid)))
     s = EventStore(state / "events")
@@ -407,7 +409,8 @@ def test_a_link_at_a_month_file_is_not_read_through(store, tmp_path):
 
 def test_replace_is_retried_while_a_reader_holds_the_file(store, monkeypatch):          # item 2
     monkeypatch.setattr(events, "RETRY_REPLACE", True)
-    monkeypatch.setattr(events, "REPLACE_PAUSE", 0)
+    monkeypatch.setattr(events_schema, "REPLACE_PAUSE", 0)
+    monkeypatch.setattr(events_sqlite, "REPLACE_PAUSE", 0)
     real, left = os.replace, [3]
 
     def flaky(a, b, **kw):                                  # kw: the folder descriptors (F-062)
@@ -422,7 +425,8 @@ def test_replace_is_retried_while_a_reader_holds_the_file(store, monkeypatch):  
 
 def test_replace_that_never_works_is_a_clear_error_and_writes_nothing(store, monkeypatch):    # item 2
     monkeypatch.setattr(events, "RETRY_REPLACE", True)
-    monkeypatch.setattr(events, "REPLACE_PAUSE", 0)
+    monkeypatch.setattr(events_schema, "REPLACE_PAUSE", 0)
+    monkeypatch.setattr(events_sqlite, "REPLACE_PAUSE", 0)
     monkeypatch.setattr(os, "replace", lambda a, b, **kw: (_ for _ in ()).throw(PermissionError(13, "in use")))
     with pytest.raises(EventError, match="another program keeps it open"):
         store.write("print.started", PRINTER, HUB)
@@ -566,8 +570,9 @@ def test_unchanged_months_are_not_parsed_again(store, monkeypatch):             
     store.write("print.started", PRINTER, HUB, now=at(2026, 11, 1))
     store.read()
     seen = []
-    real = events._parse
-    monkeypatch.setattr(events, "_parse", lambda raw: seen.append(1) or real(raw))
+    real = events_schema._parse
+    monkeypatch.setattr(events_schema, "_parse", lambda raw: seen.append(1) or real(raw))
+    monkeypatch.setattr(events_sqlite, "_parse", lambda raw: seen.append(1) or real(raw))
     store.read()
     store.read(since=1)
     assert seen == []

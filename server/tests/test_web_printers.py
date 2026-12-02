@@ -164,8 +164,8 @@ def test_page_hides_the_tab_without_the_printers_module(env, kit):
 
 
 def test_csp_adds_only_media_src_self_with_the_printers_tab(app, env, kit):
-    from filament_kit.web import intake_app
-    base = intake_app.HEADERS["Content-Security-Policy"]
+    from filament_kit.web import intake
+    base = intake.HEADERS["Content-Security-Policy"]
     csp = signed(app).get("/intake").headers["content-security-policy"]
     assert "media-src 'self' blob:;" in csp and "unsafe" not in csp
     assert csp.replace(" media-src 'self' blob:;", "") == base

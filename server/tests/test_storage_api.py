@@ -17,12 +17,12 @@ from starlette.applications import Starlette
 from starlette.testclient import TestClient
 from test_setup_page import CODE, H, Helper, client, env, make, post  # noqa: F401
 
-from filament_kit import config, inventory, pairing, placement, setup_helper, storage, storage_api
+from filament_kit import config, inventory, pairing, placement, helper as setup_helper, storage, storage_api
 from filament_kit.api import create_app
 from filament_kit.spoolman import Spoolman, SpoolmanError
 from filament_kit.storage import ANY, BULK, CONTAINERS, MATERIALS, NONE, Location, Storage
 from filament_kit.web import mcp_tools
-from filament_kit.web.intake_app import IntakeApp
+from filament_kit.web.intake import IntakeApp
 
 ROW_FIELDS = ["id", "name", "type", "limit", "count", "used", "free", "fill", "materials", "overflow",
               "default_overflow", "sealed", "position", "containers", "prefix"]

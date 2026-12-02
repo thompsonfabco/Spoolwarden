@@ -182,7 +182,8 @@ def test_cert_uses_hostname_not_display_name(monkeypatch):
     cfg = config.load()
     cfg["server_name"] = "Kit's Küche"
     config.save(cfg)
-    monkeypatch.setattr(cli.socket, "gethostname", lambda: "fkbox")
+    import socket as _sock
+    monkeypatch.setattr(_sock, "gethostname", lambda: "fkbox")
     monkeypatch.setattr(pairing, "_candidate_ips", lambda: ["169.254.7.7", "192.168.1.20", "127.0.0.1"])
     assert cli.main(["cert"]) == 0
     cert = x509.load_pem_x509_certificate((config.paths().etc / "cert.pem").read_bytes())
@@ -198,7 +199,8 @@ class _Active:
 
 def _systemd_on(monkeypatch):
     monkeypatch.delenv("FK_NO_SYSTEMD")
-    monkeypatch.setattr(cli.subprocess, "run", lambda *a, **kw: _Active())
+    import subprocess as _subp
+    monkeypatch.setattr(_subp, "run", lambda *a, **kw: _Active())
 
 
 def test_status_api_not_answering_fails(capsys, monkeypatch):
@@ -226,7 +228,8 @@ def test_status_api_answering_ok(capsys, monkeypatch):
         def __exit__(self, *a):
             return False
 
-    real_urlopen = cli.urllib.request.urlopen
+    import urllib.request as _ureq
+    real_urlopen = _ureq.urlopen
 
     def urlopen(url, timeout=None, context=None):
         if not isinstance(url, str):  # Spoolman's own requests
@@ -234,7 +237,8 @@ def test_status_api_answering_ok(capsys, monkeypatch):
         seen.update(url=url, timeout=timeout, verify=context.verify_mode)
         return Resp()
 
-    monkeypatch.setattr(cli.urllib.request, "urlopen", urlopen)
+    import urllib.request as _ureq
+    monkeypatch.setattr(_ureq, "urlopen", urlopen)
     cli.main(["status"])
     out = old_rows(capsys.readouterr().out)
     assert "OK   Spoolwarden API answering at https://127.0.0.1:8710/api/info" in out
@@ -244,7 +248,8 @@ def test_status_api_answering_ok(capsys, monkeypatch):
 
 def test_cert_short_hostname_keeps_full_name_as_san(monkeypatch):
     from cryptography import x509
-    monkeypatch.setattr(cli.socket, "gethostname", lambda: "fkbox.lan.example")
+    import socket as _sock
+    monkeypatch.setattr(_sock, "gethostname", lambda: "fkbox.lan.example")
     monkeypatch.setattr(pairing, "_candidate_ips", lambda: [])
     assert cli.main(["cert"]) == 0
     cert = x509.load_pem_x509_certificate((config.paths().etc / "cert.pem").read_bytes())
@@ -256,14 +261,16 @@ def test_cert_short_hostname_keeps_full_name_as_san(monkeypatch):
 def test_status_api_bad_http_answer_fails(capsys, monkeypatch):
     import http.client
     _systemd_on(monkeypatch)
-    real_urlopen = cli.urllib.request.urlopen
+    import urllib.request as _ureq
+    real_urlopen = _ureq.urlopen
 
     def urlopen(url, timeout=None, context=None):
         if not isinstance(url, str):
             return real_urlopen(url, timeout=timeout)
         raise http.client.BadStatusLine("garbage")
 
-    monkeypatch.setattr(cli.urllib.request, "urlopen", urlopen)
+    import urllib.request as _ureq
+    monkeypatch.setattr(_ureq, "urlopen", urlopen)
     assert cli.main(["status"]) == 1
     raw = capsys.readouterr().out
     out = " ".join(raw.split())
@@ -457,7 +464,8 @@ def test_pair_pc_prints_link_not_qr(capsys, monkeypatch):
     def no_qr(link):
         raise AssertionError("pair --pc must not make a QR code")
 
-    monkeypatch.setattr(cli.qr, "text", no_qr)
+    from filament_kit import qr as _qr
+    monkeypatch.setattr(_qr, "text", no_qr)
     assert cli.main(["pair", "--pc", "--no-wait"]) == 0
     out = capsys.readouterr().out
     rows = out.splitlines()
@@ -616,7 +624,7 @@ def test_profiles_status_and_restore_deleted(capsys, monkeypatch):
 
 def test_import_guard_removed():
     import inspect
-    assert "ImportError" not in inspect.getsource(cli._request_rebuild)
+    assert "ImportError" not in inspect.getsource(__import__("filament_kit.cli.cmd_catalog_presets", fromlist=["_request_rebuild"])._request_rebuild)
 
 
 def test_presets_set_parent_waits_for_the_slicer_sync_to_report_parents(capsys, monkeypatch):
@@ -730,8 +738,8 @@ def test_config_menu_station_voice_piper_or_espeak(monkeypatch, capsys):
     cfg = config.load()
     cfg["modules"] = {n: True for n in modules.MODULES if n not in modules.NEWER}
     config.save(cfg)
-    monkeypatch.setattr(cli, "_run_apply", lambda pairing=True: print("APPLIED") or 0)
-    monkeypatch.setattr(cli, "_plan_error", lambda cfg: None)
+    monkeypatch.setattr(cli.context, "_run_apply", lambda pairing=True: print("APPLIED") or 0)
+    monkeypatch.setattr(cli.context, "_plan_error", lambda cfg: None)
     assert _menu(monkeypatch, "10\n1\n2\nq\ns\nq\n") == 0                # 10 Weigh Station voice, 2 espeak-ng
     assert config.load()["station"]["tts"] == "espeak" and "APPLIED" in capsys.readouterr().out
     assert _menu(monkeypatch, "10\n1\n1\nq\ns\nq\n") == 0

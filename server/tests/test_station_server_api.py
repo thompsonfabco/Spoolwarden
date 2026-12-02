@@ -14,10 +14,13 @@ from fakes.claude_fake import FakeClaude
 
 from conftest import free_port, old_rows
 from filament_kit import cli, config, inventory, modules, pairing
+from filament_kit.cli import cmd_station
 from filament_kit.api import create_app
+from filament_kit.inventory import mutations as inventory_mutations
 from filament_kit.spoolman import Spoolman
 from filament_kit.profiles import statexml
 from filament_kit.station import server_api
+from filament_kit.apply import systemd_units as apply_systemd_units
 from step_lines import sentences
 
 UID = "a:b:c:d:e:f:1"
@@ -35,8 +38,8 @@ def fk_env(tmp_path, monkeypatch):
         monkeypatch.setenv(f"FK_{name.upper()}", str(tmp_path / name))
     pairing.make_cert("fkhost", ["127.0.0.1"], tmp_path / "etc")
     config.save({"placement": {"box_count": 2}})
-    monkeypatch.setattr(inventory, "_record_lines", lambda items: None)
-    monkeypatch.setattr(inventory, "_check_parents", lambda items: None)
+    monkeypatch.setattr(inventory_mutations, "_record_lines", lambda items: None)
+    monkeypatch.setattr(inventory_mutations, "_check_parents", lambda items: None)
 
 
 def test_parse_link_takes_the_new_scheme_and_still_the_old():
@@ -132,12 +135,12 @@ def test_station_pair_command(server, monkeypatch):
     link = pr.qr.split("&ip=")[0] + "&ip=127.0.0.2&ip=127.0.0.1"
     link = link.replace(f"p={config.load()['port']}", f"p={port}")
     answers = iter([link, "y"])
-    assert cli.cmd_station_pair(ask=lambda prompt: next(answers)) == 0
+    assert cmd_station.cmd_station_pair(ask=lambda prompt: next(answers)) == 0
     api = server_api.ServerApi(timeout=10)
     assert api.paired and api.ips[0] == "127.0.0.1"
     assert api.tag_lookup(UID)[0] == 200
     answers = iter([link, "n"])
-    assert cli.cmd_station_pair(ask=lambda prompt: next(answers)) == 5          # a no: Nothing changed
+    assert cmd_station.cmd_station_pair(ask=lambda prompt: next(answers)) == 5          # a no: Nothing changed
 
 
 def _local_pair(server, monkeypatch, on=("server", "station")):
@@ -309,7 +312,7 @@ def test_refresh_station_rewrites_the_dropin_and_restarts(tmp_path, monkeypatch)
     assert apply.refresh_station(cfg, run=ran.append, root=tmp_path / "root") == "restarted"
     dropin = (tmp_path / "root" / apply.DROPIN.lstrip("/")).read_text(encoding="utf-8")
     assert "192.0.2.5" in _allow_line(dropin)
-    assert ran == [["systemctl", "daemon-reload"], ["systemctl", "restart", apply.STATION_UNIT]]
+    assert ran == [["systemctl", "daemon-reload"], ["systemctl", "restart", apply_systemd_units.STATION_UNIT]]
 
 
 def test_refresh_station_leaves_the_station_alone_when_the_dropin_is_the_same(tmp_path, monkeypatch):
@@ -324,12 +327,12 @@ def test_refresh_station_leaves_the_station_alone_when_the_dropin_is_the_same(tm
     before = installed.stat().st_mtime_ns
     ran = []
     assert apply.refresh_station(cfg, run=ran.append, root=root) == "unchanged"
-    assert ran == [["systemctl", "is-active", "--quiet", apply.STATION_UNIT]]  # running: only asked
+    assert ran == [["systemctl", "is-active", "--quiet", apply_systemd_units.STATION_UNIT]]  # running: only asked
     assert installed.stat().st_mtime_ns == before
     ran.clear()
     _paired(["127.0.0.1", "198.51.100.7"])  # a new address: the unit's filter has to change, so it does restart
     assert apply.refresh_station(cfg, run=ran.append, root=root) == "restarted"
-    assert ran == [["systemctl", "daemon-reload"], ["systemctl", "restart", apply.STATION_UNIT]]
+    assert ran == [["systemctl", "daemon-reload"], ["systemctl", "restart", apply_systemd_units.STATION_UNIT]]
     assert "198.51.100.7" in _allow_line(installed.read_text(encoding="utf-8"))
 
 
@@ -348,8 +351,8 @@ def test_refresh_station_starts_a_stopped_station_when_the_dropin_is_the_same(tm
         if "is-active" in cmd:
             raise subprocess.CalledProcessError(3, cmd)
     assert apply.refresh_station(cfg, run=stopped, root=root) == "started"
-    assert ran == [["systemctl", "is-active", "--quiet", apply.STATION_UNIT],
-                   ["systemctl", "start", apply.STATION_UNIT]]
+    assert ran == [["systemctl", "is-active", "--quiet", apply_systemd_units.STATION_UNIT],
+                   ["systemctl", "start", apply_systemd_units.STATION_UNIT]]
 
 
 def _pair_cli(monkeypatch, mode, link_ips, refresh):
@@ -369,7 +372,7 @@ def _pair_cli(monkeypatch, mode, link_ips, refresh):
     monkeypatch.setattr(apply, "refresh_station", refresh)
     link = f"fkit://pair?h=kit.example.com&p=8710&t={'q' * 43}&fp={FP}" + "".join(f"&ip={i}" for i in link_ips)
     answers = iter([link, "y"])
-    return cli.cmd_station_pair(ask=lambda prompt: next(answers)), probed
+    return cmd_station.cmd_station_pair(ask=lambda prompt: next(answers)), probed
 
 
 def test_station_pair_on_the_servers_machine_uses_loopback_first_and_refreshes(monkeypatch, capsys):
@@ -490,7 +493,7 @@ def test_station_pair_claims_the_token_so_a_tap_next_day_works(server, monkeypat
     port, _ = server
     _as_root(monkeypatch)
     answers = iter([_station_link(port, pairing.issue("station")), "y"])
-    assert cli.cmd_station_pair(ask=lambda prompt: next(answers)) == 0
+    assert cmd_station.cmd_station_pair(ask=lambda prompt: next(answers)) == 0
     assert "Paired" in capsys.readouterr().out
     _later(monkeypatch, pairing.TOKEN_TTL + 3600)  # the first spool is tapped long after the link's 10 minutes
     assert server_api.ServerApi(timeout=10).tag_lookup(UID)[0] == 200
@@ -502,7 +505,7 @@ def test_station_pair_with_an_expired_link_does_not_say_paired(server, monkeypat
     link = _station_link(port, pairing.issue("station"))
     _later(monkeypatch, pairing.TOKEN_TTL + 1)
     answers = iter([link, "y"])
-    assert cli.cmd_station_pair(ask=lambda prompt: next(answers)) == 1
+    assert cmd_station.cmd_station_pair(ask=lambda prompt: next(answers)) == 1
     out = capsys.readouterr()
     assert "Paired" not in out.out
     assert "10 minutes" in out.err and "sudo spoolwarden pair --station" in out.err
@@ -627,7 +630,7 @@ def _link(ips=("192.0.2.5",), fp=FP) -> "server_api.Link":
 
 def test_station_pair_with_no_terminal_at_the_link_prompt(monkeypatch, capsys):
     _as_root(monkeypatch)
-    assert cli.cmd_station_pair(ask=_no_terminal) == 1
+    assert cmd_station.cmd_station_pair(ask=_no_terminal) == 1
     err = capsys.readouterr().err
     assert "terminal" in err and err.startswith("Error:")
     assert _nothing_saved()
@@ -670,7 +673,7 @@ def test_a_closed_fingerprint_prompt_counts_as_no(monkeypatch, capsys):
         for a in answers:
             return a
         raise EOFError
-    assert cli.cmd_station_pair(ask=ask) == 5
+    assert cmd_station.cmd_station_pair(ask=ask) == 5
     out = capsys.readouterr()
     assert "terminal" in out.err and "Paired" not in out.out and "Not paired. Nothing changed." in out.out
     assert calls == []  # the token was not claimed
@@ -801,12 +804,12 @@ def test_a_failed_re_pair_keeps_the_working_pairing(server, monkeypatch, capsys)
     port, _ = server
     _as_root(monkeypatch)
     answers = iter([_station_link(port, pairing.issue("station")), "y"])
-    assert cli.cmd_station_pair(ask=lambda prompt: next(answers)) == 0
+    assert cmd_station.cmd_station_pair(ask=lambda prompt: next(answers)) == 0
     before = (server_api.server_file().read_bytes(), server_api.token_file().read_bytes())
     stale = _station_link(port, pairing.issue("station"))
     _later(monkeypatch, pairing.TOKEN_TTL + 1)
     answers = iter([stale, "y"])
-    assert cli.cmd_station_pair(ask=lambda prompt: next(answers)) == 1
+    assert cmd_station.cmd_station_pair(ask=lambda prompt: next(answers)) == 1
     assert (server_api.server_file().read_bytes(), server_api.token_file().read_bytes()) == before
     assert server_api.ServerApi(timeout=10).tag_lookup(UID)[0] == 200
 

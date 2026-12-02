@@ -13,6 +13,7 @@ from typing import Callable
 from urllib.parse import urlparse
 
 from . import hubport
+from .core.plugins import ModuleMeta, discover_plugins
 
 
 class ModuleError(Exception):
@@ -38,25 +39,32 @@ def _m(name, title, description, units=(), depends=(), apt=(), apt_lean=(),
                   needs_text, optional_ai)
 
 
-MODULES: dict[str, Module] = {m.name: m for m in (
+def _from_meta(meta: ModuleMeta) -> Module:
+    return Module(
+        name=meta.name,
+        title=meta.title,
+        description=meta.description,
+        units=tuple(meta.units),
+        depends=tuple(meta.depends),
+        apt=tuple(meta.apt),
+        apt_lean=tuple(meta.apt_lean),
+        needs_text=meta.needs_text,
+        optional_ai=meta.optional_ai,
+    )
+
+
+_CORE_MODULES: tuple[Module, ...] = (
     _m("spoolman", "Spoolman", "Spoolman filament database, run on this machine",
        units=("spoolman.service",), apt=("unzip",)),
     # Spoolman need is checked by validate(): local module or a remote spoolman_url.
     _m("server", "Hub service", "App server: pairing, inventory, API, avahi announcement",
        units=("filament-kit.service", "filament-kit-setup.socket"), apt=("avahi-daemon", "libnss-mdns"),
        needs_text="Spoolman (this machine or a remote one)"),
+)
+
+_BUILTIN_FALLBACK_MODULES: tuple[Module, ...] = (
     _m("ai_intake", "Label Reader: Cloud (Claude)", "Claude reads spool labels from photos (needs an Anthropic API key)",
        depends=("server",), needs_text="an Anthropic API key", optional_ai=True),
-    _m("printers", "Bambu Lab printers", "Bambu bridge: discovery, usage, slot mapping, camera",
-       depends=("server",), apt=("ffmpeg",)),
-    _m("presets", "Slicer presets", "Bambu Studio preset builds and PC sync",
-       units=("filament-kit-build.path",), depends=("server",)),
-    _m("library", "Filament Catalog", "Filament spec library: downloaded on request, then a daily update",
-       units=("filament-kit-library.timer",)),
-    _m("backup", "Nightly backup", "Nightly backup of Spoolman db, settings and state",
-       units=("filament-kit-backup.timer",)),
-    _m("station", "Weigh Station", "USB scale and PN532 reader, read-only HTTP",
-       units=("filament-kit-station.service", "filament-kit-station-pair.path"), apt=("alsa-utils", "libnss-mdns"), apt_lean=("espeak-ng", "ffmpeg")),
     _m("web", "Web access", "Browser UI and the MCP endpoint, on top of the server",
        units=("filament-kit-web.service",), depends=("server",)),
     _m("remote", "Remote access", "Public https name for the web UI (nginx, certbot)",
@@ -67,8 +75,6 @@ MODULES: dict[str, Module] = {m.name: m for m in (
        depends=("ai_intake",), needs_text="order matching needs the Claude reader"),
     _m("updates", "Automatic updates", "Daily check for a new signed release; installs it and keeps the one before",
        units=("filament-kit-update.timer",)),
-    _m("klipper", "Klipper printers", "Moonraker bridge: discovery, spool loads, usage log, camera",
-       depends=("server",)),
     # The reader itself is a separate program (its own repository and release, installed on request, or already
     # running on another machine); the kit only talks to it over HTTP (local_reader.py). Appended last: numbers
     # 1-13 keep their meaning in the checklist.
@@ -77,13 +83,36 @@ MODULES: dict[str, Module] = {m.name: m for m in (
     _m("enterprise", "Enterprise", "Multi-user logins, custom roles, LDAP/LDAPS and SAML SSO, user activity tracking, and certificate management.",
        units=("filament-kit-egress.timer", "filament-kit-db-maint.timer", "filament-kit-ldap-sync.timer"), depends=("server",),
        apt=("postgresql-common", "postgresql-16", "postgresql-client-16", "libpq5")),
-)}
+)
 
-# Switched on by hand (modules set / config menu, the installer's question), never by a mode: a mode is the kit
-# as it was. ai_intake (spec R 2.4): AI is optional, so a new install has it off; one that had it keeps it. The
-# library is not bundled: switching it on downloads it; one without the key has none until asked. klipper is for
-# owners of Klipper printers only (Klipper spec: opt-in, runs inside filament-kit.service).
-OPT_IN = frozenset({"ai_intake", "web", "remote", "orders", "library", "updates", "klipper", "local_intake", "enterprise"})
+_CANONICAL_ORDER = (
+    "spoolman", "server", "ai_intake", "printers", "presets", "library", "backup",
+    "station", "web", "remote", "orders", "updates", "klipper", "local_intake", "enterprise",
+)
+
+
+def _build_modules() -> tuple[dict[str, Module], frozenset[str]]:
+    discovered = discover_plugins(include_entry_points=True)
+    pool: dict[str, Module] = {m.name: m for m in _CORE_MODULES}
+    for m in _BUILTIN_FALLBACK_MODULES:
+        pool.setdefault(m.name, m)
+    for name, plugin in discovered.items():
+        pool[name] = _from_meta(plugin.meta)
+
+    ordered: dict[str, Module] = {}
+    for name in _CANONICAL_ORDER:
+        if name in pool:
+            ordered[name] = pool[name]
+    for name, mod in pool.items():
+        if name not in ordered:
+            ordered[name] = mod
+
+    base_opt_in = {"ai_intake", "web", "remote", "orders", "library", "updates", "klipper", "local_intake", "enterprise"}
+    plugin_opt_in = {name for name, plugin in discovered.items() if plugin.meta.opt_in}
+    return ordered, frozenset(base_opt_in | plugin_opt_in)
+
+
+MODULES, OPT_IN = _build_modules()
 
 MODES: dict[str, frozenset[str]] = {
     "server": frozenset(MODULES) - {"station"} - OPT_IN,

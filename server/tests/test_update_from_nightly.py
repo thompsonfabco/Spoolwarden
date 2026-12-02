@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit import cli, setup_helper, updates
+from filament_kit import cli, helper as setup_helper, updates
 from test_updates import Runner, Servers, _cfg, _state, env, key, srv  # noqa: F401  (fixtures)
 
 ROOT = Path(__file__).resolve().parents[2]

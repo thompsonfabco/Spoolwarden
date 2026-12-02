@@ -17,6 +17,7 @@ from fakes.claude_fake import FakeClaude
 from test_intake_history import ITEM, JPEG, JPEG2, READ, RULES  # noqa: F401  (the same example label as the history tests)
 
 from filament_kit import cli, config, intake, intake_history, inventory, modules, output, pairing
+from filament_kit.cli import intake_recent
 from filament_kit.profiles import statexml
 from filament_kit.intake import read_labels
 from filament_kit.spoolman import Spoolman
@@ -34,10 +35,13 @@ def hub(tmp_path, monkeypatch, spoolman_url):
     pairing.make_cert("fkhost", ["192.0.2.5"], tmp_path / "etc")
     monkeypatch.setattr(pairing, "short_hostname", lambda: "fkhost")        # a runner's own host name is long and wraps the link
     config.save({"placement": {"box_count": 2}})
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    for mod in (cli, cli.context):
+        monkeypatch.setattr(mod, "_is_root", lambda: True)
     sm = Spoolman(spoolman_url)
     sm.ensure_fields()
-    monkeypatch.setattr(cli, "Spoolman", lambda url: sm)
+    monkeypatch.setattr(intake_recent, "Spoolman", lambda url: sm)
+    monkeypatch.setattr(cli.context, "Spoolman", lambda url: sm)
+    monkeypatch.setattr(cli.context, "_default_spoolman", lambda: sm)
     return sm
 
 
@@ -674,7 +678,8 @@ def waiting(monkeypatch):
             state["steps"].pop(0)()
         else:                                   # nothing planned: the device pairs now
             pairing.redeem_code(pending_code())
-    monkeypatch.setattr(cli, "time", CliTime(sleep))
+    from filament_kit.cli import cmd_devices
+    monkeypatch.setattr(cmd_devices, "time", CliTime(sleep))
     return state
 
 
@@ -736,7 +741,7 @@ def test_the_code_on_screen_is_the_code_that_pairs(capsys, waiting):
 
 
 def test_pair_text_has_no_qr_and_the_link_alone_on_its_line(capsys, monkeypatch, waiting):
-    monkeypatch.setattr(cli, "_qr_text", lambda payload: pytest.fail("no QR code with --text"))
+    monkeypatch.setattr(cli.cmd_devices, "_qr_text", lambda payload: pytest.fail("no QR code with --text"))
     waiting["steps"] = [lambda: pairing.redeem_code(pending_code())]
     rc, out, _ = run(capsys, "pair", "--text")
     lines = out.splitlines()
@@ -747,7 +752,7 @@ def test_pair_text_has_no_qr_and_the_link_alone_on_its_line(capsys, monkeypatch,
 
 
 def test_slicer_sync_and_weigh_station_print_the_instruction_and_the_link_never_a_qr(capsys, monkeypatch, waiting):
-    monkeypatch.setattr(cli, "_qr_text", lambda payload: pytest.fail("no QR code for a link that is pasted"))
+    monkeypatch.setattr(cli.cmd_devices, "_qr_text", lambda payload: pytest.fail("no QR code for a link that is pasted"))
     waiting["steps"] = [lambda: pairing.redeem_code(pending_code())] * 2
     rc, out, _ = run(capsys, "pair", "--slicer-sync")
     lines = out.splitlines()
@@ -770,7 +775,7 @@ def test_the_old_spellings_pair_the_same_kinds(capsys, waiting):
 
 
 def test_plain_is_text_without_a_qr(capsys, monkeypatch, waiting):
-    monkeypatch.setattr(cli, "_qr_text", lambda payload: pytest.fail("no QR code with --plain"))
+    monkeypatch.setattr(cli.cmd_devices, "_qr_text", lambda payload: pytest.fail("no QR code with --plain"))
     waiting["steps"] = [lambda: pairing.redeem_code(pending_code())]
     rc, out, _ = run(capsys, "--plain", "pair")
     assert rc == 0 and out.splitlines()[0].startswith("Open the Spoolwarden app and type the pairing code")
@@ -840,7 +845,8 @@ def test_ctrl_c_stops_the_wait_says_until_when_the_code_works_and_leaves_it_vali
 def test_a_code_that_runs_out_is_an_error_with_the_command_to_make_a_new_one(capsys, monkeypatch):
     monkeypatch.setattr(pairing, "TOKEN_TTL", 1)
     real_sleep = time.sleep
-    monkeypatch.setattr(cli, "time", CliTime(lambda s: real_sleep(1.1)))
+    from filament_kit.cli import cmd_devices
+    monkeypatch.setattr(cmd_devices, "time", CliTime(lambda s: real_sleep(1.1)))
     rc, out, err = run(capsys, "pair", "--text")
     assert rc == 1 and "Paired" not in out
     assert err.splitlines()[0] == "Error: the pairing code expired before a device paired."
@@ -849,7 +855,8 @@ def test_a_code_that_runs_out_is_an_error_with_the_command_to_make_a_new_one(cap
 
 
 def test_json_does_not_wait_and_prints_the_link_code_fingerprint_and_expiry(capsys, monkeypatch):
-    monkeypatch.setattr(cli, "time", CliTime(lambda s: pytest.fail("pair --json must not wait")))
+    from filament_kit.cli import cmd_devices
+    monkeypatch.setattr(cmd_devices, "time", CliTime(lambda s: pytest.fail("pair --json must not wait")))
     rc, out, err = run(capsys, "pair", "--json")
     got = doc(out)
     assert rc == 0 and set(got) == {"ok", "code", "link", "fingerprint", "expires"} and got["ok"] is True
@@ -861,7 +868,8 @@ def test_json_does_not_wait_and_prints_the_link_code_fingerprint_and_expiry(caps
 
 
 def test_no_wait_prints_and_ends(capsys, monkeypatch):
-    monkeypatch.setattr(cli, "time", CliTime(lambda s: pytest.fail("--no-wait must not wait")))
+    from filament_kit.cli import cmd_devices
+    monkeypatch.setattr(cmd_devices, "time", CliTime(lambda s: pytest.fail("--no-wait must not wait")))
     rc, out, _ = run(capsys, "pair", "--text", "--no-wait")
     assert rc == 0 and re.fullmatch(r"The code works until \d\d:\d\d\.", out.splitlines()[-1]), out
     assert out.splitlines()[-2].startswith("Expires at ") and "Waiting" not in out

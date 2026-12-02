@@ -11,6 +11,7 @@ import pytest
 from filament_kit import apply, cli, config, modules, remote
 from filament_kit.apply import Action
 from filament_kit.modules import ModuleError
+from filament_kit.apply import executor as apply_executor, station_sync as apply_station_sync
 
 INSTALL = Path(__file__).resolve().parents[2] / "install"
 FORBIDDEN = re.compile(r"\b(nft|nftables|ufw|iptables|ip6tables|pfsense|firewall-cmd)\b", re.I)
@@ -178,9 +179,9 @@ def test_remote_off_leaves_a_foreign_file_with_our_name(tmp_path, capsys):
 def test_full_remote_run_issues_no_firewall_command(tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "cmd_cert", lambda: 0)
     monkeypatch.setattr(apply, "_tty", lambda: False)
-    monkeypatch.setattr(apply, "_http_ok", lambda url: True)
-    monkeypatch.setattr(apply.time, "sleep", lambda s: None)
-    monkeypatch.setattr(apply, "_web_state", lambda ex: None)     # needs the real filament-kit-web user
+    monkeypatch.setattr(apply_executor, "_http_ok", lambda url: True)
+    monkeypatch.setattr(apply_executor.time, "sleep", lambda s: None)
+    monkeypatch.setattr(apply_executor, "_web_state", lambda ex: None)     # needs the real filament-kit-web user
     run = Rec()
     apply.execute(_plan(_cfg(acme_window="03:10")), run=run, resources=INSTALL, root=tmp_path / "root")
     assert not [t for t in run.texts() if FORBIDDEN.search(t)]
@@ -312,7 +313,7 @@ def test_mcp_route_restores_state_when_nginx_rejects_the_route():
 
 
 def test_deploy_hook_double_registration_is_explained():
-    src = Path(apply.__file__).read_text(encoding="utf-8")
+    src = Path(apply_station_sync.__file__).read_text(encoding="utf-8")
     assert "renewal-hooks/deploy" in src and "--expand" in src
 
 

@@ -15,7 +15,7 @@ def base_install(tmp_path, monkeypatch):
         (tmp_path / name).mkdir()
         monkeypatch.setenv(f"FK_{name.upper()}", str(tmp_path / name))
     config.save({"placement": {"box_count": 2}, "modules": {"server": True}})
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     return tmp_path
 
 

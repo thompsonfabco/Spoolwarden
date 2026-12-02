@@ -272,7 +272,7 @@ def _cmd_db_start(*, err_line: Callable[[str], None], audit_fn: Callable[[str, d
     except (StoreError, OSError, RuntimeError) as exc:
         return _handle_store_error(exc, err_line=err_line)
     info = cluster.cluster_info()
-    audit_fn("enterprise.db_state", {"action": "started", "cluster": info.name if info else "spoolwarden"})
+    audit_fn("enterprise.db_state", {"state": "started", "detail": info.name if info else "spoolwarden"})
     output.emit(
         {
             "ok": True,
@@ -302,7 +302,7 @@ def _cmd_db_migrate(args: Any, *, err_line: Callable[[str], None], audit_fn: Cal
 
     audit_fn(
         "enterprise.db_state",
-        {"action": "migrated", "version": str(version), "rendered": "false" if no_render else "true"},
+        {"state": "migrated", "schema": str(version), "detail": f"rendered={'false' if no_render else 'true'}"},
     )
     output.emit({"ok": True, "migrated": True, "schema_version": version, "rendered": not no_render})
     output.result(f"Enterprise database schema is at version {version}.")

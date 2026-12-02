@@ -14,11 +14,13 @@ from pathlib import Path
 import pytest
 from test_setup_page import AWAY, BASE, CODE, H, HOME, Helper, client, env, make, post  # noqa: F401
 
-from filament_kit import cli, config, reader_flash as rf, reader_setup as rs, reader_tokens, setup_helper
+from filament_kit import cli, config, reader_flash as rf, reader_setup as rs, reader_tokens, helper as setup_helper
+from filament_kit.cli import reader_usb
+from filament_kit.helper import _jobs as helper_jobs, ops_printers
 from filament_kit.profiles import statexml
 
-STATIC = Path(cli.__file__).parent / "setup_static"
-ROOT = Path(cli.__file__).resolve().parents[2]
+STATIC = Path(cli.__file__).parent.parent / "setup_static"
+ROOT = Path(cli.__file__).resolve().parents[3]
 BOARD = rs.Reader("/dev/ttyACM0", "/dev/serial/by-id/usb-Espressif_USB_JTAG_serial_debug_unit_AA:BB:CC:DD:EE:FF-if00",
                   "USB JTAG/serial debug unit")
 
@@ -160,7 +162,7 @@ ANSWERS = {"ssid": "Home", "pass": "wifi-secret-1", "buzzer": "low"}
 
 def test_the_server_way_leaves_the_answers_root_only_and_starts_the_job(app, monkeypatch):
     started = []
-    monkeypatch.setattr(setup_helper, "_start_job", lambda name, why="", **kw: started.append(name))
+    monkeypatch.setattr(helper_jobs, "_start_job", lambda name, why="", **kw: started.append(name))
     assert post(client(app), "flash/server", ANSWERS, code=None).status_code in (401, 403)
     assert not rf.pending_path().exists()
     r = post(client(app), "flash/server", ANSWERS)
@@ -174,7 +176,7 @@ def test_the_server_way_leaves_the_answers_root_only_and_starts_the_job(app, mon
 
 
 def test_the_server_way_carries_the_chosen_printer_and_refuses_a_bad_one(app, monkeypatch):
-    monkeypatch.setattr(setup_helper, "_start_job", lambda name, why="", **kw: None)
+    monkeypatch.setattr(helper_jobs, "_start_job", lambda name, why="", **kw: None)
     serial = _printer()
     assert post(client(app), "flash/server", {**ANSWERS, "printer": serial}).status_code == 200
     assert statexml.loads(rf.pending_path().read_bytes(), "reader-setup")["printer"] == serial
@@ -214,18 +216,18 @@ def test_a_klipper_only_hub_offers_its_printers_and_a_hub_with_neither_feature_n
 def test_all_three_ways_refuse_a_printer_the_hub_does_not_have_with_one_text(app, home, monkeypatch, usb, capsys):
     """The browser way (flash/provision), the Hub's USB (flash/server and the root helper's op) and the command line
     (`reader setup --pending` and `--printer`) all say reader_setup.UNKNOWN_PRINTER for an id the Hub has not."""
-    monkeypatch.setattr(setup_helper, "_start_job", lambda name, why="", **kw: None)
+    monkeypatch.setattr(helper_jobs, "_start_job", lambda name, why="", **kw: None)
     text = rs.UNKNOWN_PRINTER
     assert post(client(app), "flash/provision", {"printer": "01P00A000000009"}).json()["error"] == text
     assert reader_tokens.TokenStore().list() == []
     assert post(client(app), "flash/server", {**ANSWERS, "printer": "01P00A000000009"}).json()["error"] == text
     with pytest.raises(setup_helper.Refused) as e:                 # the helper, asked directly (it is a root door of its own)
-        setup_helper._reader_usb({**ANSWERS, "printer": "01P00A000000009"})
+        ops_printers._reader_usb({**ANSWERS, "printer": "01P00A000000009"})
     assert e.value.message == text and not rf.pending_path().exists()
     # the command line: the pending answers, and the option
     rf.write_pending({**ANSWERS, "port": "/dev/ttyACM1", "printer": "01P00A000000009"})
     capsys.readouterr()
-    assert cli._reader_setup_usb(_args(base=None), _no_ask, _no_ask, run=_run) == 2
+    assert reader_usb._reader_setup_usb(_args(base=None), _no_ask, _no_ask, run=_run) == 2
     assert text in capsys.readouterr().err
     with pytest.raises(rs.SetupError) as e:
         rs.home_settings("x" * 70)                                  # too long for the firmware: the same refusal, not FK-ERR
@@ -236,7 +238,7 @@ def test_all_three_ways_refuse_a_printer_the_hub_does_not_have_with_one_text(app
 def test_a_job_that_does_not_start_leaves_no_answers(app, monkeypatch):
     def refuse(name, why="", **kw):
         raise setup_helper.Refused(500, "the job did not start")
-    monkeypatch.setattr(setup_helper, "_start_job", refuse)
+    monkeypatch.setattr(helper_jobs, "_start_job", refuse)
     assert post(client(app), "flash/server", ANSWERS).status_code == 500
     assert not rf.pending_path().exists()
     assert sorted(x.name for x in rf.pending_path().parent.glob("reader-setup*")) == []       # no JSON, hash or temp either
@@ -252,14 +254,14 @@ def test_a_job_that_does_not_start_leaves_no_answers(app, monkeypatch):
     ({"pass": "p"}, 400, "Wi-Fi name"),
 ])
 def test_bad_answers_are_refused_and_nothing_is_left(app, monkeypatch, body, status, words):
-    monkeypatch.setattr(setup_helper, "_start_job", lambda name, why="", **kw: None)
+    monkeypatch.setattr(helper_jobs, "_start_job", lambda name, why="", **kw: None)
     r = post(client(app), "flash/server", body)
     assert r.status_code == status and words in r.json()["error"]
     assert not rf.pending_path().exists()
 
 
 def test_no_board_or_several_without_a_pick_are_refused(app, monkeypatch):
-    monkeypatch.setattr(setup_helper, "_start_job", lambda name, why="", **kw: None)
+    monkeypatch.setattr(helper_jobs, "_start_job", lambda name, why="", **kw: None)
     monkeypatch.setattr(rs, "find_readers", lambda: [])
     assert "no ESP32 board" in post(client(app), "flash/server", ANSWERS).json()["error"]
     monkeypatch.setattr(rs, "find_readers", lambda: [BOARD, rs.Reader("/dev/ttyACM1", None, "x")])
@@ -277,7 +279,7 @@ def test_the_job_runs_reader_setup_pending(monkeypatch):
     assert setup_helper.JOBS["reader_setup"] == ("reader", "setup", "--pending")
     assert "reader_setup" in setup_helper.BUSY
     seen = []
-    monkeypatch.setattr(cli, "cmd_reader_setup", lambda a: seen.append(a.pending) or 0)
+    monkeypatch.setattr(cli.cmd_reader, "cmd_reader_setup", lambda a: seen.append(a.pending) or 0)
     assert cli._main(["reader", "setup", "--pending"]) == 0 and seen == [True]
 
 
@@ -292,7 +294,7 @@ def _args(**kw):
 
 @pytest.fixture
 def usb(env, monkeypatch):  # noqa: F811
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     monkeypatch.setattr(rs, "find_readers", lambda: [BOARD, rs.Reader("/dev/ttyACM1", None, "x")])
     got = {}
 
@@ -313,7 +315,7 @@ def _run(cmd, **kw):
 
 def test_pending_takes_the_answers_once_asks_nothing_and_prints_no_secret(usb, capsys):
     rf.write_pending({**ANSWERS, "port": "/dev/ttyACM1", "name": "bench"})
-    assert cli._reader_setup_usb(_args(), _no_ask, _no_ask, run=_run) == 0
+    assert reader_usb._reader_setup_usb(_args(), _no_ask, _no_ask, run=_run) == 0
     assert not rf.pending_path().exists()
     s = usb["settings"]
     assert (usb["port"], s["ssid"], s["pass"], s["buzzer_low"]) == ("/dev/ttyACM1", "Home", "wifi-secret-1", True)
@@ -321,14 +323,14 @@ def test_pending_takes_the_answers_once_asks_nothing_and_prints_no_secret(usb, c
     out = capsys.readouterr()
     assert "wifi-secret-1" not in out.out + out.err and s["token"] not in out.out + out.err
     # once: a second run has nothing to take
-    assert cli._reader_setup_usb(_args(), _no_ask, _no_ask, run=_run) == 1
+    assert reader_usb._reader_setup_usb(_args(), _no_ask, _no_ask, run=_run) == 1
     assert "no answers from the setup page" in capsys.readouterr().err
 
 
 def test_pending_without_a_base_gives_the_reader_the_hubs_home_address(usb, home):
     _printer()
     rf.write_pending({**ANSWERS, "port": "/dev/ttyACM1", "printer": "01P00A000000001"})
-    assert cli._reader_setup_usb(_args(base=None), _no_ask, _no_ask, run=_run) == 0
+    assert reader_usb._reader_setup_usb(_args(base=None), _no_ask, _no_ask, run=_run) == 0
     s = usb["settings"]
     assert s["base"] == f"https://fkhub.local:{config.load()['port']}/reader"
     assert (s["root_ca"], s["hub_ip"], s["printer"]) == (home, HUB_IP, "01P00A000000001")
@@ -336,13 +338,13 @@ def test_pending_without_a_base_gives_the_reader_the_hubs_home_address(usb, home
 
 def test_a_base_given_by_hand_keeps_the_older_settings(usb):
     rf.write_pending({**ANSWERS, "port": "/dev/ttyACM1"})
-    assert cli._reader_setup_usb(_args(), _no_ask, _no_ask, run=_run) == 0
+    assert reader_usb._reader_setup_usb(_args(), _no_ask, _no_ask, run=_run) == 0
     assert not {"root_ca", "hub_ip", "printer"} & set(usb["settings"])
 
 
 def test_pending_without_a_port_and_several_boards_asks_nothing(usb, capsys):
     rf.write_pending(ANSWERS)
-    assert cli._reader_setup_usb(_args(), _no_ask, _no_ask, run=_run) == 1
+    assert reader_usb._reader_setup_usb(_args(), _no_ask, _no_ask, run=_run) == 1
     assert "pick the Printer Station's port on the setup page" in " ".join(capsys.readouterr().err.split())
     assert reader_tokens.TokenStore().list() == [] and not rf.pending_path().exists()
 
@@ -351,14 +353,14 @@ def test_old_answers_are_dropped(usb, capsys):
     rf.write_pending({**ANSWERS, "port": "/dev/ttyACM0"})
     old = time.time() - rf.PENDING_MAX_AGE - 5
     os.utime(rf.pending_path(), (old, old))
-    assert cli._reader_setup_usb(_args(), _no_ask, _no_ask, run=_run) == 1
+    assert reader_usb._reader_setup_usb(_args(), _no_ask, _no_ask, run=_run) == 1
     assert not rf.pending_path().exists() and "older than 15 minutes" in capsys.readouterr().err
 
 
 def test_a_failed_job_removes_its_token(usb, capsys):
     usb["result"] = rf.Result(False, "the reader could not join the Wi-Fi network 'Home'")
     rf.write_pending({**ANSWERS, "port": "/dev/ttyACM0"})
-    assert cli._reader_setup_usb(_args(), _no_ask, _no_ask, run=_run) == 1
+    assert reader_usb._reader_setup_usb(_args(), _no_ask, _no_ask, run=_run) == 1
     assert reader_tokens.TokenStore().list() == []
 
 
@@ -551,9 +553,9 @@ def _no_answers_of_any_form():
 def test_a_job_start_that_raises_anything_leaves_no_answers(app, monkeypatch, exc):
     def boom(name, why="", **kw):
         raise exc
-    monkeypatch.setattr(setup_helper, "_start_job", boom)
+    monkeypatch.setattr(helper_jobs, "_start_job", boom)
     with pytest.raises(type(exc)):
-        setup_helper._reader_usb(dict(ANSWERS))
+        ops_printers._reader_usb(dict(ANSWERS))
     _no_answers_of_any_form()
 
 
@@ -561,7 +563,7 @@ def test_a_write_that_fails_after_the_xml_leaves_no_answers(app, monkeypatch):
     def boom(*a, **k):
         raise OSError("disk full")
     monkeypatch.setattr(rf.json, "dump", boom)              # the old-form file is written after the XML
-    monkeypatch.setattr(setup_helper, "_start_job", lambda name, why="", **kw: None)
+    monkeypatch.setattr(helper_jobs, "_start_job", lambda name, why="", **kw: None)
     with pytest.raises(OSError):
-        setup_helper._reader_usb(dict(ANSWERS))
+        ops_printers._reader_usb(dict(ANSWERS))
     _no_answers_of_any_form()

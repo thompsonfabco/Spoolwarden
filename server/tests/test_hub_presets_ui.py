@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from filament_kit import cli, profiles_api
+from filament_kit.cli import cmd_catalog_presets
 from filament_kit.profiles import builds
 from filament_kit.profiles import lines as lines_mod
 from filament_kit.setup_console import presets_tab
@@ -110,7 +111,7 @@ def test_every_control_of_the_section_reaches_its_hub_route(hub, monkeypatch, tm
     monkeypatch.setattr(builds, "request_rebuild", lambda reason: seen.append(("build", reason)))
     monkeypatch.setattr(builds, "restore_deleted_next", lambda: seen.append(("restore flag",)))
     monkeypatch.setattr(builds, "apply_updates", apply_updates)
-    monkeypatch.setattr(cli, "set_parent_checked", set_parent_checked)
+    monkeypatch.setattr(cmd_catalog_presets, "set_parent_checked", set_parent_checked)
     monkeypatch.setattr(profiles_api, "_status_view", status_view)
     monkeypatch.setattr(presets_tab, "_parents", parents)
 

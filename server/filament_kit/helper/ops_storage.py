@@ -1,0 +1,300 @@
+"""General Hub configuration and setting helper ops (`setting`, `general`, `general_group`)."""
+
+from __future__ import annotations
+
+import ipaddress
+import re
+
+from filament_kit import config, lan, logging_cfg, modules
+from filament_kit.core.plugins import AccessRule, OpSpec
+
+from . import _jobs
+from .ops_printers import station_url_error
+from .ops_system import _HOSTNAME, _plan_error, _restart_kit
+from .protocol import Refused, _n_flag, _n_obj, _n_raw, _n_text, _n_value, _text
+from .tx import _emit_settings_changed
+
+SETTINGS = ("web.public_url", "station.url")
+SHARE_KEY = "label_reader.share_corrections"
+
+
+def _one_line(value, limit: int, *, keep_spaces: bool = False):
+    if not isinstance(value, str):
+        raise ValueError("must be text")
+    text = value if keep_spaces else value.strip()
+    if not text.strip() or len(text) > limit or not text.isprintable():
+        raise ValueError(f"must be one line of at most {limit} characters")
+    return text
+
+
+def _whole(value, low: int, high: int) -> int:
+    if not isinstance(value, int) or isinstance(value, bool) or not low <= value <= high:
+        raise ValueError(f"must be a whole number from {low} to {high}")
+    return value
+
+
+def _model(value) -> str:
+    text = _one_line(value, 100)
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]*", text):
+        raise ValueError("must be a model name, with no spaces")
+    return text
+
+
+def _hosts(value) -> list[str]:
+    if isinstance(value, str):
+        value = [v for v in re.split(r"[\s,]+", value) if v]
+    if not isinstance(value, list) or len(value) > 20:
+        raise ValueError("must be at most 20 names")
+    out = []
+    for v in value:
+        name = v.strip().lower().rstrip(".") if isinstance(v, str) else ""
+        if not _HOSTNAME.fullmatch(name) or name.replace(".", "").isdigit():
+            raise ValueError(f"{v!r} is not a DNS name")
+        if name not in out:
+            out.append(name)
+    return out
+
+
+def _cidrs(value, *, allow_empty: bool) -> list[str] | None:
+    if value is None:
+        if allow_empty:
+            return None
+        raise ValueError("must have at least one CIDR range")
+    if isinstance(value, str):
+        value = [v for v in re.split(r"[\s,]+", value) if v]
+    if not isinstance(value, list):
+        raise ValueError("must be a list of CIDR ranges")
+    if not value:
+        if allow_empty:
+            return None
+        raise ValueError("must have at least one CIDR range")
+    if len(value) > 32:
+        raise ValueError("must be at most 32 CIDR ranges")
+    out: list[str] = []
+    for v in value:
+        raw = v.strip() if isinstance(v, str) else ""
+        if not raw:
+            raise ValueError(f"{v!r} is not a CIDR range")
+        try:
+            net = ipaddress.ip_network(raw, strict=False)
+        except ValueError:
+            raise ValueError(f"{v!r} is not a CIDR range") from None
+        if net.prefixlen == 0:
+            raise ValueError(f"{v!r} is too broad (prefix length 0 is not allowed)")
+        text = str(net)
+        if text not in out:
+            out.append(text)
+    return out
+
+
+def _bool(value) -> bool:
+    if not isinstance(value, bool):
+        raise ValueError("must be true or false")
+    return value
+
+
+def _reader(value) -> str:
+    from filament_kit import intake
+    if value not in intake.READER_CHOICES:
+        raise ValueError("must be one of: " + ", ".join(intake.READER_CHOICES))
+    return value
+
+
+def _reader_url(value) -> str:
+    from filament_kit import local_reader
+    text = _one_line(value, 200)
+    err = local_reader.check_url(text)
+    if err:
+        raise ValueError(f"is not usable: {err}")
+    return text.rstrip("/")
+
+
+def _reader_tier(value) -> str:
+    from filament_kit import local_reader
+    if value not in local_reader.TIERS:
+        raise ValueError("must be one of: " + ", ".join(local_reader.TIERS))
+    return value
+
+
+def _look(value) -> str:
+    if value not in config.LOOKS:
+        raise ValueError("must be one of: " + ", ".join(config.LOOKS))
+    return value
+
+
+def _tts(value) -> str:
+    if value not in ("auto", "espeak"):
+        raise ValueError("must be auto or espeak")
+    return value
+
+
+def _log_level(value) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("invalid log level")
+    level = logging_cfg.normalize(value)
+    if level is None:
+        raise ValueError("invalid log level")
+    return level
+
+
+GENERAL = {
+    "server_name": (lambda v: _one_line(v, 100), None),
+    "model": (_model, "restart"),
+    "reads_per_day": (lambda v: _whole(v, 1, 100000), "restart"),
+    "intake.history_keep": (lambda v: _whole(v, 0, 500), None),
+    "station.tts": (_tts, "apply"),
+    "appearance.theme": (_look, None),
+    "setup.hosts": (_hosts, None),
+    "web.printer_changes": (_bool, None),
+    "web.lan": (lambda v: _cidrs(v, allow_empty=False), "apply"),
+    "spoolman.allow": (lambda v: _cidrs(v, allow_empty=True), "apply"),
+    "intake.reader": (_reader, None),
+    "local_intake.url": (_reader_url, None),
+    "local_intake.tier": (_reader_tier, None),
+    "label_reader.share_corrections": (_bool, None),
+    "log_level": (_log_level, None),
+}
+
+
+def general_value(cfg: dict, key: str):
+    cur = cfg
+    for part in key.split("."):
+        cur = cur.get(part) if isinstance(cur, dict) else None
+    return cur
+
+
+def _share_refusal(cfg: dict, value) -> str | None:
+    from filament_kit import share_corrections
+    return share_corrections.refusal(cfg) if value is True else None
+
+
+def _lan_lockout_refusal(req: dict, new_lan: list[str]) -> str | None:
+    client = req.get("client")
+    if not isinstance(client, str) or not client.strip():
+        return None
+    if not lan.is_lan(client.strip(), lan.parse_lan(new_lan)):
+        return "would lock out your current address"
+    return None
+
+
+def _set_nested(cfg: dict, key: str, value) -> None:
+    parts = key.split(".")
+    cur = cfg
+    for part in parts[:-1]:
+        if not isinstance(cur.get(part), dict):
+            cur[part] = {}
+        cur = cur[part]
+    cur[parts[-1]] = value
+
+
+def _setting(req: dict) -> dict:
+    key = req.get("key")
+    if key not in SETTINGS:
+        raise Refused(400, "key must be one of: " + ", ".join(SETTINGS), field="key")
+    value = _text(req, "value", 300, word=True, blank=True)
+    if value:
+        err = modules.check_setting(key, value) if key == "web.public_url" else station_url_error(value)
+        if err:
+            raise Refused(400, err, field="value")
+    _jobs._not_applying()
+    cfg = config.load()
+    modules.set_setting(cfg, key, value.rstrip("/") if key == "station.url" and value else (value or None))
+    try:
+        modules.validate(cfg)
+    except modules.ModuleError as e:
+        raise Refused(400, str(e)) from None
+    err = _plan_error(cfg)
+    if err:
+        raise Refused(400, err)
+    config.save(cfg)
+    _emit_settings_changed(group=key.split(".")[0], names=key)
+    _jobs._start_apply(checked=True)
+    return {}
+
+
+def _general(req: dict) -> dict:
+    key = req.get("key")
+    if not isinstance(key, str) or key not in GENERAL:
+        raise Refused(400, "key must be one of: " + ", ".join(GENERAL), field="key")
+    check, then = GENERAL[key]
+    try:
+        value = check(req.get("value"))
+    except ValueError as e:
+        raise Refused(400, f"{key} {e}", field="value") from None
+    _jobs._not_applying()
+    cfg = config.load()
+    if key == SHARE_KEY and (why := _share_refusal(cfg, value)):
+        raise Refused(400, f"{key} {why}", field="value")
+    if key == "web.lan" and (why := _lan_lockout_refusal(req, value)):
+        raise Refused(400, f"{key} {why}", field="value")
+    before = general_value(cfg, key)
+    _set_nested(cfg, key, value)
+    if then == "apply" and (err := _plan_error(cfg)):
+        raise Refused(400, err)
+    if req.get("dry_run") is True:
+        return {"key": key, "dry_run": True}
+    config.save(cfg)
+    _emit_settings_changed(group="general", names=key)
+    if then == "apply":
+        _jobs._start_apply(checked=True)
+    elif then == "restart":
+        _restart_kit()
+    out = {"key": key, "restarts": then == "restart", "applies": then == "apply"}
+    if key == SHARE_KEY and (before is True) != value:
+        _jobs._start_job("local_intake_share", checked=True)
+        out["jobs"] = ["local_intake_share"]
+    return out
+
+
+def _general_group(req: dict) -> dict:
+    values = req.get("values")
+    if not isinstance(values, dict) or not values:
+        raise Refused(400, "values must hold at least one setting", field="values")
+    errors, checked = {}, {}
+    for key, raw in values.items():
+        if not isinstance(key, str) or key not in GENERAL:
+            errors[str(key)[:100]] = "not a setting this page may change"
+            continue
+        try:
+            checked[key] = GENERAL[key][0](raw)
+        except ValueError as e:
+            errors[key] = f"{key} {e}"
+    if errors:
+        raise Refused(400, "nothing was changed: " + "; ".join(errors.values()), errors=errors)
+    _jobs._not_applying()
+    cfg = config.load()
+    share = SHARE_KEY in checked and (general_value(cfg, SHARE_KEY) is True) != checked[SHARE_KEY]
+    if why := _share_refusal(cfg, checked.get(SHARE_KEY)):
+        errors = {SHARE_KEY: f"{SHARE_KEY} {why}"}
+        raise Refused(400, f"nothing was changed: {errors[SHARE_KEY]}", errors=errors)
+    if "web.lan" in checked and (why := _lan_lockout_refusal(req, checked["web.lan"])):
+        errors = {"web.lan": f"web.lan {why}"}
+        raise Refused(400, f"nothing was changed: {errors['web.lan']}", errors=errors)
+    for key, value in checked.items():
+        _set_nested(cfg, key, value)
+    applies = any(GENERAL[k][1] == "apply" for k in checked)
+    restarts = any(GENERAL[k][1] == "restart" for k in checked)
+    if applies and (err := _plan_error(cfg)):
+        raise Refused(400, f"nothing was changed: {err}")
+    if req.get("dry_run") is True:
+        return {"keys": list(checked), "dry_run": True}
+    config.save(cfg)
+    _emit_settings_changed(group="general", names=",".join(sorted(checked)))
+    if applies:
+        _jobs._start_apply(checked=True)
+    if restarts:
+        _restart_kit()
+    out = {"keys": list(checked), "restarts": restarts, "applies": applies}
+    if share:
+        _jobs._start_job("local_intake_share", checked=True)
+        out["jobs"] = ["local_intake_share"]
+    return out
+
+
+_SET_RULE = AccessRule(min_role="system.settings", allow_local_setup=True, step_up=False, allow_setup_code=True)
+
+OP_SPECS: tuple[OpSpec, ...] = (
+    OpSpec("setting", {"key": _n_text(64), "value": _n_raw(300)}, _SET_RULE, _setting, "settings.changed"),
+    OpSpec("general", {"key": _n_text(100), "value": _n_value, "dry_run": _n_flag}, _SET_RULE, _general, "settings.changed"),
+    OpSpec("general_group", {"values": _n_obj, "dry_run": _n_flag}, _SET_RULE, _general_group, "settings.changed"),
+)

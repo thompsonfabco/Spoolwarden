@@ -128,7 +128,8 @@ def env(monkeypatch):
     monkeypatch.setattr("filament_kit.enterprise.policy.setup_code_fallback_break_glass", lambda: None)
     monkeypatch.setattr("filament_kit.enterprise.store.get", lambda proc="service": state.store)
     from filament_kit.enterprise.auth.types import Principal
-    monkeypatch.setattr(setup_page, "_setup_code_principal",
+    for mod in (setup_page, setup_page.app):
+        monkeypatch.setattr(mod, "_setup_code_principal",
                         lambda admin_level: Principal.from_setup_code(bool(admin_level), {}))
     monkeypatch.setattr(enterprise_tab.demo, "is_on", lambda: False)
     monkeypatch.setattr(enterprise_tab.demo, "stop", lambda: None)

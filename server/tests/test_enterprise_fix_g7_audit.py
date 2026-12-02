@@ -20,13 +20,17 @@ import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
-from filament_kit import (backup, cli, config, event_kinds, event_sink, events, pairing, setup_helper, setup_page,
+from filament_kit import (backup, cli, config, event_kinds, event_sink, events, pairing, helper as setup_helper, setup_page,
                           status, watch)
+from filament_kit import secret_input
+from filament_kit.cli import enterprise_ops
+from filament_kit.helper import _jobs as helper_jobs, tx as helper_tx
 from filament_kit.enterprise import policy, scheduler, sessions, siem, users
 from filament_kit.enterprise.auth import helper_client
 from filament_kit.enterprise.store import get as get_store, health
 from filament_kit.enterprise.store.repos import siem as siem_repo
 from filament_kit.setup_console import history_tab
+from filament_kit.events import schema as events_schema
 
 PKG = Path(event_sink.__file__).parent
 HOOK = "https://siem.example.test/ingest"
@@ -236,7 +240,8 @@ def test_f007_helper_and_backup_events_reach_the_siem(collector):
     _deliver_all()
     sent.clear()
     event_sink.set_sink(None)                 # the root helper and the backup job run with no sink given
-    setup_helper._emit_enterprise_event("enterprise.policy_changed", setting="network", state="saved")
+    helper_tx._helper_event("enterprise.policy_changed", {"type": "hub"}, {"setting": "network", "state": "saved"},
+                            {"type": "page"})
     backup._emit_event("backup.finished", "hub", {"file": "b.zip", "bytes": "1", "encrypted": "yes"})
     event_sink.set_sink(event_sink.StoreSink())
     _deliver_all()
@@ -273,7 +278,7 @@ SECURITY = ("auth.", "enterprise.", "cert.", "siem.", "audit.")   # event_kinds.
 # the positions of kind, subject, actor and data in each emitting call (None: not passed)
 _CALLS = {"emit": (1, None, 2), "_emit": (1, None, 2), "emit_stored": (1, None, 2), "_emit_stored": (1, None, 2),
           "write": (1, 2, 3), "_emit_event": (None, 1, 2), "_enterprise_audit": (None, None, 1),
-          "_emit_enterprise_event": (None, None, "kw")}
+          "_helper_event": (1, 3, 2)}
 
 
 def _literal(node):
@@ -355,7 +360,7 @@ POSITIONAL = {"policy set": ["admins_local_only", "off"]}
 
 def _enterprise_subcommands():
     """Every `enterprise` command by name; a command group (db, break-glass, audit, policy) by each of its own."""
-    _ap, sub = cli._build_parser()
+    _ap, sub, _ = cli._build_parser()
     ent = sub.choices["enterprise"]
     action = next(a for a in ent._actions if isinstance(a, argparse._SubParsersAction))
     out = {}
@@ -371,11 +376,11 @@ def _enterprise_subcommands():
 def test_f046_every_state_changing_enterprise_command_leaves_an_audit_event(monkeypatch, tmp_path):
     from filament_kit.enterprise import store as ent_store
 
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     # as root the command line writes its events through the helper role (the only writer of the command-line actor)
     monkeypatch.setattr(events.PgEventStore, "_open_write", staticmethod(lambda st: ent_store.get("helper").write.helper()))
-    monkeypatch.setattr(cli, "_ask_new_password", lambda prompt="": "another-long-passphrase-42")
-    monkeypatch.setattr(cli.secret_input, "ask", lambda prompt="": "another-long-passphrase-42")
+    monkeypatch.setattr(enterprise_ops, "_ask_new_password", lambda prompt="": "another-long-passphrase-42")
+    monkeypatch.setattr(secret_input, "ask", lambda prompt="": "another-long-passphrase-42")
     monkeypatch.setenv("SUDO_USER", "opsadmin")
     users.create_user("alice_g7", "viewer", password=PASSWORD)
     # key-export writes the file key-import (parsed after it) reads
@@ -667,7 +672,7 @@ def test_f007_r2_the_notice_follows_the_policy_the_helper_saves(collector, body)
 def test_f007_r2_switching_the_module_off_on_the_page_is_sent_first(collector, monkeypatch):
     """F-007-3, the setup page: the module goes off, forwarding with it; the SIEM hears of it before."""
     sent, _ = collector
-    monkeypatch.setattr(setup_helper, "_start_apply", lambda checked=False: None)     # no apply in a test
+    monkeypatch.setattr(helper_jobs, "_start_apply", lambda checked=False: None)     # no apply in a test
     c = _admin_client()
     _forwarding(True)
     r = c.post("/setup/api/modules", headers=ORIGIN, json={"name": "enterprise", "on": False})
@@ -701,7 +706,8 @@ def test_f007_r2_a_restore_that_stops_forwarding_tells_the_siem_set_before(colle
     monkeypatch.setenv("FK_BACKUPS", str(tmp_path / "backups"))
     monkeypatch.setenv("FK_SPOOLMAN_DB", str(tmp_path / "spoolman" / "spoolman.db"))
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
-    monkeypatch.setattr(backup, "host", lambda: "kitbox")
+    for mod in (backup, backup.archive, backup.policy, backup.restore_flow):
+        monkeypatch.setattr(mod, "host", lambda: "kitbox")
     (tmp_path / "spoolman").mkdir()
     sqlite3.connect(tmp_path / "spoolman" / "spoolman.db").close()
     cfg = config.load()
@@ -733,7 +739,8 @@ def test_f007_a_database_restore_that_stops_forwarding_is_noticed_from_the_resto
     monkeypatch.setenv("FK_BACKUPS", str(tmp_path / "backups"))
     monkeypatch.setenv("FK_SPOOLMAN_DB", str(tmp_path / "spoolman" / "spoolman.db"))
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
-    monkeypatch.setattr(backup, "host", lambda: "kitbox")
+    for mod in (backup, backup.archive, backup.policy, backup.restore_flow):
+        monkeypatch.setattr(mod, "host", lambda: "kitbox")
     (tmp_path / "spoolman").mkdir()
     sqlite3.connect(tmp_path / "spoolman" / "spoolman.db").close()
     cfg = config.load()
@@ -825,7 +832,7 @@ def _rechain():
         el = ET.fromstring(m.group(0))
         if not el.get("hash"):
             continue
-        new_hash = events.chain_hash(prev, events.chain_payload(events._event(el)))
+        new_hash = events.chain_hash(prev, events.chain_payload(events_schema._event(el)))
         text = text.replace(f'prev-hash="{el.get("prev-hash")}" hash="{el.get("hash")}"',
                             f'prev-hash="{prev}" hash="{new_hash}"')
         prev = new_hash

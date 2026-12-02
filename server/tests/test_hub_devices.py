@@ -12,7 +12,8 @@ import time
 
 import pytest
 
-from filament_kit import pairing, setup_helper, station_requests, trusted
+from filament_kit import pairing, helper as setup_helper, station_requests, trusted
+from filament_kit.helper import server as helper_server
 from filament_kit.web.slots import INTAKE_DEVICE
 
 from test_hub_page_audit import CODE, ROOT, _missing, _node, _run, hub_app, hub_change  # noqa: F401
@@ -109,7 +110,7 @@ def devices_hub(hub_change, monkeypatch):
     def one_at_a_time(req):
         with held:
             return real(req)
-    monkeypatch.setattr(setup_helper, "handle", one_at_a_time)
+    monkeypatch.setattr(helper_server, "handle", one_at_a_time)
     own = {"id": "d3", "name": INTAKE_DEVICE, "hash": "2" * 64, "paired": 1.0, "last_seen": 1.0, "expires": 0, "claimed": 1.0}
     pairing._write("devices.json", pairing._load_devices() + [own])      # the server's own pairing: built in, no Unpair
     trusted.set_enabled(True)

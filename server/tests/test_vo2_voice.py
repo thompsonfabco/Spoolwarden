@@ -12,7 +12,7 @@ import pytest
 from test_console_general import app  # noqa: F401
 from test_setup_page import client, env, post  # noqa: F401
 
-from filament_kit import config, setup_helper, station_client, voice_state
+from filament_kit import config, helper as setup_helper, station_client, voice_state
 from filament_kit.profiles import statexml
 from filament_kit.setup_console import general_tab, voice_tab
 from filament_kit.setup_page import Refused
@@ -152,10 +152,12 @@ def test_a_symbolic_link_is_never_followed(tmp_path):
 
 def test_apply_the_helper_the_installer_and_the_updater_never_read_it():
     root = Path(voice_state.__file__).parent
-    for name in ("apply.py", "setup_helper.py", "updater.py", "update.py", "backup.py"):
-        if (root / name).exists():
-            text = (root / name).read_text(encoding="utf-8")
-            assert "voice.xml" not in text and "voice_state" not in text, name
+    for p in (*sorted((root / "apply").glob("*.py")), root / "updater.py", root / "update.py",
+              *sorted((root / "backup").glob("*.py")),
+              *sorted((root / "helper").glob("*.py"))):
+        if p.exists():
+            text = p.read_text(encoding="utf-8")
+            assert "voice.xml" not in text and "voice_state" not in text, p.name
 
 
 def test_the_state_backup_takes_the_file_with_the_state_folder():
@@ -449,7 +451,8 @@ async def _no(request):
 
 def test_the_root_side_never_touches_voice_xml_it_asks_the_service():
     server = Path(voice_state.__file__).parent
-    for p in (server / "cli.py", server / "setup_helper.py", server / "apply.py", server / "updates.py",
+    for p in (*sorted((server / "cli").glob("*.py")), *sorted((server / "helper").glob("*.py")),
+              *sorted((server / "apply").glob("*.py")), server / "updates.py",
               server.parent.parent / "install" / "install.sh"):
         text = p.read_text(encoding="utf-8")
         for word in ("voice.xml", "voice_state", "voice_tab", "save_voice", "patch_voice"):

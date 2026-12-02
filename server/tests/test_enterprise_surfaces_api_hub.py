@@ -10,7 +10,8 @@ from unittest.mock import MagicMock, patch
 import pytest
 from starlette.testclient import TestClient
 
-from filament_kit import api, config, modules, pairing, setup_helper, setup_page, trusted
+from filament_kit import api, config, modules, pairing, helper as setup_helper, setup_page, trusted
+from filament_kit.helper import tx as helper_tx
 from filament_kit.enterprise import rbac
 from filament_kit.enterprise.auth import helper_client, registry, signin
 from filament_kit.enterprise.auth.types import (
@@ -169,7 +170,8 @@ def _build_app(monkeypatch, *, helper_fn=None, ent_enabled: bool = True):
         "web": {"lan": ["127.0.0.0/8", "::1/128"]},
     }
     monkeypatch.setattr(config, "load", lambda: cfg)
-    monkeypatch.setattr(setup_page, "host_ok", lambda req, hosts=None: True)
+    for mod in (setup_page, setup_page.app):
+        monkeypatch.setattr(mod, "host_ok", lambda req, hosts=None: True)
     monkeypatch.setattr(setup_page.SetupPage, "_lan", lambda self, req: True)
     monkeypatch.setattr(setup_page.SetupPage, "_origin_ok", lambda self, req: True)
     page_kwargs = {"hosts": lambda: {"testserver", "localhost", "127.0.0.1"}}
@@ -184,8 +186,8 @@ def _build_app(monkeypatch, *, helper_fn=None, ent_enabled: bool = True):
 
 def test_no_legacy_helper_ops_or_direct_repo_calls_in_surfaces():
     owned_py = [
-        SERVER_PKG / "api.py",
-        SERVER_PKG / "setup_page.py",
+        *sorted((SERVER_PKG / "api").glob("*.py")),
+        *sorted((SERVER_PKG / "setup_page").glob("*.py")),
         SERVER_PKG / "setup_console" / "enterprise_tab.py",
         SERVER_PKG / "setup_console" / "alerts_tab.py",
         SERVER_PKG / "setup_console" / "history_tab.py",
@@ -211,15 +213,15 @@ def test_no_legacy_helper_ops_or_direct_repo_calls_in_surfaces():
                 for alias in node.names:
                     if "store.repos" in alias.name:
                         pytest.fail(f"{path.name} imports enterprise.store.repos directly: {alias.name}")
-            if path.name == "api.py" and isinstance(node, ast.FunctionDef) and node.name == "_call_setup_helper":
-                pytest.fail("api.py still defines _call_setup_helper")
-            if path.name in ("api.py", "enterprise_tab.py"):
+            if path.parent.name == "api" and isinstance(node, ast.FunctionDef) and node.name == "_call_setup_helper":
+                pytest.fail(f"{path.name} still defines _call_setup_helper")
+            if path.parent.name == "api" or path.name == "enterprise_tab.py":
                 if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value in retired_ops:
                     pytest.fail(f"{path.name} still references retired helper op {node.value!r}")
                 if isinstance(node, ast.Attribute) and node.attr == "set_user_mfa":
                     pytest.fail(f"{path.name} still calls set_user_mfa directly (B-02)")
 
-    setup_src = (SERVER_PKG / "setup_page.py").read_text(encoding="utf-8")
+    setup_src = "".join(p.read_text(encoding="utf-8") for p in sorted((SERVER_PKG / "setup_page").glob("*.py")))
     assert setup_src.count("store_reply_events") >= 4, "all 4 store_reply_events calls must stay intact for Enterprise-OFF"
 
 
@@ -337,7 +339,7 @@ def test_setup_code_grant_ref_captured_and_dropped_on_explicit_code_and_trusted_
 
 def test_setup_page_helper_calls_store_reply_events_when_enterprise_off(monkeypatch):
     stored = []
-    monkeypatch.setattr(setup_helper, "store_reply_events", lambda r: stored.append(r))
+    monkeypatch.setattr(helper_tx, "store_reply_events", lambda r: stored.append(r))
 
     def fake_helper(req):
         return {"ok": True, "events": [{"kind": "settings.changed"}]}

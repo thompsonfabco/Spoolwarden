@@ -12,6 +12,7 @@ from fakes.claude_fake import FakeClaude
 
 from filament_kit import config, inventory, pairing, tags
 from filament_kit.api import create_app
+from filament_kit.inventory import mutations as inventory_mutations
 from filament_kit.spoolman import Spoolman
 from filament_kit.station import camera, flow, nfc, panel, server_api, speech
 from filament_kit.station import scale as station_scale
@@ -42,8 +43,8 @@ def fk_env(tmp_path, monkeypatch):
         monkeypatch.setenv(f"FK_{name.upper()}", str(tmp_path / name))
     pairing.make_cert("fkhost", ["127.0.0.1"], tmp_path / "etc")
     config.save({"placement": {"box_count": 2}})  # a legacy config: ai_intake on
-    monkeypatch.setattr(inventory, "_record_lines", lambda items: None)
-    monkeypatch.setattr(inventory, "_check_parents", lambda items: None)
+    monkeypatch.setattr(inventory_mutations, "_record_lines", lambda items: None)
+    monkeypatch.setattr(inventory_mutations, "_check_parents", lambda items: None)
 
 
 @pytest.fixture

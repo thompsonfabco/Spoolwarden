@@ -87,7 +87,7 @@ def test_web_status_lines(cfg, capsys, monkeypatch):
     cfg["modules"]["web"] = True
     cfg["web"] = {**cfg["web"], "public_url": "https://printer.example.com/filament"}
     config.save(cfg)
-    monkeypatch.setattr(cli, "_web_health", lambda port: (True, "ok"))
+    monkeypatch.setattr(cli.context, "_web_health", lambda port: (True, "ok"))
     assert cli.main(["web", "status"]) == 0
     port = cfg["web"]["port"]
     out = capsys.readouterr().out

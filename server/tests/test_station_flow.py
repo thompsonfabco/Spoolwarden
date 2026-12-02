@@ -7,6 +7,7 @@ from starlette.testclient import TestClient
 
 from filament_kit import config, inventory, pairing, station_flow, tags
 from filament_kit.api import create_app
+from filament_kit.inventory import mutations as inventory_mutations
 from filament_kit.spoolman import Spoolman
 
 JPEG = b"\xff\xd8\xff\xe0" + b"x" * 100
@@ -32,8 +33,8 @@ def fk_env(tmp_path, monkeypatch):
 
 @pytest.fixture(autouse=True)
 def no_lines(monkeypatch):  # recording product lines needs the library and a build store: not this test's concern
-    monkeypatch.setattr(inventory, "_record_lines", lambda items: None)
-    monkeypatch.setattr(inventory, "_check_parents", lambda items: None)
+    monkeypatch.setattr(inventory_mutations, "_record_lines", lambda items: None)
+    monkeypatch.setattr(inventory_mutations, "_check_parents", lambda items: None)
 
 
 @pytest.fixture

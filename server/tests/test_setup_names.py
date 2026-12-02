@@ -9,6 +9,7 @@ from test_console_core import Manager  # noqa: F401
 from test_setup_page import client, env, make, post, Helper  # noqa: F401
 
 from filament_kit import apply, cli, config, modules
+from filament_kit.cli import cmd_features
 
 NAMES = {"hub": "server", "weigh-station": "station", "hub-with-weigh-station": "all-in-one"}
 
@@ -36,7 +37,7 @@ def applied(tmp_path, monkeypatch):
     s = io.StringIO("")
     s.isatty = lambda: False
     monkeypatch.setattr(sys, "stdin", s)
-    monkeypatch.setattr(cli, "_require_root", lambda: True)
+    monkeypatch.setattr(cli.context, "_require_root", lambda: True)
     calls = []
     monkeypatch.setattr(apply, "plan", lambda cfg, **kw: calls.append(cfg) or [])
     monkeypatch.setattr(apply, "execute", lambda actions, **kw: None)
@@ -74,7 +75,7 @@ def test_hub_and_server_options_give_the_same_result(applied):
 
 def test_hub_option_on_enable_is_the_server_option(monkeypatch):
     seen = []
-    monkeypatch.setattr(cli, "cmd_modules_toggle", lambda name, on, server=None, yes=False: seen.append(server) or 0)
+    monkeypatch.setattr(cmd_features, "cmd_modules_toggle", lambda name, on, server=None, yes=False: seen.append(server) or 0)
     assert cli.main(["modules", "enable", "station", "--hub", "h"]) == 0
     assert cli.main(["modules", "enable", "station", "--server", "h"]) == 0
     assert seen == ["h", "h"]

@@ -23,8 +23,9 @@ def _rows_with_everything(monkeypatch):
 
 def test_every_row_is_made_with_a_key():
     """The source: no `Row(` in status.py (or the one cli.py makes) leaves the key out."""
-    for name in ("status.py", "cli.py"):
-        tree = ast.parse((Path(status.__file__).parent / name).read_text(encoding="utf-8"))
+    for p in [Path(status.__file__), *sorted((Path(status.__file__).parent / "cli").glob("*.py"))]:
+        name = p.name
+        tree = ast.parse(p.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             if isinstance(node, ast.Call) and getattr(node.func, "id", getattr(node.func, "attr", "")) == "Row" \
                     and getattr(getattr(node.func, "value", None), "id", "") in ("", "status_rows", "status"):

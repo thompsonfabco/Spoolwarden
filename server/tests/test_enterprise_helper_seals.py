@@ -8,7 +8,8 @@ import secrets
 
 import pytest
 
-from filament_kit import config, event_sink, pairing, setup_code, setup_helper
+from filament_kit import config, event_sink, helper as setup_helper, pairing, setup_code
+from filament_kit.helper import _auth_crypto, ops_enterprise_policy, tx as helper_tx
 from filament_kit.enterprise import mfa, policy, secrets_store
 
 CODE = "24681357"
@@ -35,7 +36,7 @@ def pg_seal_env(pg_store, tmp_path, monkeypatch):
     with pg_store["helper"].write.helper() as tx:
         base_pol = policy._normalize_policy(policy.DEFAULTS)
         base_pol["toggles"]["admins_local_only"] = False
-        setup_helper._pg_save_policy(
+        ops_enterprise_policy._pg_save_policy(
             tx, base_pol, actor_type="installer", actor_id="test", actor_name="test", reason="init",
         )
     yield pg_store
@@ -53,7 +54,7 @@ def _call(op: str, *, tok: str = "", code: str = "", client: str = "127.0.0.1", 
 
 def _seed_user(pg_store, username: str, password: str, role_id: str = "administrator") -> str:
     from filament_kit.enterprise.store import repos
-    phc = setup_helper._hash_password_phc(password)
+    phc = _auth_crypto._hash_password_phc(password)
     with pg_store["helper"].write.helper() as tx:
         return repos.users.create_local(
             tx, username=username, display_name=username, email="", role_id=role_id, phc=phc,
@@ -66,7 +67,7 @@ def _seed_totp(pg_store, user_id: str) -> tuple[str, str, list[str]]:
     plain, hashes = mfa.generate_recovery_codes(10)
     with pg_store["helper"].write.helper() as tx:
         cid, _ = repos.credentials.begin_pending_totp(
-            tx, user_id, lambda c: setup_helper._seal_totp_seed(user_id, secret, c),
+            tx, user_id, lambda c: _auth_crypto._seal_totp_seed(user_id, secret, c),
         )
         meta, _ = repos.credentials.confirm_pending_totp(tx, user_id, cid, 0, hashes)
         return meta.id, secret, plain
@@ -74,9 +75,9 @@ def _seed_totp(pg_store, user_id: str) -> tuple[str, str, list[str]]:
 
 def _set_toggles(pg_store, **toggles) -> None:
     with pg_store["helper"].write.helper() as tx:
-        pol = setup_helper._pg_load_policy(tx)
+        pol = helper_tx._pg_load_policy(tx)
         pol["toggles"].update(toggles)
-        setup_helper._pg_save_policy(tx, pol, actor_type="cli", actor_id="test", actor_name="test", reason="test")
+        ops_enterprise_policy._pg_save_policy(tx, pol, actor_type="cli", actor_id="test", actor_name="test", reason="test")
 
 
 def _begin_user_row(pg_store, raw_token: str):

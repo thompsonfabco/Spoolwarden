@@ -10,7 +10,7 @@ import enterprise_seal
 import fk_pg
 import pytest
 
-from filament_kit import audit_read, config, event_sink, events, pairing, setup_helper, status
+from filament_kit import audit_read, config, event_sink, events, pairing, helper as setup_helper, status
 from filament_kit.enterprise import ldap_auth, policy, scheduler, sessions, users
 from filament_kit.enterprise.auth import helper_client
 from filament_kit.enterprise.store import get as get_store

@@ -366,30 +366,10 @@ def build(slots: list[str], project: Project | None = None) -> bytes:
     return _zip(files)
 
 
-def _build_project(labels: list[str], pr: Project) -> bytes:
-    """The calibration 3MF with the printer fields of an unsliced Bambu Studio project of the model (the X2D and
-    P2S refuse a job file without them, "invalid 3mf"): `slice_info.config`'s client header (X-BBL-Client-Version)
-    and the plate's printer_model_id, extruder and nozzle fields; `project_settings.config`'s printer_model,
-    printer_settings_id, nozzle_diameter, extruder_type, physical_extruder_map, master_extruder_id, printable_area
-    and filament_map; the plate's gcode relationship. The gcode is still comments and M400 only."""
-    sp, n = pr.slicer, len(labels)
-    colors = _colors(n)
-    code = gcode(labels, pr).encode()
+def _project_settings_dict(sp, pr: Project, colors: list[str], n: int) -> dict:
     master = pr.nozzles[sp.master_extruder - 1]
-    preset = pr.filament_preset
-    fils = "\n".join(
-        f'    <filament id="{i}" tray_info_idx="GFA00" type="PLA" color="{c}" used_m="0" used_g="0" '
-        f'group_id="{m - 1}" nozzle_diameter="{float(pr.nozzles[m - 1]):.2f}" '
-        f'volume_type="{sp.extruders[m - 1].volume}" used_for_object="true" used_for_support="false"/>'
-        for i, (c, m) in enumerate(zip(colors, pr.maps), 1))
-    nozz = "\n".join(f'    <nozzle id="{m - 1}" extruder_id="{m}" nozzle_diameter="{pr.nozzles[m - 1]}" '
-                     f'volume_type="{sp.extruders[m - 1].volume}"/>' for m in sorted(set(pr.maps)))
-    maps = " ".join(str(m) for m in pr.maps)
-    ext_types = " ".join(str(EXTRUDER_TYPE.get(x.type, 0)) for x in sp.extruders)
-    vol_types = " ".join(str(VOLUME_TYPE.get(x.volume, 0)) for x in sp.extruders)
-    area = ["0x0", f"{sp.printable_width}x0", f"{sp.printable_width}x{sp.printable_depth}",
-            f"0x{sp.printable_depth}"]
-    settings = {
+    area = ["0x0", f"{sp.printable_width}x0", f"{sp.printable_width}x{sp.printable_depth}", f"0x{sp.printable_depth}"]
+    return {
         "name": "project_settings", "from": "project", "version": sp.client_version,
         "printer_model": sp.printer_model, "printer_settings_id": pr.printer_settings_id,
         "printer_variant": master, "nozzle_diameter": list(pr.nozzles),
@@ -398,23 +378,66 @@ def _build_project(labels: list[str], pr: Project) -> bytes:
         "master_extruder_id": str(sp.master_extruder),
         "nozzle_volume_type": [x.volume for x in sp.extruders],
         "printable_area": area, "printable_height": str(sp.printable_height),
-        "filament_type": ["PLA"] * n, "filament_colour": colors, "filament_settings_id": [preset] * n,
+        "filament_type": ["PLA"] * n, "filament_colour": colors, "filament_settings_id": [pr.filament_preset] * n,
         "filament_map": [str(m) for m in pr.maps], "filament_map_mode": "Manual",
-        "curr_bed_type": "Textured PEI Plate"}
+        "curr_bed_type": "Textured PEI Plate",
+    }
+
+
+def _project_slice_info_xml(sp, pr: Project, colors: list[str]) -> str:
+    fils = "\n".join(
+        f'    <filament id="{i}" tray_info_idx="GFA00" type="PLA" color="{c}" used_m="0" used_g="0" '
+        f'group_id="{m - 1}" nozzle_diameter="{float(pr.nozzles[m - 1]):.2f}" '
+        f'volume_type="{sp.extruders[m - 1].volume}" used_for_object="true" used_for_support="false"/>'
+        for i, (c, m) in enumerate(zip(colors, pr.maps), 1)
+    )
+    nozz = "\n".join(
+        f'    <nozzle id="{m - 1}" extruder_id="{m}" nozzle_diameter="{pr.nozzles[m - 1]}" '
+        f'volume_type="{sp.extruders[m - 1].volume}"/>'
+        for m in sorted(set(pr.maps))
+    )
+    maps = " ".join(str(m) for m in pr.maps)
+    ext_types = " ".join(str(EXTRUDER_TYPE.get(x.type, 0)) for x in sp.extruders)
+    vol_types = " ".join(str(VOLUME_TYPE.get(x.volume, 0)) for x in sp.extruders)
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>\n<config>\n  <header>\n'
+        '    <header_item key="X-BBL-Client-Type" value="slicer"/>\n'
+        f'    <header_item key="X-BBL-Client-Version" value="{sp.client_version}"/>\n'
+        '  </header>\n  <plate>\n    <metadata key="index" value="1"/>\n'
+        f'    <metadata key="extruder_type" value="{ext_types}"/>\n'
+        f'    <metadata key="nozzle_volume_type" value="{vol_types}"/>\n'
+        f'    <metadata key="printer_model_id" value={quoteattr(sp.model_id)}/>\n'
+        f'    <metadata key="nozzle_diameters" value="{",".join(pr.nozzles)}"/>\n'
+        '    <metadata key="timelapse_type" value="0"/>\n    <metadata key="prediction" value="1"/>\n'
+        '    <metadata key="weight" value="0.00"/>\n    <metadata key="pause_count" value="0"/>\n'
+        '    <metadata key="outside" value="false"/>\n    <metadata key="support_used" value="false"/>\n'
+        '    <metadata key="label_object_enabled" value="false"/>\n'
+        f'    <metadata key="filament_maps" value="{maps}"/>\n'
+        '    <metadata key="limit_filament_maps" value="0"/>\n'
+        f'{fils}\n{nozz}\n  </plate>\n</config>\n'
+    )
+
+
+def _build_project(labels: list[str], pr: Project) -> bytes:
+    """The calibration 3MF with the printer fields of an unsliced Bambu Studio project of the model."""
+    sp, n = pr.slicer, len(labels)
+    colors = _colors(n)
+    code = gcode(labels, pr).encode()
+    master = pr.nozzles[sp.master_extruder - 1]
+    maps = " ".join(str(m) for m in pr.maps)
+    settings = _project_settings_dict(sp, pr, colors, n)
     files = {
         "[Content_Types].xml":
             '<?xml version="1.0" encoding="UTF-8"?>\n'
             '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">\n'
             ' <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>\n'
             ' <Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/>\n'
-            ' <Default Extension="gcode" ContentType="text/x.gcode"/>\n'
-            '</Types>\n',
+            ' <Default Extension="gcode" ContentType="text/x.gcode"/>\n</Types>\n',
         "_rels/.rels":
             '<?xml version="1.0" encoding="UTF-8"?>\n'
             '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">\n'
             ' <Relationship Target="/3D/3dmodel.model" Id="rel-1" '
-            'Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/>\n'
-            '</Relationships>\n',
+            'Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/>\n</Relationships>\n',
         "3D/3dmodel.model":
             '<?xml version="1.0" encoding="UTF-8"?>\n'
             '<model unit="millimeter" xml:lang="en-US" '
@@ -422,10 +445,7 @@ def _build_project(labels: list[str], pr: Project) -> bytes:
             'xmlns:BambuStudio="http://schemas.bambulab.com/package/2021">\n'
             ' <metadata name="Application">filament-kit</metadata>\n'
             ' <metadata name="BambuStudio:3mfVersion">1</metadata>\n'
-            ' <metadata name="Title">slot calibration</metadata>\n'
-            ' <resources/>\n'
-            ' <build/>\n'
-            '</model>\n',
+            ' <metadata name="Title">slot calibration</metadata>\n <resources/>\n <build/>\n</model>\n',
         GCODE: code,
         GCODE + ".md5": hashlib.md5(code).hexdigest().upper(),
         "Metadata/_rels/model_settings.config.rels":
@@ -433,45 +453,16 @@ def _build_project(labels: list[str], pr: Project) -> bytes:
             '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">\n'
             f' <Relationship Target="/{GCODE}" Id="rel-1" Type="http://schemas.bambulab.com/package/2021/gcode"/>\n'
             '</Relationships>\n',
-        "Metadata/slice_info.config":
-            '<?xml version="1.0" encoding="UTF-8"?>\n'
-            '<config>\n'
-            '  <header>\n'
-            '    <header_item key="X-BBL-Client-Type" value="slicer"/>\n'
-            f'    <header_item key="X-BBL-Client-Version" value="{sp.client_version}"/>\n'
-            '  </header>\n'
-            '  <plate>\n'
-            '    <metadata key="index" value="1"/>\n'
-            f'    <metadata key="extruder_type" value="{ext_types}"/>\n'
-            f'    <metadata key="nozzle_volume_type" value="{vol_types}"/>\n'
-            f'    <metadata key="printer_model_id" value={quoteattr(sp.model_id)}/>\n'
-            f'    <metadata key="nozzle_diameters" value="{",".join(pr.nozzles)}"/>\n'
-            '    <metadata key="timelapse_type" value="0"/>\n'
-            '    <metadata key="prediction" value="1"/>\n'
-            '    <metadata key="weight" value="0.00"/>\n'
-            '    <metadata key="pause_count" value="0"/>\n'
-            '    <metadata key="outside" value="false"/>\n'
-            '    <metadata key="support_used" value="false"/>\n'
-            '    <metadata key="label_object_enabled" value="false"/>\n'
-            f'    <metadata key="filament_maps" value="{maps}"/>\n'
-            '    <metadata key="limit_filament_maps" value="0"/>\n'
-            f'{fils}\n'
-            f'{nozz}\n'
-            '  </plate>\n'
-            '</config>\n',
+        "Metadata/slice_info.config": _project_slice_info_xml(sp, pr, colors),
         "Metadata/model_settings.config":
-            '<?xml version="1.0" encoding="UTF-8"?>\n'
-            '<config>\n'
-            '  <plate>\n'
+            '<?xml version="1.0" encoding="UTF-8"?>\n<config>\n  <plate>\n'
             '    <metadata key="plater_id" value="1"/>\n'
             f'    <metadata key="plater_name" value={quoteattr("slot calibration")}/>\n'
             '    <metadata key="locked" value="false"/>\n'
             '    <metadata key="filament_map_mode" value="Manual"/>\n'
             f'    <metadata key="filament_maps" value="{maps}"/>\n'
             f'    <metadata key="gcode_file" value="{GCODE}"/>\n'
-            '    <metadata key="pattern_bbox_file" value="Metadata/plate_1.json"/>\n'
-            '  </plate>\n'
-            '</config>\n',
+            '    <metadata key="pattern_bbox_file" value="Metadata/plate_1.json"/>\n  </plate>\n</config>\n',
         "Metadata/plate_1.json":
             json.dumps({"bbox_all": [], "bbox_objects": [], "bed_type": "textured_plate",
                         "filament_colors": colors, "filament_ids": list(range(n)),
@@ -693,6 +684,34 @@ def _trail_entry(r: CalibResult) -> dict:
             "repeats_last_print": r.repeats_last_print}
 
 
+def _collect_attempt_slots(
+    snap: dict, slotmap: SlotMap, printer, hw: hardware.Hardware, mi: hardware.ModelInfo, res: CalibResult,
+) -> tuple[list[str], list[tuple[int, int]], dict, list] | None:
+    lay = layout.build(snap, printer.model if printer is not None else None, hw)
+    ams_units = [u for u in lay.units if u.kind != layout.EXT_KIND]
+    absent = {(u.ams_id, s.tray_id) for u in ams_units for s in u.slots if s.present is False}
+    trays0 = {k: t for k, t in _trays(snap).items() if k not in absent}
+    labels: list[str] = []
+    addrs: list[tuple[int, int]] = []
+    for label, slot in slotmap.slots.items():
+        k = _key(slot)
+        if k is not None and _external(k[0], mi):
+            res.external.append(label)
+            continue
+        if k is None or not _loaded(trays0.get(k)):
+            res.skipped.append(label)
+            continue
+        labels.append(label)
+        addrs.append(k)
+    if not labels:
+        if not ams_units and not res.skipped:
+            res.consistent = True
+        else:
+            res.problems.append(NO_AMS_LOADED)
+        return None
+    return labels, addrs, trays0, ams_units
+
+
 def _attempt(manager, serial: str, slotmap: SlotMap, printer, should_stop, hw: hardware.Hardware,
              mi: hardware.ModelInfo, candidates: list[str], key: str, tried: list,
              last_print: dict, file: str = "minimal") -> CalibResult:
@@ -708,7 +727,7 @@ def _attempt(manager, serial: str, slotmap: SlotMap, printer, should_stop, hw: h
         res.reason = "offline"
         return res
     snap = copy.deepcopy(snap)
-    if "mapping" not in last_print:     # a job of ours before this one says nothing against its own numbers
+    if "mapping" not in last_print:
         ours = _s(snap.get('subtask_name')).startswith(job_name(serial))
         last_print["mapping"] = None if ours else snap.get('mapping')
     if _s(snap.get('gcode_state')).upper() in BUSY:
@@ -716,52 +735,25 @@ def _attempt(manager, serial: str, slotmap: SlotMap, printer, should_stop, hw: h
         res.reason = "busy"
         return res
 
-    # a slot the sensor says is empty stays out even if it still names a filament, as in the slot test
-    lay = layout.build(snap, printer.model if printer is not None else None, hw)
-    ams_units = [u for u in lay.units if u.kind != layout.EXT_KIND]
-    absent = {(u.ams_id, s.tray_id) for u in ams_units for s in u.slots if s.present is False}
-    trays0 = {k: t for k, t in _trays(snap).items() if k not in absent}
-    labels: list[str] = []
-    addrs: list[tuple[int, int]] = []
-    for label, slot in slotmap.slots.items():
-        k = _key(slot)
-        if k is not None and _external(k[0], mi):
-            # an external holder is always numbered as its own id (no scheme to prove), and it has no sensor:
-            # an empty one still reports a filament type, and the printer maps no slot for it
-            res.external.append(label)
-            continue
-        if k is None or not _loaded(trays0.get(k)):
-            res.skipped.append(label)
-            continue
-        labels.append(label)
-        addrs.append(k)
-    if not labels:
-        if not ams_units and not res.skipped:
-            # no AMS at all: only holders, which keep their own ids, so there is nothing to prove and no job to
-            # send. Adding a unit changes the layout, and that makes the map again.
-            res.consistent = True
-        else:
-            res.problems.append(NO_AMS_LOADED)
+    collected = _collect_attempt_slots(snap, slotmap, printer, hw, mi, res)
+    if collected is None:
         return res
+    labels, addrs, trays0, _ams_units = collected
     try:
         sent = [number(hw, mi, key, a, t) for a, t in addrs]
     except (KeyError, ValueError):
-        res.skip = True                 # this scheme cannot number a loaded slot: nothing to send
+        res.skip = True
         return res
     if (file, sent) in tried:
-        res.skip = True                 # the printer saw these numbers in this file already
+        res.skip = True
         return res
     tried.append((file, sent))
     res.sent = dict(zip(labels, sent))
-    mapping2 = None
-    if mi.ams_mapping2:
-        mapping2 = [{"ams_id": a, "slot_id": 0 if _external(a, mi) else t} for a, t in addrs]
-
+    mapping2 = [{"ams_id": a, "slot_id": 0 if _external(a, mi) else t} for a, t in addrs] if mi.ams_mapping2 else None
     if printer is None or not printer.configured or not printer.access_code:
         res.problems.append(SAY["not_configured"])
         res.reason = "not_configured"
         return res
-
     if should_stop is not None and should_stop():
         res.problems.append("interrupted: mapping was stopped before the calibration job")
         res.reason = "interrupted"
@@ -778,17 +770,16 @@ def _attempt(manager, serial: str, slotmap: SlotMap, printer, should_stop, hw: h
         res.reason = "cert_changed"
         return res
     except ftps.FtpsError as e:
-        # a STOR that died midway (or whose final reply was lost) may have left a partial or complete file
         res.problems.append(f"cannot upload the calibration job: {e}")
         _delete(printer, path, res)
         return res
-
     try:
-        snapshot.save(serial, "calibration", [{"label": label, "ams_id": _key(slot)[0], "tray_id": _key(slot)[1],
-                                               "setting": _setting(trays0[_key(slot)])}
-                                              for label, slot in slotmap.slots.items()
-                                              if _key(slot) is not None and _loaded(trays0.get(_key(slot)))])
-    except Exception as e:      # no snapshot on disk: do not start the job
+        snapshot.save(serial, "calibration", [
+            {"label": label, "ams_id": _key(slot)[0], "tray_id": _key(slot)[1], "setting": _setting(trays0[_key(slot)])}
+            for label, slot in slotmap.slots.items()
+            if _key(slot) is not None and _loaded(trays0.get(_key(slot)))
+        ])
+    except Exception as e:
         log.exception("%s: cannot save the slot snapshot", registry.log_label(serial))
         res.problems.append(f"cannot save the slot snapshot ({type(e).__name__}: {e}); the job was not started")
         _delete(printer, path, res)
@@ -797,11 +788,11 @@ def _attempt(manager, serial: str, slotmap: SlotMap, printer, should_stop, hw: h
     try:
         _job(manager, serial, res, labels, sent, snap, should_stop,
              numbering=(hw, mi, candidates, addrs, mapping2, last_print.get("mapping")))
-    except Exception as e:      # e.g. the MQTT connection was lost while watching the job
+    except Exception as e:
         log.warning("%s: calibration job interrupted (%s)", registry.log_label(serial), type(e).__name__)
         res.consistent = res.retry = False
         res.problems.append(f"the calibration job was interrupted: connection lost ({type(e).__name__})")
-    except BaseException:       # Ctrl-C with no handler installed: stop our job (only ours), then restore
+    except BaseException:
         log.warning("%s: calibration job interrupted; stopping it if it is ours", registry.log_label(serial))
         res.consistent = False
         _stop_ours(manager, serial, res.job)
@@ -809,12 +800,12 @@ def _attempt(manager, serial: str, slotmap: SlotMap, printer, should_stop, hw: h
     finally:
         _delete(printer, path, res)
         _check_slots(manager, serial, slotmap, trays0, res)
-        if res.restored:            # we changed nothing: the snapshot on disk is done with
+        if res.restored:
             try:
                 snapshot.clear(serial)
             except OSError:
                 log.exception("%s: cannot delete the slot snapshot", registry.log_label(serial))
-        if not res.other_job:   # another print's filament load is not ours to report
+        if not res.other_job:
             _left_loaded(manager, serial, snap, res)
     log.info("%s: calibration %s; decoding %s; problems %s", registry.log_label(serial),
              "consistent" if res.consistent else "not consistent", res.decoding, scrub_problems(serial, res.problems))
@@ -996,11 +987,85 @@ def _error_text(v) -> str:
     return str(v)[:32]
 
 
+def _evaluate_job_mapping(
+    serial: str, res: CalibResult, labels: list[str], sent: list[int],
+    st: dict, ended: str, code: str, clean: bool,
+    before_mapping, numbering,
+) -> None:
+    hw, mi, candidates, addrs, _mapping2, last_print = numbering
+    if res.mapping is None:
+        if st['final'] != 'FINISH':
+            res.problems.append(ended)
+        res.problems.append("the printer reported no slot mapping")
+        res.report_wanted = "no_mapping" if st['final'] == 'FINISH' else "job_failed"
+        return
+    vals = []
+    for i, label in enumerate(labels):
+        v = _int(res.mapping[i]) if i < len(res.mapping) else None
+        vals.append(v)
+        if v is None:
+            res.problems.append(f"{label}: the printer reported no slot")
+        elif v >= 0:
+            res.decoding[label] = v
+    numbers_ok = all(v is not None and v >= 0 for v in vals) and len(set(vals)) == len(vals)
+    proved = [k for k in candidates
+              if all(addr is not None and fits(hw, mi, k, v, *addr) for v, addr in zip(vals, addrs))] if numbers_ok else []
+    own = [k for k in proved if k in mi.numbering]
+    if mi.known and own:
+        proved = own
+    res.scheme, res.fits = proved[0] if proved else None, list(proved)
+    res.repeats_last_print = (
+        numbers_ok and isinstance(last_print, list) and list(res.mapping)[:len(vals)] == last_print[:len(vals)]
+    )
+    stale = res.scheme is None and res.repeats_last_print
+    if res.scheme is None:
+        res.report_wanted = "no_scheme" if clean else "job_failed"
+    if stale and st['final'] != 'FINISH':
+        res.problems.append(ended)
+        res.problems.append("the printer's slot numbers are the same as its last print's, so they say nothing about these "
+                            "slots; filament use stays logged only")
+    elif stale:
+        res.problems.append("the printer's slot numbers are the same as its last print's and fit no numbering this kit "
+                            "knows, so they say nothing about these slots; filament use stays logged only")
+    elif res.scheme is None and not (numbers_ok and clean):
+        if st['final'] != 'FINISH':
+            res.problems.append(ended)
+        for label, s_, v in zip(labels, sent, vals):
+            if v is not None and v != s_:
+                res.problems.append(f"{label}: sent slot {s_}, the printer reported {v}")
+        res.problems.append(
+            f"the job failed on the printer, so the numbers it reported {list(res.mapping)} say nothing about "
+            "how it numbers its slots" if not clean else
+            f"the printer's numbers {list(res.mapping)} aren't one for each of the {len(labels)} filaments, so "
+            "they prove no numbering"
+        )
+    elif res.scheme is None:
+        log.info("%s: the reported numbers %s fit no scheme (%s); keeping them as they are",
+                 registry.log_label(serial), vals, ", ".join(candidates))
+        res.scheme_unsettled = True
+        res.notes.append("the printer's slot numbers fit no numbering this kit knows: each loaded slot keeps the "
+                         "number the printer gave, and a slot that is empty now gets one when it is loaded and mapped")
+    elif len(proved) > 1:
+        res.scheme_unsettled = True
+        log.info("%s: the loaded slots number alike under %s; taking %s (the model's first)",
+                 registry.log_label(serial), ", ".join(proved), res.scheme)
+        res.notes.append(f"the loaded slots are numbered alike under {', '.join(proved)}: the numbering of further "
+                         f"AMS units is not settled yet, so map again after loading a second unit")
+    if res.scheme is not None and code:
+        res.notes.append(f"{ended}; the numbers it reported are what count")
+        if vals == sent or list(res.mapping) == before_mapping:
+            res.scheme_unsettled = True
+            res.report_wanted = "job_failed"
+            log.warning("%s: the job failed and its numbers prove little (sent %s, reported %s)",
+                        registry.log_label(serial), sent, vals)
+    res.consistent = res.scheme is not None or (numbers_ok and clean and not stale)
+    res.retry = clean and res.scheme is None and not stale
+
+
 def _job(manager, serial: str, res: CalibResult, labels: list[str], sent: list[int], snap: dict,
          should_stop=None, *, numbering) -> None:
-    """Send and watch one job. `numbering` = (hardware, model, candidate scheme keys, (ams_id, tray_id) per label,
-    ams_mapping2 or None, the last print's mapping or None)."""
-    hw, mi, candidates, addrs, mapping2, last_print = numbering
+    """Send and watch one job."""
+    _hw, _mi, _candidates, _addrs, mapping2, _last_print = numbering
     name = res.job or run_name(serial)
     stopping = should_stop or (lambda: False)
     if stopping():
@@ -1008,9 +1073,9 @@ def _job(manager, serial: str, res: CalibResult, labels: list[str], sent: list[i
         return
     before_mapping = snap.get('mapping')
     try:
-        manager.forget_report_key(serial, 'mapping')    # what `mapping` says from now on is this job's
+        manager.forget_report_key(serial, 'mapping')
         reply = manager.publish(serial, payload(serial, sent, name, mapping2))
-    except Exception as e:      # offline / no reply raised by the Manager
+    except Exception as e:
         res.problems.append(f"cannot send the calibration job ({type(e).__name__})")
         return
     t0 = time.monotonic()
@@ -1021,27 +1086,24 @@ def _job(manager, serial: str, res: CalibResult, labels: list[str], sent: list[i
         res.problems.append(REFUSED)
         res.report_wanted = "job_refused"
         res.refused_reason = (_s(reply.get('reason')) or _s(reply.get('result')))[:80]
-        res.retry = True        # the numbers may be what it refused: the next candidate's may do
+        res.retry = True
         return
 
     before = (_s(snap.get('gcode_state')).upper(), _s(snap.get('subtask_name')), _s(snap.get('task_id')))
     heaters0, tray0 = heater_targets(snap), _tray_now(snap)
     st = {'started': False, 'final': None, 'trip': None, 'other': None, 'error': None, 'moved': False}
-
     last_trace: list = [None]
 
     def watch(r: dict) -> bool:
         t = trace(r, name)
-        if t != last_trace[0]:          # each change, once
+        if t != last_trace[0]:
             last_trace[0] = t
             log.info("%s: calibration trace +%.1fs %s", registry.log_label(serial), time.monotonic() - t0,
                      json.dumps(t, sort_keys=True))
         gs, sub = _s(r.get('gcode_state')).upper(), _s(r.get('subtask_name'))
-        # another print started (not ours, not the one the printer showed before): never touch it
         if sub != name and gs in BUSY and (sub, _s(r.get('task_id'))) != before[1:]:
             st['other'] = sub or '?'
             return True
-        # the watchdog, whether or not the job is seen as started: no heating, no filament load, ever
         if stopping():
             st['trip'] = "interrupted: mapping was stopped"
             return True
@@ -1056,22 +1118,12 @@ def _job(manager, serial: str, res: CalibResult, labels: list[str], sent: list[i
         if not st['started']:
             if sub != name:
                 return False
-            # The command's own reply carries our subtask_name, and the report is merged: right after it, the report
-            # names our job while gcode_state (and any `mapping` a full report brings back) is still the previous
-            # job's. The H2D on firmware 01.04 showed it on 2026-11-11 (the trace: FAILED, prepare 100, stage 1, the
-            # instant the reply came): that stale end was taken for this job's. The job has started only once the
-            # printer shows it busy, or an end state other than the one it showed before the command.
             if gs != before[0]:
                 st['moved'] = True
-            # (A job that ends in the same state as before without ever showing busy is not seen to start: it times
-            # out as "did not start" rather than taking the old state for its end.)
             if gs in BUSY or (gs in ENDED and st['moved']):
                 st['started'] = True
             else:
                 return False
-        # `mapping` is read from the merged report, wherever it came from: numbers that decode to each of this job's
-        # slots are right whatever brought them (a re-map gets the same numbers as the job before), and the last
-        # print's numbers that do not are caught below (repeats_last_print, and "one per filament")
         m = r.get('mapping')
         if isinstance(m, list):
             res.mapping = list(m)
@@ -1085,7 +1137,7 @@ def _job(manager, serial: str, res: CalibResult, labels: list[str], sent: list[i
         return False
 
     _wait(manager, serial, watch, JOB_TIMEOUT, should_stop)
-    gone = manager.state(serial) not in ONLINE      # the wait ended early or ran out: was the printer still there?
+    gone = manager.state(serial) not in ONLINE
     if st['other'] is not None:
         log.warning("%s: another job started; calibration abandoned, that job left alone", registry.log_label(serial))
         res.other_job, res.consistent = True, False
@@ -1098,7 +1150,7 @@ def _job(manager, serial: str, res: CalibResult, labels: list[str], sent: list[i
         res.consistent = False
         return
     if not st['started']:
-        stopped = _stop_ours(manager, serial, name)   # best effort: ours may still start after we gave up on it
+        stopped = _stop_ours(manager, serial, name)
         res.report_wanted = "job_refused"
         res.problems.append(("the printer went offline before it started the calibration job" if gone else
                              f"the printer did not start the calibration job within {JOB_TIMEOUT:.0f} s")
@@ -1118,84 +1170,11 @@ def _job(manager, serial: str, res: CalibResult, labels: list[str], sent: list[i
     res.fail_reason = fr if fr and fr != "0" and len(fr) <= 40 else None
     mc = _int(st.get('mc'))
     res.mc_error = _error_text(mc) if mc else None
-    clean = st['final'] == 'FINISH' or not code     # the H2D ends a gcode-only job FAILED with no error: finished
+    clean = st['final'] == 'FINISH' or not code
     res.failed_as_finish = st['final'] != 'FINISH' and clean
     if st['final'] != 'FINISH':
         log.info("%s: %s", registry.log_label(serial), ended)
-
-    if res.mapping is None:
-        # a printer that reports no mapping will not for other numbers either: no second job, observe mode
-        if st['final'] != 'FINISH':
-            res.problems.append(ended)
-        res.problems.append("the printer reported no slot mapping")
-        res.report_wanted = "no_mapping" if st['final'] == 'FINISH' else "job_failed"
-        return
-    vals = []
-    for i, label in enumerate(labels):
-        v = _int(res.mapping[i]) if i < len(res.mapping) else None
-        vals.append(v)
-        if v is None:
-            res.problems.append(f"{label}: the printer reported no slot")
-        elif v >= 0:
-            res.decoding[label] = v
-    # one number per filament, all different, none of them "no slot": the only thing that makes this an answer
-    numbers_ok = all(v is not None and v >= 0 for v in vals) and len(set(vals)) == len(vals)
-    proved = [k for k in candidates
-              if all(addr is not None and fits(hw, mi, k, v, *addr) for v, addr in zip(vals, addrs))] if numbers_ok else []
-    own = [k for k in proved if k in mi.numbering]
-    if mi.known and own:        # a scheme the model does not list is a last resort, not a rival to its own
-        proved = own
-    res.scheme, res.fits = proved[0] if proved else None, list(proved)
-    # for the report: whether a real printer repeats the old mapping in its full report is not known yet
-    res.repeats_last_print = (numbers_ok and isinstance(last_print, list)
-                              and list(res.mapping)[:len(vals)] == last_print[:len(vals)])
-    stale = res.scheme is None and res.repeats_last_print
-    if res.scheme is None:
-        # a job that ended FAILED with an error may never have read our file: what to find out is why it failed, not how
-        # it numbers. FAILED with no error is a finished job (clean): its numbering is the unknown
-        res.report_wanted = "no_scheme" if clean else "job_failed"
-    if stale and st['final'] != 'FINISH':
-        res.problems.append(ended)
-        res.problems.append("the printer's slot numbers are the same as its last print's, so they say nothing about these "
-                            "slots; filament use stays logged only")
-    elif stale:
-        res.problems.append("the printer's slot numbers are the same as its last print's and fit no numbering this kit "
-                            "knows, so they say nothing about these slots; filament use stays logged only")
-    elif res.scheme is None and not (numbers_ok and clean):
-        # a failed job whose numbers fit nothing, or no usable numbers: nothing is proven
-        if st['final'] != 'FINISH':
-            res.problems.append(ended)
-        for label, s_, v in zip(labels, sent, vals):
-            if v is not None and v != s_:
-                res.problems.append(f"{label}: sent slot {s_}, the printer reported {v}")
-        # not the scheme's fault: a job that failed may never have read our file, and a short list numbers nothing
-        res.problems.append(f"the job failed on the printer, so the numbers it reported {list(res.mapping)} say nothing about "
-                            "how it numbers its slots" if not clean else
-                            f"the printer's numbers {list(res.mapping)} aren't one for each of the {len(labels)} filaments, so "
-                            "they prove no numbering")
-    elif res.scheme is None:
-        log.info("%s: the reported numbers %s fit no scheme (%s); keeping them as they are", registry.log_label(serial), vals,
-                 ", ".join(candidates))
-        res.scheme_unsettled = True
-        res.notes.append("the printer's slot numbers fit no numbering this kit knows: each loaded slot keeps the "
-                         "number the printer gave, and a slot that is empty now gets one when it is loaded and mapped")
-    elif len(proved) > 1:
-        res.scheme_unsettled = True
-        log.info("%s: the loaded slots number alike under %s; taking %s (the model's first)", registry.log_label(serial),
-                 ", ".join(proved), res.scheme)
-        res.notes.append(f"the loaded slots are numbered alike under {', '.join(proved)}: the numbering of further "
-                         f"AMS units is not settled yet, so map again after loading a second unit")
-    if res.scheme is not None and code:
-        res.notes.append(f"{ended}; the numbers it reported are what count")
-        if vals == sent or list(res.mapping) == before_mapping:
-            # an echo, or the last print's numbers: nothing shows the printer read this job
-            res.scheme_unsettled = True
-            res.report_wanted = "job_failed"
-            log.warning("%s: the job failed and its numbers prove little (sent %s, reported %s)", registry.log_label(serial), sent,
-                        vals)
-    res.consistent = res.scheme is not None or (numbers_ok and clean and not stale)
-    # another job only after a clean end with no scheme (never after a real failure or a stop)
-    res.retry = clean and res.scheme is None and not stale
+    _evaluate_job_mapping(serial, res, labels, sent, st, ended, code, clean, before_mapping, numbering)
 
 
 def delete_leftover(serial: str, printer: registry.Printer | None = None) -> list[str]:

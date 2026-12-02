@@ -118,7 +118,8 @@ def printers_hub(monkeypatch, request, mapper):
     monkeypatch.setattr(FakeManager, "status", status, raising=False)
     monkeypatch.setattr(tlspin, "leaf_fp", lambda host, port: (_ for _ in ()).throw(OSError("no route")))      # a test needs no network
     serials = {"192.0.2.77": "01P00A000000009", "192.0.2.79": "01P00A000000010"}
-    monkeypatch.setattr(setup_page, "setup_serial", serials.get)
+    for mod in (setup_page, setup_page.app):
+        monkeypatch.setattr(mod, "setup_serial", serials.get)
     running = _serve(AsHttps(app), port)
     try:
         yield running.url + "/setup", voron.serial
@@ -429,7 +430,8 @@ def klipper_tools(monkeypatch, printers_hub):
     from filament_kit.bridge.klipper import discovery
     from filament_kit.setup_console import printers_tab
     monkeypatch.setattr(printers_tab, "SCAN_GAP", 0)
-    monkeypatch.setattr(setup_page, "CHECK_GAP", 0)      # the passes of one run read the commands a few seconds apart
+    for mod in (setup_page, setup_page.app):
+        monkeypatch.setattr(mod, "CHECK_GAP", 0)      # the passes of one run read the commands a few seconds apart
     monkeypatch.setattr(discovery, "scan", lambda net, port=7125: [("192.0.2.57", 7125), ("192.0.2.58", 7125)])
     monkeypatch.setattr(discovery, "own_subnet", lambda: __import__("ipaddress").ip_network("192.168.1.0/24"))
     monkeypatch.setattr(klipper_cli, "pack_info", lambda v, cfg: {"version": "0.4.3", "sha256": "ab", "url": "u", "lines": [

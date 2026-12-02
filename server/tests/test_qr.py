@@ -14,7 +14,7 @@ from filament_kit.qr import segno
 
 consts = segno.consts
 
-PKG = Path(cli.__file__).parent
+PKG = Path(cli.__file__).parent.parent
 VENDOR = PKG / "_vendor"
 LINK = "fkit://pair?h=kit.local&ip=192.0.2.5&p=8710&t=" + "Ab3-_" * 12
 START, END = "\x1b[30;47m", "\x1b[0m"

@@ -13,6 +13,7 @@ import test_builds as TB
 import test_generate as TG
 from test_presets_updates import LID, N04, _first_install, _rebuild, env  # noqa: F401  (env is the fixture)
 
+from filament_kit.cli import context, intake_recent
 from filament_kit import cli, config, output
 from filament_kit.profiles import builds
 from filament_kit.setup_console import presets_tab
@@ -218,7 +219,7 @@ class _FakeJournal(logging.Handler):
 def fake_journal(monkeypatch):
     import logging.handlers
     _FakeJournal.made = []
-    monkeypatch.setattr(cli, "_journal_address", lambda: "/dev/log")
+    monkeypatch.setattr(cli.context, "_journal_address", lambda: "/dev/log")
     monkeypatch.setattr(logging.handlers, "SysLogHandler", _FakeJournal)
     logging.getLogger("filament_kit").handlers[:] = []         # a real run: no handler yet (conftest restores it)
     return _FakeJournal
@@ -226,8 +227,8 @@ def fake_journal(monkeypatch):
 
 def test_an_audit_line_reaches_the_journal_handler_and_prints_nothing(capsys, fake_journal):
     """No caplog: the line is read from the handler the command attached, under the identifier filament-kit."""
-    cli._hub_audit("probe change")
-    cli._history_audit("rid1", "revised")
+    context._hub_audit("probe change")
+    intake_recent._history_audit("rid1", "revised")
     assert capsys.readouterr() == ("", "")
     (handler,) = fake_journal.made                             # one handler for both lines
     assert handler.address == "/dev/log" and handler.ident == "filament-kit: "
@@ -237,9 +238,9 @@ def test_an_audit_line_reaches_the_journal_handler_and_prints_nothing(capsys, fa
 
 
 def test_an_audit_line_without_a_journal_is_dropped_silently(capsys, monkeypatch):
-    monkeypatch.setattr(cli, "_journal_address", lambda: None)
+    monkeypatch.setattr(cli.context, "_journal_address", lambda: None)
     logging.getLogger("filament_kit").handlers[:] = []
-    cli._hub_audit("probe change")
+    context._hub_audit("probe change")
     assert capsys.readouterr() == ("", "") and logging.getLogger("filament_kit").handlers == []
 
 
@@ -248,10 +249,10 @@ def test_an_audit_line_with_an_unreachable_journal_socket_is_dropped_silently(ca
 
     def refuse(address=None, **kw):
         raise ConnectionRefusedError(address)
-    monkeypatch.setattr(cli, "_journal_address", lambda: "/dev/log")
+    monkeypatch.setattr(cli.context, "_journal_address", lambda: "/dev/log")
     monkeypatch.setattr(logging.handlers, "SysLogHandler", refuse)
     logging.getLogger("filament_kit").handlers[:] = []
-    cli._hub_audit("probe change")
+    context._hub_audit("probe change")
     assert capsys.readouterr() == ("", "")
 
 

@@ -19,8 +19,10 @@ from starlette.applications import Starlette
 from starlette.routing import Route
 from starlette.testclient import TestClient
 
-from filament_kit import api, cli, config, modules, pairing, setup_helper
+from filament_kit import cli, config, modules, pairing, helper as setup_helper
+from filament_kit.helper import access as helper_access, ops_enterprise_policy
 from filament_kit.api import create_app
+from filament_kit.api import middleware as api
 from filament_kit.enterprise import policy, rbac, service_accounts, sessions, users
 from filament_kit.enterprise.auth import helper_client
 from filament_kit.enterprise.store.errors import ConstraintViolation
@@ -440,7 +442,7 @@ def test_the_whole_job_log_is_redacted_for_an_enterprise_user(monkeypatch, tmp_p
 
 def _intake_app(sm):
     from filament_kit.web import mcp_tools
-    from filament_kit.web.intake_app import IntakeApp
+    from filament_kit.web.intake import IntakeApp
     tools = mcp_tools.Tools(sm, kit_api=SimpleNamespace(), load_config=config.load)
     ia = IntakeApp(tools, public_url=None, lan_cidrs=[], kit_api=SimpleNamespace())
 
@@ -479,7 +481,7 @@ def test_the_phone_web_app_refuses_a_session_whose_user_cannot_be_read(sm, monke
     StoreUnavailable (answered 503 ent_db_unavailable, never 401 and never a user)."""
     from filament_kit.enterprise.store import errors as store_errors
     from filament_kit.web import mcp_tools
-    from filament_kit.web.intake_app import IntakeApp
+    from filament_kit.web.intake import IntakeApp
     op = users.create_user("op", "operator", password=OP_PW)
     tok = enterprise_seal.mint_test_session(op, kind="browser")[0]
     req = SimpleNamespace(cookies={sessions.SESSION_COOKIE: tok})
@@ -518,20 +520,20 @@ def test_the_devices_policy_section_round_trips_and_refuses_a_bad_role_id():
 
 
 def test_the_setup_page_saves_the_devices_section_through_the_helper(monkeypatch):
-    monkeypatch.setattr(setup_helper, "_emit_enterprise_event", lambda *a, **k: None)
+    monkeypatch.setattr(ops_enterprise_policy, "_helper_event", lambda *a, **k: None)
     # a new policy keeps administrators local, and a save needs a local administrator for that
     users.create_user("boss", "administrator", password=ADMIN_PW)
-    saved = setup_helper._enterprise_policy_set({"devices": {"legacy_role": "viewer"}})
+    saved = ops_enterprise_policy._enterprise_policy_set({"devices": {"legacy_role": "viewer"}})
     assert saved["policy"]["devices"]["legacy_role"] == "viewer"
     assert policy.load_policy()["devices"]["legacy_role"] == "viewer"
-    assert "devices" in setup_helper._SECURITY_CRITICAL_SECTIONS
+    assert "devices" in helper_access._SECURITY_CRITICAL_SECTIONS
 
 
 def test_the_command_line_shows_and_sets_the_device_settings(capsys, monkeypatch):
     assert cli.main(["enterprise", "devices"]) == 0
     out = capsys.readouterr().out
     assert "blocked" in out and "legacy: role device" in out
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     assert cli.main(["enterprise", "devices", "--legacy", "allow", "--role", "legacy=viewer",
                      "--role", "station=device-station"]) == 0
     pol = policy.load_policy()

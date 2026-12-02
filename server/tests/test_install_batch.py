@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from filament_kit import apply, cli, config, modules, pairing, secret_input
+from filament_kit.apply import executor as apply_executor, systemd_units as apply_systemd_units
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -98,10 +99,13 @@ def test_a_fake_tty_without_a_file_descriptor_falls_back_to_getpass(monkeypatch)
 
 
 def test_no_getpass_left_in_the_cli_and_apply():
-    for f in ("cli.py", "apply.py"):
-        text = (ROOT / "server" / "filament_kit" / f).read_text(encoding="utf-8")
-        assert "getpass" not in text, f
-        assert "secret_input.ask(" in text, f
+    fk = ROOT / "server" / "filament_kit"
+    cli_text = "".join(p.read_text(encoding="utf-8") for p in (fk / "cli").glob("*.py"))
+    assert "getpass" not in cli_text
+    assert "secret_input.ask(" in cli_text
+    apply_text = "".join(p.read_text(encoding="utf-8") for p in (fk / "apply").glob("*.py"))
+    assert "getpass" not in apply_text
+    assert "secret_input.ask(" in apply_text
 
 
 def test_access_code_goes_through_the_masked_prompt(monkeypatch, capsys):
@@ -123,17 +127,18 @@ def test_anthropic_key_in_config_goes_through_the_masked_prompt(monkeypatch, cap
 
 
 def test_web_passphrase_asks_twice_through_the_masked_prompt(monkeypatch):
+    from filament_kit.cli import context
     pytest.importorskip("mcp")  # cmd_web_passphrase imports the web extra
     asked = []
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
-    monkeypatch.setattr(cli.shutil, "chown", lambda *a, **k: None)
+    monkeypatch.setattr(context, "_is_root", lambda: True)
+    monkeypatch.setattr(context.shutil, "chown", lambda *a, **k: None)
     monkeypatch.setattr(secret_input, "ask", lambda prompt: asked.append(prompt) or "a long example passphrase")
     assert cli.main(["web", "passphrase"]) == 0
     assert len(asked) == 2
 
 
 def test_install_key_question_goes_through_the_masked_prompt(tmp_path, monkeypatch):
-    monkeypatch.setattr(cli, "cmd_cert", lambda: 0)
+    monkeypatch.setattr(cli.cmd_certs, "cmd_cert", lambda: 0)
     monkeypatch.setattr(apply, "_tty", lambda: True)
     config.paths().etc.mkdir(parents=True, exist_ok=True)
     _save(modules.MODES["server"], server_name="x")
@@ -237,14 +242,14 @@ def test_pair_with_an_unreadable_config_says_use_sudo(monkeypatch, capsys):
 
 def test_pair_without_a_certificate_as_a_user_says_use_sudo(monkeypatch, capsys):
     _save(modules.MODES["server"])
-    monkeypatch.setattr(cli, "_is_root", lambda: False)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: False)
     assert cli.main(["pair"]) == 1
     assert "run it with sudo: sudo spoolwarden pair" in capsys.readouterr().err
 
 
 def test_pair_without_a_certificate_as_root_says_create_it(monkeypatch, capsys):
     _save(modules.MODES["server"])
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     assert cli.main(["pair"]) == 1
     err = capsys.readouterr().err
     assert "create it first" in err and "with sudo" not in err
@@ -253,7 +258,7 @@ def test_pair_without_a_certificate_as_root_says_create_it(monkeypatch, capsys):
 def test_pair_text_prints_the_link_not_a_qr_code(monkeypatch, capsys):
     _save(modules.MODES["server"])
     pairing.make_cert("fk-test", ["192.0.2.5"], config.paths().etc)
-    monkeypatch.setattr(cli, "_qr_text", lambda payload: pytest.fail("no QR code with --text"))
+    monkeypatch.setattr(cli.cmd_devices, "_qr_text", lambda payload: pytest.fail("no QR code with --text"))
     assert cli.main(["pair", "--text", "--no-wait"]) == 0
     out = capsys.readouterr().out
     assert "fkit://pair?" in out and "Pairing code:" in out
@@ -264,10 +269,10 @@ def test_pair_text_prints_the_link_not_a_qr_code(monkeypatch, capsys):
 @pytest.fixture
 def finish_env(monkeypatch):
     _save(modules.MODES["server"])
-    monkeypatch.setattr(apply, "_https_local_ok", lambda url: True)
-    monkeypatch.setattr(apply.pairing, "local_ips", lambda: ["192.0.2.5"])
-    monkeypatch.setattr(apply.pairing, "short_hostname", lambda: "kit")
-    monkeypatch.setattr(cli, "_qr_text", lambda payload: f"[QR {payload}]")
+    monkeypatch.setattr(apply_executor, "_https_local_ok", lambda url: True)
+    monkeypatch.setattr(apply_executor.pairing, "local_ips", lambda: ["192.0.2.5"])
+    monkeypatch.setattr(apply_executor.pairing, "short_hostname", lambda: "kit")
+    monkeypatch.setattr(cli.cmd_devices, "_qr_text", lambda payload: f"[QR {payload}]")
     calls = []
 
     def run(cmd):
@@ -290,8 +295,8 @@ def _silent_server(monkeypatch, answers_on=None):
     def ok(url):
         polls.append(url)
         return answers_on is not None and len(polls) >= answers_on
-    monkeypatch.setattr(apply, "_https_local_ok", ok)
-    monkeypatch.setattr(apply.time, "sleep", lambda s: None)
+    monkeypatch.setattr(apply_executor, "_https_local_ok", ok)
+    monkeypatch.setattr(apply_executor.time, "sleep", lambda s: None)
     return polls
 
 
@@ -320,24 +325,25 @@ def test_silent_server_at_a_terminal_only_ends_the_wait(finish_env, monkeypatch,
     _stdin(monkeypatch, "s\n", tty=True)
     apply.finish(config.load(), run=run)
     assert len(polls) == 30
-    assert [apply.WRAPPER, "status"] in calls   # status says what is wrong
+    assert [apply_systemd_units.WRAPPER, "status"] in calls   # status says what is wrong
 
 
 def test_modules_apply_exits_1_when_the_server_stays_silent(finish_env, monkeypatch, capsys):
     """install.sh runs this under set -e: exit 1 fails the install, and the updater then puts the earlier version back."""
-    monkeypatch.setattr(cli, "_require_root", lambda: True)
+    from filament_kit.cli import cmd_features, context
+    monkeypatch.setattr(context, "_require_root", lambda: True)
     monkeypatch.setattr(apply, "execute", lambda actions, step=None: None)
 
     def silent(cfg, pairing=True):
         raise apply.ApplyError("Spoolwarden did not answer on port 8710 within 120 s; see: journalctl -u filament-kit")
     monkeypatch.setattr(apply, "finish", silent)
-    assert cli.cmd_modules_apply() == 1
+    assert cmd_features.cmd_modules_apply() == 1
     assert "did not answer" in capsys.readouterr().err
 
 
 def _ufw(monkeypatch, status):
     """`ufw status` answers `status`; None: there is no ufw."""
-    monkeypatch.setattr(apply.shutil, "which", lambda name: None if status is None else "/usr/sbin/ufw")
+    monkeypatch.setattr(apply_executor.shutil, "which", lambda name: None if status is None else "/usr/sbin/ufw")
     real = subprocess.run
 
     def run(cmd, **kw):
@@ -345,7 +351,7 @@ def _ufw(monkeypatch, status):
             return subprocess.CompletedProcess(cmd, 0, stdout=status, stderr="")
         assert cmd[0] != "ufw", cmd          # the kit only ever asks
         return real(cmd, **kw)
-    monkeypatch.setattr(apply.subprocess, "run", run)
+    monkeypatch.setattr(apply_systemd_units.subprocess, "run", run)
 
 
 def test_finish_prints_the_ufw_lines_for_ports_with_no_rule(finish_env, monkeypatch, capsys):
@@ -397,8 +403,8 @@ def test_installer_messages_name_a_command_that_exists():
     assert "install.sh again" not in text
     assert config.GET_COMMAND in text
     assert config.GET_COMMAND in (root / "README.md").read_text(encoding="utf-8")
-    for name in ("apply.py", "remote.py"):
-        assert "install.sh again" not in (root / "server/filament_kit" / name).read_text(encoding="utf-8"), name
+    for p in (*sorted((root / "server/filament_kit/apply").glob("*.py")), root / "server/filament_kit/remote.py"):
+        assert "install.sh again" not in p.read_text(encoding="utf-8"), p.name
     assert 'update -q </dev/null || die "$APT_FAILED"' in text
     assert "[ ! -d /run/systemd/system ]" in text and "is-system-running" not in text
     # WSL gets a note and is not refused: tools/e2e/run.sh installs on it
@@ -419,7 +425,7 @@ def test_finish_shows_the_app_qr_then_waits_then_pairs(finish_env, monkeypatch, 
     assert i_app < i_wait < i_pair
     assert "Android app" in out[:i_app]
     assert "or s to skip" in out
-    assert [c for c in calls if c[-1] == "pair" or "pair" in c] == [[apply.WRAPPER, "pair", "--no-wait"]]
+    assert [c for c in calls if c[-1] == "pair" or "pair" in c] == [[apply_systemd_units.WRAPPER, "pair", "--no-wait"]]
 
 
 def test_finish_s_skips_the_pairing_code(finish_env, monkeypatch, capsys):
@@ -442,7 +448,7 @@ def test_finish_without_a_terminal_prints_the_app_link_and_no_pairing_token(fini
     out = capsys.readouterr().out
     assert "https://192.0.2.5:8710/app.apk" in out and "[QR " not in out
     assert "Press Enter" not in out
-    assert not [c for c in calls if c[:2] == [apply.WRAPPER, "pair"]]
+    assert not [c for c in calls if c[:2] == [apply_systemd_units.WRAPPER, "pair"]]
     assert "sudo spoolwarden pair" in out and "fkit://" not in out
 
 
@@ -452,13 +458,13 @@ def test_finish_without_an_apk_goes_straight_to_pairing(finish_env, monkeypatch,
     apply.finish(config.load(), run=run)
     out = capsys.readouterr().out
     assert "app.apk" not in out and "Press Enter" not in out
-    assert [apply.WRAPPER, "pair", "--no-wait"] in calls
+    assert [apply_systemd_units.WRAPPER, "pair", "--no-wait"] in calls
 
 
 def test_app_url_falls_back_to_the_local_name_without_an_address(monkeypatch):
-    monkeypatch.setattr(apply.pairing, "local_ips", lambda: [])
-    monkeypatch.setattr(apply.pairing, "short_hostname", lambda: "kit")
-    assert apply.app_url({"port": 8710}) == "https://kit.local:8710/app.apk"
+    monkeypatch.setattr(apply_executor.pairing, "local_ips", lambda: [])
+    monkeypatch.setattr(apply_executor.pairing, "short_hostname", lambda: "kit")
+    assert apply_executor.app_url({"port": 8710}) == "https://kit.local:8710/app.apk"
 
 
 def test_finish_without_pairing_shows_no_app_qr(finish_env, monkeypatch, capsys):
@@ -473,8 +479,8 @@ def test_finish_without_pairing_shows_no_app_qr(finish_env, monkeypatch, capsys)
 
 def test_apply_runs_apt_with_stdin_from_dev_null(monkeypatch):
     seen = []
-    monkeypatch.setattr(apply.subprocess, "run", lambda cmd, **kw: seen.append((cmd[0], kw.get("stdin"))))
-    apply.run_checked([*apply.APT, "install", "-y", "qrencode"])
+    monkeypatch.setattr(apply_systemd_units.subprocess, "run", lambda cmd, **kw: seen.append((cmd[0], kw.get("stdin"))))
+    apply.run_checked([*apply_systemd_units.APT, "install", "-y", "qrencode"])
     apply.run_checked(["systemctl", "daemon-reload"])
     assert seen == [("apt-get", subprocess.DEVNULL), ("systemctl", None)]
 

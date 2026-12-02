@@ -181,10 +181,10 @@ def test_a_broken_token_file_accepts_nothing(env):
 
 
 def test_cli_reader_token_list_revoke(env, monkeypatch, capsys):
-    monkeypatch.setattr(cli, "_is_root", lambda: False)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: False)
     assert cli.main(["reader", "token"]) == 3
     assert "administrator rights" in capsys.readouterr().err
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     assert cli.main(["tag-reader", "new-token", "--name", "bench"]) == 0
     out = capsys.readouterr().out
     lines = out.splitlines()

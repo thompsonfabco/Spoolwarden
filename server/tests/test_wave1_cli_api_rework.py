@@ -14,8 +14,11 @@ from starlette.testclient import TestClient
 import re
 from filament_kit import (address_texts, alerts_api, api, backup, cli, config, csv_io, event_sink, events, getting_started,
                           history_cli, klipper_cli, pairing, report, secret_input, status, storage, undo)
+from filament_kit import firstrun
+from filament_kit.cli import cmd_printers, printer_ops
 from filament_kit.api import create_app
 from filament_kit.web.slots import CLI_DEVICE, SlotError
+from filament_kit.helper import ops_backup
 
 
 @pytest.fixture(autouse=True)
@@ -27,8 +30,9 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("COLUMNS", "100")
     pairing.make_cert("fkhost", [], tmp_path / "etc")
     config.save({})
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
-    monkeypatch.setattr(cli, "_hub_audit", lambda what: None)
+    for mod in (cli, cli.context):
+        monkeypatch.setattr(mod, "_is_root", lambda: True)
+    monkeypatch.setattr(cli.context, "_hub_audit", lambda what: None)
     event_sink.set_sink(event_sink.StoreSink(events.store()))
     yield tmp_path
     event_sink.set_sink(None)
@@ -151,7 +155,8 @@ def test_activity_parses_with_no_days_by_default():
 
 def test_a_change_by_the_command_lines_own_pairing_is_written_as_cli(monkeypatch):
     seen = []
-    monkeypatch.setattr(api.csv_io, "import_locations",
+    from filament_kit import csv_io
+    monkeypatch.setattr(csv_io, "import_locations",
                         lambda raw, dry_run=True, **kw: seen.append(event_sink.current_actor()) or {"rows": [], "add": 0})
     c = TestClient(create_app())
     c.post("/api/import/locations?dry_run=0", content=b"name\nA\n", headers=auth(token(CLI_DEVICE)))
@@ -204,7 +209,8 @@ def test_export_writes_the_csv_of_csv_io_and_needs_root(capsys, monkeypatch, tmp
     out = tmp_path / "locations.csv"
     assert run(capsys, ["export", "locations", "--out", str(out)])[0] == 0
     assert out.read_bytes().decode("utf-8") == csv_io.export_csv("locations")
-    monkeypatch.setattr(cli, "_is_root", lambda: False)
+    for mod in (cli, cli.context):
+        monkeypatch.setattr(mod, "_is_root", lambda: False)
     rc, _, err = run(capsys, ["export", "locations"])
     assert rc == 3 and "administrator rights" in err
 
@@ -320,8 +326,8 @@ def test_backup_password_from_the_command_line_is_recorded_as_cli(monkeypatch):
         assert history_cli.run_backup_password() == 0
     ev = events.read(kinds="settings.changed", audit=__import__("filament_kit.audit_read", fromlist=["x"]).decide(None, module_on=False))["events"][-1]
     assert ev["actor"]["type"] == "cli" and ev["data"]["names"] == "backup_password"
-    from filament_kit import setup_helper
-    setup_helper._backup_password_remove({})                # a request over the helper socket: the Hub page
+    from filament_kit import helper as setup_helper
+    ops_backup._backup_password_remove({})                # a request over the helper socket: the Hub page
     assert events.read(kinds="settings.changed", audit=__import__("filament_kit.audit_read", fromlist=["x"]).decide(None, module_on=False))["events"][-1]["actor"]["type"] == "page"
 
 
@@ -477,10 +483,10 @@ def test_printer_show_prints_the_auto_notice_and_the_choice(capsys, monkeypatch)
         hub.rows = lambda: [row]
         hub.slots = lambda serial: []
         hub.up = True
-        monkeypatch.setattr(cli, "_printer_named", lambda *a, **k: row)
-        monkeypatch.setattr(cli, "_hub", lambda hub=hub: hub)
-        monkeypatch.setattr(cli, "_address_of", lambda r: "10.0.0.2")
-        assert cli.cmd_printer_show("Workshop") == 0
+        monkeypatch.setattr(printer_ops, "_printer_named", lambda *a, **k: row)
+        monkeypatch.setattr(cli.context, "_hub", lambda hub=hub: hub)
+        monkeypatch.setattr(printer_ops, "_address_of", lambda r: "10.0.0.2")
+        assert cmd_printers.cmd_printer_show("Workshop") == 0
         out = capsys.readouterr().out
         assert " ".join(want.split()) in " ".join(out.split())
         if auto is choose:
@@ -490,10 +496,10 @@ def test_printer_show_prints_the_auto_notice_and_the_choice(capsys, monkeypatch)
 def test_forgetting_a_printer_ends_its_auto_assignment(capsys, monkeypatch):
     a = _AutoApi()
     hub = type("H", (), {"api": a, "up": True})()
-    cli._drop_auto(hub, "P1")
+    printer_ops._drop_auto(hub, "P1")
     assert a.calls == [("POST", "/api/printers/P1/auto/cancel", {})]
     hub = type("H", (), {"api": None, "up": False})()
-    cli._drop_auto(hub, "P1")                                  # no Hub: nothing to end, no error
+    printer_ops._drop_auto(hub, "P1")                                  # no Hub: nothing to end, no error
 
 
 # ---------- finding 12 and 13: the viewer gate and the import size ----------
@@ -549,7 +555,8 @@ def test_the_catalogue_holds_what_the_reworked_code_names():
 def test_getting_started_takes_the_backup_answer_without_listing_the_folder(monkeypatch):
     def boom(*a, **k):
         raise AssertionError("the root-only folder was listed")
-    monkeypatch.setattr(backup, "listing", boom)
+    for mod in (backup, backup.archive):
+        monkeypatch.setattr(mod, "listing", boom)
     for done in (True, False):
         steps = {s["id"]: s for s in getting_started.view(backup_done=done)["steps"]}
         assert (steps["backup"]["state"] == "done") is done
@@ -561,8 +568,9 @@ def test_restore_passes_password_file_and_actor_without_probing(capsys, monkeypa
     z = tmp_path / "b.zip"
     z.write_bytes(b"PK")
     seen = {}
-    monkeypatch.setattr(backup, "restore", lambda path, **kw: seen.update(kw) or 0)
-    monkeypatch.setattr(cli.firstrun, "hide_after_restore", lambda: None)
+    for mod in (backup, backup.restore_flow):
+        monkeypatch.setattr(mod, "restore", lambda path, **kw: seen.update(kw) or 0)
+    monkeypatch.setattr(firstrun, "hide_after_restore", lambda: None)
     assert run(capsys, ["restore", str(z), "-y"])[0] == 0
     assert seen["password_file"] is None and seen["actor"] == "cli"
 
@@ -571,7 +579,7 @@ def test_restore_passes_password_file_and_actor_without_probing(capsys, monkeypa
 
 def test_a_command_runs_under_the_cli_actor(capsys, monkeypatch):
     seen = []
-    monkeypatch.setattr(cli, "_dispatch", lambda args, **kw: seen.append(event_sink.current_actor()) or 0)
+    monkeypatch.setattr(cli.registry, "dispatch_spec", lambda args, **kw: seen.append(event_sink.current_actor()) or 0)
     assert cli.main(["status"]) == 0
     assert seen[0]["type"] == "cli"
 

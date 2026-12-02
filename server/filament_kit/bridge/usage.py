@@ -1154,55 +1154,18 @@ class Tracker:
             log.exception("usage: printer %s: settling %s failed", serial, job.get('subtask'))
 
 
-def settle(serial: str, job: dict, pct: float, spoolman) -> list[dict]:
-    """Settle one ended job (`{subtask, plate, mapping}`) at `pct` %: deduct and log; returns the new entries."""
-    name = job.get('subtask') or ''
-    p = registry.load().get(serial)
-    pname = registry.display_name(p) if p is not None else serial
-    outcome = job.get('outcome') if job.get('outcome') in OUTCOMES else 'unknown'
-
-    def fail(error: str) -> list[dict]:
-        log.warning("usage: printer %s: job %r not settled: %s", serial, name, error)
-        return [append(serial, {'job': name, 'grams': None, 'spool_id': None, 'slot': None, 'observe': False,
-                                'material': None, 'vendor': None, 'name': None, 'color_hex': None,
-                                'printer_name': pname, 'outcome': outcome, 'error': error})]
-    if p is None or not name:
-        return fail('file_not_found')
-    if not isinstance(job.get('mapping'), list) or not job['mapping']:
-        return fail('no_mapping')        # the printer never said which slots this job used: guess nothing
-    try:
-        data, path = fetch_3mf(p, name, job.get('plate'))
-    except tlspin.CertChanged:
-        return fail('cert_changed')
-    except ftps.FtpsError:
-        return fail('printer_unreachable')
-    if data is None:
-        return fail('file_not_found')
-    plates = parse_filaments(data)
-    if not plates:
-        return fail('no_slice_info')
-    plate = job.get('plate')
-    fils = plates.get(plate) if plate in plates else (next(iter(plates.values())) if len(plates) == 1 else None)
-    if fils is None:
-        return fail('plate_not_found')
-
-    smap = ams.load_map(serial)
-    stamp = smap.updated
-    hw = hardware.load()
-    model = p.model or None
-    start = job.get('slots') if isinstance(job.get('slots'), dict) else {}
-    spools: dict[str, list[dict]] = {}
-    spool_error = None
-    try:
-        for s in spoolman.get('spool') or []:          # archived spools are not listed
-            spools.setdefault(str(s.get('location') or ''), []).append(s)
-    except SpoolmanError as e:
-        log.warning("usage: printer %s: cannot list spools: %s", serial, e)
-        spool_error = 'spoolman_unreachable'
-    mapping_ = job.get('mapping') if isinstance(job.get('mapping'), list) else []
+def _plan_settlement(
+    serial: str,
+    name: str,
+    fils: list[dict],
+    mapping_: list,
+    pct: float,
+    smap,
+    model: str | None,
+    start: dict,
+    hw,
+) -> tuple[list[tuple], bool]:
     frac = max(0.0, min(100.0, pct)) / 100.0
-
-    # decode every filament first: learning and the mismatch streak decide observe mode for this very print
     plan, mismatches, checked, changed = [], 0, 0, False
     for f in fils:
         grams = round(f['used_g'] * frac, 2)
@@ -1235,37 +1198,37 @@ def settle(serial: str, job: dict, pct: float, spoolman) -> list[dict]:
         else:
             smap.mismatch_streak = 0
         changed = changed or (smap.mismatch_streak, smap.suspect) != before
-    if changed:
-        _save_map(serial, smap, stamp)
-        if smap.suspect:
-            mapping.request_remap(serial)
-    observe = not smap.calibrated or smap.observe
+    return plan, changed
 
+
+def _apply_settlement_plan(
+    serial: str, p, name: str, outcome: str, plan: list[tuple],
+    smap, spools: dict[str, list[dict]], spool_error: str | None,
+    spoolman, observe: bool,
+) -> tuple[list[dict], bool]:
+    pname = registry.display_name(p)
     out, deducted = [], False
     for f, grams, g, label, how, ok in plan:
         here = []
         if label:
-            pname = registry.display_name(p)
             here = spools.get(status.location(pname, label), [])
             old = next((a for a, cur in layout.aliases(p.model).items() if cur == label), None)
-            if old:     # a spool still at the holder's older location ("<name> – AMS Ext" for Ext-L)
+            if old:
                 here = here + spools.get(status.location(pname, old), [])
         spool = here[0] if len(here) == 1 else None
         fil = (spool.get('filament') or {}) if spool else {}
         raw_color = fil.get('color_hex') or f.get('color') or ''
         color_hex = str(raw_color).strip().lstrip('#')[:6].upper() or None
-        entry = {'job': name, 'grams': grams, 'spool_id': spool.get('id') if spool else None, 'slot': label,
-                 'observe': observe,
-                 'material': fil.get('material') or f.get('type') or None,
-                 'vendor': (fil.get('vendor') or {}).get('name') or None,
-                 'name': fil.get('name') or None,
-                 'color_hex': color_hex,
-                 'printer_name': pname,
-                 'outcome': outcome}
+        entry = {
+            'job': name, 'grams': grams, 'spool_id': spool.get('id') if spool else None, 'slot': label,
+            'observe': observe, 'material': fil.get('material') or f.get('type') or None,
+            'vendor': (fil.get('vendor') or {}).get('name') or None, 'name': fil.get('name') or None,
+            'color_hex': color_hex, 'printer_name': pname, 'outcome': outcome,
+        }
         if smap.calibrated and g is not None and g >= 0 and label is None:
-            entry['error'] = 'unmapped_slot'     # a slot the map does not know: run Map slots
+            entry['error'] = 'unmapped_slot'
         elif not ok:
-            entry['error'] = 'slot_mismatch'     # the slot held another filament than the slice says
+            entry['error'] = 'slot_mismatch'
         elif spool_error and label:
             entry['error'] = spool_error
         elif len(here) > 1:
@@ -1282,14 +1245,76 @@ def settle(serial: str, job: dict, pct: float, spoolman) -> list[dict]:
                  'would deduct' if observe else 'deducted', grams, f['id'], g, how, label, entry['spool_id'],
                  f" [{entry['error']}]" if entry.get('error') else '')
         out.append(append(serial, entry))
-        if spool and not observe and not entry.get('error'):      # taken off a spool: that is what usage.recorded says
+        if spool and not observe and not entry.get('error'):
             deducted = True
-            event_sink.emit("usage.recorded", {"type": "printer", "id": serial, "name": registry.display_name(p)},
-                            {"printer": serial, "job": name, "spool": spool.get('id'),
-                             "material": (spool.get("filament") or {}).get("material"), "grams": grams,
-                             "run": event_sink.runs.last(serial, name) or None})
+            event_sink.emit(
+                "usage.recorded",
+                {"type": "printer", "id": serial, "name": pname},
+                {
+                    "printer": serial, "job": name, "spool": spool.get('id'),
+                    "material": (spool.get("filament") or {}).get("material"), "grams": grams,
+                    "run": event_sink.runs.last(serial, name) or None,
+                },
+            )
+    return out, deducted
+
+
+def settle(serial: str, job: dict, pct: float, spoolman) -> list[dict]:
+    """Settle one ended job (`{subtask, plate, mapping}`) at `pct` %: deduct and log; returns the new entries."""
+    name = job.get('subtask') or ''
+    p = registry.load().get(serial)
+    pname = registry.display_name(p) if p is not None else serial
+    outcome = job.get('outcome') if job.get('outcome') in OUTCOMES else 'unknown'
+
+    def fail(error: str) -> list[dict]:
+        log.warning("usage: printer %s: job %r not settled: %s", serial, name, error)
+        return [append(serial, {'job': name, 'grams': None, 'spool_id': None, 'slot': None, 'observe': False,
+                                'material': None, 'vendor': None, 'name': None, 'color_hex': None,
+                                'printer_name': pname, 'outcome': outcome, 'error': error})]
+    if p is None or not name:
+        return fail('file_not_found')
+    if not isinstance(job.get('mapping'), list) or not job['mapping']:
+        return fail('no_mapping')
+    try:
+        data, path = fetch_3mf(p, name, job.get('plate'))
+    except tlspin.CertChanged:
+        return fail('cert_changed')
+    except ftps.FtpsError:
+        return fail('printer_unreachable')
+    if data is None:
+        return fail('file_not_found')
+    plates = parse_filaments(data)
+    if not plates:
+        return fail('no_slice_info')
+    plate = job.get('plate')
+    fils = plates.get(plate) if plate in plates else (next(iter(plates.values())) if len(plates) == 1 else None)
+    if fils is None:
+        return fail('plate_not_found')
+
+    smap = ams.load_map(serial)
+    stamp = smap.updated
+    hw = hardware.load()
+    start = job.get('slots') if isinstance(job.get('slots'), dict) else {}
+    spools: dict[str, list[dict]] = {}
+    spool_error = None
+    try:
+        for s in spoolman.get('spool') or []:
+            spools.setdefault(str(s.get('location') or ''), []).append(s)
+    except SpoolmanError as e:
+        log.warning("usage: printer %s: cannot list spools: %s", serial, e)
+        spool_error = 'spoolman_unreachable'
+    mapping_ = job.get('mapping') if isinstance(job.get('mapping'), list) else []
+    plan, changed = _plan_settlement(serial, name, fils, mapping_, pct, smap, p.model or None, start, hw)
+    if changed:
+        _save_map(serial, smap, stamp)
+        if smap.suspect:
+            mapping.request_remap(serial)
+    observe = not smap.calibrated or smap.observe
+    out, deducted = _apply_settlement_plan(
+        serial, p, name, outcome, plan, smap, spools, spool_error, spoolman, observe,
+    )
     log.info("usage: printer %s: job %r settled from %s (%d entries%s)", serial, name, path, len(out),
              ', observe mode' if observe else '')
     if deducted:
-        event_sink.weight_changed(spoolman)       # running low is checked right after the Hub changes a weight
+        event_sink.weight_changed(spoolman)
     return out

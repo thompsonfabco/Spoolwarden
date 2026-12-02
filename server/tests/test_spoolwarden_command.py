@@ -10,6 +10,7 @@ import pytest
 
 from fakes.shells import git_bash
 from filament_kit import __version__, cli
+from filament_kit.apply import systemd_units as apply_systemd_units
 
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / "server" / "filament_kit"
@@ -146,8 +147,8 @@ def test_the_python_package_has_both_console_scripts():
 
 
 def test_the_programs_internal_callers_run_spoolwarden():
-    from filament_kit import apply, backup, setup_helper
-    assert apply.WRAPPER == backup.WRAPPER == setup_helper.WRAPPER == "/usr/local/bin/spoolwarden"
+    from filament_kit import apply, backup, helper as setup_helper
+    assert apply_systemd_units.WRAPPER == backup.WRAPPER == setup_helper.WRAPPER == "/usr/local/bin/spoolwarden"
 
 
 def test_install_puts_both_files_and_uninstall_removes_both():
@@ -164,7 +165,7 @@ _OLD_COMMAND = re.compile(r"\bsudo filament-kit\b|(?<![\w./-])filament-kit (?:st
                           r"backup|restore|web|reader|local-intake|printer|klipper|recent|tag-reader|presets|"
                           r"ensure-fields|devices|unpair|intake|label-reader|profiles|apply|help)\b")
 # Hub page and setup-console texts belong to their own steps (they still work: the old name is a wrapper).
-_NOT_THIS_STEP = ("setup_page.py", "setup_helper.py", "setup_console", "shared_static", "setup_static", "web")
+_NOT_THIS_STEP = ("setup_page", "helper", "setup_console", "shared_static", "setup_static", "web")
 
 
 # data and protocol text that happen to read like a command: the pairing hashes, the backup's own name, a file's marker

@@ -36,7 +36,7 @@ from starlette.responses import PlainTextResponse
 from .. import __version__, config, event_sink
 from ..spoolman import Spoolman
 from . import auth, event_outbox, mcp_tools, reader, slots
-from .intake_app import IntakeApp
+from .intake import IntakeApp
 
 log = logging.getLogger(__name__)
 

@@ -29,13 +29,16 @@ from starlette.testclient import TestClient
 from test_console_core import owned  # noqa: F401
 from test_setup_page import env  # noqa: F401
 
-from filament_kit import apply, cli, config, event_sink, hub_view, modules, pairing, setup_helper, status
+from filament_kit import apply, cli, config, event_sink, hub_view, modules, pairing, helper as setup_helper, status
+from filament_kit.cli import context, enterprise_ops
 from filament_kit.api import create_app
+from filament_kit.apply import egress as apply_egress
 from filament_kit.enterprise import egress, policy, rbac, sessions, users
 from filament_kit.enterprise.auth import helper_client
 from filament_kit.enterprise.store.errors import ConstraintViolation
 from filament_kit.setup_page import SetupPage
 from filament_kit.spoolman import Spoolman
+from filament_kit.apply import egress as apply_egress, systemd_units as apply_systemd_units
 
 ROOT = Path(__file__).resolve().parents[2]
 PKG = ROOT / "server" / "filament_kit"
@@ -127,7 +130,7 @@ def test_a_name_resolving_to_a_metadata_address_is_left_out_of_the_drop_in():
              "jwks.evil.example": ["169.254.169.254"]}
     text, notes = apply.enterprise_egress_text(pol, resolve=lambda h: table[h],
                                                discover=lambda i: {"jwks_uri": "https://jwks.evil.example/k"})
-    allow = apply.egress_allowed(text)
+    allow = apply_egress.egress_allowed(text)
     assert allow == ["10.1.1.1", "198.51.100.1"], allow
     assert any("169.254.169.254 (link-local)" in n for n in notes), notes
     assert any("jwks.evil.example" in n for n in notes), notes
@@ -170,10 +173,10 @@ def test_a_change_of_the_allowed_addresses_is_an_audit_event(tmp_path, monkeypat
     ex = apply._Exec(lambda cmd: None, tmp_path, tmp_path)
     monkeypatch.setattr(ex, "dry", False)
     answer = {"dc.corp.example": ["10.1.1.1"]}
-    assert apply._write_enterprise_egress(ex, True, resolve=lambda h: answer[h], discover=False)
-    assert apply._write_enterprise_egress(ex, True, resolve=lambda h: answer[h], discover=False) is False
+    assert apply_egress._write_enterprise_egress(ex, True, resolve=lambda h: answer[h], discover=False)
+    assert apply_egress._write_enterprise_egress(ex, True, resolve=lambda h: answer[h], discover=False) is False
     answer["dc.corp.example"] = ["10.1.1.2"]
-    assert apply._write_enterprise_egress(ex, True, resolve=lambda h: answer[h], discover=False)
+    assert apply_egress._write_enterprise_egress(ex, True, resolve=lambda h: answer[h], discover=False)
     kinds = [(k, d["setting"], d["changes"]) for k, d in events]
     assert kinds == [("enterprise.policy_changed", "egress_addresses", "IPAddressAllow: none -> 10.1.1.1"),
                      ("enterprise.policy_changed", "egress_addresses", "IPAddressAllow: 10.1.1.1 -> 10.1.1.2")], kinds
@@ -184,14 +187,14 @@ def test_the_timer_run_says_nothing_when_nothing_changed(monkeypatch, capsys):
     c.setdefault("modules", {})["enterprise"] = True
     config.save(c)
     audits = []
-    monkeypatch.setattr(cli, "_enterprise_audit", lambda kind, data: audits.append(kind))
+    monkeypatch.setattr(enterprise_ops, "_enterprise_audit", lambda kind, data: audits.append(kind))
     runs = []
     monkeypatch.setattr(apply, "refresh_enterprise_egress", lambda **k: runs.append(1) or False)
-    ap, _ = cli._build_parser()
+    ap, _, _ = cli._build_parser()
     args = ap.parse_args(["enterprise", "egress", "--scheduled"])
-    assert cli._enterprise_egress(args, policy) == 0
+    assert enterprise_ops._enterprise_egress(args, policy) == 0
     assert runs == [1] and audits == []                   # an unchanged hourly run writes no event
-    assert cli._cli_actor(args) == "hub"
+    assert context._cli_actor(args) == "hub"
 
 
 # ---------------------------------------------------------------- P10 by construction (E15): one egress wrapper
@@ -256,8 +259,9 @@ ENTERPRISE_PER_FILE = {
 OUTSIDE = {
     "__main__.py": "uvicorn serving the Hub",
     "_vendor/segno/__init__.py": "vendored QR library",
-    "apply.py": "apply-time health checks and resolve()",
-    "backup.py": "this machine's name",
+    "apply/executor.py": "apply-time health checks and resolve()",
+    "apply/station_sync.py": "Weigh Station sync checks",
+    "backup/policy.py": "this machine's name",
     "bridge/camera.py": "printers on the LAN",
     "bridge/connection.py": "printers on the LAN",
     "bridge/discovery.py": "printers on the LAN",
@@ -266,8 +270,11 @@ OUTSIDE = {
     "bridge/klipper/moonraker.py": "printers on the LAN",
     "bridge/klipper/usage.py": "printers on the LAN",
     "bridge/tlspin.py": "printers on the LAN",
-    "cli.py": "the command line's local checks",
+    "cli/cmd_certs.py": "the command line's local certificate checks",
+    "cli/context.py": "the command line's local HTTP checks",
+    "cli/printer_ops.py": "the command line's local printer operations",
     "config.py": "this machine's name",
+    "core/plugins.py": "the plugin loader (importlib)",
     "csv_io.py": "Spoolman export",
     "hostaddr.py": "this machine",
     "hubport.py": "a free local port",
@@ -279,8 +286,10 @@ OUTSIDE = {
     "release.py": "the signed release download",
     "report.py": "this machine's name",
     "setup_console/voice_tab.py": "the Hub page's local checks",
-    "setup_helper.py": "the root helper's unix socket",
-    "setup_page.py": "this machine",
+    "helper/ops_certs.py": "the root helper's ACME/certificate checks",
+    "helper/protocol.py": "the root helper's unix socket",
+    "helper/server.py": "the root helper's unix socket",
+    "setup_page/proxy.py": "this machine",
     "spoolman.py": "Spoolman",
     "station/__main__.py": "the Weigh Station",
     "station/flow.py": "the Weigh Station",
@@ -705,12 +714,12 @@ def test_a_failed_oidc_discovery_keeps_the_discovered_endpoints(tmp_path, monkey
         if isinstance(answer["doc"], Exception):
             raise answer["doc"]
         return answer["doc"]
-    monkeypatch.setattr(apply, "_oidc_discover", lambda pol: discover)
-    assert apply._write_enterprise_egress(ex, True, resolve=lambda h: table[h])
+    monkeypatch.setattr(apply_egress, "_oidc_discover", lambda pol: discover)
+    assert apply_egress._write_enterprise_egress(ex, True, resolve=lambda h: table[h])
     answer["doc"] = OSError("timed out")
-    assert apply._write_enterprise_egress(ex, True, resolve=lambda h: table[h]) is False
-    dropin = tmp_path / apply.ENTERPRISE_EGRESS_DROPIN.lstrip("/")
-    assert apply.egress_allowed(dropin.read_text(encoding="utf-8")) == ["198.51.100.1", "203.0.113.9"]
+    assert apply_egress._write_enterprise_egress(ex, True, resolve=lambda h: table[h]) is False
+    dropin = tmp_path / apply_systemd_units.ENTERPRISE_EGRESS_DROPIN.lstrip("/")
+    assert apply_egress.egress_allowed(dropin.read_text(encoding="utf-8")) == ["198.51.100.1", "203.0.113.9"]
     assert [e["state"] for e in events] == ["changed", "lookup_failed"], events
     assert "oidc discovery login.example.com" in events[1]["changes"]
 
@@ -784,7 +793,7 @@ def _egress_writer(tmp_path, monkeypatch):
     policy.save_policy(_pol(toggles={"ldap_sso": True}, ldap={"url": "ldaps://dc.corp.example"}))
     ex = apply._Exec(lambda cmd: None, tmp_path, tmp_path)
     monkeypatch.setattr(ex, "dry", False)
-    return ex, events, tmp_path / apply.ENTERPRISE_EGRESS_DROPIN.lstrip("/")
+    return ex, events, tmp_path / apply_systemd_units.ENTERPRISE_EGRESS_DROPIN.lstrip("/")
 
 
 def test_the_order_of_the_answers_is_no_change(tmp_path, monkeypatch, pg_store):
@@ -792,7 +801,7 @@ def test_the_order_of_the_answers_is_no_change(tmp_path, monkeypatch, pg_store):
     ex, events, _ = _egress_writer(tmp_path, monkeypatch)
     changed = []
     for answer in (["10.1.1.2", "10.1.1.1"], ["10.1.1.1", "10.1.1.2"], ["10.1.1.2", "10.1.1.1"]):
-        changed.append(apply._write_enterprise_egress(ex, True, resolve=lambda h, a=answer: a, discover=False))
+        changed.append(apply_egress._write_enterprise_egress(ex, True, resolve=lambda h, a=answer: a, discover=False))
     assert changed == [True, False, False] and len(events) == 1, (changed, events)
 
 
@@ -800,12 +809,12 @@ def test_a_failed_lookup_keeps_the_last_drop_in_and_says_so(tmp_path, monkeypatc
     """The refuter: one `Temporary failure in name resolution` deleted the drop-in, restarted the kit and logged
     "removed": the timer turned a DNS blip into an outage."""
     ex, events, dropin = _egress_writer(tmp_path, monkeypatch)
-    assert apply._write_enterprise_egress(ex, True, resolve=lambda h: ["10.1.1.1"], discover=False)
+    assert apply_egress._write_enterprise_egress(ex, True, resolve=lambda h: ["10.1.1.1"], discover=False)
 
     def blip(host):
         raise OSError("Temporary failure in name resolution")
-    assert apply._write_enterprise_egress(ex, True, resolve=blip, discover=False) is False
-    assert apply.egress_allowed(dropin.read_text(encoding="utf-8")) == ["10.1.1.1"]
+    assert apply_egress._write_enterprise_egress(ex, True, resolve=blip, discover=False) is False
+    assert apply_egress.egress_allowed(dropin.read_text(encoding="utf-8")) == ["10.1.1.1"]
     assert [e["state"] for e in events] == ["changed", "lookup_failed"], events
     assert "dc.corp.example" in events[1]["changes"] and "10.1.1.1" in events[1]["changes"]
 
@@ -952,9 +961,9 @@ def test_device_role_settings_refuse_an_administrator_class_role(key, pg_store):
 
 
 def test_the_command_line_refuses_an_administrator_class_device_role(monkeypatch, capsys, pg_store):
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
-    ap, _ = cli._build_parser()
-    assert cli._enterprise_devices(ap.parse_args(["enterprise", "devices", "--role", "web=administrator"])) == 1
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
+    ap, _, _ = cli._build_parser()
+    assert enterprise_ops._enterprise_devices(ap.parse_args(["enterprise", "devices", "--role", "web=administrator"])) == 1
     assert "administrator-class" in capsys.readouterr().err
     assert policy.load_policy()["devices"]["web_role"] == "device-web"
 
@@ -1281,12 +1290,12 @@ def test_a_pin_older_than_the_installed_base_copy_is_found():
 
     def installed(name):
         if name not in have:
-            raise apply.importlib.metadata.PackageNotFoundError(name)
+            raise apply_egress.importlib.metadata.PackageNotFoundError(name)
         return have[name]
-    found = apply.enterprise_downgrades(installed=installed)
+    found = apply_egress.enterprise_downgrades(installed=installed)
     assert [(n, h) for n, h, _ in found] == [("cryptography", "51.0.0")], found
     pins = {n: p for n, _, p in found}
-    assert pins["cryptography"] in apply.ENTERPRISE_REQUIREMENTS.read_text(encoding="utf-8")
+    assert pins["cryptography"] in apply_egress.ENTERPRISE_REQUIREMENTS.read_text(encoding="utf-8")
 
 
 def test_apply_refuses_to_install_a_lock_that_would_downgrade(tmp_path, monkeypatch, capsys):
@@ -1297,7 +1306,7 @@ def test_apply_refuses_to_install_a_lock_that_would_downgrade(tmp_path, monkeypa
     monkeypatch.setattr(ex, "dry", False)
     monkeypatch.setattr(apply, "enterprise_downgrades", lambda *a, **k: [("cryptography", "51.0.0", "50.0.2")],
                         raising=False)
-    apply._enterprise_deps(ex)
+    apply_egress._enterprise_deps(ex)
     out = capsys.readouterr().out
     assert ran == [] and "error" in out and "cryptography 51.0.0 (pinned 50.0.2)" in out, (ran, out)
 

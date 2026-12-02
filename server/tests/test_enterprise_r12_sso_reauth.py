@@ -25,7 +25,7 @@ from urllib.parse import parse_qs, urlsplit
 import enterprise_seal
 import pytest
 
-from filament_kit import config, event_sink, pairing, setup_code, setup_helper
+from filament_kit import config, event_sink, pairing, setup_code, helper as setup_helper
 from filament_kit.enterprise import oidc_auth, policy, saml_auth, secrets_store, sessions, users
 from filament_kit.enterprise.auth import helper_client, signin
 from filament_kit.enterprise.auth.types import Assurance, ClientContext, Principal

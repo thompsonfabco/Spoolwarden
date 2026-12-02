@@ -7,7 +7,8 @@ from starlette.testclient import TestClient
 import enterprise_seal
 import pytest
 
-from filament_kit import backup, config, pairing, setup_code, setup_helper, setup_page, trusted
+from filament_kit import backup, config, pairing, setup_code, helper as setup_helper, setup_page, trusted
+from filament_kit.helper import ops_backup, server as helper_server
 from filament_kit.enterprise import ldap_auth, policy, rbac, scheduler, sessions, users
 from filament_kit.enterprise.auth import helper_client
 from filament_kit.enterprise.store import break_glass
@@ -219,7 +220,7 @@ def test_low1_delegated_enterprise_sso_rw_role_can_call_ldap_sync(enterprise_env
         helper_calls.append((req.get("op"), req.get("action")))
         return real_handle(req)
 
-    monkeypatch.setattr(setup_helper, "handle", _spy_handle)
+    monkeypatch.setattr(helper_server, "handle", _spy_handle)
     helper_client.set_transport(_spy_handle)
 
     _, client = _make_page_and_client()
@@ -282,8 +283,8 @@ def test_low2_pin_summary_lists_host_files_separately_from_etc_files(enterprise_
     backup.uploaded().write_bytes(z.read_bytes())
     m_pinned, sha = backup.pin_upload()
 
-    summary_verified = setup_helper._pin_summary(m_verified, sha)
-    summary_pinned = setup_helper._pin_summary(m_pinned, sha)
+    summary_verified = ops_backup._pin_summary(m_verified, sha)
+    summary_pinned = ops_backup._pin_summary(m_pinned, sha)
 
     for summary in (summary_verified, summary_pinned):
         assert "config.json" in summary["etc_files"], summary
@@ -297,7 +298,7 @@ def test_low2_pin_summary_lists_host_files_separately_from_etc_files(enterprise_
     with pytest.raises(backup.NeedsPassword):
         backup.pin_upload()
     m_ent, sha_ent = backup.unlock_pending("test-backup-pw-1")
-    summary_ent = setup_helper._pin_summary(m_ent, sha_ent)
+    summary_ent = ops_backup._pin_summary(m_ent, sha_ent)
     assert "server" in summary_ent["modules"], summary_ent
     for name in ("cert.pem", "key.pem", "setup_code"):
         assert name in summary_ent["host_files"], (name, summary_ent)

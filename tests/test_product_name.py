@@ -70,8 +70,9 @@ def sources():
         for f in sorted(p.iterdir()):
             if f.suffix in (".js", ".css", ".html"):
                 out.append((f.relative_to(ROOT).as_posix(), _script_lines(f)))
-    for f in ("setup_page.py", "updates.py"):
-        out.append((f"server/filament_kit/{f}", _py_texts(PKG / f)))
+    out.append(("server/filament_kit/updates.py", _py_texts(PKG / "updates.py")))
+    for f in sorted((PKG / "setup_page").rglob("*.py")):
+        out.append((f.relative_to(ROOT).as_posix(), _py_texts(f)))
     for f in sorted((ROOT / "install").rglob("*.sh")):
         out.append((f.relative_to(ROOT).as_posix(), _shell_messages(f)))
     for f in sorted((ROOT / "install" / "systemd").iterdir()):         # a person reads these in `systemctl status`

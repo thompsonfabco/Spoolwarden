@@ -26,10 +26,13 @@ PKG = Path(__file__).resolve().parents[1] / "filament_kit"
 
 # Whole modules only root runs.
 ROOT_ONLY_MODULES: dict[str, str] = {
-    "setup_helper.py": "the root setup helper itself (filament-kit-setup@.service runs as root); the kit server "
-                       "reaches it only over its socket (enterprise/auth/helper_client.py)",
+    "helper/tx.py": "the root setup helper itself (filament-kit-setup@.service runs as root); the kit server "
+                    "reaches it only over its socket (enterprise/auth/helper_client.py)",
+    "helper/access.py": "the root setup helper's access gate (runs only in filament-kit-setup@.service as root)",
+    "helper/_access_floors.py": "the root setup helper's floor checks (runs only in filament-kit-setup@.service as root)",
+    "helper/_auth_factors.py": "the root setup helper's factor verifier (runs only in filament-kit-setup@.service as root)",
     "enterprise/root_mfa.py": "the root helper's own second-factor store (etc/root-mfa, root 0700); called from "
-                              "setup_helper, the root CLI (cli.py enterprise reset-mfa) and the helper-verified "
+                              "filament_kit.helper, the root CLI (cli.py enterprise reset-mfa) and the helper-verified "
                               "TOTP provider",
     "enterprise/store/admin_ops.py": "root `spoolwarden db ...` operations (upgrade, audit export, LDAP claim, their "
                                      "root events)",
@@ -39,15 +42,23 @@ ROOT_ONLY_MODULES: dict[str, str] = {
 
 # Single functions in shared modules that only root calls.
 ROOT_ONLY_FUNCTIONS: dict[tuple[str, str], str] = {
-    ("cli.py", "_enterprise_key"): "`enterprise key-export / key-import / key-mode` are root commands",
+    ("cli/cmd_enterprise.py", "_enable_local_accounts"): "`enterprise enable-local-accounts` is a root command",
+    ("cli/cmd_enterprise.py", "_reset_mfa"): "`enterprise reset-mfa` is a root command",
+    ("cli/cmd_enterprise.py", "_rotate_master_key"): "`enterprise rotate-master-key` is a root command",
+    ("cli/cmd_enterprise.py", "_clear_allowlist"): "`enterprise clear-allowlist` is a root command",
+    ("cli/cmd_enterprise.py", "_revoke_all_sessions"): "`enterprise revoke-all-sessions` is a root command",
+    ("cli/enterprise_ops.py", "_enterprise_key"): "`enterprise key-export / key-import / key-mode` are root commands",
+    ("cli/enterprise_ops.py", "_enterprise_key_import"): "`enterprise key-import` is a root command",
+    ("cli/enterprise_ops.py", "_enterprise_create_admin"): "`enterprise create-admin` is a root command",
+    ("cli/enterprise_ops.py", "_enterprise_reset_password"): "`enterprise reset-password` is a root command",
     ("enterprise/policy.py", "save_policy"): "callers: cli.py and enterprise/db_cli.py (root); the Hub saves "
                                              "policy through the helper op enterprise_policy_set",
     ("enterprise/rbac.py", "create_role"): "no kit-server caller; the Hub uses the helper op enterprise_role_op",
     ("enterprise/rbac.py", "update_role"): "no kit-server caller; the Hub uses the helper op enterprise_role_op",
     ("enterprise/rbac.py", "delete_role"): "no kit-server caller; the Hub uses the helper op enterprise_role_op",
-    ("enterprise/saml_auth.py", "ensure_sp_keypair"): "called only by setup_helper (enterprise_saml_sp_key)",
+    ("enterprise/saml_auth.py", "ensure_sp_keypair"): "called only by filament_kit.helper (enterprise_saml_sp_key)",
     ("enterprise/secrets_store.py", "set_config_secret"): "callers: users.set_secret, whose callers are root "
-                                                          "(certs.cert_ca_bundle via setup_helper, the CLI)",
+                                                          "(certs.cert_ca_bundle via filament_kit.helper, the CLI)",
     ("enterprise/secrets_store.py", "delete_config_secret"): "callers: users.delete_secret (root, as above)",
     ("enterprise/secrets_store.py", "rotate_all_secrets"): "`enterprise rotate-key` at the root command line",
     ("enterprise/secrets_store.py", "finish_key_rotation"): "callers: rotate_all_secrets, the root "
@@ -351,11 +362,13 @@ def test_hub_sessions_route_for_an_aal1_admin_never_reaches_the_helper_role(pg_c
     cfg = {"server_name": "Test Hub", "spoolman_url": "http://127.0.0.1:7912", "reads_per_day": 50,
            "modules": {"server": True, "enterprise": True}, "web": {"lan": ["127.0.0.0/8", "::1/128"]}}
     monkeypatch.setattr(config, "load", lambda: cfg)
-    monkeypatch.setattr(setup_page, "host_ok", lambda req, hosts=None: True)
+    for mod in (setup_page, setup_page.app):
+        monkeypatch.setattr(mod, "host_ok", lambda req, hosts=None: True)
     monkeypatch.setattr(setup_page.SetupPage, "_lan", lambda self, req: True)
     monkeypatch.setattr(setup_page.SetupPage, "_origin_ok", lambda self, req: True)
     monkeypatch.setattr(setup_page.SetupPage, "_step_up_check", staticmethod(lambda method, path, principal: None))
-    monkeypatch.setattr(setup_page, "_public_policy", lambda: PublicPolicyRow(
+    for mod in (setup_page, setup_page.app):
+        monkeypatch.setattr(mod, "_public_policy", lambda: PublicPolicyRow(
         version=1, toggles_on=frozenset({"multiuser_login", "rbac", "local_accounts"}),
         admins_local_only=False, active_admin_exists=True))
 
@@ -419,11 +432,13 @@ def test_hub_user_update_by_an_aal1_admin_reaches_the_helper(pg_cluster, pg_iden
     cfg = {"server_name": "Test Hub", "spoolman_url": "http://127.0.0.1:7912", "reads_per_day": 50,
            "modules": {"server": True, "enterprise": True}, "web": {"lan": ["127.0.0.0/8", "::1/128"]}}
     monkeypatch.setattr(config, "load", lambda: cfg)
-    monkeypatch.setattr(setup_page, "host_ok", lambda req, hosts=None: True)
+    for mod in (setup_page, setup_page.app):
+        monkeypatch.setattr(mod, "host_ok", lambda req, hosts=None: True)
     monkeypatch.setattr(setup_page.SetupPage, "_lan", lambda self, req: True)
     monkeypatch.setattr(setup_page.SetupPage, "_origin_ok", lambda self, req: True)
     monkeypatch.setattr(setup_page.SetupPage, "_step_up_check", staticmethod(lambda method, path, principal: None))
-    monkeypatch.setattr(setup_page, "_public_policy", lambda: PublicPolicyRow(
+    for mod in (setup_page, setup_page.app):
+        monkeypatch.setattr(mod, "_public_policy", lambda: PublicPolicyRow(
         version=1, toggles_on=frozenset({"multiuser_login", "rbac", "local_accounts"}),
         admins_local_only=False, active_admin_exists=True))
 

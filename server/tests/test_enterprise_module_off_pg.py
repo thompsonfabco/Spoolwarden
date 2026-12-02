@@ -26,7 +26,8 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit import apply, audit_read, config, event_sink, events, pairing, setup_code, setup_helper
+from filament_kit import apply, audit_read, config, event_sink, events, pairing, setup_code, helper as setup_helper
+from filament_kit.apply import executor as apply_executor
 
 SERVER_DIR = Path(__file__).resolve().parents[1]
 PROOF_APP_NAME = "fk-module-off-proof"     # libpq's default application_name in the proof's subprocess (PGAPPNAME)
@@ -151,14 +152,15 @@ def test_module_off_opens_zero_pg_connections_on_running_cluster(tmp_path, pg_cl
 import json, os, sys
 from pathlib import Path
 from starlette.testclient import TestClient
-from filament_kit import api, apply, config, events, pairing, setup_helper, setup_page
+from filament_kit import api, apply, config, events, helper, pairing, setup_page
+from filament_kit.apply import executor as apply_executor
 from filament_kit.enterprise import scheduler
 config.save({"placement": {"box_count": 2}, "modules": {"enterprise": False}})
 tok = pairing.redeem_code(pairing.issue("test-hub").code)
 c = TestClient(api.create_app())
 assert c.get("/api/hub", headers={"Authorization": f"Bearer {tok}"}).status_code == 200
 assert c.get("/api/info").json()["enterprise"]["enabled"] is False
-page = setup_page.SetupPage(helper=setup_helper.handle, hosts=lambda: {"workshop-hub"})
+page = setup_page.SetupPage(helper=helper.handle, hosts=lambda: {"workshop-hub"})
 from starlette.applications import Starlette
 s = TestClient(Starlette(routes=page.routes()), base_url="https://workshop-hub:8710")
 assert s.get("/setup").status_code < 500
@@ -171,7 +173,7 @@ steps = [a for a in apply.plan(config.load()) if a.kind in ("enterprise_db", "en
 assert ("enterprise_db", "off") in [(a.kind, a.arg) for a in steps], steps
 for _ in range(2):
     for a in steps:
-        apply._step(ex, a)
+        apply_executor._step(ex, a)
 print(json.dumps({"psycopg_loaded": sorted(m for m in sys.modules
                                             if m.split(".")[0] in ("psycopg", "psycopg_c", "psycopg_binary"))}))
 """ + HOLD
@@ -245,7 +247,7 @@ def test_module_off_explicit_false_key_plans_one_off_step_that_carries_nothing_l
     monkeypatch.setattr(cluster, "cluster_info", lambda **kw: None)
     ex = apply._Exec(lambda cmd: None, tmp_path, tmp_path / "root")
     ex.dry = False
-    apply._enterprise_db(ex, "off")
+    apply_executor._enterprise_db(ex, "off")
     assert carried == []
 
 

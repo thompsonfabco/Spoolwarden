@@ -19,7 +19,7 @@ def hub(tmp_path, monkeypatch):
         monkeypatch.setenv(f"FK_{name.upper()}", str(tmp_path / name))
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
     pairing.make_cert("fkhost", ["192.0.2.5"], tmp_path / "etc")
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     station_client._reach.clear()
 
 

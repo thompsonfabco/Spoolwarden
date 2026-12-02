@@ -9,7 +9,7 @@ from __future__ import annotations
 import datetime
 import time
 
-from .. import config, intake_history, modules, reader_flash, setup_helper, updates
+from .. import config, helper, intake_history, modules, reader_flash, updates
 
 SECTIONS = ("overview", "printers", "recent", "devices", "presets", "features", "settings", "flash", "updates", "logs", "enterprise")
 SETUPS = {"server": "Hub", "all-in-one": "Hub with Weigh Station", "station": "Weigh Station only", "custom": "Custom"}
@@ -107,7 +107,7 @@ def _enterprise(cfg: dict) -> str | None:
 def build(state: dict, overview_rows: list[dict] | None) -> dict[str, str | None]:
     """`state` is the reply of `G state` so far; `overview_rows` the last Overview read's rows (None: none yet)."""
     cfg = config.load()
-    units = setup_helper.journal_units(cfg)
+    units = helper.journal_units(cfg)
     out = {
         "overview": _overview(overview_rows),
         "printers": _printers(state),

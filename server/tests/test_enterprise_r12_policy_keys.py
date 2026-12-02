@@ -10,7 +10,7 @@ from pathlib import Path
 import enterprise_seal
 import pytest
 
-from filament_kit import config, event_sink, pairing, setup_helper
+from filament_kit import config, event_sink, pairing, helper as setup_helper
 from filament_kit.enterprise import policy, rbac, scim, users
 from filament_kit.enterprise.auth import helper_client
 from filament_kit.enterprise.store import get as get_store

@@ -82,4 +82,4 @@ def test_the_inline_sprite_takes_no_room_on_either_page():
     # the web app links components.css since whose .sprite rule takes the sprite out of the flow
     shared = (SERVER / "filament_kit" / "shared_static" / "components.css").read_text(encoding="utf-8")
     assert re.search(r"(?<![\w.-])\.sprite\{[^}]*position:absolute[^}]*\}", shared)
-    assert "/shared/components.css" in (SERVER / "filament_kit" / "web" / "intake_app.py").read_text(encoding="utf-8")
+    assert "/shared/components.css" in (SERVER / "filament_kit" / "web" / "intake" / "app.py").read_text(encoding="utf-8")

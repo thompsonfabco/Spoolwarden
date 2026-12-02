@@ -9,11 +9,11 @@ import re
 from pathlib import Path
 
 from filament_kit import modules
-from filament_kit.web import intake_app, printers_app
+from filament_kit.web import intake, printers_app
 
 PKG = Path(__file__).resolve().parents[1] / "filament_kit"
-FILES = [PKG / "status.py", PKG / "setup_helper.py", *sorted((PKG / "setup_console").glob("*.py")),
-         PKG / "web" / "printers_app.py", PKG / "web" / "intake_app.py"]
+FILES = [PKG / "status.py", *sorted((PKG / "helper").glob("*.py")), *sorted((PKG / "setup_console").glob("*.py")),
+         PKG / "web" / "printers_app.py", *sorted((PKG / "web" / "intake").glob("*.py"))]
 
 # Old names of the "Was" column of foundations 2 that a message must not use (whole words, any case). "station" is
 # only the old name when it is not part of "Weigh Station"; "this server" and "the server" are the Hub.
@@ -32,8 +32,8 @@ COMMAND = re.compile(r"(?:filament-kit|spoolwarden)(?:-[a-z]+)?(?: (?:modules|li
 KEPT = {
     "setup_console/intake_tab.py": {"setup page"},                                  # the stored name of a device
     # the host refusal is rewritten as the refusal page by (the design, Hub page), not by the log line is not shown
-    "web/intake_app.py": {"open this page by the server's own name or address",
-                          "orders: the kit server did not give the order history: %s"},
+    "web/intake/app.py": {"open this page by the server's own name or address"},
+    "web/intake/upload.py": {"orders: the kit server did not give the order history: %s"},
     "web/printers_app.py": {"retry: 30000\ndata: "},                        # the stream protocol, not a text
 }
 
@@ -118,15 +118,15 @@ def test_the_busy_stream_text_says_the_page_tries_again_by_itself():
 
 
 def test_the_internal_error_text_names_the_hub_and_no_server():
-    src = Path(intake_app.__file__).read_text(encoding="utf-8")
+    src = (Path(intake.__file__).parent / "app.py").read_text(encoding="utf-8")
     assert "internal error (see the server log)" not in src
     assert "Something went wrong on the Hub." in src
 
 
 def test_the_setup_refusals_name_the_new_setups(monkeypatch):
-    from filament_kit import setup_helper
+    from filament_kit import helper
     from filament_kit.setup_console import modes
-    assert setup_helper._SETUP_NAME == modes._SETUP_NAME == {"server": "hub", "station": "weigh-station",
+    assert helper._SETUP_NAME == modes._SETUP_NAME == {"server": "hub", "station": "weigh-station",
                                                              "all-in-one": "hub-with-weigh-station"}
     out = modes.preview("station")
     assert out["refused"].endswith("features setup weigh-station --hub ADDRESS") and "kit server" not in out["refused"]

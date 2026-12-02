@@ -16,6 +16,7 @@ import pytest
 
 from filament_kit import apply, config
 from filament_kit.enterprise.store import cluster
+from filament_kit.apply import systemd_units as apply_systemd_units
 
 ROOT = Path(__file__).resolve().parents[2]
 INSTALL = ROOT / "install"
@@ -33,10 +34,10 @@ def test_cluster_rendered_configs_have_no_control_chars_or_socket_group():
     conf = cluster.render_cluster_conf()
     assert "unix_socket_group" not in conf
     assert "wal_level = replica" in conf
-    apply._check_unit_text(apply.enterprise_db_dropin_text("filament-kit.service", major=16, local=True))
-    apply._check_unit_text(apply.enterprise_db_dropin_text("filament-kit-web.service", major=16, local=True))
-    apply._check_unit_text(apply.enterprise_db_dropin_text("filament-kit-setup@.service", major=16, local=True))
-    apply._check_unit_text(apply.postgres_core_dropin_text())
+    apply_systemd_units._check_unit_text(apply_systemd_units.enterprise_db_dropin_text("filament-kit.service", major=16, local=True))
+    apply_systemd_units._check_unit_text(apply_systemd_units.enterprise_db_dropin_text("filament-kit-web.service", major=16, local=True))
+    apply_systemd_units._check_unit_text(apply_systemd_units.enterprise_db_dropin_text("filament-kit-setup@.service", major=16, local=True))
+    apply_systemd_units._check_unit_text(apply_systemd_units.postgres_core_dropin_text())
 
 
 if AS_ROOT:
