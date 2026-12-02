@@ -35,14 +35,19 @@ def _wrap_spec(spec: RouteSpec) -> Callable[..., Any]:
     handler = spec.handler
     limit = spec.body_limit
 
-    @functools.wraps(handler)
-    async def with_limit(request: Request):
-        request.state.body_limit = limit
-        return await handler(request)
+    if limit is not None and limit != BodyLimit.STANDARD_JSON:
+        @functools.wraps(handler)
+        async def with_limit(request: Request):
+            request.state.body_limit = limit
+            return await handler(request)
+
+        wrapped = with_limit
+    else:
+        wrapped = handler
 
     if spec.auth_policy == "public":
-        return _handle(with_limit)
-    return _authed(with_limit)
+        return _handle(wrapped)
+    return _authed(wrapped)
 
 
 def mount_routes(specs: Iterable[RouteSpec]) -> list[Route]:
