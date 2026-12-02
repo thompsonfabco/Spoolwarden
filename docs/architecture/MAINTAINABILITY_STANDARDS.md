@@ -38,8 +38,13 @@ How to extend in 2 steps:
 """
 ```
 
+### Variable Declaration Comments (Going Forward)
+- Going forward, every new or modified **module/file-level variable, constant, or class/struct/dataclass field** in **both production and test files** must carry a brief comment stating what the variable is for (its purpose, unit, or invariant).
+- **Exclusions:** Generated or synced files (`server/filament_kit/shared_static/`, `strings/strings.js`, `tokens.*`, `theme-init.js`, `SpoolwardenTokens.kt`, `SecurityTable.kt`, `Tokens.kt`, `Strings.kt`, `esptool.bundle.js`, `hls.min.js`), local variables inside function bodies, and existing untouched legacy files (no mass retroactive edits required).
+- **Placement:** Prefer **inline trailing comments** (e.g., `MAX_RETRIES = 3  # upper bound for transient RPC retries`) where line length allows to minimize LOC growth; fall back to a comment on the line directly above for multi-line declarations or long lines.
+
 ### "Why" Comments Over "What" Narration
-- Never narrate obvious syntax (`# increment counter`, `// loop over items`).
+- Never narrate obvious syntax (`# increment counter`, `// loop over items`); obvious control-flow narration remains disallowed, while module/class variable purpose comments follow the rule above.
 - **Mandatory "why" comments** are required for:
   - **Security invariants:** Trust boundaries, path canonicalization, CSRF/origin checks, constant-time comparisons, privilege drops, and fail-closed defaults.
   - **Concurrency & locking:** Lock ordering, atomic rename/fsync sequences, async event-loop non-blocking guarantees, and ISR/FreeRTOS critical sections.
@@ -65,10 +70,14 @@ Run the advisory maintainability checker from the repository root:
 
 ```powershell
 py -3 tools/check_maintainability.py
+py -3 tools/check_maintainability.py --var-comments --include-tests --changed-only
+py -3 tools/check_maintainability.py --var-comments --include-tests --changed-only --fail-on-var-comments
 ```
 
 - `tools/check_maintainability.py` emits a human-readable report of file LOC, function LOC, closure nesting depth, and banned short helper names.
-- It is an **advisory report** used during refactor waves and code reviews—never a blocking unit test.
+- Passing `--var-comments --include-tests --changed-only` runs an advisory report on modified/untracked files for uncommented module/class variable declarations.
+- Adding `--fail-on-var-comments` acts as a strict exit-1 gate for opt-in verification.
+- By default, it is an **advisory report** used during refactor waves and code reviews—never a blocking unit test.
 
 ---
 
