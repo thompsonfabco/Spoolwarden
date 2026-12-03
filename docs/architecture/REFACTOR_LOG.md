@@ -1,4 +1,4 @@
-# SpoolWarden / Filament Kit — Maintainability Refactor Log
+# Spoolwarden maintainability refactor log
 
 > **Purpose:** Architecture decisions, implementation history and verification results for the maintainability and modularity refactor.
 > **Standards Reference:** [MAINTAINABILITY_STANDARDS.md](MAINTAINABILITY_STANDARDS.md)
@@ -11,7 +11,7 @@ These decisions are **locked** across all waves. Do not reverse them without an 
 
 1. **Hard Break per Wave:** Zero lingering internal compatibility shims, re-export aliases, or parallel legacy code paths across waves. When a wave extracts or replaces an internal module, all in-repo callers and tests are updated in the same wave.
 2. **Native ES Modules:** Hub and Setup UI JavaScript migrates to native ES modules (`<script type="module">` + dynamic `import()`), eliminating global namespace pollution and monolithic script bundles without introducing a Node build step.
-3. **Hub Plugin Auto-Discovery + Option 1 Typed Core Provider Ports with `seal()`:**
+3. **Hub plugin discovery and typed core provider ports with `seal()`:**
    - Leaf Hub modules live in `server/filament_kit/plugins/<name>/` and export `PLUGIN = HubPlugin(...)` for zero-edit auto-discovery.
    - Cross-cutting subsystems (`enterprise`) bind into the 6 typed Core Provider Ports in `server/filament_kit/core/hooks.py` (`AuthProvider`, `AuthorizationProvider`, `StorageProvider`, `AuditSink`, `BackupRestoreGuard`, `NetworkPolicyProvider`), locked at boot via `hooks.seal()`.
 4. **Advisory Size Targets:** `<= 500 LOC/file` (advisory flag `> 750 LOC`), `<= 60 LOC/function` (advisory flag `> 100 LOC`), max closure nesting depth `1`, enforced as an advisory report via `py -3 tools/check_maintainability.py` (never a blocking test).
@@ -25,7 +25,7 @@ These decisions are **locked** across all waves. Do not reverse them without an 
 | --- | --- | --- | --- | --- | --- |
 | **Wave 0** | Docs (`MAINTAINABILITY_STANDARDS.md`, `REFACTOR_LOG.md`), `tools/check_maintainability.py`, `filament_kit/core/{constants,hooks,plugins}.py`, `test_core_plugins_and_hooks.py`, `v0.7.0` baseline metrics | `DONE` | `6cf6ae1b1` | `ACCEPT` (`1645ae4c`) | `testbox-linux`: tokens OK, `tests/` 166p/0f, `test_core_plugins_and_hooks` 11p/0f |
 | **Track A / Wave 1** | Server Core Split + Standard Hub Plugins: `cli.py`, `setup_helper.py`, `api.py`, `apply.py`, `backup.py`, `setup_page.py`, `events.py`, `inventory.py`, `plugins/*` | `DONE` | Merged | `ACCEPT` (`c12dd0bc`) | `testbox-linux`: tokens OK, `tests/` 166p/0f, `server/tests` non-browser 12,066p/19s/0f/0e (+ post-fix 192p + 72p); `testbox-windows`: tokens OK, `tests/` 166p/0f, `server/tests` PG 18 non-browser 11,549p/536s/0f/0e |
-| **Track D / Wave 2** | Enterprise Plugin & CISO-Preserved Modularization: `enterprise_tab.py`, `restore.py`, `signin.py`, `render.py`, `users.py`, `siem.py`, `policy.py`, `health.py` wired to `CoreProviderRegistry` | `DONE` | `dcc461e0b` | `ACCEPT` (`8d42690e`) | `testbox-linux`: `tokens` OK, `tests/` 166p/0f, Track D 2,919p/0f, `D-Fix3` 117p/0f, `sudo` `ROOT_TESTS` 198p/0f; `testbox-windows` PG 18: 2,761p/158s/0f + `D-Fix3` 136p/9s/0f |
+| **Track D / Wave 2** | Enterprise Plugin & security-preserving modularization: `enterprise_tab.py`, `restore.py`, `signin.py`, `render.py`, `users.py`, `siem.py`, `policy.py`, `health.py` wired to `CoreProviderRegistry` | `DONE` | `dcc461e0b` | `ACCEPT` (`8d42690e`) | `testbox-linux`: `tokens` OK, `tests/` 166p/0f, Track D 2,919p/0f, `D-Fix3` 117p/0f, `sudo` `ROOT_TESTS` 198p/0f; `testbox-windows` PG 18: 2,761p/158s/0f + `D-Fix3` 136p/9s/0f |
 | **Wave 3** | Hub & Setup Web JS (Native ES Modules + dynamic plugin loader): `app.js`, `printers.js`, `setup_printers.js`, `setup_settings.js`, `setup_enterprise.js`, `web-shared/` | `DONE` | `0933469a4` (`8d4eff3f8`) | `ACCEPT` (`f0d4b7c7`) | `testbox-linux`: tokens OK, `tests/` 174p/0f, Wave 3 `server/tests` 2,308p/21s/0f; `testbox-windows` PG 18: 2,275p/52s + 2-file `-n 4` 54p/0f |
 | **Track B / Wave 4** | Android App: `MainActivity.kt`, `net/Models.kt`, `net/Api.kt`, `ui/add/AddViewModel.kt`, `ui/printers/` | `DONE` | `abd4bef1b` | `ACCEPT` (`da4346e1`) | `testbox-linux`: `tests/` 166p/0f; Gradle `testDebugUnitTest assembleDebug` 3,133p/0f `BUILD SUCCESSFUL` |
 | **Track C / Wave 5** | Satellites: ESP32 `reader/src/main.cpp`, `pc-sync/fksync/{sync,config_gui}.py`, `tools/e2e/e2e.py`, `install/`, `get.sh`, `station/`, `printer-pack/` | `DONE` | `78d44f11d` | `ACCEPT` (`3dd76eb6` + `statexml` fixed) | `testbox-linux`: pc-sync 539p/2s, station+printer-pack+orca+reader/tools 181p/5s, 15 installer/E2E/release suites 267p/4s, shellcheck 0 err, pio build OK; `testbox-windows`: pc-sync 529p/12s, printer-pack 133p/7s, orca+reader/tools 38p/1s |
@@ -66,7 +66,7 @@ Completed module decompositions and verification status.
 
 ### Android (`android/`)
 - [x] `android/app/src/main/java/com/thompsonfabco/filamentkit/MainActivity.kt` (~103 KB) — extracted navigation, viewmodels, and screen composables
-- [x] `android/app/src/test/java/com/thompsonfabco/filamentkit/ui/ScreenSemanticsTest.kt` (~79 KB) — aligned semantics tests cleanly per screen module
+- [x] `android/app/src/test/java/com/thompsonfabco/filamentkit/ui/ScreenSemanticsTest.kt` (~79 KB) — organized semantics tests by screen module
 
 ### Reader C++ (`reader/`)
 - [x] `reader/src/main.cpp` (~68 KB) — split Wi-Fi/MQTT, PN532 NFC state machine, LED/buzzer feedback, and OTA/config into cohesive `.cpp`/`.h` modules
@@ -127,7 +127,7 @@ Baseline captured on `v0.7.0` (`c1a203a50`) using `py -3 tools/check_maintainabi
   - Drop a new package under `server/filament_kit/plugins/<name>/` exporting `PLUGIN = HubPlugin(...)` (with `ModuleMeta`, `RouteSpec`, `OpSpec`, `CommandSpec`, `HubTabSpec`, `SettingGroupSpec`, `static_dir`).
   - `filament_kit/core/plugins.py:discover_plugins()` auto-discovers built-in plugins (`trusted=True`), `setup_page/manifest.py` exposes `GET /setup/api/plugins/manifest` + `/setup/plugins/<name>/...`, and `setup_static/setup.js:loadPluginTabs()` dynamically `await import(...)`s trusted tab modules at runtime.
   - External entry-point plugins (`spoolwarden.plugins`) are forced `trusted=False`, excluded from Hub route/tab mounting, and blocked from security-critical provider ports.
-- **Option 1 Cross-Cutting Provider Ports (`server/filament_kit/core/hooks.py`):**
+- **Cross-cutting provider ports (`server/filament_kit/core/hooks.py`):**
   - 6 `@runtime_checkable` `Protocol` ports (`AuthProvider`, `AuthorizationProvider`, `StorageProvider`, `AuditSink`, `BackupRestoreGuard`, `NetworkPolicyProvider`) with fail-closed `Default*` implementations.
   - `plugins/enterprise/` binds into all 6 ports during `activate_plugins()`, after which `CoreProviderRegistry.seal()` permanently locks provider registration (`RuntimeError` on post-seal mutation).
 - **Native ES Modules (`<script type="module">`):**
@@ -135,7 +135,7 @@ Baseline captured on `v0.7.0` (`c1a203a50`) using `py -3 tools/check_maintainabi
 - **Wave 6 Efficiency & Verification:**
   - `server/filament_kit/config.py`: thread-safe stat-keyed `load_raw()` cache (returns `copy.deepcopy`, invalidates on `save()` and stat changes, never caches damaged files/exceptions, bounded to 16 entries) + Windows `os.replace()` `PermissionError` retry (`server/tests/test_config_cache.py`).
   - `server/filament_kit/api/middleware.py` & `setup_page/manifest.py`: method-indexed compiled route patterns & `frozenset`/`dict` O(1) lookups.
-  - `server/tests/test_plugin_zero_core_edits.py`: end-to-end proof of zero-core-edit plugin registration and untrusted plugin isolation.
+  - `server/tests/test_plugin_zero_core_edits.py`: end-to-end test of zero-core-edit plugin registration and untrusted plugin isolation.
 
 ### Verification Commands
 ```powershell
@@ -148,9 +148,9 @@ py -3 tokens/build_tokens.py --check
 
 ---
 
-## 6. Post-Wave-6 Housekeeping & Live Testbox E2E Certification
+## 6. Post-refactor installer fixes and end-to-end testing
 
-- **Housekeeping & Installer Hardening:**
+- **Installer hardening:**
   - Fixed `SC1007` shellcheck warning in `get.sh` (`LANGUAGE='' "$exe"`, commit `32e758235`).
   - Fixed `install/install.sh` pre-install `--modules` wheel check (`db96706d4`): discovers plugin `ModuleMeta` feature names across `filament_kit/plugins/<name>.py`, `<name>/__init__.py`, and `<name>/plugin.py` (excluding `plugins/__init__.py`), runs in isolated Python mode (`python3 -I -`), enforces 1 MiB bounded zip reads (`_read_bounded`) with clean error handling for corrupt/invalid wheels/members, and rejects empty `--modules ""` / `--modules=` via `CUSTOM_SET=1`.
   - Expanded `server/tests/test_release_files.py::test_install_unknown_module_name_is_caught_before_packages` to cover all 15 built-in features, `-I` isolation, 1 MiB limit, bad CRC-32, missing `modules.py`, corrupt zip, `SyntaxError`, `plugins/__init__.py` exclusion, and `--modules ""`.
