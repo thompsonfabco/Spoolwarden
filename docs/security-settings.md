@@ -1,9 +1,6 @@
 # Security settings
 
-The Hub's safeguards are in one place: **Settings**, **Security** on the Hub page. The app (Android) adds a few rows of
-its own for that phone. Each safeguard that has a switch is on when the Hub is installed, and you can switch it off; the
-words under each switch say what off means. A few safeguards cost you nothing and have no switch; the section lists them
-under **Always on**, so you can see what protects the Hub without having to change anything.
+Configure Hub security under **Settings > Security**. Android also provides device-specific security controls. The interface explains the effect of disabling each configurable safeguard. Mandatory safeguards are listed under **Always on**.
 
 For the Hub page itself (its address, the setup code and trusted computers) see
 [The Hub page](user-guide.md#the-hub-page-v040).
@@ -58,8 +55,7 @@ Shown when **Web access** or **Remote access** is on in **Features**.
 ### When the Hub has Enterprise
 
 With the Enterprise feature on, **Security** ends with one line: sign-in, roles, two-step sign-in, certificates and the
-activity log are set in the **Enterprise** tab, with an **Open Enterprise** link to it. A link from the **Enterprise**
-tab back to **Security**, and showing the rows that Enterprise decides as read-only, come later.
+activity log are set in the **Enterprise** tab, with an **Open Enterprise** link to it. Availability of an Enterprise-to-Security link and read-only Enterprise-managed settings remains unconfirmed.
 
 ## In the app (Android)
 
@@ -82,7 +78,7 @@ and `sudo spoolwarden features` cover the setup code, the backup password and th
 
 ## Always on
 
-These have no switch: they cost you nothing in daily use, and turning them off would only open the Hub to others.
+These safeguards cannot be disabled through the Security settings.
 
 - **Only requests from the Hub's own pages are accepted.** Without this check any web site you visit could make changes
   on your Hub through your browser.
@@ -92,10 +88,9 @@ These have no switch: they cost you nothing in daily use, and turning them off w
 - **Size limits on requests.** Ordinary use never comes near them; the Hub page refuses oversized requests.
 - **Three seconds between network tests.** It keeps the Hub page from being used to flood your printers or other
   computers.
-- **Signed releases.** Updates, rollbacks and the installer use only releases signed with the Spoolwarden key. Off
-  would let a swapped release install, with nothing gained.
+- **Signed releases.** Updates, rollbacks and the installer use only releases signed with the Spoolwarden key. Signature checks reject releases that fail verification.
 - **Each app checks the Hub's certificate.** Phones, Slicer Sync, the Weigh Station and Tag Readers keep the Hub's
-  certificate from pairing and never trust a new one by themselves. Off would hand their access to whoever answers.
+  certificate from pairing and never trust a new one by themselves. Certificate pinning prevents a different host from inheriting an existing pairing.
 - **Every device has its own key, with only the rights it needs.** Pairing, alerts and every app are built on these
   keys; a Weigh Station key, for example, reaches only the Weigh Station's part of the Hub. Forget a device on
   **Devices** to take its key away.
@@ -120,15 +115,15 @@ Availability of the following items has not been confirmed for v0.7.2. See [Ente
 
 - **Ask for the setup code before changes**, as a switch. Switching it off will ask for the code once; while it is off,
   changes in **Security** need no code either. Switching it back on will offer a new setup code.
-- **Pause after wrong setup codes**: how many wrong codes before that device waits. Today it is 5 in 10 minutes.
-- **How long trusted computers stay trusted.** Today it is 90 days after the last use.
-- **Make a new setup code** on the Hub page. Today it is made at the Terminal.
-- **Forget paired devices not seen for** a number of days. Today a paired device stays paired until you forget it.
+- **Pause after wrong setup codes**: how many wrong codes before that device waits. The earlier default was 5 in 10 minutes.
+- **How long trusted computers stay trusted.** The earlier default was 90 days after the last use.
+- **Make a new setup code** on the Hub page. The earlier default was made at the Terminal.
+- **Forget paired devices not seen for** a number of days. Earlier versions retained a pairing until explicitly revoked.
 - **Ask for the web passphrase when connecting a connector**, **Pause after wrong passphrases** and **Connector
-  sign-in lasts** (60 days today).
+  sign-in lasts** (earlier default: 60 days).
 - **Allow changes from the public address** for alert rules and Weigh Station voice as well as printers.
-- **Alerts to phones through push services** (Web Push) and **How often automatic updates look**. Today both are set in
+- **Alerts to phones through push services** (Web Push) and **How often automatic updates look**. Previously both were set in
   the Hub's settings file.
-- **Answer only private network addresses** and **Announce the Hub on the network**. Today both are always on.
+- **Answer only private network addresses** and **Announce the Hub on the network**. Earlier versions kept both enabled.
 - A read-only **Security** group in the web app, the **Security** settings in `sudo spoolwarden config`, and a
   **Security** page of its own in the app (Android).
