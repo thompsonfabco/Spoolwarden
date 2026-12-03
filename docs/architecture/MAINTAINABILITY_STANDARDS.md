@@ -1,4 +1,4 @@
-# SpoolWarden / Filament Kit — Maintainability & Modularity Standards
+# Spoolwarden maintainability and modularity standards
 
 > **Scope:** Applies across all first-party code in `server/`, `web-shared/`, `strings/`, `android/`, `reader/`, `pc-sync/`, `tools/`, and `install/`.
 > **Status:** Active (`refactor/maintainability` baseline from `v0.7.0`, commit `c1a203a50`).
@@ -38,8 +38,8 @@ How to extend in 2 steps:
 """
 ```
 
-### Variable Declaration Comments (Going Forward)
-- Going forward, every new or modified **module/file-level variable, constant, or class/struct/dataclass field** in **both production and test files** must carry a brief comment stating what the variable is for (its purpose, unit, or invariant).
+### Variable declaration comments
+- Every new or modified **module/file-level variable, constant, or class/struct/dataclass field** in **both production and test files** must carry a brief comment stating what the variable is for (its purpose, unit, or invariant).
 - **Exclusions:** Generated or synced files (`server/filament_kit/shared_static/`, `strings/strings.js`, `tokens.*`, `theme-init.js`, `SpoolwardenTokens.kt`, `SecurityTable.kt`, `Tokens.kt`, `Strings.kt`, `esptool.bundle.js`, `hls.min.js`), local variables inside function bodies, and existing untouched legacy files (no mass retroactive edits required).
 - **Placement:** Prefer **inline trailing comments** (e.g., `MAX_RETRIES = 3  # upper bound for transient RPC retries`) where line length allows to minimize LOC growth; fall back to a comment on the line directly above for multi-line declarations or long lines.
 
@@ -57,7 +57,7 @@ How to extend in 2 steps:
 
 ## 3. Advisory Size & Complexity Targets
 
-Targets are **advisory** to guide decomposition and review—never a brittle CI gate that forces artificial splitting of cohesive state machines or generated tables.
+Targets are **advisory** to guide decomposition and review—not a mandatory CI gate that forces artificial splitting of cohesive state machines or generated tables.
 
 | Metric | Target | Advisory Flag | Notes |
 | --- | --- | --- | --- |
@@ -100,7 +100,7 @@ Replace long `if/elif` chains, giant `switch` blocks, and duplicated boilerplate
 
 ## 5. Hub Plugin & Core Provider Port Contract
 
-SpoolWarden separates **leaf Hub feature modules** from **cross-cutting core infrastructure** using two complementary mechanisms:
+Spoolwarden separates **leaf Hub feature modules** from **cross-cutting core infrastructure** using two complementary mechanisms:
 
 ### A. Hub Plugin Auto-Discovery (`server/filament_kit/plugins/<name>/`)
 Standard Hub modules (printer adapters, intake helpers, calibration tools, UI tabs) live in `server/filament_kit/plugins/<name>/` and export:
