@@ -294,7 +294,7 @@ you trusted stay trusted (the command says so and how many), unless you add `--r
 Secrets are write-only: after you save one, the page only says it is set. Each change is written to the Hub's
 log (for example `setup: anthropic key replaced from 192.0.2.20`) without the value.
 
-#<a id="the-sections-v043"></a>
+<a id="the-sections-v043"></a>
 
 ## Hub sections
 
