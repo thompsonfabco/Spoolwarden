@@ -1,10 +1,8 @@
 # Spoolwarden user guide
 
-The reference for everything the [README](../README.md) and the how-tos leave out: Setups, every command,
-printers and slot mapping, Slicer presets in Bambu Studio and Orca Slicer, the Weigh Station, the Claude connector and
-the web app, remote access and order history.
+Reference for installation modes, CLI commands, inventory, printers, slot mapping, slicer presets, Weigh Station operation, web access, the Claude connector and order history. See the [Hub manual](hub-manual.md) for browser-based operation and administration.
 
-If you are setting up for the first time, start with the step-by-step how-tos instead:
+For a new installation, start with:
 [Install the Hub](install-server.md), [Install the app](install-android-app.md) and
 [Use the web app on an iPhone](install-iphone-web-app.md). The README has the Feature list and where your data
 lives.
@@ -12,8 +10,7 @@ lives.
 ## What you need
 
 - A computer running **Ubuntu 24.04 or newer**, on your home network, that stays on.
-- Optional: an **Anthropic API key** (starts with `sk-ant-`), only for the Label Reader's Cloud engine. Without one you add
-  spools by hand; you can turn the Label Reader on later (`sudo spoolwarden config` for the key, then
+- Optional: an **Anthropic API key** (starts with `sk-ant-`), only for the Label Reader's Cloud engine. Manual entry and local recognition do not require a cloud API key. To enable the cloud reader later (`sudo spoolwarden config` for the key, then
   `sudo spoolwarden features on label-reader`).
 - An Android phone (Android 10 or newer) for the Spoolwarden app, or an iPhone (or any phone) for the
   web app.
@@ -24,8 +21,7 @@ lives.
 <a id="install-the-server"></a>
 ## Install the Hub
 
-Step by step, with every question and what you see: [Install the Hub](install-server.md). In short, on the
-Ubuntu computer:
+See [Install the Hub](install-server.md) for installation requirements and options. On the Ubuntu computer, run:
 
 ```
 curl -fsSLO https://github.com/thompsonfabco/Spoolwarden/releases/latest/download/get.sh && sudo bash get.sh
@@ -42,7 +38,7 @@ takes port 443, so its addresses have no port (`https://<computer name>.local/se
 asks for another port (8710 is offered). A Hub that was installed earlier keeps its port, and this guide shows `:8710` after
 the name for it. Both are in [Install the Hub](install-server.md#the-questions).
 
-The installer takes a few minutes. You can run it again at any time; it never deletes your spools or settings.
+You can run the installer again; it never deletes your spools or settings.
 Running it again later (an update) asks no questions, keeps the Setup you have and does not change the Hub's port.
 
 <a id="install-modes"></a>
@@ -104,7 +100,7 @@ Until a tag has been read and the scale has been switched on, `status` shows `st
 <a id="change-the-mode-later"></a>
 ### Change the Setup later
 
-Use either way. Both install what the new Setup needs, start it, and stop what it no longer uses:
+Use the feature menu, setup command or individual feature commands. The Hub installs and starts required services and stops unused services:
 
 - `sudo spoolwarden features menu`. Move with Up/Down (or
   `k`/`j`), switch a Feature on or off with Space, press `h`, `w` or `b` for the Hub, Weigh Station only or Hub with Weigh Station Setup,
@@ -128,7 +124,7 @@ The older names still work wherever a Setup name is asked for: `server` for `hub
 
 ## Install the app and pair your phone
 
-Step by step: [Install the app](install-android-app.md). In short: install `spoolwarden.apk` from the
+See [Install the app](install-android-app.md). To pair a phone, install `spoolwarden.apk` from the
 Releases page (or from your Hub at `https://<computer name>.local/app.apk`; `:8710` after the name on a Hub that kept that port), run `sudo spoolwarden pair`
 on the Hub, and scan the QR code it prints, or pick the Hub in the app, compare the fingerprint, tap
 **It matches** and type the 6-digit code. (If you type the address, leave **Port** empty: the app tries 443 and then 8710.) The code expires after about 10 minutes and works once;
@@ -137,7 +133,7 @@ on the Hub, and scan the QR code it prints, or pick the Hub in the app, compare 
 The app updates itself: after `sudo spoolwarden update` to a release with a newer app, the home screen offers
 it. `sudo spoolwarden devices` lists the paired phones; `sudo spoolwarden devices forget <device>` removes one. Using the app (printers, adding spools by hand or from label photos): [Using the app](android-app.md).
 
-No Android phone? The web app ([Use the web app on an iPhone](install-iphone-web-app.md)) does the same
+The web app ([Use the web app on an iPhone](install-iphone-web-app.md)) does the same
 tasks in any phone browser.
 
 ## Pair your PC
@@ -311,7 +307,7 @@ them too, then run `sudo spoolwarden devices forget <device>` on the Hub. Slicer
 - With the Orca AppImage, Orca's own list of filaments is read from its own copy under its data folder, because the
   AppImage's files can only be read while it runs.
 
-This has not been tried on a Linux machine with the slicers running.
+Physical Linux testing with the slicers running remains unconfirmed.
 
 <a id="the-setup-page-v040"></a>
 ## The Hub page (v0.4.0)
@@ -774,7 +770,7 @@ tag as any known spool.
 
 ## Alerts
 
-The Hub writes down what happens: a print starts, pauses, runs out of filament, fails or finishes, a printer reports an
+The Hub records events: a print starts, pauses, runs out of filament, fails or finishes, a printer reports an
 error, a spool is added, moved, weighed or runs low, the Hub's disk fills, a device stops answering. Some of these are
 **alerts**: the ones whose **alert type** is on. Every event is written whether its type is on or not; the switch only
 decides which of them are shown to you as alerts.
@@ -801,7 +797,7 @@ until the state ends; one about a moment (a failed print, a printer error) stays
 short message and an entry in the list. When a state ends, the Hub writes an event saying so (for example **No longer
 running low: ...**), which is not an alert.
 
-### Where you see them
+### Alert delivery
 
 - **The banner.** An alert shows as a banner at the top of the web app, of the app (Android) and of the Hub page: its
   title, a line of detail, the time, a button to the place that deals with it (**Open the printer**, **Show running
@@ -864,7 +860,7 @@ Android to allow notifications and, on Android 17 and newer, local network acces
 permanent notification, **Watching the Hub for alerts**, and each alert arrives as a notification, also with the app
 closed. The app asks the Hub itself, so alerts arrive only while the phone can reach the Hub (at home, on its network).
 What happened meanwhile shows when it reaches the Hub again, as a notification if it is less than 24 hours old. **Send a
-test alert** on the same page tests this phone. More in [Using the app, Alerts](android-app.md#4-alerts).
+test alert** on the same page tests this phone. See [Using the app, Alerts](android-app.md#4-alerts).
 
 ### Send a test alert
 
@@ -873,7 +869,7 @@ Hub page and every Android phone that has the switch on. It says `Test alert sen
 seconds gets it.` The web app (with Web Push), the Hub page and the app (Android) also have their own **Send a test
 alert** buttons, as above.
 
-### Which alerts are on, and the limits
+### Alert settings and thresholds
 
 On the Hub page, **Settings**, **Alerts** has a switch for each of the eight alerts, in the order of the table above, and
 under **Spool running low** a switch **Only when it is the last spool of that filament**. Below them are **Running low
@@ -931,8 +927,7 @@ Klipper printers (through Moonraker) are a separate, opt-in Feature that is neve
 `sudo spoolwarden features on klipper`. See [Klipper printers](klipper.md) (v0.4.0). The rest of this section is about
 Bambu Lab printers.
 
-The Hub finds Bambu Lab printers by listening for the announcements they send on your home network. For
-that to work:
+The Hub discovers Bambu Lab printers through local network announcements. Requirements:
 
 - The Ubuntu computer must be on the **same network segment** as the printers: the same router or switch and
   the same Wi-Fi / LAN, not a separate guest network or VLAN. Announcements do not cross routers.
@@ -1097,8 +1092,7 @@ step.
 
 ### Your own printer data (override)
 
-The facts about each printer model and AMS unit come from Spoolwarden's own `bambu_hardware.xml`. To correct or add
-something, put your own file at `/etc/filament-kit/bambu_hardware.xml`. It wins element by element over
+Printer and AMS specifications are stored in `bambu_hardware.xml`. To add or correct an entry, place an override at `/etc/filament-kit/bambu_hardware.xml`. It overrides matching elements in
 Spoolwarden's own file, and the updater never replaces a file you made.
 
 Your file must carry a **version above Spoolwarden's own file**, in its first line: for example, when its own file
@@ -1206,7 +1200,7 @@ Your own `catalog add` entries override the shared Filament Catalog for that lin
 
 ## Flash a device
 
-The Tag Reader (the tag reader at a printer) and the Weigh Station display are ESP32-C3 boards. The Hub carries a
+The printer Tag Reader and Weigh Station display use ESP32-C3 boards. The Hub carries a
 ready-made firmware for each, so you need no toolchain: plug the board into a USB port with a data cable (a
 charge-only cable shows nothing) and write it from the Hub page or the command line.
 
@@ -1264,8 +1258,7 @@ the `station` Feature, on the Hub computer (Hub with Weigh Station) or on a seco
   until you turn it on: plug the panel into the Weigh Station's computer by USB once and run
   `sudo spoolwarden weigh-station panel-wifi` (it asks for the Wi-Fi name and password); the panel then only needs
   power. `sudo spoolwarden weigh-station panel-wifi --off` goes back to the cable. What it needs, what the panel shows
-  and how the link is secured: [The panel over Wi-Fi](../station/PANEL.md#the-panel-over-wi-fi). It has not been tried
-  on a real panel yet ([known gaps](known-gaps.md#weigh-station)).
+  and how the link is secured: [The panel over Wi-Fi](../station/PANEL.md#the-panel-over-wi-fi). Physical panel testing remains unconfirmed ([Known limitations](known-gaps.md#outstanding-validation)).
 - Optional: a speaker (USB or the computer's headphone socket) for the scan beep when there is no panel.
 - Optional, with the panel: a **BME280** sensor for room temperature and humidity, a small speaker on the panel
   (it says things like "1042 grams. Hold yellow to save.") and a **USB webcam** that takes a picture of the spool when you press
@@ -1273,10 +1266,9 @@ the `station` Feature, on the Hub computer (Hub with Weigh Station) or on a seco
   [station/PANEL.md](../station/PANEL.md). The Weigh Station installs `espeak-ng` and `ffmpeg` for
   the speech and the picture, and its user joins the `video` group to read the camera.
 
-Build guides, wiring diagrams and enclosures for the Weigh Station's devices are kept in the
+Build guides, wiring diagrams and enclosure files are available in the
 [`Spoolwarden-Hardware`](https://github.com/thompsonfabco/Spoolwarden-Hardware) repository.
-[station/PANEL.md](../station/PANEL.md) keeps the panel's behaviour, serial protocol and speech format. This guide keeps the list of supported devices above, and the Hub flashes a C3 panel
-itself when it runs other firmware than the one it carries.
+[Panel documentation](../station/PANEL.md) describes panel behavior, serial protocol and speech format. The Hub can flash an attached C3 panel with the bundled firmware.
 
 ### What the installer changes on the computer
 
@@ -1390,8 +1382,7 @@ spelled too.
 
 ### Is it working?
 
-- `sudo spoolwarden status` shows the Weigh Station's real pairing state (v0.4.1; before, it asked you to run it with
-  `sudo` even when you had), and on the Hub it shows `station answering at ...`. `station reader not seen` means no
+- `sudo spoolwarden status` shows the Weigh Station's real pairing state , and on the Hub it shows `station answering at ...`. `station reader not seen` means no
   tag has been read yet; `station scale not seen` means the scale has sent nothing yet (switch it on and put
   something on it).
 - On the Weigh Station computer: `curl -k https://127.0.0.1:5003/state` shows the last tag and weight (`-k` because the
@@ -1401,7 +1392,7 @@ spelled too.
 - The Weigh Station answers only its own computer and the Hub's address. Anything else gets no answer.
 - **The Weigh Station serves HTTPS.** It makes a certificate of its own at its first start (self-signed, valid for 10
   years) and answers only over HTTPS on its port. A paired Weigh Station tells the Hub its certificate's fingerprint, its
-  port and its version each time it starts, so you do nothing: from then on the Hub calls it over HTTPS and accepts only
+  port and its version each time it starts, The Hub then connects over HTTPS and accepts only
   that certificate. If the Weigh Station shows another certificate, the Hub refuses it and does not go back to plain HTTP;
   `sudo spoolwarden status` then says `Weigh Station not answering at <address>`. Restart the Weigh Station
   (`sudo systemctl restart filament-kit-station`) so that it tells the Hub its new certificate, or pair it again. A Weigh
@@ -1448,7 +1439,7 @@ rest of the photos and the saved values of each spool.
 **Correct a record with a note.** Type what is wrong in the note box, for example "brand is Polymaker", and press
 **Ask the Label Reader to correct it**. The Hub asks the Label Reader again with the photos, the first result and your note, and shows
 the values before and after. Nothing is written until you press **Accept**. If you saved several spools in one
-add, accepting applies to all of them. A revision counts as one label read toward the daily limit. With the Label
+add, accepting applies to all of them. A cloud revision counts as one label read toward the daily limit. With the Label
 Reader off on this Hub, the note box is greyed.
 
 **What a correction does to Spoolman.** A filament that other spools also use is never edited: the spools are moved to
@@ -1499,7 +1490,7 @@ slots, using the Hub's own printer connection (the `printers` Feature must be on
 The `web` Feature runs one more service, `filament-kit-web`, on this computer only (`127.0.0.1:8101`). It gives:
 
 - a **Claude connector** (an MCP server) at `<public address>/mcp`, so Claude can find spools, add spools,
-  open a spool, check the Slicer presets and the printer slots for you (tools `find_spools`, `add_spools`, `tag_state`,
+  open a spool, check Slicer presets and printer slots (tools `find_spools`, `add_spools`, `tag_state`,
   `open_spool`, `preset_status`, `list_lines`, `find_parents`, `add_filaments_to_line`, `add_line`, `generate`,
   `printer_slots`, `printer_set_slot`);
 - the **web app** at `<public address>/intake` too (the Hub always serves it at home, with no
@@ -1511,7 +1502,7 @@ The `web` Feature runs one more service, `filament-kit-web`, on this computer on
   rest (HLS plays in Safari on iPhone and Mac). The light button follows the printer's reported chamber light;
   the Hub switches both light nodes when a printer has two, as the old page did. Alerts to the phone
   while the web app is closed (Web Push, see [Alerts](#alerts)) are off; `"web": {"push": true}` turns them on, needs `pip install 'filament-kit[push]'` and lets the
-  web service reach the browsers' push services on the internet, which the Hub does not open for you: the web service's
+  web service reach the browsers' push services on the internet, which must be configured separately: the web service's
   systemd limits allow only your home network, so run `sudo systemctl edit filament-kit-web`, add `[Service]` and
   `IPAddressAllow=any`, save, and `sudo systemctl restart filament-kit-web`. The phone's Test button says when the
   push service cannot be reached.
@@ -1641,7 +1632,7 @@ changed. A Hub installed with Remote access chosen takes 8710 instead, and so do
 5. Get the certificate, with port 80 reaching this computer:
 
    ```
-      sudo spoolwarden remote get-certificate
+   sudo spoolwarden remote get-certificate
    ```
 
    nginx stops while certbot runs and starts again afterwards. From then on certbot renews the certificate by
@@ -1663,8 +1654,7 @@ needs those routes.
 <a id="local-label-reading"></a>
 ## Label Reader: On this Hub
 
-The `local_intake` Feature is the other way to read labels: instead of sending the photos to Claude, the Hub sends them
-to a label reader running on your own network, so nothing leaves your home. It is a separate service that you run
+The `local_intake` Feature sends label photos to a reader running on your own network instead of the cloud reader. It is a separate service that you run
 yourself (on this computer or another one, for example one with a GPU); the Hub talks to it at an address you give it.
 It needs the `server` Feature (Hub service), and the Anthropic key is not needed for it. Turn it on with
 `sudo spoolwarden features on label-reader-local`. You can have it on beside `ai_intake`, and the two work together.
@@ -1722,7 +1712,7 @@ last read. `spoolwarden label-reader test <photo>... --engine local` sends photo
 saved and no daily read is used. `spoolwarden status` and the Hub page's Overview show the reader's health and the
 order.
 
-**What you see.** The web app's result screen says which reader answered, its tier, how sure it is, the colour
+**Recognition results.** The web app's result screen says which reader answered, its tier, how sure it is, the colour
 name and family, and the fields it was least sure of. In Recently added, **Ask the Label Reader to correct it** follows the
 same setting: the local reader revises the record for free; a reader that cannot revise gives way to Claude when Claude
 is on; a record with no photo goes to Claude only. Only a Claude revision counts toward the daily limit.
@@ -1773,7 +1763,7 @@ order list through the Hub: phones, Slicer Sync and the Weigh Station are refuse
 
 ## Update
 
-Spoolwarden was called filament-kit until version 0.6.1; the command `filament-kit` still works and says so.
+The former `filament-kit` command remains a compatibility alias for `spoolwarden`.
 
 `sudo spoolwarden update` downloads the newest release, checks its signature and hash as get.sh does, stops
 Spoolwarden, installs it (no questions) and starts it again. It keeps your spools, settings, key and paired phones, and the
