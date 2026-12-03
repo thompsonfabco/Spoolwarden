@@ -4,7 +4,7 @@ The Spoolwarden app is how you add spools, look them up, load them into printer 
 from an Android phone. It talks only to your own Hub at home.
 
 > **Beta.** The app is not in the Google Play Store or F-Droid. It comes as a file, `spoolwarden.apk`, on the
-> project's GitHub Releases page. See [Known gaps](known-gaps.md).
+> project's GitHub Releases page. See [Known limitations](known-gaps.md).
 
 ## What you need
 
@@ -36,8 +36,7 @@ Chrome may say the file can be harmful. Tap **Download anyway**.
 2. Android asks to allow apps from this source. Tap **Settings**, turn on **Allow from this source** for Chrome
    (or Files), and go back.
 3. Tap **Install**.
-4. **Google Play Protect** may say it doesn't recognise the app, or offer to scan it. That happens to any app
-   not from the Play Store. Choose to scan it or **Install anyway**.
+4. **Google Play Protect** may say it doesn't recognise the app, or offer to scan it. This warning can appear for apps installed outside the Play Store. Choose to scan it or **Install anyway**.
 5. Tap **Open**.
 
 The words differ a little between phone brands and Android versions.
@@ -61,12 +60,11 @@ Pairing lets the app trust your Hub and lets the Hub know your phone. You do it 
    - On **Android 17 or newer**, the first time the app looks for your Hub it asks for **local network
      access**. Tap **Allow**. Without it, the app can't find or reach your Hub. If you said no, the app shows
      **Allow** again; if Android no longer asks, tap **Open app settings** and allow it there.
-3. Tap **Scan QR code** and allow the camera when asked. Point it at the QR code in the Terminal. That's it: the
-   app opens its home screen. **Keep the white border around the QR code:** scan it from the whole Terminal
+3. Tap **Scan QR code** and allow the camera when asked. Point it at the QR code in the Terminal. The app opens its home screen. **Keep the white border around the QR code:** scan it from the whole Terminal
    window, and don't crop it or zoom in so far that the border is cut off. (`sudo spoolwarden pair` draws the code
    with its own white background, so a dark Terminal is fine.)
 
-**If the camera can't read the QR code** (a small or blurry Terminal window helps neither):
+**If the camera cannot read the QR code:**
 
 1. Under **Hubs found on this network**, tap your Hub: it goes straight to the fingerprint check. If it's not
    listed, tap **Enter the address instead** and type the computer's name with `.local` (for example `my-server.local`) or its IP
@@ -112,7 +110,7 @@ below, which happens when you install a downloaded file over an older copy signe
 - **No Hubs found, or "Connecting..." never finishes**:
   - Check that the phone is on the home Wi-Fi, not mobile data or a guest network.
   - On Android 17 or newer, check that **local network access** is allowed (app settings → permissions).
-    - Check that the Hub is running: `sudo spoolwarden status` on the Hub.
+  - Check that the Hub is running: `sudo spoolwarden status` on the Hub.
   - If the Hub's firewall is on, see [Install the Hub, Common problems](install-server.md#common-problems).
   - Use **Enter the address instead** with the Hub's IP address instead of its name.
 - **The code has expired or was already used**: run `sudo spoolwarden pair` again and use the new code.
@@ -124,4 +122,4 @@ below, which happens when you install a downloaded file over an older copy signe
 - **To remove a phone from the Hub**: `sudo spoolwarden devices` lists paired phones;
   `sudo spoolwarden devices forget <device>` removes one.
 
-Next: [Using the app](android-app.md) (set up a printer, map its slots, add spools). More on everything else: [user guide](user-guide.md).
+Next: [Using the app](android-app.md) (set up a printer, map its slots, add spools). See the [user guide](user-guide.md) for other features.
