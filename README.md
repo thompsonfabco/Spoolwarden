@@ -215,3 +215,7 @@ with `sudo spoolwarden catalog update`, or turn on the `library` Feature to also
 
 Spoolwarden is GPL-3.0 (see [LICENSE](LICENSE)). What else a release contains or installs, and under what
 terms: [THIRD-PARTY.md](THIRD-PARTY.md).
+
+## Project website
+
+Visit [Spoolwarden — Thompson FabCo](https://thompsonfabco.com/) for feature overviews, documentation and project architecture.
