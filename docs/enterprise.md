@@ -1,8 +1,6 @@
 # Enterprise: security model, storage, hardening and operations
 
-This page is for the administrator who runs the Hub. It describes what the Enterprise module adds, how its PostgreSQL
-database and access model work, how to harden and monitor it, how to back up, restore, upgrade and recover it, and how
-it handles personal data. Commands start with `sudo spoolwarden enterprise` and run on the Hub itself.
+Administrator reference for Enterprise database configuration, access controls, security hardening, monitoring, backup, recovery, upgrades and personal data handling. Run Enterprise commands on the Hub using `sudo spoolwarden enterprise`.
 
 ## What it adds
 
@@ -241,7 +239,7 @@ Enterprise supports an organisation-hosted PostgreSQL 16, 17 or 18 server config
 
 ### DBA provisioning script and `pg_hba.conf`
 
-Have your DBA create the 11 roles (`NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT`), grant
+The database administrator must create the 11 roles (`NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT`), grant
 the four NOLOGIN definer roles (`views`, `ctx`, `mint`, `api`) to the `owner` role `WITH INHERIT FALSE, SET TRUE`, grant
 `pg_use_reserved_connections` to `helper_w` and `owner` `WITH INHERIT TRUE` (when `reserved_connections > 0`), create the
 UTF-8 database owned by `owner` (`LC_COLLATE 'C' LC_CTYPE 'C' TEMPLATE template0`, `timezone = 'UTC'`), revoke `PUBLIC`,
@@ -272,7 +270,7 @@ hostssl  spoolwarden_hub  hub_service_r,hub_service_w,hub_web_r,hub_helper_r,hub
 In local mode the root setup helper runs with `PrivateNetwork=yes` and `RestrictAddressFamilies=AF_UNIX`. In remote mode,
 `apply` writes a drop-in for `filament-kit-setup@.service` setting `PrivateNetwork=no`,
 `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6`, `IPAddressDeny=any` and `IPAddressAllow=<pinned hostaddr>/32` so the
-helper can reach the remote database over TLS. Note also that moving the database onto another server places the remote
+helper can reach the remote database over TLS. Moving the database onto another server places the remote
 PostgreSQL administrators and host inside your Enterprise trust boundary (they can inspect or rewrite database rows;
 audit tamper evidence still relies on `siem.anchor` heads held by your SIEM).
 
@@ -423,11 +421,11 @@ per-request `auth.code_grant` held strictly in that single request's memory and 
 At write time, backups record the dump SHA-256, PostgreSQL major, schema version, `compatible_from`, per-table row counts,
 chain head and partition ranges, and verify the table of contents with `pg_restore --list`.
 
-Once a month (or on demand via `sudo spoolwarden enterprise db drill`), the maintenance timer runs the **exact same**
-restore sequence (`store/restore.py`) against a throwaway PostgreSQL cluster under `/var/tmp/spoolwarden-drill-<rand>`
+Once a month (or on demand via `sudo spoolwarden enterprise db drill`), the maintenance timer runs the production
+restore sequence (`store/restore.py`) against a temporary PostgreSQL cluster under `/var/tmp/spoolwarden-drill-<rand>`
 using a read-only snapshot of live security state (never writing the production host marker). It verifies row counts
 (accounting for never-wider removals), runs chain verification from anchor to head, runs the start-up self-check and five
-sample RLS reads, deletes the throwaway cluster, and updates the Checks row (two consecutive failures escalate).
+sample RLS reads, deletes the temporary cluster, and updates the Checks row (two consecutive failures escalate).
 
 ### Restore runbook (`--resume`, `--abandon`, `--allow-wider`)
 
@@ -506,15 +504,15 @@ high-severity `audit.spool_broken` event.
 
 ---
 
-## 10. Growth paths
+<a id="10-growth-paths"></a>
+## 10. Scalability and high-availability roadmap
 
-The current build ships the hooks needed so future scale and high-availability features can be added without breaking
-existing tables or client APIs:
+The current release includes the following infrastructure for future scaling and high-availability features. The planned features are not available in this release:
 
-- **Hooks already built:** prefixed random text IDs (no cross-instance sequence coordination), zero in-process security state, `fresh`/`lagging` read-handle tags (both targeting the primary now), manifest-driven schema/backup/retention rendering, `wal_level = replica`, remote PostgreSQL mode, transaction-local settings only, transaction-scoped advisory locks, configurable driver `prepare_threshold`, and `p_generation` parameters on singleton write functions (`api.acme_account_put`, `api.siem_target_update`).
-- **Planned future packages (not built yet):**
+- **Implemented infrastructure:** prefixed random text IDs (no cross-instance sequence coordination), zero in-process security state, `fresh`/`lagging` read-handle tags (both targeting the primary now), manifest-driven schema/backup/retention rendering, `wal_level = replica`, remote PostgreSQL mode, transaction-local settings only, transaction-scoped advisory locks, configurable driver `prepare_threshold`, and `p_generation` parameters on singleton write functions (`api.acme_account_put`, `api.siem_target_update`).
+- **Planned features:**
   - **Tuning profiles:** preset memory/connection profiles (`small`, `medium`, `large`) in `database.xml` rendered into `50-spoolwarden.conf`.
-  - **`move-to-remote` and `db upgrade --from-dump`:** automated migration from local to remote PostgreSQL and offline major upgrades when old binaries are no longer installed. (Today, perform local-to-remote migration manually using backup/restore and `database.xml`.)
+  - **`move-to-remote` and `db upgrade --from-dump`:** automated migration from local to remote PostgreSQL and offline major upgrades when old binaries are no longer installed. (For the current release, migrate manually using backup/restore and `database.xml`.)
   - **Multiple Hub instances:** shared lease/fencing table (`ops.lease`), instance registry (`ops.instance`), shared rate windows (`auth.rate_window`), and `root-mfa key-export` to share `mfa.key` across Hubs.
   - **PgBouncer transaction pooling:** supported by transaction-local settings and `prepare_threshold=None` (for remote deployments only; helper and owner continue connecting directly).
   - **Read replicas:** `<read-replica>` configuration with lag checking for `lagging` reads after primary context validation.
@@ -557,7 +555,7 @@ All commands run on the Hub with `sudo` and record an audit event (spooled if Po
 | `enterprise db migrate [--to N] [--no-render]` | Runs pending migrations transactionally and renders manifest grants/RLS/views |
 | `enterprise db maintain` | Runs one maintenance pass (spool drain, partitions, retention, cleanup, bloat/disk check) |
 | `enterprise db restore DUMP [--allow-wider] [--resume \| --abandon]` | Runs, resumes or abandons a crash-safe in-place database restore |
-| `enterprise db drill` | Runs an end-to-end restore verification drill in a throwaway cluster |
+| `enterprise db drill` | Runs an end-to-end restore verification drill in a temporary cluster |
 | `enterprise db upgrade [--drop-old]` | Upgrades the local PostgreSQL cluster major version via `pg_upgradecluster` |
 | `enterprise db rotate-context-key` | Rotates the HMAC key in `ctx.key` |
 | `enterprise policy set admins_local_only on\|off` | Enables or disables local-only administrator enforcement |
@@ -591,7 +589,7 @@ All commands run on the Hub with `sudo` and record an audit event (spooled if Po
 
 ## Data handling
 
-What the Enterprise module stores about people in PostgreSQL:
+Personal data stored in PostgreSQL:
 
 - **Users (`identity.app_user`):** username, display name, e-mail, role, source, external issuer/subject (for federated accounts), status, timestamps. Disabled federated accounts remain until deleted.
 - **Credentials (`identity.credential*`):** PHC scrypt password hashes and history, encrypted TOTP seeds, WebAuthn public keys/handles (`identity.credential_webauthn`), salted recovery-code hashes, single-use enrolment-code hashes.
