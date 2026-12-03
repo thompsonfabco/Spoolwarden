@@ -1,6 +1,6 @@
 # Known limitations and validation status
 
-Documentation baseline: [v0.7.2](../release-notes/v0.7.2.md), reviewed 2026-12-03. Earlier source and hardware observations below have not all been revalidated against v0.7.2. This page separates current limitations from setup requirements and outstanding validation. Historical fixes belong in release notes and Git history.
+Applies to [v0.7.2](../release-notes/v0.7.2.md). Some hardware and compatibility checks remain unverified.
 
 ## Confirmed limitations
 
@@ -20,10 +20,10 @@ Documentation baseline: [v0.7.2](../release-notes/v0.7.2.md), reviewed 2026-12-0
 ## Outstanding validation
 
 - Panel firmware 14 Wi-Fi support is implemented; its [bench plan](../station/panel/BENCH-14.md) records host testing and outstanding physical tests. USB remains an alternative.
-- Earlier documentation recorded unverified real-phone pairing, APK installation and iPhone home-screen certificate behavior. Current physical test results were not established in this documentation review; these are validation questions, not confirmed defects.
+- Physical-device validation of phone pairing, APK installation and iPhone home-screen certificate behavior remains unconfirmed.
 
 ## Items requiring follow-up
 
-The previous list also recorded a fixed 95% storage-full threshold, a legacy rollback unit-file issue, and model-specific Klipper validation. Their current status was not independently established in this review. Do not interpret their removal from the confirmed list as a fix.
+The 95% storage-full threshold, legacy rollback unit-file behavior and model-specific Klipper compatibility require further verification.
 
 Report reproducible problems in [GitHub Issues](https://github.com/thompsonfabco/Spoolwarden/issues). Include the version, affected component and reproduction steps.
