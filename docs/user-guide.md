@@ -10,8 +10,8 @@ lives.
 ## What you need
 
 - A computer running **Ubuntu 24.04 or newer**, on your home network, that stays on.
-- Optional: an **Anthropic API key** (starts with `sk-ant-`), only for the Label Reader's Cloud engine. Manual entry and local recognition do not require a cloud API key. To enable the cloud reader later (`sudo spoolwarden config` for the key, then
-  `sudo spoolwarden features on label-reader`).
+- Optional: an **Anthropic API key** (starts with `sk-ant-`), only for the Label Reader's Cloud engine. Manual entry and local recognition do not require a cloud API key. To enable the cloud reader later, set the key with `sudo spoolwarden config`, then run
+  `sudo spoolwarden features on label-reader`.
 - An Android phone (Android 10 or newer) for the Spoolwarden app, or an iPhone (or any phone) for the
   web app.
 - Optional: a Windows PC with Bambu Studio (and, if you like, Orca Slicer), for Slicer presets.
