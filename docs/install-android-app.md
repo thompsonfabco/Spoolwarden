@@ -82,7 +82,7 @@ To pair another phone, run `sudo spoolwarden pair` again: each code works once.
 ## What you see after pairing
 
 The home screen shows the buttons **Add spools**, **Search**, **Printers** and **Settings**.
-**Add from label photos** only appears when the Label Reader's Cloud engine (the `ai_intake` Feature) is on at the Hub.
+**Add from label photos** requires an enabled Label Reader engine (`local_intake` or `ai_intake`). Cloud recognition requires an Anthropic API key; local recognition does not.
 **Settings** shows the Hub and its fingerprint and has **Open the Hub page** (the Hub's own page in your
 browser, for what the app doesn't do: Features, keys, devices, backups; it asks for the setup code), **Pair again** and
 **Forget this Hub**. Its switch **Check the fingerprint when pairing by address** controls whether the fingerprint step is left out when you pick a Hub from the list or type its address.
