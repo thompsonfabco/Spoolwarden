@@ -1,6 +1,6 @@
 # Known limitations and validation status
 
-Reviewed 2026-12-03 against the main branch and [0.6.9 release notes](../release-notes/v0.6.9.md). This page separates current limitations from setup requirements and outstanding validation. Historical fixes belong in release notes and Git history.
+Documentation baseline: [v0.7.2](../release-notes/v0.7.2.md), reviewed 2026-12-03. Earlier source and hardware observations below have not all been revalidated against v0.7.2. This page separates current limitations from setup requirements and outstanding validation. Historical fixes belong in release notes and Git history.
 
 ## Confirmed limitations
 
@@ -20,7 +20,6 @@ Reviewed 2026-12-03 against the main branch and [0.6.9 release notes](../release
 ## Outstanding validation
 
 - Panel firmware 14 Wi-Fi support is implemented; its [bench plan](../station/panel/BENCH-14.md) records host testing and outstanding physical tests. USB remains an alternative.
-- The [0.6.9 release notes](../release-notes/v0.6.9.md) explicitly record that test suites and physical devices were not exercised before that release. This is a release-specific testing record, not evidence that the features do not work.
 - Earlier documentation recorded unverified real-phone pairing, APK installation and iPhone home-screen certificate behavior. Current physical test results were not established in this documentation review; these are validation questions, not confirmed defects.
 
 ## Items requiring follow-up
