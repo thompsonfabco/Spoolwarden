@@ -47,12 +47,12 @@ The **Overview** page summarizes the live health of your Hub, pending setup task
 
 - Header summary: Shows the active Spoolwarden version, current Setup mode (for example, `Setup: Custom`), and how recently the Hub checked its subsystems (`Checked 0 s ago`).
 - Getting started checklist: Tracks initial setup progress (`Getting started: 2 of 11 done`) with a **Show** toggle to expand or collapse the full checklist.
-- Still to do: Highlights actionable configuration items that need attention—such as setting an Anthropic API key for Cloud Label Reader or configuring a Web passphrase—each with an **Open settings** shortcut button.
+- Still to do: Lists pending configuration tasks, such as setting an Anthropic API key for Cloud Label Reader or configuring a Web passphrase—each with an **Open settings** shortcut button.
 - Running low: Lists spools whose remaining filament has fallen below your configured alert threshold, showing the spool number, material, remaining weight (e.g., `Spool 5 · 35 g left · Rack 1`), and whether backup stock is available (`1 more in stock` or `▲ Last one`).
-- Summary cards: Four summary cards across the middle of the page:
+- Summary cards:
   - **Printers**: Count of currently connected printers (`2 connected`).
   - **Recently added**: Most recently added spool and timestamp (`Spool 1 · 3 s ago`).
-  - **Devices**: Paired devices, Tag Readers, and firmware currency (`2 paired · 2 Tag Readers · ▲ 2 out of date`).
+  - **Devices**: Paired devices, Tag Readers, and firmware update status (`2 paired · 2 Tag Readers · ▲ 2 out of date`).
   - **Label Reader**: Daily Cloud Label Reader quota usage (`0 of 60 Cloud reads used today`).
 - **Checks**: Displays automated health checks with **Show history** and **Show 30 days** toggles, a summary count (e.g., `▲ 4 need a look · 5 OK`), and a table of `STATUS`, `CHECK`, `FIX`, and `LAST 7 DAYS` history.
 
@@ -83,7 +83,7 @@ The **Printers** page manages both **Bambu Lab** (MQTT over TLS, FTPS, and camer
 The **Spools** page provides a searchable, filterable view of your entire Spoolman inventory without leaving the Hub console.
 
 - **Find a spool**: Instant search box matching brand, filament name, material, storage place, spool number, or NFC/RFID tag ID.
-- **Quick filter chips**: One-click filters for `Sealed`, `Opened`, `In a printer`, `Checked out (0)`, `Running low`, and `Reorder`.
+- **Filters**: One-click filters for `Sealed`, `Opened`, `In a printer`, `Checked out (0)`, `Running low`, and `Reorder`.
 - **Open Spoolman**: Top-right link that opens the underlying Spoolman web interface directly when you need bulk database edits.
 - Spool table:
   - Columns: selection checkbox, expand toggle (`>`), color swatch, `Number` (`#1`, `#2`, ...), `Spool`, `Material`, `Left` (remaining grams), `Where` (storage location), and `State` (`Opened`, `Running low`, and tag status such as `No tag`).
@@ -99,7 +99,7 @@ The **Analytics** page tracks filament consumption, print costs, waste, and hist
 
 - **Filament used per month**: Displays a monthly chart of filament consumed across all connected printers once prints have been logged.
 - **Cost and waste**: Summarizes material cost and purge/waste metrics for spools that have a purchase price recorded.
-- **Order history**: Allows importing past filament orders as CSV data. Select the **Format** (`Detect automatically` or a specific vendor format) and paste or upload CSV rows matching `date,seller,material,weight_g,price,currency,qty` to backfill spool pricing and purchase history.
+- **Order history**: Allows importing past filament orders as CSV data. Select the **Format** (`Detect automatically` or a specific vendor format) and paste or upload CSV rows matching `date,seller,material,weight_g,price,currency,qty` to record spool prices and purchase history.
 
 ---
 
@@ -107,7 +107,7 @@ The **Analytics** page tracks filament consumption, print costs, waste, and hist
 
 ![Spoolwarden Hub — Recently added](images/hub/05-recent.png)
 
-The **Recently added** page acts as an audit and review queue for spools added via the Label Reader (from phone or Weigh Station photos).
+The **Recently added** page lists spools added via the Label Reader (from phone or Weigh Station photos).
 
 - Retention & status bar: Shows how many recent additions keep their label photos (`The newest 20 additions are kept with their photos`), a **Change** link to adjust retention, and whether **Label Reader** is `On`.
 - Filter tabs: Switch between `All` and `To check` (entries flagged for low confidence or manual verification).
@@ -152,7 +152,7 @@ The **Slicer presets** page builds filament preset bundles for **Bambu Studio** 
 
 The **Features** page controls the Hub's operating mode and enables or disables optional Spoolwarden modules.
 
-- Setup modes: Choose between four high-level profiles:
+- Setup modes: Choose a setup:
   - **Hub**: Runs Spoolman, inventory, printers, Slicer presets, and the Hub console.
   - **Hub with Weigh Station**: Runs the Hub plus a directly attached USB scale and PN532 tag reader.
   - **Weigh Station only**: Runs only the scale and tag reader, connecting to a Hub on another machine (configured via `sudo spoolwarden features setup weigh-station --hub <address>`).
@@ -236,7 +236,7 @@ The **Logs** page provides both workshop activity and Hub service diagnostics.
 
 ![Spoolwarden Hub — Enterprise](images/hub/13-enterprise.png)
 
-The **Enterprise** page appears in the System navigation when the Enterprise module is enabled, providing multi-user identity, federation, certificate lifecycle management, and tamper-evident auditing backed by PostgreSQL.
+The **Enterprise** page appears in the System navigation when the Enterprise module is enabled, Use it to configure users, external identity providers, TLS certificates, and PostgreSQL-backed audit logging.
 
 > [!NOTE]
 > If the Enterprise PostgreSQL database is not yet initialized or is unreachable (as shown above with `enterprise_error: Ent_db_unavailable`), use **Try again** after starting or provisioning the database, or expand **Details** to inspect the connection error.
