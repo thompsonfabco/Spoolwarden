@@ -2,8 +2,7 @@ This project will forever be free - but if you want to give me money, I'll take 
 
 # Spoolwarden Printer Station (ESP32-C3)
 
-A small box next to the printer: tap a spool's NFC tag, pick the printer and slot with a knob, and the
-Spoolwarden server links that spool to the slot (Spoolman location + the printer's filament setting). It
+The Printer Station identifies NFC-tagged spools and assigns them to printer slots. Select a printer and slot with the rotary encoder, then scan the spool's tag. The Hub updates the Spoolman location and the printer's filament setting. The reader
 works with any printer and any AMS layout the server knows: the printer list and the slot list come from the
 server, so a new printer or an added AMS unit needs no firmware change.
 
@@ -20,7 +19,7 @@ wiring, board and case are in the [Printer Station guide](https://github.com/tho
 
 - **Turn** the knob: next / previous slot. After a moment the reader keeps it as its choice.
 - **Tap** a tag: the reader sends it to the shown slot and shows and beeps the result.
-- **Press**: send the last tag again to the shown slot (tapped the wrong slot? turn, then press).
+- **Press**: resend the last tag to the selected slot. To correct a slot selection, turn the knob and press.
 - **Hold 1 s** (a tick tells you when), then let go: the printer list. Turn to a printer, press to pick it.
   Hold 1 s again, or leave it for 20 s, to close the list without changing printer.
 - **Hold 4 s**: check for a firmware update and install it.
@@ -100,20 +99,19 @@ answers; otherwise the reader rolls back to the previous firmware on the next re
 `tools/ota_publish.py`, served behind the same token (an image built with a `secrets.h` contains its Wi-Fi password
 and token; one built without holds no settings, and the reader keeps the ones it has in flash).
 
-## Set it up (no toolchain)
+<a id="set-it-up-no-toolchain"></a>
+## Setup without a toolchain
 
 Plug the Printer Station into the kit server's USB port with a data cable and run:
 
     sudo spoolwarden reader setup
 
-Or open the kit's setup page, tab **Flash a device**: it does the same with the board plugged into the server,
-or writes it from the computer you sit at (Chrome or Edge, over Web Serial).
+Alternatively, open **Flash a device** on the Hub to flash a board connected to the Hub or to your computer (Chrome or Edge, using Web Serial).
 
 It finds the board, asks the Wi-Fi name and password and the buzzer's trigger (bare buzzer, high-triggered; buzzer with
 driver board, low-triggered), makes the reader's token, writes the kit's own firmware
 (`firmware/printer-station.bin`, which holds no settings) unless the board already runs that build, sends the
-settings over USB, and waits for the reader to report that it joined the Wi-Fi and reached the kit. It ends with
-"Done." or a plain reason. Then unplug it and power it where it lives: it keeps its settings. `--ssid` and
+settings over USB, and waits for the reader to report that it joined the Wi-Fi and reached the kit. The command reports success or the reason for failure. Disconnect the reader and power it at the printer; settings persist. `--ssid` and
 `--buzzer high|low` skip those questions, `--port` names the board when more than one is plugged in, `--reflash`
 writes the firmware even when it is current, and `--ota-pubkey <key.pem>` adds the key OTA images must be signed
 with. The settings protocol is in `lib/reader_core/src/settings.h`. Nothing secret is printed.
@@ -140,7 +138,7 @@ takes over; settings the kit writes over USB later win until a build with other 
 2. `pio run -e esp32-c3-supermini` builds; `pio run -e esp32-c3-supermini -t upload` flashes over USB (the first
    time only; updates go over Wi-Fi).
 
-**Or let the kit build and flash it:** on the kit server, with the reader plugged in by USB and PlatformIO installed,
+**Build and flash from the Hub:** on the kit server, with the reader plugged in by USB and PlatformIO installed,
 `sudo spoolwarden reader setup --name printer-station --source <checkout>/reader --ota-pubkey <key.pem>` makes the token,
 works out `READER_BASE` (the Hub's own `https://<hub>.local:<port>/reader`), asks you to confirm the USB board to flash (`[y/N]`; pass `--port` to skip the question, and a script that pipes the Wi-Fi name in must do that or answer it first), asks the Wi-Fi name and password, and builds and flashes a private copy
 of this folder (the checkout never holds `secrets.h`). Install PlatformIO as yourself, not with sudo
@@ -179,7 +177,7 @@ once before it takes such an image, or it starts as "Not set up yet".
 
 ## Moving from the H2D-only reader
 
-One USB flash. In `src/secrets.h`: keep `WIFI_SSID`/`WIFI_PASS`, replace `AUTH_TOKEN` by `READER_TOKEN` (a new
+Updating from the earlier H2D-only firmware requires one USB flash. In `src/secrets.h`: keep `WIFI_SSID`/`WIFI_PASS`, replace `AUTH_TOKEN` by `READER_TOKEN` (a new
 token from `spoolwarden reader token`), add `READER_BASE`, and set `OTA_PUBKEY` (the old public key from the old
 `main.cpp` still works with the old signing key: pass `--key` with its path). The saved slot index of the old
 firmware is dropped; the reader starts on the first slot of the first printer once.
