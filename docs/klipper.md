@@ -1,13 +1,12 @@
 # Klipper printers
 
-Spoolwarden works with Klipper printers that run Moonraker (Mainsail, Fluidd and most vendor screens use it), next to
-Bambu printers. The app, the web app, the Tag Reader and the Claude tools show both kinds the same way: each
+Spoolwarden supports Klipper printers through Moonraker, alongside Bambu printers. Mainsail, Fluidd and many vendor interfaces use Moonraker. The app, the web app, the Tag Reader and the Claude tools show both kinds the same way: each
 printer's slots, the spool in each, loading a spool into a slot, the camera, pause / resume / stop and a usage log.
 
 The Feature is **opt-in**: no Setup turns it on. It has no service of its own (it runs inside the Hub service), and
 the Features checklist lists it last, as "Klipper printers".
 
-What it needs:
+Requirements:
 
 - the **Klipper printers** Feature (`sudo spoolwarden features on klipper`; it needs the Hub service Feature);
 - the printer's Moonraker reachable from the Hub (port 7125);
@@ -22,23 +21,22 @@ On the Hub:
 
 Moonraker's port is 7125; if yours differs, add `--port <number>`.
 
-It prints what the printer is: the model (from the printer data file), its filament system (one extruder, a
+The command reports the printer model (from the printer data file), its filament system (one extruder, a
 toolchanger, an AFC unit such as a Box Turtle, a Happy Hare MMU), and its slots. Use the printer's host name when it
 has one; an address works too. A name that doesn't resolve yet is still saved, with a note, and so is an address outside
 your home network (the note says how to allow it).
 
-- **Not sure of the address?** `sudo spoolwarden printer scan` looks for Moonraker on the Hub's own network (at
+- **Discover printers:** `sudo spoolwarden printer scan` looks for Moonraker on the Hub's own network (at
   most 256 addresses, only when you run it); `--subnet <network>` scans another range, up to 256 addresses. A scan asked for through the Hub's API keeps to the private networks the Hub may reach (10.x, 172.16-31.x, 192.168.x), one at a time with 30 seconds between them. Printers that announce themselves (Moonraker's `[zeroconf]`) appear by
   themselves; the Hub keeps at most 32 it has not been told to add, oldest out. A printer can only be added once, in the terminal, the API or the Hub page: a name or address that resolves to one already added on that port is refused, and the message says which.
-- **Moonraker asks for an API key?** `sudo spoolwarden printer api-key <printer>` asks for it; it is never shown again. Leaving it empty keeps the saved key unchanged; `--clear` removes it.
-- **Changed the printer or its firmware?** `sudo spoolwarden printer detect <printer>` reads the model and filament system
+- **Set the Moonraker API key:** `sudo spoolwarden printer api-key <printer>` asks for it; it is never shown again. Leaving it empty keeps the saved key unchanged; `--clear` removes it.
+- **Detect hardware changes:** `sudo spoolwarden printer detect <printer>` reads the model and filament system
   again.
 - The Hub keeps its printer list in `printers.xml`. It also writes the old-format `printers.json` beside it on every
   change, so that `sudo spoolwarden update --rollback` to an earlier release keeps your Bambu printers. Keep both files.
-- The Hub page's **Printers** section lists your Klipper printers whenever the Klipper printers Feature is on, and from v0.4.3 adds
-  them too: **Add a printer** with type Klipper takes the Moonraker address (an IP address or a name such as
+- The Hub page's **Printers** section lists your Klipper printers whenever the Klipper printers Feature is on, and supports adding them: **Add a printer** with type Klipper takes the Moonraker address (an IP address or a name such as
   `voron.local`, kept as you type it), the port and an optional API key; **Find Klipper printers** scans your network
-  and lists what answers, for you to pick. Each row says "Klipper" with the Moonraker address and has **Test** (asks
+  and lists responding printers. Each row says "Klipper" with the Moonraker address and has **Test** (asks
   Moonraker if it answers and says Klipper's state, or that it wants an API key), **Set key** / **Clear key** (the key is
   never shown again), **Detect model and slots**, **Rename**, **Change address** and **Forget printer**. A Klipper printer has no Access Code and
   is never asked for one. An address outside your home network is saved with a note: the Hub's service only reaches
@@ -64,7 +62,7 @@ back to its shelf). Loading is refused while the printer prints; pause it first.
 The Hub also follows the printer: when a slot's spool changes on the printer itself (a tag tapped on a reader there,
 the touchscreen, a macro, an AFC or Happy Hare lane change), Spoolman's locations are updated the same way.
 
-**The names are wrong for your printer?** (A tool the Hub calls `C1` is the one you call `C3`.) On the Hub page,
+**Correct slot names:** For example, the Hub may label your `C3` tool as `C1`. On the Hub page,
 open **Printers** and tap **Map by loading filament** next to the printer. It names one slot at a time; make that tool
 active (or load that lane or gate), and when the printer reports it, confirm it or say which one you loaded. Your names
 are then the ones the Hub shows and loads by, and spools follow them in Spoolman. A printer that doesn't say which slot
@@ -91,8 +89,7 @@ itself). OrcaSlicer's own "Sync filaments" reads `lane_data` too.
 
 To install the plugin, copy `spool_sync.py` into `%APPDATA%\OrcaSlicer\orca_plugins\spool_sync\` (Windows) and enable it in
 Orca's Plugins dialog. It needs an Orca build with the preset plugin API (nightly after 2026-10-23). To use it with more
-printers, list their addresses, one per line, in `hosts.txt` in the plugin's storage folder. Details:
-`integrations/orca-spool-sync/README.md`.
+printers, list their addresses, one per line, in `hosts.txt` in the plugin's storage folder. See the [Spool Sync guide](../integrations/orca-spool-sync/README.md).
 
 ## The Klipper add-on (optional, runs on the printer)
 
@@ -117,8 +114,7 @@ fetch the add-on of the same version as your Hub, and check it before anything r
     curl -fsSLo fk-printer-pack.tar.gz https://github.com/thompsonfabco/Spoolwarden/releases/download/v<version>/fk-printer-pack.tar.gz
     echo "<sha256>  fk-printer-pack.tar.gz" | sha256sum -c - && tar xzf fk-printer-pack.tar.gz && sh fk-printer-pack/fk-printer-pack.sh install
 
-The checksum comes from the release's signed checksum list, which the Hub verifies first. That's the same check
-the installer and `spoolwarden update` use. If `sha256sum` says `FAILED`, nothing is unpacked or run. Don't copy the
+The checksum comes from the release's signed checksum list, which the Hub verifies first. The installer and `spoolwarden update` use the same verification method. If `sha256sum` says `FAILED`, nothing is unpacked or run. Don't copy the
 commands from this page: run `klipper add-on` to get them with your version's checksum.
 
 If the Hub can't check the release, it prints no commands and says why. That happens when it's offline and doesn't
