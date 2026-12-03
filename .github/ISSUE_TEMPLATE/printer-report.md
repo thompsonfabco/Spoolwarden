@@ -1,6 +1,6 @@
 ---
 name: Printer report
-about: A Bambu printer or AMS the kit doesn't recognise yet, or slot mapping that failed
+about: Unrecognized Bambu printer or AMS, or failed slot mapping
 title: "Printer report: <your printer model>"
 labels: printer-report
 ---
@@ -11,7 +11,7 @@ printer page or the setup page's Printers tab), or at the server:
     sudo spoolwarden printer report <serial>
 
 **Before you attach it, open it and read it.** It's a short XML file, built so it holds no serial, address, printer name,
-account id or spool identity. If you see anything of yours in it, don't attach it; say so here instead, because that's a bug.
+account id or spool identity. If it contains identifying information, do not attach it. Report the redaction failure instead.
 
 **Printer model:**
 
