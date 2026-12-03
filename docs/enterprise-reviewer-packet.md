@@ -1,7 +1,6 @@
 # Spoolwarden Enterprise: security reviewer packet
 
-This packet summarises the security architecture, threat model, PostgreSQL role and row-level security (RLS) matrices,
-verification test map, and future passkey (`webauthn`) provider checklist for Spoolwarden Enterprise.
+Security review reference for Spoolwarden Enterprise: threat model, PostgreSQL roles and row-level security (RLS), verification tests and the WebAuthn provider introduced in v0.7.2.
 
 ---
 
@@ -182,11 +181,11 @@ plus explicit policies for `audit.chain_head`, `audit.kind`, `audit.spool_seen` 
 
 ---
 
-## 3. Verification test map (18 proof groups & sign-in invariants)
+## 3. Verification test map (18 test groups and sign-in invariants)
 
-### 3.1 The 18 storage and security proof groups
+### 3.1 Storage and security test groups
 
-| # | Proof group | Primary test file(s) | What is verified |
+| # | Test group | Primary test file(s) | What is verified |
 |---|---|---|---|
 | 1 | **Grants & ownership** | `server/tests/test_enterprise_pg_grants.py`, `test_enterprise_pg_events.py` | Manifest + independent forbidden matrix (zero `ctx._get` / read-role `api.*`), all-7-login-role `restore_state.restore_pending` SELECT, `sw_mint` policies, `sw_api` `audit.condition` policies, `SET ROLE` function grants, `relacl`/`proacl`/`nspacl`/`datacl` & partition ACLs, owns-nothing, usable views, `event_append` under forced RLS |
 | 2 | **RLS** | `server/tests/test_enterprise_pg_rls.py`, `test_enterprise_pg_migrations.py` | Every table x read role x view level x contexts A/B/none/forged/expired/revoked/other-tx/other-backend/other-role/restricted; `at_least('manager')` device refusal; `ctx.role_is_subset`; both `admins_local_only` modes; end-of-migrate RLS gate |
@@ -209,7 +208,7 @@ plus explicit policies for `audit.chain_head`, `audit.kind`, `audit.spool_seen` 
 
 ### 3.2 Sign-in framework invariants
 
-| Invariant | Proving test(s) |
+| Invariant | Tests |
 |---|---|
 | Single core sign-in engine across API, Hub, Web, Android, and desktop sync | `test_enterprise_auth_engine.py`, `test_enterprise_surfaces_api_hub.py`, `test_enterprise_surface_web.py`, `EnterpriseAuthTest.kt`, `pc-sync/tests/test_enterprise_login.py` |
 | Single session mint (`signin.complete` -> `sessions._mint_session` -> `auth.session_mint`) | `test_enterprise_invariants.py`, `test_enterprise_pg_repos.py` |
@@ -222,8 +221,7 @@ plus explicit policies for `audit.chain_head`, `audit.kind`, `audit.spool_seen` 
 
 ## 4. Passkey (`webauthn`) provider checklist
 
-Passkeys are designed as a pure addition on top of the sign-in framework and PostgreSQL storage manifest. Adding them
-must touch **zero existing tables, constraints, grants, views, RLS policies, or auth core files**.
+The WebAuthn provider extends the sign-in framework and PostgreSQL storage manifest. The design requirement is to preserve existing tables, constraints, grants, views, RLS policies and authentication core files. The checklist below records the implementation requirements.
 
 ### 4.1 Schema & manifest addition (`0005_webauthn.sql`, kind `expand`)
 
@@ -241,15 +239,15 @@ must touch **zero existing tables, constraints, grants, views, RLS policies, or 
 - [x] Verify `clientDataJSON` (`type`, `challenge`, exact policy origin allow-list, `crossOrigin = false`), `authenticatorData` (`rpIdHash = SHA-256(policy rp_id)`, `UP`, `UV` when required), COSE signature against stored `public_key`, and per-user random `identity.app_user.webauthn_handle` for discoverable sign-ins.
 - [x] Never trust public keys, origin, `rp_id`, verified flags, or arbitrary user IDs supplied by the Hub service to the helper.
 - [x] Enforce signature-counter regression detection: accept `(0, 0)` for synced passkeys; refuse non-increasing nonzero counters and emit a high-severity possible-cloned-authenticator audit event.
-- [x] Honour policy knobs: `rp_id` (never derived from `Host` header), explicit allowed origins, user verification (`preferred`/`required`), authenticator attachment, per-role `backup_eligible` (device-bound only) control, attestation (`none` default), and `require_phishing_resistant_admins`.
+- [x] Apply policy settings: `rp_id` (never derived from `Host` header), explicit allowed origins, user verification (`preferred`/`required`), authenticator attachment, per-role `backup_eligible` (device-bound only) control, attestation (`none` default), and `require_phishing_resistant_admins`.
 - [x] Add `ent_passkey_*` UI strings to `strings/{en,de,ru}.json` and rebuild generated token outputs.
 
 ### 4.3 Security & client-surface checklist
 
 - [x] **Enrolment guard:** first second-factor registration requires an administrator enrolment code; adding another passkey requires same-request step-up with an existing second factor. Removing the last second factor while required by policy returns `409 last_factor_required`.
-- [x] **No downgrade trap:** presence of any active `webauthn` credential triggers `NEED` after password sign-in; `require_phishing_resistant_admins` rejects TOTP for admin accounts.
+- [x] **Downgrade prevention:** presence of any active `webauthn` credential triggers `NEED` after password sign-in; `require_phishing_resistant_admins` rejects TOTP for admin accounts.
 - [x] **No user enumeration:** `allowCredentials` populated only after password verification; empty list for passwordless; constant shape/timing for unknown users.
-- [x] **Recovery safety:** recovery-code sign-in under phishing-resistant policy produces a restricted session (`enrol_phr`) and a high-severity audit event.
+- [x] **Recovery-code restrictions:** recovery-code sign-in under phishing-resistant policy produces a restricted session (`enrol_phr`) and a high-severity audit event.
 - [x] **Non-local refusal:** `webauthn` enrolment and credential writes refused for `ldap`, `saml`, `oidc`, and `scim` accounts (enforced by `applicable()`, `credential_local_only`, and `webauthn_handle` CHECK).
 - [x] **Origin & certificate constraints:** refuse IP addresses and warn on untrusted/self-signed certificates; protect `rp_id` changes while passkeys exist unless explicitly retiring existing passkeys.
 - [x] **Client surfaces:** Hub setup page and phone web app run WebAuthn natively; Android uses Chrome Custom Tab (`/auth/client-login`, noting native Credential Manager requires a public RP ID with Digital Asset Links); desktop sync uses system browser + loopback PKCE; remote web unit keeps TOTP relay (gap documented); CLI provides `passkey list/remove` and break-glass management.
