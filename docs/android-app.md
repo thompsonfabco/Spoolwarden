@@ -1,14 +1,12 @@
-# Using the app
+# Android app user guide
 
-How to pair the app with your Hub, set up a printer, and add spools by hand or from label photos. To install
-the app first, see [Install the app](install-android-app.md); the Hub is
-[Install the Hub](install-server.md).
+Pair the app with your Hub, configure printers and add spools manually or from label photos. Before starting, [install the Hub](install-server.md) and [install the app](install-android-app.md).
 
 The home screen has these buttons: **Add spools**, **Search**, **Printers** and **Settings**. A
 dot at the top shows the connection: green **Connected**, yellow **Connecting…** or **Needs local network
 access**, red **Can't reach the Hub** or **The Hub's certificate changed**, grey **Not paired**.
 The dot follows the Hub while the app is open, within about 20 seconds. **Add from label photos** is only there
-when a Label Reader engine is enabled at the Hub (local or Cloud). The app is light or dark as your phone is set. The small line at
+when a Label Reader engine is enabled at the Hub (local or Cloud). The app follows the phone's light or dark theme. The small line at
 the bottom shows the app's version and the Hub's.
 
 <img src="images/android-home.png" width="240" alt="The app's home screen, connected to a Hub">
@@ -28,8 +26,7 @@ the bottom shows the app's version and the Hub's.
    **Nearby devices**). Without it the
    app can't find or reach your Hub. If you said no, the app shows **Allow** again, and **Open app settings**
    once Android stops asking.
-3. Tap **Scan QR code**, allow the camera, and point the phone at the code in the Terminal. Done: the home screen
-   opens with a green **Connected**. **Keep the white border around the QR code**: scan it from the whole
+3. Tap **Scan QR code**, allow the camera, and point the phone at the code in the Terminal. The home screen opens with a green **Connected**. **Keep the white border around the QR code**: scan it from the whole
    Terminal window, and don't crop it or zoom in so far that the border is cut off.
 
 <img src="images/android-pair-start.png" width="240" alt="Pair with your Hub: Scan QR code, Hubs found on this network, Enter the address instead">
@@ -110,7 +107,7 @@ went. A removed Bambu printer still on the network comes back in the list, not s
 
 <img src="images/android-printer-screen.png" width="240" alt="A printer's screen: slots with Unload, Slot mapping and Map slots">
 
-### Map slots: needed before filament use is taken off spools
+### Map slots: required for automatic usage deductions
 
 Loading a spool into a slot works without it. Mapping teaches the Hub how the printer numbers its slots, so
 that after a print the filament used is taken off the right spools. Until then, use is only logged on the
@@ -130,7 +127,7 @@ you tapping anything. To switch this off, set `"auto_remap": false` in `/etc/fil
    **The last mapping failed.**, **The AMS layout changed since the map was made.** and **Recent prints disagreed with
    the map: filament use is only logged until it is mapped again.** Follow the next step under the sentence. A
    changed layout or disagreeing prints start a new mapping by themselves when the printer is idle, or tap
-   **Map slots again**. A result from an earlier Hub run is labelled as old: it may be fixed by now. If the
+   **Map slots again**. Results from previous Hub runs are labelled as old. If the
    Hub says the printer could not tell its slot numbers, the filled button is **Map by loading filament**
    (below).
 
@@ -210,7 +207,7 @@ number, address, name or account id. Read it before you attach it to an issue. M
 
 ### B. From label photos (needs the Label Reader)
 
-This needs an enabled Label Reader engine: `local_intake` for local recognition, or `ai_intake` for Cloud (Claude) with an Anthropic API key. See the [user guide](user-guide.md) for engine selection. If **Add from label photos** isn't on the home screen, it's off, and the manual way above is the way.
+This needs an enabled Label Reader engine: `local_intake` for local recognition, or `ai_intake` for Cloud (Claude) with an Anthropic API key. See the [user guide](user-guide.md) for engine selection. If **Add from label photos** is absent, use manual entry or enable a Label Reader in the Hub.
 
 1. Tap **Add from label photos**.
 2. **Optional first:** to link the spool's NFC tag, hold the tag to the back of the phone (NFC must be on). The
@@ -233,7 +230,7 @@ duplicates: check Spoolman first.
 
 <img src="images/android-label-capture.png" width="240" alt="Add spools: photograph the label"> <img src="images/android-label-review.png" width="240" alt="Check the spools: the fields read from the label">
 
-### Fix a spool that was added wrong: Recently added
+### Correct a spool: Recently added
 
 **Recently added** on the home screen lists the last spools added (from the app, the web app, the Weigh Station
 or the command line), newest first, with the label photo when there was one. Tap a record to see its photos (tap one
@@ -259,7 +256,7 @@ slicers that a newer build would change, with what changes; **Accept n updates**
 on your PC writes them at its next sync. If a newer build came meanwhile, nothing is accepted and the new list is shown.
 **Bring back deleted presets** has the next build bring back the ones deleted in Bambu Studio.
 
-### Link an NFC tag, set the weight, and the rest
+### Link an NFC tag and manage a spool
 
 With the app open, tap a spool's NFC tag on the back of the phone.
 
@@ -280,7 +277,7 @@ With the app open, tap a spool's NFC tag on the back of the phone.
 
 ## 4. Alerts
 
-The Hub watches your printers, your spools and its own disk, and writes down what happens. Eight kinds of event can become
+The Hub records events from printers, inventory and storage. Eight kinds of event can become
 an alert; which ones are on, and the limits, are set on the Hub (see [Alerts in the user guide](user-guide.md#alerts)). A
 Hub that is too old to send alerts makes the app say **This Hub does not send alerts yet. Update the Hub to get them.**
 
