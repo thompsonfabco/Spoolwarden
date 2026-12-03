@@ -1,9 +1,8 @@
 # Install the Hub
 
-This guide puts Spoolwarden on a Linux computer at home. That computer is the Hub: it keeps your spool list and talks to your
-printers. The app (Android), the web app on an iPhone and Slicer Sync all connect to it, so install it first.
+Install the Spoolwarden Hub on a Linux computer on your local network. The Hub manages inventory and communicates with printers. Install it before pairing Android, web or Slicer Sync clients.
 
-> **Beta.** What is still rough is in [Known gaps](known-gaps.md). If the one command does not suit you, use
+> **Beta.** See [Known limitations](known-gaps.md). For manual installation, use
 > [Install from a downloaded file](#install-from-a-downloaded-file).
 
 ## What you need
@@ -12,9 +11,8 @@ printers. The app (Android), the web app on an iPhone and Slicer Sync all connec
   on. An old laptop or a mini PC is fine. Other Linux systems (Debian, Fedora, Raspberry Pi OS) are refused.
 - **A user account that can use `sudo`.** That is the account you made when you installed Ubuntu.
 - **Internet access** during the install. It downloads Ubuntu packages, Python packages and Spoolman.
-- **About 15 minutes.**
-- Optional: an **Anthropic API key** (it starts with `sk-ant-`), only if you want the Label Reader to read spool labels from photos.
-  Without one you type spools in yourself, and you can add the key later.
+- Optional: an **Anthropic API key** (it starts with `sk-ant-`), only for cloud label recognition.
+  Manual entry and local recognition do not require a cloud API key. You can configure the key later.
 - Good to know: some Bambu printers accept Spoolwarden's commands only in **LAN Only** mode with **Developer Mode** on,
   which turns off Bambu Cloud for that printer. Spoolwarden cannot tell in advance which printers need it; the app tells
   you if yours does.
@@ -49,7 +47,7 @@ installing anything if the check fails. Then it runs the installer. You can dele
 
 ## Install from a downloaded file
 
-This does the same as the one command, by hand:
+To install from a release archive:
 
 1. Open the project's GitHub **Releases** page and download `spoolwarden-<version>.tar.gz` (the newest
    version number on the page) into your **Downloads** folder.
@@ -67,7 +65,7 @@ This does the same as the one command, by hand:
    sudo ./install.sh
    ```
 
-This way skips the signature check that the one command does.
+Manual installation skips the installer's automatic release signature check. Verify the downloaded archive before running it.
 
 ## The questions
 
@@ -105,15 +103,13 @@ time. For a first install, pressing **Enter** at every question is fine.
    Read spool labels from photos with Claude (ai_intake; needs an Anthropic API key)? [y/N]
    ```
 
-   Press Enter for **no**. You then add spools by typing them in, which works fine. Type `y` only if you have an
-   Anthropic API key.
+   Press Enter for **no** to leave cloud recognition disabled. Type `y` only if you have an Anthropic API key.
 
 4. **Port for the Hub** (for a Weigh Station only install: **Port for the Weigh Station**): only when port 443 is not
    free, so most installs never see it. See [The Hub's port](#the-hubs-port) and
    [The Weigh Station's port and HTTPS](#the-weigh-stations-port-and-https).
 
-   The installer now installs packages and Spoolman. Several screens of text scroll past. Some lines look like
-   errors but are not. Look at the status list at the end instead.
+   The installer installs packages and Spoolman. Check the final status list for failures.
 
 5. **Display name**
 
@@ -252,9 +248,9 @@ shorter: `Done.`, then `Open https://my-server.local/  (setup code: 1234-5678)`,
 You can run the installer again at any time. It never deletes your spools or settings.
 
 <a id="the-setup-page-v040"></a>
-## The Hub page (v0.4.0)
+## The Hub page
 
-From v0.4.0 you can enter the things the installer does not ask for in a web page instead of the Terminal: the
+Use the Hub page to configure settings and devices without the Terminal: the
 Anthropic key, printers and their Access Codes, the web passphrase, the Catalog token, pairing a phone, a PC or a
 Weigh Station, Tag Reader tokens, and switching Features on or off.
 
@@ -298,10 +294,9 @@ you trusted stay trusted (the command says so and how many), unless you add `--r
 Secrets are write-only: after you save one, the page only says it is set. Each change is written to the Hub's
 log (for example `setup: anthropic key replaced from 192.0.2.20`) without the value.
 
-### The sections (v0.4.3)
+### Hub sections
 
-From v0.4.3 the page has sections: **Overview**, **Features**, **Printers**, **Devices**, **Settings** and **Updates**
-(`https://<computer name>.local/setup#updates` opens one directly). v0.5.0 adds **Slicer presets** and **Logs**, and v0.6.0 adds **Recently added**. **Flash a device** (between **Settings** and **Updates**) writes Spoolwarden's firmware to a Tag Reader or a Weigh Station display over USB ([the user guide](user-guide.md#flash-a-device)). The table above says what is on **Printers**,
+The Hub page contains **Overview**, **Features**, **Printers**, **Devices**, **Settings**, **Updates**, **Slicer presets**, **Logs** and **Recently added**. For a full description of the interface, see the [Hub manual](hub-manual.md). Open a section directly using its address, for example `https://<computer name>.local/setup#updates`. **Flash a device** (between **Settings** and **Updates**) writes Spoolwarden's firmware to a Tag Reader or a Weigh Station display over USB ([the user guide](user-guide.md#flash-a-device)). The table above says what is on **Printers**,
 **Devices** and **Settings**.
 
 - **Overview.** The installed version and Setup, with a note and a link to **Updates** when a newer release exists. Under
@@ -351,11 +346,11 @@ uses it).
 ## After the install
 
 1. **Phone:** [Install the app](install-android-app.md) and pair it, or
-   [use the web app on an iPhone](install-iphone-web-app.md) (any phone browser; it needs extra setup).
+   [use the web app on an iPhone](install-iphone-web-app.md) (or another supported phone browser).
 2. **Printer:** the Hub finds Bambu Lab printers on your network. Open **Printers** in the app and type each
    printer's Access Code (shown on the printer's screen). Steps:
    [Set up a printer](android-app.md#2-set-up-a-printer). To add one by hand: `sudo spoolwarden printer add`. More: [user guide, Bambu Lab printers](user-guide.md#bambu-lab-printers).
-3. **Slots:** [map the printer's slots](android-app.md#map-slots-needed-before-filament-use-is-taken-off-spools), so that
+3. **Slots:** [map the printer's slots](android-app.md#map-slots-required-for-automatic-usage-deductions), so that
    filament used in a print is taken off the right spools, then
    [load a spool](android-app.md#load-and-unload-a-spool).
 4. **Slicer presets:** install Slicer Sync on your Windows PC: [user guide, Pair your PC](user-guide.md#pair-your-pc).
@@ -410,7 +405,7 @@ Every command is in the [user guide](user-guide.md#everyday-commands).
 
 Ubuntu inside **WSL** on a Windows PC works, with one catch: WSL's default network mode (**NAT**) hides the Linux
 side behind the PC. Printers' announcements don't reach it, so none are found, and your phone and Slicer Sync
-can't connect to it either. Two ways out:
+can't connect to it either. Two networking options:
 
 - **Switch WSL to mirrored networking** (Windows 11 22H2 or newer). Create or edit the file `.wslconfig` in your
   Windows user folder (`C:\Users\<you>\.wslconfig`) so it contains:
