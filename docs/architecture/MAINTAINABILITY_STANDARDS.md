@@ -1,7 +1,7 @@
 # Spoolwarden maintainability and modularity standards
 
 > **Scope:** Applies across all first-party code in `server/`, `web-shared/`, `strings/`, `android/`, `reader/`, `pc-sync/`, `tools/`, and `install/`.
-> **Status:** Active (`refactor/maintainability` baseline from `v0.7.0`, commit `c1a203a50`).
+> **Status:** Active since v0.7.0 (baseline commit `c1a203a50`).
 
 ---
 
@@ -77,7 +77,7 @@ py -3 tools/check_maintainability.py --var-comments --include-tests --changed-on
 - `tools/check_maintainability.py` emits a human-readable report of file LOC, function LOC, closure nesting depth, and banned short helper names.
 - Passing `--var-comments --include-tests --changed-only` runs an advisory report on modified/untracked files for uncommented module/class variable declarations.
 - Adding `--fail-on-var-comments` acts as a strict exit-1 gate for opt-in verification.
-- By default, it is an **advisory report** used during refactor waves and code reviews—never a blocking unit test.
+- By default, it is an **advisory report** used during refactoring and code review—never a blocking unit test.
 
 ---
 
@@ -119,7 +119,7 @@ PLUGIN = HubPlugin(
 - Plugins must not import private internals of sibling plugins; shared contracts come from `filament_kit.core`.
 
 ### B. Typed Core Provider Ports (`filament_kit/core/hooks.py`)
-Heavy cross-cutting subsystems—most notably `enterprise`—cannot act as isolated leaf plugins because they govern authentication, authorization, storage encryption/backup, audit logging, and network policy across the entire server.
+Cross-cutting subsystems such as `enterprise` cannot act as isolated leaf plugins because they govern authentication, authorization, storage encryption/backup, audit logging, and network policy across the entire server.
 
 Instead of scattering `if enterprise_enabled:` branches through core code, `filament_kit/core/hooks.py` defines **6 typed Core Provider Ports**:
 
@@ -134,5 +134,5 @@ Instead of scattering `if enterprise_enabled:` branches through core code, `fila
 - During server startup, exactly one authority (community defaults or the `enterprise` bootstrapper) binds implementations to the ports in `CoreHooks`.
 - Once startup wiring completes, the boot sequence calls `hooks.seal()`.
 - **After `seal()`:**
-  - Any attempt to rebind or mutate a provider port raises a hard runtime error.
+  - Any attempt to rebind or mutate a provider port raises a runtime error.
   - Core request handlers read typed ports directly without runtime feature-flag branching, guaranteeing a single, tamper-resistant authority for the lifetime of the process.
