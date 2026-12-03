@@ -143,8 +143,7 @@ keeps working with an accepted self-signed certificate has not been tried on a r
 4. If it looks right, tap **Add 1 spool** (or **Add 3 spools**, and so on). Any change after the check needs a new
    check.
 
-**From label photos** (**Take or choose photos**) only appears when the Label Reader's Cloud engine (the `ai_intake` Feature)
-is on at the Hub.
+**From label photos** (**Take or choose photos**) requires an enabled Label Reader engine (`local_intake` or `ai_intake`). Cloud recognition requires an Anthropic API key; local recognition does not.
 
 ## Load and unload a spool from the Printers tab (v0.4.0)
 
