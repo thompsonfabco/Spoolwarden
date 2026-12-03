@@ -1,6 +1,6 @@
 # Next release: notes in progress
 
-This file collects what the next release changes for you, and the release's text is taken from here.
+Changes planned for the next release.
 
 ## Storage locations
 
