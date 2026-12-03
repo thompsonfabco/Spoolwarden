@@ -5,7 +5,5 @@
 # how often the finding appears in the test's whole run (10 sections x 1280/320 x light/dark = 40 passes, so a visible
 # finding counts 4): a run that finds it more often fails, and one that finds it less often fails as stale, so a rebuilt
 # section has to lower or drop its lines. The Hub page's selectors are generic (div.row > input), so the same
-# selector appears under several sections. The audit also reads the fields of hidden regions. S1.11 changes no shipped
-# file; the Hub page steps S2.x rebuild each section on the shared components (labelled fields, 44 px controls) and
-# delete their lines.
+# selector appears under several sections. The audit also reads the fields of hidden regions. Remove entries when a section is rebuilt using the shared components (labelled fields, 44 px controls).
 ```
