@@ -158,7 +158,7 @@ stop prints, toggle the chamber light, and load or unload spools.
 Every Bambu Lab printer the hardware data file describes: H2D, H2D Pro, H2S, H2C, X2D, P2S, X1 Carbon, X1, X1E,
 P1P, P1S, A1 mini, A1 and A2L, with any number of AMS, AMS 2 Pro, AMS HT and AMS Lite units and the external
 spool holders. Slots are labelled by unit and position: A1 ... Z4, then AA1 ..., HT-A ... for AMS HT units, and
-Ext (or Ext-L / Ext-R) for the external holders. Slot mapping has been checked on an H2D; on the other models it is
+Ext (or Ext-L / Ext-R) for the external holders. Slot mapping has been physically validated on the H2D, X2D and P2S; on the other models it is
 not yet confirmed on a printer. Klipper printers that run Moonraker work too (v0.4.0): [Klipper printers](docs/klipper.md). Prusa printers are planned.
 
 The facts about each model and unit live in a data file (`bambu_hardware.xml`), not in the program, and updates
