@@ -1,5 +1,5 @@
 """The Hub process never imports the mcp package (server/pyproject.toml: the [web] extra is the web unit's): the Hub app
-mounts the reader routes (api._intake_web_app, web.reader) with `import mcp` made to fail. No importorskip here: this
+mounts the reader routes (api._intake_web_app, reader_api) with `import mcp` made to fail. No importorskip here: this
 must run where mcp is missing too."""
 from __future__ import annotations
 

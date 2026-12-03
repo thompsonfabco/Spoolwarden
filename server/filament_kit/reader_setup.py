@@ -135,7 +135,7 @@ UNKNOWN_PRINTER = "That printer is not one of this Hub's printers."
 
 def hub_printers(cfg: dict | None = None) -> list[dict]:
     """The printers a Tag Reader can start on, by name: every configured printer, Bambu Lab and Klipper alike, as the
-    reader's own printer list (web/reader.py, from the kit's /api/printers) shows them. None when neither the printers
+    reader's own printer list (reader_api.py, from the kit's /api/printers) shows them. None when neither the printers
     nor the Klipper feature is on (the kit then answers the reader's list with module_off)."""
     from . import modules
     from .bridge import registry

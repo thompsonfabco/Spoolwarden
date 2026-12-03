@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Label Reader: On this Hub (local_intake) — Spoolwarden Architecture</title>
+  <style>
+    :root {
+      --bg: #0f141b;
+      --foreground: #e6edf3;
+      --card: #161d27;
+      --card-border: #2a3444;
+      --muted: #1c2533;
+      --muted-foreground: #94a3b8;
+      --chart-1: #38bdf8;
+      --chart-2: #34d399;
+      --chart-3: #a78bfa;
+      --chart-4: #fbbf24;
+      --chart-5: #fb7185;
+    }
+    html[data-theme="light"] {
+      --bg: #f8fafc;
+      --foreground: #0f172a;
+      --card: #ffffff;
+      --card-border: #cbd5e1;
+      --muted: #f1f5f9;
+      --muted-foreground: #475569;
+      --chart-1: #0284c7;
+      --chart-2: #059669;
+      --chart-3: #7c3aed;
+      --chart-4: #d97706;
+      --chart-5: #e11d48;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 14px 16px;
+      background: var(--bg);
+      color: var(--foreground);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+    .wrap { max-width: 1020px; margin: 0 auto; display: flex; flex-direction: column; gap: 10px; }
+    .hdr {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+      gap: 8px; padding-bottom: 8px; border-bottom: 1px solid var(--card-border);
+    }
+    .hdr-title { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .hdr-title h1 { margin: 0; font-size: 15px; font-weight: 650; letter-spacing: -0.01em; }
+    .hdr-actions { display: flex; align-items: center; gap: 6px; }
+    .badge {
+      font-size: 11px; padding: 2px 7px; border-radius: 5px;
+      background: var(--muted); border: 1px solid var(--card-border);
+      color: var(--muted-foreground); font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    .controls {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+    }
+    .tabs { display: flex; flex-wrap: wrap; gap: 6px; }
+    .tab-btn, .theme-btn {
+      font-size: 12px; font-weight: 500; padding: 4px 10px; border-radius: 6px;
+      border: 1px solid var(--card-border); background: var(--card); color: var(--muted-foreground);
+      cursor: pointer; text-decoration: none; transition: all 140ms ease;
+    }
+    .tab-btn:hover, .theme-btn:hover { color: var(--foreground); border-color: var(--foreground); }
+    .tab-btn.active {
+      background: var(--foreground); color: var(--bg); border-color: var(--foreground);
+    }
+    .hint { font-size: 11.5px; color: var(--muted-foreground); }
+    svg#arch { width: 100%; height: auto; display: block; user-select: none; }
+    .node { cursor: pointer; transition: opacity 150ms ease; }
+    .node:hover rect.box { stroke-width: 2.1; }
+    .node.linked:hover rect.box { stroke: var(--chart-1); }
+    .edge { fill: none; stroke-width: 1.6; transition: opacity 150ms ease, stroke-width 150ms ease; }
+    .edge.active { stroke-dasharray: 5 4; animation: flow 1.1s linear infinite; stroke-width: 2.2; }
+    .dimmed { opacity: 0.2; }
+    @keyframes flow { to { stroke-dashoffset: -18; } }
+    .detail {
+      border: 1px solid var(--card-border); background: var(--card); border-radius: 8px;
+      padding: 10px 12px; font-size: 12.5px; line-height: 1.5;
+    }
+    .detail strong { color: var(--foreground); }
+    .detail span { color: var(--muted-foreground); }
+    .detail .jump { color: var(--chart-1); font-weight: 600; margin-left: 6px; }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px;
+      background: var(--muted); padding: 1px 4px; border-radius: 4px;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="hdr">
+      <div class="hdr-title">
+        <h1>Label Reader: On this Hub (local_intake)</h1>
+        <span class="badge">depends: server</span><span class="badge">optional_ai: true</span><span class="badge">opt_in: true</span><span class="badge">tab: corrections</span>
+      </div>
+      <div class="hdr-actions">
+        <a id="back-gallery" class="theme-btn" href="index.html">&#8592; All diagrams</a>
+        <button type="button" id="theme-toggle" class="theme-btn" title="Toggle light/dark theme">Theme</button>
+      </div>
+    </div>
+
+    <div class="controls">
+      <div id="flow-tabs" class="tabs"><button type="button" data-flow="all" class="tab-btn">Overview</button><button type="button" data-flow="read" class="tab-btn">Local Read</button><button type="button" data-flow="share" class="tab-btn">Share Corrections</button></div>
+      <span class="hint">Click blocks to inspect &middot; &#8599; blocks open linked module</span>
+    </div>
+
+    <svg id="arch" viewBox="0 0 920 330" role="img" aria-label="Label Reader: On this Hub (local_intake)">
+      <defs>
+        <marker id="arr-muted" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+          <path d="M 0 1 L 7 4 L 0 7 z" fill="var(--muted-foreground)" />
+        </marker>
+        <marker id="arr-chart-1" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+          <path d="M 0 1 L 7 4 L 0 7 z" fill="var(--chart-1)" />
+        </marker>
+        <marker id="arr-chart-2" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+          <path d="M 0 1 L 7 4 L 0 7 z" fill="var(--chart-2)" />
+        </marker>
+        <marker id="arr-chart-3" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+          <path d="M 0 1 L 7 4 L 0 7 z" fill="var(--chart-3)" />
+        </marker>
+        <marker id="arr-chart-4" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+          <path d="M 0 1 L 7 4 L 0 7 z" fill="var(--chart-4)" />
+        </marker>
+        <marker id="arr-chart-5" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+          <path d="M 0 1 L 7 4 L 0 7 z" fill="var(--chart-5)" />
+        </marker>
+      </defs>
+      <rect x="196" y="14" width="450" height="302" rx="10" fill="var(--card)" stroke="var(--card-border)" stroke-width="1.2" /><text x="208" y="32" font-size="11" font-weight="600" fill="var(--foreground)">Hub Local Reader Client</text><text x="634" y="32" text-anchor="end" font-size="9.5" fill="var(--muted-foreground)">filament-kit.service</text><rect x="666" y="14" width="240" height="302" rx="10" fill="var(--card)" stroke="var(--card-border)" stroke-width="1.2" /><text x="678" y="32" font-size="11" font-weight="600" fill="var(--foreground)">Local Inference &amp; Secrets</text><text x="894" y="32" text-anchor="end" font-size="9.5" fill="var(--muted-foreground)">Zero Cloud</text>
+      <path id="e-0" class="edge" data-flows="all read" stroke="var(--chart-1)" marker-end="url(#arr-chart-1)" d="M 176 92 L 216 92" /><path id="e-1" class="edge" data-flows="all read" stroke="var(--chart-4)" marker-end="url(#arr-chart-4)" d="M 416 89 L 432 89" /><path id="e-2" class="edge" data-flows="all read" stroke="var(--chart-3)" marker-end="url(#arr-chart-3)" d="M 628 92 L 684 92" /><path id="e-3" class="edge" data-flows="all read" stroke="var(--chart-4)" marker-end="url(#arr-chart-4)" d="M 628 118 L 684 190" /><path id="e-4" class="edge" data-flows="all share" stroke="var(--chart-2)" marker-end="url(#arr-chart-2)" d="M 176 214 L 216 214" />
+      <g class="node linked" data-id="caller" data-flows="all read" data-target="00-core-hub.html" data-target-title="Core Hub (server)"><rect class="box" x="14" y="54" width="162" height="76" rx="7" fill="var(--card)" stroke="var(--chart-1)" stroke-width="1.35" /><text x="95.0" y="82.0" text-anchor="middle" font-size="11" font-weight="600" fill="var(--foreground)">Core Hub Intake Route</text><text x="95.0" y="96.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">/api/intake/read</text><text x="95.0" y="110.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">reader=local | auto</text><text x="168" y="67" text-anchor="end" font-size="10.5" font-weight="700" fill="var(--chart-1)">&#8599;</text></g><g class="node linked" data-id="corr_tab" data-flows="all share" data-target="00-core-hub.html" data-target-title="Core Hub (server)"><rect class="box" x="14" y="176" width="162" height="76" rx="7" fill="var(--card)" stroke="var(--chart-2)" stroke-width="1.35" /><text x="95.0" y="204.0" text-anchor="middle" font-size="11" font-weight="600" fill="var(--foreground)">Core Hub Corrections Tab</text><text x="95.0" y="218.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">setup_console/corrections_tab.py</text><text x="95.0" y="232.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">Review &amp; opt-in share</text><text x="168" y="189" text-anchor="end" font-size="10.5" font-weight="700" fill="var(--chart-1)">&#8599;</text></g><g class="node" data-id="lr" data-flows="all read"><rect class="box" x="216" y="46" width="200" height="86" rx="7" fill="var(--card)" stroke="var(--chart-1)" stroke-width="1.35" /><text x="316.0" y="72.0" text-anchor="middle" font-size="11" font-weight="600" fill="var(--foreground)">local_reader.py</text><text x="316.0" y="86.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">POST &lt;local_intake.url&gt;/read</text><text x="316.0" y="100.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">Bearer local_intake_token</text><text x="316.0" y="114.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">No order history (contract v1)</text></g><g class="node" data-id="install" data-flows="all read"><rect class="box" x="432" y="46" width="196" height="86" rx="7" fill="var(--card)" stroke="var(--chart-4)" stroke-width="1.35" /><text x="530.0" y="72.0" text-anchor="middle" font-size="11" font-weight="600" fill="var(--foreground)">local_intake_install.py</text><text x="530.0" y="86.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">Root installer helper</text><text x="530.0" y="100.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">/opt &amp; systemd unit setup</text><text x="530.0" y="114.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">Provisions local token</text></g><g class="node" data-id="share_q" data-flows="all share"><rect class="box" x="216" y="166" width="412" height="116" rx="7" fill="var(--card)" stroke="var(--chart-2)" stroke-width="1.35" /><text x="422.0" y="214.0" text-anchor="middle" font-size="11" font-weight="600" fill="var(--foreground)">Corrections &amp; Training Queue (share_queue.py)</text><text x="422.0" y="228.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">Queues owner-confirmed label fixes when label_reader.share_corrections is on</text><text x="422.0" y="242.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">Exposed to web PWA via GET /api/intake/share-corrections</text></g><g class="node" data-id="svc" data-flows="all read"><rect class="box" x="684" y="46" width="204" height="92" rx="7" fill="var(--card)" stroke="var(--chart-3)" stroke-width="1.35" /><text x="786.0" y="75.0" text-anchor="middle" font-size="11" font-weight="600" fill="var(--foreground)">Local Reader Service</text><text x="786.0" y="89.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">Separate repo / daemon</text><text x="786.0" y="103.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">HTTP on Hub or LAN host</text><text x="786.0" y="117.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">Vision model (no cloud)</text></g><g class="node" data-id="tok" data-flows="all read"><rect class="box" x="684" y="166" width="204" height="80" rx="7" fill="var(--card)" stroke="var(--chart-4)" stroke-width="1.35" /><text x="786.0" y="196.0" text-anchor="middle" font-size="11" font-weight="600" fill="var(--foreground)">/etc/filament-kit/</text><text x="786.0" y="210.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">local_intake_token</text><text x="786.0" y="224.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">RO ACL for web unit</text></g>
+    </svg>
+
+    <div id="detail" class="detail">
+      <strong>Overview:</strong> <span>On-LAN / self-hosted label reader talking over HTTP to a separate local inference service (local_intake.url, local_intake_token) with zero cloud calls and optional anonymized share-corrections.</span>
+    </div>
+  </div>
+
+  <script>
+    const INFO = {"caller": ["Core Hub Intake Route", "routes_intake.py selects local_reader when config intake.reader is 'local' or 'auto' (falling back or preferring local per config).", "00-core-hub.html", "Core Hub (server)"], "corr_tab": ["Setup Console: Share Corrections", "Allows owners to inspect or opt into sharing anonymized label corrections via share_queue.py.", "00-core-hub.html", "Core Hub (server)"], "lr": ["Local Reader HTTP Client (local_reader.py)", "Sends photos over HTTP to the configured local reader service. Never sends order history (per reader contract v1, 2026-11-12).", "", ""], "install": ["Local Reader Installer", "Installs/manages the companion local label-reader service and generates /etc/filament-kit/local_intake_token.", "", ""], "share_q": ["Corrections Share Queue", "Stores user-corrected label extractions so the local model or dataset can be improved with explicit opt-in.", "", ""], "svc": ["Local Label Reader Service", "Standalone service running on the Hub or another LAN machine; receives images and returns structured filament JSON.", "", ""], "tok": ["Local Intake Token", "Shared bearer secret in /etc/filament-kit/local_intake_token authenticating Hub/web calls to the local reader service.", "", ""]};
+    const tabs = document.querySelectorAll("#flow-tabs .tab-btn");
+    const nodes = document.querySelectorAll(".node");
+    const edges = document.querySelectorAll(".edge");
+    const detail = document.getElementById("detail");
+    const root = document.documentElement;
+    const themeBtn = document.getElementById("theme-toggle");
+    const backGallery = document.getElementById("back-gallery");
+
+    if (window.parent !== window && backGallery) {
+      backGallery.style.display = "none";
+    }
+
+    function applyTheme(t) {
+      root.setAttribute("data-theme", t);
+      themeBtn.textContent = t === "light" ? "Dark mode" : "Light mode";
+    }
+    const saved = (() => { try { return localStorage.getItem("sw_diag_theme"); } catch { return null; } })();
+    const initTheme = saved || (window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
+    applyTheme(initTheme);
+    themeBtn.addEventListener("click", () => {
+      const next = root.getAttribute("data-theme") === "light" ? "dark" : "light";
+      applyTheme(next);
+      try { localStorage.setItem("sw_diag_theme", next); } catch {}
+    });
+    window.addEventListener("message", (ev) => {
+      if (ev.data && (ev.data.theme === "light" || ev.data.theme === "dark")) applyTheme(ev.data.theme);
+    });
+
+    function setFlow(flow) {
+      tabs.forEach(b => b.classList.toggle("active", b.dataset.flow === flow));
+      nodes.forEach(n => {
+        const ok = flow === "all" || (n.dataset.flows || "").split(" ").includes(flow);
+        n.classList.toggle("dimmed", !ok);
+      });
+      edges.forEach(e => {
+        const ok = flow === "all" || (e.dataset.flows || "").split(" ").includes(flow);
+        e.classList.toggle("dimmed", !ok);
+        e.classList.toggle("active", flow !== "all" && ok);
+      });
+    }
+
+    function showInfo(id) {
+      const item = INFO[id];
+      if (!item) return;
+      detail.innerHTML = "";
+      const st = document.createElement("strong");
+      st.textContent = item[0] + ": ";
+      const sp = document.createElement("span");
+      sp.textContent = item[1];
+      detail.appendChild(st);
+      detail.appendChild(sp);
+      if (item[2]) {
+        const jmp = document.createElement("span");
+        jmp.className = "jump";
+        jmp.textContent = "(Click to open " + item[3] + " \u2197)";
+        detail.appendChild(jmp);
+      }
+    }
+
+    tabs.forEach(b => b.addEventListener("click", () => setFlow(b.dataset.flow)));
+    nodes.forEach(n => {
+      n.addEventListener("mouseenter", () => showInfo(n.dataset.id));
+      n.addEventListener("click", () => {
+        const target = n.dataset.target;
+        if (target) {
+          if (window.parent !== window) {
+            window.parent.postMessage({ navigate: target }, "*");
+          } else {
+            window.location.href = target;
+          }
+          return;
+        }
+        showInfo(n.dataset.id);
+      });
+    });
+    setFlow("all");
+  </script>
+</body>
+</html>

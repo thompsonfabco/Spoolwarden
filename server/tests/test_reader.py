@@ -12,13 +12,12 @@ from pathlib import Path
 
 import pytest
 
-pytest.importorskip("mcp")
-
 from defusedxml import ElementTree as DET  # noqa: E402
+from starlette.applications import Starlette  # noqa: E402
 from starlette.testclient import TestClient  # noqa: E402
 
-from filament_kit import cli, config, modules  # noqa: E402
-from filament_kit.web import app as web_app, auth, reader, slots  # noqa: E402
+from filament_kit import cli, config, modules, reader_api as reader  # noqa: E402
+from filament_kit.web import mcp_tools, slots  # noqa: E402
 
 PUBLIC = "https://mcp.example.test/filament"
 ORIGIN = "https://mcp.example.test"
@@ -98,8 +97,6 @@ class FakeKit:
                                                           for i, (key, sl) in enumerate(units.items())]}}
 
     def post(self, path, body):
-        if path == "/api/readers/web/seen":          # the reader's build and last call, handed to the Hub: not a load
-            return {"ok": True}
         with self.lock:
             self.loads.append((path, body))
         if self.load_gate is not None:
@@ -133,8 +130,8 @@ def queue(kit):
 
 @pytest.fixture
 def app(env, sm, kit, queue):
-    return web_app.build_app(sm=sm, kit_api=kit, store=auth.Store(web_app.oauth_file()), lockout=auth.Lockout(),
-                             reader_queue=queue)
+    return Starlette(routes=reader.Reader(mcp_tools.Tools(sm, kit_api=kit, kit_writes=True), sm,
+                                          lan_cidrs=["192.168.1.0/24"], queue=queue).routes())
 
 
 @contextlib.contextmanager
@@ -626,8 +623,9 @@ def test_long_slot_lists_are_cut_under_16_kb(app, token, kit):
 def test_reader_cli_without_web_packages(env, monkeypatch, capsys):
     """Reader token CLI commands use reader_tokens directly and do not require [web]."""
     import sys
-    monkeypatch.delattr(sys.modules["filament_kit.web"], "reader", raising=False)
-    monkeypatch.setitem(sys.modules, "filament_kit.web.reader", None)
+    monkeypatch.delattr(sys.modules["filament_kit"], "reader_api", raising=False)
+    monkeypatch.setitem(sys.modules, "filament_kit.reader_api", None)
+    monkeypatch.setitem(sys.modules, "filament_kit.web", None)
     assert cli.main(["reader", "tokens"]) == 0
     assert capsys.readouterr().err == ""
 

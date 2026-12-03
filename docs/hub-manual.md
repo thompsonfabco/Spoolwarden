@@ -1,0 +1,261 @@
+# Spoolwarden Hub User & Administrator Manual
+
+The **Spoolwarden Hub** console is the browser-based management interface for your Spoolwarden server, served over HTTPS on your local network at:
+
+```text
+https://<hostname>.local:8443/setup
+```
+
+By default, Hub access is restricted to your local area network (LAN). Every page shares a consistent layout:
+
+- **Top bar**: Displays the Hub name and installed version (for example, `Spoolwarden / Workshop hub 0.7.2`), the **Setup Code / Unlock** badge (`Unlocked · Changes allowed` when a browser session is authorized), and the **Theme mode switcher** (`Light`, `Dark`, or `System`).
+- **Unlocking changes**: Read-only browsing is available immediately, while configuration changes, device pairing, and system actions require unlocking the browser with your **Setup Code** (or signing in with an Enterprise account when the Enterprise module is enabled). Once unlocked, the header displays `Unlocked · Changes allowed` and a confirmation banner (`Unlocked. Changes are allowed in this browser.`).
+- **Left-hand navigation**: Organized into two main groups:
+  - **Everyday** (`01`–`07`): *Overview*, *Printers*, *Spools*, *Analytics*, *Recently added*, *Devices*, and *Slicer presets*.
+  - **System** (`08`–`13`): *Features*, *Settings*, *Flash a device*, *Updates*, *Logs*, and *Enterprise* (when enabled).
+
+---
+
+## Table of Contents
+
+- [Part I — Everyday Operations](#part-i--everyday-operations)
+  - [1. Overview](#1-overview)
+  - [2. Printers](#2-printers)
+  - [3. Spools](#3-spools)
+  - [4. Analytics](#4-analytics)
+  - [5. Recently Added](#5-recently-added)
+  - [6. Devices](#6-devices)
+  - [7. Slicer Presets](#7-slicer-presets)
+- [Part II — System & Administration](#part-ii--system--administration)
+  - [8. Features](#8-features)
+  - [9. Settings](#9-settings)
+  - [10. Flash a Device](#10-flash-a-device)
+  - [11. Updates](#11-updates)
+  - [12. Logs](#12-logs)
+  - [13. Enterprise](#13-enterprise)
+- [Related Documentation](#related-documentation)
+
+---
+
+## Part I — Everyday Operations
+
+### 1. Overview
+
+![Spoolwarden Hub — Overview](images/hub/01-overview.png)
+
+The **Overview** page summarizes the live health of your Hub, pending setup tasks, low-filament warnings, connected hardware, and automated system checks.
+
+- **Header summary**: Shows the active Spoolwarden version, current Setup mode (for example, `Setup: Custom`), and how recently the Hub checked its subsystems (`Checked 0 s ago`).
+- **Getting started checklist**: Tracks initial setup progress (`Getting started: 2 of 11 done`) with a **Show** toggle to expand or collapse the full checklist.
+- **Still to do**: Highlights actionable configuration items that need attention—such as setting an Anthropic API key for Cloud Label Reader or configuring a Web passphrase—each with an **Open settings** shortcut button.
+- **Running low**: Lists spools whose remaining filament has fallen below your configured alert threshold, showing the spool number, material, remaining weight (e.g., `Spool 5 · 35 g left · Rack 1`), and whether backup stock is available (`1 more in stock` or `▲ Last one`).
+- **Summary cards**: Four quick-glance tiles across the middle of the page:
+  - **Printers**: Count of currently connected printers (`2 connected`).
+  - **Recently added**: Most recently added spool and timestamp (`Spool 1 · 3 s ago`).
+  - **Devices**: Paired devices, Tag Readers, and firmware currency (`2 paired · 2 Tag Readers · ▲ 2 out of date`).
+  - **Label Reader**: Daily Cloud Label Reader quota usage (`0 of 60 Cloud reads used today`).
+- **Checks**: Displays automated health checks with **Show history** and **Show 30 days** toggles, a summary count (e.g., `▲ 4 need a look · 5 OK`), and a table of `STATUS`, `CHECK`, `FIX`, and `LAST 7 DAYS` history.
+
+---
+
+### 2. Printers
+
+![Spoolwarden Hub — Printers](images/hub/02-printers.png)
+
+The **Printers** page manages both **Bambu Lab** (MQTT over TLS, FTPS, and camera feed) and **Klipper** (Moonraker API) printers.
+
+- **Toolbar actions**:
+  - **Find Klipper printers**: Scrolls to or opens the subnet scanner.
+  - **+ Add a printer**: Opens the manual printer setup form (name, printer type, IP/hostname, serial/access code for Bambu Lab, or Moonraker port/API key for Klipper).
+- **Printer table**: Lists each printer with expandable rows (`>`), `Printer`, `Address`, `State` (`Connected`), `SLOTS`, and `CONNECTION` details:
+  - **Live slot swatches**: Displays colored squares for each AMS/MMU/extruder slot (for example, `3 of 4 loaded` on a Bambu Lab X1C or `1 of 1 loaded` on a Klipper Voron) so you can see loaded colors and empty bays at a glance.
+  - **Connection status**: Notes missing credentials or security items (e.g., `Moonraker API key · Not set` or `Certificate not pinned yet`).
+  - **Test connection** and **`...` menu**: Verifies live communication with the printer, pins TLS certificates, or opens slot-mapping controls to bind physical printer bays to Spoolwarden spools.
+- **Find Klipper printers**: Bambu Lab printers announce themselves on the LAN, while Klipper printers are discovered by scanning. Enter an optional CIDR in **Subnet (optional)** (up to a `/24`, or leave blank to scan the Hub's own subnet) and click **Scan**.
+- **Klipper add-on**: Click **Show the commands** to copy the setup commands that install Spoolwarden's spool macros and Moonraker settings onto a Klipper host.
+
+---
+
+### 3. Spools
+
+![Spoolwarden Hub — Spools](images/hub/03-spools.png)
+
+The **Spools** page provides a searchable, filterable view of your entire Spoolman inventory without leaving the Hub console.
+
+- **Find a spool**: Instant search box matching brand, filament name, material, storage place, spool number, or NFC/RFID tag ID.
+- **Quick filter chips**: One-click filters for `Sealed`, `Opened`, `In a printer`, `Checked out (0)`, `Running low`, and `Reorder`.
+- **Open Spoolman**: Top-right link that opens the underlying Spoolman web interface directly when you need bulk database edits.
+- **Spool table**:
+  - Columns: selection checkbox, expand toggle (`>`), color swatch, `Number` (`#1`, `#2`, ...), `Spool`, `Material`, `Left` (remaining grams), `Where` (storage location), and `State` (`Opened`, `Running low`, and tag status such as `No tag`).
+  - Expanding a row reveals full spool metadata, tag association, weight history, and quick actions.
+
+---
+
+### 4. Analytics
+
+![Spoolwarden Hub — Analytics](images/hub/04-analytics.png)
+
+The **Analytics** page tracks filament consumption, print costs, waste, and historical purchases.
+
+- **Filament used per month**: Displays a monthly chart of filament consumed across all connected printers once prints have been logged.
+- **Cost and waste**: Summarizes material cost and purge/waste metrics for spools that have a purchase price recorded.
+- **Order history**: Allows importing past filament orders as CSV data. Select the **Format** (`Detect automatically` or a specific vendor format) and paste or upload CSV rows matching `date,seller,material,weight_g,price,currency,qty` to backfill spool pricing and purchase history.
+
+---
+
+### 5. Recently Added
+
+![Spoolwarden Hub — Recently added](images/hub/05-recent.png)
+
+The **Recently added** page acts as an audit and review queue for spools added via the Label Reader (from phone or Weigh Station photos).
+
+- **Retention & status bar**: Shows how many recent additions keep their label photos (`The newest 20 additions are kept with their photos`), a **Change** link to adjust retention, and whether **Label Reader** is `On`.
+- **Filter tabs**: Switch between `All` and `To check` (entries flagged for low confidence or manual verification).
+- **Additions table**: Columns for `PHOTO` thumbnail, `Filament` (brand/line and source such as `From a phone photo`), `Added` timestamp, `STATE` (e.g., `As detected`), `SPOOL` link (`Spool 1`), and `CONFIDENCE` (`Not read` or recognition confidence).
+- **Row expansion (`>`)**: Inspect the extracted label specifications, verify or correct the matched filament/spool, or undo an incorrect entry.
+
+---
+
+### 6. Devices
+
+![Spoolwarden Hub — Devices](images/hub/06-devices.png)
+
+The **Devices** page manages phones, tablets, PC Sync clients, Weigh Stations, and ESP32 Tag Readers connected to your Hub.
+
+- **Summary line**: Displays counts of paired mobile/client devices, Tag Readers, and trusted computers (`2 paired · 2 Tag Readers · 0 trusted computers`).
+- **Paired devices table**: Lists each device with `DEVICE`, `PAIRED` timestamp, `LAST SEEN` timestamp, and actions:
+  - **Phones & tablets**: Include **Open** (device details) and **Unpair** buttons.
+  - **Tag Readers**: Show firmware version (`Tag Reader · Version ...`) and an alert when firmware is behind the Hub's bundled build (`▲ Out of date. Hold the knob for 4 seconds to update.`). Clicking **Open** lets you view or update per-reader settings, issue/rotate device tokens, trigger OTA updates, or reboot the reader.
+- **Weigh Stations asking to pair**: Displays pending pairing requests from remote Weigh Station hosts so an administrator can approve or deny them.
+- **The web app on a phone**: Provides the Hub's home address with a **Copy** button, **Open** link, and a **QR code** you can scan with a phone camera to launch the Spoolwarden web app.
+- **Trusted Devices & PC Sync**: Below the fold on this page, administrators can also review trusted browser/computer sessions and pair **PC Sync** for automated slicer preset synchronization.
+
+---
+
+### 7. Slicer Presets
+
+![Spoolwarden Hub — Slicer presets](images/hub/07-presets.png)
+
+The **Slicer presets** page builds filament preset bundles for **Bambu Studio** and **OrcaSlicer** from your Spoolwarden catalog and inventory.
+
+- **Build card**: Shows the latest build ID, preset count, and any build warnings or errors (for example, `Slicer Sync is not set up. Link it in Devices.` or missing parent-profile mappings). Includes a **Bring back deleted presets** option to restore previously removed presets.
+- **Updates card**: Shows pending catalog preset updates; Spoolwarden never overwrites presets already installed in your slicers without your approval.
+- **Product lines**: Searchable table (`Brand, colour, material`) listing each filament product line, `Material`, generated `Presets` count, and `BAMBU STUDIO PARENT` profile. Click **Set parent** to map a product line to an appropriate base profile (such as `Generic PLA (material)`) and rebuild your bundle for PC Sync.
+
+---
+
+## Part II — System & Administration
+
+### 8. Features
+
+![Spoolwarden Hub — Features](images/hub/08-features.png)
+
+The **Features** page controls the Hub's operating mode and enables or disables optional Spoolwarden modules.
+
+- **Setup modes**: Choose between four high-level profiles:
+  - **Hub**: Runs Spoolman, inventory, printers, Slicer presets, and the Hub console.
+  - **Hub with Weigh Station**: Runs the Hub plus a directly attached USB scale and PN532 tag reader.
+  - **Weigh Station only**: Runs only the scale and tag reader, connecting to a Hub on another machine (configured via `sudo spoolwarden features setup weigh-station --hub <address>`).
+  - **Custom**: Enables individual features one by one.
+- **Features table**: Filter by `On`, `Off`, or `All` to inspect each module's `STATE`, `WHAT IT DOES`, and `NEEDS` dependencies, and toggle modules such as:
+  - **Spoolman** (local filament database)
+  - **Hub service** (always on while this page is open)
+  - **Label Reader: Cloud (Claude)** and local Label Reader engines
+  - **Printers**, **Slicer presets**, **Filament Catalog**, **Web Access**, **Remote Access**, **Automatic Updates**, and **Enterprise**.
+- After toggling features, apply the pending configuration changes (**Apply**) so the Hub starts or stops the corresponding services.
+
+---
+
+### 9. Settings
+
+![Spoolwarden Hub — Settings](images/hub/09-settings.png)
+
+The **Settings** page organizes Hub configuration into **10 groups** listed in the left sub-navigation. Most groups save together via a single **Save** button per group, while **Appearance** and **Weigh Station voice** apply immediately as you choose.
+
+1. **Appearance**:
+   - **Light, dark or system**: Switch between `Light`, `Dark`, and `System` (follows your device OS).
+   - **Theme**: Choose from four visual themes—**Console** (*Dense and technical*), **Workbench** (*Calm cards*), **Palette** (*Colourful and roomy*), or **Panes** (*Simple lists*).
+   - **Language**: `Automatic` (uses the browser's language when supported, otherwise the Hub's language) or an explicit language selection.
+   - **Theme for new devices**: Sets the default theme applied to newly connected browsers and phones.
+2. **General**: Sets the Hub's display name (shown in the top bar, e.g., `Workshop hub`).
+3. **Storage locations**: Defines your workshop storage zones—such as **Bulk**, **Containers**, **Sealed stock**, and **Overflow**—used when checking spools in and out.
+4. **Alerts**: Configures low-spool weight thresholds and **Web Push** notification preferences.
+5. **Label Reader**: Controls **Cloud vs. Local** recognition priority, your **Anthropic API key** (`sk-ant-...`), spool **tare hints**, and whether to share anonymized label corrections.
+6. **Backups and restore**: Configures the nightly backup schedule and lets you download or upload encrypted `.tar.zst` backup archives.
+7. **Network and addresses**: Configures the Hub listening port (default `8443`), allowed **LAN CIDRs**, and your **public HTTPS URL** when Remote Access is enabled.
+8. **Security**: Manages the **Setup Code**, **Web passphrase** (used by web clients and connectors), and **Trusted Devices** session policies.
+9. **Filament Catalog**: Manages GitHub catalog updates, catalog rollback to an earlier snapshot, and custom filament catalog entries.
+10. **Weigh Station voice**: Selects the text-to-speech engine (**Piper** neural voice vs. **espeak-ng**) for spoken Weigh Station feedback.
+
+---
+
+### 10. Flash a Device
+
+![Spoolwarden Hub — Flash a device](images/hub/10-flash.png)
+
+The **Flash a device** page provisions ESP32 hardware directly from the Hub using bundled firmware—nothing is downloaded from the internet during flashing.
+
+1. **Device**: Select the target hardware and bundled firmware image:
+   - **Tag Reader** (ESP32 Printer Station Tag Reader, using WebUSB `esptool` in supported browsers)
+   - **Weigh Station display**
+2. **Plugged into**: Choose whether the ESP32 is connected via a USB data cable to **This computer** (flashed through your browser via WebUSB) or **The Hub** (flashed directly by the server).
+3. **Settings**:
+   - **Wi-Fi name** and **Wi-Fi password (optional)** (2.4 GHz networks only, with confirmation field and **Show** toggle).
+   - **Buzzer**: Select **Bare buzzer** or **Buzzer with driver board** to match your hardware build.
+   - **Printer & Hub URL binding**: Bind the Tag Reader to a specific printer and Hub address and issue its authentication token automatically during provisioning.
+
+---
+
+### 11. Updates
+
+![Spoolwarden Hub — Updates](images/hub/11-updates.png)
+
+The **Updates** page manages signed Spoolwarden server releases.
+
+- **Version card**: Displays the currently **Installed** version (`0.7.2`), the **Latest release** status, and the **Checking** schedule (`Checked by itself daily (Automatic updates)`). When an update is available, you can review the release notes and install the signed release directly from this card.
+- **Roll back card**: Keeps the previous release on disk after an upgrade so you can revert if needed (displays `No earlier version is kept, so there is nothing to roll back to.` on a fresh install).
+- **Uninstall command**: Provides the copyable Hub CLI command (`sudo spoolwarden uninstall`) if you ever need to remove Spoolwarden from the host.
+
+---
+
+### 12. Logs
+
+![Spoolwarden Hub — Logs](images/hub/12-logs.png)
+
+The **Logs** page provides both high-level workshop activity auditing and low-level Hub service diagnostics.
+
+- **Activity tab**:
+  - Filters by **Who** (`Anyone`, specific paired devices, or `The Hub itself`) and **What kind** (`Everything` or specific event categories).
+  - Displays a chronological table with `WHEN`, `WHO`, `WHAT`, and `WHERE` columns (for example, `Loaded into A1.`, `AMS_Bracket_v4.3mf: 42.5 g from spool 2.`, `Spool 3 was added.`, or `Saved spoolwarden-2026-12-02.tar.zst.`).
+- **Service logs tab**: Switches to raw Hub service log output for troubleshooting daemon, printer, or network errors.
+- **Collect a Hub report**: Click **Collect a Hub report** to generate a single redacted diagnostic text file containing versions, system checks, settings, and recent logs (with addresses, serial numbers, and names stripped) and download it via **Download the latest report**.
+
+---
+
+### 13. Enterprise
+
+![Spoolwarden Hub — Enterprise](images/hub/13-enterprise.png)
+
+The **Enterprise** page appears in the System navigation when the Enterprise module is enabled, providing multi-user identity, federation, certificate lifecycle management, and tamper-evident auditing backed by PostgreSQL.
+
+> [!NOTE]
+> If the Enterprise PostgreSQL database is not yet initialized or is unreachable (as shown above with `enterprise_error: Ent_db_unavailable`), use **Try again** after starting or provisioning the database, or expand **Details** to inspect the connection error.
+
+The Enterprise console is organized into five sub-tabs:
+
+- **Overview & Toggles**: Shows Enterprise service status, PostgreSQL health, outbound firewall state, and feature toggles.
+- **Users & Roles**: Manage local user accounts, passwords, **WebAuthn Passkeys**, **TOTP MFA** with recovery codes, and custom **RBAC** roles and permission grants.
+- **SSO**: Configure external identity providers—**LDAP / LDAPS**, **SAML 2.0**, and **OIDC**—plus **SCIM 2.0** provisioning and group-to-role mapping rules.
+- **Certificates**: Manage Hub TLS certificates via **ACME** or a **custom CA**, as well as optional mutual TLS (mTLS) client certificate settings.
+- **User Activity**: Browse the PostgreSQL-backed, hash-chained audit trail and configure **SIEM** log forwarding targets.
+
+For PostgreSQL cluster administration, break-glass recovery procedures, and security hardening details, see the [Enterprise Guide](enterprise.md).
+
+---
+
+## Related Documentation
+
+- [User Guide](user-guide.md) — Complete feature reference, CLI commands, and everyday workflows.
+- [Server Installation](install-server.md) — Step-by-step Hub and Weigh Station installation instructions.
+- [Enterprise Guide](enterprise.md) — PostgreSQL architecture, RBAC, SSO, ACME/mTLS, and break-glass recovery.
+- [Architecture Diagrams](diagrams/index.html) — Interactive system and data-flow diagrams.

@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Slicer Presets (presets) — Spoolwarden Architecture</title>
+  <style>
+    :root {
+      --bg: #0f141b;
+      --foreground: #e6edf3;
+      --card: #161d27;
+      --card-border: #2a3444;
+      --muted: #1c2533;
+      --muted-foreground: #94a3b8;
+      --chart-1: #38bdf8;
+      --chart-2: #34d399;
+      --chart-3: #a78bfa;
+      --chart-4: #fbbf24;
+      --chart-5: #fb7185;
+    }
+    html[data-theme="light"] {
+      --bg: #f8fafc;
+      --foreground: #0f172a;
+      --card: #ffffff;
+      --card-border: #cbd5e1;
+      --muted: #f1f5f9;
+      --muted-foreground: #475569;
+      --chart-1: #0284c7;
+      --chart-2: #059669;
+      --chart-3: #7c3aed;
+      --chart-4: #d97706;
+      --chart-5: #e11d48;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 14px 16px;
+      background: var(--bg);
+      color: var(--foreground);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+    .wrap { max-width: 1020px; margin: 0 auto; display: flex; flex-direction: column; gap: 10px; }
+    .hdr {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+      gap: 8px; padding-bottom: 8px; border-bottom: 1px solid var(--card-border);
+    }
+    .hdr-title { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .hdr-title h1 { margin: 0; font-size: 15px; font-weight: 650; letter-spacing: -0.01em; }
+    .hdr-actions { display: flex; align-items: center; gap: 6px; }
+    .badge {
+      font-size: 11px; padding: 2px 7px; border-radius: 5px;
+      background: var(--muted); border: 1px solid var(--card-border);
+      color: var(--muted-foreground); font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    .controls {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+    }
+    .tabs { display: flex; flex-wrap: wrap; gap: 6px; }
+    .tab-btn, .theme-btn {
+      font-size: 12px; font-weight: 500; padding: 4px 10px; border-radius: 6px;
+      border: 1px solid var(--card-border); background: var(--card); color: var(--muted-foreground);
+      cursor: pointer; text-decoration: none; transition: all 140ms ease;
+    }
+    .tab-btn:hover, .theme-btn:hover { color: var(--foreground); border-color: var(--foreground); }
+    .tab-btn.active {
+      background: var(--foreground); color: var(--bg); border-color: var(--foreground);
+    }
+    .hint { font-size: 11.5px; color: var(--muted-foreground); }
+    svg#arch { width: 100%; height: auto; display: block; user-select: none; }
+    .node { cursor: pointer; transition: opacity 150ms ease; }
+    .node:hover rect.box { stroke-width: 2.1; }
+    .node.linked:hover rect.box { stroke: var(--chart-1); }
+    .edge { fill: none; stroke-width: 1.6; transition: opacity 150ms ease, stroke-width 150ms ease; }
+    .edge.active { stroke-dasharray: 5 4; animation: flow 1.1s linear infinite; stroke-width: 2.2; }
+    .dimmed { opacity: 0.2; }
+    @keyframes flow { to { stroke-dashoffset: -18; } }
+    .detail {
+      border: 1px solid var(--card-border); background: var(--card); border-radius: 8px;
+      padding: 10px 12px; font-size: 12.5px; line-height: 1.5;
+    }
+    .detail strong { color: var(--foreground); }
+    .detail span { color: var(--muted-foreground); }
+    .detail .jump { color: var(--chart-1); font-weight: 600; margin-left: 6px; }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px;
+      background: var(--muted); padding: 1px 4px; border-radius: 4px;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="hdr">
+      <div class="hdr-title">
+        <h1>Slicer Presets (presets)</h1>
+        <span class="badge">depends: server</span><span class="badge">filament-kit-build.path</span><span class="badge">tab: presets</span>
+      </div>
+      <div class="hdr-actions">
+        <a id="back-gallery" class="theme-btn" href="index.html">&#8592; All diagrams</a>
+        <button type="button" id="theme-toggle" class="theme-btn" title="Toggle light/dark theme">Theme</button>
+      </div>
+    </div>
+
+    <div class="controls">
+      <div id="flow-tabs" class="tabs"><button type="button" data-flow="all" class="tab-btn">Overview</button><button type="button" data-flow="build" class="tab-btn">Build Pipeline</button><button type="button" data-flow="sync" class="tab-btn">PC Sync &amp; Web</button></div>
+      <span class="hint">Click blocks to inspect &middot; &#8599; blocks open linked module</span>
+    </div>
+
+    <svg id="arch" viewBox="0 0 920 330" role="img" aria-label="Slicer Presets (presets)">
+      <defs>
+        <marker id="arr-muted" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+          <path d="M 0 1 L 7 4 L 0 7 z" fill="var(--muted-foreground)" />
+        </marker>
+        <marker id="arr-chart-1" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+          <path d="M 0 1 L 7 4 L 0 7 z" fill="var(--chart-1)" />
+        </marker>
+        <marker id="arr-chart-2" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+          <path d="M 0 1 L 7 4 L 0 7 z" fill="var(--chart-2)" />
+        </marker>
+        <marker id="arr-chart-3" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+          <path d="M 0 1 L 7 4 L 0 7 z" fill="var(--chart-3)" />
+        </marker>
+        <marker id="arr-chart-4" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+          <path d="M 0 1 L 7 4 L 0 7 z" fill="var(--chart-4)" />
+        </marker>
+        <marker id="arr-chart-5" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+          <path d="M 0 1 L 7 4 L 0 7 z" fill="var(--chart-5)" />
+        </marker>
+      </defs>
+      <rect x="198" y="14" width="444" height="302" rx="10" fill="var(--card)" stroke="var(--card-border)" stroke-width="1.2" /><text x="210" y="32" font-size="11" font-weight="600" fill="var(--foreground)">Profiles Engine (profiles/)</text><text x="630" y="32" text-anchor="end" font-size="9.5" fill="var(--muted-foreground)">Hub + build unit</text><rect x="664" y="14" width="240" height="302" rx="10" fill="var(--card)" stroke="var(--card-border)" stroke-width="1.2" /><text x="676" y="32" font-size="11" font-weight="600" fill="var(--foreground)">Slicer Outputs &amp; Locks</text><text x="892" y="32" text-anchor="end" font-size="9.5" fill="var(--muted-foreground)">/var/lib/filament-kit/profiles</text>
+      <path id="e-0" class="edge" data-flows="all build" stroke="var(--chart-1)" marker-end="url(#arr-chart-1)" d="M 180 86 L 216 86" /><path id="e-1" class="edge" data-flows="all build" stroke="var(--chart-4)" marker-end="url(#arr-chart-4)" d="M 412 86 L 430 86" /><path id="e-2" class="edge" data-flows="all build" stroke="var(--chart-3)" marker-end="url(#arr-chart-3)" d="M 528 128 L 528 152" /><path id="e-3" class="edge" data-flows="all sync" stroke="var(--chart-2)" marker-end="url(#arr-chart-2)" d="M 420 228 L 420 242" /><path id="e-4" class="edge" data-flows="all build sync" stroke="var(--chart-2)" marker-end="url(#arr-chart-2)" d="M 626 184 L 684 184" /><path id="e-5" class="edge" data-flows="all build" stroke="var(--muted-foreground)" marker-end="url(#arr-muted)" d="M 684 82 L 626 164" /><path id="e-6" class="edge" data-flows="all sync" stroke="var(--chart-2)" marker-end="url(#arr-chart-2)" d="M 180 218 L 216 268" /><path id="e-7" class="edge" data-flows="all sync" stroke="var(--chart-1)" marker-end="url(#arr-chart-1)" d="M 784 222 L 784 238" />
+      <g class="node linked" data-id="callers" data-flows="all build sync" data-target="00-core-hub.html" data-target-title="Core Hub (server)"><rect class="box" x="14" y="46" width="166" height="88" rx="7" fill="var(--card)" stroke="var(--chart-1)" stroke-width="1.35" /><text x="97.0" y="73.0" text-anchor="middle" font-size="11" font-weight="600" fill="var(--foreground)">Core Hub &amp; Web UI</text><text x="97.0" y="87.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">presets_tab.py</text><text x="97.0" y="101.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">profiles_api.py</text><text x="97.0" y="115.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">web/presets.py (MCP/PWA)</text><text x="172" y="59" text-anchor="end" font-size="10.5" font-weight="700" fill="var(--chart-1)">&#8599;</text></g><g class="node" data-id="pcsync" data-flows="all sync"><rect class="box" x="14" y="176" width="166" height="84" rx="7" fill="var(--card)" stroke="var(--chart-2)" stroke-width="1.35" /><text x="97.0" y="201.0" text-anchor="middle" font-size="11" font-weight="600" fill="var(--foreground)">PC Sync Client (pc-sync/)</text><text x="97.0" y="215.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">Downloads built zip</text><text x="97.0" y="229.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">Installs into Bambu Studio</text><text x="97.0" y="243.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">&amp; OrcaSlicer user dir</text></g><g class="node" data-id="lines" data-flows="all build"><rect class="box" x="216" y="44" width="196" height="84" rx="7" fill="var(--card)" stroke="var(--chart-1)" stroke-width="1.35" /><text x="314.0" y="69.0" text-anchor="middle" font-size="11" font-weight="600" fill="var(--foreground)">profiles/lines.py &amp; statexml</text><text x="314.0" y="83.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">User preset lines XML</text><text x="314.0" y="97.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">Catalog base + overrides</text><text x="314.0" y="111.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">lines.lock · state.lock</text></g><g class="node" data-id="builds" data-flows="all build"><rect class="box" x="430" y="44" width="196" height="84" rx="7" fill="var(--card)" stroke="var(--chart-4)" stroke-width="1.35" /><text x="528.0" y="69.0" text-anchor="middle" font-size="11" font-weight="600" fill="var(--foreground)">profiles/builds.py</text><text x="528.0" y="83.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">request_rebuild() trigger</text><text x="528.0" y="97.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">filament-kit-build.path -&gt;</text><text x="528.0" y="111.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">filament-kit-build.service</text></g><g class="node" data-id="gen" data-flows="all build"><rect class="box" x="216" y="152" width="410" height="76" rx="7" fill="var(--card)" stroke="var(--chart-3)" stroke-width="1.35" /><text x="421.0" y="180.0" text-anchor="middle" font-size="11" font-weight="600" fill="var(--foreground)">profiles/generate.py + updates.py</text><text x="421.0" y="194.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">Merges Filament Catalog specs + printer/nozzle inheritance</text><text x="421.0" y="208.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">Emits Bambu Studio / OrcaSlicer JSONs + live preset index</text></g><g class="node" data-id="index" data-flows="all sync"><rect class="box" x="216" y="242" width="410" height="56" rx="7" fill="var(--card)" stroke="var(--chart-2)" stroke-width="1.35" /><text x="421.0" y="267.0" text-anchor="middle" font-size="11" font-weight="600" fill="var(--foreground)">profiles/index.py &amp; live.lock</text><text x="421.0" y="281.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">Serves preset metadata to bridge/loading.py &amp; reader_api.py</text></g><g class="node linked" data-id="lib" data-flows="all build" data-target="08-library.html" data-target-title="Filament Catalog (library)"><rect class="box" x="684" y="44" width="200" height="78" rx="7" fill="var(--muted)" stroke="var(--muted)" stroke-width="1.35" /><text x="784.0" y="73.0" text-anchor="middle" font-size="11" font-weight="600" fill="var(--foreground)">library &amp; library-local</text><text x="784.0" y="87.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">Base filament specs</text><text x="784.0" y="101.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">(from library module)</text><text x="876" y="57" text-anchor="end" font-size="10.5" font-weight="700" fill="var(--chart-1)">&#8599;</text></g><g class="node" data-id="bundles" data-flows="all build sync"><rect class="box" x="684" y="144" width="200" height="78" rx="7" fill="var(--card)" stroke="var(--chart-2)" stroke-width="1.35" /><text x="784.0" y="166.0" text-anchor="middle" font-size="11" font-weight="600" fill="var(--foreground)">Built Bundles &amp; Locks</text><text x="784.0" y="180.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">profiles/*.zip &amp; JSON</text><text x="784.0" y="194.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">build.lock · live.lock</text><text x="784.0" y="208.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">RO ACL for web unit</text></g><g class="node" data-id="slicers" data-flows="all sync"><rect class="box" x="684" y="238" width="200" height="60" rx="7" fill="var(--card)" stroke="var(--chart-1)" stroke-width="1.35" /><text x="784.0" y="258.0" text-anchor="middle" font-size="11" font-weight="600" fill="var(--foreground)">Bambu Studio / OrcaSlicer</text><text x="784.0" y="272.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">Synced via PC Sync</text><text x="784.0" y="286.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">Matched on printer slots</text></g>
+    </svg>
+
+    <div id="detail" class="detail">
+      <strong>Overview:</strong> <span>Manages user preset lines (profiles/lines.py), builds Bambu Studio &amp; OrcaSlicer preset bundles via path-triggered filament-kit-build.service, and serves PC Sync + web unit endpoints.</span>
+    </div>
+  </div>
+
+  <script>
+    const INFO = {"callers": ["Presets API & UI (Core Hub)", "Users edit preset lines in Setup Console, Phone PWA, or Claude MCP; web unit writes go through /api/profiles/web/*.", "00-core-hub.html", "Core Hub (server)"], "pcsync": ["PC Sync Desktop Agent", "Polls Hub for updated preset bundles and installs them cleanly into local Bambu Studio / OrcaSlicer profile directories.", "", ""], "lines": ["Preset Lines Store (lines.py)", "Stores user filament lines in state/profiles/ using statexml and process locks (RO ACLs for web unit).", "", ""], "builds": ["Path-Triggered Build Unit", "Writing a build request triggers systemd filament-kit-build.path, running builds.run_build() asynchronously as filament-kit.", "", ""], "gen": ["Preset Generator (generate.py)", "Compiles slicer-specific JSON presets, resolves nozzle/machine inheritance, and tracks catalog update diffs (updates.py).", "", ""], "index": ["Live Preset Index", "Provides fast lookup of filament_id -> filament_type for Bambu slot loading and Tag Reader scans.", "", ""], "lib": ["Filament Catalog Inputs (library)", "generate.py reads base thermal/flow specs from state/library and state/library-local.", "08-library.html", "Filament Catalog (library)"], "bundles": ["Generated Preset Artifacts", "Stored in /var/lib/filament-kit/profiles; readable by web unit via POSIX RO ACLs and flock-safe read-only descriptors.", "", ""], "slicers": ["Desktop Slicers", "Ensures preset IDs in Bambu Studio / OrcaSlicer match the Hub's bridge/loading.py IDs.", "", ""]};
+    const tabs = document.querySelectorAll("#flow-tabs .tab-btn");
+    const nodes = document.querySelectorAll(".node");
+    const edges = document.querySelectorAll(".edge");
+    const detail = document.getElementById("detail");
+    const root = document.documentElement;
+    const themeBtn = document.getElementById("theme-toggle");
+    const backGallery = document.getElementById("back-gallery");
+
+    if (window.parent !== window && backGallery) {
+      backGallery.style.display = "none";
+    }
+
+    function applyTheme(t) {
+      root.setAttribute("data-theme", t);
+      themeBtn.textContent = t === "light" ? "Dark mode" : "Light mode";
+    }
+    const saved = (() => { try { return localStorage.getItem("sw_diag_theme"); } catch { return null; } })();
+    const initTheme = saved || (window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
+    applyTheme(initTheme);
+    themeBtn.addEventListener("click", () => {
+      const next = root.getAttribute("data-theme") === "light" ? "dark" : "light";
+      applyTheme(next);
+      try { localStorage.setItem("sw_diag_theme", next); } catch {}
+    });
+    window.addEventListener("message", (ev) => {
+      if (ev.data && (ev.data.theme === "light" || ev.data.theme === "dark")) applyTheme(ev.data.theme);
+    });
+
+    function setFlow(flow) {
+      tabs.forEach(b => b.classList.toggle("active", b.dataset.flow === flow));
+      nodes.forEach(n => {
+        const ok = flow === "all" || (n.dataset.flows || "").split(" ").includes(flow);
+        n.classList.toggle("dimmed", !ok);
+      });
+      edges.forEach(e => {
+        const ok = flow === "all" || (e.dataset.flows || "").split(" ").includes(flow);
+        e.classList.toggle("dimmed", !ok);
+        e.classList.toggle("active", flow !== "all" && ok);
+      });
+    }
+
+    function showInfo(id) {
+      const item = INFO[id];
+      if (!item) return;
+      detail.innerHTML = "";
+      const st = document.createElement("strong");
+      st.textContent = item[0] + ": ";
+      const sp = document.createElement("span");
+      sp.textContent = item[1];
+      detail.appendChild(st);
+      detail.appendChild(sp);
+      if (item[2]) {
+        const jmp = document.createElement("span");
+        jmp.className = "jump";
+        jmp.textContent = "(Click to open " + item[3] + " \u2197)";
+        detail.appendChild(jmp);
+      }
+    }
+
+    tabs.forEach(b => b.addEventListener("click", () => setFlow(b.dataset.flow)));
+    nodes.forEach(n => {
+      n.addEventListener("mouseenter", () => showInfo(n.dataset.id));
+      n.addEventListener("click", () => {
+        const target = n.dataset.target;
+        if (target) {
+          if (window.parent !== window) {
+            window.parent.postMessage({ navigate: target }, "*");
+          } else {
+            window.location.href = target;
+          }
+          return;
+        }
+        showInfo(n.dataset.id);
+      });
+    });
+    setFlow("all");
+  </script>
+</body>
+</html>

@@ -20,17 +20,16 @@ class Clock:
         return self.t
 
 
-class Hub:
-    """The kit's side as the web unit's client sees it: records the calls, can be made to fail."""
+class Recorder:
+    """Records flush batches in memory; can be made to fail like a full disk."""
 
     def __init__(self):
         self.calls, self.down = [], False
 
-    def post(self, path, body):
+    def __call__(self, batch):
         if self.down:
-            raise OSError("no answer")
-        self.calls.append((path, body))
-        return {"ok": True}
+            raise OSError("disk full")
+        self.calls.append(batch)
 
 
 def seen_path():
@@ -56,47 +55,46 @@ def test_identify_names_the_token_and_check_still_agrees(env):
 # ---------- the web unit: throttle and memory ----------
 
 def test_the_first_call_and_a_build_change_are_sent_at_once_and_a_second_call_within_a_minute_is_not():
-    clock, hub = Clock(), Hub()
+    clock, rec = Clock(), Recorder()
     buf = SeenBuffer(clock)
     buf.note("r1", 100)
-    assert flush(buf, hub) is True
-    assert hub.calls == [("/api/readers/web/seen", {"readers": [{"id": "r1", "build": 100,
-                                                                  "seen_at": "2027-01-15T08:00:00+00:00"}]})]
+    assert flush(buf, rec) is True
+    assert rec.calls == [[{"id": "r1", "build": 100, "seen_at": "2027-01-15T08:00:00+00:00"}]]
     clock.t += 30
     buf.note("r1", 100)
-    assert flush(buf, hub) is False and len(hub.calls) == 1             # same build, inside the minute
+    assert flush(buf, rec) is False and len(rec.calls) == 1             # same build, inside the minute
     clock.t += 5
     buf.note("r1", 200)                                                 # a changed build goes at once
-    assert flush(buf, hub) is True and hub.calls[-1][1]["readers"][0]["build"] == 200
+    assert flush(buf, rec) is True and rec.calls[-1][0]["build"] == 200
     clock.t += 61
     buf.note("r1", None)                                                # a call that tells no build, after a minute
-    assert flush(buf, hub) is True and hub.calls[-1][1]["readers"][0]["build"] == 200
-    assert flush(buf, hub) is False                                     # nothing new since
+    assert flush(buf, rec) is True and rec.calls[-1][0]["build"] == 200
+    assert flush(buf, rec) is False                                     # nothing new since
 
 
 def test_one_post_carries_every_reader_due():
-    clock, hub = Clock(), Hub()
+    clock, rec = Clock(), Recorder()
     buf = SeenBuffer(clock)
     buf.note("r2", 5)
     buf.note("r1", None)
-    assert flush(buf, hub) and [r["id"] for r in hub.calls[0][1]["readers"]] == ["r1", "r2"]
-    assert "build" not in hub.calls[0][1]["readers"][0]                 # a reader that told no build
+    assert flush(buf, rec) and [r["id"] for r in rec.calls[0]] == ["r1", "r2"]
+    assert "build" not in rec.calls[0][0]                               # a reader that told no build
 
 
 def test_a_hub_that_does_not_answer_keeps_the_newest_value_for_the_next_call():
-    clock, hub = Clock(), Hub()
+    clock, rec = Clock(), Recorder()
     buf = SeenBuffer(clock)
-    hub.down = True
+    rec.down = True
     buf.note("r1", 100)
-    assert flush(buf, hub) is False                                     # no exception to the caller
+    assert flush(buf, rec) is False                                     # no exception to the caller
     clock.t += 10
     buf.note("r1", 150)                                                 # newer value replaces the old one
     clock.t += 1
-    assert flush(buf, hub) is False and hub.calls == []
-    hub.down = False
+    assert flush(buf, rec) is False and rec.calls == []
+    rec.down = False
     clock.t += 1
-    assert flush(buf, hub) is True
-    (sent,) = hub.calls[0][1]["readers"]
+    assert flush(buf, rec) is True
+    (sent,) = rec.calls[0]
     assert sent["build"] == 150 and sent["seen_at"] == "2027-01-15T08:00:10+00:00"
 
 
@@ -196,33 +194,30 @@ def test_a_damaged_file_knows_nothing_and_never_raises(env, raw):
 
 def test_a_reader_call_is_handed_to_the_hub_with_its_build(app, env, monkeypatch):
     tid, tok = TokenStore().issue("bench")
-    hub = Hub()
-    from filament_kit.web import reader as web_reader
+    from filament_kit import reader_api
     sent = threading.Event()
-    real = web_reader.flush
+    real = reader_api.flush
 
-    def flush_here(buf, kit):
-        r = real(buf, hub)
+    def flush_here(buf):
+        r = real(buf)
         sent.set()
         return r
-    monkeypatch.setattr(web_reader, "flush", flush_here)
+    monkeypatch.setattr(reader_api, "flush", flush_here)
     with client(app) as c:
         r = c.get("/reader/healthz", headers={"X-Auth-Token": tok, "X-Reader-Build": "1794551072"})
         assert r.status_code == 200
         assert sent.wait(10)
-    (path, body), = hub.calls
-    assert path == "/api/readers/web/seen" and body["readers"][0]["id"] == tid
-    assert body["readers"][0]["build"] == 1794551072 and body["readers"][0]["seen_at"]
-    assert not seen_path().exists()
+    row = SeenStore().read()[tid]
+    assert row["build"] == 1794551072 and row["last_seen"]
 
 
 def test_a_reader_is_served_when_the_hub_does_not_answer(app, env, monkeypatch):
     tid, tok = TokenStore().issue("bench")
-    from filament_kit.web import reader as web_reader
+    from filament_kit import reader_api
 
-    def boom(buf, kit):
+    def boom(buf):
         raise RuntimeError("hub down")
-    monkeypatch.setattr(web_reader, "flush", boom)
+    monkeypatch.setattr(reader_api, "flush", boom)
     with client(app) as c:
         assert c.get("/reader/healthz", headers={"X-Auth-Token": tok, "X-Reader-Build": "bad"}).status_code == 200
         assert c.get("/reader/healthz", headers={"X-Auth-Token": tok}).status_code == 200
@@ -281,10 +276,10 @@ def test_the_hand_over_thread_is_waited_for_by_the_suite(env, monkeypatch):
     for it, so it never outlives its test (it did, and wrote to the default state folder during another test)."""
     from types import SimpleNamespace
     from conftest import wait_for_reader_seen_threads
-    from filament_kit.web import reader as web_reader
+    from filament_kit import reader_api
     release, flushed = threading.Event(), []
-    monkeypatch.setattr(web_reader, "flush", lambda seen, kit: (release.wait(5), flushed.append(1)))
-    r = web_reader.Reader(SimpleNamespace(kit_bridge=lambda: None), None)
+    monkeypatch.setattr(reader_api, "flush", lambda seen: (release.wait(5), flushed.append(1)))
+    r = reader_api.Reader(SimpleNamespace(kit_bridge=lambda: None), None)
     tid, _ = TokenStore().issue("bench")
     r._seen(tid, "1794551072")
     assert [t for t in threading.enumerate() if t.name == "reader-seen"]            # running, held by the flush

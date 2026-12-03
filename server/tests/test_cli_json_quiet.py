@@ -14,10 +14,9 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit import apply, cli, config, modules, output, pairing, status, updates
+from filament_kit import apply, cli, config, modules, output, pairing, reader_tokens, status, updates
 from filament_kit.cli import cmd_config, cmd_features, cmd_reader, cmd_station, context, intake_recent, reader_usb
 from filament_kit.setup_console import overview
-from filament_kit.web import reader as web_reader
 from filament_kit.apply import executor as apply_executor
 
 
@@ -118,7 +117,7 @@ def test_a_status_that_needs_a_look_keeps_its_exit_code_with_json(capsys):
 
 
 def test_reader_tokens_json_is_the_hubs_list(capsys):
-    store = web_reader.TokenStore()
+    store = reader_tokens.TokenStore()
     store.issue("shop")
     rc, out, _ = run(capsys, ["reader", "tokens", "--json"])
     assert rc == 0 and doc(out) == store.list() and doc(out)[0]["name"] == "shop"

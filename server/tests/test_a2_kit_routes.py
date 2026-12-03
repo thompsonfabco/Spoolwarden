@@ -160,27 +160,6 @@ def test_local_library_routes_list_create_from_form_delete_and_enforce_scopes(sm
     assert c.delete(f"/api/library/local/{entry['id']}", headers=web).status_code == 404
 
 
-# ---------- c: POST /api/readers/web/seen ----------
-
-def test_readers_web_seen_records_reader_and_rejects_non_web_tokens(sm):
-    tid, _ = reader_tokens.TokenStore().issue("bench")
-    app = create_app(sm=sm)
-    c = TestClient(app, raise_server_exceptions=False)
-    phone, viewer, web = _auth("Phone"), _auth("HA", role=pairing.VIEWER_ROLE), _auth("web", role=pairing.WEB_ROLE)
-
-    payload = {"readers": [{"id": tid, "build": 1794551072, "seen_at": "2026-11-22T12:00:00+00:00"}]}
-    assert c.post("/api/readers/web/seen", json=payload, headers=phone).status_code == 403
-    assert c.post("/api/readers/web/seen", json=payload, headers=viewer).status_code == 403
-
-    bad = c.post("/api/readers/web/seen", json={"readers": "nope"}, headers=web)
-    assert bad.status_code == 400 and bad.json()["error"] == "bad_request"
-
-    ok = c.post("/api/readers/web/seen", json=payload, headers=web)
-    assert ok.status_code == 200 and ok.json() == {"ok": True}
-    rows = reader_tokens.readers()
-    assert rows[0]["build"] == 1794551072 and rows[0]["last_seen"] == "2026-11-22T12:00:00+00:00"
-
-
 # ---------- d: auto_location, spoolman_url in GET /api/spools, getting_started in GET /api/hub ----------
 
 def test_auto_location_spoolman_url_and_getting_started_counts(sm, monkeypatch):
@@ -290,7 +269,7 @@ def _replace_braces(path: str) -> str:
 
 def _web_and_cli_calls() -> set[tuple[str, str]]:
     out: set[tuple[str, str]] = set()
-    files = list((SERVER_FK / "web").glob("*.py")) + [SERVER_FK / "reader_tokens.py"] + list(SERVER_FK.glob("*cli*.py"))
+    files = list((SERVER_FK / "web").glob("*.py")) + list(SERVER_FK.glob("*cli*.py"))
     for f in files:
         txt = f.read_text(encoding="utf-8")
         for pat in (r'\.(get|post|put|patch|delete)\(\s*f?"(/api/[^"?]+)',
@@ -314,7 +293,6 @@ def _web_and_cli_calls() -> set[tuple[str, str]]:
         ("GET", "/api/printers/{x}/camera/{x}"),
         ("POST", "/api/events/{x}/undo"),
         ("POST", "/api/events/web"),
-        ("POST", "/api/readers/web/seen"),
     })
     return out
 

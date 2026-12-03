@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Remote Access Proxy (remote) — Spoolwarden Architecture</title>
+  <style>
+    :root {
+      --bg: #0f141b;
+      --foreground: #e6edf3;
+      --card: #161d27;
+      --card-border: #2a3444;
+      --muted: #1c2533;
+      --muted-foreground: #94a3b8;
+      --chart-1: #38bdf8;
+      --chart-2: #34d399;
+      --chart-3: #a78bfa;
+      --chart-4: #fbbf24;
+      --chart-5: #fb7185;
+    }
+    html[data-theme="light"] {
+      --bg: #f8fafc;
+      --foreground: #0f172a;
+      --card: #ffffff;
+      --card-border: #cbd5e1;
+      --muted: #f1f5f9;
+      --muted-foreground: #475569;
+      --chart-1: #0284c7;
+      --chart-2: #059669;
+      --chart-3: #7c3aed;
+      --chart-4: #d97706;
+      --chart-5: #e11d48;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 14px 16px;
+      background: var(--bg);
+      color: var(--foreground);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+    .wrap { max-width: 1020px; margin: 0 auto; display: flex; flex-direction: column; gap: 10px; }
+    .hdr {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+      gap: 8px; padding-bottom: 8px; border-bottom: 1px solid var(--card-border);
+    }
+    .hdr-title { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .hdr-title h1 { margin: 0; font-size: 15px; font-weight: 650; letter-spacing: -0.01em; }
+    .hdr-actions { display: flex; align-items: center; gap: 6px; }
+    .badge {
+      font-size: 11px; padding: 2px 7px; border-radius: 5px;
+      background: var(--muted); border: 1px solid var(--card-border);
+      color: var(--muted-foreground); font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    .controls {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+    }
+    .tabs { display: flex; flex-wrap: wrap; gap: 6px; }
+    .tab-btn, .theme-btn {
+      font-size: 12px; font-weight: 500; padding: 4px 10px; border-radius: 6px;
+      border: 1px solid var(--card-border); background: var(--card); color: var(--muted-foreground);
+      cursor: pointer; text-decoration: none; transition: all 140ms ease;
+    }
+    .tab-btn:hover, .theme-btn:hover { color: var(--foreground); border-color: var(--foreground); }
+    .tab-btn.active {
+      background: var(--foreground); color: var(--bg); border-color: var(--foreground);
+    }
+    .hint { font-size: 11.5px; color: var(--muted-foreground); }
+    svg#arch { width: 100%; height: auto; display: block; user-select: none; }
+    .node { cursor: pointer; transition: opacity 150ms ease; }
+    .node:hover rect.box { stroke-width: 2.1; }
+    .node.linked:hover rect.box { stroke: var(--chart-1); }
+    .edge { fill: none; stroke-width: 1.6; transition: opacity 150ms ease, stroke-width 150ms ease; }
+    .edge.active { stroke-dasharray: 5 4; animation: flow 1.1s linear infinite; stroke-width: 2.2; }
+    .dimmed { opacity: 0.2; }
+    @keyframes flow { to { stroke-dashoffset: -18; } }
+    .detail {
+      border: 1px solid var(--card-border); background: var(--card); border-radius: 8px;
+      padding: 10px 12px; font-size: 12.5px; line-height: 1.5;
+    }
+    .detail strong { color: var(--foreground); }
+    .detail span { color: var(--muted-foreground); }
+    .detail .jump { color: var(--chart-1); font-weight: 600; margin-left: 6px; }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px;
+      background: var(--muted); padding: 1px 4px; border-radius: 4px;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="hdr">
+      <div class="hdr-title">
+        <h1>Remote Access Proxy (remote)</h1>
+        <span class="badge">depends: web</span><span class="badge">nginx.service</span><span class="badge">certbot.timer</span><span class="badge">apt: nginx, certbot</span>
+      </div>
+      <div class="hdr-actions">
+        <a id="back-gallery" class="theme-btn" href="index.html">&#8592; All diagrams</a>
+        <button type="button" id="theme-toggle" class="theme-btn" title="Toggle light/dark theme">Theme</button>
+      </div>
+    </div>
+
+    <div class="controls">
+      <div id="flow-tabs" class="tabs"><button type="button" data-flow="all" class="tab-btn">Overview</button><button type="button" data-flow="tls" class="tab-btn">HTTPS Proxy</button><button type="button" data-flow="acme" class="tab-btn">Certbot ACME</button></div>
+      <span class="hint">Click blocks to inspect &middot; &#8599; blocks open linked module</span>
+    </div>
+
+    <svg id="arch" viewBox="0 0 920 330" role="img" aria-label="Remote Access Proxy (remote)">
+      <defs>
+        <marker id="arr-muted" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+          <path d="M 0 1 L 7 4 L 0 7 z" fill="var(--muted-foreground)" />
+        </marker>
+        <marker id="arr-chart-1" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+          <path d="M 0 1 L 7 4 L 0 7 z" fill="var(--chart-1)" />
+        </marker>
+        <marker id="arr-chart-2" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+          <path d="M 0 1 L 7 4 L 0 7 z" fill="var(--chart-2)" />
+        </marker>
+        <marker id="arr-chart-3" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+          <path d="M 0 1 L 7 4 L 0 7 z" fill="var(--chart-3)" />
+        </marker>
+        <marker id="arr-chart-4" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+          <path d="M 0 1 L 7 4 L 0 7 z" fill="var(--chart-4)" />
+        </marker>
+        <marker id="arr-chart-5" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+          <path d="M 0 1 L 7 4 L 0 7 z" fill="var(--chart-5)" />
+        </marker>
+      </defs>
+      <rect x="200" y="14" width="456" height="302" rx="10" fill="var(--card)" stroke="var(--card-border)" stroke-width="1.2" /><text x="212" y="32" font-size="11" font-weight="600" fill="var(--foreground)">nginx &amp; Certbot Host Layer</text><text x="644" y="32" text-anchor="end" font-size="9.5" fill="var(--muted-foreground)">root-managed /etc/nginx</text><rect x="676" y="14" width="228" height="302" rx="10" fill="var(--card)" stroke="var(--card-border)" stroke-width="1.2" /><text x="688" y="32" font-size="11" font-weight="600" fill="var(--foreground)">Upstream &amp; Guards</text><text x="892" y="32" text-anchor="end" font-size="9.5" fill="var(--muted-foreground)">Loopback + Port Check</text>
+      <path id="e-0" class="edge" data-flows="all tls" stroke="var(--chart-1)" marker-end="url(#arr-chart-1)" d="M 180 94 L 220 94" /><path id="e-1" class="edge" data-flows="all tls" stroke="var(--chart-2)" marker-end="url(#arr-chart-2)" d="M 180 216 L 220 120" /><path id="e-2" class="edge" data-flows="all tls" stroke="var(--chart-3)" marker-end="url(#arr-chart-3)" d="M 424 92 L 442 92" /><path id="e-3" class="edge" data-flows="all tls" stroke="var(--chart-2)" marker-end="url(#arr-chart-2)" d="M 638 92 L 694 92" /><path id="e-4" class="edge" data-flows="all acme" stroke="var(--chart-4)" marker-end="url(#arr-chart-4)" d="M 424 224 L 694 224" />
+      <g class="node" data-id="inet" data-flows="all tls"><rect class="box" x="14" y="54" width="166" height="82" rx="7" fill="var(--card)" stroke="var(--chart-1)" stroke-width="1.35" /><text x="97.0" y="85.0" text-anchor="middle" font-size="11" font-weight="600" fill="var(--foreground)">Internet / Claude.ai</text><text x="97.0" y="99.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">HTTPS :443</text><text x="97.0" y="113.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">public_url/&lt;prefix&gt;</text></g><g class="node" data-id="lan" data-flows="all tls"><rect class="box" x="14" y="176" width="166" height="82" rx="7" fill="var(--card)" stroke="var(--chart-2)" stroke-width="1.35" /><text x="97.0" y="207.0" text-anchor="middle" font-size="11" font-weight="600" fill="var(--foreground)">LAN Browsers</text><text x="97.0" y="221.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">Same public HTTPS URL</text><text x="97.0" y="235.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">/authorize · /login · /intake</text></g><g class="node" data-id="nginx" data-flows="all tls"><rect class="box" x="220" y="46" width="204" height="92" rx="7" fill="var(--card)" stroke="var(--chart-1)" stroke-width="1.35" /><text x="322.0" y="75.0" text-anchor="middle" font-size="11" font-weight="600" fill="var(--foreground)">nginx.service</text><text x="322.0" y="89.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">route.template -&gt; site conf</text><text x="322.0" y="103.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">location ^~ /@NAME@/</text><text x="322.0" y="117.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">Strips public prefix</text></g><g class="node" data-id="sse" data-flows="all tls"><rect class="box" x="442" y="46" width="196" height="92" rx="7" fill="var(--card)" stroke="var(--chart-3)" stroke-width="1.35" /><text x="540.0" y="75.0" text-anchor="middle" font-size="11" font-weight="600" fill="var(--foreground)">mcp-proxy.conf</text><text x="540.0" y="89.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">proxy_http_version 1.1</text><text x="540.0" y="103.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">proxy_buffering off</text><text x="540.0" y="117.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">proxy_read_timeout &gt;= 10x ping</text></g><g class="node" data-id="certbot" data-flows="all acme"><rect class="box" x="220" y="164" width="204" height="118" rx="7" fill="var(--card)" stroke="var(--chart-4)" stroke-width="1.35" /><text x="322.0" y="206.0" text-anchor="middle" font-size="11" font-weight="600" fill="var(--foreground)">certbot.timer + drop-in</text><text x="322.0" y="220.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">acme-window.conf</text><text x="322.0" y="234.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">Let&#x27;s Encrypt TLS renewal</text><text x="322.0" y="248.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">Reloads nginx on renew</text></g><g class="node linked" data-id="hubport" data-flows="all tls acme" data-target="00-core-hub.html" data-target-title="Core Hub (server)"><rect class="box" x="442" y="164" width="196" height="118" rx="7" fill="var(--card)" stroke="var(--chart-5)" stroke-width="1.35" /><text x="540.0" y="206.0" text-anchor="middle" font-size="11" font-weight="600" fill="var(--foreground)">hubport.py vs Core Hub</text><text x="540.0" y="220.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">Blocks remote if Hub port</text><text x="540.0" y="234.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">collides with :443/:80</text><text x="540.0" y="248.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">validate() pre-check</text><text x="630" y="177" text-anchor="end" font-size="10.5" font-weight="700" fill="var(--chart-1)">&#8599;</text></g><g class="node linked" data-id="web" data-flows="all tls" data-target="11-web.html" data-target-title="Web Access &amp; MCP (web)"><rect class="box" x="694" y="46" width="192" height="110" rx="7" fill="var(--card)" stroke="var(--chart-2)" stroke-width="1.35" /><text x="790.0" y="84.0" text-anchor="middle" font-size="11" font-weight="600" fill="var(--foreground)">filament-kit-web.service</text><text x="790.0" y="98.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">127.0.0.1:8101 (HTTP)</text><text x="790.0" y="112.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">root_path = /&lt;prefix&gt;</text><text x="790.0" y="126.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">MCP + OAuth + PWA</text><text x="878" y="59" text-anchor="end" font-size="10.5" font-weight="700" fill="var(--chart-1)">&#8599;</text></g><g class="node" data-id="le" data-flows="all acme"><rect class="box" x="694" y="182" width="192" height="100" rx="7" fill="var(--card)" stroke="var(--chart-4)" stroke-width="1.35" /><text x="790.0" y="222.0" text-anchor="middle" font-size="11" font-weight="600" fill="var(--foreground)">Let&#x27;s Encrypt /etc/letsencrypt</text><text x="790.0" y="236.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">ACME HTTP-01 / TLS-ALPN</text><text x="790.0" y="250.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">Certs for public_url host</text></g>
+    </svg>
+
+    <div id="detail" class="detail">
+      <strong>Overview:</strong> <span>Public HTTPS reverse proxy using nginx + certbot Let&#x27;s Encrypt certificates, forwarding /&lt;public_url&gt; to filament-kit-web (127.0.0.1:8101) with SSE-safe proxy settings and Hub port-443 conflict checks.</span>
+    </div>
+  </div>
+
+  <script>
+    const INFO = {"inet": ["Public HTTPS Traffic", "External MCP traffic from Claude.ai (and ACME HTTP-01 challenges on :80 when renewing certificates).", "", ""], "lan": ["LAN Users via Public Name", "Owner browser approves OAuth or opens /intake via public HTTPS URL; nginx preserves X-Forwarded-For for auth.lan_only.", "", ""], "nginx": ["nginx Site Config (remote.py)", "Generated during `modules apply`; terminates TLS with certbot fullchain/privkey and strips /@NAME@/ prefix.", "", ""], "sse": ["Streaming MCP Proxy Settings", "Disables buffering/caching and raises read timeout so MCP streamable HTTP / SSE sessions never stall.", "", ""], "certbot": ["Certbot ACME Renewal", "Managed certbot.timer renews certificates inside the configured acme_window without manual intervention.", "", ""], "hubport": ["Port Conflict Guard (hubport.py)", "Refuses enabling remote when the Core Hub itself is configured on port 443 or 80, preventing nginx bind failures.", "00-core-hub.html", "Core Hub (server)"], "web": ["Local Web Unit (web)", "Receives proxied HTTP on loopback with root_path preserving prefix in redirects.", "11-web.html", "Web Access & MCP (web)"], "le": ["Let's Encrypt Certificates", "Issued for urlparse(web.public_url).hostname.", "", ""]};
+    const tabs = document.querySelectorAll("#flow-tabs .tab-btn");
+    const nodes = document.querySelectorAll(".node");
+    const edges = document.querySelectorAll(".edge");
+    const detail = document.getElementById("detail");
+    const root = document.documentElement;
+    const themeBtn = document.getElementById("theme-toggle");
+    const backGallery = document.getElementById("back-gallery");
+
+    if (window.parent !== window && backGallery) {
+      backGallery.style.display = "none";
+    }
+
+    function applyTheme(t) {
+      root.setAttribute("data-theme", t);
+      themeBtn.textContent = t === "light" ? "Dark mode" : "Light mode";
+    }
+    const saved = (() => { try { return localStorage.getItem("sw_diag_theme"); } catch { return null; } })();
+    const initTheme = saved || (window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
+    applyTheme(initTheme);
+    themeBtn.addEventListener("click", () => {
+      const next = root.getAttribute("data-theme") === "light" ? "dark" : "light";
+      applyTheme(next);
+      try { localStorage.setItem("sw_diag_theme", next); } catch {}
+    });
+    window.addEventListener("message", (ev) => {
+      if (ev.data && (ev.data.theme === "light" || ev.data.theme === "dark")) applyTheme(ev.data.theme);
+    });
+
+    function setFlow(flow) {
+      tabs.forEach(b => b.classList.toggle("active", b.dataset.flow === flow));
+      nodes.forEach(n => {
+        const ok = flow === "all" || (n.dataset.flows || "").split(" ").includes(flow);
+        n.classList.toggle("dimmed", !ok);
+      });
+      edges.forEach(e => {
+        const ok = flow === "all" || (e.dataset.flows || "").split(" ").includes(flow);
+        e.classList.toggle("dimmed", !ok);
+        e.classList.toggle("active", flow !== "all" && ok);
+      });
+    }
+
+    function showInfo(id) {
+      const item = INFO[id];
+      if (!item) return;
+      detail.innerHTML = "";
+      const st = document.createElement("strong");
+      st.textContent = item[0] + ": ";
+      const sp = document.createElement("span");
+      sp.textContent = item[1];
+      detail.appendChild(st);
+      detail.appendChild(sp);
+      if (item[2]) {
+        const jmp = document.createElement("span");
+        jmp.className = "jump";
+        jmp.textContent = "(Click to open " + item[3] + " \u2197)";
+        detail.appendChild(jmp);
+      }
+    }
+
+    tabs.forEach(b => b.addEventListener("click", () => setFlow(b.dataset.flow)));
+    nodes.forEach(n => {
+      n.addEventListener("mouseenter", () => showInfo(n.dataset.id));
+      n.addEventListener("click", () => {
+        const target = n.dataset.target;
+        if (target) {
+          if (window.parent !== window) {
+            window.parent.postMessage({ navigate: target }, "*");
+          } else {
+            window.location.href = target;
+          }
+          return;
+        }
+        showInfo(n.dataset.id);
+      });
+    });
+    setFlow("all");
+  </script>
+</body>
+</html>

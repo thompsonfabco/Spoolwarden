@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Filament Catalog (library) — Spoolwarden Architecture</title>
+  <style>
+    :root {
+      --bg: #0f141b;
+      --foreground: #e6edf3;
+      --card: #161d27;
+      --card-border: #2a3444;
+      --muted: #1c2533;
+      --muted-foreground: #94a3b8;
+      --chart-1: #38bdf8;
+      --chart-2: #34d399;
+      --chart-3: #a78bfa;
+      --chart-4: #fbbf24;
+      --chart-5: #fb7185;
+    }
+    html[data-theme="light"] {
+      --bg: #f8fafc;
+      --foreground: #0f172a;
+      --card: #ffffff;
+      --card-border: #cbd5e1;
+      --muted: #f1f5f9;
+      --muted-foreground: #475569;
+      --chart-1: #0284c7;
+      --chart-2: #059669;
+      --chart-3: #7c3aed;
+      --chart-4: #d97706;
+      --chart-5: #e11d48;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 14px 16px;
+      background: var(--bg);
+      color: var(--foreground);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+    .wrap { max-width: 1020px; margin: 0 auto; display: flex; flex-direction: column; gap: 10px; }
+    .hdr {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+      gap: 8px; padding-bottom: 8px; border-bottom: 1px solid var(--card-border);
+    }
+    .hdr-title { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .hdr-title h1 { margin: 0; font-size: 15px; font-weight: 650; letter-spacing: -0.01em; }
+    .hdr-actions { display: flex; align-items: center; gap: 6px; }
+    .badge {
+      font-size: 11px; padding: 2px 7px; border-radius: 5px;
+      background: var(--muted); border: 1px solid var(--card-border);
+      color: var(--muted-foreground); font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    .controls {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+    }
+    .tabs { display: flex; flex-wrap: wrap; gap: 6px; }
+    .tab-btn, .theme-btn {
+      font-size: 12px; font-weight: 500; padding: 4px 10px; border-radius: 6px;
+      border: 1px solid var(--card-border); background: var(--card); color: var(--muted-foreground);
+      cursor: pointer; text-decoration: none; transition: all 140ms ease;
+    }
+    .tab-btn:hover, .theme-btn:hover { color: var(--foreground); border-color: var(--foreground); }
+    .tab-btn.active {
+      background: var(--foreground); color: var(--bg); border-color: var(--foreground);
+    }
+    .hint { font-size: 11.5px; color: var(--muted-foreground); }
+    svg#arch { width: 100%; height: auto; display: block; user-select: none; }
+    .node { cursor: pointer; transition: opacity 150ms ease; }
+    .node:hover rect.box { stroke-width: 2.1; }
+    .node.linked:hover rect.box { stroke: var(--chart-1); }
+    .edge { fill: none; stroke-width: 1.6; transition: opacity 150ms ease, stroke-width 150ms ease; }
+    .edge.active { stroke-dasharray: 5 4; animation: flow 1.1s linear infinite; stroke-width: 2.2; }
+    .dimmed { opacity: 0.2; }
+    @keyframes flow { to { stroke-dashoffset: -18; } }
+    .detail {
+      border: 1px solid var(--card-border); background: var(--card); border-radius: 8px;
+      padding: 10px 12px; font-size: 12.5px; line-height: 1.5;
+    }
+    .detail strong { color: var(--foreground); }
+    .detail span { color: var(--muted-foreground); }
+    .detail .jump { color: var(--chart-1); font-weight: 600; margin-left: 6px; }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px;
+      background: var(--muted); padding: 1px 4px; border-radius: 4px;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="hdr">
+      <div class="hdr-title">
+        <h1>Filament Catalog (library)</h1>
+        <span class="badge">filament-kit-library.timer</span><span class="badge">opt_in: true</span><span class="badge">tab: library</span>
+      </div>
+      <div class="hdr-actions">
+        <a id="back-gallery" class="theme-btn" href="index.html">&#8592; All diagrams</a>
+        <button type="button" id="theme-toggle" class="theme-btn" title="Toggle light/dark theme">Theme</button>
+      </div>
+    </div>
+
+    <div class="controls">
+      <div id="flow-tabs" class="tabs"><button type="button" data-flow="all" class="tab-btn">Overview</button><button type="button" data-flow="update" class="tab-btn">Catalog Update</button><button type="button" data-flow="local" class="tab-btn">Local Overrides</button></div>
+      <span class="hint">Click blocks to inspect &middot; &#8599; blocks open linked module</span>
+    </div>
+
+    <svg id="arch" viewBox="0 0 920 330" role="img" aria-label="Filament Catalog (library)">
+      <defs>
+        <marker id="arr-muted" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+          <path d="M 0 1 L 7 4 L 0 7 z" fill="var(--muted-foreground)" />
+        </marker>
+        <marker id="arr-chart-1" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+          <path d="M 0 1 L 7 4 L 0 7 z" fill="var(--chart-1)" />
+        </marker>
+        <marker id="arr-chart-2" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+          <path d="M 0 1 L 7 4 L 0 7 z" fill="var(--chart-2)" />
+        </marker>
+        <marker id="arr-chart-3" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+          <path d="M 0 1 L 7 4 L 0 7 z" fill="var(--chart-3)" />
+        </marker>
+        <marker id="arr-chart-4" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+          <path d="M 0 1 L 7 4 L 0 7 z" fill="var(--chart-4)" />
+        </marker>
+        <marker id="arr-chart-5" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+          <path d="M 0 1 L 7 4 L 0 7 z" fill="var(--chart-5)" />
+        </marker>
+      </defs>
+      <rect x="200" y="14" width="448" height="302" rx="10" fill="var(--card)" stroke="var(--card-border)" stroke-width="1.2" /><text x="212" y="32" font-size="11" font-weight="600" fill="var(--foreground)">Catalog Manager (library.py)</text><text x="636" y="32" text-anchor="end" font-size="9.5" fill="var(--muted-foreground)">filament-kit-library.service</text><rect x="668" y="14" width="236" height="302" rx="10" fill="var(--card)" stroke="var(--card-border)" stroke-width="1.2" /><text x="680" y="32" font-size="11" font-weight="600" fill="var(--foreground)">State Trees &amp; Upstream</text><text x="892" y="32" text-anchor="end" font-size="9.5" fill="var(--muted-foreground)">RO ACL to web</text>
+      <path id="e-0" class="edge" data-flows="all update" stroke="var(--chart-1)" marker-end="url(#arr-chart-1)" d="M 180 88 L 218 88" /><path id="e-1" class="edge" data-flows="all update" stroke="var(--chart-4)" marker-end="url(#arr-chart-4)" d="M 420 88 L 436 88" /><path id="e-2" class="edge" data-flows="all update" stroke="var(--chart-1)" marker-end="url(#arr-chart-1)" d="M 630 84 L 686 84" /><path id="e-3" class="edge" data-flows="all local" stroke="var(--chart-2)" marker-end="url(#arr-chart-2)" d="M 180 212 L 218 196" /><path id="e-4" class="edge" data-flows="all update" stroke="var(--chart-4)" marker-end="url(#arr-chart-4)" d="M 532 130 L 532 156" /><path id="e-5" class="edge" data-flows="all local update" stroke="var(--chart-2)" marker-end="url(#arr-chart-2)" d="M 630 192 L 686 192" /><path id="e-6" class="edge" data-flows="all local" stroke="var(--chart-3)" marker-end="url(#arr-chart-3)" d="M 630 268 L 686 240" />
+      <g class="node linked" data-id="triggers" data-flows="all update" data-target="00-core-hub.html" data-target-title="Core Hub (server)"><rect class="box" x="14" y="48" width="166" height="88" rx="7" fill="var(--card)" stroke="var(--chart-1)" stroke-width="1.35" /><text x="97.0" y="75.0" text-anchor="middle" font-size="11" font-weight="600" fill="var(--foreground)">Core Hub Triggers</text><text x="97.0" y="89.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">filament-kit-library.timer</text><text x="97.0" y="103.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">CLI: catalog update/rollback</text><text x="97.0" y="117.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">setup_console/library_tab.py</text><text x="172" y="61" text-anchor="end" font-size="10.5" font-weight="700" fill="var(--chart-1)">&#8599;</text></g><g class="node" data-id="user_add" data-flows="all local"><rect class="box" x="14" y="176" width="166" height="80" rx="7" fill="var(--card)" stroke="var(--chart-2)" stroke-width="1.35" /><text x="97.0" y="206.0" text-anchor="middle" font-size="11" font-weight="600" fill="var(--foreground)">Local Catalog Edits</text><text x="97.0" y="220.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">CLI: catalog add / adopt</text><text x="97.0" y="234.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">PWA / MCP read access</text></g><g class="node" data-id="fetch" data-flows="all update"><rect class="box" x="218" y="46" width="202" height="84" rx="7" fill="var(--card)" stroke="var(--chart-1)" stroke-width="1.35" /><text x="319.0" y="71.0" text-anchor="middle" font-size="11" font-weight="600" fill="var(--foreground)">Upstream Fetch &amp; Verify</text><text x="319.0" y="85.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">GitHub release/tarball</text><text x="319.0" y="99.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">Optional etc/github_token</text><text x="319.0" y="113.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">Signature &amp; hash check</text></g><g class="node" data-id="snap" data-flows="all update"><rect class="box" x="436" y="46" width="194" height="84" rx="7" fill="var(--card)" stroke="var(--chart-4)" stroke-width="1.35" /><text x="533.0" y="71.0" text-anchor="middle" font-size="11" font-weight="600" fill="var(--foreground)">Versioned Snapshots</text><text x="533.0" y="85.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">Atomic swap + rollback</text><text x="533.0" y="99.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">_prune() old versions</text><text x="533.0" y="113.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">safe_fs descriptor ops</text></g><g class="node" data-id="merge" data-flows="all local"><rect class="box" x="218" y="156" width="412" height="72" rx="7" fill="var(--card)" stroke="var(--chart-2)" stroke-width="1.35" /><text x="424.0" y="182.0" text-anchor="middle" font-size="11" font-weight="600" fill="var(--foreground)">Merged Catalog View (library_data/)</text><text x="424.0" y="196.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">Upstream library/ + user library-local/ overrides</text><text x="424.0" y="210.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">Feeds profiles/generate.py &amp; presets updates check</text></g><g class="node linked" data-id="acl" data-flows="all local" data-target="11-web.html" data-target-title="Web Access &amp; MCP (web)"><rect class="box" x="218" y="244" width="412" height="54" rx="7" fill="var(--card)" stroke="var(--chart-3)" stroke-width="1.35" /><text x="424.0" y="268.0" text-anchor="middle" font-size="11" font-weight="600" fill="var(--foreground)">POSIX RO ACLs -&gt; Web Unit (web_access.py)</text><text x="424.0" y="282.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">library/ and library-local/ default R|X for filament-kit-web</text><text x="622" y="257" text-anchor="end" font-size="10.5" font-weight="700" fill="var(--chart-1)">&#8599;</text></g><g class="node" data-id="gh" data-flows="all update"><rect class="box" x="686" y="46" width="200" height="76" rx="7" fill="var(--card)" stroke="var(--chart-1)" stroke-width="1.35" /><text x="786.0" y="74.0" text-anchor="middle" font-size="11" font-weight="600" fill="var(--foreground)">GitHub Catalog Repo</text><text x="786.0" y="88.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">thompsonfabco/filament-lib</text><text x="786.0" y="102.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">HTTPS (:443)</text></g><g class="node" data-id="state" data-flows="all update local"><rect class="box" x="686" y="146" width="200" height="138" rx="7" fill="var(--card)" stroke="var(--chart-2)" stroke-width="1.35" /><text x="786.0" y="191.0" text-anchor="middle" font-size="11" font-weight="600" fill="var(--foreground)">/var/lib/filament-kit/</text><text x="786.0" y="205.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">• library/ (upstream)</text><text x="786.0" y="219.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">• library-local/ (user)</text><text x="786.0" y="233.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">• index.json</text><text x="786.0" y="247.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">/etc/filament-kit/github_token</text></g>
+    </svg>
+
+    <div id="detail" class="detail">
+      <strong>Overview:</strong> <span>Downloads and verifies signed filament specification catalogs from GitHub (daily timer or CLI/UI), supports version rollback, and merges local overrides (library-local) without clobbering user edits.</span>
+    </div>
+  </div>
+
+  <script>
+    const INFO = {"triggers": ["Update Triggers (Core Hub)", "Daily systemd timer, CLI commands (run as filament-kit via runuser), or Setup Console Catalog tab.", "00-core-hub.html", "Core Hub (server)"], "user_add": ["User Custom Filaments", "Users can add custom filament specs into library-local or adopt upstream entries.", "", ""], "fetch": ["Signed Catalog Fetch", "Downloads the official filament-library bundle over HTTPS (respecting Enterprise egress allowlist) and verifies signatures.", "", ""], "snap": ["Atomic Swap & Rollback", "Keeps prior catalog versions for instant rollback and cleans old snapshots via safe_fs.", "", ""], "merge": ["Merged Catalog View", "Combines official specs with library-local overrides and notifies presets when upstream specs change.", "", ""], "acl": ["Web Read-Only Sharing", "web_access.grant() sets default R|X ACLs so filament-kit-web can read catalog specs without write access.", "11-web.html", "Web Access & MCP (web)"], "gh": ["Upstream GitHub Catalog", "Source of curated filament thermal, retraction, and vendor specs.", "", ""], "state": ["Catalog Storage Paths", "Owned by filament-kit; readable by presets build service and web unit.", "", ""]};
+    const tabs = document.querySelectorAll("#flow-tabs .tab-btn");
+    const nodes = document.querySelectorAll(".node");
+    const edges = document.querySelectorAll(".edge");
+    const detail = document.getElementById("detail");
+    const root = document.documentElement;
+    const themeBtn = document.getElementById("theme-toggle");
+    const backGallery = document.getElementById("back-gallery");
+
+    if (window.parent !== window && backGallery) {
+      backGallery.style.display = "none";
+    }
+
+    function applyTheme(t) {
+      root.setAttribute("data-theme", t);
+      themeBtn.textContent = t === "light" ? "Dark mode" : "Light mode";
+    }
+    const saved = (() => { try { return localStorage.getItem("sw_diag_theme"); } catch { return null; } })();
+    const initTheme = saved || (window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
+    applyTheme(initTheme);
+    themeBtn.addEventListener("click", () => {
+      const next = root.getAttribute("data-theme") === "light" ? "dark" : "light";
+      applyTheme(next);
+      try { localStorage.setItem("sw_diag_theme", next); } catch {}
+    });
+    window.addEventListener("message", (ev) => {
+      if (ev.data && (ev.data.theme === "light" || ev.data.theme === "dark")) applyTheme(ev.data.theme);
+    });
+
+    function setFlow(flow) {
+      tabs.forEach(b => b.classList.toggle("active", b.dataset.flow === flow));
+      nodes.forEach(n => {
+        const ok = flow === "all" || (n.dataset.flows || "").split(" ").includes(flow);
+        n.classList.toggle("dimmed", !ok);
+      });
+      edges.forEach(e => {
+        const ok = flow === "all" || (e.dataset.flows || "").split(" ").includes(flow);
+        e.classList.toggle("dimmed", !ok);
+        e.classList.toggle("active", flow !== "all" && ok);
+      });
+    }
+
+    function showInfo(id) {
+      const item = INFO[id];
+      if (!item) return;
+      detail.innerHTML = "";
+      const st = document.createElement("strong");
+      st.textContent = item[0] + ": ";
+      const sp = document.createElement("span");
+      sp.textContent = item[1];
+      detail.appendChild(st);
+      detail.appendChild(sp);
+      if (item[2]) {
+        const jmp = document.createElement("span");
+        jmp.className = "jump";
+        jmp.textContent = "(Click to open " + item[3] + " \u2197)";
+        detail.appendChild(jmp);
+      }
+    }
+
+    tabs.forEach(b => b.addEventListener("click", () => setFlow(b.dataset.flow)));
+    nodes.forEach(n => {
+      n.addEventListener("mouseenter", () => showInfo(n.dataset.id));
+      n.addEventListener("click", () => {
+        const target = n.dataset.target;
+        if (target) {
+          if (window.parent !== window) {
+            window.parent.postMessage({ navigate: target }, "*");
+          } else {
+            window.location.href = target;
+          }
+          return;
+        }
+        showInfo(n.dataset.id);
+      });
+    });
+    setFlow("all");
+  </script>
+</body>
+</html>

@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Web Access &amp; MCP (web) — Spoolwarden Architecture</title>
+  <style>
+    :root {
+      --bg: #0f141b;
+      --foreground: #e6edf3;
+      --card: #161d27;
+      --card-border: #2a3444;
+      --muted: #1c2533;
+      --muted-foreground: #94a3b8;
+      --chart-1: #38bdf8;
+      --chart-2: #34d399;
+      --chart-3: #a78bfa;
+      --chart-4: #fbbf24;
+      --chart-5: #fb7185;
+    }
+    html[data-theme="light"] {
+      --bg: #f8fafc;
+      --foreground: #0f172a;
+      --card: #ffffff;
+      --card-border: #cbd5e1;
+      --muted: #f1f5f9;
+      --muted-foreground: #475569;
+      --chart-1: #0284c7;
+      --chart-2: #059669;
+      --chart-3: #7c3aed;
+      --chart-4: #d97706;
+      --chart-5: #e11d48;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 14px 16px;
+      background: var(--bg);
+      color: var(--foreground);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+    .wrap { max-width: 1020px; margin: 0 auto; display: flex; flex-direction: column; gap: 10px; }
+    .hdr {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+      gap: 8px; padding-bottom: 8px; border-bottom: 1px solid var(--card-border);
+    }
+    .hdr-title { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .hdr-title h1 { margin: 0; font-size: 15px; font-weight: 650; letter-spacing: -0.01em; }
+    .hdr-actions { display: flex; align-items: center; gap: 6px; }
+    .badge {
+      font-size: 11px; padding: 2px 7px; border-radius: 5px;
+      background: var(--muted); border: 1px solid var(--card-border);
+      color: var(--muted-foreground); font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    .controls {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+    }
+    .tabs { display: flex; flex-wrap: wrap; gap: 6px; }
+    .tab-btn, .theme-btn {
+      font-size: 12px; font-weight: 500; padding: 4px 10px; border-radius: 6px;
+      border: 1px solid var(--card-border); background: var(--card); color: var(--muted-foreground);
+      cursor: pointer; text-decoration: none; transition: all 140ms ease;
+    }
+    .tab-btn:hover, .theme-btn:hover { color: var(--foreground); border-color: var(--foreground); }
+    .tab-btn.active {
+      background: var(--foreground); color: var(--bg); border-color: var(--foreground);
+    }
+    .hint { font-size: 11.5px; color: var(--muted-foreground); }
+    svg#arch { width: 100%; height: auto; display: block; user-select: none; }
+    .node { cursor: pointer; transition: opacity 150ms ease; }
+    .node:hover rect.box { stroke-width: 2.1; }
+    .node.linked:hover rect.box { stroke: var(--chart-1); }
+    .edge { fill: none; stroke-width: 1.6; transition: opacity 150ms ease, stroke-width 150ms ease; }
+    .edge.active { stroke-dasharray: 5 4; animation: flow 1.1s linear infinite; stroke-width: 2.2; }
+    .dimmed { opacity: 0.2; }
+    @keyframes flow { to { stroke-dashoffset: -18; } }
+    .detail {
+      border: 1px solid var(--card-border); background: var(--card); border-radius: 8px;
+      padding: 10px 12px; font-size: 12.5px; line-height: 1.5;
+    }
+    .detail strong { color: var(--foreground); }
+    .detail span { color: var(--muted-foreground); }
+    .detail .jump { color: var(--chart-1); font-weight: 600; margin-left: 6px; }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px;
+      background: var(--muted); padding: 1px 4px; border-radius: 4px;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="hdr">
+      <div class="hdr-title">
+        <h1>Web Access &amp; MCP (web)</h1>
+        <span class="badge">depends: server</span><span class="badge">filament-kit-web.service</span><span class="badge">127.0.0.1:8101</span><span class="badge">opt_in: true</span>
+      </div>
+      <div class="hdr-actions">
+        <a id="back-gallery" class="theme-btn" href="index.html">&#8592; All diagrams</a>
+        <button type="button" id="theme-toggle" class="theme-btn" title="Toggle light/dark theme">Theme</button>
+      </div>
+    </div>
+
+    <div class="controls">
+      <div id="flow-tabs" class="tabs"><button type="button" data-flow="all" class="tab-btn">Overview</button><button type="button" data-flow="mcp" class="tab-btn">MCP + OAuth</button><button type="button" data-flow="pwa" class="tab-btn">Phone PWA</button><button type="button" data-flow="sandbox" class="tab-btn">Sandbox &amp; ACLs</button></div>
+      <span class="hint">Click blocks to inspect &middot; &#8599; blocks open linked module</span>
+    </div>
+
+    <svg id="arch" viewBox="0 0 920 330" role="img" aria-label="Web Access &amp; MCP (web)">
+      <defs>
+        <marker id="arr-muted" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+          <path d="M 0 1 L 7 4 L 0 7 z" fill="var(--muted-foreground)" />
+        </marker>
+        <marker id="arr-chart-1" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+          <path d="M 0 1 L 7 4 L 0 7 z" fill="var(--chart-1)" />
+        </marker>
+        <marker id="arr-chart-2" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+          <path d="M 0 1 L 7 4 L 0 7 z" fill="var(--chart-2)" />
+        </marker>
+        <marker id="arr-chart-3" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+          <path d="M 0 1 L 7 4 L 0 7 z" fill="var(--chart-3)" />
+        </marker>
+        <marker id="arr-chart-4" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+          <path d="M 0 1 L 7 4 L 0 7 z" fill="var(--chart-4)" />
+        </marker>
+        <marker id="arr-chart-5" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+          <path d="M 0 1 L 7 4 L 0 7 z" fill="var(--chart-5)" />
+        </marker>
+      </defs>
+      <rect x="244" y="12" width="404" height="304" rx="10" fill="var(--card)" stroke="var(--card-border)" stroke-width="1.2" /><text x="256" y="30" font-size="11" font-weight="600" fill="var(--foreground)">filament-kit-web.service</text><text x="636" y="30" text-anchor="end" font-size="9.5" fill="var(--muted-foreground)">127.0.0.1:8101 · user filament-kit-web</text><rect x="668" y="12" width="236" height="304" rx="10" fill="var(--card)" stroke="var(--card-border)" stroke-width="1.2" /><text x="680" y="30" font-size="11" font-weight="600" fill="var(--foreground)">Hub &amp; Tightened ACLs</text><text x="892" y="30" text-anchor="end" font-size="9.5" fill="var(--muted-foreground)">Zero /reader/*</text>
+      <path id="e-0" class="edge" data-flows="all mcp" stroke="var(--chart-1)" marker-end="url(#arr-chart-1)" d="M 128 60 L 144 60" /><path id="e-1" class="edge" data-flows="all pwa" stroke="var(--chart-2)" marker-end="url(#arr-chart-2)" d="M 128 172 L 144 172" /><path id="e-2" class="edge" data-flows="all mcp pwa" stroke="var(--muted-foreground)" marker-end="url(#arr-muted)" d="M 222 118 L 258 118" /><path id="e-3" class="edge" data-flows="all mcp" stroke="var(--chart-1)" marker-end="url(#arr-chart-1)" d="M 368 98 L 388 78" /><path id="e-4" class="edge" data-flows="all pwa" stroke="var(--chart-2)" marker-end="url(#arr-chart-2)" d="M 368 134 L 388 154" /><path id="e-5" class="edge" data-flows="all pwa" stroke="var(--chart-2)" marker-end="url(#arr-chart-2)" d="M 472 188 L 472 204" /><path id="e-6" class="edge" data-flows="all mcp pwa" stroke="var(--chart-1)" marker-end="url(#arr-chart-1)" d="M 556 229 L 568 229" /><path id="e-7" class="edge" data-flows="all mcp pwa" stroke="var(--chart-1)" marker-end="url(#arr-chart-1)" d="M 634 218 L 684 86" /><path id="e-8" class="edge" data-flows="all mcp pwa" stroke="var(--muted-foreground)" marker-end="url(#arr-muted)" d="M 634 238 L 684 164" /><path id="e-9" class="edge" data-flows="all sandbox" stroke="var(--chart-4)" marker-end="url(#arr-chart-4)" d="M 556 248 L 684 248" />
+      <g class="node" data-id="claude" data-flows="all mcp"><rect class="box" x="12" y="32" width="116" height="58" rx="7" fill="var(--card)" stroke="var(--chart-1)" stroke-width="1.35" /><text x="70.0" y="58.0" text-anchor="middle" font-size="11" font-weight="600" fill="var(--foreground)">Claude.ai</text><text x="70.0" y="72.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">MCP + OAuth Bearer</text></g><g class="node" data-id="phone" data-flows="all pwa"><rect class="box" x="12" y="144" width="116" height="58" rx="7" fill="var(--card)" stroke="var(--chart-2)" stroke-width="1.35" /><text x="70.0" y="170.0" text-anchor="middle" font-size="11" font-weight="600" fill="var(--foreground)">Phone Browser</text><text x="70.0" y="184.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">LAN PWA + Push</text></g><g class="node linked" data-id="nginx" data-flows="all mcp pwa" data-target="12-remote.html" data-target-title="Remote Access Proxy (remote)"><rect class="box" x="144" y="44" width="78" height="146" rx="7" fill="var(--muted)" stroke="var(--muted)" stroke-width="1.35" /><text x="183.0" y="107.0" text-anchor="middle" font-size="11" font-weight="600" fill="var(--foreground)">nginx</text><text x="183.0" y="121.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">TLS + strip</text><text x="183.0" y="135.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">/&lt;public&gt;</text><text x="214" y="57" text-anchor="end" font-size="10.5" font-weight="700" fill="var(--chart-1)">&#8599;</text></g><g class="node" data-id="guards" data-flows="all mcp pwa sandbox"><rect class="box" x="258" y="46" width="110" height="156" rx="7" fill="var(--muted)" stroke="var(--muted)" stroke-width="1.35" /><text x="313.0" y="93.0" text-anchor="middle" font-size="11" font-weight="600" fill="var(--foreground)">ASGI Guards</text><text x="313.0" y="107.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">app.py · auth.py</text><text x="313.0" y="121.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">• lan_only</text><text x="313.0" y="135.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">• OAuth + Lockout</text><text x="313.0" y="149.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">• 503 restore gate</text><text x="313.0" y="163.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">• NO /reader/*</text></g><g class="node" data-id="mcp" data-flows="all mcp"><rect class="box" x="388" y="46" width="244" height="62" rx="7" fill="var(--card)" stroke="var(--chart-1)" stroke-width="1.35" /><text x="510.0" y="67.0" text-anchor="middle" font-size="11" font-weight="600" fill="var(--foreground)">MCPServer + OAuth Provider</text><text x="510.0" y="81.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">/mcp · /authorize · /token · /login</text><text x="510.0" y="95.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">Host + claude.ai/com Origin check</text></g><g class="node" data-id="pwa" data-flows="all pwa"><rect class="box" x="388" y="124" width="168" height="64" rx="7" fill="var(--card)" stroke="var(--chart-2)" stroke-width="1.35" /><text x="472.0" y="146.0" text-anchor="middle" font-size="11" font-weight="600" fill="var(--foreground)">Intake &amp; Printers PWA</text><text x="472.0" y="160.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">/intake/* · Origin-checked</text><text x="472.0" y="174.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">intake_app + printers + push</text></g><g class="node" data-id="tools" data-flows="all mcp pwa sandbox"><rect class="box" x="388" y="204" width="168" height="50" rx="7" fill="var(--muted)" stroke="var(--muted)" stroke-width="1.35" /><text x="472.0" y="226.0" text-anchor="middle" font-size="11" font-weight="600" fill="var(--foreground)">mcp_tools + presets</text><text x="472.0" y="240.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">Shared business logic</text></g><g class="node" data-id="slots" data-flows="all mcp pwa"><rect class="box" x="568" y="204" width="66" height="50" rx="7" fill="var(--card)" stroke="var(--chart-1)" stroke-width="1.35" /><text x="601.0" y="226.0" text-anchor="middle" font-size="11" font-weight="600" fill="var(--foreground)">KitApi</text><text x="601.0" y="240.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">slots.py</text></g><g class="node" data-id="outbox" data-flows="all sandbox"><rect class="box" x="258" y="216" width="114" height="84" rx="7" fill="var(--card)" stroke="var(--chart-4)" stroke-width="1.35" /><text x="315.0" y="241.0" text-anchor="middle" font-size="11" font-weight="600" fill="var(--foreground)">Web State (0750)</text><text x="315.0" y="255.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">oauth.xml · kit_token</text><text x="315.0" y="269.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">push/ · failed/</text><text x="315.0" y="283.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">event_outbox 60s</text></g><g class="node linked" data-id="hub" data-flows="all mcp pwa sandbox" data-target="00-core-hub.html" data-target-title="Core Hub (server)"><rect class="box" x="684" y="46" width="204" height="82" rx="7" fill="var(--card)" stroke="var(--chart-1)" stroke-width="1.35" /><text x="786.0" y="70.0" text-anchor="middle" font-size="11" font-weight="600" fill="var(--foreground)">Core Hub (filament-kit)</text><text x="786.0" y="84.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">WEB_ROLE allowlist</text><text x="786.0" y="98.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">/api/events/web</text><text x="786.0" y="112.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">(ESP32 reader lives here)</text><text x="880" y="59" text-anchor="end" font-size="10.5" font-weight="700" fill="var(--chart-1)">&#8599;</text></g><g class="node linked" data-id="sm" data-flows="all mcp pwa" data-target="01-spoolman.html" data-target-title="Spoolman Database (spoolman)"><rect class="box" x="684" y="140" width="204" height="48" rx="7" fill="var(--muted)" stroke="var(--muted)" stroke-width="1.35" /><text x="786.0" y="161.0" text-anchor="middle" font-size="11" font-weight="600" fill="var(--foreground)">Spoolman API (:7912)</text><text x="786.0" y="175.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">Spool, filament &amp; tag CRUD</text><text x="880" y="153" text-anchor="end" font-size="10.5" font-weight="700" fill="var(--chart-1)">&#8599;</text></g><g class="node" data-id="acls" data-flows="all sandbox"><rect class="box" x="684" y="200" width="204" height="100" rx="7" fill="var(--card)" stroke="var(--chart-4)" stroke-width="1.35" /><text x="786.0" y="226.0" text-anchor="middle" font-size="11" font-weight="600" fill="var(--foreground)">Tightened ACLs (web_access.py)</text><text x="786.0" y="240.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">• RO: profiles, library, locks</text><text x="786.0" y="254.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">• /etc: config, key, passphrase</text><text x="786.0" y="268.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">• Revoked: state/web, reader-fw</text><text x="786.0" y="282.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">• reader_tokens is 0600</text></g>
+    </svg>
+
+    <div id="detail" class="detail">
+      <strong>Overview:</strong> <span>Isolated unprivileged web unit serving Claude&#x27;s remote MCP + OAuth 2.0 endpoint and the LAN Phone PWA. ESP32 Reader (/reader/*) has been moved completely out to the Core Hub.</span>
+    </div>
+  </div>
+
+  <script>
+    const INFO = {"claude": ["Claude.ai Remote Connector", "Connects via HTTPS nginx -> /mcp using OAuth 2.0 tokens issued by web/auth.py.", "", ""], "phone": ["Phone Browser (LAN PWA)", "Uses /intake (LAN-only, Origin-checked) for label intake, inventory, presets, and printer slots.", "", ""], "nginx": ["nginx Reverse Proxy (remote)", "Terminates TLS and strips public_url path prefix before forwarding to 127.0.0.1:8101.", "12-remote.html", "Remote Access Proxy (remote)"], "guards": ["ASGI Guards (app.py + auth.py)", "Enforces LAN-only on /authorize, /login, /intake; returns 503 on restore-pending.xml; /reader/* returns 404.", "", ""], "mcp": ["MCPServer + OAuth Provider", "Handles MCP streamable HTTP, OAuth flow, /login passphrase or Enterprise admin approval, and /health.", "", ""], "pwa": ["Intake & Printers PWA", "Serves PWA static assets and JSON endpoints, delegating to mcp_tools and Hub KitApi.", "", ""], "tools": ["Shared Tools (mcp_tools.py)", "Shared logic for MCP tools and Phone PWA; reads Spoolman and RO preset/library trees.", "", ""], "slots": ["KitApi (web/slots.py)", "Calls allowlisted Hub /api/* routes using /var/lib/filament-kit-web/kit_token (WEB_ROLE).", "", ""], "outbox": ["Web-Owned State & Outbox", "Owns /var/lib/filament-kit-web; event_outbox batches /api/events/web retries every 60s.", "", ""], "hub": ["Core Hub API", "Enforces WEB_ROUTES allowlist; POST /api/readers/web/seen removed since ESP32 reader moved to Hub.", "00-core-hub.html", "Core Hub (server)"], "sm": ["Spoolman API", "Queried by mcp_tools and IntakeApp.", "01-spoolman.html", "Spoolman Database (spoolman)"], "acls": ["Tightened POSIX ACLs", "Zero kit folders writable; web unit's read ACLs on state/web and state/reader-fw are revoked.", "", ""]};
+    const tabs = document.querySelectorAll("#flow-tabs .tab-btn");
+    const nodes = document.querySelectorAll(".node");
+    const edges = document.querySelectorAll(".edge");
+    const detail = document.getElementById("detail");
+    const root = document.documentElement;
+    const themeBtn = document.getElementById("theme-toggle");
+    const backGallery = document.getElementById("back-gallery");
+
+    if (window.parent !== window && backGallery) {
+      backGallery.style.display = "none";
+    }
+
+    function applyTheme(t) {
+      root.setAttribute("data-theme", t);
+      themeBtn.textContent = t === "light" ? "Dark mode" : "Light mode";
+    }
+    const saved = (() => { try { return localStorage.getItem("sw_diag_theme"); } catch { return null; } })();
+    const initTheme = saved || (window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
+    applyTheme(initTheme);
+    themeBtn.addEventListener("click", () => {
+      const next = root.getAttribute("data-theme") === "light" ? "dark" : "light";
+      applyTheme(next);
+      try { localStorage.setItem("sw_diag_theme", next); } catch {}
+    });
+    window.addEventListener("message", (ev) => {
+      if (ev.data && (ev.data.theme === "light" || ev.data.theme === "dark")) applyTheme(ev.data.theme);
+    });
+
+    function setFlow(flow) {
+      tabs.forEach(b => b.classList.toggle("active", b.dataset.flow === flow));
+      nodes.forEach(n => {
+        const ok = flow === "all" || (n.dataset.flows || "").split(" ").includes(flow);
+        n.classList.toggle("dimmed", !ok);
+      });
+      edges.forEach(e => {
+        const ok = flow === "all" || (e.dataset.flows || "").split(" ").includes(flow);
+        e.classList.toggle("dimmed", !ok);
+        e.classList.toggle("active", flow !== "all" && ok);
+      });
+    }
+
+    function showInfo(id) {
+      const item = INFO[id];
+      if (!item) return;
+      detail.innerHTML = "";
+      const st = document.createElement("strong");
+      st.textContent = item[0] + ": ";
+      const sp = document.createElement("span");
+      sp.textContent = item[1];
+      detail.appendChild(st);
+      detail.appendChild(sp);
+      if (item[2]) {
+        const jmp = document.createElement("span");
+        jmp.className = "jump";
+        jmp.textContent = "(Click to open " + item[3] + " \u2197)";
+        detail.appendChild(jmp);
+      }
+    }
+
+    tabs.forEach(b => b.addEventListener("click", () => setFlow(b.dataset.flow)));
+    nodes.forEach(n => {
+      n.addEventListener("mouseenter", () => showInfo(n.dataset.id));
+      n.addEventListener("click", () => {
+        const target = n.dataset.target;
+        if (target) {
+          if (window.parent !== window) {
+            window.parent.postMessage({ navigate: target }, "*");
+          } else {
+            window.location.href = target;
+          }
+          return;
+        }
+        showInfo(n.dataset.id);
+      });
+    });
+    setFlow("all");
+  </script>
+</body>
+</html>

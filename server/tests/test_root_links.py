@@ -48,7 +48,7 @@ def _plant(kit):
     (st / "web" / "push").mkdir(parents=True)
     (st / "web" / "push" / "subs.json").write_text("{}", encoding="utf-8")
     os.symlink(v / "a", st / "web" / "push" / "innocent")          # a link inside a folder that moves
-    os.symlink(v / "b", st / "web" / "reader_tokens")               # the tokens file chmod-ed 644
+    os.symlink(v / "b", st / "web" / "reader_tokens")               # the tokens file chmod-ed 600
     os.symlink(v / "c", st / "inventory.lock")                      # dangling: root would create it
 
 

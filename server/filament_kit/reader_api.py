@@ -1,8 +1,8 @@
 """The Printer Station reader API (firmware: reader/README.md, whose contract this file follows exactly).
 
-Routes of the web process, under `<public path>/reader` (nginx strips the public path), LAN only (`auth.lan_only`
-and a check here), every one with the reader token in `X-Auth-Token` (and, when it tells, its firmware build
-in `X-Reader-Build`: handed to the Hub with when it last called, reader_tokens.SeenBuffer):
+Routes of the Hub's home listener (`filament-kit.service`, mounted by `api/routes_intake.py`), under `/reader`, LAN
+only (checked here), every one with the reader token in `X-Auth-Token` (and, when it tells, its firmware build in
+`X-Reader-Build`: recorded in-process via `reader_tokens.SeenBuffer` and `reader_tokens.flush`):
 
     GET  /reader/healthz                  200 "ok" (the reader keeps a fresh firmware update only if this answers,
                                           so an image built with a revoked token rolls itself back)
@@ -61,20 +61,35 @@ from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, PlainTextResponse
 from starlette.routing import Route
 
-from .. import config, demo, inventory, reader_config, reader_tokens, tags
-from ..spoolman import SpoolmanError
-from .. import lan
-from . import pages, slots
-from ..reader_tokens import (MAX_FILE, MAX_TOKENS, SHA256, TOKEN_ID, SeenBuffer, TokenFileError,  # noqa: F401
-                             TokenStore, _clean_name, _hash, flush, parse_build, parse_tokens, render_tokens, token_file)
-from .errors import Problem
+from . import config, demo, inventory, lan, reader_config, reader_tokens, tags
+from .reader_tokens import (  # noqa: F401
+    MAX_FILE,
+    MAX_TOKENS,
+    SHA256,
+    TOKEN_ID,
+    SeenBuffer,
+    TokenFileError,
+    TokenStore,
+    _clean_name,
+    _hash,
+    flush,
+    parse_build,
+    parse_tokens,
+    render_tokens,
+    token_file,
+)
+from .spoolman import SpoolmanError
+from .web import pages, slots
+from .web.errors import Problem
 
-log = logging.getLogger(__name__)
+log = logging.getLogger(__name__)  # module logger
 
 SCAN_WAIT = 4.0              # seconds from the start of a scan to its reply at the latest (firmware timeout: 6 s)
 MIN_WAIT = 0.5               # the load gets at least this long, even when the lookups used up SCAN_WAIT
 QUEUE_TTL = 900              # seconds a tap on an empty slot waits for the filament
-SETTLE, VERIFY_AFTER, MAX_TRIES = 3, 4, 3
+SETTLE = 3                   # seconds after filament is seen before sending the load
+VERIFY_AFTER = 4             # seconds after sending before checking that the preset stuck
+MAX_TRIES = 3                # maximum send attempts per queued tap
 WIPES = 3                    # times a wiped slot is set again after it was applied
 POLL = 2.0                   # seconds between queue checks
 WAIT_POLL = 10.0             # seconds between sends of a job whose last send was refused (busy, unreachable ...)
@@ -82,9 +97,9 @@ WAIT_POLL = 10.0             # seconds between sends of a job whose last send wa
 FINAL_REFUSALS = ("no_preset", "not_found", "write_refused", "needs_developer_mode", "unpaired")
 MAX_SLOTS = 128              # the firmware keeps at most 128 slots ...
 MAX_SLOTS_JSON = 16 * 1024   # ... and holds the whole reply in its small RAM: keep the JSON under 16 KB
-FW_FILES = {"manifest.json": "application/json", "firmware.bin": "application/octet-stream"}
-OFFLINE_STATES = {"offline", "not_configured", "wrong_code", "cert_changed", "connecting"}
-STATUSES = ("set", "queued", "unknown_tag", "unknown_spool", "archived_spool", "no_preset", "offline", "error")
+FW_FILES = {"manifest.json": "application/json", "firmware.bin": "application/octet-stream"}  # OTA firmware files
+OFFLINE_STATES = {"offline", "not_configured", "wrong_code", "cert_changed", "connecting"}  # offline printer states
+STATUSES = ("set", "queued", "unknown_tag", "unknown_spool", "archived_spool", "no_preset", "offline", "error")  # scan reply statuses
 
 
 def fw_dir() -> Path:
@@ -93,7 +108,7 @@ def fw_dir() -> Path:
 
 @functools.lru_cache(maxsize=1)
 def _catalogue() -> dict[str, str]:
-    path = Path(__file__).resolve().parent.parent / "shared_static" / "strings.js"
+    path = Path(__file__).resolve().parent / "shared_static" / "strings.js"
     return pages.catalogue({"strings.js": path.read_bytes()})
 
 
@@ -105,12 +120,12 @@ def _say(key: str, **values: str) -> str:
 
 @dataclass
 class Job:
-    spool_id: int
-    at: float
-    seen: float | None = None
-    sent: float = 0.0
-    tries: int = 0
-    preset: dict | None = None
+    spool_id: int                     # Spoolman spool id to load
+    at: float                         # timestamp when the tap was queued
+    seen: float | None = None         # timestamp when filament presence was first observed
+    sent: float = 0.0                 # timestamp of the most recent load send
+    tries: int = 0                    # number of load sends attempted so far
+    preset: dict | None = None        # resolved filament preset dict from dry_run or load
     waiting: str | None = None        # why the last send was refused (logged when it changes)
     tried: float = 0.0                # when a send was last attempted (refused or not)
     applied: bool = False             # the printer shows the preset; the job keeps watching for a later wipe
@@ -429,7 +444,7 @@ class Reader:
         fails the call."""
         try:
             self.seen.note(tid, parse_build(build_header))
-            if self._handing.acquire(blocking=False):      # one hand-over at a time, off the reader's request
+            if self._handing.acquire(blocking=False):      # one flush at a time, off the reader's request
                 threading.Thread(target=self._hand_over, name="reader-seen", daemon=True).start()
         except Exception:  # noqa: BLE001 - a reader is served whether or not we could note it
             log.exception("reader: cannot note a reader's call")
@@ -439,9 +454,9 @@ class Reader:
             self._handing.release()
             return
         try:
-            flush(self.seen, self.tools.kit_bridge())
+            flush(self.seen)
         except Exception:  # noqa: BLE001
-            log.exception("reader: cannot hand a reader's call to the Hub")
+            log.exception("reader: cannot record a reader's call")
         finally:
             self._handing.release()
 
@@ -477,7 +492,7 @@ class Reader:
         return JSONResponse(await run_in_threadpool(build))
 
     async def config_ack(self, request: Request):
-        from .. import http_body
+        from . import http_body
         try:
             body = await http_body.read_json_object(request, http_body.SMALL_JSON_CAP, allow_empty=True)
         except http_body.BodyTooLarge:
@@ -502,7 +517,7 @@ class Reader:
 
     async def printers(self, request: Request):
         def build() -> list[dict]:
-            from ..bridge import hardware
+            from .bridge import hardware
             try:
                 hw = hardware.load()
             except Exception:  # noqa: BLE001 - the list must still answer
@@ -541,7 +556,7 @@ class Reader:
     async def scan(self, request: Request):
         if demo.is_on():                  # a tap of a real tag loads nothing in the demo
             return reply(409, "error", demo.NOT_IN_DEMO)
-        from .. import http_body
+        from . import http_body
         try:
             body = await http_body.read_json_object(request, http_body.SMALL_JSON_CAP, allow_empty=True)
         except http_body.BodyTooLarge:
@@ -641,7 +656,7 @@ class Reader:
     async def unload(self, request: Request):
         if demo.is_on():                  # an unload changes real printer/Spoolman state, never in demo
             return reply(409, "error", demo.NOT_IN_DEMO)
-        from .. import http_body
+        from . import http_body
         try:
             body = await http_body.read_json_object(request, http_body.SMALL_JSON_CAP, allow_empty=True)
         except http_body.BodyTooLarge:
@@ -703,4 +718,4 @@ def _safe(v) -> str:
     return s if re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", s) else "<invalid>"
 
 
-__all__ = ["LoadQueue", "Reader", "cap_slots", "TokenFileError", "TokenStore", "parse_tokens", "render_tokens"]
+__all__ = ["LoadQueue", "Reader", "cap_slots", "TokenFileError", "TokenStore", "parse_tokens", "render_tokens"]  # public exports

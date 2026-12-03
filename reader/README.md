@@ -52,7 +52,7 @@ pinned root (ISRG Root X1 unless `READER_ROOT_CA` is set). When the host of the 
 (`https://<hub>.local:<port>/reader`, what the setup page writes), the reader looks it up by mDNS for up to 2 s and,
 if that finds nothing, connects to the settings' `hub_ip` (the Hub's home address at setup time); the certificate is
 checked against the root CA and the `.local` name, never the address. A base with another host connects by name.
-This contract is fixed; the server side is `server/filament_kit/web/reader.py`.
+This contract is fixed; the server side is `server/filament_kit/reader_api.py`.
 
 `GET <READER_BASE>/printers` → `200`, a JSON list:
 

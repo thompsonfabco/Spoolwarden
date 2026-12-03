@@ -10,9 +10,9 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 from starlette.testclient import TestClient
 
-from filament_kit import api, http_body, pairing, reader_tokens, setup_page
+from filament_kit import api, http_body, pairing, reader_api, reader_tokens, setup_page
 from filament_kit.setup_console import voice_tab
-from filament_kit.web import intake, reader as web_reader
+from filament_kit.web import intake
 
 
 @pytest.fixture
@@ -148,9 +148,9 @@ def test_setup_page_and_voice_and_reader_and_intake_app_caps(env, monkeypatch):
 
     # Reader /reader/scan (SMALL_JSON_CAP = 4 KiB)
     _, tok = reader_tokens.TokenStore().issue("R1")
-    monkeypatch.setattr(web_reader.Reader, "_lan", lambda self, req: True)
+    monkeypatch.setattr(reader_api.Reader, "_lan", lambda self, req: True)
     fake_tools = type("FakeTools", (), {"kit_bridge": lambda self: None, "cfg": lambda self: {}})()
-    ra_app = Starlette(routes=web_reader.Reader(fake_tools, FakeSpoolman()).routes())
+    ra_app = Starlette(routes=reader_api.Reader(fake_tools, FakeSpoolman()).routes())
     st_ra, js_ra = _asgi_call(ra_app, "POST", "/reader/scan", cap=http_body.SMALL_JSON_CAP, chunk_size=1024, headers={"x-auth-token": tok, "content-type": "application/json"})
     assert st_ra == 413 and js_ra["status"] == "error"
 

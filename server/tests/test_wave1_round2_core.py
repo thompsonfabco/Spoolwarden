@@ -8,11 +8,10 @@ from pathlib import Path
 import pytest
 from starlette.testclient import TestClient
 
-from filament_kit import alerts_api, backup, config, event_sink, events, hub_view, inventory, modules, pairing, station_client, undo
+from filament_kit import alerts_api, backup, config, event_sink, events, hub_view, inventory, modules, pairing, reader_api, station_client, undo
 from filament_kit.api import create_app
 from filament_kit.bridge import auto_slot
 from filament_kit.spoolman import Spoolman
-from filament_kit.web import reader as web_reader
 
 
 @pytest.fixture
@@ -149,11 +148,11 @@ def test_reader_auto_cancels_queued_tap_for_same_printer_only(env, monkeypatch):
             return self._kit
 
     kit = FakeKit()
-    q = web_reader.LoadQueue(lambda: kit, start_thread=False)
+    q = reader_api.LoadQueue(lambda: kit, start_thread=False)
     q.add("SER1", "A1", 99)
     q.add("SER2", "A1", 88)
 
-    rdr = web_reader.Reader(FakeTools(kit), FakeSM(), lan_cidrs=["127.0.0.1/32"], queue=q)
+    rdr = reader_api.Reader(FakeTools(kit), FakeSM(), lan_cidrs=["127.0.0.1/32"], queue=q)
 
     # Dry run must not cancel queued taps
     res_dry = rdr._scan("04:11:22:33:44:55:66", "SER1", "auto", dry=True)
@@ -163,7 +162,7 @@ def test_reader_auto_cancels_queued_tap_for_same_printer_only(env, monkeypatch):
     # Real auto scan cancels SER1's queued tap but leaves SER2's untouched
     res_live = rdr._scan("04:11:22:33:44:55:66", "SER1", "auto", dry=False)
     assert res_live.status_code == 200
-    assert json.loads(res_live.body)["message"] == web_reader._say("reader_auto_queued")
+    assert json.loads(res_live.body)["message"] == reader_api._say("reader_auto_queued")
     assert ("SER1", "A1") not in q.jobs()
     assert ("SER2", "A1") in q.jobs()
     assert ("/api/printers/SER1/slots/auto/load", {"spool_id": 11, "dry_run": False}) in kit.posts
@@ -186,7 +185,7 @@ def test_load_queue_drop_printer_waits_for_inflight_send():
             return {"preset": {"name": "PLA"}}
 
     t = 100.0
-    q = web_reader.LoadQueue(BlockingKit, clock=lambda: t, start_thread=False)
+    q = reader_api.LoadQueue(BlockingKit, clock=lambda: t, start_thread=False)
     q.add("SER1", "A1", 12)
     q.tick()                                        # seen=100.0
     t = 105.0                                       # past SETTLE

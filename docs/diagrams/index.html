@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Spoolwarden Architecture Diagrams (Core Hub + All 14 Modules)</title>
+  <style>
+    :root {
+      --bg: #0b0f15;
+      --fg: #e6edf3;
+      --card: #131922;
+      --border: #263142;
+      --muted: #1b2432;
+      --muted-fg: #94a3b8;
+      --accent: #38bdf8;
+    }
+    html[data-theme="light"] {
+      --bg: #f1f5f9;
+      --fg: #0f172a;
+      --card: #ffffff;
+      --border: #cbd5e1;
+      --muted: #e2e8f0;
+      --muted-fg: #475569;
+      --accent: #0284c7;
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; background: var(--bg); color: var(--fg);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif; }
+    .layout { display: grid; grid-template-columns: 280px 1fr; height: 100vh; }
+    .sidebar {
+      border-right: 1px solid var(--border); background: var(--card);
+      display: flex; flex-direction: column; overflow: hidden;
+    }
+    .sb-head { padding: 14px 14px 10px; border-bottom: 1px solid var(--border); }
+    .sb-head h1 { margin: 0 0 4px; font-size: 14.5px; font-weight: 700; }
+    .sb-head p { margin: 0 0 10px; font-size: 11.5px; color: var(--muted-fg); }
+    .search {
+      width: 100%; padding: 6px 9px; border-radius: 6px; border: 1px solid var(--border);
+      background: var(--bg); color: var(--fg); font-size: 12px; outline: none;
+    }
+    .search:focus { border-color: var(--accent); }
+    .nav { flex: 1; overflow-y: auto; padding: 10px 10px 18px; }
+    .nav-group { margin-bottom: 12px; }
+    .nav-group-title {
+      font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em;
+      color: var(--muted-fg); padding: 4px 8px;
+    }
+    .nav-item {
+      width: 100%; text-align: left; display: flex; align-items: center; justify-content: space-between;
+      gap: 6px; padding: 6px 8px; border-radius: 6px; border: 1px solid transparent;
+      background: transparent; color: var(--fg); cursor: pointer; font-size: 12.2px;
+    }
+    .nav-item:hover { background: var(--muted); }
+    .nav-item.active { background: var(--muted); border-color: var(--accent); }
+    .nav-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .nav-key {
+      font-size: 10px; padding: 1px 5px; border-radius: 4px; background: var(--bg);
+      color: var(--muted-fg); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; flex-shrink: 0;
+    }
+    .main { display: flex; flex-direction: column; min-width: 0; }
+    .topbar {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 10px 16px; border-bottom: 1px solid var(--border); background: var(--card);
+    }
+    .topbar-title { font-size: 13.5px; font-weight: 600; }
+    .topbar-actions { display: flex; align-items: center; gap: 8px; }
+    .btn {
+      font-size: 12px; padding: 5px 10px; border-radius: 6px; border: 1px solid var(--border);
+      background: var(--bg); color: var(--fg); text-decoration: none; cursor: pointer;
+    }
+    .btn:hover { border-color: var(--accent); }
+    iframe#viewer { flex: 1; width: 100%; border: 0; background: var(--bg); }
+    @media (max-width: 780px) {
+      .layout { grid-template-columns: 1fr; grid-template-rows: 220px 1fr; }
+      .sidebar { border-right: 0; border-bottom: 1px solid var(--border); }
+    }
+  </style>
+</head>
+<body>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="sb-head">
+        <h1>Spoolwarden Architecture</h1>
+        <p>Core Hub + all 14 modules (15 diagrams)</p>
+        <input id="search" class="search" type="search" placeholder="Filter module or unit..." />
+      </div>
+      <nav class="nav" id="nav">
+        <div class="nav-group"><div class="nav-group-title">Core Platform</div><button type="button" class="nav-item" data-file="00-core-hub.html" data-key="server" data-title="Core Hub (server)" data-search="core hub (server) server filament-kit.service filament-kit-setup.socket :8443 tls"><span class="nav-name">Core Hub (server)</span><span class="nav-key">server</span></button><button type="button" class="nav-item" data-file="01-spoolman.html" data-key="spoolman" data-title="Spoolman Database (spoolman)" data-search="spoolman database (spoolman) spoolman spoolman.service 127.0.0.1:7912 apt: unzip"><span class="nav-name">Spoolman Database (spoolman)</span><span class="nav-key">spoolman</span></button></div><div class="nav-group"><div class="nav-group-title">Label Readers &amp; Orders</div><button type="button" class="nav-item" data-file="02-ai-intake.html" data-key="ai_intake" data-title="Label Reader: Cloud / Claude (ai_intake)" data-search="label reader: cloud / claude (ai_intake) ai_intake depends: server optional_ai: true opt_in: true tab: intake"><span class="nav-name">Label Reader: Cloud / Claude (ai_intake)</span><span class="nav-key">ai_intake</span></button><button type="button" class="nav-item" data-file="03-local-intake.html" data-key="local_intake" data-title="Label Reader: On this Hub (local_intake)" data-search="label reader: on this hub (local_intake) local_intake depends: server optional_ai: true opt_in: true tab: corrections"><span class="nav-name">Label Reader: On this Hub (local_intake)</span><span class="nav-key">local_intake</span></button><button type="button" class="nav-item" data-file="04-orders.html" data-key="orders" data-title="Order History (orders)" data-search="order history (orders) orders depends: ai_intake opt_in: true"><span class="nav-name">Order History (orders)</span><span class="nav-key">orders</span></button></div><div class="nav-group"><div class="nav-group-title">Printers &amp; Hardware</div><button type="button" class="nav-item" data-file="05-printers.html" data-key="printers" data-title="Bambu Lab Printers (printers)" data-search="bambu lab printers (printers) printers depends: server apt: ffmpeg mqtt tls :8883 tab: printers"><span class="nav-name">Bambu Lab Printers (printers)</span><span class="nav-key">printers</span></button><button type="button" class="nav-item" data-file="06-klipper.html" data-key="klipper" data-title="Klipper Printers (klipper)" data-search="klipper printers (klipper) klipper depends: server opt_in: true moonraker http tab: klipper"><span class="nav-name">Klipper Printers (klipper)</span><span class="nav-key">klipper</span></button><button type="button" class="nav-item" data-file="10-station.html" data-key="station" data-title="Weigh Station (station)" data-search="weigh station (station) station filament-kit-station.service :5003 http station-pair.path"><span class="nav-name">Weigh Station (station)</span><span class="nav-key">station</span></button></div><div class="nav-group"><div class="nav-group-title">Slicer &amp; Catalog</div><button type="button" class="nav-item" data-file="07-presets.html" data-key="presets" data-title="Slicer Presets (presets)" data-search="slicer presets (presets) presets depends: server filament-kit-build.path tab: presets"><span class="nav-name">Slicer Presets (presets)</span><span class="nav-key">presets</span></button><button type="button" class="nav-item" data-file="08-library.html" data-key="library" data-title="Filament Catalog (library)" data-search="filament catalog (library) library filament-kit-library.timer opt_in: true tab: library"><span class="nav-name">Filament Catalog (library)</span><span class="nav-key">library</span></button></div><div class="nav-group"><div class="nav-group-title">Operations &amp; Recovery</div><button type="button" class="nav-item" data-file="09-backup.html" data-key="backup" data-title="Nightly Backup &amp; Restore (backup)" data-search="nightly backup &amp; restore (backup) backup filament-kit-backup.timer root-only vault tab: backup"><span class="nav-name">Nightly Backup &amp; Restore (backup)</span><span class="nav-key">backup</span></button><button type="button" class="nav-item" data-file="13-updates.html" data-key="updates" data-title="Automatic Updates (updates)" data-search="automatic updates (updates) updates filament-kit-update.timer opt_in: true tab: updates"><span class="nav-name">Automatic Updates (updates)</span><span class="nav-key">updates</span></button></div><div class="nav-group"><div class="nav-group-title">Web &amp; Remote Access</div><button type="button" class="nav-item" data-file="11-web.html" data-key="web" data-title="Web Access &amp; MCP (web)" data-search="web access &amp; mcp (web) web depends: server filament-kit-web.service 127.0.0.1:8101 opt_in: true"><span class="nav-name">Web Access &amp; MCP (web)</span><span class="nav-key">web</span></button><button type="button" class="nav-item" data-file="12-remote.html" data-key="remote" data-title="Remote Access Proxy (remote)" data-search="remote access proxy (remote) remote depends: web nginx.service certbot.timer apt: nginx, certbot"><span class="nav-name">Remote Access Proxy (remote)</span><span class="nav-key">remote</span></button></div><div class="nav-group"><div class="nav-group-title">Enterprise Security</div><button type="button" class="nav-item" data-file="14-enterprise.html" data-key="enterprise" data-title="Enterprise Module (enterprise)" data-search="enterprise module (enterprise) enterprise depends: server postgresql 16 3 timers opt_in: true"><span class="nav-name">Enterprise Module (enterprise)</span><span class="nav-key">enterprise</span></button></div>
+      </nav>
+    </aside>
+    <main class="main">
+      <div class="topbar">
+        <span id="cur-title" class="topbar-title">Core Hub (server)</span>
+        <div class="topbar-actions">
+          <a id="open-standalone" class="btn" href="00-core-hub.html" target="_blank" rel="noopener">Open standalone</a>
+          <button type="button" id="theme-btn" class="btn">Theme</button>
+        </div>
+      </div>
+      <iframe id="viewer" src="00-core-hub.html" title="Architecture diagram"></iframe>
+    </main>
+  </div>
+  <script>
+    const items = Array.from(document.querySelectorAll(".nav-item"));
+    const viewer = document.getElementById("viewer");
+    const curTitle = document.getElementById("cur-title");
+    const openStandalone = document.getElementById("open-standalone");
+    const search = document.getElementById("search");
+    const themeBtn = document.getElementById("theme-btn");
+    const root = document.documentElement;
+
+    function getTheme() {
+      return root.getAttribute("data-theme") || "dark";
+    }
+    function applyTheme(t) {
+      root.setAttribute("data-theme", t);
+      themeBtn.textContent = t === "light" ? "Dark mode" : "Light mode";
+      try { localStorage.setItem("sw_diag_theme", t); } catch {}
+      if (viewer.contentWindow) viewer.contentWindow.postMessage({ theme: t }, "*");
+    }
+    const saved = (() => { try { return localStorage.getItem("sw_diag_theme"); } catch { return null; } })();
+    applyTheme(saved || (window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark"));
+    themeBtn.addEventListener("click", () => applyTheme(getTheme() === "light" ? "dark" : "light"));
+    viewer.addEventListener("load", () => {
+      if (viewer.contentWindow) viewer.contentWindow.postMessage({ theme: getTheme() }, "*");
+    });
+
+    function selectItem(btn) {
+      items.forEach(b => b.classList.toggle("active", b === btn));
+      const f = btn.dataset.file;
+      viewer.src = f;
+      openStandalone.href = f;
+      curTitle.textContent = btn.dataset.title;
+      try { history.replaceState(null, "", "#" + f); } catch {}
+    }
+    items.forEach(b => b.addEventListener("click", () => selectItem(b)));
+    window.addEventListener("message", (ev) => {
+      if (ev.data && typeof ev.data.navigate === "string") {
+        const match = items.find(b => b.dataset.file === ev.data.navigate);
+        if (match) selectItem(match);
+      }
+    });
+    search.addEventListener("input", () => {
+      const q = search.value.trim().toLowerCase();
+      items.forEach(b => {
+        b.style.display = !q || b.dataset.search.includes(q) ? "" : "none";
+      });
+    });
+    const initialHash = (window.location.hash || "").replace(/^#/, "");
+    const initial = items.find(b => b.dataset.file === initialHash) || items[0];
+    if (initial) selectItem(initial);
+  </script>
+</body>
+</html>

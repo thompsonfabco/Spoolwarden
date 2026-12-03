@@ -327,7 +327,6 @@ WEB_ROUTES = (
     ("GET", "/api/library/local"),
     ("POST", "/api/library/local/form"),
     ("DELETE", "/api/library/local/{id}"),
-    ("POST", "/api/readers/web/seen"),
     ("POST", "/api/profiles/web/line_add"),
     ("POST", "/api/profiles/web/line_new"),
     ("POST", "/api/profiles/web/generate"),
@@ -367,7 +366,7 @@ _ENTERPRISE_WEB_MATCH = _compile_route_index(ENTERPRISE_WEB_ROUTES)
 HOME_WEB_ROUTES = (("PATCH", "/api/voice"), ("POST", "/api/voice/test"), ("PATCH", "/api/alerts"))
 _HOME_WEB_ROUTE_SET = frozenset(HOME_WEB_ROUTES)
 WEB_ONLY_PREFIX = "/api/profiles/web/"
-WEB_ONLY_PATHS = ("/api/events/web", "/api/readers/web/seen", "/api/auth/approver")
+WEB_ONLY_PATHS = ("/api/events/web", "/api/auth/approver")  # kit routes callable only by the web unit
 _WEB_ONLY_PATH_SET = frozenset(WEB_ONLY_PATHS)
 
 VIEWER_ROUTES = (

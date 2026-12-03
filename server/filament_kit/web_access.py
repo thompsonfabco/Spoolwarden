@@ -12,8 +12,8 @@ its reach. It gets exactly what it uses, as POSIX ACLs (acl.py) on named files a
   settings        /etc/filament-kit: pass (x); config.xml, config.json (kept in both forms for one release),
                   web_passphrase and anthropic_key: read (r); every root writer of these keeps the
                   grant (config.save, cli.write_passphrase, cli.write_key)
-  kit state       /var/lib/filament-kit: pass (x); web/ (reader_tokens, 644): read; profiles/, library/,
-                  library-local/, reader-fw/: read, also what is made there later (default ACLs);
+  kit state       /var/lib/filament-kit: pass (x); profiles/, library/,
+                  library-local/: read, also what is made there later (default ACLs);
                   storage.xml (the storage locations, 644, written by the Hub or by root's `spoolwarden locations`): read through
                   the pass on the folder alone, no ACL (a new file replaces it at every save)
   the locks both units take (inventory.lock, profiles/*.lock): read; a lock is taken on a
@@ -49,7 +49,7 @@ MARKER = ".migrated"                       # in the web folder: the one-time cop
 LOCK_FILES = ("inventory.lock", "profiles/lines.lock", "profiles/live.lock", "profiles/state.lock",
               "profiles/build.lock")
 RW_TREES = ()                              # no folder of the kit is writable by the web user
-RO_TREES = ("profiles", "library", "library-local", "reader-fw")
+RO_TREES = ("profiles", "library", "library-local")  # kit state folders readable by the web unit
 ETC_FILES = ("config.xml", "config.json", "web_passphrase", "anthropic_key", "local_intake_token")
 WEB_ROLE = pairing.WEB_ROLE                # devices.json "role" of the web unit's pairing (the web-only routes)
 
@@ -202,7 +202,7 @@ def migrate(web_uid: int, web_gid: int, chown=None) -> list[str]:
                 tok = nofollow.open_node(KEEP_IN_STATE[0], ofd, old / KEEP_IN_STATE[0], dirs=False)
                 if tok is not None:
                     try:
-                        os.fchmod(tok, 0o644)      # hashes only; the folder is the kit's (750 + the web user's read)
+                        os.fchmod(tok, 0o600)      # hashes only; Hub-only now (web unit no longer serves /reader)
                     finally:
                         os.close(tok)
             finally:
@@ -340,7 +340,6 @@ def grant(web_uid: int, kit_uid: int) -> list[str]:
     for name in ("enterprise/database.xml", "enterprise/restore-pending.xml"):
         one(p.etc, name, R)
     one(state_parent, p.state.name, X)
-    one(p.state, "web", R | X)
     for name in LOCK_FILES:
         one(p.state, name, R)
     for name in RW_TREES:
@@ -348,6 +347,7 @@ def grant(web_uid: int, kit_uid: int) -> list[str]:
     for name in RO_TREES:
         one(p.state, name, R | X, {web_uid: R | X}, tree=True)
     _revoke_old_slot_token(web_uid)
+    _revoke_reader_paths(web_uid)
     return done
 
 
@@ -386,3 +386,14 @@ def _revoke_old_slot_token(web_uid: int) -> None:
             log.info("took the web unit's read off the old slot service token %s", token)
     except OSError as e:
         log.warning("cannot take the web unit's read off %s: %s", token, e)
+
+
+def _revoke_reader_paths(web_uid: int) -> None:
+    """Revoke the web unit's old ACLs on state/web and state/reader-fw (reader API now runs in the Hub)."""
+    p = config.paths()
+    for path in (p.state / "web", p.state / "reader-fw"):
+        try:
+            if acl.revoke(path, {web_uid}):
+                log.info("took the web unit's access off %s", path)
+        except OSError as e:
+            log.warning("cannot take the web unit's access off %s: %s", path, e)

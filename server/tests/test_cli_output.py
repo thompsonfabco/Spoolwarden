@@ -827,13 +827,12 @@ def test_backup_list_never_cuts_a_file_name_at_80_columns(capsys, monkeypatch):
 
 @pytest.mark.parametrize("columns", ["80", "40"])
 def test_reader_tokens_never_cuts_an_id_or_a_name(capsys, monkeypatch, columns):
-    from filament_kit import output
-    from filament_kit.web import reader
+    from filament_kit import output, reader_tokens
     monkeypatch.setattr(output, "_is_tty", lambda stream: True)
     monkeypatch.setenv("COLUMNS", columns)
     monkeypatch.setenv("TERM", "xterm")
     name = "printer-station-in-the-far-corner-of-the-workshop-beside-the-big-door"
-    monkeypatch.setattr(reader.TokenStore, "list",
+    monkeypatch.setattr(reader_tokens.TokenStore, "list",
                         lambda self: [{"id": "abc123def456", "name": name, "created": "2026-11-14"}])
     rc, out, err = run(capsys, "reader", "tokens")
     assert rc == 0 and name in out and "abc123def456" in out and "…" not in out, out

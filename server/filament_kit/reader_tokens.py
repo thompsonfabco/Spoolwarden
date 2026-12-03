@@ -1,10 +1,10 @@
 """The Printer Station reader tokens (`FK_STATE/web/reader_tokens`, XML, sha256 of each token only): made, listed and
-revoked by `spoolwarden reader token | tokens | revoke` and the server's /setup page, checked by the web unit's
-reader API (web/reader.py, which re-exports these). No `mcp` import here: the kit server uses it too.
+revoked by `spoolwarden reader token | tokens | revoke` and the server's /setup page, checked by the Hub's
+reader API (reader_api.py, which re-exports these). No `mcp` import here: the kit server uses it too.
 
-What a reader tells us: the build number in its `X-Reader-Build` header and when it last called. The web
-unit (the only one a reader talks to) hands both to the Hub (`SeenBuffer`, `flush`; the Hub's `record_seen` and
-`SeenStore`, see below). `offered_build` is the firmware the kit serves to readers (reader-fw/manifest.json)."""
+What a reader tells us: the build number in its `X-Reader-Build` header and when it last called. `reader_api.py`
+buffers both in memory (`SeenBuffer`) and records them in-process (`flush` -> `record_seen` -> `SeenStore`, see
+below). `offered_build` is the firmware the kit serves to readers (reader-fw/manifest.json)."""
 from __future__ import annotations
 
 import datetime
@@ -211,14 +211,12 @@ class TokenStore:
 
 # ---------- what each reader tells us: its build and when it last called ----------
 #
-# A reader calls the web unit, which cannot write the Hub's state. So the web unit keeps the newest value per reader in
-# memory (`SeenBuffer`) and hands it to the Hub on a web-only kit route, POST /api/readers/web/seen
-# {readers: [{id, build?, seen_at}]} (`post_seen`, `flush`); the Hub's handler is `record_seen`, which keeps the newest in
-# `SeenStore`, the Hub's own file (`reader-seen`, XML, in the state folder).
+# `reader_api.py` runs in the Hub process, keeps the newest value per reader in memory (`SeenBuffer`), and records
+# batches in-process via `flush` -> `record_seen` into `SeenStore`, the Hub's own file (`reader-seen`, XML, in the
+# state folder).
 
 SEEN_FILE = "reader-seen"
-SEEN_ROUTE = "/api/readers/web/seen"
-SEEN_EVERY = 60.0            # seconds: a reader is handed over at most this often (at once when its build changes)
+SEEN_EVERY = 60.0            # seconds: a reader is recorded at most this often (at once when its build changes)
 BUILD = re.compile(r"[0-9]{1,12}")
 
 
@@ -291,21 +289,16 @@ class SeenBuffer:
                 r["dirty"] = r["at"] > (r["due_at"] or 0)        # a call that came after the batch was made is still due
 
 
-def post_seen(kit, readers: list[dict]) -> dict:
-    """Hand the readers' {id, build?, seen_at} to the Hub (`kit`: the web unit's KitApi). Raises what the client raises."""
-    return kit.post(SEEN_ROUTE, {"readers": readers})
-
-
-def flush(buffer: SeenBuffer, kit) -> bool:
-    """Send what is due. True when something was handed over. Never raises: a Hub that does not answer leaves the
-    newest values in `buffer` for the next reader call."""
+def flush(buffer: SeenBuffer, recorder=None) -> bool:
+    """Record what is due in-process. True when something was recorded. Never raises: a failure leaves the newest
+    values in `buffer` for the next reader call."""
     batch = buffer.due()
     if not batch:
         return False
     try:
-        post_seen(kit, batch)
+        (recorder or record_seen)(batch)
     except Exception as e:  # noqa: BLE001 - the reader's own request must not fail for this
-        log.info("reader-seen: the Hub did not take it (%s); kept for the next call", type(e).__name__)
+        log.info("reader-seen: could not record (%s); kept for the next call", type(e).__name__)
         return False
     buffer.sent(batch)
     return True
@@ -390,7 +383,7 @@ class SeenError(ValueError):
 
 def record_seen(readers, store: "TokenStore | None" = None, seen: "SeenStore | None" = None,
                 now: float | None = None) -> dict:
-    """The Hub's handler of POST /api/readers/web/seen: keep the newest build and last seen of each reader named.
+    """Record the newest build and last seen of each reader named.
     {"ok": True}, plus `ignored` (the ids that are no reader token of this Hub) when there are any. SeenError for a
     body that is not a list of {id, build?, seen_at} (at most MAX_TOKENS), or a time more than a day ahead; nothing is
     kept then. Ids are checked against the token list, so a revoked reader is ignored."""

@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Core Hub (server) — Spoolwarden Architecture</title>
+  <style>
+    :root {
+      --bg: #0f141b;
+      --foreground: #e6edf3;
+      --card: #161d27;
+      --card-border: #2a3444;
+      --muted: #1c2533;
+      --muted-foreground: #94a3b8;
+      --chart-1: #38bdf8;
+      --chart-2: #34d399;
+      --chart-3: #a78bfa;
+      --chart-4: #fbbf24;
+      --chart-5: #fb7185;
+    }
+    html[data-theme="light"] {
+      --bg: #f8fafc;
+      --foreground: #0f172a;
+      --card: #ffffff;
+      --card-border: #cbd5e1;
+      --muted: #f1f5f9;
+      --muted-foreground: #475569;
+      --chart-1: #0284c7;
+      --chart-2: #059669;
+      --chart-3: #7c3aed;
+      --chart-4: #d97706;
+      --chart-5: #e11d48;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 14px 16px;
+      background: var(--bg);
+      color: var(--foreground);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+    .wrap { max-width: 1020px; margin: 0 auto; display: flex; flex-direction: column; gap: 10px; }
+    .hdr {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+      gap: 8px; padding-bottom: 8px; border-bottom: 1px solid var(--card-border);
+    }
+    .hdr-title { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .hdr-title h1 { margin: 0; font-size: 15px; font-weight: 650; letter-spacing: -0.01em; }
+    .hdr-actions { display: flex; align-items: center; gap: 6px; }
+    .badge {
+      font-size: 11px; padding: 2px 7px; border-radius: 5px;
+      background: var(--muted); border: 1px solid var(--card-border);
+      color: var(--muted-foreground); font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    .controls {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+    }
+    .tabs { display: flex; flex-wrap: wrap; gap: 6px; }
+    .tab-btn, .theme-btn {
+      font-size: 12px; font-weight: 500; padding: 4px 10px; border-radius: 6px;
+      border: 1px solid var(--card-border); background: var(--card); color: var(--muted-foreground);
+      cursor: pointer; text-decoration: none; transition: all 140ms ease;
+    }
+    .tab-btn:hover, .theme-btn:hover { color: var(--foreground); border-color: var(--foreground); }
+    .tab-btn.active {
+      background: var(--foreground); color: var(--bg); border-color: var(--foreground);
+    }
+    .hint { font-size: 11.5px; color: var(--muted-foreground); }
+    svg#arch { width: 100%; height: auto; display: block; user-select: none; }
+    .node { cursor: pointer; transition: opacity 150ms ease; }
+    .node:hover rect.box { stroke-width: 2.1; }
+    .node.linked:hover rect.box { stroke: var(--chart-1); }
+    .edge { fill: none; stroke-width: 1.6; transition: opacity 150ms ease, stroke-width 150ms ease; }
+    .edge.active { stroke-dasharray: 5 4; animation: flow 1.1s linear infinite; stroke-width: 2.2; }
+    .dimmed { opacity: 0.2; }
+    @keyframes flow { to { stroke-dashoffset: -18; } }
+    .detail {
+      border: 1px solid var(--card-border); background: var(--card); border-radius: 8px;
+      padding: 10px 12px; font-size: 12.5px; line-height: 1.5;
+    }
+    .detail strong { color: var(--foreground); }
+    .detail span { color: var(--muted-foreground); }
+    .detail .jump { color: var(--chart-1); font-weight: 600; margin-left: 6px; }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px;
+      background: var(--muted); padding: 1px 4px; border-radius: 4px;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="hdr">
+      <div class="hdr-title">
+        <h1>Core Hub (server)</h1>
+        <span class="badge">filament-kit.service</span><span class="badge">filament-kit-setup.socket</span><span class="badge">:8443 TLS</span>
+      </div>
+      <div class="hdr-actions">
+        <a id="back-gallery" class="theme-btn" href="index.html">&#8592; All diagrams</a>
+        <button type="button" id="theme-toggle" class="theme-btn" title="Toggle light/dark theme">Theme</button>
+      </div>
+    </div>
+
+    <div class="controls">
+      <div id="flow-tabs" class="tabs"><button type="button" data-flow="all" class="tab-btn">Overview</button><button type="button" data-flow="api" class="tab-btn">Device &amp; Client API</button><button type="button" data-flow="reader" class="tab-btn">ESP32 Reader</button><button type="button" data-flow="setup" class="tab-btn">Setup &amp; Root Helper</button><button type="button" data-flow="plugins" class="tab-btn">Plugin &amp; State</button></div>
+      <span class="hint">Click blocks to inspect &middot; &#8599; blocks open linked module</span>
+    </div>
+
+    <svg id="arch" viewBox="0 0 920 330" role="img" aria-label="Core Hub (server)">
+      <defs>
+        <marker id="arr-muted" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+          <path d="M 0 1 L 7 4 L 0 7 z" fill="var(--muted-foreground)" />
+        </marker>
+        <marker id="arr-chart-1" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+          <path d="M 0 1 L 7 4 L 0 7 z" fill="var(--chart-1)" />
+        </marker>
+        <marker id="arr-chart-2" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+          <path d="M 0 1 L 7 4 L 0 7 z" fill="var(--chart-2)" />
+        </marker>
+        <marker id="arr-chart-3" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+          <path d="M 0 1 L 7 4 L 0 7 z" fill="var(--chart-3)" />
+        </marker>
+        <marker id="arr-chart-4" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+          <path d="M 0 1 L 7 4 L 0 7 z" fill="var(--chart-4)" />
+        </marker>
+        <marker id="arr-chart-5" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+          <path d="M 0 1 L 7 4 L 0 7 z" fill="var(--chart-5)" />
+        </marker>
+      </defs>
+      <rect x="200" y="10" width="456" height="310" rx="10" fill="var(--card)" stroke="var(--card-border)" stroke-width="1.2" /><text x="212" y="28" font-size="11" font-weight="600" fill="var(--foreground)">filament-kit.service</text><text x="644" y="28" text-anchor="end" font-size="9.5" fill="var(--muted-foreground)">user filament-kit · HTTPS :8443</text><rect x="674" y="10" width="236" height="310" rx="10" fill="var(--card)" stroke="var(--card-border)" stroke-width="1.2" /><text x="686" y="28" font-size="11" font-weight="600" fill="var(--foreground)">System, State &amp; Plugins</text><text x="898" y="28" text-anchor="end" font-size="9.5" fill="var(--muted-foreground)">Host boundaries</text>
+      <path id="e-0" class="edge" data-flows="all api" stroke="var(--chart-1)" marker-end="url(#arr-chart-1)" d="M 164 58 L 216 58" /><path id="e-1" class="edge" data-flows="all reader" stroke="var(--chart-2)" marker-end="url(#arr-chart-2)" d="M 164 136 L 216 148" /><path id="e-2" class="edge" data-flows="all setup" stroke="var(--chart-4)" marker-end="url(#arr-chart-4)" d="M 164 210 L 436 164" /><path id="e-3" class="edge" data-flows="all api" stroke="var(--chart-1)" marker-end="url(#arr-chart-1)" d="M 420 68 L 436 68" /><path id="e-4" class="edge" data-flows="all api" stroke="var(--chart-1)" marker-end="url(#arr-chart-1)" d="M 538 102 L 538 120" /><path id="e-5" class="edge" data-flows="all reader" stroke="var(--chart-2)" marker-end="url(#arr-chart-2)" d="M 318 186 L 318 206" /><path id="e-6" class="edge" data-flows="all plugins" stroke="var(--chart-3)" marker-end="url(#arr-chart-3)" d="M 538 186 L 538 206" /><path id="e-7" class="edge" data-flows="all setup" stroke="var(--chart-4)" marker-end="url(#arr-chart-4)" d="M 640 144 L 690 74" /><path id="e-8" class="edge" data-flows="all plugins reader" stroke="var(--chart-3)" marker-end="url(#arr-chart-3)" d="M 640 242 L 690 176" /><path id="e-9" class="edge" data-flows="all api reader" stroke="var(--muted-foreground)" marker-end="url(#arr-muted)" d="M 640 272 L 690 272" />
+      <g class="node" data-id="clients" data-flows="all api"><rect class="box" x="12" y="32" width="152" height="54" rx="7" fill="var(--card)" stroke="var(--chart-1)" stroke-width="1.35" /><text x="88.0" y="56.0" text-anchor="middle" font-size="11" font-weight="600" fill="var(--foreground)">Android / PC Sync / HA</text><text x="88.0" y="70.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">Paired Bearer tokens</text></g><g class="node" data-id="esp32" data-flows="all reader"><rect class="box" x="12" y="108" width="152" height="54" rx="7" fill="var(--card)" stroke="var(--chart-2)" stroke-width="1.35" /><text x="88.0" y="132.0" text-anchor="middle" font-size="11" font-weight="600" fill="var(--foreground)">ESP32 Tag Readers</text><text x="88.0" y="146.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">X-Auth-Token + LAN</text></g><g class="node" data-id="admin" data-flows="all setup"><rect class="box" x="12" y="184" width="152" height="54" rx="7" fill="var(--card)" stroke="var(--chart-4)" stroke-width="1.35" /><text x="88.0" y="208.0" text-anchor="middle" font-size="11" font-weight="600" fill="var(--foreground)">Owner Browser (LAN)</text><text x="88.0" y="222.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">Setup Code / SSO</text></g><g class="node" data-id="avahi" data-flows="all setup"><rect class="box" x="12" y="258" width="152" height="50" rx="7" fill="var(--muted)" stroke="var(--card-border)" stroke-width="1.35" /><text x="88.0" y="280.0" text-anchor="middle" font-size="11" font-weight="600" fill="var(--foreground)">avahi-daemon (mDNS)</text><text x="88.0" y="294.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">spoolwarden.local</text></g><g class="node" data-id="mw" data-flows="all api"><rect class="box" x="216" y="34" width="204" height="68" rx="7" fill="var(--card)" stroke="var(--chart-1)" stroke-width="1.35" /><text x="318.0" y="58.0" text-anchor="middle" font-size="11" font-weight="600" fill="var(--foreground)">API Middleware &amp; Router</text><text x="318.0" y="72.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">api/middleware.py + router.py</text><text x="318.0" y="86.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">BodyLimit · Pairing · RBAC</text></g><g class="node" data-id="routes" data-flows="all api plugins"><rect class="box" x="436" y="34" width="204" height="68" rx="7" fill="var(--card)" stroke="var(--chart-1)" stroke-width="1.35" /><text x="538.0" y="58.0" text-anchor="middle" font-size="11" font-weight="600" fill="var(--foreground)">Domain Route Modules</text><text x="538.0" y="72.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">routes_core · spools · alerts</text><text x="538.0" y="86.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">routes_printers · bridge · intake</text></g><g class="node" data-id="reader_api" data-flows="all reader"><rect class="box" x="216" y="120" width="204" height="66" rx="7" fill="var(--card)" stroke="var(--chart-2)" stroke-width="1.35" /><text x="318.0" y="143.0" text-anchor="middle" font-size="11" font-weight="600" fill="var(--foreground)">reader_api.py (/reader/*)</text><text x="318.0" y="157.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">healthz · fw · config · scan · unload</text><text x="318.0" y="171.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">LoadQueue + reader_tokens</text></g><g class="node" data-id="setup_console" data-flows="all setup plugins"><rect class="box" x="436" y="120" width="204" height="66" rx="7" fill="var(--card)" stroke="var(--chart-4)" stroke-width="1.35" /><text x="538.0" y="143.0" text-anchor="middle" font-size="11" font-weight="600" fill="var(--foreground)">Setup Console &amp; LAN Intake</text><text x="538.0" y="157.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">setup_page/ + setup_console/*</text><text x="538.0" y="171.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">routes_intake._intake_web_app</text></g><g class="node" data-id="core_plug" data-flows="all plugins api"><rect class="box" x="216" y="206" width="424" height="96" rx="7" fill="var(--card)" stroke="var(--chart-3)" stroke-width="1.35" /><text x="428.0" y="244.0" text-anchor="middle" font-size="11" font-weight="600" fill="var(--foreground)">Core Services &amp; Plugin Registry (core/plugins.py)</text><text x="428.0" y="258.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">inventory/ · events/ · alerts_api · labels · pairing · hub_view</text><text x="428.0" y="272.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">Trusted built-in HubPlugins gate module tabs, routes &amp; apply hooks</text></g><g class="node" data-id="helper" data-flows="all setup"><rect class="box" x="690" y="34" width="204" height="76" rx="7" fill="var(--card)" stroke="var(--chart-4)" stroke-width="1.35" /><text x="792.0" y="62.0" text-anchor="middle" font-size="11" font-weight="600" fill="var(--foreground)">Root Helper Socket</text><text x="792.0" y="76.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">filament-kit-setup.socket (0660)</text><text x="792.0" y="90.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">SO_PEERCRED -&gt; setup@.service</text></g><g class="node" data-id="state" data-flows="all plugins reader"><rect class="box" x="690" y="128" width="204" height="88" rx="7" fill="var(--card)" stroke="var(--chart-3)" stroke-width="1.35" /><text x="792.0" y="155.0" text-anchor="middle" font-size="11" font-weight="600" fill="var(--foreground)">Hub Config &amp; State</text><text x="792.0" y="169.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">/etc/filament-kit (config.xml)</text><text x="792.0" y="183.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">/var/lib/filament-kit (0750/0600)</text><text x="792.0" y="197.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">devices · events · reader-seen · fw</text></g><g class="node linked" data-id="spoolman" data-flows="all api reader" data-target="01-spoolman.html" data-target-title="Spoolman Database (spoolman)"><rect class="box" x="690" y="234" width="204" height="68" rx="7" fill="var(--muted)" stroke="var(--muted)" stroke-width="1.35" /><text x="792.0" y="258.0" text-anchor="middle" font-size="11" font-weight="600" fill="var(--foreground)">Spoolman &amp; Feature Modules</text><text x="792.0" y="272.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">spoolman.py -&gt; :7912</text><text x="792.0" y="286.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">printers · presets · enterprise ...</text><text x="886" y="247" text-anchor="end" font-size="10.5" font-weight="700" fill="var(--chart-1)">&#8599;</text></g>
+    </svg>
+
+    <div id="detail" class="detail">
+      <strong>Overview:</strong> <span>Core Hub ASGI server (api/__init__.py) hosting the /api/* device/client API, /setup/* admin console, LAN /intake/* app, and ESP32 Tag Reader (/reader/* via reader_api.py), backed by the SO_PEERCRED root helper socket.</span>
+    </div>
+  </div>
+
+  <script>
+    const INFO = {"clients": ["Paired Clients", "Android app, PC Sync, Home Assistant, and filament-kit-web call /api/* over TLS (:8443) using bearer tokens verified against devices.json (or Enterprise session/RBAC).", "", ""], "esp32": ["ESP32 Printer Station Readers", "LAN-only hardware stations call https://<name>.local:8443/reader/* with per-reader X-Auth-Token and X-Reader-Build headers.", "", ""], "admin": ["Setup Console Browser", "LAN browser accesses /setup/* (setup_page/ + setup_console/*) using setup_code or Enterprise admin login.", "", ""], "avahi": ["Avahi mDNS Discovery", "Publishes /etc/avahi/services/filament-kit.service (apt: avahi-daemon, libnss-mdns) so LAN devices discover the Hub.", "", ""], "mw": ["API Middleware & Router", "Enforces bounded JSON/multipart reads (http_body.py), bearer pairing/session auth, WEB_ROLE/VIEWER_ROUTES/HA_CONTROL_ROUTES allowlists, and Enterprise RBAC hooks.", "", ""], "routes": ["Domain API Routes", "Handles spools, events, alerts, labels, storage, intake orders/caps, and module-gated printer/preset/enterprise routes.", "", ""], "reader_api": ["ESP32 Reader API (reader_api.py)", "Moved out of web into core Hub. Authenticates state/web/reader_tokens (0600), records seen builds in-process (SeenBuffer -> reader-seen), and dispatches loads via KitApi.for_reader(tid).", "", ""], "setup_console": ["Setup Console & Local Intake App", "Serves /setup/* tabs (general, storage, devices, flash, trust, logs, module tabs) and mounts IntakeApp at /intake/* on the Hub's home listener.", "", ""], "core_plug": ["Core Services & Plugin Registry", "Manages Spoolman inventory normalization, append-only events/ store, Web Push/alerts, label SVG generation, pairing.py token store, and core/plugins.py discovery.", "", ""], "helper": ["Privileged Root Helper (helper/)", "Runs as root only on demand via systemd socket activation (setup@.service, setup-job@.service), verifying caller UID via SO_PEERCRED before running apply, backup, or system ops.", "", ""], "state": ["Hub Config & State", "Stores config.xml/json, TLS cert.pem/key.pem, devices.json, storage.xml, events/, reader-fw/, reader-config.xml, reader-seen, and state/web/reader_tokens (0600).", "", ""], "spoolman": ["Spoolman & Feature Modules", "Communicates with local or remote Spoolman API and coordinates optional modules (printers, klipper, presets, library, backup, web, enterprise).", "01-spoolman.html", "Spoolman Database (spoolman)"]};
+    const tabs = document.querySelectorAll("#flow-tabs .tab-btn");
+    const nodes = document.querySelectorAll(".node");
+    const edges = document.querySelectorAll(".edge");
+    const detail = document.getElementById("detail");
+    const root = document.documentElement;
+    const themeBtn = document.getElementById("theme-toggle");
+    const backGallery = document.getElementById("back-gallery");
+
+    if (window.parent !== window && backGallery) {
+      backGallery.style.display = "none";
+    }
+
+    function applyTheme(t) {
+      root.setAttribute("data-theme", t);
+      themeBtn.textContent = t === "light" ? "Dark mode" : "Light mode";
+    }
+    const saved = (() => { try { return localStorage.getItem("sw_diag_theme"); } catch { return null; } })();
+    const initTheme = saved || (window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
+    applyTheme(initTheme);
+    themeBtn.addEventListener("click", () => {
+      const next = root.getAttribute("data-theme") === "light" ? "dark" : "light";
+      applyTheme(next);
+      try { localStorage.setItem("sw_diag_theme", next); } catch {}
+    });
+    window.addEventListener("message", (ev) => {
+      if (ev.data && (ev.data.theme === "light" || ev.data.theme === "dark")) applyTheme(ev.data.theme);
+    });
+
+    function setFlow(flow) {
+      tabs.forEach(b => b.classList.toggle("active", b.dataset.flow === flow));
+      nodes.forEach(n => {
+        const ok = flow === "all" || (n.dataset.flows || "").split(" ").includes(flow);
+        n.classList.toggle("dimmed", !ok);
+      });
+      edges.forEach(e => {
+        const ok = flow === "all" || (e.dataset.flows || "").split(" ").includes(flow);
+        e.classList.toggle("dimmed", !ok);
+        e.classList.toggle("active", flow !== "all" && ok);
+      });
+    }
+
+    function showInfo(id) {
+      const item = INFO[id];
+      if (!item) return;
+      detail.innerHTML = "";
+      const st = document.createElement("strong");
+      st.textContent = item[0] + ": ";
+      const sp = document.createElement("span");
+      sp.textContent = item[1];
+      detail.appendChild(st);
+      detail.appendChild(sp);
+      if (item[2]) {
+        const jmp = document.createElement("span");
+        jmp.className = "jump";
+        jmp.textContent = "(Click to open " + item[3] + " \u2197)";
+        detail.appendChild(jmp);
+      }
+    }
+
+    tabs.forEach(b => b.addEventListener("click", () => setFlow(b.dataset.flow)));
+    nodes.forEach(n => {
+      n.addEventListener("mouseenter", () => showInfo(n.dataset.id));
+      n.addEventListener("click", () => {
+        const target = n.dataset.target;
+        if (target) {
+          if (window.parent !== window) {
+            window.parent.postMessage({ navigate: target }, "*");
+          } else {
+            window.location.href = target;
+          }
+          return;
+        }
+        showInfo(n.dataset.id);
+      });
+    });
+    setFlow("all");
+  </script>
+</body>
+</html>

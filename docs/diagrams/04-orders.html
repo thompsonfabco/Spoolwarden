@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Order History (orders) — Spoolwarden Architecture</title>
+  <style>
+    :root {
+      --bg: #0f141b;
+      --foreground: #e6edf3;
+      --card: #161d27;
+      --card-border: #2a3444;
+      --muted: #1c2533;
+      --muted-foreground: #94a3b8;
+      --chart-1: #38bdf8;
+      --chart-2: #34d399;
+      --chart-3: #a78bfa;
+      --chart-4: #fbbf24;
+      --chart-5: #fb7185;
+    }
+    html[data-theme="light"] {
+      --bg: #f8fafc;
+      --foreground: #0f172a;
+      --card: #ffffff;
+      --card-border: #cbd5e1;
+      --muted: #f1f5f9;
+      --muted-foreground: #475569;
+      --chart-1: #0284c7;
+      --chart-2: #059669;
+      --chart-3: #7c3aed;
+      --chart-4: #d97706;
+      --chart-5: #e11d48;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 14px 16px;
+      background: var(--bg);
+      color: var(--foreground);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+    .wrap { max-width: 1020px; margin: 0 auto; display: flex; flex-direction: column; gap: 10px; }
+    .hdr {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+      gap: 8px; padding-bottom: 8px; border-bottom: 1px solid var(--card-border);
+    }
+    .hdr-title { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .hdr-title h1 { margin: 0; font-size: 15px; font-weight: 650; letter-spacing: -0.01em; }
+    .hdr-actions { display: flex; align-items: center; gap: 6px; }
+    .badge {
+      font-size: 11px; padding: 2px 7px; border-radius: 5px;
+      background: var(--muted); border: 1px solid var(--card-border);
+      color: var(--muted-foreground); font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    .controls {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+    }
+    .tabs { display: flex; flex-wrap: wrap; gap: 6px; }
+    .tab-btn, .theme-btn {
+      font-size: 12px; font-weight: 500; padding: 4px 10px; border-radius: 6px;
+      border: 1px solid var(--card-border); background: var(--card); color: var(--muted-foreground);
+      cursor: pointer; text-decoration: none; transition: all 140ms ease;
+    }
+    .tab-btn:hover, .theme-btn:hover { color: var(--foreground); border-color: var(--foreground); }
+    .tab-btn.active {
+      background: var(--foreground); color: var(--bg); border-color: var(--foreground);
+    }
+    .hint { font-size: 11.5px; color: var(--muted-foreground); }
+    svg#arch { width: 100%; height: auto; display: block; user-select: none; }
+    .node { cursor: pointer; transition: opacity 150ms ease; }
+    .node:hover rect.box { stroke-width: 2.1; }
+    .node.linked:hover rect.box { stroke: var(--chart-1); }
+    .edge { fill: none; stroke-width: 1.6; transition: opacity 150ms ease, stroke-width 150ms ease; }
+    .edge.active { stroke-dasharray: 5 4; animation: flow 1.1s linear infinite; stroke-width: 2.2; }
+    .dimmed { opacity: 0.2; }
+    @keyframes flow { to { stroke-dashoffset: -18; } }
+    .detail {
+      border: 1px solid var(--card-border); background: var(--card); border-radius: 8px;
+      padding: 10px 12px; font-size: 12.5px; line-height: 1.5;
+    }
+    .detail strong { color: var(--foreground); }
+    .detail span { color: var(--muted-foreground); }
+    .detail .jump { color: var(--chart-1); font-weight: 600; margin-left: 6px; }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px;
+      background: var(--muted); padding: 1px 4px; border-radius: 4px;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="hdr">
+      <div class="hdr-title">
+        <h1>Order History (orders)</h1>
+        <span class="badge">depends: ai_intake</span><span class="badge">opt_in: true</span>
+      </div>
+      <div class="hdr-actions">
+        <a id="back-gallery" class="theme-btn" href="index.html">&#8592; All diagrams</a>
+        <button type="button" id="theme-toggle" class="theme-btn" title="Toggle light/dark theme">Theme</button>
+      </div>
+    </div>
+
+    <div class="controls">
+      <div id="flow-tabs" class="tabs"><button type="button" data-flow="all" class="tab-btn">Overview</button><button type="button" data-flow="import" class="tab-btn">CSV Import</button><button type="button" data-flow="match" class="tab-btn">Claude Matching</button></div>
+      <span class="hint">Click blocks to inspect &middot; &#8599; blocks open linked module</span>
+    </div>
+
+    <svg id="arch" viewBox="0 0 920 330" role="img" aria-label="Order History (orders)">
+      <defs>
+        <marker id="arr-muted" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+          <path d="M 0 1 L 7 4 L 0 7 z" fill="var(--muted-foreground)" />
+        </marker>
+        <marker id="arr-chart-1" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+          <path d="M 0 1 L 7 4 L 0 7 z" fill="var(--chart-1)" />
+        </marker>
+        <marker id="arr-chart-2" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+          <path d="M 0 1 L 7 4 L 0 7 z" fill="var(--chart-2)" />
+        </marker>
+        <marker id="arr-chart-3" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+          <path d="M 0 1 L 7 4 L 0 7 z" fill="var(--chart-3)" />
+        </marker>
+        <marker id="arr-chart-4" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+          <path d="M 0 1 L 7 4 L 0 7 z" fill="var(--chart-4)" />
+        </marker>
+        <marker id="arr-chart-5" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+          <path d="M 0 1 L 7 4 L 0 7 z" fill="var(--chart-5)" />
+        </marker>
+      </defs>
+      <rect x="220" y="14" width="430" height="302" rx="10" fill="var(--card)" stroke="var(--card-border)" stroke-width="1.2" /><text x="232" y="32" font-size="11" font-weight="600" fill="var(--foreground)">Hub Order Store</text><text x="638" y="32" text-anchor="end" font-size="9.5" fill="var(--muted-foreground)">filament-kit.service</text><rect x="670" y="14" width="234" height="302" rx="10" fill="var(--card)" stroke="var(--card-border)" stroke-width="1.2" /><text x="682" y="32" font-size="11" font-weight="600" fill="var(--foreground)">Consumers (Cloud Only)</text><text x="892" y="32" text-anchor="end" font-size="9.5" fill="var(--muted-foreground)">ai_intake + web</text>
+      <path id="e-0" class="edge" data-flows="all import" stroke="var(--chart-1)" marker-end="url(#arr-chart-1)" d="M 198 92 L 240 92" /><path id="e-1" class="edge" data-flows="all match" stroke="var(--chart-2)" marker-end="url(#arr-chart-2)" d="M 430 100 L 448 100" /><path id="e-2" class="edge" data-flows="all match" stroke="var(--chart-3)" marker-end="url(#arr-chart-3)" d="M 630 100 L 688 100" /><path id="e-3" class="edge" data-flows="all match" stroke="var(--chart-2)" marker-end="url(#arr-chart-2)" d="M 630 120 L 688 224" /><path id="e-4" class="edge" data-flows="all match" stroke="var(--chart-4)" marker-end="url(#arr-chart-4)" d="M 435 146 L 435 184" />
+      <g class="node" data-id="csv" data-flows="all import"><rect class="box" x="16" y="54" width="182" height="76" rx="7" fill="var(--card)" stroke="var(--chart-1)" stroke-width="1.35" /><text x="107.0" y="82.0" text-anchor="middle" font-size="11" font-weight="600" fill="var(--foreground)">Shop Order CSV / CLI</text><text x="107.0" y="96.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">orders_import.py</text><text x="107.0" y="110.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">Bambu / Amazon / 3DPrima</text></g><g class="node" data-id="hist" data-flows="all import match"><rect class="box" x="240" y="54" width="190" height="92" rx="7" fill="var(--card)" stroke="var(--chart-1)" stroke-width="1.35" /><text x="335.0" y="83.0" text-anchor="middle" font-size="11" font-weight="600" fill="var(--foreground)">intake_history.py</text><text x="335.0" y="97.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">Bounded history-keep (100)</text><text x="335.0" y="111.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">Deduplicates &amp; ranks items</text><text x="335.0" y="125.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">Stored in Hub state</text></g><g class="node linked" data-id="api" data-flows="all match" data-target="00-core-hub.html" data-target-title="Core Hub (server)"><rect class="box" x="448" y="54" width="182" height="92" rx="7" fill="var(--card)" stroke="var(--chart-2)" stroke-width="1.35" /><text x="539.0" y="83.0" text-anchor="middle" font-size="11" font-weight="600" fill="var(--foreground)">Core Hub Orders API</text><text x="539.0" y="97.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">GET /api/intake/orders</text><text x="539.0" y="111.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">Gated to WEB_ROLE &amp;</text><text x="539.0" y="125.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">authenticated Hub callers</text><text x="622" y="67" text-anchor="end" font-size="10.5" font-weight="700" fill="var(--chart-1)">&#8599;</text></g><g class="node" data-id="gate" data-flows="all match"><rect class="box" x="240" y="184" width="390" height="96" rx="7" fill="var(--card)" stroke="var(--chart-4)" stroke-width="1.35" /><text x="435.0" y="222.0" text-anchor="middle" font-size="11" font-weight="600" fill="var(--foreground)">Module Dependency Gate (modules.py)</text><text x="435.0" y="236.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">orders depends on ai_intake (&#x27;order matching needs the Claude reader&#x27;)</text><text x="435.0" y="250.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">Never forwarded to local_intake (reader contract v1)</text></g><g class="node linked" data-id="claude" data-flows="all match" data-target="02-ai-intake.html" data-target-title="Label Reader: Cloud / Claude (ai_intake)"><rect class="box" x="688" y="54" width="196" height="92" rx="7" fill="var(--card)" stroke="var(--chart-3)" stroke-width="1.35" /><text x="786.0" y="90.0" text-anchor="middle" font-size="11" font-weight="600" fill="var(--foreground)">ai_intake (Claude)</text><text x="786.0" y="104.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">Prompt context enrichment</text><text x="786.0" y="118.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">Disambiguates look-alike spools</text><text x="876" y="67" text-anchor="end" font-size="10.5" font-weight="700" fill="var(--chart-1)">&#8599;</text></g><g class="node linked" data-id="pwa" data-flows="all match" data-target="11-web.html" data-target-title="Web Access &amp; MCP (web)"><rect class="box" x="688" y="184" width="196" height="96" rx="7" fill="var(--card)" stroke="var(--chart-2)" stroke-width="1.35" /><text x="786.0" y="222.0" text-anchor="middle" font-size="11" font-weight="600" fill="var(--foreground)">Web PWA &amp; MCP Orders</text><text x="786.0" y="236.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">Quick-pick from recent orders</text><text x="786.0" y="250.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">in /intake and Claude chat</text><text x="876" y="197" text-anchor="end" font-size="10.5" font-weight="700" fill="var(--chart-1)">&#8599;</text></g>
+    </svg>
+
+    <div id="detail" class="detail">
+      <strong>Overview:</strong> <span>Imports shop order CSVs into Hub intake history (intake_history.py) and serves /api/intake/orders to the web unit and Claude&#x27;s ai_intake prompt (never sent to local_intake).</span>
+    </div>
+  </div>
+
+  <script>
+    const INFO = {"csv": ["Order CSV Importer (orders_import.py)", "Parses vendor order exports via CLI (`spoolwarden orders import`) into normalized line items (vendor, material, color, date).", "", ""], "hist": ["Intake History Store", "Persists recent filament orders in Hub state, capped by config intake.history_keep.", "", ""], "api": ["Orders API Endpoint (Core Hub)", "Exposes recent order history to the Phone PWA / MCP tools so the web unit never reads Hub state directly.", "00-core-hub.html", "Core Hub (server)"], "gate": ["Dependency & Privacy Boundary", "modules.validate() enforces that orders cannot be enabled without ai_intake. local_reader.py never receives order history.", "", ""], "claude": ["Claude Label Reader", "Uses recent order entries as context when reading ambiguous spool labels from photos.", "02-ai-intake.html", "Label Reader: Cloud / Claude (ai_intake)"], "pwa": ["Phone PWA & MCP Orders", "Displays recent purchases in the Phone PWA and MCP tools for fast spool intake.", "11-web.html", "Web Access & MCP (web)"]};
+    const tabs = document.querySelectorAll("#flow-tabs .tab-btn");
+    const nodes = document.querySelectorAll(".node");
+    const edges = document.querySelectorAll(".edge");
+    const detail = document.getElementById("detail");
+    const root = document.documentElement;
+    const themeBtn = document.getElementById("theme-toggle");
+    const backGallery = document.getElementById("back-gallery");
+
+    if (window.parent !== window && backGallery) {
+      backGallery.style.display = "none";
+    }
+
+    function applyTheme(t) {
+      root.setAttribute("data-theme", t);
+      themeBtn.textContent = t === "light" ? "Dark mode" : "Light mode";
+    }
+    const saved = (() => { try { return localStorage.getItem("sw_diag_theme"); } catch { return null; } })();
+    const initTheme = saved || (window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
+    applyTheme(initTheme);
+    themeBtn.addEventListener("click", () => {
+      const next = root.getAttribute("data-theme") === "light" ? "dark" : "light";
+      applyTheme(next);
+      try { localStorage.setItem("sw_diag_theme", next); } catch {}
+    });
+    window.addEventListener("message", (ev) => {
+      if (ev.data && (ev.data.theme === "light" || ev.data.theme === "dark")) applyTheme(ev.data.theme);
+    });
+
+    function setFlow(flow) {
+      tabs.forEach(b => b.classList.toggle("active", b.dataset.flow === flow));
+      nodes.forEach(n => {
+        const ok = flow === "all" || (n.dataset.flows || "").split(" ").includes(flow);
+        n.classList.toggle("dimmed", !ok);
+      });
+      edges.forEach(e => {
+        const ok = flow === "all" || (e.dataset.flows || "").split(" ").includes(flow);
+        e.classList.toggle("dimmed", !ok);
+        e.classList.toggle("active", flow !== "all" && ok);
+      });
+    }
+
+    function showInfo(id) {
+      const item = INFO[id];
+      if (!item) return;
+      detail.innerHTML = "";
+      const st = document.createElement("strong");
+      st.textContent = item[0] + ": ";
+      const sp = document.createElement("span");
+      sp.textContent = item[1];
+      detail.appendChild(st);
+      detail.appendChild(sp);
+      if (item[2]) {
+        const jmp = document.createElement("span");
+        jmp.className = "jump";
+        jmp.textContent = "(Click to open " + item[3] + " \u2197)";
+        detail.appendChild(jmp);
+      }
+    }
+
+    tabs.forEach(b => b.addEventListener("click", () => setFlow(b.dataset.flow)));
+    nodes.forEach(n => {
+      n.addEventListener("mouseenter", () => showInfo(n.dataset.id));
+      n.addEventListener("click", () => {
+        const target = n.dataset.target;
+        if (target) {
+          if (window.parent !== window) {
+            window.parent.postMessage({ navigate: target }, "*");
+          } else {
+            window.location.href = target;
+          }
+          return;
+        }
+        showInfo(n.dataset.id);
+      });
+    });
+    setFlow("all");
+  </script>
+</body>
+</html>

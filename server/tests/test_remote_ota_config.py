@@ -18,7 +18,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 from starlette.testclient import TestClient
 
-from filament_kit import config, reader_config, reader_tokens
+from filament_kit import config, reader_api, reader_config, reader_tokens
 from filament_kit.setup_console import device_tab
 from filament_kit.setup_page import Refused
 from filament_kit.station import flow, guard, ota
@@ -26,7 +26,6 @@ from filament_kit.station import http as station_http
 from filament_kit.station import page as station_page
 from filament_kit.station import settings as station_settings
 from filament_kit.station import state as st
-from filament_kit.web import reader as web_reader
 
 
 @pytest.fixture
@@ -296,7 +295,7 @@ def test_web_reader_config_ack_and_build_tracking(fk_env, monkeypatch):
             kit_calls.append((path, body))
             return {"ok": True}
 
-    r = web_reader.Reader(SimpleNamespace(kit_bridge=lambda: FakeKit()), None, seen=seen_buf)
+    r = reader_api.Reader(SimpleNamespace(kit_bridge=lambda: FakeKit()), None, seen=seen_buf)
     monkeypatch.setattr(r, "_hand_over", lambda: None)
     monkeypatch.setattr(reader_tokens, "offered_build", lambda: 42)
     reader_config.update(tid, {"buzzer_low": True, "scan_cooldown_ms": 1500})
@@ -311,10 +310,9 @@ def test_web_reader_config_ack_and_build_tracking(fk_env, monkeypatch):
         assert body["config_version"] == 1 and body["ota_now"] is True and body["reboot_now"] is False
         assert body["offered_build"] == 42
 
-        # X-Reader-Build was recorded in SeenBuffer
-        assert reader_tokens.flush(seen_buf, FakeKit()) is True
-        assert kit_calls[0][0] == "/api/readers/web/seen"
-        assert kit_calls[0][1]["readers"][0]["build"] == 39
+        # X-Reader-Build was recorded in SeenBuffer and flushes to SeenStore
+        assert reader_tokens.flush(seen_buf, lambda batch: reader_tokens.record_seen(batch, now=1_800_000_000.0)) is True
+        assert reader_tokens.SeenStore().read()[tid]["build"] == 39
 
         ack_bad = c.post("/reader/config/ack", headers={"X-Auth-Token": tok}, json={"cmd": "bad"})
         assert ack_bad.status_code == 400

@@ -1257,8 +1257,9 @@ def test_e14_calls_for_a_reader_are_held_to_the_reader_role(api_app):
 
 
 def test_e14_the_reader_api_names_its_reader_on_every_kit_call(monkeypatch):
-    """Before: web/reader.py called the kit API as the web unit, naming no reader."""
-    from filament_kit.web import reader, slots
+    """Before: reader_api.py called the kit API as the web unit, naming no reader."""
+    from filament_kit import reader_api as reader
+    from filament_kit.web import slots
     sent: list = []
     monkeypatch.setattr(slots, "_http_json", lambda req, timeout, ctx: sent.append(dict(req.header_items())) or {})
     kit = slots.KitApi(base_url="http://127.0.0.1:1")
@@ -1271,7 +1272,7 @@ def test_e14_the_reader_api_names_its_reader_on_every_kit_call(monkeypatch):
     cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "Reader")
     direct = sorted({fn.name for fn in cls.body if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef))
                      for n in ast.walk(fn) if isinstance(n, ast.Attribute) and n.attr == "kit_bridge"})
-    assert direct == ["__init__", "_hand_over", "_kit"], direct      # every handler goes through _kit
+    assert direct == ["__init__", "_kit"], direct                    # every handler goes through _kit
 
 
 def test_e14_a_grant_ends_at_once_when_the_hub_revokes_its_approvers_sessions(tmp_path, api_app):

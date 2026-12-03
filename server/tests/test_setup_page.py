@@ -1085,10 +1085,10 @@ def test_r2b_migration_modes(env):
     old = config.paths().state / "web"
     old.mkdir(parents=True, exist_ok=True)
     (old / "reader_tokens").write_text("<reader-tokens/>", encoding="utf-8")
-    os.chmod(old / "reader_tokens", 0o600)
+    os.chmod(old / "reader_tokens", 0o644)
     web_access.migrate(os.getuid(), os.getgid())
     assert os.stat(config.paths().web).st_mode & 0o777 == 0o750
-    assert os.stat(old / "reader_tokens").st_mode & 0o777 == 0o644
+    assert os.stat(old / "reader_tokens").st_mode & 0o777 == 0o600
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="root runs this on Linux (folder descriptors)")
@@ -1139,7 +1139,7 @@ def test_r2b_grants_give_the_web_user_exactly_its_paths(env, tmp_path):
     from filament_kit import acl, web_access
     _acls_or_skip(tmp_path)
     st, etc = config.paths().state, config.paths().etc
-    for d in ("web", "profiles", "library", "library-local"):
+    for d in ("web", "reader-fw", "profiles", "library", "library-local"):
         (st / d).mkdir(parents=True, exist_ok=True)
     (st / "profiles" / "lines.lock").write_text("", encoding="utf-8")
     (st / "printers.json").write_text("{}", encoding="utf-8")
@@ -1147,8 +1147,10 @@ def test_r2b_grants_give_the_web_user_exactly_its_paths(env, tmp_path):
     (etc / "key.pem").write_text("k", encoding="utf-8")
     web_access.shared_files(os.getuid(), os.getgid(), chown=lambda *a: None)
     WEB, KIT = 54321, os.getuid()
-    web_access.grant(WEB, KIT)
     R, W, X = acl.R, acl.W, acl.X
+    acl.grant(st / "web", {WEB: R | X})
+    acl.grant(st / "reader-fw", {WEB: R | X})
+    web_access.grant(WEB, KIT)
     assert acl.users_of(etc) == {WEB: X} and acl.users_of(st) == {WEB: X}
     assert acl.users_of(etc / "config.json") == {WEB: R} and acl.users_of(etc / "anthropic_key") == {WEB: R}
     assert acl.users_of(etc / "key.pem") == {} and acl.users_of(st / "printers.json") == {}
@@ -1157,7 +1159,8 @@ def test_r2b_grants_give_the_web_user_exactly_its_paths(env, tmp_path):
     assert acl.users_of(st / "profiles" / "lines.lock") == {WEB: R}
     assert acl.users_of(st / "profiles", acl.DEFAULT) == {WEB: R | X}
     assert acl.users_of(st / "profiles") == {WEB: R | X}
-    assert acl.users_of(st / "library") == {WEB: R | X} and acl.users_of(st / "web") == {WEB: R | X}
+    assert acl.users_of(st / "library") == {WEB: R | X}
+    assert acl.users_of(st / "web") == {} and acl.users_of(st / "reader-fw") == {}
     new = st / "profiles" / "made-later.json"
     new.write_text("{}", encoding="utf-8")               # what the kit makes later is readable by the web user
     assert acl.users_of(new)[WEB] & (R | W) == R

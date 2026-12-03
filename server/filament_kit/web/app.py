@@ -8,9 +8,8 @@
                                 multi-user login on, an administrator's sign-in too, checked by the Hub)
       /health                   "ok"
       /intake ...               the phone web app (LAN only, no sign-in; POSTs need its Origin)
-      /reader/...               the Printer Station reader API (LAN only, reader token; reader.py)
 
-The whole app is wrapped in `auth.lan_only`, so /authorize, /login, /intake and /reader answer the LAN only. Wrong
+The whole app is wrapped in `auth.lan_only`, so /authorize, /login and /intake answer the LAN only. Wrong
 passphrases at /login count in its Lockout. State: `FK_STATE/web/oauth.xml` (oauth.json of an
 older release is read once); the passphrase hash
 `FK_ETC/web_passphrase` (set with `spoolwarden web passphrase`).
@@ -35,7 +34,7 @@ from starlette.responses import PlainTextResponse
 
 from .. import __version__, config, event_sink
 from ..spoolman import Spoolman
-from . import auth, event_outbox, mcp_tools, reader, slots
+from . import auth, event_outbox, mcp_tools, slots
 from .intake import IntakeApp
 
 log = logging.getLogger(__name__)
@@ -72,7 +71,7 @@ def transport_security(public: str) -> TransportSecuritySettings:
 
 def build_app(cfg: dict | None = None, *, sm: Spoolman | None = None, claude=None, store: auth.Store | None = None,
               lockout: auth.Lockout | None = None, tools: mcp_tools.Tools | None = None, kit_api=None,
-              reader_queue=None, handover: event_outbox.Handover | None = None):
+              handover: event_outbox.Handover | None = None):
     live = cfg is None
     cfg = cfg if cfg is not None else config.load()
     public = public_url(cfg)
@@ -96,8 +95,7 @@ def build_app(cfg: dict | None = None, *, sm: Spoolman | None = None, claude=Non
                                  admin_required=enterprise_login_required,
                                  admin_check=functools.partial(hub_admin_approval, lambda: tools.kit())),
               *IntakeApp(tools, public_url=public, lan_cidrs=lan,
-                         claude=claude, kit_api=kit_api).routes(),
-              *reader.Reader(tools, sm, lan_cidrs=lan, queue=reader_queue).routes()]
+                         claude=claude, kit_api=kit_api).routes()]
     mcp.custom_route("/health", methods=["GET"])(health)
     for r in routes:
         mcp.custom_route(r.path, methods=sorted(r.methods - {"HEAD"} if r.methods else ["GET"]))(

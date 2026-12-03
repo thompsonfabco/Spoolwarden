@@ -83,9 +83,9 @@ def test_every_listed_route_lets_the_web_token_through(app):
 
 
 def _calls_in_web() -> set[str]:
-    """Every /api/ path written in filament_kit/web (and reader_tokens), with what a format string fills in as 1."""
+    """Every /api/ path written in filament_kit/web, with what a format string fills in as 1."""
     out = set()
-    for f in [*WEB.rglob("*.py"), WEB.parent / "reader_tokens.py"]:
+    for f in WEB.rglob("*.py"):
         for literal in re.findall(r"""f?["'](/api/[^"'?]*)""", f.read_text(encoding="utf-8")):
             out.add(re.sub(r"\{[^}]*\}", "1", literal))
     return out

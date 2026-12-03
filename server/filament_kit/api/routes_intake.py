@@ -45,9 +45,9 @@ INTAKE_TOKEN = "intake_kit_token"
 
 def _intake_web_app(cfg: dict, sm: Spoolman, claude, hosts=None) -> list:
     from .. import web_access
+    from ..reader_api import Reader
     from ..web import mcp_tools, slots
     from ..web.intake import IntakeApp
-    from ..web.reader import Reader
 
     kit = slots.KitApi(token_file=config.paths().state / INTAKE_TOKEN, device=INTAKE_DEVICE, role=web_access.WEB_ROLE)
     tools = mcp_tools.Tools(sm, kit_api=kit, kit_writes=True)

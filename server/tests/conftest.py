@@ -356,7 +356,7 @@ def _no_real_kit_paths(tmp_path_factory, monkeypatch):
 
 
 def wait_for_reader_seen_threads(timeout: float = 15.0) -> None:
-    """web.reader.Reader hands a reader's call to the Hub on a daemon thread named `reader-seen`, off the request.
+    """reader_api.Reader hands a reader's call to the Hub on a daemon thread named `reader-seen`, off the request.
     Every test that calls a /reader route leaves one running; it must end inside its test, or it runs on later, with
     the test's folders gone and FK_STATE unset, and writes to the default state folder (on Windows the drive's
     var/lib/filament-kit folder, which the system_writes guard then reports against whichever test is running: seen in test_reader_hub_nomcp)."""

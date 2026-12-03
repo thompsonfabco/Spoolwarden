@@ -129,8 +129,8 @@ def test_the_tag_reader_gets_no_token_in_the_demo(env):
 
 
 def test_the_web_readers_firmware_scan_and_hand_over_stop_in_the_demo(env):
-    from filament_kit.web import reader as web_reader
-    r = web_reader.Reader(SimpleNamespace(kit_bridge=lambda: None), None)
+    from filament_kit import reader_api
+    r = reader_api.Reader(SimpleNamespace(kit_bridge=lambda: None), None)
     on()
     for call in (r.fw, r.scan):
         out = asyncio.run(call(SimpleNamespace(path_params={"name": "firmware.bin"})))

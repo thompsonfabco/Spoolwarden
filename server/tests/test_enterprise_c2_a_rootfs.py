@@ -1316,7 +1316,7 @@ MODULE_REASON: dict[str, str] = {
     'profiles/generate.py': 'traced (X-a-05): its writes are called only from builds.run_build (the build job, filament-kit); root imports it for constants (profiles/index.py)',
     'profiles/lines.py': 'traced (X-a-05): the `lines` commands (run as filament-kit by the wrapper) and the kit server; no root command writes the line store',
     'profiles/updates.py': 'traced (X-a-05): called only from builds.apply_updates (`presets updates`, run as filament-kit by the wrapper)',
-    'reader_config.py': 'traced (X-a-05): imported only by the kit server (setup_console/device_tab.py) and the web unit (web/reader.py); no root process writes reader-config.xml',
+    'reader_config.py': 'traced (X-a-05): imported only by the kit server (setup_console/device_tab.py) and the reader API (reader_api.py); no root process writes reader-config.xml',
     'reader_flash.py': "the pending flash in the settings folder (root's): O_EXCL | O_NOFOLLOW",
     'reader_setup.py': 'the reader build for the sudo user: a mkdtemp copy handed to them (follow_symlinks=False), and an output file they named',
     'reader_tokens.py': "a read only (O_NOFOLLOW where it matters), nothing is changed (and the kit's own token store)",

@@ -732,7 +732,7 @@ def test_router_streams_sse_under_the_public_prefix():
     assert 'proxy_set_header Connection "";' in proxy and "proxy_http_version 1.1;" in proxy
 
 
-@pytest.mark.parametrize("path, target", [("/reader/printers/", "/filament/reader/printers"),
+@pytest.mark.parametrize("path, target", [("/health/", "/filament/health"),
                                           ("/intake/", BASE)])
 def test_slash_redirects_stay_within_the_public_prefix(app, path, target):
     """M4: the app runs with the public path as its root_path, so every slash redirect keeps the prefix nginx
@@ -741,6 +741,14 @@ def test_slash_redirects_stay_within_the_public_prefix(app, path, target):
         r = c.get(path, follow_redirects=False)
     assert r.status_code in (301, 302, 303, 307, 308), (r.status_code, r.text[:200])
     assert r.headers["location"] in (target, ORIGIN + target), r.headers["location"]
+
+
+def test_reader_routes_are_not_mounted_on_the_web_app(app):
+    import importlib
+    with _client(app) as c:
+        assert c.get("/reader/healthz").status_code == 404
+        assert c.get("/reader/printers").status_code == 404
+    pytest.raises(ModuleNotFoundError, importlib.import_module, "filament_kit.web.reader")
 
 
 def _app_js():

@@ -8,7 +8,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
-from .. import alerts_api, audit_read, event_kinds, events, http_body, reader_tokens, undo
+from .. import alerts_api, audit_read, event_kinds, events, http_body, undo
 from ..core.constants import BodyLimit
 from .context import get_ctx
 from .middleware import (
@@ -110,11 +110,6 @@ async def events_web(request: Request):
     return JSONResponse({"ok": True, "ids": written})
 
 
-async def readers_web_seen(request: Request):
-    body = await _json(request)
-    return JSONResponse(await run_in_threadpool(reader_tokens.record_seen, body.get("readers")))
-
-
 async def event_undo(request: Request):
     ctx = get_ctx(request)
     try:
@@ -160,7 +155,6 @@ async def spools_low(request: Request):
 ROUTES = (
     route("GET", "/api/events", events_get),
     route("POST", "/api/events/web", events_web),
-    route("POST", "/api/readers/web/seen", readers_web_seen),
     route("POST", "/api/events/{id}/undo", event_undo),
     route("GET", "/api/alerts", alerts_get),
     route("PATCH", "/api/alerts", alerts_patch),

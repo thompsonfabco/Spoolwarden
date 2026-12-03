@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Enterprise Module (enterprise) — Spoolwarden Architecture</title>
+  <style>
+    :root {
+      --bg: #0f141b;
+      --foreground: #e6edf3;
+      --card: #161d27;
+      --card-border: #2a3444;
+      --muted: #1c2533;
+      --muted-foreground: #94a3b8;
+      --chart-1: #38bdf8;
+      --chart-2: #34d399;
+      --chart-3: #a78bfa;
+      --chart-4: #fbbf24;
+      --chart-5: #fb7185;
+    }
+    html[data-theme="light"] {
+      --bg: #f8fafc;
+      --foreground: #0f172a;
+      --card: #ffffff;
+      --card-border: #cbd5e1;
+      --muted: #f1f5f9;
+      --muted-foreground: #475569;
+      --chart-1: #0284c7;
+      --chart-2: #059669;
+      --chart-3: #7c3aed;
+      --chart-4: #d97706;
+      --chart-5: #e11d48;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 14px 16px;
+      background: var(--bg);
+      color: var(--foreground);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+    .wrap { max-width: 1020px; margin: 0 auto; display: flex; flex-direction: column; gap: 10px; }
+    .hdr {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+      gap: 8px; padding-bottom: 8px; border-bottom: 1px solid var(--card-border);
+    }
+    .hdr-title { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .hdr-title h1 { margin: 0; font-size: 15px; font-weight: 650; letter-spacing: -0.01em; }
+    .hdr-actions { display: flex; align-items: center; gap: 6px; }
+    .badge {
+      font-size: 11px; padding: 2px 7px; border-radius: 5px;
+      background: var(--muted); border: 1px solid var(--card-border);
+      color: var(--muted-foreground); font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    .controls {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+    }
+    .tabs { display: flex; flex-wrap: wrap; gap: 6px; }
+    .tab-btn, .theme-btn {
+      font-size: 12px; font-weight: 500; padding: 4px 10px; border-radius: 6px;
+      border: 1px solid var(--card-border); background: var(--card); color: var(--muted-foreground);
+      cursor: pointer; text-decoration: none; transition: all 140ms ease;
+    }
+    .tab-btn:hover, .theme-btn:hover { color: var(--foreground); border-color: var(--foreground); }
+    .tab-btn.active {
+      background: var(--foreground); color: var(--bg); border-color: var(--foreground);
+    }
+    .hint { font-size: 11.5px; color: var(--muted-foreground); }
+    svg#arch { width: 100%; height: auto; display: block; user-select: none; }
+    .node { cursor: pointer; transition: opacity 150ms ease; }
+    .node:hover rect.box { stroke-width: 2.1; }
+    .node.linked:hover rect.box { stroke: var(--chart-1); }
+    .edge { fill: none; stroke-width: 1.6; transition: opacity 150ms ease, stroke-width 150ms ease; }
+    .edge.active { stroke-dasharray: 5 4; animation: flow 1.1s linear infinite; stroke-width: 2.2; }
+    .dimmed { opacity: 0.2; }
+    @keyframes flow { to { stroke-dashoffset: -18; } }
+    .detail {
+      border: 1px solid var(--card-border); background: var(--card); border-radius: 8px;
+      padding: 10px 12px; font-size: 12.5px; line-height: 1.5;
+    }
+    .detail strong { color: var(--foreground); }
+    .detail span { color: var(--muted-foreground); }
+    .detail .jump { color: var(--chart-1); font-weight: 600; margin-left: 6px; }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px;
+      background: var(--muted); padding: 1px 4px; border-radius: 4px;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="hdr">
+      <div class="hdr-title">
+        <h1>Enterprise Module (enterprise)</h1>
+        <span class="badge">depends: server</span><span class="badge">PostgreSQL 16</span><span class="badge">3 timers</span><span class="badge">opt_in: true</span>
+      </div>
+      <div class="hdr-actions">
+        <a id="back-gallery" class="theme-btn" href="index.html">&#8592; All diagrams</a>
+        <button type="button" id="theme-toggle" class="theme-btn" title="Toggle light/dark theme">Theme</button>
+      </div>
+    </div>
+
+    <div class="controls">
+      <div id="flow-tabs" class="tabs"><button type="button" data-flow="all" class="tab-btn">Overview</button><button type="button" data-flow="auth" class="tab-btn">Auth, Passkeys &amp; SSO</button><button type="button" data-flow="rbac" class="tab-btn">RBAC &amp; Audit/SIEM</button><button type="button" data-flow="infra" class="tab-btn">PG, Egress &amp; Break-Glass</button></div>
+      <span class="hint">Click blocks to inspect &middot; &#8599; blocks open linked module</span>
+    </div>
+
+    <svg id="arch" viewBox="0 0 920 330" role="img" aria-label="Enterprise Module (enterprise)">
+      <defs>
+        <marker id="arr-muted" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+          <path d="M 0 1 L 7 4 L 0 7 z" fill="var(--muted-foreground)" />
+        </marker>
+        <marker id="arr-chart-1" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+          <path d="M 0 1 L 7 4 L 0 7 z" fill="var(--chart-1)" />
+        </marker>
+        <marker id="arr-chart-2" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+          <path d="M 0 1 L 7 4 L 0 7 z" fill="var(--chart-2)" />
+        </marker>
+        <marker id="arr-chart-3" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+          <path d="M 0 1 L 7 4 L 0 7 z" fill="var(--chart-3)" />
+        </marker>
+        <marker id="arr-chart-4" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+          <path d="M 0 1 L 7 4 L 0 7 z" fill="var(--chart-4)" />
+        </marker>
+        <marker id="arr-chart-5" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+          <path d="M 0 1 L 7 4 L 0 7 z" fill="var(--chart-5)" />
+        </marker>
+      </defs>
+      <rect x="198" y="12" width="454" height="306" rx="10" fill="var(--card)" stroke="var(--card-border)" stroke-width="1.2" /><text x="210" y="30" font-size="11" font-weight="600" fill="var(--foreground)">Enterprise Subsystems (enterprise/ + plugins/enterprise/)</text><text x="640" y="30" text-anchor="end" font-size="9.5" fill="var(--muted-foreground)">Hooks into Hub &amp; Web</text><rect x="672" y="12" width="234" height="306" rx="10" fill="var(--card)" stroke="var(--card-border)" stroke-width="1.2" /><text x="684" y="30" font-size="11" font-weight="600" fill="var(--foreground)">PostgreSQL &amp; Timers</text><text x="894" y="30" text-anchor="end" font-size="9.5" fill="var(--muted-foreground)">System Services</text>
+      <path id="e-0" class="edge" data-flows="all auth" stroke="var(--chart-1)" marker-end="url(#arr-chart-1)" d="M 180 78 L 214 78" /><path id="e-1" class="edge" data-flows="all rbac" stroke="var(--chart-2)" marker-end="url(#arr-chart-2)" d="M 180 170 L 434 102" /><path id="e-2" class="edge" data-flows="all infra" stroke="var(--chart-4)" marker-end="url(#arr-chart-4)" d="M 180 260 L 214 260" /><path id="e-3" class="edge" data-flows="all auth rbac" stroke="var(--chart-2)" marker-end="url(#arr-chart-2)" d="M 418 82 L 434 82" /><path id="e-4" class="edge" data-flows="all rbac" stroke="var(--chart-3)" marker-end="url(#arr-chart-3)" d="M 316 124 L 316 140" /><path id="e-5" class="edge" data-flows="all auth rbac" stroke="var(--chart-3)" marker-end="url(#arr-chart-3)" d="M 636 82 L 690 82" /><path id="e-6" class="edge" data-flows="all infra" stroke="var(--chart-4)" marker-end="url(#arr-chart-4)" d="M 636 180 L 690 220" /><path id="e-7" class="edge" data-flows="all infra" stroke="var(--chart-5)" marker-end="url(#arr-chart-5)" d="M 636 258 L 690 132" />
+      <g class="node" data-id="users" data-flows="all auth"><rect class="box" x="14" y="40" width="166" height="76" rx="7" fill="var(--card)" stroke="var(--chart-1)" stroke-width="1.35" /><text x="97.0" y="68.0" text-anchor="middle" font-size="11" font-weight="600" fill="var(--foreground)">Operators &amp; Admins</text><text x="97.0" y="82.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">Password + Passkey/TOTP</text><text x="97.0" y="96.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">LDAP · SAML · OIDC SSO</text></g><g class="node linked" data-id="devs" data-flows="all rbac" data-target="11-web.html" data-target-title="Web Access &amp; MCP (web)"><rect class="box" x="14" y="134" width="166" height="72" rx="7" fill="var(--card)" stroke="var(--chart-2)" stroke-width="1.35" /><text x="97.0" y="160.0" text-anchor="middle" font-size="11" font-weight="600" fill="var(--foreground)">Readers &amp; Web Unit</text><text x="97.0" y="174.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">X-Spoolwarden-Reader</text><text x="97.0" y="188.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">device-reader / web roles</text><text x="172" y="147" text-anchor="end" font-size="10.5" font-weight="700" fill="var(--chart-1)">&#8599;</text></g><g class="node linked" data-id="con" data-flows="all auth rbac infra" data-target="00-core-hub.html" data-target-title="Core Hub (server)"><rect class="box" x="14" y="224" width="166" height="74" rx="7" fill="var(--card)" stroke="var(--chart-4)" stroke-width="1.35" /><text x="97.0" y="251.0" text-anchor="middle" font-size="11" font-weight="600" fill="var(--foreground)">Core Hub Enterprise UI</text><text x="97.0" y="265.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">setup_console/enterprise/</text><text x="97.0" y="279.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">routes_users · sso · roles · certs</text><text x="172" y="237" text-anchor="end" font-size="10.5" font-weight="700" fill="var(--chart-1)">&#8599;</text></g><g class="node" data-id="auth" data-flows="all auth"><rect class="box" x="214" y="40" width="204" height="84" rx="7" fill="var(--card)" stroke="var(--chart-1)" stroke-width="1.35" /><text x="316.0" y="65.0" text-anchor="middle" font-size="11" font-weight="600" fill="var(--foreground)">Auth &amp; MFA (enterprise/auth/)</text><text x="316.0" y="79.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">WebAuthn Passkeys + TOTP</text><text x="316.0" y="93.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">ldap_auth · saml_auth · oidc</text><text x="316.0" y="107.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">Session &amp; step-up tokens</text></g><g class="node" data-id="rbac" data-flows="all rbac"><rect class="box" x="434" y="40" width="202" height="84" rx="7" fill="var(--card)" stroke="var(--chart-2)" stroke-width="1.35" /><text x="535.0" y="65.0" text-anchor="middle" font-size="11" font-weight="600" fill="var(--foreground)">RBAC &amp; Policy (rbac.py)</text><text x="535.0" y="79.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">EnterpriseAuthorizationProvider</text><text x="535.0" y="93.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">Custom roles + device roles</text><text x="535.0" y="107.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">Legacy token downgrade/off</text></g><g class="node" data-id="audit" data-flows="all rbac"><rect class="box" x="214" y="140" width="204" height="78" rx="7" fill="var(--card)" stroke="var(--chart-3)" stroke-width="1.35" /><text x="316.0" y="162.0" text-anchor="middle" font-size="11" font-weight="600" fill="var(--foreground)">Audit &amp; SIEM (siem/)</text><text x="316.0" y="176.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">Tamper-evident hash chain</text><text x="316.0" y="190.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">Syslog / Webhook / CEF</text><text x="316.0" y="204.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">Auth, role &amp; config events</text></g><g class="node" data-id="certs" data-flows="all infra"><rect class="box" x="434" y="140" width="202" height="78" rx="7" fill="var(--card)" stroke="var(--chart-4)" stroke-width="1.35" /><text x="535.0" y="162.0" text-anchor="middle" font-size="11" font-weight="600" fill="var(--foreground)">Certs &amp; Egress</text><text x="535.0" y="176.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">acme_client.py / custom CA</text><text x="535.0" y="190.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">apply/egress.py allowlist</text><text x="535.0" y="204.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">Outbound firewall rules</text></g><g class="node" data-id="bg" data-flows="all infra"><rect class="box" x="214" y="234" width="422" height="64" rx="7" fill="var(--card)" stroke="var(--chart-5)" stroke-width="1.35" /><text x="425.0" y="263.0" text-anchor="middle" font-size="11" font-weight="600" fill="var(--foreground)">Break-Glass Switch (store/break_glass.py)</text><text x="425.0" y="277.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">Emergency local recovery when PG unavailable; web unit answers 503</text></g><g class="node" data-id="pg" data-flows="all auth rbac infra"><rect class="box" x="690" y="40" width="200" height="116" rx="7" fill="var(--card)" stroke="var(--chart-3)" stroke-width="1.35" /><text x="790.0" y="74.0" text-anchor="middle" font-size="11" font-weight="600" fill="var(--foreground)">PostgreSQL 16</text><text x="790.0" y="88.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">postgresql@16-spoolwarden</text><text x="790.0" y="102.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">enterprise/database.xml</text><text x="790.0" y="116.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">Encrypted store + RLS/roles</text><text x="790.0" y="130.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">Users · Passkeys · Audit</text></g><g class="node" data-id="timers" data-flows="all infra auth"><rect class="box" x="690" y="176" width="200" height="122" rx="7" fill="var(--card)" stroke="var(--chart-4)" stroke-width="1.35" /><text x="790.0" y="213.0" text-anchor="middle" font-size="11" font-weight="600" fill="var(--foreground)">Enterprise Systemd Timers</text><text x="790.0" y="227.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">• filament-kit-egress.timer</text><text x="790.0" y="241.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">• filament-kit-db-maint.timer</text><text x="790.0" y="255.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">• filament-kit-ldap-sync.timer</text><text x="790.0" y="269.0" text-anchor="middle" font-size="9.2" fill="var(--muted-foreground)">Periodic sync &amp; DB vacuum</text></g>
+    </svg>
+
+    <div id="detail" class="detail">
+      <strong>Overview:</strong> <span>Enterprise security &amp; governance layer backed by PostgreSQL 16: local passwords + WebAuthn Passkeys + TOTP MFA, LDAP/LDAPS &amp; SAML/OIDC SSO, RBAC (including device-reader role), hash-chained audit + SIEM, custom certs, egress firewall, and break-glass recovery.</span>
+    </div>
+  </div>
+
+  <script>
+    const INFO = {"users": ["Enterprise Users & Admins", "Sign in via local password, WebAuthn Passkeys, TOTP MFA, LDAP/LDAPS, SAML 2.0, or OIDC.", "", ""], "devs": ["Device & Web Unit Principals", "Hub resolves reader calls via X-Spoolwarden-Reader to device-reader role, and gates filament-kit-web via web role.", "11-web.html", "Web Access & MCP (web)"], "con": ["Enterprise Admin Console (Core Hub)", "9 route modules managing users, passkeys, roles, SSO, policies, certs, audit/SIEM, and DB/break-glass.", "00-core-hub.html", "Core Hub (server)"], "auth": ["Multi-User Auth & SSO", "EnterpriseAuthProvider handles /api/auth/* login, WebAuthn ceremonies, TOTP step-up, LDAP bind/sync, and SAML/OIDC.", "", ""], "rbac": ["RBAC & Policy Enforcement", "Enforces function-level RO/RW permissions on every Hub API call and web-unit / reader-delegated call.", "", ""], "audit": ["Hash-Chained Audit & SIEM", "Records immutable audit entries in PostgreSQL and streams events to external SIEM sinks.", "", ""], "certs": ["Certificates & Egress Control", "Manages custom/ACME TLS certs and restricts outbound Hub network egress to configured allowlists.", "", ""], "bg": ["Break-Glass Recovery", "Allows root-controlled emergency Hub access if PostgreSQL is down, while keeping web unit fail-closed (503).", "", ""], "pg": ["Enterprise PostgreSQL Store", "Stores users, WebAuthn credentials, sessions, RBAC roles, policies, and hash-chained audit logs.", "", ""], "timers": ["Enterprise Maintenance Timers", "Reconciles egress allowlists, runs PostgreSQL maintenance/vacuum, and syncs LDAP group-to-role mappings.", "", ""]};
+    const tabs = document.querySelectorAll("#flow-tabs .tab-btn");
+    const nodes = document.querySelectorAll(".node");
+    const edges = document.querySelectorAll(".edge");
+    const detail = document.getElementById("detail");
+    const root = document.documentElement;
+    const themeBtn = document.getElementById("theme-toggle");
+    const backGallery = document.getElementById("back-gallery");
+
+    if (window.parent !== window && backGallery) {
+      backGallery.style.display = "none";
+    }
+
+    function applyTheme(t) {
+      root.setAttribute("data-theme", t);
+      themeBtn.textContent = t === "light" ? "Dark mode" : "Light mode";
+    }
+    const saved = (() => { try { return localStorage.getItem("sw_diag_theme"); } catch { return null; } })();
+    const initTheme = saved || (window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
+    applyTheme(initTheme);
+    themeBtn.addEventListener("click", () => {
+      const next = root.getAttribute("data-theme") === "light" ? "dark" : "light";
+      applyTheme(next);
+      try { localStorage.setItem("sw_diag_theme", next); } catch {}
+    });
+    window.addEventListener("message", (ev) => {
+      if (ev.data && (ev.data.theme === "light" || ev.data.theme === "dark")) applyTheme(ev.data.theme);
+    });
+
+    function setFlow(flow) {
+      tabs.forEach(b => b.classList.toggle("active", b.dataset.flow === flow));
+      nodes.forEach(n => {
+        const ok = flow === "all" || (n.dataset.flows || "").split(" ").includes(flow);
+        n.classList.toggle("dimmed", !ok);
+      });
+      edges.forEach(e => {
+        const ok = flow === "all" || (e.dataset.flows || "").split(" ").includes(flow);
+        e.classList.toggle("dimmed", !ok);
+        e.classList.toggle("active", flow !== "all" && ok);
+      });
+    }
+
+    function showInfo(id) {
+      const item = INFO[id];
+      if (!item) return;
+      detail.innerHTML = "";
+      const st = document.createElement("strong");
+      st.textContent = item[0] + ": ";
+      const sp = document.createElement("span");
+      sp.textContent = item[1];
+      detail.appendChild(st);
+      detail.appendChild(sp);
+      if (item[2]) {
+        const jmp = document.createElement("span");
+        jmp.className = "jump";
+        jmp.textContent = "(Click to open " + item[3] + " \u2197)";
+        detail.appendChild(jmp);
+      }
+    }
+
+    tabs.forEach(b => b.addEventListener("click", () => setFlow(b.dataset.flow)));
+    nodes.forEach(n => {
+      n.addEventListener("mouseenter", () => showInfo(n.dataset.id));
+      n.addEventListener("click", () => {
+        const target = n.dataset.target;
+        if (target) {
+          if (window.parent !== window) {
+            window.parent.postMessage({ navigate: target }, "*");
+          } else {
+            window.location.href = target;
+          }
+          return;
+        }
+        showInfo(n.dataset.id);
+      });
+    });
+    setFlow("all");
+  </script>
+</body>
+</html>

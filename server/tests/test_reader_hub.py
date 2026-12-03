@@ -1,4 +1,4 @@
-"""The Tag Reader's API on the Hub's own home listener (api._intake_web_app mounts web.reader.Reader): the five /reader
+"""The Tag Reader's API on the Hub's own home listener (api._intake_web_app mounts reader_api.Reader): the five /reader
 routes answer on the app the real factory builds, with Remote access (the web unit, web.public_url) not configured, under
 the same reader-token and home-network checks as the web unit's routes (test_reader.py holds their behaviour)."""
 from __future__ import annotations
@@ -9,10 +9,10 @@ pytest.importorskip("mcp")
 
 from starlette.testclient import TestClient  # noqa: E402
 
-from filament_kit import config, modules, pairing, reader_config  # noqa: E402
+from filament_kit import config, modules, pairing, reader_api as reader, reader_config  # noqa: E402
 from filament_kit.api import create_app  # noqa: E402
 from filament_kit.bridge import registry  # noqa: E402
-from filament_kit.web import reader, slots  # noqa: E402
+from filament_kit.web import slots  # noqa: E402
 from test_api_printers import FakeManager  # noqa: E402
 from test_reader import AWAY, HOME, UID, FakeSM, spool  # noqa: E402
 
