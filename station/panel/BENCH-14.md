@@ -1,9 +1,8 @@
-# Panel firmware 14 (Wi-Fi): what is NOT verified until it runs on a C3
+# Panel firmware 14 (Wi-Fi): hardware validation plan
 
 Firmware 14 was built and unit-tested without a board: the line parser, the set-up lines, the link state machine
 (timings, back-off, K, refusals, the pin-before-token rule, USB winning) run against a fake network on the host
-(`pio test -e native`), and the C3 target compiles and links. **Nothing below has run on hardware.** Each item says what
-to do, what to see, and what passes. An item not done is SKIPPED, never passed. Thresholds marked (est) are provisional acceptance criteria, not measured limits.
+(`pio test -e native`), and the C3 target compiles and links. **Nothing below has run on hardware.** Each test specifies its procedure, observations and acceptance criteria. Record unperformed tests as SKIPPED. Thresholds marked (est) are provisional acceptance criteria, not measured limits.
 
 Needs: one panel with the speaker amplifier and OLED fitted, a 5 V USB wall adapter and an A-to-C cable (no computer on the
 panel's USB), the station service on a computer on the same 2.4 GHz network (the C3 has no 5 GHz), esptool 5.6.0, a USB
@@ -26,7 +25,7 @@ serial terminal (115200). Station side: `sudo spoolwarden weigh-station panel-wi
 - Pass: handshake plus HELLO under 2 s (est; the station allows 5 s); no audible dropout in the steady run; no underrun
   from the handshake (the link task runs at the loop's priority, below the speech task); minimum free heap at least 40 KB (est).
 
-## B3. Update keeps the Wi-Fi set-up, a whole flash wipes it (TO PROVE FIRST: one panel, both ways)
+## B3. Configuration retention during firmware flashing (priority test)
 - Do: panel on firmware 14, set up and linked. (a) Flash the program image only:
   `python -m esptool --chip esp32c3 --port <port> write-flash 0x10000 intake-panel-program.bin`. (b) Set up again, then flash
   the whole image: `... write-flash 0x0 intake-panel.bin`. Also do (a) and (b) through the station's own flash command
@@ -54,7 +53,7 @@ serial terminal (115200). Station side: `sudo spoolwarden weigh-station panel-wi
 - Pass: no "silent" drop in the hour; K lines never more than 1.5 s apart (capture with the station's debug log or Wireshark on
   the station's port); a reconnect within 15 s of the cause ending (est).
 
-## B6. Wrong certificate shows the right screen and sends no token
+## B6. Certificate mismatch and token protection
 - Do: on the station, replace its certificate (delete `cert.pem` and `key.pem` in the station's state folder and restart the
   service) so its fingerprint no longer matches the panel's. Watch the panel and the station log.
 - See: the panel shows "Wrong certificate" over "Set up again by USB". The station log shows connections that end during
@@ -101,7 +100,7 @@ serial terminal (115200). Station side: `sudo spoolwarden weigh-station panel-wi
 - See: the buttons, `TAG` and `AIR` lines arrive over Wi-Fi as they do on USB; the station's checked-out-spool return works.
 - Pass: same behaviour as on USB; the station's Devices row says "Panel: on Wi-Fi".
 
-## B11. A save is all or none, and CFG CLEAR tells the truth (host-tested only; the NVS layer under it is not)
+## B11. Atomic configuration writes and CFG CLEAR (host-tested only)
 - Do: set up a network and a station (B7). Then (a) send a new `CFG WIFI` and pull the USB cable during the write, several times;
   after each, power the panel from the wall and see which network it joins. (b) `CFG CLEAR`, then power-cycle.
 - See: after (a) the panel joins the old network with the old password, or the new one with the new password, never a mix; a
@@ -116,8 +115,8 @@ serial terminal (115200). Station side: `sudo spoolwarden weigh-station panel-wi
 
 ## Known and not measured
 - Image size: the program image is 1,148,240 bytes of the 1,310,720-byte application slot (87.6 %), above the proposal's 80 %
-  target (est); the ruling accepts the program at 85.5 % of the slot, and build.sh fails above 95 % (B12). There is no over-the-air update, the slot is fixed by the partition table, and USB flashing does not need headroom, so
-  this is a margin, not a failure, but the next feature will reach the slot's end. Nothing was measured of free heap at run time.
+  target (est); an earlier acceptance decision recorded 85.5 %, while `build.sh` rejects images above 95 % (B12). There is no over-the-air update, the slot is fixed by the partition table, and USB flashing does not need headroom, so
+  this is a margin, not a failure, and remaining capacity is limited. Nothing was measured of free heap at run time.
 - The loop's own work never waits on the network (the link runs in its own task), but a lookup or handshake that never ends is only
   abandoned at its bound (2 s and 3 s), not killed, until it returns; at most one lookup task runs at a time.
 - The Wi-Fi password sits in the panel's flash in plain text (flash encryption is not set up); anyone with the USB port can read it.
