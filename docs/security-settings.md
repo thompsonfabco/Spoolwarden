@@ -114,9 +114,9 @@ These have no switch: they cost you nothing in daily use, and turning them off w
   out of phone backups.
 - **Uninstalling keeps your data.** Removing the data as well asks you to type `purge`.
 
-## Coming later
+## Earlier roadmap (status not revalidated for v0.7.2)
 
-These are planned for **Security**. Until then the Hub behaves as described above.
+The following items were previously planned for Security. The [v0.7.2 release notes](../release-notes/v0.7.2.md) describe additional Enterprise security hardening and passkey support; consult [Enterprise](enterprise.md#passkeys-webauthn) for current passkey controls. The individual roadmap items below require confirmation before being treated as current limitations.
 
 - **Ask for the setup code before changes**, as a switch. Switching it off will ask for the code once; while it is off,
   changes in **Security** need no code either. Switching it back on will offer a new setup code.
