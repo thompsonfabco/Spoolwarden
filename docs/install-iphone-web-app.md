@@ -142,6 +142,8 @@ The **Spools** icon opens the web app full screen. Home Screen operation with an
 
 **From label photos** (**Take or choose photos**) requires an enabled Label Reader engine (`local_intake` or `ai_intake`). Cloud recognition requires an Anthropic API key; local recognition does not.
 
+<a id="load-and-unload-a-spool-from-the-printers-tab-v040"></a>
+
 ## Load and unload a spool from the Printers tab
 
 The **Printers** tab (it needs the Bambu Lab printers Feature) shows each printer live: status, camera, controls and the
