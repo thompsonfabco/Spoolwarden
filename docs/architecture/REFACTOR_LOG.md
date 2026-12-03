@@ -1,6 +1,6 @@
 # SpoolWarden / Filament Kit — Maintainability Refactor Log
 
-> **Purpose:** Running architectural ledger and Claude Code handoff log for the maintainability & modularity refactor.
+> **Purpose:** Architecture decisions, implementation history and verification results for the maintainability and modularity refactor.
 > **Standards Reference:** [MAINTAINABILITY_STANDARDS.md](MAINTAINABILITY_STANDARDS.md)
 
 ---
@@ -21,7 +21,7 @@ These decisions are **locked** across all waves. Do not reverse them without an 
 
 ## 2. Wave & Track Status Table
 
-| Wave / Track | Worktree & Branch | Scope / Target Files | Status | Commit | Refuter | Testbox Verification |
+| Wave / Track | Worktree & Branch | Scope / Target Files | Status | Commit | Review | Testbox Verification |
 | --- | --- | --- | --- | --- | --- | --- |
 | **Wave 0** | `C:\CODING\fk-wt\maint-refactor`<br>`refactor/maintainability` | Docs (`MAINTAINABILITY_STANDARDS.md`, `REFACTOR_LOG.md`), `tools/check_maintainability.py`, `filament_kit/core/{constants,hooks,plugins}.py`, `test_core_plugins_and_hooks.py`, `v0.7.0` baseline metrics | `DONE` | `6cf6ae1b1` | `ACCEPT` (`1645ae4c`) | `testbox-linux`: tokens OK, `tests/` 166p/0f, `test_core_plugins_and_hooks` 11p/0f |
 | **Track A / Wave 1** | `C:\CODING\fk-wt\maint-w1-server`<br>`maint-w1-server` | Server Core Split + Standard Hub Plugins: `cli.py`, `setup_helper.py`, `api.py`, `apply.py`, `backup.py`, `setup_page.py`, `events.py`, `inventory.py`, `plugins/*` | `DONE` | Merged | `ACCEPT` (`c12dd0bc`) | `testbox-linux`: tokens OK, `tests/` 166p/0f, `server/tests` non-browser 12,066p/19s/0f/0e (+ post-fix 192p + 72p); `testbox-windows`: tokens OK, `tests/` 166p/0f, `server/tests` PG 18 non-browser 11,549p/536s/0f/0e |
@@ -35,7 +35,7 @@ These decisions are **locked** across all waves. Do not reverse them without an 
 
 ## 3. Detailed File & Subsystem Checklist
 
-Check off each target monolith as its wave lands and passes testbox verification.
+Completed module decompositions and verification status.
 
 ### Server Core & Hub (`server/filament_kit/`)
 - [x] `server/filament_kit/cli.py` (~442 KB) — split into `CommandSpec` subcommand modules (`cli/`)
@@ -121,10 +121,8 @@ Baseline captured on `v0.7.0` (`c1a203a50`) using `py -3 tools/check_maintainabi
 
 ---
 
-## 5. Claude Handoff & Architecture Summary
+## 5. Architecture Summary
 
-- **Active Branch:** `refactor/maintainability` (rooted at `v0.7.0` / `c1a203a50`; **not** merged to `main`/`next` and **not** pushed)
-- **Primary Worktree:** `C:\CODING\fk-wt\maint-refactor`
 - **Plugin Authoring (Zero Core Edits):**
   - Drop a new package under `server/filament_kit/plugins/<name>/` exporting `PLUGIN = HubPlugin(...)` (with `ModuleMeta`, `RouteSpec`, `OpSpec`, `CommandSpec`, `HubTabSpec`, `SettingGroupSpec`, `static_dir`).
   - `filament_kit/core/plugins.py:discover_plugins()` auto-discovers built-in plugins (`trusted=True`), `setup_page/manifest.py` exposes `GET /setup/api/plugins/manifest` + `/setup/plugins/<name>/...`, and `setup_static/setup.js:loadPluginTabs()` dynamically `await import(...)`s trusted tab modules at runtime.
@@ -152,7 +150,7 @@ py -3 tokens/build_tokens.py --check
 
 ## 6. Post-Wave-6 Housekeeping & Live Testbox E2E Certification
 
-- **Housekeeping & Installer Hardening (`refactor/maintainability`, unmerged/unpushed):**
+- **Housekeeping & Installer Hardening:**
   - Removed all 5 merged maintainability wave worktrees (`maint-w1-server`, `maint-w2-enterprise`, `maint-w3-js`, `maint-w4-android`, `maint-w5-satellites`) and deleted their local branches + pruned git worktree metadata.
   - Fixed `SC1007` shellcheck warning in `get.sh` (`LANGUAGE='' "$exe"`, commit `32e758235`).
   - Fixed `install/install.sh` pre-install `--modules` wheel check (`db96706d4`): discovers plugin `ModuleMeta` feature names across `filament_kit/plugins/<name>.py`, `<name>/__init__.py`, and `<name>/plugin.py` (excluding `plugins/__init__.py`), runs in isolated Python mode (`python3 -I -`), enforces 1 MiB bounded zip reads (`_read_bounded`) with clean error handling for corrupt/invalid wheels/members, and rejects empty `--modules ""` / `--modules=` via `CUSTOM_SET=1`.
