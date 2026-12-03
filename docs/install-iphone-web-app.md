@@ -7,7 +7,7 @@ Android included.
 The web app does most of what the app (Android) does:
 
 - **Add spools**: pick a filament you already have or type a new one in, check it (a preview, nothing is saved yet), then add it.
-  With the Label Reader's Cloud engine on at the Hub, you can also photograph labels.
+  With either Label Reader engine enabled on the Hub, you can also photograph labels.
 - **Open spool**: link a tag you tapped on a reader (a Weigh Station or a Tag Reader) to a spool and
   record its weight and place. The iPhone itself does not read the tag.
 - **Slicer presets**: see which filaments still need a Slicer preset, and build Slicer presets.
@@ -15,14 +15,13 @@ The web app does most of what the app (Android) does:
   chamber light, what is in each AMS slot and the filament usage log.
 
 It only works **on your home network**. Away from home it says "Spoolwarden only works on the home network."
-There is no sign-in: anyone on your home Wi-Fi can use it.
+Without an access restriction, anyone on your allowed local network can use the web app.
 
 > **At home it needs no setup.** The Hub serves the web app itself at
 > `https://<computer name>.local/intake` (the Hub page's **Devices** section shows the address and a QR code; a Hub that
 > kept port 8710 has `:8710` after the name).
 > Safari warns once about the Hub's own certificate: accept it to go on. To avoid the warning, or to reach the
-> app with a name of your own, use one of the two ways below (the `web` Feature and a web server in front). None of
-> this has been tried on a real iPhone yet; see [Known gaps](known-gaps.md).
+> app with a name of your own, use one of the two ways below (the `web` Feature and a web server in front). Physical iPhone validation remains unconfirmed; see [Known limitations](known-gaps.md).
 
 ## What you need
 
@@ -62,7 +61,7 @@ kept 8710, or one installed with Remote access chosen, which then takes 8710.
    hostname
    ```
 
-   Say it prints `my-server`. Your address is then `https://my-server.local/filament`.
+   For example, if it prints `my-server`, use `https://my-server.local/filament`.
 
 2. Open the Features checklist:
 
@@ -108,7 +107,7 @@ Use this if you have a domain name, or want the Claude connector to reach your H
 5. Get the certificate:
 
    ```bash
-      sudo spoolwarden remote get-certificate
+   sudo spoolwarden remote get-certificate
    ```
 
    From then on the certificate renews itself.
@@ -127,16 +126,14 @@ More about this, and keeping port 80 closed most of the time: [user guide, Remot
 5. Tap the **Share** button (the square with an arrow), scroll down and tap **Add to Home Screen**.
 6. The name is **Spools**. Change it if you like and tap **Add**.
 
-A **Spools** icon is now on your home screen. It opens the web app full screen. (Way A: whether a home-screen web app
-keeps working with an accepted self-signed certificate has not been tried on a real iPhone; see
-[Known gaps](known-gaps.md).)
+The **Spools** icon opens the web app full screen. Home Screen operation with an accepted self-signed certificate remains unverified on physical iPhones; see [Known limitations](known-gaps.md).
 
 ## Add a spool
 
 1. In **Add spools**, under **Add by hand**, search for a filament you already have (brand, colour, material) and
    tap it, or tap **New filament (type it in)**.
 2. Fill in the card: at least **Vendor**, **Material** and **Name (with the colour)**, then **Spools** (how
-   many), **Net g** and the **Location** (**Automatic** picks one for you; the list shows how full each place is).
+   many), **Net g** and the **Location** (**Automatic** selects a location; the list shows remaining capacity).
    Tick **Still sealed** for a spool still in its bag.
 3. Tap **Check**. It shows what would be added and changes nothing (a preview). Under **Location** it says where a
    spool on **Automatic** would go, and why.
@@ -145,7 +142,7 @@ keeps working with an accepted self-signed certificate has not been tried on a r
 
 **From label photos** (**Take or choose photos**) requires an enabled Label Reader engine (`local_intake` or `ai_intake`). Cloud recognition requires an Anthropic API key; local recognition does not.
 
-## Load and unload a spool from the Printers tab (v0.4.0)
+## Load and unload a spool from the Printers tab
 
 The **Printers** tab (it needs the Bambu Lab printers Feature) shows each printer live: status, camera, controls and the
 filament in each slot.
@@ -165,7 +162,7 @@ re-mapping slots.
 
 ## Alerts
 
-The Hub writes down what happens (a print runs out of filament, pauses or fails, a printer reports a problem, storage is
+The Hub records events (a print runs out of filament, pauses or fails, a printer reports a problem, storage is
 almost full, a spool is running low, a device stops answering) and turns the kinds you have switched on into alerts. Which kinds are on, and
 the limits, are set on the Hub: [Alerts in the user guide](user-guide.md#alerts).
 
@@ -211,4 +208,4 @@ the limits, are set on the Hub: [Alerts in the user guide](user-guide.md#alerts)
 - **Printer camera doesn't play**: the camera needs the Bambu Lab printers Feature and a printer added in the app or with
   `sudo spoolwarden printer add`.
 
-More about the web app and the Claude connector: [user guide, Claude connector and web app](user-guide.md#claude-connector-and-phone-web-app).
+See also: [user guide, Claude connector and web app](user-guide.md#claude-connector-and-phone-web-app).
