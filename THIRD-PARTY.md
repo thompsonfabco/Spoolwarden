@@ -74,7 +74,7 @@ Python packages, installed into `/opt/filament-kit/venv` from PyPI:
 | typing_extensions, aiohappyeyeballs | PSF-2.0 |
 | sniffio | Apache-2.0 OR MIT |
 
-From v0.3.0, for the station's speech (`station` extra in the same venv):
+For the station's speech (`station` extra in the same venv):
 
 | Component | Licence |
 |---|---|
@@ -82,7 +82,7 @@ From v0.3.0, for the station's speech (`station` extra in the same venv):
 | onnxruntime | MIT |
 | Piper voice model, downloaded at install time | see [Speech voice](#speech-voice) |
 
-From v0.7.0, for the Enterprise module (`enterprise` extra in the same venv, all GPL-3.0-or-later compatible):
+For the Enterprise module (`enterprise` extra in the same venv, all GPL-3.0-or-later compatible):
 
 | Component | Licence |
 |---|---|
@@ -166,7 +166,9 @@ Attribution (CC BY 4.0): the voice is based on LibriTTS-R, the sound-quality-res
 (Koizumi et al., 2023; openslr.org/141), licensed CC BY 4.0 (creativecommons.org/licenses/by/4.0/), converted for
 Piper by the rhasspy/piper-voices project. Changes: none by Spoolwarden; the model is used as published.
 
-## Display library (planned, firmware 7)
+<a id="display-library-planned-firmware-7"></a>
+
+## Display library and fonts
 
 | Component | Licence |
 |---|---|
