@@ -797,6 +797,8 @@ until the state ends; one about a moment (a failed print, a printer error) stays
 short message and an entry in the list. When a state ends, the Hub writes an event saying so (for example **No longer
 running low: ...**), which is not an alert.
 
+<a id="where-you-see-them"></a>
+
 ### Alert delivery
 
 - **The banner.** An alert shows as a banner at the top of the web app, of the app (Android) and of the Hub page: its
@@ -868,6 +870,8 @@ test alert** on the same page tests this phone. See [Using the app, Alerts](andr
 Hub page and every Android phone that has the switch on. It says `Test alert sent. Every device that asks in the next 60
 seconds gets it.` The web app (with Web Push), the Hub page and the app (Android) also have their own **Send a test
 alert** buttons, as above.
+
+<a id="which-alerts-are-on-and-the-limits"></a>
 
 ### Alert settings and thresholds
 
@@ -1382,7 +1386,7 @@ spelled too.
 
 ### Is it working?
 
-- `sudo spoolwarden status` shows the Weigh Station's real pairing state , and on the Hub it shows `station answering at ...`. `station reader not seen` means no
+- `sudo spoolwarden status` shows the Weigh Station's real pairing state, and on the Hub it shows `station answering at ...`. `station reader not seen` means no
   tag has been read yet; `station scale not seen` means the scale has sent nothing yet (switch it on and put
   something on it).
 - On the Weigh Station computer: `curl -k https://127.0.0.1:5003/state` shows the last tag and weight (`-k` because the
@@ -1392,7 +1396,7 @@ spelled too.
 - The Weigh Station answers only its own computer and the Hub's address. Anything else gets no answer.
 - **The Weigh Station serves HTTPS.** It makes a certificate of its own at its first start (self-signed, valid for 10
   years) and answers only over HTTPS on its port. A paired Weigh Station tells the Hub its certificate's fingerprint, its
-  port and its version each time it starts, The Hub then connects over HTTPS and accepts only
+  port and its version each time it starts. The Hub then connects over HTTPS and accepts only
   that certificate. If the Weigh Station shows another certificate, the Hub refuses it and does not go back to plain HTTP;
   `sudo spoolwarden status` then says `Weigh Station not answering at <address>`. Restart the Weigh Station
   (`sudo systemctl restart filament-kit-station`) so that it tells the Hub its new certificate, or pair it again. A Weigh
