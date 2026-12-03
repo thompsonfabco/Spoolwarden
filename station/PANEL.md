@@ -1,32 +1,31 @@
-# Intake station button panel
+# Weigh Station button panel
 
-Front panel for the intake station: an ESP32-C3 Super Mini on the station PC's USB (native USB serial), with:
+The Weigh Station panel uses an ESP32-C3 Super Mini connected by USB (native serial), or Wi-Fi with firmware 14 or later. Components:
 
 - two illuminated normally-open push buttons: **yellow** (Hold, advance) and **red** (Discard, cancel);
 - a 128x64 I2C OLED;
 - a 3-wire passive buzzer, and a speaker on a MAX98357 amplifier module that says what happened;
 - a BME280 (or BMP280 + AHT20) for room air.
 
-The C3 is a thin I/O board. The station service (`filament_kit.station`) owns all the logic: it sends the screen
-text and makes the speech, so behaviour changes never need a reflash. A USB webcam on the station PC photographs new
+The C3 handles input and output. The station service (`filament_kit.station`) controls the workflow, display text and speech. Workflow changes do not normally require a panel firmware update. A USB webcam on the station PC photographs new
 spools for recognition. The station is installed as the `station` module (`spoolwarden modules`) and runs as
 `filament-kit-station.service`.
 
 Panels built on a Wemos D1 mini (ESP8266, firmware 9 and older) still work: the station uses them as they are but
-never reflashes them. Everything below describes firmware 11 on the C3.
+never reflashes them. The following sections describe the C3 panel, with firmware requirements noted for individual features.
 
 ## Wiring and parts
 
 The parts list, pin table, wiring, board, enclosure and bench checks for the panel are in the
 [intake-panel guide](https://github.com/thompsonfabco/Spoolwarden-Hardware/tree/main/devices/intake-panel) of the
-[Spoolwarden-Hardware](https://github.com/thompsonfabco/Spoolwarden-Hardware) repository. What the station software does with the hardware stays here:
+[Spoolwarden-Hardware](https://github.com/thompsonfabco/Spoolwarden-Hardware) repository. Additional hardware configuration:
 
 - **NFC reader (optional, firmware 11).** A PN532 in I2C mode (address 0x24) on the panel is looked for at boot and
   every 5 s after, so it can be plugged in later. The USB PN532 reader keeps working, alone or together with
   this one; the same tag seen by both within 2 s is one tap, and a quick second tap of the same tag on the same
   reader inside that 2 s is merged too.
 
-**Wired the other way round?** If yellow's button and lamp ended up on the red pins (GPIO 4 and 7) and red's on the
+**Reversed buttons and lamps:** If yellow's button and lamp ended up on the red pins (GPIO 4 and 7) and red's on the
 yellow pins (GPIO 3 and 1), set `"panel_swap": true` under `"station"` in the kit config (`STATION_PANEL_SWAP=1`)
 instead of rewiring or reflashing. The station then swaps the buttons' roles and the lamp modes. This needs firmware 9
 or later, where both buttons report short and long presses alike.
@@ -50,13 +49,13 @@ Red cancels at any step (except in `camera` with photos taken, where a short red
 | ready (weight taken) | hold yellow to save (or press it again to re-weigh; long red rejects AI match) | on | on | "1042 g", the spool, its colour |
 | saving | wait | rapid blink | off | "Saving..." |
 | done | nothing: back to idle after 10 s | three blinks | off | "Saved" and the server's text |
-| phone (the server or its AI can't help) | use the phone app; red starts over | off | on | "Use phone" and why |
+| phone (recognition unavailable or unsuccessful) | use the phone app; red starts over | off | on | "Use phone" and why |
 
 - A linked tag (already on a spool in Spoolman) skips the camera, from lookup straight to weigh.
 - A linked tag whose spool is checked out (loaded into a printer, not yet returned) is returned instead: where it waits to
   be weighed the display reads "Returning", a short press of yellow weighs it and a long press returns it. See
   [Checked-out spools](../docs/user-guide.md#at-the-weigh-station).
-- Recognition is the kit server's job: the local AI module first, then Claude (`ai_intake`). With neither, the panel
+- The Hub performs recognition using the configured Label Reader engine order. With neither, the panel
   says "use phone". With no match it goes back to the camera step with "No match", so you can try again.
 - Weighing needs a settled reading (the scale says stable, over 20 g). Otherwise the display says
   "Scale not settled".
@@ -82,7 +81,7 @@ Red cancels at any step (except in `camera` with photos taken, where a short red
 
   `filament` is recognize's `item`, passed back unchanged (the server also takes it as `item`).
 - Room air is in `/state` as `air` (`temp_c`, `rh`, `hpa`), read every 10 s, and `air` is null once the reading is
-  over a minute old. The sensor can be a BME280, or a BMP280 + AHT20 combination board like the one fitted here: the
+  over a minute old. The sensor can be a BME280, or a BMP280 + AHT20 combination board: the
   BMP280 gives temperature and pressure and the AHT20 (I2C 0x38) gives humidity. A sensor that isn't there reads
   null: `rh` on a lone BMP280, `hpa` on a lone AHT20.
 - Without the panel, a scan beeps and phrases are spoken through the PC's audio output instead.
@@ -141,10 +140,9 @@ By default the panel talks to the Weigh Station over its USB cable. Optionally i
 to the Weigh Station over that, so it then only needs power. It is **off until you set it up**, and the USB cable keeps
 working: while the Weigh Station is talking to the panel over a cable plugged into it, the panel uses the cable.
 
-It is covered by automated tests only and has not been tried on a real panel; whether the panel keeps its link while it
-speaks is not confirmed (see [known gaps](../docs/known-gaps.md#weigh-station), entry 22).
+Wi-Fi support has been tested on the host, but physical-panel testing, including link stability during speech, remains unconfirmed. See the [bench validation plan](panel/BENCH-14.md).
 
-**What you need.**
+**Requirements.**
 
 - Panel firmware **14 or later**. The Weigh Station carries firmware 14 and writes it to an ESP32-C3 panel on older
   firmware over USB by itself (once per version, unless `"panel_flash"` is `false`); firmware 13 and older has no Wi-Fi. A panel that
@@ -222,7 +220,7 @@ check.
   appears only in the line that goes down the USB cable.
 - The set-up lines are accepted over USB only.
 
-**Going back.** `sudo spoolwarden weigh-station panel-wifi --off` removes the token, sets `station.panel_link` back to
+**Return to USB.** `sudo spoolwarden weigh-station panel-wifi --off` removes the token, sets `station.panel_link` back to
 `usb` and applies it. With the panel plugged in by USB it also tells the panel to forget its Wi-Fi settings; it ends
 with **The panel is back on the USB cable.** If the panel does not confirm that, the command says so (**The panel did
 not confirm that it forgot its Wi-Fi settings; its token is gone, so it can no longer connect.**). Without the panel on
@@ -238,7 +236,7 @@ scratch, so its Wi-Fi set-up is gone. On the Weigh Station's computer, run: sudo
 
 ## Build, flash and test
 
-Paths here are relative to `station/` in this repo.
+Paths in this section are relative to `station/` in the repository.
 
 The station keeps a C3 panel's firmware current itself. `panel/firmware/intake-panel.bin` (a merged image written at
 address 0) and `panel/firmware/VERSION` ship in each release and are installed to `/opt/filament-kit/resources/panel/`.
@@ -259,7 +257,7 @@ sudo spoolwarden station flash-panel
 It stops the station, lists the C3 ports that give no HELLO, and asks before flashing each one. After each flash it
 checks for HELLO, then it restarts the station. A board that already answers is left alone.
 
-To ship a firmware change:
+To build and release updated firmware:
 
 1. Edit `panel/src/`, and bump `VERSION` in `main.cpp`.
 2. Run `sh panel/build.sh`. It builds the `esp32-c3-supermini` PlatformIO environment and writes the merged image
