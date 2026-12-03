@@ -3,10 +3,10 @@
 The **Spoolwarden Hub** console is the browser-based management interface for your Spoolwarden server, served over HTTPS on your local network at:
 
 ```text
-https://<hostname>.local:8443/setup
+https://<hostname>.local/setup
 ```
 
-By default, Hub access is restricted to your local area network (LAN). Every page shares a consistent layout:
+New installations use HTTPS port 443 when available. Existing installations retain their configured port; include it in the address when it is not 443. Hub access is restricted to your local area network (LAN). Every page shares a consistent layout:
 
 - Top bar: Displays the Hub name and installed version (for example, `Spoolwarden / Workshop hub 0.7.2`), the **Setup Code / Unlock** badge (`Unlocked · Changes allowed` when a browser session is authorized), and the **Theme mode switcher** (`Light`, `Dark`, or `System`).
 - Unlocking changes: Read-only browsing is available immediately, while configuration changes, device pairing, and system actions require unlocking the browser with your **Setup Code** (or signing in with an Enterprise account when the Enterprise module is enabled). Once unlocked, the header displays `Unlocked · Changes allowed` and a confirmation banner (`Unlocked. Changes are allowed in this browser.`).
@@ -43,7 +43,7 @@ By default, Hub access is restricted to your local area network (LAN). Every pag
 
 ![Spoolwarden Hub — Overview](images/hub/01-overview.png)
 
-The **Overview** page summarizes the live health of your Hub, pending setup tasks, low-filament warnings, connected hardware, and automated system checks.
+The **Overview** page displays Hub health, setup tasks, low-filament warnings, devices and system checks.
 
 - Header summary: Shows the active Spoolwarden version, current Setup mode (for example, `Setup: Custom`), and how recently the Hub checked its subsystems (`Checked 0 s ago`).
 - Getting started checklist: Tracks initial setup progress (`Getting started: 2 of 11 done`) with a **Show** toggle to expand or collapse the full checklist.
@@ -68,7 +68,7 @@ The **Printers** page manages both **Bambu Lab** (MQTT over TLS, FTPS, and camer
   - **Find Klipper printers**: Scrolls to or opens the subnet scanner.
   - **+ Add a printer**: Opens the manual printer setup form (name, printer type, IP/hostname, serial/access code for Bambu Lab, or Moonraker port/API key for Klipper).
 - Printer table: Lists each printer with expandable rows (`>`), `Printer`, `Address`, `State` (`Connected`), `SLOTS`, and `CONNECTION` details:
-  - Live slot swatches: Displays colored squares for each AMS/MMU/extruder slot (for example, `3 of 4 loaded` on a Bambu Lab X1C or `1 of 1 loaded` on a Klipper Voron) so you can see loaded colors and empty bays at a glance.
+  - Live slot swatches: Displays colored squares for each AMS/MMU/extruder slot (for example, `3 of 4 loaded` on a Bambu Lab X1C or `1 of 1 loaded` on a Klipper Voron) to identify loaded filament and empty slots.
   - Connection status: Notes missing credentials or security items (e.g., `Moonraker API key · Not set` or `Certificate not pinned yet`).
   - **Test connection** and **`...` menu**: Verifies live communication with the printer, pins TLS certificates, or opens slot-mapping controls to bind physical printer bays to Spoolwarden spools.
 - **Find Klipper printers**: Bambu Lab printers announce themselves on the LAN, while Klipper printers are discovered by scanning. Enter an optional CIDR in **Subnet (optional)** (up to a `/24`, or leave blank to scan the Hub's own subnet) and click **Scan**.
@@ -107,7 +107,7 @@ The **Analytics** page tracks filament consumption, print costs, waste, and hist
 
 ![Spoolwarden Hub — Recently added](images/hub/05-recent.png)
 
-The **Recently added** page lists spools added via the Label Reader (from phone or Weigh Station photos).
+The **Recently added** page lists recent spool additions, including manual entries and Label Reader results.
 
 - Retention & status bar: Shows how many recent additions keep their label photos (`The newest 20 additions are kept with their photos`), a **Change** link to adjust retention, and whether **Label Reader** is `On`.
 - Filter tabs: Switch between `All` and `To check` (entries flagged for low confidence or manual verification).
@@ -140,7 +140,7 @@ The **Slicer presets** page builds filament preset bundles for **Bambu Studio** 
 
 - Build card: Shows the latest build ID, preset count, and any build warnings or errors (for example, `Slicer Sync is not set up. Link it in Devices.` or missing parent-profile mappings). Includes a **Bring back deleted presets** option to restore previously removed presets.
 - Updates card: Shows pending catalog preset updates; Spoolwarden never overwrites presets already installed in your slicers without your approval.
-- Product lines: Searchable table (`Brand, colour, material`) listing each filament product line, `Material`, generated `Presets` count, and `BAMBU STUDIO PARENT` profile. Click **Set parent** to map a product line to an appropriate base profile (such as `Generic PLA (material)`) and rebuild your bundle for PC Sync.
+- Product lines: Searchable table (`Brand, colour, material`) listing each filament product line, `Material`, generated `Presets` count, and `BAMBU STUDIO PARENT` profile. Click **Set parent** to map a product line to an appropriate base profile (such as `Generic PLA (material)`) and rebuild the presets for Slicer Sync.
 
 ---
 
@@ -180,9 +180,9 @@ The **Settings** page organizes Hub configuration into **10 groups** listed in t
 2. **General**: Sets the Hub's display name (shown in the top bar, e.g., `Workshop hub`).
 3. **Storage locations**: Defines your workshop storage zones—such as **Bulk**, **Containers**, **Sealed stock**, and **Overflow**—used when checking spools in and out.
 4. **Alerts**: Configures low-spool weight thresholds and **Web Push** notification preferences.
-5. **Label Reader**: Controls **Cloud vs. Local** recognition priority, your **Anthropic API key** (`sk-ant-...`), spool **tare hints**, and whether to share anonymized label corrections.
-6. **Backups and restore**: Configures the nightly backup schedule and lets you download or upload encrypted `.tar.zst` backup archives.
-7. **Network and addresses**: Configures the Hub listening port (default `8443`), allowed **LAN CIDRs**, and your **public HTTPS URL** when Remote Access is enabled.
+5. **Label Reader**: Controls **Cloud vs. Local** recognition priority, your **Anthropic API key** (`sk-ant-...`), spool **tare hints**, and optional sharing of label corrections. Review queued corrections and photos before sending.
+6. **Backups and restore**: Configures the nightly backup schedule and lets you download or upload backup archives (encrypted when configured or required by Enterprise).
+7. **Network and addresses**: Configures the Hub listening port (443 by default when available), allowed **LAN CIDRs**, and your **public HTTPS URL** when Remote Access is enabled.
 8. **Security**: Manages the **Setup Code**, **Web passphrase** (used by web clients and connectors), and **Trusted Devices** session policies.
 9. **Filament Catalog**: Manages GitHub catalog updates, catalog rollback to an earlier snapshot, and custom filament catalog entries.
 10. **Weigh Station voice**: Selects the text-to-speech engine (**Piper** neural voice vs. **espeak-ng**) for spoken Weigh Station feedback.
@@ -196,9 +196,9 @@ The **Settings** page organizes Hub configuration into **10 groups** listed in t
 The **Flash a device** page provisions ESP32 hardware directly from the Hub using bundled firmware—nothing is downloaded from the internet during flashing.
 
 1. **Device**: Select the target hardware and bundled firmware image:
-   - **Tag Reader** (ESP32 Printer Station Tag Reader, using WebUSB `esptool` in supported browsers)
+   - **Tag Reader** (ESP32 Printer Station Tag Reader, using Web Serial `esptool` in supported browsers)
    - **Weigh Station display**
-2. **Plugged into**: Choose whether the ESP32 is connected via a USB data cable to **This computer** (flashed through your browser via WebUSB) or **The Hub** (flashed directly by the server).
+2. **Plugged into**: Choose whether the ESP32 is connected via a USB data cable to **This computer** (flashed through your browser via Web Serial) or **The Hub** (flashed directly by the server).
 3. **Settings**:
    - **Wi-Fi name** and **Wi-Fi password (optional)** (2.4 GHz networks only, with confirmation field and **Show** toggle).
    - **Buzzer**: Select **Bare buzzer** or **Buzzer with driver board** to match your hardware build.
@@ -236,7 +236,7 @@ The **Logs** page provides both workshop activity and Hub service diagnostics.
 
 ![Spoolwarden Hub — Enterprise](images/hub/13-enterprise.png)
 
-The **Enterprise** page appears in the System navigation when the Enterprise module is enabled, Use it to configure users, external identity providers, TLS certificates, and PostgreSQL-backed audit logging.
+The **Enterprise** page appears in the System navigation when the Enterprise module is enabled. Use it to configure users, external identity providers, TLS certificates, and PostgreSQL-backed audit logging.
 
 > [!NOTE]
 > If the Enterprise PostgreSQL database is not yet initialized or is unreachable (as shown above with `enterprise_error: Ent_db_unavailable`), use **Try again** after starting or provisioning the database, or expand **Details** to inspect the connection error.
