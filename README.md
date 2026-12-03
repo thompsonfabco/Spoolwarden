@@ -22,7 +22,7 @@ Ready to load a spool into your printer? Simply scan it on the Tag Reader attach
 
 ## Track everything
 
-Use the hub as your one-stop information clearinghouse. You can see camera feeds from your printers all on the same page, regardless of brand. You can see what filaments are currently loaded in each of your printers. The analytics page lets you capture all sorts of interesting information, such as how much filament you've used in the past month, and your spend for that filament. **Nothing** is shared outside of your network. No telemetry; no cloud. Totally local and yours, free, forever.
+Use the hub as your one-stop information clearinghouse. You can see camera feeds from your printers all on the same page, regardless of brand. You can see what filaments are currently loaded in each of your printers. The analytics page lets you capture all sorts of interesting information, such as how much filament you've used in the past month, and your spend for that filament. Core operation stays on your network, with no mandatory cloud account or telemetry. Cloud AI, Web Push, explicit correction sharing and external integrations are optional; leave them disabled for local operation. Free, forever.
 
 ## Security-minded, without being obnoxious
 
@@ -32,7 +32,7 @@ I've worked a 20-year career in IT and understand that security - even for somet
 
 Spoolwarden is always free. Use it in your business - I don't mind.
 
-Plus: Are you a print farm owner and you're worried about having several employees access the system? Install the optional Enterprise feature to add in multi-user login support and role-based security. (In testing / not released)
+Plus: Are you a print farm owner and you're worried about having several employees access the system? Install the optional Enterprise feature to add in multi-user login support and role-based security. (Available as an opt-in module since v0.7.0; see [Enterprise documentation](docs/enterprise.md).)
 
 ## What you need
 
