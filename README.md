@@ -7,10 +7,9 @@ own in [Spoolman](https://github.com/Donkie/Spoolman), and connects those spools
 a spool from your phone, load it into a printer slot, and the printer gets the right filament setting while the
 filament it uses comes off that spool. It also builds Slicer presets for every filament you own.
 
-The goal is a kit a normal user can set up without being a developer: one command installs it, a menu picks
-the Features you want and says what each one needs, AI is optional, every Bambu Lab printer is supported (Klipper
-printers work through Moonraker; Prusa printers are planned), the facts about printers live in data files you can correct yourself, and it
-can keep itself up to date. The whole of Spoolwarden is free software (GPL-3.0).
+One command installs Spoolwarden. The Features menu lets you choose modules and shows their dependencies.
+AI is optional. Bambu Lab printers are supported as listed below; Klipper printers connect through Moonraker, and
+Prusa support is planned. Printer specifications are stored in editable data files. Automatic updates are optional. The whole of Spoolwarden is free software (GPL-3.0).
 
 ## Designed so you can be lazy
 
@@ -60,7 +59,7 @@ It downloads the installer (`get.sh`) and runs it. The installer fetches the new
 signature, and asks a few questions (pressing Enter at each one is fine; the first is whether to finish setting up in your browser, **Guided Setup**). At the end it shows a QR code for pairing your phone, or with Guided Setup the Hub's address and its setup code. A new Hub is on port 443, so its address has no port. Step by step, with every question and what you see:
 **[Install the Hub](docs/install-server.md)**.
 
-This is a beta: [Known gaps](docs/known-gaps.md) lists what is still rough.
+Spoolwarden is in beta. See [Known limitations](docs/known-gaps.md).
 
 Then, on your phone:
 
@@ -86,11 +85,11 @@ access) is in the **[user guide](docs/user-guide.md)**.
 ## What it does
 
 - **Add spools** from the app (Android) or the web app: type them in, or pick a filament you already have.
-  Reading the label from a photo (the **Label Reader**) is **optional AI** (your own Anthropic API key); everything else works without it.
+  The optional **Label Reader** identifies filament from photos using a local reader or the cloud reader (which requires an Anthropic API key). Manual entry works without either.
 - **Load a spool into a printer slot** from the app, or tap its NFC tag on a Tag Reader: the printer gets the
   right filament setting and Spoolman the spool's new location. Filament used in a print comes off the right
   spools, after a one-time slot mapping.
-- **Build Slicer presets**: a Bambu Studio (and, if you like, Orca Slicer) preset for every filament line you own
+- **Build Slicer presets**: a Bambu Studio (and, if you like, OrcaSlicer) preset for every filament line you own
   (a line is a brand's product, without the colour);
   Slicer Sync installs them on your Windows PC.
 - **Weigh a spool and read its tag** at a Weigh Station (USB scale and tag reader), **back up** every night, and
@@ -110,7 +109,7 @@ remote access, orders, the Filament Catalog and automatic updates are off until 
 | `server` | Hub service: pairing, inventory, API, Hub page, avahi announcement | Spoolman (this machine or a remote one) |
 | `ai_intake` | **Optional AI**: Label Reader: Cloud (Claude) reads spool labels from photos | `server`, an Anthropic API key |
 | `printers` | Bambu Lab printers: discovery, usage, slot mapping, camera | `server` |
-| `presets` | Slicer presets: builds for Bambu Studio and Orca Slicer, and Slicer Sync | `server`, a Windows PC with Bambu Studio |
+| `presets` | Slicer presets: builds for Bambu Studio and OrcaSlicer, and Slicer Sync | `server`, a Windows PC with Bambu Studio |
 | `library` | Filament Catalog: downloaded on request, then a daily update | nothing |
 | `backup` | Nightly backup of the Spoolman database, settings and state | nothing |
 | `station` | Weigh Station: USB scale and PN532 reader, read-only HTTP | a DYMO M10 USB scale and a PN532 tag reader |
@@ -211,7 +210,8 @@ with `sudo spoolwarden catalog update`, or turn on the `library` Feature to also
 - [docs/user-guide.md](docs/user-guide.md): Setups, every command, printers and slot mapping, Slicer presets,
   the Weigh Station, the Claude connector and the web app, remote access, order history, troubleshooting.
 - [docs/klipper.md](docs/klipper.md): Klipper printers (Moonraker), the Klipper add-on and Spool Sync.
-- [docs/known-gaps.md](docs/known-gaps.md): what doesn't work the way the how-tos describe yet.
+- [Hub manual](docs/hub-manual.md): browser-based Hub operation and administration.
+- [Known limitations](docs/known-gaps.md): limitations and outstanding validation.
 
 Spoolwarden is GPL-3.0 (see [LICENSE](LICENSE)). What else a release contains or installs, and under what
 terms: [THIRD-PARTY.md](THIRD-PARTY.md).
