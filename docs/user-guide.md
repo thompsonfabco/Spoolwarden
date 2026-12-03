@@ -1504,7 +1504,7 @@ The `web` Feature runs one more service, `filament-kit-web`, on this computer on
   `printer_slots`, `printer_set_slot`);
 - the **web app** at `<public address>/intake` too (the Hub always serves it at home, with no
   Feature to switch on: [Use the web app](#use-the-phone-web-app)), in any phone browser (no install): add spools by hand (or
-  from label photos, with `ai_intake`), open a tapped spool, and see the Slicer presets. With the `printers` Feature on it
+  from label photos, with `local_intake` or `ai_intake`), open a tapped spool, and see the Slicer presets. With the `printers` Feature on it
   also has a **Printers** tab (replaces the old `/printer/` page): a printer picker, live status, the camera,
   pause / resume / stop (stop asks first), the chamber light, the filament in each AMS unit, the usage log with
   undo, and a re-map button. The camera is a picture stream on printers that have one and an HLS video on the
