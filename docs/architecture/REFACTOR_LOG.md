@@ -7,9 +7,9 @@
 
 ## 1. Locked Architectural Decisions
 
-These decisions are **locked** across all waves. Do not reverse them without an explicit design-authority update:
+These architectural decisions apply throughout the refactor. Changes require explicit design approval:
 
-1. **Hard Break per Wave:** Zero lingering internal compatibility shims, re-export aliases, or parallel legacy code paths across waves. When a wave extracts or replaces an internal module, all in-repo callers and tests are updated in the same wave.
+1. **Internal compatibility:** Remove obsolete internal compatibility shims, re-export aliases and parallel legacy paths. When a wave extracts or replaces an internal module, all in-repo callers and tests are updated in the same wave.
 2. **Native ES Modules:** Hub and Setup UI JavaScript migrates to native ES modules (`<script type="module">` + dynamic `import()`), eliminating global namespace pollution and monolithic script bundles without introducing a Node build step.
 3. **Hub plugin discovery and typed core provider ports with `seal()`:**
    - Leaf Hub modules live in `server/filament_kit/plugins/<name>/` and export `PLUGIN = HubPlugin(...)` for zero-edit auto-discovery.
@@ -124,7 +124,7 @@ Baseline captured on `v0.7.0` (`c1a203a50`) using `py -3 tools/check_maintainabi
 ## 5. Architecture Summary
 
 - **Plugin Authoring (Zero Core Edits):**
-  - Drop a new package under `server/filament_kit/plugins/<name>/` exporting `PLUGIN = HubPlugin(...)` (with `ModuleMeta`, `RouteSpec`, `OpSpec`, `CommandSpec`, `HubTabSpec`, `SettingGroupSpec`, `static_dir`).
+  - Create a package under `server/filament_kit/plugins/<name>/` exporting `PLUGIN = HubPlugin(...)` (with `ModuleMeta`, `RouteSpec`, `OpSpec`, `CommandSpec`, `HubTabSpec`, `SettingGroupSpec`, `static_dir`).
   - `filament_kit/core/plugins.py:discover_plugins()` auto-discovers built-in plugins (`trusted=True`), `setup_page/manifest.py` exposes `GET /setup/api/plugins/manifest` + `/setup/plugins/<name>/...`, and `setup_static/setup.js:loadPluginTabs()` dynamically `await import(...)`s trusted tab modules at runtime.
   - External entry-point plugins (`spoolwarden.plugins`) are forced `trusted=False`, excluded from Hub route/tab mounting, and blocked from security-critical provider ports.
 - **Cross-cutting provider ports (`server/filament_kit/core/hooks.py`):**
@@ -139,7 +139,7 @@ Baseline captured on `v0.7.0` (`c1a203a50`) using `py -3 tools/check_maintainabi
 
 ### Verification Commands
 ```powershell
-# 1. Advisory maintainability report (from worktree root)
+# 1. Advisory maintainability report (from repository root)
 py -3 tools/check_maintainability.py
 
 # 2. Token / shared-asset integrity check
