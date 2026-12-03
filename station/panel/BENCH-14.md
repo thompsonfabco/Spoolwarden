@@ -3,16 +3,14 @@
 Firmware 14 was built and unit-tested without a board: the line parser, the set-up lines, the link state machine
 (timings, back-off, K, refusals, the pin-before-token rule, USB winning) run against a fake network on the host
 (`pio test -e native`), and the C3 target compiles and links. **Nothing below has run on hardware.** Each item says what
-to do, what to see, and what passes. An item not done is SKIPPED, never passed. Thresholds marked (est) are proposals
-from the Hardware session's proposal (section 6), not measured limits.
+to do, what to see, and what passes. An item not done is SKIPPED, never passed. Thresholds marked (est) are provisional acceptance criteria, not measured limits.
 
 Needs: one panel with the speaker amplifier and OLED fitted, a 5 V USB wall adapter and an A-to-C cable (no computer on the
 panel's USB), the station service on a computer on the same 2.4 GHz network (the C3 has no 5 GHz), esptool 5.6.0, a USB
-serial terminal (115200). Station side: `sudo spoolwarden weigh-station panel-wifi` (the station branch's name for it; DOC1
-may rename it). The images are `firmware/intake-panel.bin` (whole, at 0x0) and `firmware/intake-panel-program.bin`
+serial terminal (115200). Station side: `sudo spoolwarden weigh-station panel-wifi`. The images are `firmware/intake-panel.bin` (whole, at 0x0) and `firmware/intake-panel-program.bin`
 (program only, at 0x10000).
 
-## B1. Antenna and range, case closed (the gate: Hardware proposal H4)
+## B1. Antenna and range, case closed 
 - Do: with the panel in its enclosure, set it up (B7) and let it join. Log the access point's RSSI and retry count for the panel,
   then 30 cold starts (unplug, plug in), at the working position. Repeat with the amplifier playing speech (I2S on GPIO 20/21
   runs beside the antenna) and a bare board of the same kind outside the case as the reference.
@@ -45,7 +43,7 @@ may rename it). The images are `firmware/intake-panel.bin` (whole, at 0x0) and `
   sleep off (`WiFi.setSleep(false)`) so frames are not held back by the access point's DTIM interval: this raises the idle
   current; compare with the default sleep mode.
 - See: peak 5 V current, lowest 3V3 and 5V voltage, any brown-out reset (the panel re-announces itself, the display flickers).
-- Pass: 5 V peak at or under 500 mA, or the owner restates the standard's rule for wall-powered devices; 3V3 never below 3.0 V,
+- Pass: 5 V peak at or under 500 mA (provisional criterion; any alternative wall-powered limit must be documented before testing); 3V3 never below 3.0 V,
   5V never below 4.5 V (est); no reset.
 
 ## B5. K cadence and the link under real load
