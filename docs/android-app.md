@@ -8,7 +8,7 @@ The home screen has these buttons: **Add spools**, **Search**, **Printers** and 
 dot at the top shows the connection: green **Connected**, yellow **Connecting…** or **Needs local network
 access**, red **Can't reach the Hub** or **The Hub's certificate changed**, grey **Not paired**.
 The dot follows the Hub while the app is open, within about 20 seconds. **Add from label photos** is only there
-when the Label Reader's Cloud engine is turned on at the Hub. The app is light or dark as your phone is set. The small line at
+when a Label Reader engine is enabled at the Hub (local or Cloud). The app is light or dark as your phone is set. The small line at
 the bottom shows the app's version and the Hub's.
 
 <img src="images/android-home.png" width="240" alt="The app's home screen, connected to a Hub">
@@ -210,8 +210,7 @@ number, address, name or account id. Read it before you attach it to an issue. M
 
 ### B. From label photos (needs the Label Reader)
 
-This needs the Hub's `ai_intake` Feature (Label Reader: Cloud (Claude)) and an Anthropic API key ([Install the Hub](install-server.md#change-what-is-installed)
-says how). If **Add from label photos** isn't on the home screen, it's off, and the manual way above is the way.
+This needs an enabled Label Reader engine: `local_intake` for local recognition, or `ai_intake` for Cloud (Claude) with an Anthropic API key. See the [user guide](user-guide.md) for engine selection. If **Add from label photos** isn't on the home screen, it's off, and the manual way above is the way.
 
 1. Tap **Add from label photos**.
 2. **Optional first:** to link the spool's NFC tag, hold the tag to the back of the phone (NFC must be on). The
