@@ -294,7 +294,9 @@ you trusted stay trusted (the command says so and how many), unless you add `--r
 Secrets are write-only: after you save one, the page only says it is set. Each change is written to the Hub's
 log (for example `setup: anthropic key replaced from 192.0.2.20`) without the value.
 
-### Hub sections
+#<a id="the-sections-v043"></a>
+
+## Hub sections
 
 The Hub page contains **Overview**, **Features**, **Printers**, **Devices**, **Settings**, **Updates**, **Slicer presets**, **Logs** and **Recently added**. For a full description of the interface, see the [Hub manual](hub-manual.md). Open a section directly using its address, for example `https://<computer name>.local/setup#updates`. **Flash a device** (between **Settings** and **Updates**) writes Spoolwarden's firmware to a Tag Reader or a Weigh Station display over USB ([the user guide](user-guide.md#flash-a-device)). The table above says what is on **Printers**,
 **Devices** and **Settings**.
