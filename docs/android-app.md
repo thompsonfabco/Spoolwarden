@@ -107,6 +107,7 @@ went. A removed Bambu printer still on the network comes back in the list, not s
 
 <img src="images/android-printer-screen.png" width="240" alt="A printer's screen: slots with Unload, Slot mapping and Map slots">
 
+<a id="map-slots-needed-before-filament-use-is-taken-off-spools"></a>
 ### Map slots: required for automatic usage deductions
 
 Loading a spool into a slot works without it. Mapping teaches the Hub how the printer numbers its slots, so
@@ -230,6 +231,7 @@ duplicates: check Spoolman first.
 
 <img src="images/android-label-capture.png" width="240" alt="Add spools: photograph the label"> <img src="images/android-label-review.png" width="240" alt="Check the spools: the fields read from the label">
 
+<a id="fix-a-spool-that-was-added-wrong-recently-added"></a>
 ### Correct a spool: Recently added
 
 **Recently added** on the home screen lists the last spools added (from the app, the web app, the Weigh Station
@@ -256,6 +258,7 @@ slicers that a newer build would change, with what changes; **Accept n updates**
 on your PC writes them at its next sync. If a newer build came meanwhile, nothing is accepted and the new list is shown.
 **Bring back deleted presets** has the next build bring back the ones deleted in Bambu Studio.
 
+<a id="link-an-nfc-tag-set-the-weight-and-the-rest"></a>
 ### Link an NFC tag and manage a spool
 
 With the app open, tap a spool's NFC tag on the back of the phone.
