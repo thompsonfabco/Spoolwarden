@@ -148,6 +148,7 @@ class HubPlugin:
     static_dir: Path | None = None
     trusted: bool = False
     on_activate: Callable[[_PluginRegistryView], None] | None = None
+    config_validators: tuple[Callable[[dict], None], ...] = ()
 
 
 def _clone_with_trust(plugin: HubPlugin, *, trusted: bool) -> HubPlugin:
@@ -163,6 +164,7 @@ def _clone_with_trust(plugin: HubPlugin, *, trusted: bool) -> HubPlugin:
         static_dir=plugin.static_dir,
         trusted=trusted,
         on_activate=plugin.on_activate,
+        config_validators=plugin.config_validators if trusted else (),
     )
 
 

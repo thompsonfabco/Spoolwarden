@@ -226,6 +226,16 @@ def _bad_allow(entry) -> bool:
         return False  # a host name; resolved to a single address at apply time
 
 
+def _validate_module_config(cfg: dict, on: frozenset[str]) -> None:
+    """Only trusted built-in modules may contribute configuration validation."""
+    plugins = discover_plugins(include_entry_points=False)
+    for name in MODULES:
+        plugin = plugins.get(name)
+        if name in on and plugin is not None and plugin.trusted:
+            for validator in plugin.config_validators:
+                validator(copy.deepcopy(cfg))
+
+
 def validate(cfg: dict) -> None:
     """Raise ModuleError naming the first problem."""
     mods = cfg.get("modules")
@@ -261,8 +271,7 @@ def validate(cfg: dict) -> None:
                 ipaddress.ip_network(str(entry) if isinstance(entry, str) else "", strict=False)
             except ValueError:
                 raise ModuleError(f"web.lan entry {entry!r} is not a network such as 192.168.1.0/24") from None
-    if "orders" in on and not (cfg.get("orders") or {}).get("file"):
-        raise ModuleError("orders needs orders.file (the order history file)")
+    _validate_module_config(cfg, on)
     allow = (cfg.get("station") or {}).get("allow") or []
     for entry in allow:
         if _bad_allow(entry):
