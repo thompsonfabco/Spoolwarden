@@ -17,6 +17,9 @@ import shutil
 import threading
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from typing import Callable
+
+from .core.registry import ContributionRegistry
 
 from . import config, demo, events
 
@@ -244,7 +247,35 @@ def type_of(kind: str) -> str | None:
     return None
 
 
-def is_alert(event: dict, settings: dict | None = None) -> bool:
+AlertPredicate = Callable[[dict, dict], bool]
+
+
+def _storage_alert(event: dict, settings: dict) -> bool:
+    return (event.get("data") or {}).get("direction") != "down"
+
+
+def _spool_alert(event: dict, settings: dict) -> bool:
+    data = event.get("data") or {}
+    return not settings["last_spool_only"] or str(data.get("in_stock", "0")) in ("0", "")
+
+
+def build_predicate_registry(
+    extra: tuple[tuple[str, AlertPredicate], ...] = (),
+) -> ContributionRegistry[AlertPredicate]:
+    predicates: ContributionRegistry[AlertPredicate] = ContributionRegistry()
+    for name, predicate in (("storage.low", _storage_alert), ("spool.low", _spool_alert), *extra):
+        if not callable(predicate):
+            raise TypeError("expected an alert predicate")
+        predicates.register(name, predicate)
+    predicates.seal()
+    return predicates
+
+
+_PREDICATES = build_predicate_registry()
+
+
+def is_alert(event: dict, settings: dict | None = None, *,
+             predicates: ContributionRegistry[AlertPredicate] | None = None) -> bool:
     """Whether an alert type that is switched on covers `event` (a dict as the store returns it). A `storage.low`
     with direction `down` (the disk fell from bad to warn) is never an alert; `spool.low` is an alert only
     for the last spool of its filament when "only when last spool" is on."""
@@ -252,11 +283,10 @@ def is_alert(event: dict, settings: dict | None = None) -> bool:
     key = type_of(event.get("kind", ""))
     if key is None or not s["types"].get(key):
         return False
-    data = event.get("data") or {}
-    if event["kind"] == "storage.low" and data.get("direction") == "down":
-        return False
-    if event["kind"] == "spool.low" and s["last_spool_only"] and str(data.get("in_stock", "0")) not in ("0", ""):
-        return False
+    predicates = _PREDICATES if predicates is None else predicates
+    kind = event["kind"]
+    if kind in predicates.keys():
+        return predicates.get(kind)(event, s)
     return True
 
 

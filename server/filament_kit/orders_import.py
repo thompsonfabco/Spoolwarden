@@ -12,7 +12,9 @@ import io
 import json
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
+
+from .core.registry import ContributionRegistry
 
 from . import config, pairing
 
@@ -233,7 +235,58 @@ def _normalize_row(
     return rec
 
 
-def parse_orders(raw: str | bytes, fmt: str = "auto") -> list[dict[str, Any]]:
+OrderParser = Callable[[str], list[dict[str, Any]]]
+
+
+def _json_rows(stripped: str) -> list[dict[str, Any]]:
+    raw_rows: list[dict[str, Any]] = []
+    try:
+        parsed = json.loads(stripped)
+    except json.JSONDecodeError as e:
+        raise OrderImportError(f"Invalid JSON: {e.msg}", code="invalid_format") from e
+    if isinstance(parsed, dict):
+        for key in ("orders", "items", "records"):
+            if isinstance(parsed.get(key), list):
+                parsed = parsed[key]
+                break
+        else:
+            parsed = [parsed]
+    if not isinstance(parsed, list):
+        raise OrderImportError("JSON orders must be a list of objects", code="invalid_format")
+    for idx, item in enumerate(parsed, start=1):
+        if not isinstance(item, dict):
+            raise OrderImportError(f"Row {idx}: expected a JSON object", code="invalid_row")
+        raw_rows.append(item)
+    return raw_rows
+
+
+def _csv_rows(stripped: str) -> list[dict[str, Any]]:
+    raw_rows: list[dict[str, Any]] = []
+    reader = csv.DictReader(io.StringIO(stripped))
+    if not reader.fieldnames or not any(f and f.strip() for f in reader.fieldnames):
+        raise OrderImportError("CSV header row is missing", code="invalid_format")
+    for row in reader:
+        if not any(v is not None and str(v).strip() for v in row.values()):
+            continue
+        raw_rows.append(row)
+    return raw_rows
+
+
+def build_parser_registry(extra: tuple[tuple[str, OrderParser], ...] = ()) -> ContributionRegistry[OrderParser]:
+    """Assemble trusted parsers; all parsed rows still pass common normalization."""
+    registry: ContributionRegistry[OrderParser] = ContributionRegistry()
+    for key, parser in (("csv", _csv_rows), ("json", _json_rows), *extra):
+        if key == "auto" or not callable(parser):
+            raise ValueError("invalid order parser")
+        registry.register(key, parser)
+    registry.seal()
+    return registry
+
+
+_PARSERS = build_parser_registry()
+
+
+def parse_orders(raw: str | bytes, fmt: str = "auto", *, parsers: ContributionRegistry[OrderParser] | None = None) -> list[dict[str, Any]]:
     """Parse CSV or JSON order data into normalized order dicts."""
     if isinstance(raw, bytes):
         text = raw.decode("utf-8-sig", errors="replace")
@@ -247,41 +300,17 @@ def parse_orders(raw: str | bytes, fmt: str = "auto") -> list[dict[str, Any]]:
         raise OrderImportError("No order data provided", code="empty_input")
 
     fmt_norm = (fmt or "auto").strip().lower()
-    if fmt_norm not in ("auto", "csv", "json"):
+    parsers = _PARSERS if parsers is None else parsers
+    if fmt_norm != "auto" and fmt_norm not in parsers.keys():
         raise OrderImportError(f"Unsupported order format: {fmt!r}", code="invalid_format")
 
     if fmt_norm == "auto":
         fmt_norm = "json" if stripped[0] in "[{\"" else "csv"
 
     imported_at = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    raw_rows: list[dict[str, Any]] = []
-
-    if fmt_norm == "json":
-        try:
-            parsed = json.loads(stripped)
-        except json.JSONDecodeError as e:
-            raise OrderImportError(f"Invalid JSON: {e.msg}", code="invalid_format") from e
-        if isinstance(parsed, dict):
-            for key in ("orders", "items", "records"):
-                if isinstance(parsed.get(key), list):
-                    parsed = parsed[key]
-                    break
-            else:
-                parsed = [parsed]
-        if not isinstance(parsed, list):
-            raise OrderImportError("JSON orders must be a list of objects", code="invalid_format")
-        for idx, item in enumerate(parsed, start=1):
-            if not isinstance(item, dict):
-                raise OrderImportError(f"Row {idx}: expected a JSON object", code="invalid_row")
-            raw_rows.append(item)
-    else:
-        reader = csv.DictReader(io.StringIO(stripped))
-        if not reader.fieldnames or not any(f and f.strip() for f in reader.fieldnames):
-            raise OrderImportError("CSV header row is missing", code="invalid_format")
-        for row in reader:
-            if not any(v is not None and str(v).strip() for v in row.values()):
-                continue
-            raw_rows.append(row)
+    raw_rows = parsers.get(fmt_norm)(stripped)
+    if not isinstance(raw_rows, list) or any(not isinstance(row, dict) for row in raw_rows):
+        raise OrderImportError("Order parser must return a list of objects", code="invalid_row")
 
     if not raw_rows:
         raise OrderImportError("No order rows found", code="empty_input")

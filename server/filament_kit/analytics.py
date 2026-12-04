@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import datetime as dt
 import time
-from typing import Any
+from typing import Any, Callable
+
+from .core.registry import ContributionRegistry
 
 from . import config, events
 from .alerts_api import say
@@ -103,16 +105,32 @@ def _spool_material(spool_id: Any, sm: Spoolman | None, cache: dict[int, Any], s
     return info["material"] if info else None
 
 
-def _collect_entries(days: float, printer_filter: str | None) -> list[tuple[str, str, dict]]:
+UsageReader = Callable[[str, float], list[dict]]
+
+
+def build_usage_registry(extra: tuple[tuple[str, UsageReader], ...] = ()) -> ContributionRegistry[UsageReader]:
+    """Assemble usage readers for known printer families."""
+    readers: ContributionRegistry[UsageReader] = ContributionRegistry()
+    for name, reader in (("bambu", busage.entries), ("klipper", kusage.entries), *extra):
+        if not callable(reader):
+            raise TypeError("expected a usage reader")
+        readers.register(name, reader)
+    readers.seal()
+    return readers
+
+
+def _collect_entries(days: float, printer_filter: str | None, *,
+                     readers: ContributionRegistry[UsageReader] | None = None) -> list[tuple[str, str, dict]]:
     """Return `[(group_id, display_name, entry), ...]` across all active and removed printers."""
+    readers = build_usage_registry() if readers is None else readers
     known = registry.load()
     printers_dir = config.paths().state / "printers"
     seen: set[str] = set()
-    sources: list[tuple[str, str, str, bool]] = []
+    sources: list[tuple[str, str, str, str]] = []
 
     for pid, p in known.items():
         seen.add(pid)
-        sources.append((pid, pid, registry.display_name(p), p.family == "klipper"))
+        sources.append((pid, pid, registry.display_name(p), p.family))
 
     if printers_dir.is_dir():
         for d in sorted(printers_dir.iterdir()):
@@ -122,14 +140,16 @@ def _collect_entries(days: float, printer_filter: str | None) -> list[tuple[str,
             has_xml = (d / kusage.FILE).is_file()
             if not (has_jsonl or has_xml):
                 continue
-            sources.append((d.name, REMOVED_PRINTER_ID, REMOVED_PRINTER_NAME, has_xml and not has_jsonl))
+            sources.append((d.name, REMOVED_PRINTER_ID, REMOVED_PRINTER_NAME, "klipper" if has_xml and not has_jsonl else "bambu"))
 
     out: list[tuple[str, str, dict]] = []
-    for serial, gid, gname, is_klipper in sources:
+    for serial, gid, gname, family in sources:
         if printer_filter is not None and serial != printer_filter and gid != printer_filter:
             continue
+        if family not in readers.keys():
+            continue
         try:
-            items = kusage.entries(serial, days) if is_klipper else busage.entries(serial, days)
+            items = readers.get(family)(serial, days)
         except busage.UsageNotFound:
             continue
         if isinstance(items, list):
