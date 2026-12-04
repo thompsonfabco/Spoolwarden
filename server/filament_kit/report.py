@@ -20,6 +20,10 @@ import subprocess
 import time
 
 from . import __version__, config, redact
+from .core.registry import ContributionRegistry
+from typing import Callable
+from itertools import islice
+from copy import deepcopy
 
 KEEP_REPORTS = 3
 PREFIX = "hub-report-"
@@ -350,7 +354,34 @@ def _service_logs_section(cfg: dict, journal_fn=None) -> list[str]:
     return lines
 
 
-def build(cfg: dict | None = None, *, journal_fn=None) -> str:
+# A contributor receives a private config snapshot and the optional journal reader.
+ReportContributor = Callable[[dict, object], list[str]]
+
+
+def build_report_registry(extra: tuple[tuple[str, ReportContributor], ...] = ()):
+    """Assemble trusted report sections in stable display order."""
+    registry: ContributionRegistry[ReportContributor] = ContributionRegistry()
+    for title, reader in (
+        ("Versions", lambda cfg, journal: _versions_section(cfg)),
+        ("Features on", lambda cfg, journal: _features_section(cfg)),
+        ("Checks", lambda cfg, journal: _checks_section(cfg)),
+        ("Printers", lambda cfg, journal: _printers_section()),
+        ("Devices", lambda cfg, journal: _devices_section()),
+        ("Storage use", lambda cfg, journal: _storage_section()),
+        ("Last update", lambda cfg, journal: _last_update_section()),
+        ("Last 200 events", lambda cfg, journal: _events_section()),
+        ("Settings", lambda cfg, journal: _settings_section(cfg)),
+        ("Service logs", lambda cfg, journal: _service_logs_section(cfg, journal_fn=journal)),
+        *extra,
+    ):
+        if not callable(reader) or not title.isprintable():
+            raise ValueError("invalid report contributor")
+        registry.register(title, reader)
+    registry.seal()
+    return registry
+
+
+def build(cfg: dict | None = None, *, journal_fn=None, contributors=()) -> str:
     """Build and return the redacted plain-text Hub report."""
     if cfg is None:
         try:
@@ -361,18 +392,17 @@ def build(cfg: dict | None = None, *, journal_fn=None) -> str:
     names = _name_map(cfg)
     now = datetime.now().astimezone().isoformat(timespec="seconds")
 
-    sections: list[tuple[str, list[str]]] = [
-        ("Versions", _versions_section(cfg)),
-        ("Features on", _features_section(cfg)),
-        ("Checks", _checks_section(cfg)),
-        ("Printers", _printers_section()),
-        ("Devices", _devices_section()),
-        ("Storage use", _storage_section()),
-        ("Last update", _last_update_section()),
-        ("Last 200 events", _events_section()),
-        ("Settings", _settings_section(cfg)),
-        ("Service logs", _service_logs_section(cfg, journal_fn=journal_fn)),
-    ]
+    registry = build_report_registry(contributors)
+    sections = []
+    for title in registry.keys():
+        try:
+            lines = registry.get(title)(deepcopy(cfg), journal_fn)
+            # Bound contributed output and avoid leaking exception messages.
+            if title in {name for name, _ in contributors}:
+                lines = [str(line)[:4096] for line in islice(lines, 500)]
+        except Exception as exc:
+            lines = [f"(unavailable: {type(exc).__name__})"]
+        sections.append((title, lines))
 
     out = [
         "Spoolwarden Hub report",
@@ -386,7 +416,7 @@ def build(cfg: dict | None = None, *, journal_fn=None) -> str:
         "",
     ]
     for title, body_lines in sections:
-        out.append(f"## {title}")
+        out.append(f"## {_scrub(title, known, names)}")
         for line in body_lines:
             out.append(_scrub(str(line), known, names))
         out.append("")
