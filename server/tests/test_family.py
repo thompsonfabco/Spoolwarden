@@ -110,3 +110,33 @@ def test_bambu_command_with_the_module_off_raises():
         p.command("S1", "pause")
     assert e.value.family == "bambu"
     assert p.summary("S1") is None and p.status("S1") is None
+
+
+def test_extra_family_dispatch_without_dispatcher_changes(monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(registry, "load", lambda: {"new": SimpleNamespace(family="extra")})
+    extra = Fake("extra")
+    p = family.Printers(bambu=Fake("b"), providers={"extra": extra})
+    assert p.state("new") == "extra:new"
+    assert p.command("new", "pause")["reply"]["by"] == "extra"
+    p.start()
+    p.sync()
+    p.stop()
+    assert (extra.started, extra.synced, extra.stopped) == (1, 1, 1)
+
+
+def test_extra_family_cannot_replace_builtin():
+    with pytest.raises(ValueError):
+        family.Printers(providers={"bambu": Fake("replacement")})
+
+
+def test_unregistered_family_fails_closed(monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(registry, "load", lambda: {"new": SimpleNamespace(family="extra")})
+    p = family.Printers(bambu=Fake("b"))
+    assert p.state("new") == "not_configured"
+    with pytest.raises(family.ModuleOff) as exc:
+        p.command("new", "pause")
+    assert exc.value.family == "extra"

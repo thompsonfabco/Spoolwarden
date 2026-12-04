@@ -13,7 +13,9 @@ Klipper usage entries have ids starting with `KLIPPER_ENTRY` ("k-"): Moonraker r
 """
 from __future__ import annotations
 
-from typing import Protocol
+from typing import Mapping, Protocol
+
+from filament_kit.core.registry import ContributionRegistry
 
 from . import registry
 
@@ -50,16 +52,25 @@ def is_klipper_entry(entry_id: str) -> bool:
 
 
 class Printers:
-    def __init__(self, bambu=None, klipper=None):
+    def __init__(self, bambu=None, klipper=None, *, providers: Mapping[str, PrinterFamily] | None = None):
         self.bambu, self.klipper = bambu, klipper
+        self._providers: ContributionRegistry[PrinterFamily | None] = ContributionRegistry()
+        self._providers.register("bambu", bambu)
+        self._providers.register("klipper", klipper)
+        for name, provider in (providers or {}).items():
+            self._providers.register(name, provider)
+        self._providers.seal()
 
     def family_of(self, pid: str) -> str:
         p = registry.load().get(pid)
-        return p.family if p is not None and p.family in registry.FAMILIES else "bambu"
+        return p.family if p is not None else "bambu"
 
     def _of(self, pid: str):
         fam = self.family_of(pid)
-        return fam, (self.klipper if fam == "klipper" else self.bambu)
+        try:
+            return fam, self._providers.get(fam)
+        except KeyError:
+            return fam, None
 
     def state(self, pid: str) -> str:
         _, f = self._of(pid)
@@ -84,7 +95,7 @@ class Printers:
         return "not_configured" if f is None else f.wait_settled(pid, timeout)
 
     def _each(self, name: str) -> None:
-        for f in (self.bambu, self.klipper):
+        for f in self._providers.values():
             if f is not None and hasattr(f, name):
                 getattr(f, name)()
 
