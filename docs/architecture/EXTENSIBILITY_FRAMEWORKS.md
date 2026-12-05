@@ -175,7 +175,7 @@ In PC Sync, run `exports --target prusa --plan` to preview the managed changes. 
 
 ## Offline inventory migration
 
-Run `python tools/import-inventory.py snapshot.json inventory.db` against a consistent offline snapshot. The input is an object with three arrays named `vendors`, `filaments`, and `spools`. Include archived spools. Foreign keys may be supplied as nested records or explicit IDs. Matching numeric IDs, quantities, custom fields and archive flags survive import. Missing references, duplicate IDs or conflicting references roll back the entire transaction. An occupied destination database is refused. This command prepares the database for validation before a service cutover.
+Run `python tools/import-inventory.py snapshot.json inventory.db` against a consistent offline snapshot. The input is an object with three arrays named `vendors`, `filaments`, and `spools`. Include archived spools. Foreign keys may be supplied as nested records or explicit IDs. Matching numeric IDs, quantities, custom fields and archive flags survive import. Missing references, duplicate IDs or conflicting references roll back the entire transaction. An occupied destination database is refused. Before cutover, run `python tools/import-inventory.py --verify snapshot.json inventory.db` against the same offline snapshot. Verification opens the staged database read-only, checks SQLite integrity, and compares every ID, relationship and stored field across all three tables. A difference returns a nonzero exit status. Keep independent writers stopped until verification and cutover are complete.
 
 ## Native inventory HTTP service
 

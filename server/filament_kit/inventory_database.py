@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import math
+from itertools import zip_longest
 from contextlib import contextmanager
 from datetime import datetime, timezone
 
@@ -82,6 +83,31 @@ def import_inventory(db: sqlite3.Connection, *, vendors, filaments, spools):
     except BaseException:
         db.rollback()
         raise
+
+
+def verify_import(db: sqlite3.Connection, *, vendors, filaments, spools):
+    """Compare the source IDs, relationships and JSON values under a single read snapshot."""
+    if db.in_transaction:
+        raise ValueError("inventory verification requires its own transaction")
+    db.execute("BEGIN")
+    try:
+        verify_snapshot(db)
+        for table, parent, rows in (("vendor", None, vendors), ("filament", "vendor", filaments),
+                                    ("spool", "filament", spools)):
+            expected = sorted((_record(row, parent, required=table == "spool") for row in rows),
+                              key=lambda row: row[0])
+            actual = db.execute(f"SELECT * FROM {table} ORDER BY id")
+            for source, staged in zip_longest(expected, actual):
+                if source is None or staged is None or source[:-1] != staged[:-1]:
+                    raise ValueError(f"{table} IDs or relationships differ from source snapshot")
+                if source[-1] == staged[-1]:
+                    continue
+                # Compare JSON types exactly, ignoring the order of object keys.
+                if (json.dumps(json.loads(source[-1]), sort_keys=True) !=
+                        json.dumps(json.loads(staged[-1]), sort_keys=True)):
+                    raise ValueError(f"{table} {source[0]} fields differ from source snapshot")
+    finally:
+        db.rollback()
 
 
 _VENDOR = "SELECT id, json_set(payload, '$.id', id) AS doc FROM vendor"

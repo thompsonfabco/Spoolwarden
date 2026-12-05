@@ -1,3 +1,4 @@
+import json
 import sqlite3
 import subprocess
 import sys
@@ -95,3 +96,30 @@ def test_native_semantic_operations_and_concurrent_usage(tmp_path):
         assert native.get_spool(sid)["remaining_weight"] == 80
         restored = native.record_usage(sid, -3)
         assert (restored["remaining_weight"], restored["used_weight"]) == (83, 17)
+
+
+def test_verify_staged_inventory_through_cli(tmp_path):
+    script = Path(__file__).resolve().parents[2] / "tools" / "import-inventory.py"
+    source, db = tmp_path / "source.json", tmp_path / "staged #1.db"
+    records = {"vendors": [{"id": 3}], "filaments": [{"id": 4, "vendor": {"id": 3}}, {"id": 5}],
+               "spools": [{"id": 12, "filament_id": 4, "archived": True, "extra": {"label": "lot"}}]}
+
+    def run(*flags):
+        source.write_text(json.dumps(records), encoding="utf-8")
+        return subprocess.run([sys.executable, str(script), *flags, str(source), str(db)], capture_output=True)
+
+    assert run("--verify").returncode != 0
+    assert not db.exists()
+    assert run().returncode == 0
+    original = db.read_bytes()
+    records["filaments"].reverse()
+    records["spools"][0] = {"extra": {"label": "lot"}, "archived": True, "id": 12, "filament_id": 4}
+    assert run("--verify").returncode == 0
+    records["spools"][0]["archived"] = 1
+    assert b"spool 12 fields differ" in run("--verify").stderr
+    records["spools"][0]["archived"] = True
+    records["spools"][0]["filament_id"] = 5
+    assert b"relationships differ" in run("--verify").stderr
+    records["spools"].clear()
+    assert run("--verify").returncode != 0
+    assert db.read_bytes() == original
