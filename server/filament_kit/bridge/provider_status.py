@@ -62,6 +62,27 @@ def _temp(value):
     return {"current": current, "target": target} if current is not None or target is not None else None
 
 
+def _slots(value):
+    """Accept complete snapshots of uniquely labelled filament inputs."""
+    if not isinstance(value, list) or len(value) > 64:
+        return []
+    slots = []
+    labels = set()
+    for item in value:
+        if not isinstance(item, dict):
+            return []
+        label = _text(item.get("label"), 64)
+        present = item.get("present")
+        if not label or not label.strip() or label in labels:
+            return []
+        if present is not None and type(present) is not bool:
+            return []
+        labels.add(label)
+        slots.append({"label": label, "present": present,
+                      "material": _text(item.get("material"), 64) if present is True else None})
+    return slots
+
+
 def normalize(report, *, brief=False):
     if not isinstance(report, dict):
         return None
@@ -88,4 +109,6 @@ def normalize(report, *, brief=False):
         "ams": [], "hms": [], "notes": [], "auto_possible": False, "auto": None,
         "light": report.get("light") if report.get("light") in ("on", "off") else None,
     })
+    if "slots" in report:
+        common["slots"] = _slots(report["slots"])
     return common

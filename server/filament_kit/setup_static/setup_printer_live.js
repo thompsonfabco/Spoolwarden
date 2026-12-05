@@ -60,9 +60,11 @@ export function printerLive(p, ctx = {}) {
     return plE("div", "actions plive__usagebar", more);
   }
   const titled = (key, ...kids) => { const id = SW.uid("pl"); return hx("section", { class: "plive__group", "aria-labelledby": id }, hx("h3", { class: "plive__title", id }, t(key)), ...kids); };
+  const slotGroup = titled("live_slots", autoNotice, units);
+  slotGroup.hidden = extension;
   const root = hx("section", { class: "plive", "aria-label": t("live_head"), data: { printer: p.serial != null ? "live" : null } },
     locked, plE("div", "plive__camrow", head, loadAnyBtn), job, prog, detail, temps, alerts, notes, controls, msg, plE("div", "plive__camrow", camBtn), camBox,
-    extension ? null : titled("live_slots", autoNotice, units),
+    slotGroup,
     extension ? null : titled("printer_usage_title", usageMenu(), usageBox, usageMsg));
   prog.hidden = detail.hidden = temps.hidden = true; camBtn.hidden = true; loadAnyBtn.hidden = true;
 
@@ -97,6 +99,12 @@ export function printerLive(p, ctx = {}) {
       ...(err && !hms.length ? [plsentence("bad", "s-octagon", t("printer_alert_code", { code: err }))] : [])] : []));
     alerts.setAttribute("aria-label", t("live_alerts"));
     notes.replaceChildren(...[...(s.notes || []), s.spoolman_warning].filter((n) => typeof n === "string" && n).map((n) => plE("p", "muted", n)));
+    if (extension) {
+      const inputs = up() && Array.isArray(s.slots) ? s.slots : [];
+      units.replaceChildren(...inputs.map(input => plE("p", "", plE("strong", "", input.label), " · ",
+        input.present === false ? t("common_empty") : input.material || t("printer_slot_unknown"))));
+      slotGroup.hidden = inputs.length === 0;
+    }
     loadAnyBtn.hidden = extension || L.read_only || !up(); camBtn.hidden = extension || (!S.camOn && !S.camOpen && !(L.camera && L.camera.kind));
   }
 
