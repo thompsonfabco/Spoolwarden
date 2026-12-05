@@ -98,7 +98,7 @@ class NativeAdapter:
     validate: Callable[[str, bytes], None]  # native format and compatibility check
 
 
-def _current(path):
+def _read_native(path):
     try:
         st = path.lstat()
     except FileNotFoundError:
@@ -109,7 +109,154 @@ def _current(path):
         data = f.read(MAX_FILE + 1)
     if len(data) > MAX_FILE:
         raise ValueError("native preset exceeds size limit")
-    return _digest(data)
+    return data
+
+
+def _current(path):
+    data = _read_native(path)
+    return None if data is None else _digest(data)
+
+
+def _valid_name(name, format):
+    if not isinstance(name, str):
+        return False
+    stem, dot, suffix = name.rpartition(".")
+    return bool(dot and suffix == format and zips._safe_name(stem + ".json"))
+
+
+def _receipt(adapter, state_dir):
+    if (type(adapter) is not NativeAdapter or not isinstance(adapter.key, str)
+            or not _KEY.fullmatch(adapter.key) or adapter.format not in ("json", "ini")
+            or type(adapter.schema_version) is not int or not 1 <= adapter.schema_version <= 1000):
+        raise ValueError("invalid native adapter")
+    dest = Path(adapter.destination())
+    if not dest.is_absolute() or dest.resolve() != dest or not dest.is_dir():
+        raise ValueError("native directory is not a trusted existing folder")
+    state_dir = Path(state_dir).absolute()
+    if state_dir.resolve() != state_dir:
+        raise ValueError("linked install state")
+    ledger = state_dir / (adapter.key + ".json")
+    if ledger.is_symlink():
+        raise ValueError("linked install receipt")
+    record = {"version": 1, "destination": str(dest), "schema_version": adapter.schema_version,
+              "owned": {}, "pending": None, "previous": {}}
+    if ledger.exists():
+        with ledger.open("rb") as f:
+            raw = f.read((2 << 20) + 1)
+        if len(raw) > 2 << 20:
+            raise ValueError("install receipt too large")
+        record = json.loads(raw)
+        if (not isinstance(record, dict) or record.get("version") != 1
+                or record.get("destination") != str(dest) or record.get("schema_version") != adapter.schema_version):
+            raise ValueError("install receipt needs reconciliation")
+        record.setdefault("previous", {})
+        for field in ("owned", "previous"):
+            values = record.get(field)
+            if (not isinstance(values, dict) or len(values) > MAX_FILES
+                    or any(not _valid_name(k, adapter.format) or not isinstance(v, str)
+                           or not _DIGEST.fullmatch(v) for k, v in values.items())):
+                raise ValueError("invalid install receipt")
+        pending = record.get("pending")
+        if pending is not None and (
+                not isinstance(pending, dict) or not _valid_name(pending.get("name"), adapter.format)
+                or not isinstance(pending.get("after"), str) or not _DIGEST.fullmatch(pending["after"])
+                or pending.get("before") != record["owned"].get(pending["name"])
+                or pending.get("operation", "install") not in ("install", "restore")):
+            raise ValueError("invalid pending receipt")
+    return dest, state_dir, ledger, record
+
+
+def _save(ledger, record):
+    raw = json.dumps(record, sort_keys=True).encode()
+    if len(raw) > 2 << 20:
+        raise ValueError("install receipt too large")
+    store._write_atomic(ledger, raw)
+
+
+def _backup(state_dir, adapter, data):
+    digest = _digest(data)
+    folder = state_dir / (adapter.key + "-backups")
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if folder.resolve() != folder:
+        raise ValueError("linked native backup directory")
+    path = folder / digest
+    current = _current(path)
+    if current is None:
+        store._write_atomic(path, data)
+    elif current != digest:
+        raise ValueError("native backup integrity mismatch")
+    return digest
+
+
+def _complete(record, pending):
+    name, before, after = pending["name"], pending.get("before"), pending["after"]
+    record["owned"][name] = after
+    if before is not None:
+        record["previous"][name] = before
+    record["pending"] = None
+
+
+def reconcile(adapter, state_dir, *, apply=False):
+    """Resolve a pending receipt only when the live bytes prove the outcome.
+
+    Neither replay a write nor overwrite an ambiguous local file. A third
+    digest or an unexpectedly missing file requires human reconciliation.
+    """
+    dest, _, ledger, record = _receipt(adapter, state_dir)
+    pending = record.get("pending")
+    if pending is None:
+        return "clean"
+    actual = _current(dest / pending["name"])
+    if actual == pending["after"]:
+        outcome = "completed"
+    elif actual == pending.get("before"):
+        outcome = "not_applied"
+    else:
+        return "conflict"
+    if apply:
+        if adapter.running():
+            raise ValueError("close the slicer before reconciling")
+        if outcome == "completed":
+            _complete(record, pending)
+        else:
+            record["pending"] = None
+        _save(ledger, record)
+    return outcome
+
+
+def restore_previous(adapter, state_dir, name, *, apply=False):
+    """Restore a previously managed version only if the current file is unedited."""
+    dest, state_dir, ledger, record = _receipt(adapter, state_dir)
+    if record.get("pending") is not None or not _valid_name(name, adapter.format):
+        raise ValueError("install receipt needs reconciliation")
+    before = record["owned"].get(name)
+    previous = record["previous"].get(name)
+    if before is None or previous is None:
+        raise ValueError("no previous managed preset")
+    if _current(dest / name) != before:
+        return "conflict"
+    backup = state_dir / (adapter.key + "-backups") / previous
+    if backup.parent.resolve() != backup.parent:
+        raise ValueError("linked native backup directory")
+    data = _read_native(backup)
+    if data is None or _digest(data) != previous:
+        raise ValueError("native backup integrity mismatch")
+    adapter.validate(name, data)
+    if not apply:
+        return "restore"
+    if adapter.running():
+        raise ValueError("close the slicer before restoring")
+    current = _read_native(dest / name)
+    if current is None or _digest(current) != before:
+        return "conflict"
+    _backup(state_dir, adapter, current)
+    pending = {"name": name, "before": before, "after": previous, "operation": "restore"}
+    record["pending"] = pending
+    _save(ledger, record)
+    store._write_atomic(dest / name, data)
+    _complete(record, pending)
+    _save(ledger, record)
+    return "restored"
 
 
 def install(adapter, files, state_dir, *, apply=False):
@@ -120,29 +267,10 @@ def install(adapter, files, state_dir, *, apply=False):
     automatically: its pending receipt is reported for explicit reconciliation.
     Native directories must be locally trusted and the slicer closed.
     """
-    if (type(adapter) is not NativeAdapter or not _KEY.fullmatch(adapter.key)
-            or type(adapter.schema_version) is not int or adapter.schema_version < 1):
-        raise ValueError("invalid native adapter")
+    dest, state_dir, ledger, record = _receipt(adapter, state_dir)
     _files(files, adapter.format)
-    dest = Path(adapter.destination())
-    if not dest.is_absolute() or dest.resolve() != dest or not dest.is_dir():
-        raise ValueError("native directory is not a trusted existing folder")
-    state_dir = Path(state_dir)
-    ledger = state_dir / (adapter.key + ".json")
-    if ledger.is_symlink():
-        raise ValueError("linked install receipt")
-    record = {"version": 1, "destination": str(dest), "schema_version": adapter.schema_version, "owned": {}, "pending": None}
-    if ledger.exists():
-        if ledger.stat().st_size > 2 << 20:
-            raise ValueError("install receipt too large")
-        record = json.loads(ledger.read_bytes())
-        if (not isinstance(record, dict) or record.get("version") != 1
-                or record.get("destination") != str(dest) or record.get("schema_version") != adapter.schema_version
-                or not isinstance(record.get("owned"), dict)
-                or record.get("pending") is not None
-                or any(not isinstance(k, str) or not isinstance(v, str) or not _DIGEST.fullmatch(v)
-                       for k, v in record["owned"].items())):
-            raise ValueError("install receipt needs reconciliation")
+    if record.get("pending") is not None:
+        raise ValueError("install receipt needs reconciliation")
     owned = record["owned"]
     existing = {}
     for path in dest.iterdir():
@@ -177,8 +305,16 @@ def install(adapter, files, state_dir, *, apply=False):
         expected = owned.get(name)
         if adapter.running() or _current(path) != expected:
             raise ValueError("native preset changed during installation")
-        record["pending"] = {"name": name, "before": expected, "after": _digest(files[name])}
-        store._write_atomic(ledger, json.dumps(record, sort_keys=True).encode())
+        if action == "update":
+            data = _read_native(path)
+            if data is None or _digest(data) != expected:
+                raise ValueError("native preset changed during backup")
+            _backup(state_dir, adapter, data)
+        if name not in owned and len(owned) >= MAX_FILES:
+            raise ValueError("managed preset limit reached")
+        pending = {"name": name, "before": expected, "after": _digest(files[name]), "operation": "install"}
+        record["pending"] = pending
+        _save(ledger, record)
         if action == "create":
             # Exclusive creation prevents replacing an untracked local preset.
             with path.open("xb") as f:
@@ -187,7 +323,6 @@ def install(adapter, files, state_dir, *, apply=False):
                 os.fsync(f.fileno())
         else:
             store._write_atomic(path, files[name])
-        owned[name] = _digest(files[name])
-        record["pending"] = None
-        store._write_atomic(ledger, json.dumps(record, sort_keys=True).encode())
+        _complete(record, pending)
+        _save(ledger, record)
     return plan

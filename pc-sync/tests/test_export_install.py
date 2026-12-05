@@ -1,7 +1,7 @@
 """Native export staging and reconciliation preserve user-owned presets."""
 import pytest
 from fksync import store
-from fksync.export_install import NativeAdapter, install, negotiate, stage
+from fksync.export_install import NativeAdapter, install, negotiate, stage, reconcile, restore_previous
 
 
 def test_native_install_preserves_local_edits_and_deletions(tmp_path):
@@ -41,3 +41,38 @@ def test_stage_and_negotiation(tmp_path):
         stage(dirs, "extra", {"../evil.json": b"{}"}, row)
     with pytest.raises(ValueError):
         negotiate({"stamp": "build1", "exports": [row, row]})
+
+
+def test_native_restore_preserves_edit_and_validates_backup(tmp_path):
+    live = tmp_path / "live"
+    live.mkdir()
+    state = tmp_path / "state"
+    adapter = NativeAdapter("extra", "ini", 1, lambda: live, lambda: False, lambda *a: None)
+    install(adapter, {"A.ini": b"old"}, state, apply=True)
+    install(adapter, {"A.ini": b"new"}, state, apply=True)
+    assert restore_previous(adapter, state, "A.ini") == "restore"
+    assert restore_previous(adapter, state, "A.ini", apply=True) == "restored"
+    assert (live / "A.ini").read_bytes() == b"old"
+    (live / "A.ini").write_bytes(b"local")
+    assert restore_previous(adapter, state, "A.ini", apply=True) == "conflict"
+    assert (live / "A.ini").read_bytes() == b"local"
+
+
+def test_interrupted_native_update_reconciles_without_replay(tmp_path, monkeypatch):
+    live = tmp_path / "live"
+    live.mkdir()
+    state = tmp_path / "state"
+    adapter = NativeAdapter("extra", "ini", 1, lambda: live, lambda: False, lambda *a: None)
+    install(adapter, {"A.ini": b"old"}, state, apply=True)
+    real = store._write_atomic
+    def interrupt(path, data, *args):
+        if path == live / "A.ini":
+            real(path, data, *args)
+            raise OSError("interrupted after replacement")
+        return real(path, data, *args)
+    monkeypatch.setattr(store, "_write_atomic", interrupt)
+    with pytest.raises(OSError):
+        install(adapter, {"A.ini": b"new"}, state, apply=True)
+    assert reconcile(adapter, state) == "completed"
+    assert reconcile(adapter, state, apply=True) == "completed"
+    assert install(adapter, {"A.ini": b"new"}, state) == {"A.ini": "unchanged"}
