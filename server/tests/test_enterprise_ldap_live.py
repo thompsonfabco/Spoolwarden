@@ -176,15 +176,14 @@ def _ephemeral_ldap_user(password: str = "EphemPass!2026", group_cn: str | None 
             },
         )
         assert ok, f"Failed to add temp LDAP user {dn}: {conn.result}"
-        if group_cn:
-            grp_dn = f"cn={group_cn},{GROUPS_OU}"
-            ok_grp = conn.modify(grp_dn, {"member": [(2, [dn])]})  # 2 == MODIFY_ADD
-            if not ok_grp:
-                # Some schemas use uniqueMember or member; fall back cleanly.
-                conn.modify(grp_dn, {"member": [(0, [dn])]})  # 0 == MODIFY_ADD in ldap3
-            groups_to_clean.append(grp_dn)
     current_dns = [dn]
     try:
+        if group_cn:
+            from ldap3 import MODIFY_ADD
+            grp_dn = f"cn={group_cn},{GROUPS_OU}"
+            with _admin_ldap_conn() as conn:
+                assert conn.modify(grp_dn, {"member": [(MODIFY_ADD, [dn])]}), conn.result
+            groups_to_clean.append(grp_dn)
         yield uid, dn, current_dns, groups_to_clean
     finally:
         with _admin_ldap_conn() as conn:
@@ -256,12 +255,12 @@ def test_live_ldap_signin_jit_roles_and_invariants():
     bob = users.get_user(out_bob.principal.id)
     assert bob["role"] == "viewer"
 
-    # Carol: member of admins group must NOT escalate to administrator
+    # An identity mapped only to the administrator role cannot be provisioned by JIT.
     _configure_ldap(url=LDAPS_URL, starttls=False, jit_enabled=True)
-    out_carol = _signin_ldap("carol", CAROL_PW, ip="10.50.0.12")
-    assert out_carol.state == "COMPLETE", out_carol
-    carol = users.get_user(out_carol.principal.id)
-    assert carol["role"] != "administrator"
+    with _ephemeral_ldap_user(password=CAROL_PW, group_cn="admins") as (uid, *_):
+        refused = _signin_ldap(uid, CAROL_PW, ip="10.50.0.12")
+        assert (refused.state, refused.http_status, refused.error_code) == ("REFUSED", 403, "jit_disabled")
+        assert not any(u["username"] == uid for u in users.list_users())
 
     # Wrong password for alice -> 401 invalid_credentials
     out_bad = _signin_ldap("alice", "WrongAlicePassword!", ip="10.50.0.13")

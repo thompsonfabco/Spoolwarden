@@ -117,8 +117,9 @@ if [ "$LIST" -eq 1 ]; then
     exit 0
 fi
 
-CACHE=$HOME/.cache/filament-kit
-mkdir -p "$CACHE" || exit 2
+# Self-hosted CI can place both its dependency cache and its run folders on the test volume.
+CACHE=${FK_TESTENV_CACHE:-$HOME/.cache/filament-kit}
+mkdir -p -m 700 "$CACHE" || exit 2
 
 # Only expire the recipe's own old run folders, as before. A lease protects
 # current runs even if the job is delayed or its timestamp is misleading.

@@ -50,7 +50,7 @@ def recipe(tmp_path):
         for name, text in tests.items():
             (root / "server/tests" / name).write_text(text)
         env = {k: v for k, v in os.environ.items() if not k.startswith(("PYTEST_", "PYTHONPATH"))}
-        env.update(FK_TEST_VENV=str(venv), HOME=str(tmp_path),
+        env.update(FK_TEST_VENV=str(venv), HOME=str(tmp_path), FK_TESTENV_CACHE=str(tmp_path / "cache"),
                    FK_TESTENV_MIN_FREE_MIB="0", FK_TESTENV_MIN_FREE_INODES="0")
         env.update(extra_env or {})
         return subprocess.run(

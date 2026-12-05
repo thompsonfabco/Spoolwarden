@@ -12,6 +12,7 @@ permissions:
   contents: read
 
 env:
+  FK_TESTENV_CACHE: /srv/fk-ramdisk/sw-ci
   # Each test worker can start a PostgreSQL cluster on the shared runner disk.
   FK_TESTENV_WORKERS: "4"
   FK_TESTENV_AUDIT_WORKERS: "3"

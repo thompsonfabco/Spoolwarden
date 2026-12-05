@@ -109,7 +109,6 @@ let activeRefresh = null;
 function refresh(at, sent) {
   const seq = ++refreshSeq;
   const run = (async () => {
-    const r = at && regionOf(at);
     let loaded = false, nextState = null;
     try {
       const fetched = await api("state");
@@ -149,6 +148,8 @@ function refresh(at, sent) {
     startDemoBar(nextState.demo === true, page.parentElement);
     setLangApply();
     paintEnterpriseUser();
+    // Unlocking can move the form's result box while the state request is in flight.
+    const r = at && regionOf(at);
     if (!at) render();
     else if (r && r.isConnected) {
       const also = r._make.also && [...sections.children].find((x) => x._make === r._make.also);
