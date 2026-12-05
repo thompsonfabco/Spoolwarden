@@ -193,7 +193,7 @@ class Client:
         return addrs
 
     def _request(self, method: str, path: str, body: bytes | None = None, ctype: str | None = None,
-                 *, raw: bool = False, auth: bool = True):
+                 *, raw: bool = False, auth: bool = True, max_bytes: int | None = None):
         mismatch, mismatched, offline = None, [], []
         for addr in self._addresses():
             conn = _PinnedConnection(addr, self.port, self.fp, self.timeout)
@@ -216,7 +216,9 @@ class Client:
             try:
                 conn.request(method, path, body=body, headers=headers)
                 resp = conn.getresponse()
-                data = resp.read()
+                data = resp.read() if max_bytes is None else resp.read(max_bytes + 1)
+                if max_bytes is not None and len(data) > max_bytes:
+                    raise ValueError("Hub response exceeds download limit")
                 status = resp.status
             except (OSError, ssl.SSLError, http.client.HTTPException) as e:
                 raise Offline(f"{addr}:{self.port}: {type(e).__name__}: {e}") from None
@@ -369,15 +371,16 @@ class Client:
 
     def export_state(self) -> dict:
         """Explicitly negotiate download-only export capabilities with the Hub."""
-        return self._request("GET", "/api/sync/state?exports=1")
+        return self._request("GET", "/api/sync/state?exports=1", max_bytes=2 << 20)
 
     def export(self, stamp: str, target: str, *, format: str, schema_version: int,
                manifest_sha256: str) -> dict[str, bytes]:
         """Download and validate an export; never install or extract it automatically."""
-        from .slicer_exports import read_archive
+        from .slicer_exports import MAX_TOTAL, MAX_MANIFEST, read_archive
 
         query = urllib.parse.urlencode({"stamp": stamp, "export": target, "export_version": 1})
-        data = self._request("GET", f"/api/sync/build?{query}", raw=True)
+        data = self._request("GET", f"/api/sync/build?{query}", raw=True,
+                             max_bytes=MAX_TOTAL + MAX_MANIFEST + (2 << 20))
         return read_archive(data, target=target, format=format, schema_version=schema_version,
                             manifest_sha256=manifest_sha256)
 

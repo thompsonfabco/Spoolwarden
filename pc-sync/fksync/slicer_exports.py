@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import re
+import stat
 import zipfile
 
 from . import zips
@@ -32,7 +33,8 @@ def read_archive(data: bytes, *, target: str, format: str, schema_version: int,
         for info in infos:
             name = info.filename
             if (name.casefold() in folded or info.is_dir() or info.flag_bits & 1
-                    or (info.external_attr >> 16) & 0o170000 == 0o120000):
+                    or info.orig_filename != name or "\\" in info.orig_filename
+                    or stat.S_IFMT(info.external_attr >> 16) not in (0, stat.S_IFREG)):
                 raise ValueError("invalid export entry")
             folded.add(name.casefold())
             if name == "EXPORT.json":

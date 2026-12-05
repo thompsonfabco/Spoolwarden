@@ -789,12 +789,45 @@ def cmd_login(dirs: store.AppDirs, username: str | None = None, sso: bool = Fals
     return 0
 
 
+def cmd_exports(dirs: store.AppDirs, target: str | None) -> int:
+    """List negotiated export targets, or stage one for explicit native import."""
+    from .export_install import negotiate, stage
+
+    dirs.ensure()
+    try:
+        with store.single_instance(dirs):
+            cfg, token = store.load_config(dirs), store.active_token(dirs)
+            if not cfg.get("host") or not cfg.get("fp") or not token:
+                _out("This PC is not paired.")
+                return 1
+            cl = client.Client(cfg, token)
+            stamp, targets = negotiate(cl.export_state())
+            if target is None:
+                for key, row in sorted(targets.items()):
+                    _out(f"{key}: {row['format']} schema {row['schema_version']}, {row['files']} presets")
+                if not targets:
+                    _out("No additional slicer exports are available.")
+                return 0
+            row = targets.get(target)
+            if row is None:
+                _out("Requested export is not available.")
+                return 1
+            files = cl.export(stamp, target, format=row["format"], schema_version=row["schema_version"],
+                              manifest_sha256=row["manifest_sha256"])
+            destination = stage(dirs, target, files, row)
+            _out(f"Validated export staged at {destination}. No live slicer presets were changed.")
+            return 0
+    except (OSError, ValueError, client.Offline, client.CertChanged, client.ApiError, store.AlreadyRunning):
+        _out("Could not prepare slicer export. Check pairing, Hub availability and the export format.")
+        return 1
+
+
 def _parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog=APP, description="Sync Bambu Studio (and Orca Slicer) filament presets with Spoolwarden.")
     p.add_argument("--version", action="version", version=f"{APP} {__version__}")
     p.add_argument("--appdata", help=argparse.SUPPRESS)
     p.add_argument("--localappdata", help=argparse.SUPPRESS)
-    cmds = "pair,login,run,watch,status,unpair,config,apply-updates" + (",install-timer,uninstall-timer" if _linux() else "")
+    cmds = "pair,login,run,watch,status,unpair,config,apply-updates,exports" + (",install-timer,uninstall-timer" if _linux() else "")
     sub = p.add_subparsers(dest="cmd", required=True, metavar="{" + cmds + "}")
     pr = sub.add_parser("pair", help="pair this PC with the Hub (paste the link from 'sudo spoolwarden pair --pc')")
     pr.add_argument("--secondary", action="store_true", help="pair this PC as a secondary (pull-only) PC")
@@ -823,6 +856,8 @@ def _parser() -> argparse.ArgumentParser:
     which.add_argument("--name", action="append", help="one listed preset (repeat for more)")
     which.add_argument("--all", action="store_true", help="every listed preset of that folder")
     au.add_argument("--dry-run", action="store_true", help="only show what would be written")
+    ex = sub.add_parser("exports", help="list additional slicer exports or stage a validated download")
+    ex.add_argument("--target", help="download the named export without installing it")
     if _linux():
         sub.add_parser("install-timer", help="run the sync every 10 minutes (a systemd user timer; no root)")
         sub.add_parser("uninstall-timer", help="stop and remove the systemd user timer")
@@ -856,6 +891,8 @@ def main(argv: list[str] | None = None) -> int:
                          secondary=args.secondary, quiet=args.quiet)
     if args.cmd == "status":
         return cmd_status(dirs, appdata, layout)
+    if args.cmd == "exports":
+        return cmd_exports(dirs, args.target)
     if args.cmd == "apply-updates":
         return cmd_apply_updates(dirs, args.folder, None if args.all else args.name, args.dry_run)
     if args.cmd == "config":

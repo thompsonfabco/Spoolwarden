@@ -1,6 +1,7 @@
 """Declarative slicer adapter registry and path/format helpers for fksync."""
 
 import hashlib
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
@@ -95,14 +96,23 @@ def build_adapter_registry(extra: tuple[SlicerAdapter, ...] = ()) -> Mapping[str
         if adapter.key in adapters:
             raise ValueError("duplicate slicer key")
         parts = (adapter.key, adapter.tree_name, *adapter.live_subpath)
-        if any(not p or p in (".", "..") or any(c in p for c in "/\\:") for p in parts):
+        if any(not isinstance(p, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", p)
+               or not zips._safe_name(p + ".json") for p in parts):
             raise ValueError("invalid slicer path component")
         if adapter.preset_format not in ("json", "ini"):
             raise ValueError("unsupported preset format")
+        identifiers = (adapter.live_kind, adapter.system_kind, adapter.server_live_hash_key,
+                       adapter.server_system_hash_key, *([adapter.server_target_key] if adapter.server_target_key else []))
+        if len(set(identifiers)) != len(identifiers) or any(
+                not isinstance(key, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", key)
+                for key in identifiers):
+            raise ValueError("invalid or conflicting slicer identifiers")
         for existing in adapters.values():
-            if (adapter.tree_name == existing.tree_name
-                    or {adapter.live_kind, adapter.system_kind}
-                    & {existing.live_kind, existing.system_kind}):
+            used = (existing.live_kind, existing.system_kind, existing.server_live_hash_key,
+                    existing.server_system_hash_key, existing.server_target_key)
+            if (adapter.tree_name.casefold() == existing.tree_name.casefold()
+                    or adapter.key.casefold() == existing.key.casefold()
+                    or set(identifiers) & set(used)):
                 raise ValueError("conflicting slicer storage or archive kind")
         adapters[adapter.key] = adapter
     return MappingProxyType(adapters)
