@@ -49,7 +49,7 @@ def discovery_callback(manager):
 
 
 def printer_lifespan(manager, listener_factory=discovery.Listener, camera_hub=None, tracker=None, mapper=None,
-                     klipper=None, watcher=None, loop=None, enterprise_scheduler=None):
+                     klipper=None, watcher=None, loop=None, enterprise_scheduler=None, extra_providers=()):
     """Starlette lifespan: the printer connection manager and the SSDP listener live as long as the app.
     A listener that cannot bind (port in use) is logged and skipped; printers already set up still work.
     The slot mapper (if given) restores, once its printer is connected and idle, any slot snapshot a killed job
@@ -60,6 +60,7 @@ def printer_lifespan(manager, listener_factory=discovery.Listener, camera_hub=No
     @asynccontextmanager
     async def lifespan(app):
         listener = None
+        started = []
         try:
             if manager is not None:
                 if not demo.is_on():          # no listening on the network in the demo
@@ -70,6 +71,9 @@ def printer_lifespan(manager, listener_factory=discovery.Listener, camera_hub=No
                 manager.start()
             if klipper is not None:
                 klipper.start()
+            for provider in extra_providers:
+                started.append(provider)
+                provider.start()
             if watcher is not None:
                 watcher.start()
             if loop is not None:
@@ -92,6 +96,11 @@ def printer_lifespan(manager, listener_factory=discovery.Listener, camera_hub=No
                         await anyio.to_thread.run_sync(mapper.shutdown)
                     except Exception:
                         log.exception("mapping: shutdown failed")
+                for provider in reversed(started):
+                    try:
+                        await anyio.to_thread.run_sync(provider.stop)
+                    except Exception:
+                        log.exception("printer provider shutdown failed")
                 if klipper is not None:
                     await anyio.to_thread.run_sync(klipper.stop)
                 if manager is not None:
@@ -172,6 +181,23 @@ def event_parts(sm, manager=None, klipper=None, mapper=None):
     return watcher, watch.Loop(spoolman=sm, watcher=watcher, rows=check_rows)
 
 
+def extra_printer_providers(sm, cfg):
+    """Construct trusted enabled printer providers once, before starting any connections."""
+    from copy import deepcopy
+    from .core.plugins import enabled_trusted_plugins
+    from .core.registry import ContributionRegistry
+
+    factories = ContributionRegistry()
+    for plugin in enabled_trusted_plugins(cfg):
+        for name, factory in plugin.printer_factories:
+            if name in ("bambu", "klipper") or not callable(factory):
+                raise ValueError("invalid contributed printer factory")
+            factories.register(name, factory)
+    factories.seal()
+    # Factories must not connect until lifespan.start; network policy still applies.
+    return {name: factories.get(name)(sm, deepcopy(cfg)) for name in factories.keys()}
+
+
 def main() -> None:
     cfg = config.load()
     logging_cfg.configure(cfg)
@@ -181,7 +207,8 @@ def main() -> None:
     klipper = KlipperFamily(sm, browser_factory=_browser) if "klipper" in on else None
     if klipper is not None:           # the real family while the demo is off, the pretend one while it is on
         klipper = demo_printers.Switch(klipper, demo_printers.Family("klipper", sm))
-    ent_kw: dict = {}
+    providers = extra_printer_providers(sm, cfg)
+    ent_kw: dict = {"extra_providers": tuple(providers.values())} if providers else {}
     if "enterprise" in on:
         from . import enterprise
         ent_sched = getattr(enterprise, "scheduler", None)
@@ -194,15 +221,15 @@ def main() -> None:
                          klipper_url=(lambda pid: klipper.camera_url(pid)) if klipper else None)
         mapper = mapping.Mapper(manager)               # one per process: the app's routes and the lifespan share it
         manager.add_listener(mapping.LayoutWatch(manager, mapper))   # stale map on a layout change, idle re-map
-        app = create_app(sm, printers=family.Printers(bambu=manager, klipper=klipper), camera_hub=hub, mapper=mapper,
+        app = create_app(sm, printers=family.Printers(bambu=manager, klipper=klipper, providers=providers), camera_hub=hub, mapper=mapper,
                          enabled_modules=on)
         watcher, loop = event_parts(sm, manager, klipper, mapper)
         app.router.lifespan_context = printer_lifespan(manager, camera_hub=hub, tracker=tracker, mapper=mapper,
                                                        klipper=klipper, watcher=watcher, loop=loop, **ent_kw)
-    elif klipper is not None:
-        # Klipper printers only: no Bambu Manager, SSDP listener, usage tracker or slot mapper
-        printers = family.Printers(bambu=None, klipper=klipper)
-        hub = camera.Hub(printer_state=printers.state, klipper_url=lambda pid: klipper.camera_url(pid))
+    elif klipper is not None or providers:
+        # Klipper or contributed printers only: no Bambu Manager, SSDP listener, usage tracker or slot mapper
+        printers = family.Printers(bambu=None, klipper=klipper, providers=providers)
+        hub = camera.Hub(printer_state=printers.state, klipper_url=(lambda pid: klipper.camera_url(pid)) if klipper else None)
         app = create_app(sm, printers=printers, camera_hub=hub, mapper=object(), enabled_modules=on)
         watcher, loop = event_parts(sm, None, klipper)
         app.router.lifespan_context = printer_lifespan(None, camera_hub=hub, klipper=klipper, watcher=watcher,

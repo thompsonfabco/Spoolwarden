@@ -143,10 +143,10 @@ def test_unknown_xml_attribute_ignored(env):
     assert registry.load()["S1"].name == "A"
 
 
-def test_unknown_family_reads_as_bambu(env):
+def test_unknown_family_is_preserved(env):
     (env / "state" / "printers.xml").write_text(
         '<printers version="1"><printer id="S1" family="prusa"/></printers>', encoding="utf-8")
-    assert registry.load()["S1"].family == "bambu"
+    assert registry.load()["S1"].family == "prusa"
 
 
 def test_klipper_names(env):
