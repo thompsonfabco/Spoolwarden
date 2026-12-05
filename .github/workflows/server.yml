@@ -12,7 +12,8 @@ permissions:
   contents: read
 
 env:
-  FK_TESTENV_WORKERS: "10"
+  # Each test worker can start a PostgreSQL cluster on the shared runner disk.
+  FK_TESTENV_WORKERS: "4"
   FK_TESTENV_AUDIT_WORKERS: "3"
   # Fail explicitly on an exhausted runner instead of retrying incomplete tests.
   FK_TESTENV_MIN_FREE_MIB: "2048"
@@ -36,6 +37,7 @@ jobs:
     runs-on: [self-hosted, Linux, X64, testbox-linux]
     timeout-minutes: 30
     strategy:
+      max-parallel: 2
       fail-fast: false
       matrix:
         shard: [1, 2, 3, 4, 5, 6]
@@ -75,6 +77,7 @@ jobs:
     runs-on: [self-hosted, Linux, X64, testbox-linux]
     timeout-minutes: 30
     strategy:
+      max-parallel: 2
       fail-fast: false
       matrix:
         audit: [1, 2, 3, 4]

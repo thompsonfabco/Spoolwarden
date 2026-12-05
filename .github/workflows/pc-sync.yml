@@ -28,6 +28,21 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Create an isolated build environment
+        shell: python
+        run: |
+          import os
+          import tempfile
+          import venv
+          from pathlib import Path
+          folder = Path(tempfile.mkdtemp(prefix="pc-sync-", dir=os.environ["RUNNER_TEMP"]))
+          venv.create(folder, with_pip=True)
+          scripts = folder / ("Scripts" if os.name == "nt" else "bin")
+          with open(os.environ["GITHUB_PATH"], "a", encoding="utf-8") as output:
+              print(scripts, file=output)
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as output:
+              print(f"VIRTUAL_ENV={folder}", file=output)
+
       - name: Install
         run: pip install "./pc-sync[test]"
 
