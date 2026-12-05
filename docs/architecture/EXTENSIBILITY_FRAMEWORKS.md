@@ -195,6 +195,10 @@ Run `python -m filament_kit.native_inventory_service inventory.db` under the inv
 
 The service supports vendor and filament creation, nested spool reads, archive filtering, field discovery, usage deductions and undo. Every request opens its own database connection. Concurrent updates serialize inside SQLite. The Hub can download spool and filament CSV exports through this service. Spool exports include archived stock. The files include related record IDs and names, and preserve additional record fields in a JSON column. External-client networking, coordinated production cutover and service management require further integration.
 
+To capture the migration input from Spoolman, pause inventory writers and run `python tools/capture-inventory.py http://127.0.0.1:7912 snapshot.json`. Use the source service's actual address. The command reads paginated vendors, filaments and spools in ID order, includes archived stock, and publishes a new file after all pages pass the count and ID checks. Keep writers paused throughout capture, import and verification. Updates to existing records can leave page counts unchanged. The snapshot covers the three inventory record collections and their custom values. Retain the original Spoolman backup for service settings, custom field definitions and other source data.
+
+A software rehearsal against Spoolman v0.27.0 captured active and archived spools, imported and verified their records, deducted filament from the staged database, restored a native backup and verified the restored records against the original capture.
+
 ## Native inventory snapshots
 
 Use `python tools/inventory-snapshot.py backup inventory.db snapshot.db` for a consistent database copy while inventory is in use. SQLite includes committed changes still in the write-ahead log. The destination must be a new file.
