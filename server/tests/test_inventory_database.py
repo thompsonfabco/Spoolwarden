@@ -98,6 +98,26 @@ def test_native_semantic_operations_and_concurrent_usage(tmp_path):
         assert (restored["remaining_weight"], restored["used_weight"]) == (83, 17)
 
 
+def test_migrated_spool_lengths_follow_usage_and_filament_geometry():
+    from contextlib import closing
+    from math import pi
+
+    with closing(sqlite3.connect(":memory:")) as db:
+        import_inventory(db, vendors=[], filaments=[{"id": 2, "density": 1, "diameter": 2}],
+                         spools=[{"id": 9, "filament_id": 2, "initial_weight": 100, "used_weight": 20,
+                                  "remaining_weight": 80, "used_length": 1, "remaining_length": 2}])
+        inventory = NativeInventory(db)
+        changed = inventory.record_usage(9, 10)
+        assert changed["used_length"] == pytest.approx(30000 / pi)
+        assert changed["remaining_length"] == pytest.approx(70000 / pi)
+        inventory.update_filament(2, {"density": 2})
+        for doc in (inventory.get_spool(9), inventory.list_spools()[0], next(inventory.export_rows("spools"))):
+            assert doc["used_length"] == pytest.approx(15000 / pi)
+            assert doc["remaining_length"] == pytest.approx(35000 / pi)
+        inventory.update_filament(2, {"density": 0})
+        assert "used_length" not in inventory.get_spool(9)
+
+
 def test_verify_staged_inventory_through_cli(tmp_path):
     script = Path(__file__).resolve().parents[2] / "tools" / "import-inventory.py"
     source, db = tmp_path / "source.json", tmp_path / "staged #1.db"

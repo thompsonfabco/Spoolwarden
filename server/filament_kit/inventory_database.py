@@ -119,6 +119,34 @@ _QUERIES = {"vendor": _VENDOR, "filament": _FILAMENT, "spool": _SPOOL}
 _PARENT = {"spool": "filament", "filament": "vendor"}
 
 
+def _grams_per_mm(filament):
+    diameter, density = filament.get("diameter"), filament.get("density")
+    if any(type(n) not in (float, int) or n <= 0 for n in (diameter, density)):
+        return None
+    try:
+        factor = math.pi * (diameter / 2) ** 2 * density / 1000
+    except OverflowError:
+        return None
+    return factor if math.isfinite(factor) and factor > 0 else None
+
+
+def _document(kind, raw):
+    doc = json.loads(raw)
+    if kind == "spool":
+        factor = _grams_per_mm(doc["filament"])
+        for weight_key, length_key in (("used_weight", "used_length"), ("remaining_weight", "remaining_length")):
+            doc.pop(length_key, None)
+            weight = doc.get(weight_key)
+            if factor and type(weight) in (float, int):
+                try:
+                    length = weight / factor
+                except OverflowError:
+                    continue
+                if math.isfinite(length):
+                    doc[length_key] = length
+    return doc
+
+
 class NativeInventory:
     """Semantic inventory operations on a dedicated, caller-owned connection."""
 
@@ -132,14 +160,14 @@ class NativeInventory:
         row = self.db.execute(f"SELECT doc FROM ({_QUERIES[kind]}) WHERE id=?", (_id(key),)).fetchone()
         if row is None:
             raise SpoolmanError(f"missing inventory {kind}", status=404)
-        return json.loads(row[0])
+        return _document(kind, row[0])
 
     def _list(self, kind, condition=""):
         return list(self._rows(kind, condition))
 
     def _rows(self, kind, condition=""):
         for row in self.db.execute(f"SELECT doc FROM ({_QUERIES[kind]}) {condition} ORDER BY id"):
-            yield json.loads(row[0])
+            yield _document(kind, row[0])
 
     def export_rows(self, kind):
         """Read all records, including archived spools, under one SQLite statement snapshot."""
@@ -188,6 +216,8 @@ class NativeInventory:
             columns.append(parent + "_id")
             values.append(related)
         if kind == "spool":
+            data.pop("used_length", None)
+            data.pop("remaining_length", None)
             initial = data.get("initial_weight")
             if initial is None:
                 initial = self.get_filament(related).get("weight") or 1000
@@ -239,13 +269,11 @@ class NativeInventory:
         with self._write():
             spool = self.get_spool(spool_id)
             if length_mm is not None:
-                diameter = spool["filament"].get("diameter")
-                density = spool["filament"].get("density")
+                factor = _grams_per_mm(spool["filament"])
                 if (type(length_mm) not in (float, int) or not math.isfinite(length_mm) or length_mm < 0
-                        or any(type(n) not in (float, int) or not math.isfinite(n) or n <= 0
-                               for n in (diameter, density))):
+                        or factor is None):
                     raise SpoolmanError("length usage requires valid filament diameter and density", status=422)
-                grams = length_mm * math.pi * (diameter / 2) ** 2 * density / 1000
+                grams = length_mm * factor
             if type(grams) not in (float, int) or not math.isfinite(grams):
                 raise SpoolmanError("invalid usage weight", status=422)
             initial = spool.get("initial_weight")
