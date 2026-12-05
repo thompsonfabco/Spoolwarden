@@ -207,6 +207,7 @@ NET = ("socket", "ssl", "asyncio", "smtplib", "ftplib", "poplib", "imaplib", "te
 # Every third-party package filament_kit imports, with what it is; a new one fails until it is placed here (the
 # network-capable ones are in NET as well, so they meet the rules below)
 THIRD_PARTY = {
+    "httpx": "network: HTTP Digest authentication for the configured LAN PrusaLink printer",
     "certifi": "the CA bundle's file path (data only, no connection)",
     "PIL": "images", "anthropic": "network: the Claude label reader", "anyio": "threads and locks (its connect_*"
     " functions are refused in the Enterprise module)", "cryptography": "crypto", "defusedxml": "XML parsing",
