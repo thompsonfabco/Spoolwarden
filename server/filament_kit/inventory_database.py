@@ -10,6 +10,23 @@ from datetime import datetime, timezone
 from .spoolman import SpoolmanError
 
 
+def verify_snapshot(db):
+    db.execute("PRAGMA trusted_schema=OFF")
+    tables = {"vendor": ("id", "payload"), "filament": ("id", "vendor_id", "payload"),
+              "spool": ("id", "filament_id", "payload")}
+    if db.execute("PRAGMA user_version").fetchone() != (1,):
+        raise ValueError("unsupported native inventory version")
+    schema = set(db.execute("SELECT type,name FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'"))
+    if schema != {("table", name) for name in tables}:
+        raise ValueError("unexpected native inventory schema")
+    for name, columns in tables.items():
+        actual = tuple(row[1] for row in db.execute(f"PRAGMA table_info({name})"))
+        if actual != columns:
+            raise ValueError("unexpected inventory columns")
+    if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)] or db.execute("PRAGMA foreign_key_check").fetchone():
+        raise ValueError("inventory database failed integrity checks")
+
+
 def _id(value):
     if type(value) is not int or not 1 <= value < 2**63:
         raise ValueError("invalid inventory identity")

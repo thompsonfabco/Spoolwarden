@@ -425,6 +425,53 @@ def test_a_restore_that_works_says_features_not_modules(kit, capsys):
 
 # ---------------------------------------------------------------- the nightly tar.gz as the same zip
 
+@pytest.mark.parametrize("nightly", [False, True])
+def test_native_inventory_round_trip(kit, monkeypatch, nightly):
+    from contextlib import closing
+    from filament_kit.inventory_backends import NATIVE_URL
+    from filament_kit.inventory_database import import_inventory
+
+    db_path = kit / "inventory" / "inventory.db"
+    db_path.parent.mkdir()
+    monkeypatch.setenv("FK_NATIVE_INVENTORY_DB", str(db_path))
+    cfg = config.load()
+    cfg.update(inventory_backend="native", spoolman_url=NATIVE_URL)
+    config.save(cfg)
+    with pytest.raises(backup.BackupError, match="native inventory database"):
+        backup.create()
+    with closing(sqlite3.connect(db_path)) as db:
+        import_inventory(db, vendors=[{"id": 1, "name": "PLA vendor"}], filaments=[], spools=[])
+    if nightly:
+        scratch = kit / "scratch"
+        scratch.mkdir()
+        tar = kit / "2026-11-09.tar.gz"
+        tar.touch(mode=0o600)
+        backup.archive.nightly_tar(tar, scratch)
+        z = kit / "from-nightly.zip"
+        with z.open("wb") as out:
+            backup.from_daily(tar, out)
+    else:
+        z = backup.create()
+    summary = backup.verify(z).summary()
+    assert summary["native_inventory"] and not summary["spoolman"]
+    with closing(sqlite3.connect(db_path)) as db:
+        db.execute("DELETE FROM vendor")
+        db.commit()
+    if not nightly:
+        journal = db_path.with_suffix(".db-journal")
+        journal.touch()
+        installed = kit / "etc" / "cert.pem"
+        installed.write_text("current certificate")
+        assert backup.restore(z, yes=True, run=Runner()) == 1
+        assert installed.read_text() == "current certificate"
+        assert journal.exists()
+        journal.unlink()
+    assert backup.restore(z, yes=True, run=Runner()) == 0
+    with closing(sqlite3.connect(db_path)) as db:
+        assert db.execute("SELECT payload FROM vendor").fetchone() == ('{"name":"PLA vendor"}',)
+    assert _spools(kit) == [(1, "E2E PLA")]
+
+
 def test_a_nightly_backup_becomes_the_same_zip(kit, tmp_path):
     tgz = tmp_path / "2026-11-09.tar.gz"
     with tarfile.open(tgz, "w:gz") as tf:

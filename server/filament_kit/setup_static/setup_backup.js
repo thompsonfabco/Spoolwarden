@@ -278,7 +278,7 @@ function restoreSteps() {
       s.sha256 ? h("p", { class: "mono", textContent: SW.t("settings_restore_summary_sha", { hash: s.sha256 }) }) : null);
     else sum.replaceChildren(...[
       line("settings_restore_summary_backup", { host: s.host || SW.t("settings_restore_summary_other_hub"), created: s.created, version: s.kit }),
-      line(s.spoolman ? "settings_restore_summary_files_db" : "settings_restore_summary_files", { count: s.files }),
+      line(s.spoolman || s.native_inventory ? "settings_restore_summary_files_db" : "settings_restore_summary_files", { count: s.files }),
       line("settings_restore_summary_features", { list: s.modules.join(", ") || SW.t("common_none") }),
       Array.isArray(s.etc_files) && s.etc_files.length && h("p", { class: "mono", textContent: SW.t("settings_restore_summary_etc_files", { list: s.etc_files.join(", ") }) }),
       Array.isArray(s.host_files) && s.host_files.length && h("p", { class: "mono", textContent: SW.t("settings_restore_summary_host_files", { list: s.host_files.join(", ") }) }),

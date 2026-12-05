@@ -643,7 +643,7 @@ def is_encrypted(path: Path) -> bool:
 
 
 def put_spoolman_db(zf: zipfile.ZipFile, db_target: Path, mode: int, *, new_suffix: str, old_suffix: str,
-                    token: str) -> Path | None:
+                    token: str, member: str = "spoolman/spoolman.db") -> Path | None:
     """The backup's Spoolman database in place of `db_target`; the earlier one's new name (None when there was none).
     Spoolman's user owns the folder, so every step goes through the folder's descriptor: the new file is made with
     O_CREAT | O_EXCL | O_NOFOLLOW under a random name, given its mode and owner through its own descriptor, and renamed
@@ -655,7 +655,7 @@ def put_spoolman_db(zf: zipfile.ZipFile, db_target: Path, mode: int, *, new_suff
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | safe_fs.NOFOLLOW | safe_fs.CLOEXEC, 0o600,
                      dir_fd=dfd)
         made = True
-        with os.fdopen(fd, "wb") as fh, zf.open("spoolman/spoolman.db") as src:
+        with os.fdopen(fd, "wb") as fh, zf.open(member) as src:
             shutil.copyfileobj(src, fh, CHUNK)
             fh.flush()
             os.fchmod(fh.fileno(), mode)
@@ -684,11 +684,11 @@ def put_spoolman_db(zf: zipfile.ZipFile, db_target: Path, mode: int, *, new_suff
 
 
 def plain_put_spoolman_db(zf: zipfile.ZipFile, db_target: Path, mode: int, *, new_suffix: str,
-                          old_suffix: str) -> Path | None:
+                          old_suffix: str, member: str = "spoolman/spoolman.db") -> Path | None:
     """Windows (tests): the same by name."""
     db_target.parent.mkdir(parents=True, exist_ok=True)
     tmp = db_target.with_name(db_target.name + new_suffix)
-    with open(tmp, "wb") as fh, zf.open("spoolman/spoolman.db") as src:
+    with open(tmp, "wb") as fh, zf.open(member) as src:
         shutil.copyfileobj(src, fh, CHUNK)
     db_old = None
     if db_target.exists():

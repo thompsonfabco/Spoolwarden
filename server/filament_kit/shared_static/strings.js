@@ -1380,7 +1380,7 @@ window.SW_TEXT = Object.freeze({
   "settings_restore_summary_code": "Afterwards the setup code is the one from the backup.",
   "settings_restore_summary_features": "Features: {list}",
   "settings_restore_summary_files": { "one": "Contains {count} file", "other": "Contains {count} files" },
-  "settings_restore_summary_files_db": { "one": "Contains {count} file, and the Spoolman database", "other": "Contains {count} files, and the Spoolman database" },
+  "settings_restore_summary_files_db": { "one": "Contains {count} file, and the inventory database", "other": "Contains {count} files, and the inventory database" },
   "common_value_none": "none",
   "settings_restore_summary_other_host": "The backup is from another computer name: the Hub gets a new certificate, so phones and Slicer Sync pair again. Tag Readers set up for this Hub must be set up again.",
   "settings_restore_summary_other_hub": "another Hub",

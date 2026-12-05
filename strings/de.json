@@ -1491,8 +1491,8 @@
     "other": "Enthält {count} Dateien"
   },
   "settings_restore_summary_files_db": {
-    "one": "Enthält {count} Datei und die Spoolman-Datenbank",
-    "other": "Enthält {count} Dateien und die Spoolman-Datenbank"
+    "one": "Enthält {count} Datei und die Bestandsdatenbank",
+    "other": "Enthält {count} Dateien und die Bestandsdatenbank"
   },
   "common_value_none": "keine",
   "settings_restore_summary_other_host": "Die Sicherung stammt von einem anderen Computernamen: Der Hub erhält ein neues Zertifikat, daher müssen Smartphones und Slicer Sync erneut gekoppelt werden. Für diesen Hub eingerichtete Tag-Leser müssen neu eingerichtet werden.",

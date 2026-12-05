@@ -13,6 +13,8 @@ log = logging.getLogger(__name__)
 
 FORMAT = "1"
 SPOOLMAN_DB_FORMAT = "spoolman-sqlite"
+NATIVE_DB_FORMAT = "spoolwarden-sqlite-v1"
+NATIVE_MEMBER = "inventory/native.db"
 WRAPPER = "/usr/local/bin/spoolwarden"
 PREFIX = "filament-kit-backup"
 PRE_RESTORE = "pre-restore"
@@ -197,6 +199,10 @@ def roots() -> list[tuple[str, Path]]:
 
 def spoolman_db() -> Path:
     return Path(bio.env("FK_SPOOLMAN_DB", "/var/lib/spoolman/spoolman.db"))
+
+
+def native_db() -> Path:
+    return Path(bio.env("FK_NATIVE_INVENTORY_DB", "/var/lib/spoolwarden-inventory/inventory.db"))
 
 
 def backups_dir() -> Path:

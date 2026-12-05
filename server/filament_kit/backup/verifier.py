@@ -14,6 +14,8 @@ from .policy import (
     MAX_MANIFEST,
     MAX_TOTAL,
     SPOOLMAN_DB_FORMAT,
+    NATIVE_DB_FORMAT,
+    NATIVE_MEMBER,
     BackupError,
     _bad_rel,
     _base_host_files_kept,
@@ -50,6 +52,11 @@ class Manifest:
     enterprise_db_xml: bytes = b""
     left_out: list[str] = field(default_factory=list)
     host_etc_files: list[str] = field(default_factory=list)
+    native_inventory: Item | None = None
+
+    @property
+    def inventory(self) -> Item | None:
+        return self.native_inventory or self.spoolman
 
     @property
     def files(self) -> list[Item]:
@@ -71,10 +78,11 @@ class Manifest:
             "modules": self.modules,
             "files": len(self.files),
             "spoolman": self.spoolman is not None,
+            "native_inventory": self.native_inventory is not None,
             "enterprise_db": self.enterprise_db is not None,
             "size": (
                 sum(i.size for i in self.files)
-                + (self.spoolman.size if self.spoolman else 0)
+                + (self.inventory.size if self.inventory else 0)
                 + (self.enterprise_db.size if self.enterprise_db else 0)
             ),
         }
@@ -171,20 +179,27 @@ def _collect_manifest_items(root, m: Manifest, names: set[str], *, with_host_fil
 
 
 def _collect_special_items(root, m: Manifest, expected: set[str]) -> None:
-    databases = root.findall("spoolman")
+    databases = root.findall("spoolman") + root.findall("inventory")
     if len(databases) > 1:
         raise BackupError("the manifest declares the inventory database more than once")
     if databases:
         sp = databases[0]
-        if sp.get("storage", SPOOLMAN_DB_FORMAT) != SPOOLMAN_DB_FORMAT:
+        native = sp.tag == "inventory"
+        if ((native and sp.get("storage") != NATIVE_DB_FORMAT)
+                or (not native and sp.get("storage", SPOOLMAN_DB_FORMAT) != SPOOLMAN_DB_FORMAT)):
             raise BackupError("this version cannot restore the declared inventory database format")
-        m.spoolman = Item(
-            "", "spoolman.db", "file", _mode(sp.get("mode"), "file"),
+        item = Item(
+            "", NATIVE_MEMBER if native else "spoolman.db", "file", _mode(sp.get("mode"), "file"),
             _who(sp.get("owner")), _who(sp.get("group")), sp.get("sha256") or "", _size(sp.get("size")),
         )
-        if not re.fullmatch(r"[0-9a-f]{64}", m.spoolman.sha256) or m.spoolman.size < 0:
+        if not re.fullmatch(r"[0-9a-f]{64}", item.sha256) or item.size < 0:
             raise BackupError("the manifest has a bad hash or size")
-        expected |= {"spoolman/spoolman.db"}
+        if native:
+            m.native_inventory = item
+            expected.add(NATIVE_MEMBER)
+        else:
+            m.spoolman = item
+            expected.add("spoolman/spoolman.db")
     edb = root.find("enterprise-db")
     if edb is not None:
         m.enterprise_db = Item(
@@ -198,10 +213,10 @@ def _collect_special_items(root, m: Manifest, expected: set[str]) -> None:
 
 
 def _verify_member_hashes(zf, m: Manifest) -> None:
-    extra_items = ([m.spoolman] if m.spoolman else []) + ([m.enterprise_db] if m.enterprise_db else [])
+    extra_items = ([m.inventory] if m.inventory else []) + ([m.enterprise_db] if m.enterprise_db else [])
     for it in m.files + extra_items:
-        if it is m.spoolman:
-            name = "spoolman/spoolman.db"
+        if it is m.inventory:
+            name = NATIVE_MEMBER if m.native_inventory else "spoolman/spoolman.db"
         elif it is m.enterprise_db:
             name = "enterprise/spoolwarden.dump"
         else:
@@ -248,7 +263,7 @@ def _verify(path: Path, *, with_host_files: bool = False) -> Manifest:
             )
         total = (
             sum(i.size for i in m.files)
-            + (m.spoolman.size if m.spoolman else 0)
+            + (m.inventory.size if m.inventory else 0)
             + (m.enterprise_db.size if m.enterprise_db else 0)
         )
         if total > MAX_TOTAL:

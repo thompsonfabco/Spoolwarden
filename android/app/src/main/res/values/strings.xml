@@ -1830,8 +1830,8 @@
     </plurals>
     <!-- 1=count -->
     <plurals name="settings_restore_summary_files_db">
-        <item quantity="one">Contains %1$d file, and the Spoolman database</item>
-        <item quantity="other">Contains %1$d files, and the Spoolman database</item>
+        <item quantity="one">Contains %1$d file, and the inventory database</item>
+        <item quantity="other">Contains %1$d files, and the inventory database</item>
     </plurals>
     <string name="common_value_none">none</string>
     <string name="settings_restore_summary_other_host">The backup is from another computer name: the Hub gets a new certificate, so phones and Slicer Sync pair again. Tag Readers set up for this Hub must be set up again.</string>

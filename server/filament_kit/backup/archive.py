@@ -5,11 +5,13 @@ import hashlib
 import logging
 import stat
 import time
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterable
 
-from .. import API_VERSION, __version__, backup_crypt, backup_io as bio, demo, modules, nofollow, safe_fs
+from .. import API_VERSION, __version__, backup_crypt, backup_io as bio, config, demo, modules, nofollow, safe_fs
+from ..inventory_database import verify_snapshot
 from .policy import (
     DAILY,
     FORMAT,
@@ -20,6 +22,9 @@ from .policy import (
     PREFIX,
     SPOOLMAN_USER,
     SPOOLMAN_DB_FORMAT,
+    NATIVE_DB_FORMAT,
+    NATIVE_MEMBER,
+    native_db,
     BackupError,
     InDemo,
     _bad_rel,
@@ -79,6 +84,11 @@ class _Writer:
         sha, size = self.stream("spoolman/spoolman.db", src, mtime, mode)
         bio.SubElement(self.root, "spoolman", storage=SPOOLMAN_DB_FORMAT, sha256=sha,
                        size=str(size), mode=_octal(mode), owner=owner, group=group)
+
+    def native_inventory(self, src, mtime, mode, owner, group, like=None):
+        sha, size = self.stream(NATIVE_MEMBER, src, mtime, 0o600)
+        bio.SubElement(self.root, "inventory", storage=NATIVE_DB_FORMAT, sha256=sha,
+                       size=str(size), mode="0600", owner=owner, group=group)
 
     def enterprise_db(self, src, manifest) -> None:
         sha, size = self.stream("enterprise/spoolwarden.dump", src, time.time(), 0o600)
@@ -173,6 +183,9 @@ class _TarWriter:
 
     def spoolman(self, src, mtime: float, mode: int, owner: str, group: str, like: bio.StatResult | None = None) -> None:
         self._add("spoolman.db", src, like)
+
+    def native_inventory(self, src, mtime, mode, owner, group, like=None):
+        self._add(NATIVE_MEMBER, src, like)
 
     def enterprise_db(self, src, manifest) -> None:
         self._add("enterprise/spoolwarden.dump", src)
@@ -290,7 +303,7 @@ def _walk(w: _Writer) -> None:
                 w.folder(name, rel, st.st_mode, *_names(st))
 
 
-def _spoolman_pin(db: Path) -> bio.StatResult | None:
+def _spoolman_pin(db: Path, owner=SPOOLMAN_USER) -> bio.StatResult | None:
     try:
         dfd = safe_fs.open_dir(db.parent)
     except FileNotFoundError:
@@ -310,7 +323,7 @@ def _spoolman_pin(db: Path) -> bio.StatResult | None:
         st = bio.fstat(fd)
     finally:
         bio.close(fd)
-    if st.st_uid not in safe_fs.owners(SPOOLMAN_USER):
+    if st.st_uid not in safe_fs.owners(owner):
         raise BackupError(f"the Spoolman database is owned by another user (uid {st.st_uid})")
     return st
 
@@ -330,15 +343,20 @@ def _sqlite_pinned(db: Path, pinned: bio.StatResult | None):
 
 
 def _spoolman_copy(w: _Writer, scratch: Path) -> None:
-    db = spoolman_db()
+    native = config.load().get("inventory_backend") == "native"
+    db = native_db() if native else spoolman_db()
     if safe_fs.supported():
-        pinned = _spoolman_pin(db)
+        pinned = _spoolman_pin(db, "spoolwarden-inventory") if native else _spoolman_pin(db)
         if pinned is None:
+            if native:
+                raise BackupError("the configured native inventory database is missing")
             return
         st = pinned
     else:
         st, pinned = bio.lstat(db), None
         if st is None or not stat.S_ISREG(st.st_mode):
+            if native:
+                raise BackupError("the configured native inventory database is unavailable")
             return
     copy = scratch / "spoolman.db"
     src = _sqlite_pinned(db, pinned)
@@ -346,11 +364,17 @@ def _spoolman_copy(w: _Writer, scratch: Path) -> None:
     try:
         with dst:
             src.backup(dst)
+            if native:
+                try:
+                    verify_snapshot(dst)
+                except ValueError as exc:
+                    raise BackupError(str(exc)) from exc
     finally:
         dst.close()
         src.close()
     with bio.open_scratch_read(copy) as fh:
-        w.spoolman(fh, st.st_mtime, st.st_mode, *_names(st), like=st)
+        write = w.native_inventory if native else w.spoolman
+        write(fh, st.st_mtime, st.st_mode, *_names(st), like=st)
 
 
 def _enterprise_dump(w: _Writer, scratch: Path) -> None:
@@ -405,8 +429,9 @@ def create(
             zip_target = scratch_dir / "plain.zip" if encrypted else part
             fh = bio.create_excl(zip_target)
             try:
-                with fh:
+                with fh, ExitStack() as stack:
                     w = _Writer(fh)
+                    stack.callback(w.zf.close)
                     step("Copying the Spoolman database")
                     _spoolman_copy(w, scratch_dir)
                     _enterprise_dump(w, scratch_dir)
@@ -466,6 +491,9 @@ def from_daily(tar_path: Path, out) -> None:
                 continue
             if name == "spoolman.db" and m.isfile():
                 w.spoolman(tf.extractfile(m), m.mtime, m.mode, m.uname, m.gname)
+                continue
+            if name == NATIVE_MEMBER and m.isfile():
+                w.native_inventory(tf.extractfile(m), m.mtime, m.mode, m.uname, m.gname)
                 continue
             if name == "enterprise/spoolwarden.dump" and m.isfile():
                 dump_sha, dump_size = w.stream("enterprise/spoolwarden.dump", tf.extractfile(m), m.mtime, 0o600)

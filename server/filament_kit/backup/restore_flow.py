@@ -6,11 +6,13 @@ import logging
 import re
 import secrets
 import time
+from contextlib import closing
 from pathlib import Path
 from typing import Callable, NamedTuple
 
 from .. import backup_crypt, backup_io as bio, config, demo, events, modules, output, safe_fs
 from ..core.hooks import get_providers
+from ..inventory_database import verify_snapshot
 from .archive import create
 from .policy import (
     BASE_HOST_FILES,
@@ -55,6 +57,8 @@ from .policy import (
     read_password,
     roots,
     spoolman_db,
+    native_db,
+    NATIVE_MEMBER,
     write_password,
 )
 from .verifier import Item, Manifest, refusal, verify
@@ -369,6 +373,15 @@ def _prepare_and_verify_restore(
     why = refusal(m) or bio.enterprise_restore_unfinished(
         "enterprise" in _modules_here(), has_dump=m.enterprise_db is not None,
     )
+    if not why and m.native_inventory:
+        image = dec_dir / "check-native.db"
+        try:
+            with bio.open_zip(work_zip) as zf:
+                bio.extract_member(zf, NATIVE_MEMBER, image)
+            with closing(bio.sqlite_ro(image)) as db:
+                verify_snapshot(db)
+        except (OSError, ValueError, bio.SqliteError) as exc:
+            why = f"the native inventory snapshot could not be verified ({exc})"
     if not why and m.enterprise_db is not None and "enterprise" in _modules_here():
         try:
             with bio.open_zip(work_zip) as zf:
@@ -402,7 +415,7 @@ def _confirm_restore_prompt(
     titles = [modules.MODULES[n].title for n in m.modules if n in modules.MODULES]
     out(
         f"Backup of {m.host or 'a Hub'} made {m.created} by Spoolwarden {m.kit}:\n{s['files']} files"
-        + (" and the Spoolman database" if m.spoolman else "")
+        + (" and the native inventory database" if m.native_inventory else " and the Spoolman database" if m.spoolman else "")
         + f". Features: {', '.join(titles) or 'none'}."
     )
     other_host = bool(m.host) and m.host != host()
@@ -436,7 +449,7 @@ def _swap_in_archive(
     run: Callable[[list[str]], int], out,
 ) -> tuple[list[tuple[Path, Path | None]], Path, Path | None, Path | None] | None:
     swapped: list[tuple[Path, Path | None]] = []
-    db_target, db_old = spoolman_db(), None
+    db_target, db_old = (native_db() if m.native_inventory else spoolman_db()), None
     ent_dump: Path | None = None
     try:
         with bio.open_zip(work_zip) as zf:
@@ -453,7 +466,17 @@ def _swap_in_archive(
                 else:
                     swapped.append((target, None))
                 bio.replace_folder(new, target)
-            if m.spoolman and safe_fs.supported():
+            if m.native_inventory:
+                if any(bio.lstat(db_target.with_name(db_target.name + suffix)) is not None
+                       for suffix in ("-wal", "-shm", "-journal")):
+                    raise BackupError("native inventory has unfinished SQLite journal files")
+                if safe_fs.supported():
+                    db_old = bio.put_spoolman_db(zf, db_target, 0o600, new_suffix=NEW, old_suffix=OLD,
+                                                 token=secrets.token_hex(8), member=NATIVE_MEMBER)
+                else:
+                    db_old = bio.plain_put_spoolman_db(zf, db_target, 0o600, new_suffix=NEW, old_suffix=OLD,
+                                                       member=NATIVE_MEMBER)
+            elif m.spoolman and safe_fs.supported():
                 bio.make_dirs(db_target.parent)
                 db_old = _put_spoolman_db(zf, db_target, m.spoolman)
             elif m.spoolman:
@@ -463,7 +486,7 @@ def _swap_in_archive(
                 bio.extract_member(zf, "enterprise/spoolwarden.dump", ent_dump)
                 if m.enterprise_db_xml:
                     bio.write_file(dec_dir / "spoolwarden.dump.manifest.xml", m.enterprise_db_xml, 0o600)
-    except bio.RESTORE_ERRORS as e:
+    except (BackupError, *bio.RESTORE_ERRORS) as e:
         for target, old in reversed(swapped):
             bio.rmtree(target)
             if old is not None:
@@ -568,6 +591,11 @@ def restore(
                 return 1
         audit_before = _audit_state()
         step("Stopping the services")
+        if m.native_inventory and not _no_systemd():
+            from ..inventory_backends import NATIVE_UNIT
+            if run(["systemctl", "stop", NATIVE_UNIT]) != 0:
+                out("Could not stop the native inventory service. Restore was cancelled.")
+                return 1
         _stop_kit(run)
         step("Putting the backup in place")
         kept_password = _password_bytes()
