@@ -14,6 +14,9 @@ permissions:
 env:
   FK_TESTENV_WORKERS: "10"
   FK_TESTENV_AUDIT_WORKERS: "8"
+  # Fail explicitly on an exhausted runner instead of retrying incomplete tests.
+  FK_TESTENV_MIN_FREE_MIB: "2048"
+  FK_TESTENV_MIN_FREE_INODES: "10000"
 
 # A newer push to a branch cancels that branch's run still going: its result is about a commit nobody tests any more. A tag's
 # run is never cancelled (each tag is its own ref, and cancel-in-progress is false for it), nor is a pull request's or a

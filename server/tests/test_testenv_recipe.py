@@ -46,11 +46,13 @@ def recipe(tmp_path):
     python.chmod(python.stat().st_mode | stat.S_IEXEC)
     (venv / ".done").touch()
 
-    def run(tests, *args):
+    def run(tests, *args, extra_env=None):
         for name, text in tests.items():
             (root / "server/tests" / name).write_text(text)
         env = {k: v for k, v in os.environ.items() if not k.startswith(("PYTEST_", "PYTHONPATH"))}
-        env.update(FK_TEST_VENV=str(venv), HOME=str(tmp_path))
+        env.update(FK_TEST_VENV=str(venv), HOME=str(tmp_path),
+                   FK_TESTENV_MIN_FREE_MIB="0", FK_TESTENV_MIN_FREE_INODES="0")
+        env.update(extra_env or {})
         return subprocess.run(
             ["bash", str(root / "tools/testenv.sh"), "--only", "server", "--workers", "2", *args],
             capture_output=True, text=True, env=env, timeout=120,
@@ -170,3 +172,16 @@ def test_an_audit_group_with_nothing_selected_is_accepted_with_a_selector(recipe
     r = recipe({"test_a.py": GOOD, "test_audit.py": AUDIT_FILE}, "--", "-k", "test_good")
     assert r.returncode == 0, r.stdout + r.stderr
     assert "no audit test matched your selector" in r.stdout
+
+
+def test_disk_reserve_fails_before_tests_start(recipe):
+    r = recipe({"test_a.py": GOOD}, extra_env={"FK_TESTENV_MIN_FREE_MIB": "1000000000000000"})
+    assert r.returncode == 2, r.stdout + r.stderr
+    assert "insufficient test storage" in r.stderr
+    assert "server start" not in r.stdout
+
+
+def test_negative_storage_reserve_is_invalid(recipe):
+    r = recipe({"test_a.py": GOOD}, extra_env={"FK_TESTENV_MIN_FREE_INODES": "-1"})
+    assert r.returncode == 2
+    assert "invalid test storage reserve" in r.stderr

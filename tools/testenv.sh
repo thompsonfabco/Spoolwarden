@@ -114,7 +114,64 @@ if [ "$LIST" -eq 1 ]; then
 fi
 
 CACHE=$HOME/.cache/filament-kit
-mkdir -p "$CACHE"
+mkdir -p "$CACHE" || exit 2
+
+# Only expire the recipe's own old run folders, as before. A lease protects
+# current runs even if the job is delayed or its timestamp is misleading.
+# Do not prune venvs, pip, runner workspaces, PostgreSQL data or other caches.
+while IFS= read -r -d '' stale; do
+    [[ "$(basename "$stale")" =~ ^run\.[A-Za-z0-9]{6}$ ]] || continue
+    [ -O "$stale" ] && [ ! -L "$stale" ] || continue
+    if [ -e "$stale/.lease" ]; then
+        [ -f "$stale/.lease" ] && [ ! -L "$stale/.lease" ] || continue
+        (
+            flock -n 8 || exit 0
+            rm -rf -- "$stale"
+        ) 8<"$stale/.lease"
+    else
+        # Legacy runs have no lease; retain incomplete directories for diagnosis.
+        # Completed legacy runs contain results only.
+        if [ -d "$stale/results" ] &&
+           [ -z "$(find "$stale" -mindepth 1 -maxdepth 1 ! -name results -print -quit)" ]; then
+            rm -rf -- "$stale"
+        fi
+    fi
+done < <(find "$CACHE" -mindepth 1 -maxdepth 1 -type d -name 'run.*' -mtime +7 -print0)
+
+# An explicit reserve on CI prevents misleading pytest errors on a full
+# filesystem. Also check inodes: ENOSPC can mean either resource is exhausted.
+# The guard is advisory, not a reservation against concurrent jobs.
+disk_guard() {
+    python3 - "$@" <<'PY'
+import os
+import sys
+
+try:
+    reserve = int(os.environ.get("FK_TESTENV_MIN_FREE_MIB", "0"))
+    inodes = int(os.environ.get("FK_TESTENV_MIN_FREE_INODES", "0"))
+    if reserve < 0 or inodes < 0:
+        raise ValueError("negative disk reserve")
+except ValueError as exc:
+    print(f"error: invalid test storage reserve: {exc}", file=sys.stderr)
+    sys.exit(2)
+bad = False
+for path in dict.fromkeys(sys.argv[1:]):
+    try:
+        st = os.statvfs(path)
+        mib = st.f_bavail * st.f_frsize // (1024 * 1024)
+        free_inodes = st.f_favail
+        if mib < reserve or (st.f_files and free_inodes < inodes):
+            print(f"error: insufficient test storage at {path}: {mib} MiB, "
+                  f"{free_inodes} inodes available; need {reserve} MiB, {inodes} inodes",
+                  file=sys.stderr)
+            bad = True
+    except OSError as exc:
+        print(f"error: cannot check test storage at {path}: {exc}", file=sys.stderr)
+        bad = True
+sys.exit(2 if bad else 0)
+PY
+}
+disk_guard "$CACHE" || exit 2
 key=$( { cat "$ROOT/server/pyproject.toml" "$ROOT/server/filament_kit/enterprise-requirements.txt" "$ROOT/pc-sync/pyproject.toml"; python3 --version; } | sha256sum | cut -c1-16)
 VENV=${FK_TEST_VENV:-$CACHE/venv-$key}   # FK_TEST_VENV: the recipe's own tests, which have one already
 export PIP_CACHE_DIR=$CACHE/pip
@@ -138,32 +195,39 @@ export PIP_CACHE_DIR=$CACHE/pip
 [ -f "$VENV/.done" ] || { echo "error: could not build the test venv" >&2; exit 2; }
 
 # In the home folder: /tmp can be a small tmpfs shared with everything else on the machine.
-find "$CACHE" -mindepth 1 -maxdepth 1 -type d -name 'run.*' -mtime +7 -exec rm -rf {} + 2>/dev/null   # kept junit XML of old runs
-KEEP=$(mktemp -d "$CACHE/run.XXXXXX")
+KEEP=$(mktemp -d "$CACHE/run.XXXXXX") || exit 2
 RUN=$KEEP
+# Lock is inherited by child processes; a cancelled job's active children
+# still protect their run folder from retention cleanup.
+exec 8>"$KEEP/.lease" || exit 2
+flock -n 8 || exit 2
 # FK_TEST_RAMDIR names a memory file system of the test box's own (a tmpfs mount sized for a run): the run folder, every
 # --basetemp, the throwaway PostgreSQL clusters and TMPDIR then live there, and the junit XML stays in the home folder so
 # it outlives the run. Unset, or not a writable folder: the home folder, as before.
 if [ -n "${FK_TEST_RAMDIR:-}" ]; then
     if [ -d "$FK_TEST_RAMDIR" ] && [ -w "$FK_TEST_RAMDIR" ]; then
-        RUN=$(mktemp -d "$FK_TEST_RAMDIR/run.XXXXXX")
-        mkdir -p "$RUN/temp"
+        RUN=$(mktemp -d "$FK_TEST_RAMDIR/run.XXXXXX") || exit 2
+        mkdir -p "$RUN/temp" || exit 2
         export TMPDIR=$RUN/temp
     else
         echo "note: FK_TEST_RAMDIR=$FK_TEST_RAMDIR is not a writable folder; the run stays in $CACHE" >&2
     fi
 fi
 RESULTS=${FK_TESTENV_RESULTS:-$KEEP/results}
-mkdir -p "$RESULTS"
+mkdir -p "$RESULTS" || exit 2
 # shellcheck disable=SC2317,SC2329  # the trap below calls it (SC2317 is what shellcheck before 0.10 says)
 cleanup() {
     if [ "$WITH_ROOT" -eq 1 ] && [ "$(id -u)" -ne 0 ]; then sudo -n rm -rf "$RUN/t-root"; fi
     # the junit XML stays; the rest of the run folder goes
     if [ "$RUN" != "$KEEP" ]; then rm -rf "$RUN"; fi
-    find "$KEEP" -mindepth 1 -maxdepth 1 ! -name results -exec rm -rf {} +
-    rmdir "$KEEP/results" "$KEEP" 2>/dev/null
+    find "$KEEP" -mindepth 1 -maxdepth 1 ! -name results ! -name .lease -exec rm -rf {} +
+    # Keep the lease alongside the retained result files for safe age pruning.
+    rmdir "$KEEP/results" 2>/dev/null || true
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+disk_guard "$RUN" "$RESULTS" "${TMPDIR:-/tmp}" || exit 2
 export PYTHONPATH=$ROOT/server:$ROOT/pc-sync:$ROOT/tools/testenv_plugin
 export PYTHONDONTWRITEBYTECODE=1
 
@@ -172,13 +236,20 @@ FAILED=0
 # run NAME DIR COMMAND...: tee its output, keep its counts and time
 run() {
     local name=$1 dir=$2 start=$SECONDS rc counts
+    local -a pipeline_status
     shift 2
+    disk_guard "$RUN" "$RESULTS" "${TMPDIR:-/tmp}" || exit 2
     FAILED_BEFORE=$FAILED
     if [ "${SUITE_NAME:-}" != "$name" ]; then SUITE_NAME=$name; SUITE_START=$start; fi
     echo
     echo "==> $name start $(date +%H:%M:%S)"
     (cd "$dir" && timeout "$SUITE_TIMEOUT" "$@") 2>&1 | tee "$RUN/$name.log"
-    rc=${PIPESTATUS[0]}
+    pipeline_status=("${PIPESTATUS[@]}")
+    rc=${pipeline_status[0]}
+    if [ "${pipeline_status[1]}" -ne 0 ]; then
+        echo "error: could not retain the $name test log; infrastructure failure" >&2
+        rc=2
+    fi
     echo "==> $name end $(date +%H:%M:%S), exit $rc"
     counts=$(grep -E '[0-9]+ (passed|failed|error|errors|skipped)' "$RUN/$name.log" | tail -n 1 | sed -E 's/^=+ *//; s/ *=+$//; s/ in [0-9.]+s.*$//')
     [ -n "$counts" ] || counts="$(grep -cE '^ok[: ]' "$RUN/$name.log") checks ok"

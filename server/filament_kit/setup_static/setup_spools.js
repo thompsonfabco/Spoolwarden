@@ -252,9 +252,13 @@ function spPaintChips() {
     class: "chip spools-chip", type: "button", "aria-pressed": String(st.filter === f), "data-filter": f,
     on: { click: () => { st.filter = st.filter === f ? "" : f; for (const b of group.children) b.setAttribute("aria-pressed", String(b.dataset.filter === st.filter)); reload(); } } }, spChipText(f, k))));
 }
-async function spCount() {
+async function spCount(mine = seq) {
   if (!spCanCO()) return;
-  try { st.checked = (await api("spools?filter=checked_out&limit=1")).total; } catch { return; }
+  try {
+    const r = await api("spools?filter=checked_out&limit=1");
+    if (mine !== seq) return;
+    st.checked = r.total;
+  } catch { return; }
   if (parts && parts.chips) spPaintChips();
 }
 const spRecount = () => { if (st.filter === "checked_out") reload(); else spCount(); };
@@ -395,7 +399,11 @@ function region() {
       Object.assign(st, { rows: r.spools, total: r.total, more: r.has_more, url: r.spoolman_url || null, ready: true, filters: r.filters || null });
       if (one && !st.rows.some((v) => v.id === one.spool.id)) st.rows.unshift(one.spool);
       if (at != null) wanted.add(at);
-      L.done(); spPaintChips(); spCount(); paint();
+      // Initial ready state includes the checked-out count when supported.
+      // A failed count still leaves the plain label and does not hide inventory.
+      await spCount(mine);
+      if (mine !== seq) return;
+      L.done(); spPaintChips(); paint();
       if (at != null) { const it = parts.list.querySelector(`.coll__item[data-id="${at}"]`); if (it) it.scrollIntoView({ block: "start" }); }
     } catch (e) { if (mine !== seq) return; L.done(SW.errorState({ title: tx("spools_error"), text: hubText(e.message), onTry: start })); }
   }
