@@ -29,6 +29,51 @@ def test_history_reopen_and_capacity(tmp_path, state_io):
         reopened.record("rh", "a", 101)
 
 
+def test_history_pages_survive_interrupted_append_and_trim(tmp_path, monkeypatch, state_io):
+    import time
+    from filament_kit import telemetry_pages
+
+    reg = telemetry.build_registry((telemetry.MetricSpec("n", "g"),))
+    path = tmp_path / "history.json"
+    now = time.time()
+    operational_state.write(path, {"version": 1, "samples": [
+        {"metric": "n", "source": "station", "at": now, "value": i} for i in range(500)]})
+    history = TelemetryHistory(reg, path=path, capacity=513)
+    history.record("n", "station", 500)
+    original = operational_state.write
+
+    def interrupt(target, value):
+        if target == path:
+            raise OSError("index write failed")
+        original(target, value)
+
+    batch = [("n", "station", i) for i in range(501, 1001)]
+    with monkeypatch.context() as patch:
+        patch.setattr(operational_state, "write", interrupt)
+        with pytest.raises(OSError):
+            history.record_many(batch)
+    reopened = TelemetryHistory(reg, path=path, capacity=513)
+    assert [s.value for s in reopened.read("n")] == list(range(501))
+    monkeypatch.setattr(telemetry_pages.safe_fs, "unlink", lambda p, missing_ok: p.unlink(missing_ok=missing_ok))
+    reopened.record_many(batch)
+    assert [s.value for s in reopened.read("n")] == list(range(488, 1001))
+    reopened.prune()
+    assert [s.value for s in reopened.read("n")] == list(range(488, 1001))
+
+
+def test_history_hot_append_does_not_read_sealed_pages(tmp_path, state_io, monkeypatch):
+    reg = telemetry.build_registry((telemetry.MetricSpec("n", "g"),))
+    path = tmp_path / "history.json"
+    history = TelemetryHistory(reg, path=path)
+    history.record_many([("n", "station", i) for i in range(900)])
+    original = operational_state.read
+    def read_index_only(target, default):
+        assert target == path
+        return original(target, default)
+    monkeypatch.setattr(operational_state, "read", read_index_only)
+    history.record("n", "station", 900)
+
+
 def test_rule_journal_claim_and_no_replay(tmp_path, monkeypatch, state_io):
     actions = rules.build_registry((rules.ActionSpec("print.notify", ("channel",)),))
     monkeypatch.setattr(rules, "configured_registry", lambda cfg: actions)

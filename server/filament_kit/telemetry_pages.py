@@ -1,0 +1,81 @@
+"""Bounded copy-on-write pages for single-writer Hub telemetry history."""
+from __future__ import annotations
+
+import logging
+
+from . import operational_state, safe_fs
+
+PAGE = 256
+# Room for 20,000 retained samples, a 1,000-sample batch and a partial head.
+SLOTS = 86
+
+
+def page_path(path, slot):
+    return path.with_name(f"{path.name}.page-{slot:02d}")
+
+
+def unpack(raw):
+    if not isinstance(raw, dict) or type(raw.get("version")) is not int:
+        raise ValueError("invalid telemetry history")
+    if raw["version"] == 1:
+        tail = raw.get("samples")
+        if not isinstance(tail, list) or len(tail) > 20000:
+            raise ValueError("invalid telemetry snapshot")
+        return [], tail
+    pages, tail = raw.get("pages"), raw.get("tail")
+    if (raw["version"] != 2 or not isinstance(pages, list) or len(pages) > 79
+            or not isinstance(tail, list) or len(tail) >= PAGE):
+        raise ValueError("invalid telemetry index")
+    used = set()
+    for ref in pages:
+        if (not isinstance(ref, list) or len(ref) != 2
+                or type(ref[0]) is not int or not 0 <= ref[0] < SLOTS or ref[0] in used
+                or type(ref[1]) is not int or not 0 <= ref[1] < PAGE):
+            raise ValueError("invalid telemetry page reference")
+        used.add(ref[0])
+    return pages, tail
+
+
+def read_page(path, ref):
+    slot, skip = ref
+    rows = operational_state.read(page_path(path, slot), None)
+    if not isinstance(rows, list) or len(rows) != PAGE:
+        raise ValueError("invalid telemetry page")
+    return rows[skip:]
+
+
+def publish(path, pages, tail, capacity):
+    # Never overwrite a page reachable from the last committed index, even
+    # when this batch would evict it. Failed writes can safely reuse free slots.
+    old_slots = {slot for slot, _ in pages}
+    free = iter(i for i in range(SLOTS) if i not in old_slots)
+    pages = [ref.copy() for ref in pages]
+    overflow = max(0, sum(PAGE - skip for _, skip in pages) + len(tail) - capacity)
+    while pages and overflow:
+        count = PAGE - pages[0][1]
+        if overflow < count:
+            pages[0][1] += overflow
+            overflow = 0
+        else:
+            pages.pop(0)
+            overflow -= count
+    tail = tail[overflow:]
+    complete = len(tail) // PAGE * PAGE
+    for start in range(0, complete, PAGE):
+        slot = next(free)
+        operational_state.write(page_path(path, slot), tail[start:start + PAGE])
+        pages.append([slot, 0])
+    if pages:
+        operational_state.write(path, {"version": 2, "pages": pages, "tail": tail[complete:]})
+    else:
+        operational_state.write(path, {"version": 1, "samples": tail})
+    discard(path, old_slots.difference(ref[0] for ref in pages))
+
+
+def discard(path, slots):
+    for slot in slots:
+        try:
+            safe_fs.unlink(page_path(path, slot), missing_ok=True)
+        except OSError:
+            # The index already committed. Reuse replaces the unreachable file.
+            logging.getLogger(__name__).warning("Could not retire a telemetry page")

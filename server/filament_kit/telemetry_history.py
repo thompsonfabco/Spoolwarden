@@ -1,9 +1,9 @@
-"""Bounded durable telemetry snapshots, for low-rate operational measurements.
+"""Bounded durable history for operational measurements.
 
 Only the Hub process writes these snapshots. Trusted callers must authenticate
 and authorize sources before recording; the existing printer/station pollers
-supply their own registered identities. High-rate streams need a different
-storage implementation. Retention and capacity apply across all sources.
+supply their own registered identities. Completed pages stay immutable across
+appends. Retention and capacity apply across all sources.
 """
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from pathlib import Path
 import threading
 import time
 
-from . import config, demo, operational_state
+from . import config, demo, operational_state, telemetry_pages
 from .telemetry import checked_sample
 
 FILE = "telemetry-history.json"
@@ -40,13 +40,12 @@ class TelemetryHistory:
     def _path(self) -> Path:
         return self.path if self.path is not None else demo.where(config.paths().state / FILE, FILE)
 
-    def _load(self, path, now):
-        raw = operational_state.read(path, {"version": 1, "samples": []})
-        if (not isinstance(raw, dict) or raw.get("version") != 1
-                or not isinstance(raw.get("samples"), list) or len(raw["samples"]) > 20000):
-            raise ValueError("invalid telemetry history")
+    def _index(self, path):
+        return telemetry_pages.unpack(operational_state.read(path, {"version": 1, "samples": []}))
+
+    def _recent(self, rows, now):
         out = []
-        for row in raw["samples"]:
+        for row in rows:
             if not isinstance(row, dict):
                 raise ValueError("invalid telemetry row")
             # Keep disabled definitions out of active reads, but retain valid recent rows.
@@ -56,6 +55,11 @@ class TelemetryHistory:
             if at > now - self.retention:
                 out.append(row)
         return out[-self.capacity:]
+
+    def _load(self, path, now):
+        pages, tail = self._index(path)
+        rows = [row for ref in pages for row in telemetry_pages.read_page(path, ref)]
+        return self._recent(rows + tail, now)
 
     def record_many(self, measurements, *, real_only=False):
         now = time.time()
@@ -71,8 +75,8 @@ class TelemetryHistory:
             path = self._path()
             if real_only and demo.is_on():
                 raise ValueError("real measurements unavailable during demo")
-            samples = self._load(path, now)
-            operational_state.write(path, {"version": 1, "samples": (samples + rows)[-self.capacity:]})
+            pages, tail = self._index(path)
+            telemetry_pages.publish(path, pages, self._recent(tail, now) + rows, self.capacity)
         return len(rows)
 
     def record(self, metric, source, value):
@@ -137,3 +141,5 @@ class TelemetryHistory:
                 return
             rows = self._load(path, time.time())
             operational_state.write(path, {"version": 1, "samples": rows})
+            # Also collect orphan pages left by an interrupted publication.
+            telemetry_pages.discard(path, range(telemetry_pages.SLOTS))

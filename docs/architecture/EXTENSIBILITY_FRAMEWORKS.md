@@ -146,3 +146,9 @@ An extension provider may explicitly declare per-printer controls(pid) from the 
 ## Contributed filament inputs
 
 A provider may include a `slots` list in its full status report. Each input has a unique printable label of up to 64 characters, an optional boolean `present`, and an optional printable `material` of up to 64 characters. The Hub displays material only when the provider confirms filament is present. An invalid label, duplicate label, invalid occupancy value, or more than 64 inputs suppresses the entire slot list for that report. Slot labels are display text. They do not select inventory spools or authorize loading.
+
+## Telemetry page storage
+
+Once a batch fills 256 samples, the Hub stores completed pages separately and atomically publishes an index with the remaining samples. Appending reads the index and writes newly completed pages. Capacity remains global, including when the oldest retained sample falls inside a page. Queries and monthly analytics filter by the configured retention period. Daily pruning removes expired samples and consolidates surviving rows into a version 1 snapshot.
+
+Existing version 1 snapshots open directly. A failed index publication leaves the old index and every page it references intact. The Hub owns all writes. For a file-level copy, stop the writer and capture the index together with its sibling page files. For rollback to a version 1 reader, quiesce ingestion and run the history prune before copying. Station ingestion rate limits still apply.
