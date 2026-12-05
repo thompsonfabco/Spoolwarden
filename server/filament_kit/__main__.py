@@ -174,7 +174,8 @@ def event_parts(sm, manager=None, klipper=None, mapper=None, *, ctx=None):
     event_sink.set_sink(event_sink.StoreSink())
     event_sink.set_weight_hook(lambda spoolman: watch.check_low(spoolman))
     busy = (lambda pid: bool(mapper.running(pid))) if hasattr(mapper, "running") else None
-    watcher = watch.Watcher(mapping_busy=busy).attach(bambu=manager, klipper=klipper)
+    dispatcher = ctx.printers if ctx is not None and isinstance(ctx.printers, family.Printers) else None
+    watcher = watch.Watcher(mapping_busy=busy).attach(bambu=manager, klipper=klipper, providers=dispatcher)
 
     def check_rows():
         from . import status

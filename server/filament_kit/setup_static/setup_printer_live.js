@@ -27,6 +27,7 @@ const clockOf = (iso) => { const d = new Date(iso); return Number.isNaN(d.getTim
 const plsentence = (kind, shape, text) => plE("span", "status status--" + kind, SW.shape(shape), text);
 
 export function printerLive(p, ctx = {}) {
+  const extension = !!p.family && !["bambu", "klipper"].includes(p.family);
   const path = (what) => (ctx.path ? ctx.path(what) : `printers/${enc(p.serial)}/${what}`);
   const call = ctx.api || api;
   const S = { live: null, usage: null, sig: {}, ctl: "", camOn: false, camOpen: false, hls: null, busy: false, pollErr: false, timer: 0, tries: 0, seen: false, wasActive: false,
@@ -61,7 +62,8 @@ export function printerLive(p, ctx = {}) {
   const titled = (key, ...kids) => { const id = SW.uid("pl"); return hx("section", { class: "plive__group", "aria-labelledby": id }, hx("h3", { class: "plive__title", id }, t(key)), ...kids); };
   const root = hx("section", { class: "plive", "aria-label": t("live_head"), data: { printer: p.serial != null ? "live" : null } },
     locked, plE("div", "plive__camrow", head, loadAnyBtn), job, prog, detail, temps, alerts, notes, controls, msg, plE("div", "plive__camrow", camBtn), camBox,
-    titled("live_slots", autoNotice, units), titled("printer_usage_title", usageMenu(), usageBox, usageMsg));
+    extension ? null : titled("live_slots", autoNotice, units),
+    extension ? null : titled("printer_usage_title", usageMenu(), usageBox, usageMsg));
   prog.hidden = detail.hidden = temps.hidden = true; camBtn.hidden = true; loadAnyBtn.hidden = true;
 
   const up = () => !!S.live && UP.includes(S.live.state);
@@ -95,11 +97,12 @@ export function printerLive(p, ctx = {}) {
       ...(err && !hms.length ? [plsentence("bad", "s-octagon", t("printer_alert_code", { code: err }))] : [])] : []));
     alerts.setAttribute("aria-label", t("live_alerts"));
     notes.replaceChildren(...[...(s.notes || []), s.spoolman_warning].filter((n) => typeof n === "string" && n).map((n) => plE("p", "muted", n)));
-    loadAnyBtn.hidden = !up(); camBtn.hidden = !S.camOn && !S.camOpen && !(L.camera && L.camera.kind);
+    loadAnyBtn.hidden = extension || L.read_only || !up(); camBtn.hidden = extension || (!S.camOn && !S.camOpen && !(L.camera && L.camera.kind));
   }
 
   function paintControls() {
     const L = S.live, s = (L && L.status) || {}, g = gcode(), light = (L && L.controls && L.controls.light) && !S.noLight;
+    if (extension || (L && L.read_only)) { controls.replaceChildren(); return; }
     const sig = [up(), g, s.light, light, SW.lock.state === "locked"].join("|");
     if (sig === S.ctl) return;
     S.ctl = sig;
@@ -209,8 +212,11 @@ export function printerLive(p, ctx = {}) {
     try { S.live = await call(path("live")); } catch (e) { S.pollErr = true; SW.result(msg, "bad", e.message); return; }
     if (S.pollErr) { S.pollErr = false; SW.result(msg, null); }
     const was = S.wasActive; S.wasActive = active();
-    paintState(); paintControls(); slots.paintAuto(); slots.paintSlots();
-    if (!S.usage || (was && !S.wasActive)) slots.loadUsage();
+    paintState(); paintControls();
+    if (!extension && !S.live.read_only) {
+      slots.paintAuto(); slots.paintSlots();
+      if (!S.usage || (was && !S.wasActive)) slots.loadUsage();
+    }
   }
   const slots = createSlotActions({ S, ctx, call, path, post, unlocked, up, printerName, autoState, canAuto, units, autoNotice, msg, usageBox, usageMsg, refresh });
   const schedule = (ms) => { clearTimeout(S.timer); S.timer = setTimeout(tick, ms); };
@@ -232,7 +238,7 @@ export function printerLive(p, ctx = {}) {
   document.addEventListener("visibilitychange", onVisible);
   document.addEventListener("sw:lock", onLock);
   globalThis.addEventListener("pagehide", closeSession);
-  paintState(); slots.paintAuto(); slots.paintSlots(); paintControls();
+  paintState(); if (!extension) { slots.paintAuto(); slots.paintSlots(); } paintControls();
   schedule(0);
   root.stop = teardown;
   return root;

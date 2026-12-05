@@ -95,7 +95,7 @@ function stopRowLives(keep) {
 }
 
 function detailRegion(p, box, acts) {
-  const id = "detail-" + keyOf(p.serial), view = rowViews.get(p.serial), hasLive = !isExtension(p) && typeof globalThis.printerLive === "function";
+  const id = "detail-" + keyOf(p.serial), view = rowViews.get(p.serial), hasLive = typeof globalThis.printerLive === "function";
   let slotsBox = null, liveEl = null;
   if (hasLive) { liveEl = (keptLives && keptLives.get(p.serial)) || globalThis.printerLive(p); if (keptLives) keptLives.delete(p.serial); view.live = liveEl; }
   else { slotsBox = E("div", "printers-slots"); slotsBox.append(slotLines(p)); view.detailSlots = slotsBox; }

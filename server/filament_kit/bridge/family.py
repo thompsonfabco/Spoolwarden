@@ -98,16 +98,38 @@ class Printers:
         fam = self.family_of(pid)
         return fam, None if fam not in ("bambu", "klipper") and demo.is_on() else self.provider_for(fam)
 
+    def _extension_read(self, fam, provider, pid, operation):
+        if provider is None or demo.is_on():
+            return None
+        try:
+            reader = getattr(provider, operation, None)
+            return reader(pid) if callable(reader) else None
+        except Exception:
+            log.warning("printer provider %s: %s failed", fam, operation)
+            return None
+
     def state(self, pid: str) -> str:
-        _, f = self._of(pid)
+        fam, f = self._of(pid)
+        if fam not in ("bambu", "klipper"):
+            from .provider_status import normalized_state
+
+            return normalized_state(self._extension_read(fam, f, pid, "state"))
         return "not_configured" if f is None else f.state(pid)
 
     def summary(self, pid: str):
-        _, f = self._of(pid)
+        fam, f = self._of(pid)
+        if fam not in ("bambu", "klipper"):
+            from .provider_status import normalize
+
+            return normalize(self._extension_read(fam, f, pid, "summary"), brief=True)
         return None if f is None else f.summary(pid)
 
     def status(self, pid: str):
-        _, f = self._of(pid)
+        fam, f = self._of(pid)
+        if fam not in ("bambu", "klipper"):
+            from .provider_status import normalize
+
+            return normalize(self._extension_read(fam, f, pid, "status"))
         return None if f is None else f.status(pid)
 
     def command(self, pid: str, action: str) -> dict:

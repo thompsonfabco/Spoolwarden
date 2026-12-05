@@ -84,9 +84,10 @@ class Watcher:
     def sink(self):
         return self._sink if self._sink is not None else event_sink.sink()
 
-    def attach(self, bambu=None, klipper=None) -> "Watcher":
+    def attach(self, bambu=None, klipper=None, providers=None) -> "Watcher":
         """Listen to the Bambu Manager and the KlipperFamily (either may be None)."""
         self._bambu, self._klipper = bambu, klipper
+        self._providers = providers
         if bambu is not None:
             bambu.add_listener(self.on_report)
         if klipper is not None:
@@ -335,6 +336,10 @@ class Watcher:
         if family == "klipper":
             st = self._klipper.state(pid) if self._klipper is not None else None
             return True if st in KLIPPER_ONLINE else False if st == "offline" else None
+        if family != "bambu":
+            dispatcher = getattr(self, "_providers", None)
+            st = dispatcher.state(pid) if dispatcher is not None else None
+            return True if st == "connected" else False if st == "offline" else None
         st = self._bambu.state(pid) if self._bambu is not None else None
         return True if st in BAMBU_ONLINE else False if st == "offline" else None
 
