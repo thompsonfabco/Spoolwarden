@@ -1,6 +1,8 @@
 """Runtime context, process/service seams, and shared API/storage helpers for CLI commands."""
 from __future__ import annotations
 
+from filament_kit.inventory_backends import configured_client
+
 import copy
 import http.client
 import json
@@ -124,7 +126,7 @@ def _default_manager(serial: str):
 
 
 def _default_spoolman() -> Spoolman:
-    return Spoolman(config.load()["spoolman_url"])
+    return configured_client(config.load(), default=Spoolman)
 
 
 def _reads_today() -> int:

@@ -10,6 +10,8 @@ this command.
 """
 from __future__ import annotations
 
+from filament_kit.inventory_backends import configured_client
+
 import copy
 import time
 from collections import Counter
@@ -125,7 +127,7 @@ def refused(e: "storage_api.StorageRefused") -> int:
 
 def default_spoolman() -> Spoolman:
     """The Spoolman of this Hub for a screen of `config` or `config show`, which must not wait long for it."""
-    return Spoolman(config.load()["spoolman_url"], timeout=5)
+    return configured_client(config.load(), timeout=5, default=Spoolman)
 
 
 def _sm(sm_factory):

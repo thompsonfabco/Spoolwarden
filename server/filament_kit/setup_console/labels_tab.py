@@ -15,6 +15,8 @@ A refusal is the page's own shape (`{error: <sentence>}`, as every route of this
 """
 from __future__ import annotations
 
+from filament_kit.inventory_backends import configured_client
+
 import anyio
 from starlette.responses import Response
 
@@ -23,7 +25,7 @@ from ..spoolman import Spoolman
 
 
 def _spoolman() -> Spoolman:
-    return Spoolman(config.load()["spoolman_url"])
+    return configured_client(config.load(), default=Spoolman)
 
 
 def routes(page) -> list[tuple]:

@@ -6,6 +6,8 @@ the setup code, so it shows them through `redact.text` unless the code was given
 """
 from __future__ import annotations
 
+from filament_kit.inventory_backends import configured_client
+
 import json
 import re
 import subprocess
@@ -422,7 +424,7 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
 
     if "server" in on or "spoolman" in on:
         try:
-            version = cli.Spoolman(cfg["spoolman_url"]).ping()
+            version = configured_client(cfg, default=cli.Spoolman).ping()
             yield Row(OK, f"Spoolman reachable at {cfg['spoolman_url']} (v{version})", group="Spoolman", key="spoolman.reachable")
         except cli.SpoolmanError as e:
             yield Row(FAIL, f"Spoolman not reachable at {cfg['spoolman_url']}: {e}",
@@ -748,7 +750,7 @@ def _fields_rows(cfg: dict) -> Iterator[Row]:
     """The console's own check: Spoolman has the kit's extra fields (the fix is `ensure-fields`, a button there)."""
     from . import cli
     try:
-        missing = cli.Spoolman(cfg["spoolman_url"]).missing_fields()
+        missing = configured_client(cfg, default=cli.Spoolman).missing_fields()
     except cli.SpoolmanError:
         return              # the row above already says Spoolman does not answer
     if missing:

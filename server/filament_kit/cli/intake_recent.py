@@ -1,6 +1,8 @@
 """Recently-added intake record CLI commands (``recent`` / ``intake``)."""
 from __future__ import annotations
 
+from filament_kit.inventory_backends import configured_client
+
 import re
 import sys
 
@@ -361,7 +363,7 @@ def cmd_recent_revise(rid: str, note: str, item: int | None = None, yes: bool = 
             return output.FAILED
         if not yes and not output.terminal():
             return output.no_terminal("applying the revision", context._sudo_command("sudo spoolwarden <command>") + " --yes")
-        sm = Spoolman(config.load()["spoolman_url"])
+        sm = configured_client(config.load(), default=Spoolman)
         with output.wait("Asking the Label Reader… (up to a minute)"):
             p = intake_history.revise(sm, rid, note, index, charge=_history_charge())
         _history_audit(rid, "revision asked of the AI")
@@ -448,7 +450,7 @@ def cmd_recent_edit(rid: str, pairs: list[str], item: int | None = None, spools:
     if index is False:
         return output.USAGE
     try:
-        sm = Spoolman(config.load()["spoolman_url"])
+        sm = configured_client(config.load(), default=Spoolman)
         r = intake_history.apply(sm, rid, item=index, values=values, spool_ids=ids, device="command line")
         _history_audit(rid, "revised")
         return _say_revision(r)
@@ -464,7 +466,7 @@ def cmd_recent_undo(rid: str) -> int:
 
     try:
         newest = next((rv for rv in reversed(intake_history.get(rid)["revisions"]) if not rv.get("undone")), None)
-        r = intake_history.undo(Spoolman(config.load()["spoolman_url"]), rid, newest["n"] if newest else None)
+        r = intake_history.undo(configured_client(config.load(), default=Spoolman), rid, newest["n"] if newest else None)
     except intake_history.HistoryError as e:
         return _history_error(e, rid)
     _history_audit(rid, "revision undone")

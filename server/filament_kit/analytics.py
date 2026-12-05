@@ -5,6 +5,8 @@ printer and material breakdowns, plain-language insights for the current month, 
 """
 from __future__ import annotations
 
+from filament_kit.inventory_backends import configured_client
+
 from filament_kit.inventory_port import inventory_provider
 
 import datetime as dt
@@ -63,8 +65,9 @@ def _is_logged_only(e: dict) -> bool:
 
 def _default_spoolman() -> Spoolman | None:
     try:
-        url = (config.load().get("spoolman_url") or "").strip()
-        return Spoolman(url) if url else None
+        cfg = config.load()
+        url = (cfg.get("spoolman_url") or "").strip()
+        return configured_client(cfg, default=Spoolman) if url else None
     except Exception:  # noqa: BLE001 - unconfigured or unreadable config must not break analytics
         return None
 

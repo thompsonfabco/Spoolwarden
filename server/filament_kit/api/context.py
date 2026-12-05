@@ -7,6 +7,8 @@ so route handlers stay pure top-level functions without closing over
 """
 from __future__ import annotations
 
+from filament_kit.inventory_backends import configured_client
+
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -70,7 +72,7 @@ def build_context(
     cfg = config.load()
     storage.migrate_at_start()
     on = enabled_modules if enabled_modules is not None else modules.enabled(cfg)
-    sm = sm if sm is not None else Spoolman(cfg["spoolman_url"])
+    sm = sm if sm is not None else configured_client(cfg, default=Spoolman)
     if "printers" in on:
         printers = printers if printers is not None else Manager(spoolman=sm)
         camera_hub = camera_hub if camera_hub is not None else camera.Hub(printer_state=printers.state)

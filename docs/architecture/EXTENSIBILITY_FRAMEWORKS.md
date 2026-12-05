@@ -46,7 +46,7 @@ Telemetry is a bounded process-local buffer, not durable storage. Ingestion must
 
 - Printer discovery, onboarding, camera streaming and provider-specific status/watch integration.
 - Automatic installation, edit reconciliation and installation tracking for additional slicers. Download-only exports have a separate versioned protocol.
-- Inventory backend selection, complete consumer migration, backend conformance and transactional tests.
+- Native inventory database selection, complete semantic consumer migration, backend conformance and transactional tests. Compatible transport selection is now wired to the existing endpoint.
 - Persistent telemetry with retention, permissions, backup and migration policy.
 - Hardware discovery and operational capability routing.
 - Enterprise database event schema compatibility and historical event filtering.
@@ -62,3 +62,9 @@ A trusted module registers an ExportTarget with a stable key, native format, sch
 The sync owner requests GET /api/sync/state?exports=1 to obtain the stamp, available targets, native format, schema version and manifest digest. GET /api/sync/build?stamp=...&export=...&export_version=1 downloads a separate flat archive. PC Sync's export method checks the negotiated version, digest, file names, limits and per-file integrity. It returns bytes for an explicit native importer, not automatic installation. Neither endpoint changes install snapshots.
 
 The export generator must produce valid native presets, including native material and printer compatibility. Generic JSON/INI structure and file safety do not prove native compatibility. Automatic integration requires a real slicer adapter, native installation policy, edit and deletion reconciliation, and end-to-end fixtures.
+
+## Compatible inventory backend selection
+
+The optional config key inventory_backend defaults to spoolman when absent. An alternative must be a trusted installed and enabled module-owned InventoryBackend, declared through HubPlugin.inventory_backends. Its factory receives only the configured spoolman_url and timeout, and returns a request callable supporting the existing Spoolman REST operations and error contract. The compatibility client preserves existing usage deduction, extra-field operations, demo routing and caller-side locking and auditing. Unknown or disabled selections are rejected, never silently redirected to another backend.
+
+A compatible backend must use the same authoritative inventory service as the configured URL. Moonraker, external clients, direct CSV exports, and backup/restore continue to use Spoolman-compatible interfaces. This is not permission to route to an independent datastore. Changing backend selection requires a coordinated service restart; do not enable an alternative until it passes the full inventory, demo, printer usage, backup and independent-process conformance suite. Explicit endpoint connectivity probes retain the concrete Spoolman transport. No alternative backend is enabled by default.

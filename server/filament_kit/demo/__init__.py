@@ -12,6 +12,8 @@ No JSON is stored.
 """
 from __future__ import annotations
 
+from filament_kit.inventory_backends import configured_client
+
 import contextlib
 import contextvars
 import os
@@ -216,7 +218,7 @@ def real_data(spoolman=None, registry_load=None) -> str | None:
     except registry.RegistryError:
         return "printers"
     try:
-        sm = spoolman if spoolman is not None else Spoolman(config.load()["spoolman_url"], timeout=5)
+        sm = spoolman if spoolman is not None else configured_client(config.load(), timeout=5, default=Spoolman)
         if sm.get("spool?allow_archived=true"):
             return "spools"
     except SpoolmanError as e:

@@ -16,6 +16,8 @@ older release is read once); the passphrase hash
 """
 from __future__ import annotations
 
+from filament_kit.inventory_backends import configured_client
+
 import contextlib
 import functools
 import hashlib
@@ -76,7 +78,7 @@ def build_app(cfg: dict | None = None, *, sm: Spoolman | None = None, claude=Non
     cfg = cfg if cfg is not None else config.load()
     public = public_url(cfg)
     lan = (cfg.get("web") or {}).get("lan") or []
-    sm = sm if sm is not None else Spoolman(cfg["spoolman_url"])
+    sm = sm if sm is not None else configured_client(cfg, default=Spoolman)
     store = store if store is not None else auth.Store(oauth_file())
     lockout = lockout if lockout is not None else auth.Lockout()
     tools = tools if tools is not None else mcp_tools.Tools(sm, kit_api=kit_api, kit_writes=True)

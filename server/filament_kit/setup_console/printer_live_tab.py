@@ -33,6 +33,8 @@ Hub's camera hub (bridge/camera.Hub; the server's one, as the kit routes have it
 """
 from __future__ import annotations
 
+from filament_kit.inventory_backends import configured_client
+
 import math
 import re
 
@@ -65,7 +67,7 @@ def routes(page, sm: Spoolman | None = None, camera_hub=None) -> list[tuple]:
     g, w = page.guard, (lambda fn: page.guard(fn, write=True))
 
     def spoolman() -> Spoolman:
-        return sm if sm is not None else Spoolman(config.load()["spoolman_url"])
+        return sm if sm is not None else configured_client(config.load(), default=Spoolman)
 
     def hub():
         return camera_hub if camera_hub is not None else getattr(page, "camera_hub", None)

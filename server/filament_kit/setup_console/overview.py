@@ -6,6 +6,8 @@
 """
 from __future__ import annotations
 
+from filament_kit.inventory_backends import configured_client
+
 from dataclasses import asdict
 
 import anyio
@@ -45,7 +47,7 @@ def routes(page) -> list[tuple]:
 
         def run() -> list[str]:
             try:
-                return cli.Spoolman(config.load()["spoolman_url"]).ensure_fields()
+                return configured_client(config.load(), default=cli.Spoolman).ensure_fields()
             except cli.SpoolmanError as e:
                 raise Refused(502, f"Spoolman: {e}") from None
         made = await anyio.to_thread.run_sync(run)

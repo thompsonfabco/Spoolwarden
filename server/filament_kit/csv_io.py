@@ -19,6 +19,8 @@ Imports (`import_spools`, `import_locations`):
 """
 from __future__ import annotations
 
+from filament_kit.inventory_backends import configured_client
+
 import csv
 import datetime
 import io
@@ -368,7 +370,7 @@ def _slots_from_locations(sm: Spoolman | None) -> dict[str, list[dict]]:
     <label>", "<name> – <label>"): where a slot's spool comes from in a printer's status too. For an export made without
     the Hub's printers (the command line, as root): the slots that hold a spool, in label order."""
     if sm is None:
-        sm = Spoolman(config.load()["spoolman_url"])
+        sm = configured_client(config.load(), default=Spoolman)
     ctx = inventory.view_context()
     out: dict[str, list[dict]] = {}
     try:
@@ -436,7 +438,7 @@ def _export_spoolman(kind: str, sm: Spoolman | None) -> str:
     demo.stop()                  # this reads Spoolman's own export (not its client): the demo has none
     if sm is None:
         cfg = config.load()
-        sm = Spoolman(cfg["spoolman_url"])
+        sm = configured_client(cfg, default=Spoolman)
     url = f"{sm.base_url}/api/v1/export/{kind}?fmt=csv"
     req = urllib.request.Request(url, method="GET", headers={"Accept": "text/csv, */*"})
     try:

@@ -11,6 +11,8 @@ Reads need no code (the home network, as the intake page); a change takes the co
 revision is a label read: it counts against the daily read cap."""
 from __future__ import annotations
 
+from filament_kit.inventory_backends import configured_client
+
 import anyio
 from starlette.responses import Response
 
@@ -25,7 +27,7 @@ def routes(page) -> list[tuple]:
     g = page.guard
 
     def sm() -> Spoolman:
-        return Spoolman(config.load()["spoolman_url"])
+        return configured_client(config.load(), default=Spoolman)
 
     def ai_on() -> bool:
         return intake.reading_on(config.load())

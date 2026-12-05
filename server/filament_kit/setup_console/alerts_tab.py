@@ -11,6 +11,8 @@
 """
 from __future__ import annotations
 
+from filament_kit.inventory_backends import configured_client
+
 import anyio
 
 from .. import alerts_api, audit_read, config, events
@@ -87,7 +89,7 @@ def routes(page) -> list[tuple]:
     async def low(request, body):
         def run() -> dict:
             try:
-                return alerts_api.low_view(Spoolman(config.load()["spoolman_url"]))
+                return alerts_api.low_view(configured_client(config.load(), default=Spoolman))
             except SpoolmanError as e:
                 raise Refused(502, str(e)) from None
         return await anyio.to_thread.run_sync(run)

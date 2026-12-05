@@ -12,6 +12,8 @@
 """
 from __future__ import annotations
 
+from filament_kit.inventory_backends import configured_client
+
 import csv
 import datetime
 import io
@@ -101,7 +103,7 @@ def _spoolman(page):
     if getattr(page, "spoolman", None) is not None:
         return page.spoolman
     from .. import config, spoolman
-    return spoolman.Spoolman(config.load()["spoolman_url"])
+    return configured_client(config.load(), default=spoolman.Spoolman)
 
 
 def _call_undo(page, event_id: int, actor: dict) -> dict:

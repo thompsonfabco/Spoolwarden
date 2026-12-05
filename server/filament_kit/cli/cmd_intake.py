@@ -1,6 +1,8 @@
 """Label Reader, local-intake, and recently-added CLI commands."""
 from __future__ import annotations
 
+from filament_kit.inventory_backends import configured_client
+
 import argparse
 import contextlib
 import sys
@@ -319,7 +321,7 @@ def cmd_local_intake_test(photos: list[str], engine: str | None = None, yes: boo
     started = time.monotonic()
     try:
         with output.wait(f"Reading {len(images)} photo{'' if len(images) == 1 else 's'} with {names}…"):
-            out = intake._call(Spoolman(cfg["spoolman_url"]), images, "", None, None, readers=readers, charge=counted)
+            out = intake._call(configured_client(cfg, default=Spoolman), images, "", None, None, readers=readers, charge=counted)
     except (intake.CapReached, intake.ReadError) as e:
         _err_line(str(e))
         return 1

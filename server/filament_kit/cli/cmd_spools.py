@@ -1,6 +1,8 @@
 """Spool, Spoolman, Catalog, and Slicer Presets CLI commands."""
 from __future__ import annotations
 
+from filament_kit.inventory_backends import configured_client
+
 import copy
 import shlex
 
@@ -53,7 +55,7 @@ def cmd_add() -> int:
 def cmd_ensure_fields() -> int:
     """Ensure Spoolwarden's extra fields exist in Spoolman."""
     try:
-        created = Spoolman(config.load()["spoolman_url"]).ensure_fields()
+        created = configured_client(config.load(), default=Spoolman).ensure_fields()
     except SpoolmanError as e:
         _err_line(f"Spoolman: {e}")
         return 1

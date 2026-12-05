@@ -15,6 +15,8 @@
 """
 from __future__ import annotations
 
+from filament_kit.inventory_backends import configured_client
+
 import anyio
 
 from .. import config, demo, storage, storage_api
@@ -25,7 +27,7 @@ def routes(page) -> list[tuple]:
     from ..setup_page import Refused
 
     def sm() -> Spoolman:
-        return Spoolman(config.load()["spoolman_url"])
+        return configured_client(config.load(), default=Spoolman)
 
     def run(fn, *a):
         try:

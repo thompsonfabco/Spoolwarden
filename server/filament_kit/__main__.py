@@ -17,6 +17,7 @@ from .bridge.klipper import discovery as klipper_discovery
 from .bridge.klipper.manager import KlipperFamily
 from .demo import printers as demo_printers
 from .spoolman import Spoolman
+from .inventory_backends import configured_client
 
 log = logging.getLogger(__name__)
 
@@ -203,7 +204,7 @@ def main() -> None:
     logging_cfg.configure(cfg)
     etc = config.paths().etc
     on = modules.enabled(cfg)
-    sm = Spoolman(cfg["spoolman_url"])
+    sm = configured_client(cfg, default=Spoolman)
     klipper = KlipperFamily(sm, browser_factory=_browser) if "klipper" in on else None
     if klipper is not None:           # the real family while the demo is off, the pretend one while it is on
         klipper = demo_printers.Switch(klipper, demo_printers.Family("klipper", sm))

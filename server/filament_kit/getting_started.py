@@ -17,6 +17,8 @@ shows and no step is done. `target` is where the step's button goes on the Hub p
 """
 from __future__ import annotations
 
+from filament_kit.inventory_backends import configured_client
+
 import logging
 
 from . import config, firstrun, modules
@@ -84,7 +86,7 @@ def _phones() -> int:
 def _has_spools(cfg: dict) -> bool | None:
     from .spoolman import Spoolman, SpoolmanError
     try:
-        return bool(Spoolman(cfg["spoolman_url"], timeout=3).get("/api/v1/spool?limit=1"))
+        return bool(configured_client(cfg, timeout=3, default=Spoolman).get("/api/v1/spool?limit=1"))
     except (SpoolmanError, OSError, ValueError, KeyError):
         return None
 
