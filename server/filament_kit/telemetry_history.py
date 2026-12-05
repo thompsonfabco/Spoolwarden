@@ -57,7 +57,7 @@ class TelemetryHistory:
                 out.append(row)
         return out[-self.capacity:]
 
-    def record_many(self, measurements):
+    def record_many(self, measurements, *, real_only=False):
         now = time.time()
         if len(measurements) > 1000:
             raise ValueError("too many telemetry samples")
@@ -66,7 +66,11 @@ class TelemetryHistory:
         if not rows:
             return 0
         with self._lock:
+            if real_only and demo.is_on():
+                raise ValueError("real measurements unavailable during demo")
             path = self._path()
+            if real_only and demo.is_on():
+                raise ValueError("real measurements unavailable during demo")
             samples = self._load(path, now)
             operational_state.write(path, {"version": 1, "samples": (samples + rows)[-self.capacity:]})
         return len(rows)

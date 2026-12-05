@@ -155,6 +155,7 @@ class HubPlugin:
     printer_factories: tuple[tuple[str, Callable[[Any, dict], Any]], ...] = ()  # trusted provider factories
     klipper_adapters: tuple[Any, ...] = ()  # trusted stateless filament-system adapters
     hardware_readers: tuple[Any, ...] = ()  # trusted polling sources for module-owned metrics
+    station_telemetry: tuple[Any, ...] = ()  # trusted station push policies for module-owned metrics
     device_capabilities: tuple[Any, ...] = ()  # advisory device capability declarations
     telemetry_metrics: tuple[Any, ...] = ()  # declared operational sample definitions
     event_specs: tuple[Any, ...] = ()  # stable non-security event schemas
@@ -186,6 +187,7 @@ def _clone_with_trust(plugin: HubPlugin, *, trusted: bool) -> HubPlugin:
         printer_factories=plugin.printer_factories if trusted else (),
         klipper_adapters=plugin.klipper_adapters if trusted else (),
         hardware_readers=plugin.hardware_readers if trusted else (),
+        station_telemetry=plugin.station_telemetry if trusted else (),
         device_capabilities=plugin.device_capabilities if trusted else (),
         telemetry_metrics=plugin.telemetry_metrics if trusted else (),
         event_specs=plugin.event_specs if trusted else (),

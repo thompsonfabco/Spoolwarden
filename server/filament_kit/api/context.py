@@ -24,6 +24,7 @@ from ..station_client import StationClient
 from ..telemetry import configured_registry as telemetry_registry
 from ..telemetry_history import TelemetryHistory
 from ..hardware_readers import configured_registry as hardware_registry
+from ..telemetry_ingress import StationIngress
 
 
 @dataclass
@@ -45,6 +46,7 @@ class AppContext:
     _station: list[Any] = field(default_factory=lambda: [None, None])
     telemetry: TelemetryHistory | None = None  # module-owned ingestion uses the shared history
     hardware_readers: Any = None  # sealed, enabled module polling registry
+    station_ingress: StationIngress | None = None  # authenticated, opt-in station samples
 
     def station_client(self) -> StationClient | None:
         """Return a cached ``StationClient`` for the configured station URL."""
@@ -83,6 +85,7 @@ def build_context(
     cap = ReadCap(config.paths().state / "reads.json", cfg["reads_per_day"])
     providers = get_providers()
     metrics = telemetry_registry({**cfg, "modules": {name: True for name in on}})
+    history = TelemetryHistory(metrics) if metrics.keys() else None
     return AppContext(
         sm=sm,
         printers=printers,
@@ -96,7 +99,8 @@ def build_context(
         auth=providers.auth,
         authorization=providers.authorization,
         audit=providers.audit_sink,
-        telemetry=TelemetryHistory(metrics) if metrics.keys() else None,
+        telemetry=history,
+        station_ingress=StationIngress(history) if history is not None else None,
         hardware_readers=hardware_registry({**cfg, "modules": {name: True for name in on}}),
     )
 

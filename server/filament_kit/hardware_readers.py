@@ -55,7 +55,7 @@ def poll(registry, history):
             readings = reader.read()
             if not isinstance(readings, (list, tuple)) or len(readings) > MAX_READINGS:
                 raise ValueError("invalid hardware readings")
-            count += history.record_many([(reader.metric, source, value) for source, value in readings])
+            count += history.record_many([(reader.metric, source, value) for source, value in readings], real_only=True)
         except Exception:
             # Do not leak credentials, identifiers or native payloads from a failed reader.
             log.warning("hardware reader failed: %s", reader.key)

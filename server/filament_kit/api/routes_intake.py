@@ -33,6 +33,7 @@ from ..spoolman import Spoolman, SpoolmanError
 from ..station_client import StationUnreachable
 from ..web.slots import INTAKE_DEVICE
 from .context import AppContext, get_ctx
+from .. import demo
 from .middleware import MAX_HINT, BadRequest, _authed, _device_name, _err, _gated, _json, _module_off, _opt, _to_response
 from .routes_bridge import _safe
 from .routes_spools import returner
@@ -379,6 +380,30 @@ async def station_return(request: Request):
     )
 
 
+async def station_telemetry(request: Request):
+    """Accept only explicitly provisioned metrics from an authenticated station."""
+    from ..telemetry_ingress import IngressDenied, IngressLimited
+
+    device = getattr(request.state, "paired_device_id", None)
+    if getattr(request.state, "paired_device_scope", None) != "station" or not device:
+        return _err(403, "forbidden", "a paired station token is required")
+    if demo.is_on():
+        return _err(409, "demo_active", "station measurements are unavailable in demo mode")
+    ingress = get_ctx(request).station_ingress
+    if ingress is None:
+        return _module_off("station")
+    body = await _json(request, cap=BodyLimit.SMALL_JSON)
+    try:
+        count = await run_in_threadpool(ingress.record, device, body)
+    except IngressDenied:
+        return _err(403, "forbidden", "station metric is not provisioned")
+    except IngressLimited:
+        return _err(429, "rate_limited", "station measurements are arriving too frequently")
+    except (ValueError, TypeError, KeyError):
+        raise BadRequest("invalid station measurements") from None
+    return JSONResponse({"accepted": count})
+
+
 async def station_state(request: Request):
     ctx = get_ctx(request)
     client = await run_in_threadpool(ctx.station_client)
@@ -404,6 +429,7 @@ _DIRECT_SPECS = (
     route("GET", "/api/intake/share-corrections", intake_share_corrections),
     route("GET", "/api/station", station_state),
     route("GET", "/api/station/hello", station_hello),
+    route("POST", "/api/station/telemetry", station_telemetry, body_limit=BodyLimit.SMALL_JSON),
     route("POST", "/api/station/pair-request", station_pair_request, auth_policy="public"),
     route("GET", "/api/station/pair-request/{request_id}", station_pair_poll, auth_policy="public"),
     route("POST", "/api/station/pair-request/{request_id}/reveal", station_pair_reveal, auth_policy="public"),

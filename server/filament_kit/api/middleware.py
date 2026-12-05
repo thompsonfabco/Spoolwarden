@@ -953,6 +953,10 @@ async def _handle_device_auth(request: Request, fn, device: str, scope: str, pat
         request.state.rbac_caller = caller
         request.state.principal = dev_principal
     request.state.device = device
+    # Only the native paired-token path establishes this identity. User,
+    # service account and custom provider callers cannot impersonate it.
+    request.state.paired_device_scope = scope
+    request.state.paired_device_id = device
     actor = {"type": "device", "id": device}
     if request.method not in _SAFE_METHODS:
         actor["name"] = functools.partial(_actor_name, actor, device)
