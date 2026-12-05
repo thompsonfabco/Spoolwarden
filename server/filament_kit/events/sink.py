@@ -121,7 +121,7 @@ def _expand_sql_kinds(prefixes: tuple[str, ...]) -> tuple[str, ...]:
         return ()
     out: list[str] = []
     for p in prefixes:
-        matched = [k for k in event_kinds.KINDS if k.startswith(p)]
+        matched = [k for k in event_kinds.catalogue_names() if k.startswith(p)]
         if not matched:
             return ()
         out.extend(matched)

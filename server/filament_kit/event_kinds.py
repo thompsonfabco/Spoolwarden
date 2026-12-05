@@ -11,6 +11,7 @@ its `base`, plus ":<subject id>" when the kind is `keyed` (print-paused:<printer
 from __future__ import annotations
 
 from dataclasses import dataclass
+import re
 
 SEVERITIES = ("info", "ok", "warn", "bad")
 SUBJECT_TYPES = ("printer", "spool", "device", "location", "hub")
@@ -215,8 +216,48 @@ def is_security(name: str) -> bool:
     return name in SECURITY_KINDS or name.startswith(SECURITY_PREFIXES)
 
 
+def contributed_kinds() -> dict[str, Kind]:
+    """Installed trusted schema contributions, including disabled modules for historical reads.
+
+    Only namespaced momentary operational events are accepted here. Security events,
+    built-in kinds and condition transitions remain centrally governed.
+    """
+    from .core.plugins import discover_plugins
+
+    out: dict[str, Kind] = {}
+    for owner, plugin in sorted(discover_plugins(include_entry_points=False).items()):
+        if not plugin.trusted:
+            continue
+        for spec in plugin.event_specs:
+            if type(spec) is not Kind:
+                raise TypeError("expected Kind")
+            prefix = f"extension.{owner}."
+            if (not spec.name.startswith(prefix)
+                    or not re.fullmatch(r"[a-z0-9_-]+(?:\.[a-z0-9_-]+)+", spec.name)
+                    or spec.name in KINDS or spec.name in out
+                    or is_security(spec.name)):
+                raise ValueError("invalid or duplicate contributed event name")
+            if (not spec.severities or any(sev not in SEVERITIES for sev in spec.severities)
+                    or spec.condition is not None or spec.base is not None or spec.key_from_data
+                    or len(set(spec.values)) != len(spec.values)
+                    or any(not re.fullmatch(r"[a-z][a-z0-9_]*", key) for key in spec.values)
+                    or any(key not in spec.values or not allowed for key, allowed in spec.choices)):
+                raise ValueError("invalid contributed event schema")
+            out[spec.name] = spec
+    return out
+
+
+def catalogue_names() -> tuple[str, ...]:
+    """Names accepted by the catalogue, including installed extension schemas."""
+    return (*KINDS, *contributed_kinds())
+
+
 def get(name: str) -> Kind | None:
-    return KINDS.get(name)
+    if name in KINDS:
+        return KINDS[name]
+    if isinstance(name, str) and name.startswith("extension."):
+        return contributed_kinds().get(name)
+    return None
 
 
 def condition_key(kind: Kind, subject_id: str = "", key: str | None = None) -> str | None:
