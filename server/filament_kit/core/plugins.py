@@ -151,6 +151,7 @@ class HubPlugin:
     config_validators: tuple[Callable[[dict], None], ...] = ()  # trusted configuration checks
     order_parsers: tuple[tuple[str, Callable[[str], list[dict]]], ...] = ()  # trusted order formats
     printer_factories: tuple[tuple[str, Callable[[Any, dict], Any]], ...] = ()  # trusted provider factories
+    klipper_adapters: tuple[Any, ...] = ()  # trusted stateless filament-system adapters
     usage_readers: tuple[tuple[str, Callable[[str, float], list[dict]]], ...] = ()  # printer usage history
     alert_predicates: tuple[tuple[str, Callable[[dict, dict], bool]], ...] = ()  # alert eligibility checks
     report_contributors: tuple[tuple[str, Callable[[dict, object], list[str]]], ...] = ()  # diagnostic sections
@@ -172,6 +173,7 @@ def _clone_with_trust(plugin: HubPlugin, *, trusted: bool) -> HubPlugin:
         config_validators=plugin.config_validators if trusted else (),
         order_parsers=plugin.order_parsers if trusted else (),
         printer_factories=plugin.printer_factories if trusted else (),
+        klipper_adapters=plugin.klipper_adapters if trusted else (),
         usage_readers=plugin.usage_readers if trusted else (),
         alert_predicates=plugin.alert_predicates if trusted else (),
         report_contributors=plugin.report_contributors if trusted else (),

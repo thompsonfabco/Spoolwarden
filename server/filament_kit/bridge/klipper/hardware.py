@@ -140,6 +140,19 @@ def fill(template: str, **values) -> str:
 
 # --- the validator ------------------------------------------------------------------------------------------------
 
+def _adapter_name(value: str) -> str:
+    """Recognize only built-in or trusted enabled adapter names, not arbitrary code."""
+    if value in ADAPTERS:
+        return value
+    from . import adapters
+
+    try:
+        adapters.get(value)
+    except KeyError:
+        raise ValueError(f"unknown filament-system adapter {value!r}") from None
+    return value
+
+
 _GCODE = xmlfile.E(text=True, text_check=_template)
 _DETECT_TEXT = xmlfile.E(text=True)
 _SLOT = xmlfile.E(attrs={"label": xmlfile.text, "say": xmlfile.text}, required=("label",))
@@ -147,7 +160,7 @@ _SCHEMA = xmlfile.E(
     attrs={"version": xmlfile.text}, required=("version",), once=("filament-systems", "models", "speech"),
     children={
         "filament-systems": xmlfile.E(children={"system": xmlfile.E(
-            attrs={"key": xmlfile.text, "adapter": xmlfile.enum(*ADAPTERS), "detect-object": xmlfile.text,
+            attrs={"key": xmlfile.text, "adapter": _adapter_name, "detect-object": xmlfile.text,
                    "detect-namespace": xmlfile.text},
             required=("key", "adapter"), once=("set-gcode", "clear-gcode", "spool-var"),
             children={"set-gcode": _GCODE, "clear-gcode": _GCODE,

@@ -27,5 +27,16 @@ def build_registry(
 _ADAPTERS = build_registry()
 
 
+def configured_registry() -> ContributionRegistry[Adapter]:
+    """Resolve installed enabled adapters; built-ins cannot be overridden."""
+    from filament_kit.core.plugins import enabled_trusted_plugins
+
+    extra = tuple(adapter for plugin in enabled_trusted_plugins() for adapter in plugin.klipper_adapters)
+    return build_registry(extra) if extra else _ADAPTERS
+
+
 def get(name: str) -> Adapter:
-    return _ADAPTERS.get(name)
+    try:
+        return _ADAPTERS.get(name)
+    except KeyError:
+        return configured_registry().get(name)
