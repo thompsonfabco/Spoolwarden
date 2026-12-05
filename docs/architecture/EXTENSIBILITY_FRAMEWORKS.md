@@ -179,7 +179,11 @@ In the Hub, open Settings → Alerts and select **Inspect rule queue** with the 
 
 In PC Sync, run `exports --target prusa --plan` to preview the managed changes. Close PrusaSlicer and use `exports --target prusa --install` to apply them. PC Sync locates the existing filament directory on the local computer and validates the settings in each downloaded preset before installation. Local edits and locally deleted presets appear as conflicts in the plan. Download-only staging is still available with `exports --target prusa`.
 
-Native installation and offline recovery resolve the target through the local PC Sync slicer registry. A reviewed slicer descriptor can supply a native adapter with a matching target key and preset format, a schema version, local folder discovery, process detection and preset validation. Registering a download on the Hub alone only enables staging. PrusaSlicer is the shipped native installation target.
+Native installation and offline recovery resolve the target through the local PC Sync slicer registry. A reviewed slicer descriptor can supply a native adapter with a matching target key and preset format, a schema version, local folder discovery, process detection and preset validation. Registering a download on the Hub alone only enables staging. PrusaSlicer and SuperSlicer have native installation targets.
+
+### SuperSlicer
+
+Set the local PC Sync environment variable `SPOOLWARDEN_SUPERSLICER_DATADIR` to the absolute configuration directory shown by SuperSlicer. Its `filament` folder must already exist. Run `exports --target superslicer --plan`, close the slicer, then run `exports --target superslicer --install`. Use `recover --target superslicer` with the same data directory for offline recovery. The export includes filament type, colour, diameter, density, nozzle temperature and bed temperature when available. All six fields were checked with a native load/save round trip in the [SuperSlicer 2.5.59.13 Windows release](https://github.com/supermerill/SuperSlicer/releases/tag/2.5.59.13).
 
 ## Offline inventory migration
 

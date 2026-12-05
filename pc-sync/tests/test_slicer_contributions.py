@@ -62,3 +62,23 @@ def test_registered_native_adapter_handles_install_and_offline_recovery(tmp_path
     assert cli.main(export + ["--install"]) == 1
     with pytest.raises(ValueError, match="incompatible native"):
         build_adapter_registry((replace(extra(), native=replace(native, key="prusa")),))
+
+
+def test_superslicer_requires_local_data_dir_and_validates_filament(monkeypatch, tmp_path):
+    from fksync.export_install import install
+
+    adapter = get_adapter("superslicer").native
+    monkeypatch.delenv("SPOOLWARDEN_SUPERSLICER_DATADIR", raising=False)
+    with pytest.raises(ValueError, match="active SuperSlicer"):
+        adapter.destination()
+    monkeypatch.setenv("SPOOLWARDEN_SUPERSLICER_DATADIR", str(tmp_path))
+    (tmp_path / "filament").mkdir()
+    files = {"PETG.ini": b"filament_type = PETG\n"}
+    state = tmp_path / "managed"
+    with pytest.raises(ValueError, match="close the slicer"):
+        install(replace(adapter, running=lambda: True), files, state, apply=True)
+    assert not (tmp_path / "filament" / "PETG.ini").exists()
+    with pytest.raises(ValueError, match="unsupported filament setting"):
+        install(adapter, {"PETG.ini": b"start_gcode = G28\n"}, state)
+    assert install(replace(adapter, running=lambda: False), files, state, apply=True) == {"PETG.ini": "create"}
+    assert (tmp_path / "filament" / "PETG.ini").read_bytes() == files["PETG.ini"]

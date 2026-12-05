@@ -7,7 +7,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Mapping
 
-from . import installer, prusa, zips
+from . import installer, prusa, superslicer, zips
 from .export_install import NativeAdapter
 from .studio import OrcaFolders
 
@@ -87,6 +87,18 @@ _BUILTIN_ADAPTERS: dict[str, SlicerAdapter] = {
         server_target_key="prusa_target",
         supports_secondaries=False,
         supports_system_fingerprint=False,
+    ),
+    "superslicer": SlicerAdapter(
+        key="superslicer",
+        app_name="SuperSlicer",
+        tree_name="superslicer",
+        live_kind="superslicer_live",
+        system_kind="superslicer_system",
+        live_subpath=("filament",),
+        preset_format="ini",
+        server_live_hash_key="superslicer_live_hash",
+        server_system_hash_key="superslicer_system_hash",
+        native=superslicer.ADAPTER,
     ),
 }
 

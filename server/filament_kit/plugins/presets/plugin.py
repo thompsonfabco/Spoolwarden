@@ -25,7 +25,8 @@ PLUGIN = HubPlugin(
         opt_in=False,
     ),
     hub_routes=(_hub_routes,),
-    slicer_exports=(ExportTarget("prusa", "ini", 1, prusa.generate),),
+    slicer_exports=(ExportTarget("prusa", "ini", 1, prusa.generate),
+                   ExportTarget("superslicer", "ini", 1, prusa.generate)),
     hub_tabs=(
         HubTabSpec(
             tab_id="presets",
