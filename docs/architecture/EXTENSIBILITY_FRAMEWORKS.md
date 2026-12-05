@@ -176,3 +176,9 @@ The service supports vendor and filament creation, nested spool reads, archive f
 Use `python tools/inventory-snapshot.py backup inventory.db snapshot.db` for a consistent database copy while inventory is in use. SQLite includes committed changes still in the write-ahead log. The destination must be a new file.
 
 To roll back an existing native database, stop its writers, retain a backup of its current state, and run `python tools/inventory-snapshot.py restore snapshot.db inventory.db`. The command checks both files before applying the snapshot through SQLite. To recover to a new database file after loss, use the backup command with the snapshot as source and the new database as destination. These standalone snapshots cover native inventory records. The Hub archive has its own backup and restore lifecycle.
+
+## Managing the local inventory service
+
+For a managed installation, quiesce inventory writers and stage the verified migrated database at `/var/lib/spoolwarden-inventory/inventory.db`. Give the system account and group `spoolwarden-inventory` ownership of the directory and database, with directory mode 0700 and file mode 0600. Provision the account before staging on a new host.
+
+Set `inventory_backend` to `native` and `spoolman_url` to `http://127.0.0.1:7913`, with the server feature enabled and the local Spoolman feature disabled. Run `sudo spoolwarden features apply`. Apply installs and starts the dedicated systemd unit, checks that the migrated tables answer, and then retires the old local Spoolman service. Selecting another backend on a later apply disables the native service and retains its database. Reconcile writes before changing authorities again.

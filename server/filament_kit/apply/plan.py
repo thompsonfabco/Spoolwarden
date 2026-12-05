@@ -6,6 +6,7 @@ from typing import Callable
 
 from .. import config, modules, remote
 from ..core.hooks import get_providers
+from ..inventory_backends import NATIVE_UNIT, NATIVE_URL
 from ..modules import MODULES
 from ..station import voice
 from .station_sync import _resolve_all, default_resolve, station_dropin
@@ -47,6 +48,11 @@ def plan(cfg: dict, *, resolve: Callable[[str], list[str]] = default_resolve,
 
     A = Action
     acts: list[Action] = []
+    native_inventory = cfg.get("inventory_backend") == "native"
+    if native_inventory:
+        acts += [A("user", "spoolwarden-inventory"), A("install_unit", NATIVE_UNIT)]
+    else:
+        acts.append(A("disable", NATIVE_UNIT))
     if "enterprise" in on:
         acts.append(A("enterprise_db_prep"))
     full = _uniq(p for n in MODULES if n in on for p in MODULES[n].apt)
@@ -101,6 +107,8 @@ def plan(cfg: dict, *, resolve: Callable[[str], list[str]] = default_resolve,
     # An opt-in module nobody ever configured is not mentioned (the legacy plan stays as it was).
     configured = cfg.get("modules") or {}
     for name, mod in MODULES.items():
+        if name == "spoolman" and native_inventory:
+            continue  # Keep the old service available until the new database answers.
         if name not in on and (name not in modules.OPT_IN or name in configured):
             for unit in mod.units:
                 acts += [A("disable", u) for u in _unit_files(unit)]
@@ -117,6 +125,9 @@ def plan(cfg: dict, *, resolve: Callable[[str], list[str]] = default_resolve,
     acts.append(A("daemon_reload"))
 
     # Phase 2: start things, Spoolman first.
+    if native_inventory:
+        acts += [A("enable", NATIVE_UNIT), A("wait_http", NATIVE_URL + "/api/v1/info"),
+                 A("disable", "spoolman.service")]
     if "spoolman" in on:
         acts += [A("enable", "spoolman.service"), A("wait_http", SPOOLMAN_INFO)]
     if "server" in on:

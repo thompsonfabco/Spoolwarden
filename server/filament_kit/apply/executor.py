@@ -577,6 +577,9 @@ def step_name(a: Action) -> str:
     k, arg = a.kind, a.arg
     if k in ("apt", "apt_lean", "enterprise_db_prep"):
         return "Installing the packages the features need"
+    from ..inventory_backends import NATIVE_UNIT, NATIVE_URL
+    if (k, arg) in (("enable", NATIVE_UNIT), ("wait_http", NATIVE_URL + "/api/v1/info")):
+        return "Starting native inventory"
     if k == "wait_http" or (k == "enable" and arg == "spoolman.service"):
         return "Starting Spoolman"
     if k == "ensure_fields" or (k == "enable" and arg in ("filament-kit.service", "filament-kit-setup.socket")):

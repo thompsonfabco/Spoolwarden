@@ -292,6 +292,8 @@ def validate(cfg: dict) -> None:
 
     try:
         validate_selection(cfg)
+        if cfg.get("inventory_backend") == "native" and ("server" not in on or "spoolman" in on):
+            raise ValueError("native inventory requires the server feature on and the local Spoolman feature off")
     except ValueError as exc:
         raise ModuleError(str(exc)) from None
     allow = (cfg.get("station") or {}).get("allow") or []
@@ -431,7 +433,8 @@ def _not_a_remote_url(url: str) -> bool:
 
 def needs_spoolman_url(on, cfg: dict) -> bool:
     """A server with no Spoolman of its own, and no good address for one elsewhere."""
-    return "server" in on and "spoolman" not in on and _not_a_remote_url(cfg.get("spoolman_url") or "")
+    return ("server" in on and "spoolman" not in on and cfg.get("inventory_backend") != "native"
+            and _not_a_remote_url(cfg.get("spoolman_url") or ""))
 
 
 def check_setting(key: str, value: str) -> str | None:

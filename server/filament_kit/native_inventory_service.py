@@ -69,6 +69,8 @@ def create_app(database: Path):
                     raise SpoolmanError("unsupported inventory export format", 422)
                 return _export_csv(inventory, operation[1])
             if operation == ["info"] and method == "GET":
+                db.execute("SELECT s.payload, f.payload, v.payload FROM spool s "
+                           "JOIN filament f ON f.id=s.filament_id LEFT JOIN vendor v ON v.id=f.vendor_id LIMIT 0")
                 return {"version": "1.0", "name": "Spoolwarden inventory"}
             if len(operation) == 2 and operation[0] == "field" and method == "GET":
                 return [{"key": key, "name": key, "field_type": typ} for entity, key, typ in EXTRA_FIELDS

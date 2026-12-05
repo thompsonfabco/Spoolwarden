@@ -29,9 +29,25 @@ def test_legacy_config_plans_todays_install():
         "filament-kit-library.timer", "filament-kit-backup.timer"]
     kinds = {a.kind for a in acts}
     assert not kinds & {"remove_pkg", "mask_sleep", "alsa_unmute", "udev_reload"}
-    assert _of(acts, "disable") == ["filament-kit-station.service", "filament-kit-station-pair.path",
+    assert _of(acts, "disable") == ["filament-kit-inventory.service", "filament-kit-station.service", "filament-kit-station-pair.path",
                                     "filament-kit-station-pair.service"]
     assert "filament-kit-station.service" not in _of(acts, "install_unit")
+
+
+def test_native_inventory_switch_checks_readiness_before_retiring_spoolman():
+    from filament_kit.inventory_backends import NATIVE_URL, NATIVE_UNIT, configured_client
+    cfg = _cfg(inventory_backend="native", spoolman_url=NATIVE_URL,
+               modules={"spoolman": False, "server": True})
+    actions = [(a.kind, a.arg) for a in apply.plan(cfg)]
+    ordered = [("install_unit", NATIVE_UNIT), ("daemon_reload", ""), ("enable", NATIVE_UNIT),
+               ("wait_http", NATIVE_URL + "/api/v1/info"), ("disable", "spoolman.service"), ("ensure_fields", "")]
+    positions = [actions.index(action) for action in ordered]
+    assert positions == sorted(positions)
+    assert configured_client(cfg).base_url == NATIVE_URL
+    with pytest.raises(ModuleError, match="Spoolman feature off"):
+        apply.plan({**cfg, "modules": {"spoolman": True, "server": True}})
+    with pytest.raises(ModuleError, match="requires spoolman_url"):
+        apply.plan({**cfg, "spoolman_url": "http://other"})
 
 
 def test_all_in_one_station_localhost_only():

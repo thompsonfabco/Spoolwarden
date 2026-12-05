@@ -19,6 +19,8 @@ Request = Callable[[str, str, Any], Any]
 Factory = Callable[[str, float], Request]
 CsvExport = Callable[[str, float, str], bytes]
 MAX_CSV_BYTES = 64 << 20
+NATIVE_URL = "http://127.0.0.1:7913"
+NATIVE_UNIT = "filament-kit-inventory.service"
 _KEY = re.compile(r"[a-z][a-z0-9_.-]{0,63}")
 
 
@@ -33,7 +35,7 @@ def build_registry(specs: tuple[InventoryBackend, ...] = ()) -> ContributionRegi
     result: ContributionRegistry[InventoryBackend] = ContributionRegistry()
     for spec in specs:
         if (type(spec) is not InventoryBackend or not isinstance(spec.key, str)
-                or not _KEY.fullmatch(spec.key) or spec.key == "spoolman"
+                or not _KEY.fullmatch(spec.key) or spec.key in ("spoolman", "native")
                 or not callable(spec.factory)
                 or (spec.csv_export is not None and not callable(spec.csv_export))):
             raise ValueError("invalid inventory backend")
@@ -64,6 +66,10 @@ def _registry(cfg: dict) -> ContributionRegistry[InventoryBackend]:
 def validate_selection(cfg: dict) -> None:
     """Validate configuration without constructing a transport or connecting."""
     name = _selected(cfg)
+    if name == "native":
+        if cfg.get("spoolman_url") != NATIVE_URL:
+            raise ValueError(f"native inventory requires spoolman_url {NATIVE_URL}")
+        return
     if name != "spoolman" and name not in _registry(cfg).keys():
         raise ValueError("inventory backend is not installed and enabled")
 
@@ -118,7 +124,9 @@ def configured_client(cfg: dict, *, timeout: float | None = None, default=Spoolm
     """
     name = _selected(cfg)
     url = cfg["spoolman_url"]
-    if name == "spoolman":
+    if name in ("spoolman", "native"):
+        if name == "native":
+            validate_selection(cfg)
         return default(url) if timeout is None else default(url, timeout=timeout)
     registry = _registry(cfg)
     if name not in registry.keys():
