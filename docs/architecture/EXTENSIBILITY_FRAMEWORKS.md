@@ -145,7 +145,13 @@ An extension provider may explicitly declare per-printer controls(pid) from the 
 
 Enable the Hub printers feature. On the printer, open Settings → Network → PrusaLink and enable local access. Reserve its LAN IPv4 address. For the Hub service, set `SPOOLWARDEN_PRUSA_HOST` to that address and `SPOOLWARDEN_PRUSA_USER` and `SPOOLWARDEN_PRUSA_PASSWORD` to the printer's local login. A root-owned mode-0600 systemd EnvironmentFile referenced by a drop-in for `filament-kit.service` keeps the login outside Hub configuration and printer registry exports. Reload systemd and restart the Hub after changing the drop-in.
 
-In the Hub Printers page, discover the **prusa** family and add the returned serial. One address is supported per Hub. Discovery checks the model identifier and onboarding checks the serial again. The live view reports print state, progress, remaining minutes and nozzle and bed temperatures. A running job offers pause and stop. A paused job offers resume and stop. Commands use the current job ID. Automated fixtures cover the local protocol. Physical CORE One L qualification is pending. [Prusa network setup](https://help.prusa3d.com/article/network-connection-core-one-l-core-one-mk4s-mk3-9s_736892) · [PrusaLink API](https://github.com/prusa3d/Prusa-Link-Web/blob/master/spec/openapi.yaml)
+For multiple CORE One L printers, put the complete list in the same protected EnvironmentFile. When present, this list takes precedence over the single-printer variables. Supply a distinct reserved address and the local login for each printer. The username defaults to `maker`.
+
+```ini
+SPOOLWARDEN_PRUSA_PRINTERS='[{"host":"192.168.1.21","user":"maker","password":"replace-first-password"},{"host":"192.168.1.22","user":"maker","password":"replace-second-password"}]'
+```
+
+On the Hub Printers page, discover the **prusa** family and add each printer by serial. Offline printers can be added when they come back online. If two addresses report the same serial, discovery omits that serial until the conflict is resolved. Discovery checks the model identifier and onboarding checks the serial again. The live view reports print state, progress, remaining minutes and nozzle and bed temperatures. A running job offers pause and stop. A paused job offers resume and stop. Commands use the current job ID. Automated fixtures cover the local protocol. Physical CORE One L qualification is pending. [Prusa network setup](https://help.prusa3d.com/article/network-connection-core-one-l-core-one-mk4s-mk3-9s_736892) · [PrusaLink API](https://github.com/prusa3d/Prusa-Link-Web/blob/master/spec/openapi.yaml)
 
 ## Contributed filament inputs
 

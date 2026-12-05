@@ -268,7 +268,7 @@ OUTSIDE = {
     "backup/policy.py": "this machine's name",
     "bridge/camera.py": "printers on the LAN",
     "bridge/connection.py": "printers on the LAN",
-    "bridge/prusalink.py": "one operator-configured private printer address, without redirects or environment proxies",
+    "bridge/prusalink.py": "operator-configured private printer addresses, without redirects or environment proxies",
     "bridge/discovery.py": "printers on the LAN",
     "bridge/ftps.py": "printers on the LAN",
     "bridge/klipper/discovery.py": "printers on the LAN",

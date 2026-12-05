@@ -1,6 +1,7 @@
-"""Local PrusaLink provider for an explicitly configured Prusa CORE One L."""
+"""Local PrusaLink provider for explicitly configured Prusa CORE One L printers."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import ipaddress
 import json
 import os
@@ -21,17 +22,95 @@ _STATES = {"PRINTING": "RUNNING", "PAUSED": "PAUSE", "FINISHED": "FINISH",
 _CONTROLS = {"PRINTING": ("pause", "stop"), "PAUSED": ("resume", "stop")}
 
 
-def configured(_inventory, _cfg):
-    host = os.environ.get("SPOOLWARDEN_PRUSA_HOST")
-    if not host:
-        return None
-    address = ipaddress.IPv4Address(host)
-    if not any(address in net for net in _LAN):
+def _connection(entry):
+    if not isinstance(entry, dict) or set(entry) - {"host", "user", "password"}:
+        raise ValueError("invalid PrusaLink printer entry")
+    host = entry.get("host")
+    try:
+        address = ipaddress.IPv4Address(host) if isinstance(host, str) else None
+    except ValueError:
+        address = None
+    if address is None or not any(address in net for net in _LAN):
         raise ValueError("PrusaLink requires a private LAN IPv4 address")
-    password = os.environ.get("SPOOLWARDEN_PRUSA_PASSWORD")
-    if not password:
-        raise ValueError("PrusaLink needs its configured password")
-    return PrusaLink(str(address), os.environ.get("SPOOLWARDEN_PRUSA_USER", "maker"), password)
+    user, password = entry.get("user", "maker"), entry.get("password")
+    if not all(isinstance(value, str) and value for value in (user, password)):
+        raise ValueError("PrusaLink needs its configured login")
+    return PrusaLink(str(address), user, password)
+
+
+def configured(_inventory, _cfg):
+    entries = os.environ.get("SPOOLWARDEN_PRUSA_PRINTERS")
+    if entries is not None:
+        rows = json.loads(entries)
+        if not isinstance(rows, list) or len(rows) > 100:
+            raise ValueError("expected a list of up to 100 PrusaLink printers")
+        return PrusaFleet([_connection(row) for row in rows]) if rows else None
+    host = os.environ.get("SPOOLWARDEN_PRUSA_HOST")
+    if host:
+        return _connection({"host": host, "user": os.environ.get("SPOOLWARDEN_PRUSA_USER", "maker"),
+                            "password": os.environ.get("SPOOLWARDEN_PRUSA_PASSWORD")})
+    return None
+
+
+class PrusaFleet:
+    def __init__(self, printers):
+        self.by_host = {printer.host: printer for printer in printers}
+        if len(self.by_host) != len(printers):
+            raise ValueError("duplicate PrusaLink printer address")
+
+    def start(self):
+        pass
+
+    def sync(self):
+        for printer in self.by_host.values():
+            printer.sync()
+
+    stop = sync
+
+    def _candidates(self):
+        printers = list(self.by_host.values())
+        with ThreadPoolExecutor(max_workers=min(8, len(printers))) as pool:
+            found = pool.map(lambda printer: printer.discover(), printers)
+            matches = {}
+            for printer, rows in zip(printers, found):
+                for row in rows:
+                    matches.setdefault(row.id, []).append((row, printer))
+        return matches
+
+    def discover(self):
+        return [matches[0][0] for matches in self._candidates().values() if len(matches) == 1]
+
+    def onboard(self, candidate):
+        matches = self._candidates().get(candidate, [])
+        if len(matches) != 1:
+            raise ValueError("PrusaLink identity missing or ambiguous")
+        return matches[0][1].onboard(candidate)
+
+    def _printer(self, pid):
+        record = registry.load().get(pid)
+        if record and record.family == "prusa":
+            return self.by_host.get(record.host)
+
+    def state(self, pid):
+        printer = self._printer(pid)
+        return printer.state(pid) if printer else "not_configured"
+
+    def wait_settled(self, pid, timeout):
+        return self.state(pid)
+
+    def status(self, pid):
+        printer = self._printer(pid)
+        return printer.status(pid) if printer else None
+
+    summary = status
+
+    def controls(self, pid):
+        printer = self._printer(pid)
+        return printer.controls(pid) if printer else ()
+
+    def command(self, pid, action):
+        printer = self._printer(pid)
+        return printer.command(pid, action) if printer else {"ok": False}
 
 
 class PrusaLink:

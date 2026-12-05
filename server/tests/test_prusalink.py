@@ -1,3 +1,5 @@
+import json
+
 import httpx
 import pytest
 
@@ -58,3 +60,52 @@ def test_configured_destination_is_a_fixed_private_address(monkeypatch, host):
     monkeypatch.setenv("SPOOLWARDEN_PRUSA_HOST", host)
     with pytest.raises(ValueError):
         prusalink.configured(None, {})
+
+
+def test_fleet_routes_by_persisted_host(monkeypatch):
+    monkeypatch.setattr(demo, "is_on", lambda: False)
+    hosts = ["192.168.1.21", "192.168.1.22", "192.168.1.23"]
+    entries = [{"host": host, "user": f"user{i}", "password": f"local{i}"}
+               for i, host in enumerate(hosts)]
+    monkeypatch.setenv("SPOOLWARDEN_PRUSA_PRINTERS", json.dumps(entries))
+    serials = ["CORE001", "CORE002"]
+    writes = []
+
+    def device(request):
+        i = hosts.index(request.url.host)
+        if i == 2:
+            raise httpx.ConnectError("offline")
+        auth = request.headers.get("Authorization", "")
+        if not auth:
+            return httpx.Response(401, headers={"WWW-Authenticate": 'Digest realm="Printer", nonce="123", qop="auth"'})
+        assert f'username="user{i}"' in auth
+        if request.method == "GET":
+            data = {"/api/version": {"printer": "8.1.0"}, "/api/v1/info": {"serial": serials[i]},
+                    "/api/v1/status": {"printer": {"state": ["PRINTING", "PAUSED"][i]}, "job": {"id": 10 + i}}}
+            return httpx.Response(200, json=data[request.url.path])
+        writes.append((i, request.method, request.url.path))
+        return httpx.Response(204)
+
+    def fresh_provider():
+        fleet = prusalink.configured(None, {})
+        for printer in fleet.by_host.values():
+            printer._transport = httpx.MockTransport(device)
+        return fleet
+
+    printers = family.Printers(providers={"prusa": fresh_provider()})
+    assert [row["id"] for row in onboarding.discover(printers, "prusa")] == serials
+    for pid in serials:
+        onboarding.onboard(printers, "prusa", pid)
+    fleet = fresh_provider()
+    printers = family.Printers(providers={"prusa": fleet})
+    for pid, state, action in zip(serials, ("RUNNING", "PAUSE"), ("pause", "resume")):
+        assert printers.status(pid)["gcode_state"] == state
+        assert printers.command(pid, action)["ok"]
+    assert writes == [(0, "PUT", "/api/v1/job/10/pause"), (1, "PUT", "/api/v1/job/11/resume")]
+    serials[1] = serials[0]
+    assert fleet.discover() == []
+    with pytest.raises(ValueError, match="ambiguous"):
+        fleet.onboard(serials[0])
+    with pytest.raises(family.NotSupported):
+        printers.command("CORE002", "stop")
+    assert len(writes) == 2
