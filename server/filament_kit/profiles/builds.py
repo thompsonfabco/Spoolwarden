@@ -104,6 +104,7 @@ from ..pairing import _write_atomic, make_state_dir, open_lock
 from . import generate, inapp as inapp_mod, lines as lines_mod, statexml, updates as updates_mod
 from .bbl import Store
 from .errors import ProfileError
+from . import exports as slicer_exports
 from .orca import OrcaStore
 
 MAX_LIVE = 32 << 20
@@ -933,6 +934,7 @@ def _build_once(sm, now: float) -> dict:
             if orca is not None and ostore is not None and orca.printers:
                 sproblems += [f"Orca Slicer system presets: {p}" for p in ostore.problems]
             problems = sproblems + [p for p in manifest.get("problems", []) if p not in sproblems]
+            problems += slicer_exports.generate_all(tmp, filaments, models, slicer_exports.configured_registry())
             manifest.update(
                 stamp=stamp, created=now, live_hash=meta.get("live_hash"),
                 system_hash=meta.get("system_hash"), user_id=meta.get("user_id"),
@@ -1034,6 +1036,25 @@ def bambu_rows(manifest: dict | None) -> list[dict]:
     rows = (manifest or {}).get("presets")
     return [p for p in rows if isinstance(p, dict) and p.get("target", generate.BAMBU_STUDIO)
             == generate.BAMBU_STUDIO] if isinstance(rows, list) else []
+
+
+def export_state() -> dict:
+    cur = current()
+    stamp = cur.get("stamp") if cur else None
+    folder = _builds() / stamp if isinstance(stamp, str) and STAMP_RE.fullmatch(stamp) else None
+    return {"stamp": stamp, "exports": slicer_exports.available(folder, slicer_exports.configured_registry())}
+
+
+def export_zip(stamp: str, target: str, version: int, device_id: str) -> bytes:
+    check_owner(device_id)
+    if version != slicer_exports.VERSION:
+        raise ProfileError(400, "bad_request", "unsupported slicer export version")
+    if not isinstance(stamp, str) or not STAMP_RE.fullmatch(stamp):
+        raise _not_found("unknown build")
+    folder = _builds() / stamp
+    if not statexml.exists(folder / "BUILD.json"):
+        raise _not_found("unknown build")
+    return slicer_exports.archive(folder, target, slicer_exports.configured_registry())
 
 
 def build_zip(stamp: str, fmt: str = "json") -> bytes:

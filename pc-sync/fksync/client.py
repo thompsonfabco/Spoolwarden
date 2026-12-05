@@ -367,6 +367,20 @@ class Client:
         return self._request("GET", f"/api/sync/build?{urllib.parse.urlencode({'stamp': stamp, 'format': 'xml'})}",
                              raw=True)
 
+    def export_state(self) -> dict:
+        """Explicitly negotiate download-only export capabilities with the Hub."""
+        return self._request("GET", "/api/sync/state?exports=1")
+
+    def export(self, stamp: str, target: str, *, format: str, schema_version: int,
+               manifest_sha256: str) -> dict[str, bytes]:
+        """Download and validate an export; never install or extract it automatically."""
+        from .slicer_exports import read_archive
+
+        query = urllib.parse.urlencode({"stamp": stamp, "export": target, "export_version": 1})
+        data = self._request("GET", f"/api/sync/build?{query}", raw=True)
+        return read_archive(data, target=target, format=format, schema_version=schema_version,
+                            manifest_sha256=manifest_sha256)
+
     def installed(self, stamp: str, trees: list[str] | None = None, written: dict | None = None) -> dict:
         """Report an install; `trees` = what went in: ["base"] or ["base", "orca"]; `written` = the
         presets written per tree ({"base"|"orca": [names]}: new ones and accepted updates; the rest were kept)."""

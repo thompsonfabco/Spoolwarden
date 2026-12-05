@@ -150,6 +150,7 @@ class HubPlugin:
     on_activate: Callable[[_PluginRegistryView], None] | None = None
     config_validators: tuple[Callable[[dict], None], ...] = ()  # trusted configuration checks
     order_parsers: tuple[tuple[str, Callable[[str], list[dict]]], ...] = ()  # trusted order formats
+    slicer_exports: tuple[Any, ...] = ()  # trusted profile export generators
     printer_factories: tuple[tuple[str, Callable[[Any, dict], Any]], ...] = ()  # trusted provider factories
     klipper_adapters: tuple[Any, ...] = ()  # trusted stateless filament-system adapters
     device_capabilities: tuple[Any, ...] = ()  # advisory device capability declarations
@@ -178,6 +179,7 @@ def _clone_with_trust(plugin: HubPlugin, *, trusted: bool) -> HubPlugin:
         on_activate=plugin.on_activate,
         config_validators=plugin.config_validators if trusted else (),
         order_parsers=plugin.order_parsers if trusted else (),
+        slicer_exports=plugin.slicer_exports if trusted else (),
         printer_factories=plugin.printer_factories if trusted else (),
         klipper_adapters=plugin.klipper_adapters if trusted else (),
         device_capabilities=plugin.device_capabilities if trusted else (),

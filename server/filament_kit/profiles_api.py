@@ -284,6 +284,11 @@ def routes(authed, sm) -> list[Route]:
 
     @authed
     async def sync_state(request: Request):
+        if request.query_params.get("exports") == "1":
+            def read_exports():
+                builds.check_owner(request.state.device)
+                return builds.export_state()
+            return JSONResponse(await run_in_threadpool(read_exports))
         return JSONResponse(await run_in_threadpool(_state_view, request.state.device))
 
     @authed
@@ -327,6 +332,13 @@ def routes(authed, sm) -> list[Route]:
     @authed
     async def sync_build(request: Request):
         stamp = request.query_params.get("stamp", "")
+        export = request.query_params.get("export")
+        if export is not None:
+            if request.query_params.get("export_version") != "1":
+                raise _bad("export_version must be 1")
+            data = await run_in_threadpool(builds.export_zip, stamp, export, 1, request.state.device)
+            return Response(data, media_type="application/zip",
+                            headers={"Content-Disposition": f'attachment; filename="export-{_safe(export)}-{_safe(stamp)}.zip"'})
         fmt = "xml" if request.query_params.get("format") == "xml" else "json"      # a Slicer Sync that reads XML asks
         data = await run_in_threadpool(builds.build_zip, stamp, fmt)
         return Response(data, media_type="application/zip",

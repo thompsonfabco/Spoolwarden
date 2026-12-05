@@ -45,7 +45,7 @@ Telemetry is a bounded process-local buffer, not durable storage. Ingestion must
 ## Integration work still required
 
 - Printer discovery, onboarding, camera streaming and provider-specific status/watch integration.
-- Server/client preset format negotiation, generation, packaging and installation tracking for new slicers.
+- Automatic installation, edit reconciliation and installation tracking for additional slicers. Download-only exports have a separate versioned protocol.
 - Inventory backend selection, complete consumer migration, backend conformance and transactional tests.
 - Persistent telemetry with retention, permissions, backup and migration policy.
 - Hardware discovery and operational capability routing.
@@ -54,3 +54,11 @@ Telemetry is a bounded process-local buffer, not durable storage. Ingestion must
 - Cross-process lifecycle, failure isolation, rollback and full CI verification.
 
 Do not treat registry creation or unit tests alone as completion. A release requires end-to-end regression coverage and security review of every new ingress and privileged operation.
+
+## Download-only slicer export protocol (v1)
+
+A trusted module registers an ExportTarget with a stable key, native format, schema version and generator. The normal preset build invokes it with a private copy of filament records and immutable printer model names. Output is validated and kept under the unpublished build's exports directory. Legacy build archives and automatic sync state remain unchanged. Failures are isolated per target.
+
+The sync owner requests GET /api/sync/state?exports=1 to obtain the stamp, available targets, native format, schema version and manifest digest. GET /api/sync/build?stamp=...&export=...&export_version=1 downloads a separate flat archive. PC Sync's export method checks the negotiated version, digest, file names, limits and per-file integrity. It returns bytes for an explicit native importer, not automatic installation. Neither endpoint changes install snapshots.
+
+The export generator must produce valid native presets, including native material and printer compatibility. Generic JSON/INI structure and file safety do not prove native compatibility. Automatic integration requires a real slicer adapter, native installation policy, edit and deletion reconciliation, and end-to-end fixtures.
