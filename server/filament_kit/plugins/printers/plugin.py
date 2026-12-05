@@ -13,6 +13,11 @@ def _hub_routes(page):
     return printers_tab.routes(page) + printer_live_tab.routes(page, sm=page.spoolman)
 
 
+def _prusa(inventory, cfg):
+    from ...bridge.prusalink import configured
+    return configured(inventory, cfg)
+
+
 PLUGIN = HubPlugin(
     meta=ModuleMeta(
         name="printers",
@@ -23,6 +28,7 @@ PLUGIN = HubPlugin(
         opt_in=False,
     ),
     hub_routes=(_hub_routes,),
+    printer_factories=(("prusa", _prusa),),
     hub_tabs=(
         HubTabSpec(
             tab_id="printers",

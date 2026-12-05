@@ -207,7 +207,12 @@ def extra_printer_providers(sm, cfg):
             factories.register(name, factory)
     factories.seal()
     # Factories must not connect until lifespan.start; network policy still applies.
-    return {name: factories.get(name)(sm, deepcopy(cfg)) for name in factories.keys()}
+    providers = {}
+    for name in factories.keys():
+        provider = factories.get(name)(sm, deepcopy(cfg))
+        if provider is not None:
+            providers[name] = provider
+    return providers
 
 
 def main() -> None:
