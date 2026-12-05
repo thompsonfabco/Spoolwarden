@@ -180,6 +180,15 @@ class RuleJournal:
         finally:
             self._dispatch_lock.release()
 
+    def _still_matches(self, entry, intent):
+        actions, configured = self._rules()
+        rule = next((r for r in configured if r.enabled and r.key == intent.rule), None)
+        if rule is None or entry.get("definition") != _fingerprint(rule):
+            return False
+        event = self._store().get(intent.event_id)
+        return (isinstance(event, dict) and entry.get("event_digest") == _event_fingerprint(event)
+                and intent in rules.matching((rule,), actions, event))
+
     def _execute_one(self, *, authorize, execute, audit):
         """Explicit caller-provided current authorization, dispatch and audit.
 
@@ -190,29 +199,15 @@ class RuleJournal:
         """
         if demo.is_on():
             return False
-        actions, configured = self._rules()
-        active = {r.key: r for r in configured if r.enabled}
         with self._lock:
             path, store = self._path(), self._store()
             state = self._load(path, store.last_id())
             entry = next((row for row in state["pending"] if row["status"] == "pending"), None)
             if entry is None:
                 return False
-            rule = active.get(entry["rule"])
             intent = rules.Intent(entry["rule"], entry["action"],
                                   tuple(tuple(pair) for pair in entry["arguments"]), entry["event_id"])
-            # Re-read through the operational event store (no audit grant).
-            # A retained event must still match, even if the journal was restored
-            # independently. Missing or pruned events are never executable.
-            event = store.get(intent.event_id)
-            permitted = (rule is not None and rule.action == intent.action
-                         and rule.arguments == intent.arguments and intent.action in actions.keys()
-                         and entry.get("definition") == _fingerprint(rule)
-                         and isinstance(event, dict)
-                         and entry.get("event_digest") == _event_fingerprint(event)
-                         and intent in rules.matching((rule,), actions, event)
-                         and not demo.is_on()
-                         and authorize(intent) is True)
+            permitted = not demo.is_on() and self._still_matches(entry, intent) and authorize(intent) is True
             entry["status"] = "claimed" if permitted else "denied"
             operational_state.write(path, state)
         if not permitted:
@@ -220,7 +215,8 @@ class RuleJournal:
             return False
         # Audit before dispatch; a failure leaves a durable ambiguous claim.
         audit(intent, "claimed")
-        if demo.is_on():
+        # The audit write may block while the operator disables the rule or restores the event store.
+        if demo.is_on() or not self._still_matches(entry, intent):
             audit(intent, "uncertain")
             return False
         try:

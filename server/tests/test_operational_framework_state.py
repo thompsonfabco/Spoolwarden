@@ -151,13 +151,15 @@ os._exit(38)
     assert [s.value for s in reopened.read("sequence")] == list(range(expected_end - 100, expected_end + 300))
 
 
-def test_rule_journal_claim_and_no_replay(tmp_path, monkeypatch, state_io):
+@pytest.mark.parametrize("change", [None, "disable", "replace_event"])
+def test_rule_journal_claim_and_no_replay(tmp_path, monkeypatch, state_io, change):
     actions = rules.build_registry((rules.ActionSpec("print.notify", ("channel",)),))
     monkeypatch.setattr(rules, "configured_registry", lambda cfg: actions)
     cfg = {"operational_rules": [{"key": "failure", "trigger": "print.failed", "action": "print.notify",
                                  "arguments": {"channel": "ops"}, "enabled": True}]}
     class Store:
         head = 1
+        kind = "print.failed"
         def last_id(self):
             return self.head
         def oldest(self):
@@ -165,7 +167,7 @@ def test_rule_journal_claim_and_no_replay(tmp_path, monkeypatch, state_io):
         def read(self, cursor, limit):
             return {"next": self.head, "events": [{"id": 2, "kind": "print.failed"}] if cursor < 2 <= self.head else []}
         def get(self, eid):
-            return {"id": 2, "kind": "print.failed"} if eid == 2 and self.head >= 2 else None
+            return {"id": 2, "kind": self.kind} if eid == 2 and self.head >= 2 else None
     store = Store()
     journal = RuleJournal(path=tmp_path / "rules.json", store=store, config_loader=lambda: cfg)
     assert journal.poll() == 0
@@ -173,9 +175,18 @@ def test_rule_journal_claim_and_no_replay(tmp_path, monkeypatch, state_io):
     assert journal.poll() == 1
     assert journal.poll() == 0
     seen = []
-    assert journal.execute_one(authorize=lambda intent: True, execute=lambda intent: seen.append(intent.event_id),
-                               audit=lambda intent, status: seen.append(status))
-    assert seen == ["claimed", 2, "completed"]
+    def audit(intent, status):
+        seen.append(status)
+        if status == "claimed":
+            if change == "disable":
+                cfg["operational_rules"][0]["enabled"] = False
+            elif change == "replace_event":
+                store.kind = "print.finished"
+
+    executed = journal.execute_one(authorize=lambda intent: True, execute=lambda intent: seen.append(intent.event_id),
+                                   audit=audit)
+    assert executed is (change is None)
+    assert seen == (["claimed", 2, "completed"] if executed else ["claimed", "uncertain"])
     assert not journal.execute_one(authorize=lambda intent: True, execute=lambda intent: pytest.fail("replay"),
                                    audit=lambda *args: None)
 
