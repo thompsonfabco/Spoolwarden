@@ -13,6 +13,7 @@ Klipper usage entries have ids starting with `KLIPPER_ENTRY` ("k-"): Moonraker r
 """
 from __future__ import annotations
 
+import logging
 from typing import Mapping, Protocol
 
 from filament_kit.core.registry import ContributionRegistry
@@ -21,6 +22,7 @@ from . import registry
 from .. import demo
 
 KLIPPER_ENTRY = "k-"
+log = logging.getLogger(__name__)
 
 
 class ModuleOff(Exception):
@@ -82,6 +84,16 @@ class Printers:
             raise ModuleOff(name)
         return self.provider_for(name)
 
+    def extension_catalogue(self) -> list[dict]:
+        """Advertise supported operations, not credentials or authorization."""
+        if demo.is_on():
+            return []
+        operations = ("discover", "onboard", "state", "summary", "status", "command",
+                      "load", "unload", "clear", "usage", "camera_source")
+        return [{"family": name, "operations": [op for op in operations
+                 if callable(getattr(self.provider_for(name), op, None))]}
+                for name in self.extension_names()]
+
     def _of(self, pid: str):
         fam = self.family_of(pid)
         return fam, None if fam not in ("bambu", "klipper") and demo.is_on() else self.provider_for(fam)
@@ -116,7 +128,15 @@ class Printers:
             if key not in ("bambu", "klipper") and demo.is_on() and name != "stop":
                 continue
             if f is not None and hasattr(f, name):
-                getattr(f, name)()
+                if key in ("bambu", "klipper") or name == "start":
+                    getattr(f, name)()
+                else:
+                    try:
+                        getattr(f, name)()
+                    except Exception:
+                        # A contributed provider's sync/stop failure must not
+                        # prevent other families from refreshing or stopping.
+                        log.warning("printer provider %s: %s failed", key, name)
 
     def sync(self) -> None:
         self._each("sync")

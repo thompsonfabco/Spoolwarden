@@ -31,3 +31,19 @@ def test_extension_cannot_redefine_kind(monkeypatch, name):
 def test_untrusted_schema_ignored(monkeypatch):
     install(monkeypatch, events.Kind("extension.extra.sample", ("info",)), trusted=False)
     assert events.get("extension.extra.sample") is None
+
+
+def test_extension_prefix_keeps_historical_kinds_visible():
+    from filament_kit.events.sink import _expand_sql_kinds
+    assert _expand_sql_kinds(("extension.extra.",)) == ()
+    assert _expand_sql_kinds(("extension.", "print.finished")) == ()
+    assert "print.finished" in _expand_sql_kinds(("print.",))
+
+
+def test_extension_schema_fits_enterprise_catalogue(monkeypatch):
+    install(monkeypatch, events.Kind("extension.extra." + "x" * 60, ("info",)))
+    with pytest.raises(ValueError):
+        events.contributed_kinds()
+    install(monkeypatch, events.Kind("extension.extra.sample", ("info",), ("x" * 42,)))
+    with pytest.raises(ValueError):
+        events.contributed_kinds()

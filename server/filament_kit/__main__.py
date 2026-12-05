@@ -227,12 +227,13 @@ def main() -> None:
     if "printers" in on:
         manager = demo_printers.Switch(Manager(spoolman=sm), demo_printers.Family("bambu", sm))
         tracker = usage.Tracker(manager, sm)   # listens before the manager connects: sees every first report
-        hub = camera.Hub(printer_state=lambda serial: manager.state(serial),  # ip / Access Code / model / pin from the registry
+        printers = family.Printers(bambu=manager, klipper=klipper, providers=providers)
+        hub = camera.Hub(printer_state=printers.state,  # route camera trust checks to the owning provider
                          klipper_url=(lambda pid: klipper.camera_url(pid)) if klipper else None,
                          extension_provider=providers.get)
         mapper = mapping.Mapper(manager)               # one per process: the app's routes and the lifespan share it
         manager.add_listener(mapping.LayoutWatch(manager, mapper))   # stale map on a layout change, idle re-map
-        app = create_app(sm, printers=family.Printers(bambu=manager, klipper=klipper, providers=providers), camera_hub=hub, mapper=mapper,
+        app = create_app(sm, printers=printers, camera_hub=hub, mapper=mapper,
                          enabled_modules=on)
         watcher, loop = event_parts(sm, manager, klipper, mapper, ctx=app.state.ctx)
         app.router.lifespan_context = printer_lifespan(manager, camera_hub=hub, tracker=tracker, mapper=mapper,

@@ -391,7 +391,6 @@ OLD_NAME_LINES = [
     ("docs/user-guide.md", "Spoolwarden was called filament-kit", "the one sentence about the old name"),
     ("release-notes/next.md", "`filament-kit` still works for a time", "the note about the old command"),
     ("docs/install-server.md", "OK   service filament-kit active", "a line the status check prints: the unit's name"),
-    ("docs/known-gaps.md", "verified filament-kit 0.2.0", "what an early version printed in a recorded run"),
     ("docs/user-guide.md", "group `filament-kit`", "the system group's name on the Hub"),
 ]
 

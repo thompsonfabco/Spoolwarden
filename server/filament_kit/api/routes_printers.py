@@ -80,11 +80,12 @@ def _printer_view(p: registry.Printer, printers, *, st=_UNSET) -> dict:
         except Exception:  # noqa: BLE001
             log.exception("printer %s: cannot read its status", p.serial)
             st = None
+    fam = getattr(p, "family", "bambu")
+    builtin = fam in ("bambu", "klipper")
     auto_possible = (
         bool(st["auto_possible"]) if isinstance(st, dict) and "auto_possible" in st else auto_slot.is_auto_possible(st)
-    )
-    auto = st["auto"] if isinstance(st, dict) and "auto" in st else auto_slot.default_store().active_view(p.serial)
-    fam = getattr(p, "family", "bambu")
+    ) if builtin else False
+    auto = (st["auto"] if isinstance(st, dict) and "auto" in st else auto_slot.default_store().active_view(p.serial)) if builtin else None
     view = {
         "id": p.serial,
         "name": registry.display_name(p),
@@ -93,8 +94,8 @@ def _printer_view(p: registry.Printer, printers, *, st=_UNSET) -> dict:
         "ip": p.ip,
         "configured": p.configured,
         "state": state,
-        "camera": {"kind": camera_kind(p.model)},
-        "model_name": model_name(p.model),
+        "camera": {"kind": camera_kind(p.model) if fam == "bambu" else None},
+        "model_name": model_name(p.model) if fam == "bambu" else p.model,
         "summary": summary,
         "family": fam,
         "pinned": bool(p.cert_fp),
@@ -227,7 +228,12 @@ def _patch_checked(p: registry.Printer, body: dict) -> dict:
 
 async def printer_list(request: Request):
     printers = get_ctx(request).printers
-    return JSONResponse({"printers": await run_in_threadpool(lambda: [_printer_view(p, printers) for p in registry.load().values()])})
+    def build():
+        result = {"printers": [_printer_view(p, printers) for p in registry.load().values()]}
+        if request.query_params.get("families") == "1" and isinstance(printers, family.Printers):
+            result["extension_families"] = printers.extension_catalogue()
+        return result
+    return JSONResponse(await run_in_threadpool(build))
 
 
 async def _klipper_add(printers, body: dict):
@@ -283,8 +289,9 @@ async def _bambu_add_by_address(printers, body: dict):
 async def printer_add(request: Request):
     printers = get_ctx(request).printers
     body = await _json(request)
-    demo.stop()
     fam = body.get("family", "bambu")
+    if fam in ("bambu", "klipper"):
+        demo.stop()
     if fam == "klipper":
         if _family_off(printers, fam):
             return _module_off(fam)

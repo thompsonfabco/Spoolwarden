@@ -34,3 +34,12 @@ def test_extension_operation_blocked_in_demo(monkeypatch):
     monkeypatch.setattr(registry, "load", lambda: {"p": SimpleNamespace(family="extra")})
     with pytest.raises(family.ModuleOff):
         routes_bridge._extension_method(printers, "p", "usage")
+
+
+def test_extension_catalogue_is_advisory_and_demo_safe(monkeypatch):
+    from filament_kit import demo
+    monkeypatch.setattr(demo, "is_on", lambda: False)
+    printers = family.Printers(providers={"extra": SimpleNamespace(discover=lambda: [], onboard=lambda x: None)})
+    assert printers.extension_catalogue() == [{"family": "extra", "operations": ["discover", "onboard"]}]
+    monkeypatch.setattr(demo, "is_on", lambda: True)
+    assert printers.extension_catalogue() == []

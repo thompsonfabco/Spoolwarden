@@ -233,15 +233,16 @@ def contributed_kinds() -> dict[str, Kind]:
                 raise TypeError("expected named Kind")
             prefix = f"extension.{owner}."
             if (not spec.name.startswith(prefix)
-                    or not re.fullmatch(r"[a-z0-9_-]+(?:\.[a-z0-9_-]+)+", spec.name)
+                    or not re.fullmatch(r"[a-z][a-z0-9_.]{0,63}", spec.name)
+                    or not re.fullmatch(r"[a-z0-9_]+(?:\.[a-z0-9_]+)+", spec.name)
                     or spec.name in KINDS or spec.name in out
                     or is_security(spec.name)):
                 raise ValueError("invalid or duplicate contributed event name")
             if (not spec.severities or any(sev not in SEVERITIES for sev in spec.severities)
                     or spec.condition is not None or spec.base is not None or spec.key_from_data
-                    or len(spec.name) > 128 or len(spec.values) > 32
+                    or len(spec.name) > 64 or len(spec.values) > 32
                     or len(set(spec.values)) != len(spec.values)
-                    or any(not re.fullmatch(r"[a-z][a-z0-9_]*", key) for key in spec.values)
+                    or any(not re.fullmatch(r"[a-z][a-z0-9_]{0,40}", key) for key in spec.values)
                     or any(key not in spec.values or not allowed for key, allowed in spec.choices)):
                 raise ValueError("invalid contributed event schema")
             out[spec.name] = spec

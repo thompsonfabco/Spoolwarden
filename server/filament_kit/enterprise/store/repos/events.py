@@ -280,6 +280,17 @@ def append_via_api(
     """Append one event via `api.event_append`, truncating subject/actor text at 1,000 chars and stripping
     XML-illegal control characters. Returns the assigned event id, or None on duplicate `spool_id`."""
     at_utc = _require_utc(at, "at")
+    if kind.startswith("extension."):
+        # The database owner must seed each reviewed operational kind via a
+        # migration. Never let a service writer add or reclassify audit kinds.
+        from .... import event_kinds
+
+        spec = event_kinds.get(kind)
+        if (spec is None or not spec.emitted or event_kinds.is_security(kind)
+                or condition is not None or severity not in spec.severities
+                or set(data or {}) - set(spec.values)
+                or kind_security(tx, (kind,)).get(kind) is not False):
+            raise ValueError("extension event kind is not provisioned as operational")
     if len(subject) != 3:
         raise ValueError("subject must be a (type, id, name) 3-tuple")
     if len(actor) != 3:

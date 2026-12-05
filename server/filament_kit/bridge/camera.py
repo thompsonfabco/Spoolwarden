@@ -778,6 +778,8 @@ class Hub:
 
     def _start(self, serial: str, p: registry.Printer, kind: str):
         """Start a new source for `p` and record it as running. Caller holds the printer's lock."""
+        if demo.is_on():
+            raise NoCamera(demo.NO_CAMERA)
         url = self._klipper_target_url(serial, p)
         if p.family == "klipper":
             src = HttpMjpegSource(p, self, url or "")

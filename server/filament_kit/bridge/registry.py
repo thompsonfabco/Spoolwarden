@@ -344,8 +344,8 @@ def load() -> dict[str, Printer]:
 
 def add_extension(p: Printer, *, actor=None) -> Printer:
     """Atomically add an extension identity; never replace another family's entry."""
-    if (type(p) is not Printer or not SERIAL.fullmatch(p.serial)
-            or not re.fullmatch(r"[a-z][a-z0-9_-]{0,47}", p.family)
+    if (type(p) is not Printer or not isinstance(p.serial, str) or not SERIAL.fullmatch(p.serial)
+            or not isinstance(p.family, str) or not re.fullmatch(r"[a-z][a-z0-9_-]{0,47}", p.family)
             or p.family in FAMILIES or not p.configured
             or p.ip or p.access_code or p.cert_fp or p.api_key
             or not isinstance(p.name, str) or not p.name.strip() or len(p.name) > 64
