@@ -13,6 +13,7 @@ from .. import config, library, locks, tags
 from ..core.constants import Timeouts
 from ..profiles import builds, lines as lines_mod
 from ..spoolman import Spoolman, SpoolmanError
+from .provider import InventoryProvider, inventory_provider
 
 log = logging.getLogger(__name__)
 
@@ -134,9 +135,9 @@ def _spool_lock(spool_id) -> threading.Lock:
         return _SPOOL_LOCKS.setdefault(key, threading.Lock())
 
 
-def _used_locations(sm: Spoolman) -> Counter:
+def _used_locations(sm: Spoolman | InventoryProvider) -> Counter:
     """Spools per location text: every spool whose location is set, as today's "taken" set but counted."""
-    return Counter(s["location"] for s in sm.get("spool") if s.get("location"))
+    return Counter(s["location"] for s in inventory_provider(sm).list_spools() if s.get("location"))
 
 
 def _parent(it: dict) -> str | None:
@@ -144,7 +145,7 @@ def _parent(it: dict) -> str | None:
     return p.strip() if isinstance(p, str) and p.strip() else None
 
 
-def _join_line(sm: Spoolman, f: dict, it: dict, result: AddResult, dry: bool) -> None:
+def _join_line(sm: Spoolman | InventoryProvider, f: dict, it: dict, result: AddResult, dry: bool) -> None:
     """The item's `line` names another line than the existing filament's own (`extra.line`, else the product
     derived from its name): it was edited in the app (the label read always sends the filament's own line), so
     set the filament's `extra.line` (other extra fields kept) and the filament moves to that line at the next
@@ -166,12 +167,12 @@ def _join_line(sm: Spoolman, f: dict, it: dict, result: AddResult, dry: bool) ->
         result.lines.append(f"{fid}{vendor} {it['name']}: would set line to {want} (now {have})")
         return
     extra = {**(f.get("extra") or {}), "line": json.dumps(want)}
-    sm.patch(f"filament/{f['id']}", {"extra": extra})
+    inventory_provider(sm).update_filament(f['id'], {"extra": extra})
     f["extra"] = extra
     result.lines.append(f"{fid}{vendor} {it['name']}: line set to {want} (was {have})")
 
 
-def _new_filament(sm: Spoolman, it: dict, vendor: dict, dry: bool) -> dict:
+def _new_filament(sm: Spoolman | InventoryProvider, it: dict, vendor: dict, dry: bool) -> dict:
     extra = {k: json.dumps(it[k]) for k in ("nozzle_range", "bed_range") if it.get(k)}
     if isinstance(it.get("line"), str) and it["line"].strip():
         extra["line"] = json.dumps(it["line"].strip())
@@ -186,12 +187,12 @@ def _new_filament(sm: Spoolman, it: dict, vendor: dict, dry: bool) -> dict:
             body[dst] = it[src]
     if it.get("price_per_kg"):
         body["price"] = round(it["price_per_kg"] * it["net"] / 1000, 2)
-    return {"id": None, **body} if dry else sm.post("filament", body)
+    return {"id": None, **body} if dry else inventory_provider(sm).create_filament(body)
 
 
-def _read_back(sm: Spoolman, sid: int) -> dict:
+def _read_back(sm: Spoolman | InventoryProvider, sid: int) -> dict:
     try:
-        s = sm.get(f"spool/{sid}")
+        s = inventory_provider(sm).get_spool(sid)
     except SpoolmanError as e:
         raise RuntimeError(f"spool {sid} was not found after writing it") from e
     if not s or s.get("id") != sid:
@@ -199,11 +200,11 @@ def _read_back(sm: Spoolman, sid: int) -> dict:
     return s
 
 
-def _all_spools(sm: Spoolman) -> list[dict]:
-    return sm.get("spool?allow_archived=true")
+def _all_spools(sm: Spoolman | InventoryProvider) -> list[dict]:
+    return inventory_provider(sm).list_spools(archived=True)
 
 
-def by_tag(sm: Spoolman, uid: str) -> dict | None:
+def by_tag(sm: Spoolman | InventoryProvider, uid: str) -> dict | None:
     uid = tags.normalize_uid(uid)
     return next((s for s in _all_spools(sm) if tags.stored(s) == uid), None)
 
@@ -228,17 +229,17 @@ def _record_lines(items: list[dict]) -> None:
         log.warning("spools added, but recording their product lines failed: %s: %s", e.__class__.__name__, e)
 
 
-def pick_sealed(sm: Spoolman, filament_id: int) -> int | None:
+def pick_sealed(sm: Spoolman | InventoryProvider, filament_id: int) -> int | None:
     """The spool to open for a filament: its lowest-id spool still carrying the SEALED marker, else None."""
-    ids = [s["id"] for s in sm.get("spool")
+    ids = [s["id"] for s in inventory_provider(sm).list_spools()
            if (s.get("filament") or {}).get("id") == filament_id and SEALED_COMMENT in (s.get("comment") or "")]
     return min(ids, default=None)
 
 
-def known_locations(sm: Spoolman, configured: list[str]) -> list[str]:
+def known_locations(sm: Spoolman | InventoryProvider, configured: list[str]) -> list[str]:
     """The configured storage locations, then any other location a spool is at (the order GET locations gives)."""
     out = list(configured)
-    for loc in sorted({s["location"] for s in sm.get("spool") if s.get("location")}):
+    for loc in sorted({s["location"] for s in inventory_provider(sm).list_spools() if s.get("location")}):
         if loc not in out:
             out.append(loc)
     return out

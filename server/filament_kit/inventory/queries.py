@@ -6,6 +6,7 @@ import sys
 
 from .. import tags
 from ..spoolman import Spoolman, SpoolmanError
+from .provider import InventoryProvider, inventory_provider
 from .spoolman_client import (
     FilterError,
     PageError,
@@ -77,7 +78,7 @@ def _one_byte_apart(a: str, b: str) -> bool:
     return len(pa) == len(pb) > 1 and sum(x != y for x, y in zip(pa, pb)) == 1
 
 
-def tag_neighbours(sm: Spoolman, nfc_id: str) -> list[int]:
+def tag_neighbours(sm: Spoolman | InventoryProvider, nfc_id: str) -> list[int]:
     """Spools whose tag differs from `nfc_id` in exactly one byte: tags cut from one roll have UIDs like that
     (a:b:b:... vs a:b:c:...), so a tap may have picked up the wrong one of a batch."""
     uid = tags.normalize_uid(nfc_id)
@@ -107,7 +108,7 @@ def filter_names() -> list[str]:
     return list(FILTERS)
 
 
-def filter_counts(sm: Spoolman) -> dict[str, int]:
+def filter_counts(sm: Spoolman | InventoryProvider) -> dict[str, int]:
     """How many spools each filter keeps (empty spools never count), from the same `spool_view` the filters use: the
     "Running low" count with `checked_out` (and the others) beside it."""
     ctx = view_context()
@@ -176,7 +177,7 @@ def spool_view(s: dict, ctx: ViewContext | None = None) -> dict:
             "checked_out": bool(home or since), "home": home or None, "checked_out_since": since}
 
 
-def with_spools(entries: list[dict], sm: Spoolman) -> list[dict]:
+def with_spools(entries: list[dict], sm: Spoolman | InventoryProvider) -> list[dict]:
     """Each usage entry with `spool`: the spool it was taken from (id, brand, name, material, colour, state), or None
     when it names none or Spoolman no longer has it (a spool id can be reused: `spool_id` stays the entry's own record).
     A Spoolman that cannot be read leaves `spool` None, so the log still lists."""
@@ -185,7 +186,7 @@ def with_spools(entries: list[dict], sm: Spoolman) -> list[dict]:
     ctx = view_context()
     for sid in {e.get("spool_id") for e in entries if _is_int(e.get("spool_id"))}:
         try:
-            found[sid] = None if down else spool_view(sm.get(f"spool/{sid}"), ctx)
+            found[sid] = None if down else spool_view(inventory_provider(sm).get_spool(sid), ctx)
         except SpoolmanError as e:
             if e.status != 404:
                 log.warning("usage: cannot name spool %s: %s", sid, e)
@@ -196,10 +197,10 @@ def with_spools(entries: list[dict], sm: Spoolman) -> list[dict]:
             for e in entries]
 
 
-def find(sm: Spoolman, q: str, sealed_only: bool) -> list[dict]:
+def find(sm: Spoolman | InventoryProvider, q: str, sealed_only: bool) -> list[dict]:
     words = q.lower().split()
     out = []
-    for s in sm.get("spool"):
+    for s in inventory_provider(sm).list_spools():
         if sealed_only and SEALED_COMMENT not in (s.get("comment") or ""):
             continue
         f = s.get("filament") or {}
@@ -210,7 +211,7 @@ def find(sm: Spoolman, q: str, sealed_only: bool) -> list[dict]:
     return out
 
 
-def search(sm: Spoolman, q: str, sealed_only: bool, flt: str | None = None) -> list[dict]:
+def search(sm: Spoolman | InventoryProvider, q: str, sealed_only: bool, flt: str | None = None) -> list[dict]:
     """`find`, narrowed by `flt` (GET /api/spools `filter`): sealed, opened, loaded (recorded in a printer slot) or
     low (running low) or checked_out (loaded into a printer, not yet returned). None: every spool that is not empty. Each row is Spoolman's spool plus `view`, its
     `spool_view`."""
@@ -235,7 +236,7 @@ def search(sm: Spoolman, q: str, sealed_only: bool, flt: str | None = None) -> l
     return out
 
 
-def listing(sm: Spoolman, q: str, sealed_only: bool, flt: str | None = None) -> list[dict]:
+def listing(sm: Spoolman | InventoryProvider, q: str, sealed_only: bool, flt: str | None = None) -> list[dict]:
     """The rows of `GET api/spools` (and its web twin), each Spoolman's spool plus `view`: with a `flt` the filter's
     (`search`, empty spools left out); without one every spool, as before, now with its `view`."""
     if flt:
@@ -271,18 +272,18 @@ def page(rows: list, offset: int, limit: int | None) -> tuple[list, dict]:
     return rows[offset:end], {"total": len(rows), "offset": offset, "has_more": end < len(rows)}
 
 
-def filaments(sm: Spoolman, q: str = "") -> list[dict]:
+def filaments(sm: Spoolman | InventoryProvider, q: str = "") -> list[dict]:
     """Spoolman's filaments matching every word of `q` (vendor, name, material), with or without spools, for a
     manual add's picker. Fields carry an add item's names (net, tare, nozzle, bed), so a client copies them; `tare`
     is the filament's spool weight, else its vendor's empty spool weight. A filament without a vendor is listed with
     vendor ""."""
     words = (q or "").lower().split()
     counts: dict = {}
-    for s in sm.get("spool"):
+    for s in inventory_provider(sm).list_spools():
         fid = (s.get("filament") or {}).get("id")
         counts[fid] = counts.get(fid, 0) + 1
     out = []
-    for f in sm.get("filament"):
+    for f in inventory_provider(sm).list_filaments():
         v = f.get("vendor") or {}
         vendor = v.get("name") or ""
         if any(w not in f"{vendor} {f.get('name') or ''} {f.get('material') or ''}".lower() for w in words):
@@ -296,7 +297,7 @@ def filaments(sm: Spoolman, q: str = "") -> list[dict]:
     return sorted(out, key=lambda f: (f["vendor"].lower(), (f["name"] or "").lower()))
 
 
-def vendors(sm: Spoolman) -> list[dict]:
+def vendors(sm: Spoolman | InventoryProvider) -> list[dict]:
     """Spoolman's vendors (name and empty spool weight as `tare`), for a manual add's vendor choice."""
     return sorted(({"id": v["id"], "name": v.get("name") or "", "tare": v.get("empty_spool_weight")}
-                   for v in sm.get("vendor")), key=lambda v: v["name"].lower())
+                   for v in inventory_provider(sm).list_vendors()), key=lambda v: v["name"].lower())

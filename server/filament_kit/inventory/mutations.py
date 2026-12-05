@@ -16,6 +16,7 @@ from .. import event_sink, placement, storage, tags
 from ..profiles import builds, lines as lines_mod
 from ..profiles.errors import ProfileError
 from ..spoolman import Spoolman, SpoolmanError
+from .provider import InventoryProvider, inventory_provider
 from .queries import checked_out, describe, prev_entry, prev_extra, spool_view, state_of, view_context
 from .spoolman_client import (
     _LOCK,
@@ -140,7 +141,7 @@ def _check_parents(items: list[dict]) -> None:
             raise
 
 
-def add_spools(sm: Spoolman, items: list[dict], rules: dict, dry: bool, *, parents_checked: bool = False) -> AddResult:
+def add_spools(sm: Spoolman | InventoryProvider, items: list[dict], rules: dict, dry: bool, *, parents_checked: bool = False) -> AddResult:
     _validate(items)
     if not parents_checked:
         _check_parents(items)                   # before _LOCK: it may wait on the build's live.lock
@@ -150,8 +151,8 @@ def add_spools(sm: Spoolman, items: list[dict], rules: dict, dry: bool, *, paren
             placed = placement.place([{**it, "_i": i} for i, it in enumerate(items)], _used_locations(sm), rules)
         except placement.NoFreeContainer as e:        # a set named as the location, every container taken
             raise ItemsInvalid(str(e), [{"item": e.index, "field": "location", "message": str(e)}]) from None
-        vendors = {v["name"].lower(): v for v in sm.get("vendor")}
-        fils = {((f.get("vendor") or {}).get("name", "").lower(), f["name"].lower()): f for f in sm.get("filament")}
+        vendors = {v["name"].lower(): v for v in inventory_provider(sm).list_vendors()}
+        fils = {((f.get("vendor") or {}).get("name", "").lower(), f["name"].lower()): f for f in inventory_provider(sm).list_filaments()}
         # re-check gross against the tare that will really be used (an existing filament's, else the item's)
         tares = {k: f.get("spool_weight") for k, f in fils.items()}
         for it in placed:
@@ -180,7 +181,7 @@ def _write_items(sm, placed, vendors, fils, result, dry) -> None:
         if v is None:
             new_vendors.add(vn.lower())
             v = ({"id": None, "name": vn} if dry
-                 else sm.post("vendor", {"name": vn, "empty_spool_weight": it["tare"]}))
+                 else inventory_provider(sm).create_vendor({"name": vn, "empty_spool_weight": it["tare"]}))
             vendors[vn.lower()] = v
             result.lines.append(f"new vendor {vn}")
         key = (vn.lower(), it["name"].lower())
@@ -206,7 +207,7 @@ def _write_items(sm, placed, vendors, fils, result, dry) -> None:
             if dry:
                 ids.append(None)
                 continue
-            sid = sm.post("spool", body)["id"]
+            sid = inventory_provider(sm).create_spool(body)["id"]
             result.spool_ids.append(sid)
             if not ids:
                 result.added.append(it)
@@ -255,7 +256,7 @@ def _item_result(result: AddResult, index: int | None, it: dict, f: dict, new_fi
         "problems": []})
 
 
-def link_tag(sm: Spoolman, spool_id: int, uid: str, force: bool, dry: bool, keep_sealed: bool = False,
+def link_tag(sm: Spoolman | InventoryProvider, spool_id: int, uid: str, force: bool, dry: bool, keep_sealed: bool = False,
              _events: bool = True) -> LinkResult:
     """Link the tag to the spool. Linking opens a spool (first_used set, the sealed note dropped) unless
     `keep_sealed` (the intake station's sealed spool with its tag already on the bag). A spool that was sealed and is
@@ -263,7 +264,7 @@ def link_tag(sm: Spoolman, spool_id: int, uid: str, force: bool, dry: bool, keep
     uid = tags.normalize_uid(uid)
     with event_sink.capture() as cap:
         with event_sink.held(), _LOCK:
-            target = sm.get(f"spool/{spool_id}")
+            target = inventory_provider(sm).get_spool(spool_id)
             if tags.stored(target) == uid:
                 return LinkResult(spool_id, uid, noop=True, dry=dry)
             others = [s for s in _all_spools(sm) if tags.stored(s) == uid and s["id"] != spool_id]
@@ -283,10 +284,10 @@ def link_tag(sm: Spoolman, spool_id: int, uid: str, force: bool, dry: bool, keep
             if dry:
                 return result
             for s in others:
-                sm.patch(f"spool/{s['id']}", {"extra": {**(s.get("extra") or {}), "nfc_id": json.dumps("")}})
-            sm.patch(f"spool/{spool_id}",
+                inventory_provider(sm).update_spool(s['id'], {"extra": {**(s.get("extra") or {}), "nfc_id": json.dumps("")}})
+            inventory_provider(sm).update_spool(spool_id,
                      {**patch, "extra": {**(target.get("extra") or {}), "nfc_id": json.dumps(uid)}})
-            if tags.stored(sm.get(f"spool/{spool_id}")) != uid:
+            if tags.stored(inventory_provider(sm).get_spool(spool_id)) != uid:
                 raise RuntimeError("tag did not land")
             if _events and patch:                        # sealed before, opened now
                 with event_sink.batch_scope():
@@ -305,7 +306,7 @@ def link_tag(sm: Spoolman, spool_id: int, uid: str, force: bool, dry: bool, keep
     return result
 
 
-def add_and_link(sm: Spoolman, items: list[dict], rules: dict, dry: bool, uid: str | None,
+def add_and_link(sm: Spoolman | InventoryProvider, items: list[dict], rules: dict, dry: bool, uid: str | None,
                  keep_sealed: bool = False) -> AddResult:
     """Add the spools (and link the tag of a single opened one; with `keep_sealed`, of a single sealed one too,
     which the link leaves sealed: the intake station's spool with its tag on the bag). The Bambu parents are checked before _LOCK is
@@ -361,7 +362,7 @@ def _cap_remaining(spool: dict, patch: dict) -> None:
         patch["remaining_weight"] = min(patch["remaining_weight"], full)
 
 
-def open_spool(sm: Spoolman, spool_id: int, uid: str, rules: dict, *, gross: float | None = None,
+def open_spool(sm: Spoolman | InventoryProvider, spool_id: int, uid: str, rules: dict, *, gross: float | None = None,
                location: str | None = None, force: bool = False, dry: bool,
                humidity: float | None = None, remaining: float | None = None) -> dict:
     """Link the tag and mark the spool opened: first_used, SEALED comment dropped, moved out of sealed stock.
@@ -378,7 +379,7 @@ def open_spool(sm: Spoolman, spool_id: int, uid: str, rules: dict, *, gross: flo
         raise ValueError("humidity must be a percentage (0-100)")
     with event_sink.capture() as cap:
         with event_sink.held(), _LOCK:
-            spool = sm.get(f"spool/{spool_id}")
+            spool = inventory_provider(sm).get_spool(spool_id)
             if spool.get("archived"):
                 raise ValueError(f"spool {spool_id} is marked empty (archived): it cannot be opened")
             patch: dict = {}
@@ -392,12 +393,12 @@ def open_spool(sm: Spoolman, spool_id: int, uid: str, rules: dict, *, gross: flo
             _cap_remaining(spool, patch)
             link = _pkg_fn("link_tag", link_tag)(sm, spool_id, uid, force=force, dry=dry, _events=False)   # raises TagConflict first
             if location is None and spool.get("location") in (None, "", placement.sealed_name(rules)):
-                used = Counter(s["location"] for s in sm.get("spool") if s.get("location") and s["id"] != spool_id)
+                used = Counter(s["location"] for s in inventory_provider(sm).list_spools() if s.get("location") and s["id"] != spool_id)
                 material = (spool.get("filament") or {}).get("material") or ""
                 location = placement.place([{"material": material, "sealed": False, "count": 1}], used, rules)[0][
                     "location"]
             if location is not None:                      # a containers location's name = its lowest free container
-                used = Counter(s["location"] for s in sm.get("spool") if s.get("location") and s["id"] != spool_id)
+                used = Counter(s["location"] for s in inventory_provider(sm).list_spools() if s.get("location") and s["id"] != spool_id)
                 location = placement.resolve(placement.as_storage(rules), location, used)
             if location is not None and location != spool.get("location"):
                 patch["location"] = location
@@ -406,7 +407,7 @@ def open_spool(sm: Spoolman, spool_id: int, uid: str, rules: dict, *, gross: flo
             if dry:
                 return {**spool, **link.patch, **patch,
                         "extra": {**(spool.get("extra") or {}), "nfc_id": json.dumps(uid), **moist}}
-            fresh = sm.get(f"spool/{spool_id}")
+            fresh = inventory_provider(sm).get_spool(spool_id)
             if not fresh.get("first_used"):
                 patch["first_used"] = _now()
             comment = (fresh.get("comment") or "").replace(SEALED_COMMENT, "").strip(" |;.")
@@ -415,8 +416,8 @@ def open_spool(sm: Spoolman, spool_id: int, uid: str, rules: dict, *, gross: flo
             if moist:  # on top of the fresh extra, which now holds the linked tag
                 patch["extra"] = {**(fresh.get("extra") or {}), **moist}
             if patch:
-                sm.patch(f"spool/{spool_id}", patch)
-            final = sm.get(f"spool/{spool_id}")
+                inventory_provider(sm).update_spool(spool_id, patch)
+            final = inventory_provider(sm).get_spool(spool_id)
             with event_sink.batch_scope():
                 event_sink.emit_spool("spool.opened", final, spool_id, before_location=spool.get("location"),
                                       after_location=final.get("location"), before_grams=spool.get("remaining_weight"),
@@ -432,7 +433,7 @@ def open_spool(sm: Spoolman, spool_id: int, uid: str, rules: dict, *, gross: flo
     return final
 
 
-def update_spool(sm: Spoolman, spool_id: int, *, gross: float | None = None, remaining: float | None = None,
+def update_spool(sm: Spoolman | InventoryProvider, spool_id: int, *, gross: float | None = None, remaining: float | None = None,
                  location: str | None = None, empty: bool = False, dry: bool,
                  locations: list[str] | None = None, rules=None, home: str | None = None) -> dict:
     """Set a spool's weight (`gross` with the spool, or `remaining` filament), move it, or mark it empty. `home`
@@ -447,10 +448,10 @@ def update_spool(sm: Spoolman, spool_id: int, *, gross: float | None = None, rem
         )
 
 
-def _update_spool_locked(sm: Spoolman, spool_id: int, *, gross: float | None = None, remaining: float | None = None,
+def _update_spool_locked(sm: Spoolman | InventoryProvider, spool_id: int, *, gross: float | None = None, remaining: float | None = None,
                          location: str | None = None, empty: bool = False, dry: bool,
                          locations: list[str] | None = None, rules=None, home: str | None = None) -> dict:
-    spool = sm.get(f"spool/{spool_id}")
+    spool = inventory_provider(sm).get_spool(spool_id)
     if sum(x is not None for x in (gross, remaining)) + bool(empty) > 1:
         raise SpoolEditError("give only one of gross, remaining or empty", "empty" if empty else "remaining")
     for key, value in (("gross", gross), ("remaining", remaining)):
@@ -473,7 +474,7 @@ def _update_spool_locked(sm: Spoolman, spool_id: int, *, gross: float | None = N
         if locations is not None and location not in locations:
             raise SpoolEditError(f"{location!r} is not one of the Hub's storage locations", "location")
         if rules is not None:
-            used = Counter(x["location"] for x in sm.get("spool") if x.get("location") and x["id"] != spool_id)
+            used = Counter(x["location"] for x in inventory_provider(sm).list_spools() if x.get("location") and x["id"] != spool_id)
             try:
                 location = placement.resolve(placement.as_storage(rules), location, used)
             except placement.NoFreeContainer as e:
@@ -488,7 +489,7 @@ def _update_spool_locked(sm: Spoolman, spool_id: int, *, gross: float | None = N
         st = placement.as_storage(rules) if rules is not None else storage.current()
         if home not in (locations if locations is not None else st.choosable()):
             raise SpoolEditError(f"{home!r} is not one of the Hub's storage locations", "home")
-        used = Counter(x["location"] for x in sm.get("spool") if x.get("location") and x["id"] != spool_id)
+        used = Counter(x["location"] for x in inventory_provider(sm).list_spools() if x.get("location") and x["id"] != spool_id)
         try:
             home = placement.resolve(st, home, used)
         except placement.NoFreeContainer as e:
@@ -501,12 +502,12 @@ def _update_spool_locked(sm: Spoolman, spool_id: int, *, gross: float | None = N
         return spool
     if dry:
         return {**spool, **patch}
-    result = sm.patch(f"spool/{spool_id}", patch)
+    result = inventory_provider(sm).update_spool(spool_id, patch)
     _report_update(sm, spool, result, patch, empty)
     return result
 
 
-def _report_update(sm: Spoolman, before: dict, after: dict, patch: dict, empty: bool) -> None:
+def _report_update(sm: Spoolman | InventoryProvider, before: dict, after: dict, patch: dict, empty: bool) -> None:
     """The events of an edit: spool.emptied, or spool.weighed when the weight changed, and spool.moved when the
     location did; then the running-low check right after a weight change."""
     sid = before.get("id")
@@ -532,13 +533,13 @@ def _report_update(sm: Spoolman, before: dict, after: dict, patch: dict, empty: 
         event_sink.weight_changed(sm)
 
 
-def auto_place(sm: Spoolman, spool: dict, rules) -> tuple[str, str]:
+def auto_place(sm: Spoolman | InventoryProvider, spool: dict, rules) -> tuple[str, str]:
     """(location, why) the placement rule gives `spool` as an add without a location does: a sealed spool goes
     where sealed spools go, an opened one to the first place for its material with room (`PLACED_BY` words)."""
     if rules is None:
         raise SpoolEditError("there is no storage rule to place it by", "location")
     f = spool.get("filament") or {}
-    used = Counter(x["location"] for x in sm.get("spool") if x.get("location") and x["id"] != spool.get("id"))
+    used = Counter(x["location"] for x in inventory_provider(sm).list_spools() if x.get("location") and x["id"] != spool.get("id"))
     item = {"material": f.get("material") or "", "sealed": state_of(spool) == "sealed"}
     try:
         (got,) = placement.place([item], used, rules)
@@ -547,7 +548,7 @@ def auto_place(sm: Spoolman, spool: dict, rules) -> tuple[str, str]:
     return got["location"], got["placed_by"]
 
 
-def send_back(sm: Spoolman, spool: dict, *, rules=None, dry: bool = False) -> str:
+def send_back(sm: Spoolman | InventoryProvider, spool: dict, *, rules=None, dry: bool = False) -> str:
     """The one way a spool goes back (Unload, Clear, a replacing load and Return): its location becomes its home
     (`prev_location`); with no home recorded (a spool loaded from no place) it is placed as `auto_location` places it (`rules`, else the storage list
     in force; an opened spool is not sealed stock); `prev_location` (and `prev_since`) is emptied. Where the rules place
@@ -562,12 +563,12 @@ def send_back(sm: Spoolman, spool: dict, *, rules=None, dry: bool = False) -> st
         except SpoolEditError:
             dest = ""
     if not dry:
-        sm.patch(f"spool/{spool['id']}", {"location": dest,
+        inventory_provider(sm).update_spool(spool['id'], {"location": dest,
                                           "extra": {**(spool.get("extra") or {}), **prev_extra("")}})
     return dest
 
 
-def return_spool(sm: Spoolman, spool_id: int, *, grams: float | None = None, rules=None, dry: bool = False,
+def return_spool(sm: Spoolman | InventoryProvider, spool_id: int, *, grams: float | None = None, rules=None, dry: bool = False,
                  gross: float | None = None) -> dict:
     """Send a checked-out spool back that was taken out of the printer by hand: `send_back`, so its location (the Hub's
     record of the slot) becomes its home; the printer itself is not told here (a Klipper printer is, by
@@ -580,7 +581,7 @@ def return_spool(sm: Spoolman, spool_id: int, *, grams: float | None = None, rul
     `before`, `dry`, `event_id` and `event`."""
     with event_sink.capture() as cap:
         with event_sink.held(), _LOCK:
-            before = sm.get(f"spool/{spool_id}")
+            before = inventory_provider(sm).get_spool(spool_id)
             if not checked_out(before):
                 raise NotCheckedOut()
             if gross is not None and not dry:
@@ -590,7 +591,7 @@ def return_spool(sm: Spoolman, spool_id: int, *, grams: float | None = None, rul
                 final = {**before, "location": dest,
                          "extra": {**(before.get("extra") or {}), **prev_extra("")}}
             else:
-                final = sm.get(f"spool/{spool_id}")
+                final = inventory_provider(sm).get_spool(spool_id)
                 slot = (view_context().slot_of(before.get("location")) or {}).get("slot")
                 with event_sink.batch_scope():
                     event_sink.emit_spool("spool.returned", before, spool_id, before_location=before.get("location"),
@@ -603,12 +604,12 @@ def return_spool(sm: Spoolman, spool_id: int, *, grams: float | None = None, rul
     return out
 
 
-def edit_spool(sm: Spoolman, spool_id: int, *, auto_location: bool = False, **kw) -> dict:
+def edit_spool(sm: Spoolman | InventoryProvider, spool_id: int, *, auto_location: bool = False, **kw) -> dict:
     """`update_spool`, answered with what the phones show: `spool` (Spoolman's spool after the change, or as it would be
     after it when `dry`), `view` (the same in spool_view's shape), `before` (spool_view of it as it was) and `dry`.
     `auto_location` true with no `location` places the spool by the storage rule (`rules`), and the answer says
     `placed_by` and `placed_text` as an add without a location does; a given location wins, false is ignored."""
-    before = sm.get(f"spool/{spool_id}")
+    before = inventory_provider(sm).get_spool(spool_id)
     placed = None
     if auto_location is True and kw.get("location") is None:
         loc, why = _pkg_fn("auto_place", auto_place)(sm, before, kw.get("rules"))
@@ -645,19 +646,19 @@ def _keys(items: list) -> list:
     return [[r.old, r.new, bool(r.containers)] for r in items]
 
 
-def rename_steps(sm: Spoolman, items: list) -> int:
+def rename_steps(sm: Spoolman | InventoryProvider, items: list) -> int:
     """How many steps `rename_locations` will report: 0 for up to RENAME_BATCH spools, else one per batch (an
     unfinished job: its spools still to move)."""
     plan = pending_rename()
     if plan is not None:
-        here = {sp["id"]: sp.get("location") for sp in sm.get("spool")}
+        here = {sp["id"]: sp.get("location") for sp in inventory_provider(sm).list_spools()}
         n = sum(1 for sid, old, _ in plan["spools"] if here.get(sid) == old)
     else:
-        n = sum(1 for sp in sm.get("spool") if _renamed(sp.get("location") or "", items) is not None)
+        n = sum(1 for sp in inventory_provider(sm).list_spools() if _renamed(sp.get("location") or "", items) is not None)
     return 0 if n <= RENAME_BATCH else math.ceil(n / RENAME_BATCH)
 
 
-def rename_locations(sm: Spoolman, items: list, *, step=None) -> dict:
+def rename_locations(sm: Spoolman | InventoryProvider, items: list, *, step=None) -> dict:
     """Move the spools stored under renamed locations (`storage.renames`) to the new names, under `_LOCK` so no add
     places a spool meanwhile. The plan (which spool goes from which text to which) is worked out ONCE and recorded
     before the first spool changes (in storage.xml, `<rename>`: `storage.rename_pending` tells);
@@ -671,7 +672,7 @@ def rename_locations(sm: Spoolman, items: list, *, step=None) -> dict:
             if not items:
                 return {"updated": 0, "text": ""}
             plan = {"renames": _keys(items),
-                    "spools": [[sp["id"], sp.get("location"), new] for sp in sm.get("spool")
+                    "spools": [[sp["id"], sp.get("location"), new] for sp in inventory_provider(sm).list_spools()
                                if (new := _renamed(sp.get("location") or "", items)) is not None]}
             storage.set_rename_plan(plan)
         elif items and _keys(items) != plan["renames"]:
@@ -679,8 +680,8 @@ def rename_locations(sm: Spoolman, items: list, *, step=None) -> dict:
         return _run_plan(sm, plan, step)
 
 
-def _run_plan(sm: Spoolman, plan: dict, step) -> dict:
-    here = {sp["id"]: sp.get("location") for sp in sm.get("spool")}
+def _run_plan(sm: Spoolman | InventoryProvider, plan: dict, step) -> dict:
+    here = {sp["id"]: sp.get("location") for sp in inventory_provider(sm).list_spools()}
     todo = [(sid, new) for sid, old, new in plan["spools"] if here.get(sid) == old]
     # a spool at its recorded new text is done; one moved by hand or gone since the plan was made is left alone
     updated = len(todo) + sum(1 for sid, old, new in plan["spools"] if here.get(sid) == new and old != new)
@@ -688,7 +689,7 @@ def _run_plan(sm: Spoolman, plan: dict, step) -> dict:
         if step is not None and len(todo) > RENAME_BATCH:
             step(f"Updating spools {start + 1} to {min(start + RENAME_BATCH, len(todo))} of {len(todo)}")
         for sid, new in todo[start:start + RENAME_BATCH]:
-            sm.patch(f"spool/{sid}", {"location": new})
+            inventory_provider(sm).update_spool(sid, {"location": new})
     items = [storage.Rename(o, n, c) for o, n, c in plan["renames"]]
     storage.set_rename_plan(None)
     for r in items:                          # one event per rename, not one spool.moved per spool
