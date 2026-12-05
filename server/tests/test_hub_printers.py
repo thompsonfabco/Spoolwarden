@@ -1056,3 +1056,46 @@ return { hlsLoaded, hlsSupported, nativeHls, hlsCalls, videoMounted, noHlsShown,
     assert page["hlsCalls"]["src"].endswith("/setup/api/printers/00M00A000000001/camera/index.m3u8?ticket=t1"), page
     assert page["hlsCalls"]["attachedToVideo"] is True and page["hlsCalls"]["destroyed"] == 1, page
     assert page["events"].index("POST printers/00M00A000000001/camera/ticket") < page["events"].index("hls.loadSource"), page
+
+
+def test_select_second_core_one_l_from_discovery(monkeypatch, request, tmp_path):
+    import httpx
+    from filament_kit.bridge import family, prusalink
+
+    serials = {"192.168.1.21": "CORE001", "192.168.1.22": "CORE002"}
+
+    def device(req):
+        data = {"/api/version": {"printer": prusalink.MODEL_VERSION},
+                "/api/v1/info": {"serial": serials[req.url.host]},
+                "/api/v1/status": {"printer": {"state": "READY"}}}
+        return httpx.Response(200, json=data[req.url.path])
+
+    fleet = prusalink.PrusaFleet([prusalink.PrusaLink(host, "maker", "fixture", transport=httpx.MockTransport(device))
+                                  for host in serials])
+    real = api.create_app
+
+    def with_fleet(*args, **kwargs):
+        kwargs["printers"] = family.Printers(providers={"prusa": fleet})
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(api, "create_app", with_fleet)
+    url, _ = request.getfixturevalue("printers_hub")
+    page = _drive(url, tmp_path, ADD_PRE + """
+const region = await openAdd();
+const scan = [...region.querySelectorAll("button")].find(b => text(b).endsWith("— prusa"));
+scan.click();
+const rows = await until(() => {
+  const found = [...region.querySelectorAll(".printers-add__found li")].filter(li => text(li).includes("CORE00"));
+  return found.length === 2 && found;
+}, "two individually identified CORE One L printers");
+const second = rows.find(li => text(li).includes("CORE002")).querySelector("button");
+const label = second.getAttribute("aria-label");
+second.click();
+await until(() => !open() && rowOf("Prusa CORE One L"), "the selected printer");
+return { label, posts };
+""")
+    assert "CORE002" in page["label"]
+    assert page["posts"] == [["printers", {"family": "prusa", "candidate": "CORE002", "code": CODE}]]
+    records = registry.load()
+    assert records["CORE002"].host == "192.168.1.22"
+    assert "CORE001" not in records

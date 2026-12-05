@@ -119,8 +119,8 @@ export function openAddDrawer(opener) {
         const r = await api("printers/scan", { family: provider.family, code: theCode() });
         if (!extensionBox.isConnected || lockedNow()) return;
         foundExt.replaceChildren(...r.found.map((p) => E("li", null,
-          E("div", null, p.name || p.id, p.model ? E("span", "coll__sub", p.model) : null),
-          SW.btn(SW.t("printer_guided_use"), { name: SW.t("printers_use_name", { name: p.name || p.id }), run: () => SW.guard(SW.t("common_add_printer").toLowerCase(), async () => {
+          E("div", null, p.name || p.id, E("span", "coll__sub", [p.model, p.id].filter((v) => v && v !== p.name).join(" · "))),
+          SW.btn(SW.t("printer_guided_use"), { name: SW.t("printers_use_name", { name: p.name && p.name !== p.id ? p.name + " · " + p.id : p.id }), run: () => SW.guard(SW.t("common_add_printer").toLowerCase(), async () => {
             if (extensionBusy || !extensionBox.isConnected) return;
             extensionBusy = true;
             try {
