@@ -141,5 +141,6 @@ class TelemetryHistory:
                 return
             rows = self._load(path, time.time())
             operational_state.write(path, {"version": 1, "samples": rows})
+            operational_state.safe_fs.fsync_dir(path.parent)
             # Also collect orphan pages left by an interrupted publication.
             telemetry_pages.discard(path, range(telemetry_pages.SLOTS))

@@ -74,6 +74,20 @@ def test_history_hot_append_does_not_read_sealed_pages(tmp_path, state_io, monke
     history.record("n", "station", 900)
 
 
+def test_history_syncs_new_page_before_publishing_index(tmp_path, state_io, monkeypatch):
+    from filament_kit import telemetry_pages
+
+    path = tmp_path / "history.json"
+    history = TelemetryHistory(telemetry.build_registry((telemetry.MetricSpec("n", "g"),)), path=path)
+    history.record("n", "station", 1)
+    def fail_sync(folder):
+        raise OSError("directory sync failed")
+    monkeypatch.setattr(telemetry_pages.safe_fs, "fsync_dir", fail_sync)
+    with pytest.raises(OSError, match="directory sync"):
+        history.record_many([("n", "station", 2)] * 256)
+    assert [sample.value for sample in history.read("n")] == [1]
+
+
 def test_rule_journal_claim_and_no_replay(tmp_path, monkeypatch, state_io):
     actions = rules.build_registry((rules.ActionSpec("print.notify", ("channel",)),))
     monkeypatch.setattr(rules, "configured_registry", lambda cfg: actions)

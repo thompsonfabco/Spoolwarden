@@ -65,10 +65,13 @@ def publish(path, pages, tail, capacity):
         slot = next(free)
         operational_state.write(page_path(path, slot), tail[start:start + PAGE])
         pages.append([slot, 0])
+    if complete:
+        safe_fs.fsync_dir(path.parent)
     if pages:
         operational_state.write(path, {"version": 2, "pages": pages, "tail": tail[complete:]})
     else:
         operational_state.write(path, {"version": 1, "samples": tail})
+    safe_fs.fsync_dir(path.parent)
     discard(path, old_slots.difference(ref[0] for ref in pages))
 
 
