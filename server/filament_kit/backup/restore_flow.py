@@ -69,10 +69,15 @@ _copy_in = bio.copy_in
 _sha256 = bio.sha256_file
 
 
-def _put_spoolman_db(zf, db_target: Path, it: Item) -> Path | None:
-    return bio.put_spoolman_db(
-        zf, db_target, it.mode & 0o664, new_suffix=NEW, old_suffix=OLD, token=secrets.token_hex(8),
-    )
+def _put_spoolman_db(zf, db_target: Path, it: Item, *, native: bool = False) -> Path | None:
+    mode = 0o600 if native else it.mode & 0o664
+    member = NATIVE_MEMBER if native else "spoolman/spoolman.db"
+    if safe_fs.supported():
+        if not native:
+            bio.make_dirs(db_target.parent)
+        return bio.put_spoolman_db(zf, db_target, mode, new_suffix=NEW, old_suffix=OLD,
+                                   token=secrets.token_hex(8), member=member)
+    return bio.plain_put_spoolman_db(zf, db_target, mode, new_suffix=NEW, old_suffix=OLD, member=member)
 
 
 def _extract(zf, items: list[Item], target: Path, folder=None) -> None:
@@ -489,17 +494,8 @@ def _swap_in_archive(
                 if any(bio.lstat(db_target.with_name(db_target.name + suffix)) is not None
                        for suffix in ("-wal", "-shm", "-journal")):
                     raise BackupError("native inventory has unfinished SQLite journal files")
-                if safe_fs.supported():
-                    db_old = bio.put_spoolman_db(zf, db_target, 0o600, new_suffix=NEW, old_suffix=OLD,
-                                                 token=secrets.token_hex(8), member=NATIVE_MEMBER)
-                else:
-                    db_old = bio.plain_put_spoolman_db(zf, db_target, 0o600, new_suffix=NEW, old_suffix=OLD,
-                                                       member=NATIVE_MEMBER)
-            elif m.spoolman and safe_fs.supported():
-                bio.make_dirs(db_target.parent)
-                db_old = _put_spoolman_db(zf, db_target, m.spoolman)
-            elif m.spoolman:
-                db_old = bio.plain_put_spoolman_db(zf, db_target, m.spoolman.mode & 0o664, new_suffix=NEW, old_suffix=OLD)
+            if m.inventory:
+                db_old = _put_spoolman_db(zf, db_target, m.inventory, native=selected_native)
     except (BackupError, *bio.RESTORE_ERRORS) as e:
         for target, old in reversed(swapped):
             bio.rmtree(target)

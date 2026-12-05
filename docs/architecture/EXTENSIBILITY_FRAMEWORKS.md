@@ -44,14 +44,12 @@ Telemetry has a bounded, durable low-rate history using the existing atomic stat
 
 ## Integration work still required
 
-- Provider-specific printer implementations, native status/watch integration and onboarding UI. Extension discovery/onboarding and MJPEG source routing are available.
-- Automatic installation, edit reconciliation and installation tracking for additional slicers. Download-only exports have a separate versioned protocol.
-- Native inventory database selection, complete semantic consumer migration, backend conformance and transactional tests. Compatible transport selection is now wired to the existing endpoint.
-- High-rate telemetry storage, authenticated external ingestion, historical analytics and backup/migration policy. Low-rate polling history is implemented.
-- Hardware discovery UX, actual device drivers and authenticated push ingestion. Module-owned polling readers are wired to telemetry.
-- Enterprise database event schema compatibility and historical event filtering.
-- Module-specific action executors, permission and audit integration, journal reconciliation UI and restore/epoch handling. Rule configuration and durable event polling are implemented.
-- Cross-process lifecycle, failure isolation, rollback and full CI verification.
+- Qualify additional printer families and hardware drivers against physical devices. The Hub supports contributed onboarding, status, controls, filament inputs, camera routing and observed print transitions.
+- Add native installers for further slicers as their profile layouts are qualified. PrusaSlicer already has preview, installation and local-edit tracking.
+- Qualify migration and rollback with production inventory and external clients. Native SQLite selection, managed service startup, Hub backups and same-host Moonraker extrusion reporting are implemented. Remote Moonraker deployments need a secured connection to the inventory authority.
+- Establish throughput and recovery targets for high-rate telemetry. Paged history, authenticated station ingestion and monthly aggregates are available.
+- Supply database-owner migrations for each new Enterprise event kind and exercise those migrations against PostgreSQL.
+- Select concrete rule actions and their authorized principals before enabling automatic dispatch. Operators can inspect receipts in the CLI and Hub. A whole-Hub restore starts a fresh queue. Operator reconciliation still needs a durable audit writer for each action.
 
 Do not treat registry creation or unit tests alone as completion. A release requires end-to-end regression coverage and security review of every new ingress and privileged operation.
 
