@@ -146,12 +146,13 @@ def _versions_section(cfg: dict) -> list[str]:
     except Exception:  # noqa: BLE001
         pass
     try:
-        from .spoolman import Spoolman
+        from .inventory_backends import configured_client
         url = cfg.get("spoolman_url")
         if isinstance(url, str) and url.strip():
-            info = Spoolman(url).info() if hasattr(Spoolman, "info") else None
-            if isinstance(info, dict) and info.get("version"):
-                lines.append(f"Spoolman: {info['version']}")
+            version = configured_client(cfg, timeout=3).ping()
+            if isinstance(version, str) and re.fullmatch(r"v?[0-9]{1,6}(?:\.[0-9]{1,6}){1,3}", version):
+                service = "Spoolman" if cfg.get("inventory_backend", "spoolman") == "spoolman" else "Inventory service"
+                lines.append(f"{service}: {version}")
     except Exception:  # noqa: BLE001
         pass
     return lines

@@ -24,6 +24,7 @@ import anyio
 
 from .. import config, demo, getting_started, helper, hubport, local_intake_install, local_reader, logging_cfg, modules, redact, remote, share_corrections
 from ..spoolman import Spoolman, SpoolmanError
+from ..inventory_backends import configured_client
 from . import voice_tab
 from .texts import say
 
@@ -136,7 +137,8 @@ def routes(page) -> list[tuple]:
 
         def answers() -> str | None:
             try:
-                Spoolman(url, timeout=5).ping()
+                cfg = {**config.load(), "spoolman_url": url}
+                configured_client(cfg, timeout=5, default=Spoolman).ping()
                 return None
             except (SpoolmanError, OSError, ValueError) as e:
                 return str(e)

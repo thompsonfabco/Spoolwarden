@@ -47,6 +47,21 @@ def test_disabled_backend_never_falls_back(monkeypatch):
         backends.configured_client(cfg)
 
 
+def test_report_queries_the_selected_inventory_service(monkeypatch):
+    from filament_kit import report, updates
+
+    version = {"version": "2.1.0"}
+    spec = backends.InventoryBackend("extra.transport", lambda url, timeout: lambda *args: version)
+    monkeypatch.setattr(plugins, "enabled_trusted_plugins", lambda cfg: (
+        SimpleNamespace(meta=SimpleNamespace(name="extra"), inventory_backends=(spec,)),))
+    monkeypatch.setattr(demo, "is_on", lambda: False)
+    monkeypatch.setattr(updates, "version_text", lambda: "")
+    cfg = {"spoolman_url": "http://inventory", "inventory_backend": spec.key}
+    assert "Inventory service: 2.1.0" in report._versions_section(cfg)
+    version["version"] = "2.1.0 private metadata"
+    assert "private metadata" not in str(report._versions_section(cfg))
+
+
 def test_transport_errors_are_sanitized(monkeypatch):
     monkeypatch.setattr(demo, "is_on", lambda: False)
 

@@ -6,6 +6,7 @@ import copy
 from .. import alerts_api, config, library, locations_cli, modules, output, storage, storage_api, voice_cli
 from ..core.constants import Timeouts
 from ..spoolman import Spoolman, SpoolmanError
+from ..inventory_backends import configured_client
 from . import context
 from .common import GroupMissing, _Ended, _Remove, _changes_word, _cli_text, _lower_first
 from .config_items import _APPLY_KEYS, _ITEMS, _set_path
@@ -150,7 +151,7 @@ class _ConfigSaveMixin:
                 _set_path(new, it.key, value)
         if "spoolman" in self.staged:
             try:
-                Spoolman(self.staged["spoolman"], timeout=Timeouts.HTTP_SHORT).ping()
+                configured_client(new, timeout=Timeouts.HTTP_SHORT, default=Spoolman).ping()
             except (SpoolmanError, OSError, ValueError) as e:
                 return f"no Spoolman answered at that address ({e})"
         if any(i in self.staged for i in ("public", "station", "spoolman")):
