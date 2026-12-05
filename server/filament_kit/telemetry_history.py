@@ -59,6 +59,8 @@ class TelemetryHistory:
             raise ValueError("too many telemetry samples")
         rows = [asdict(checked_sample(self.registry, key, source, value, now))
                 for key, source, value in measurements]
+        if not rows:
+            return 0
         with self._lock:
             path = self._path()
             samples = self._load(path, now)

@@ -54,3 +54,15 @@ def test_rule_journal_claim_and_no_replay(tmp_path, monkeypatch, state_io):
     assert seen == ["claimed", 2, "completed"]
     assert not journal.execute_one(authorize=lambda intent: True, execute=lambda intent: pytest.fail("replay"),
                                    audit=lambda *args: None)
+
+
+def test_state_snapshot_rejects_oversize_and_uses_private_mode(tmp_path, monkeypatch):
+    seen = []
+    monkeypatch.setattr(operational_state.safe_fs, "read_bytes", lambda path, max_bytes: b"x" * max_bytes)
+    with pytest.raises(ValueError, match="size limit"):
+        operational_state.read(tmp_path / "state.json", {})
+    monkeypatch.setattr(operational_state.pairing, "make_state_dir", lambda path: None)
+    monkeypatch.setattr(operational_state.pairing, "_write_atomic",
+                        lambda path, raw, mode, state_owned: seen.append((mode, state_owned)))
+    operational_state.write(tmp_path / "state.json", {"version": 1})
+    assert seen == [(0o600, True)]

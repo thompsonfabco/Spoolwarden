@@ -7,6 +7,8 @@ before a side effect; interrupted claims are never retried automatically.
 from __future__ import annotations
 
 from dataclasses import asdict
+import hashlib
+import json
 import threading
 
 from . import config, demo, events, operational_state, rules
@@ -14,6 +16,12 @@ from . import config, demo, events, operational_state, rules
 FILE = "operational-rules.json"
 MAX_PENDING = 1000
 BATCH = 100
+
+
+def _fingerprint(rule):
+    """Bind an intent to the entire definition, including trigger and conditions."""
+    raw = json.dumps(asdict(rule), sort_keys=True, allow_nan=False, separators=(",", ":"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
 class RuleJournal:
@@ -47,25 +55,39 @@ class RuleJournal:
         if demo.is_on():
             return 0
         actions, configured = self._rules()
-        if not configured:
+        # No configured rules: advance an existing journal without planning.
+        # Do not create a journal or scan events when this feature was never used.
+        if not configured and not self._path().exists():
             return 0
         with self._lock:
             path, store = self._path(), self._store()
             head = store.last_id()
             state = self._load(path, head)
             cursor = state["cursor"]
+            if not configured:
+                state["cursor"] = head
+                operational_state.write(path, state)
+                return 0
             oldest = store.oldest()
             if cursor and oldest and cursor < oldest - 1:
                 raise ValueError("rule event history gap; operator reconciliation required")
             result = store.read(cursor, BATCH)
             next_cursor = result["next"]
-            if type(next_cursor) is not int or next_cursor < cursor:
+            if type(next_cursor) is not int or not cursor <= next_cursor <= store.last_id():
                 raise ValueError("invalid rule event cursor")
             pending = state["pending"]
             additions = []
+            fingerprints = {rule.key: _fingerprint(rule) for rule in configured}
+            seen = {(row["rule"], row["event_id"]) for row in pending}
             for event in result["events"]:
+                if not cursor < event["id"] <= next_cursor:
+                    raise ValueError("invalid rule event order")
                 for intent in rules.matching(configured, actions, event):
-                    additions.append({**asdict(intent), "status": "pending"})
+                    identity = (intent.rule, intent.event_id)
+                    if identity not in seen:
+                        additions.append({**asdict(intent), "status": "pending",
+                                          "definition": fingerprints[intent.rule]})
+                        seen.add(identity)
             if len(pending) + len(additions) > MAX_PENDING:
                 raise ValueError("rule journal full; operator reconciliation required")
             operational_state.write(path, {"version": 1, "cursor": next_cursor,
@@ -95,6 +117,7 @@ class RuleJournal:
                                   tuple(tuple(pair) for pair in entry["arguments"]), entry["event_id"])
             permitted = (rule is not None and rule.action == intent.action
                          and rule.arguments == intent.arguments and intent.action in actions.keys()
+                         and entry.get("definition") == _fingerprint(rule)
                          and authorize(intent) is True)
             entry["status"] = "claimed" if permitted else "denied"
             operational_state.write(path, state)

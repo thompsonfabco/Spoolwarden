@@ -196,6 +196,8 @@ def extra_printer_providers(sm, cfg):
     from .core.registry import ContributionRegistry
 
     factories = ContributionRegistry()
+    if demo.is_on():
+        return {}
     for plugin in enabled_trusted_plugins(cfg):
         for name, factory in plugin.printer_factories:
             if name in ("bambu", "klipper") or not callable(factory):

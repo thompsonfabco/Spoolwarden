@@ -56,9 +56,9 @@ def _extension_method(printers, serial: str, operation: str):
     p = _known(serial)
     if p.family in ("bambu", "klipper"):
         return None
-    provider = printers.provider_for(p.family) if isinstance(printers, family.Printers) else None
-    if provider is None:
+    if not isinstance(printers, family.Printers):
         raise family.ModuleOff(p.family)
+    provider = printers.extension_provider(p.family)
     method = getattr(provider, operation, None)
     if not callable(method):
         raise family.NotSupported(f"this printer family does not support {operation}")

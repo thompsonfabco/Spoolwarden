@@ -102,9 +102,8 @@ class Printers:
         fam, f = self._of(pid)
         if f is None:
             raise ModuleOff(fam)
-        if registry.load().get(pid) is None:
-            from .connection import UnknownPrinter
-            raise UnknownPrinter(pid)
+        # Legacy providers already enforce unknown-printer behavior. Do not
+        # introduce a second registry read or change that contract.
         return f.command(pid, action)
 
     def wait_settled(self, pid: str, timeout: float) -> str:
@@ -112,7 +111,10 @@ class Printers:
         return "not_configured" if f is None else f.wait_settled(pid, timeout)
 
     def _each(self, name: str) -> None:
-        for f in self._providers.values():
+        for key in self._providers.keys():
+            f = self._providers.get(key)
+            if key not in ("bambu", "klipper") and demo.is_on() and name != "stop":
+                continue
             if f is not None and hasattr(f, name):
                 getattr(f, name)()
 

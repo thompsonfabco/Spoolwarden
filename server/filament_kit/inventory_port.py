@@ -67,4 +67,11 @@ class SpoolmanInventory:
 
 def inventory_provider(client) -> InventoryProvider:
     """Accept a semantic provider or adapt a legacy client without changing it."""
-    return client if isinstance(client, InventoryProvider) else SpoolmanInventory(client)
+    # Mock and proxy clients may synthesize arbitrary attributes at runtime.
+    # Require real methods on the type, not just dynamic protocol membership.
+    methods = ("list_spools", "get_spool", "list_filaments", "get_filament",
+               "record_usage", "list_vendors", "create_spool", "create_filament",
+               "create_vendor", "update_spool", "update_filament")
+    if all(callable(getattr(type(client), name, None)) for name in methods):
+        return client
+    return SpoolmanInventory(client)

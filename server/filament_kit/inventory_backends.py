@@ -99,7 +99,25 @@ def configured_client(cfg: dict, *, timeout: float | None = None, default=Spoolm
     if name not in registry.keys():
         raise ValueError("inventory backend is not installed and enabled")
     deadline = 15 if timeout is None else timeout
-    request = registry.get(name).factory(url, deadline)
-    if not callable(request):
-        raise TypeError("inventory backend factory must return a request callable")
+    from . import demo
+
+    # Construct lazily: even a trusted factory must never run as a
+    # consequence of a demo inventory request. A later real request may
+    # initialize it after demo is explicitly ended.
+    factory = registry.get(name).factory
+    import threading
+
+    lock = threading.Lock()
+    transport = None
+
+    def request(method, path, body):
+        nonlocal transport
+        with lock:
+            if transport is None:
+                candidate = factory(url, deadline)
+                if not callable(candidate):
+                    raise TypeError("inventory backend factory must return a request callable")
+                transport = candidate
+        return transport(method, path, body)
+
     return CompatibleClient(url, deadline, request)

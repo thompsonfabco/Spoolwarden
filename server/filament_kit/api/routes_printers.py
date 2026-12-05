@@ -108,7 +108,8 @@ def _printer_view(p: registry.Printer, printers, *, st=_UNSET) -> dict:
         view["camera"] = {"kind": kf.camera_kind(p.serial) if kf is not None else None}
         view["model_name"] = _klipper_model_name(p, kf)
     elif fam != "bambu":
-        provider = printers.provider_for(fam) if isinstance(printers, family.Printers) else None
+        provider = (printers.provider_for(fam) if isinstance(printers, family.Printers)
+                    and not demo.is_on() else None)
         camera_reader = getattr(provider, "camera_kind", None)
         verifier = getattr(provider, "verified", None)
         view["host"] = p.host

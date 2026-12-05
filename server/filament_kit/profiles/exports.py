@@ -139,6 +139,8 @@ def _read(folder: Path, target: ExportTarget) -> tuple[bytes, dict[str, bytes]]:
     seen = set()
     total = 0
     for item in obj["files"]:
+        if not isinstance(item, dict):
+            raise ValueError("invalid export file record")
         name = item["name"]
         if not _name(name, target.format) or name.casefold() in seen:
             raise ValueError("unsafe export name")
@@ -165,7 +167,7 @@ def available(folder: Path | None, registry: ContributionRegistry[ExportTarget])
     for target in registry.values():
         try:
             raw, files = _read(folder, target)
-        except (OSError, ValueError, TypeError, KeyError):
+        except (OSError, ValueError, TypeError, KeyError, OverflowError):
             continue
         out.append({"target": target.key, "format": target.format, "version": VERSION,
                     "schema_version": target.schema_version, "files": len(files),

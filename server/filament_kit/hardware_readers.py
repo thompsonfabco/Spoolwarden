@@ -36,6 +36,8 @@ def configured_registry(cfg):
         for reader in plugin.hardware_readers:
             if (type(reader) is not HardwareReader or not _KEY.fullmatch(reader.key)
                     or not reader.key.startswith(f"{plugin.meta.name}.")
+                    or not isinstance(reader.metric, str)
+                    or not reader.metric.startswith(f"{plugin.meta.name}.")
                     or reader.metric not in owned or not callable(reader.read)):
                 raise ValueError("invalid hardware reader")
             registry.register(reader.key, reader)
