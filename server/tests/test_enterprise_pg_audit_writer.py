@@ -208,6 +208,7 @@ def test_a_kind_raises_or_clears_only_its_own_condition(pg_store, pg_role_conn):
     _refused(svc, "22023", "print.paused", condition=("print-paused:p1", "cleared"))
     _refused(svc, "22023", "print.paused", condition=("print-pausedx", "raised"))
     _refused(svc, "22023", "auth.denied", condition=("print-paused:p1", "cleared"))
+    _refused(svc, "22023", "extension.presets.export_failed", condition=("print-paused:p1", "raised"))
     _refused(svc, "22023", "enterprise.admin_login_lost", condition=("admin-login-lost", "raised"))
     assert _append(svc, "storage.low", condition=("storage-low", "raised")) is not None
 
@@ -216,7 +217,8 @@ def test_a_kind_raises_or_clears_only_its_own_condition(pg_store, pg_role_conn):
         assert [r[0] for r in cur.fetchall()] == ["print-paused:p1", "storage-low"]
         cur.execute("SELECT name, condition, condition_base FROM audit.kind")
         db = {n: (c, b) for n, c, b in cur.fetchall()}
-    assert db == {k.name: (k.condition, k.base) for k in event_kinds.KINDS.values()}
+    catalogue = event_kinds.KINDS | event_kinds.contributed_kinds()
+    assert db == {name: (kind.condition, kind.base) for name, kind in catalogue.items()}
 
     assert _append(svc, "condition.cleared", condition=("print-paused:p1", "cleared"),
                    names=["key"], values=["print-paused:p1"]) is not None
