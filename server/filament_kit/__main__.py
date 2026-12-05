@@ -182,10 +182,12 @@ def event_parts(sm, manager=None, klipper=None, mapper=None, *, ctx=None):
     loop = watch.Loop(spoolman=sm, watcher=watcher, rows=check_rows)
     if ctx is not None:
         from .rule_journal import RuleJournal
+        from .core.maintenance import MaintenanceLoop
 
         loop.telemetry = ctx.telemetry
         loop.hardware_readers = ctx.hardware_readers
         loop.rule_journal = RuleJournal()
+        loop.maintenance = MaintenanceLoop()
     return watcher, loop
 
 

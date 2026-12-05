@@ -605,6 +605,7 @@ class Loop:
         self.telemetry = None  # optional Hub-owned durable history
         self.rule_journal = None  # optional Hub-owned operational intent journal
         self.hardware_readers = None  # trusted module polling registry
+        self.maintenance = None  # trusted periodic feature tasks
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -639,7 +640,8 @@ class Loop:
                  ("checks", lambda: check_rows(self.sink, self._rows()) if self._rows else None),
                  ("prune", self._prune),
                  ("hardware", self._check_hardware),
-                 ("rules", lambda: self.rule_journal.poll() if self.rule_journal else None)]
+                 ("rules", lambda: self.rule_journal.poll() if self.rule_journal else None),
+                 ("maintenance", lambda: self.maintenance.tick() if self.maintenance else None)]
         for name, step in steps:
             try:
                 step()

@@ -149,6 +149,8 @@ class HubPlugin:
     trusted: bool = False
     on_activate: Callable[[_PluginRegistryView], None] | None = None
     config_validators: tuple[Callable[[dict], None], ...] = ()  # trusted configuration checks
+    maintenance_tasks: tuple[Any, ...] = ()  # bounded Hub-owned periodic maintenance
+    health_checks: tuple[Any, ...] = ()  # stable, public-safe operational health checks
     order_parsers: tuple[tuple[str, Callable[[str], list[dict]]], ...] = ()  # trusted order formats
     inventory_backends: tuple[Any, ...] = ()  # trusted compatible inventory transports
     slicer_exports: tuple[Any, ...] = ()  # trusted profile export generators
@@ -182,6 +184,8 @@ def _clone_with_trust(plugin: HubPlugin, *, trusted: bool) -> HubPlugin:
         trusted=trusted,
         on_activate=plugin.on_activate,
         config_validators=plugin.config_validators if trusted else (),
+        maintenance_tasks=plugin.maintenance_tasks if trusted else (),
+        health_checks=plugin.health_checks if trusted else (),
         order_parsers=plugin.order_parsers if trusted else (),
         inventory_backends=plugin.inventory_backends if trusted else (),
         slicer_exports=plugin.slicer_exports if trusted else (),

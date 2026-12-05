@@ -774,4 +774,7 @@ def collect(cfg: dict | None = None, client_factory=None, station_pairing: str |
         out += list(_fields_rows(cfg))
     if "web" in on:
         out += hub_web_rows(cfg)
+    from .core.maintenance import health_rows
+
+    out += health_rows(cfg)
     return out
