@@ -48,7 +48,14 @@ class RuleJournal:
         return self.store if self.store is not None else events.store()
 
     def _load(self, path, head):
-        state = operational_state.read(path, {"version": 1, "cursor": head, "pending": []})
+        missing = object()
+        state = operational_state.read(path, missing)
+        # An operator may inspect the journal from a second process while the
+        # Hub advances it. Compare that snapshot with the subsequent event head.
+        if callable(head):
+            head = head()
+        if state is missing:
+            state = {"version": 1, "cursor": head, "pending": []}
         if (not isinstance(state, dict) or state.get("version") != 1
                 or type(state.get("cursor")) is not int or not 0 <= state["cursor"] <= head
                 or not isinstance(state.get("pending"), list) or len(state["pending"]) > MAX_PENDING):
@@ -133,7 +140,7 @@ class RuleJournal:
         if demo.is_on():
             return {"pending": [], "available": False}
         with self._lock:
-            state = self._load(self._path(), self._store().last_id())
+            state = self._load(self._path(), self._store().last_id)
             return {"available": True, "cursor": state["cursor"],
                     "pending": [{key: row[key] for key in ("rule", "action", "event_id", "status")}
                                 for row in state["pending"]]}

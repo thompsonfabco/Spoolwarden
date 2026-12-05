@@ -152,3 +152,7 @@ A provider may include a `slots` list in its full status report. Each input has 
 Once a batch fills 256 samples, the Hub stores completed pages separately and atomically publishes an index with the remaining samples. Appending reads the index and writes newly completed pages. Capacity remains global, including when the oldest retained sample falls inside a page. Queries and monthly analytics filter by the configured retention period. Daily pruning removes expired samples and consolidates surviving rows into a version 1 snapshot.
 
 Existing version 1 snapshots open directly. A failed index publication leaves the old index and every page it references intact. The Hub owns all writes. For a file-level copy, stop the writer and capture the index together with its sibling page files. For rollback to a version 1 reader, quiesce ingestion and run the history prune before copying. Station ingestion rate limits still apply.
+
+## Inspecting the operational rule queue
+
+Run `sudo spoolwarden alerts rules` on the Hub to inspect pending, claimed and denied actions. Add `--json` for the event cursor and structured queue entries. Each entry identifies the originating event, rule, action and status. The command reads the private journal and omits action arguments. A claimed entry may already have produced its side effect.

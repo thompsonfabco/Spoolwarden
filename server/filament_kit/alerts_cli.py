@@ -43,6 +43,7 @@ def add_parsers(sub) -> None:
     st.add_argument("value", metavar="on|off|number", help="on or off for a type; grams for running-low; "
                     "percent used for storage-warning")
     als.add_parser("test", help="send one test alert to every device that asks within a minute (root)")
+    als.add_parser("rules", help="show pending, claimed and denied rule actions (root)")
     ev = sub.add_parser("events", help="what happened on the Hub: the events, newest last; --follow keeps printing")
     ev.add_argument("--since", metavar="ID|TIME", help="an event number (everything after it) or a time such as "
                     "'2026-11-17 04:00'; without it the newest 50")
@@ -62,7 +63,31 @@ def run_alerts(args) -> int:
         return cmd_set(args.what, args.value)
     if which == "test":
         return cmd_test()
+    if which == "rules":
+        return cmd_rule_queue()
     return cmd_list()
+
+
+def cmd_rule_queue() -> int:
+    from .rule_journal import RuleJournal
+
+    stop = _need_root("rules")
+    if stop is not None:
+        return stop
+    try:
+        view = RuleJournal().overview()
+    except (OSError, ValueError, events.EventError):
+        output.error("The rule queue could not be read.")
+        return output.FAILED
+    output.emit(view)
+    if not view["available"]:
+        output.out("The rule queue is unavailable in demo mode.")
+    elif not view["pending"]:
+        output.out("The rule queue is empty.")
+    else:
+        rows = [[row["event_id"], row["rule"], row["action"], row["status"]] for row in view["pending"]]
+        output.out_lines(output.table(["EVENT", "RULE", "ACTION", "STATE"], rows, long=2))
+    return 0
 
 
 def cmd_list() -> int:

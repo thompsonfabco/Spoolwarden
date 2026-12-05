@@ -71,6 +71,24 @@ def test_alerts_json_is_the_answer_of_the_route(capsys):
     assert rc == 0 and json.loads(out) == alerts_api.alerts_view()
 
 
+def test_rule_queue_shows_only_operator_metadata(capsys, env, store):
+    from filament_kit import operational_state, rule_journal
+    write(store, "print.finished")
+    eid = store.last_id()
+    path = env / "state" / rule_journal.FILE
+    operational_state.write(path, {"version": 1, "cursor": eid, "pending": [{
+        "event_id": eid, "rule": "finished", "action": "notify.ops", "status": "claimed",
+        "arguments": [["channel", "private-channel"]]}]})
+    original = path.read_bytes()
+    rc, out, _ = run(capsys, "alerts", "rules", "--json")
+    assert rc == 0
+    assert json.loads(out)["pending"] == [
+        {"event_id": eid, "rule": "finished", "action": "notify.ops", "status": "claimed"}]
+    rc, out, _ = run(capsys, "alerts", "rules")
+    assert rc == 0 and "claimed" in out and "private-channel" not in out
+    assert path.read_bytes() == original
+
+
 def test_set_a_type_a_limit_and_the_storage_warning(capsys, env):
     assert run(capsys, "alerts", "set", "finished", "on")[:2] == (0, "Print finished alerts are on.\n")
     assert run(capsys, "alerts", "set", "runout", "off")[1] == "Filament ran out alerts are off.\n"
