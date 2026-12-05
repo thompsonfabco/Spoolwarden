@@ -237,7 +237,21 @@ export PYTHONDONTWRITEBYTECODE=1
 
 SUMMARY=()
 FAILED=0
-# run NAME DIR COMMAND...: tee its output, keep its counts and time
+# Mirror bytes in userspace. Some runner images ship a tee that aborts when
+# its output pipe has less free capacity than the input pipe.
+mirror_log() {
+    python3 -c '
+import sys
+with open(sys.argv[1], "wb") as log:
+    while chunk := sys.stdin.buffer.read1(65536):
+        log.write(chunk)
+        log.flush()
+        sys.stdout.buffer.write(chunk)
+        sys.stdout.buffer.flush()
+' "$1"
+}
+
+# run NAME DIR COMMAND...: stream its output, keep its counts and time
 run() {
     local name=$1 dir=$2 start=$SECONDS rc counts
     local -a pipeline_status
@@ -247,7 +261,7 @@ run() {
     if [ "${SUITE_NAME:-}" != "$name" ]; then SUITE_NAME=$name; SUITE_START=$start; fi
     echo
     echo "==> $name start $(date +%H:%M:%S)"
-    (cd "$dir" && timeout "$SUITE_TIMEOUT" "$@") 2>&1 | tee "$RUN/$name.log"
+    (cd "$dir" && timeout "$SUITE_TIMEOUT" "$@") 2>&1 | mirror_log "$RUN/$name.log"
     pipeline_status=("${PIPESTATUS[@]}")
     rc=${pipeline_status[0]}
     if [ "${pipeline_status[1]}" -ne 0 ]; then
