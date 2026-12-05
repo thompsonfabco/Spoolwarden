@@ -160,3 +160,7 @@ Run `sudo spoolwarden alerts rules` on the Hub to inspect pending, claimed and d
 ## PrusaSlicer installation
 
 In PC Sync, run `exports --target prusa --plan` to preview the managed changes. Close PrusaSlicer and use `exports --target prusa --install` to apply them. PC Sync locates the existing filament directory on the local computer and validates the settings in each downloaded preset before installation. Local edits and locally deleted presets appear as conflicts in the plan. Download-only staging is still available with `exports --target prusa`.
+
+## Offline inventory migration
+
+Run `python tools/import-inventory.py snapshot.json inventory.db` against a consistent offline snapshot. The input is an object with three arrays named `vendors`, `filaments`, and `spools`. Include archived spools. Foreign keys may be supplied as nested records or explicit IDs. Matching numeric IDs, quantities, custom fields and archive flags survive import. Missing references, duplicate IDs or conflicting references roll back the entire transaction. An occupied destination database is refused. This command prepares the database for validation before a service cutover.
