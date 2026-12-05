@@ -107,6 +107,16 @@ def _printer_view(p: registry.Printer, printers, *, st=_UNSET) -> dict:
         view["verified"] = bool(kf.verified(p.serial)) if kf is not None else None
         view["camera"] = {"kind": kf.camera_kind(p.serial) if kf is not None else None}
         view["model_name"] = _klipper_model_name(p, kf)
+    elif fam != "bambu":
+        provider = printers.provider_for(fam) if isinstance(printers, family.Printers) else None
+        camera_reader = getattr(provider, "camera_kind", None)
+        verifier = getattr(provider, "verified", None)
+        view["host"] = p.host
+        view["camera"] = {"kind": camera_reader(p.serial) if callable(camera_reader) else None}
+        view["verified"] = bool(verifier(p.serial)) if callable(verifier) else None
+        view["model_name"] = p.model or fam
+        view["auto_possible"] = False
+        view["auto"] = None
     return view
 
 
@@ -171,6 +181,8 @@ def _patch_checked(p: registry.Printer, body: dict) -> dict:
     from ..setup_console.printers_tab import API_KEY, BAD_API_KEY
 
     klipper = p.family == "klipper"
+    if p.family not in ("bambu", "klipper") and set(body) - {"name"}:
+        raise BadRequest("this printer family requires its own connection settings")
     want: dict = {}
     if "name" in body:
         name = body["name"]

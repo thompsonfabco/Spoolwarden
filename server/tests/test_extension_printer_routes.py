@@ -1,0 +1,25 @@
+"""Extension families must not accidentally execute legacy printer operations."""
+from types import SimpleNamespace
+
+import pytest
+from filament_kit.api import routes_bridge
+from filament_kit.bridge import family, registry
+
+
+def test_extension_operation_dispatch(monkeypatch):
+    provider = SimpleNamespace(usage=lambda pid, days: [pid, days])
+    printers = family.Printers(providers={"extra": provider})
+    monkeypatch.setattr(registry, "load", lambda: {"p": SimpleNamespace(family="extra")})
+    assert routes_bridge._extension_method(printers, "p", "usage")("p", 2) == ["p", 2]
+    with pytest.raises(family.NotSupported):
+        routes_bridge._extension_method(printers, "p", "clear")
+    with pytest.raises(family.NotSupported):
+        routes_bridge._bambu_only("p")
+    with pytest.raises(family.NotSupported):
+        routes_bridge._builtin_only("p")
+
+
+def test_unavailable_extension_fails_closed(monkeypatch):
+    monkeypatch.setattr(registry, "load", lambda: {"p": SimpleNamespace(family="extra")})
+    with pytest.raises(family.ModuleOff):
+        routes_bridge._extension_method(family.Printers(), "p", "usage")

@@ -51,9 +51,29 @@ def _klipper_of(printers, serial: str):
     return kf
 
 
+def _extension_method(printers, serial: str, operation: str):
+    """Find a contributed operation without ever falling through to Bambu."""
+    p = _known(serial)
+    if p.family in ("bambu", "klipper"):
+        return None
+    provider = printers.provider_for(p.family) if isinstance(printers, family.Printers) else None
+    if provider is None:
+        raise family.ModuleOff(p.family)
+    method = getattr(provider, operation, None)
+    if not callable(method):
+        raise family.NotSupported(f"this printer family does not support {operation}")
+    return method
+
+
+def _builtin_only(serial: str) -> None:
+    p = _known(serial)
+    if p.family not in ("bambu", "klipper"):
+        raise family.NotSupported("this operation is not available for this printer family")
+
+
 def _bambu_only(serial: str) -> None:
     p = registry.load().get(serial)
-    if p is not None and p.family == "klipper":
+    if p is not None and p.family != "bambu":
         raise family.NotSupported(
             "slot mapping is for Bambu printers; a Klipper printer's slots are its tools or lanes"
         )
@@ -105,6 +125,7 @@ def _manual_call(what: str, fn, write: bool = True):
         body = await _json(request) if request.method == "POST" else {}
 
         def run():
+            _builtin_only(serial)
             kf = _klipper_of(ctx.printers, serial)
             session = kf.manual if kf is not None else ctx.mapper.manual
             return fn(session, serial, body)
@@ -180,7 +201,7 @@ async def auto_load(request: Request):
     dry = _opt(body, "dry_run", bool, True)
 
     def run() -> dict:
-        _known(serial)
+        _builtin_only(serial)
         if _klipper_of(ctx.printers, serial) is None:
             if isinstance(ctx.printers, family.Printers) and ctx.printers.bambu is None:
                 raise family.ModuleOff("printers")
@@ -212,7 +233,7 @@ async def auto_choose(request: Request):
         return _err(400, "invalid_slot", "'auto' is a reserved slot label")
 
     def run() -> dict:
-        _known(serial)
+        _builtin_only(serial)
         if _klipper_of(ctx.printers, serial) is None:
             if isinstance(ctx.printers, family.Printers) and ctx.printers.bambu is None:
                 raise family.ModuleOff("printers")
@@ -234,7 +255,7 @@ async def auto_cancel(request: Request):
     serial = request.path_params["id"]
 
     def run() -> dict:
-        _known(serial)
+        _builtin_only(serial)
         return auto_slot.default_store().cancel(serial)
 
     return JSONResponse(await run_in_threadpool(_audited, "auto cancel", request.state.device, run, serial=serial))
@@ -252,7 +273,9 @@ async def slot_load(request: Request):
     dry = _opt(body, "dry_run", bool, True)
 
     def run() -> dict:
-        _known(serial)
+        extension = _extension_method(ctx.printers, serial, "load")
+        if extension is not None:
+            return extension(ctx.sm, serial, label, spool_id, dry, sealed_location=_sealed())
         kf = _klipper_of(ctx.printers, serial)
         if kf is not None:
             r = auto_slot.load_named_klipper(kf, ctx.sm, serial, label, spool_id, dry, sealed_location=_sealed())
@@ -282,7 +305,9 @@ async def slot_unload(request: Request):
     dry = _opt(await _json(request), "dry_run", bool, True)
 
     def run() -> dict:
-        _known(serial)
+        extension = _extension_method(ctx.printers, serial, "unload")
+        if extension is not None:
+            return extension(ctx.sm, serial, label, dry, sealed_location=_sealed())
         kf = _klipper_of(ctx.printers, serial)
         if kf is not None:
             r = {**kf.unload(ctx.sm, serial, label, dry, sealed_location=_sealed()), "waiting_ended": False}
@@ -305,7 +330,9 @@ async def slot_clear(request: Request):
     dry = _opt(await _json(request), "dry_run", bool, True)
 
     def run() -> dict:
-        _known(serial)
+        extension = _extension_method(ctx.printers, serial, "clear")
+        if extension is not None:
+            return extension(ctx.sm, serial, label, dry, sealed_location=_sealed())
         kf = _klipper_of(ctx.printers, serial)
         if kf is not None:
             return kf.clear(ctx.sm, serial, label, dry, sealed_location=_sealed())
@@ -332,9 +359,12 @@ async def usage_list(request: Request):
         raise BadRequest(f"days must be between 0 and {MAX_DAYS:g}")
 
     def build() -> dict:
-        _known(serial)
-        kf = _klipper_of(ctx.printers, serial)
-        got = kf.usage(serial, days) if kf is not None else usage.entries(serial, days)
+        extension = _extension_method(ctx.printers, serial, "usage")
+        if extension is not None:
+            got = extension(serial, days)
+        else:
+            kf = _klipper_of(ctx.printers, serial)
+            got = kf.usage(serial, days) if kf is not None else usage.entries(serial, days)
         return {"months": usage.by_month(got)} if by == "month" else {"entries": inventory.with_spools(got, ctx.sm)}
 
     return JSONResponse(await run_in_threadpool(build))
