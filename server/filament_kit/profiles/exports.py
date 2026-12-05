@@ -124,6 +124,8 @@ def generate_all(folder: Path, filaments: list[dict], models: list[str],
             # Errors from a generator could include private inventory details.
             problems.append(f"{target.key}: export unavailable ({type(exc).__name__})")
             log.warning("slicer export failed: %s", target.key)
+            from .. import event_sink
+            event_sink.emit("extension.presets.export_failed", {"type": "hub"}, {"target": target.key})
     return problems
 
 

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from ...core.plugins import ApplyHookSpec, HubPlugin, HubTabSpec, ModuleMeta
+from ...event_kinds import Kind
 from ...profiles import prusa
 from ...profiles.exports import ExportTarget
 
@@ -25,6 +26,7 @@ PLUGIN = HubPlugin(
         opt_in=False,
     ),
     hub_routes=(_hub_routes,),
+    event_specs=(Kind("extension.presets.export_failed", ("warn",), ("target",)),),
     slicer_exports=(ExportTarget("prusa", "ini", 1, prusa.generate),
                    ExportTarget("superslicer", "ini", 1, prusa.generate)),
     hub_tabs=(

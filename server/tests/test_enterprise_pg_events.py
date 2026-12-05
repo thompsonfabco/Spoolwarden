@@ -67,7 +67,7 @@ def test_audit_kind_matches_event_kinds_exactly(pg_role_conn):
             cur.execute("SELECT name, security FROM audit.kind")
             db_kinds = {(str(name), bool(sec)) for name, sec in cur.fetchall()}
 
-    py_kinds = {(k, event_kinds.is_security(k)) for k in event_kinds.KINDS}
+    py_kinds = {(k, event_kinds.is_security(k)) for k in event_kinds.catalogue_names()}
     assert db_kinds == py_kinds
 
 
@@ -631,3 +631,21 @@ def test_extension_namespace_feed_after_module_removal(pg_store, pg_role_conn, m
     following = events.read(since=page["next"], kinds=prefix)
     assert [ev["id"] for ev in following["events"]] == [second["id"]]
     assert events.read(kinds=prefix, newest=1)["events"][0]["data"] == {"value": "second"}
+
+
+def test_failed_preset_export_emits_migrated_operational_event(pg_store, monkeypatch, tmp_path):
+    from filament_kit.profiles import exports
+
+    config.save({"modules": {"enterprise": True, "presets": True}})
+    monkeypatch.setattr(event_sink, "_sink", event_sink.StoreSink())
+
+    def failing_generator(filaments, models):
+        raise ValueError("private inventory data")
+
+    registry = exports.build_registry((exports.ExportTarget("fixture", "ini", 1, failing_generator),))
+    assert exports.generate_all(tmp_path, [{"id": 1}], [], registry)
+    observed = events.read(kinds="extension.presets.")["events"]
+    assert len(observed) == 1
+    assert observed[0]["kind"] == "extension.presets.export_failed"
+    assert observed[0]["data"] == {"target": "fixture"}
+    assert observed[0]["subject"]["type"] == "hub"

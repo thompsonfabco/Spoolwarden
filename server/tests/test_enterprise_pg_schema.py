@@ -637,7 +637,7 @@ def test_pg_seeds_audit_kind_task_grant_roles_and_new_id(pg_db, pg_role_conn):
         with conn.cursor() as cur:
             cur.execute("SELECT name, security FROM audit.kind")
             kinds = dict(cur.fetchall())
-            assert len(kinds) == 80
+            assert set(kinds) == set(event_kinds.catalogue_names())
             for k in event_kinds.KINDS:
                 assert kinds[k] == event_kinds.is_security(k)
             for k in NEW_SECURITY_KINDS:
