@@ -167,6 +167,10 @@ def test_the_page_upload_is_left_out(kit):
     (lambda n, d: d.replace(b'root="var/lib/filament-kit"', b'root="etc/shadow"', 1) if n == "manifest.xml" else d,
      "outside Spoolwarden's folders"),
     (lambda n, d: None if n == "manifest.xml" else d, "no manifest.xml"),
+    (lambda n, d: d.replace(b'storage="spoolman-sqlite"', b'storage="other-db"')
+     if n == "manifest.xml" else d, "inventory database format"),
+    (lambda n, d: d.replace(b"<spoolman ", b"<spoolman/><spoolman ")
+     if n == "manifest.xml" else d, "more than once"),
     (lambda n, d: None if n == "manifest.xml" else d, "not a Spoolwarden backup"),
     (lambda n, d: d.replace(b'format="1"', b'format="9"') if n == "manifest.xml" else d, "format"),
     (lambda n, d: d.replace(b'format="1"', b'format="9"') if n == "manifest.xml" else d,
@@ -186,6 +190,16 @@ def test_an_entry_the_manifest_does_not_list_is_refused(kit, tmp_path):
         zf.writestr("files/etc/filament-kit/extra", b"x")
     with pytest.raises(backup.BackupError, match="not listed"):
         backup.verify(bad)
+
+
+def test_legacy_inventory_manifest_remains_restorable(kit, tmp_path):
+    archive = backup.create()
+    legacy = tmp_path / "legacy-storage.zip"
+    with zipfile.ZipFile(archive) as zf:
+        assert b'storage="spoolman-sqlite"' in zf.read("manifest.xml")
+    _rewrite(archive, legacy, lambda n, d: d.replace(b' storage="spoolman-sqlite"', b"")
+             if n == "manifest.xml" else d)
+    assert backup.verify(legacy).spoolman == backup.verify(archive).spoolman
 
 
 def test_a_backup_under_the_new_name_is_read_and_listed(kit, tmp_path):

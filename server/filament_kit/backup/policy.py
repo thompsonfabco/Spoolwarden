@@ -12,6 +12,7 @@ from .. import config, demo, event_sink, modules, release, safe_fs
 log = logging.getLogger(__name__)
 
 FORMAT = "1"
+SPOOLMAN_DB_FORMAT = "spoolman-sqlite"
 WRAPPER = "/usr/local/bin/spoolwarden"
 PREFIX = "filament-kit-backup"
 PRE_RESTORE = "pre-restore"

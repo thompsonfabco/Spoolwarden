@@ -13,6 +13,7 @@ from .policy import (
     FORMAT,
     MAX_MANIFEST,
     MAX_TOTAL,
+    SPOOLMAN_DB_FORMAT,
     BackupError,
     _bad_rel,
     _base_host_files_kept,
@@ -170,8 +171,13 @@ def _collect_manifest_items(root, m: Manifest, names: set[str], *, with_host_fil
 
 
 def _collect_special_items(root, m: Manifest, expected: set[str]) -> None:
-    sp = root.find("spoolman")
-    if sp is not None:
+    databases = root.findall("spoolman")
+    if len(databases) > 1:
+        raise BackupError("the manifest declares the inventory database more than once")
+    if databases:
+        sp = databases[0]
+        if sp.get("storage", SPOOLMAN_DB_FORMAT) != SPOOLMAN_DB_FORMAT:
+            raise BackupError("this version cannot restore the declared inventory database format")
         m.spoolman = Item(
             "", "spoolman.db", "file", _mode(sp.get("mode"), "file"),
             _who(sp.get("owner")), _who(sp.get("group")), sp.get("sha256") or "", _size(sp.get("size")),

@@ -19,6 +19,7 @@ from .policy import (
     PRE_RESTORE,
     PREFIX,
     SPOOLMAN_USER,
+    SPOOLMAN_DB_FORMAT,
     BackupError,
     InDemo,
     _bad_rel,
@@ -76,7 +77,8 @@ class _Writer:
 
     def spoolman(self, src, mtime: float, mode: int, owner: str, group: str, like: bio.StatResult | None = None) -> None:
         sha, size = self.stream("spoolman/spoolman.db", src, mtime, mode)
-        bio.SubElement(self.root, "spoolman", sha256=sha, size=str(size), mode=_octal(mode), owner=owner, group=group)
+        bio.SubElement(self.root, "spoolman", storage=SPOOLMAN_DB_FORMAT, sha256=sha,
+                       size=str(size), mode=_octal(mode), owner=owner, group=group)
 
     def enterprise_db(self, src, manifest) -> None:
         sha, size = self.stream("enterprise/spoolwarden.dump", src, time.time(), 0o600)
