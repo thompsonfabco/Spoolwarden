@@ -112,7 +112,8 @@ def _printer_view(p: registry.Printer, printers, *, st=_UNSET) -> dict:
         camera_reader = getattr(provider, "camera_kind", None)
         verifier = getattr(provider, "verified", None)
         view["host"] = p.host
-        view["camera"] = {"kind": camera_reader(p.serial) if callable(camera_reader) else None}
+        view["camera"] = {"kind": "mjpeg" if callable(camera_reader) and camera_reader(p.serial) == "mjpeg"
+                          and callable(getattr(provider, "camera_source", None)) else None}
         view["verified"] = bool(verifier(p.serial)) if callable(verifier) else None
         view["model_name"] = p.model or fam
         view["auto_possible"] = False
@@ -284,9 +285,29 @@ async def printer_add(request: Request):
     demo.stop()
     fam = body.get("family", "bambu")
     if fam == "klipper":
+        if _family_off(printers, fam):
+            return _module_off(fam)
         return await _klipper_add(printers, body)
     if fam != "bambu":
-        raise BadRequest("family must be bambu or klipper", "family")
+        from ..bridge import onboarding
+
+        if not isinstance(fam, str) or not isinstance(printers, family.Printers) or fam not in printers.extension_names():
+            raise BadRequest("unknown or disabled printer family", "family")
+        if set(body) - {"family", "candidate", "name"}:
+            raise BadRequest("extension onboarding accepts only family, candidate and name")
+        def run_extension():
+            try:
+                p = onboarding.onboard(printers, fam, body.get("candidate"), body.get("name"))
+            except ValueError:
+                raise BadRequest("invalid printer candidate or provider response") from None
+            printers.sync()
+            return _printer_view(p, printers)
+        try:
+            return JSONResponse({"printer": await run_in_threadpool(run_extension)})
+        except registry.AlreadyConfigured:
+            return _err(409, "exists", "this printer is already set up")
+    if _family_off(printers, fam):
+        return _module_off("printers")
     if "address" in body or "ip" in body:
         return await _bambu_add_by_address(printers, body)
     serial, code = body.get("serial"), body.get("access_code")
@@ -363,7 +384,21 @@ async def printer_command(request: Request):
 
 async def printer_scan(request: Request):
     printers = get_ctx(request).printers
-    subnet = _opt(await _json(request), "subnet", str)
+    body = await _json(request)
+    fam = _opt(body, "family", str, "klipper")
+    if fam != "klipper":
+        from ..bridge import onboarding
+
+        if set(body) != {"family"}:
+            raise BadRequest("extension discovery accepts only family")
+        if not isinstance(printers, family.Printers) or fam not in printers.extension_names():
+            return _module_off(fam)
+        try:
+            found = await run_in_threadpool(onboarding.discover, printers, fam)
+        except ValueError:
+            raise BadRequest("invalid provider discovery response") from None
+        return JSONResponse({"found": found})
+    subnet = _opt(body, "subnet", str)
     kf = getattr(printers, "klipper", None)
     if kf is None:
         return _module_off("klipper")

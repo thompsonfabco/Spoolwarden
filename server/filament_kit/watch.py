@@ -604,6 +604,7 @@ class Loop:
         self._last_prune: float | None = None
         self.telemetry = None  # optional Hub-owned durable history
         self.rule_journal = None  # optional Hub-owned operational intent journal
+        self.hardware_readers = None  # trusted module polling registry
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -637,12 +638,19 @@ class Loop:
                  ("humidity", self._check_humidity),
                  ("checks", lambda: check_rows(self.sink, self._rows()) if self._rows else None),
                  ("prune", self._prune),
+                 ("hardware", self._check_hardware),
                  ("rules", lambda: self.rule_journal.poll() if self.rule_journal else None)]
         for name, step in steps:
             try:
                 step()
             except Exception:  # noqa: BLE001 - one step must not stop the rest
                 log.exception("the 5-minute round: %s failed", name)
+
+    def _check_hardware(self) -> None:
+        if self.hardware_readers is not None:
+            from .hardware_readers import poll
+
+            poll(self.hardware_readers, self.telemetry)
 
     def _check_devices(self) -> None:
         from . import pairing

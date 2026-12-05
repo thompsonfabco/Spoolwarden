@@ -682,8 +682,10 @@ class Hub:
                  runtime_dir: Path | None = None, idle_stop: float = IDLE_STOP, hls_window: float = HLS_WINDOW,
                  sources: dict | None = None, ffmpeg=("ffmpeg",), rtsp_port: int = RTSP_PORT,
                  jpeg_port: int = JPEG_PORT, printer_state: Callable[[str], str] | None = None,
-                 klipper_url: Callable[[str], str | None] | None = None):
+                 klipper_url: Callable[[str], str | None] | None = None,
+                 extension_provider: Callable[[str], object] | None = None):
         self._lookup = lookup or (lambda serial: registry.load().get(serial))
+        self._extension_provider = extension_provider  # trusted family lookup, never client-supplied URLs
         self._klipper_url = klipper_url       # KlipperFamily.camera_url: a Klipper printer's webcam stream URL
         self._printer_state = printer_state   # the MQTT Manager's state(): its `cert_changed` refuses the camera too
         self.root = Path(runtime_dir) if runtime_dir else _runtime_root()
@@ -719,6 +721,16 @@ class Hub:
             url = self._klipper_url(serial) if self._klipper_url else None
             if url is None or (kind and kind != "mjpeg"):
                 raise NoCamera("this printer has no camera of that kind")
+            return p, "mjpeg"
+        if p is not None and p.family not in ("bambu", "klipper"):
+            provider = self._extension_provider(p.family) if self._extension_provider else None
+            reader = getattr(provider, "camera_kind", None)
+            factory = getattr(provider, "camera_source", None)
+            if (not p.configured or not callable(reader) or not callable(factory)
+                    or reader(serial) != "mjpeg" or (kind and kind != "mjpeg")):
+                raise NoCamera("this printer has no supported camera")
+            if self._printer_state is not None and self._printer_state(serial) == "cert_changed":
+                raise CertChangedError(CERT_CHANGED)
             return p, "mjpeg"
         k = models.camera_kind(p.model) if p else None
         if p is None or k is None or (kind and k != kind):
@@ -769,6 +781,14 @@ class Hub:
         url = self._klipper_target_url(serial, p)
         if p.family == "klipper":
             src = HttpMjpegSource(p, self, url or "")
+        elif p.family != "bambu":
+            provider = self._extension_provider(p.family) if self._extension_provider else None
+            factory = getattr(provider, "camera_source", None)
+            if not callable(factory):
+                raise NoCamera("this printer has no supported camera")
+            src = factory(serial, self)
+            if not all(callable(getattr(src, op, None)) for op in ("start", "stop", "alive", "frame")):
+                raise NoCamera("unsupported camera source")
         else:
             src = self._sources[kind](p, self)
         src.start()

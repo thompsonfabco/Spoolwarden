@@ -18,6 +18,7 @@ from typing import Mapping, Protocol
 from filament_kit.core.registry import ContributionRegistry
 
 from . import registry
+from .. import demo
 
 KLIPPER_ENTRY = "k-"
 
@@ -72,9 +73,18 @@ class Printers:
         except KeyError:
             return None
 
+    def extension_names(self) -> tuple[str, ...]:
+        return tuple(name for name in self._providers.keys()
+                     if name not in ("bambu", "klipper") and self.provider_for(name) is not None)
+
+    def extension_provider(self, name: str):
+        if name not in self.extension_names() or demo.is_on():
+            raise ModuleOff(name)
+        return self.provider_for(name)
+
     def _of(self, pid: str):
         fam = self.family_of(pid)
-        return fam, self.provider_for(fam)
+        return fam, None if fam not in ("bambu", "klipper") and demo.is_on() else self.provider_for(fam)
 
     def state(self, pid: str) -> str:
         _, f = self._of(pid)
@@ -92,6 +102,9 @@ class Printers:
         fam, f = self._of(pid)
         if f is None:
             raise ModuleOff(fam)
+        if registry.load().get(pid) is None:
+            from .connection import UnknownPrinter
+            raise UnknownPrinter(pid)
         return f.command(pid, action)
 
     def wait_settled(self, pid: str, timeout: float) -> str:

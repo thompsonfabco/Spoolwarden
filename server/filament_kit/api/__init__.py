@@ -26,7 +26,7 @@ from starlette.exceptions import HTTPException
 from starlette.routing import Route
 
 from .. import config, labels, profiles_api, setup_page
-from ..bridge import camera, mapping
+from ..bridge import camera, family, mapping
 from ..core.plugins import RouteSpec, bootstrap_core_providers, discover_plugins
 from ..setup_console import languages_tab, voice_tab
 from ..spoolman import Spoolman
@@ -135,7 +135,8 @@ def create_app(
             Route(r.path, _authed(r.handler) if r.auth == "token" else r.handler, methods=[r.method])
             for r in labels.kit_routes(lambda: ctx.sm, config.load)
         ],
-        *_gated(printer_routes, printer_mod, on),
+        *(printer_routes if isinstance(ctx.printers, family.Printers) and ctx.printers.extension_names()
+          else _gated(printer_routes, printer_mod, on)),
         *_gated(profiles_api.routes(_authed, ctx.sm), "presets", on),
         *setup_page.routes(
             ctx.printers if on & {"printers", "klipper"} else None,

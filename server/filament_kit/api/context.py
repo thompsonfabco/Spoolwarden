@@ -23,6 +23,7 @@ from ..spoolman import Spoolman
 from ..station_client import StationClient
 from ..telemetry import configured_registry as telemetry_registry
 from ..telemetry_history import TelemetryHistory
+from ..hardware_readers import configured_registry as hardware_registry
 
 
 @dataclass
@@ -43,6 +44,7 @@ class AppContext:
     audit: AuditSink
     _station: list[Any] = field(default_factory=lambda: [None, None])
     telemetry: TelemetryHistory | None = None  # module-owned ingestion uses the shared history
+    hardware_readers: Any = None  # sealed, enabled module polling registry
 
     def station_client(self) -> StationClient | None:
         """Return a cached ``StationClient`` for the configured station URL."""
@@ -95,6 +97,7 @@ def build_context(
         authorization=providers.authorization,
         audit=providers.audit_sink,
         telemetry=TelemetryHistory(metrics) if metrics.keys() else None,
+        hardware_readers=hardware_registry({**cfg, "modules": {name: True for name in on}}),
     )
 
 

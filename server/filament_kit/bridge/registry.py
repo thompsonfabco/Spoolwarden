@@ -342,6 +342,28 @@ def load() -> dict[str, Printer]:
         return printers
 
 
+def add_extension(p: Printer, *, actor=None) -> Printer:
+    """Atomically add an extension identity; never replace another family's entry."""
+    if (type(p) is not Printer or not SERIAL.fullmatch(p.serial)
+            or not re.fullmatch(r"[a-z][a-z0-9_-]{0,47}", p.family)
+            or p.family in FAMILIES or not p.configured
+            or p.ip or p.access_code or p.cert_fp or p.api_key
+            or not isinstance(p.name, str) or not p.name.strip() or len(p.name) > 64
+            or not p.name.isprintable()):
+        raise ValueError("invalid extension printer")
+    with _locked():
+        printers = _read()
+        if p.serial in printers:
+            raise AlreadyConfigured(p.serial)
+        p = replace(p, name=_free_name(p.name, printers))
+        printers[p.serial] = p
+        _write(printers)
+        if actor is not None or event_sink._actor.get() is not None:
+            event_sink.emit("printer.added", {"type": "printer", "id": p.serial, "name": display_name(p)},
+                            {"family": p.family}, actor=actor)
+        return p
+
+
 def upsert(p: Printer) -> None:
     with _locked():
         printers = _read()

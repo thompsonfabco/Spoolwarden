@@ -44,11 +44,11 @@ Telemetry has a bounded, durable low-rate history using the existing atomic stat
 
 ## Integration work still required
 
-- Printer discovery, onboarding, camera streaming and provider-specific status/watch integration.
+- Provider-specific printer implementations, native status/watch integration and onboarding UI. Extension discovery/onboarding and MJPEG source routing are available.
 - Automatic installation, edit reconciliation and installation tracking for additional slicers. Download-only exports have a separate versioned protocol.
 - Native inventory database selection, complete semantic consumer migration, backend conformance and transactional tests. Compatible transport selection is now wired to the existing endpoint.
 - High-rate telemetry storage, authenticated external ingestion, historical analytics and backup/migration policy. Low-rate polling history is implemented.
-- Hardware discovery and operational capability routing.
+- Hardware discovery UX, actual device drivers and authenticated push ingestion. Module-owned polling readers are wired to telemetry.
 - Enterprise database event schema compatibility and historical event filtering.
 - Module-specific action executors, permission and audit integration, journal reconciliation UI and restore/epoch handling. Rule configuration and durable event polling are implemented.
 - Cross-process lifecycle, failure isolation, rollback and full CI verification.
@@ -74,3 +74,9 @@ A compatible backend must use the same authoritative inventory service as the co
 The Hub worker owns both files; other processes must not write them. Telemetry snapshots retain up to 10,000 recent samples for 30 days by default. This is bounded low-rate history, not a high-frequency database. Humidity history is opt-in, sourced from the existing station and Bambu pollers, and kept in the demo state namespace when demo is active. New external ingestion routes must authenticate the device and authorize its metric/source pair before writing.
 
 Operational rules are validated from the optional operational_rules config list. A journal begins at the current stored event cursor, reads bounded batches without audit visibility, refuses gaps or rewound cursors, and persists pending intents. No action is executed automatically. The owning module can call execute_one only with current authorization, audit and dispatch callbacks. Claims are persisted before execution; uncertain claims are not retried. A full journal stops planning rather than silently dropping intents. Restore and reconciliation procedures must be completed before enabling automated privileged execution.
+
+## Printer and hardware provider integration
+
+Extension printer families can contribute discover() returning bounded Candidate records and onboard(candidate_id) returning a verified Printer record. The API accepts no arbitrary endpoint or credential for this extension path. The provider must authenticate and reverify the candidate within its configured egress scope. Registry insertion is atomic, rejects existing IDs across families and cannot overwrite legacy credentials. The provider owns native credentials and their protected storage. An optional camera_source(pid, hub) supplies a trusted MJPEG source with start/stop/alive/frame; camera_kind declares MJPEG only. Existing viewer authorization, reference counting and demo camera refusal remain in force. Additional families have no HLS, native test connection UI or generic credential editing until those contracts are implemented.
+
+HardwareReader contributions bind a trusted polling callback to a metric owned by the same module. Readers use configured network policy and authenticated source identities; advisory capability metadata does not authorize ingestion. The Hub loop invokes enabled readers independently, caps each batch and sends validated samples to durable telemetry. Readers are skipped in demo mode. Driver implementations must enforce their own timeouts and egress restrictions; no new generic externally accessible hardware endpoint is introduced.
