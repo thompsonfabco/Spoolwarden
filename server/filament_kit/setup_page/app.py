@@ -13,7 +13,7 @@ from starlette.responses import HTMLResponse, JSONResponse, Response
 from starlette.routing import Route
 
 from .. import __version__, config, demo, getting_started, helper, hostaddr, hubport, lan, languages, modules, pairing, reader_tokens, setup_code, shared_files, trusted
-from ..bridge import registry
+from ..bridge import family as printer_family, onboarding, registry
 from ..bridge.klipper.moonraker import Moonraker, MoonrakerError, NotFound, Offline, Unauthorized
 from ..enterprise import policy, rbac, sessions
 from ..station_client import station_reach
@@ -983,6 +983,9 @@ class SetupPage:
                 "bambu": "bambu" in self.families,
                 "klipper": "klipper" in self.families,
                 "list": self._printer_rows(unlocked=printers_unlocked),
+                **({"extension_families": self.printers.extension_catalogue()}
+                   if isinstance(self.printers, printer_family.Printers) and self.printers.extension_names()
+                   else {}),
             },
             "printers_redacted": not printers_unlocked,
             "readers": {"list": readers, "error": readers_error},
@@ -1119,6 +1122,30 @@ class SetupPage:
         return opt_text(body, key, limit)
 
     async def printer_add(self, request: Request, body: dict):
+        fam = body.get("family", "bambu")
+        if fam != "bambu":
+            if (not isinstance(fam, str) or fam == "klipper"
+                    or not isinstance(self.printers, printer_family.Printers)
+                    or fam not in self.printers.extension_names()):
+                raise Refused(400, "unknown printer family", field="family")
+            if demo.is_on():
+                raise Refused(409, demo.NOT_IN_DEMO, code=demo.NOT_IN_DEMO_CODE)
+            if set(body) - {"code", "family", "candidate", "name"}:
+                raise Refused(400, "extension onboarding accepts only family, candidate and name")
+
+            def add_extension():
+                try:
+                    result = onboarding.onboard(self.printers, fam, body.get("candidate"), body.get("name"))
+                except registry.AlreadyConfigured:
+                    raise Refused(409, "this printer is already set up") from None
+                except (ValueError, printer_family.NotSupported, printer_family.ModuleOff):
+                    raise Refused(400, "invalid printer candidate or provider response") from None
+                self.printers.sync()
+                return result.serial
+
+            serial = await anyio.to_thread.run_sync(add_extension)
+            self.audit(request, f"printer {serial} added")
+            return {"ok": True, "serial": serial}
         manager = self._manager()
 
         def run() -> dict:
@@ -1159,6 +1186,9 @@ class SetupPage:
             state = manager.state(serial) if p.configured else "not_configured"
             if p.family == "klipper":
                 return self._moonraker_test(p, state)
+            if p.family != "bambu":
+                # Never send a Bambu TLS probe to a contributed printer.
+                raise Refused(409, "this printer family has no native connection test")
             try:
                 fp = tlspin.leaf_fp(p.ip, PRINTER_PORT)
             except OSError as e:
@@ -1191,9 +1221,9 @@ class SetupPage:
         serial = self._serial(request)
 
         def run() -> bool:
-            self._entry(serial)
+            p = self._entry(serial)
             gone = registry.remove(serial)
-            if gone:
+            if gone and p.family in ("bambu", "klipper"):
                 from ..bridge import auto_slot
                 auto_slot.default_store().drop_printer(serial)
             self.printers.sync()

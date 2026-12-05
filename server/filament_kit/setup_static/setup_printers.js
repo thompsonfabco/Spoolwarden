@@ -38,7 +38,11 @@ registerPrintersAddHooks({
   refresh: (at) => shellHooks.refresh(at), listEl: () => listEl, expanded, expandedTitle, setTitle, followAddress,
 });
 
+const isExtension = (p) => p.family && !["bambu", "klipper"].includes(p.family);
+
 function actionsOf(p, box) {
+  if (isExtension(p)) return { act1: [], change1: [{ label: SW.t("common_rename"), run: () => renamePrinter(p, box) }],
+    remove1: [{ label: SW.t("printers_forget"), danger: true, run: () => forgetPrinter(p, box, "bambu") }] };
   const klip = klipperOf(p), why = !klip && p.report_why, act1 = [], change1 = [], remove1 = [];
   if (!klip && !p.configured) act1.push({ label: SW.t("common_connect"), primary: true, run: () => accessCode(p, box) });
   else if (klip) {
@@ -72,6 +76,8 @@ function laneChoice(p, box) {
 
 function facts(p, box) {
   const hidden = lockedNow(), h_ = E("span", "muted", SW.t("common_hidden_locked"));
+  if (isExtension(p)) return kv([[SW.t("printers_add_type"), p.family],
+    [SW.t("printers_fact_serial"), hidden ? null : p.serial, { mono: true, node: hidden ? h_ : null }]]);
   if (klipperOf(p)) return kv([[SW.t("common_address"), hidden ? null : hostPort(p), { mono: true, node: hidden ? h_ : null }],
     [SW.t("common_moonraker_key"), null, { badge: SW.status(p.api_key ? "set" : "not_set"), node: E("span") }], [SW.t("printers_fact_lane_data"), null, { node: laneChoice(p, box) }]]);
   return kv([[SW.t("common_address"), hidden ? null : p.ip || SW.t("printers_no_address"), { mono: true, node: hidden ? h_ : null }],
@@ -89,14 +95,14 @@ function stopRowLives(keep) {
 }
 
 function detailRegion(p, box, acts) {
-  const id = "detail-" + keyOf(p.serial), view = rowViews.get(p.serial), hasLive = typeof globalThis.printerLive === "function";
+  const id = "detail-" + keyOf(p.serial), view = rowViews.get(p.serial), hasLive = !isExtension(p) && typeof globalThis.printerLive === "function";
   let slotsBox = null, liveEl = null;
   if (hasLive) { liveEl = (keptLives && keptLives.get(p.serial)) || globalThis.printerLive(p); if (keptLives) keptLives.delete(p.serial); view.live = liveEl; }
   else { slotsBox = E("div", "printers-slots"); slotsBox.append(slotLines(p)); view.detailSlots = slotsBox; }
   const back = SW.iconBtn("chevron", SW.t("detail_back", { name: SW.t("nav_printers") }), { cls: "detail__back" });
   const close = SW.iconBtn("close", SW.t("detail_close", { name: p.name }), { cls: "detail__close" });
   const sheet = SW.profile().detail === "sheet", testBox = sheet ? boxFor("printer-sheet:" + p.serial) : box;
-  const testBtn = SW.btn(SW.t("printers_test"), { cls: sheet ? "" : "panes-only", action: "test-connection", name: SW.t("printers_test_name", { name: p.name }), run: (e) => testConnection(p, testBox, e.currentTarget) });
+  const testBtn = isExtension(p) ? null : SW.btn(SW.t("printers_test"), { cls: sheet ? "" : "panes-only", action: "test-connection", name: SW.t("printers_test_name", { name: p.name }), run: (e) => testConnection(p, testBox, e.currentTarget) });
   const firstSection = hasLive ? E("div", "detail__section", liveEl, facts(p, box))
     : E("div", "detail__section", E("h3", "detail__heading", SW.t(klipperOf(p) ? "printers_slots_tool" : "printers_slots_ams")), slotsBox, facts(p, box));
   const region = X("section", { class: "detail", id, "aria-labelledby": id + "-title", hidden: !expanded.has(p.serial) },
@@ -126,13 +132,14 @@ function detailRegion(p, box, acts) {
   return region;
 }
 
-const tagOf = (p) => (S.printers.bambu && S.printers.klipper ? E("span", "printers-tag", SW.t(klipperOf(p) ? "common_klipper" : "common_bambu_lab")) : null);
+const tagOf = (p) => isExtension(p) ? E("span", "printers-tag", p.family) : (S.printers.bambu && S.printers.klipper ? E("span", "printers-tag", SW.t(klipperOf(p) ? "common_klipper" : "common_bambu_lab")) : null);
 function addressCell(p) {
   if (lockedNow()) return [E("span", "muted", SW.t("common_hidden_locked"))];
   const sub = klipperOf(p) ? SW.t("printers_moonraker") : p.serial ? SW.t("printers_serial_line", { serial: p.serial }) : null;
   return [p.ip || p.host ? E("span", "mono", addressOf(p)) : E("span", "muted", SW.t("printers_no_address")), sub ? E("span", "coll__sub", sub) : null];
 }
 function connectionCell(p) {
+  if (isExtension(p)) return [E("span", "muted", p.family)];
   if (klipperOf(p)) return [E("span", null, SW.t("common_moonraker_key"), " ", SW.status(p.api_key ? "set" : "not_set", { small: true })), E("span", "coll__sub", SW.t("printers_lane_data_line", { mode: laneWord(p.lane_data || "auto") }))];
   const mapped = live && live[p.serial] && live[p.serial].mapped;
   return [E("span", null, SW.t(p.pinned ? "printers_cert_pinned" : "printers_cert_not_pinned")), mapped ? E("span", "coll__sub", SW.t("printers_slots_mapped")) : null];
@@ -165,7 +172,7 @@ function printerItem(p) {
   rowViews.set(p.serial, {});
   const view = rowViews.get(p.serial);
   if (p.mapping) followMap(p, box);
-  const test = SW.btn([E("span", "printers-long", SW.t("printers_test")), E("span", "printers-short", SW.t("printers_test_short"))], { name: SW.t("printers_test_name", { name: p.name }), run: (e) => testConnection(p, box, e.currentTarget) });
+  const test = isExtension(p) ? null : SW.btn([E("span", "printers-long", SW.t("printers_test")), E("span", "printers-short", SW.t("printers_test_short"))], { name: SW.t("printers_test_name", { name: p.name }), run: (e) => testConnection(p, box, e.currentTarget) });
   const more = SW.iconBtn("more", SW.t("common_more_actions_for", { name: p.name }), {});
   SW.menu(more, () => [...acts.act1.map(menuItem), { separator: true }, ...acts.change1.map(menuItem), { separator: true }, ...acts.remove1.map(menuItem)].filter((it, i, all) => !(it.separator && (i === 0 || all[i - 1].separator))), { label: SW.t("common_actions_for", { name: p.name }) });
   const expand = X("button", { class: "btn btn--ghost btn--icon coll__expand", type: "button", "aria-expanded": String(open), "aria-controls": id, "aria-label": SW.t("detail_for", { name: p.name }) }, SW.icon("chevron"), E("span", "printers-expand__label", SW.t("common_details")));
@@ -348,7 +355,7 @@ function familyNote() {
 }
 async function followAddress() {
   if (S.printers_redacted && !lockedNow() && globalThis._swFreshPrinters?.()) await globalThis._swFreshPrinters();
-  const a = addressNow(), wantsMap = !a.id && a.what === "map", p = wantsMap ? S.printers.list.find((x) => x.configured) : a.id && S.printers.list.find((x) => matchesId(x, a.id)), wantsAdd = a.id === "add";
+  const a = addressNow(), wantsMap = !a.id && a.what === "map", p = wantsMap ? S.printers.list.find((x) => x.configured && !isExtension(x)) : a.id && S.printers.list.find((x) => matchesId(x, a.id)), wantsAdd = a.id === "add";
   if (p) {
     expanded.add(p.serial);
     const it = listEl && listEl.querySelector(`.coll__item[data-id="${CSS.escape(keyOf(p.serial))}"]`), x = it && it.querySelector(".coll__expand"), reg = document.getElementById("detail-" + keyOf(p.serial));
@@ -362,6 +369,7 @@ async function followAddress() {
     await closeDrawerAsync();
   }
   if (wantsAdd) { if (!getDrawer()) openAddDrawer(document.activeElement); return; }
+  if (p && isExtension(p) && a.what) { history.replaceState(null, "", addressHash(p)); return; }
   if (wantsMap && shellHooks.tabNow() === PRINTERS) {
     history.replaceState(null, "", p ? addressHash(p) : "#printers/add");
     if (!p) { openAddDrawer(document.activeElement); return; }

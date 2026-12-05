@@ -794,3 +794,17 @@ def test_the_add_on_refusal_carries_its_reason_and_the_page_reads_that_not_the_t
     assert r.status_code == 409 and r.json()["reason"] == "a bad signature"
     js = (STATIC / "setup_printers_add.js").read_text(encoding="utf-8")
     assert "e.data.reason" in js and "pack command" not in js and "add-on command" not in js
+
+
+def test_extension_setup_routes_keep_discovery_and_onboarding_guarded(env, helper, manager, monkeypatch):
+    from filament_kit.bridge import family, onboarding
+    from types import SimpleNamespace
+    from filament_kit.setup_page import SetupPage
+
+    provider = SimpleNamespace(discover=lambda: [onboarding.Candidate("candidate1", "Test")])
+    printers = family.Printers(providers={"extra": provider})
+    page = SetupPage(printers, families={"extra"}, helper=helper)
+    assert page.families == frozenset({"extra"})
+    monkeypatch.setattr(family.demo, "is_on", lambda: False)
+    assert printers.extension_catalogue() == [{"family": "extra", "operations": ["discover"]}]
+    assert onboarding.discover(printers, "extra") == [{"id": "candidate1", "name": "Test", "model": "", "family": "extra"}]

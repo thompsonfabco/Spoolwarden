@@ -75,6 +75,7 @@ function applyFoundPrinter(p, ctx) {
 
 export function openAddDrawer(opener) {
   const P = S.printers, id = SW.uid("add"), f = buildAddFields();
+  const extensions = (P.extension_families || []).filter((v) => v.operations.includes("discover") && v.operations.includes("onboard"));
   let family = P.bambu ? "bambu" : "klipper", step = 0, sending = false, adding = false, unreachable = false, saved = null, leaving = false;
   const bambuOnly = [f.address, f.access_code, f.serial], klipperOnly = [f.host, f.port, f.api_key];
   const visible = () => (family === "klipper" ? [f.host, f.port, f.name, f.api_key] : [f.address, f.access_code, f.name, f.serial]);
@@ -107,8 +108,38 @@ export function openAddDrawer(opener) {
     found.hidden = !printers.length; noFound.hidden = !!printers.length;
   };
   document.addEventListener("sw:state-printers", () => { if (form.isConnected) drawFound(!lockedNow()); });
+  const extensionBox = E("div", "printers-add__step");
+  let extensionBusy = false;
+  for (const provider of extensions) {
+    const foundExt = E("ul", "printers-add__found"), feedback = slot();
+    const scanExt = SW.btn(SW.t("printers_scan") + " — " + provider.family, { run: () => SW.guard(SW.t("printers_scan").toLowerCase(), async () => {
+      if (extensionBusy) return;
+      extensionBusy = true; SW.busy(scanExt, SW.t("common_working"));
+      try {
+        const r = await api("printers/scan", { family: provider.family, code: theCode() });
+        if (!extensionBox.isConnected || lockedNow()) return;
+        foundExt.replaceChildren(...r.found.map((p) => E("li", null,
+          E("div", null, p.name || p.id, p.model ? E("span", "coll__sub", p.model) : null),
+          SW.btn(SW.t("printer_guided_use"), { name: SW.t("printers_use_name", { name: p.name || p.id }), run: () => SW.guard(SW.t("common_add_printer").toLowerCase(), async () => {
+            if (extensionBusy || !extensionBox.isConnected) return;
+            extensionBusy = true;
+            try {
+              const saved = await api("printers", { family: provider.family, candidate: p.id, code: theCode() });
+              hooks.expanded.add(saved.serial);
+              await hooks.refresh(hooks.listEl());
+              await afterAdd(saved);
+            } catch (e) { if (e.locked) throw e; SW.result(feedback, "bad", hubText(e.message)); }
+            finally { extensionBusy = false; }
+          }) }))));
+        SW.result(feedback, r.found.length ? null : "info", r.found.length ? undefined : SW.t("printer_guided_none"));
+      } catch (e) { if (e.locked) throw e; SW.result(feedback, "bad", hubText(e.message)); }
+      finally { extensionBusy = false; SW.idle(scanExt); }
+    }) });
+    extensionBox.append(scanExt, foundExt, feedback);
+    document.addEventListener("sw:lock", () => { if (lockedNow()) foundExt.replaceChildren(); });
+  }
   const choose = E("div", "printers-add__step", P.klipper || P.bambu ? [E("h4", "printers-add__title", SW.t("printer_guided_found")), found, noFound, P.klipper ? E("div", "actions", scan) : null, P.klipper ? scanResult : null] : null,
-    P.bambu ? E("p", "muted", SW.t("printer_guided_bambu_by_address")) : null, type);
+    P.bambu ? E("p", "muted", SW.t("printer_guided_bambu_by_address")) : null, type, extensions.length ? extensionBox : null);
   const more = X("details", { class: "printers-add__more" }, E("summary", null, SW.t("common_more")), f.serial);
   const details = E("div", "printers-add__step", f.address, f.access_code, f.host, f.port, f.name, more, f.api_key);
   const address = E("p", "mono"), mapHint = E("p", null, SW.t("printer_guided_map_body")), steps = [choose, details, address, mapHint];
@@ -122,7 +153,7 @@ export function openAddDrawer(opener) {
   const laterBtn = SW.btn(SW.t("printer_guided_map_later"), { run: () => leave(false) }), map = SW.btn(SW.t("printers_map_slots"), { cls: "btn--primary", run: () => leave(true) });
   const v = (x) => x._control.value.trim();
   const enteredAddress = () => (family === "klipper" ? hostPort({ host: v(f.host).replace(/^\[(.*)\]$/, "$1"), port: v(f.port) }) : v(f.address));
-  const buttons = () => { back.hidden = step === 0 || step === 3; cancel.hidden = step === 3; next.hidden = step >= 2; add.hidden = step !== 2 || unreachable; retry.hidden = anyway.hidden = step !== 2 || !unreachable; laterBtn.hidden = map.hidden = step !== 3; };
+  const buttons = () => { back.hidden = step === 0 || step === 3; cancel.hidden = step === 3; next.hidden = step >= 2 || (!P.bambu && !P.klipper); add.hidden = step !== 2 || unreachable; retry.hidden = anyway.hidden = step !== 2 || !unreachable; laterBtn.hidden = map.hidden = step !== 3; };
   function show(at, focus = title) {
     step = at; unreachable = false; SW.result(result, null);
     for (const [i, node] of steps.entries()) node.hidden = i !== step;
@@ -175,7 +206,7 @@ export function openAddDrawer(opener) {
     SW.toast(SW.t("printers_added", { name: p ? p.name : saved.serial }), "ok");
   }
   const d = openDrawer("add", { serial: "add" }, SW.t("printers_add"), form, [result, cancel, back, next, add, retry, anyway, laterBtn, map],
-    { opener, address: "#printers/add", back: "#printers", busy: () => adding, dirty, result, end: () => { f.access_code._control.value = f.api_key._control.value = ""; } });
+    { opener, address: "#printers/add", back: "#printers", busy: () => adding || extensionBusy, dirty, result, end: () => { f.access_code._control.value = f.api_key._control.value = ""; } });
   if (P.klipper || P.bambu) whenOpen(found, drawFound);
   show(0);
   return d;

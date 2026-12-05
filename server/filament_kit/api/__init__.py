@@ -139,8 +139,10 @@ def create_app(
           else _gated(printer_routes, printer_mod, on)),
         *_gated(profiles_api.routes(_authed, ctx.sm), "presets", on),
         *setup_page.routes(
-            ctx.printers if on & {"printers", "klipper"} else None,
-            families={f for m, f in (("printers", "bambu"), ("klipper", "klipper")) if m in on},
+            ctx.printers if on & {"printers", "klipper"} or (
+                isinstance(ctx.printers, family.Printers) and ctx.printers.extension_names()) else None,
+            families={f for m, f in (("printers", "bambu"), ("klipper", "klipper")) if m in on}
+            | (set(ctx.printers.extension_names()) if isinstance(ctx.printers, family.Printers) else set()),
             mapper=ctx.mapper if "printers" in on else None,
             spoolman=ctx.sm,
             camera_hub=ctx.camera_hub,

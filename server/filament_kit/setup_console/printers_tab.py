@@ -118,13 +118,13 @@ def printer_states(page, rows=None, *, unlocked: bool = True) -> list[dict]:
             except Exception:  # noqa: BLE001 - one odd report must not fail the whole list
                 st = None
         job = None
-        if st is not None:
-            job = {"gcode_state": st["gcode_state"], "name": st["job"] or None, "percent": st["percent"],
-                   "remaining_min": st["remaining_min"], "eta": st["eta"], "layer": st["layer"],
-                   "total_layers": st["total_layers"]}
+        if isinstance(st, dict):
+            job = {"gcode_state": st.get("gcode_state"), "name": st.get("job") or None, "percent": st.get("percent"),
+                   "remaining_min": st.get("remaining_min"), "eta": st.get("eta"), "layer": st.get("layer"),
+                   "total_layers": st.get("total_layers")}
         entry = {"serial": serial if unlocked else f"locked-{i}", "serial_hash": _serial_hash(serial),
                  "family": row["family"], "state": row["state"], "job": job,
-                 "slots": st["ams"] if st is not None else None, "redacted": not unlocked}
+                 "slots": st.get("ams") if isinstance(st, dict) else None, "redacted": not unlocked}
         if row["family"] == "bambu":
             entry["mapped"] = bool(row["configured"] and ams.load_map(serial).slots)
         out.append(entry)
@@ -249,6 +249,32 @@ def routes(page) -> list[tuple]:
 
     async def scan(request, body):
         not_in_demo()
+        fam = body.get("family", "klipper")
+        if fam != "klipper":
+            from ..bridge import family, onboarding
+            if (not isinstance(fam, str) or not isinstance(page.printers, family.Printers)
+                    or fam not in page.printers.extension_names()
+                    or set(body) - {"code", "family"}):
+                raise Refused(400, "invalid extension discovery request")
+
+            def scan_extension():
+                if not scan_lock.acquire(blocking=False):
+                    raise Refused(429, "a scan is running")
+                try:
+                    wait = last_scan[0] + SCAN_GAP - time.monotonic()
+                    if wait > 0:
+                        raise Refused(429, f"wait {wait:.0f} s between scans")
+                    last_scan[0] = time.monotonic()
+                    try:
+                        return onboarding.discover(page.printers, fam)
+                    except (ValueError, family.ModuleOff, family.NotSupported):
+                        raise Refused(400, "invalid provider discovery response") from None
+                finally:
+                    scan_lock.release()
+
+            rows = await anyio.to_thread.run_sync(scan_extension)
+            page.audit(request, f"scanned for {fam} printers, {len(rows)} found")
+            return {"ok": True, "found": rows}
         page._manager("klipper")
         subnet = body.get("subnet")
 
