@@ -42,6 +42,8 @@ def test_rule_journal_claim_and_no_replay(tmp_path, monkeypatch, state_io):
             return 1
         def read(self, cursor, limit):
             return {"next": self.head, "events": [{"id": 2, "kind": "print.failed"}] if cursor < 2 <= self.head else []}
+        def get(self, eid):
+            return {"id": 2, "kind": "print.failed"} if eid == 2 and self.head >= 2 else None
     store = Store()
     journal = RuleJournal(path=tmp_path / "rules.json", store=store, config_loader=lambda: cfg)
     assert journal.poll() == 0
@@ -66,3 +68,42 @@ def test_state_snapshot_rejects_oversize_and_uses_private_mode(tmp_path, monkeyp
                         lambda path, raw, mode, state_owned: seen.append((mode, state_owned)))
     operational_state.write(tmp_path / "state.json", {"version": 1})
     assert seen == [(0o600, True)]
+
+
+def test_monthly_history_only_exposes_approved_global_metrics(tmp_path, state_io):
+    from datetime import datetime, timezone
+
+    reg = telemetry.build_registry((
+        telemetry.MetricSpec("environment.rh", "%", 0, 100, analytics=True),
+        telemetry.MetricSpec("private.metric", "W"),
+    ))
+    history = TelemetryHistory(reg, path=tmp_path / "history.json")
+    history.record_many([("environment.rh", "private-source-a", 20),
+                         ("environment.rh", "private-source-b", 40),
+                         ("private.metric", "private-source-a", 100)])
+    month = datetime.now(timezone.utc).strftime("%Y-%m")
+    got = history.monthly(("2000-01", month))
+    assert set(got) == {"environment.rh"}
+    assert got["environment.rh"]["series"] == [
+        {"month": "2000-01", "value": None, "minimum": None, "maximum": None, "samples": 0},
+        {"month": month, "value": 30, "minimum": 20, "maximum": 40, "samples": 2},
+    ]
+    assert "private-source" not in str(got)
+    assert history.monthly((month,), printer="P1")["environment.rh"]["series"][0]["value"] is None
+
+
+def test_claim_rejects_changed_or_missing_event(tmp_path, monkeypatch, state_io):
+    actions = rules.build_registry((rules.ActionSpec("print.notify"),))
+    monkeypatch.setattr(rules, "configured_registry", lambda cfg: actions)
+    cfg = {"operational_rules": [{"key": "failure", "trigger": "print.failed",
+                                  "action": "print.notify", "enabled": True}]}
+    store = SimpleNamespace(last_id=lambda: 2, oldest=lambda: 1,
+                            read=lambda cursor, limit: {"next": 2, "events": [{"id": 2, "kind": "print.failed"}]},
+                            get=lambda eid: {"id": eid, "kind": "print.finished"})
+    path = tmp_path / "rules.json"
+    operational_state.write(path, {"version": 1, "cursor": 1, "pending": []})
+    journal = RuleJournal(path=path, store=store, config_loader=lambda: cfg)
+    assert journal.poll() == 1
+    assert not journal.execute_one(authorize=lambda intent: True,
+                                   execute=lambda intent: pytest.fail("changed event executed"),
+                                   audit=lambda *args: None)

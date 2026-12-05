@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import asdict
 import hashlib
 import json
+import re
 import threading
 
 from . import config, demo, events, operational_state, rules
@@ -43,6 +44,25 @@ class RuleJournal:
                 or type(state.get("cursor")) is not int or not 0 <= state["cursor"] <= head
                 or not isinstance(state.get("pending"), list) or len(state["pending"]) > MAX_PENDING):
             raise ValueError("rule journal invalid or event cursor rewound")
+        seen = set()
+        for row in state["pending"]:
+            if (not isinstance(row, dict) or row.get("status") not in ("pending", "claimed", "denied")
+                    or type(row.get("event_id")) is not int or not 0 < row["event_id"] <= state["cursor"]
+                    or not isinstance(row.get("rule"), str) or not rules._KEY.fullmatch(row["rule"])
+                    or not isinstance(row.get("action"), str) or not rules._KEY.fullmatch(row["action"])
+                    or not isinstance(row.get("arguments"), list) or len(row["arguments"]) > 16
+                    or any(not isinstance(pair, list) or len(pair) != 2
+                           or not isinstance(pair[0], str) or not rules._KEY.fullmatch(pair[0])
+                           or not rules._scalar(pair[1]) for pair in row["arguments"])):
+                raise ValueError("invalid pending rule intent")
+            definition = row.get("definition")
+            if definition is not None and (not isinstance(definition, str)
+                    or not re.fullmatch(r"[a-f0-9]{64}", definition)):
+                raise ValueError("invalid rule definition fingerprint")
+            identity = (row["rule"], row["event_id"])
+            if identity in seen:
+                raise ValueError("duplicate rule intent")
+            seen.add(identity)
         return state
 
     def _rules(self):
@@ -115,9 +135,16 @@ class RuleJournal:
             rule = active.get(entry["rule"])
             intent = rules.Intent(entry["rule"], entry["action"],
                                   tuple(tuple(pair) for pair in entry["arguments"]), entry["event_id"])
+            # Re-read through the operational event store (no audit grant).
+            # A retained event must still match, even if the journal was restored
+            # independently. Missing or pruned events are never executable.
+            event = store.get(intent.event_id)
             permitted = (rule is not None and rule.action == intent.action
                          and rule.arguments == intent.arguments and intent.action in actions.keys()
                          and entry.get("definition") == _fingerprint(rule)
+                         and isinstance(event, dict)
+                         and intent in rules.matching((rule,), actions, event)
+                         and not demo.is_on()
                          and authorize(intent) is True)
             entry["status"] = "claimed" if permitted else "denied"
             operational_state.write(path, state)
@@ -126,6 +153,9 @@ class RuleJournal:
             return False
         # Audit before dispatch; a failure leaves a durable ambiguous claim.
         audit(intent, "claimed")
+        if demo.is_on():
+            audit(intent, "uncertain")
+            return False
         try:
             execute(intent)
         except Exception:

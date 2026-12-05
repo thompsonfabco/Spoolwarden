@@ -677,6 +677,8 @@ class Loop:
             return
         self._last_prune = now
         events.prune(keep_days_now(config.load()))
+        if self.telemetry is not None:
+            self.telemetry.prune()
 
 
 def keep_days_now(cfg: dict) -> int:

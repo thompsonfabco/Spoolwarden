@@ -24,6 +24,7 @@ class MetricSpec:
     unit: str  # canonical unit, not a display label
     minimum: float | None = None  # inclusive lower bound
     maximum: float | None = None  # inclusive upper bound
+    analytics: bool = False  # explicit approval for global, source-free monthly aggregates
 
 
 @dataclass(frozen=True)
@@ -38,7 +39,8 @@ def build_registry(specs: tuple[MetricSpec, ...] = ()) -> ContributionRegistry[M
     registry: ContributionRegistry[MetricSpec] = ContributionRegistry()
     for spec in specs:
         if (type(spec) is not MetricSpec or not re.fullmatch(r"[a-z][a-z0-9_.-]{0,95}", spec.key)
-                or not re.fullmatch(r"[A-Za-z0-9_%./-]{1,24}", spec.unit)):
+                or not re.fullmatch(r"[A-Za-z0-9_%./-]{1,24}", spec.unit)
+                or type(spec.analytics) is not bool):
             raise ValueError("invalid metric definition")
         if any(v is not None and (isinstance(v, bool) or not isinstance(v, (int, float))
                                   or not math.isfinite(v)) for v in (spec.minimum, spec.maximum)):
@@ -57,7 +59,7 @@ def configured_registry(cfg: dict | None = None) -> ContributionRegistry[MetricS
 
     cfg = config.load() if cfg is None else cfg
     options = cfg.get("telemetry") or {}
-    builtins = (MetricSpec("environment.humidity", "%", 0, 100),) if options.get("humidity_history") is True else ()
+    builtins = (MetricSpec("environment.humidity", "%", 0, 100, analytics=True),) if options.get("humidity_history") is True else ()
     return build_registry((*builtins, *(spec for plugin in enabled_trusted_plugins(cfg)
                                         for spec in plugin.telemetry_metrics)))
 

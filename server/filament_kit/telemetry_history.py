@@ -8,6 +8,9 @@ storage implementation. Retention and capacity apply across all sources.
 from __future__ import annotations
 
 from dataclasses import asdict
+from datetime import datetime, timezone
+import math
+import logging
 from pathlib import Path
 import threading
 import time
@@ -18,6 +21,7 @@ from .telemetry import checked_sample
 FILE = "telemetry-history.json"
 CAPACITY = 10000
 RETENTION = 30 * 86400
+log = logging.getLogger(__name__)
 
 
 class TelemetryHistory:
@@ -80,8 +84,52 @@ class TelemetryHistory:
                          for row in [r for r in rows if r.get("metric") == metric
                                      and (source is None or source == r.get("source"))][-limit:])
 
+    def monthly(self, months, *, printer=None):
+        """Expose only approved, global sample summaries, never source IDs.
+
+        Printer-scoped requests cannot safely attribute mixed hardware sources.
+        Missing or inapplicable values stay null; means are sample-weighted,
+        not time-weighted. A failed history read does not break usage analytics.
+        """
+        if not 1 <= len(months) <= 13 or len(set(months)) != len(months):
+            raise ValueError("invalid telemetry month selection")
+        specs = {spec.key: spec for spec in self.registry.values() if spec.analytics}
+        if not specs:
+            return {}
+        buckets = {key: {month: [] for month in months} for key in specs}
+        available = True
+        if printer is None:
+            try:
+                with self._lock:
+                    rows = self._load(self._path(), time.time())
+                for row in rows:
+                    key = row.get("metric")
+                    if key not in specs:
+                        continue
+                    sample = checked_sample(self.registry, key, row["source"], row["value"], row["at"])
+                    month = datetime.fromtimestamp(sample.at, tz=timezone.utc).strftime("%Y-%m")
+                    if month in buckets[key]:
+                        buckets[key][month].append(sample.value)
+            except (OSError, ValueError, TypeError, KeyError, OverflowError):
+                log.warning("operational telemetry history unavailable")
+                available = False
+                buckets = {key: {month: [] for month in months} for key in specs}
+        else:
+            available = False
+        return {
+            key: {"unit": spec.unit, "available": available, "aggregation": "sample_mean",
+                  "series": [
+                      {"month": month, "value": math.fsum(values) / len(values) if values else None,
+                       "minimum": min(values) if values else None,
+                       "maximum": max(values) if values else None, "samples": len(values)}
+                      for month, values in buckets[key].items()]}
+            for key, spec in specs.items()
+        }
+
     def prune(self):
         with self._lock:
             path = self._path()
+            if not path.exists():
+                return
             rows = self._load(path, time.time())
             operational_state.write(path, {"version": 1, "samples": rows})

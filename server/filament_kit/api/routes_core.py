@@ -83,9 +83,16 @@ async def analytics_get(request: Request):
     if not 1 <= months <= 13:
         raise BadRequest("months must be 1 to 13", "months")
     printer = (request.query_params.get("printer") or "").strip() or None
-    return JSONResponse(
-        await run_in_threadpool(functools.partial(analytics.view, months=months, printer=printer, sm=ctx.sm))
-    )
+    include_telemetry = request.query_params.get("telemetry") == "1"
+
+    def build():
+        result = analytics.view(months=months, printer=printer, sm=ctx.sm)
+        if include_telemetry and ctx.telemetry is not None:
+            keys = tuple(row["month"] for row in result["months"])
+            result["telemetry"] = ctx.telemetry.monthly(keys, printer=printer)
+        return result
+
+    return JSONResponse(await run_in_threadpool(build))
 
 
 async def apk(request: Request):
