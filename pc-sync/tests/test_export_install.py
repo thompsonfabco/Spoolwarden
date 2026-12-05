@@ -29,6 +29,33 @@ def test_native_install_refuses_running_slicer(tmp_path):
         install(adapter, {"New.ini": b"one"}, tmp_path / "state", apply=True)
 
 
+def test_cli_installs_only_reviewed_prusa_settings(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from types import SimpleNamespace
+    from fksync import __main__ as cli, prusa
+
+    live = tmp_path / "PrusaSlicer" / "filament"
+    live.mkdir(parents=True)
+    dirs = store.AppDirs(tmp_path / "pc-sync")
+    monkeypatch.setattr(prusa, "ADAPTER", replace(prusa.ADAPTER, destination=lambda: live, running=lambda: False))
+    monkeypatch.setattr(store, "load_config", lambda d: {"host": "hub", "fp": "pin"})
+    monkeypatch.setattr(store, "active_token", lambda d: "paired")
+    payload = {"Spoolwarden 1 PLA.ini": b"filament_type = PLA\ntemperature = 210\n"}
+    row = {"target": "prusa", "format": "ini", "files": 1, "version": 1, "schema_version": 1,
+           "manifest_sha256": "0" * 64}
+    hub = SimpleNamespace(export_state=lambda: {"stamp": "1", "exports": [row]},
+                          export=lambda *args, **kwargs: payload)
+    monkeypatch.setattr(cli.client, "Client", lambda *args: hub)
+    assert cli.cmd_exports(dirs, "prusa", native=True) == 0
+    assert list(live.iterdir()) == []
+    assert cli.cmd_exports(dirs, "prusa", native=True, apply=True) == 0
+    installed = live / "Spoolwarden 1 PLA.ini"
+    original = installed.read_bytes()
+    payload[installed.name] += b"start_gcode = unreviewed\n"
+    assert cli.cmd_exports(dirs, "prusa", native=True, apply=True) == 1
+    assert installed.read_bytes() == original
+
+
 def test_superseded_backup_retained_until_last_preset_changes(tmp_path):
     live = tmp_path / "live"
     live.mkdir()

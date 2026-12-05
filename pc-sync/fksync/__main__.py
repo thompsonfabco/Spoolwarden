@@ -789,11 +789,15 @@ def cmd_login(dirs: store.AppDirs, username: str | None = None, sso: bool = Fals
     return 0
 
 
-def cmd_exports(dirs: store.AppDirs, target: str | None) -> int:
+def cmd_exports(dirs: store.AppDirs, target: str | None, *, native=False, apply=False) -> int:
     """List negotiated export targets, or stage one for explicit native import."""
-    from .export_install import negotiate, stage
+    from .export_install import install, negotiate, stage
+    from .prusa import ADAPTER
 
     dirs.ensure()
+    if native and target != ADAPTER.key:
+        _out("Choose --target prusa for native installation.")
+        return 1
     try:
         with store.single_instance(dirs):
             cfg, token = store.load_config(dirs), store.active_token(dirs)
@@ -814,6 +818,13 @@ def cmd_exports(dirs: store.AppDirs, target: str | None) -> int:
                 return 1
             files = cl.export(stamp, target, format=row["format"], schema_version=row["schema_version"],
                               manifest_sha256=row["manifest_sha256"])
+            if native:
+                if (row["format"], row["schema_version"]) != (ADAPTER.format, ADAPTER.schema_version):
+                    raise ValueError("unsupported native schema")
+                plan = install(ADAPTER, files, dirs.base / "native-installs", apply=apply)
+                for name, action in plan.items():
+                    _out(f"{action}: {name}")
+                return int(any(action in ("conflict", "deleted_locally") for action in plan.values()))
             destination = stage(dirs, target, files, row)
             _out(f"Validated export staged at {destination}. No live slicer presets were changed.")
             return 0
@@ -858,6 +869,9 @@ def _parser() -> argparse.ArgumentParser:
     au.add_argument("--dry-run", action="store_true", help="only show what would be written")
     ex = sub.add_parser("exports", help="list additional slicer exports or stage a validated download")
     ex.add_argument("--target", help="download the named export without installing it")
+    native = ex.add_mutually_exclusive_group()
+    native.add_argument("--plan", action="store_true", help="preview installation into the local slicer")
+    native.add_argument("--install", action="store_true", help="install managed presets into the local slicer")
     if _linux():
         sub.add_parser("install-timer", help="run the sync every 10 minutes (a systemd user timer; no root)")
         sub.add_parser("uninstall-timer", help="stop and remove the systemd user timer")
@@ -892,7 +906,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "status":
         return cmd_status(dirs, appdata, layout)
     if args.cmd == "exports":
-        return cmd_exports(dirs, args.target)
+        return cmd_exports(dirs, args.target, native=args.plan or args.install, apply=args.install)
     if args.cmd == "apply-updates":
         return cmd_apply_updates(dirs, args.folder, None if args.all else args.name, args.dry_run)
     if args.cmd == "config":

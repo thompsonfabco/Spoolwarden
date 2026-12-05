@@ -156,3 +156,7 @@ Existing version 1 snapshots open directly. A failed index publication leaves th
 ## Inspecting the operational rule queue
 
 Run `sudo spoolwarden alerts rules` on the Hub to inspect pending, claimed and denied actions. Add `--json` for the event cursor and structured queue entries. Each entry identifies the originating event, rule, action and status. The command reads the private journal and omits action arguments. A claimed entry may already have produced its side effect.
+
+## PrusaSlicer installation
+
+In PC Sync, run `exports --target prusa --plan` to preview the managed changes. Close PrusaSlicer and use `exports --target prusa --install` to apply them. PC Sync locates the existing filament directory on the local computer and validates the settings in each downloaded preset before installation. Local edits and locally deleted presets appear as conflicts in the plan. Download-only staging is still available with `exports --target prusa`.
