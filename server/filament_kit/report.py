@@ -381,7 +381,22 @@ def build_report_registry(extra: tuple[tuple[str, ReportContributor], ...] = ())
     return registry
 
 
-def build(cfg: dict | None = None, *, journal_fn=None, contributors=()) -> str:
+def module_report_contributors(cfg: dict) -> tuple[tuple[str, ReportContributor], ...]:
+    """Collect only enabled built-in modules; external plugins cannot inspect report config."""
+    from . import modules
+    from .core.plugins import discover_plugins
+
+    enabled = modules.enabled(cfg)
+    plugins = discover_plugins(include_entry_points=False)
+    return tuple(
+        contribution
+        for name, plugin in sorted(plugins.items())
+        if name in enabled and plugin.trusted
+        for contribution in plugin.report_contributors
+    )
+
+
+def build(cfg: dict | None = None, *, journal_fn=None, contributors=None) -> str:
     """Build and return the redacted plain-text Hub report."""
     if cfg is None:
         try:
@@ -392,6 +407,8 @@ def build(cfg: dict | None = None, *, journal_fn=None, contributors=()) -> str:
     names = _name_map(cfg)
     now = datetime.now().astimezone().isoformat(timespec="seconds")
 
+    if contributors is None:
+        contributors = module_report_contributors(cfg)
     registry = build_report_registry(contributors)
     sections = []
     for title in registry.keys():

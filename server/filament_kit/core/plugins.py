@@ -148,7 +148,8 @@ class HubPlugin:
     static_dir: Path | None = None
     trusted: bool = False
     on_activate: Callable[[_PluginRegistryView], None] | None = None
-    config_validators: tuple[Callable[[dict], None], ...] = ()
+    config_validators: tuple[Callable[[dict], None], ...] = ()  # trusted configuration checks
+    report_contributors: tuple[tuple[str, Callable[[dict, object], list[str]]], ...] = ()  # diagnostic sections
 
 
 def _clone_with_trust(plugin: HubPlugin, *, trusted: bool) -> HubPlugin:
@@ -165,6 +166,7 @@ def _clone_with_trust(plugin: HubPlugin, *, trusted: bool) -> HubPlugin:
         trusted=trusted,
         on_activate=plugin.on_activate,
         config_validators=plugin.config_validators if trusted else (),
+        report_contributors=plugin.report_contributors if trusted else (),
     )
 
 
