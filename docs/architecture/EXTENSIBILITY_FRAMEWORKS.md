@@ -46,7 +46,7 @@ Telemetry has a bounded, durable low-rate history using the existing atomic stat
 
 - Qualify additional printer families and hardware drivers against physical devices. The Hub supports contributed onboarding, status, controls, filament inputs, camera routing and observed print transitions.
 - Add native installers for further slicers as their profile layouts are qualified. PrusaSlicer already has preview, installation and local-edit tracking.
-- Qualify migration and rollback with production inventory and external clients. Native SQLite selection, managed service startup, Hub backups and same-host Moonraker extrusion reporting are implemented. Remote Moonraker deployments need a secured connection to the inventory authority.
+- Qualify migration and rollback with production inventory and external clients. Native SQLite selection, managed service startup, Hub backups and same-host Moonraker extrusion reporting are implemented. Remote Moonraker extrusion reporting uses a dedicated mutual-TLS listener and a printer-local TLS client.
 - Establish throughput and recovery targets for high-rate telemetry. Paged history, authenticated station ingestion and monthly aggregates are available.
 - Supply database-owner migrations for each new Enterprise event kind and exercise those migrations against PostgreSQL.
 - Select concrete rule actions and their authorized principals before enabling automatic dispatch. Operators can inspect receipts in the CLI and Hub. A whole-Hub restore starts a fresh queue. Operator reconciliation still needs a durable audit writer for each action.
@@ -209,4 +209,27 @@ Set `inventory_backend` to `native` and `spoolman_url` to `http://127.0.0.1:7913
 
 Hub ZIP backups and nightly archives capture the selected native database through SQLite's online backup operation. A missing native database fails the backup. Restore checks the snapshot schema and integrity before stopping services. Restore to a host with the managed inventory unit and its private data directory provisioned. Stop independent writers before restoring. If SQLite journal files remain after service shutdown, recover the live database through SQLite before retrying.
 
-For Moonraker on the same host, set the `[spoolman]` server to `http://127.0.0.1:7913`. The native service accepts the spool WebSocket connection and extrusion reports in millimetres. Set each filament's diameter in millimetres and density in grams per cubic centimetre before sending length reports. The service reads both values and updates the spool in a single transaction. Printers on other hosts require a separately secured network integration. [Moonraker Spoolman client](https://github.com/Arksine/moonraker/blob/master/moonraker/components/spoolman.py)
+For Moonraker on the same host, set the `[spoolman]` server to `http://127.0.0.1:7913`. The native service accepts the spool WebSocket connection and extrusion reports in millimetres. Set each filament's diameter in millimetres and density in grams per cubic centimetre before sending length reports. The service reads both values and updates the spool in a single transaction. For a printer on another host, run a second inventory process as the inventory service user against the same database. Supply a specific Hub LAN address, a server certificate and key, and a dedicated CA for authorized Moonraker clients. Each client certificate signed by that CA can check spool IDs and report consumed length for any spool. Keep the CA signing key offline. The ordinary Hub service stays on loopback.
+
+```sh
+/opt/filament-kit/venv/bin/python -I -m filament_kit.native_inventory_service \
+  /var/lib/spoolwarden-inventory/inventory.db --moonraker-bind 192.168.1.21 --port 7914 \
+  --server-cert /etc/spoolwarden-inventory/server.pem --server-key /etc/spoolwarden-inventory/server.key \
+  --client-ca /etc/spoolwarden-inventory/moonraker-ca.pem
+```
+
+Use your actual Hub address and issue its server certificate for the DNS name that the client will verify. Restrict access to the TLS listener to the printer hosts. On each printer host, give its TLS client a separate client-auth certificate and private key. The following stunnel client configuration keeps the Moonraker connection local and verifies the Hub name and certificate chain.
+
+```ini
+[spoolwarden-inventory]
+client = yes
+accept = 127.0.0.1:7913
+connect = inventory.example.lan:7914
+verifyChain = yes
+checkHost = inventory.example.lan
+CAfile = /etc/stunnel/inventory-server-ca.pem
+cert = /etc/stunnel/moonraker-client.pem
+key = /etc/stunnel/moonraker-client.key
+```
+
+With the tunnel running, use `server: http://127.0.0.1:7913` in the printer's `[spoolman]` configuration. The remote listener accepts the spool WebSocket, spool ID checks and extrusion reports in millimetres. The operational Hub API and CSV exports remain local. [Moonraker Spoolman client](https://github.com/Arksine/moonraker/blob/master/moonraker/components/spoolman.py)

@@ -1,7 +1,9 @@
-"""Loopback HTTP service for a migrated native inventory database."""
+"""Serve native inventory locally or expose the certificate-authenticated Moonraker subset."""
 from __future__ import annotations
 
 import argparse
+import ipaddress
+import ssl
 import csv
 from contextlib import closing
 import io
@@ -52,11 +54,16 @@ def _export_csv(inventory, kind):
     return Response(bytes(output), media_type="text/csv")
 
 
-def create_app(database: Path):
+def create_app(database: Path, *, moonraker_only=False):
     uri = database.resolve().as_uri() + "?mode=rw"
 
     def dispatch(request, body):
-        operation = request.path_params["operation"].strip("/").split("/")
+        if moonraker_only:
+            operation = ["spool", str(request.path_params["spool_id"])]
+            if request.method == "PUT":
+                operation.append("use")
+        else:
+            operation = request.path_params["operation"].strip("/").split("/")
         method = request.method
         if method == "HEAD":
             method = "GET"
@@ -96,7 +103,7 @@ def create_app(database: Path):
                 if kind == "spool" and operation[2:] == ["use"] and method == "PUT":
                     if set(body) == {"use_length"}:
                         return inventory.record_usage(key, length_mm=body["use_length"])
-                    if set(body) == {"use_weight"}:
+                    if not moonraker_only and set(body) == {"use_weight"}:
                         return inventory.record_usage(key, body["use_weight"])
                     raise SpoolmanError("expected one usage measurement", 422)
             raise SpoolmanError("unsupported inventory operation", 405)
@@ -109,6 +116,8 @@ def create_app(database: Path):
                     return JSONResponse({"message": "expected a local JSON client"}, status_code=415)
                 body = await http_body.read_json_object(request, cap=1 << 20)
             result = await run_in_threadpool(dispatch, request, body)
+            if moonraker_only:
+                return JSONResponse({"id": result["id"]})
             return result if isinstance(result, Response) else JSONResponse(result)
         except SpoolmanError as exc:
             return JSONResponse({"message": str(exc)}, status_code=exc.status or 503)
@@ -129,10 +138,14 @@ def create_app(database: Path):
         if (await socket.receive())["type"] != "websocket.disconnect":
             await socket.close(code=1003)
 
-    return Starlette(routes=[WebSocketRoute("/api/v1/spool", spool_socket),
-                             Route("/api/v1/{operation:path}", endpoint, methods=["GET", "POST", "PATCH", "PUT"])],
-                     middleware=[Middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])])
-
+    routes = [WebSocketRoute("/api/v1/spool", spool_socket)]
+    if moonraker_only:
+        routes.extend([Route("/api/v1/spool/{spool_id:int}", endpoint, methods=["GET"]),
+                       Route("/api/v1/spool/{spool_id:int}/use", endpoint, methods=["PUT"])])
+    else:
+        routes.append(Route("/api/v1/{operation:path}", endpoint, methods=["GET", "POST", "PATCH", "PUT"]))
+    return Starlette(routes=routes, middleware=[
+        Middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])])
 
 def main():
     import uvicorn
@@ -140,7 +153,23 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("database", type=Path)
     parser.add_argument("--port", type=int, default=7913)
+    parser.add_argument("--moonraker-bind", type=ipaddress.IPv4Address,
+                        help="serve only remote Moonraker spool checks and extrusion over mutual TLS")
+    parser.add_argument("--server-cert", type=Path)
+    parser.add_argument("--server-key", type=Path)
+    parser.add_argument("--client-ca", type=Path, help="dedicated CA for authorized Moonraker clients")
     args = parser.parse_args()
+    credentials = (args.server_cert, args.server_key, args.client_ca)
+    if args.moonraker_bind is not None:
+        if not all(credentials) or args.moonraker_bind.is_unspecified or args.moonraker_bind.is_multicast:
+            parser.error("Moonraker requires a specific bind address and all three TLS files")
+        uvicorn.run(create_app(args.database, moonraker_only=True), host=str(args.moonraker_bind), port=args.port,
+                    ssl_certfile=str(args.server_cert), ssl_keyfile=str(args.server_key),
+                    ssl_ca_certs=str(args.client_ca), ssl_cert_reqs=ssl.CERT_REQUIRED,
+                    proxy_headers=False, access_log=False)
+        return
+    if any(credentials):
+        parser.error("TLS files require --moonraker-bind")
     uvicorn.run(create_app(args.database), host="127.0.0.1", port=args.port,
                 proxy_headers=False, access_log=False)
 

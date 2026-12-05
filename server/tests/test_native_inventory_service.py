@@ -83,3 +83,55 @@ def test_native_csv_export_preserves_relationships_extras_and_archived_stock(tmp
         assert client.get("/api/v1/export/spools?fmt=other").status_code == 422
         monkeypatch.setattr(inventory_backends, "MAX_CSV_BYTES", 12)
         assert client.get("/api/v1/export/spools?fmt=csv").status_code == 413
+
+
+def test_remote_moonraker_requires_client_tls_and_only_accepts_extrusion(tmp_path, monkeypatch):
+    import ssl
+    import sys
+    import httpx
+    import uvicorn
+    from websockets.sync.client import connect
+    from fakes import serving
+    from filament_kit import native_inventory_service, pairing
+
+    path = tmp_path / "inventory.db"
+    with closing(sqlite3.connect(path)) as db:
+        import_inventory(db, vendors=[], filaments=[{"id": 1, "diameter": 1.75, "density": 1.24}],
+                         spools=[{"id": 3, "filament_id": 1, "initial_weight": 100}])
+    server, printer = tmp_path / "server", tmp_path / "client"
+    pairing.make_cert("inventory", [], server)
+    pairing.make_cert("printer", [], printer)
+    listeners = []
+    def serve(app, *, host, port, **options):
+        assert host == "127.0.0.1"
+        listeners.append(serving.start(app, **options))
+    monkeypatch.setattr(uvicorn, "run", serve)
+    argv = ["native-inventory", str(path), "--moonraker-bind", "127.0.0.1"]
+    monkeypatch.setattr(sys, "argv", argv)
+    with pytest.raises(SystemExit):
+        native_inventory_service.main()
+    assert not listeners
+    argv.extend(["--server-cert", str(server / "cert.pem"), "--server-key", str(server / "key.pem"),
+                 "--client-ca", str(printer / "cert.pem")])
+    native_inventory_service.main()
+    listener, = listeners
+    url = f"https://localhost:{listener.port}/api/v1"
+    try:
+        ctx = ssl.create_default_context(cafile=str(server / "cert.pem"))
+        with httpx.Client(verify=ctx, trust_env=False) as anonymous, pytest.raises(httpx.TransportError):
+            anonymous.get(url + "/spool/3")
+        ctx.load_cert_chain(printer / "cert.pem", printer / "key.pem")
+        with connect(f"wss://localhost:{listener.port}/api/v1/spool", ssl=ctx, proxy=None) as channel:
+            assert channel.ping().wait(5)
+        with httpx.Client(verify=ctx, trust_env=False) as client:
+            spool = url + "/spool/3"
+            assert client.get(spool).json() == {"id": 3}
+            assert client.get(url + "/spool/7").status_code == 404
+            assert client.get(url + "/export/spools").status_code == 404
+            assert client.patch(spool, json={"archived": True}).status_code == 405
+            assert client.put(spool + "/use", json={"use_weight": -5}).status_code == 422
+            assert client.put(spool + "/use", json={"use_length": 1000}).json() == {"id": 3}
+        with TestClient(create_app(path), base_url="http://localhost") as local:
+            assert local.get("/api/v1/spool/3").json()["remaining_weight"] == 97.017
+    finally:
+        listener.stop()
