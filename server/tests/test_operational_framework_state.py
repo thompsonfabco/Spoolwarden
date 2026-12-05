@@ -74,6 +74,30 @@ def test_history_hot_append_does_not_read_sealed_pages(tmp_path, state_io, monke
     history.record("n", "station", 900)
 
 
+def test_recent_reads_stop_at_matching_page_and_respect_global_capacity(tmp_path, monkeypatch, state_io):
+    from filament_kit import telemetry_pages
+
+    path = tmp_path / "history.json"
+    reg = telemetry.build_registry((telemetry.MetricSpec("n", "g"),))
+    history = TelemetryHistory(reg, path=path)
+    history.record_many([("n", "odd" if i % 2 else "even", i) for i in range(770)])
+    pages_read = []
+    read_page = telemetry_pages.read_page
+
+    def counted(path, ref):
+        pages_read.append(ref[0])
+        return read_page(path, ref)
+
+    monkeypatch.setattr(telemetry_pages, "read_page", counted)
+    assert [s.value for s in history.read("n", limit=1)] == [769]
+    assert pages_read == []
+    assert [s.value for s in history.read("n", source="odd", limit=3)] == [765, 767, 769]
+    assert len(pages_read) == 1
+    reopened = TelemetryHistory(reg, path=path, capacity=4)
+    assert [s.value for s in reopened.read("n", source="even")] == [766, 768]
+    assert len(pages_read) == 2
+
+
 def test_history_syncs_new_page_before_publishing_index(tmp_path, state_io, monkeypatch):
     from filament_kit import telemetry_pages
 

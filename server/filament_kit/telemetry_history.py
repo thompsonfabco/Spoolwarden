@@ -8,6 +8,7 @@ appends. Retention and capacity apply across all sources.
 from __future__ import annotations
 
 from dataclasses import asdict
+from itertools import chain
 from datetime import datetime, timezone
 import math
 import logging
@@ -87,10 +88,22 @@ class TelemetryHistory:
         if type(limit) is not int or not 1 <= limit <= 10000:
             raise ValueError("invalid telemetry limit")
         with self._lock:
-            rows = self._load(self._path(), time.time())
-            return tuple(checked_sample(self.registry, metric, row["source"], row["value"], row["at"])
-                         for row in [r for r in rows if r.get("metric") == metric
-                                     and (source is None or source == r.get("source"))][-limit:])
+            path, now = self._path(), time.time()
+            pages, tail = self._index(path)
+            older = (telemetry_pages.read_page(path, ref) for ref in reversed(pages))
+            remaining = self.capacity
+            matches = []
+            for block in chain((tail,), older):
+                recent = self._recent(block, now)[-remaining:]
+                for row in reversed(recent):
+                    if row.get("metric") == metric and (source is None or source == row.get("source")):
+                        matches.append(checked_sample(self.registry, metric, row["source"], row["value"], row["at"]))
+                        if len(matches) == limit:
+                            break
+                remaining -= len(recent)
+                if len(matches) == limit or not remaining:
+                    break
+            return tuple(reversed(matches))
 
     def monthly(self, months, *, printer=None):
         """Expose only approved, global sample summaries, never source IDs.
