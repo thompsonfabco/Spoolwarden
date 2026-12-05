@@ -17,6 +17,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
 from .inventory_database import NativeInventory
+from . import http_body
 from .spoolman import EXTRA_FIELDS, SpoolmanError
 
 
@@ -100,19 +101,14 @@ def create_app(database: Path):
             if request.method in ("POST", "PUT", "PATCH"):
                 if request.headers.get("origin") or request.headers.get("content-type", "").split(";")[0] != "application/json":
                     return JSONResponse({"message": "expected a local JSON client"}, status_code=415)
-                raw = bytearray()
-                async for chunk in request.stream():
-                    if len(raw) + len(chunk) > 1 << 20:
-                        return JSONResponse({"message": "inventory request too large"}, status_code=413)
-                    raw.extend(chunk)
-                body = json.loads(raw)
-                if not isinstance(body, dict):
-                    raise ValueError("expected an object")
+                body = await http_body.read_json_object(request, cap=1 << 20)
             result = await run_in_threadpool(dispatch, request, body)
             return result if isinstance(result, Response) else JSONResponse(result)
         except SpoolmanError as exc:
             return JSONResponse({"message": str(exc)}, status_code=exc.status or 503)
-        except (ValueError, TypeError, OverflowError, sqlite3.IntegrityError):
+        except http_body.BodyTooLarge:
+            return JSONResponse({"message": "inventory request too large"}, status_code=413)
+        except (http_body.BadBody, ValueError, TypeError, OverflowError, sqlite3.IntegrityError):
             return JSONResponse({"message": "invalid inventory record"}, status_code=422)
         except sqlite3.Error:
             return JSONResponse({"message": "inventory database unavailable"}, status_code=503)
