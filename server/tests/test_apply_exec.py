@@ -368,7 +368,7 @@ def test_cli_modules_units(capsys):
     assert cli.main(["modules", "units"]) == 0
     units = capsys.readouterr().out.split()
     assert units[0] == "spoolman.service"
-    for u in ("filament-kit.service", "filament-kit-build.path", "filament-kit-build.service",
+    for u in ("filament-kit-inventory.service", "filament-kit.service", "filament-kit-build.path", "filament-kit-build.service",
               "filament-kit-library.timer", "filament-kit-library.service", "filament-kit-backup.timer",
               "filament-kit-backup.service", "filament-kit-station.service", "filament-kit-web.service",
               "filament-kit-update.timer", "filament-kit-update.service", "filament-kit-setup.socket",
@@ -378,7 +378,7 @@ def test_cli_modules_units(capsys):
               "filament-kit-db-maint.timer", "filament-kit-db-maint.service",   # Enterprise's database upkeep
               "filament-kit-ldap-sync.timer", "filament-kit-ldap-sync.service"):  # Enterprise's root LDAP pass
         assert u in units
-    assert len(units) == len(set(units)) == 23
+    assert len(units) == len(set(units)) == 24
 
 
 def test_cli_modules_apply_dry(tmp_path, monkeypatch, capsys):
