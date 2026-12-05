@@ -112,6 +112,45 @@ def test_history_syncs_new_page_before_publishing_index(tmp_path, state_io, monk
     assert [sample.value for sample in history.read("n")] == [1]
 
 
+@pytest.mark.parametrize("phase,expected_end", [("before_index", 300), ("after_commit", 600)])
+def test_history_reopens_after_writer_process_exit(phase, expected_end):
+    import os
+    from pathlib import Path
+    import subprocess
+    import sys
+    from filament_kit import config
+
+    path = config.paths().state / "history.json"
+    reg = telemetry.build_registry((telemetry.MetricSpec("sequence", "count"),))
+    history = TelemetryHistory(reg, path=path, capacity=400)
+    history.record_many([("sequence", "fixture", i) for i in range(300)])
+    writer = """
+import os
+from pathlib import Path
+import sys
+from filament_kit import operational_state, telemetry
+from filament_kit.telemetry_history import TelemetryHistory
+path, phase = Path(sys.argv[1]), sys.argv[2]
+real_write = operational_state.write
+def write(target, value):
+    if phase == "before_index" and target == path:
+        os._exit(37)
+    real_write(target, value)
+operational_state.write = write
+reg = telemetry.build_registry((telemetry.MetricSpec("sequence", "count"),))
+TelemetryHistory(reg, path=path, capacity=400).record_many([("sequence", "fixture", i) for i in range(300, 600)])
+os._exit(38)
+"""
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(Path(__file__).resolve().parents[1]),
+                                                      os.environ.get("PYTHONPATH", "")]))
+    process = subprocess.run([sys.executable, "-c", writer, str(path), phase], env=env, timeout=60)
+    assert process.returncode == (37 if phase == "before_index" else 38)
+    reopened = TelemetryHistory(reg, path=path, capacity=400)
+    assert [s.value for s in reopened.read("sequence")] == list(range(max(0, expected_end - 400), expected_end))
+    reopened.record_many([("sequence", "fixture", i) for i in range(expected_end, expected_end + 300)])
+    assert [s.value for s in reopened.read("sequence")] == list(range(expected_end - 100, expected_end + 300))
+
+
 def test_rule_journal_claim_and_no_replay(tmp_path, monkeypatch, state_io):
     actions = rules.build_registry((rules.ActionSpec("print.notify", ("channel",)),))
     monkeypatch.setattr(rules, "configured_registry", lambda cfg: actions)

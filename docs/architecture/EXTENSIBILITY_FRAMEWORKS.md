@@ -163,6 +163,12 @@ Once a batch fills 256 samples, the Hub stores completed pages separately and at
 
 Existing version 1 snapshots open directly. A failed index publication leaves the old index and every page it references intact. The Hub owns all writes. For a file-level copy, stop the writer and capture the index together with its sibling page files. For rollback to a version 1 reader, quiesce ingestion and run the history prune before copying. Station ingestion rate limits still apply.
 
+### Measuring a telemetry deployment
+
+Run `python tools/qualify-telemetry.py --directory /path/on/target/filesystem` as the Hub service user. The parent directory must exist and be writable. The tool uses a temporary history, appends 20,000 synthetic samples in batches of 16, reopens the store, and verifies every retained sequence number. Set `--samples` and `--batch-size` to reproduce the intended load. Output includes samples per second, p95 batch write time, the latest-sample read time, and the time to read retained history. These measurements cover the history store. Station authentication, network latency and ingestion rate limits apply separately.
+
+The recovery test terminates a writer after new pages are written but before the index changes, and separately after an acknowledged batch. It verifies the full retained sequence and a subsequent append in both cases. Host power-loss qualification and sustained throughput targets depend on deployment storage and workload.
+
 ## Inspecting the operational rule queue
 
 Run `sudo spoolwarden alerts rules` on the Hub to inspect pending, claimed and denied actions. Add `--json` for the event cursor and structured queue entries. Each entry identifies the originating event, rule, action and status. The command reads the private journal and omits action arguments. A claimed entry may already have produced its side effect.
