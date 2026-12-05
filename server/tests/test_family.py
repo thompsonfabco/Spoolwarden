@@ -117,9 +117,13 @@ def test_extra_family_dispatch_without_dispatcher_changes(monkeypatch):
 
     monkeypatch.setattr(registry, "load", lambda: {"new": SimpleNamespace(family="extra")})
     extra = Fake("extra")
+    extra.state = lambda pid: "connected"
+    extra.controls = lambda pid: ("pause",)
     p = family.Printers(bambu=Fake("b"), providers={"extra": extra})
-    assert p.state("new") == "extra:new"
-    assert p.command("new", "pause")["reply"]["by"] == "extra"
+    assert p.state("new") == "connected"
+    assert p.command("new", "pause") == {"ok": True, "reply": {}}
+    with pytest.raises(family.NotSupported):
+        p.command("new", "resume")
     p.start()
     p.sync()
     p.stop()

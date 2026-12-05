@@ -14,6 +14,20 @@ _STATES = frozenset(("connected", "offline", "connecting", "not_configured",
 _JOBS = frozenset(("RUNNING", "PAUSE", "FINISH", "FAILED", "PREPARE", "SLICING", "IDLE", "UNKNOWN"))
 
 
+_COMMANDS = ("pause", "resume", "stop", "light_on", "light_off")
+
+
+def commands(value):
+    """Only explicit, recognized capabilities; malformed declarations fail closed."""
+    if not isinstance(value, (list, tuple)) or len(value) > len(_COMMANDS):
+        return ()
+    if any(not isinstance(item, str) or item not in _COMMANDS for item in value):
+        return ()
+    if len(set(value)) != len(value):
+        return ()
+    return tuple(action for action in _COMMANDS if action in value)
+
+
 def normalized_state(value):
     return value if isinstance(value, str) and value in _STATES else "not_configured"
 
@@ -72,5 +86,6 @@ def normalize(report, *, brief=False):
                   if isinstance(nozzles, list) else [],
                   "bed": _temp(temps.get("bed")), "chamber": _temp(temps.get("chamber"))},
         "ams": [], "hms": [], "notes": [], "auto_possible": False, "auto": None,
+        "light": report.get("light") if report.get("light") in ("on", "off") else None,
     })
     return common

@@ -76,6 +76,7 @@ class Watcher:
         self._p: dict[str, _Printer] = {}
         self._bambu = None
         self._klipper = None
+        self._extension_seen = set()  # reset after disconnect; never infer unseen job transitions
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -343,6 +344,28 @@ class Watcher:
         st = self._bambu.state(pid) if self._bambu is not None else None
         return True if st in BAMBU_ONLINE else False if st == "offline" else None
 
+    def _poll_extension_job(self, pid, online):
+        """Use observed common states only; a disconnect is not a failed print."""
+        dispatcher = getattr(self, "_providers", None)
+        if dispatcher is None or online is not True:
+            self._extension_seen.discard(pid)
+            p = self._p.get(pid)
+            if p is not None:
+                self._cancel_pause(p)
+            return
+        report = dispatcher.status(pid)
+        if not report or report.get("gcode_state") not in ("RUNNING", "PAUSE", "FINISH", "FAILED", "IDLE"):
+            self._extension_seen.discard(pid)
+            p = self._p.get(pid)
+            if p is not None:
+                self._cancel_pause(p)
+            return
+        obs = {"state": report["gcode_state"], "job": report.get("job") or "",
+               "percent": report.get("percent") or 0, "hms": {}, "error": "", "runout": None}
+        first = pid not in self._extension_seen
+        self._extension_seen.add(pid)
+        self._step(pid, obs, first, None)
+
     def poll(self) -> None:
         """Write printer.offline / printer.online, and clear what a removed printer left raised."""
         printers = {s: p for s, p in registry.load().items() if p.configured}
@@ -350,6 +373,8 @@ class Watcher:
         with self._lock:
             for pid, pr in printers.items():
                 on = self._online(pid, pr.family)
+                if pr.family not in ("bambu", "klipper"):
+                    self._poll_extension_job(pid, on)
                 if on is None:
                     continue
                 p = self._p.setdefault(pid, _Printer())
@@ -369,6 +394,7 @@ class Watcher:
                     if now - p.offline_since >= self.grace:
                         self._write("printer.offline", pid)
                         p.online, p.offline_told = False, True
+            self._extension_seen.intersection_update(printers)
             self._forget_removed(printers)
 
     def _forget_removed(self, printers: dict) -> None:

@@ -132,12 +132,31 @@ class Printers:
             return normalize(self._extension_read(fam, f, pid, "status"))
         return None if f is None else f.status(pid)
 
+    def extension_controls(self, pid: str) -> tuple[str, ...]:
+        """Advisory, per-printer controls; request authorization remains outside."""
+        from .provider_status import commands
+        fam, provider = self._of(pid)
+        if fam in ("bambu", "klipper") or provider is None:
+            return ()
+        return commands(self._extension_read(fam, provider, pid, "controls"))
+
     def command(self, pid: str, action: str) -> dict:
         fam, f = self._of(pid)
         if f is None:
             raise ModuleOff(fam)
-        # Legacy providers already enforce unknown-printer behavior. Do not
-        # introduce a second registry read or change that contract.
+        if fam not in ("bambu", "klipper"):
+            from .provider_status import commands
+            if action not in commands(self._extension_read(fam, f, pid, "controls")):
+                raise NotSupported("this printer does not support that control")
+            if demo.is_on():
+                raise ModuleOff(fam)
+            # Provider must check current printer state, native authorization
+            # and connection identity at dispatch, not trust the advisory list.
+            reply = f.command(pid, action)
+            if not isinstance(reply, dict) or type(reply.get("ok")) is not bool:
+                raise NotSupported("invalid printer control response")
+            # Never return native replies or exception payloads to clients.
+            return {"ok": reply["ok"], "reply": {} if reply["ok"] else {"reason": "refused"}}
         return f.command(pid, action)
 
     def wait_settled(self, pid: str, timeout: float) -> str:

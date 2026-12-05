@@ -362,7 +362,8 @@ async def printer_get(request: Request):
 async def printer_command(request: Request):
     printers = get_ctx(request).printers
     serial = request.path_params["id"]
-    action = (await _json(request)).get("action")
+    body = await _json(request)
+    action = body.get("action")
     if action not in ACTIONS:
         raise BadRequest("action must be one of: " + ", ".join(ACTIONS))
     device = request.state.device
@@ -370,6 +371,9 @@ async def printer_command(request: Request):
     def run() -> dict:
         result = "ok"
         try:
+            if isinstance(printers, family.Printers) and printers.family_of(serial) not in ("bambu", "klipper"):
+                if action == "stop" and body.get("confirm") is not True:
+                    raise BadRequest("stopping a print needs confirm: true", "confirm")
             return printers.command(serial, action)
         except Exception as e:
             result = type(e).__name__
@@ -387,6 +391,10 @@ async def printer_command(request: Request):
         return _err(404, "not_found", "no such printer")
     except family.ModuleOff as e:
         return _module_off(e.family)
+    except family.NotSupported:
+        return _err(409, "not_supported", "this printer does not support that control")
+    if isinstance(printers, family.Printers) and printers.family_of(serial) not in ("bambu", "klipper") and reply.get("ok") is False:
+        return _err(409, "refused", "the printer refused the control")
     return JSONResponse({"ok": True, "reply": reply})
 
 

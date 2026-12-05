@@ -102,27 +102,29 @@ export function printerLive(p, ctx = {}) {
 
   function paintControls() {
     const L = S.live, s = (L && L.status) || {}, g = gcode(), light = (L && L.controls && L.controls.light) && !S.noLight;
-    if (extension || (L && L.read_only)) { controls.replaceChildren(); return; }
-    const sig = [up(), g, s.light, light, SW.lock.state === "locked"].join("|");
+    const supported = extension ? ((L && L.controls && L.controls.actions) || []) : null;
+    const can = (action) => supported === null || supported.includes(action);
+    const sig = [up(), g, s.light, light, SW.lock.state === "locked", supported?.join(",")].join("|");
     if (sig === S.ctl) return;
     S.ctl = sig;
     locked.replaceChildren(...(SW.lock.state === "locked" ? [plE("p", "muted", t("live_locked"), " ", unlockToShow())] : []));
     const ctl = (action, key, cls) => SW.btn(t(key), { cls, action, run: () => command(action, b => b) });
     const row = [];
-    if (up() && g === "RUNNING") { const b = SW.btn(t("printer_pause"), { action: "pause", run: () => command("pause", b) }); row.push(b); }
-    if (up() && g === "PAUSE") { const b = SW.btn(t("printer_resume"), { cls: "btn--primary", action: "resume", run: () => command("resume", b) }); row.push(b); }
+    if (up() && g === "RUNNING" && can("pause")) { const b = SW.btn(t("printer_pause"), { action: "pause", run: () => command("pause", b) }); row.push(b); }
+    if (up() && g === "PAUSE" && can("resume")) { const b = SW.btn(t("printer_resume"), { cls: "btn--primary", action: "resume", run: () => command("resume", b) }); row.push(b); }
     if (up() && light) {
       if (s.light === "on" || s.light === "off") {
         const a = s.light === "on" ? "light_off" : "light_on";
         const b = SW.btn(t(s.light === "on" ? "printer_light_off" : "printer_light_on"), { cls: "btn--ghost", action: a, run: () => command(a, b) });
-        row.push(b);
+        if (can(a)) row.push(b);
       } else {
         const b1 = SW.btn(t("printer_light_on"), { cls: "btn--ghost", action: "light_on", run: () => command("light_on", b1) });
         const b2 = SW.btn(t("printer_light_off"), { cls: "btn--ghost", action: "light_off", run: () => command("light_off", b2) });
-        row.push(b1, b2);
+        if (can("light_on")) row.push(b1);
+        if (can("light_off")) row.push(b2);
       }
     }
-    if (active()) { const b = SW.btn(t("printer_stop"), { cls: "btn--danger", action: "stop", run: () => stop(b) }); row.push(b); }
+    if (active() && can("stop")) { const b = SW.btn(t("printer_stop"), { cls: "btn--danger", action: "stop", run: () => stop(b) }); row.push(b); }
     controls.replaceChildren(...row);
     void ctl;
   }

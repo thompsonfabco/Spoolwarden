@@ -178,9 +178,11 @@ def routes(page, sm: Spoolman | None = None, camera_hub=None) -> list[tuple]:
         if p.family not in ("bambu", "klipper"):
             # Extension status already passes the dispatcher allowlist.
             # No legacy pending slots, mapping, controls or camera assumptions.
+            actions = printers.extension_controls(serial) if isinstance(printers, family.Printers) else ()
             return {"summary": summary, "status": raw_status, "state": state, "family": p.family,
                     "name": registry.display_name(p), "camera": {"kind": None},
-                    "controls": {"light": False}, "read_only": True}
+                    "controls": {"light": "light_on" in actions or "light_off" in actions,
+                                 "actions": list(actions)}, "read_only": not bool(actions)}
         status = pending.annotate(serial, raw_status)
         mod = auto_mod()
         if status is not None and "auto_possible" not in status:

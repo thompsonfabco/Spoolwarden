@@ -30,3 +30,20 @@ def test_invalid_status_values_are_not_coerced():
     assert status["gcode_state"] == "UNKNOWN"
     assert status["percent"] is None and status["layer"] is None and status["eta"] is None
     assert status["temps"]["nozzle"] == []
+
+
+def test_control_capabilities_fail_closed_and_replies_are_sanitized(monkeypatch):
+    import pytest
+    monkeypatch.setattr(demo, "is_on", lambda: False)
+    monkeypatch.setattr(registry, "load", lambda: {"p": SimpleNamespace(family="extra")})
+    provider = SimpleNamespace(controls=lambda pid: ["pause"], command=lambda *args: {"ok": True, "secret": "private"})
+    printers = family.Printers(providers={"extra": provider})
+    assert printers.extension_controls("p") == ("pause",)
+    assert printers.command("p", "pause") == {"ok": True, "reply": {}}
+    with pytest.raises(family.NotSupported):
+        printers.command("p", "stop")
+    provider.controls = lambda pid: ["pause", "pause"]
+    assert printers.extension_controls("p") == ()
+    monkeypatch.setattr(demo, "is_on", lambda: True)
+    with pytest.raises(family.ModuleOff):
+        printers.command("p", "pause")
