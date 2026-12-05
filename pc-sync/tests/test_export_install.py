@@ -32,12 +32,13 @@ def test_native_install_refuses_running_slicer(tmp_path):
 def test_cli_installs_only_reviewed_prusa_settings(tmp_path, monkeypatch):
     from dataclasses import replace
     from types import SimpleNamespace
-    from fksync import __main__ as cli, prusa
+    from fksync import __main__ as cli, prusa, sync_slicers
 
     live = tmp_path / "PrusaSlicer" / "filament"
     live.mkdir(parents=True)
     dirs = store.AppDirs(tmp_path / "pc-sync")
-    monkeypatch.setattr(prusa, "ADAPTER", replace(prusa.ADAPTER, destination=lambda: live, running=lambda: False))
+    adapter = replace(prusa.ADAPTER, destination=lambda: live, running=lambda: False)
+    monkeypatch.setattr(sync_slicers, "native_adapters", lambda: {"prusa": adapter})
     monkeypatch.setattr(store, "load_config", lambda d: {"host": "hub", "fp": "pin"})
     monkeypatch.setattr(store, "active_token", lambda d: "paired")
     payload = {"Spoolwarden 1 PLA.ini": b"filament_type = PLA\ntemperature = 210\n"}
@@ -124,12 +125,12 @@ def test_interrupted_native_update_reconciles_without_replay(tmp_path, monkeypat
 
 def test_offline_cli_recovery(tmp_path, monkeypatch, capsys):
     from dataclasses import replace
-    from fksync import __main__ as cli, prusa
+    from fksync import __main__ as cli, prusa, sync_slicers
 
     live = tmp_path / "filament"
     live.mkdir()
     adapter = replace(prusa.ADAPTER, destination=lambda: live, running=lambda: False)
-    monkeypatch.setattr(prusa, "ADAPTER", adapter)
+    monkeypatch.setattr(sync_slicers, "native_adapters", lambda: {"prusa": adapter})
     args = ["--localappdata", str(tmp_path), "recover", "--target", "prusa"]
     state = tmp_path / cli.APP / "native-installs"
     versions = [b"filament_type = PLA", b"filament_type = PETG"]

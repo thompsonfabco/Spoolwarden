@@ -792,11 +792,12 @@ def cmd_login(dirs: store.AppDirs, username: str | None = None, sso: bool = Fals
 def cmd_exports(dirs: store.AppDirs, target: str | None, *, native=False, apply=False) -> int:
     """List negotiated export targets, or stage one for explicit native import."""
     from .export_install import install, negotiate, stage
-    from .prusa import ADAPTER
+    from .sync_slicers import native_adapters
 
     dirs.ensure()
-    if native and target != ADAPTER.key:
-        _out("Choose --target prusa for native installation.")
+    adapter = native_adapters().get(target)
+    if native and adapter is None:
+        _out("Choose a locally supported target for native installation.")
         return 1
     try:
         with store.single_instance(dirs):
@@ -816,12 +817,12 @@ def cmd_exports(dirs: store.AppDirs, target: str | None, *, native=False, apply=
             if row is None:
                 _out("Requested export is not available.")
                 return 1
+            if native and (row["format"], row["schema_version"]) != (adapter.format, adapter.schema_version):
+                raise ValueError("unsupported native schema")
             files = cl.export(stamp, target, format=row["format"], schema_version=row["schema_version"],
                               manifest_sha256=row["manifest_sha256"])
             if native:
-                if (row["format"], row["schema_version"]) != (ADAPTER.format, ADAPTER.schema_version):
-                    raise ValueError("unsupported native schema")
-                plan = install(ADAPTER, files, dirs.base / "native-installs", apply=apply)
+                plan = install(adapter, files, dirs.base / "native-installs", apply=apply)
                 for name, action in plan.items():
                     _out(f"{action}: {name}")
                 return int(any(action in ("conflict", "deleted_locally") for action in plan.values()))
@@ -836,19 +837,20 @@ def cmd_exports(dirs: store.AppDirs, target: str | None, *, native=False, apply=
 def cmd_recover(dirs, target, name, *, apply=False):
     """Recover local managed presets using the same lock as the installer."""
     from .export_install import reconcile, restore_previous
-    from .prusa import ADAPTER
+    from .sync_slicers import native_adapters
 
-    if target != ADAPTER.key:
-        _out("Local preset recovery is available for prusa.")
+    adapter = native_adapters().get(target)
+    if adapter is None:
+        _out("This target has no local recovery adapter.")
         return 1
     try:
         dirs.ensure()
         with store.single_instance(dirs):
             state = dirs.base / "native-installs"
             if name is None:
-                outcome = reconcile(ADAPTER, state, apply=apply)
+                outcome = reconcile(adapter, state, apply=apply)
             else:
-                outcome = restore_previous(ADAPTER, state, name, apply=apply)
+                outcome = restore_previous(adapter, state, name, apply=apply)
             _out(outcome)
             return int(outcome == "conflict")
     except ValueError as exc:
@@ -893,7 +895,8 @@ def _parser() -> argparse.ArgumentParser:
     which.add_argument("--all", action="store_true", help="every listed preset of that folder")
     au.add_argument("--dry-run", action="store_true", help="only show what would be written")
     recovery = sub.add_parser("recover", help="preview or apply local slicer preset recovery")
-    recovery.add_argument("--target", required=True, choices=("prusa",))
+    from .sync_slicers import native_adapters
+    recovery.add_argument("--target", required=True, choices=sorted(native_adapters()))
     operation = recovery.add_mutually_exclusive_group(required=True)
     operation.add_argument("--reconcile", action="store_true", help="inspect the interrupted installation receipt")
     operation.add_argument("--restore", metavar="PRESET", help="restore the previous managed version of a preset")

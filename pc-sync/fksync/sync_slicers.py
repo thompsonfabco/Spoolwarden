@@ -7,7 +7,8 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Mapping
 
-from . import installer, zips
+from . import installer, prusa, zips
+from .export_install import NativeAdapter
 from .studio import OrcaFolders
 
 BAMBU = installer.BAMBU
@@ -40,6 +41,7 @@ class SlicerAdapter:
     server_target_key: str | None = None
     supports_secondaries: bool = False
     supports_system_fingerprint: bool = False
+    native: NativeAdapter | None = None
 
 
 _BUILTIN_ADAPTERS: dict[str, SlicerAdapter] = {
@@ -74,6 +76,7 @@ _BUILTIN_ADAPTERS: dict[str, SlicerAdapter] = {
     "prusa": SlicerAdapter(
         key="prusa",
         app_name=PRUSA,
+        native=prusa.ADAPTER,
         tree_name="prusa",
         live_kind="prusa_live",
         system_kind="prusa_system",
@@ -89,8 +92,8 @@ _BUILTIN_ADAPTERS: dict[str, SlicerAdapter] = {
 
 def build_adapter_registry(extra: tuple[SlicerAdapter, ...] = ()) -> Mapping[str, SlicerAdapter]:
     """Assemble trusted adapters without permitting replacement or path traversal."""
-    adapters = dict(_BUILTIN_ADAPTERS)
-    for adapter in extra:
+    adapters = {}
+    for adapter in (*_BUILTIN_ADAPTERS.values(), *extra):
         if not isinstance(adapter, SlicerAdapter):
             raise TypeError("expected SlicerAdapter")
         if adapter.key in adapters:
@@ -101,6 +104,13 @@ def build_adapter_registry(extra: tuple[SlicerAdapter, ...] = ()) -> Mapping[str
             raise ValueError("invalid slicer path component")
         if adapter.preset_format not in ("json", "ini"):
             raise ValueError("unsupported preset format")
+        native = adapter.native
+        if native is not None and (type(native) is not NativeAdapter or native.key != adapter.key
+                                   or native.format != adapter.preset_format
+                                   or not re.fullmatch(r"[a-z][a-z0-9_-]{0,47}", native.key)
+                                   or type(native.schema_version) is not int or not 1 <= native.schema_version <= 1000
+                                   or not all(callable(fn) for fn in (native.destination, native.running, native.validate))):
+            raise ValueError("incompatible native slicer adapter")
         identifiers = (adapter.live_kind, adapter.system_kind, adapter.server_live_hash_key,
                        adapter.server_system_hash_key, *([adapter.server_target_key] if adapter.server_target_key else []))
         if len(set(identifiers)) != len(identifiers) or any(
@@ -119,6 +129,10 @@ def build_adapter_registry(extra: tuple[SlicerAdapter, ...] = ()) -> Mapping[str
 
 
 SLICER_ADAPTERS = build_adapter_registry()
+
+
+def native_adapters() -> dict[str, NativeAdapter]:
+    return {key: spec.native for key, spec in SLICER_ADAPTERS.items() if spec.native is not None}
 
 
 LABELS: dict[str, str] = {
