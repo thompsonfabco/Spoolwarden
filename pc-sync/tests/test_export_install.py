@@ -145,3 +145,18 @@ def test_offline_cli_recovery(tmp_path, monkeypatch, capsys):
     (live / "A.ini").write_bytes(b"local changes")
     assert cli.main(args + ["--restore", "A.ini", "--apply"]) == 1
     assert (live / "A.ini").read_bytes() == b"local changes"
+
+
+def test_native_commands_from_packaged_script_entry(tmp_path, monkeypatch, capsys):
+    import runpy
+    import sys
+    from pathlib import Path
+    from fksync import __main__ as cli
+
+    for command, message in ((["exports", "--target", "unregistered", "--plan"], "locally supported"),
+                             (["recover", "--help"], "--reconcile")):
+        monkeypatch.setattr(sys, "argv", ["filament-kit-sync", "--localappdata", str(tmp_path), *command])
+        with pytest.raises(SystemExit) as result:
+            runpy.run_path(str(Path(cli.__file__)), run_name="__main__")
+        assert result.value.code == (1 if command[0] == "exports" else 0)
+        assert message in capsys.readouterr().out

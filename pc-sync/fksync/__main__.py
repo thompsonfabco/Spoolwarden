@@ -791,8 +791,8 @@ def cmd_login(dirs: store.AppDirs, username: str | None = None, sso: bool = Fals
 
 def cmd_exports(dirs: store.AppDirs, target: str | None, *, native=False, apply=False) -> int:
     """List negotiated export targets, or stage one for explicit native import."""
-    from .export_install import install, negotiate, stage
-    from .sync_slicers import native_adapters
+    from fksync.export_install import install, negotiate, stage
+    from fksync.sync_slicers import native_adapters
 
     dirs.ensure()
     adapter = native_adapters().get(target)
@@ -836,8 +836,8 @@ def cmd_exports(dirs: store.AppDirs, target: str | None, *, native=False, apply=
 
 def cmd_recover(dirs, target, name, *, apply=False):
     """Recover local managed presets using the same lock as the installer."""
-    from .export_install import reconcile, restore_previous
-    from .sync_slicers import native_adapters
+    from fksync.export_install import reconcile, restore_previous
+    from fksync.sync_slicers import native_adapters
 
     adapter = native_adapters().get(target)
     if adapter is None:
@@ -895,7 +895,7 @@ def _parser() -> argparse.ArgumentParser:
     which.add_argument("--all", action="store_true", help="every listed preset of that folder")
     au.add_argument("--dry-run", action="store_true", help="only show what would be written")
     recovery = sub.add_parser("recover", help="preview or apply local slicer preset recovery")
-    from .sync_slicers import native_adapters
+    from fksync.sync_slicers import native_adapters
     recovery.add_argument("--target", required=True, choices=sorted(native_adapters()))
     operation = recovery.add_mutually_exclusive_group(required=True)
     operation.add_argument("--reconcile", action="store_true", help="inspect the interrupted installation receipt")
