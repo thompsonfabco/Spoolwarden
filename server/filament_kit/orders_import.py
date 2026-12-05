@@ -300,7 +300,11 @@ def parse_orders(raw: str | bytes, fmt: str = "auto", *, parsers: ContributionRe
         raise OrderImportError("No order data provided", code="empty_input")
 
     fmt_norm = (fmt or "auto").strip().lower()
-    parsers = _PARSERS if parsers is None else parsers
+    if parsers is None:
+        from .core.plugins import enabled_trusted_plugins
+
+        extra = tuple(item for plugin in enabled_trusted_plugins() for item in plugin.order_parsers)
+        parsers = build_parser_registry(extra) if extra else _PARSERS
     if fmt_norm != "auto" and fmt_norm not in parsers.keys():
         raise OrderImportError(f"Unsupported order format: {fmt!r}", code="invalid_format")
 

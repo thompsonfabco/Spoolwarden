@@ -122,7 +122,11 @@ def build_usage_registry(extra: tuple[tuple[str, UsageReader], ...] = ()) -> Con
 def _collect_entries(days: float, printer_filter: str | None, *,
                      readers: ContributionRegistry[UsageReader] | None = None) -> list[tuple[str, str, dict]]:
     """Return `[(group_id, display_name, entry), ...]` across all active and removed printers."""
-    readers = build_usage_registry() if readers is None else readers
+    if readers is None:
+        from .core.plugins import enabled_trusted_plugins
+
+        extra = tuple(item for plugin in enabled_trusted_plugins() for item in plugin.usage_readers)
+        readers = build_usage_registry(extra)
     known = registry.load()
     printers_dir = config.paths().state / "printers"
     seen: set[str] = set()

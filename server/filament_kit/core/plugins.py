@@ -149,6 +149,9 @@ class HubPlugin:
     trusted: bool = False
     on_activate: Callable[[_PluginRegistryView], None] | None = None
     config_validators: tuple[Callable[[dict], None], ...] = ()  # trusted configuration checks
+    order_parsers: tuple[tuple[str, Callable[[str], list[dict]]], ...] = ()  # trusted order formats
+    usage_readers: tuple[tuple[str, Callable[[str, float], list[dict]]], ...] = ()  # printer usage history
+    alert_predicates: tuple[tuple[str, Callable[[dict, dict], bool]], ...] = ()  # alert eligibility checks
     report_contributors: tuple[tuple[str, Callable[[dict, object], list[str]]], ...] = ()  # diagnostic sections
 
 
@@ -166,6 +169,9 @@ def _clone_with_trust(plugin: HubPlugin, *, trusted: bool) -> HubPlugin:
         trusted=trusted,
         on_activate=plugin.on_activate,
         config_validators=plugin.config_validators if trusted else (),
+        order_parsers=plugin.order_parsers if trusted else (),
+        usage_readers=plugin.usage_readers if trusted else (),
+        alert_predicates=plugin.alert_predicates if trusted else (),
         report_contributors=plugin.report_contributors if trusted else (),
     )
 
@@ -381,3 +387,14 @@ def bootstrap_core_providers(
     discovered = discover_plugins(include_entry_points=False)
     activate_plugins(discovered, discovered.keys(), target, seal=True)
     return target
+
+def enabled_trusted_plugins(cfg: dict | None = None) -> tuple[HubPlugin, ...]:
+    """Return enabled built-in descriptors in deterministic order, never external entry points.
+
+    Imports are local because module metadata is assembled during configuration imports.
+    """
+    from filament_kit import config, modules
+
+    on = modules.enabled(config.load() if cfg is None else cfg)
+    return tuple(plugin for name, plugin in sorted(discover_plugins(include_entry_points=False).items())
+                 if name in on and plugin.trusted)

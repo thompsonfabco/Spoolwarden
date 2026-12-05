@@ -283,7 +283,11 @@ def is_alert(event: dict, settings: dict | None = None, *,
     key = type_of(event.get("kind", ""))
     if key is None or not s["types"].get(key):
         return False
-    predicates = _PREDICATES if predicates is None else predicates
+    if predicates is None:
+        from .core.plugins import enabled_trusted_plugins
+
+        extra = tuple(item for plugin in enabled_trusted_plugins() for item in plugin.alert_predicates)
+        predicates = build_predicate_registry(extra) if extra else _PREDICATES
     kind = event["kind"]
     if kind in predicates.keys():
         return predicates.get(kind)(event, s)
