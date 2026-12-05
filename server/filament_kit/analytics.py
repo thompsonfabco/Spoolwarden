@@ -344,4 +344,10 @@ def view(months: int = 12, printer: str | None = None, *, sm: Spoolman | None = 
         "unfinished_cost": round(sum(m["unfinished_cost"] for m in months_out), 2),
     }
 
-    return {"months": months_out, "totals": totals, "insights": insights, "notes": notes}
+    result = {"months": months_out, "totals": totals, "insights": insights, "notes": notes}
+    from .analytics_metrics import configured_registry, collect
+
+    metrics = collect(configured_registry(), tuple(keys), printer_filter, ts)
+    if metrics:
+        result["metrics"] = metrics
+    return result
