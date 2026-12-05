@@ -3,6 +3,8 @@
 import hashlib
 from dataclasses import dataclass
 from pathlib import Path
+from types import MappingProxyType
+from typing import Mapping
 
 from . import installer, zips
 from .studio import OrcaFolders
@@ -39,7 +41,7 @@ class SlicerAdapter:
     supports_system_fingerprint: bool = False
 
 
-SLICER_ADAPTERS: dict[str, SlicerAdapter] = {
+_BUILTIN_ADAPTERS: dict[str, SlicerAdapter] = {
     "bambu": SlicerAdapter(
         key="bambu",
         app_name=BAMBU,
@@ -84,6 +86,31 @@ SLICER_ADAPTERS: dict[str, SlicerAdapter] = {
     ),
 }
 
+def build_adapter_registry(extra: tuple[SlicerAdapter, ...] = ()) -> Mapping[str, SlicerAdapter]:
+    """Assemble trusted adapters without permitting replacement or path traversal."""
+    adapters = dict(_BUILTIN_ADAPTERS)
+    for adapter in extra:
+        if not isinstance(adapter, SlicerAdapter):
+            raise TypeError("expected SlicerAdapter")
+        if adapter.key in adapters:
+            raise ValueError("duplicate slicer key")
+        parts = (adapter.key, adapter.tree_name, *adapter.live_subpath)
+        if any(not p or p in (".", "..") or any(c in p for c in "/\\:") for p in parts):
+            raise ValueError("invalid slicer path component")
+        if adapter.preset_format not in ("json", "ini"):
+            raise ValueError("unsupported preset format")
+        for existing in adapters.values():
+            if (adapter.tree_name == existing.tree_name
+                    or {adapter.live_kind, adapter.system_kind}
+                    & {existing.live_kind, existing.system_kind}):
+                raise ValueError("conflicting slicer storage or archive kind")
+        adapters[adapter.key] = adapter
+    return MappingProxyType(adapters)
+
+
+SLICER_ADAPTERS = build_adapter_registry()
+
+
 LABELS: dict[str, str] = {
     "live": "live presets",
     "system": "Bambu Studio system presets",
@@ -94,9 +121,9 @@ LABELS: dict[str, str] = {
 }
 
 
-def get_adapter(key: str) -> SlicerAdapter:
+def get_adapter(key: str, *, adapters: Mapping[str, SlicerAdapter] = SLICER_ADAPTERS) -> SlicerAdapter:
     """Return the registered SlicerAdapter for `key`."""
-    return SLICER_ADAPTERS[key]
+    return adapters[key]
 
 
 def live_preset_dir(adapter: SlicerAdapter, user_filament: Path) -> Path:
