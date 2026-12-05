@@ -23,6 +23,8 @@ owner configured and only when the owner asks for a revision. The number kept is
 (default KEEP_DEFAULT, 0 = keep none); the oldest go first, photos with their record."""
 from __future__ import annotations
 
+from filament_kit.inventory_port import inventory_provider
+
 import datetime
 import hashlib
 import io
@@ -443,22 +445,22 @@ def _filament_patch(values: dict, changed: list[str]) -> dict:
 
 
 def _spools_on(sm, fid: int) -> list[int]:
-    return [s["id"] for s in sm.get("spool?allow_archived=true")
+    return [s["id"] for s in inventory_provider(sm).list_spools(archived=True)
             if ((s.get("filament") or {}).get("id")) == fid]
 
 
 def _vendor(sm, name: str, tare) -> dict:
-    for v in sm.get("vendor"):
+    for v in inventory_provider(sm).list_vendors():
         if (v.get("name") or "").lower() == name.lower():
             return v
-    return sm.post("vendor", {"name": name, **({"empty_spool_weight": tare} if tare else {})})
+    return inventory_provider(sm).create_vendor({"name": name, **({"empty_spool_weight": tare} if tare else {})})
 
 
 def _find_filament(sm, values: dict, not_id: int | None = None) -> dict | None:
     """A filament with these identity values other than `not_id` (the spools' current one)."""
     want = (values["vendor"].lower(), values["name"].lower(), (values.get("material") or "").lower(),
             (values.get("color_hex") or "").upper())
-    for f in sm.get("filament"):
+    for f in inventory_provider(sm).list_filaments():
         if f.get("id") == not_id:
             continue
         have = (((f.get("vendor") or {}).get("name") or "").lower(), (f.get("name") or "").lower(),
@@ -592,7 +594,7 @@ def apply(sm, rid: str, *, proposal: str | None = None, item=None, values: dict 
                     or any(isinstance(s, bool) or s not in targets for s in spool_ids)):
                 raise HistoryError(400, "bad_request", f"spool_ids must be some of {targets}")
             targets = [s for s in it["spool_ids"] if s in spool_ids]
-        spools = {s: sm.get(f"spool/{s}") for s in targets}
+        spools = {s: inventory_provider(sm).get_spool(s) for s in targets}
         fids = {((sp.get("filament") or {}).get("id")) for sp in spools.values()}
         if len(fids) != 1 or None in fids:
             raise HistoryError(409, "stale", "these spools no longer share one filament: edit them one at a time")
@@ -617,7 +619,7 @@ def apply(sm, rid: str, *, proposal: str | None = None, item=None, values: dict 
                 patch = {"filament_id": f["id"]}
                 if "tare" in changed and new.get("tare"):
                     patch["spool_weight"] = new["tare"]
-                sm.patch(f"spool/{s}", patch)
+                inventory_provider(sm).update_spool(s, patch)
             rev["filaments"].update(to=f["id"], created=created)
             if not created:                 # the existing filament's values are the spools' values now
                 for k, fk in _FIL.items():
@@ -627,13 +629,13 @@ def apply(sm, rid: str, *, proposal: str | None = None, item=None, values: dict 
                 rev["filaments"]["orphaned"] = [fid]
         else:
             body = _filament_patch(new, changed)
-            cur = sm.get(f"filament/{fid}")
+            cur = inventory_provider(sm).get_filament(fid)
             rev["filaments"]["edited"] = {k: (cur.get("extra") or {}) if k == "extra" else cur.get(k) for k in body}
             if body:
-                sm.patch(f"filament/{fid}", body)
+                inventory_provider(sm).update_filament(fid, body)
             if "tare" in changed and new.get("tare"):
                 for s in targets:
-                    sm.patch(f"spool/{s}", {"spool_weight": new["tare"]})
+                    inventory_provider(sm).update_spool(s, {"spool_weight": new["tare"]})
         rev["changes"] = [{"spool_id": s, "field": k, "old": old.get(k), "new": new.get(k)}
                           for s in targets for k in FIELDS if new.get(k) != old.get(k)]
         if len(targets) < len(it["spool_ids"]):         # some of the item's spools: they become an item of their own
@@ -685,7 +687,7 @@ def undo(sm, rid: str, revision) -> dict:
             return patch
         if fl["to"] != fl["from"]:
             for s in targets:
-                sm.patch(f"spool/{s}", put_weight({"filament_id": fl["from"]}, s))
+                inventory_provider(sm).update_spool(s, put_weight({"filament_id": fl["from"]}, s))
             if not _spools_on(sm, fl["to"]):
                 fl["orphaned_by_undo"] = [fl["to"]]
         elif fl.get("edited"):
@@ -693,14 +695,14 @@ def undo(sm, rid: str, revision) -> dict:
             if others:                  # shared by now: a copy with the earlier values for these spools only
                 f = _new_filament(sm, rev["values_before"])
                 for s in targets:
-                    sm.patch(f"spool/{s}", put_weight({"filament_id": f["id"]}, s))
+                    inventory_provider(sm).update_spool(s, put_weight({"filament_id": f["id"]}, s))
                 fl["undo_to"] = f["id"]
             else:
-                sm.patch(f"filament/{fl['from']}", fl["edited"])
+                inventory_provider(sm).update_filament(fl['from'], fl["edited"])
                 for s in targets:
                     p = put_weight({}, s)
                     if p:
-                        sm.patch(f"spool/{s}", p)
+                        inventory_provider(sm).update_spool(s, p)
         back_to = fl.get("undo_to") or fl["from"]
         if rev.get("split_from") is not None:           # the split-off spools go back to the item they came from
             src = rec["saved"][rev["split_from"]]

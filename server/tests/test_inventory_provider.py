@@ -21,3 +21,15 @@ def test_semantic_provider_passes_through():
     provider = SpoolmanInventory(Client())
     assert inventory_provider(provider) is provider
     assert queries.vendors(provider)[0]["name"] == "Test"
+
+def test_usage_and_filament_compatibility():
+    class UsageClient:
+        def get(self, path):
+            return path
+
+        def use(self, spool_id, grams):
+            return spool_id, grams
+
+    provider = inventory_provider(UsageClient())
+    assert provider.get_filament(7) == "filament/7"
+    assert provider.record_usage(7, -12.5) == (7, -12.5)

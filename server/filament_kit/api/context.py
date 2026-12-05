@@ -19,6 +19,7 @@ from ..core.hooks import AuditSink, AuthProvider, AuthorizationProvider, get_pro
 from ..intake import ReadCap
 from ..spoolman import Spoolman
 from ..station_client import StationClient
+from ..telemetry import TelemetryBuffer, configured_registry as telemetry_registry
 
 
 @dataclass
@@ -38,6 +39,7 @@ class AppContext:
     authorization: AuthorizationProvider
     audit: AuditSink
     _station: list[Any] = field(default_factory=lambda: [None, None])
+    telemetry: TelemetryBuffer | None = None  # module-owned ingestion uses the shared process buffer
 
     def station_client(self) -> StationClient | None:
         """Return a cached ``StationClient`` for the configured station URL."""
@@ -75,6 +77,7 @@ def build_context(
         mapper = mapper if mapper is not None else mapping.Mapper(printers)
     cap = ReadCap(config.paths().state / "reads.json", cfg["reads_per_day"])
     providers = get_providers()
+    metrics = telemetry_registry({**cfg, "modules": {name: True for name in on}})
     return AppContext(
         sm=sm,
         printers=printers,
@@ -88,6 +91,7 @@ def build_context(
         auth=providers.auth,
         authorization=providers.authorization,
         audit=providers.audit_sink,
+        telemetry=TelemetryBuffer(metrics) if metrics.keys() else None,
     )
 
 

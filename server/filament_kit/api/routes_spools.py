@@ -1,6 +1,8 @@
 """Pairing, spool, filament, vendor, storage, and CSV import/export routes."""
 from __future__ import annotations
 
+from filament_kit.inventory_port import inventory_provider
+
 import functools
 import logging
 import math
@@ -100,7 +102,7 @@ async def spool_update(request: Request):
 
 def returner(ctx: AppContext, spool_id: int, *, grams: float | None = None, dry: bool = False, gross: float | None = None) -> dict:
     """Return a spool to storage, clearing its Klipper slot if applicable."""
-    spool = ctx.sm.get(f"spool/{spool_id}")
+    spool = inventory_provider(ctx.sm).get_spool(spool_id)
     where = inventory.view_context().slot_of(spool.get("location")) or {}
     p = registry.load().get(where.get("printer_id") or "")
     kf = getattr(ctx.printers, "klipper", None) if p is not None and p.family == "klipper" else None

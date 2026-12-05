@@ -5,6 +5,8 @@ printer and material breakdowns, plain-language insights for the current month, 
 """
 from __future__ import annotations
 
+from filament_kit.inventory_port import inventory_provider
+
 import datetime as dt
 import time
 from typing import Any, Callable
@@ -76,7 +78,7 @@ def _spool_info(spool_id: Any, sm: Spoolman | None, cache: dict[int, dict[str, A
     if sm is None or state.get("down"):
         return None
     try:
-        spool = sm.get(f"spool/{spool_id}")
+        spool = inventory_provider(sm).get_spool(spool_id)
         fil = spool.get("filament") or {}
         mat = (fil.get("material") or "").strip() or None
         raw_price = spool.get("price")

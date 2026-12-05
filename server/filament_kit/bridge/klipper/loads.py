@@ -21,6 +21,8 @@ something else in the slot).
 """
 from __future__ import annotations
 
+from filament_kit.inventory_port import inventory_provider
+
 import logging
 import queue
 import threading
@@ -216,7 +218,7 @@ class LoadsMixin:
         seen = self._seen.get(pid)
         if spool_id is not None:
             try:
-                self.sm.get(f"spool/{spool_id}")
+                inventory_provider(self.sm).get_spool(spool_id)
             except SpoolmanError as e:
                 if e.status == 404:
                     log.warning("klipper %s %s: the printer shows spool %s, which this Spoolman does not have; "
@@ -243,12 +245,12 @@ class LoadsMixin:
             moved = loading.send_back(sm, loading.occupants(sm, loc, spool_id), dry)
             final = None
             if spool_id is not None:
-                fresh = sm.get(f"spool/{spool_id}")
+                fresh = inventory_provider(sm).get_spool(spool_id)
                 patch = _patch(fresh, loc)
                 if patch and not dry:
-                    sm.patch(f"spool/{spool_id}", patch)
+                    inventory_provider(sm).update_spool(spool_id, patch)
                     loading.report_loaded(fresh, patch, label)
-                final = {**fresh, **patch} if dry else sm.get(f"spool/{spool_id}")
+                final = {**fresh, **patch} if dry else inventory_provider(sm).get_spool(spool_id)
         self.forget_spools()
         return moved, final
 
@@ -302,7 +304,7 @@ class LoadsMixin:
             except MoonrakerError as e:
                 result["problems"].append(f"{label}: {e}")
             moved = []
-            final = sm.get(f"spool/{spool['id']}")
+            final = inventory_provider(sm).get_spool(spool['id'])
             if confirmed:
                 moved, final = self._move(pid, label, spool["id"], dry=False)
                 self._seen.setdefault(pid, {})[label] = spool["id"]
@@ -364,7 +366,7 @@ class LoadsMixin:
                 self.forget_spools()
                 self._publish(pid)
             first = min(here, key=lambda s: s["id"])
-            spool = ({**first, "location": moved[0]["location"]} if dry else sm.get(f"spool/{first['id']}"))
+            spool = ({**first, "location": moved[0]["location"]} if dry else inventory_provider(sm).get_spool(first['id']))
         return {"spool": spool, "slot": {"label": label, "location": loc}, "preset": None, "dry_run": bool(dry),
                 "moved_back": moved, "problems": problems, **({"command": {"gcode": gcode}} if dry and gcode else {})}
 
@@ -406,7 +408,7 @@ class LoadsMixin:
                 self._publish(pid)
             first = min(here, key=lambda s: s["id"]) if here else None
             spool = (None if first is None else {**first, "location": moved[0]["location"]} if dry
-                     else sm.get(f"spool/{first['id']}"))
+                     else inventory_provider(sm).get_spool(first['id']))
         return loading.clear_view({"slot": {"label": label, "location": loc}, "spool": spool, "moved_back": moved,
                                    "printer_cleared": cleared if not dry else bool(gcode), "dry_run": dry}, False)
 
@@ -468,7 +470,7 @@ class LoadsMixin:
             by_id = {}
             for i in sorted(ids):               # these spools only, not the whole inventory
                 try:
-                    sp = self.sm.get(f"spool/{i}")
+                    sp = inventory_provider(self.sm).get_spool(i)
                 except SpoolmanError as e:
                     if e.status != 404:
                         raise

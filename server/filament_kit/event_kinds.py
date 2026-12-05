@@ -229,8 +229,8 @@ def contributed_kinds() -> dict[str, Kind]:
         if not plugin.trusted:
             continue
         for spec in plugin.event_specs:
-            if type(spec) is not Kind:
-                raise TypeError("expected Kind")
+            if type(spec) is not Kind or not isinstance(spec.name, str):
+                raise TypeError("expected named Kind")
             prefix = f"extension.{owner}."
             if (not spec.name.startswith(prefix)
                     or not re.fullmatch(r"[a-z0-9_-]+(?:\.[a-z0-9_-]+)+", spec.name)
@@ -239,6 +239,7 @@ def contributed_kinds() -> dict[str, Kind]:
                 raise ValueError("invalid or duplicate contributed event name")
             if (not spec.severities or any(sev not in SEVERITIES for sev in spec.severities)
                     or spec.condition is not None or spec.base is not None or spec.key_from_data
+                    or len(spec.name) > 128 or len(spec.values) > 32
                     or len(set(spec.values)) != len(spec.values)
                     or any(not re.fullmatch(r"[a-z][a-z0-9_]*", key) for key in spec.values)
                     or any(key not in spec.values or not allowed for key, allowed in spec.choices)):

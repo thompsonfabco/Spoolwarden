@@ -17,6 +17,8 @@ Loads, unloads, follow mode and the usage log are in `loads.py` and `usage.py` (
 """
 from __future__ import annotations
 
+from filament_kit.inventory_port import inventory_provider
+
 import logging
 import math
 import threading
@@ -514,7 +516,7 @@ class KlipperFamily(LoadsMixin):
         if time.monotonic() - t < SPOOL_CACHE:
             return spools
         try:
-            spools = self.sm.get("spool") or []
+            spools = inventory_provider(self.sm).list_spools() or []
         except Exception as e:  # noqa: BLE001 - Spoolman down: slots show no spool, status still answers
             log.info("klipper status: Spoolman unavailable (%s)", type(e).__name__)
             self._spools = (time.monotonic() - SPOOL_CACHE + SPOOL_RETRY, spools)    # the old list stands in meanwhile

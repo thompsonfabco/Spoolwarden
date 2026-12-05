@@ -328,6 +328,14 @@ def build_predicate_registry(
 _PREDICATES = build_predicate_registry()
 
 
+def configured_predicates() -> ContributionRegistry[AlertPredicate]:
+    """Take one immutable predicate snapshot for an event feed."""
+    from .core.plugins import enabled_trusted_plugins
+
+    extra = tuple(item for plugin in enabled_trusted_plugins() for item in plugin.alert_predicates)
+    return build_predicate_registry(extra) if extra else _PREDICATES
+
+
 def is_alert(event: dict, settings: dict | None = None, *,
              predicates: ContributionRegistry[AlertPredicate] | None = None) -> bool:
     """Whether an alert type that is switched on covers `event` (a dict as the store returns it). A `storage.low`
@@ -337,12 +345,14 @@ def is_alert(event: dict, settings: dict | None = None, *,
     key = type_of(event.get("kind", ""))
     if key is None or not s["types"].get(key):
         return False
-    if predicates is None:
-        from .core.plugins import enabled_trusted_plugins
-
-        extra = tuple(item for plugin in enabled_trusted_plugins() for item in plugin.alert_predicates)
-        predicates = build_predicate_registry(extra) if extra else _PREDICATES
     kind = event["kind"]
+    from .event_kinds import is_security
+
+    # A supplied predicate registry must not be able to suppress a security notification.
+    if is_security(kind):
+        return True
+    if predicates is None:
+        predicates = configured_predicates()
     if kind in predicates.keys():
         return predicates.get(kind)(event, s)
     return True

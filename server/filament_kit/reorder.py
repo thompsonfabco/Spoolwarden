@@ -1,6 +1,8 @@
 """Low-spool reorder list: combines running-low spools, 3-month burn rate, and order history."""
 from __future__ import annotations
 
+from filament_kit.inventory_port import inventory_provider
+
 import datetime as dt
 import time
 from typing import Any
@@ -196,4 +198,4 @@ def build_reorder_list(
 
 def for_spoolman(sm: Spoolman, settings: dict | None = None) -> dict:
     """Fetch spools from `sm` and build the reorder list."""
-    return build_reorder_list(sm.get("spool"), settings=settings)
+    return build_reorder_list(inventory_provider(sm).list_spools(), settings=settings)

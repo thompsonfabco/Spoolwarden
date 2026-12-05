@@ -18,6 +18,8 @@ and, once a day, the deletion of old month files (`events.keep_days`). No texts 
 """
 from __future__ import annotations
 
+from filament_kit.inventory_port import inventory_provider
+
 import logging
 import math
 import threading
@@ -432,7 +434,7 @@ def check_low(sm, sink=None, settings: dict | None = None) -> None:
     sink = sink if sink is not None else event_sink.sink()
     s = settings or alerts.load()
     try:
-        spools = sm.get("spool") or []
+        spools = inventory_provider(sm).list_spools() or []
     except SpoolmanError as e:
         log.info("spools are not checked for running low: %s", e)
         return
@@ -452,7 +454,7 @@ def check_low(sm, sink=None, settings: dict | None = None) -> None:
             sink.write("spool.ok", subject, HUB, {"spool": key})
             continue
         try:
-            sm.get(f"spool/{key}")
+            inventory_provider(sm).get_spool(key)
         except SpoolmanError as e:
             if e.status == 404:
                 sink.write("condition.cleared", subject, HUB, {"key": f"spool-low:{key}", "reason": "subject_removed"})

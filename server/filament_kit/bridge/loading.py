@@ -56,6 +56,8 @@ Errors (the API maps them):
   spoolman.SpoolmanError       -> Spoolman failed (after a confirmed printer write: the slot is already set)"""
 from __future__ import annotations
 
+from filament_kit.inventory_port import inventory_provider
+
 import contextlib
 import logging
 import threading
@@ -225,7 +227,7 @@ def _printer(serial: str) -> registry.Printer:
 
 def _spool(sm, spool_id) -> dict:
     try:
-        s = sm.get(f"spool/{int(spool_id)}")
+        s = inventory_provider(sm).get_spool(int(spool_id))
     except (TypeError, ValueError) as e:
         raise NotFound(f"spool {spool_id!r} not found") from e
     except SpoolmanError as e:
@@ -372,7 +374,7 @@ def _send_back(sm, spools: list[dict], dry: bool, *, kind: str = "spool.unloaded
 def _occupants(sm, loc: str, except_id=None, also: str | None = None) -> list[dict]:
     """Spools at `loc` (or at `also`, the slot's location under its older label) other than `except_id`."""
     locs = {loc, also} - {None}
-    return [s for s in (sm.get("spool") or []) if s.get("location") in locs and s.get("id") != except_id]
+    return [s for s in (inventory_provider(sm).list_spools() or []) if s.get("location") in locs and s.get("id") != except_id]
 
 
 def report_loaded(before: dict, patch: dict, label: str) -> None:
@@ -461,12 +463,12 @@ def load(manager, sm, serial: str, label: str, spool_id, dry: bool, *, preset_fo
             log.warning("load on %s: %s not confirmed", serial, label)
         with event_sink.capture() as cap, inventory._LOCK, event_sink.batch_scope():       # what leaves and what enters: one batch
             moved = _send_back(sm, _occupants(sm, loc, spool["id"], old_loc), dry=False)
-            fresh = sm.get(f"spool/{spool['id']}")
+            fresh = inventory_provider(sm).get_spool(spool['id'])
             patch = _target_patch(fresh, loc)
             if patch:
-                sm.patch(f"spool/{spool['id']}", patch)
+                inventory_provider(sm).update_spool(spool['id'], patch)
                 report_loaded(fresh, patch, label)
-            final = sm.get(f"spool/{spool['id']}")
+            final = inventory_provider(sm).get_spool(spool['id'])
     ev = cap[-1] if cap else None
     return {**result, "spool": final, "confirmed": confirmed, "moved_back": moved,
             **({"event_id": ev["id"], "event": ev} if ev else {})}
@@ -500,7 +502,7 @@ def unload(manager, sm, serial: str, label: str, dry: bool, *, sealed_location: 
             spool = {**first, "location": moved[0]["location"],
                      "extra": {**(first.get("extra") or {}), **inventory.prev_extra("")}}
         else:
-            spool = sm.get(f"spool/{first['id']}")
+            spool = inventory_provider(sm).get_spool(first['id'])
     ev = cap[-1] if (not dry and cap) else None
     return {"spool": spool, "slot": slot, "preset": None, "dry_run": bool(dry), "moved_back": moved,
             **({"event_id": ev["id"], "event": ev} if ev else {})}
@@ -542,7 +544,7 @@ def clear(manager, sm, serial: str, label: str, dry: bool, *, sealed_location: s
             spool = {**first, "location": moved[0]["location"],
                      "extra": {**(first.get("extra") or {}), **inventory.prev_extra("")}}
         else:
-            spool = sm.get(f"spool/{first['id']}")
+            spool = inventory_provider(sm).get_spool(first['id'])
     ev = cap[-1] if (not dry and cap) else None
     return {"slot": slot, "spool": spool, "moved_back": moved, "printer_cleared": False, "dry_run": bool(dry),
             "text": STILL_SHOWS, **({"event_id": ev["id"], "event": ev} if ev else {})}

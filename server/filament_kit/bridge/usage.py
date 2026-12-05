@@ -79,6 +79,8 @@ Exceptions (each has `.code` and `.status` for the API to map):
 A Spoolman failure during undo raises `SpoolmanError` and leaves the entry not undone."""
 from __future__ import annotations
 
+from filament_kit.inventory_port import inventory_provider
+
 import datetime as dt
 import hashlib
 import io
@@ -183,7 +185,7 @@ def _same_spool(spoolman, rec: dict, at: float) -> None:
     shown, nothing is written: the guard exists to stop a wrong write."""
     entry = rec['id']
     try:
-        spool = spoolman.get(f"spool/{int(rec['spool_id'])}")
+        spool = inventory_provider(spoolman).get_spool(int(rec['spool_id']))
     except SpoolmanError as e:
         if e.status == 404:
             raise SpoolChanged(f"usage entry {entry}: its spool is gone from Spoolman; nothing was changed") from None
@@ -844,7 +846,7 @@ def undo(entry_id: str, spoolman) -> dict:
         _same_spool(spoolman, rec, at)
         _write_line(serial, {'undo': entry_id, 'at': _iso(_now())})
         try:
-            spoolman.use(int(rec['spool_id']), -float(rec['grams']))
+            inventory_provider(spoolman).record_usage(int(rec['spool_id']), -float(rec['grams']))
         except BaseException:
             try:
                 _write_line(serial, {'undo_failed': entry_id, 'at': _iso(_now())})
@@ -1237,7 +1239,7 @@ def _apply_settlement_plan(
             entry['error'] = 'ambiguous_spool'
         elif not observe and spool:
             try:
-                spoolman.use(spool['id'], grams)
+                inventory_provider(spoolman).record_usage(spool['id'], grams)
             except SpoolmanError as e:
                 log.warning("usage: printer %s: cannot deduct %s g from spool %s: %s", serial, grams, spool['id'], e)
                 entry['error'] = 'spoolman_failed'
@@ -1298,7 +1300,7 @@ def settle(serial: str, job: dict, pct: float, spoolman) -> list[dict]:
     spools: dict[str, list[dict]] = {}
     spool_error = None
     try:
-        for s in spoolman.get('spool') or []:
+        for s in inventory_provider(spoolman).list_spools() or []:
             spools.setdefault(str(s.get('location') or ''), []).append(s)
     except SpoolmanError as e:
         log.warning("usage: printer %s: cannot list spools: %s", serial, e)

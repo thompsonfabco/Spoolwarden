@@ -1,0 +1,56 @@
+# Extensibility frameworks: integration contracts
+
+The goal is to extend existing functional modules, not introduce a module for every provider or feature. Optional modules own feature-level lifecycle and permissions. Installed built-in module descriptors declare domain contributions; the core provider registry continues to own security and privileged ports.
+
+## Contracts and boundaries
+
+| Contribution | Owner / contract | Production consumption |
+| --- | --- | --- |
+| Configuration validators | HubPlugin.config_validators | modules.validate |
+| Printer factories | HubPlugin.printer_factories | server startup and printer dispatch |
+| Klipper adapters | HubPlugin.klipper_adapters | hardware XML and runtime adapter lookup |
+| Order formats | HubPlugin.order_parsers | normalized import pipeline |
+| Usage sources | HubPlugin.usage_readers | analytics collection |
+| Monthly metrics | HubPlugin.monthly_metrics | analytics response |
+| Event schemas | HubPlugin.event_specs | operational event validation |
+| Alert types / predicates | HubPlugin.alert_types / alert_predicates | settings, event feed |
+| Diagnostics | HubPlugin.report_contributors | redacted report |
+| Device capabilities | HubPlugin.device_capabilities | optional paired-device metadata |
+| Telemetry metrics | HubPlugin.telemetry_metrics | shared API process buffer |
+| Rule actions | HubPlugin.rule_actions | validated rule planning |
+| Semantic inventory | InventoryProvider | inventory, usage, undo, analytics, intake and bridge consumers |
+| PC slicer adapters | SlicerAdapter | client adapter lookup |
+
+All contribution declarations are stripped from external entry-point descriptors. This is a trust boundary for these registrations, not a sandbox for arbitrary installed Python code. Only ship reviewed built-in code. Do not put secrets in capability identifiers, metric keys, event values or diagnostic output.
+
+## Extension sequence
+
+1. Identify the owning feature module, its dependencies and authorization requirements.
+2. Define a stable, documented identifier and schema. Build a sealed registry; reject collisions rather than overriding built-ins.
+3. Register through the owning module's descriptor. For optional features, test both enabled and disabled configurations.
+4. Reuse the existing permission, network policy, audit, demo isolation and locking mechanisms. Metadata never authorizes a command.
+5. Test a second implementation through the real entry point, not only a standalone registry. Test failure, duplicate and disabled cases.
+6. Preserve on-disk contracts and existing client response shapes when no extension is active. Introduce explicit schema negotiation for new cross-process formats.
+
+## Compatibility
+
+Spoolman remains the default and is adapted by the semantic inventory port. Existing locks and event emission remain in domain operations. Do not enable a replacement backend until all writers and readers, including independent service processes, use it consistently.
+
+Unknown printer family identifiers are retained and cannot be silently interpreted as Bambu on this branch. Older releases may interpret them differently; remove extension-family records or restore a compatible registry backup before rollback. Legacy Bambu JSON excludes other families. Provider-specific credentials and discovery must not mutate records belonging to another family.
+
+Operational extension events must be namespaced to their module and cannot replace security events or existing conditions. Installed definitions remain readable when the module is disabled. Never use extension events as a substitute for audit events.
+
+Telemetry is a bounded process-local buffer, not durable storage. Ingestion must authenticate the source and check authorization before recording. Analytics contributions must expose only data permitted to the existing analytics audience; missing samples remain null. Rule plans are intents, not execution authorization; an executor needs validated arguments, idempotency, permission checks and audit.
+
+## Integration work still required
+
+- Printer discovery, onboarding, camera streaming and provider-specific status/watch integration.
+- Server/client preset format negotiation, generation, packaging and installation tracking for new slicers.
+- Inventory backend selection, complete consumer migration, backend conformance and transactional tests.
+- Persistent telemetry with retention, permissions, backup and migration policy.
+- Hardware discovery and operational capability routing.
+- Enterprise database event schema compatibility and historical event filtering.
+- Rule persistence, event subscription and authorized action execution.
+- Cross-process lifecycle, failure isolation, rollback and full CI verification.
+
+Do not treat registry creation or unit tests alone as completion. A release requires end-to-end regression coverage and security review of every new ingress and privileged operation.

@@ -85,7 +85,7 @@ class Printer:
     access_code: str = field(default="", repr=False)
     configured: bool = False
     cert_fp: str = ""   # SHA-256 of the printer's TLS leaf (DER, lowercase hex), pinned on first use; see tlspin
-    family: str = "bambu"   # "bambu" | "klipper" (bridge.family routes by it)
+    family: str = "bambu"   # stable provider key (bridge.family routes by it)
     host: str = ""          # Klipper: Moonraker host name (a *.localdomain name preferred) or address
     port: int = 7125        # Klipper: Moonraker port
     api_key: str = field(default="", repr=False)   # Klipper: Moonraker API key when it wants one (never shown)
@@ -386,6 +386,9 @@ def detected(serial: str, ip: str, model: str = "", name: str = "", keep_ip: boo
     with _locked():
         printers = _read()
         p = printers.get(serial)
+        # A Bambu announcement must never change a different provider's address or credentials.
+        if p is not None and p.family != "bambu":
+            return p
         if p is None:
             p = Printer(serial=serial, name=name or serial, model=model, ip=ip)
             # anything on the LAN can announce itself: keep at most MAX_FOUND unadded entries, the oldest goes
@@ -422,6 +425,8 @@ def set_code(serial: str, code: str, name: str | None = None, replace: bool = Fa
     with _locked():
         printers = _read()
         p = printers.get(serial) or Printer(serial=serial)
+        if p.family != "bambu":
+            raise AlreadyConfigured(serial)
         if p.configured and not replace:
             raise AlreadyConfigured(serial)
         first = not p.configured
@@ -467,7 +472,7 @@ def pin(serial: str, fp: str) -> str:
     with _locked():
         printers = _read()
         p = printers.get(serial)
-        if p is None:
+        if p is None or p.family != "bambu":
             return fp
         if p.cert_fp:
             return p.cert_fp
@@ -481,7 +486,7 @@ def clear_pin(serial: str) -> bool:
     with _locked():
         printers = _read()
         p = printers.get(serial)
-        if p is None:
+        if p is None or p.family != "bambu":
             return False
         if p.cert_fp:
             p.cert_fp = ""
@@ -554,7 +559,7 @@ def set_api_key(pid: str, key: str, *, actor=None) -> bool:
     with _locked():
         printers = _read()
         p = printers.get(pid)
-        if p is None:
+        if p is None or p.family != "klipper":
             return False
         p.api_key = key.strip()
         _write(printers)
@@ -569,7 +574,7 @@ def configure_klipper(pid: str, name: str = "", *, actor=None) -> bool:
     with _locked():
         printers = _read()
         p = printers.get(pid)
-        if p is None:
+        if p is None or p.family != "klipper":
             return False
         first = not p.configured
         p.configured = True
@@ -587,7 +592,7 @@ def set_address(serial: str, host: str, port: int | None = None, *, actor=None) 
     with _locked():
         printers = _read()
         p = printers.get(serial)
-        if p is None:
+        if p is None or p.family not in FAMILIES:
             return False
         if p.family == "klipper":
             p.host = host
@@ -613,7 +618,7 @@ def set_lane_data(pid: str, mode: str, *, actor=None) -> bool:
     with _locked():
         printers = _read()
         p = printers.get(pid)
-        if p is None:
+        if p is None or p.family != "klipper":
             return False
         p.lane_data = mode
         _write(printers)

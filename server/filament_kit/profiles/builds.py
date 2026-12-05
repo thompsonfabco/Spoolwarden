@@ -74,6 +74,8 @@ renews a waiting request like a Bambu Studio one. A new sync PC forgets the old 
 """
 from __future__ import annotations
 
+from filament_kit.inventory_port import inventory_provider
+
 import hashlib
 import io
 import json
@@ -901,7 +903,7 @@ def _build_once(sm, now: float) -> dict:
         installed, part = ctx["installed"], ctx["part"]
         ostore, orca_live, ostamp, orca_fresh = ctx["ostore"], ctx["orca_live"], ctx["ostamp"], ctx["orca_fresh"]
         lib = library_mod.load()
-        filaments = sm.get("filament")
+        filaments = inventory_provider(sm).list_filaments()
         if not isinstance(filaments, list):
             raise ValueError("Spoolman returned no filament list")
         models = [p.model for p in registry.load().values() if p.model]

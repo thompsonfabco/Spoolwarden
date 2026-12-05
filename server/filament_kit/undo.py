@@ -1,6 +1,8 @@
 """Event undo rules and execution (the design, Hub page Stage 13 )."""
 from __future__ import annotations
 
+from filament_kit.inventory_port import inventory_provider
+
 import json
 from datetime import datetime, timedelta, timezone
 
@@ -152,7 +154,7 @@ def evaluate(ev: dict, *, all_evs: list[dict] | None = None, undone_ids: set[int
 
     if sm is not None and sid:
         try:
-            cur = sm.get(f"spool/{sid}")
+            cur = inventory_provider(sm).get_spool(sid)
         except Exception:  # noqa: BLE001
             cur = None
         if isinstance(cur, dict) and not _matches_current_spool(ev, cur):
@@ -219,7 +221,7 @@ def _apply(ev: dict, sm, st, now, actor) -> dict:
     subj = ev["subject"]
     sid = subj["id"]
     data = ev.get("data") or {}
-    cur = sm.get(f"spool/{sid}")
+    cur = inventory_provider(sm).get_spool(sid)
     patch: dict = {}
     new_data: dict = {"spool": str(sid)}
     before_loc = _location(data, "before")
@@ -268,13 +270,13 @@ def _apply(ev: dict, sm, st, now, actor) -> dict:
                  "extra": {**(cur.get("extra") or {}), **inventory.prev_extra(_home(data, after_loc), data.get("before_since"))}}
         new_data.update(slot=data.get("slot", ""), before_location=after_loc, after_location=before_loc)
 
-    sm.patch(f"spool/{sid}", patch)
+    inventory_provider(sm).update_spool(sid, patch)
     if kind == "spool.opened":                              # a tag the link took from other spools goes back to them
         for other in (data.get("took_tag_from") or "").split(","):
             if other.strip().isdigit() and data.get("after_tag"):
-                o = sm.get(f"spool/{other.strip()}")
+                o = inventory_provider(sm).get_spool(other.strip())
                 if not tags.stored(o):
-                    sm.patch(f"spool/{other.strip()}",
+                    inventory_provider(sm).update_spool(other.strip(),
                              {"extra": {**(o.get("extra") or {}), "nfc_id": json.dumps(data["after_tag"])}})
     new_ev = st.write(kind, subj, actor or event_sink.current_actor(), new_data, undo_of=ev["id"])
     new_ev["undone"] = False

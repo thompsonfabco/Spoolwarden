@@ -17,6 +17,8 @@ the key. A plural text is {"one": ..., "other": ...} and takes its form from `co
 """
 from __future__ import annotations
 
+from filament_kit.inventory_port import inventory_provider
+
 import logging
 import math
 import re
@@ -745,14 +747,14 @@ def action_of(ev: dict) -> dict | None:
     return {"place": place, "id": "" if place == "storage-use" else (sub.get("id") or "")}
 
 
-def event_view(ev: dict, settings: dict | None = None) -> dict:
+def event_view(ev: dict, settings: dict | None = None, *, predicates=None) -> dict:
     """An event as the API gives it: what is stored, whether an alert type that is on covers it, and
     its title, sentence and action in the Hub's language."""
     title, text = words(ev)
     out = {"id": ev["id"], "at": ev["at"], "kind": ev["kind"], "severity": ev["severity"],
            "subject": dict(ev["subject"]), "actor": dict(ev["actor"]), "data": dict(ev["data"]),
            "condition": dict(ev["condition"]) if ev.get("condition") else None,
-           "alert": alerts.is_alert(ev, settings), "title": title, "text": text, "action": action_of(ev)}
+           "alert": alerts.is_alert(ev, settings, predicates=predicates), "title": title, "text": text, "action": action_of(ev)}
     for k in ("undo", "undone", "undo_of"):
         if k in ev:
             out[k] = ev[k]
@@ -785,6 +787,7 @@ def events_answer(*, since: int | None = None, since_at: str | None = None, wait
     if since is not None and since_at:
         raise ValueError("give since or since_at, not both")
     store, settings = events.store(), alerts.load()
+    predicates = alerts.configured_predicates()
     deadline = time.monotonic() + min(max(float(wait or 0), 0.0), WAIT_MAX)
     cur, shown, res = max(int(since or 0), 0), [], {"events": [], "next": 0}
     while True:
@@ -792,7 +795,7 @@ def events_answer(*, since: int | None = None, since_at: str | None = None, wait
                          since_at=since_at, activity=activity, subject=subject, actor=actor,
                          newest=events.LIMIT_MAX if newest and alert else newest, audit=audit)
         found = res["events"]
-        shown = [e for e in found if alerts.is_alert(e, settings)] if alert else found
+        shown = [e for e in found if alerts.is_alert(e, settings, predicates=predicates)] if alert else found
         if newest:
             shown = shown[-int(newest):]
         cur = res["next"]
@@ -800,14 +803,15 @@ def events_answer(*, since: int | None = None, since_at: str | None = None, wait
             break
     oldest = res.get("oldest", store.oldest())
     gap = since is not None and oldest > 0 and since < oldest - 1
-    return {"events": [event_view(e, settings) for e in shown], "next": cur, "oldest": oldest, "gap": bool(gap),
-            "test": take_test(callers), "conditions": [event_view(c, settings) for c in store.conditions()]}
+    return {"events": [event_view(e, settings, predicates=predicates) for e in shown], "next": cur, "oldest": oldest, "gap": bool(gap),
+            "test": take_test(callers), "conditions": [event_view(c, settings, predicates=predicates) for c in store.conditions()]}
 
 
 def newest(n: int = 50, kinds=None, *, audit=None) -> list[dict]:
     """The last `n` events (oldest first) with their views; security events only with `audit`."""
     settings = alerts.load()
-    return [event_view(e, settings)
+    predicates = alerts.configured_predicates()
+    return [event_view(e, settings, predicates=predicates)
             for e in events.store().read(kinds=kinds, newest=max(int(n), 1), audit=audit)["events"]]
 
 
@@ -975,7 +979,7 @@ def save(body) -> dict:
 def low_view(sm) -> dict:
     """`GET api/spools/low`: {threshold_g, spools: [{id, filament, material, color, remaining_g, location, in_stock,
     last_one}]}, least filament first."""
-    return alerts.running_low(sm.get("spool"))
+    return alerts.running_low(inventory_provider(sm).list_spools())
 
 
 def storage_view(settings: dict | None = None) -> dict:
