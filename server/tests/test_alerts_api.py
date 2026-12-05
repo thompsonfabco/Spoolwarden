@@ -369,6 +369,21 @@ def test_no_route_lets_a_phone_change_the_alerts(hub):
     assert hub.put("/api/alerts", json={}, headers=phone()).status_code == 405
 
 
+def test_export_alert_requires_hub_admin_for_browser_and_dictionary_inputs(env):
+    key = "extension.presets.export_failed"
+    for types in ({key: True}, [{"key": key, "on": True}]):
+        with pytest.raises(PermissionError):
+            alerts_api.save({"types": types}, administrator=False)
+        with pytest.raises(alerts_api.AlertsRefused):
+            alerts_api.save({"types": types}, hub=False)
+    assert not alerts.load()["types"][key]
+    alerts_api.save({"types": {key: True}})
+    alerts_api.save({"types": [{"key": key, "on": True}, {"key": "finished", "on": True}]}, administrator=False)
+    assert alerts.load()["types"][key] and alerts.load()["types"]["finished"]
+    with pytest.raises(PermissionError):
+        alerts_api.save({"types": {key: False}}, administrator=False)
+
+
 def test_save_changes_the_file_and_returns_the_view(env):
     out = alerts_api.save({"types": {"finished": True, "runout": False}, "running_low_g": 200,
                            "storage_warn_percent": 80, "last_spool_only": True})
@@ -386,7 +401,8 @@ def test_save_changes_the_file_and_returns_the_view(env):
     ({"storage_warn_percent": 95}, "storage_warn_percent",
      "The storage warning must be lower than 95 % used, where storage counts as full."),
     ({"types": {"nope": True}}, "types", "nope is not an alert type. The types are: runout, paused, failed, "
-                                          "printer_error, finished, storage, running_low, device_down, humidity, setup_code, admin_login_lost."),
+                                          "printer_error, finished, storage, running_low, device_down, humidity, setup_code, admin_login_lost, "
+                                          "extension.presets.export_failed."),
     ({"types": {"runout": "yes"}}, "types", "runout must be on or off."),
     ({"last_spool_only": 1}, "last_spool_only", "last_spool_only must be on or off."),
     ({"surprise": 1}, "surprise", "surprise is not an alert setting."),

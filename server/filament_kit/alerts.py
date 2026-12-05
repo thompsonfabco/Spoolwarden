@@ -62,6 +62,8 @@ class AlertType:
     key: str
     title: str
     kinds: tuple[str, ...]
+    hub_only: bool = False
+    message: Callable[[dict], tuple[str, str]] | None = None
 
 
 def contributed_types() -> dict[str, AlertType]:
@@ -79,6 +81,7 @@ def contributed_types() -> dict[str, AlertType]:
             if (type(spec) is not AlertType or not spec.key.startswith(f"extension.{owner}.")
                     or not re.fullmatch(r"[a-z0-9_-]+(?:\.[a-z0-9_-]+)+", spec.key)
                     or spec.key in out or not spec.title.strip() or len(spec.title) > 100
+                    or type(spec.hub_only) is not bool or (spec.message is not None and not callable(spec.message))
                     or not spec.kinds or len(set(spec.kinds)) != len(spec.kinds)
                     or any(kind not in specs or not kind.startswith(f"extension.{owner}.")
                            or kind in seen or event_kinds.is_security(kind) for kind in spec.kinds)):
@@ -189,7 +192,7 @@ def from_xml(raw: bytes) -> dict:
 
 # ---------------------------------------------------------------- the file
 
-_lock = threading.Lock()
+_lock = threading.RLock()
 _state: dict = {"values": None, "stamp": None, "problem": None}     # what is in force; the stat of the file read
 
 
@@ -242,12 +245,12 @@ def save(changes: dict) -> dict:
     """Change settings: `changes` holds any of the keys of `defaults()` (`types` may hold only the types to change).
     The whole set is checked first (AlertsError), then written. A write that fails is logged once and the new values
     stay in force in memory (the next change and the next start try again); `problem()` says so. Returns the settings."""
-    cur = load()
-    merged = {**cur, **{k: v for k, v in (changes or {}).items() if k != "types"}}
-    merged["types"] = {**cur["types"], **((changes or {}).get("types") or {})}
-    new = check(merged)
     f = _path()
     with _lock:
+        cur = load()
+        merged = {**cur, **{k: v for k, v in (changes or {}).items() if k != "types"}}
+        merged["types"] = {**cur["types"], **((changes or {}).get("types") or {})}
+        new = check(merged)
         try:
             f.parent.mkdir(parents=True, exist_ok=True)
             events.EventStore()._atomic(f, to_xml(new))
@@ -282,14 +285,14 @@ def reset() -> None:
 
 # ---------------------------------------------------------------- what is an alert
 
-def type_of(kind: str) -> str | None:
+def type_of(kind: str, *, hub=False) -> str | None:
     """The alert type key that covers an event kind, None for a kind no alert type covers."""
     for k, kinds, _on in TYPES:
         if kind in kinds:
             return k
     if kind.startswith("extension."):
         for spec in contributed_types().values():
-            if kind in spec.kinds:
+            if kind in spec.kinds and (hub or not spec.hub_only):
                 from .core.plugins import enabled_trusted_plugins
 
                 if any(spec in getattr(plugin, "alert_types", ()) for plugin in enabled_trusted_plugins()):
@@ -336,13 +339,13 @@ def configured_predicates() -> ContributionRegistry[AlertPredicate]:
     return build_predicate_registry(extra) if extra else _PREDICATES
 
 
-def is_alert(event: dict, settings: dict | None = None, *,
+def is_alert(event: dict, settings: dict | None = None, *, hub=False,
              predicates: ContributionRegistry[AlertPredicate] | None = None) -> bool:
     """Whether an alert type that is switched on covers `event` (a dict as the store returns it). A `storage.low`
     with direction `down` (the disk fell from bad to warn) is never an alert; `spool.low` is an alert only
     for the last spool of its filament when "only when last spool" is on."""
     s = settings or load()
-    key = type_of(event.get("kind", ""))
+    key = type_of(event.get("kind", ""), hub=hub)
     if key is None or not s["types"].get(key):
         return False
     kind = event["kind"]

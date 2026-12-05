@@ -15,7 +15,7 @@ from filament_kit.inventory_backends import configured_client
 
 import anyio
 
-from .. import alerts_api, audit_read, config, events
+from .. import alerts_api, audit_read, config, enterprise, events
 from ..spoolman import Spoolman, SpoolmanError
 
 
@@ -50,7 +50,6 @@ def routes(page) -> list[tuple]:
         decision = None
         user = getattr(request.state, "enterprise_user", None)
         principal = getattr(request.state, "principal", None)
-        from .. import enterprise
 
         # F-016, F-076: security events only for the audit right, whatever the toggles, as on the activity feed: a
         # signed-in user whose role holds enterprise.audit read, or with no user the page unlocked with the code. A
@@ -66,7 +65,7 @@ def routes(page) -> list[tuple]:
                 anonymous_check = True
 
         def run() -> dict:
-            return alerts_api.events_answer(since=since, since_at=since_at, wait=min(number(q, "wait", float) or 0, 5),
+            return alerts_api.events_answer(since=since, since_at=since_at, wait=min(number(q, "wait", float) or 0, 5), hub=True,
                                             kinds=q.get("kinds") or None, limit=number(q, "limit") or events.LIMIT_DEFAULT,
                                             alert=q.get("alert", "").lower() in ("1", "true", "yes"),
                                             callers=[f"client:{client}"] if client else [],
@@ -105,8 +104,12 @@ def routes(page) -> list[tuple]:
 
     async def save(request, body):
         change = {k: v for k, v in body.items() if k != "code"}
+        caller = getattr(request.state, "enterprise_user", None) or {}
+        administrator = not enterprise.is_enabled() or caller.get("role") == "administrator"
         try:
-            view = await anyio.to_thread.run_sync(alerts_api.save, change)
+            view = await anyio.to_thread.run_sync(lambda: alerts_api.save(change, administrator=administrator))
+        except PermissionError as e:
+            raise Refused(403, str(e)) from None
         except alerts_api.AlertsRefused as e:
             raise Refused(400, str(e), **({"field": e.field, "errors": {e.field: str(e)}} if e.field else {})) from None
         page.overview_cache.clear()                    # the Storage and Alerts rows of the Checks read the settings

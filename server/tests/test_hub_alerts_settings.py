@@ -62,6 +62,23 @@ out.reads = (await calls("alerts")).length;
     assert page["list"] == "6 of 8 on" and page["dirty"] == {"form": None, "link": False, "foot": False} and page["reads"] == 1
 
 
+def test_export_failure_switch_saves_through_the_real_hub(hub_stub, tmp_path):
+    app, _ = hub_stub
+    app.state["stubbed"] = [name for name in app.state["stubbed"] if name not in ("alerts", "settings/alerts")]
+    page = drive(hub_stub, tmp_path, HELPERS + r"""
+await open();
+await unlockAll();
+const key = "extension.presets.export_failed";
+out.label = labelOf(key);
+out.before = sw(key).checked;
+flip(key);
+$("#set-alerts [type=submit]").click();
+await until(() => result()?.startsWith("Saved"), "saved export alert");
+out.after = (await (await fetch("/setup/api/alerts")).json()).types.find(item => item.key === key).on;
+""")
+    assert page == {"label": "Preset export failed", "before": False, "after": True}
+
+
 def test_one_save_sends_the_whole_group_and_says_which_fields_were_saved(hub_stub, tmp_path):
     app, _ = hub_stub
     page = drive(hub_stub, tmp_path, HELPERS + r"""

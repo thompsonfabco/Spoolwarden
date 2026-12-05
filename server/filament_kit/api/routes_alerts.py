@@ -126,7 +126,7 @@ async def event_undo(request: Request):
 
 
 async def alerts_get(request: Request):
-    return JSONResponse(await run_in_threadpool(alerts_api.alerts_view))
+    return JSONResponse(await run_in_threadpool(alerts_api.alerts_view, hub=False))
 
 
 async def alerts_patch(request: Request):
@@ -135,7 +135,7 @@ async def alerts_patch(request: Request):
     if denied is not None:
         return denied
     try:
-        return JSONResponse(await run_in_threadpool(alerts_api.save, body))
+        return JSONResponse(await run_in_threadpool(alerts_api.save, body, hub=False))
     except alerts_api.AlertsRefused as e:
         return JSONResponse({"error": "invalid", "message": str(e), "field": e.field}, 400)
 

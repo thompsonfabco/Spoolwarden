@@ -49,7 +49,7 @@ Telemetry has a bounded, durable low-rate history using the existing atomic stat
 - Qualify migration and rollback with production inventory and external clients. Native SQLite selection, managed service startup, Hub backups and same-host Moonraker extrusion reporting are implemented. Remote Moonraker extrusion reporting uses a dedicated mutual-TLS listener and a printer-local TLS client.
 - Establish throughput and recovery targets for high-rate telemetry. Paged history, authenticated station ingestion and monthly aggregates are available.
 - Supply database-owner migrations for each new Enterprise event kind and exercise those migrations against PostgreSQL.
-- Select concrete rule actions and their authorized principals before enabling automatic dispatch. Operators can inspect receipts in the CLI and Hub. A whole-Hub restore starts a fresh queue. Operator reconciliation still needs a durable audit writer for each action.
+- The failed-export rule uses the Hub alert feed. For future actions that change a resource, specify the authorized principal and supply the action's durable audit writer before enabling dispatch. Operators can inspect receipts in the CLI and Hub. A whole-Hub restore starts a fresh queue.
 
 Do not treat registry creation or unit tests alone as completion. A release requires end-to-end regression coverage and security review of every new ingress and privileged operation.
 
@@ -172,6 +172,8 @@ Pass `--min-samples-per-second RATE` and `--max-recovery-ms TIME` to check deplo
 The recovery test terminates a writer after new pages are written but before the index changes, and separately after an acknowledged batch. It verifies the full retained sequence and a subsequent append in both cases. Host power-loss qualification and sustained throughput targets depend on deployment storage and workload.
 
 ## Inspecting the operational rule queue
+
+The first built-in alert rule covers failed slicer preset exports. A Hub administrator can turn on **Preset export failed** under **Settings → Alerts**. The Hub service presents the existing failure event as one alert naming the affected slicer. It uses the event ID for delivery and shows only the export target. The rule starts switched off and applies to the Hub feed. It requires no printer credentials or inventory write access.
 
 Run `sudo spoolwarden alerts rules` on the Hub to inspect pending, claimed and denied actions. Add `--json` for the event cursor and structured queue entries. Each entry identifies the originating event, rule, action and status. The command reads the private journal and omits action arguments. A claimed entry may already have produced its side effect.
 

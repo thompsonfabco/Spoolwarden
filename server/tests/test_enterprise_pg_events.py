@@ -634,6 +634,7 @@ def test_extension_namespace_feed_after_module_removal(pg_store, pg_role_conn, m
 
 
 def test_failed_preset_export_emits_migrated_operational_event(pg_store, monkeypatch, tmp_path):
+    from filament_kit import alerts_api
     from filament_kit.profiles import exports
 
     config.save({"modules": {"enterprise": True, "presets": True}})
@@ -649,3 +650,14 @@ def test_failed_preset_export_emits_migrated_operational_event(pg_store, monkeyp
     assert observed[0]["kind"] == "extension.presets.export_failed"
     assert observed[0]["data"] == {"target": "fixture"}
     assert observed[0]["subject"]["type"] == "hub"
+    key = observed[0]["kind"]
+    query = {"since": observed[0]["id"] - 1, "kinds": key, "alert": True}
+    assert alerts_api.events_answer(**query, hub=True)["events"] == []
+    alerts_api.save({"types": {key: True}})
+    notice, = alerts_api.events_answer(**query, hub=True)["events"]
+    assert notice["id"] == observed[0]["id"]
+    assert (notice["title"], notice["text"]) == ("fixture preset export failed", "The slicer presets may be out of date.")
+    assert alerts_api.events_answer(**query)["events"] == []
+    assert alerts_api.events_answer(**{**query, "since": notice["id"]}, hub=True)["events"] == []
+    alerts_api.save({"types": {key: False}})
+    assert alerts_api.events_answer(**query, hub=True)["events"] == []

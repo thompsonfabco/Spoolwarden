@@ -438,6 +438,10 @@ def _actor_name(ev: dict) -> str:
 def words(ev: dict) -> tuple[str, str]:
     """(title, sentence) of an event in the Hub's language."""
     kind, sev = ev.get("kind", ""), ev.get("severity", "")
+    if kind.startswith("extension."):
+        for spec in alerts.contributed_types().values():
+            if kind in spec.kinds and spec.message is not None:
+                return spec.message(ev)
     sub = ev.get("subject") or {}
     if kind == "print.runout":
         return say("alert_title_runout", printer=_printer(ev)), _with_percent(ev, "alert_text_runout")
@@ -747,14 +751,14 @@ def action_of(ev: dict) -> dict | None:
     return {"place": place, "id": "" if place == "storage-use" else (sub.get("id") or "")}
 
 
-def event_view(ev: dict, settings: dict | None = None, *, predicates=None) -> dict:
+def event_view(ev: dict, settings: dict | None = None, *, predicates=None, hub=False) -> dict:
     """An event as the API gives it: what is stored, whether an alert type that is on covers it, and
     its title, sentence and action in the Hub's language."""
     title, text = words(ev)
     out = {"id": ev["id"], "at": ev["at"], "kind": ev["kind"], "severity": ev["severity"],
            "subject": dict(ev["subject"]), "actor": dict(ev["actor"]), "data": dict(ev["data"]),
            "condition": dict(ev["condition"]) if ev.get("condition") else None,
-           "alert": alerts.is_alert(ev, settings, predicates=predicates), "title": title, "text": text, "action": action_of(ev)}
+           "alert": alerts.is_alert(ev, settings, predicates=predicates, hub=hub), "title": title, "text": text, "action": action_of(ev)}
     for k in ("undo", "undone", "undo_of"):
         if k in ev:
             out[k] = ev[k]
@@ -777,7 +781,7 @@ def parse_time(text: str) -> str:
 def events_answer(*, since: int | None = None, since_at: str | None = None, wait: float = 0, kinds=None,
                   limit: int = events.LIMIT_DEFAULT, alert: bool = False, callers=(),
                   activity: bool = False, subject: str | None = None, actor: str | None = None,
-                  newest: int | None = None, audit=None) -> dict:
+                  newest: int | None = None, audit=None, hub=False) -> dict:
     """`GET api/events`: {events, next, oldest, gap, test, conditions}; security events only with `audit` (an
     audit_read Decision or token, F-076). `since` (an id) or `since_at` (a time, UTC);
     `wait` up to 55 s waits for news; `alert` keeps only the events an alert type that is on covers (the cursor still
@@ -795,7 +799,7 @@ def events_answer(*, since: int | None = None, since_at: str | None = None, wait
                          since_at=since_at, activity=activity, subject=subject, actor=actor,
                          newest=events.LIMIT_MAX if newest and alert else newest, audit=audit)
         found = res["events"]
-        shown = [e for e in found if alerts.is_alert(e, settings, predicates=predicates)] if alert else found
+        shown = [e for e in found if alerts.is_alert(e, settings, predicates=predicates, hub=hub)] if alert else found
         if newest:
             shown = shown[-int(newest):]
         cur = res["next"]
@@ -803,8 +807,8 @@ def events_answer(*, since: int | None = None, since_at: str | None = None, wait
             break
     oldest = res.get("oldest", store.oldest())
     gap = since is not None and oldest > 0 and since < oldest - 1
-    return {"events": [event_view(e, settings, predicates=predicates) for e in shown], "next": cur, "oldest": oldest, "gap": bool(gap),
-            "test": take_test(callers), "conditions": [event_view(c, settings, predicates=predicates) for c in store.conditions()]}
+    return {"events": [event_view(e, settings, predicates=predicates, hub=hub) for e in shown], "next": cur, "oldest": oldest, "gap": bool(gap),
+            "test": take_test(callers), "conditions": [event_view(c, settings, predicates=predicates, hub=hub) for c in store.conditions()]}
 
 
 def newest(n: int = 50, kinds=None, *, audit=None) -> list[dict]:
@@ -887,7 +891,7 @@ def take_test(callers=()) -> dict | None:
 
 # ---------------------------------------------------------------- GET api/alerts and its write
 
-def alerts_view(settings: dict | None = None) -> dict:
+def alerts_view(settings: dict | None = None, *, hub=True) -> dict:
     """`GET api/alerts`: {types: [{key, title, on, events, description}], last_spool_only, running_low_g,
     storage_warn_percent, storage_bad_percent}."""
     s = settings or alerts.load()
@@ -895,7 +899,7 @@ def alerts_view(settings: dict | None = None) -> dict:
     return {"types": [{"key": k, "title": contributed[k].title if k in contributed else say(f"alerts_type_{k}"),
                        "on": bool(s["types"].get(k, False)), "events": list(kinds),
                        "description": say("alerts_type_device_down_hint") if k == "device_down" else ""}
-                      for k, kinds, _on in alerts.all_types()],
+                      for k, kinds, _on in alerts.all_types() if hub or k not in contributed or not contributed[k].hub_only],
             "last_spool_only": s["last_spool_only"], "running_low_g": s["running_low_g"],
             "storage_warn_percent": s["storage_warn_percent"], "storage_bad_percent": s["storage_bad_percent"],
             "humidity_high_pct": s["humidity_high_pct"]}
@@ -959,17 +963,24 @@ def security_changes(body) -> list[str]:
     return [k for k in security_types() if k in wanted and bool(wanted[k]) != bool(now.get(k))]
 
 
-def save(body) -> dict:
+def save(body, *, hub=True, administrator=True) -> dict:
     """The write behind `GET api/alerts` (the Hub page's `P settings/alerts` calls it in the Hub process; the command
     line as root writes the same file with the same code): checks the body, writes alerts.xml, returns the view."""
     changes = changes_of(body)
     now = alerts.load()
+    requested = changes.get("types", {})
+    for spec in alerts.contributed_types().values():
+        if spec.hub_only and spec.key in requested:
+            if not hub:
+                raise AlertsRefused("This alert is configured in Hub settings.", "types")
+            if not administrator and requested.pop(spec.key) != now["types"].get(spec.key, False):
+                raise PermissionError("Only a Hub administrator can change this alert.")
     warn = changes.get("storage_warn_percent", now["storage_warn_percent"])
     bad = changes.get("storage_bad_percent", now["storage_bad_percent"])
     if warn >= bad:
         raise AlertsRefused(say("alerts_error_warn_below_bad", bad=bad), "storage_warn_percent")
     try:
-        return alerts_view(alerts.save(changes))
+        return alerts_view(alerts.save(changes), hub=hub)
     except alerts.AlertsError as e:
         raise AlertsRefused(str(e)) from None
 
