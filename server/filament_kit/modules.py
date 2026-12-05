@@ -276,7 +276,10 @@ def validate(cfg: dict) -> None:
 
     try:
         if cfg.get("operational_rules"):
-            rules.decode_rules(cfg["operational_rules"], rules.configured_registry(cfg))
+            actions = rules.configured_registry(cfg)
+            rules.decode_rules(cfg["operational_rules"], actions)
+            from .rule_execution import configured_registry
+            configured_registry(cfg, actions)
         telemetry_options = cfg.get("telemetry", {})
         if not isinstance(telemetry_options, dict) or ("humidity_history" in telemetry_options and type(telemetry_options["humidity_history"]) is not bool):
             raise ValueError("telemetry.humidity_history must be true or false")

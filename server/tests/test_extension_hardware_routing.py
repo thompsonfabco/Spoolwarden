@@ -41,7 +41,7 @@ def test_hardware_reader_owner_and_demo(monkeypatch):
     monkeypatch.setattr(plugins, "enabled_trusted_plugins", lambda cfg: (plugin,))
     reg = hardware_readers.configured_registry({})
     got = []
-    history = SimpleNamespace(record_many=lambda rows: got.extend(rows) or len(rows))
+    history = SimpleNamespace(record_many=lambda rows, **kw: got.extend(rows) or len(rows))
     monkeypatch.setattr(demo, "is_on", lambda: False)
     assert hardware_readers.poll(reg, history) == 1
     assert got == [("extra.rh", "sensor1", 30)]

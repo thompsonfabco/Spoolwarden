@@ -25,12 +25,21 @@ def _fingerprint(rule):
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
+def _event_fingerprint(event):
+    """Bind the original event, not merely its numeric ID (which restore may reuse)."""
+    fields = ("id", "at", "kind", "severity", "subject", "actor", "data", "condition", "undo_of")
+    raw = json.dumps({key: event.get(key) for key in fields}, sort_keys=True, allow_nan=False,
+                     separators=(",", ":"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
 class RuleJournal:
     def __init__(self, *, path=None, store=None, config_loader=config.load):
         self.path = path
         self.store = store
         self.config_loader = config_loader
         self._lock = threading.Lock()
+        self._dispatch_lock = threading.Lock()  # exclude concurrent execution and reconciliation
 
     def _path(self):
         return self.path if self.path is not None else config.paths().state / FILE
@@ -59,6 +68,10 @@ class RuleJournal:
             if definition is not None and (not isinstance(definition, str)
                     or not re.fullmatch(r"[a-f0-9]{64}", definition)):
                 raise ValueError("invalid rule definition fingerprint")
+            event_digest = row.get("event_digest")
+            if event_digest is not None and (not isinstance(event_digest, str)
+                    or not re.fullmatch(r"[a-f0-9]{64}", event_digest)):
+                raise ValueError("invalid event fingerprint")
             identity = (row["rule"], row["event_id"])
             if identity in seen:
                 raise ValueError("duplicate rule intent")
@@ -106,7 +119,8 @@ class RuleJournal:
                     identity = (intent.rule, intent.event_id)
                     if identity not in seen:
                         additions.append({**asdict(intent), "status": "pending",
-                                          "definition": fingerprints[intent.rule]})
+                                          "definition": fingerprints[intent.rule],
+                                          "event_digest": _event_fingerprint(event)})
                         seen.add(identity)
             if len(pending) + len(additions) > MAX_PENDING:
                 raise ValueError("rule journal full; operator reconciliation required")
@@ -114,7 +128,52 @@ class RuleJournal:
                                            "pending": pending + additions})
             return len(additions)
 
+    def overview(self):
+        """Bounded metadata for an already-authorized operator; omit arguments."""
+        if demo.is_on():
+            return {"pending": [], "available": False}
+        with self._lock:
+            state = self._load(self._path(), self._store().last_id())
+            return {"available": True, "cursor": state["cursor"],
+                    "pending": [{key: row[key] for key in ("rule", "action", "event_id", "status")}
+                                for row in state["pending"]]}
+
+    def reconcile(self, rule, event_id, *, authorize, audit):
+        """Explicitly discard a terminal/ambiguous intent; never replay it.
+
+        The operator must investigate the side effect externally before
+        confirming this operation. The caller provides current authorization
+        and durable audit acknowledgement. No API or CLI is granted by this.
+        """
+        if demo.is_on() or not self._dispatch_lock.acquire(blocking=False):
+            return False
+        try:
+            with self._lock:
+                path, store = self._path(), self._store()
+                state = self._load(path, store.last_id())
+                entry = next((row for row in state["pending"] if row["rule"] == rule
+                              and row["event_id"] == event_id), None)
+                if entry is None or entry["status"] not in ("claimed", "denied"):
+                    return False
+                intent = rules.Intent(entry["rule"], entry["action"],
+                                      tuple(tuple(pair) for pair in entry["arguments"]), entry["event_id"])
+                if authorize(intent) is not True or audit(intent, "discarded") is not True:
+                    return False
+                state["pending"].remove(entry)
+                operational_state.write(path, state)
+                return True
+        finally:
+            self._dispatch_lock.release()
+
     def execute_one(self, *, authorize, execute, audit):
+        if not self._dispatch_lock.acquire(blocking=False):
+            return False
+        try:
+            return self._execute_one(authorize=authorize, execute=execute, audit=audit)
+        finally:
+            self._dispatch_lock.release()
+
+    def _execute_one(self, *, authorize, execute, audit):
         """Explicit caller-provided current authorization, dispatch and audit.
 
         An action must still be registered and its originating rule unchanged.
@@ -143,6 +202,7 @@ class RuleJournal:
                          and rule.arguments == intent.arguments and intent.action in actions.keys()
                          and entry.get("definition") == _fingerprint(rule)
                          and isinstance(event, dict)
+                         and entry.get("event_digest") == _event_fingerprint(event)
                          and intent in rules.matching((rule,), actions, event)
                          and not demo.is_on()
                          and authorize(intent) is True)

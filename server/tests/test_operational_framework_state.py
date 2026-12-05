@@ -107,3 +107,16 @@ def test_claim_rejects_changed_or_missing_event(tmp_path, monkeypatch, state_io)
     assert not journal.execute_one(authorize=lambda intent: True,
                                    execute=lambda intent: pytest.fail("changed event executed"),
                                    audit=lambda *args: None)
+
+
+def test_rule_reconciliation_requires_acknowledged_audit(tmp_path, state_io):
+    path = tmp_path / "rules.json"
+    store = SimpleNamespace(last_id=lambda: 4)
+    journal = RuleJournal(path=path, store=store)
+    operational_state.write(path, {"version": 1, "cursor": 4, "pending": [
+        {"rule": "failure", "action": "print.notify", "event_id": 4, "status": "claimed",
+         "arguments": [["channel", "private"]]}]})
+    assert "private" not in str(journal.overview())
+    assert not journal.reconcile("failure", 4, authorize=lambda i: True, audit=lambda *a: False)
+    assert journal.reconcile("failure", 4, authorize=lambda i: True, audit=lambda *a: True)
+    assert journal.overview()["pending"] == []

@@ -162,6 +162,7 @@ class HubPlugin:
     monthly_metrics: tuple[Any, ...] = ()  # non-sensitive aggregate analytics contributions
     usage_readers: tuple[tuple[str, Callable[[str, float], list[dict]]], ...] = ()  # printer usage history
     rule_actions: tuple[Any, ...] = ()  # trusted operational action specifications
+    rule_executors: tuple[Any, ...] = ()  # explicitly authorized, module-owned action dispatch
     alert_types: tuple[Any, ...] = ()  # namespaced operational notification definitions
     alert_predicates: tuple[tuple[str, Callable[[dict, dict], bool]], ...] = ()  # alert eligibility checks
     report_contributors: tuple[tuple[str, Callable[[dict, object], list[str]]], ...] = ()  # diagnostic sections
@@ -194,6 +195,7 @@ def _clone_with_trust(plugin: HubPlugin, *, trusted: bool) -> HubPlugin:
         monthly_metrics=plugin.monthly_metrics if trusted else (),
         usage_readers=plugin.usage_readers if trusted else (),
         rule_actions=plugin.rule_actions if trusted else (),
+        rule_executors=plugin.rule_executors if trusted else (),
         alert_types=plugin.alert_types if trusted else (),
         alert_predicates=plugin.alert_predicates if trusted else (),
         report_contributors=plugin.report_contributors if trusted else (),
