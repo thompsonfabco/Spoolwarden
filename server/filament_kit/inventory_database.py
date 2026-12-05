@@ -207,11 +207,21 @@ class NativeInventory:
         with self._write():
             return self._save("filament", body, filament_id)
 
-    def record_usage(self, spool_id, grams):
-        if type(grams) not in (float, int) or not math.isfinite(grams):
-            raise SpoolmanError("invalid usage weight", status=422)
+    def record_usage(self, spool_id, grams=None, *, length_mm=None):
+        if (grams is None) == (length_mm is None):
+            raise SpoolmanError("provide one usage measurement", status=422)
         with self._write():
             spool = self.get_spool(spool_id)
+            if length_mm is not None:
+                diameter = spool["filament"].get("diameter")
+                density = spool["filament"].get("density")
+                if (type(length_mm) not in (float, int) or not math.isfinite(length_mm) or length_mm < 0
+                        or any(type(n) not in (float, int) or not math.isfinite(n) or n <= 0
+                               for n in (diameter, density))):
+                    raise SpoolmanError("length usage requires valid filament diameter and density", status=422)
+                grams = length_mm * math.pi * (diameter / 2) ** 2 * density / 1000
+            if type(grams) not in (float, int) or not math.isfinite(grams):
+                raise SpoolmanError("invalid usage weight", status=422)
             initial = spool.get("initial_weight")
             if initial is None:
                 initial = spool["filament"].get("weight") or 1000

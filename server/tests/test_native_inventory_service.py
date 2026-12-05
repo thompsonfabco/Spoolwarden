@@ -4,7 +4,9 @@ import io
 import json
 from contextlib import closing
 
+import pytest
 from starlette.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 
 from filament_kit.inventory_database import import_inventory
 from filament_kit.native_inventory_service import create_app
@@ -36,6 +38,26 @@ def test_service_does_not_initialize_missing_database(tmp_path):
     with TestClient(create_app(path), base_url="http://localhost") as client:
         assert client.get("/api/v1/info").status_code == 503
     assert not path.exists()
+
+
+def test_moonraker_local_connection_and_extrusion_report(tmp_path):
+    path = tmp_path / "inventory.db"
+    with closing(sqlite3.connect(path)) as db:
+        import_inventory(db, vendors=[], filaments=[{"id": 1, "diameter": 1.75, "density": 1.24}],
+                         spools=[{"id": 3, "filament_id": 1, "initial_weight": 100}])
+    with TestClient(create_app(path), base_url="http://localhost") as client:
+        socket = "ws://localhost/api/v1/spool"
+        with pytest.raises(WebSocketDisconnect):
+            with client.websocket_connect(socket, headers={"origin": "https://example.com"}):
+                pytest.fail("unexpected browser connection")
+        with client.websocket_connect(socket):
+            use = "/api/v1/spool/3/use"
+            assert client.get("/api/v1/spool/3").status_code == 200
+            assert client.put(use, json={"use_length": 1000}).json()["remaining_weight"] == 97.017
+            assert client.put(use, json={"use_length": 1000, "use_weight": 50}).status_code == 422
+            client.patch("/api/v1/filament/1", json={"density": 0}).raise_for_status()
+            assert client.put(use, json={"use_length": 1000}).status_code == 422
+            assert client.get("/api/v1/spool/3").json()["remaining_weight"] == 97.017
 
 
 def test_native_csv_export_preserves_relationships_extras_and_archived_stock(tmp_path, monkeypatch):

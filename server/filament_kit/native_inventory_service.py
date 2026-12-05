@@ -14,7 +14,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.middleware import Middleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.responses import JSONResponse, Response
-from starlette.routing import Route
+from starlette.routing import Route, WebSocketRoute
 
 from .inventory_database import NativeInventory
 from . import http_body
@@ -94,7 +94,11 @@ def create_app(database: Path):
                     if method == "PATCH":
                         return getattr(inventory, "update_" + kind)(key, body)
                 if kind == "spool" and operation[2:] == ["use"] and method == "PUT":
-                    return inventory.record_usage(key, body.get("use_weight"))
+                    if set(body) == {"use_length"}:
+                        return inventory.record_usage(key, length_mm=body["use_length"])
+                    if set(body) == {"use_weight"}:
+                        return inventory.record_usage(key, body["use_weight"])
+                    raise SpoolmanError("expected one usage measurement", 422)
             raise SpoolmanError("unsupported inventory operation", 405)
 
     async def endpoint(request):
@@ -115,7 +119,18 @@ def create_app(database: Path):
         except sqlite3.Error:
             return JSONResponse({"message": "inventory database unavailable"}, status_code=503)
 
-    return Starlette(routes=[Route("/api/v1/{operation:path}", endpoint, methods=["GET", "POST", "PATCH", "PUT"])],
+    async def spool_socket(socket):
+        # Moonraker gates extrusion reporting on this connection. The native
+        # store retains archived spools and has no delete operation to announce.
+        if "origin" in socket.headers:
+            await socket.close(code=1008)
+            return
+        await socket.accept()
+        if (await socket.receive())["type"] != "websocket.disconnect":
+            await socket.close(code=1003)
+
+    return Starlette(routes=[WebSocketRoute("/api/v1/spool", spool_socket),
+                             Route("/api/v1/{operation:path}", endpoint, methods=["GET", "POST", "PATCH", "PUT"])],
                      middleware=[Middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])])
 
 
