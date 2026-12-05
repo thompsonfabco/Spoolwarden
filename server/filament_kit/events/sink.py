@@ -119,12 +119,15 @@ def _record_to_event_dict(rec) -> dict:
 def _expand_sql_kinds(prefixes: tuple[str, ...]) -> tuple[str, ...]:
     if not prefixes:
         return ()
-    # An installed catalogue cannot enumerate historical extension kinds from
-    # a removed module. Use the bounded reader's prefix filter for these.
-    if any(p.startswith("extension.") or "extension.".startswith(p) for p in prefixes):
-        return ()
     out: list[str] = []
     for p in prefixes:
+        # PostgreSQL can filter complete namespaces directly, even after their
+        # module is removed. Partial names retain the public prefix semantics.
+        if p.startswith("extension.") and p.endswith("."):
+            out.append(p)
+            continue
+        if p.startswith("extension.") or "extension.".startswith(p):
+            return ()
         matched = [k for k in event_kinds.catalogue_names() if k.startswith(p)]
         if not matched:
             return ()

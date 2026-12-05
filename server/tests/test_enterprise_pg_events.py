@@ -608,3 +608,26 @@ def test_enterprise_off_keeps_xml_store_and_reply_sink(tmp_path, monkeypatch):
     sink = event_sink.ReplySink(lambda kind, sub, data, actor: handed.append((kind, sub, data, actor)))
     sink.write("check.failed", {"type": "hub", "id": "c1"}, data={"text": "disk"})
     assert len(handed) == 1 and handed[0][0] == "check.failed"
+
+
+def test_extension_namespace_feed_after_module_removal(pg_store, pg_role_conn, monkeypatch):
+    config.save({"modules": {"enterprise": True}})
+    names = ("extension.fixture.sample", "extension.fixture2.sample")
+    specs = {name: event_kinds.Kind(name, ("info",), ("value",)) for name in names}
+    monkeypatch.setattr(event_kinds, "contributed_kinds", lambda: specs)
+    hub = {"type": "hub"}
+    with pytest.raises(ValueError, match="not provisioned"):
+        events.write(names[0], hub, hub, {"value": "before migration"})
+    with pg_role_conn("sw_owner") as conn:
+        for name in names:
+            conn.execute("INSERT INTO audit.kind (name, security, writer) VALUES (%s, false, 'any')", (name,))
+    first = events.write(names[0], hub, hub, {"value": "first"})
+    events.write(names[1], hub, hub, {"value": "other module"})
+    second = events.write(names[0], hub, hub, {"value": "second"})
+    specs.clear()
+    prefix = "extension.fixture."
+    page = events.read(kinds=prefix, limit=1)
+    assert [ev["id"] for ev in page["events"]] == [first["id"]]
+    following = events.read(since=page["next"], kinds=prefix)
+    assert [ev["id"] for ev in following["events"]] == [second["id"]]
+    assert events.read(kinds=prefix, newest=1)["events"][0]["data"] == {"value": "second"}

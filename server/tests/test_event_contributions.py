@@ -35,8 +35,8 @@ def test_untrusted_schema_ignored(monkeypatch):
 
 def test_extension_prefix_keeps_historical_kinds_visible():
     from filament_kit.events.sink import _expand_sql_kinds
-    assert _expand_sql_kinds(("extension.extra.",)) == ()
-    assert _expand_sql_kinds(("extension.", "print.finished")) == ()
+    assert _expand_sql_kinds(("extension.extra.",)) == ("extension.extra.",)
+    assert _expand_sql_kinds(("extension.", "print.finished")) == ("extension.", "print.finished")
     assert "print.finished" in _expand_sql_kinds(("print.",))
 
 
