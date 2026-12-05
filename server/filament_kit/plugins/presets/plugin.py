@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 from ...core.plugins import ApplyHookSpec, HubPlugin, HubTabSpec, ModuleMeta
+from ...profiles import prusa
+from ...profiles.exports import ExportTarget
 
 CLI_MODULE = "filament_kit.cli.cmd_catalog_presets"
 HELPER_MODULE = "filament_kit.helper.ops_system"
@@ -23,6 +25,7 @@ PLUGIN = HubPlugin(
         opt_in=False,
     ),
     hub_routes=(_hub_routes,),
+    slicer_exports=(ExportTarget("prusa", "ini", 1, prusa.generate),),
     hub_tabs=(
         HubTabSpec(
             tab_id="presets",

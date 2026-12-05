@@ -28,6 +28,19 @@ def test_roundtrip(tmp_path):
         exports.archive(tmp_path, "prusa", registry)
 
 
+def test_presets_module_exports_prusa_inventory(tmp_path):
+    from filament_kit.plugins.presets.plugin import PLUGIN
+
+    registry = exports.build_registry(PLUGIN.slicer_exports)
+    records = [{"id": 7, "material": "PETG", "color_hex": "c0ffee", "diameter": 1.75,
+                "settings_extruder_temp": 235}, {"id": 8, "material": "PLA\nstart_gcode = invalid"}]
+    assert exports.generate_all(tmp_path, records, [], registry) == []
+    with zipfile.ZipFile(io.BytesIO(exports.archive(tmp_path, "prusa", registry))) as archive:
+        assert sorted(archive.namelist()) == ["EXPORT.json", "Spoolwarden 7 PETG.ini"]
+        assert archive.read("Spoolwarden 7 PETG.ini").decode().splitlines() == [
+            "filament_type = PETG", "filament_colour = #C0FFEE", "filament_diameter = 1.75", "temperature = 235"]
+
+
 @pytest.mark.parametrize("files", [{"../a.ini": b"x"}, {"CON.ini": b"x"},
                                   {"a.ini": b"x", "A.ini": b"y"}, {"x.json": b"{}"}])
 def test_bad_target_isolated(tmp_path, files):
