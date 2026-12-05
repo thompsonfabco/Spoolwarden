@@ -3,6 +3,11 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import math
+from contextlib import contextmanager
+from datetime import datetime, timezone
+
+from .spoolman import SpoolmanError
 
 
 def _id(value):
@@ -60,3 +65,135 @@ def import_inventory(db: sqlite3.Connection, *, vendors, filaments, spools):
     except BaseException:
         db.rollback()
         raise
+
+
+_VENDOR = "SELECT id, json_set(payload, '$.id', id) AS doc FROM vendor"
+_FILAMENT = f"""SELECT f.id, json_set(f.payload, '$.id', f.id, '$.vendor', json(v.doc)) AS doc
+                FROM filament f LEFT JOIN ({_VENDOR}) v ON v.id=f.vendor_id"""
+_SPOOL = f"""SELECT s.id, json_set(s.payload, '$.id', s.id, '$.filament', json(f.doc)) AS doc
+             FROM spool s JOIN ({_FILAMENT}) f ON f.id=s.filament_id"""
+_QUERIES = {"vendor": _VENDOR, "filament": _FILAMENT, "spool": _SPOOL}
+_PARENT = {"spool": "filament", "filament": "vendor"}
+
+
+class NativeInventory:
+    """Semantic inventory operations on a dedicated, caller-owned connection."""
+
+    def __init__(self, db):
+        if db.in_transaction or db.execute("PRAGMA user_version").fetchone()[0] != 1:
+            raise ValueError("expected a migrated inventory database")
+        db.execute("PRAGMA foreign_keys=ON")
+        self.db = db
+
+    def _get(self, kind, key):
+        row = self.db.execute(f"SELECT doc FROM ({_QUERIES[kind]}) WHERE id=?", (_id(key),)).fetchone()
+        if row is None:
+            raise SpoolmanError(f"missing inventory {kind}", status=404)
+        return json.loads(row[0])
+
+    def _list(self, kind, condition=""):
+        return [json.loads(row[0]) for row in self.db.execute(
+            f"SELECT doc FROM ({_QUERIES[kind]}) {condition} ORDER BY id")]
+
+    def list_spools(self, *, archived=False):
+        return self._list("spool", "" if archived else "WHERE COALESCE(json_extract(doc,'$.archived'),0)=0")
+
+    def list_filaments(self):
+        return self._list("filament")
+
+    def list_vendors(self):
+        return self._list("vendor")
+
+    def get_spool(self, spool_id):
+        return self._get("spool", spool_id)
+
+    def get_filament(self, filament_id):
+        return self._get("filament", filament_id)
+
+    @contextmanager
+    def _write(self):
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            yield
+            self.db.commit()
+        except BaseException:
+            self.db.rollback()
+            raise
+
+    def _save(self, kind, body, key=None):
+        parent = _PARENT.get(kind)
+        if not isinstance(body, dict) or "id" in body or (parent and parent in body):
+            raise SpoolmanError("invalid inventory update", status=422)
+        data = self._get(kind, key) if key is not None else {}
+        data.pop("id", None)
+        if parent:
+            previous = data.pop(parent, None)
+            related = body.get(parent + "_id", previous["id"] if previous else None)
+            if related is not None or kind == "spool":
+                self._get(parent, related)
+        data.update(body)
+        columns, values = [], []
+        if parent:
+            data.pop(parent + "_id", None)
+            columns.append(parent + "_id")
+            values.append(related)
+        if kind == "spool":
+            initial = data.get("initial_weight")
+            if initial is None:
+                initial = self.get_filament(related).get("weight") or 1000
+            remaining = data.get("remaining_weight")
+            if type(initial) not in (int, float) or not math.isfinite(initial) or initial < 0:
+                raise SpoolmanError("invalid initial weight", status=422)
+            if ("used_weight" in body and "remaining_weight" not in body) or remaining is None:
+                used = data.get("used_weight", 0)
+                if type(used) not in (int, float) or not math.isfinite(used):
+                    raise SpoolmanError("invalid used weight", status=422)
+                remaining = initial - used
+            if type(remaining) not in (int, float) or not math.isfinite(remaining):
+                raise SpoolmanError("invalid spool weights", status=422)
+            remaining = round(min(initial, max(0, remaining)), 3)
+            data.update(initial_weight=initial, remaining_weight=remaining, used_weight=round(initial - remaining, 3))
+        columns.append("payload")
+        values.append(json.dumps(data, allow_nan=False))
+        if key is None:
+            marks = ",".join("?" for _ in columns)
+            key = self.db.execute(f"INSERT INTO {kind} ({','.join(columns)}) VALUES ({marks})", values).lastrowid
+        else:
+            assignments = ",".join(col + "=?" for col in columns)
+            self.db.execute(f"UPDATE {kind} SET {assignments} WHERE id=?", (*values, key))
+        return self._get(kind, key)
+
+    def create_vendor(self, body):
+        with self._write():
+            return self._save("vendor", body)
+
+    def create_filament(self, body):
+        with self._write():
+            return self._save("filament", body)
+
+    def create_spool(self, body):
+        with self._write():
+            return self._save("spool", body)
+
+    def update_spool(self, spool_id, body):
+        with self._write():
+            return self._save("spool", body, spool_id)
+
+    def update_filament(self, filament_id, body):
+        with self._write():
+            return self._save("filament", body, filament_id)
+
+    def record_usage(self, spool_id, grams):
+        if type(grams) not in (float, int) or not math.isfinite(grams):
+            raise SpoolmanError("invalid usage weight", status=422)
+        with self._write():
+            spool = self.get_spool(spool_id)
+            initial = spool.get("initial_weight")
+            if initial is None:
+                initial = spool["filament"].get("weight") or 1000
+            used = spool.get("used_weight")
+            if used is None:
+                used = initial - spool.get("remaining_weight", initial)
+            now = datetime.now(timezone.utc).isoformat()
+            return self._save("spool", {"used_weight": used + grams, "last_used": now,
+                                        "first_used": spool.get("first_used") or now}, spool_id)

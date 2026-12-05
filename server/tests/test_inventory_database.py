@@ -3,6 +3,8 @@ import sqlite3
 import pytest
 
 from filament_kit.inventory_database import import_inventory
+from filament_kit.inventory_database import NativeInventory
+from filament_kit.inventory_port import inventory_provider
 
 
 def test_native_inventory_import_preserves_archived_spools_ids_and_metadata(tmp_path):
@@ -33,3 +35,34 @@ def test_native_inventory_import_rolls_back_and_can_retry(spools):
             import_inventory(db, vendors=[], filaments=[{"id": 1}], spools=spools)
         assert db.execute("SELECT name FROM sqlite_schema").fetchall() == []
         import_inventory(db, vendors=[], filaments=[{"id": 1}], spools=[{"id": 2, "filament_id": 1}])
+
+
+def test_native_semantic_operations_and_concurrent_usage(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from contextlib import closing
+
+    path = tmp_path / "inventory.db"
+    with closing(sqlite3.connect(path)) as db:
+        import_inventory(db, vendors=[], filaments=[], spools=[])
+        native = NativeInventory(db)
+        assert inventory_provider(native) is native
+        vendor = native.create_vendor({"name": "Workshop"})
+        filament = native.create_filament({"vendor_id": vendor["id"], "weight": 100})
+        spool = native.create_spool({"filament_id": filament["id"]})
+        sid = spool["id"]
+        assert spool["filament"]["vendor"] == vendor
+        assert native.update_filament(filament["id"], {"name": "PLA"})["vendor"] == vendor
+        native.update_spool(sid, {"archived": True})
+        assert native.list_spools() == []
+        assert native.list_spools(archived=True)[0]["filament"]["name"] == "PLA"
+
+    def use(_):
+        with closing(sqlite3.connect(path)) as db:
+            NativeInventory(db).record_usage(sid, 1)
+    with ThreadPoolExecutor(max_workers=4) as workers:
+        list(workers.map(use, range(20)))
+    with closing(sqlite3.connect(path)) as db:
+        native = NativeInventory(db)
+        assert native.get_spool(sid)["remaining_weight"] == 80
+        restored = native.record_usage(sid, -3)
+        assert (restored["remaining_weight"], restored["used_weight"]) == (83, 17)
