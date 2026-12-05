@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import logging
 import os
+import re
+from dataclasses import dataclass
 import shutil
 import threading
 import xml.etree.ElementTree as ET
@@ -53,8 +55,49 @@ class AlertsError(ValueError):
     """A value that is not allowed (the message says which and what is allowed)."""
 
 
+@dataclass(frozen=True)
+class AlertType:
+    """An opt-in operational alert over module-owned events."""
+
+    key: str
+    title: str
+    kinds: tuple[str, ...]
+
+
+def contributed_types() -> dict[str, AlertType]:
+    """Installed definitions survive module disablement; security alerts cannot be redefined."""
+    from . import event_kinds
+    from .core.plugins import discover_plugins
+
+    specs = event_kinds.contributed_kinds()
+    out = {}
+    seen = {kind for _, kinds, _ in TYPES for kind in kinds}
+    for owner, plugin in sorted(discover_plugins(include_entry_points=False).items()):
+        if not plugin.trusted:
+            continue
+        for spec in plugin.alert_types:
+            if (type(spec) is not AlertType or not spec.key.startswith(f"extension.{owner}.")
+                    or not re.fullmatch(r"[a-z0-9_-]+(?:\.[a-z0-9_-]+)+", spec.key)
+                    or spec.key in out or not spec.title.strip() or len(spec.title) > 100
+                    or not spec.kinds or len(set(spec.kinds)) != len(spec.kinds)
+                    or any(kind not in specs or not kind.startswith(f"extension.{owner}.")
+                           or kind in seen or event_kinds.is_security(kind) for kind in spec.kinds)):
+                raise AlertsError("invalid or duplicate contributed alert type")
+            out[spec.key] = spec
+            seen.update(spec.kinds)
+    return out
+
+
+def all_types() -> tuple:
+    return (*TYPES, *((spec.key, spec.kinds, False) for spec in contributed_types().values()))
+
+
+def all_keys() -> tuple[str, ...]:
+    return tuple(key for key, _, _ in all_types())
+
+
 def defaults() -> dict:
-    return {"types": {k: on for k, _kinds, on in TYPES}, "last_spool_only": False, "running_low_g": LOW_G,
+    return {"types": {k: on for k, _kinds, on in all_types()}, "last_spool_only": False, "running_low_g": LOW_G,
             "storage_warn_percent": WARN_PERCENT, "storage_bad_percent": BAD_PERCENT,
             "humidity_high_pct": HUMIDITY_HIGH_PCT}
 
@@ -71,8 +114,8 @@ def check(values: dict) -> dict:
         raise AlertsError("The alert settings must be a set of named values.")
     out = defaults()
     types = values.get("types", out["types"])
-    if not isinstance(types, dict) or set(types) - set(KEYS):
-        raise AlertsError(f"Alert types are: {', '.join(KEYS)}.")
+    if not isinstance(types, dict) or set(types) - set(out["types"]):
+        raise AlertsError(f"Alert types are: {', '.join(out['types'])}.")
     for k, v in types.items():
         if not isinstance(v, bool):
             raise AlertsError(f"The alert type {k} is on or off.")
@@ -97,8 +140,8 @@ def check(values: dict) -> dict:
 
 def to_xml(values: dict) -> bytes:
     root = ET.Element("alerts", version=VERSION)
-    for k in KEYS:
-        ET.SubElement(root, "type", key=k, on="yes" if values["types"][k] else "no")
+    for k in all_keys():
+        ET.SubElement(root, "type", key=k, on="yes" if values["types"].get(k, False) else "no")
     ET.SubElement(root, "running-low", grams=str(values["running_low_g"]),
                   **{"last-spool-only": "yes" if values["last_spool_only"] else "no"})
     ET.SubElement(root, "storage", warn=str(values["storage_warn_percent"]), bad=str(values["storage_bad_percent"]))
@@ -121,7 +164,7 @@ def from_xml(raw: bytes) -> dict:
     try:
         for el in root.findall("type"):
             k = el.get("key")
-            if k in KEYS:                        # a key a later version added is skipped, not an error
+            if k in out["types"]:                        # a key a later version added is skipped, not an error
                 if el.get("on") not in ("yes", "no"):
                     raise AlertsError(f"the alert type {k} must be yes or no")
                 out["types"][k] = el.get("on") == "yes"
@@ -192,7 +235,7 @@ def load() -> dict:
 
 
 def _copy(v: dict) -> dict:
-    return {**v, "types": dict(v["types"])}
+    return {**v, "types": {key: v["types"].get(key, on) for key, _, on in all_types()}}
 
 
 def save(changes: dict) -> dict:
@@ -244,6 +287,13 @@ def type_of(kind: str) -> str | None:
     for k, kinds, _on in TYPES:
         if kind in kinds:
             return k
+    if kind.startswith("extension."):
+        for spec in contributed_types().values():
+            if kind in spec.kinds:
+                from .core.plugins import enabled_trusted_plugins
+
+                if any(spec in getattr(plugin, "alert_types", ()) for plugin in enabled_trusted_plugins()):
+                    return spec.key
     return None
 
 
@@ -263,6 +313,10 @@ def build_predicate_registry(
     extra: tuple[tuple[str, AlertPredicate], ...] = (),
 ) -> ContributionRegistry[AlertPredicate]:
     predicates: ContributionRegistry[AlertPredicate] = ContributionRegistry()
+    from .event_kinds import is_security
+
+    if any(is_security(name) for name, _ in extra):
+        raise ValueError("security alert predicates cannot be contributed")
     for name, predicate in (("storage.low", _storage_alert), ("spool.low", _spool_alert), *extra):
         if not callable(predicate):
             raise TypeError("expected an alert predicate")

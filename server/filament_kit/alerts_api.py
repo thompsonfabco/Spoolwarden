@@ -887,9 +887,11 @@ def alerts_view(settings: dict | None = None) -> dict:
     """`GET api/alerts`: {types: [{key, title, on, events, description}], last_spool_only, running_low_g,
     storage_warn_percent, storage_bad_percent}."""
     s = settings or alerts.load()
-    return {"types": [{"key": k, "title": say(f"alerts_type_{k}"), "on": bool(s["types"][k]), "events": list(kinds),
+    contributed = alerts.contributed_types()
+    return {"types": [{"key": k, "title": contributed[k].title if k in contributed else say(f"alerts_type_{k}"),
+                       "on": bool(s["types"].get(k, False)), "events": list(kinds),
                        "description": say("alerts_type_device_down_hint") if k == "device_down" else ""}
-                      for k, kinds, _on in alerts.TYPES],
+                      for k, kinds, _on in alerts.all_types()],
             "last_spool_only": s["last_spool_only"], "running_low_g": s["running_low_g"],
             "storage_warn_percent": s["storage_warn_percent"], "storage_bad_percent": s["storage_bad_percent"],
             "humidity_high_pct": s["humidity_high_pct"]}
@@ -923,8 +925,8 @@ def changes_of(body) -> dict:
             if pairs is None:
                 raise AlertsRefused(say("alerts_error_body"), "types")
             for key, on in pairs.items():
-                if key not in alerts.KEYS:
-                    raise AlertsRefused(say("alerts_error_type", type=key, types=", ".join(alerts.KEYS)), "types")
+                if key not in alerts.all_keys():
+                    raise AlertsRefused(say("alerts_error_type", type=key, types=", ".join(alerts.all_keys())), "types")
                 if not isinstance(on, bool):
                     raise AlertsRefused(say("alerts_error_flag", field=key), "types")
             out["types"] = dict(pairs)
