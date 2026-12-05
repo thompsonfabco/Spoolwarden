@@ -120,3 +120,27 @@ def test_interrupted_native_update_reconciles_without_replay(tmp_path, monkeypat
     assert reconcile(adapter, state) == "completed"
     assert reconcile(adapter, state, apply=True) == "completed"
     assert install(adapter, {"A.ini": b"new"}, state) == {"A.ini": "unchanged"}
+
+
+def test_offline_cli_recovery(tmp_path, monkeypatch, capsys):
+    from dataclasses import replace
+    from fksync import __main__ as cli, prusa
+
+    live = tmp_path / "filament"
+    live.mkdir()
+    adapter = replace(prusa.ADAPTER, destination=lambda: live, running=lambda: False)
+    monkeypatch.setattr(prusa, "ADAPTER", adapter)
+    args = ["--localappdata", str(tmp_path), "recover", "--target", "prusa"]
+    state = tmp_path / cli.APP / "native-installs"
+    versions = [b"filament_type = PLA", b"filament_type = PETG"]
+    for version in versions:
+        install(adapter, {"A.ini": version}, state, apply=True)
+    assert cli.main(args + ["--reconcile"]) == 0
+    assert "clean" in capsys.readouterr().out
+    assert cli.main(args + ["--restore", "A.ini"]) == 0
+    assert (live / "A.ini").read_bytes() == versions[1]
+    assert cli.main(args + ["--restore", "A.ini", "--apply"]) == 0
+    assert (live / "A.ini").read_bytes() == versions[0]
+    (live / "A.ini").write_bytes(b"local changes")
+    assert cli.main(args + ["--restore", "A.ini", "--apply"]) == 1
+    assert (live / "A.ini").read_bytes() == b"local changes"

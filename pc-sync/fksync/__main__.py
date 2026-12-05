@@ -833,12 +833,37 @@ def cmd_exports(dirs: store.AppDirs, target: str | None, *, native=False, apply=
         return 1
 
 
+def cmd_recover(dirs, target, name, *, apply=False):
+    """Recover local managed presets using the same lock as the installer."""
+    from .export_install import reconcile, restore_previous
+    from .prusa import ADAPTER
+
+    if target != ADAPTER.key:
+        _out("Local preset recovery is available for prusa.")
+        return 1
+    try:
+        dirs.ensure()
+        with store.single_instance(dirs):
+            state = dirs.base / "native-installs"
+            if name is None:
+                outcome = reconcile(ADAPTER, state, apply=apply)
+            else:
+                outcome = restore_previous(ADAPTER, state, name, apply=apply)
+            _out(outcome)
+            return int(outcome == "conflict")
+    except ValueError as exc:
+        _out(f"Could not recover preset: {exc}")
+    except (OSError, store.AlreadyRunning):
+        _out("Could not access the preset or acquire the PC Sync lock.")
+    return 1
+
+
 def _parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog=APP, description="Sync Bambu Studio (and Orca Slicer) filament presets with Spoolwarden.")
     p.add_argument("--version", action="version", version=f"{APP} {__version__}")
     p.add_argument("--appdata", help=argparse.SUPPRESS)
     p.add_argument("--localappdata", help=argparse.SUPPRESS)
-    cmds = "pair,login,run,watch,status,unpair,config,apply-updates,exports" + (",install-timer,uninstall-timer" if _linux() else "")
+    cmds = "pair,login,run,watch,status,unpair,config,apply-updates,exports,recover" + (",install-timer,uninstall-timer" if _linux() else "")
     sub = p.add_subparsers(dest="cmd", required=True, metavar="{" + cmds + "}")
     pr = sub.add_parser("pair", help="pair this PC with the Hub (paste the link from 'sudo spoolwarden pair --pc')")
     pr.add_argument("--secondary", action="store_true", help="pair this PC as a secondary (pull-only) PC")
@@ -867,6 +892,12 @@ def _parser() -> argparse.ArgumentParser:
     which.add_argument("--name", action="append", help="one listed preset (repeat for more)")
     which.add_argument("--all", action="store_true", help="every listed preset of that folder")
     au.add_argument("--dry-run", action="store_true", help="only show what would be written")
+    recovery = sub.add_parser("recover", help="preview or apply local slicer preset recovery")
+    recovery.add_argument("--target", required=True, choices=("prusa",))
+    operation = recovery.add_mutually_exclusive_group(required=True)
+    operation.add_argument("--reconcile", action="store_true", help="inspect the interrupted installation receipt")
+    operation.add_argument("--restore", metavar="PRESET", help="restore the previous managed version of a preset")
+    recovery.add_argument("--apply", action="store_true", help="apply the recovery after previewing it")
     ex = sub.add_parser("exports", help="list additional slicer exports or stage a validated download")
     ex.add_argument("--target", help="download the named export without installing it")
     native = ex.add_mutually_exclusive_group()
@@ -905,6 +936,8 @@ def main(argv: list[str] | None = None) -> int:
                          secondary=args.secondary, quiet=args.quiet)
     if args.cmd == "status":
         return cmd_status(dirs, appdata, layout)
+    if args.cmd == "recover":
+        return cmd_recover(dirs, args.target, args.restore, apply=args.apply)
     if args.cmd == "exports":
         return cmd_exports(dirs, args.target, native=args.plan or args.install, apply=args.install)
     if args.cmd == "apply-updates":
