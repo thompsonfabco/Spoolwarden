@@ -428,6 +428,7 @@ Run these in a Terminal on the Ubuntu computer, after `spoolwarden` (for example
 | `alerts set running-low <grams>` | Running low under | Running low under |
 | `alerts set storage-warning <percent>` | Storage warning at | Storage warning at |
 | `alerts test` | Send a test alert | Send a test alert |
+| `alerts rules` | Show queued rule actions (root) | Command line only |
 | `label-reader status` | Label Reader engines and their health | Settings > Label Reader |
 | `label-reader test <photo>... [--engine cloud\|local]` | Read label photos without adding anything | Test |
 | `catalog status` | Filament Catalog version and last check | Settings > Filament Catalog |
