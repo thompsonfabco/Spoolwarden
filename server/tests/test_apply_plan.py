@@ -40,7 +40,7 @@ def test_native_inventory_switch_checks_readiness_before_retiring_spoolman():
                modules={"spoolman": False, "server": True})
     actions = [(a.kind, a.arg) for a in apply.plan(cfg)]
     ordered = [("install_unit", NATIVE_UNIT), ("daemon_reload", ""), ("enable", NATIVE_UNIT),
-               ("wait_http", NATIVE_URL + "/api/v1/info"), ("disable", "spoolman.service"), ("ensure_fields", "")]
+               ("wait_http", NATIVE_URL + "/api/v1/info"), ("retire_spoolman", "spoolman.service"), ("ensure_fields", "")]
     positions = [actions.index(action) for action in ordered]
     assert positions == sorted(positions)
     assert configured_client(cfg).base_url == NATIVE_URL

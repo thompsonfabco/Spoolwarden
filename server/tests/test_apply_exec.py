@@ -116,6 +116,21 @@ def test_enable_kinds(tmp_path):
                            "systemctl enable b.path", "systemctl restart b.path"]
 
 
+def test_native_cutover_retires_only_managed_spoolman_and_reports_stop_failure(tmp_path):
+    root = tmp_path / "root"
+    unit = root / "etc/systemd/system/spoolman.service"
+    unit.parent.mkdir(parents=True)
+    unit.write_text("[Unit]\nDescription=My own inventory\n")
+    res, run = _res(tmp_path), Recorder(fail=("disable",))
+    action = Action("retire_spoolman", "spoolman.service")
+    apply.execute([action], run=run, resources=res, root=root)
+    assert run.calls == []
+    unit.write_text((INSTALL / "systemd/spoolman.service").read_text())
+    with pytest.raises(apply.ApplyError):
+        apply.execute([action], run=run, resources=res, root=root)
+    assert run.texts() == ["systemctl disable --now spoolman.service"]
+
+
 def test_disable_missing_unit_runs_nothing(tmp_path):
     # final review: systemd prints "Failed to disable unit ... does not exist" on every server-mode apply
     run = Recorder()

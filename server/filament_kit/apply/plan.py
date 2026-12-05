@@ -127,7 +127,7 @@ def plan(cfg: dict, *, resolve: Callable[[str], list[str]] = default_resolve,
     # Phase 2: start things, Spoolman first.
     if native_inventory:
         acts += [A("enable", NATIVE_UNIT), A("wait_http", NATIVE_URL + "/api/v1/info"),
-                 A("disable", "spoolman.service")]
+                 A("retire_spoolman", "spoolman.service")]
     if "spoolman" in on:
         acts += [A("enable", "spoolman.service"), A("wait_http", SPOOLMAN_INFO)]
     if "server" in on:

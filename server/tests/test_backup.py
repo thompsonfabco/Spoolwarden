@@ -472,6 +472,18 @@ def test_native_inventory_round_trip(kit, monkeypatch, nightly):
     assert _spools(kit) == [(1, "E2E PLA")]
 
 
+def test_restore_rolls_back_legacy_archive_missing_selected_native_database(kit, monkeypatch):
+    original = config.load()
+    config.save({**original, "inventory_backend": "native"})
+    with monkeypatch.context() as saved:
+        saved.setattr(backup.archive, "_spoolman_copy", lambda writer, path: None)
+        archive = backup.create()
+    config.save(original)
+    assert backup.restore(archive, yes=True, run=Runner()) == 1
+    assert config.load().get("inventory_backend") == original.get("inventory_backend")
+    assert _spools(kit) == [(1, "E2E PLA")]
+
+
 def test_restore_keeps_old_rule_receipts_in_archive_and_starts_at_current_head(kit):
     from filament_kit.rule_journal import FILE, RuleJournal
 

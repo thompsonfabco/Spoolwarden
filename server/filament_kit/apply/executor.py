@@ -499,6 +499,16 @@ def _step(ex: _Exec, a: Action) -> None:
         # "Failed to disable unit ... does not exist" on every apply. Its failure stays harmless.
         if _under(ex.root, f"/etc/systemd/system/{arg}").exists():
             ex.ok(["systemctl", "disable", "--now", arg])
+    elif k == "retire_spoolman":
+        unit = _under(ex.root, "/etc/systemd/system/spoolman.service")
+        marker = _under(ex.root, "/opt/spoolman/.fk-installed")
+        if unit.is_file():
+            # Same ownership evidence as install/spoolman.sh and uninstall.sh.
+            if marker.is_file() or any(line.startswith("Description=Spoolman filament inventory")
+                                       for line in (_read_text(unit) or "").splitlines()):
+                ex.cmd(["systemctl", "disable", "--now", "spoolman.service"])
+            else:
+                print("Retained the independently installed Spoolman service.")
     elif k == "daemon_reload":
         ex.cmd(["systemctl", "daemon-reload"])
     elif k == "enable":

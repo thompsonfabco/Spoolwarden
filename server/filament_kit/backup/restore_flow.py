@@ -461,6 +461,11 @@ def _swap_in_archive(
     ent_dump: Path | None = None
     try:
         with bio.open_zip(work_zip) as zf:
+            if m.enterprise_db is not None:
+                ent_dump = dec_dir / "spoolwarden.dump"
+                bio.extract_member(zf, "enterprise/spoolwarden.dump", ent_dump)
+                if m.enterprise_db_xml:
+                    bio.write_file(dec_dir / "spoolwarden.dump.manifest.xml", m.enterprise_db_xml, 0o600)
             for name in sorted({i.root for i in m.items}):
                 target = here[name]
                 new = target.with_name(target.name + NEW)
@@ -474,6 +479,12 @@ def _swap_in_archive(
                 else:
                     swapped.append((target, None))
                 bio.replace_folder(new, target)
+            try:
+                selected_native = config.load().get("inventory_backend") == "native"
+            except (ValueError, AttributeError, TypeError) as exc:
+                raise BackupError("the restored inventory settings could not be read") from exc
+            if selected_native != bool(m.native_inventory):
+                raise BackupError("the restored inventory settings do not match the database in the archive")
             if m.native_inventory:
                 if any(bio.lstat(db_target.with_name(db_target.name + suffix)) is not None
                        for suffix in ("-wal", "-shm", "-journal")):
@@ -489,11 +500,6 @@ def _swap_in_archive(
                 db_old = _put_spoolman_db(zf, db_target, m.spoolman)
             elif m.spoolman:
                 db_old = bio.plain_put_spoolman_db(zf, db_target, m.spoolman.mode & 0o664, new_suffix=NEW, old_suffix=OLD)
-            if m.enterprise_db is not None:
-                ent_dump = dec_dir / "spoolwarden.dump"
-                bio.extract_member(zf, "enterprise/spoolwarden.dump", ent_dump)
-                if m.enterprise_db_xml:
-                    bio.write_file(dec_dir / "spoolwarden.dump.manifest.xml", m.enterprise_db_xml, 0o600)
     except (BackupError, *bio.RESTORE_ERRORS) as e:
         for target, old in reversed(swapped):
             bio.rmtree(target)
