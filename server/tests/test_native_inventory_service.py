@@ -1,4 +1,7 @@
 import sqlite3
+import csv
+import io
+import json
 from contextlib import closing
 
 from starlette.testclient import TestClient
@@ -33,3 +36,28 @@ def test_service_does_not_initialize_missing_database(tmp_path):
     with TestClient(create_app(path), base_url="http://localhost") as client:
         assert client.get("/api/v1/info").status_code == 503
     assert not path.exists()
+
+
+def test_native_csv_export_preserves_relationships_extras_and_archived_stock(tmp_path, monkeypatch):
+    from filament_kit import inventory_backends
+
+    path = tmp_path / "inventory.db"
+    with closing(sqlite3.connect(path)) as db:
+        import_inventory(db, vendors=[{"id": 5, "name": "Maker"}],
+                         filaments=[{"id": 8, "name": "Blue, PLA", "vendor_id": 5}],
+                         spools=[{"id": 11, "filament_id": 8, "location": "=example", "archived": True,
+                                  "extra": {"batch": "A"}}])
+    with TestClient(create_app(path), base_url="http://localhost") as client:
+        def records(kind):
+            response = client.get(f"/api/v1/export/{kind}?fmt=csv")
+            assert response.status_code == 200 and response.headers["content-type"].startswith("text/csv")
+            return list(csv.DictReader(io.StringIO(response.text)))
+
+        spool, = records("spools")
+        assert (spool["id"], spool["filament_name"], spool["location"]) == ("11", "Blue, PLA", "'=example")
+        assert json.loads(spool["additional_fields"])["extra"] == {"batch": "A"}
+        filament, = records("filaments")
+        assert (filament["vendor_id"], filament["vendor_name"]) == ("5", "Maker")
+        assert client.get("/api/v1/export/spools?fmt=other").status_code == 422
+        monkeypatch.setattr(inventory_backends, "MAX_CSV_BYTES", 12)
+        assert client.get("/api/v1/export/spools?fmt=csv").status_code == 413

@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import argparse
+import csv
 from contextlib import closing
+import io
 import json
 from pathlib import Path
 import sqlite3
@@ -11,11 +13,42 @@ from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware import Middleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
 from .inventory_database import NativeInventory
 from .spoolman import EXTRA_FIELDS, SpoolmanError
+
+
+def _export_csv(inventory, kind):
+    from .csv_io import safe_cell
+    from .inventory_backends import MAX_CSV_BYTES
+
+    fields = (("id", "filament_id", "filament_name", "location", "initial_weight", "remaining_weight",
+               "used_weight", "archived", "first_used", "last_used") if kind == "spools" else
+              ("id", "vendor_id", "vendor_name", "name", "material", "color_hex", "weight", "diameter", "density"))
+    output = bytearray()
+    line = io.StringIO(newline="")
+    writer = csv.writer(line)
+
+    def append(cells):
+        line.seek(0)
+        line.truncate()
+        writer.writerow([safe_cell(cell) for cell in cells])
+        data = line.getvalue().encode("utf-8")
+        if len(output) + len(data) > MAX_CSV_BYTES:
+            raise SpoolmanError("inventory export exceeds size limit", 413)
+        output.extend(data)
+
+    append((*fields, "additional_fields"))
+    parent = "filament" if kind == "spools" else "vendor"
+    for record in inventory.export_rows(kind):
+        related = record.pop(parent, None) or {}
+        record[parent + "_id"] = related.get("id")
+        record[parent + "_name"] = related.get("name")
+        values = [record.pop(key, None) for key in fields]
+        append((*values, json.dumps(record, ensure_ascii=False, sort_keys=True)))
+    return Response(bytes(output), media_type="text/csv")
 
 
 def create_app(database: Path):
@@ -28,6 +61,12 @@ def create_app(database: Path):
             method = "GET"
         with closing(sqlite3.connect(uri, uri=True, timeout=10)) as db:
             inventory = NativeInventory(db)
+            if len(operation) == 2 and operation[0] == "export" and operation[1] in ("spools", "filaments"):
+                if method != "GET":
+                    raise SpoolmanError("unsupported inventory operation", 405)
+                if request.query_params.get("fmt", "csv") != "csv":
+                    raise SpoolmanError("unsupported inventory export format", 422)
+                return _export_csv(inventory, operation[1])
             if operation == ["info"] and method == "GET":
                 return {"version": "1.0", "name": "Spoolwarden inventory"}
             if len(operation) == 2 and operation[0] == "field" and method == "GET":
@@ -70,7 +109,7 @@ def create_app(database: Path):
                 if not isinstance(body, dict):
                     raise ValueError("expected an object")
             result = await run_in_threadpool(dispatch, request, body)
-            return JSONResponse(result)
+            return result if isinstance(result, Response) else JSONResponse(result)
         except SpoolmanError as exc:
             return JSONResponse({"message": str(exc)}, status_code=exc.status or 503)
         except (ValueError, TypeError, OverflowError, sqlite3.IntegrityError):

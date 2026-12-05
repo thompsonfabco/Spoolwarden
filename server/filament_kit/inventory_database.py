@@ -92,8 +92,15 @@ class NativeInventory:
         return json.loads(row[0])
 
     def _list(self, kind, condition=""):
-        return [json.loads(row[0]) for row in self.db.execute(
-            f"SELECT doc FROM ({_QUERIES[kind]}) {condition} ORDER BY id")]
+        return list(self._rows(kind, condition))
+
+    def _rows(self, kind, condition=""):
+        for row in self.db.execute(f"SELECT doc FROM ({_QUERIES[kind]}) {condition} ORDER BY id"):
+            yield json.loads(row[0])
+
+    def export_rows(self, kind):
+        """Read all records, including archived spools, under one SQLite statement snapshot."""
+        return self._rows({"spools": "spool", "filaments": "filament"}[kind])
 
     def list_spools(self, *, archived=False):
         return self._list("spool", "" if archived else "WHERE COALESCE(json_extract(doc,'$.archived'),0)=0")
