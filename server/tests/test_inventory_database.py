@@ -1,10 +1,39 @@
 import sqlite3
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
 from filament_kit.inventory_database import import_inventory
 from filament_kit.inventory_database import NativeInventory
 from filament_kit.inventory_port import inventory_provider
+
+
+def test_operator_snapshot_roundtrip_with_open_wal(tmp_path):
+    from contextlib import closing
+
+    script = Path(__file__).resolve().parents[2] / "tools" / "inventory-snapshot.py"
+    live = tmp_path / "live.db"
+    snapshot = tmp_path / "snapshot.db"
+    def run(*args):
+        return subprocess.run([sys.executable, script, *args], capture_output=True, timeout=20)
+    with closing(sqlite3.connect(live)) as db:
+        db.execute("PRAGMA journal_mode=WAL")
+        import_inventory(db, vendors=[], filaments=[{"id": 12}], spools=[])
+        inv = NativeInventory(db)
+        inv.create_spool({"filament_id": 12, "initial_weight": 80})
+        assert run("backup", live, snapshot).returncode == 0
+        inv.record_usage(1, 6)
+        assert run("backup", live, snapshot).returncode != 0
+        assert run("restore", snapshot, live).returncode == 0
+        assert inv.get_spool(1)["remaining_weight"] == 80
+        assert run("restore", live, live).returncode != 0
+        invalid = tmp_path / "invalid.db"
+        with closing(sqlite3.connect(invalid)) as bad:
+            bad.execute("CREATE TABLE not_inventory(x)")
+        assert run("restore", invalid, live).returncode != 0
+        assert inv.get_spool(1)["remaining_weight"] == 80
 
 
 def test_native_inventory_import_preserves_archived_spools_ids_and_metadata(tmp_path):

@@ -170,3 +170,9 @@ Run `python tools/import-inventory.py snapshot.json inventory.db` against a cons
 Run `python -m filament_kit.native_inventory_service inventory.db` under the inventory service account with read/write access to a migrated database. The server listens on 127.0.0.1 port 7913 by default and accepts the port override `--port`. The configuration value `spoolman_url` selects its origin for the Hub's existing HTTP client. Use a separate test configuration to validate the migration before changing live inventory writers.
 
 The service supports vendor and filament creation, nested spool reads, archive filtering, field discovery, usage deductions and undo. Every request opens its own database connection. Concurrent updates serialize inside SQLite. The Hub can download spool and filament CSV exports through this service. Spool exports include archived stock. The files include related record IDs and names, and preserve additional record fields in a JSON column. External-client networking, coordinated production cutover and service management require further integration.
+
+## Native inventory snapshots
+
+Use `python tools/inventory-snapshot.py backup inventory.db snapshot.db` for a consistent database copy while inventory is in use. SQLite includes committed changes still in the write-ahead log. The destination must be a new file.
+
+To roll back an existing native database, stop its writers, retain a backup of its current state, and run `python tools/inventory-snapshot.py restore snapshot.db inventory.db`. The command checks both files before applying the snapshot through SQLite. To recover to a new database file after loss, use the backup command with the snapshot as source and the new database as destination. These standalone snapshots cover native inventory records. The Hub archive has its own backup and restore lifecycle.
