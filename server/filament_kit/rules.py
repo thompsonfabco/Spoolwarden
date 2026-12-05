@@ -143,6 +143,32 @@ def _matches(condition: Condition, event: dict) -> bool:
             "gt": left > right, "ge": left >= right}[op]
 
 
+def decode_rules(raw, actions: ContributionRegistry[ActionSpec]) -> tuple[Rule, ...]:
+    """Decode a bounded JSON-compatible config without evaluating code."""
+    if not isinstance(raw, list) or len(raw) > 256:
+        raise ValueError("operational_rules must be a list")
+    out = []
+    for item in raw:
+        if (not isinstance(item, dict) or set(item) - {"key", "trigger", "conditions", "action", "arguments", "enabled"}
+                or not all(isinstance(item.get(k), str) for k in ("key", "trigger", "action"))):
+            raise ValueError("invalid operational rule")
+        conditions = item.get("conditions", [])
+        arguments = item.get("arguments", {})
+        if not isinstance(conditions, list) or len(conditions) > 16 or not isinstance(arguments, dict):
+            raise ValueError("invalid operational rule conditions or arguments")
+        if any(not isinstance(v, dict) or set(v) != {"field", "operator", "value"}
+               or not isinstance(v["field"], str) or not isinstance(v["operator"], str) for v in conditions):
+            raise ValueError("invalid operational rule condition")
+        if any(not isinstance(k, str) for k in arguments):
+            raise ValueError("invalid operational rule parameter")
+        out.append(Rule(item["key"], item["trigger"], tuple(Condition(**v) for v in conditions),
+                        item["action"], tuple(sorted(arguments.items())), item.get("enabled", False)))
+    try:
+        return compile_rules(tuple(out), actions)
+    except KeyError:
+        raise ValueError("unknown operational rule action") from None
+
+
 def matching(rules: tuple[Rule, ...], actions: ContributionRegistry[ActionSpec],
              event: dict) -> tuple[Intent, ...]:
     """Produce intents for a stored event; no side effects or implicit authorization."""

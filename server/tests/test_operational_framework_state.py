@@ -1,0 +1,56 @@
+"""Durable operational framework state and explicit authorization boundaries."""
+from types import SimpleNamespace
+
+import pytest
+from filament_kit import demo, operational_state, rules, telemetry
+from filament_kit.rule_journal import RuleJournal
+from filament_kit.telemetry_history import TelemetryHistory
+
+
+@pytest.fixture
+def state_io(monkeypatch):
+    # Exercise the journal/history logic with a local test state directory.
+    import json
+    monkeypatch.setattr(operational_state, "write", lambda path, value: path.write_text(json.dumps(value)))
+    monkeypatch.setattr(operational_state, "read",
+                        lambda path, default: json.loads(path.read_text()) if path.exists() else default)
+    monkeypatch.setattr(demo, "is_on", lambda: False)
+
+
+def test_history_reopen_and_capacity(tmp_path, state_io):
+    reg = telemetry.build_registry((telemetry.MetricSpec("rh", "%", 0, 100),))
+    path = tmp_path / "history.json"
+    history = TelemetryHistory(reg, path=path, capacity=2)
+    history.record_many([("rh", "a", 10), ("rh", "b", 20), ("rh", "a", 30)])
+    reopened = TelemetryHistory(reg, path=path, capacity=2)
+    assert [s.value for s in reopened.read("rh")] == [20, 30]
+    assert [s.value for s in reopened.read("rh", source="a")] == [30]
+    with pytest.raises(ValueError):
+        reopened.record("rh", "a", 101)
+
+
+def test_rule_journal_claim_and_no_replay(tmp_path, monkeypatch, state_io):
+    actions = rules.build_registry((rules.ActionSpec("print.notify", ("channel",)),))
+    monkeypatch.setattr(rules, "configured_registry", lambda cfg: actions)
+    cfg = {"operational_rules": [{"key": "failure", "trigger": "print.failed", "action": "print.notify",
+                                 "arguments": {"channel": "ops"}, "enabled": True}]}
+    class Store:
+        head = 1
+        def last_id(self):
+            return self.head
+        def oldest(self):
+            return 1
+        def read(self, cursor, limit):
+            return {"next": self.head, "events": [{"id": 2, "kind": "print.failed"}] if cursor < 2 <= self.head else []}
+    store = Store()
+    journal = RuleJournal(path=tmp_path / "rules.json", store=store, config_loader=lambda: cfg)
+    assert journal.poll() == 0
+    store.head = 2
+    assert journal.poll() == 1
+    assert journal.poll() == 0
+    seen = []
+    assert journal.execute_one(authorize=lambda intent: True, execute=lambda intent: seen.append(intent.event_id),
+                               audit=lambda intent, status: seen.append(status))
+    assert seen == ["claimed", 2, "completed"]
+    assert not journal.execute_one(authorize=lambda intent: True, execute=lambda intent: pytest.fail("replay"),
+                                   audit=lambda *args: None)

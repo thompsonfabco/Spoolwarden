@@ -53,8 +53,26 @@ def build_registry(specs: tuple[MetricSpec, ...] = ()) -> ContributionRegistry[M
 def configured_registry(cfg: dict | None = None) -> ContributionRegistry[MetricSpec]:
     from .core.plugins import enabled_trusted_plugins
 
-    return build_registry(tuple(spec for plugin in enabled_trusted_plugins(cfg)
-                                for spec in plugin.telemetry_metrics))
+    from . import config
+
+    cfg = config.load() if cfg is None else cfg
+    options = cfg.get("telemetry") or {}
+    builtins = (MetricSpec("environment.humidity", "%", 0, 100),) if options.get("humidity_history") is True else ()
+    return build_registry((*builtins, *(spec for plugin in enabled_trusted_plugins(cfg)
+                                        for spec in plugin.telemetry_metrics)))
+
+
+def checked_sample(registry, metric: str, source: str, value: float, at: float) -> Sample:
+    spec = registry.get(metric)
+    if not isinstance(source, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", source):
+        raise ValueError("invalid telemetry source")
+    if (type(value) not in (float, int) or abs(value) > 10**100 or not math.isfinite(value)
+            or not math.isfinite(at) or at < 0):
+        raise ValueError("invalid measurement")
+    if ((spec.minimum is not None and value < spec.minimum)
+            or (spec.maximum is not None and value > spec.maximum)):
+        raise ValueError("measurement outside metric bounds")
+    return Sample(metric, source, float(value), at)
 
 
 class TelemetryBuffer:
@@ -79,18 +97,10 @@ class TelemetryBuffer:
             self._samples.popleft()
 
     def record(self, metric: str, source: str, value: float) -> Sample:
-        spec = self._registry.get(metric)
-        if not isinstance(source, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", source):
-            raise ValueError("invalid telemetry source")
-        if isinstance(value, bool) or not isinstance(value, (float, int)) or not math.isfinite(value):
-            raise ValueError("invalid measurement")
-        if ((spec.minimum is not None and value < spec.minimum)
-                or (spec.maximum is not None and value > spec.maximum)):
-            raise ValueError("measurement outside metric bounds")
         with self._lock:
             now = time.monotonic()
             self._expire(now)
-            sample = Sample(metric, source, float(value), time.time())
+            sample = checked_sample(self._registry, metric, source, value, time.time())
             self._samples.append((now, sample))
             return sample
 

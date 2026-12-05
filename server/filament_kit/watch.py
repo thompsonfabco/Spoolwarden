@@ -512,7 +512,7 @@ def _humidity_step(sink, raised: dict, cond_suffix: str, subject: dict, rh: floa
 
 
 def check_humidity(sink, station_url: str | None = None, devices: list[dict] | None = None, *,
-                   bambu=None, settings: dict | None = None, station_state=None) -> None:
+                   bambu=None, settings: dict | None = None, station_state=None, measurements=None) -> None:
     """humidity.high / humidity.ok with 3 % hysteresis for the Weigh Station's `air.rh` and Bambu AMS `humidity`."""
     s = settings or alerts.load()
     limit = s["humidity_high_pct"]
@@ -531,6 +531,8 @@ def check_humidity(sink, station_url: str | None = None, devices: list[dict] | N
             air = st.get("air")
             rh = _finite_num(air.get("rh")) if isinstance(air, dict) else None
             if rh is not None:
+                if measurements is not None:
+                    measurements.append(("environment.humidity", f"station:{did}", rh))
                 _humidity_step(sink, raised, f"station:{did}",
                                {"type": "device", "id": did, "name": dev.get("name") or ""},
                                rh, limit, dev.get("name") or "Weigh Station")
@@ -551,6 +553,8 @@ def check_humidity(sink, station_url: str | None = None, devices: list[dict] | N
                     continue
                 uid = u.get("unit")
                 ulabel = u.get("label") or str(uid)
+                if measurements is not None:
+                    measurements.append(("environment.humidity", f"ams:{pid}:{uid}", rh))
                 _humidity_step(sink, raised, f"ams:{pid}:{uid}", subject,
                                rh, limit, f"{pname} AMS {ulabel}", unit=ulabel)
 
@@ -598,6 +602,8 @@ class Loop:
         self.sm, self.watcher, self._rows, self._devices, self._bambu = spoolman, watcher, rows, devices, bambu
         self.every, self.first, self._clock = every, first, clock
         self._last_prune: float | None = None
+        self.telemetry = None  # optional Hub-owned durable history
+        self.rule_journal = None  # optional Hub-owned operational intent journal
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -630,7 +636,8 @@ class Loop:
                  ("devices", self._check_devices),
                  ("humidity", self._check_humidity),
                  ("checks", lambda: check_rows(self.sink, self._rows()) if self._rows else None),
-                 ("prune", self._prune)]
+                 ("prune", self._prune),
+                 ("rules", lambda: self.rule_journal.poll() if self.rule_journal else None)]
         for name, step in steps:
             try:
                 step()
@@ -646,7 +653,12 @@ class Loop:
         from . import pairing
         devs = self._devices() if self._devices else pairing.devices()
         bambu = self._bambu if self._bambu is not None else (self.watcher._bambu if self.watcher is not None else None)
-        check_humidity(self.sink, (config.load().get("station") or {}).get("url"), devs, bambu=bambu)
+        cfg = config.load()
+        measurements = [] if self.telemetry is not None and (cfg.get("telemetry") or {}).get("humidity_history") is True else None
+        check_humidity(self.sink, (cfg.get("station") or {}).get("url"), devs, bambu=bambu,
+                       **({"measurements": measurements} if measurements is not None else {}))
+        if measurements:
+            self.telemetry.record_many(measurements)
 
     def _prune(self) -> None:
         """Delete month files older than `events.keep_days` once a day (the only caller of the store's prune); with

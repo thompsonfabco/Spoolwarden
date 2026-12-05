@@ -40,17 +40,17 @@ Unknown printer family identifiers are retained and cannot be silently interpret
 
 Operational extension events must be namespaced to their module and cannot replace security events or existing conditions. Installed definitions remain readable when the module is disabled. Never use extension events as a substitute for audit events.
 
-Telemetry is a bounded process-local buffer, not durable storage. Ingestion must authenticate the source and check authorization before recording. Analytics contributions must expose only data permitted to the existing analytics audience; missing samples remain null. Rule plans are intents, not execution authorization; an executor needs validated arguments, idempotency, permission checks and audit.
+Telemetry has a bounded, durable low-rate history using the existing atomic state writer. The optional telemetry.humidity_history setting records existing station and AMS polling samples. Ingestion must authenticate the source and check authorization before recording. Analytics contributions must expose only data permitted to the existing analytics audience; missing samples remain null. Rule plans are intents, not execution authorization; an executor needs validated arguments, idempotency, permission checks and audit.
 
 ## Integration work still required
 
 - Printer discovery, onboarding, camera streaming and provider-specific status/watch integration.
 - Automatic installation, edit reconciliation and installation tracking for additional slicers. Download-only exports have a separate versioned protocol.
 - Native inventory database selection, complete semantic consumer migration, backend conformance and transactional tests. Compatible transport selection is now wired to the existing endpoint.
-- Persistent telemetry with retention, permissions, backup and migration policy.
+- High-rate telemetry storage, authenticated external ingestion, historical analytics and backup/migration policy. Low-rate polling history is implemented.
 - Hardware discovery and operational capability routing.
 - Enterprise database event schema compatibility and historical event filtering.
-- Rule persistence, event subscription and authorized action execution.
+- Module-specific action executors, permission and audit integration, journal reconciliation UI and restore/epoch handling. Rule configuration and durable event polling are implemented.
 - Cross-process lifecycle, failure isolation, rollback and full CI verification.
 
 Do not treat registry creation or unit tests alone as completion. A release requires end-to-end regression coverage and security review of every new ingress and privileged operation.
@@ -68,3 +68,9 @@ The export generator must produce valid native presets, including native materia
 The optional config key inventory_backend defaults to spoolman when absent. An alternative must be a trusted installed and enabled module-owned InventoryBackend, declared through HubPlugin.inventory_backends. Its factory receives only the configured spoolman_url and timeout, and returns a request callable supporting the existing Spoolman REST operations and error contract. The compatibility client preserves existing usage deduction, extra-field operations, demo routing and caller-side locking and auditing. Unknown or disabled selections are rejected, never silently redirected to another backend.
 
 A compatible backend must use the same authoritative inventory service as the configured URL. Moonraker, external clients, direct CSV exports, and backup/restore continue to use Spoolman-compatible interfaces. This is not permission to route to an independent datastore. Changing backend selection requires a coordinated service restart; do not enable an alternative until it passes the full inventory, demo, printer usage, backup and independent-process conformance suite. Explicit endpoint connectivity probes retain the concrete Spoolman transport. No alternative backend is enabled by default.
+
+## Operational history and intent journal
+
+The Hub worker owns both files; other processes must not write them. Telemetry snapshots retain up to 10,000 recent samples for 30 days by default. This is bounded low-rate history, not a high-frequency database. Humidity history is opt-in, sourced from the existing station and Bambu pollers, and kept in the demo state namespace when demo is active. New external ingestion routes must authenticate the device and authorize its metric/source pair before writing.
+
+Operational rules are validated from the optional operational_rules config list. A journal begins at the current stored event cursor, reads bounded batches without audit visibility, refuses gaps or rewound cursors, and persists pending intents. No action is executed automatically. The owning module can call execute_one only with current authorization, audit and dispatch callbacks. Claims are persisted before execution; uncertain claims are not retried. A full journal stops planning rather than silently dropping intents. Restore and reconciliation procedures must be completed before enabling automated privileged execution.

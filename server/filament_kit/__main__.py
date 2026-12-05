@@ -168,7 +168,7 @@ class _NoBrowser:
         pass
 
 
-def event_parts(sm, manager=None, klipper=None, mapper=None):
+def event_parts(sm, manager=None, klipper=None, mapper=None, *, ctx=None):
     """The event store as the sink in force, the printer watcher (listening to both families) and the 5-minute loop.
     A spool's weight changed by the Hub is checked for running low at once."""
     event_sink.set_sink(event_sink.StoreSink())
@@ -179,7 +179,13 @@ def event_parts(sm, manager=None, klipper=None, mapper=None):
     def check_rows():
         from . import status
         return status.collect()
-    return watcher, watch.Loop(spoolman=sm, watcher=watcher, rows=check_rows)
+    loop = watch.Loop(spoolman=sm, watcher=watcher, rows=check_rows)
+    if ctx is not None:
+        from .rule_journal import RuleJournal
+
+        loop.telemetry = ctx.telemetry
+        loop.rule_journal = RuleJournal()
+    return watcher, loop
 
 
 def extra_printer_providers(sm, cfg):
@@ -224,7 +230,7 @@ def main() -> None:
         manager.add_listener(mapping.LayoutWatch(manager, mapper))   # stale map on a layout change, idle re-map
         app = create_app(sm, printers=family.Printers(bambu=manager, klipper=klipper, providers=providers), camera_hub=hub, mapper=mapper,
                          enabled_modules=on)
-        watcher, loop = event_parts(sm, manager, klipper, mapper)
+        watcher, loop = event_parts(sm, manager, klipper, mapper, ctx=app.state.ctx)
         app.router.lifespan_context = printer_lifespan(manager, camera_hub=hub, tracker=tracker, mapper=mapper,
                                                        klipper=klipper, watcher=watcher, loop=loop, **ent_kw)
     elif klipper is not None or providers:
@@ -232,14 +238,14 @@ def main() -> None:
         printers = family.Printers(bambu=None, klipper=klipper, providers=providers)
         hub = camera.Hub(printer_state=printers.state, klipper_url=(lambda pid: klipper.camera_url(pid)) if klipper else None)
         app = create_app(sm, printers=printers, camera_hub=hub, mapper=object(), enabled_modules=on)
-        watcher, loop = event_parts(sm, None, klipper)
+        watcher, loop = event_parts(sm, None, klipper, ctx=app.state.ctx)
         app.router.lifespan_context = printer_lifespan(None, camera_hub=hub, klipper=klipper, watcher=watcher,
                                                        loop=loop, **ent_kw)
     else:
         # no bridge at all: the printer routes answer 409 module_off and never reach these stand-ins
         hub = _NoHub()
         app = create_app(sm, printers=object(), camera_hub=hub, mapper=object(), enabled_modules=on)
-        app.router.lifespan_context = printer_lifespan(None, loop=event_parts(sm)[1], **ent_kw)
+        app.router.lifespan_context = printer_lifespan(None, loop=event_parts(sm, ctx=app.state.ctx)[1], **ent_kw)
     serve(app, hub, **serve_options(cfg, etc))
 
 

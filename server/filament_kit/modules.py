@@ -272,6 +272,16 @@ def validate(cfg: dict) -> None:
             except ValueError:
                 raise ModuleError(f"web.lan entry {entry!r} is not a network such as 192.168.1.0/24") from None
     _validate_module_config(cfg, on)
+    from . import rules
+
+    try:
+        if cfg.get("operational_rules"):
+            rules.decode_rules(cfg["operational_rules"], rules.configured_registry(cfg))
+        telemetry_options = cfg.get("telemetry", {})
+        if not isinstance(telemetry_options, dict) or ("humidity_history" in telemetry_options and type(telemetry_options["humidity_history"]) is not bool):
+            raise ValueError("telemetry.humidity_history must be true or false")
+    except ValueError as exc:
+        raise ModuleError(str(exc)) from None
     from .inventory_backends import validate_selection
 
     try:

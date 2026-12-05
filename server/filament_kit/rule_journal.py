@@ -1,0 +1,117 @@
+"""Durable operational rule intents, consumed only by an explicitly authorized executor.
+
+The journal starts at the current event cursor (no historical replay). A gap or
+rewound event store stops polling rather than guessing. A claim is persisted
+before a side effect; interrupted claims are never retried automatically.
+"""
+from __future__ import annotations
+
+from dataclasses import asdict
+import threading
+
+from . import config, demo, events, operational_state, rules
+
+FILE = "operational-rules.json"
+MAX_PENDING = 1000
+BATCH = 100
+
+
+class RuleJournal:
+    def __init__(self, *, path=None, store=None, config_loader=config.load):
+        self.path = path
+        self.store = store
+        self.config_loader = config_loader
+        self._lock = threading.Lock()
+
+    def _path(self):
+        return self.path if self.path is not None else config.paths().state / FILE
+
+    def _store(self):
+        return self.store if self.store is not None else events.store()
+
+    def _load(self, path, head):
+        state = operational_state.read(path, {"version": 1, "cursor": head, "pending": []})
+        if (not isinstance(state, dict) or state.get("version") != 1
+                or type(state.get("cursor")) is not int or not 0 <= state["cursor"] <= head
+                or not isinstance(state.get("pending"), list) or len(state["pending"]) > MAX_PENDING):
+            raise ValueError("rule journal invalid or event cursor rewound")
+        return state
+
+    def _rules(self):
+        cfg = self.config_loader()
+        actions = rules.configured_registry(cfg)
+        return actions, rules.decode_rules(cfg.get("operational_rules", []), actions)
+
+    def poll(self):
+        # Never execute or persist demo events in a real operational journal.
+        if demo.is_on():
+            return 0
+        actions, configured = self._rules()
+        if not configured:
+            return 0
+        with self._lock:
+            path, store = self._path(), self._store()
+            head = store.last_id()
+            state = self._load(path, head)
+            cursor = state["cursor"]
+            oldest = store.oldest()
+            if cursor and oldest and cursor < oldest - 1:
+                raise ValueError("rule event history gap; operator reconciliation required")
+            result = store.read(cursor, BATCH)
+            next_cursor = result["next"]
+            if type(next_cursor) is not int or next_cursor < cursor:
+                raise ValueError("invalid rule event cursor")
+            pending = state["pending"]
+            additions = []
+            for event in result["events"]:
+                for intent in rules.matching(configured, actions, event):
+                    additions.append({**asdict(intent), "status": "pending"})
+            if len(pending) + len(additions) > MAX_PENDING:
+                raise ValueError("rule journal full; operator reconciliation required")
+            operational_state.write(path, {"version": 1, "cursor": next_cursor,
+                                           "pending": pending + additions})
+            return len(additions)
+
+    def execute_one(self, *, authorize, execute, audit):
+        """Explicit caller-provided current authorization, dispatch and audit.
+
+        An action must still be registered and its originating rule unchanged.
+        No automatic retry of ambiguous side effects. No credentials are stored.
+        The owning module must supply callbacks and enforce its ordinary action
+        permission and resource checks; this method is not an API route.
+        """
+        if demo.is_on():
+            return False
+        actions, configured = self._rules()
+        active = {r.key: r for r in configured if r.enabled}
+        with self._lock:
+            path, store = self._path(), self._store()
+            state = self._load(path, store.last_id())
+            entry = next((row for row in state["pending"] if row["status"] == "pending"), None)
+            if entry is None:
+                return False
+            rule = active.get(entry["rule"])
+            intent = rules.Intent(entry["rule"], entry["action"],
+                                  tuple(tuple(pair) for pair in entry["arguments"]), entry["event_id"])
+            permitted = (rule is not None and rule.action == intent.action
+                         and rule.arguments == intent.arguments and intent.action in actions.keys()
+                         and authorize(intent) is True)
+            entry["status"] = "claimed" if permitted else "denied"
+            operational_state.write(path, state)
+        if not permitted:
+            audit(intent, "denied")
+            return False
+        # Audit before dispatch; a failure leaves a durable ambiguous claim.
+        audit(intent, "claimed")
+        try:
+            execute(intent)
+        except Exception:
+            audit(intent, "uncertain")
+            raise
+        audit(intent, "completed")
+        with self._lock:
+            state = self._load(path, store.last_id())
+            state["pending"] = [row for row in state["pending"]
+                                if not (row["rule"] == intent.rule and row["event_id"] == intent.event_id)]
+            operational_state.write(path, state)
+        return True
