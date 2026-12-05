@@ -111,7 +111,9 @@ def test_the_workflow_runs_every_shard_number_once_for_the_n_it_tells_the_recipe
 def test_the_workflow_runs_the_audit_group_and_every_other_suite_too():
     runs = _recipe_runs()
     commands = [cmd for _, cmd in runs]
-    assert commands.count("--shard audit") == 1, commands
+    assert commands.count("--shard audit:${{ matrix.audit }}/4") == 1, commands
+    assert "audit: [1, 2, 3, 4]" in _jobs()["server-audit"]
+    assert "fail-fast: false" in _jobs()["server-audit"]
     rest = [cmd for cmd in commands if "--shard" not in cmd]
     assert len(rest) == 1, commands
     only = re.search(r"--only (\S+)", rest[0])
@@ -147,3 +149,17 @@ def test_the_four_shards_are_balanced_and_exact():
     assert max(loads) < 2 * min(loads), f"shard imbalance: {loads}"
     demo_shard = next(i for i, s in enumerate(shards) if "test_demo_sealed.py" in s)
     assert not any(fk_shard._is_browser(f) for f in shards[demo_shard])
+
+
+def test_audit_shards_cover_every_file_once():
+    groups = fk_shard.audit_shards(TESTS, 4)
+    assert all(groups)
+    assert sorted(f for group in groups for f in group) == fk_shard.all_files(TESTS)
+
+
+@pytest.mark.skipif(sys.platform == "win32" or not shutil.which("bash"), reason="Linux recipe")
+def test_audit_recipe_lists_exact_partition():
+    for i, group in enumerate(fk_shard.audit_shards(TESTS, 4), 1):
+        r = subprocess.run(["bash", str(REPO / "tools/testenv.sh"), "--shard", f"audit:{i}/4", "--list"], capture_output=True, text=True, timeout=60)
+        assert r.returncode == 0, r.stderr
+        assert r.stdout.split() == [f"tests/{f}" for f in group]

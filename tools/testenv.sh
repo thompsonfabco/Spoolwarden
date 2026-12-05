@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The one test recipe: a builder, a reviewer, the merge gate and CI all run this, so "green" means the same at each stage.
 #
-#   bash tools/testenv.sh [--root] [--klipper] [--lint] [--no-retry] [--only server,pc-sync,other,get] [--workers N] [--shard I/N|audit [--list]] [-- PYTEST-ARGS]
+#   bash tools/testenv.sh [--root] [--klipper] [--lint] [--no-retry] [--only server,pc-sync,other,get] [--workers N] [--shard I/N|audit|audit:I/N [--list]] [-- PYTEST-ARGS]
 #
 # Default: the server suite and pc-sync in parallel, then printer-pack + orca-spool-sync + the reader's tools, the design tokens and the get.sh end
 # to end. --root adds the tests that need root (sudo without a password), --klipper the Klipper end to end (tools/e2e/klipper.sh),
@@ -54,7 +54,7 @@ SUITE_TIMEOUT=${FK_SUITE_TIMEOUT:-1500}
 EXTRA=()
 SHARD=
 LIST=0
-usage() { echo "usage: bash tools/testenv.sh [--root] [--klipper] [--lint] [--no-retry] [--only server,pc-sync,other,get] [--workers N] [--shard I/N|audit [--list]] [-- PYTEST-ARGS]" >&2; exit 2; }
+usage() { echo "usage: bash tools/testenv.sh [--root] [--klipper] [--lint] [--no-retry] [--only server,pc-sync,other,get] [--workers N] [--shard I/N|audit|audit:I/N [--list]] [-- PYTEST-ARGS]" >&2; exit 2; }
 while [ $# -gt 0 ]; do
     case "$1" in
         --root) WITH_ROOT=1; shift ;;
@@ -79,6 +79,7 @@ while [ $# -gt 0 ]; do
             [ $# -ge 2 ] || usage
             case "$2" in
                 audit) ;;
+                audit:*) [[ "${2#audit:}" =~ ^[1-9][0-9]*/[1-9][0-9]*$ ]] || usage ;;
                 [1-9]*/[1-9]*) [[ "$2" =~ ^[0-9]+/[0-9]+$ ]] && [ "${2%/*}" -le "${2#*/}" ] || { echo "error: --shard I/N wants 1 <= I <= N, not '$2'" >&2; exit 2; } ;;
                 *) echo "error: --shard wants I/N (for example 2/4) or audit, not '$2'" >&2; exit 2 ;;
             esac
@@ -102,7 +103,10 @@ esac
 command -v python3 >/dev/null || { echo "error: python3 is missing" >&2; exit 2; }
 SHARD_FILES=()
 if [ -n "$SHARD" ] && [ "$SHARD" != audit ]; then
-    out=$(python3 "$ROOT/tools/testenv_plugin/fk_shard.py" "${SHARD%/*}" "${SHARD#*/}" "$ROOT/server/tests") || exit 2
+    part=${SHARD#audit:}
+    mode=()
+    [[ "$SHARD" != audit:* ]] || mode=(audit)
+    out=$(python3 "$ROOT/tools/testenv_plugin/fk_shard.py" "${part%/*}" "${part#*/}" "$ROOT/server/tests" "${mode[@]}") || exit 2
     [ -n "$out" ] && mapfile -t SHARD_FILES <<< "$out" || SHARD_FILES=()
     [ "${#SHARD_FILES[@]}" -gt 0 ] && [ -n "${SHARD_FILES[0]}" ] || { echo "error: shard $SHARD has no test file" >&2; exit 2; }
     SHARD_FILES=("${SHARD_FILES[@]/#/tests/}")      # pytest runs in server/
@@ -227,7 +231,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-disk_guard "$RUN" "$RESULTS" "${TMPDIR:-/tmp}" || exit 2
+disk_guard "$RUN" "$RESULTS" "$(python3 -c 'import tempfile; print(tempfile.gettempdir())')" || exit 2
 export PYTHONPATH=$ROOT/server:$ROOT/pc-sync:$ROOT/tools/testenv_plugin
 export PYTHONDONTWRITEBYTECODE=1
 
@@ -238,7 +242,7 @@ run() {
     local name=$1 dir=$2 start=$SECONDS rc counts
     local -a pipeline_status
     shift 2
-    disk_guard "$RUN" "$RESULTS" "${TMPDIR:-/tmp}" || exit 2
+    disk_guard "$RUN" "$RESULTS" "$(python3 -c 'import tempfile; print(tempfile.gettempdir())')" || exit 2
     FAILED_BEFORE=$FAILED
     if [ "${SUITE_NAME:-}" != "$name" ]; then SUITE_NAME=$name; SUITE_START=$start; fi
     echo
@@ -329,13 +333,13 @@ if wanted server; then
     if ! has_pg_bin; then
         echo "note: PostgreSQL 16-18 binaries (initdb, pg_ctl, psql) not found in /usr/lib/postgresql/16..18/bin, PATH, or FK_PG_BIN; Enterprise PostgreSQL tests will fail on Linux (install postgresql-common postgresql-16 postgresql-client-16 libpq5 with create_main_cluster = false)." >&2
     fi
-    if [ "$SHARD" != audit ]; then
+    if [[ "$SHARD" != audit* ]]; then
         parallel server "$ROOT/server" -p fk_pg -m "not browser_audit" "${SHARD_FILES[@]}" "${EXTRA[@]}"
     fi
-    if { [ -z "$SHARD" ] || [ "$SHARD" = audit ]; } && grep -rqs --include='*.py' browser_audit "$ROOT/server/tests"; then      # a tree without any has nothing to run as a group
+    if { [ -z "$SHARD" ] || [[ "$SHARD" = audit* ]]; } && grep -rqs --include='*.py' browser_audit "$ROOT/server/tests"; then      # a tree without any has nothing to run as a group
         saved=$WORKERS
         WORKERS=${FK_TESTENV_AUDIT_WORKERS:-2}
-        parallel server-audit "$ROOT/server" -p fk_pg -m browser_audit "${EXTRA[@]}"
+        parallel server-audit "$ROOT/server" -p fk_pg -m browser_audit "${SHARD_FILES[@]}" "${EXTRA[@]}"
         if [ "${LAST_RC:-0}" -eq 5 ] && has_selector; then       # exit 5 = nothing selected: the person's own -k or path asked for that
             FAILED=$FAILED_BEFORE
             unset 'SUMMARY[-1]'

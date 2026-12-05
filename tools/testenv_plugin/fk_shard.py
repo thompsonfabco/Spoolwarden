@@ -56,10 +56,30 @@ def shard(test_dir, i, n):
     return shards(test_dir, n)[i - 1]
 
 
+def audit_shards(test_dir, n):
+    """Partition every file, including mixed-marker files; pytest selects audit tests."""
+    if n < 1:
+        raise ValueError("shard count must be positive")
+    weights = {}
+    for name in all_files(test_dir):
+        data = (Path(test_dir) / name).read_bytes()
+        weights[name] = max(1, data.count(b"\n")) if is_browser_file(name) or b"browser_audit" in data else 0
+    out, load = [[] for _ in range(n)], [0] * n
+    for name in sorted(weights, key=lambda f: (-weights[f], f)):
+        i = min(range(n), key=lambda k: (load[k], len(out[k]), k))
+        out[i].append(name)
+        load[i] += weights[name]
+    return [sorted(files) for files in out]
+
+
 if __name__ == "__main__":
-    if len(sys.argv) != 4:
+    if len(sys.argv) not in (4, 5):
         sys.exit(__doc__)
     try:
-        print("\n".join(shard(sys.argv[3], int(sys.argv[1]), int(sys.argv[2]))))
+        i, n = int(sys.argv[1]), int(sys.argv[2])
+        if not 1 <= i <= n:
+            raise ValueError("invalid shard index")
+        files = audit_shards(sys.argv[3], n)[i - 1] if len(sys.argv) == 5 and sys.argv[4] == "audit" else shard(sys.argv[3], i, n)
+        print("\n".join(files))
     except ValueError as e:
         sys.exit(f"error: {e}")
