@@ -61,3 +61,16 @@ def test_transport_errors_are_sanitized(monkeypatch):
 def test_builtin_cannot_be_replaced():
     with pytest.raises(ValueError):
         backends.build_registry((backends.InventoryBackend("spoolman", lambda *args: None),))
+
+
+def test_compatible_csv_transport_does_not_connect_in_demo(monkeypatch):
+    monkeypatch.setattr(demo, "is_on", lambda: False)
+    calls = []
+    client = backends.CompatibleClient("http://inventory", 2, lambda *a: None,
+                                       lambda url, timeout, kind: calls.append((url, timeout, kind)) or b"id,name")
+    assert client.export_csv("spools") == b"id,name"
+    assert calls == [("http://inventory", 2, "spools")]
+    monkeypatch.setattr(demo, "is_on", lambda: True)
+    with pytest.raises(SpoolmanError):
+        client.export_csv("spools")
+    assert len(calls) == 1

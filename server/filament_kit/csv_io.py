@@ -19,7 +19,8 @@ Imports (`import_spools`, `import_locations`):
 """
 from __future__ import annotations
 
-from filament_kit.inventory_backends import configured_client
+from filament_kit.inventory_backends import CompatibleClient, configured_client
+from filament_kit.inventory_port import inventory_provider
 
 import csv
 import datetime
@@ -149,6 +150,8 @@ def _export_usage(*, days: float = 30, printer: str | None = None, printers_mgr:
     printers_map = registry.load()
     selected = _resolve_printers(printers_map, printer)
     collected: list[tuple[str, tuple[Any, ...]]] = []
+    from .analytics import configured_usage_registry
+    readers = configured_usage_registry()
 
     for p in selected:
         pname = registry.display_name(p)
@@ -164,9 +167,14 @@ def _export_usage(*, days: float = 30, printer: str | None = None, printers_mgr:
                 entries = klipper_usage.entries(p.serial, days=days_val)
             except Exception:
                 entries = []
-        else:
+        elif fam == "bambu":
             try:
                 entries = bambu_usage.entries(p.serial, days=days_val)
+            except Exception:
+                entries = []
+        elif fam in readers.keys():
+            try:
+                entries = readers.get(fam)(p.serial, days_val)
             except Exception:
                 entries = []
 
@@ -374,7 +382,7 @@ def _slots_from_locations(sm: Spoolman | None) -> dict[str, list[dict]]:
     ctx = inventory.view_context()
     out: dict[str, list[dict]] = {}
     try:
-        spools = sm.get("spool") or []
+        spools = inventory_provider(sm).list_spools() or []
     except SpoolmanError:
         raise CsvError(catalogue_say("common_spoolman_unreachable"), status=502, code="spoolman_unreachable") from None
     for s in spools:
@@ -439,6 +447,15 @@ def _export_spoolman(kind: str, sm: Spoolman | None) -> str:
     if sm is None:
         cfg = config.load()
         sm = configured_client(cfg, default=Spoolman)
+    if isinstance(sm, CompatibleClient):
+        try:
+            exported = sm.export_csv(kind)
+        except SpoolmanError as e:
+            if e.status in (404, 405, 501):
+                raise SpoolmanExportUnavailable() from None
+            raise
+        if exported is not None:
+            return _sanitize_csv_text(exported.decode("utf-8-sig", errors="replace"))
     url = f"{sm.base_url}/api/v1/export/{kind}?fmt=csv"
     req = urllib.request.Request(url, method="GET", headers={"Accept": "text/csv, */*"})
     try:

@@ -17,6 +17,8 @@ from .spoolman import Spoolman, SpoolmanError
 
 Request = Callable[[str, str, Any], Any]
 Factory = Callable[[str, float], Request]
+CsvExport = Callable[[str, float, str], bytes]
+MAX_CSV_BYTES = 64 << 20
 _KEY = re.compile(r"[a-z][a-z0-9_.-]{0,63}")
 
 
@@ -24,6 +26,7 @@ _KEY = re.compile(r"[a-z][a-z0-9_.-]{0,63}")
 class InventoryBackend:
     key: str  # stable module-owned transport identifier
     factory: Factory  # receives only endpoint and timeout, not the Hub config
+    csv_export: CsvExport | None = None  # optional same-authority CSV transport
 
 
 def build_registry(specs: tuple[InventoryBackend, ...] = ()) -> ContributionRegistry[InventoryBackend]:
@@ -31,7 +34,8 @@ def build_registry(specs: tuple[InventoryBackend, ...] = ()) -> ContributionRegi
     for spec in specs:
         if (type(spec) is not InventoryBackend or not isinstance(spec.key, str)
                 or not _KEY.fullmatch(spec.key) or spec.key == "spoolman"
-                or not callable(spec.factory)):
+                or not callable(spec.factory)
+                or (spec.csv_export is not None and not callable(spec.csv_export))):
             raise ValueError("invalid inventory backend")
         result.register(spec.key, spec)
     result.seal()
@@ -67,9 +71,30 @@ def validate_selection(cfg: dict) -> None:
 class CompatibleClient(Spoolman):
     """Preserve the existing raw and semantic client behavior around a transport."""
 
-    def __init__(self, url: str, timeout: float, request: Request):
+    def __init__(self, url: str, timeout: float, request: Request, csv_export: CsvExport | None = None):
         super().__init__(url, timeout)
         self._transport = request  # never receives the Hub config or authorization tokens
+        self._csv_export = csv_export
+
+    def export_csv(self, kind: str) -> bytes | None:
+        """Use a contributed export transport, or retain the authoritative endpoint."""
+        from . import demo
+
+        if kind not in ("spools", "filaments"):
+            raise ValueError("unknown inventory export")
+        if demo.is_on():
+            raise SpoolmanError("inventory export unavailable in demo", status=409)
+        if self._csv_export is None:
+            return None
+        try:
+            data = self._csv_export(self.base_url, self.timeout, kind)
+            if type(data) is not bytes or len(data) > MAX_CSV_BYTES:
+                raise ValueError("invalid inventory export response")
+            return data
+        except SpoolmanError as exc:
+            raise SpoolmanError("inventory export unavailable", status=exc.status) from None
+        except Exception:
+            raise SpoolmanError("spoolman_unreachable", status=None) from None
 
     def _request(self, method: str, path: str, body: Any = None) -> Any:
         from . import demo
@@ -104,7 +129,8 @@ def configured_client(cfg: dict, *, timeout: float | None = None, default=Spoolm
     # Construct lazily: even a trusted factory must never run as a
     # consequence of a demo inventory request. A later real request may
     # initialize it after demo is explicitly ended.
-    factory = registry.get(name).factory
+    backend = registry.get(name)
+    factory = backend.factory
     import threading
 
     lock = threading.Lock()
@@ -120,4 +146,4 @@ def configured_client(cfg: dict, *, timeout: float | None = None, default=Spoolm
                 transport = candidate
         return transport(method, path, body)
 
-    return CompatibleClient(url, deadline, request)
+    return CompatibleClient(url, deadline, request, backend.csv_export)

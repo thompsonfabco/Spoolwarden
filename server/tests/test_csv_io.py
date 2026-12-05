@@ -300,3 +300,14 @@ def test_import_locations_dry_run_and_apply_no_deletes(isolated_state):
     assert names == ["Sealed", "Overflow", "KeepMe", "NewShelf"]
     assert storage.current().by_name("KeepMe").limit == 12
     assert storage.current().by_name("KeepMe").materials == ["PLA", "PETG"]
+
+
+def test_contributed_csv_export_uses_transport_and_formula_guard(monkeypatch):
+    from filament_kit.inventory_backends import CompatibleClient
+
+    monkeypatch.setattr(csv_io.demo, "is_on", lambda: False)
+    monkeypatch.setattr(csv_io.demo, "stop", lambda: None)
+    monkeypatch.setattr(csv_io.urllib.request, "urlopen", lambda *a, **kw: pytest.fail("bypassed transport"))
+    sm = CompatibleClient("http://inventory", 2, lambda *a: None,
+                          lambda url, timeout, kind: b"id,name\n1,=BAD()\n")
+    assert _parse_csv(csv_io.export_csv("spoolman-spools", sm=sm)) == [["id", "name"], ["1", "'=BAD()"]]
