@@ -135,7 +135,7 @@ def _known(serial: str) -> registry.Printer:
 
 def _family_off(printers, fam: str) -> bool:
     if isinstance(printers, family.Printers):
-        return (printers.klipper if fam == "klipper" else printers.bambu) is None
+        return printers.provider_for(fam) is None
     return fam == "klipper" and getattr(printers, "klipper", None) is None
 
 

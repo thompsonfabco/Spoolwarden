@@ -161,7 +161,7 @@ def _from_xml_sha(data: bytes, where) -> tuple[dict[str, Printer], str | None]:
         for attr, name in _ATTRS:
             setattr(p, name, el.get(attr, ""))
         fam = el.get("family", "bambu")
-        p.family = fam if fam in FAMILIES else "bambu"
+        p.family = fam or "bambu"  # Preserve unknown families; dispatch must fail closed.
         p.configured = el.get("configured", "false") == "true"
         ld = el.get("lane-data", "auto")
         p.lane_data = ld if ld in LANE_DATA else "auto"
@@ -178,7 +178,7 @@ def _from_xml_sha(data: bytes, where) -> tuple[dict[str, Printer], str | None]:
 
 def _to_json(printers: dict[str, Printer]) -> bytes:
     """printers.json as the release before this one writes and reads it: Bambu printers only, its six fields."""
-    data = {s: {k: getattr(p, k) for k in _OLD_FIELDS} for s, p in printers.items() if p.family != "klipper"}
+    data = {s: {k: getattr(p, k) for k in _OLD_FIELDS} for s, p in printers.items() if p.family == "bambu"}
     return json.dumps(data, indent=2).encode("utf-8")
 
 
@@ -201,7 +201,7 @@ def _to_xml(printers: dict[str, Printer], json_sha: str | None = None) -> bytes:
             if v:
                 el.set(attr, xmlfile.clean(v))
         el.set("configured", "true" if p.configured else "false")
-        if p.family == "klipper":
+        if p.family != "bambu":
             el.set("port", str(p.port))
             if p.lane_data != "auto":
                 el.set("lane-data", p.lane_data)
@@ -254,15 +254,15 @@ def _read(write: bool = True) -> dict[str, Printer]:
     if sha is not None and _sha(raw) == sha:
         return printers
     try:
-        bambu = {s: p for s, p in _from_json(raw).items() if p.family != "klipper"}
+        bambu = {s: p for s, p in _from_json(raw).items() if p.family == "bambu"}
     except (ValueError, TypeError, AttributeError) as e:
         log.error("printer registry: %s is unreadable (%s); using %s (%s is rewritten at the next change)",
                   OLD_FILE, e, FILE, OLD_FILE)
         return printers
-    mine = {s: p for s, p in printers.items() if p.family != "klipper"}
+    mine = {s: p for s, p in printers.items() if p.family == "bambu"}
     if {s: _old_view(p) for s, p in bambu.items()} == {s: _old_view(p) for s, p in mine.items()}:
         return printers                           # the same Bambu printers (no hash recorded yet, or rewritten)
-    merged = {s: p for s, p in printers.items() if p.family == "klipper"}
+    merged = {s: p for s, p in printers.items() if p.family != "bambu"}
     merged.update({s: p for s, p in bambu.items() if s not in merged})
     log.warning("printer registry: %s was changed by another program (an older Spoolwarden after a rollback?); "
                 "its Bambu printers replace those in %s", OLD_FILE, FILE)

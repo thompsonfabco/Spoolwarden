@@ -65,12 +65,16 @@ class Printers:
         p = registry.load().get(pid)
         return p.family if p is not None else "bambu"
 
+    def provider_for(self, family_name: str):
+        """Return the active provider, or None for unknown or disabled families."""
+        try:
+            return self._providers.get(family_name)
+        except KeyError:
+            return None
+
     def _of(self, pid: str):
         fam = self.family_of(pid)
-        try:
-            return fam, self._providers.get(fam)
-        except KeyError:
-            return fam, None
+        return fam, self.provider_for(fam)
 
     def state(self, pid: str) -> str:
         _, f = self._of(pid)
