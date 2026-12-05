@@ -167,6 +167,8 @@ Existing version 1 snapshots open directly. A failed index publication leaves th
 
 Run `python tools/qualify-telemetry.py --directory /path/on/target/filesystem` as the Hub service user. The parent directory must exist and be writable. The tool uses a temporary history, appends 20,000 synthetic samples in batches of 16, reopens the store, and verifies every retained sequence number. Set `--samples` and `--batch-size` to reproduce the intended load. Output includes samples per second, p95 batch write time, the latest-sample read time, and the time to read retained history. These measurements cover the history store. Station authentication, network latency and ingestion rate limits apply separately.
 
+Pass `--min-samples-per-second RATE` and `--max-recovery-ms TIME` to check deployment-specific targets. The command prints its measurements and exits unsuccessfully if either target is missed. Recovery timing includes reopening the store and reading and checking the retained sequence with the operating system's caches still active.
+
 The recovery test terminates a writer after new pages are written but before the index changes, and separately after an acknowledged batch. It verifies the full retained sequence and a subsequent append in both cases. Host power-loss qualification and sustained throughput targets depend on deployment storage and workload.
 
 ## Inspecting the operational rule queue
