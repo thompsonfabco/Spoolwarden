@@ -206,6 +206,7 @@ def test_f052_every_unit_that_runs_the_kit_is_classified_for_the_credential():
         "filament-kit-ldap-sync.service": "LDAP sync pass (root, no User=): the bind password is decrypted by root "
                                           "itself with systemd-creds, as the root command line",
         "filament-kit-library.service": "library update: no enterprise secret",
+        "filament-kit-inventory.service": "the native inventory service uses its own local SQLite database",
         "filament-kit-station-pair.service": "the station's pairing: no enterprise secret",
         "filament-kit-station.service": "the station PC: no enterprise module",
         "filament-kit-update.service": "update (root): an apply it runs decrypts the credential with systemd-creds",
@@ -681,7 +682,10 @@ def _violations(source: str) -> list[str]:
         elif isinstance(node, ast.ImportFrom):
             mod = node.module or ""
             if node.level == 0:
-                allowed = PATHLIB_NAMES if mod == "pathlib" else ({"*"} if mod in PURE_IMPORTS else set())
+                if mod == "contextlib":
+                    allowed = {"closing", "ExitStack"}  # close streams already handed out by backup_io
+                else:
+                    allowed = PATHLIB_NAMES if mod == "pathlib" else ({"*"} if mod in PURE_IMPORTS else set())
                 for a in node.names:
                     if not ("*" in allowed and a.name != "*") and a.name not in allowed:
                         bad.append(f"{line}: from {mod} import {a.name}")
@@ -692,6 +696,12 @@ def _violations(source: str) -> list[str]:
             else:
                 for a in node.names:
                     name = a.asname or a.name
+                    if node.level == 2 and (mod, a.name, name) in {
+                        ("inventory_database", "verify_snapshot", "verify_snapshot"),  # checks an open connection
+                        ("inventory_backends", "NATIVE_UNIT", "NATIVE_UNIT"),          # fixed unit name
+                        ("rule_journal", "FILE", "RULE_JOURNAL"),                      # fixed state file name
+                    }:
+                        continue
                     if a.name not in PROJECT_IMPORTS or (a.asname and not (a.name == "backup_io" and name == "bio")):
                         bad.append(f"{line}: from {'.' * node.level}{mod} import {a.name} as {name}")
         elif isinstance(node, ast.Name) and node.id in BANNED_NAMES:

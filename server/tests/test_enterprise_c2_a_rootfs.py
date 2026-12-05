@@ -1075,7 +1075,8 @@ def test_f107_the_backup_unit_is_read_only_but_for_what_it_writes():
     d = _directives("filament-kit-backup.service")
     assert d["ProtectSystem"] == "strict" and d["ProtectHome"] == "yes"
     paths = d["ReadWritePaths"].split()
-    assert paths == ["/var/backups/filament-kit", "-/var/lib/filament-kit", "-/var/lib/spoolman"]
+    assert paths == ["/var/backups/filament-kit", "-/var/lib/filament-kit", "-/var/lib/spoolman",
+                     "-/var/lib/spoolwarden-inventory"]
     assert not any(p.lstrip("-").startswith("/var/lib/filament-kit/") for p in paths)   # never below the state folder
     assert d["PrivateTmp"] == "yes" and d["NoNewPrivileges"] == "yes"
 

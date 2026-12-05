@@ -196,10 +196,10 @@ def _collect_special_items(root, m: Manifest, expected: set[str]) -> None:
             raise BackupError("the manifest has a bad hash or size")
         if native:
             m.native_inventory = item
-            expected.add(NATIVE_MEMBER)
+            expected |= {NATIVE_MEMBER}
         else:
             m.spoolman = item
-            expected.add("spoolman/spoolman.db")
+            expected |= {"spoolman/spoolman.db"}
     edb = root.find("enterprise-db")
     if edb is not None:
         m.enterprise_db = Item(

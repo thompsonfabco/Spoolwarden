@@ -1,5 +1,5 @@
 [Unit]
-Description=Spoolwarden daily backup (Spoolman database, settings, state)
+Description=Spoolwarden daily backup (inventory database, settings, state)
 
 [Service]
 Type=oneshot
@@ -13,7 +13,7 @@ IOSchedulingClass=idle
 # folder itself sits in root's /var/lib, and the store works through descriptors inside it (F-062). Spoolman's folder:
 # SQLite may need its -shm/-wal files beside the database even for a read-only copy. "-": skipped when not there.
 ProtectSystem=strict
-ReadWritePaths=/var/backups/filament-kit -/var/lib/filament-kit -/var/lib/spoolman
+ReadWritePaths=/var/backups/filament-kit -/var/lib/filament-kit -/var/lib/spoolman -/var/lib/spoolwarden-inventory
 ProtectHome=yes
 NoNewPrivileges=yes
 PrivateTmp=yes
