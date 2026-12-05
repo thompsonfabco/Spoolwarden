@@ -704,15 +704,23 @@ def device_type(d: dict) -> str | None:
     return None
 
 
-def devices() -> list[dict]:
+def devices(*, include_capabilities: bool = False) -> list[dict]:
     with _locked():
-        return [
+        rows = [
             {**{k: d[k] for k in ("id", "name", "paired", "last_seen")}, "type": device_type(d),
              **({"kind": d["kind"]} if d.get("kind") else {}),
              **({"version": d["version"]} if d.get("version") else {})}
             for d in _load_devices()
             if d.get("claimed") is not None
         ]
+    if include_capabilities:
+        # Resolve metadata outside the credential-store lock; no token or hash is exposed.
+        from .device_capabilities import configured_registry, for_device
+
+        capabilities = configured_registry()
+        for row in rows:
+            row["capabilities"] = list(for_device(row, capabilities))
+    return rows
 
 
 def record_station_hello(device_id: str, fp, port, version, plain=None) -> bool:
