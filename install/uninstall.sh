@@ -288,7 +288,10 @@ else
     for v in $PG_MAJORS; do
         KEPT_PG="$KEPT_PG postgresql:$v/spoolwarden"
     done
-    echo "Kept: /etc/filament-kit /etc/filament-kit-station /var/lib/filament-kit /var/lib/filament-kit-web$KEPT_SPOOLMAN /var/lib/spoolwarden-inventory /var/backups/filament-kit$KEPT_PG"
+    echo "Kept: /etc/filament-kit /etc/filament-kit-station /var/lib/filament-kit /var/lib/filament-kit-web$KEPT_SPOOLMAN /var/backups/filament-kit$KEPT_PG"
+    if [ -d /var/lib/spoolwarden-inventory ]; then
+        echo "Kept native inventory: /var/lib/spoolwarden-inventory"
+    fi
     echo "Run again with --purge to delete them too."
 fi
 if [ -n "$REMOTE_DBA_DROP" ]; then
