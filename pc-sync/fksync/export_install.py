@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -196,6 +197,23 @@ def _complete(record, pending):
     record["pending"] = None
 
 
+def _finish_update(adapter, ledger, record, pending):
+    retired = record["previous"].get(pending["name"])
+    _complete(record, pending)
+    _save(ledger, record)
+    if retired is None or retired in record["previous"].values():
+        return
+    # Only retire the superseded copy after its replacement receipt is durable.
+    # Shared backups remain available to every preset referencing the digest.
+    folder = ledger.parent / (adapter.key + "-backups")
+    path = folder / retired
+    try:
+        if folder.resolve() == folder and _current(path) == retired:
+            path.unlink()
+    except (OSError, ValueError):
+        logging.getLogger(__name__).warning("Could not retire an old preset backup")
+
+
 def reconcile(adapter, state_dir, *, apply=False):
     """Resolve a pending receipt only when the live bytes prove the outcome.
 
@@ -217,10 +235,10 @@ def reconcile(adapter, state_dir, *, apply=False):
         if adapter.running():
             raise ValueError("close the slicer before reconciling")
         if outcome == "completed":
-            _complete(record, pending)
+            _finish_update(adapter, ledger, record, pending)
         else:
             record["pending"] = None
-        _save(ledger, record)
+            _save(ledger, record)
     return outcome
 
 
@@ -254,8 +272,7 @@ def restore_previous(adapter, state_dir, name, *, apply=False):
     record["pending"] = pending
     _save(ledger, record)
     store._write_atomic(dest / name, data)
-    _complete(record, pending)
-    _save(ledger, record)
+    _finish_update(adapter, ledger, record, pending)
     return "restored"
 
 
@@ -323,6 +340,5 @@ def install(adapter, files, state_dir, *, apply=False):
                 os.fsync(f.fileno())
         else:
             store._write_atomic(path, files[name])
-        _complete(record, pending)
-        _save(ledger, record)
+        _finish_update(adapter, ledger, record, pending)
     return plan

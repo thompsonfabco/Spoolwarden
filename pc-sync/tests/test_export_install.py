@@ -29,6 +29,23 @@ def test_native_install_refuses_running_slicer(tmp_path):
         install(adapter, {"New.ini": b"one"}, tmp_path / "state", apply=True)
 
 
+def test_superseded_backup_retained_until_last_preset_changes(tmp_path):
+    live = tmp_path / "live"
+    live.mkdir()
+    state = tmp_path / "state"
+    adapter = NativeAdapter("extra", "ini", 1, lambda: live, lambda: False, lambda *a: None)
+    for version in (b"one", b"two"):
+        install(adapter, {"A.ini": version, "B.ini": version}, state, apply=True)
+    backups = state / "extra-backups"
+    install(adapter, {"A.ini": b"three"}, state, apply=True)
+    assert {p.read_bytes() for p in backups.iterdir()} == {b"one", b"two"}
+    assert restore_previous(adapter, state, "B.ini") == "restore"
+    install(adapter, {"B.ini": b"three"}, state, apply=True)
+    assert [p.read_bytes() for p in backups.iterdir()] == [b"two"]
+    assert restore_previous(adapter, state, "A.ini", apply=True) == "restored"
+    assert restore_previous(adapter, state, "A.ini", apply=True) == "restored"
+
+
 def test_stage_and_negotiation(tmp_path):
     row = {"target": "extra", "format": "json", "schema_version": 1, "version": 1,
            "files": 1, "manifest_sha256": "0" * 64}
