@@ -1276,6 +1276,8 @@ MODULE_REASON: dict[str, str] = {
     'backup/policy.py': GROUP_F,
     'backup/restore_flow.py': GROUP_F,
     'backup_crypt.py': GROUP_F,
+    'native_inventory_service.py': "standalone inventory service opens its operator-selected database in mode=rw; "
+                                   "HTTP requests cannot select a filesystem path",
     'backup_io.py': ("group f's wrapper (E12): backup.py reaches files only through it (test_enterprise_c2_f_backup.py "
                      "holds that); by name only where safe_fs is not supported (Windows: the plain_* forms and the "
                      "`dfd is None` branches), on a file the administrator names (copy_in, read_named_file), on zip "

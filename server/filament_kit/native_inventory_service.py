@@ -124,7 +124,8 @@ def main():
     parser.add_argument("database", type=Path)
     parser.add_argument("--port", type=int, default=7913)
     args = parser.parse_args()
-    uvicorn.run(create_app(args.database), host="127.0.0.1", port=args.port, proxy_headers=False)
+    uvicorn.run(create_app(args.database), host="127.0.0.1", port=args.port,
+                proxy_headers=False, access_log=False)
 
 
 if __name__ == "__main__":

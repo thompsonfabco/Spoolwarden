@@ -47,4 +47,16 @@ def test_the_web_units_options_say_so_without_the_web_extra():
 def test_no_other_uvicorn_server_starts_with_its_default_access_log():
     starters = [p.relative_to(PKG).as_posix() for p in PKG.rglob("*.py")
                 if "uvicorn.run(" in p.read_text(encoding="utf-8") or "uvicorn.Config(" in p.read_text(encoding="utf-8")]
-    assert sorted(starters) == ["__main__.py", "web/__main__.py"]
+    assert sorted(starters) == ["__main__.py", "native_inventory_service.py", "web/__main__.py"]
+
+
+def test_native_inventory_service_starts_on_loopback_without_access_logs(monkeypatch, tmp_path):
+    import sys
+    from filament_kit import native_inventory_service
+
+    seen = {}
+    monkeypatch.setattr(sys, "argv", ["native_inventory_service", str(tmp_path / "inventory.db")])
+    monkeypatch.setattr(uvicorn, "run", lambda app, **options: seen.update(options))
+    native_inventory_service.main()
+    assert seen["host"] == "127.0.0.1" and seen["proxy_headers"] is False
+    _check(seen)
