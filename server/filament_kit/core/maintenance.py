@@ -10,11 +10,12 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 import logging
+import math
 import re
 import threading
 import time
 
-from .. import config, demo
+from .. import config, demo, operational_state
 from .registry import ContributionRegistry
 
 log = logging.getLogger(__name__)
@@ -22,6 +23,7 @@ _KEY = re.compile(r"[a-z][a-z0-9_.-]{0,95}")
 _MIN_INTERVAL = 300
 _MAX_INTERVAL = 7 * 86400
 _MAX_CONTRIBUTIONS = 128
+FILE = "maintenance-schedule.json"
 
 
 @dataclass(frozen=True)
@@ -29,6 +31,7 @@ class MaintenanceTask:
     key: str  # module-owned stable identifier
     interval_seconds: int
     run: Callable[[], None]  # bounded, idempotent maintenance; not a rule executor
+    revision: int = 1  # bump when the task's cadence or meaning changes
 
 
 @dataclass(frozen=True)
@@ -52,6 +55,7 @@ def configured_tasks(cfg):
             if (type(spec) is not MaintenanceTask or not _owned(spec.key, plugin)
                     or type(spec.interval_seconds) is not int
                     or not _MIN_INTERVAL <= spec.interval_seconds <= _MAX_INTERVAL
+                    or type(spec.revision) is not int or not 1 <= spec.revision <= 1000000
                     or not callable(spec.run)):
                 raise ValueError("invalid module maintenance task")
             registry.register(spec.key, spec)
@@ -99,13 +103,42 @@ def health_rows(cfg):
 
 
 class MaintenanceLoop:
-    """Monotonic cadence with live module gates and no overlapping invocations."""
+    """Durable per-task cadence with live gates and no overlapping invocations.
 
-    def __init__(self, *, clock=time.monotonic, config_loader=config.load):
+    Persist the attempt before dispatch, not after. An interrupted attempt
+    waits a full cadence rather than immediately rerunning on restart.
+    Tasks must be idempotent; this is not a transactional side-effect journal.
+    """
+
+    def __init__(self, *, clock=time.monotonic, wall_clock=time.time,
+                 config_loader=config.load, path=None):
         self._clock = clock
+        self._wall = wall_clock
         self._config_loader = config_loader
-        self._last = {}  # only currently enabled tasks
+        self._path = path  # optional explicitly supplied local test path
+        self._last = {}  # monotonic attempt times in this process
         self._lock = threading.Lock()
+
+    def _file(self):
+        return self._path if self._path is not None else config.paths().state / FILE
+
+    def _load(self):
+        value = operational_state.read(self._file(), {"version": 1, "tasks": {}})
+        if (not isinstance(value, dict) or value.get("version") != 1
+                or not isinstance(value.get("tasks"), dict) or len(value["tasks"]) > _MAX_CONTRIBUTIONS):
+            raise ValueError("invalid maintenance schedule")
+        for key, row in value["tasks"].items():
+            if (not isinstance(key, str) or not _KEY.fullmatch(key)
+                    or not isinstance(row, dict) or type(row.get("revision")) is not int
+                    or not 1 <= row["revision"] <= 1000000
+                    or type(row.get("attempted_at")) not in (float, int)
+                    or not 0 <= row["attempted_at"] <= 10**12
+                    or not math.isfinite(row["attempted_at"])):
+                raise ValueError("invalid maintenance schedule entry")
+        return value
+
+    def _save(self, value):
+        operational_state.write(self._file(), value)
 
     def tick(self):
         if demo.is_on() or not self._lock.acquire(blocking=False):
@@ -113,16 +146,49 @@ class MaintenanceLoop:
         count = 0
         try:
             tasks = configured_tasks(self._config_loader())
-            self._last = {key: when for key, when in self._last.items() if key in tasks.keys()}
+            if not tasks.keys():
+                self._last.clear()
+                # No task configured and no prior state: avoid creating a file.
+                if not self._file().exists():
+                    return 0
+            value = self._load()
+            saved = value["tasks"]
+            active = set(tasks.keys())
+            removed = set(saved) - active
+            for key in removed:
+                del saved[key]
+            self._last = {key: item for key, item in self._last.items() if key in active}
+            if removed:
+                self._save(value)
             for task in tasks.values():
                 if demo.is_on():
                     break
-                now = self._clock()
+                now, wall = self._clock(), self._wall()
+                if not math.isfinite(wall) or not 0 <= wall <= 10**12:
+                    raise ValueError("invalid maintenance clock")
+                prior = saved.get(task.key)
                 last = self._last.get(task.key)
-                if last is not None and now - last < task.interval_seconds:
-                    continue
-                # Failed attempts are also charged, preventing a tight retry loop.
-                self._last[task.key] = now
+                if last is not None and last[0] == task.revision:
+                    if now - last[1] < task.interval_seconds:
+                        continue
+                elif prior is not None and prior["revision"] == task.revision:
+                    elapsed = wall - prior["attempted_at"]
+                    if elapsed < 0:
+                        # Clock moved backward. Re-anchor conservatively and
+                        # wait a full interval, rather than stall indefinitely.
+                        prior["attempted_at"] = wall
+                        self._save(value)
+                        self._last[task.key] = (task.revision, now)
+                        continue
+                    if elapsed < task.interval_seconds:
+                        self._last[task.key] = (task.revision, now - elapsed)
+                        continue
+                # Fail closed on a storage error: no unrecorded task dispatch.
+                saved[task.key] = {"revision": task.revision, "attempted_at": wall}
+                self._save(value)
+                self._last[task.key] = (task.revision, now)
+                if demo.is_on():
+                    break
                 try:
                     task.run()
                     count += 1
