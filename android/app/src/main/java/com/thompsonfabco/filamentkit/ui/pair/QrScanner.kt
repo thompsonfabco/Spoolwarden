@@ -151,7 +151,7 @@ fun QrScanner(
                     onResult(text)
                 },
                 onFailed = { cameraFailed = true },
-                accept = if (label != null) ({ text -> labelSpoolNumber(text) != null }) else null,
+                accept = if (label != null) ({ text -> labelSpoolNumber(text) != null || inventoryLabelRef(text) != null }) else null,
                 onRejected = { notLabel++ },
                 rescan = label?.rescan ?: 0,
             )

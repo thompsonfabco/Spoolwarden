@@ -10,6 +10,8 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
 from ... import config, intake, inventory, modules, storage_api, tagsources
+from ...inventory_port import inventory_provider
+from ...inventory_identity import ObservedSpool, observation
 from ...spoolman import SpoolmanError
 from ...station_client import StationClient
 from .. import mcp_tools
@@ -37,7 +39,10 @@ def _parse_add_items(raw_items: list) -> tuple[list[dict], list[dict]]:
         else:
             it.pop("price_line", None)
         try:
-            items.append(mcp_tools.item_dict(SpoolItem.model_validate(it)))
+            cleaned = mcp_tools.item_dict(SpoolItem.model_validate(it))
+            if "duplicate_product" in raw:
+                cleaned["duplicate_product"] = raw["duplicate_product"]
+            items.append(cleaned)
         except ValidationError as e:
             for err in e.errors():
                 loc = err.get("loc", ())
@@ -126,7 +131,12 @@ class IntakeUploadMixin:
         dry = bool(body.get("dry_run", True))
         single_opened = sum(it["count"] for it in items) == 1 and items[0].get("sealed") is False
         link = body.get("link_tag") if single_opened and isinstance(body.get("link_tag"), str) else None
+        if any("duplicate_product" in it for it in items):
+            link = None
         read_id = body.get("read_id") if isinstance(body.get("read_id"), str) else None
+
+        if all("duplicate_product" in it for it in items):
+            read_id = None
 
         def run() -> dict:
             out = self.tools.add_spools(items, dry, link, with_saved=True)
@@ -213,12 +223,20 @@ class IntakeUploadMixin:
 
     async def spool_get(self, request: Request):
         try:
-            spool = await anyio.to_thread.run_sync(self.tools.sm.get, f"spool/{request.path_params['id']}")
+            def read():
+                client = self.tools.sm
+                reader = getattr(client, "__dict__", {}).get("paired_inventory_authority")
+                origin = reader() if reader is not None else None
+                row = inventory_provider(client).get_spool(request.path_params["id"])
+                if origin and origin == reader():
+                    return ObservedSpool(row, origin)
+                return row
+            spool = await anyio.to_thread.run_sync(read)
         except SpoolmanError as e:
             if e.status == 404:
                 return self._no_spool(request)
             raise
-        return {"spool": spool, "view": inventory.spool_view(spool)}
+        return {"spool": spool, "view": inventory.spool_view(spool), **observation(spool)}
 
     async def spool_edit(self, request: Request):
         """Preview (dry_run, the default) or save a new weight, a move, or mark empty."""

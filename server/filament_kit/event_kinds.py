@@ -41,6 +41,7 @@ _SPOOL_CHANGE = ("spool", "before_location", "after_location", "before_grams", "
                  "before_slot", "after_slot", "before_tag", "after_tag", "before_archived",
                  "before_since",      # when it was checked out, so an undo of an unload or return puts the time back
                  "before_home",       # its home then ("" when it came from no place), so that undo restores the mark exactly
+                 "inventory_authority", "spool_registered",  # Identity of the observed inventory record.
                  "batch",      # batch: all spool events of one request
                  # what opening a spool by linking its tag changed, so an undo can put it back
                  "before_first_used", "before_comment", "took_tag_from")
@@ -65,7 +66,8 @@ def _kinds() -> dict[str, Kind]:
     add("printer.error", "bad", ("code", "text"))
     add("printer.offline", "warn", (), RAISES, "printer-offline")
     add("printer.online", "ok", (), CLEARS, "printer-offline")
-    add("usage.recorded", "info", ("printer", "job", "spool", "material", "grams") + _RUN)
+    add("usage.recorded", "info", ("printer", "job", "spool", "material", "grams", "entry",
+                                  "inventory_authority", "spool_registered", "ended") + _RUN)
     add("spool.low", "warn", ("spool", "filament", "material", "grams", "in_stock"), RAISES, "spool-low")
     add("spool.ok", "ok", ("spool",), CLEARS, "spool-low")
     for name in ("added", "opened", "weighed", "moved", "emptied", "loaded", "unloaded", "returned"):
@@ -90,13 +92,13 @@ def _kinds() -> dict[str, Kind]:
     add("backup.failed", "warn", ("reason", "nightly"))
     add("device.paired", "info", ("kind",))
     add("device.removed", "info", ("kind",))
-    add("settings.changed", "info", ("group", "names", "feature", "on"))
+    add("settings.changed", "info", ("group", "names", "feature", "on", "changes"))
     add("printer.added", "info", ("family", "names"))
     add("printer.changed", "info", ("family", "names"))
     add("printer.removed", "info", ("family", "names"))
     add("catalog.changed", "info", ("what", "entry", "version"),
         choices=(("what", ("entry_added", "entry_removed", "updated", "rolled_back")),))
-    add("usage.undone", "info", ("printer", "job", "spool", "grams", "entry"))
+    add("usage.undone", "info", ("printer", "job", "spool", "grams", "entry", "ended", "inventory_authority", "spool_registered"))
     add("record.changed", "info", ("record", "what"), choices=(("what", ("revised", "undone")),))
     add("auth.login", "info", ("method", "ip", "surface"))
     add("auth.login_failed", "warn", ("username", "method", "ip", "reason"))

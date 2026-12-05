@@ -76,6 +76,8 @@ class Watcher:
         self._p: dict[str, _Printer] = {}
         self._bambu = None
         self._klipper = None
+        from .printer_observations import Recorder
+        self._observations = Recorder()  # Retained connection and print-state intervals for this watcher.
         self._extension_seen = set()  # reset after disconnect; never infer unseen job transitions
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -211,6 +213,8 @@ class Watcher:
             p = self._p.setdefault(pid, _Printer())
             prev, new = p.state, obs["state"]
             p.state = new
+            p.observed_at = self._clock()
+            p.observed_fault = bool(obs.get("error") or obs.get("hms"))
             if obs["job"]:
                 p.job = obs["job"]
             if new in ACTIVE and obs.get("percent"):
@@ -371,10 +375,25 @@ class Watcher:
         printers = {s: p for s, p in registry.load().items() if p.configured}
         now = self._clock()
         with self._lock:
+            from . import work_admission
+            admission = {}
+            requested = work_admission.request_time() if self._thread is not None and printers else 0
             for pid, pr in printers.items():
                 on = self._online(pid, pr.family)
                 if pr.family not in ("bambu", "klipper"):
                     self._poll_extension_job(pid, on)
+                if self._thread is not None:
+                    status = self._p.get(pid)
+                    fresh = status and now - getattr(status, "observed_at", -float("inf")) <= 120
+                    phase = status.state if fresh else None
+                    if fresh and phase not in ACTIVE and getattr(status, "observed_fault", False):
+                        phase = "ERROR"
+                    self._observations.observe(pid, on, phase, now, time.time())
+                    source = work_admission.source(pid)
+                    if pr.family == "bambu" and requested > source.get("observed", 0) and on is True:
+                        self._bambu.request_pushall(pid)
+                    if source.get("family") == pr.family:
+                        admission[pid] = {**source, "online": on}
                 if on is None:
                     continue
                 p = self._p.setdefault(pid, _Printer())
@@ -394,6 +413,8 @@ class Watcher:
                     if now - p.offline_since >= self.grace:
                         self._write("printer.offline", pid)
                         p.online, p.offline_told = False, True
+            if printers and self._thread is not None and requested:
+                work_admission.publish(admission, time.time())
             self._extension_seen.intersection_update(printers)
             self._forget_removed(printers)
 

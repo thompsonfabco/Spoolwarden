@@ -116,7 +116,7 @@ class CompatibleClient(Spoolman):
             raise SpoolmanError("spoolman_unreachable", status=None) from None
 
 
-def configured_client(cfg: dict, *, timeout: float | None = None, default=Spoolman):
+def configured_client(cfg: dict, *, timeout: float | None = None, default=Spoolman, hub_owned=True):
     """Resolve one client per caller; never silently fall back to another backend.
 
     The default constructor parameter preserves existing explicit test and service
@@ -127,7 +127,10 @@ def configured_client(cfg: dict, *, timeout: float | None = None, default=Spoolm
     if name in ("spoolman", "native"):
         if name == "native":
             validate_selection(cfg)
-        return default(url) if timeout is None else default(url, timeout=timeout)
+        client = default(url) if timeout is None else default(url, timeout=timeout)
+        if hub_owned and isinstance(client, Spoolman):
+            client.inventory_backend_key = name  # Bind semantic observations to the selected transport.
+        return client
     registry = _registry(cfg)
     if name not in registry.keys():
         raise ValueError("inventory backend is not installed and enabled")
@@ -154,4 +157,7 @@ def configured_client(cfg: dict, *, timeout: float | None = None, default=Spoolm
                 transport = candidate
         return transport(method, path, body)
 
-    return CompatibleClient(url, deadline, request, backend.csv_export)
+    client = CompatibleClient(url, deadline, request, backend.csv_export)
+    if hub_owned:
+        client.inventory_backend_key = name  # Preserve contributed authority identity on semantic reads.
+    return client

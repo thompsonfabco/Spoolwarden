@@ -60,6 +60,8 @@ def printer_lifespan(manager, listener_factory=discovery.Listener, camera_hub=No
     given) start with the printers and stop first."""
     @asynccontextmanager
     async def lifespan(app):
+        from . import webhooks
+        webhook_stop = webhooks.start()
         listener = None
         started = []
         try:
@@ -88,6 +90,7 @@ def printer_lifespan(manager, listener_factory=discovery.Listener, camera_hub=No
                     log.exception("mapping: cannot check for pending slot snapshots")
             yield
         finally:
+            webhook_stop.set()
             try:
                 for events_part in (enterprise_scheduler, loop, watcher):
                     if events_part is not None:

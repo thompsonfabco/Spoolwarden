@@ -355,7 +355,12 @@ out.final = { names: names(), panel: panel(), dirty: dirty() };
     assert page["atEnd"] == {"names": ["Rack 2", "Sealed stock", "Rack 1", "Storage box (containers)", "Overflow", "Dry shelf"], "disabled": "true"}
     assert page["focusable"] == T("storage_move_down", name="Rack 1")
     make_default, make_sealed, remove = T("storage_make_default_overflow"), T("storage_sealed_here"), T("common_remove")
-    assert page["menus"] == {"rack": [make_sealed, remove], "box": [remove], "sealed": [remove], "over": [make_sealed, remove], "shelf": [make_default, make_sealed, remove]}
+    print_label = T("adv_storage_label")
+    assert page["menus"] == {
+        "rack": [make_sealed, print_label, remove], "box": [print_label, remove],
+        "sealed": [print_label, remove], "over": [make_sealed, print_label, remove],
+        "shelf": [make_default, make_sealed, print_label, remove],
+    }
     assert page["afterDefault"] == {"shelf": [T("storage_badge_overflow"), T("storage_badge_default_overflow")], "overflow": [T("storage_badge_overflow")]}
     assert page["afterSealed"] == {"rack": [T("storage_badge_sealed")], "stock": []}
     assert page["removeAsk"]["title"] == T("storage_remove_title", name="Rack 2") == "Remove Rack 2?"

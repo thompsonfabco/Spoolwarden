@@ -31,11 +31,29 @@ class SpoolmanInventory:
     def __init__(self, client):
         self.client = client  # retain the caller's existing transport and demo behavior
 
+    def _observe(self, operation, *args, writing=False):
+        from . import demo
+        from .inventory_identity import ObservedSpool, dataset_id
+
+        backend = getattr(self.client, "inventory_backend_key", None)
+        if not isinstance(backend, str):
+            return operation(*args)
+        started_in_demo = demo.is_on()
+        origin = dataset_id(backend, self.client.base_url, started_in_demo)
+        rows = operation(*args)
+        if started_in_demo != demo.is_on() or origin != dataset_id(backend, self.client.base_url, started_in_demo):
+            if writing:
+                return rows  # Preserve an acknowledged write when its generation cannot be proven.
+            raise ValueError("Inventory generation changed during the read.")
+        if isinstance(rows, list):
+            return [ObservedSpool(row, origin) for row in rows]
+        return ObservedSpool(rows, origin)
+
     def list_spools(self, *, archived: bool = False) -> list[dict]:
-        return self.client.get("spool?allow_archived=true" if archived else "spool")
+        return self._observe(self.client.get, "spool?allow_archived=true" if archived else "spool")
 
     def get_spool(self, spool_id: int) -> dict:
-        return self.client.get(f"spool/{spool_id}")
+        return self._observe(self.client.get, f"spool/{spool_id}")
 
     def list_filaments(self) -> list[dict]:
         return self.client.get("filament")
@@ -50,7 +68,7 @@ class SpoolmanInventory:
         return self.client.get("vendor")
 
     def create_spool(self, body: dict) -> dict:
-        return self.client.post("spool", body)
+        return self._observe(self.client.post, "spool", body, writing=True)
 
     def create_filament(self, body: dict) -> dict:
         return self.client.post("filament", body)

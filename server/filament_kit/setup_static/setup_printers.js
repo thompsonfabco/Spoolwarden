@@ -1,5 +1,6 @@
 // The console's Printers section: collection, rows, detail, polling, and address routing.
 import { api, S, theCode, say, working, boxFor, switchedOff, hubText } from "./setup_core.js";
+import { careItem } from "./setup_printer_care.js";
 import { later, readRegion } from "./setup_regions.js";
 import { download } from "./setup_backup.js";
 import {
@@ -174,7 +175,7 @@ function printerItem(p) {
   if (p.mapping) followMap(p, box);
   const test = isExtension(p) ? null : SW.btn([E("span", "printers-long", SW.t("printers_test")), E("span", "printers-short", SW.t("printers_test_short"))], { name: SW.t("printers_test_name", { name: p.name }), run: (e) => testConnection(p, box, e.currentTarget) });
   const more = SW.iconBtn("more", SW.t("common_more_actions_for", { name: p.name }), {});
-  SW.menu(more, () => [...acts.act1.map(menuItem), { separator: true }, ...acts.change1.map(menuItem), { separator: true }, ...acts.remove1.map(menuItem)].filter((it, i, all) => !(it.separator && (i === 0 || all[i - 1].separator))), { label: SW.t("common_actions_for", { name: p.name }) });
+  SW.menu(more, () => [careItem(p), ...acts.act1.map(menuItem), { separator: true }, ...acts.change1.map(menuItem), { separator: true }, ...acts.remove1.map(menuItem)].filter((it, i, all) => !(it.separator && (i === 0 || all[i - 1].separator))), { label: SW.t("common_actions_for", { name: p.name }) });
   const expand = X("button", { class: "btn btn--ghost btn--icon coll__expand", type: "button", "aria-expanded": String(open), "aria-controls": id, "aria-label": SW.t("detail_for", { name: p.name }) }, SW.icon("chevron"), E("span", "printers-expand__label", SW.t("common_details")));
   const st = E("div", "printers-state"), sl = E("div", "printers-slots-cell");
   st.replaceChildren(...stateBlock(p).filter(Boolean)); sl.replaceChildren(...slotStrip(p));

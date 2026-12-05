@@ -336,3 +336,17 @@ console.log(JSON.stringify({{ calls }}));
     r = subprocess.run([node, str(probe)], capture_output=True, text=True, timeout=15)
     assert r.returncode == 0, r.stdout + r.stderr
     assert json.loads(r.stdout.strip()) == {"calls": 2}
+
+
+
+def test_quiet_hours_and_condition_actions_in_browser(site, tmp_path):
+    out = _drive(site, "delivery_policy", tmp_path)
+    assert (out["quiet"], out["active"], out["repeated"], out["escalated"]) == (0, 1, 0, 1)
+    assert (out["muted"], out["restored"]) == (0, 1)
+    assert out["summary"] == out["final"] == ["Alerts during quiet hours: 1"]
+
+
+def test_account_switch_preserves_own_dismissals_and_discards_disabled_digest(site, tmp_path):
+    out = _drive(site, "delivery_accounts", tmp_path)
+    assert out == {"quiet": 0, "otherVisible": 1, "otherToasts": 1,
+                   "returned": [0, 0], "staleDigest": 0}

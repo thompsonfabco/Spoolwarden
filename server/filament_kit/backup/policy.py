@@ -245,7 +245,14 @@ def _ids(owner: str, group: str) -> tuple[int, int] | None:
         return None
 
 
+WEBHOOK_DB = "webhook-delivery.sqlite3"  # Restored rules remain dormant until explicitly re-enabled.
+
+
 def _excluded(root: str, rel: str) -> bool:
+    if root == "var/lib/filament-kit" and rel in (WEBHOOK_DB + "-wal", WEBHOOK_DB + "-shm", WEBHOOK_DB + "-journal", "webhook-delivery.lock"):
+        return True
+    if root == "var/lib/filament-kit" and rel == ".telemetry-history.json.snapshot-lock":
+        return True
     if any(rel == p or rel.startswith(p + "/") for p in EXCLUDE.get(root, ())):
         return True
     return any(rx.fullmatch(rel) for rx in EXCLUDE_GLOB.get(root, ()))

@@ -1,7 +1,7 @@
 // Add spools tab: photos + Label Reader, search/hand entry, draft persistence, preview, and submit.
 import { AI, HISTORY, SEALED, SW, act, answer, api, clear, disabled, failed, h, hubBack, hubGroup, isHubGone, needsHub, openHere, refreshStorage, resultLine, whereAndWhy } from "./app-core.js";
 import { buildAddCard } from "./app-add-card.js";
-import { ADD_DRAFT, ADD_FIND_LIMIT, ADD_LABEL, ADD_MAX_PHOTOS, ADD_NEW, ADD_PAGE, ADD_RATED, addHex, addSummary, ageText, cleanDraft, colourFact, drawFoundSummary, invalid, isObj, missing, openPhotoSheet, shrinkPhoto, wire, wrong } from "./app-add-helpers.js";
+import { ADD_DRAFT, ADD_FIND_LIMIT, ADD_LABEL, ADD_MAX_PHOTOS, ADD_NEW, ADD_PAGE, ADD_RATED, duplicateProduct, intakeDefaults, newIntakeItem, addHex, addSummary, ageText, cleanDraft, colourFact, drawFoundSummary, invalid, isObj, missing, openPhotoSheet, shrinkPhoto, wire, wrong } from "./app-add-helpers.js";
 import { readShare } from "./app-recent-helpers.js";
 
 const draftStore = {
@@ -172,7 +172,9 @@ export function addTab() {
       try { res = await call("read", { form: fd }); } catch (e) { if (e instanceof SW.HubError && e.status === 429) e.message = `${e.text("")} ${SW.t("add_daily_limit")}`; throw e; }
       for (const it of old) dropCard(it);
       items = items.filter((it) => !it._read); tag = res.tag || null; readId = res.read_id || null;
-      const got = res.items.map((raw) => adopt({ price_per_kg: "", ...raw, location: raw.sealed ? SEALED : "" }, true)), eng = res.engine || {};
+      const got = res.items.map((raw) => adopt({ price_per_kg: "", ...raw,
+        ...Object.fromEntries(Object.entries(defaults).filter(([key]) => raw[key] == null || raw[key] === "")),
+        location: (raw.sealed ?? defaults.sealed) ? SEALED : "" }, true)), eng = res.engine || {};
       found = { count: got.length, photos: photos.length, reader: eng.reader || res.reader, model: eng.model || (res.usage && res.usage.model) || "", tier: eng.tier || res.tier || "",
         rated: !!res.confidence_rated, summary: addSummary(got.map((it) => it._levels)), questions: res.questions || [], tag: res.tag || null, scale: res.scale || null,
         usage: res.usage || null, note: res.note || "", filled: got.length === 1 && got[0].gross != null };
@@ -189,14 +191,34 @@ export function addTab() {
   searchField.classList.add("add__search");
   searchField.querySelector(".field__box").append(needsHub(SW.iconBtn("search", SW.t("common_search"), { run: () => find(searchField._control.value.trim()) })));
   const findLine = resultLine(), findBox = h("div", { class: "add__finds" });
+  const defaultsKey = "spoolwarden.intake.defaults";
+  let defaults = {};
+  try { defaults = intakeDefaults(draftStore.get(defaultsKey)); } catch { /* Invalid saved settings do not affect drafts. */ }
+  const defaultsBox = h("details", { class: "add__details" }, h("summary", {}, SW.t("draft_defaults_title")));
+  const defaultFields = {};
+  for (const key of ["material", "count", "net"]) {
+    const field = SW.field({ type: key === "material" ? "text" : "number", label: SW.t(ADD_LABEL[key]),
+      optional: true, value: defaults[key] ?? "", decimal: key === "net" });
+    defaultFields[key] = field._control;
+    defaultsBox.append(field);
+  }
+  const sealedDefault = SW.toggle({ label: SW.t("common_still_sealed"), checked: defaults.sealed ?? true });
+  defaultsBox.append(sealedDefault, SW.btn(SW.t("common_save_changes"), { run: () => {
+    try {
+      const next = intakeDefaults({ ...Object.fromEntries(Object.entries(defaultFields).map(([k, el]) => [k, el.value])),
+        sealed: sealedDefault._control.checked });
+      if (!draftStore.put(JSON.stringify(next), defaultsKey)) throw new Error(SW.t("add_draft_no_storage"));
+      defaults = next; SW.toast(SW.t("common_saved"), "ok");
+    } catch (e) { SW.toast(e.message, "bad"); }
+  } }));
+  const blankItem = product => newIntakeItem(defaults, product, SEALED);
   const newBtn = () => SW.btn(SW.t("add_new_filament"), { icon: "plus", run: () => addItem(blankItem()) });
   handGroup.replaceChildren(h("header", { class: "group__head" }, h("h2", { class: "group__title", textContent: SW.t("add_group_hand") })),
-    h("div", { class: "group__body" }, searchField, findLine, findBox, h("div", {}, newBtn()), vendorList));
+    h("div", { class: "group__body" }, searchField, findLine, findBox, h("div", {}, newBtn()), defaultsBox, vendorList));
   hubGroup(handGroup, () => foundAt);
   api("vendors").then((res) => { vendorTare = new Map(res.vendors.map((v) => [v.name.toLowerCase(), v.tare])); vendorList.replaceChildren(...res.vendors.map((v) => h("option", { value: v.name }))); if ([...cards.values()].map((c) => c.refill()).includes(true)) changed(); }).catch(() => {});
-  const blankItem = () => ({ vendor: "", name: "", material: "", count: 1, net: 1000, tare: null, density: null, color_hex: "", sealed: true, location: SEALED, price_per_kg: "", photos: [], estimates: [], match: "new filament", hand: true });
   function addItem(raw) {
-    const it = adopt(raw, false); it._open = needsLook(it); items.push(it); const c = addCard(it);
+    const it = adopt(raw, false); it._open = !!it.duplicate_product || needsLook(it); items.push(it); const c = addCard(it);
     addedBox.replaceChildren(); drawList(); changed(it); c.el.scrollIntoView({ behavior: "smooth", block: "start" }); c.el.focus({ preventScroll: true });
   }
   async function find(q) {
@@ -215,7 +237,7 @@ export function addTab() {
   function drawRows(focus) {
     if (!rows.length) { findBox.replaceChildren(h("p", { class: "add__none" }, SW.t("add_picker_none") + " ", newBtn())); return; }
     const shownRows = rows.slice((page - 1) * ADD_PAGE, page * ADD_PAGE), kids = [];
-    kids.push(h("ul", { class: "add__rows" }, ...shownRows.map((f) => h("li", {}, h("button", { class: "add__row", type: "button", on: { click: () => addItem({ ...blankItem(), vendor: f.vendor, name: f.name, material: f.material || "", net: f.net ?? 1000, tare: f.tare, density: f.density, color_hex: f.color_hex || "", nozzle: f.nozzle, bed: f.bed, existing_filament_id: f.id, match: "existing filament" }) } },
+    kids.push(h("ul", { class: "add__rows" }, ...shownRows.map((f) => h("li", {}, h("button", { class: "add__row", type: "button", on: { click: () => addItem(blankItem({ vendor: f.vendor, name: f.name, material: f.material, net: f.net, tare: f.tare, density: f.density, color_hex: f.color_hex || "", nozzle: f.nozzle, bed: f.bed, existing_filament_id: f.id, match: "existing filament" })) } },
       SW.swatch(addHex(f.color_hex)), h("span", { class: "add__row-text" }, h("b", { textContent: [f.vendor || SW.t("add_row_no_brand"), f.name].join(" ") }), h("span", { class: "muted", textContent: SW.t("add_row_detail", { material: f.material || "?", net: f.net ?? "?", count: f.spools }) })),
       h("span", { class: "add__row-id mono", textContent: SW.t("common_filament_number", { id: f.id }) }), h("span", { class: "sr", textContent: SW.t("a11y_swatch", { hex: addHex(f.color_hex) || SW.t("common_no_colour") }) }))))));
     if (rows.length > ADD_PAGE) kids.push(SW.pager({ from: (page - 1) * ADD_PAGE + 1, to: Math.min(rows.length, page * ADD_PAGE), total: rows.length, page, pages: Math.ceil(rows.length / ADD_PAGE), go: (p) => { page = p; drawRows(true); } }));
@@ -351,5 +373,10 @@ export function addTab() {
     if (draftStore.put(JSON.stringify(pending))) draftStore.drop(ADD_NEW);
   } else draftStore.drop(ADD_NEW);
   drawDraft(); drawPhotos(); drawList(); paintBar(); setTimeout(paintBadge, 0);
-  return { el, enter: () => { refreshStorage(); if (memo && !ans.line.dataset.state) SW.result(ans.line, memo.kind || "ok", memo.text); } };
+  return { el, duplicate(record) {
+    const product = duplicateProduct(record);
+    if (!product || working) return false;
+    addItem(blankItem(product));
+    return true;
+  }, enter: () => { refreshStorage(); if (memo && !ans.line.dataset.state) SW.result(ans.line, memo.kind || "ok", memo.text); } };
 }

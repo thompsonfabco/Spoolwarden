@@ -162,6 +162,7 @@ export function storageGroup({ st }) {
       const r = rowOf(row._key);
       const top = [...(r.overflow && !r.default_overflow && r.type === "bulk" ? [{ label: SW.t("storage_make_default_overflow"), run: () => mark(r, "default_overflow") }] : []),
         ...(r.type === "bulk" && !r.sealed ? [{ label: SW.t("storage_sealed_here"), run: () => mark(r, "sealed") }] : [])];
+      if (r.id) top.push({ label: SW.t("adv_storage_label"), run: () => window.open("/setup/api/labels?storage=" + encodeURIComponent(r.id), "_blank", "noopener") });
       return [...top, ...(top.length ? [{ separator: true }] : []), { label: SW.t("common_remove"), danger: true, run: () => remove(r, v.more) }];
     }, { get label() { return SW.t("common_actions_for", { name: rowOf(row._key).name }); } });
     v.el = h("div", { class: "coll__item", role: "rowgroup", "data-id": row._key },

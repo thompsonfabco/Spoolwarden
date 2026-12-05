@@ -520,7 +520,37 @@ const busy = () => $('.add__bar-btn').getAttribute('aria-busy') === 'true';
 const reading = async (answer) => { stub('read', answer); await give(2); button('Read labels').click(); };
 """
 
+# Browser actions that bring each named audit scenario into its ready state.
 READY = {
+    "duplicate_with_defaults": r"""
+  await waitPage();
+  const settings = $('.add__group details');
+  settings.open = true;
+  const numbers = $$('input', settings).filter(el => el.type !== 'checkbox');
+  typeIn(numbers[0], 'PETG'); typeIn(numbers[1], '2'); typeIn(numbers[2], '500');
+  button('Save changes', settings).click();
+  let prefs = JSON.parse(localStorage.getItem('spoolwarden.intake.defaults'));
+  need('saved intake defaults', prefs.count === 2 && prefs.net === 500 && prefs.material === 'PETG');
+  typeIn(numbers[1], '-1'); button('Save changes', settings).click();
+  need('invalid default preserves saved values', JSON.parse(localStorage.getItem('spoolwarden.intake.defaults')).count === 2);
+  const source = {inventory_authority:'fixture', spool:{id:1, remaining_weight:150, used_weight:850, first_used:'last year',
+    location:'Printer slot', extra:{nfc_id:'old-tag'}, filament:{id:5, vendor:{name:'Maker'}, name:'Red',
+    material:'PLA', weight:750, spool_weight:140, density:1.24}}};
+  need('draft created', tabs.add.duplicate(source));
+  const first = $('.add__card');
+  const net = field('Net weight', first).querySelector('input');
+  need('product metadata precedes defaults', net.value === '750' && field('Material', first).querySelector('input').value === 'PLA');
+  need('count from defaults', field('Spools', first).querySelector('input').value === '2');
+  typeIn(net, '620'); spyAdd(PREVIEWED); $('.add__bar-btn').click();
+  await until('preview body', () => sent.length);
+  const item = sent[0].items[0];
+  need('explicit value wins and old state omitted', item.net === 620 && item.count === 2 && item.sealed &&
+    !('id' in item || 'tag' in item || 'remaining_weight' in item || 'used_weight' in item || 'first_used' in item) &&
+    item.location !== 'Printer slot' && sent[0].dry_run && sent[0].link_tag === null);
+  button('New filament').click();
+  const next = $$('.add__card').pop();
+  need('defaults apply to new blank draft only', field('Net weight', next).querySelector('input').value === '500' && net.value === '620');
+""",
     "hub_glance": r"""
   await waitPage();
   need('this address has a Hub page link', !!HUB_PAGE);

@@ -66,6 +66,29 @@ class StationIngress:
             raise IngressDenied()
         if not isinstance(device, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", device):
             raise IngressDenied()
+        if isinstance(body, dict) and set(body) == {"environment_contact"}:
+            from .plugins.environment_monitoring import contact
+            from .plugins.environment_monitoring.observations import station_enrollment
+            if station_enrollment(device) is None:
+                raise IngressDenied()
+            with self.lock:
+                self._charge(device)
+                return contact.ingest(device, body["environment_contact"], self.history)
+        if isinstance(body, dict) and set(body) == {"environment_battery"}:
+            from .plugins.environment_monitoring import battery
+            from .plugins.environment_monitoring.observations import station_enrollment
+            if station_enrollment(device) is None:
+                raise IngressDenied()
+            with self.lock:
+                self._charge(device)
+                return battery.ingest(device, body["environment_battery"])
+        if isinstance(body, dict) and set(body) == {"environment_observation"}:
+            from .plugins.environment_monitoring.observations import ingest, station_enrollment
+            if station_enrollment(device) is None:
+                raise IngressDenied()
+            with self.lock:
+                self._charge(device)
+                return ingest(device, body["environment_observation"], self.history)
         if not isinstance(body, dict) or set(body) != {"measurements"}:
             raise ValueError("invalid sample batch")
         rows = body["measurements"]
@@ -84,15 +107,18 @@ class StationIngress:
                 raise IngressDenied()
             samples.append((metric, "station:" + device, value))
         with self.lock:
-            now = self.clock()
-            self.last = {key: when for key, when in self.last.items()
-                         if now - when < PER_DEVICE_SECONDS}
-            if (device in self.last or len(self.last) >= MAX_DEVICES
-                    or (self.global_last is not None and now - self.global_last < GLOBAL_SECONDS)):
-                raise IngressLimited()
-            # Charge before the write so invalid data or storage errors cannot
-            # be used to force repeated expensive state reads.
-            self.last[device] = self.global_last = now
+            self._charge(device)
             if demo.is_on():
                 raise IngressDenied()
             return self.history.record_many(samples, real_only=True)
+
+    def _charge(self, device):
+        now = self.clock()
+        self.last = {key: when for key, when in self.last.items()
+                     if now - when < PER_DEVICE_SECONDS}
+        if (device in self.last or len(self.last) >= MAX_DEVICES
+                or (self.global_last is not None and now - self.global_last < GLOBAL_SECONDS)):
+            raise IngressLimited()
+        # Charge before the write so invalid data or storage errors cannot
+        # be used to force repeated expensive state reads.
+        self.last[device] = self.global_last = now

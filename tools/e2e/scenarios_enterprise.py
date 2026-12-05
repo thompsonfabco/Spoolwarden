@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import secrets
 import subprocess
 import zipfile
 from pathlib import Path
@@ -131,8 +132,15 @@ class EnterpriseScenariosMixin:
         if code != 200 or code2 != 200 or not isinstance(spool, dict):
             raise fx.Fail(f"cannot add a spool on {old}: {code} {code2}")
         # what an owner has built up on the old release: a printer, a General setting, one intake-history record
-        r = fx.kit_python("from filament_kit.bridge import registry\n"
-                          f"registry.add_bambu('{fx.CT_PRINTER_SERIAL}', '{fx.CT_PRINTER_NAME}', 'C11', '{fx.CT_PRINTER_IP}', '12345678')")
+        import fake_printer
+        if self.printer is not None:
+            self.printer.close()
+        access_code = secrets.token_hex(4)
+        self.printer = fake_printer.Broker(fx.CT_PRINTER_SERIAL, access_code, run.work / "cross-tag-printer-certs",
+                                          host=fx.CT_PRINTER_IP)
+        r = fx.kit_python("import os\nfrom filament_kit.bridge import registry\n"
+                          f"registry.add_bambu({fx.CT_PRINTER_SERIAL!r}, {fx.CT_PRINTER_NAME!r}, 'C11', "
+                          f"{fx.CT_PRINTER_IP!r}, os.environ['FK_E2E_CODE'])", env_extra={"FK_E2E_CODE": access_code})
         run.check(sc, f"{old}: a printer is added (example name, {fx.CT_PRINTER_IP})", r.returncode == 0, r.stderr[-400:])
         cfg = fx.read_cfg()
         cfg.setdefault("intake", {})["history_keep"] = fx.CT_HISTORY_KEEP      # the default is 20
@@ -173,6 +181,7 @@ class EnterpriseScenariosMixin:
         run.check(sc, "after the update: the printer, the General setting and the intake-history record are unchanged",
                   owned_after == owned_before, f"before {json.dumps(owned_before)} after {json.dumps(owned_after)}")
         self._console_page(sc)
+        self._retained_backup(sc, "backup-before-cross-tag-rollback")
         r = self._update("--rollback", name="cross-tag-rollback", timeout=3600)
         run.check(sc, f"this checkout's rollback restores {old}", r.returncode == 0 and fx.installed_version() == old,
                   r.stdout[-1500:] + r.stderr[-800:])
@@ -329,6 +338,7 @@ class EnterpriseScenariosMixin:
                   f"{problems} {str(view)[:600]}")
         # rollback: the old release ignores the file; the update after it must not migrate again
         before = f.read_bytes() if f.exists() else b""
+        self._retained_backup(sc, f"backup-before-storage-rollback-{tag}")
         r = self._update("--rollback", name=f"storage-rollback-{tag}", timeout=3600)
         run.check(sc, f"{what}: the rollback restores {tag}'s release",
                   r.returncode == 0 and fx.installed_version() != self.v2, (r.stdout + r.stderr)[-800:])

@@ -108,6 +108,16 @@ def create_app(database: Path, *, moonraker_only=False):
                     raise SpoolmanError("expected one usage measurement", 422)
             raise SpoolmanError("unsupported inventory operation", 405)
 
+    def dispatch_admitted(request, body):
+        if request.method in ("GET", "HEAD"):
+            return dispatch(request, body)
+        from . import work_admission
+        try:
+            with work_admission.lease(work_admission.inventory_lock(database)):
+                return dispatch(request, body)
+        except work_admission.WorkBusy:
+            raise SpoolmanError("Inventory maintenance is in progress", 503) from None
+
     async def endpoint(request):
         try:
             body = {}
@@ -115,7 +125,7 @@ def create_app(database: Path, *, moonraker_only=False):
                 if request.headers.get("origin") or request.headers.get("content-type", "").split(";")[0] != "application/json":
                     return JSONResponse({"message": "expected a local JSON client"}, status_code=415)
                 body = await http_body.read_json_object(request, cap=1 << 20)
-            result = await run_in_threadpool(dispatch, request, body)
+            result = await run_in_threadpool(dispatch_admitted, request, body)
             if moonraker_only:
                 return JSONResponse({"id": result["id"]})
             return result if isinstance(result, Response) else JSONResponse(result)

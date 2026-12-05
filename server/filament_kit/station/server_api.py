@@ -389,6 +389,14 @@ class ServerApi:
                 c.close()
         return 0, {"error": "unreachable", "message": str(last), "display": list(UNREACHABLE)}
 
+    def send_air(self, epoch: str):
+        """Report one existing local panel observation only when explicitly enrolled by the paired Hub."""
+        from .air import observation
+        sample = observation(epoch)
+        if sample is not None:
+            self._call("POST", "/api/station/telemetry",
+                       json.dumps({"environment_observation": sample}, allow_nan=False).encode(), "application/json")
+
     def hello(self, values: dict | None = None) -> tuple[int, dict]:
         """One authenticated call: `station pair` makes it so the token is claimed at once (an unclaimed one lapses 10
         minutes after `pair --station`). `values`: what the station tells the Hub about itself (`fp`, `port`,
@@ -487,6 +495,12 @@ def checkin(api_of, fp: str | None, port: int, every: float = CHECKIN_SECONDS, s
             continue
         if status == 200:
             take_voice(body)
+            enrollment = body.get("environment")
+            if isinstance(enrollment, dict) and isinstance(enrollment.get("epoch"), str):
+                try:
+                    api.send_air(enrollment["epoch"])
+                except (OSError, ValueError):
+                    log.warning("environmental observation unavailable")
             taken += 1
         else:
             log.info("check-in with the Hub: %s %s", status, body.get("error") or "")

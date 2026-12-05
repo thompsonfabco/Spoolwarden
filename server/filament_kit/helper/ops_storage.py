@@ -6,6 +6,7 @@ import ipaddress
 import re
 
 from filament_kit import config, lan, logging_cfg, modules
+from filament_kit.setting_changes import setting_changes
 from filament_kit.core.plugins import AccessRule, OpSpec
 
 from . import _jobs
@@ -234,7 +235,7 @@ def _general(req: dict) -> dict:
     if req.get("dry_run") is True:
         return {"key": key, "dry_run": True}
     config.save(cfg)
-    _emit_settings_changed(group="general", names=key)
+    _emit_settings_changed(group="general", names=key, **setting_changes({key: before}, {key: value}))
     if then == "apply":
         _jobs._start_apply(checked=True)
     elif then == "restart":
@@ -270,6 +271,7 @@ def _general_group(req: dict) -> dict:
     if "web.lan" in checked and (why := _lan_lockout_refusal(req, checked["web.lan"])):
         errors = {"web.lan": f"web.lan {why}"}
         raise Refused(400, f"nothing was changed: {errors['web.lan']}", errors=errors)
+    before = {key: general_value(cfg, key) for key in checked}
     for key, value in checked.items():
         _set_nested(cfg, key, value)
     applies = any(GENERAL[k][1] == "apply" for k in checked)
@@ -279,7 +281,7 @@ def _general_group(req: dict) -> dict:
     if req.get("dry_run") is True:
         return {"keys": list(checked), "dry_run": True}
     config.save(cfg)
-    _emit_settings_changed(group="general", names=",".join(sorted(checked)))
+    _emit_settings_changed(group="general", names=",".join(sorted(checked)), **setting_changes(before, checked))
     if applies:
         _jobs._start_apply(checked=True)
     if restarts:

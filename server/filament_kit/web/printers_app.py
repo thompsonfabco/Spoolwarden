@@ -171,6 +171,7 @@ class PrintersApp:
         if self.push_on:
             table += [("/push/key", g(self.push_key), ["GET"]), ("/push/subscribe", g(self.push_subscribe), ["POST"]),
                       ("/push/unsubscribe", g(self.push_unsubscribe), ["POST"]),
+                      ("/push/preferences", g(self.push_preferences), ["POST"]),
                       ("/push/test", g(self.push_test), ["POST"])]
         routes = [Route("/intake/api/printers" + p, fn, methods=m) for p, fn, m in table]
         if self.push_on:   # the twin of POST api/alerts/test: a test notification to the phones of this web app only
@@ -554,6 +555,17 @@ class PrintersApp:
         info["lang"] = b.get("lang")             # the phone's language, for the words of its alerts
         await anyio.to_thread.run_sync(self.push_store.add, info)
         return {"ok": True}
+
+    async def push_preferences(self, request: Request):
+        if (stop := self._in_demo()) is not None:
+            return stop
+        body = await self._body(request)
+        try:
+            info = self.push.check_subscription(body.get("subscription"))
+            updates = {k: body[k] for k in ("schedule", "action", "fingerprint") if k in body}
+            return await anyio.to_thread.run_sync(self.push_store.preferences, info, updates)
+        except ValueError as e:
+            raise Problem(str(e)) from None
 
     async def push_unsubscribe(self, request: Request):
         if (stop := self._in_demo()) is not None:

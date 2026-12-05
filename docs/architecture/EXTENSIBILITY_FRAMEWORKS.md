@@ -187,7 +187,11 @@ Native installation and offline recovery resolve the target through the local PC
 
 ### SuperSlicer
 
-Set the local PC Sync environment variable `SPOOLWARDEN_SUPERSLICER_DATADIR` to the absolute configuration directory shown by SuperSlicer. Its `filament` folder must already exist. Run `exports --target superslicer --plan`, close the slicer, then run `exports --target superslicer --install`. Use `recover --target superslicer` with the same data directory for offline recovery. The export includes filament type, colour, diameter, density, nozzle temperature and bed temperature when available. All six fields were checked with a native load/save round trip in the [SuperSlicer 2.5.59.13 Windows release](https://github.com/supermerill/SuperSlicer/releases/tag/2.5.59.13).
+Set the local PC Sync environment variable `SPOOLWARDEN_SUPERSLICER_DATADIR` to the absolute configuration directory shown by SuperSlicer. Its `filament` folder must already exist. Run `exports --target superslicer --plan`, close the slicer, then run `exports --target superslicer --install`. Use `recover --target superslicer` with the same data directory for offline recovery. The export includes filament type, colour, diameter, density, nozzle temperature and bed temperature when available.
+
+### Native filament export qualification
+
+On Windows, the released PrusaSlicer 2.9.7 and SuperSlicer 2.5.59.13 executables each loaded the INI from the corresponding Hub export archive into a fresh profile and saved it again. The corresponding Linux checks used SuperSlicer 2.5.59.13 and the official PrusaSlicer 2.8.1 AppImage executable with its required runtime libraries supplied in an isolated directory. All four combinations preserved the six exported settings. The opt-in regression in `server/tests/test_native_slicer_roundtrip.py` can repeat the check with an absolute executable path in `FK_TEST_PRUSASLICER` or `FK_TEST_SUPERSLICER`. [PrusaSlicer 2.9.7](https://github.com/prusa3d/PrusaSlicer/releases/tag/version_2.9.7) and [SuperSlicer 2.5.59.13](https://github.com/supermerill/SuperSlicer/releases/tag/2.5.59.13).
 
 ## Offline inventory migration
 

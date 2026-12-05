@@ -393,20 +393,31 @@ class _ProcessLock:
     """The per-printer lock file: LOCK_EX for a mapping job (whole job), LOCK_SH for a load's write phase."""
 
     def __init__(self, serial: str, shared: bool = False):
+        from .. import work_admission
+        try:
+            self.admission = work_admission.acquire(work_admission.printer_lock(), False)
+        except work_admission.WorkBusy:
+            raise AlreadyRunning(serial) from None
         self.fh = None
         if fcntl is None:
             return
-        d = _dir(serial)
-        make_state_dir(d)
-        fh = open_lock(d / LOCK_FILE)
+        try:
+            d = _dir(serial)
+            make_state_dir(d)
+            fh = open_lock(d / LOCK_FILE)
+        except BaseException:
+            self.admission.close()
+            raise
         try:
             fcntl.flock(fh.fileno(), (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | fcntl.LOCK_NB)
         except OSError:
             fh.close()
+            self.admission.close()
             raise AlreadyRunning(serial) from None
         self.fh = fh
 
     def release(self) -> None:
+        self.admission.close()
         if self.fh is not None:
             try:
                 fcntl.flock(self.fh.fileno(), fcntl.LOCK_UN)

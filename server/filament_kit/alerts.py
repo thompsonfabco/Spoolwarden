@@ -345,7 +345,11 @@ def is_alert(event: dict, settings: dict | None = None, *, hub=False,
     with direction `down` (the disk fell from bad to warn) is never an alert; `spool.low` is an alert only
     for the last spool of its filament when "only when last spool" is on."""
     s = settings or load()
-    key = type_of(event.get("kind", ""), hub=hub)
+    condition = event.get("condition") or {}
+    growth = (event.get("kind") == "check.failed" and isinstance(condition, dict) and condition.get("key") in
+              ("check:extension.server.inventory-growth", "check:extension.server.telemetry-growth",
+               "check:extension.server.postgres-growth"))
+    key = "storage" if growth else type_of(event.get("kind", ""), hub=hub)
     if key is None or not s["types"].get(key):
         return False
     kind = event["kind"]

@@ -61,6 +61,13 @@ def routes(page) -> list[tuple]:
                 fh.close()
         return StreamingResponse(chunks(), media_type="application/zip", headers=headers)
 
+    async def assurance(request, body):
+        not_in_demo()
+        result = await page._helper({"op": "backup_assurance", "name": body.get("name"), "mode": body.get("mode"),
+                                     "code": body.get("code", "")})
+        page.audit(request, "backup assurance " + result["integrity"])
+        return result
+
     async def keep(request, body):
         r = await page._helper({"op": "backup_keep", "code": body.get("code", ""), "days": body.get("days")})
         page.audit(request, f"backups kept for {r['days']} days")
@@ -154,7 +161,8 @@ def routes(page) -> list[tuple]:
         await page._helper({"op": "restore_forget", "code": body.get("code", "")})
         return {"ok": True}
 
-    return [("/backups/list", page.guard(listing, write="helper"), "POST"),
+    return [("/backups/assurance", page.guard(assurance, write="helper"), "POST"),
+            ("/backups/list", page.guard(listing, write="helper"), "POST"),
             ("/backups/download", page.guard(download, write="helper"), "POST"),
             ("/backups/keep", page.guard(keep, write="helper"), "POST"),
             ("/backups/password", page.guard(password_set, write="helper"), "POST"),

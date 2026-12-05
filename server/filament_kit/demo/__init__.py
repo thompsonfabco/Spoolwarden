@@ -281,7 +281,7 @@ def start(now: datetime | None = None, *, spoolman=None, registry_load=None) -> 
         from . import printers
         printers.seed_usage(now)
         printers.rearm_all()
-        root = ET.Element("demo", version=VERSION, started=_now(now))
+        root = ET.Element("demo", version=VERSION, started=_now(now), inventory_generation=secrets.token_hex(32))
         tmp = d / f"{MARKER}.{secrets.token_hex(6)}.tmp"
         fd = safe_fs.open_path(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
         try:
@@ -318,6 +318,16 @@ def leave() -> dict:
         from . import printers
         printers.switched()                          # and opens them again for the real registry
         return {"demo": False}
+
+
+def inventory_generation():
+    """A read-only seed for this demo instance; older markers carry its original start timestamp."""
+    from ..bridge import xmlfile
+    root = xmlfile.fromstring(safe_fs.read_bytes(folder() / MARKER))
+    generation = root.get("inventory_generation") or root.get("started")
+    if not generation:
+        raise ValueError("Demo generation unavailable")
+    return generation
 
 
 def started() -> str | None:

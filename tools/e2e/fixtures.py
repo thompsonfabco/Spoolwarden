@@ -53,7 +53,7 @@ TREE_PARTS = (
 IGNORE = shutil.ignore_patterns(".venv", "__pycache__", "*.egg-info", "build", "dist", ".pytest_cache", "*.pyc")
 CAP_NET_BIND_SERVICE_BIT = 1 << 10
 
-CT_PRINTER_SERIAL, CT_PRINTER_NAME, CT_PRINTER_IP = "E2E00000000099", "E2E Example Printer", "192.0.2.77"
+CT_PRINTER_SERIAL, CT_PRINTER_NAME, CT_PRINTER_IP = "E2E00000000099", "E2E Example Printer", "127.0.0.1"  # Cross-tag simulator identity and address.
 CT_HISTORY_KEEP = 7                       # a non-default General setting (the default is 20)
 
 SEED_ITEM = {

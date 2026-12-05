@@ -15,7 +15,7 @@ from typing import Any, Callable
 
 from .core.registry import ContributionRegistry
 
-from . import config, events
+from . import config, demo, events, usage_cost
 from .alerts_api import say
 from .bridge import registry, usage as busage
 from .bridge.klipper import usage as kusage
@@ -72,6 +72,14 @@ def _default_spoolman() -> Spoolman | None:
         return None
 
 
+def _money_view(groups):
+    parts = {code: {k: round(amount, 2) for k, amount in values.items()} for code, values in sorted(groups.items())}
+    single = next(iter(parts.values())) if len(parts) == 1 else {}
+    return {"by_currency": parts, "currency": next(iter(parts)) if len(parts) == 1 else None,
+            "cost": single.get("cost", None if parts else 0.0),
+            "unfinished_cost": single.get("unfinished_cost", None if parts else 0.0)}
+
+
 def _spool_info(spool_id: Any, sm: Spoolman | None, cache: dict[int, dict[str, Any]],
                 state: dict) -> dict[str, Any] | None:
     if not isinstance(spool_id, int) or isinstance(spool_id, bool):
@@ -93,7 +101,8 @@ def _spool_info(spool_id: Any, sm: Spoolman | None, cache: dict[int, dict[str, A
         if (isinstance(raw_price, (int, float)) and not isinstance(raw_price, bool) and raw_price > 0
                 and isinstance(raw_weight, (int, float)) and not isinstance(raw_weight, bool) and raw_weight > 0):
             ppg = float(raw_price) / float(raw_weight)
-        info = {"material": mat, "price_per_g": ppg}
+        info = {"material": mat, "price_per_g": ppg, "currency": usage_cost.snapshot(spool).get("price_currency"),
+                "authority": getattr(spool, "authority", None), "registered": spool.get("registered")}
     except SpoolmanError as e:
         if e.status != 404:
             state["down"] = True
@@ -116,7 +125,8 @@ UsageReader = Callable[[str, float], list[dict]]
 def build_usage_registry(extra: tuple[tuple[str, UsageReader], ...] = ()) -> ContributionRegistry[UsageReader]:
     """Assemble usage readers for known printer families."""
     readers: ContributionRegistry[UsageReader] = ContributionRegistry()
-    for name, reader in (("bambu", busage.entries), ("klipper", kusage.entries), *extra):
+    from functools import partial
+    for name, reader in (("bambu", partial(busage.entries, evidence=True)), ("klipper", partial(kusage.entries, evidence=True)), *extra):
         if not callable(reader):
             raise TypeError("expected a usage reader")
         readers.register(name, reader)
@@ -132,12 +142,13 @@ def configured_usage_registry() -> ContributionRegistry[UsageReader]:
 
 
 def _collect_entries(days: float, printer_filter: str | None, *,
-                     readers: ContributionRegistry[UsageReader] | None = None) -> list[tuple[str, str, dict]]:
+                     readers: ContributionRegistry[UsageReader] | None = None,
+                     source_ids: bool = False) -> list[tuple[str, str, dict]]:
     """Return `[(group_id, display_name, entry), ...]` across all active and removed printers."""
     if readers is None:
         readers = configured_usage_registry()
     known = registry.load()
-    printers_dir = config.paths().state / "printers"
+    printers_dir = demo.where(config.paths().state / "printers", "printers")
     seen: set[str] = set()
     sources: list[tuple[str, str, str, str]] = []
 
@@ -153,7 +164,10 @@ def _collect_entries(days: float, printer_filter: str | None, *,
             has_xml = (d / kusage.FILE).is_file()
             if not (has_jsonl or has_xml):
                 continue
-            sources.append((d.name, REMOVED_PRINTER_ID, REMOVED_PRINTER_NAME, "klipper" if has_xml and not has_jsonl else "bambu"))
+            if has_jsonl:
+                sources.append((d.name, REMOVED_PRINTER_ID, REMOVED_PRINTER_NAME, "bambu"))
+            if has_xml:
+                sources.append((d.name, REMOVED_PRINTER_ID, REMOVED_PRINTER_NAME, "klipper"))
 
     out: list[tuple[str, str, dict]] = []
     for serial, gid, gname, family in sources:
@@ -167,7 +181,7 @@ def _collect_entries(days: float, printer_filter: str | None, *,
             continue
         if isinstance(items, list):
             for e in items:
-                out.append((gid, gname, e))
+                out.append((serial if source_ids else gid, gname, e))
     return out
 
 
@@ -213,8 +227,7 @@ def view(months: int = 12, printer: str | None = None, *, sm: Spoolman | None = 
             "prints": 0,
             "unfinished_prints": 0,
             "unfinished_grams": 0.0,
-            "cost": 0.0,
-            "unfinished_cost": 0.0,
+            "_money": {},
             "logged_only_grams": 0.0,
             "no_weight_prints": 0,
             "_printers": {},
@@ -256,12 +269,17 @@ def view(months: int = 12, printer: str | None = None, *, sm: Spoolman | None = 
 
         if g > 0:
             info = _spool_info(e.get("spool_id"), spool_client, spool_cache, sm_state)
-            ppg = info["price_per_g"] if info else None
-            if ppg is not None:
-                entry_cost = g * ppg
-                b["cost"] += entry_cost
+            original = usage_cost.material_cost(e)
+            if (original is None and "price_amount" not in e and info and info.get("price_per_g") is not None
+                    and (not e.get("inventory_authority") or e["inventory_authority"] == info.get("authority"))
+                    and (not e.get("spool_registered") or e["spool_registered"] == info.get("registered"))):
+                original = (info.get("currency") or "", g * info["price_per_g"])
+            if original:
+                currency, amount = original
+                grouped = b["_money"].setdefault(currency, {"cost": 0.0, "unfinished_cost": 0.0})
+                grouped["cost"] += float(amount)
                 if is_unfinished:
-                    b["unfinished_cost"] += entry_cost
+                    grouped["unfinished_cost"] += float(amount)
             mat = (e.get("material") or "").strip() if isinstance(e.get("material"), str) else ""
             if not mat:
                 mat = (info["material"] if info else None) or UNKNOWN_MATERIAL
@@ -286,8 +304,7 @@ def view(months: int = 12, printer: str | None = None, *, sm: Spoolman | None = 
             "prints": b["prints"],
             "unfinished_prints": b["unfinished_prints"],
             "unfinished_grams": round(b["unfinished_grams"], 2),
-            "cost": round(b["cost"], 2),
-            "unfinished_cost": round(b["unfinished_cost"], 2),
+            **_money_view(b["_money"]),
             "logged_only_grams": round(b["logged_only_grams"], 2),
             "no_weight_prints": b["no_weight_prints"],
             "by_printer": by_printer,
@@ -344,13 +361,19 @@ def view(months: int = 12, printer: str | None = None, *, sm: Spoolman | None = 
     if no_weight_total > 0:
         notes.append(say("analytics_note_no_weight", count=no_weight_total))
 
+    money = {}
+    for bucket in buckets.values():
+        for code, amounts in bucket["_money"].items():
+            group = money.setdefault(code, {"cost": 0.0, "unfinished_cost": 0.0})
+            for k, amount in amounts.items():
+                group[k] += amount
+
     totals = {
         "grams": round(sum(m["grams"] for m in months_out), 2),
         "prints": sum(m["prints"] for m in months_out),
         "unfinished_prints": sum(m["unfinished_prints"] for m in months_out),
         "unfinished_grams": round(sum(m["unfinished_grams"] for m in months_out), 2),
-        "cost": round(sum(m["cost"] for m in months_out), 2),
-        "unfinished_cost": round(sum(m["unfinished_cost"] for m in months_out), 2),
+        **_money_view(money),
     }
 
     result = {"months": months_out, "totals": totals, "insights": insights, "notes": notes}

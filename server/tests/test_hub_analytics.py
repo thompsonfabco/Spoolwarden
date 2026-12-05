@@ -159,6 +159,7 @@ out.bars = bars();
 out.label = $(".an-chart").getAttribute("aria-label");
 out.notes = $$(".an__notes li").map(text);
 out.titles = $$(".an__main h2").map(text);
+out.reportLinks = $$(".an__report .actions a").map(el => new URL(el.href).searchParams.get("format") || "html");
 out.printers = $$("select[name=printer] option").map((o) => [o.value, text(o)]);
 const f = fields();
 out.monthOptions = $$("option", f.month).length;
@@ -185,7 +186,8 @@ return out;
     assert page["label"] == "Filament used per month in the last 12 months"
     # the Hub's two honest notes
     assert page["notes"] == ALL["notes"]
-    assert page["titles"] == ["Highlights", "Filament used per month", "Filament used by material"]
+    assert page["titles"] == ["Highlights", "Filament used per month", "Filament used by material", "Monthly operating report"]
+    assert page["reportLinks"] == ["html", "csv"]
     assert page["printers"] == [["", "All printers"], ["p1", "Workshop X1"], ["p2", "Garage Voron"]]
     # the material table is for the newest month with filament in it, the larger material first, with its share
     assert page["monthOptions"] == 12 and page["month"] == month(0)
@@ -278,7 +280,7 @@ def test_without_insights_the_highlights_are_not_shown(url, stub, tmp_path):
     assert page["items"] == [["total", "Filament used this month: 1.84 kg (last month 1.52 kg)."]]
     stub["answers"][None] = {**ALL, "insights": []}
     page = _drive(url, tmp_path, "await settled(); return { shown: shown($('.an__insights')), title: $$('.an__main h2').filter(shown).map(text) };")
-    assert page["shown"] is False and page["title"] == ["Filament used per month", "Filament used by material"]
+    assert page["shown"] is False and page["title"] == ["Filament used per month", "Filament used by material", "Monthly operating report"]
 
 
 def test_notes_are_drawn_from_the_months_when_the_hub_sends_none(url, stub, tmp_path):

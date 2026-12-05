@@ -5,6 +5,8 @@ this tree); the page is the real Hub page with the new modules loaded. The same 
 a skip (a failure with AUT5_REQUIRED=1)."""
 from __future__ import annotations
 
+from urllib.parse import parse_qs
+
 import pytest
 
 from hub_alerts_stub import drive, hub_app, hub_stub  # noqa: F401
@@ -75,11 +77,14 @@ out.queries = all.map((c) => c.query);
 out.client = localStorage.getItem("spoolwarden.browser");
 out.gap = all.length > 1 ? (all[all.length - 1].at - all[all.length - 2].at) : null;
 """)
-    first, later = page["queries"][0], page["queries"][1:]
+    queries = [parse_qs(q) for q in page["queries"]]
+    first, later = queries[0], queries[1:]
     assert page["client"] and len(page["client"]) >= 8
-    assert "since_at=" in first and "since=" not in first.replace("since_at=", "")
-    assert all(f"alert=1&wait=0&client={page['client']}" in q for q in page["queries"])
-    assert later and all(q.startswith("since=") for q in later), page["queries"]
+    assert "since_at" in first and "since" not in first
+    for query in queries:
+        assert query["alert"] == ["1"] and query["delivery"] == ["1"]
+        assert query["wait"] == ["0"] and query["client"] == [page["client"]]
+    assert later and all(q.get("since") == ["0"] and "since_at" not in q for q in later), queries
     assert len(page["queries"]) >= 2 and 9 <= page["gap"] <= 12, page
 
 

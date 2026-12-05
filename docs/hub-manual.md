@@ -16,6 +16,8 @@ New installations use HTTPS port 443 when available. Existing installations reta
 
 ---
 
+For step-by-step stock planning, reporting, alert delivery and recovery workflows, see the [workshop operations guide](workshop-operations.md).
+
 ## Table of Contents
 
 - [Part I — Everyday Operations](#part-i--everyday-operations)

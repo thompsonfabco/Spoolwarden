@@ -141,6 +141,14 @@ class Printers:
         return commands(self._extension_read(fam, provider, pid, "controls"))
 
     def command(self, pid: str, action: str) -> dict:
+        from .. import work_admission
+        try:
+            with work_admission.command(pid):
+                return self._dispatch_command(pid, action)
+        except work_admission.WorkBusy:
+            raise NotSupported("Printer maintenance is in progress") from None
+
+    def _dispatch_command(self, pid: str, action: str) -> dict:
         fam, f = self._of(pid)
         if f is None:
             raise ModuleOff(fam)

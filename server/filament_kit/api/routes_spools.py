@@ -131,8 +131,17 @@ async def spool_return(request: Request):
 
 async def spool_get(request: Request):
     ctx = get_ctx(request)
-    spool = await run_in_threadpool(ctx.sm.get, f"spool/{request.path_params['id']}")
-    return JSONResponse({"spool": spool, "view": inventory.spool_view(spool)})
+    from .. import labels
+    from ..inventory_port import inventory_provider
+    def read():
+        cfg = config.load()
+        authority = labels._generation(cfg)
+        spool = inventory_provider(ctx.sm).get_spool(request.path_params["id"])
+        if labels._generation(cfg) != authority or getattr(spool, "authority", authority) != authority:
+            return _err(409, "changed_since", "Inventory generation changed.")
+        return JSONResponse({"spool": spool, "view": inventory.spool_view(spool),
+                             "label_ref": labels.reference(authority, "s", spool["id"], spool.get("registered"))})
+    return await run_in_threadpool(read)
 
 
 async def spool_search(request: Request):

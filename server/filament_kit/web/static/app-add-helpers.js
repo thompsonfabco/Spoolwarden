@@ -21,6 +21,45 @@ export const ADD_GRAMS = new Set(["net", "tare", "gross"]), ADD_WHOLE = new Set(
 export const isObj = (v) => !!v && typeof v === "object" && !Array.isArray(v);
 export const textOf = (it, k) => String(k in it._text ? it._text[k] : it[k] ?? "").trim();
 
+// Reusable local defaults for future intake drafts; product fields take precedence.
+export function intakeDefaults(raw) {
+  const defaults = {};
+  if (!isObj(raw)) return defaults;
+  if (raw.material != null) {
+    if (typeof raw.material !== "string" || raw.material.length > 100) throw new Error(SW.t("draft_defaults_invalid"));
+    if (raw.material.trim()) defaults.material = raw.material.trim();
+  }
+  for (const key of ["net", "count"]) {
+    if (raw[key] == null || raw[key] === "") continue;
+    const value = Number(raw[key]);
+    if (!(Number.isFinite(value) && value > 0) || (key === "count" && !Number.isSafeInteger(value)))
+      throw new Error(SW.t("draft_defaults_invalid"));
+    defaults[key] = value;
+  }
+  if (typeof raw.sealed === "boolean") defaults.sealed = raw.sealed;
+  return defaults;
+}
+
+export function newIntakeItem(defaults, product = {}, sealedLocation = "") {
+  const item = { vendor: "", name: "", material: "", count: 1, net: 1000, tare: null, density: null,
+    color_hex: "", sealed: true, price_per_kg: "", photos: [], estimates: [], match: "new filament", hand: true,
+    ...defaults };
+  for (const [key, value] of Object.entries(product)) {
+    if (value !== null && value !== undefined && value !== "") item[key] = value;
+  }
+  item.location = item.sealed ? sealedLocation : "";
+  return item;
+}
+
+export function duplicateProduct(record) {
+  const f = record.spool?.filament;
+  if (!f || !Number.isInteger(f.id) || !record.inventory_authority) return null;
+  return { vendor: f.vendor?.name, name: f.name, material: f.material, net: f.weight,
+    tare: f.spool_weight ?? f.vendor?.empty_spool_weight, density: f.density, color_hex: f.color_hex,
+    nozzle: f.settings_extruder_temp, bed: f.settings_bed_temp, existing_filament_id: f.id, match: "existing filament",
+    duplicate_product: { id: f.id, authority: record.inventory_authority } };
+}
+
 export function addParse(text, key) {
   let t = String(text).trim();
   if (ADD_WHOLE.has(key) && t.includes(",")) return NaN;

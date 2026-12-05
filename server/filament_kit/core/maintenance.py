@@ -59,6 +59,16 @@ def configured_tasks(cfg):
                     or not callable(spec.run)):
                 raise ValueError("invalid module maintenance task")
             registry.register(spec.key, spec)
+    # Core-owned summaries have no plugin descriptor. A saved opt-in activates their bounded due check.
+    from .. import modules, operations_assurance, workshop_digest
+    if "server" in modules.enabled(cfg) and operations_assurance.path().exists() and operations_assurance.enabled():
+        registry.register("server.operations-history", MaintenanceTask("server.operations-history",
+                          operations_assurance.INTERVAL, operations_assurance.sample))
+    if "server" in modules.enabled(cfg) and workshop_digest.path().exists():
+        registry.register("server.workshop-digest", MaintenanceTask("server.workshop-digest", 300, workshop_digest.tick))
+    if "printers" in modules.enabled(cfg) and (config.paths().state / "printer-care").is_dir():
+        from .. import printer_care
+        registry.register("printers.service-due", MaintenanceTask("printers.service-due", 3600, printer_care.due_check))
     if len(registry.keys()) > _MAX_CONTRIBUTIONS:
         raise ValueError("too many module maintenance tasks")
     registry.seal()
@@ -78,6 +88,17 @@ def configured_checks(cfg):
                     or spec.group not in GROUPS or not callable(spec.check)):
                 raise ValueError("invalid module health check")
             registry.register(spec.key, spec)
+    from .. import modules, operations_assurance
+    if operations_assurance.path().exists() and operations_assurance.enabled():
+        forecast = operations_assurance.report()
+        if "enterprise" in modules.enabled(cfg):
+            forecast["postgres_forecast"] = operations_assurance.enterprise_capacity().get("forecast")
+        for kind in ("inventory", "telemetry", "postgres"):
+            bounds = forecast.get(kind + "_forecast")
+            if bounds:
+                key = "server." + kind + "-growth"
+                registry.register(key, HealthCheck(key, kind.title() + " storage growth forecast (seven-day horizon)",
+                                                  "Hub", lambda b=bounds: b["earliest_days"] > 7))
     if len(registry.keys()) > _MAX_CONTRIBUTIONS:
         raise ValueError("too many module health checks")
     registry.seal()

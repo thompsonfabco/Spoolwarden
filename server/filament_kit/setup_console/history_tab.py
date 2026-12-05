@@ -387,7 +387,11 @@ def routes(page) -> list[tuple]:
     async def report_download_post(request, body):
         return await _serve_report(request, body.get("code", ""))
 
+    from . import assurance_tab, overview_layout
+
     return [
+        *overview_layout.routes(page),
+        *assurance_tab.routes(page),
         ("/activity", g(activity), "GET"),
         ("/events/{id}/undo", w(undo_route), "POST"),
         ("/health", g(health_route), "GET"),

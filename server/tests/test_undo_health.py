@@ -329,3 +329,18 @@ def test_undo_of_a_load_from_no_place_clears_the_mark(store):
                      {"spool": "1", "before_location": "", "after_location": "X1 \u00b7 A1", "after_slot": "A1"}, now=now)
     assert undo.undo_event(ev["id"], sm, store=store, now=now + timedelta(hours=1))["undone"] is True
     assert inventory.spool_view(sm.spools[1])["checked_out"] is False
+
+@pytest.mark.parametrize("current", [None, "invalid", True, float("inf"), float("nan"), -1])
+def test_undo_refuses_uncertain_current_mass_without_any_write(store, current):
+    now = datetime(2026, 11, 20, tzinfo=timezone.utc)
+    event = store.write("spool.weighed", {"type": "spool", "id": "1"}, "page",
+                        {"before_grams": "700", "after_grams": "0"}, now=now)
+    sm = _StubSM([_spool(1, weight=current)])
+    if current is None:
+        del sm.spools[1]["remaining_weight"]
+    before = dict(sm.spools[1])
+    with pytest.raises(undo.UndoError) as refusal:
+        undo.undo_event(event["id"], sm, store=store, now=now)
+    assert refusal.value.code == "changed_since"
+    assert sm.spools[1] == before
+    assert [row["id"] for row in store.all_events()] == [event["id"]]

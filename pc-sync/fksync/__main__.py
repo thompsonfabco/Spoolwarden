@@ -789,18 +789,25 @@ def cmd_login(dirs: store.AppDirs, username: str | None = None, sso: bool = Fals
     return 0
 
 
-def cmd_exports(dirs: store.AppDirs, target: str | None, *, native=False, apply=False) -> int:
+def cmd_exports(dirs: store.AppDirs, target: str | None, *, native=False, apply=False, status=False) -> int:
     """List negotiated export targets, or stage one for explicit native import."""
-    from fksync.export_install import install, negotiate, stage
+    from fksync.export_install import install, local_status, negotiate, stage
     from fksync.sync_slicers import native_adapters
 
     dirs.ensure()
     adapter = native_adapters().get(target)
-    if native and adapter is None:
+    if (native or status) and adapter is None:
         _out("Choose a locally supported target for native installation.")
         return 1
     try:
         with store.single_instance(dirs):
+            if status:
+                rows = local_status(adapter, dirs)
+                for name, state, build in rows:
+                    _out(f"{state}: {name} (build {build or 'unknown'})")
+                if not rows:
+                    _out("No local receipts for this target.")
+                return 0
             cfg, token = store.load_config(dirs), store.active_token(dirs)
             if not cfg.get("host") or not cfg.get("fp") or not token:
                 _out("This PC is not paired.")
@@ -904,6 +911,7 @@ def _parser() -> argparse.ArgumentParser:
     ex = sub.add_parser("exports", help="list additional slicer exports or stage a validated download")
     ex.add_argument("--target", help="download the named export without installing it")
     native = ex.add_mutually_exclusive_group()
+    native.add_argument("--status", action="store_true", help="inspect this PC's staged and native install receipts offline")
     native.add_argument("--plan", action="store_true", help="preview installation into the local slicer")
     native.add_argument("--install", action="store_true", help="install managed presets into the local slicer")
     if _linux():
@@ -942,7 +950,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "recover":
         return cmd_recover(dirs, args.target, args.restore, apply=args.apply)
     if args.cmd == "exports":
-        return cmd_exports(dirs, args.target, native=args.plan or args.install, apply=args.install)
+        return cmd_exports(dirs, args.target, native=args.plan or args.install, apply=args.install, status=args.status)
     if args.cmd == "apply-updates":
         return cmd_apply_updates(dirs, args.folder, None if args.all else args.name, args.dry_run)
     if args.cmd == "config":

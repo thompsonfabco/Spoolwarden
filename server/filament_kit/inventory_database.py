@@ -209,7 +209,11 @@ class NativeInventory:
             related = body.get(parent + "_id", previous["id"] if previous else None)
             if related is not None or kind == "spool":
                 self._get(parent, related)
+        if kind == "spool" and "registered" in body:
+            raise SpoolmanError("spool registration is assigned at creation", status=422)
         data.update(body)
+        if kind == "spool" and key is None:
+            data["registered"] = datetime.now(timezone.utc).isoformat(timespec="microseconds")
         columns, values = [], []
         if parent:
             data.pop(parent + "_id", None)

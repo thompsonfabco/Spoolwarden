@@ -508,7 +508,7 @@ def _make_self_check_conn(
     owns_objects: bool = False,
     member_of: str | None = None,
     process_role: str | None = "sw_service_r",
-    schema_state: tuple[int, int] | None = (6, 4),
+    schema_state: tuple[int, int] | None = (9, 4),
 ) -> _FakeConn:
     def handler(sql_text: str, params: Any):
         if "restore_state.restore_pending" in sql_text:
@@ -537,7 +537,7 @@ def test_self_check_passes_and_enforces_every_refusal(tmp_path: Path) -> None:
     info = pool.run_self_check(conn, cfg, "service_r", restore_pending_file=marker)
     assert info.role_name == "sw_service_r"
     assert info.server_version_num == 160004
-    assert info.schema_version == 6
+    assert info.schema_version == 9
     assert conn.rolled_back == 1
 
     # Host restore-pending.xml file present -> RestorePendingError before touching DB
@@ -647,14 +647,15 @@ def test_self_check_passes_and_enforces_every_refusal(tmp_path: Path) -> None:
         )
     assert exc_old.value.actual == 3
 
+    future_version = info.schema_version + 1
     with pytest.raises(SchemaIncompatibleError) as exc_new:
         pool.run_self_check(
-            _make_self_check_conn(schema_state=(7, 7)),
+            _make_self_check_conn(schema_state=(future_version, future_version)),
             cfg,
             "service_r",
             restore_pending_file=marker,
         )
-    assert exc_new.value.compatible_from == 7
+    assert exc_new.value.compatible_from == future_version
 
 
 # ---------------------------------------------------------------------------

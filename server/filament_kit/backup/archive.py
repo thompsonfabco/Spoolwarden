@@ -14,6 +14,7 @@ from .. import API_VERSION, __version__, backup_crypt, backup_io as bio, config,
 from ..inventory_database import verify_snapshot
 from .policy import (
     DAILY,
+    WEBHOOK_DB,
     FORMAT,
     MAX_MANIFEST,
     MAX_REL,
@@ -73,7 +74,7 @@ class _Writer:
             n = bio.copy_stream(src, out, hasher=h)
         return h.hexdigest(), n
 
-    def file(self, root: str, rel: str, src, mtime: float, mode: int, owner: str, group: str) -> None:
+    def file(self, root: str, rel: str, src, mtime: float, mode: int, owner: str, group: str, like=None) -> None:
         sha, size = self.stream(f"files/{root}/{rel}", src, mtime, mode)
         bio.SubElement(
             self.files, "file", root=root, path=rel, sha256=sha, size=str(size),
@@ -178,8 +179,8 @@ class _TarWriter:
             tmp.seek(0)
             self.tf.addfile(ti, tmp)
 
-    def file(self, root: str, rel: str, src, mtime: float, mode: int, owner: str, group: str) -> None:
-        self._add(f"{root}/{rel}", src)
+    def file(self, root: str, rel: str, src, mtime: float, mode: int, owner: str, group: str, like=None) -> None:
+        self._add(f"{root}/{rel}", src, like)
 
     def spoolman(self, src, mtime: float, mode: int, owner: str, group: str, like: bio.StatResult | None = None) -> None:
         self._add("spoolman.db", src, like)
@@ -234,7 +235,7 @@ def _walk_one(w: _Writer, name: str, dfd: int, rel_dir: str) -> list[tuple[str, 
         keep.append((d, dst, rel))
     for f, fst in files:
         rel = f"{rel_dir}/{f}" if rel_dir else f
-        if _excluded(name, rel) or not stat.S_ISREG(fst.st_mode):
+        if (name == "var/lib/filament-kit" and rel == WEBHOOK_DB) or _excluded(name, rel) or not stat.S_ISREG(fst.st_mode):
             continue
         if _bad_rel(rel):
             nofollow.skipped(f"{name}/{rel}", f"a path a restore refuses (longer than {MAX_REL} characters or a bad name)")
@@ -281,6 +282,11 @@ def _walk_fd(w: _Writer, name: str, top: int) -> None:
 
 
 def _walk(w: _Writer) -> None:
+    with bio.telemetry_snapshot():
+        _walk_roots(w)
+
+
+def _walk_roots(w: _Writer) -> None:
     if safe_fs.supported():
         for name, base in roots():
             try:
@@ -296,6 +302,8 @@ def _walk(w: _Writer) -> None:
         return
     for name, base in roots():
         for kind, rel, st in bio.plain_walk(base, lambda rel, name=name: _excluded(name, rel)):
+            if name == "var/lib/filament-kit" and rel == WEBHOOK_DB:
+                continue
             if kind == "file":
                 with bio.plain_open_file(base / rel) as src:
                     w.file(name, rel, src, st.st_mtime, st.st_mode, *_names(st))
@@ -343,7 +351,11 @@ def _sqlite_pinned(db: Path, pinned: bio.StatResult | None):
 
 
 def _spoolman_copy(w: _Writer, scratch: Path) -> None:
-    native = config.load().get("inventory_backend") == "native"
+    cfg = config.load()
+    backend = cfg.get("inventory_backend", "spoolman")
+    native = backend == "native"
+    if not native and (backend != "spoolman" or not modules._not_a_remote_url(cfg.get("spoolman_url") or "")):
+        return
     db = native_db() if native else spoolman_db()
     if safe_fs.supported():
         pinned = _spoolman_pin(db, "spoolwarden-inventory") if native else _spoolman_pin(db)
@@ -375,6 +387,26 @@ def _spoolman_copy(w: _Writer, scratch: Path) -> None:
     with bio.open_scratch_read(copy) as fh:
         write = w.native_inventory if native else w.spoolman
         write(fh, st.st_mtime, st.st_mode, *_names(st), like=st)
+
+
+def _webhook_copy(w, scratch):
+    path = config.paths().state / WEBHOOK_DB
+    if not bio.is_file(path):
+        return
+    pinned = _spoolman_pin(path, "filament-kit") if safe_fs.supported() else None
+    st = pinned or bio.lstat(path)
+    if st is None or (safe_fs.supported() and pinned is None):
+        raise BackupError("the webhook database changed during backup")
+    copy = scratch / WEBHOOK_DB
+    from contextlib import closing
+    try:
+        with closing(_sqlite_pinned(path, pinned)) as source, closing(bio.sqlite_scratch(copy)) as dest:
+            source.backup(dest)
+            bio.disarm_webhook_copy(dest)
+    except (ValueError, bio.SqliteError) as exc:
+        raise BackupError("the webhook settings could not be backed up safely") from exc
+    with bio.open_scratch_read(copy) as stream:
+        w.file("var/lib/filament-kit", WEBHOOK_DB, stream, st.st_mtime, 0o600, *_names(st), like=st)
 
 
 def _enterprise_dump(w: _Writer, scratch: Path) -> None:
@@ -432,11 +464,7 @@ def create(
                 with fh, ExitStack() as stack:
                     w = _Writer(fh)
                     stack.callback(w.zf.close)
-                    step("Copying the Spoolman database")
-                    _spoolman_copy(w, scratch_dir)
-                    _enterprise_dump(w, scratch_dir)
-                    step("Collecting the settings and pairings")
-                    _walk(w)
+                    _capture_inventory_and_state(w, scratch_dir, step)
                     step("Writing the zip")
                     w.finish(
                         kit=__version__,
@@ -464,13 +492,25 @@ def create(
     return out
 
 
+def _capture_inventory_and_state(w, scratch, step):
+    with bio.inventory_snapshot():
+        step("Copying the Spoolman database")
+        _spoolman_copy(w, scratch)
+        _enterprise_dump(w, scratch)
+        _webhook_copy(w, scratch)
+        step("Collecting the settings and pairings")
+        _walk(w)
+
+
 def nightly_tar(dest: Path, scratch: Path) -> None:
     """Write the nightly `<date>.tar.gz` to `dest` using `scratch`."""
     with bio.open_trunc(dest) as fh:
         w = _TarWriter(fh, scratch)
-        _spoolman_copy(w, scratch)
-        _enterprise_dump(w, scratch)
-        _walk(w)
+        capture = str(int(time.time())).encode("ascii")
+        stamp = bio.TarInfo("spoolwarden-capture-time")
+        stamp.size = len(capture)
+        w.tf.addfile(stamp, bio.BytesIO(capture))
+        _capture_inventory_and_state(w, scratch, lambda _step: None)
         w.finish()
         bio.write_all(fh, b"")
 
@@ -483,11 +523,20 @@ def from_daily(tar_path: Path, out) -> None:
     json_mods: list[str] | None = None
     dump_sha: str | None = None
     dump_size = 0
+    captured_at = None
     dump_el = None
     with bio.open_tar(tar_path) as tf:
         for m in tf:
             name = m.name[2:] if m.name.startswith("./") else m.name
             if name in ("", "."):
+                continue
+            if name == "spoolwarden-capture-time" and m.isfile():
+                if captured_at is not None or not 1 <= m.size <= 10:
+                    raise BackupError("invalid nightly backup capture timestamp")
+                raw = tf.extractfile(m).read(11)
+                if len(raw) != m.size or not raw.isdigit():
+                    raise BackupError("invalid nightly backup capture timestamp")
+                captured_at = int(raw)
                 continue
             if name == "spoolman.db" and m.isfile():
                 w.spoolman(tf.extractfile(m), m.mtime, m.mode, m.uname, m.gname)
@@ -538,7 +587,9 @@ def from_daily(tar_path: Path, out) -> None:
         dump_el.set("size", str(dump_size))
         w.root.append(dump_el)
     mods = xml_mods if xml_mods is not None else (json_mods or [])
-    w.finish(kit=__version__, created=bio.lstat(tar_path).st_mtime, mods=mods, units={}, source=f"daily {tar_path.name}")
+    source = ("daily captured " if captured_at is not None else "daily ") + tar_path.name
+    w.finish(kit=__version__, created=captured_at if captured_at is not None else bio.lstat(tar_path).st_mtime,
+             mods=mods, units={}, source=source)
 
 
 @dataclass

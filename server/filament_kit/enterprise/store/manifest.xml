@@ -24,6 +24,67 @@
   </table>
 
   <!-- ================================================================ ops (9 tables) -->
+  <table schema="ops" name="workshop_center" template="ops" backup="data">
+    <read role="service_r service_w" access="direct"/>
+    <write role="service_w" access="direct" ops="insert update delete"/>
+    <policy name="workshop_center_read" mode="restrictive" command="select" roles="sw_service_r sw_service_w" using="(SELECT ctx.user_id()) IS NOT NULL AND ((SELECT ctx.is_builtin_admin()) AND (SELECT ctx.user_id()) IS NOT NULL OR ((SELECT ctx.has('analytics.view', 1::smallint)) AND (SELECT ctx.user_id())=ANY(members)))"/>
+    <policy name="workshop_center_insert" mode="restrictive" command="insert" roles="sw_service_w" with-check="(SELECT ctx.is_builtin_admin()) AND (SELECT ctx.user_id()) IS NOT NULL"/>
+    <policy name="workshop_center_update" mode="restrictive" command="update" roles="sw_service_w" using="(SELECT ctx.is_builtin_admin()) AND (SELECT ctx.user_id()) IS NOT NULL" with-check="(SELECT ctx.is_builtin_admin()) AND (SELECT ctx.user_id()) IS NOT NULL"/>
+    <policy name="workshop_center_delete" mode="restrictive" command="delete" roles="sw_service_w" using="(SELECT ctx.is_builtin_admin()) AND (SELECT ctx.user_id()) IS NOT NULL"/>
+    <definer role="sw_api" ops="select"/>
+    <policy name="workshop_center_project_select" command="select" roles="sw_api" using="true"/>
+  </table>
+
+  <table schema="ops" name="workshop_choice" template="ops" backup="data">
+    <read role="service_r service_w" access="direct"/>
+    <write role="service_w" access="direct" ops="insert update delete"/>
+    <policy name="workshop_choice_read" mode="restrictive" command="select" roles="sw_service_r sw_service_w" using="(SELECT ctx.has('analytics.view', 1::smallint)) AND (SELECT ctx.user_id())=person"/>
+    <policy name="workshop_choice_insert" mode="restrictive" command="insert" roles="sw_service_w" with-check="(SELECT ctx.has('analytics.view', 1::smallint)) AND (SELECT ctx.user_id())=person AND EXISTS (SELECT 1 FROM ops.workshop_center c WHERE c.id=center_id AND (SELECT ctx.user_id())=ANY(c.members))"/>
+    <policy name="workshop_choice_update" mode="restrictive" command="update" roles="sw_service_w" using="(SELECT ctx.has('analytics.view', 1::smallint)) AND (SELECT ctx.user_id())=person" with-check="(SELECT ctx.has('analytics.view', 1::smallint)) AND (SELECT ctx.user_id())=person AND EXISTS (SELECT 1 FROM ops.workshop_center c WHERE c.id=center_id AND (SELECT ctx.user_id())=ANY(c.members))"/>
+    <policy name="workshop_choice_delete" mode="restrictive" command="delete" roles="sw_service_w" using="(SELECT ctx.has('analytics.view', 1::smallint)) AND (SELECT ctx.user_id())=person"/>
+    <definer role="sw_api" ops="select"/>
+    <policy name="workshop_choice_project_select" command="select" roles="sw_api" using="true"/>
+  </table>
+
+  <table schema="ops" name="workshop_group" template="ops" backup="data">
+    <read role="service_r service_w" access="direct"/>
+    <write role="service_w" access="direct" ops="insert update delete"/>
+    <policy name="workshop_group_read" mode="restrictive" command="select" roles="sw_service_r sw_service_w" using="(SELECT ctx.has('printers.manage', 1::smallint)) AND (SELECT ctx.user_id()) IS NOT NULL"/>
+    <policy name="workshop_group_insert" mode="restrictive" command="insert" roles="sw_service_w" with-check="(SELECT ctx.is_builtin_admin()) AND (SELECT ctx.user_id()) IS NOT NULL"/>
+    <policy name="workshop_group_update" mode="restrictive" command="update" roles="sw_service_w" using="(SELECT ctx.is_builtin_admin()) AND (SELECT ctx.user_id()) IS NOT NULL" with-check="(SELECT ctx.is_builtin_admin()) AND (SELECT ctx.user_id()) IS NOT NULL"/>
+    <policy name="workshop_group_delete" mode="restrictive" command="delete" roles="sw_service_w" using="(SELECT ctx.is_builtin_admin()) AND (SELECT ctx.user_id()) IS NOT NULL"/>
+  </table>
+
+  <table schema="ops" name="workshop_handoff" template="ops" backup="data">
+    <read role="service_r service_w" access="direct"/>
+    <write role="service_w" access="direct" ops="insert"/>
+    <policy name="workshop_handoff_read" mode="restrictive" command="select" roles="sw_service_r sw_service_w" using="(SELECT ctx.has('analytics.view', 1::smallint)) AND (SELECT ctx.user_id()) IN (author,recipient) AND (care_count=0 OR (SELECT ctx.has('printers.manage', 1::smallint)))"/>
+    <policy name="workshop_handoff_insert" mode="restrictive" command="insert" roles="sw_service_w" with-check="(SELECT ctx.has('analytics.view', 1::smallint)) AND (SELECT ctx.user_id())=author"/>
+  </table>
+
+  <table schema="ops" name="workshop_handoff_care" template="ops" backup="data">
+    <read role="service_r service_w" access="direct"/>
+    <write role="service_w" access="direct" ops="insert"/>
+    <policy name="workshop_handoff_care_read" mode="restrictive" command="select" roles="sw_service_r sw_service_w" using="(SELECT ctx.has('printers.manage', 1::smallint)) AND EXISTS (SELECT 1 FROM ops.workshop_handoff h WHERE h.id=handoff)"/>
+    <policy name="workshop_handoff_care_write" mode="restrictive" command="insert" roles="sw_service_w" with-check="(SELECT ctx.has('printers.manage', 1::smallint)) AND EXISTS (SELECT 1 FROM ops.workshop_handoff h WHERE h.id=handoff AND h.author=(SELECT ctx.user_id()))"/>
+  </table>
+
+  <table schema="ops" name="workshop_ack" template="ops" backup="data">
+    <read role="service_r service_w" access="direct"/>
+    <write role="service_w" access="direct" ops="insert"/>
+    <policy name="workshop_ack_read" mode="restrictive" command="select" roles="sw_service_r sw_service_w" using="EXISTS (SELECT 1 FROM ops.workshop_handoff h WHERE h.id=handoff)"/>
+    <policy name="workshop_ack_insert" mode="restrictive" command="insert" roles="sw_service_w" with-check="(SELECT ctx.user_id())=person AND EXISTS (SELECT 1 FROM ops.workshop_handoff h WHERE h.id=handoff AND h.recipient=(SELECT ctx.user_id()))"/>
+  </table>
+
+  <table schema="ops" name="workshop_fact" template="ops" backup="data">
+    <read role="service_r service_w" access="direct"/>
+    <policy name="workshop_fact_read" mode="restrictive" command="select" roles="sw_service_r sw_service_w" using="(SELECT ctx.has('analytics.view', 1::smallint)) AND (SELECT ctx.user_id()) IS NOT NULL AND (kind IN ('usage.recorded','usage.undone') OR (SELECT ctx.has('spools.inventory', 1::smallint))) AND ((SELECT ctx.is_builtin_admin()) AND (SELECT ctx.user_id()) IS NOT NULL OR person=(SELECT ctx.user_id()))"/>
+    <definer role="sw_api" ops="select insert update"/>
+    <policy name="workshop_fact_project_update" command="update" roles="sw_api" using="true" with-check="true"/>
+    <policy name="workshop_fact_project_select" command="select" roles="sw_api" using="true"/>
+    <policy name="workshop_fact_project_insert" command="insert" roles="sw_api" with-check="true"/>
+  </table>
+
   <table schema="ops" name="schema_state" template="ops" backup="schema-only">
     <read role="owner service_r service_w web_r helper_r helper_w backup" access="direct"/>
   </table>

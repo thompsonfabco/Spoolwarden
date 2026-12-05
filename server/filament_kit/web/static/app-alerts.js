@@ -108,7 +108,7 @@ export function alertsGroup(group, { addToHome, markInstall } = {}) {
   const as = alertsGroup.state || (alertsGroup.state = { last: null, at: 0, again: null });
   if (!as.hooked) { as.hooked = true; hubBack.push(() => { if (as.again) as.again(); }); }
   const rulesBox = hubGroup(h("div", { class: "alerts__rules" }), () => as.at);
-  const sec = group(SW.t("settings_alerts_title"), panel, recent, rulesBox);
+  const sec = group(SW.t("settings_alerts_title"), panel, window.SW_ALERTS?.browserSchedule?.(), recent, rulesBox);
   const hasLocal = !!(panel || recent);
   if (!hasLocal) sec.hidden = true;
   const patch = async (body) => { const r = await api("alerts", { method: "PATCH", body }); as.last = r; return r; };

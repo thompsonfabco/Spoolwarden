@@ -561,6 +561,8 @@ def words(ev: dict) -> tuple[str, str]:
     if kind == "settings.changed":
         grp = _d(ev, "group") or _d(ev, "feature") or say("event_settings_group_hub")
         names = _d(ev, "names")
+        if changes := _d(ev, "changes"):
+            return say("event_title_settings_changed", group=grp), changes
         return say("event_title_settings_changed", group=grp), (say("event_text_settings_changed_names", names=names)
                                                                   if names else say("event_text_settings_changed", group=grp))
     if kind in ("printer.added", "printer.changed", "printer.removed"):

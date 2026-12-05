@@ -1,9 +1,14 @@
+import { workbenchSearch } from "./setup_workbench_search.js";
 // The Overview section: header meta line, Still to do, four tiles, and checks in groups.
 import { h, api, S, needCode, theCode, whenOpen, lockNote, say, boxFor, hubText } from "./setup_core.js";
 import { later, fill, readRegion } from "./setup_regions.js";
 import { change } from "./setup_form_kit.js";
 import { fmtDate, hubJobs } from "./setup_tabs.js";
-import { hubFilamentLine } from "./setup_history.js";
+import { environmentCard } from "./setup_environment_monitoring.js";
+import { dashboardWidgets } from "./setup_dashboard_widgets.js";
+import { assurancePanel } from "./setup_assurance.js";
+import { guidedSteps } from "./setup_troubleshooting.js";
+import { hubHasHistory, hubFilamentLine } from "./setup_history.js";
 import { ovLowCard, ovStorageFix, AX_PLACES, axDialog, openPlace } from "./setup_overview_alerts.js";
 import { corrSaved, corrCount } from "./setup_corrections.js";
 import { gettingStartedCard } from "./setup_start.js";
@@ -313,12 +318,13 @@ const checkCell = (col, prio, kids, key) => h("div", { class: "coll__cell", role
   key ? h("span", { class: "coll__key", "aria-hidden": "true", textContent: key }) : null, kids);
 function checkItem(r, i) {
   const fix = fixCell(r);
+  const guide = guidedSteps(r, hubHasHistory("report"));
   const box = r.action ? boxFor("check:" + r.action) : null;
   const item = h("div", { class: "coll__item", role: "rowgroup", "data-key": "check-" + i, "data-state": r.state },
     h("div", { class: "coll__row", role: "row" },
       checkCell("status", 1, SW.status(CHECK_STATUS[r.state] || "note", { small: true, prefix: true })),
       checkCell("title", 1, [h("span", { textContent: r.text }), ...r.details.map((d) => h("p", { class: "muted coll__detail", textContent: d }))]),
-      fix ? checkCell("fix", 2, fix, SW.t("common_fix")) : null,
+      fix || guide ? checkCell("fix", r.state === "fail" ? 1 : 2, [fix, guide].filter(Boolean), SW.t("common_fix")) : null,
       checkCell("history", 2, ovSlot(r))));
   if (box) item.append(h("div", { class: "coll__row coll__row--result", role: "row", hidden: !box.dataset.state },
     h("div", { class: "coll__cell", role: "cell", "aria-colspan": 4 }, box)));
@@ -425,9 +431,14 @@ export function overviewTab() {
   const reader = S.reader_install_pending && window.__swReaderLeftEarly === true ? h("div", { class: "banner banner--warn" },
     SW.shape("s-triangle"), h("p", { class: "banner__text", textContent: SW.t("reader_not_installed") }),
     h("a", { class: "btn", href: "#settings/label-reader", textContent: SW.t("features_reader_finish") })) : null;
-  return [banner, reader, overviewStart(), ovLowCard(), tiles(), hubFilamentLine(),
-    h("section", { class: "card overview__checks", "aria-labelledby": "overview-checks-title" },
+  const checks = h("section", { class: "card overview__checks", "aria-labelledby": "overview-checks-title" },
       h("div", { class: "overview__head" }, h("h2", { id: "overview-checks-title", textContent: SW.t("overview_checks_title") }),
         SW.btn(SW.t("overview_history_show"), { cls: "btn--ghost", action: "history-show", run: (e) => openPlace("history", e.currentTarget) }), days, badges),
-      histNote, body), note];
+      histNote, body, assurancePanel());
+  const [widgets, layout] = dashboardWidgets({
+    start: overviewStart(), low: ovLowCard(), summary: tiles(), usage: hubFilamentLine(), checks,
+    environment: S.modules?.some(m => m.name === "environment_monitoring" && m.on)
+      ? environmentCard() : null,
+  });
+  return [banner, reader, workbenchSearch(), widgets, note, layout];
 }

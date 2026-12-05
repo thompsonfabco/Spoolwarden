@@ -61,7 +61,7 @@ def _ldap_live_available() -> bool:
 
 pytestmark = pytest.mark.skipif(  # Skip live OpenLDAP tests on Windows/CI when directory is absent
     not _ldap_live_available(),
-    reason="Live OpenLDAP server (ldap.spoolwarden.test + /etc/ldap/certs/ca.crt) not available",
+    reason="Linux OpenLDAP fixture requires ldap.spoolwarden.test and /etc/ldap/certs/ca.crt",
 )
 
 

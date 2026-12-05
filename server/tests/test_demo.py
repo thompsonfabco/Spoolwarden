@@ -590,3 +590,19 @@ def test_on_and_off_need_root_without_the_test_switch(env, monkeypatch, capsys):
     assert demo_cli.run_demo(Args("on")) == 3 and not demo.is_on()
     assert demo_cli.run_demo(Args("off")) == 3
     assert "sudo spoolwarden demo on" in capsys.readouterr().err
+
+
+def test_demo_generation_is_read_only_until_explicit_rotation_and_expires_on_leave(env):
+    from filament_kit import config, inventory_identity
+    cfg = config.load()
+    on()
+    state = env / "state"
+    before = set(state.rglob("*"))
+    first = inventory_identity.authority_id(cfg)
+    assert inventory_identity.authority_id(cfg) == first and set(state.rglob("*")) == before
+    changed = inventory_identity.rotate(cfg, first)
+    assert first != changed == inventory_identity.authority_id(cfg)
+    assert all(demo.folder() in path.parents for path in set(state.rglob("*")) - before)
+    demo.leave()
+    on()
+    assert inventory_identity.authority_id(cfg) not in (first, changed)

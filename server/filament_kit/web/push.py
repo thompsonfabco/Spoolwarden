@@ -11,6 +11,7 @@ phones of the old push.json are read into it once), only for endpoints on the al
 from __future__ import annotations
 
 import base64
+import copy
 import errno
 import hashlib
 import json
@@ -23,7 +24,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from urllib.parse import quote, urlencode, urlparse
 
-from .. import config, demo, events
+from .. import alert_delivery, config, demo, events
 
 log = logging.getLogger(__name__)
 
@@ -84,6 +85,8 @@ class Store:
         except ET.ParseError as e:
             raise ValueError(f"not valid XML ({e})") from None
         subs: dict = {}
+        if root.get("version", "1") not in ("1", "2"):
+            raise ValueError("unknown push store version")
         for el in root.findall("sub"):
             ep, p256dh, auth = el.get("endpoint"), el.get("p256dh"), el.get("auth")
             if endpoint_ok(ep) and p256dh and auth:
@@ -93,6 +96,11 @@ class Store:
                     created = 0.0
                 subs[ep] = {"info": {"endpoint": ep, "keys": {"p256dh": p256dh, "auth": auth}}, "created": created,
                             "lang": language_ok(el.get("lang"))}
+                if el.findtext("delivery"):
+                    state = json.loads(el.findtext("delivery"))
+                    if not isinstance(state, dict):
+                        raise ValueError("invalid subscription delivery settings")
+                    subs[ep]["delivery"] = state
         return subs
 
     def _read_legacy(self) -> dict:
@@ -139,13 +147,15 @@ class Store:
 
     def _save(self, subs: dict) -> None:
         demo.stop()             # a phone's subscription is not kept in the demo (push.xml is the real Hub's)
-        root = ET.Element("push", version="1")
+        root = ET.Element("push", version="2")
         for ep, sub in subs.items():
             k = sub["info"]["keys"]
             el = ET.SubElement(root, "sub", endpoint=events._text(ep), p256dh=events._text(k["p256dh"]),
                                auth=events._text(k["auth"]), created=f"{sub.get('created') or 0:.0f}")
             if sub.get("lang"):                  # the language in use on that phone
                 el.set("lang", sub["lang"])
+            if sub.get("delivery"):
+                ET.SubElement(el, "delivery").text = json.dumps(sub["delivery"], separators=(",", ":"))
         data = ET.tostring(root, encoding="utf-8", xml_declaration=True)
         f = self.path
         f.parent.mkdir(parents=True, exist_ok=True)
@@ -187,9 +197,81 @@ class Store:
             d = self._load()
             if info["endpoint"] not in d and len(d) >= MAX_SUBS:
                 raise ValueError(f"too many subscribed phones ({MAX_SUBS}); unsubscribe one first")
-            d[info["endpoint"]] = {"info": {"endpoint": info["endpoint"], "keys": info["keys"]},
+            old = d.get(info["endpoint"], {})
+            if old and old["info"]["keys"] != info["keys"]:
+                old = {}  # Rotated subscription keys get fresh preferences and no earlier journal.
+            d[info["endpoint"]] = {**old, "info": {"endpoint": info["endpoint"], "keys": info["keys"]},
                                    "created": time.time(), "lang": language_ok(info.get("lang"))}
             self._save(d)
+
+    def preferences(self, info: dict, updates: dict) -> dict:
+        """Only the browser holding the subscription and its keys can manage delivery."""
+        with self.lock:
+            subs = self._load()
+            sub = subs.get(info["endpoint"])
+            if not sub or sub["info"]["keys"] != info["keys"]:
+                raise ValueError("Subscription is unavailable.")
+            state = sub.setdefault("delivery", {})
+            if updates:
+                alert_delivery.change(state, updates, time.time())
+                self._save(subs)
+            return {"schedule": state.get("schedule") or alert_delivery.schedule({}),
+                    "conditions": [k for k, v in state.get("entries", {}).items()
+                                   if k.startswith("c:") and not v.get("cleared")]}
+
+    def recipients(self, event: dict, *, notify=True, targets=None) -> dict:
+        """Consume suppressed events immediately; an outgoing alert needs a delivery receipt."""
+        with self.lock:
+            subs = self._load()
+            now = time.time()
+            selected = {}
+            receipts = {}
+            changed = False
+            for ep, sub in subs.items():
+                keys = sub["info"]["keys"]
+                if targets is not None and keys != targets.get(ep):
+                    continue
+                original = sub.get("delivery", {})
+                candidate = copy.deepcopy(original)
+                if alert_delivery.eligible(candidate, event, now) and notify:
+                    selected[ep] = keys
+                    ref = "c:" + event["condition"]["key"] if event.get("condition") else "e:" + str(event["id"])
+                    receipts[ep] = (ref, candidate["entries"][ref])
+                    if candidate["entries"][ref].get("cleared"):
+                        entry = original["entries"][ref]
+                        if entry.get("pending_clear", -1) < event["id"]:
+                            entry["pending_clear"] = event["id"]
+                            changed = True
+                elif candidate != original:
+                    sub["delivery"] = candidate
+                    changed = True
+            if changed:
+                self._save(subs)
+            return selected, receipts
+
+    def confirmed(self, ep, keys, receipt):
+        with self.lock:
+            subs = self._load()
+            sub = subs.get(ep)
+            if sub and sub["info"]["keys"] == keys:
+                entries = sub.setdefault("delivery", {}).setdefault("entries", {})
+                ref, observed = receipt
+                current = entries.get(ref, {})
+                if current.get("id", -1) >= observed["id"]:
+                    return
+                entries.pop(ref, None)
+                entries[ref] = observed
+                while len(entries) > alert_delivery.MAX_KEYS:
+                    entries.pop(next(iter(entries)))
+                self._save(subs)
+
+    def delivered_digest(self, endpoint: str, keys: dict, count: int) -> None:
+        with self.lock:
+            subs = self._load()
+            if endpoint in subs and subs[endpoint]["info"]["keys"] == keys:
+                state = subs[endpoint].setdefault("delivery", {})
+                state["pending"] = max(0, state.get("pending", 0) - count)
+                self._save(subs)
 
     def language_of(self, endpoint: str) -> str | None:
         """The language code the phone sent with its subscription (None: it sent none)."""
@@ -270,7 +352,7 @@ def _topic_refused(code: int) -> bool:
 
 
 def send_all(store: Store, title: str, body: str, tag: str, *, sender, url: str = "",
-             budget: float | None = None, replace: bool = False, texts=None) -> dict:
+             budget: float | None = None, replace: bool = False, texts=None, recipients=None, confirmed=None) -> dict:
     """Send one alert to every subscription; the ones the push service says are gone (404 / 410) are dropped.
     {"sent": how many the push services took, "failed": [what went wrong, one line each], "removed": how many were
     dropped}. `budget` is the most seconds to spend, counted from when the subscriptions have been read: the
@@ -281,6 +363,8 @@ def send_all(store: Store, title: str, body: str, tag: str, *, sender, url: str 
     subscriptions that sent one; when it fails or gives nothing, those phones get `title` and `body`."""
     demo.stop()                 # no push in the demo: not even the subscriptions are read
     subs = store.subs()
+    if recipients is not None:
+        subs = {ep: sub for ep, sub in subs.items() if sub["info"]["keys"] == recipients.get(ep)}
     deadline = None if budget is None else time.monotonic() + budget
     payloads: dict = {}
 
@@ -311,7 +395,7 @@ def send_all(store: Store, title: str, body: str, tag: str, *, sender, url: str 
             code = sender(sub["info"], payload, topic=use, ttl=ttl)
             if use and _topic_refused(code):
                 again = sender(sub["info"], payload, topic=None, ttl=ttl)
-                if 0 < again < 400:
+                if 200 <= again < 300:
                     NO_TOPIC.add(host)
                     log.info("push service %s refused the Topic header: left out for it from now on", host)
                 code = again
@@ -321,11 +405,13 @@ def send_all(store: Store, title: str, body: str, tag: str, *, sender, url: str 
             continue
         if code in (404, 410):
             dead.append(ep)
-        elif code >= 400 or code == 0:
+        elif not 200 <= code < 300:
             log.warning("push to %s answered %s", urlparse(ep).hostname, code)
             failed.append(f"{urlparse(ep).hostname} answered {code}" if code else f"no answer from {urlparse(ep).hostname}")
         else:
             sent += 1
+            if confirmed:
+                confirmed(ep, sub["info"]["keys"])
     if dead:
         store.remove(*dead)
     return {"sent": sent, "failed": failed, "removed": len(dead)}
@@ -355,7 +441,7 @@ class Feed(threading.Thread):
         super().__init__(name="push-feed", daemon=True)
         self.kit, self.store, self.sender, self.url, self.wait, self.retry = kit, store, sender, url, wait, retry
         self.last: int | None = None
-        self.raised: dict[str, str] = {}    # condition key -> severity of the raise a phone was told about
+        self.pending = {}  # Transiently failed event deliveries and their original subscriptions.
         self.stop_flag = threading.Event()
 
     def newest(self) -> int:
@@ -376,22 +462,28 @@ class Feed(threading.Thread):
             return
         cond = event.get("condition") or {}
         key = cond.get("key") if isinstance(cond, dict) else None
-        if key and cond.get("state") != "raised":
-            if self.raised.pop(key, None) is not None and key.split(":")[0] in REPLACED_BY_ENDING and event.get("title"):
-                title, body = event_text(event)     # the ending's own notification takes the alert's place, quietly
-                send_all(self.store, title, body, TAG_CONDITION + key, sender=self.sender,
-                         url=event_url(self.url.rstrip("/"), event),
-                         replace=True, texts=lambda lang: self.texts_in(event, lang))
+        ending = bool(key and cond.get("state") != "raised")
+        notify = (key.split(":")[0] in REPLACED_BY_ENDING and bool(event.get("title"))) if ending else event.get("alert") is True
+        if not ending and not notify:
             return
-        if event.get("alert") is not True:
+        targets = self.pending.pop(event["id"], (None, None))[1]
+        recipients, receipts = self.store.recipients(event, notify=notify, targets=targets)
+        if not recipients:
             return
-        if key:
-            if self.raised.get(key) == event.get("severity"):
-                return
-            self.raised[key] = event.get("severity")
+        outstanding = dict(recipients)
+
+        def confirmed(ep, keys):
+            self.store.confirmed(ep, keys, receipts[ep])
+            outstanding.pop(ep, None)
+
         title, body = event_text(event)
-        send_all(self.store, title, body, TAG_CONDITION + key if key else f"{TAG_EVENT}{event.get('id')}", sender=self.sender,
-                 url=event_url(self.url.rstrip("/"), event), texts=lambda lang: self.texts_in(event, lang))
+        send_all(self.store, title, body, TAG_CONDITION + key if key else f"{TAG_EVENT}{event['id']}", sender=self.sender,
+                 url=event_url(self.url.rstrip("/"), event), replace=ending, recipients=recipients,
+                 confirmed=confirmed, texts=lambda lang: self.texts_in(event, lang))
+        if outstanding:
+            self.pending[event["id"]] = (event, outstanding)
+            while len(self.pending) > alert_delivery.MAX_KEYS:
+                self.pending.pop(next(iter(self.pending)))
 
     def texts_in(self, event: dict, lang: str) -> tuple[str, str] | None:
         """(title, body) of `event` in a phone's language: the same event asked of the Hub again with `lang` (the Hub
@@ -413,6 +505,7 @@ class Feed(threading.Thread):
         r = self.kit.get("/api/events?" + urlencode({"since": self.last, "wait": self.wait}))
         if not r.get("events") and time.monotonic() - t0 < 1.0:
             self.stop_flag.wait(1.0)        # an answer that came at once without news: do not spin
+        retries = tuple(self.pending.values())
         for ev in r.get("events") or []:
             if not isinstance(ev, dict) or not isinstance(ev.get("id"), int) or ev["id"] <= self.last:
                 continue
@@ -421,6 +514,21 @@ class Feed(threading.Thread):
             except Exception as e:  # noqa: BLE001 - one bad event must not stop the rest
                 log.warning("push of event %s: %s: %s", ev.get("id"), type(e).__name__, e)
             self.last = ev["id"]
+        if not demo.is_on():
+            for event, _ in retries:
+                if event["id"] in self.pending:
+                    self.send(event)
+            self.flush_digests()
+
+    def flush_digests(self) -> None:
+        for ep, sub in self.store.subs().items():
+            state = sub.get("delivery", {})
+            count = state.get("pending", 0)
+            if count and not alert_delivery.quiet(state.get("schedule", {}), time.time()):
+                result = send_all(self.store, "Quiet hours ended", f"Alerts during quiet hours: {count}",
+                                  "sw-quiet-digest", sender=self.sender, url=self.url, recipients={ep: sub["info"]["keys"]})
+                if result["sent"]:
+                    self.store.delivered_digest(ep, sub["info"]["keys"], count)
 
     def run(self) -> None:
         while not self.stop_flag.is_set():

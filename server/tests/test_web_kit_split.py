@@ -422,3 +422,86 @@ def test_backup_keeps_the_acls(monkeypatch):
     acl = got["SCHILY.acl.access"]
     assert acl.startswith("user::rw-,user:") and acl.endswith(":r--,group::r--,mask::r--,other::---"), acl
     assert got["SCHILY.xattr.user.grant"] == "v"
+
+
+@LINUX
+@pytest.mark.parametrize("backend", ["spoolman", "native"])
+def test_standalone_selected_inventory_with_distinct_service_uids(backend, monkeypatch):
+    import pwd
+    import shutil
+    import subprocess
+    import tempfile
+    import traceback
+    from filament_kit import inventory_backends, inventory_identity
+    from filament_kit.inventory_port import inventory_provider
+    from filament_kit.web import mcp_tools
+
+    other = pwd.getpwnam("nobody")
+    cfg = {"spoolman_url": inventory_backends.NATIVE_URL, "inventory_backend": backend}
+    class TestTransport(Spoolman):
+        def get(self, path):
+            row = {"id": 1, "filament": {"id": 2, "name": "Blue", "vendor": {"name": "Mill"}}}
+            return [row] if path == "spool" else row
+
+        def post(self, path, body):
+            assert path == "spool"
+            return {"id": 3, **body}
+
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp)
+        root.chmod(0o711)
+        state = root / "state"
+        state.mkdir(mode=0o755)
+        monkeypatch.setenv("FK_STATE", str(state))
+        epoch = inventory_identity._epoch_path(backend, cfg["spoolman_url"], False)
+        epoch.parent.mkdir(mode=0o700)
+        epoch.write_text("a" * 64)
+        epoch.chmod(0o600)
+        if os.geteuid() != 0:
+            sudo = shutil.which("sudo")
+            if not sudo or subprocess.run([sudo, "-n", "true"], capture_output=True).returncode:
+                pytest.skip("Two Unix service identities require root or passwordless sudo")
+            subprocess.run([sudo, "-n", "chown", str(other.pw_uid), str(epoch)], check=True)
+
+        def check():
+            with pytest.raises(PermissionError):
+                epoch.read_bytes()
+            from filament_kit.web.app import _inventory_client
+            client = _inventory_client(cfg, lambda: pytest.fail("ordinary read contacted the Hub"), TestTransport)
+            port = inventory_provider(client)
+            assert port.get_spool(1)["id"] == 1 and port.list_spools()[0]["id"] == 1
+            assert port.create_spool({"filament_id": 2})["id"] == 3
+            assert mcp_tools.Tools(client).find_spools("Mill")["matches"] == 1
+
+        if os.geteuid() == 0:
+            child = os.fork()
+            if child == 0:
+                try:
+                    os.setgroups([])
+                    os.setgid(other.pw_gid)
+                    os.setuid(other.pw_uid)
+                    check()
+                except BaseException:
+                    traceback.print_exc()
+                    os._exit(1)
+                os._exit(0)
+            assert os.waitpid(child, 0)[1] == 0
+        else:
+            check()
+
+
+def test_paired_web_inventory_origin_does_not_disclose_endpoint_or_grant_viewers(kit):
+    from filament_kit.inventory_backends import configured_client
+    from filament_kit.inventory_identity import authority_id, selection_key, web_draft_authority
+
+    cfg = config.load()
+    app = api.create_app(configured_client(cfg), enabled_modules=frozenset())
+    route = "/api/hub?view=inventory-origin"
+    with TestClient(app) as hub:
+        assert hub.get(route).status_code == 401
+        assert hub.get(route, headers=_bearer("viewer", role=pairing.VIEWER_ROLE)).status_code == 403
+        reply = hub.get(route, headers=_bearer("web (MCP)", role="web"))
+        assert reply.status_code == 200, reply.text
+        assert reply.json() == {"selection": selection_key("spoolman", cfg["spoolman_url"], False),
+                                "authority": web_draft_authority("spoolman", cfg["spoolman_url"], False)}
+        assert authority_id(cfg) not in reply.text

@@ -44,7 +44,7 @@ def read_page(path, ref):
     return rows[skip:]
 
 
-def publish(path, pages, tail, capacity):
+def publish(path, pages, tail, capacity, *, cursors=None, rollups=None):
     # Never overwrite a page reachable from the last committed index, even
     # when this batch would evict it. Failed writes can safely reuse free slots.
     old_slots = {slot for slot, _ in pages}
@@ -67,10 +67,13 @@ def publish(path, pages, tail, capacity):
         pages.append([slot, 0])
     if complete:
         safe_fs.fsync_dir(path.parent)
-    if pages:
-        operational_state.write(path, {"version": 2, "pages": pages, "tail": tail[complete:]})
-    else:
-        operational_state.write(path, {"version": 1, "samples": tail})
+    snapshot = ({"version": 2, "pages": pages, "tail": tail[complete:]} if pages
+                else {"version": 1, "samples": tail})
+    if rollups:
+        snapshot["observation_days"] = rollups
+    if cursors:
+        snapshot["observation_cursors"] = cursors
+    operational_state.write(path, snapshot)
     safe_fs.fsync_dir(path.parent)
     discard(path, old_slots.difference(ref[0] for ref in pages))
 

@@ -215,3 +215,7 @@ internal suspend fun returnSpool(api: Api, spoolId: Int): JsonObject = with(api)
 internal suspend fun setHome(api: Api, spoolId: Int, home: String): JsonObject = with(api) {
     spool(call(request(ApiEndpoints.spool(spoolId)).patch(buildJsonObject { put("home", home) }.toBody())))
 }
+
+internal suspend fun lookupInventoryLabel(api: Api, ref: String): InventoryLabelSnapshot = with(api) {
+    decode(call(request(ApiEndpoints.SPOOL_LABELS + ref).get()))
+}

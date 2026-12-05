@@ -259,7 +259,11 @@ ENTERPRISE_PER_FILE = {
 }
 # Outside the Enterprise module: what each file reaches (the Hub's own LAN, loopback and release traffic). None of it
 # is Enterprise egress, whose filter refuses exactly what these need (Spoolman on 127.0.0.1, printers on the LAN).
+# Reviewed network uses outside the Enterprise egress wrapper, with their destination or purpose.
 OUTSIDE = {
+    "operations_assurance.py": "opt-in Hub diagnostics for the configured inventory endpoint",
+    "webhook_transport.py": "validated HTTPS webhook delivery to a public destination pinned after DNS resolution",
+    "webhooks.py": "HTTPException classification for outbound webhook delivery",
     "native_inventory_service.py": "native inventory on loopback or an explicit mutual-TLS Moonraker listener",
     "__main__.py": "uvicorn serving the Hub",
     "_vendor/segno/__init__.py": "vendored QR library",

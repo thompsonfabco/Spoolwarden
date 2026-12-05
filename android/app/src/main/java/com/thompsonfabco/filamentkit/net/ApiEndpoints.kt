@@ -36,6 +36,7 @@ internal object ApiEndpoints {
     val INTAKE_ADD = listOf("api", "intake", "add")
     fun tag(uid: String) = listOf("api", "tags", uid)
     val SPOOLS = listOf("api", "spools")
+    val SPOOL_LABELS = SPOOLS + "labels"  // Authenticated lookup of an opaque printed reference.
     val SPOOLS_LOW = listOf("api", "spools", "low")
     fun spool(id: Int) = listOf("api", "spools", id.toString())
     fun spoolLink(id: Int) = listOf("api", "spools", id.toString(), "link")

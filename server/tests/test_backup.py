@@ -484,6 +484,29 @@ def test_restore_rolls_back_legacy_archive_missing_selected_native_database(kit,
     assert _spools(kit) == [(1, "E2E PLA")]
 
 
+@pytest.mark.parametrize("existing", [True, False])
+def test_restore_with_failed_inventory_generation_rolls_back(kit, monkeypatch, existing):
+    from filament_kit import inventory_identity
+    archive = backup.create()
+    db = kit / "spoolman" / "spoolman.db"
+    if existing:
+        with sqlite3.connect(db) as conn:
+            conn.execute("UPDATE spool SET name='Current material'")
+        conn.close()
+    else:
+        db.unlink()
+    before = inventory_identity.authority_id(config.load())
+
+    def fail(_cfg):
+        raise ValueError("invalid generation")
+    monkeypatch.setattr(inventory_identity, "rotate", fail)
+    assert backup.restore(archive, yes=True, run=Runner()) == 1
+    assert inventory_identity.authority_id(config.load()) == before
+    assert db.exists() is existing
+    if existing:
+        assert _spools(kit) == [(1, "Current material")]
+
+
 def test_restore_keeps_old_rule_receipts_in_archive_and_starts_at_current_head(kit):
     from filament_kit.rule_journal import FILE, RuleJournal
 

@@ -143,11 +143,14 @@ async function main() {
     await send("Emulation.setDeviceMetricsOverride", { width, height: 800, deviceScaleFactor: 1, mobile: width <= 600 });
     const fonts = args["font-dir"] || process.env.AUT5_FONT_DIR;
     if (fonts) await send("Page.addScriptToEvaluateOnNewDocument", { source: dejavuScript(fonts) });
-    await send("Page.navigate", { url: args.url });
+    const navigation = await send("Page.navigate", { url: args.url });
+    if (navigation.errorText) throw new Error(`navigation to ${args.url} failed: ${navigation.errorText}`);
     const readyDeadline = performance.now() + 30000;
     let ready = false;
     while (performance.now() < readyDeadline) {
-      if ((await send("Runtime.evaluate", { expression: "document.readyState", returnByValue: true })).result.value === "complete") {
+      const { frameTree } = await send("Page.getFrameTree");
+      if ((!navigation.loaderId || frameTree.frame.loaderId === navigation.loaderId)
+          && (await send("Runtime.evaluate", { expression: "document.readyState", returnByValue: true })).result.value === "complete") {
         ready = true;
         break;
       }

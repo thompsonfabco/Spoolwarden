@@ -39,6 +39,7 @@ _SETTING_OWNERS = {
     "station.allow": "station",
 }
 
+# Public feature keys and their corresponding module registry names, in CLI display order.
 _FEATURE_KEYS = {
     "spoolman": "spoolman",
     "hub": "server",
@@ -55,6 +56,7 @@ _FEATURE_KEYS = {
     "orders": "orders",
     "updates": "updates",
     "enterprise": "enterprise",
+    "environment-monitoring": "environment_monitoring",
 }
 _KEY_OF = {old: new for new, old in _FEATURE_KEYS.items()}
 _NEEDS_SHOWN = {"server": ["Spoolman"], "ai_intake": ["API key"]}

@@ -251,7 +251,14 @@ CHANGES = ("first_enrolment", "mfa_reset", "role_change", "password_change", "ac
 
 # Every place in the package that draws a random secret (secrets.token_*), found by the AST walk below, is either a
 # credential kind of KINDS or named here as no credential. A new one fails test_p7_every_minted_secret_is_classified.
+# Classify each audited mint outside the PostgreSQL account credential subsystem.
 NOT_CREDENTIALS = {
+    "inventory/recalls.py:update": "a local notice identifier; edits require a separate guarded request",
+    "inventory_identity.py:_new_epoch": "an inventory generation identifier; resource permissions are checked separately",
+    "setup_console/inventory_preferences_tab.py:answer": "anonymous browser preferences profile only; cannot authorize inventory access",
+    "setup_console/kiosk.py:mint": "five-minute single-use display pairing code, bound to the issuer and inventory generation",
+    "setup_console/kiosk.py:exchange": "one-hour display-only credential; its issuer and current grant are checked by kiosk status",
+    "webhooks.py:configure": "outbound webhook signing key and subscription identifier; neither is accepted for Hub login",
     "backup/restore_flow.py:_put_spoolman_db": "a temporary file name",
     "backup_io.py:write_atomic": "a temporary file name",
     "bridge/calib3mf.py:run_name": "a print job name",

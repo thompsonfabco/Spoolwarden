@@ -233,6 +233,14 @@ export function openSpoolSheet(ctx, id, opener, how = "push") {
       } });
     if (done) { const et = SW.t("spool_result_empty"); offerUndo(id, et, refresh, emptied).then((offered) => { if (!offered) SW.toast(et); }); SW.result(actAns, "ok", et); }
   } }));
+  let sourceRecord;
+  const duplicateBtn = SW.btn(tt("draft_duplicate"), { action: "duplicate-spool", run: () => {
+    if (!sourceRecord || !globalThis.tabs.add.duplicate(sourceRecord)) return;
+    rec.popped = true;
+    dlg.close();
+    location.hash = "#add";
+  } });
+  duplicateBtn.hidden = true;
   const printBtn = SW.btn(tt("labels_button_one"), { action: "print-label", run: () => window.open(`${BASE}/labels?ids=${id}&size=62x29`, "_blank", "noopener") });
   SW.menu(moveBtn, () => placeEntries().map((e) => {
     const here = !!view && e.here(view.location);
@@ -256,7 +264,7 @@ export function openSpoolSheet(ctx, id, opener, how = "push") {
   }
 
   const other = part(SW.t("spool_sheet_other_actions"),
-    h("div", { class: "spools__buttons" }, ctx.EDIT ? weightBtn : null, ctx.EDIT ? moveBtn : null, retBtn, printBtn, PRINTERS ? loadBtn : null), weightForm, loadBox,
+    h("div", { class: "spools__buttons" }, ctx.EDIT ? weightBtn : null, ctx.EDIT ? moveBtn : null, retBtn, printBtn, duplicateBtn, PRINTERS ? loadBtn : null), weightForm, loadBox,
     ctx.EDIT ? h("div", { class: "spools__danger" }, emptyBtn) : null, actAns);
   if (other) other.hidden = true;
   function paintCo() {
@@ -277,7 +285,7 @@ export function openSpoolSheet(ctx, id, opener, how = "push") {
   function refresh() {
     return fill(sum, SW.t("spool_title", { id }), async () => {
       if (readFailed) { readFailed = false; disabled(previewBtn, holdWhy()); link(linkKey); }
-      try { const r = await api(`spools/${id}`); view = r.view; const kids = sumKids(view); paintActions(); return kids; }
+      try { const r = await api(`spools/${id}`); view = r.view; sourceRecord = r; duplicateBtn.hidden = !r.inventory_authority || !r.spool?.filament?.id; const kids = sumKids(view); paintActions(); return kids; }
       catch (e) {
         if (e instanceof SW.HubError && e.status === 404) { openPart.hidden = true; if (other) other.hidden = true; }
         else if (!view) { readFailed = true; disabled(previewBtn, holdWhy()); link(linkKey); }

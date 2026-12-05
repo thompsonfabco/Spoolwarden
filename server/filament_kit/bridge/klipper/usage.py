@@ -22,7 +22,7 @@ import time
 import urllib.parse
 import xml.etree.ElementTree as ET
 
-from ... import config, event_sink, pairing
+from ... import config, event_sink, pairing, usage_cost
 from .. import registry, xmlfile
 from ..family import KLIPPER_ENTRY
 from .moonraker import MoonrakerError, NotFound, _host_part
@@ -86,6 +86,9 @@ def _read(pid: str) -> list[dict]:
                     "status": st, "spool_id": int(sid) if (sid or "").isdigit() else None,
                     "filament_mm": _num(el.get("filament-mm")), "grams": _num(el.get("grams")),
                     "source": el.get("source", "moonraker"),
+                    **{k: el.get(k) for k in ("inventory_authority", "spool_registered") if el.get(k)},
+                    **{k: _num(el.get(k)) for k in ("price_amount", "price_weight_g") if el.get(k) is not None},
+                    **{k: el.get(k) for k in ("price_source", "price_currency") if el.get(k)},
                     "material": el.get("material") or None,
                     "vendor": el.get("vendor") or None,
                     "name": el.get("name") or None,
@@ -100,11 +103,14 @@ def _write(pid: str, entries: list[dict]) -> None:
     for e in entries:
         attrs = {k: xmlfile.clean(e[k]) for k in ("id", "job", "file", "status", "source")}
         for k, name in (("started", "started"), ("ended", "ended"), ("filament_mm", "filament-mm"),
-                        ("grams", "grams"), ("spool_id", "spool-id")):
+                        ("grams", "grams"), ("spool_id", "spool-id"),
+                        ("price_amount", "price_amount"), ("price_weight_g", "price_weight_g")):
             if e.get(k) is not None:
                 attrs[name] = repr(e[k]) if isinstance(e[k], float) else str(e[k])
         for k, name in (("material", "material"), ("vendor", "vendor"), ("name", "name"),
-                        ("color_hex", "color-hex"), ("printer_name", "printer-name"), ("outcome", "outcome")):
+                        ("color_hex", "color-hex"), ("printer_name", "printer-name"), ("outcome", "outcome"),
+                        ("inventory_authority", "inventory_authority"), ("spool_registered", "spool_registered"),
+                        ("price_currency", "price_currency"), ("price_source", "price_source")):
             if e.get(k):
                 attrs[name] = xmlfile.clean(str(e[k]))
         ET.SubElement(root, "entry", attrs)
@@ -123,7 +129,7 @@ def job_spool_id(job: dict, fallback: int | None) -> int | None:
     return aux[0] if isinstance(aux, list) and aux and type(aux[0]) is int else fallback
 
 
-def record(pid: str, job: dict, spool_id, *, spool: dict | None = None) -> dict:
+def record(pid: str, job: dict, spool_id, *, spool: dict | None = None, origin: dict | None = None) -> dict:
     """Append Moonraker's history `job` (once per job id) and return the entry."""
     meta = job.get("metadata") or {}
     jid = str(job.get("job_id") or "")
@@ -149,6 +155,9 @@ def record(pid: str, job: dict, spool_id, *, spool: dict | None = None) -> dict:
          "color_hex": color_hex,
          "printer_name": pname,
          "outcome": _outcome(status)}
+    e.update(origin or {})
+    if origin:  # The source belongs to this inventory, as verified by the Klipper manager.
+        e.update(usage_cost.snapshot(spool))
     cutoff = _cutoff_13_months()
     with _lock:
         entries = _read(pid)
@@ -163,11 +172,11 @@ def record(pid: str, job: dict, spool_id, *, spool: dict | None = None) -> dict:
         event_sink.emit("usage.recorded", {"type": "printer", "id": pid, "name": pname},
                         {"printer": pid, "job": e["file"], "spool": e["spool_id"],
                          "material": e["material"], "grams": e["grams"],
-                         "printer_job": jid or None, "run": event_sink.runs.last(pid, e["file"]) or None})
+                         "entry": e["id"], "ended": e["ended"], **(origin or {}), "printer_job": jid or None, "run": event_sink.runs.last(pid, e["file"]) or None})
     return e
 
 
-def entries(pid: str, days: float, *, by: str | None = None) -> list[dict] | dict:
+def entries(pid: str, days: float, *, by: str | None = None, evidence=False) -> list[dict] | dict:
     """Entries of the last `days` days, newest first (or `{months: [...]}` when `by='month'`), shaped like the Bambu usage log's."""
     since = time.time() - days * 86400
     with _lock:
@@ -178,6 +187,10 @@ def entries(pid: str, days: float, *, by: str | None = None) -> list[dict] | dic
         return {"months": busage.by_month(out)}
     if by is not None:
         raise ValueError(f"unsupported grouping {by!r}")
+    if not evidence:
+        for row in out:
+            for key in ("inventory_authority", "spool_registered", "price_amount", "price_weight_g", "price_currency", "price_source"):
+                row.pop(key, None)
     return out
 
 

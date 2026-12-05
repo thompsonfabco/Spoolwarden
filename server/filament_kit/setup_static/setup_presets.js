@@ -113,6 +113,39 @@ function drawHead(v) {
     SW.btn(SW.t("presets_build_now"), { cls: "btn--primary", action: "build", run: once(() => buildNow()) }), presetsHeadMore()));
 }
 
+function lineageControl(box) {
+  const target = SW.field({ label: SW.t("presets_lineage_target"), type: "select",
+    options: [["bambu_studio", SW.t(TARGET.bambu)], ["orca", SW.t(TARGET.orca)], ["prusa", "PrusaSlicer"], ["superslicer", "SuperSlicer"]]
+      .map(([value, label]) => ({ value, label })) });
+  const choose = async () => {
+    try {
+      const selected = target._control.value;
+      const data = await api(PRESETS + "/lineage", { code: theCode(), target: selected });
+      if (!data.presets.length) { say(box, SW.t("presets_lineage_empty"), "info"); return; }
+      const preset = SW.field({ label: SW.t("presets_lineage_title"), type: "select",
+        options: data.presets.map(p => ({ value: p.name, label: p.name })) });
+      const detail = h("div", {});
+      const show = async () => {
+        const name = preset._control.value;
+        try {
+          const r = await api(PRESETS + "/lineage", { code: theCode(), target: selected, name });
+          if (name !== preset._control.value) return;
+          const row = r.presets[0], trace = row?.lineage;
+          detail.replaceChildren(h("p", {}, r.build_id || "—", " · ", SW.t("presets_lineage_" + (row?.state || "unconfirmed"))),
+            ...(trace ? [h("dl", {}, ...Object.entries(trace).filter(([k]) => !["version", "fields"].includes(k)).flatMap(([k, v]) =>
+              [h("dt", {}, k), h("dd", {}, v == null ? "—" : String(v))])),
+              h("dl", {}, ...Object.entries(trace.fields || {}).flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, v)]))]
+              : [h("p", {}, SW.t("presets_lineage_empty"))]));
+        } catch (e) { say(box, hubText(e.message), false); }
+      };
+      preset._control.addEventListener("change", show);
+      say(box, [preset, detail], "info");
+      await show();
+    } catch (e) { if (e.locked) throw e; say(box, hubText(e.message), false); }
+  };
+  return h("div", { class: "row" }, target, SW.btn(SW.t("presets_lineage_title"), { run: () => needCode(choose) }));
+}
+
 function buildCard(v) {
   const box = boxFor("presets"), a = v.last_attempt, b = v.build;
   return card(SW.t("presets_build_title"),
@@ -128,7 +161,7 @@ function buildCard(v) {
     ...v.orca_stale.map((n) => h("p", { class: "muted" }, SW.t("presets_stale_orca", { name: n }))),
     h("div", { class: "row" },
       SW.btn(SW.t("presets_restore_deleted"), { cls: "btn--ghost", action: "restore-deleted", run: once(() => change(box, "presets/restore_deleted", {}, () => say(box, SW.t("presets_restore_asked"), true))) })),
-    box);
+    b ? lineageControl(box) : null, box);
 }
 
 function updatesCard(v) {

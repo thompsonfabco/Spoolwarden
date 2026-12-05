@@ -1,3 +1,6 @@
+import { webhookControls } from "./setup_webhooks.js";
+import { kioskControls } from "./setup_display_controls.js";
+import { unitControls } from "./setup_display_units.js";
 // Settings groups: Appearance, General, Language, Demo, and Label Reader.
 import { h, api, S, setState, needCode, theCode, say, working, boxFor, slot, hubText } from "./setup_core.js";
 import { later, fill } from "./setup_regions.js";
@@ -95,7 +98,7 @@ export function groupGeneral({ g }) {
     value: v.log_level || "info", optional: false, attrs: { "data-key": "log_level", "data-effect": "" },
     options: ["error", "warning", "info", "debug"].map((lvl) => ({ value: lvl, label: SW.t("set_log_level_" + lvl) })) }));
   const el = setGroup("general", { desc: SW.t("settings_general_desc"), save: SW.t("settings_general_save"), body: fields });
-  el._after = h("div", { class: "group__after" }, setLangBlock(), setDemoRow());
+  el._after = h("div", { class: "group__after" }, setLangBlock(), unitControls(), kioskControls(), webhookControls(), setDemoRow());
   const own = {
     spoolman: async (value) => {
       const f = el.elements.spoolman.closest(".field"), was = f._hint.textContent;

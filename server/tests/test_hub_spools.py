@@ -215,7 +215,7 @@ TAGS = [None, "4:de:ad:be", "4:a1:b2:c3", "4:77:90:0e"]          # what the read
 def test_a_spools_detail_shows_its_facts_and_each_change_previews_first_and_needs_the_code(hub, stock, spoolman_url, tmp_path, monkeypatch):
     import time
     from filament_kit import tagsources
-    from filament_kit.bridge import usage
+    from filament_kit.bridge import registry, usage
     taps = iter(TAGS)
 
     def latest(cfg):
@@ -223,7 +223,20 @@ def test_a_spools_detail_shows_its_facts_and_each_change_previews_first_and_need
         return None if uid is None else {"nfc_id": uid, "read_at_unix": time.time() - 30, "age_seconds": 30, "reader": "station", "held": False}
 
     monkeypatch.setattr(tagsources, "latest", latest)
-    monkeypatch.setattr(usage, "entries", lambda serial, days=14: [{"id": "u1", "at": "2026-11-16T14:02:00+00:00", "job": "cube", "grams": 41.5, "spool_id": 1, "slot": "A1", "observe": False, "undone": False}])
+    from filament_kit import config
+    from filament_kit.inventory_backends import configured_client
+    from filament_kit.inventory_identity import observation
+    from filament_kit.inventory_port import inventory_provider
+
+    observed = inventory_provider(configured_client(config.load())).get_spool(1)
+    recorded = {"job": "cube", "grams": 41.5,
+                "spool_id": 1, "slot": "A1", "observe": False, "undone": False, **observation(observed)}
+    unbound = {"id": "b" * 32, "at": "2099-01-01T00:00:00Z", "grams": 999, "spool_id": 1}
+    serial = next(p.serial for p in registry.load().values() if p.family == "bambu" and p.configured)
+    written = usage.append(serial, recorded)
+    usage.append(serial, unbound)
+    assert any(e["id"] == written["id"] and e["inventory_authority"] == observed.authority
+               for e in usage.entries(serial, evidence=True))
     page = _go(hub, tmp_path, r"""
 const detail = (id) => $(`#spool-detail-${id}`);
 const open = async (id) => { $(".coll__title", rowOf(id)).click(); await until(() => shown(detail(id)), "the detail of " + id); await sleep(400); };
@@ -438,3 +451,26 @@ $("#csv-import-spools .btn--primary").click();
 await until(() => !$("#csv-import-spools"), "spools drawer closed");
 """, width=width)
     assert "Polymaker" in page["spPreview"]
+
+def test_filtered_inventory_sheet_prints_visible_rows(hub, stock, tmp_path):
+    page = _go(hub, tmp_path, r"""
+await unlock();
+await type("Rack 2");
+out.visible = rows().map(row => row.dataset.id);
+window.print = () => {
+  const sheet = $(".inventory-sheet");
+  out.printed = $$("tbody th[scope=row]", sheet).map(text);
+  out.headers = $$("thead th[scope=col]", sheet).map(text);
+  out.summary = text($("p", sheet));
+  out.privateTag = text(sheet).includes("a1:b2:c3");
+  window.dispatchEvent(new Event("afterprint"));
+};
+$(".spools-more").click();
+(await until(() => $('[data-action="print-filtered-inventory"]'), "the print action")).click();
+(await until(() => $('dialog[open] [data-action="confirm"]'), "the print dialog")).click();
+await until(() => out.printed, "the inventory sheet");
+out.cleaned = !$(".inventory-sheet");
+""")
+    assert page["printed"] == page["visible"] and page["printed"]
+    assert T("inv_report_remaining") in page["headers"]
+    assert page["summary"] and page["cleaned"] and not page["privateTag"]

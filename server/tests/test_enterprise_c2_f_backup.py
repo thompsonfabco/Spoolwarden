@@ -577,6 +577,9 @@ ATTRIBUTES = {
             # a zip restore keeps this Hub's audit spools (read and written back by descriptor) and says when it
             # could not keep an active break-glass
             "read_dir_files", "carry_dir_files", "break_glass_dropped",
+            # Fixed Hub locks, archive member mapping, restored epoch rotation, and isolated dump sidecar check.
+            "inventory_snapshot", "telemetry_snapshot", "inventory_epoch_member", "rotate_restored_inventory",
+            "enterprise_archive_status", "disarm_restored_webhooks", "disarm_webhook_copy",
             "close", "copy_in", "copy_stream", "create_excl", "decrypt_file", "dup_rewound", "encrypt_file",
             "enterprise_dump", "enterprise_dump_manifest_bytes", "enterprise_dump_manifest_element",
             "enterprise_restore", "enterprise_restore_next_step", "enterprise_restore_unfinished", "env", "exists", "extract_member", "fchmod", "fchown", "fdopen", "fds_on",
@@ -599,7 +602,7 @@ ATTRIBUTES = {
     "hmac": {"compare_digest"},
     "json": {"loads"},
     "logging": {"getLogger"},
-    "modules": {"MODULES", "enabled"},
+    "modules": {"MODULES", "enabled", "_not_a_remote_url"},
     "nofollow": {"lstat_at", "open_node", "skipped"},
     "output": {"CANCELLED"},
     "pwd": {"getpwnam"},

@@ -23,6 +23,7 @@
 .settings .group--flat { border: 0; background: none; }
 .settings .group--flat .group__body { padding-left: 0; padding-right: 0; }
 .settings .group--flat .group__foot { padding-left: 0; padding-right: 0; border-radius: var(--r); }
+.settings .bk-row-actions { display: flex; flex-direction: column; align-items: flex-end; gap: var(--s1); }
 .settings .coll--backups { grid-template-columns: minmax(0, 2fr) minmax(0, 1.5fr) max-content max-content; }
 .settings .group__foot > .result { min-width: 0; }
 .settings .steps { margin: 0; padding: 0; }

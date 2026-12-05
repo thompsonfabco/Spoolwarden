@@ -331,7 +331,16 @@ async def station_hello(request: Request):
         )
         if not kept:
             return _err(400, "bad_hello", "the certificate fingerprint, port or version is not valid, or this token is not a Weigh Station's")
-    return JSONResponse({"ok": True, "voice": await run_in_threadpool(lambda: voice_tab.hello_voice(config.load()))})
+    cfg = await run_in_threadpool(config.load)
+    reply = {"ok": True, "voice": await run_in_threadpool(voice_tab.hello_voice, cfg)}
+    from .. import modules
+    if ("environment_monitoring" in modules.enabled(cfg)
+            and getattr(request.state, "paired_device_scope", None) == "station"):
+        from ..plugins.environment_monitoring.observations import station_enrollment
+        epoch = await run_in_threadpool(station_enrollment, getattr(request.state, "paired_device_id", None))
+        if epoch:
+            reply["environment"] = {"epoch": epoch}
+    return JSONResponse(reply)
 
 
 async def station_pair_request(request: Request):

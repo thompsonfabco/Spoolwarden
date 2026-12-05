@@ -2,6 +2,7 @@
 .an { display: grid; gap: var(--s3); }
 .an__main { display: grid; gap: var(--s3); }
 .an__gate:empty { display: none; }
+.an__main details > summary { min-block-size: var(--row); align-content: center; cursor: pointer; }
 .an__main > .card { margin: 0; min-width: 0; }
 .an__list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--s2); }
 .an__controls { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--s3) var(--s5); margin-bottom: var(--s3); }
@@ -44,3 +45,19 @@
   .an-table tbody th { text-align: start; font-weight: var(--fw-title); }
   .an-table td::before { content: attr(data-label); color: var(--muted); text-align: start; }
 }
+
+.an-report { max-width: var(--content-max); margin: auto; padding: var(--s5); font-family: system-ui, sans-serif; }
+.an-report dl { display: grid; grid-template-columns: max-content 1fr; gap: var(--s1) var(--s4); }
+.an-report dd { margin: 0; }
+.an-report table { width: 100%; border-collapse: collapse; }
+.an-report caption { text-align: start; font-weight: bold; }
+.an-report th, .an-report td { border-bottom: 1px solid currentColor; padding: var(--s2); text-align: start; overflow-wrap: anywhere; }
+@media print {
+  .an-report { padding: 0; max-width: none; }
+  .an-report #print { display: none; }
+  .an-report tr { break-inside: avoid; }
+  .an-report thead { display: table-header-group; }
+}
+
+.an__hours { max-width: 100%; overflow: auto; }
+.an__hours th, .an__hours td { padding: var(--s1); text-align: start; }

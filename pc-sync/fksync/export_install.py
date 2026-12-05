@@ -68,6 +68,15 @@ def _files(files, format):
         seen.add(name.casefold())
 
 
+def _verified_lineage(files, target):
+    from .slicer_exports import VerifiedFiles
+    if not isinstance(files, VerifiedFiles) or not files.lineage:
+        return None
+    if files.lineage["target"] != target or files.digests != {name: _digest(data) for name, data in files.items()}:
+        raise ValueError("export contents no longer match verified lineage")
+    return files.lineage
+
+
 def stage(dirs, target, files, row):
     """Stage in a fresh local directory; never overwrite existing exports."""
     if not isinstance(target, str) or not _KEY.fullmatch(target) or row["target"] != target:
@@ -75,6 +84,9 @@ def stage(dirs, target, files, row):
     _files(files, row["format"])
     if len(files) != row["files"]:
         raise ValueError("export file count mismatch")
+    trace = _verified_lineage(files, target)
+    if trace and trace["manifest_sha256"] != row["manifest_sha256"]:
+        raise ValueError("stage manifest changed")
     base = dirs.base / "exports"
     base.mkdir(mode=0o700, exist_ok=True)
     if base.is_symlink():
@@ -84,6 +96,7 @@ def stage(dirs, target, files, row):
         store._write_atomic(dest / name, data)
     store._write_atomic(dest / ".receipt.json", json.dumps({
         "target": target, "format": row["format"], "schema_version": row["schema_version"],
+        "state": "staged", "lineage": trace,
         "manifest_sha256": row["manifest_sha256"], "files": {n: _digest(v) for n, v in files.items()},
     }, sort_keys=True).encode())
     return dest
@@ -191,6 +204,14 @@ def _backup(state_dir, adapter, data):
 
 def _complete(record, pending):
     name, before, after = pending["name"], pending.get("before"), pending["after"]
+    lineage = record.setdefault("lineage", {})
+    previous = record.setdefault("previous_lineage", {})
+    old = lineage.pop(name, None)
+    previous.pop(name, None)
+    if old:
+        previous[name] = old
+    if pending.get("lineage"):
+        lineage[name] = {**pending["lineage"], "state": pending.get("state", "installed")}
     record["owned"][name] = after
     if before is not None:
         record["previous"][name] = before
@@ -235,11 +256,47 @@ def reconcile(adapter, state_dir, *, apply=False):
         if adapter.running():
             raise ValueError("close the slicer before reconciling")
         if outcome == "completed":
+            pending["state"] = "recovered"
             _finish_update(adapter, ledger, record, pending)
         else:
             record["pending"] = None
             _save(ledger, record)
     return outcome
+
+
+def local_status(adapter, dirs):
+    """Read this PC's receipts offline and verify the bytes still at the reported locations."""
+    rows = []
+    stages = dirs.base / "exports"
+    if stages.is_dir() and stages.resolve() == stages.absolute():
+        for folder in sorted(stages.glob(adapter.key + "-*")):
+            receipt = folder / ".receipt.json"
+            if not receipt.is_file() or receipt.resolve() != receipt.absolute():
+                continue
+            with receipt.open("rb") as fh:
+                raw = fh.read((2 << 20) + 1)
+            if len(raw) > 2 << 20:
+                raise ValueError("stage receipt too large")
+            doc = json.loads(raw)
+            if doc.get("target") != adapter.key:
+                continue
+            for name, digest in doc["files"].items():
+                if not _valid_name(name, adapter.format):
+                    raise ValueError("invalid staged preset name")
+                state = "staged" if _current(folder / name) == digest else "stage_changed"
+                rows.append((name, state, (doc.get("lineage") or {}).get("build_id")))
+    state_dir = dirs.base / "native-installs"
+    if (state_dir / (adapter.key + ".json")).exists():
+        dest, _, _, record = _receipt(adapter, state_dir)
+        for name, digest in record["owned"].items():
+            trace = record.get("lineage", {}).get(name) or {}
+            current = _current(dest / name)
+            state = trace.get("state", "installed") if current == digest else ("deleted_locally" if current is None else "local_edit")
+            rows.append((name, state, trace.get("build_id")))
+        pending = record.get("pending")
+        if pending:
+            rows.append((pending["name"], "pending", (pending.get("lineage") or {}).get("build_id")))
+    return rows
 
 
 def restore_previous(adapter, state_dir, name, *, apply=False):
@@ -268,7 +325,8 @@ def restore_previous(adapter, state_dir, name, *, apply=False):
     if current is None or _digest(current) != before:
         return "conflict"
     _backup(state_dir, adapter, current)
-    pending = {"name": name, "before": before, "after": previous, "operation": "restore"}
+    pending = {"name": name, "before": before, "after": previous, "operation": "restore",
+               "lineage": record.get("previous_lineage", {}).get(name), "state": "recovered"}
     record["pending"] = pending
     _save(ledger, record)
     store._write_atomic(dest / name, data)
@@ -284,6 +342,7 @@ def install(adapter, files, state_dir, *, apply=False):
     automatically: its pending receipt is reported for explicit reconciliation.
     Native directories must be locally trusted and the slicer closed.
     """
+    trace = _verified_lineage(files, adapter.key)
     dest, state_dir, ledger, record = _receipt(adapter, state_dir)
     _files(files, adapter.format)
     if record.get("pending") is not None:
@@ -329,7 +388,8 @@ def install(adapter, files, state_dir, *, apply=False):
             _backup(state_dir, adapter, data)
         if name not in owned and len(owned) >= MAX_FILES:
             raise ValueError("managed preset limit reached")
-        pending = {"name": name, "before": expected, "after": _digest(files[name]), "operation": "install"}
+        pending = {"name": name, "before": expected, "after": _digest(files[name]), "operation": "install",
+                   "lineage": trace}
         record["pending"] = pending
         _save(ledger, record)
         if action == "create":

@@ -376,7 +376,7 @@ async def usage_undo(request: Request):
     if family.is_klipper_entry(entry_id):
         raise family.RecordedByMoonraker(entry_id)
     e = await run_in_threadpool(
-        _audited, "usage undo", request.state.device, lambda: usage.undo(entry_id, ctx.sm), entry=entry_id
+        _audited, "usage undo", request.state.device, lambda: usage.undo(entry_id, ctx.sm, require_origin=True), entry=entry_id
     )
     return JSONResponse({"entry": e})
 

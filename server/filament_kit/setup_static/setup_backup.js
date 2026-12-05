@@ -85,13 +85,30 @@ function backupRow(b) {
       await download("backups/download", { name: b.name, code: theCode() }, b.download);
       SW.result(at, null);
     }) });
+  const assurance = mode => ({ label: SW.t("backup_assurance_" + mode), action: "backup-" + mode, run: () => coded(at, async () => {
+    working(at, SW.t("settings_backups_preparing"));
+    const result = await api("backups/assurance", { name: b.name, mode, code: theCode() });
+    const parts = [SW.t("backup_assurance_" + result.integrity)];
+    if (result.integrity === "verified") {
+      if (result.drill === "isolated") parts.push(SW.t("backup_assurance_isolated"));
+      parts.push(SW.t("backup_coverage_" + result.inventory));
+      if (result.enterprise) {
+        parts.push(SW.t("backup_assurance_enterprise"));
+        const prior = result.enterprise.last_drill;
+        if (prior) parts.push(SW.t(prior.ok ? "backup_drill_prior_ok" : "backup_drill_prior_failed", { time: prior.at }));
+      }
+    }
+    SW.result(at, result.integrity === "verified" ? "ok" : "warn", parts.join(" "));
+  }) });
+  const more = SW.iconBtn("more", SW.t("common_actions"));
+  SW.menu(more, [assurance("verify"), assurance("drill")], { label: SW.t("common_actions") });
   return h("div", { class: "coll__item", role: "rowgroup", "data-key": b.name, "data-id": b.name },
     h("div", { class: "coll__row", role: "row" },
       bkCell("title", 1, null, h("span", { class: "coll__title mono", textContent: b.at }),
         b.encrypted ? SW.status("note", { small: true, text: bkT("settings_backups_encrypted") }) : null),
       bkCell("kind", 2, SW.t("settings_backups_col_kind"), SW.t(bkKind[b.kind] || "settings_backups_kind_here")),
       bkCell("size", 2, SW.t("settings_backups_col_size"), SW.t("settings_backups_size", { kib: Math.max(1, Math.round(b.size / 1024)) })),
-      bkCell("actions", 1, null, h("div", { class: "actions" }, get))),
+      bkCell("actions", 1, null, h("div", { class: "bk-row-actions" }, get, more))),
     h("div", { class: "coll__row coll__row--result", role: "row", hidden: !at.dataset.state }, h("div", { class: "coll__cell", role: "cell", "aria-colspan": 4 }, at)));
 }
 function backupList(r) {

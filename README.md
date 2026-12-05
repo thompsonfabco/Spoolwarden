@@ -120,6 +120,7 @@ remote access, orders, the Filament Catalog and automatic updates are off until 
 | `klipper` | Klipper printers through Moonraker: discovery, spool loads, usage log, camera ([docs/klipper.md](docs/klipper.md)) | `server`, a Klipper printer with Moonraker |
 | `local_intake` | **Optional AI**: Label Reader: On this Hub, a label reader on your own network reads spool photos, no cloud | `server`, the local reader service (local_intake.url) |
 | `enterprise` | Multi-user logins, custom roles, LDAP/LDAPS, SAML and OIDC SSO, SCIM provisioning, local-account MFA, user activity tracking with SIEM forwarding, ACME certificates, an optional client-certificate (mTLS) requirement on the Hub port, and an outbound firewall ([docs/enterprise.md](docs/enterprise.md)) | `server` |
+| `environment_monitoring` | Optional storage observations, material policies and manual drying history | `server` |
 
 ## The phone app
 
@@ -211,6 +212,7 @@ with `sudo spoolwarden catalog update`, or turn on the `library` Feature to also
   the Weigh Station, the Claude connector and the web app, remote access, order history, troubleshooting.
 - [docs/klipper.md](docs/klipper.md): Klipper printers (Moonraker), the Klipper add-on and Spool Sync.
 - [Hub manual](docs/hub-manual.md): browser-based Hub operation and administration.
+- [Workshop operations guide](docs/workshop-operations.md) covers spool history, stock planning, reports, maintenance, storage monitoring, alert delivery, backups and update checks.
 - [Known limitations](docs/known-gaps.md): limitations and outstanding validation.
 
 Spoolwarden is GPL-3.0 (see [LICENSE](LICENSE)). What else a release contains or installs, and under what

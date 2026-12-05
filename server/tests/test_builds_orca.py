@@ -91,6 +91,10 @@ def test_family_build_is_identical_to_before_the_orca_target(env, fixed_ids):
     got = _family_files(stamp)
     m = builds.manifest(stamp)
     assert m["inapp"] and m["deleted"], "the scenario must exercise in-app edits and deletions"
+    chosen = m["presets"][0]
+    lineage = builds.preset_lineage(chosen.get("target", builds.generate.BAMBU_STUDIO), chosen["name"])
+    assert lineage["build_id"] == stamp
+    assert lineage["presets"][0]["lineage"]["parent"] and lineage["presets"][0]["lineage"]["fields"]
     for n in got:
         _same_as_golden(n, got[n])
     view = builds.state_view("a")["build"]

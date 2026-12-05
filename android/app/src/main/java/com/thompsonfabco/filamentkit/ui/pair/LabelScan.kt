@@ -18,6 +18,11 @@ class LabelScan(val notice: String? = null, val rescan: Int = 0) {
 
 private val LABEL_ADDRESS = Regex("""^https?://[^/\s?#]+/s/(\d{1,9})/?(?:[?#].*)?$""", RegexOption.IGNORE_CASE)
 
+// Authority-bound label tokens are resolved exclusively through the already paired Hub.
+private val BOUND_LABEL = Regex("""^https://[^/\s?#@]+/\#spools/q/([sl][A-Za-z0-9_-]{16})$""")
+
+fun inventoryLabelRef(text: String): String? = BOUND_LABEL.matchEntire(text.trim())?.groupValues?.get(1)
+
 /**
  * The spool number of a label's code: the address `https://<hub>/s/<number>`, of which only the number after `/s/` counts
  * (the host is ignored, so a label opens its spool whatever Hub address is printed on it). Null for any other text.

@@ -37,17 +37,19 @@ def flat(text: str) -> str:
 def test_every_feature_has_one_key_and_the_titles_are_the_hub_pages():
     assert list(modules_menu._FEATURE_KEYS) == ["spoolman", "hub", "label-reader", "label-reader-local", "printers", "klipper",
                                        "presets", "catalog", "backups", "weigh-station", "web", "remote", "orders",
-                                       "updates", "enterprise"]
+                                       "updates", "enterprise", "environment-monitoring"]
     assert sorted(modules_menu._FEATURE_KEYS.values()) == sorted(modules.MODULES)             # each module has exactly one key
     assert [modules.MODULES[old].title for old in modules_menu._FEATURE_KEYS.values()] == [
         "Spoolman", "Hub service", "Label Reader: Cloud (Claude)", "Label Reader: On this Hub", "Bambu Lab printers",
         "Klipper printers", "Slicer presets", "Filament Catalog", "Nightly backup", "Weigh Station", "Web access",
-        "Remote access", "Order history", "Automatic updates", "Enterprise"]
+        "Remote access", "Order history", "Automatic updates", "Enterprise", "Environment monitoring"]
 
 
 def test_a_key_the_old_name_or_the_title_names_the_same_feature(applied, capsys):
     for word in ("label-reader-local", "local_intake", "Label Reader: On this Hub", "LABEL-READER-LOCAL"):
         assert modules_menu._feature_named(word) == "local_intake", word
+    for word in ("environment-monitoring", "environment_monitoring", "Environment monitoring"):
+        assert modules_menu._feature_named(word) == "environment_monitoring"
     assert modules_menu._feature_named("nope") is None and 'Error: "nope" is not a Feature.' in capsys.readouterr().err
 
 

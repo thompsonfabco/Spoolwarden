@@ -17,6 +17,7 @@ from ..rule_journal import FILE as RULE_JOURNAL
 from .archive import create
 from .policy import (
     BASE_HOST_FILES,
+    WEBHOOK_DB,
     BREAK_GLASS,
     CONFIRMED,
     ENTERPRISE_DB_DIR,
@@ -87,6 +88,11 @@ def _extract(zf, items: list[Item], target: Path, folder=None) -> None:
         dst = target / it.path
         bio.make_dirs(dst.parent)
         bio.extract_member(zf, f"files/{it.root}/{it.path}", dst)
+        if it.root == "var/lib/filament-kit" and it.path == WEBHOOK_DB:
+            try:
+                bio.disarm_restored_webhooks(dst)
+            except (ValueError, bio.SqliteError) as exc:
+                raise BackupError("the restored webhook settings could not be disarmed") from exc
     for it in sorted(items, key=lambda i: -i.path.count("/") if i.path else 1):
         _own(target, it, folder)
 
@@ -464,6 +470,7 @@ def _swap_in_archive(
     swapped: list[tuple[Path, Path | None]] = []
     db_target, db_old = (native_db() if m.native_inventory else spoolman_db()), None
     ent_dump: Path | None = None
+    db_replaced = False
     try:
         with bio.open_zip(work_zip) as zf:
             if m.enterprise_db is not None:
@@ -496,6 +503,11 @@ def _swap_in_archive(
                     raise BackupError("native inventory has unfinished SQLite journal files")
             if m.inventory:
                 db_old = _put_spoolman_db(zf, db_target, m.inventory, native=selected_native)
+                db_replaced = True
+                try:
+                    bio.rotate_restored_inventory()
+                except ValueError as exc:
+                    raise BackupError("could not rotate the restored inventory generation") from exc
     except (BackupError, *bio.RESTORE_ERRORS) as e:
         for target, old in reversed(swapped):
             bio.rmtree(target)
@@ -503,6 +515,8 @@ def _swap_in_archive(
                 bio.replace_folder(old, target)
         if db_old is not None:
             bio.replace(db_old, db_target)
+        elif db_replaced:
+            bio.unlink(db_target)
         why = f"{type(e).__name__}: {e.strerror if isinstance(e, OSError) else e}"
         if _has_data() and run([WRAPPER, "modules", "apply", "--no-pair"]) == 0:
             out(f"error: the restore stopped ({why}); what was here is back in place and running again.")

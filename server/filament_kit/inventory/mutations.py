@@ -152,30 +152,55 @@ def add_spools(sm: Spoolman | InventoryProvider, items: list[dict], rules: dict,
         except placement.NoFreeContainer as e:        # a set named as the location, every container taken
             raise ItemsInvalid(str(e), [{"item": e.index, "field": "location", "message": str(e)}]) from None
         vendors = {v["name"].lower(): v for v in inventory_provider(sm).list_vendors()}
-        fils = {((f.get("vendor") or {}).get("name", "").lower(), f["name"].lower()): f for f in inventory_provider(sm).list_filaments()}
+        products = inventory_provider(sm).list_filaments()
+        fils = {((f.get("vendor") or {}).get("name", "").lower(), f["name"].lower()): f for f in products}
+        exact = _duplicate_products(sm, placed, products)
         # re-check gross against the tare that will really be used (an existing filament's, else the item's)
         tares = {k: f.get("spool_weight") for k, f in fils.items()}
         for it in placed:
             key = (it["vendor"].lower(), it["name"].lower())
             tares.setdefault(key, it["tare"])
-            tare = tares[key] or it["tare"]
+            product = exact.get(it["_i"])
+            tare = (product.get("spool_weight") if product else tares[key]) or it["tare"]
             if it.get("gross") is not None and it["gross"] <= tare:
                 msg = (f"{it['vendor']} {it['name']}: gross {it['gross']} g is not above the spool "
                        f"weight {tare} g used for this filament")
                 raise ItemsInvalid(msg, [{"item": it.get("_i"), "field": "gross", "message": msg}])
         try:
             with event_sink.batch_scope():          # the spool.added events of this request share one batch
-                _write_items(sm, placed, vendors, fils, result, dry)
+                _write_items(sm, placed, vendors, fils, result, dry, exact)
         except (SpoolmanError, RuntimeError) as e:  # RuntimeError: a written spool did not read back
             raise AddFailed(f"spoolman failed part-way: {e}", result) from e
     return result
 
 
-def _write_items(sm, placed, vendors, fils, result, dry) -> None:
+def _duplicate_products(sm, placed, products) -> dict:
+    """Resolve only a duplicate draft's pinned SKU, before the first mutation."""
+    from ..inventory_identity import client_authority
+
+    matched = {}
+    for item in placed:
+        if "duplicate_product" not in item:
+            continue
+        ref = item["duplicate_product"]
+        authority = client_authority(sm)
+        product = next((f for f in products if isinstance(ref, dict) and f.get("id") == ref.get("id")), None)
+        if (not authority or not isinstance(ref, dict) or ref.get("authority") != authority
+                or type(ref.get("id")) is not int or product is None):
+            message = "The source inventory or filament changed. Create a new duplicate draft."
+            raise ItemsInvalid(message, [{"item": item["_i"], "field": "name", "message": message}])
+        if ((product.get("vendor") or {}).get("name", "").lower(), product.get("name", "").lower()) == (
+                item["vendor"].lower(), item["name"].lower()):
+            matched[item["_i"]] = product
+    return matched
+
+
+def _write_items(sm, placed, vendors, fils, result, dry, exact) -> None:
     made: set[tuple[str, str]] = set()      # filaments this add creates: "new" for every item that uses them
     new_vendors: set[str] = set()
     for it in placed:
         index = it.pop("_i", None)
+        it.pop("duplicate_product", None)  # A draft reference does not enter intake history.
         vn = it["vendor"]
         v = vendors.get(vn.lower())
         if v is None:
@@ -185,7 +210,7 @@ def _write_items(sm, placed, vendors, fils, result, dry) -> None:
             vendors[vn.lower()] = v
             result.lines.append(f"new vendor {vn}")
         key = (vn.lower(), it["name"].lower())
-        f = fils.get(key)
+        f = exact.get(index) or fils.get(key)
         if f is None:
             f = _new_filament(sm, it, v, dry)
             fils[key] = f
@@ -193,7 +218,8 @@ def _write_items(sm, placed, vendors, fils, result, dry) -> None:
             state = "new filament"
         else:
             state = "existing filament"
-            _join_line(sm, f, it, result, dry)
+            if index not in exact:
+                _join_line(sm, f, it, result, dry)
         tare = f.get("spool_weight") or it["tare"]
         remaining = round(it["gross"] - tare, 1) if it.get("gross") is not None else it["net"]
         opened = it.get("sealed") is False

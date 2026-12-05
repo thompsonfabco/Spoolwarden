@@ -21,7 +21,10 @@ step mounts them. Texts are plain constants named like the keys they will have i
 """
 from __future__ import annotations
 
+import base64
+import hashlib
 import html
+import json
 import re
 from typing import NamedTuple
 
@@ -176,6 +179,8 @@ def label_data(spool: dict) -> dict:
 
 def title_of(data: dict) -> str:
     """The words that say what is on a label (its accessible name): brand and name, material, net weight."""
+    if data.get("accessible_title"):
+        return data["accessible_title"]
     name = " ".join(x for x in (data["vendor"], data["name"]) if x) or "no name"
     return TEXT_LABELS_ARIA.format(number=data["number"], name=name, material=data["material"] or "no material",
                                    net=TEXT_LABEL_NET.format(g=data["net_g"]) if data["net_g"] else "weight not known")
@@ -191,6 +196,53 @@ def home_address(cfg: dict | None = None) -> str:
 
 def short_address(number: int, cfg: dict | None = None) -> str:
     return f"{home_address(cfg)}/s/{int(number)}"
+
+
+def reference(authority, kind, identifier, registered=None):
+    payload = json.dumps([authority, kind, identifier, registered], separators=(",", ":")).encode()
+    return kind + base64.urlsafe_b64encode(hashlib.sha256(payload).digest()[:12]).decode().rstrip("=")
+
+
+def bound_label(spool, authority):
+    data = label_data(spool)
+    data["ref"] = reference(authority, "s", spool["id"], spool.get("registered"))
+    return data
+
+
+def _address(home, item):
+    return f"{home}/#spools/q/{item['ref']}" if item.get("ref") else f"{home}/s/{item['number']}"
+
+
+def _generation(cfg):
+    from .inventory_identity import authority_id
+    return authority_id({**config.load(), **(cfg or {})})
+
+
+def resolve_reference(sm, cfg, token):
+    from . import storage
+    from .inventory_port import inventory_provider
+    from .setup_console.inventory_report_tab import public_row
+    if not isinstance(token, str) or not re.fullmatch(r"[sl][A-Za-z0-9_-]{16}", token):
+        raise LabelError("not_found", "Inventory label unavailable.", 404)
+    authority = _generation(cfg)
+    if token.startswith("s"):
+        for spool in inventory_provider(sm).list_spools(archived=True):
+            if (getattr(spool, "authority", authority) == authority and public_row(spool) and
+                    public_row(spool.get("filament") or {}) and reference(authority, "s", spool["id"], spool.get("registered")) == token and _generation(cfg) == authority):
+                data = label_data(spool)
+                return {"kind": "spool", "id": spool["id"], "name": data["name"], "material": data["material"],
+                        "location": spool.get("location"), "archived": bool(spool.get("archived"))}
+    else:
+        for loc in storage.peek().locations:
+            if loc.id and reference(authority, "l", loc.id) == token and _generation(cfg) == authority:
+                return {"kind": "storage", "id": loc.id, "name": loc.name}
+    raise LabelError("not_found", "Inventory label unavailable.", 404)
+
+
+def storage_label(loc, authority):
+    return {"number": loc.id, "name": loc.name, "material": "", "vendor": "", "color_hex": None,
+            "lot": "", "added": "", "net_g": "", "nozzle_c": "", "bed_c": "",
+            "accessible_title": loc.name, "ref": reference(authority, "l", loc.id)}
 
 
 def redirect_target(number: int, web_on: bool) -> str:
@@ -346,11 +398,11 @@ def file_svg(items: list[dict], size: str, home: str) -> str:
         for i, d in enumerate(items):
             cells.append(_svg(_label_attrs(size, d, sheet.left + (i % sheet.columns) * sheet.pitch_x,
                                            sheet.top + (i // sheet.columns) * sheet.pitch_y),
-                              _body(d, size, f"{home}/s/{d['number']}"), False))
+                              _body(d, size, _address(home, d)), False))
         total_w, total_h = sheet.page
     else:
         for i, d in enumerate(items):
-            cells.append(_svg(_label_attrs(size, d, 0, i * h), _body(d, size, f"{home}/s/{d['number']}"), False))
+            cells.append(_svg(_label_attrs(size, d, 0, i * h), _body(d, size, _address(home, d)), False))
         total_w, total_h = w, h * len(items)
     root = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {_n(total_w)} {_n(total_h)}" '
             f'width="{_n(total_w)}mm" height="{_n(total_h)}mm" fill="#fff">'
@@ -404,21 +456,22 @@ def _e(text: str) -> str:
     return html.escape(text, quote=True)
 
 
-def print_page(items: list, size: str, ids: list[int], address: str, error: str | None = None) -> str:
+def print_page(items: list, size: str, ids: list[int], address: str, error: str | None = None, *, storage_id=None) -> str:
     """The print page as HTML; `address` is the Hub's home address (each code adds its own spool's number). `items` holds, in the order asked, either a label's data or the number of a spool that was
     not found; `error` (the Hub's text) replaces the labels when they could not be drawn. Nothing here is inline script
     or style: the page's CSP allows only its own, so both come as files (`labels/print.css`, `labels/print.js`)."""
     ask = ",".join(str(i) for i in ids)
-    title = TEXT_LABELS_TITLE_ONE if len(ids) == 1 else TEXT_LABELS_TITLE_MANY
+    query = "storage=" + _e(storage_id) if storage_id else "ids=" + ask
+    title = TEXT_LABELS_TITLE_ONE if storage_id or len(ids) == 1 else TEXT_LABELS_TITLE_MANY
     current = ' aria-current="true"'
-    sizes = "".join(f'<a href="labels?ids={ask}&amp;size={s}"{current if s == size else ""}>'
+    sizes = "".join(f'<a href="labels?{query}&amp;size={s}"{current if s == size else ""}>'
                     f'{_e(TEXT_LABELS_SIZE_NAMES[s])}</a>' for s in SIZES)
     actual = f'<p class="actual-size">{_e(TEXT_LABELS_ACTUAL_SIZE)}</p>' if size in SHEETS else ""
     if error:
         body = (f'<p class="error" role="alert">{_e(TEXT_LABELS_ERROR.format(reason=error))} '
-                f'<a href="labels?ids={ask}&amp;size={size}">{_e(TEXT_LABELS_TRY_AGAIN)}</a></p>')
+                f'<a href="labels?{query}&amp;size={size}">{_e(TEXT_LABELS_TRY_AGAIN)}</a></p>')
     else:
-        drawn = [one_svg(i, size, f"{address}/s/{i['number']}", standalone=False) if isinstance(i, dict) else
+        drawn = [one_svg(i, size, _address(address, i), standalone=False) if isinstance(i, dict) else
                  f'<p class="missing">{_e(TEXT_LABELS_NOT_FOUND.format(number=i))}</p>' for i in items]
         if size in SHEETS:
             count = SHEETS[size].count
@@ -441,7 +494,8 @@ def print_page(items: list, size: str, ids: list[int], address: str, error: str 
 def fetch(sm: Spoolman, number: int) -> dict | None:
     """One spool from Spoolman, None when there is no such number; Spoolman being down is a LabelError."""
     try:
-        return sm.get(f"spool/{int(number)}")
+        from .inventory_port import inventory_provider
+        return inventory_provider(sm).get_spool(int(number))
     except SpoolmanError as e:
         if e.status == 404:
             return None
@@ -453,20 +507,31 @@ def not_found(number: int) -> LabelError:
 
 
 def label_svg_for(sm: Spoolman, number: int, size: str, cfg: dict | None = None) -> str:
+    authority = _generation(cfg)
     spool = fetch(sm, number)
     if spool is None:
         raise not_found(number)
-    return one_svg(label_data(spool), size, short_address(number, cfg))
+    from .setup_console.inventory_report_tab import public_row
+    if (not public_row(spool) or not public_row(spool.get("filament") or {}) or
+            getattr(spool, "authority", authority) != authority or _generation(cfg) != authority):
+        raise not_found(number)
+    data = bound_label(spool, authority)
+    return one_svg(data, size, _address(home_address(cfg), data))
 
 
 def print_page_for(sm: Spoolman, ids: list[int], size: str, cfg: dict | None = None) -> tuple[str, int]:
     """The print page and its status: 200 even when a number is unknown (its place says so), 502 when Spoolman is down."""
+    from .setup_console.inventory_report_tab import public_row
+    authority = _generation(cfg)
     address = home_address(cfg)
     items: list = []
     try:
         for n in ids:
             spool = fetch(sm, n)
-            items.append(label_data(spool) if spool is not None else n)
+            items.append(bound_label(spool, authority) if spool and public_row(spool) and public_row(spool.get("filament") or {})
+                         and getattr(spool, "authority", authority) == authority else n)
+        if _generation(cfg) != authority:
+            raise LabelError("inventory_changed", "Inventory changed during label creation.", 409)
     except LabelError as e:
         return print_page([], size, ids, address, error=e.message), e.status
     return print_page(items, size, ids, address), 200
@@ -505,4 +570,12 @@ def kit_routes(sm_factory, cfg_factory=config.load) -> list[KitRoute]:
         return RedirectResponse(redirect_target(number, web_app_on(cfg_factory())), 302,
                                 headers={"Cache-Control": "no-store"})
 
-    return [KitRoute("GET", "/api/spools/{id:int}/label.svg", label, "token"), KitRoute("GET", "/s/{id:int}", short, "open")]
+    async def lookup(request: Request) -> Response:
+        try:
+            result = await anyio.to_thread.run_sync(resolve_reference, sm_factory(), cfg_factory(), request.path_params["ref"])
+            return JSONResponse(result)
+        except LabelError as exc:
+            return error_response(exc)
+
+    return [KitRoute("GET", "/api/spools/{id:int}/label.svg", label, "token"),
+            KitRoute("GET", "/api/spools/labels/{ref}", lookup, "token"), KitRoute("GET", "/s/{id:int}", short, "open")]

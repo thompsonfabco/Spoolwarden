@@ -155,6 +155,7 @@ def printers_csv(page) -> str:
 
 def routes(page) -> list[tuple]:
     from .. import klipper_cli
+    from . import printer_care_tab
     from ..setup_page import Refused
 
     def stopped_in_demo(fn):
@@ -544,7 +545,7 @@ def routes(page) -> list[tuple]:
         return Response(data, media_type="text/csv", headers={"Content-Disposition": 'attachment; filename="printers.csv"'})
 
     one = "/printers/{serial}"
-    return [("/printers/states", g(states), "GET"), ("/printers/states", w(states), "POST"), ("/printers/klipper", w(klipper_add), "POST"), ("/printers/scan", w(scan), "POST"),
+    return [*printer_care_tab.routes(page), ("/printers/states", g(states), "GET"), ("/printers/states", w(states), "POST"), ("/printers/klipper", w(klipper_add), "POST"), ("/printers/scan", w(scan), "POST"),
             ("/printers/klipper/probe", w(klipper_probe), "POST"), ("/export/printers.csv", g(export_csv), "GET"),
             ("/printers/pack", g(pack), "POST"),
             (one + "/rename", w(rename), "POST"), (one + "/address", w(change_address), "POST"),

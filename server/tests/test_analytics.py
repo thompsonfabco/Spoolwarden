@@ -68,7 +68,7 @@ def test_bambu_enriched_fields_and_usage_undone(monkeypatch):
     sm = FakeSpoolman([{
         "id": 5,
         "location": "Workshop X1 \u2013 AMS A1",
-        "registered": "2025-01-01T00:00:00Z",
+        "registered": "2025-01-01T00:00:00Z", "price": 20, "initial_weight": 1000, "currency": "USD",
         "filament": {"material": "PETG", "name": "Jet Black", "color_hex": "111111",
                      "vendor": {"name": "Prusament"}},
     }])
@@ -97,6 +97,10 @@ def test_bambu_enriched_fields_and_usage_undone(monkeypatch):
     assert len(listed) == 1
     assert listed[0]["outcome"] == "finished"
     assert listed[0]["printer_name"] == "Workshop X1"
+    assert "price_amount" not in listed[0] and "print_id" not in listed[0]
+    evidence = analytics.build_usage_registry().get("bambu")(serial, 7)[0]
+    assert evidence["price_amount"] == 20 and evidence["price_currency"] == "USD"
+    assert evidence["price_weight_g"] == 1000 and evidence["print_id"] == e["print_id"]
 
     undone = busage.undo(e["id"], sm)
     assert undone["undone"] is True

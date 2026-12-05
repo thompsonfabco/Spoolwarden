@@ -1,5 +1,7 @@
+import { displayMass, displayMoney } from "./setup_display_units.js";
 // The Analytics section: six insight sentences, filament used per month as bars or a table, and a table per material.
 import { h, api, S, needCode, theCode, hubText } from "./setup_core.js";
+import { workshopViews } from "./setup_workshop.js";
 import { later } from "./setup_regions.js";
 
 const SW = globalThis.SW;
@@ -82,13 +84,13 @@ const anMonth = (key, long) => {
   const [y, m] = key.split("-").map(Number);
   return new Date(Date.UTC(y, m - 1, 15)).toLocaleDateString(undefined, { month: long ? "long" : "short", year: "numeric", timeZone: "UTC" });
 };
-export const anGrams = (g) => (g >= 1000 ? anT("analytics_kilograms", { kg: (g / 1000).toFixed(2) }) : anT("analytics_grams", { grams: Math.round(g) }));
+export const anGrams = (g) => displayMass(g, g => g >= 1000 ? anT("analytics_kilograms", { kg: (g / 1000).toFixed(2) }) : anT("analytics_grams", { grams: Math.round(g) }));
 const anMoney = (v, currency) => {
   const n = Number(v || 0), code = String(currency || "").trim().toUpperCase();
   if (/^[A-Z]{3}$/.test(code)) {
-    try { return new Intl.NumberFormat(undefined, { style: "currency", currency: code }).format(n); } catch { /* fall through */ }
+    try { return displayMoney(n, code) ?? anT("report_unknown"); } catch { /* fall through */ }
   }
-  return anT("analytics_currency_amount", { amount: n.toFixed(2) });
+  return anT("units_unknown_money", { amount: n.toFixed(2) });
 };
 const anBlank = (month) => ({ month, grams: 0, prints: 0, unfinished_prints: 0, unfinished_grams: 0, cost: 0, unfinished_cost: 0,
   logged_only_grams: 0, no_weight_prints: 0, by_printer: [], by_material: [] });
@@ -155,6 +157,46 @@ function anNotes(data, rows) {
     bare ? anT(bare === 1 ? "analytics_note_no_weight_one" : "analytics_note_no_weight_other", { count: bare }) : null].filter(Boolean);
 }
 
+function operatingReport() {
+  const month = SW.field({ label: SW.t("analytics_month_label"), type: "month",
+    value: anKey(new Date().getFullYear(), new Date().getMonth() + 1) });
+  const zone = SW.field({ label: SW.t("report_time_zone"), value: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC" });
+  const amount = SW.field({ label: SW.t("report_overhead_input"), optional: true, type: "number", decimal: true });
+  const unit = SW.field({ label: SW.t("report_currency"), optional: true, max: 3 });
+  const link = (key) => h("a", { class: "btn", target: "_blank", rel: "noopener", textContent: SW.t(key) });
+  const print = link("report_open"), csv = link("common_download_csv");
+  const syncLinks = () => {
+    const params = new URLSearchParams({ month: month._control.value, zone: zone._control.value });
+    if (anState.printer) params.set("printer", anState.printer);
+    if (amount._control.value) {
+      params.set("overhead", amount._control.value);
+      params.set("currency", unit._control.value);
+    }
+    print.href = "/setup/api/analytics/report?" + params;
+    params.set("format", "csv");
+    csv.href = "/setup/api/analytics/report?" + params;
+  };
+  const declared = SW.field({ label: SW.t("report_default_currency"), optional: true, max: 3, hint: SW.t("report_currency_hint") });
+  declared._control.name = "price_currency";
+  const result = h("p", { role: "status" });
+  const save = SW.btn(SW.t("report_save_currency"), { run: () => needCode(async () => {
+    try {
+      await api("settings/report-currency", { code: theCode(), currency: declared._control.value });
+      result.textContent = SW.t("alerts_saved");
+    } catch (e) { result.textContent = hubText(e.message); }
+  }) });
+  const section = h("section", { class: "card an__report" }, h("h2", { textContent: SW.t("report_title") }),
+    h("div", { class: "an__controls" }, month, zone),
+    h("details", {}, h("summary", { textContent: SW.t("report_projection_options") }),
+      h("div", { class: "an__controls" }, amount, unit), declared, save, result),
+    h("div", { class: "actions" }, print, csv),
+    workshopViews(() => month._control.value, () => zone._control.value, () => anState.printer));
+  section.addEventListener("change", syncLinks);
+  for (const anchor of [print, csv]) anchor.addEventListener("click", syncLinks);
+  syncLinks();
+  return section;
+}
+
 export function analyticsTab() {
   const out = h("div", { class: "an" });
   const gate = h("div", { class: "an__gate" }), main = h("div", { class: "an__main", hidden: true });
@@ -166,7 +208,7 @@ export function analyticsTab() {
   main.append(insights,
     h("section", { class: "card an__months" }, h("h2", { textContent: anT("analytics_chart_title") }),
       h("div", { class: "an__controls" }, printerField, tableCheck), chartArea, notes),
-    h("section", { class: "card an__by-material" }, h("h2", { textContent: anT("analytics_material_title") }), monthField, materials));
+    h("section", { class: "card an__by-material" }, h("h2", { textContent: anT("analytics_material_title") }), monthField, materials), operatingReport());
 
   const costBody = h("div", { class: "an__cost-body" });
   const costCard = h("section", { class: "card an__cost", hidden: true },
@@ -261,6 +303,16 @@ export function analyticsTab() {
 
   const drawCost = (answer, rows) => {
     const totals = answer.totals || {}, cur = answer.currency || totals.currency || (S && S.currency) || "";
+    if (totals.by_currency && Object.keys(totals.by_currency).length) {
+      const summaries = Object.entries(totals.by_currency).map(([code, value]) => h("p", {}, anT("analytics_cost_summary", {
+        cost: anMoney(value.cost, code), waste: anMoney(value.unfinished_cost, code),
+        percent: value.cost > 0 ? Math.round(100 * value.unfinished_cost / value.cost) : 0 })));
+      const amounts = [...rows].reverse().flatMap(m => Object.entries(m.by_currency || {}).map(([code, value]) =>
+        [anMonth(m.month, true), anMoney(value.cost, code), anMoney(value.unfinished_cost, code)]));
+      costBody.replaceChildren(...summaries, anTable(anT("analytics_cost_title"),
+        [anT("analytics_col_month"), anT("analytics_col_cost"), anT("analytics_col_waste")], amounts));
+      return;
+    }
     const totalCost = Number(totals.cost || rows.reduce((s, m) => s + (m.cost || 0), 0));
     const totalWaste = Number(totals.unfinished_cost || rows.reduce((s, m) => s + (m.unfinished_cost || 0), 0));
     const pricedRows = [...rows].reverse().filter((m) => (m.cost || 0) > 0 || (m.unfinished_cost || 0) > 0);
@@ -336,6 +388,7 @@ export function analyticsTab() {
       L.done();
       data = answer;
       syncPrinters(answer);
+      main.querySelector('[name="price_currency"]').value = answer.price_currency || "";
       gate.replaceChildren();
       main.hidden = false;
       costCard.hidden = false;

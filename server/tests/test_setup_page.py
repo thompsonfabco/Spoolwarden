@@ -802,8 +802,13 @@ def test_helper_client_over_a_real_socket_like_systemd_accept(env, tmp_path):
     from filament_kit import setup_page
     # the test user is neither root nor filament-kit: one helper as shipped (refused by SO_PEERCRED), one that also
     # accepts this test's uid
-    as_shipped = [sys.executable, "-I", "-m", "filament_kit.helper"]
-    this_uid = [sys.executable, "-I", "-c", "import os, sys; from filament_kit import helper as h; "
+    # An uninstalled checkout must still exercise this tree's real helper under isolated Python.
+    # Give the subprocess only the explicit package root; -I continues to ignore user site and PYTHONPATH.
+    package_root = str(Path(__file__).resolve().parents[1])
+    boot = f"import sys; sys.path.insert(0, {package_root!r}); "
+    as_shipped = [sys.executable, "-I", "-c", boot +
+                  "import runpy; runpy.run_module('filament_kit.helper', run_name='__main__', alter_sys=True)"]
+    this_uid = [sys.executable, "-I", "-c", boot + "import os; from filament_kit import helper as h; "
                 "from filament_kit.helper import protocol as p; "
                 "p._allowed_uids = lambda: {0, os.getuid()}; sys.exit(h.main([]))"]
 

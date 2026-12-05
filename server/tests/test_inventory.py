@@ -1160,3 +1160,54 @@ def test_every_extra_the_kit_writes_matches_its_registered_type():
             assert isinstance(data, (int, float)) and not isinstance(data, bool), k
         elif types[k] == "datetime":
             assert isinstance(data, str) and datetime.datetime.fromisoformat(data.replace("Z", "+00:00")), k
+
+
+def test_duplicate_draft_creates_new_identity_and_requires_original_authority(spoolman_url):
+    from filament_kit.inventory_backends import configured_client
+    from filament_kit.inventory_identity import authority_id
+    cfg = {"spoolman_url": spoolman_url}
+    sm = configured_client(cfg)
+    sm.ensure_fields()
+    original, = inventory.add_spools(sm, [item()], RULES, dry=False).spool_ids
+    sm.patch(f"spool/{original}", {"remaining_weight": 24, "location": "Printer", "extra": {"nfc_id": json.dumps(UID)}})
+    before = sm.get(f"spool/{original}")
+    ref = {"authority": authority_id(cfg), "id": before["filament"]["id"]}
+    draft = item(duplicate_product=ref, net=650, count=1, sealed=True)
+    assert inventory.add_spools(sm, [draft], RULES, dry=True).spool_ids == []
+    with pytest.raises(inventory.ItemsInvalid, match="source inventory"):
+        inventory.add_spools(sm, [item(duplicate_product={**ref, "authority": "previous"})], RULES, dry=False)
+    sid, = inventory.add_spools(sm, [draft], RULES, dry=False).spool_ids
+    assert sid != original and sm.get(f"spool/{original}") == before
+    new = sm.get(f"spool/{sid}")
+    assert new["filament"]["id"] == ref["id"] and new["remaining_weight"] == 650
+    assert new["location"] == "Sealed stock" and not tags.stored(new) and not inventory.checked_out(new)
+
+
+def test_duplicate_from_selected_native_source_preserves_exact_product_and_mass(tmp_path, monkeypatch):
+    import sqlite3
+    from contextlib import closing
+    from starlette.testclient import TestClient
+    from filament_kit.inventory_backends import NATIVE_URL, configured_client
+    from filament_kit.inventory_database import import_inventory
+    from filament_kit.inventory_identity import authority_id
+    from filament_kit.native_inventory_service import create_app
+
+    path = tmp_path / "inventory.db"
+    products = [{"id": n, "vendor_id": 1, "name": "PLA+ Grey", "color_hex": color, "spool_weight": 210}
+                for n, color in [(1, "AAAAAA"), (2, "BBBBBB")]]
+    with closing(sqlite3.connect(path)) as db:
+        import_inventory(db, vendors=[{"id": 1, "name": "SUNLU"}], filaments=products,
+                         spools=[{"id": 12, "filament_id": 1, "remaining_weight": 21, "archived": True}])
+    cfg = {"inventory_backend": "native", "spoolman_url": NATIVE_URL}
+    sm = configured_client(cfg)
+    with TestClient(create_app(path), base_url="http://localhost") as http:
+        def request(method, route, body=None):
+            response = http.request(method, "/api/v1/" + route, json=body)
+            response.raise_for_status()
+            return response.json()
+        monkeypatch.setattr(sm, "_request", request)
+        new_id, = inventory.add_spools(sm, [item(duplicate_product={"id": 1, "authority": authority_id(cfg)},
+                                                  net=890, count=1)], RULES, dry=False).spool_ids
+        created = sm.get(f"spool/{new_id}")
+        assert new_id != 12 and (created["filament"]["id"], created["remaining_weight"]) == (1, 890)
+        assert sm.get("spool/12")["remaining_weight"] == 21 and not tags.stored(created)

@@ -111,6 +111,18 @@ def _restore_forget(req: dict) -> dict:
     return {}
 
 
+def _backup_assurance(req: dict) -> dict:
+    from filament_kit.backup.assurance import inspect_retained
+    from filament_kit.backup import BackupError
+    mode = req.get("mode")
+    if mode not in ("verify", "drill"):
+        raise Refused(400, "Choose an integrity check or isolated restore.")
+    try:
+        return inspect_retained(req.get("name"), drill=mode == "drill")
+    except (BackupError, OSError, tarfile.TarError, zlib.error, EOFError) as exc:
+        raise Refused(400, "The retained backup could not be verified.") from exc
+
+
 def _backup_open(req: dict) -> dict:
     from filament_kit import backup
     name = req.get("name")
@@ -131,12 +143,14 @@ def _backup_open(req: dict) -> dict:
 _BKP_RULE = AccessRule(min_role="system.backups", allow_local_setup=True, step_up=False, allow_setup_code=True)
 _ADMIN_RULE = AccessRule(min_role="administrator", allow_local_setup=True, step_up=False, allow_setup_code=True)
 
+# Backup and restore requests accepted by the helper, with their validators and access rules.
 OP_SPECS: tuple[OpSpec, ...] = (
     OpSpec("backup_keep", {"days": _n_int}, _BKP_RULE, _backup_keep, "settings.changed"),
     OpSpec("backup_password_set", {"password": _n_raw(1024)}, _ADMIN_RULE, _backup_password_set, "settings.changed"),
     OpSpec("backup_password_remove", {}, _ADMIN_RULE, _backup_password_remove, "settings.changed"),
     OpSpec("backup_list", {}, _BKP_RULE, _backup_list),
     OpSpec("backup_last", {}, AccessRule(), _backup_last),
+    OpSpec("backup_assurance", {"name": _n_raw(255), "mode": _n_raw(10)}, _ADMIN_RULE, _backup_assurance),
     OpSpec("backup_open", {"name": _n_raw(255), "password": _n_raw(1024)}, _ADMIN_RULE, _backup_open),
     OpSpec("restore_pin", {}, _ADMIN_RULE, _restore_pin),
     OpSpec("restore_password", {"password": _n_raw(1024)}, _ADMIN_RULE, _restore_password),

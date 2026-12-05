@@ -124,7 +124,7 @@ def test_cli_spool_label_writes_svg_and_prints_note_and_json(sm, tmp_path, monke
     out1 = tmp_path / "one.svg"
     assert cli.main(["spool", "label", str(sid), "--out", str(out1)]) == 0
     out, _ = capsys.readouterr()
-    assert "Wrote 1 label (62 x 29 mm)" in out and f"/s/{sid}" in out
+    assert "Wrote 1 label (62 x 29 mm)" in out and "/#spools/q/s" in out
     assert ET.fromstring(out1.read_text(encoding="utf-8")).get("width") == "62mm"
 
     out2 = tmp_path / "sheet.svg"

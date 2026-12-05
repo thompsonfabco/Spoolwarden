@@ -82,6 +82,8 @@ class FakeSM:
     """Just enough of the Spoolman client for loading / usage."""
 
     def __init__(self):
+        self.inventory_backend_key = "spoolman"  # Match the Hub-selected test transport.
+        self.base_url = config.load()["spoolman_url"]  # Endpoint bound to the test inventory epoch.
         fil = {"id": 7, "name": "PLA+ Grey", "material": "PLA", "color_hex": "808080", "vendor": {"name": "SUNLU"}}
         self.spools = {
             1: {"id": 1, "location": "Rack 1", "filament": fil, "extra": {}, "registered": "2020-01-01T00:00:00Z"},
@@ -405,6 +407,8 @@ def test_unload_empty_slot_is_404(client):
 
 def entry(**kw):
     e = {"job": "bracket", "grams": 12.5, "spool_id": 2, "slot": "A1", "observe": False}
+    from filament_kit.inventory_identity import authority_id
+    e.update(inventory_authority=authority_id(config.load()), spool_registered="2020-01-01T00:00:00Z")
     e.update(kw)
     return usage.append(SERIAL, e)
 
@@ -491,7 +495,7 @@ def test_undo_spoolman_down(client, sm):
     sm.use = down
     err(client.post(f"/api/usage/{e['id']}/undo"), 503, "spoolman_unreachable")
     sm.use = lambda spool_id, grams: None
-    assert client.post(f"/api/usage/{e['id']}/undo").status_code == 200   # nothing was recorded the first time
+    err(client.post(f"/api/usage/{e['id']}/undo"), 409, "spool_changed")  # An ambiguous send is never retried.
 
 
 # ---------------------------------------------------------------- the Access Code never leaves
@@ -603,3 +607,15 @@ def test_map_stop_with_no_job_leaves_nothing_pending(client, mapper):
     """A Stop with nothing running must not abort the next mapping."""
     assert client.post(f"/api/printers/{SERIAL}/map/stop").status_code == 200
     assert SERIAL not in mapper._abort_pending
+
+def test_usage_credit_refuses_replaced_dataset_and_legacy_identity(client, sm):
+    from filament_kit.inventory_identity import rotate
+    entry_a = entry()
+    legacy = entry(inventory_authority=None, spool_registered=None)
+    rotate(config.load())
+    for record in (entry_a, legacy):
+        err(client.post(f"/api/usage/{record['id']}/undo"), 409, "spool_changed")
+    entry_b = entry()
+    sm.spools[2]["registered"] = "2019-01-01T00:00:00Z"
+    err(client.post(f"/api/usage/{entry_b['id']}/undo"), 409, "spool_changed")
+    assert sm.used == []

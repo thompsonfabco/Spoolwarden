@@ -166,6 +166,7 @@ class Synth:
 def piper_env(tmp_path, monkeypatch):
     model = tmp_path / MODEL
     model.write_bytes(ONNX)
+    monkeypatch.setattr(st, "live", {})  # Each simulated station starts without Hub-owned voice settings.
     monkeypatch.setitem(st.settings, "tts", "auto")
     monkeypatch.setitem(st.settings, "piper_voice", str(model))
     monkeypatch.setitem(sys.modules, "piper", types.SimpleNamespace(PiperVoice=FakePiper, SynthesisConfig=Synth))

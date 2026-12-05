@@ -28,6 +28,7 @@ SEAL_MIN_AAL = 2
 _RO, _RW = 1, 2
 OWN_ACCOUNT_CODE = "own_account_self_service"
 
+# Minimum Enterprise permission and access level for each privileged helper operation.
 _ENTERPRISE_OP_PERMS: dict[str, tuple[str, int]] = {
     "enterprise_get": ("enterprise.toggles", _RO),
     "enterprise_policy_set": ("enterprise.toggles", _RW),
@@ -57,6 +58,7 @@ _ENTERPRISE_OP_PERMS: dict[str, tuple[str, int]] = {
     "backup_keep": ("system.backups", _RW),
     "backup_list": ("system.backups", _RW),
     "backup_open": ("system.backups", _RW),
+    "backup_assurance": ("system.backups", _RW),
     "backup_password_set": ("system.backups", _RW),
     "backup_password_remove": ("system.backups", _RW),
     "journal": ("system.logs", _RO),

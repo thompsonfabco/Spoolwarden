@@ -21,8 +21,9 @@ GROUPS = ["appearance", "general", "storage", "alerts", "label-reader", "backups
 NAMES = ["Appearance", "General", "Storage locations", "Alerts", "Label Reader", "Backups and restore", "Network and addresses",
          "Security", "Filament Catalog", "Weigh Station voice"]
 
+# Shared browser helpers wait for Hub controls and report the visible page and URL on timeout.
 PRELUDE = """const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-async function until(look, what) { for (let i = 0; i < 300; i++) { const v = look(); if (v) return v; await sleep(100); } throw new Error("waited for " + what + "; the page shows: " + document.querySelector("main").innerText.slice(0, 300)); }
+async function until(look, what) { for (let i = 0; i < 300; i++) { const v = look(); if (v) return v; await sleep(100); } throw new Error("waited for " + what + "; the page shows: " + (document.querySelector("main") || document.body)?.innerText.slice(0, 300) + " at " + location.href); }
 const $ = (s, root = document) => root.querySelector(s);
 const text = (el) => (el ? el.textContent.trim().replace(/\\s+/g, " ") : null);
 const shown = (el) => !!el && el.getClientRects().length > 0;

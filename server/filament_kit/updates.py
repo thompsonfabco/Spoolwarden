@@ -50,8 +50,9 @@ try:
 except ImportError:  # Windows dev PCs: tests only
     fcntl = None
 
-from . import __version__, config, demo, event_sink, events, modules, output, release, steps
+from . import __version__, config, demo, event_sink, modules, output, release, steps
 from .profiles import statexml
+from . import update_preflight
 from .release import ReleaseError
 
 SCHEDULES = {"daily": 20 * 3600, "weekly": 6.5 * 86400}
@@ -117,14 +118,8 @@ def _read_state() -> dict:
 
 
 def _emit_updated(from_ver: str, to_ver: str, is_rollback: bool) -> None:
-    try:
-        events.write("hub.updated", "hub", event_sink.current_actor(), {
-            "from": from_ver,
-            "to": to_ver,
-            "rollback": "true" if is_rollback else "false",
-        })
-    except (events.EventError, OSError):
-        pass
+    event_sink.emit_stored("hub.updated", "hub", {"from": from_ver, "to": to_ver,
+                                                "rollback": "true" if is_rollback else "false"})
 
 
 def _write_state(**changes) -> None:
@@ -503,7 +498,7 @@ def job_refusal(name: str, *, verified: str | None = None) -> str | None:
     if problem:
         return problem
     if name != "rollback":
-        return None
+        return update_preflight.site(config.load(), live=False)
     target = verified or _read_state().get("previous")
     if not isinstance(target, str):
         return "no verified earlier version is kept; nothing to roll back to"
@@ -513,7 +508,7 @@ def job_refusal(name: str, *, verified: str | None = None) -> str | None:
         return f"cannot check the settings' modules for the rollback: {e}"
     if on:
         return _unfit_text(target, on)
-    return _schema_unfit_text(target)
+    return _schema_unfit_text(target) or update_preflight.site(config.load(), older=True, target=target, live=False)
 
 
 def update(cfg: dict, *, scheduled: bool = False, fetcher: release.Fetcher | None = None,
@@ -580,7 +575,7 @@ def _update(cfg: dict, *, scheduled: bool, fetcher: release.Fetcher | None,
         _download(fetcher, s["repo"], latest)
         if not _schema_fits(latest):
             return 1
-        with printers_idle():
+        with printers_idle(), update_preflight.admission(cfg, latest, older=downgrade):
             kept = _kept(cur) and not nightly_now       # a nightly in place is never a rollback target
             old_previous = st.get("previous")
             # Before anything changes: a half-done install (killed, timed out, an exception) can still roll back,
@@ -967,7 +962,7 @@ def rollback(cfg: dict, *, run: Callable[[list[str]], int] = default_run) -> int
         return 1
     job.next(f"Installing {target}")
     try:
-        with printers_idle():
+        with printers_idle(), update_preflight.admission(cfg, target, older=True):
             with output.wait(f"Rolling back to {target}…", programs=True):
                 ok = _install_older(cfg, target, run)
             if not ok:

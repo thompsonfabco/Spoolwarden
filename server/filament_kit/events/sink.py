@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import copy
 import hashlib
 import threading
@@ -176,6 +177,18 @@ def _caller_read(st, who, consistency: str):
             yield tx
 
 
+_SPOOL_CALLER = contextvars.ContextVar("workshop_spool_caller", default=None)  # Verified Hub session for a synchronous spool action.
+
+
+@contextlib.contextmanager
+def spool_caller(proof, user_id):
+    mark = _SPOOL_CALLER.set((proof, user_id) if proof and user_id else None)
+    try:
+        yield
+    finally:
+        _SPOOL_CALLER.reset(mark)
+
+
 class PgEventStore:
     """PostgreSQL-backed event store used when Enterprise is enabled; mirrors EventStore's API."""
 
@@ -228,7 +241,21 @@ class PgEventStore:
         cond_tuple = (cond["key"], cond["state"]) if cond else None
         try:
             st = self._store()
-            with self._open_write(st) as tx:
+            with contextlib.ExitStack() as stack:
+                who = _SPOOL_CALLER.get()
+                tx = None
+                if who and act["type"] == "user" and ev["kind"] in ("spool.loaded", "spool.returned", "spool.unloaded", "spool.moved", "spool.emptied"):
+                    from ..enterprise import store as ent_store
+                    from ..enterprise.store.errors import PermissionDenied
+                    proof, user_id = who
+                    try:
+                        tx, _ = stack.enter_context(ent_store.get("service").write.user(
+                            hashlib.sha256(proof.encode()).digest(), expected_user_id=user_id))
+                    except PermissionDenied:
+                        # The mutation occurred; log it without an employee attribution after a session expires.
+                        tx = None
+                if tx is None:
+                    tx = stack.enter_context(self._open_write(st))
                 event_id = events_repo.append_via_api(
                     tx,
                     at=at_dt,
@@ -321,6 +348,44 @@ class PgEventStore:
                 return events_repo.oldest_id(tx)
         with self._open_feed(st, audit, consistency="fresh") as tx:
             return events_repo.oldest_id(tx)
+
+    @contextlib.contextmanager
+    def workshop_access(self, audit, *, inventory, actors=False):
+        """Discard the operation if its current caller loses access before the result is returned."""
+        from ..enterprise.store.errors import PermissionDenied
+        from ..enterprise.store.repos import workshop
+        from .. import audit_read
+
+        who = audit_read.caller_of(audit)
+        if who is None or _is_root():
+            raise PermissionError("Caller-scoped workshop history unavailable.")
+        try:
+            with _caller_read(self._store(), who, "fresh") as tx:
+                workshop.require_history_access(tx, inventory, actors=actors and who.kind == "user")
+            yield
+            with _caller_read(self._store(), who, "fresh") as tx:
+                workshop.require_history_access(tx, inventory, actors=actors and who.kind == "user")
+        except PermissionDenied as exc:
+            raise PermissionError("Insufficient permission to read this workshop history.") from exc
+
+    def workshop_rows(self, rows, audit, high, *, inventory=False):
+        """Read a page and its permissions in the same fresh caller transaction, even for empty pages."""
+        from .. import audit_read
+        from ..enterprise.store.repos import workshop
+
+        who = audit_read.caller_of(audit)
+        if who is None or _is_root():
+            raise PermissionError("Caller-scoped workshop history unavailable.")
+        with _caller_read(self._store(), who, "fresh") as tx:
+            workshop.require_history_access(tx, inventory)
+            facts = workshop.visible_event_facts(tx, [row["id"] for row in rows], high) if rows else {}
+        visible = []
+        for row in rows:
+            if row["id"] in facts:
+                actor, occurred, undone = facts[row["id"]]
+                visible.append({**row, "actor": {"name": actor}, "undone": undone,
+                                "workshop_occurrence": occurred.timestamp() if occurred is not None else None})
+        return visible
 
     def _events_after(self, since: int, kinds: tuple[str, ...], since_at: datetime | str | None = None, *,
                       audit=None, first: int | None = None, last: int | None = None, match=None,

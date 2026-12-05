@@ -79,7 +79,7 @@ def _payload(data: bytes, format: str) -> None:
         raise ValueError("invalid export preset")
 
 
-def _encode(target: ExportTarget, files: Mapping[str, bytes]) -> tuple[bytes, dict[str, bytes]]:
+def _encode(target: ExportTarget, files: Mapping[str, bytes], stamp=None) -> tuple[bytes, dict[str, bytes]]:
     if not isinstance(files, Mapping) or not 0 < len(files) <= MAX_FILES:
         raise ValueError("invalid export file collection")
     result = {}
@@ -98,6 +98,12 @@ def _encode(target: ExportTarget, files: Mapping[str, bytes]) -> tuple[bytes, di
                 "schema_version": target.schema_version, "files": [
                     {"name": name, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
                     for name, data in sorted(result.items())]}
+    if stamp is not None:
+        manifest["lineage"] = {"version": 1, "build_id": stamp}
+        from .prusa import InventoryPresets
+        if isinstance(files, InventoryPresets):
+            for item in manifest["files"]:
+                item["lineage"] = files.sources[item["name"]]
     raw = json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode("utf-8")
     if len(raw) > MAX_MANIFEST:
         raise ValueError("export manifest too large")
@@ -105,14 +111,14 @@ def _encode(target: ExportTarget, files: Mapping[str, bytes]) -> tuple[bytes, di
 
 
 def generate_all(folder: Path, filaments: list[dict], models: list[str],
-                 registry: ContributionRegistry[ExportTarget]) -> list[str]:
+                 registry: ContributionRegistry[ExportTarget], *, stamp=None) -> list[str]:
     """Write only within the unpublished build; isolate generator failures."""
     problems = []
     for target in registry.values():
         dest = folder / "exports" / target.key
         created = False
         try:
-            raw, files = _encode(target, target.generate(deepcopy(filaments), tuple(models)))
+            raw, files = _encode(target, target.generate(deepcopy(filaments), tuple(models)), stamp)
             dest.mkdir(parents=True, exist_ok=False)
             created = True
             for name, data in files.items():

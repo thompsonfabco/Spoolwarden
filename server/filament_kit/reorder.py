@@ -7,7 +7,8 @@ import datetime as dt
 import time
 from typing import Any
 
-from . import alerts, analytics
+from . import alerts, analytics, shopping_list
+from .inventory_visibility import public_row
 from .spoolman import Spoolman
 
 WINDOW_DAYS = 90
@@ -140,6 +141,8 @@ def build_reorder_list(
     spools: list[dict],
     settings: dict | None = None,
     *,
+    preferences: dict | None = None,
+    catalog=(),
     orders: list[dict] | None = None,
     usage_entries: list[tuple[str, str, dict]] | None = None,
     now: float | None = None,
@@ -147,9 +150,15 @@ def build_reorder_list(
 ) -> dict:
     """Combine `running_low` spools, 3-month burn rate (`days_left`), and last order seller/price."""
     ts = time.time() if now is None else float(now)
+    hidden = {f["id"] for f in catalog if not public_row(f)}
+    catalog = [f for f in catalog if public_row(f)]
+    hidden_spools = {s.get("id") for s in spools if not public_row(s) or (s.get("filament") or {}).get("id") in hidden}
+    spools = [s for s in spools if s.get("id") not in hidden_spools]
     low = alerts.running_low(spools, settings)
     spool_by_id = {sp.get("id"): sp for sp in spools if isinstance(sp, dict) and sp.get("id") is not None}
     entries = _collect_usage(float(window_days) + 1.0) if usage_entries is None else usage_entries
+    entries = [(gid, name, e) for gid, name, e in entries if isinstance(e, dict) and public_row({k: v for k, v in e.items() if k != "vendor"})
+               and e.get("spool_id") not in hidden_spools]
     by_filament, by_material = _burn_totals(entries, spool_by_id, ts, window_days)
     orders_list = _load_orders() if orders is None else orders
 
@@ -193,9 +202,13 @@ def build_reorder_list(
         "window_days": window_days,
         "orders_available": bool(orders_list),
         "items": items,
+        "shopping": shopping_list.project(spools, items, preferences or {}, catalog),
     }
 
 
-def for_spoolman(sm: Spoolman, settings: dict | None = None) -> dict:
+def for_spoolman(sm: Spoolman, settings: dict | None = None, *, authority: str | None = None) -> dict:
     """Fetch spools from `sm` and build the reorder list."""
-    return build_reorder_list(inventory_provider(sm).list_spools(), settings=settings)
+    provider = inventory_provider(sm)
+    return build_reorder_list(provider.list_spools(), settings=settings,
+                              catalog=provider.list_filaments() if authority else (),
+                              preferences=shopping_list.policies(authority) if authority else None)

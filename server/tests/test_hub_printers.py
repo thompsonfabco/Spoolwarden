@@ -1099,3 +1099,40 @@ return { label, posts };
     records = registry.load()
     assert records["CORE002"].host == "192.168.1.22"
     assert "CORE001" not in records
+
+def test_printer_actions_schedule_and_reopen_completed_service(printers_hub, tmp_path):
+    url, _ = printers_hub
+    result = _drive(url, tmp_path, PRE + UNLOCK + """
+location.hash = "#printers";
+const row = await until(() => rowOf("Workshop X1"), "the configured printer");
+const openCare = async () => {
+  const trigger = rowOf("Workshop X1").querySelector('[aria-haspopup="menu"]');
+  trigger.click();
+  (await until(() => $('[data-action="printer-care"]'), "care menu")).click();
+  return await until(() => [...document.querySelectorAll("dialog[open]")].find(d => d.textContent.includes("Service schedule")), "service console");
+};
+let dialog = await openCare();
+const drawer = name => [...dialog.querySelectorAll("details")].find(e => text(e.querySelector("summary")) === name);
+const change = (box, title, value) => {
+  const f = [...box.querySelectorAll("label")].find(l => text(l).includes(title));
+  const c = f.control || f.querySelector("input,select") || box.querySelector("#" + CSS.escape(f.htmlFor));
+  c.value = value; c.dispatchEvent(new Event("change", {bubbles:true}));
+};
+const schedule = drawer("Service schedule");
+schedule.open = true;
+change(schedule, "Task", "Clean drive");
+change(schedule, "Service interval", "10");
+change(schedule, "Model guidance", "Service card for this model");
+schedule.querySelector("button").click();
+const completion = await until(() => drawer("Complete service"), "saved schedule");
+completion.open = true;
+change(completion, "Parts", "New drive gear");
+change(completion, "Duration", "15");
+completion.querySelector("button").click();
+await until(() => [...dialog.querySelectorAll("li")].some(li => text(li).includes("New drive gear")), "saved service record");
+dialog.querySelector('[data-action="confirm"]').click();
+await until(() => !dialog.open, "closed service console");
+dialog = await openCare();
+return {history: [...dialog.querySelectorAll("li")].map(text)};
+""")
+    assert any("Clean drive" in row and "New drive gear" in row and "15 min" in row for row in result["history"])

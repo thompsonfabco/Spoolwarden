@@ -402,7 +402,7 @@ def test_save_changes_the_file_and_returns_the_view(env):
      "The storage warning must be lower than 95 % used, where storage counts as full."),
     ({"types": {"nope": True}}, "types", "nope is not an alert type. The types are: runout, paused, failed, "
                                           "printer_error, finished, storage, running_low, device_down, humidity, setup_code, admin_login_lost, "
-                                          "extension.presets.export_failed."),
+                                          "extension.environment_monitoring.battery_low, extension.presets.export_failed."),
     ({"types": {"runout": "yes"}}, "types", "runout must be on or off."),
     ({"last_spool_only": 1}, "last_spool_only", "last_spool_only must be on or off."),
     ({"surprise": 1}, "surprise", "surprise is not an alert setting."),
@@ -536,3 +536,19 @@ def test_the_device_name_is_looked_up_only_when_an_event_is_written(hub, sm, sto
 def test_the_command_line_and_the_hub_itself_stay_the_hub_without_a_request(store):
     event_sink.emit("spool.moved", {"type": "spool", "id": "1"}, {"spool": "1"})
     assert store.read()["events"][0]["actor"]["type"] == "hub"
+
+def test_preset_failure_record_remains_visible_to_history_while_alerts_follow_channel_and_opt_in(store):
+    kind = "extension.presets.export_failed"
+    event = write(store, kind, {"target": "prusa"}, {"type": "hub"}, severity="warn")
+    for enabled in (False, True, False):
+        if enabled or alerts.load()["types"][kind]:
+            alerts_api.save({"types": {kind: enabled}})
+        for hub in (False, True):
+            history = alerts_api.events_answer(kinds=kind, hub=hub)["events"]
+            assert [row["id"] for row in history] == [event["id"]]
+            assert history[0]["alert"] is (enabled and hub)
+            notifications = alerts_api.events_answer(kinds=kind, hub=hub, alert=True)["events"]
+            assert [row["id"] for row in notifications] == ([event["id"]] if enabled and hub else [])
+            if notifications:
+                assert notifications[0]["title"] == "PrusaSlicer preset export failed"
+                assert notifications[0]["data"] == {"target": "prusa"}

@@ -33,7 +33,12 @@ await until(() => $(".overview__checks .coll--checks") && !$('main [aria-busy="t
 $(".page-head__actions .btn--ghost").click();
 const item = await until(() => [...document.querySelectorAll(".coll--checks .coll__item:not(.coll__group)")].find((i) => i.textContent.includes("Storage locations could not")), "the storage row");
 const cell = (c) => item.querySelector(`[data-col="${{c}}"]`);
-return {{ state: item.dataset.state, status: text(cell("status")), title: text(cell("title")), fix: text(cell("fix")),
+const advice = cell("fix").querySelector(":scope > p");
+const guide = cell("fix").querySelector("details");
+const guideHeading = guide.querySelector("summary");
+guideHeading.click();
+return {{ state: item.dataset.state, status: text(cell("status")), title: text(cell("title")), fix: text(advice),
+  adviceShown: shown(advice), guideTitle: text(guideHeading), guideShown: guide.open && shown(guide.querySelector("ol")),
   shown: shown(item), group: text([...document.querySelectorAll(".coll--checks .coll__group")].find((g) => text(g) === "Hub")),
   badge: text($(".overview__head .status--warn")) }};
 """
@@ -44,7 +49,9 @@ return {{ state: item.dataset.state, status: text(cell("status")), title: text(c
 def test_the_storage_row_is_a_failing_check_with_its_fix_in_every_look(hub, tmp_path, look, text):
     page = _drive(hub, tmp_path, _overview(look, text), width=1280)
     assert page["state"] == "fail" and page["shown"] and page["group"] == "Hub"
-    assert page["title"] == text and page["fix"].endswith(FIX) and "Needs a look" in page["status"] and page["badge"]
+    assert page["title"] == text and page["fix"] == FIX and page["adviceShown"]
+    assert "Needs a look" in page["status"] and page["badge"]
+    assert page["guideTitle"] == "Troubleshoot this check" and page["guideShown"]
 
 
 def test_a_save_the_hub_cannot_write_says_so_in_the_result_and_the_list_stays_unsaved(hub, tmp_path, monkeypatch):

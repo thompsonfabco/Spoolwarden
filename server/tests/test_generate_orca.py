@@ -242,6 +242,9 @@ def test_orca_inapp_edits_are_carried_and_recorded_apart_from_bambu(tmp_path):
     live = orca_live(tmp_path, files)
     m2, _ = build(tmp_path, line_set=ls, out="b2", t=target(tmp_path, live=live, snapshot=snap))
     assert m2["orca_inapp"] == {sv08("0.4"): {"nozzle_temperature": ["231"], "filament_wipe_distance": ["2", "nil"]}}
+    row = next(p for p in m2["presets"] if p["name"] == sv08("0.4") and p["target"] == "orca")
+    assert row["lineage"]["fields"]["nozzle_temperature"] == "slicer_edit"
+    assert row["lineage"]["parent"] == row["parent"]
     assert m2["inapp"] == {}
     got = oread(tmp_path, sv08("0.4"), out="b2")
     assert got["nozzle_temperature"] == ["231"] and got["filament_wipe_distance"] == ["2", "2"]     # never nil

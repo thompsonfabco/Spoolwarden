@@ -284,7 +284,11 @@ out.toasts = t.length;
 """)
     code = page["spools"]["calls"][0].rsplit(" ", 1)[1]
     assert page["more"] == "More actions for spools"
-    assert page["spools"]["items"] == ["Spools (Spoolman's file)", "Filaments (Spoolman's file)", "Import from CSV"] and page["heading"] == "Download as CSV"
+    assert page["heading"] == "Download as CSV"
+    assert page["spools"]["items"] == [
+        "Print inventory sheet", "Export filtered inventory", "Spools (Spoolman's file)",
+        "Filaments (Spoolman's file)", "Import from CSV", "Record a replacement inventory database",
+    ]
     assert page["spools"]["lockedAsks"] and page["spools"]["lockedCalls"] == 0 and page["filaments"]["lockedCalls"] == 0
     assert page["spools"]["calls"] == [f"GET export/spoolman-spools.csv {code}"] and page["spools"]["files"] == ["spoolman-spools.csv"]
     assert page["filaments"]["calls"] == [f"GET export/spoolman-filaments.csv {code}"] and page["filaments"]["files"] == ["spoolman-filaments.csv"]

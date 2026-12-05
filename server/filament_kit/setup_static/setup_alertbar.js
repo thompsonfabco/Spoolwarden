@@ -1,5 +1,5 @@
 // The Hub page's alerts, shared parts: stub texts and the banner host.
-import { h, api } from "./setup_core.js";
+import { h, api, theCode } from "./setup_core.js";
 
 const SW = globalThis.SW;
 
@@ -41,7 +41,8 @@ export function mountAlerts(main) {
   if (!SW_ALERTS || alertsHost) return null;
   alertsHost = h("div", { class: "alert-host" });
   main.prepend(alertsHost);
-  const first = SW_ALERTS.start({ host: alertsHost, interval: 10000, href: alertHref, api: (path) => api(path), onError: () => {} });
+  const first = SW_ALERTS.start({ host: alertsHost, interval: 10000, href: alertHref, api: (path) => api(path),
+    saveSchedule: (schedule) => api("alerts/delivery", { schedule, code: theCode() }), onError: () => {} });
   document.addEventListener("visibilitychange", () => { if (!document.hidden) SW_ALERTS.poll(); });
   return first;
 }

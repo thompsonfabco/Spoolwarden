@@ -25,6 +25,8 @@ at or under the running-low weight of Settings > Alerts) when the kit's own view
 from __future__ import annotations
 
 from filament_kit.inventory_backends import configured_client
+from filament_kit.inventory_identity import authority_id
+from filament_kit.inventory_port import inventory_provider
 
 import json
 import time
@@ -33,7 +35,7 @@ from urllib.parse import urlparse
 
 import anyio
 
-from .. import alerts, config, inventory, reorder, storage, tagsources, tags
+from .. import alerts, config, inventory, reorder, shopping_list, storage, tagsources, tags
 from ..bridge import registry, status
 from ..spoolman import Spoolman, SpoolmanError
 
@@ -71,7 +73,7 @@ def view(spool: dict, low_g: float) -> dict:
 
 
 def _words(spool: dict, v: dict) -> str:
-    return " ".join(str(x) for x in (v["vendor"], v["name"], v["material"], v["location"], v["id"], v["tag"]) if x).lower()
+    return " ".join(str(x) for x in (v["vendor"], v["name"], v["material"], v["location"], v.get("home"), v["id"], v["tag"]) if x).lower()
 
 
 def _spoolman_url(request) -> str | None:
@@ -91,15 +93,20 @@ def _iso(unix: float) -> str:
     return datetime.fromtimestamp(unix, timezone.utc).astimezone().isoformat(timespec="seconds")
 
 
-def _last_use(spool_id: int) -> dict | None:
+def _last_use(spool: dict, authority: str) -> dict | None:
     """The newest usage entry that names the spool, over every printer's log (the logs the kit keeps for undo)."""
     from ..bridge import usage
+    from .. import enterprise, spool_passport
+    if enterprise.is_enabled():
+        return None
     best = None
     try:
         for serial, printer in registry.load().items():
-            for e in usage.entries(serial):
-                if e.get("spool_id") == spool_id and not e.get("undone") and (best is None or str(e.get("at")) > str(best[0].get("at"))):
-                    best = (e, printer.name)
+            for e in usage.entries(serial, evidence=True):
+                at = spool_passport._iso(e.get("at"))
+                if (e.get("spool_id") == spool["id"] and not e.get("undone") and
+                        spool_passport._matches_record(e, authority, spool, at) and (best is None or at > best[2])):
+                    best = (e, printer.name, at)
     except Exception:  # noqa: BLE001 - the log is a convenience: a spool without it still shows
         return None
     return {"at": best[0].get("at"), "printer": best[1], "grams": best[0].get("grams")} if best else None
@@ -107,6 +114,7 @@ def _last_use(spool_id: int) -> dict | None:
 
 def routes(page) -> list[tuple]:
     from ..setup_page import Refused
+    from . import inventory_advice_tab, inventory_health_tab, inventory_preferences_tab, inventory_report_tab
 
     def sm() -> Spoolman:
         return configured_client(config.load(), default=Spoolman)
@@ -130,13 +138,25 @@ def routes(page) -> list[tuple]:
     def low_g() -> float:
         return alerts.load()["running_low_g"]
 
-    def listing(q: str, flt: str, offset: int, limit: int | None, url: str | None) -> dict:
+    def listing(q: str, flt: str, offset: int, limit: int | None, url: str | None,
+                sort: str, filament_id: int | None, expected: str | None, visible=None) -> dict:
         if flt and flt not in filters():
             raise Refused(400, f"filter must be one of {', '.join(filters())}", field="filter")
         low = low_g()
         words = q.lower().split()
         rows = []
-        for s in sorted(sm().get("spool"), key=lambda x: x.get("id") or 0):
+        cfg = config.load()
+        if sort not in ("id_asc", "id_desc"):
+            raise Refused(400, "Unknown inventory sort order", field="sort")
+        if (expected is not None or filament_id is not None) and authority_id(cfg) != expected:
+            raise Refused(409, "Inventory authority changed. Reload the inventory.")
+        client = configured_client(cfg, default=Spoolman)
+        for s in sorted(inventory_provider(client).list_spools(), key=lambda x: x.get("id") or 0,
+                        reverse=sort == "id_desc"):
+            if visible is not None and not visible(s):
+                continue
+            if filament_id is not None and (s.get("filament") or {}).get("id") != filament_id:
+                continue
             v = view(s, low)
             if v["state"] == "empty" or not all(w in _words(s, v) for w in words):
                 continue
@@ -144,10 +164,14 @@ def routes(page) -> list[tuple]:
                 continue
             rows.append(v)
         rows, paging = inventory.page(rows, offset, limit)
-        return {"spools": rows, **paging, "filters": filters(), **({"spoolman_url": url} if url else {})}
+        return {"spools": rows, "authority": authority_id(cfg), **paging, "filters": filters(), **({"spoolman_url": url} if url else {})}
 
     def one(spool_id: int) -> dict:
-        return {"spool": view(sm().get(f"spool/{spool_id}"), low_g()), "last_use": _last_use(spool_id)}
+        from .. import spool_passport
+        cfg = config.load()
+        raw = inventory_provider(configured_client(cfg, default=Spoolman)).get_spool(spool_id)
+        return {"spool": view(raw, low_g()), "last_use": _last_use(raw, authority_id(cfg)), "locator": spool_passport.locator(raw),
+                "authority": authority_id(cfg)}
 
     def edit(spool_id: int, b: dict) -> dict:
         client = sm()
@@ -230,10 +254,40 @@ def routes(page) -> list[tuple]:
     async def get_list(request, body):
         q = request.query_params
         offset, limit = number(request, "offset", 0, 0), min(number(request, "limit", 1, PAGE), PAGE_MAX)
-        return await anyio.to_thread.run_sync(run, lambda: listing(q.get("q", ""), q.get("filter", ""), offset, limit, _spoolman_url(request)))
+        return await anyio.to_thread.run_sync(run, lambda: listing(q.get("q", ""), q.get("filter", ""), offset, limit,
+                                                          _spoolman_url(request), q.get("sort", "id_asc"),
+                                                          number(request, "filament_id", 1, None), q.get("authority")))
 
     async def get_one(request, body):
         return await anyio.to_thread.run_sync(run, one, request.path_params["id"])
+
+    async def get_passport(request, body):
+        from .. import audit_read, demo, enterprise, spool_passport
+
+        enterprise_on = enterprise.is_enabled()
+        user = getattr(request.state, "enterprise_user", None)
+        if enterprise_on and user is not None and not await anyio.to_thread.run_sync(
+                page._rbac_allowed, user, "GET", "/setup/api/activity"):
+            raise Refused(403, "insufficient permission")
+        unlocked = enterprise_on and user is None and await page._is_unlocked(request, propagate_explicit_refusal=True)
+        caller = audit_read.hub_caller(request) if enterprise_on else None
+        if enterprise_on and caller is None:
+            raise Refused(403, "Unlock the Hub to read inventory history.")
+
+        def read():
+            cfg = config.load()
+            authority = authority_id(cfg)
+            if authority != request.query_params.get("authority"):
+                raise Refused(409, "Inventory authority changed. Reload the spool.")
+            client = inventory_provider(configured_client(cfg, default=Spoolman))
+            spool = client.get_spool(request.path_params["id"])
+            decision = audit_read.decide(user, unlocked=unlocked, module_on=enterprise_on, caller=caller)
+            try:
+                return spool_passport.read(spool, authority, decision, enterprise=enterprise_on, demo_mode=demo.is_on())
+            except PermissionError as exc:
+                raise Refused(403, str(exc)) from None
+
+        return await anyio.to_thread.run_sync(run, read)
 
     async def post_one(request, body):
         sid = request.path_params["id"]
@@ -252,7 +306,62 @@ def routes(page) -> list[tuple]:
         return await anyio.to_thread.run_sync(run, last_tag)
 
     async def get_reorder(request, body):
-        return await anyio.to_thread.run_sync(run, lambda: reorder.for_spoolman(sm()))
+        def read():
+            cfg = config.load()
+            authority = authority_id(cfg)
+            data = reorder.for_spoolman(configured_client(cfg, default=Spoolman), authority=authority)
+            return {**data, "authority": authority}
+        return await anyio.to_thread.run_sync(run, read)
+
+    async def shopping_csv(request, body):
+        from starlette.responses import Response
+        from .. import csv_io
+        from .history_tab import _require_get_code
+
+        token = await _require_get_code(page, request)
+        data = await get_reorder(request, body)
+        headers = ("filament_id", "name", "quantity", "unit", "pending", "target", "remaining_g", "sealed", "opened")
+        rows = [tuple(item[k] for k in headers) for item in data["shopping"]
+                if item["quantity"] is None or item["quantity"] > 0]
+        page.audit(request, "shopping list CSV downloaded")
+        if token:
+            request.state.set_trust = token
+        return Response(csv_io._write_csv(headers, rows), media_type="text/csv",
+                        headers={"Content-Disposition": 'attachment; filename="shopping-list.csv"'})
+
+    async def rotate_epoch(request, body):
+        from ..inventory_identity import rotate
+        cfg = config.load()
+        if not isinstance(body.get("authority"), str) or body.get("confirmed") is not True:
+            raise Refused(400, "Confirm the inventory database replacement.")
+        try:
+            await anyio.to_thread.run_sync(rotate, cfg, body["authority"])
+        except ValueError as exc:
+            raise Refused(409, str(exc)) from None
+        page.audit(request, "inventory generation rotated after database replacement")
+        return {"ok": True}
+
+    async def post_shopping(request, body):
+        fid = request.path_params["id"]
+
+        def save():
+            cfg = config.load()
+            authority = authority_id(cfg)
+            if body.get("authority") != authority:
+                raise Refused(409, "Inventory authority changed. Reload the shopping list.")
+            client = inventory_provider(configured_client(cfg, default=Spoolman))
+            filament = client.get_filament(fid)
+            if not inventory_report_tab.public_row(filament):
+                raise Refused(404, "Product unavailable.")
+            try:
+                shopping_list.save(authority, filament, body)
+            except shopping_list.RevisionConflict as exc:
+                raise Refused(409, str(exc)) from None
+            except ValueError as exc:
+                raise Refused(400, str(exc)) from None
+        await anyio.to_thread.run_sync(run, save)
+        page.audit(request, f"shopping list updated for filament {fid}")
+        return {"ok": True}
 
     async def post_link(request, body):
         sid = request.path_params["id"]
@@ -261,9 +370,27 @@ def routes(page) -> list[tuple]:
             page.audit(request, f"spool {sid} tag linked")
         return r
 
-    return [("/spools", page.guard(get_list), "GET"),
+    def bulk_route(apply):
+        async def handler(request, body):
+            from ..inventory import bulk
+            result = await anyio.to_thread.run_sync(run, bulk.perform, body, apply)
+            if apply:
+                for item in result["items"]:
+                    page.audit(request, f"bulk {body['operation']} spool {item['id']} {item['status']}")
+            return result
+        return handler
+
+    return [*inventory_advice_tab.routes(page, run), *inventory_health_tab.routes(page, run), *inventory_preferences_tab.routes(page, run),
+            *inventory_report_tab.routes(page, run, listing),
+            ("/spools", page.guard(get_list), "GET"),
+            ("/spools/rotate-generation", page.guard(rotate_epoch, write=True), "POST"),
+            ("/spools/bulk/preview", page.guard(bulk_route(False), write=True), "POST"),
+            ("/spools/bulk/apply", page.guard(bulk_route(True), write=True), "POST"),
             ("/spools/last-tag", page.guard(get_last_tag), "GET"),
+            ("/spools/export/shopping.csv", page.guard(shopping_csv), "GET"),
+            ("/spools/reorder/{id:int}", page.guard(post_shopping, write=True), "POST"),
             ("/spools/reorder", page.guard(get_reorder), "GET"),
+            ("/spools/{id:int}/passport", page.guard(get_passport), "GET"),
             ("/spools/{id:int}", page.guard(get_one), "GET"),
             ("/spools/{id:int}", page.guard(post_one, write=True), "POST"),
             ("/spools/{id:int}/link", page.guard(post_link, write=True), "POST"),

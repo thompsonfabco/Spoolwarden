@@ -370,6 +370,22 @@ def test_f048_admin_allowlist_covers_every_write_without_a_user():
         assert r.status_code == 403 and r.json().get("error") == "admin_ip_denied", (p, r.status_code, r.text[:200])
 
 
+def test_display_exchange_checks_admin_network_before_consuming_pairing():
+    pol = policy.load_policy()
+    pol["network"]["admin_allowlist"] = ["10.9.9.0/24"]
+    policy.save_policy(pol)
+    page, c = _page_client()
+    code = page.display_grants.mint(("fixture", True, False), None)
+    headers = {**ORIGIN, "X-Display-Pairing": code}
+    refused = c.post("/setup/api/display/status", headers=headers)
+    assert refused.status_code == 403 and refused.json()["error"] == "admin_ip_denied"
+    pol["network"]["admin_allowlist"] = ["127.0.0.1/32"]
+    policy.save_policy(pol)
+    granted = c.post("/setup/api/display/status", headers=headers)
+    assert granted.status_code == 200 and granted.json()["session"]
+    assert c.post("/setup/api/display/status", headers=headers).status_code == 401
+
+
 # ---------------------------------------------------------------- F-035
 
 

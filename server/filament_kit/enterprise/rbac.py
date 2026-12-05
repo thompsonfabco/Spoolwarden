@@ -595,7 +595,7 @@ def route_permission(method: str, path: str) -> tuple[str, int] | None:
     upper_method = (method or "GET").upper()
     need = RO if upper_method in ("GET", "HEAD", "OPTIONS") else RW
 
-    if clean_path == "/setup/api/enterprise/overview":
+    if clean_path in ("/setup/api/enterprise/overview", "/setup/api/operations/enterprise-capacity"):
         return ("enterprise.toggles", RO)
     if clean_path == "/setup/api/enterprise/activity":
         return ("enterprise.audit", RO)
@@ -616,6 +616,12 @@ def route_permission(method: str, path: str) -> tuple[str, int] | None:
         "/intake/api/hub", "/intake/api/health", "/setup/api/overview",
     ):
         return ("spools.inventory", RO)
+    if clean_path == "/setup/api/operations/devices":
+        return ("devices.paired", RO)
+    if clean_path in ("/setup/api/operations/assurance", "/setup/api/environment/sensors", "/setup/api/environment/review"):
+        return ("system.settings", need)
+    if clean_path in ("/setup/api/overview/layout", "/setup/api/environment/drying", "/setup/api/environment/policies"):
+        return ("spools.inventory", need)
     if clean_path == "/setup/api/webapp":
         return ("spools.inventory", RO) if need == RO else ("system.settings", RW)
     if clean_path in ("/api/storage-use", "/setup/api/storage-use", "/intake/api/storage-use"):
@@ -628,10 +634,29 @@ def route_permission(method: str, path: str) -> tuple[str, int] | None:
         return ("recent.intake", RW)
     if clean_path in ("/api/pair", "/setup/api/pair"):
         return ("devices.paired", RW)
+    if clean_path == "/setup/api/webhooks":
+        return ("system.settings", RW)
+    if clean_path in ("/setup/api/kiosk/issue", "/setup/api/kiosk/revoke"):
+        return ("system.settings", RW)
+    if clean_path == "/setup/api/workbench/search":
+        return ("spools.inventory", RO)
     if clean_path == "/setup/api/mode":
         return ("system.features", RW)
     if clean_path in ("/setup/api/apply", "/setup/api/job"):
         return ("system.features", need)
+    if clean_path in ("/setup/api/spools/advice/rank", "/setup/api/spools/advice/coverage",
+                       "/setup/api/spools/advice/palette", "/setup/api/spools/advice/history",
+                       "/setup/api/spools/advice/placement", "/setup/api/spools/advice/recalls",
+                       "/setup/api/spools/advice/samples", "/setup/api/spools/advice/tare", "/setup/api/spools/advice/ratings") and upper_method == "POST":
+        return ("spools.inventory", RO)
+    if clean_path == "/setup/api/spools/rotate-generation":
+        return ("system.features", RW)
+    if clean_path == "/setup/api/spools/export/report" and upper_method == "POST":
+        # POST carries long selections; exporting reads the existing inventory.
+        return ("spools.import_export", RO)
+    if clean_path in ("/setup/api/alerts/delivery", "/setup/api/analytics/digest", "/setup/api/analytics/operations") and upper_method == "POST":
+        # The verified feed reader can change only their own notification schedule.
+        return ("analytics.view", RO)
     if clean_path in ("/api/events/batch", "/api/events/web"):
         return ("recent.intake", RW)
     parts = clean_path.strip("/").split("/")

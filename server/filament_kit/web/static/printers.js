@@ -192,7 +192,26 @@ export function alertsPanel(addToHome) {
     const pad = "=".repeat((4 - (s.length % 4)) % 4);
     return Uint8Array.from(atob((s + pad).replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
   };
+  const policyBox = h("div");
+  async function showPolicy(on) {
+    policyBox.replaceChildren();
+    if (!on || !window.SW_ALERTS) return;
+    const reg = await ownReg(), subscription = (await reg?.pushManager.getSubscription())?.toJSON();
+    if (!subscription) return;
+    const update = (body) => pj("push/preferences", { subscription, ...body });
+    const policy = await update({});
+    policyBox.replaceChildren(SW_ALERTS.schedulePanel("alert_push_schedule", policy.schedule, (schedule) => update({ schedule })));
+    for (const ref of policy.conditions) {
+      const result = h("span", { role: "status" });
+      policyBox.append(h("div", {}, ref.slice(2), ...["snooze", "ack", "resume"].map((action) =>
+        SW.btn(SW.t("alert_action_" + action), { run: async () => {
+          try { await update({ action, fingerprint: ref }); result.textContent = SW.t("alert_done_" + action); }
+          catch (e) { result.textContent = says(e); }
+        } })), result));
+    }
+  }
   const paint = (on) => {
+    showPolicy(on).catch((e) => { policyBox.textContent = says(e); });
     if (!ok) setState("note", SW.t("settings_alerts_unsupported", { product: SW.t("app_name") }));
     else if (window.Notification && Notification.permission === "denied") setState("needs_look", SW.t("settings_alerts_blocked"));
     else if (on) setState("on", SW.t("settings_alerts_on"));
@@ -224,7 +243,7 @@ export function alertsPanel(addToHome) {
     catch (e) { SW.result(testBox, "bad", says(e)); }
     finally { SW.idle(test); }
   } }));
-  return h("div", { class: "alerts" }, line, slot, test, testBox);
+  return h("div", { class: "alerts" }, line, slot, policyBox, test, testBox);
 }
 
 globalThis.printersTab = printersTab;

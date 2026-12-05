@@ -70,7 +70,8 @@ _BREAK_GLASS_OPS = frozenset({
     "key_set", "key_remove", "passphrase_set",
     "restore_pin", "restore_password", "restore_forget",
 })
-_CODE_ALWAYS_OPS = frozenset({"backup_password_set", "backup_password_remove", "backup_open",
+# Operations that require a fresh setup code even when the session already grants access.
+_CODE_ALWAYS_OPS = frozenset({"backup_password_set", "backup_password_remove", "backup_open", "backup_assurance",
                               "enterprise_sessions_revoke_all"})
 _CODE_ALWAYS_JOBS = frozenset({"backup", "restore"})
 _CODE_OUTSIDE_MAP_OPS = frozenset({"check", "trust_list", "trust_rename"})
@@ -97,10 +98,11 @@ _SECURITY_CRITICAL_SECTIONS = frozenset({
     "sessions", "password", "ldap", "saml", "oidc", "siem", "acme", "network", "devices", "step_up", "sso",
     "service_accounts", "webauthn",
 })
+# Operations reserved to the built-in administrator when Enterprise access is enabled.
 _BUILTIN_ADMIN_OPS = frozenset({
     "enterprise_secret_set", "enterprise_saml_sp_key",
     "cert_upload", "cert_ca_bundle", "cert_csr", "cert_renew_self", "cert_acme_renew",
-    "backup_password_set", "backup_password_remove", "backup_open",
+    "backup_password_set", "backup_password_remove", "backup_open", "backup_assurance",
     "enterprise_ldap_claim",
     "enterprise_sessions_revoke_all",
 })

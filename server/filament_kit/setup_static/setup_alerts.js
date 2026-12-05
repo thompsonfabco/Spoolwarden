@@ -58,7 +58,7 @@ function alertsDevice() {
   paint();
   return h("section", { class: "alerts__device", "aria-labelledby": "alerts-device-title" },
     h("h3", { class: "settings__heading", id: "alerts-device-title", textContent: axt("settings_alerts_this_device") }),
-    notify, note, h("div", { class: "actions" }, test, recent), res);
+    notify, note, SW_ALERTS.browserSchedule(), h("div", { class: "actions" }, test, recent), res);
 }
 
 function ruleQueue() {

@@ -132,3 +132,24 @@ def order(st: Storage, material: str | None = None) -> list[str]:
         if x.name not in out:
             out.append(x.name)
     return out
+
+def suggestions(st: Storage, spools: list[dict], material: str, preferred: str = "", *, sealed=False):
+    """Rank places permitted by the existing storage rule, with occupancy and optional preference."""
+    from .inventory.queries import state_of
+    if st.rename_pending:
+        raise ValueError("Storage locations are being renamed.")
+    live = [sp for sp in spools if state_of(sp) != "empty"]
+    counts = Counter(sp.get("location") for sp in live)
+    material_counts = Counter(sp.get("location") for sp in live
+                              if (sp.get("filament") or {}).get("material") == material)
+    allowed = [st.sealed_location().name] if sealed else order(st, material)
+    rows = []
+    for position, name in enumerate(allowed):
+        loc = st.by_name(name)
+        target = _room(st, loc, counts)
+        if target is None:
+            continue
+        rows.append({"id": loc.id, "name": name, "target": target, "free": st.free(loc, counts),
+                     "same_material": st.used(loc, material_counts), "preferred": preferred in (name, target),
+                     "overflow": loc.overflow, "rule_position": position + 1})
+    return sorted(rows, key=lambda r: (r["overflow"], not r["preferred"], -r["same_material"], r["rule_position"]))

@@ -16,8 +16,17 @@ MAX_TOTAL = 32 << 20
 MAX_MANIFEST = 2 << 20
 
 
+class VerifiedFiles(dict):
+    """File bytes linked to the exact manifest whose digest and members were verified."""
+
+    def __init__(self, lineage):
+        super().__init__()
+        self.lineage = lineage
+        self.digests = {}
+
+
 def read_archive(data: bytes, *, target: str, format: str, schema_version: int,
-                 manifest_sha256: str) -> dict[str, bytes]:
+                 manifest_sha256: str, expected_build: str | None = None) -> dict[str, bytes]:
     if (format not in ("json", "ini") or not re.fullmatch(r"[a-z][a-z0-9_-]{0,47}", target)
             or type(schema_version) is not int or not 1 <= schema_version <= 1000
             or not re.fullmatch(r"[0-9a-f]{64}", manifest_sha256)
@@ -57,7 +66,16 @@ def read_archive(data: bytes, *, target: str, format: str, schema_version: int,
                 or obj.get("format") != format or obj.get("schema_version") != schema_version
                 or not isinstance(obj.get("files"), list) or len(obj["files"]) != len(entries)):
             raise ValueError("incompatible export manifest")
-        out = {}
+        lineage = obj.get("lineage")
+        if lineage is not None:
+            if (not isinstance(lineage, dict) or type(lineage.get("version")) is not int or lineage["version"] != 1
+                    or not isinstance(lineage.get("build_id"), str)
+                    or not re.fullmatch(r"[0-9]{8}-[0-9]{6}(?:-[1-9][0-9]{0,5})?", lineage["build_id"])
+                    or (expected_build is not None and lineage["build_id"] != expected_build)):
+                raise ValueError("invalid export build lineage")
+            lineage = {"version": 1, "build_id": lineage["build_id"], "target": target,
+                       "manifest_sha256": manifest_sha256}
+        out = VerifiedFiles(lineage)
         for item in obj["files"]:
             if not isinstance(item, dict):
                 raise ValueError("invalid export file record")
@@ -74,4 +92,5 @@ def read_archive(data: bytes, *, target: str, format: str, schema_version: int,
             if "\x00" in text or (format == "json" and not isinstance(json.loads(text), dict)):
                 raise ValueError("invalid export preset")
             out[name] = payload
+            out.digests[name] = item["sha256"]
         return out

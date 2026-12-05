@@ -39,6 +39,7 @@ def _create_policy(
     *,
     existing: set[str],
     additive: bool,
+    restrictive: bool = False,
 ) -> None:
     if not to_roles:
         return
@@ -51,6 +52,8 @@ def _create_policy(
             sql.Identifier(table),
         )
     ]
+    if restrictive:
+        parts.append(sql.SQL(" AS RESTRICTIVE"))
     if cmd:
         cmd_map = {
             "SELECT": sql.SQL(" FOR SELECT"),
@@ -443,7 +446,7 @@ def _render_owner_and_explicit_policies(
             cur, sql, schema, table, pol.name,
             pol.command.upper() if pol.command else None,
             pol_roles, u_expr, c_expr,
-            existing=existing_pols, additive=additive,
+            existing=existing_pols, additive=additive, restrictive=pol.restrictive,
         )
 
 

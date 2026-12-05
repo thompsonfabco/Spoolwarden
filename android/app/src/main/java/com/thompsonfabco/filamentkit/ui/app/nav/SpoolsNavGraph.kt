@@ -1,5 +1,9 @@
 package com.thompsonfabco.filamentkit.ui.app.nav
 
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.res.stringResource
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -29,6 +33,7 @@ import com.thompsonfabco.filamentkit.ui.history.UndoFlow
 import com.thompsonfabco.filamentkit.ui.pair.LabelLookup
 import com.thompsonfabco.filamentkit.ui.pair.LabelScan
 import com.thompsonfabco.filamentkit.ui.pair.QrScanner
+import com.thompsonfabco.filamentkit.ui.pair.inventoryLabelRef
 import com.thompsonfabco.filamentkit.ui.pair.labelSpoolNumber
 import com.thompsonfabco.filamentkit.ui.pair.lookupLabelSpool
 import com.thompsonfabco.filamentkit.ui.search.SearchScreen
@@ -63,15 +68,36 @@ private fun NavGraphBuilder.spoolsScanRoute(env: NavGraphEnv) {
         var scanReads by remember { mutableIntStateOf(0) }
         val scanScope = rememberCoroutineScope()
         val leave = { env.nav.currentDestination?.hasRoute(SpoolsScanRoute::class) == true }
+        var scannedFacts by remember { mutableStateOf<String?>(null) }
+        val facts = scannedFacts
+        if (facts != null) {
+            val close = { scannedFacts = null; rescan++; Unit }
+            AlertDialog(onDismissRequest = close, text = { Text(facts) },
+                confirmButton = { TextButton(onClick = close) { Text(stringResource(R.string.common_close)) } })
+            return@composable
+        }
         QrScanner(
             onResult = { text ->
                 val id = labelSpoolNumber(text)
-                if (id != null && leave()) scanScope.launch {
+                val ref = inventoryLabelRef(text)
+                if ((id != null || ref != null) && leave()) scanScope.launch {
                     val read = ++scanReads
                     notice = null
-                    when (val found = lookupLabelSpool { env.currentApi().spoolById(id) }) {
-                        LabelLookup.Found -> if (leave()) env.nav.navigate(SpoolRoute(id)) {
-                            popUpTo<SpoolsScanRoute> { inclusive = true }
+                    var verified: String? = null
+                    val found = lookupLabelSpool {
+                        if (ref != null) {
+                            val record = env.currentApi().lookupInventoryLabel(ref)
+                            verified = listOfNotNull(record.id.content, record.name, record.material, record.location).joinToString(" · ")
+                        } else {
+                            env.currentApi().spoolById(requireNotNull(id))
+                        }
+                    }
+                    when (found) {
+                        LabelLookup.Found -> if (leave()) {
+                            if (ref != null) scannedFacts = verified
+                            else env.nav.navigate(SpoolRoute(requireNotNull(id))) {
+                                popUpTo<SpoolsScanRoute> { inclusive = true }
+                            }
                         }
                         else -> {
                             val shown = when (found) {

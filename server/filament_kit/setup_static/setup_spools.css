@@ -62,3 +62,17 @@
   .spools-chips { width: 100%; }
   .spools-act__row > .btn { flex: 1 1 100%; }
 }
+
+.inventory-health > summary, .inventory-preferences > summary { min-block-size: var(--row); align-content: center; cursor: pointer; }
+
+.inventory-sheet { display: none; }
+@media print {
+  body:has(> .inventory-sheet) > :not(.inventory-sheet) { display: none !important; }
+  body:has(> .inventory-sheet) { display: block; overflow: visible; height: auto; }
+  body > .inventory-sheet { display: block; color-scheme: light; color: CanvasText; background: Canvas; }
+  .inventory-sheet table { width: 100%; border-collapse: collapse; }
+  .inventory-sheet caption { text-align: start; }
+  .inventory-sheet th, .inventory-sheet td { padding: var(--s1); border: var(--hairline) solid currentColor; color: CanvasText; text-align: start; overflow-wrap: anywhere; }
+  .inventory-sheet thead { display: table-header-group; }
+  .inventory-sheet tr { break-inside: avoid; }
+}

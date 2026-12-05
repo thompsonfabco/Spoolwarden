@@ -4,6 +4,7 @@ from __future__ import annotations
 from filament_kit.inventory_port import inventory_provider
 
 import json
+import math
 from datetime import datetime, timedelta, timezone
 
 from . import event_sink, events, inventory, tags
@@ -78,8 +79,10 @@ def _location(data: dict, side: str) -> str | None:
 
 def _grams(data: dict) -> float | None:
     try:
-        return float(data["before_grams"])
-    except (KeyError, TypeError, ValueError):
+        value = data["before_grams"]
+        grams = float(value)
+        return grams if not isinstance(value, bool) and math.isfinite(grams) and grams >= 0 else None
+    except (KeyError, TypeError, ValueError, OverflowError):
         return None
 
 
@@ -98,16 +101,26 @@ def _restorable(ev: dict) -> bool:
 
 
 def _matches_current_spool(ev: dict, cur: dict) -> bool:
+    from .inventory_identity import observation
     d = ev.get("data") or {}
+    observed = observation(cur)
+    if observed or "inventory_authority" in d or "spool_registered" in d:
+        if not observed or d.get("inventory_authority") != observed.get("inventory_authority"):
+            return False
+        if "spool_registered" in d and d["spool_registered"] != observed.get("spool_registered"):
+            return False
     if "after_location" in d and (cur.get("location") or "") != d["after_location"]:
         return False
     if "after_grams" in d and d["after_grams"] != "":
         try:
-            cur_g = round(float(cur.get("remaining_weight") or 0), 1)
-            if cur_g != round(float(d["after_grams"]), 1):
+            value = cur.get("remaining_weight")
+            cur_g, expected = float(value), float(d["after_grams"])
+            if (isinstance(value, bool) or isinstance(d["after_grams"], bool) or
+                    not math.isfinite(cur_g) or not math.isfinite(expected) or min(cur_g, expected) < 0 or
+                    round(cur_g, 1) != round(expected, 1)):
                 return False
-        except (TypeError, ValueError):
-            pass
+        except (TypeError, ValueError, OverflowError):
+            return False
     if "after_tag" in d and (tags.stored(cur) or "") != d["after_tag"]:
         return False
     if ev["kind"] == "spool.emptied" and not cur.get("archived"):
@@ -157,7 +170,7 @@ def evaluate(ev: dict, *, all_evs: list[dict] | None = None, undone_ids: set[int
             cur = inventory_provider(sm).get_spool(sid)
         except Exception:  # noqa: BLE001
             cur = None
-        if isinstance(cur, dict) and not _matches_current_spool(ev, cur):
+        if not isinstance(cur, dict) or not _matches_current_spool(ev, cur):
             return {"possible": False, "why_not": "changed_since"}
 
     return {"possible": True, "until": until_dt.strftime("%Y-%m-%dT%H:%M:%SZ")}
@@ -205,7 +218,7 @@ def undo_event(event_id: int, sm, *, store=None, now: datetime | None = None, ac
         ev, all_evs, partial = _undo_view(st, eid)          # and a change, cannot both pass the check
         if ev is None:
             raise EventNotFound(say("undo_no_event", id=event_id))
-        res = evaluate(ev, all_evs=all_evs, now=now, sm=sm)
+        res = evaluate(ev, all_evs=all_evs, now=now)
         if res["possible"] and partial:                     # more later changes than one read holds: not guessed
             res = {"possible": False, "why_not": "changed_since"}
         if not res["possible"]:
@@ -222,8 +235,11 @@ def _apply(ev: dict, sm, st, now, actor) -> dict:
     sid = subj["id"]
     data = ev.get("data") or {}
     cur = inventory_provider(sm).get_spool(sid)
+    if not isinstance(cur, dict) or not _matches_current_spool(ev, cur):
+        raise UndoError("changed_since")
     patch: dict = {}
-    new_data: dict = {"spool": str(sid)}
+    from .inventory_identity import observation
+    new_data: dict = {"spool": str(sid), **observation(cur)}
     before_loc = _location(data, "before")
 
     if kind == "spool.weighed":

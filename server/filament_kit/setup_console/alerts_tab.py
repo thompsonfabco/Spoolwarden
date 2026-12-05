@@ -11,11 +11,13 @@
 """
 from __future__ import annotations
 
+import hashlib
+
 from filament_kit.inventory_backends import configured_client
 
 import anyio
 
-from .. import alerts_api, audit_read, config, enterprise, events
+from .. import alert_delivery, alerts_api, audit_read, config, demo, enterprise, events
 from ..spoolman import Spoolman, SpoolmanError
 
 
@@ -31,6 +33,10 @@ def routes(page) -> list[tuple]:
             return kind(raw)
         except ValueError:
             raise Refused(400, f"{name} must be a number", field=name) from None
+
+    def recipient(request):
+        user = getattr(request.state, "enterprise_user", None) or {}
+        return str(user.get("user_id") or "")
 
     async def events_get(request, body):
         q = request.query_params
@@ -80,7 +86,26 @@ def routes(page) -> list[tuple]:
             hide_enterprise_audit = not await page._is_unlocked(request, propagate_explicit_refusal=True)
         if hide_enterprise_audit:
             audit_read.strip(res)
+        if q.get("delivery") == "1":
+            who = recipient(request)
+            access = "audit" if decision and decision.allowed else "public"
+            scope = hashlib.sha256(f"{who}:{access}:{demo.is_on()}".encode()).hexdigest()
+            res["delivery_scope"] = scope
+            if who:
+                res["delivery_schedule"] = await anyio.to_thread.run_sync(alert_delivery.hub_schedule, who)
         return res
+
+    async def delivery(request, body):
+        who = recipient(request)
+        if not who:
+            raise Refused(400, "Sign in to save account-wide quiet hours.")
+        if "schedule" not in body:
+            raise Refused(400, "An alert schedule is required.")
+        try:
+            result = await anyio.to_thread.run_sync(alert_delivery.hub_schedule, who, body["schedule"])
+        except ValueError as e:
+            raise Refused(400, str(e)) from None
+        return {"schedule": result}
 
     async def alerts_get(request, body):
         return await anyio.to_thread.run_sync(alerts_api.alerts_view)
@@ -123,6 +148,7 @@ def routes(page) -> list[tuple]:
         return {"ok": True, "test": await anyio.to_thread.run_sync(alerts_api.queue_test, f"client:{client}")}
 
     return [("/events", page.guard(events_get), "GET"), ("/alerts", page.guard(alerts_get), "GET"),
+            ("/alerts/delivery", page.guard(delivery, write=True), "POST"),
             ("/alerts/rules", page.guard(rule_queue, write=True), "POST"),
             ("/spools/low", page.guard(low), "GET"), ("/storage-use", page.guard(storage_use), "GET"),
             ("/settings/alerts", page.guard(save, write=True), "POST"), ("/alerts/test", page.guard(test), "POST")]

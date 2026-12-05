@@ -743,3 +743,20 @@ def test_a_rollback_writes_its_two_steps(env, srv, monkeypatch, capsys):
     monkeypatch.setattr(steps, "_made_here", False)     # the rollback is a job of its own (a new process on a Hub)
     assert updates.rollback(cfg, run=Runner()) == 0
     assert sentences(capsys.readouterr().out, 2) == ["Finding the kept version", "Installing 1.0.0"]
+
+
+def test_real_update_dispatches_stored_event_to_configured_webhook(env, srv, key, monkeypatch):
+    import json
+    from filament_kit import events, webhook_transport, webhooks
+    monkeypatch.setattr(webhook_transport, "approve", lambda *_: None)
+    webhooks.configure({"url": "https://hooks.example.test/delivery", "kinds": ["hub.updated"]})
+    deliveries = []
+    monkeypatch.setattr(webhook_transport, "deliver", lambda url, private, body, headers: deliveries.append(json.loads(body)) or True)
+    for version in ("1.0.0", "1.1.0"):
+        srv.add(version)
+    assert updates.update(_cfg(env), fetcher=srv.fetcher(), run=Runner(), now=1000.0) == 0
+    assert webhooks.pump_one()
+    assert len(deliveries) == 1 and deliveries[0]["kind"] == "hub.updated"
+    persisted = events.get(deliveries[0]["event_id"])
+    assert persisted["data"] == {"from": "1.0.0", "to": "1.1.0", "rollback": "false"}
+    assert not webhooks.pump_one()

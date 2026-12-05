@@ -448,7 +448,11 @@ def cmd_spool_label(api, numbers: list, size: str | None = None, out: str | None
             r = api.get(f"/api/spools/{n}")
         except SlotError as e:
             return _spool_error(e, n)
-        items.append(labels.label_data(r["spool"]))
+        token = r.get("label_ref")
+        if not isinstance(token, str) or not labels.re.fullmatch(r"s[A-Za-z0-9_-]{16}", token):
+            output.error("The Hub did not provide a bound inventory label reference.")
+            return output.FAILED
+        items.append({**labels.label_data(r["spool"]), "ref": token})
     cfg = config.load()
     try:
         svg = labels.file_svg(items, chosen, labels.home_address(cfg))
@@ -464,7 +468,7 @@ def cmd_spool_label(api, numbers: list, size: str | None = None, out: str | None
     noun = "label" if len(items) == 1 else "labels"
     output.out(labels.TEXT_CLI_WROTE.format(count=len(items), noun=noun,
                                             size=labels.TEXT_LABELS_SIZE_NAMES[chosen], file=out))
-    output.out(labels.TEXT_CLI_NOTE.format(example=labels.short_address(parsed[0], cfg)))
+    output.out(labels.TEXT_CLI_NOTE.format(example=labels._address(labels.home_address(cfg), items[0])))
     return 0
 
 

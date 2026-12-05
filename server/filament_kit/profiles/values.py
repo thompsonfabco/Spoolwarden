@@ -330,7 +330,7 @@ def _bounds(entry: dict | None) -> list:
 # ---------- applying the entry ----------
 
 def apply_library(cfg: dict, entry: dict | None, *, template: dict, printer: str, nozzle: str,
-                  chamber_max: int | None, log: list[str], material: str | None = None) -> None:
+                  chamber_max: int | None, log: list[str], material: str | None = None, sources=None, local=None) -> None:
     """Apply the merged library entry to cfg (in place; port of spec.apply).
 
     Order: call this FIRST, before apply_spoolman and inapp.keep_edits. It clamps every value cfg or the template
@@ -338,8 +338,16 @@ def apply_library(cfg: dict, entry: dict | None, *, template: dict, printer: str
     `material` is the line's material (from Spoolman or the line); Task 5 must always pass it. Hardened material
     sets required_nozzle_HRC ["40"] even when `entry` is None (a line known only from Spoolman).
     `printer` names the printer in log lines when cfg has no name yet."""
+    def source(section, key):
+        return "owner_library" if key in (local or {}).get(section, {}) else "catalog"
+
+    def mark(key, origin):
+        if sources is not None:
+            sources[key] = origin
+
     if hardened(entry, material) or hardened(None, (entry or {}).get("material")):
         cfg["required_nozzle_HRC"] = ["40"]
+        mark("required_nozzle_HRC", "material_rule" if hardened(None, material) else source("published_ranges", "_hardened_nozzle_required"))
     if not entry:
         return
     f, pr = _fields(entry), _ranges(entry)
@@ -351,7 +359,7 @@ def apply_library(cfg: dict, entry: dict | None, *, template: dict, printer: str
             v = template.get(key)
         return list(v) if isinstance(v, list) else None
 
-    def clamp(key, lo, hi, pct=False, skip_zero=False):
+    def clamp(key, lo, hi, origin, pct=False, skip_zero=False):
         vals = current(key)
         if vals is None:
             return
@@ -363,6 +371,7 @@ def apply_library(cfg: dict, entry: dict | None, *, template: dict, printer: str
                 continue
             y = min(max(x, lo), hi)
             new.append(fmt(y, pct))
+            mark(key, origin[0 if x < lo else 1] if isinstance(origin, tuple) else origin)
             changed = True
             log.append(f"{name}: {key} {v} -> {fmt(y, pct)} (published {fmt(lo, pct)}-{fmt(hi, pct)})")
         if changed:
@@ -371,37 +380,41 @@ def apply_library(cfg: dict, entry: dict | None, *, template: dict, printer: str
     for key in SET_FIELDS:
         if isinstance(f.get(key), list) and f[key]:
             cfg[key] = list(f[key])
+            mark(key, source("fields", key))
     lo, hi = nozzle_bounds(f)
     if lo is not None or hi is not None:
         for key in NOZZLE_TEMPS:
-            clamp(key, lo if lo is not None else 0, hi if hi is not None else 999)
+            clamp(key, lo if lo is not None else 0, hi if hi is not None else 999,
+                  (source("fields", "nozzle_temperature_range_low"), source("fields", "nozzle_temperature_range_high")))
     for rk, keys in PLATE_GROUPS.items():
         r = rng(pr.get(rk))
         if r:
             for key in keys:
-                clamp(key, *r, skip_zero=True)
-                clamp(key + "_initial_layer", *r, skip_zero=True)
+                clamp(key, *r, source("published_ranges", rk), skip_zero=True)
+                clamp(key + "_initial_layer", *r, source("published_ranges", rk), skip_zero=True)
     r = rng(pr.get("chamber_temperatures"))
     if r and chamber_max is not None:
         key = "chamber_temperatures" if "chamber_temperatures" in (template or cfg) else "chamber_temperature"
         top = min(r[1], chamber_max)
-        clamp(key, min(r[0], top), top, skip_zero=True)  # 0 = no chamber control; above the printer max -> max
+        clamp(key, min(r[0], top), top, source("published_ranges", "chamber_temperatures"), skip_zero=True)  # 0 = no chamber control; above the printer max -> max
     r = rng(pr.get("filament_shrink"))
     if r:
-        clamp("filament_shrink", r[0], r[1], pct=True)
+        clamp("filament_shrink", r[0], r[1], source("published_ranges", "filament_shrink"), pct=True)
     if fan_off(entry):
         cfg["fan_min_speed"], cfg["fan_max_speed"] = ["0"], ["0"]
+        for key in ("fan_min_speed", "fan_max_speed"):
+            mark(key, source("published_ranges", "fan_max_speed"))
     elif _is_range(pr.get("fan_max_speed")):
         r = rng(pr["fan_max_speed"])
         if r:
-            clamp("fan_max_speed", *r)
+            clamp("fan_max_speed", *r, source("published_ranges", "fan_max_speed"))
     r = rng(pr.get("fan_min_speed/fan_max_speed"))
     if r:
-        clamp("fan_min_speed", *r)
-        clamp("fan_max_speed", *r)
+        clamp("fan_min_speed", *r, source("published_ranges", "fan_min_speed/fan_max_speed"))
+        clamp("fan_max_speed", *r, source("published_ranges", "fan_min_speed/fan_max_speed"))
     cap = _mvs_cap(entry)
     if cap is not None and nozzle == "0.4":
-        clamp("filament_max_volumetric_speed", 0, cap)
+        clamp("filament_max_volumetric_speed", 0, cap, source("fields", "filament_max_volumetric_speed"))
 
 
 def report_outside(cfg: dict, entry: dict | None, keys: set[str], log: list[str]) -> None:

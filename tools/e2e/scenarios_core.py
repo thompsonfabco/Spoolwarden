@@ -150,7 +150,7 @@ class CoreScenariosMixin:
         if not token:
             raise fx.Fail("no reader token")
         rt = {"X-Auth-Token": token}
-        reader = f"{fx.WEB}/reader"
+        reader = f"{fx.KIT}/reader"
 
         def connected():
             c, lst = fx.jhttp("GET", f"{reader}/printers", headers=rt)
@@ -240,6 +240,12 @@ class CoreScenariosMixin:
         yes = ["--yes"] if fx.knows_yes(h.stdout) else []
         return self.run.sh([fk, "update", *args, *yes], name=name, timeout=timeout)
 
+    def _retained_backup(self, sc: str, name: str) -> None:
+        r = self.run.sh(["/usr/local/bin/filament-kit", "backup", "create"], name=name)
+        self.run.check(sc, "create a retained backup of the current inventory", r.returncode == 0, r.stderr)
+        if r.returncode:
+            raise fx.Fail("cannot create the recovery point for the version change")
+
     # ---- b) updater and the hardware data feed
     def b_updater(self, sc="b") -> None:
         run, rel = self.run, self.rel
@@ -256,6 +262,11 @@ class CoreScenariosMixin:
         r = run.sh([fk, "update", "--check"], name="update-check-newer")
         run.check(sc, f"update --check sees {self.v2}", r.returncode == 0 and fx.update_check_sees(r.stdout, self.v2),
                   r.stdout + r.stderr)
+        r = self._update(name="update-without-backup", timeout=3600)
+        run.check(sc, "updating the local inventory requires a recent verified backup",
+                  r.returncode != 0 and "verified backup" in r.stderr and fx.installed_version() == self.v1,
+                  r.stdout + r.stderr)
+        self._retained_backup(sc, "backup-before-update")
         r = self._update(name="update", timeout=3600)
         run.check(sc, f"update installs {self.v2}", r.returncode == 0 and fx.installed_version() == self.v2,
                   r.stdout[-1500:] + r.stderr[-800:])

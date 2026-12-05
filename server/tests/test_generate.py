@@ -521,6 +521,8 @@ def _edited_once(tmp_path, flow):
     m2, ls = build(tmp_path, SUNLU, line_set=ls, live=live, snapshot=snap, out="o2")
     assert read(tmp_path, name, "o2")["filament_flow_ratio"] == flow
     assert m2["inapp"][name] == {"filament_flow_ratio": flow}
+    row = next(p for p in m2["presets"] if p["name"] == name)
+    assert row["lineage"]["fields"]["filament_flow_ratio"] == "slicer_edit"
     snap2, live2 = _install_build(tmp_path, "o2", m2)
     return name, ls, snap2, live2
 
@@ -724,3 +726,14 @@ def test_old_generation_live_presets_never_move_a_line_id(tmp_path):
         if snapshot is None:                        # first sync: each differing id is reported (an update)
             assert sum("line keeps" in p for p in m["problems"]) == len(rows), m["problems"]
         assert not any("filament_id" in e for e in m["edits"]), m["edits"]
+
+def test_independent_library_and_parent_sources(tmp_path):
+    lib = make_lib(local("SUNLU", "PLA+ 2.0", "PLA", fields={"nozzle_temperature_range_low": ["209"]}))
+    manifest, _ = build(tmp_path, SUNLU, lib=lib)
+    row = next(p for p in manifest["presets"] if p["name"] == sunlu(H2D, "0.4"))
+    trace = row["lineage"]
+    assert trace["fields"]["nozzle_temperature_range_low"] == "owner_library"
+    assert trace["fields"]["nozzle_temperature_range_high"] == "catalog"
+    assert trace["fields"]["filament_density"] == "inventory"
+    assert trace["parent"] and len(trace["parent_revision"]) == 64
+    assert trace["catalog_revision"] != trace["owner_library_revision"]

@@ -128,3 +128,11 @@ object SpoolFilter {
     const val LOW = "low"
     const val CHECKED_OUT = "checked_out"
 }
+
+@Serializable
+data class InventoryLabelSnapshot(
+    val id: JsonPrimitive, // Numeric spool ID or stable storage ID.
+    val name: String, // Verified spool or storage name.
+    val material: String? = null, // Recorded filament material on spool labels.
+    val location: String? = null, // Last recorded location on spool labels.
+)

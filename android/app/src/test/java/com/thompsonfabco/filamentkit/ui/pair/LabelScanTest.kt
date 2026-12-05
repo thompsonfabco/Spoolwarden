@@ -28,6 +28,13 @@ import org.robolectric.annotation.Config
 class LabelScanTest {
     @get:Rule val rule = createComposeRule()
 
+    @Test fun boundLabelsUseOnlyPairedHubTokens() {
+        assertEquals("s0123456789abcdef", inventoryLabelRef("https://elsewhere.local:8710/#spools/q/s0123456789abcdef"))
+        assertEquals("l0123456789abcdef", inventoryLabelRef("https://hub.local/#spools/q/l0123456789abcdef"))
+        assertNull(inventoryLabelRef("https://hub.local/#spools/q/s0123456789abcdef/17"))
+        assertNull(labelSpoolNumber("https://hub.local/#spools/q/s0123456789abcdef"))
+    }
+
     @Test fun onlyTheNumberAfterSlashSCounts() {
         assertEquals(214, labelSpoolNumber("https://hub.local:8710/s/214"))
         assertEquals("the host is ignored", 214, labelSpoolNumber("https://192.0.2.10/s/214"))

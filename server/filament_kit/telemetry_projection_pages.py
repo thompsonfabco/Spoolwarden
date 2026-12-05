@@ -1,0 +1,63 @@
+"""Compact UTC-day projection evidence referenced by the shared telemetry snapshot."""
+from __future__ import annotations
+
+import hashlib
+import logging
+import re
+
+from . import operational_state, safe_fs
+
+DAY_LIMIT = 1024  # Keep more than three measurements per five-minute interval for one source.
+READ_LIMIT = 64000  # Bound memory used for a multi-device projection request.
+FIELDS = ("receiver", "epoch", "sequence", "binding_revision", "location", "observed_at_estimate", "received_at",
+          "quality", "humidity_pct", "temperature_c", "transition", "reference", "policy_revision", "policy_authority")  # Projection inputs only.
+
+
+def _path(index, day, source, copy):
+    digest = hashlib.sha256(source.encode()).hexdigest()
+    return index.with_name(f"{index.name}.projection-{int(day)}-{digest}-{copy}")
+
+
+def retained_paths(index):
+    names = re.compile(re.escape(index.name) + r"\.projection-[0-9]+-[a-f0-9]{64}-[01]")
+    for name in safe_fs.listdir(index.parent):
+        if names.fullmatch(name):
+            yield index.with_name(name)
+
+
+def read(index, day, source, ref):
+    if type(ref) is not int or ref not in (0, 1):
+        raise ValueError("Invalid environmental projection page reference")
+    rows = operational_state.read(_path(index, day, source, ref), None)
+    if not isinstance(rows, list) or not 1 <= len(rows) <= DAY_LIMIT:
+        raise ValueError("Environmental projection page is unavailable")
+    return rows
+
+
+def append(index, day, source, bucket, observation):
+    old = bucket.get("projection_copy")
+    rows = [] if old is None else read(index, day, source, old)
+    row = {k: observation[k] for k in FIELDS if k in observation}
+    rows.append(row)
+    if len(rows) > DAY_LIMIT:
+        rows = rows[-DAY_LIMIT:]
+        # Preserve a discontinuity before the retained suffix even for a policy with a very long maximum gap.
+        if "quality" in rows[0]:
+            rows[0] = {**rows[0], "quality": "retention_gap", "temperature_c": None, "humidity_pct": None}
+    copy = 0 if old is None else 1 - old
+    operational_state.write(_path(index, day, source, copy), rows)
+    safe_fs.fsync_dir(index.parent)
+    bucket["projection_copy"] = copy
+    bucket["projection_from"] = rows[0]["received_at"]
+
+
+def retire(index, old_days, current):
+    for day in old_days.keys() - current.keys():
+        for source, bucket in old_days[day].items():
+            if "projection_copy" in bucket:
+                for copy in (0, 1):
+                    try:
+                        safe_fs.unlink(_path(index, day, source, copy), missing_ok=True)
+                    except OSError:
+                        # The index has committed; a cleanup error must not reject an acknowledged observation.
+                        logging.getLogger(__name__).warning("Could not retire an expired projection page")

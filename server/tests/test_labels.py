@@ -416,6 +416,7 @@ def kit_client(sm, web_on=False):
 def test_the_kit_routes_are_the_two_of_the_contract_with_their_auth():
     _, table = kit_client(FakeSm())
     assert [(r.method, r.path, r.auth) for r in table] == [("GET", "/api/spools/{id:int}/label.svg", "token"),
+                                                           ("GET", "/api/spools/labels/{ref}", "token"),
                                                            ("GET", "/s/{id:int}", "open")]
 
 
@@ -426,7 +427,8 @@ def test_label_svg_answers_the_label_at_the_size_asked():
     assert parse(r.text).get("width") == "62mm"
     for size, width in (("50x30", "50mm"), ("a4-63x34", "63.5mm"), ("a4-70x37", "70mm"), ("letter-66x25", "66.675mm")):
         assert parse(c.get(f"/api/spools/214/label.svg?size={size}").text).get("width") == width
-    assert decode(code_of(parse(r.text))[0]) == ADDRESS
+    payload = decode(code_of(parse(r.text))[0])
+    assert payload.startswith(HOME + "/#spools/q/s") and len(payload.rsplit("/", 1)[1]) == 17
 
 
 def test_label_svg_refusals_have_the_kits_shape():
@@ -479,7 +481,7 @@ def page_client(monkeypatch, sm):
 def test_the_page_routes_are_the_two_of_the_contract_and_the_two_files_of_the_print_page(monkeypatch):
     _, table = page_client(monkeypatch, FakeSm())
     assert [(p, m) for p, _, m in table] == [("/spools/{id:int}/label.svg", "GET"), ("/labels", "GET"),
-                                             ("/labels/print.css", "GET"), ("/labels/print.js", "GET")]
+                                             ("/spools/labels/{ref}", "GET"), ("/labels/print.css", "GET"), ("/labels/print.js", "GET")]
 
 
 def test_the_page_serves_the_label_the_print_page_and_its_files(monkeypatch):
@@ -505,3 +507,32 @@ def test_the_page_refuses_in_its_own_shape(monkeypatch):
     r = c.get("/labels?ids=214&size=huge")
     assert r.status_code == 400 and r.json()["error"] == "The size must be 62x29, 50x30, a4-63x34, a4-70x37 or letter-66x25."
     assert c.get("/labels").status_code == 400
+
+@pytest.mark.parametrize("backend", ["spoolman", "native"])
+def test_signed_in_label_lookup_refuses_replaced_or_deleted_stock_and_tracks_storage_rename(backend, monkeypatch):
+    from filament_kit import storage
+    from filament_kit.inventory_backends import NATIVE_URL
+    from filament_kit.inventory_identity import authority_id, rotate
+    cfg = {"inventory_backend": backend, "spoolman_url": NATIVE_URL if backend == "native" else "http://stock.test"}
+    gen = authority_id(cfg)
+    stock = [spool(214)]
+    class Source:
+        def get(self, path):
+            assert path == "spool?allow_archived=true"
+            return stock
+    token = labels.bound_label(stock[0], gen)["ref"]
+    loc = storage.Location("Shelf A", id="loc-1")
+    monkeypatch.setattr(storage, "peek", lambda: storage.Storage([loc]))
+    location_token = labels.storage_label(loc, gen)["ref"]
+    assert labels.resolve_reference(Source(), cfg, token)["id"] == 214
+    assert labels.resolve_reference(Source(), cfg, location_token)["name"] == "Shelf A"
+    loc.name = "Shelf B"
+    assert labels.resolve_reference(Source(), cfg, location_token)["name"] == "Shelf B"
+    stock.clear()
+    with pytest.raises(labels.LabelError):
+        labels.resolve_reference(Source(), cfg, token)
+    rotate(cfg, gen)
+    stock.append(spool(214))
+    for old in [token, location_token]:
+        with pytest.raises(labels.LabelError):
+            labels.resolve_reference(Source(), cfg, old)

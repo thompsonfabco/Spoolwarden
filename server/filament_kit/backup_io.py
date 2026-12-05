@@ -973,3 +973,67 @@ def enterprise_restore_unfinished(module_on: bool, has_dump: bool = False) -> st
         return ("the Enterprise database cannot be read, so this backup's database cannot be restored now; "
                 "restore when the database answers again")
     return ""
+
+@contextlib.contextmanager
+def inventory_snapshot():
+    """Hold the Hub's rotation lock from selected database capture through state capture."""
+    from . import config, inventory_identity
+    with inventory_identity._LOCK:
+        cfg = config.load()
+        if cfg.get("inventory_backend", "spoolman") in ("spoolman", "native"):
+            inventory_identity.dataset_id(cfg.get("inventory_backend", "spoolman"), cfg["spoolman_url"], False)
+        yield
+
+
+@contextlib.contextmanager
+def telemetry_snapshot():
+    """Keep reference pages immutable while copying the state tree."""
+    from . import config
+    from .telemetry_history import FILE, snapshot_lock
+    state = config.paths().state
+    if exists(state):
+        with snapshot_lock(state / FILE):
+            yield
+    else:
+        yield
+
+
+def inventory_epoch_member(cfg):
+    """Map archived configuration to its generation member without touching the live generation."""
+    from .inventory_identity import selection_key
+    return "files/var/lib/filament-kit/inventory-epochs/" + selection_key(
+        cfg.get("inventory_backend", "spoolman"), cfg["spoolman_url"], False)
+
+
+def rotate_restored_inventory():
+    """Give a restored managed database a fresh generation before starting services."""
+    from . import config, inventory_identity
+    inventory_identity.rotate(config.load())
+
+
+def enterprise_archive_status(sidecar, expected_digest):
+    """Verify the isolated dump sidecar and summarize the last independent scheduled drill."""
+    from .enterprise.store import drill, restore
+    from .enterprise.store.errors import StoreError
+    try:
+        metadata = restore.read_dump_manifest(sidecar)
+    except StoreError as exc:
+        raise ValueError("invalid Enterprise dump manifest") from exc
+    if metadata.sha256 != expected_digest:
+        raise ValueError("the Enterprise dump and its manifest disagree")
+    prior = drill.last_result()
+    return {"integrity": "verified", "restore": "unverified",
+            "last_drill": {"ok": prior.ok, "at": prior.at.isoformat()} if prior else None}
+
+
+def disarm_restored_webhooks(path):
+    """The archive extractor created this regular file inside an unpublished private destination."""
+    from .webhooks import disarm_snapshot
+    with contextlib.closing(sqlite_scratch(path)) as db:
+        disarm_snapshot(db)
+
+
+def disarm_webhook_copy(db):
+    """Disarm the backup's private online SQLite copy, preserving the live queue."""
+    from .webhooks import disarm_snapshot
+    disarm_snapshot(db)

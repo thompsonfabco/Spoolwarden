@@ -626,5 +626,23 @@
   "values": [
    "EXT(?:ERNAL)?[\\s_-]*(L|LEFT|R|RIGHT)"
   ]
+ },
+ "alert_delivery.py::<module>": {
+  "reason": "24-hour clock validation",
+  "values": [
+   "(?:[01]\\d|2[0-3]):[0-5]\\d\\Z"
+  ]
+ },
+ "inventory/advice.py::_compatibility": {
+  "reason": "composite filament suffix recognition",
+  "values": [
+   "(?:CF|GF)(?:$|\\d|[- +])"
+  ]
+ },
+ "operating_report.py::bounds": {
+  "reason": "year and month validation",
+  "values": [
+   "[0-9]{4}-(0[1-9]|1[0-2])"
+  ]
  }
 }

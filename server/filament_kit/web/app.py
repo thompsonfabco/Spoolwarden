@@ -71,6 +71,26 @@ def transport_security(public: str) -> TransportSecuritySettings:
     return TransportSecuritySettings(allowed_hosts=[host, host + ":*"], allowed_origins=list(ALLOWED_ORIGINS))
 
 
+def _inventory_client(cfg, kit, transport):
+    """Resolve the web service's transport and verify draft identity through its paired Hub."""
+    sm = configured_client(cfg, default=transport, hub_owned=False)
+    if isinstance(sm, Spoolman):
+        from .. import demo, inventory_identity
+
+        def paired_origin():
+            try:
+                reply = kit().get("/api/hub?view=inventory-origin")
+            except (slots.SlotError, OSError):
+                return None
+            key = inventory_identity.selection_key(cfg.get("inventory_backend", "spoolman"), sm.base_url, demo.is_on())
+            value = reply.get("authority") if isinstance(reply, dict) and reply.get("selection") == key else None
+            return value if isinstance(value, str) and len(value) == 64 else None
+
+        sm.paired_inventory_authority = paired_origin  # Only identity-sensitive drafts need the paired Hub.
+
+    return sm
+
+
 def build_app(cfg: dict | None = None, *, sm: Spoolman | None = None, claude=None, store: auth.Store | None = None,
               lockout: auth.Lockout | None = None, tools: mcp_tools.Tools | None = None, kit_api=None,
               handover: event_outbox.Handover | None = None):
@@ -78,7 +98,7 @@ def build_app(cfg: dict | None = None, *, sm: Spoolman | None = None, claude=Non
     cfg = cfg if cfg is not None else config.load()
     public = public_url(cfg)
     lan = (cfg.get("web") or {}).get("lan") or []
-    sm = sm if sm is not None else configured_client(cfg, default=Spoolman)
+    sm = sm if sm is not None else _inventory_client(cfg, lambda: tools.kit(), Spoolman)
     store = store if store is not None else auth.Store(oauth_file())
     lockout = lockout if lockout is not None else auth.Lockout()
     tools = tools if tools is not None else mcp_tools.Tools(sm, kit_api=kit_api, kit_writes=True)

@@ -31,6 +31,7 @@ const closeList = () => { const d = q("dialog[open]"); if (d) d.close(); };
 const fresh = async (o = {}) => { A.stop(); hub.events = []; hub.conditions = []; hub.requests = []; hub.fail = false; localStorage.clear(); qa(".toast").forEach((x) => x.remove());
   await A.start({ now: window.__now, interval: 100000, ...o }); };
 
+// Browser interactions selected by name by the alert UI test driver.
 const SCENARIOS = {
   async content() {       // layout scenario: 2 banners, "3 more alerts", the most serious first then the newest
     await window.__ready;
@@ -138,6 +139,68 @@ const SCENARIOS = {
     A.stop();
     const stopped = hub.requests.length; await sleep(400); out.stopped = hub.requests.length === stopped;
     return out;
+  },
+  async delivery_policy() {
+    await window.__ready;
+    hub.now = Date.parse("2026-11-01T05:30:00Z");
+    await fresh();
+    const panel = A.browserSchedule();
+    document.body.append(panel);
+    const [enabled, zone, start, end, urgent, digest] = panel.querySelectorAll("input");
+    enabled.checked = urgent.checked = digest.checked = true;
+    zone.value = "America/New_York";
+    start.value = "22:00";
+    end.value = "02:00";
+    panel.querySelector("button").click();
+    await sleep(10);
+    raise("storage.low", "warn", "storage-low");
+    await A.poll();
+    const quiet = toasts().length, active = A.state().conditions.length;
+    hub.now = Date.parse("2026-11-01T06:30:00Z");  // The second local 01:30.
+    raise("storage.low", "warn", "storage-low");
+    await A.poll();
+    const repeated = toasts().length;
+    raise("storage.low", "bad", "storage-low");
+    await A.poll();
+    const escalated = toasts().length;
+    A.openList();
+    await sleep(40);
+    const snooze = [...document.querySelectorAll("dialog[open] button")].find((b) => b.textContent === "Snooze for 1 hour");
+    snooze.click();
+    closeList();
+    const muted = banners().length;
+    hub.now = Date.parse("2026-11-01T07:30:00Z");
+    await A.poll();
+    const restored = banners().length, summary = toasts().filter((text) => text.includes("quiet hours"));
+    await A.poll();
+    return { quiet, active, repeated, escalated, muted, restored, summary, final: toasts().filter((text) => text.includes("quiet hours")) };
+  },
+  async delivery_accounts() {
+    await window.__ready;
+    hub.now = Date.parse("2026-11-01T05:30:00Z");
+    await fresh();
+    A.stop();
+    const policy = {enabled: true, start: "22:00", end: "02:00", zone: "America/New_York", digest: true};
+    const normal = {...policy, enabled: false, digest: false};
+    const condition = {key: "storage-low", state: "raised"};
+    const event = ev({kind: "storage.low", severity: "warn", condition});
+    const ingest = (scope, schedule, events, conditions) =>
+      A.ingest({delivery_scope: scope, delivery_schedule: schedule, events, conditions});
+    ingest("first", policy, [], []);
+    ingest("first", policy, [event], [event]);
+    const quiet = toasts().length;
+    dismiss(0);
+    ingest("second", normal, [event], [event]);
+    const otherVisible = banners().length;
+    const moment = ev({kind: "print.failed", severity: "bad"});
+    ingest("second", normal, [moment], [event]);
+    const otherToasts = toasts().length;
+    ingest("first", {...policy, digest: false}, [event], [event]);
+    const returned = [banners().length, toasts().length];
+    ingest("first", policy, [], [event]);
+    hub.now = Date.parse("2026-11-01T07:00:00Z");
+    ingest("first", policy, [], [event]);
+    return {quiet, otherVisible, otherToasts, returned, staleDigest: toasts().length};
   },
   async arrivals() {
     await window.__ready;

@@ -46,11 +46,29 @@ def routes(page) -> list[tuple]:
     async def get_page(request, body):
         try:
             size = labels.parse_size(request.query_params.get("size"))
+            storage_id = request.query_params.get("storage")
+            if storage_id is not None:
+                from .. import storage
+                cfg = config.load()
+                def render():
+                    loc = next((loc for loc in storage.peek().locations if loc.id == storage_id), None)
+                    if loc is None:
+                        raise labels.LabelError("not_found", "Storage location unavailable.", 404)
+                    data = labels.storage_label(loc, labels._generation(cfg))
+                    return labels.print_page([data], size, [], labels.home_address(cfg), storage_id=loc.id)
+                doc = await anyio.to_thread.run_sync(render)
+                return Response(doc, media_type="text/html", headers=labels.PAGE_HEADERS)
             ids = labels.parse_ids(request.query_params.get("ids"))
         except labels.LabelError as e:
             raise refuse(e) from None
         doc, status = await anyio.to_thread.run_sync(labels.print_page_for, _spoolman(), ids, size, config.load())
         return Response(doc, status, media_type="text/html", headers=labels.PAGE_HEADERS)
+
+    async def lookup(request, body):
+        try:
+            return await anyio.to_thread.run_sync(labels.resolve_reference, _spoolman(), config.load(), request.path_params["ref"])
+        except labels.LabelError as exc:
+            raise refuse(exc) from None
 
     async def get_css(request, body):
         try:
@@ -64,5 +82,6 @@ def routes(page) -> list[tuple]:
 
     return [("/spools/{id:int}/label.svg", page.guard(get_label), "GET"),
             ("/labels", page.guard(get_page), "GET"),
+            ("/spools/labels/{ref}", page.guard(lookup), "GET"),
             ("/labels/print.css", page.guard(get_css), "GET"),
             ("/labels/print.js", page.guard(get_js), "GET")]

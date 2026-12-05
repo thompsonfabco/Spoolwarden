@@ -5,6 +5,7 @@
 //   node tests/flash_walk.mjs <page url> <control file> <setup code> [<screenshot folder>]
 // The control file ({"boards": n, "jobfail": bool}) is how the test's fake Hub is told what is plugged in and how its job ends.
 import { spawn } from "node:child_process";
+import { endOwnBrowser } from "./aut5_browser_end.mjs";
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -23,9 +24,14 @@ if (!exe) { console.error("AUT-5: no Chrome, Edge or Chromium found (set AUT5_BR
 const profile = mkdtempSync(join(tmpdir(), "aut5-flash-"));
 const linux = process.platform === "linux" ? ["--no-sandbox", "--disable-dev-shm-usage"] : [];
 const proc = spawn(exe, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--disable-gpu", ...linux, "about:blank"], { stdio: "ignore" });
-const cleanup = () => { try { proc.kill(); } catch { /* gone */ } try { rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* held */ } };
-process.on("exit", cleanup);
+const cleanup = () => { endOwnBrowser(proc); try { rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* held */ } };
+process.once("exit", cleanup);
 const checks = [], audit = [];
+// Leave time for this runner to reap its own browser before the Python subprocess deadline.
+const walkDeadline = setTimeout(() => {
+  console.error("Flash walk timed out; last check: " + (checks.at(-1)?.what || "browser startup"));
+  process.exit(1);
+}, 840000);
 const check = (ok, what) => checks.push({ ok: !!ok, what });
 
 // the fake board speaks the firmware's lines (settings.h) and restarts after FK-SET; the fake esptool "writes" in ten reports
@@ -74,17 +80,38 @@ export class ESPLoader { constructor(o) {} async main() { await new Promise((r) 
 `;
 
 let cdpPort;
-for (let i = 0; i < 300 && !cdpPort; i++) { await sleep(100); try { cdpPort = readFileSync(join(profile, "DevToolsActivePort"), "utf8").split("\n")[0].trim(); } catch { /* not yet */ } }
+for (let i = 0; i < 300 && !cdpPort && proc.exitCode === null && proc.signalCode === null; i++) { await sleep(100); try { cdpPort = readFileSync(join(profile, "DevToolsActivePort"), "utf8").split("\n")[0].trim(); } catch { /* not yet */ } }
 if (!cdpPort) { console.error("AUT-5: the browser could not start"); process.exit(3); }
-const target = (await (await fetch(`http://127.0.0.1:${cdpPort}/json/list`)).json()).find((t) => t.type === "page");
+// Select the page target opened by this walk's browser.
+const target = (await (await fetch(`http://127.0.0.1:${cdpPort}/json/list`, { signal: AbortSignal.timeout(15000) })).json()).find((t) => t.type === "page");
 const ws = new WebSocket(target.webSocketDebuggerUrl);
-await new Promise((res) => { ws.onopen = res; });
+await new Promise((resolve, reject) => {
+  const timer = setTimeout(() => reject(new Error("Flash walk: DevTools connection timed out")), 15000);
+  ws.onopen = () => { clearTimeout(timer); resolve(); };
+  ws.onerror = ws.onclose = () => { clearTimeout(timer); reject(new Error("Flash walk: DevTools connection closed")); };
+});
 let id = 0;
 const waiting = new Map(), errors = [];
-const send = (method, params = {}) => new Promise((res, rej) => { const n = ++id; waiting.set(n, [res, rej]); ws.send(JSON.stringify({ id: n, method, params })); });
+const send = (method, params = {}) => new Promise((resolve, reject) => {
+  if (ws.readyState !== WebSocket.OPEN) { reject(new Error("Flash walk: DevTools disconnected")); return; }
+  const n = ++id;
+  const timer = setTimeout(() => {
+    waiting.delete(n);
+    reject(new Error("Flash walk: timed out waiting for " + method));
+  }, 30000);
+  waiting.set(n, [resolve, reject, timer]);
+  ws.send(JSON.stringify({ id: n, method, params }));
+});
+ws.onclose = ws.onerror = () => {
+  for (const [, reject, timer] of waiting.values()) {
+    clearTimeout(timer);
+    reject(new Error("Flash walk: DevTools disconnected during a command"));
+  }
+  waiting.clear();
+};
 ws.onmessage = async (m) => {
   const msg = JSON.parse(m.data);
-  if (msg.id && waiting.has(msg.id)) { const [res, rej] = waiting.get(msg.id); waiting.delete(msg.id); msg.error ? rej(new Error(msg.error.message)) : res(msg.result); }
+  if (msg.id && waiting.has(msg.id)) { const [res, rej, timer] = waiting.get(msg.id); clearTimeout(timer); waiting.delete(msg.id); msg.error ? rej(new Error(msg.error.message)) : res(msg.result); }
   else if (msg.method === "Runtime.exceptionThrown") errors.push((msg.params.exceptionDetails.exception || {}).description || msg.params.exceptionDetails.text);
   else if (msg.method === "Fetch.requestPaused") {
     if (msg.params.request.url.includes("/setup/esptool.bundle.js")) {
@@ -304,6 +331,7 @@ try {
 } catch (e) {
   check(false, "the walk threw: " + e.message);
 }
-console.log(JSON.stringify({ checks, audit }));
-ws.close(); cleanup();
+clearTimeout(walkDeadline);
+writeFileSync(1, JSON.stringify({ checks, audit }) + "\n");
+ws.close();
 process.exit(0);

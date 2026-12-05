@@ -52,6 +52,25 @@ async def info(request: Request):
 
 
 async def hub_get(request: Request):
+    if request.query_params.get("view") == "inventory-origin":
+        from .. import demo, inventory_identity
+        from .middleware import _rbac_denied
+        if getattr(request.state, "paired_device_scope", None) != "web":
+            return _err(403, "forbidden", "This inventory identity is for the paired web unit.")
+        caller = getattr(request.state, "rbac_caller", None)
+        if caller and await run_in_threadpool(_rbac_denied, caller, "GET", "/api/spools"):
+            return _err(403, "forbidden", "Inventory access is required.")
+
+        def origin():
+            client = get_ctx(request).sm
+            backend = getattr(client, "inventory_backend_key", None)
+            if not isinstance(backend, str):
+                return {}
+            is_demo = demo.is_on()
+            return {"selection": inventory_identity.selection_key(backend, client.base_url, is_demo),
+                    "authority": inventory_identity.web_draft_authority(backend, client.base_url, is_demo)}
+
+        return JSONResponse(await run_in_threadpool(origin))
     host = _caller_host(request)
     return JSONResponse(
         await run_in_threadpool(

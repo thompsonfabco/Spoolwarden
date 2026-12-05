@@ -203,7 +203,17 @@ class _Conn:
             self.ready.set()
             if ok:
                 delay = self.fam.backoff[0]
-                self._again.wait()              # until Klipper restarts or we are stopped
+                from ... import work_admission
+                handled = 0
+                while not self._again.wait(2) and not self._stop.is_set():
+                    requested = work_admission.request_time()
+                    if requested > handled:
+                        handled = requested
+                        try:
+                            report = self.client.query({"print_stats": ["state"]})
+                            work_admission.observe(self.p.serial, "klipper", (report.get("print_stats") or {}).get("state"))
+                        except (MoonrakerError, OSError, ValueError):
+                            work_admission.observe(self.p.serial, "klipper", None)
                 continue
             self._again.wait(delay)
             delay = min(delay * 2, self.fam.backoff[1])
@@ -244,6 +254,10 @@ class _Conn:
             self.fam._emit(self.p.serial, "spool", {"spool_id": spool})
 
     def _on_status(self, delta: dict) -> None:
+        reported = delta.get("print_stats")
+        if isinstance(reported, dict) and "state" in reported:
+            from ... import work_admission
+            work_admission.observe(self.p.serial, "klipper", reported["state"])
         ended = False
         klippy = (delta.get("webhooks") or {}) if isinstance(delta.get("webhooks"), dict) else {}
         with self.lock:
@@ -566,6 +580,38 @@ class KlipperFamily(LoadsMixin):
                 "percent": _percent(st), "message": clean_text(ps.get("message") or ""), "sensors": sensors,
                 "slot": active}
 
+    def readiness_slots(self, pid, url):
+        c = self._conn(pid)
+        if c is None or c.effective_state() not in ("connected", "unknown_model") or not (c.sub and c.sub.connected):
+            return None
+        configuration = c.client.server_config()
+        endpoint = (configuration.get("spoolman") or {}).get("server")
+        if not isinstance(endpoint, str) or not isinstance(url, str):
+            return None
+        remote, selected = urllib.parse.urlsplit(endpoint), urllib.parse.urlsplit(url)
+        if (remote.scheme, remote.path.rstrip("/"), remote.query, remote.fragment) != (
+                selected.scheme, selected.path.rstrip("/"), selected.query, selected.fragment):
+            return None
+        if kusage.spoolman_report(configuration, url, c.p.host)["match"] != "same":
+            return None
+        if kusage.spoolman_connected(c.client) is not True:
+            return None
+        model, system, adapter = self.model(pid)
+        wanted = dict(c.sub.objects)
+        if not wanted or len(wanted) > 128:
+            return None
+        observed = time.time()
+        spool_id = c.client.spool_id()
+        values = c.client.query(wanted)
+        db = c.client.db_get("lane_data") if system and system.adapter == "lanedata" else None
+        units = adapter.read(values, spool_id, db, model, system, self.hw())
+        if not c.sub.connected or c.client.spool_id() != spool_id:
+            return None
+        return [{"label": slot.label, "spool_id": slot.spool_id, "observed": observed}
+                for unit in kmanual.relabel(units, self.slot_map(pid)) for slot in unit.slots
+                if slot.spool_id is not None and (slot.present is True or
+                    (slot.present is None and (adapter.name == "single" or slot.active) and slot.spool_id == spool_id))]
+
     def status(self, pid: str) -> dict | None:
         c = self._conn(pid)
         if c is None:
@@ -644,7 +690,16 @@ class KlipperFamily(LoadsMixin):
         with c.lock:
             spool_id = kusage.job_spool_id(job, c.spool_id)
         spool = next((row for row in self._spool_list() if row.get("id") == spool_id), None) if spool_id else None
-        kusage.record(pid, job, spool_id, spool=spool)
+        from ...inventory_identity import observation
+        origin = observation(spool)
+        if origin:
+            try:
+                report = kusage.spoolman_report(c.client.server_config(), getattr(self.sm, "base_url", None), c.p.host)
+            except MoonrakerError:
+                report = {}
+            if report.get("match") != "same":
+                origin = {}
+        kusage.record(pid, job, spool_id, spool=spool, origin=origin)
 
     # --- camera --------------------------------------------------------------------------------------------------
     def camera_url(self, pid: str) -> str | None:

@@ -141,8 +141,8 @@ def test_spools_tab_reorder_route(tmp_path, monkeypatch):
             self.url = url
 
         def get(self, path):
-            assert path == "spool"
-            return [_spool(5, fid=50, remaining_g=120.0)]
+            spool = _spool(5, fid=50, remaining_g=120.0)
+            return {"spool": [spool], "filament": [spool["filament"]]}[path]
 
     monkeypatch.setattr(spools_tab, "Spoolman", FakeSm)
     monkeypatch.setattr(reorder, "_collect_usage", lambda days: [])
@@ -193,3 +193,149 @@ def test_strings_catalogue_and_ui_hooks():
     assert "REC_LABEL_SIZES" in intake_js
     assert "recSizePicker" in intake_js
     assert "recSelectedSpoolIds" in intake_js
+
+def test_shopping_consolidates_exact_stock_and_preserves_unknowns():
+    spools = [_spool(1), _spool(2), _spool(3, archived=True), _spool(4, fid=20, remaining_g=600),
+              _spool(5, fid=20, remaining_g=None)]
+    spools[3]["comment"] = "SEALED - tag when opened"
+    policies = {"10": {"unit": "g", "target": 500, "pending": 50}, "20": {"unit": "g", "target": 900},
+                "90": {"name": "Out of stock", "unit": "spools", "target": 3, "pending": 1}}
+    data = reorder.build_reorder_list(spools, {"running_low_g": 200}, usage_entries=[], orders=[], preferences=policies)
+    products = {r["filament_id"]: r for r in data["shopping"]}
+    assert set(products) == {10, 20, 90}
+    assert products[10]["low_spool_ids"] == [1, 2]
+    assert (products[10]["quantity"], products[10]["remaining_g"], products[10]["opened"]) == (210, 240, 2)
+    assert (products[20]["quantity"], products[20]["remaining_g"], products[20]["sealed"]) == (None, None, 1)
+    assert products[90]["quantity"] == 2
+    plain = reorder.build_reorder_list(spools, {"running_low_g": 200}, usage_entries=[], orders=[])
+    assert [(r["filament_id"], r["quantity"]) for r in plain["shopping"] if r["quantity"]] == [(10, 1)]
+
+
+def test_shopping_preferences_bind_authority_and_reject_stale_edit(tmp_path, monkeypatch):
+    from filament_kit import demo, shopping_list
+    from filament_kit.inventory_identity import authority_id
+    from filament_kit.inventory_backends import NATIVE_URL
+
+    monkeypatch.setenv("FK_STATE", str(tmp_path))
+    monkeypatch.setattr(demo, "is_on", lambda: False)
+    cfg = {"spoolman_url": NATIVE_URL}
+    first = authority_id(cfg)
+    second = authority_id({**cfg, "inventory_backend": "native"})
+    assert first != second
+    filament = _spool(1)["filament"]
+    settings = dict(unit="spools", pending=2, quantity=5)
+    shopping_list.save(first, filament, settings)
+    assert shopping_list.policies(second) == {}
+    with pytest.raises(shopping_list.RevisionConflict):
+        shopping_list.save(first, filament, settings)
+    shopping_list.save(first, filament, {**settings, "revision": 1, "quantity": 0})
+    saved = shopping_list.policies(first)["10"]
+    assert (saved["quantity"], saved["pending"], saved["revision"]) == (0, 2, 2)
+    with pytest.raises(ValueError):
+        shopping_list.save(first, filament, {**settings, "revision": 2, "pending": 0.5})
+    with pytest.raises(ValueError):
+        authority_id({**cfg, "inventory_backend": "unavailable"})
+
+
+def test_shopping_from_native_inventory(tmp_path, monkeypatch):
+    import sqlite3
+    from contextlib import closing
+    from filament_kit.inventory_database import import_inventory
+    from filament_kit.native_inventory_service import create_app
+    from filament_kit.inventory_backends import configured_client, NATIVE_URL
+
+    path = tmp_path / "inventory.db"
+    with closing(sqlite3.connect(path)) as db:
+        import_inventory(db, vendors=[], filaments=[{"id": 4, "name": "Black", "weight": 1000}],
+                         spools=[{"id": i, "filament_id": 4, "initial_weight": 1000, "remaining_weight": 100, "used_weight": 900,
+                                  "archived": i == 3} for i in (1, 2, 3)])
+    with TestClient(create_app(path), base_url="http://localhost") as http:
+        class Client:
+            def __init__(self, url):
+                assert url == NATIVE_URL
+
+            def get(self, path):
+                response = http.get("/api/v1/" + path)
+                response.raise_for_status()
+                return response.json()
+
+        cfg = {"spoolman_url": NATIVE_URL, "inventory_backend": "native"}
+        monkeypatch.setattr(reorder, "_collect_usage", lambda days: [])
+        monkeypatch.setattr(reorder, "_load_orders", lambda: [])
+        row, = reorder.for_spoolman(configured_client(cfg, default=Client), {"running_low_g": 200})["shopping"]
+        assert (row["filament_id"], row["quantity"], row["opened"], row["remaining_g"]) == (4, 1, 2, 200)
+
+
+def test_shopping_hub_edit_export_and_cutover(tmp_path, monkeypatch):
+    import csv
+    import io
+
+    from starlette.applications import Starlette
+    from starlette.responses import JSONResponse, Response
+    from starlette.routing import Route
+
+    from filament_kit.inventory_backends import NATIVE_URL
+    from filament_kit.setup_page import Refused
+
+    monkeypatch.setenv("FK_STATE", str(tmp_path))
+    cfg = {"spoolman_url": "http://shop.test:7912"}
+    monkeypatch.setattr(spools_tab.config, "load", lambda: cfg.copy())
+    monkeypatch.setattr(alerts, "load", lambda: {"running_low_g": 200})
+    monkeypatch.setattr(reorder, "_collect_usage", lambda days: [])
+    monkeypatch.setattr(reorder, "_load_orders", lambda: [])
+    spool = _spool(12, vendor="", name="=Red")
+
+    class Client:
+        def __init__(self, url):
+            self.url = url
+
+        def get(self, path):
+            return {"spool": [spool], "filament/10": spool["filament"],
+                    "filament": [spool["filament"], {"id": 81, "name": "Zero stock"}],
+                    "filament/81": {"id": 81, "name": "Zero stock"}}[path]
+
+    monkeypatch.setattr(spools_tab, "Spoolman", Client)
+    audit = []
+
+    async def check_code(request, body):
+        if body.get("code") != "valid":
+            raise Refused(403, "code required")
+
+    def guard(fn, write=False):
+        async def handler(request):
+            try:
+                body = await request.json() if request.method == "POST" else {}
+                if write:
+                    await check_code(request, body)
+                response = await fn(request, body)
+                return response if isinstance(response, Response) else JSONResponse(response)
+            except Refused as exc:
+                return JSONResponse({"error": str(exc)}, exc.status)
+        return handler
+
+    page = SimpleNamespace(guard=guard, audit=lambda req, msg: audit.append(msg),
+                           _trusted_token=lambda req, body: None, _code_ok=check_code)
+    app = Starlette(routes=[Route(p, h, methods=[m]) for p, h, m in spools_tab.routes(page)])
+    with TestClient(app) as http:
+        data = http.get("/spools/reorder").json()
+        assert data["shopping"][0]["quantity"] == 1
+        assert next(r for r in data["shopping"] if r["filament_id"] == 81)["sealed"] == 0
+        policy = {"authority": data["authority"], "unit": "spools", "target": 5, "pending": 1, "revision": 0}
+        endpoint = "/spools/reorder/10"
+        assert http.post(endpoint, json=policy).status_code == 403
+        policy["code"] = "valid"
+        assert http.post(endpoint, json=policy).is_success
+        assert http.post(endpoint, json=policy).status_code == 409
+        assert http.get("/spools/export/shopping.csv").status_code == 403
+        export = http.get("/spools/export/shopping.csv", headers={"X-Setup-Code": "valid"})
+        assert export.is_success
+        row, = list(csv.DictReader(io.StringIO(export.text)))
+        assert (row["name"], row["quantity"], row["pending"]) == ("'=Red", "3", "1")
+        empty_sku = next(r for r in data["shopping"] if r["filament_id"] == 81)
+        assert http.post(f"/spools/reorder/{empty_sku['filament_id']}", json=policy).is_success
+        updated = http.get("/spools/reorder").json()["shopping"]
+        assert next(r for r in updated if r["filament_id"] == 81)["quantity"] == 4
+        cfg.update(inventory_backend="native", spoolman_url=NATIVE_URL)
+        assert http.post(endpoint, json={**policy, "revision": 1}).status_code == 409
+        assert http.get("/spools/reorder").json()["shopping"][0]["quantity"] == 1
+    assert audit == ["shopping list updated for filament 10", "shopping list CSV downloaded", "shopping list updated for filament 81"]

@@ -287,3 +287,138 @@ def test_alerts_test_twin_sends_one_test_to_the_phones_only_with_push_on(env, mo
     assert c.post("/intake/api/printers/push/subscribe", json={"subscription": sub()}, headers=H).status_code == 200
     r = c.post("/intake/api/alerts/test", headers=H)
     assert r.status_code == 200 and r.json()["sent"] == 1 and len(sent.payloads) == 1
+
+def test_subscription_policy_and_clear_survive_restart(env, monkeypatch):
+    quiet_time = 1796166000  # 23:00 UTC on December 1.
+    monkeypatch.setattr(push.time, "time", lambda: quiet_time)
+    feed, sent = make_feed(EventKit(), n_subs=2)
+    first = sub("0")
+    policy = {"enabled": True, "start": "00:00", "end": "23:59", "digest": True, "urgent": True}
+    feed.store.preferences(first, {"schedule": policy})
+    with pytest.raises(ValueError):
+        feed.store.preferences({**first, "keys": {"auth": "other", "p256dh": "other"}}, {})
+    feed.send(cond(1, "device-down:w1", severity="warn"))
+    assert len(sent.payloads) == 1
+    reloaded = push.Store(feed.store.path)
+    restarted = push.Feed(feed.kit, reloaded, sent, feed.url, wait=0)
+    restarted.send(cond(1, "device-down:w1", severity="warn"))
+    assert len(sent.payloads) == 1
+    restarted.send(alert(2, "device.up", alert=False, condition={"key": "device-down:w1", "state": "cleared"}))
+    assert len(sent.payloads) == 2 and sent.payloads[-1]["silent"]
+    restarted.send(cond(3, "device-down:w1", severity="bad"))
+    assert len(sent.payloads) == 4
+    assert reloaded.preferences(first, {})["schedule"]["urgent"]
+    reloaded.preferences(first, {"schedule": {**policy, "enabled": False}})
+    restarted.flush_digests()
+    restarted.flush_digests()
+    assert [p["tag"] for p in sent.payloads].count("sw-quiet-digest") == 1
+
+
+
+def test_push_schedule_endpoint_uses_subscription_keys_and_retains_other_subscriptions(env, monkeypatch):
+    monkeypatch.setattr(push, "available", lambda: True)
+    client = signed(make_app(env, EventKit(), push=True))
+    base = "/intake/api/printers/push"
+    for name in ("first", "second"):
+        assert client.post(base + "/subscribe", json={"subscription": sub(name)}, headers=H).status_code == 200
+    policy = {"enabled": True, "zone": "America/New_York", "urgent": True}
+    response = client.post(base + "/preferences", json={"subscription": sub("first"), "schedule": policy}, headers=H)
+    assert response.status_code == 200
+    assert response.json()["schedule"]["zone"] == "America/New_York"
+    assert client.post(base + "/preferences", json={"subscription": sub("second")}, headers=H).json()["schedule"]["enabled"] is False
+    other = {**sub("first"), "keys": {"p256dh": "different", "auth": "different"}}
+    assert client.post(base + "/preferences", json={"subscription": other}, headers=H).status_code >= 400
+
+
+def test_failed_phone_retries_independently_and_only_confirmed_raises_clear(env):
+    feed, _ = make_feed(EventKit(), n_subs=2)
+    fail, calls = {sub("1")["endpoint"]}, []
+    def send(info, payload, **kwargs):
+        calls.append((info["endpoint"], json.loads(payload)["title"]))
+        return 503 if info["endpoint"] in fail else 201
+    feed.sender = send
+    def condition(i, state):
+        return alert(i, condition={"key": "device-down:printer", "state": state}, severity="warn")
+    first, second = sub("0")["endpoint"], sub("1")["endpoint"]
+    up, ended = condition(1, "raised"), condition(2, "cleared")
+    feed.send(up)
+    feed.send(ended)
+    fail.clear()
+    feed.send(up)
+    assert calls == [(first, "title 1"), (second, "title 1"), (first, "title 2")]
+    calls.clear()
+    up, ended = condition(3, "raised"), condition(4, "cleared")
+    fail.add(second)
+    feed.send(up)
+    fail.clear()
+    feed.send(up)
+    fail.add(second)
+    feed.send(ended)
+    fail.clear()
+    feed.send(ended)
+    feed.send(ended)
+    assert calls == [(first, "title 3"), (second, "title 3"), (second, "title 3"),
+                     (first, "title 4"), (second, "title 4"), (second, "title 4")]
+
+
+
+def test_new_incident_raises_after_an_undelivered_ending(env):
+    feed, _ = make_feed(EventKit())
+    calls = []
+    def sender(info, payload, **headers):
+        title = json.loads(payload)["title"]
+        calls.append(title)
+        return 503 if title == "title 2" else 201
+    feed.sender = sender
+    for i, state in [(1, "raised"), (2, "cleared"), (3, "raised"), (2, "cleared")]:
+        feed.send(alert(i, severity="warn", condition={"key": "device-down:P", "state": state}))
+    assert calls == ["title 1", "title 2", "title 3"]
+
+def test_two_phone_channels_record_only_their_own_deliveries_across_dst(env, monkeypatch):
+    from datetime import datetime
+
+    def instant(value):
+        return datetime.fromisoformat("2026-11-01T" + value + "+00:00").timestamp()
+
+    now = instant("05:30")
+    monkeypatch.setattr(push.time, "time", lambda: now)
+    feed, _ = make_feed(EventKit(), n_subs=2)
+    primary, secondary = sub("0"), sub("1")
+    policy = {"enabled": True, "digest": True, "zone": "America/New_York", "start": "22:00", "end": "02:00"}
+    feed.store.preferences(primary, {"schedule": policy})
+    assert not feed.store.preferences(secondary, {})["schedule"]["enabled"]
+    calls = []
+    refuse_digest = True
+
+    def sender(info, payload, **headers):
+        message = json.loads(payload)
+        calls.append((info["endpoint"], message["tag"], message["title"]))
+        return 503 if refuse_digest and message["tag"] == "sw-quiet-digest" else 201
+
+    feed.sender = sender
+    key = "device-down:workshop"
+    feed.send(cond(1, key, severity="info"))
+    feed.store.preferences(secondary, {"action": "snooze", "fingerprint": "c:" + key})
+    feed.send(cond(2, key, severity="info"))
+    now = instant("06:15")  # Second 01:15 in New York, still inside both the quiet and snooze periods.
+    feed.send(cond(3, key, severity="warn"))
+    feed.send(cond(3, key, severity="warn"))
+    feed.send(cond(4, key, severity="bad"))
+    feed.send(cond(5, key, state="cleared", alert=False))
+    feed.send(cond(4, key, severity="bad"))
+    assert [(ep, title) for ep, _, title in calls] == [
+        (secondary["endpoint"], "title 1"), (secondary["endpoint"], "title 3"),
+        (secondary["endpoint"], "title 4"), (secondary["endpoint"], "title 5")]
+    calls.clear()
+    now = instant("07:00")
+    feed.flush_digests()
+    assert feed.store.subs()[primary["endpoint"]]["delivery"]["pending"] == 3
+    assert "pending" not in feed.store.subs()[secondary["endpoint"]]["delivery"]
+    refuse_digest = False
+    feed.flush_digests()
+    feed.flush_digests()
+    assert [(ep, tag) for ep, tag, _ in calls] == [(primary["endpoint"], "sw-quiet-digest")] * 2
+    assert not feed.store.subs()[primary["endpoint"]]["delivery"].get("pending")
+    calls.clear()
+    feed.send(cond(6, key, severity="warn"))
+    assert {ep for ep, _, title in calls if title == "title 6"} == {primary["endpoint"], secondary["endpoint"]}

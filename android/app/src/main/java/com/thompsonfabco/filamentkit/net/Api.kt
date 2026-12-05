@@ -101,6 +101,8 @@ class Api(
         link(this, spoolId, tag, force, dryRun, gross, location)
     suspend fun update(spoolId: Int, gross: Double?, remaining: Double?, location: String?, empty: Boolean, dryRun: Boolean): JsonObject =
         update(this, spoolId, gross, remaining, location, empty, dryRun)
+    suspend fun lookupInventoryLabel(ref: String): InventoryLabelSnapshot = lookupInventoryLabel(this, ref)
+
     suspend fun spoolById(id: Int): JsonObject = spoolById(this, id)
     suspend fun search(q: String, sealedOnly: Boolean): List<JsonObject> = search(this, q, sealedOnly)
     suspend fun filaments(q: String): List<FilamentChoice> = filaments(this, q)

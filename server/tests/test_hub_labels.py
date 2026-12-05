@@ -156,7 +156,7 @@ out.noCode = noCode();
 out.locked = $(".chip--lock").dataset.state;
 out.overflow = document.documentElement.scrollWidth > vw;
 """, width=width, look=look)
-    assert page["order"] == [T("spool_update_weight"), T("spool_move"), "Link the last tapped tag", "Print a label", T("spool_mark_empty")], page["order"]
+    assert page["order"] == [T("passport_print"), T("spool_update_weight"), T("spool_move"), "Link the last tapped tag", "Print a label", T("spool_mark_empty")], page["order"]
     assert page["apart"] and page["same"] and page["labelrow"] is False
     assert page["one"]["text"] == "Print a label" and page["one"]["shown"] and page["one"]["name"].startswith("Print a label: ")
     assert page["asked"] == [{"path": "/setup/api/labels", "ids": [5], "size": "62x29", "target": "_blank", "features": "noopener"}]

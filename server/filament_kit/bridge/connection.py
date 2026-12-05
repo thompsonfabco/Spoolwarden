@@ -157,6 +157,7 @@ class PrinterConnection:
         # a random start, so two sessions (the service and `printer map`) never reuse each other's sequence ids
         self._seq = itertools.count(secrets.randbelow(SEQ_RANGE))
         self._stopping = False
+        self._tag_report = None  # Most recent actual AMS slot payload; merged slot-location hints never establish identity.
         self._fresh = False          # no report with `gcode_state` seen yet since the last connect
         self._unit_ids: set[int] | None = None   # AMS unit ids in the last report (a change asks get_version)
         self._version_lock = threading.Lock()
@@ -248,6 +249,9 @@ class PrinterConnection:
 
     def _on_connect(self, client, userdata, flags, rc, properties=None):
         if _rc_ok(rc):
+            from .. import work_admission
+            work_admission.observe(self.serial, "bambu", None)
+            self._tag_report = None
             self._fresh = True
             self._unit_ids = None
             self._set_state('connected')
@@ -306,8 +310,12 @@ class PrinterConnection:
                 if ids is not None:
                     self._unit_ids = ids
                 self.updated = time.time()
+                if isinstance(pr.get("ams"), dict) and isinstance(pr["ams"].get("ams"), list):
+                    self._tag_report = (self.updated, pr)
                 report, first = self._report, self._fresh
                 if 'gcode_state' in pr:
+                    from .. import work_admission
+                    work_admission.observe(self.serial, "bambu", pr["gcode_state"])
                     self._fresh = False
                 self._changed.notify_all()
             if ask:
@@ -648,6 +656,22 @@ class Manager:
                     log.warning("spoolman: cannot list spools for printer slots: %s", e)
                 self._spools_at = time.monotonic()
             return self._spools
+
+    def readiness_slots(self, serial, _url):
+        conn = self._conn(serial)
+        if conn is None or conn.state != "connected":
+            return None
+        sampled = time.time()
+        conn.request_pushall()
+        with conn._changed:
+            if not conn._changed.wait_for(lambda: conn._tag_report and conn._tag_report[0] >= sampled, timeout=3):
+                return None
+            at, raw = conn._tag_report
+        if conn.state != "connected":
+            return None
+        return [{"label": slot.label, "tag": slot.raw.get("tag_uid"), "observed": at}
+                for unit in layout.build(raw, conn.model).units for slot in unit.slots
+                if slot.present is True and slot.reading is not True and slot.raw.get("tag_uid")]
 
     def status(self, serial: str) -> dict | None:
         conn = self._conn(serial)

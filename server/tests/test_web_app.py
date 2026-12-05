@@ -1030,7 +1030,9 @@ def test_spools_other_actions_follow_what_the_hub_offers():
     src = _spools_src()
     assert 'document.body.dataset.spoolEdit === "1"' in src
     # editing, Return (only while checked out), Print a label (always), Load with the Printers Feature
-    assert "ctx.EDIT ? weightBtn : null, ctx.EDIT ? moveBtn : null, retBtn, printBtn, PRINTERS ? loadBtn : null" in src
+    assert "ctx.EDIT ? weightBtn : null, ctx.EDIT ? moveBtn : null, retBtn, printBtn, duplicateBtn, PRINTERS ? loadBtn : null" in src
+    assert "duplicateBtn.hidden = !r.inventory_authority || !r.spool?.filament?.id" in src
+    assert "retBtn.hidden = !out" in src
     assert "const other = part(" in src and "ctx.EDIT ? h(\"div\", { class: \"spools__danger\" }, emptyBtn)" in src
     assert "history.pushState({ sheet: true }, \"\", `#spools/${id}`)" in src and "document.title" not in src   # the title comes from the shell
 
@@ -1404,3 +1406,40 @@ def test_the_spools_chips_are_drawn_in_the_ruled_order_checked_out_before_runnin
     import pathlib
     src = (pathlib.Path(_app.__file__).parent / "static" / "app-spools.js").read_text(encoding="utf-8")
     assert 'class: "spools__chips" }, co.chip, lowBtn)' in src and "lowBtn, co.chip" not in src
+
+
+def test_standalone_intake_uses_paired_draft_evidence_and_keeps_ordinary_add_available(sm, store, lockout, fake, monkeypatch):
+    from filament_kit import inventory_identity
+    from filament_kit.web.slots import SlotError
+
+    item, _ = _preview_items(sm)
+    sid = next(row["id"] for row in sm.get("spool") if row["filament"]["name"] == item["name"]
+               and row["filament"]["vendor"]["name"] == item["vendor"])
+    cfg = {**config.load(), "spoolman_url": sm.base_url}
+    generation = ["a" * 64]
+    class PairedKit(CapKit):
+        def get(self, path):
+            if path != "/api/hub?view=inventory-origin":
+                return super().get(path)
+            if not generation:
+                raise SlotError("unpaired", http=403)
+            return {"selection": inventory_identity.selection_key("spoolman", sm.base_url, False),
+                    "authority": generation[0]}
+
+    web = web_app.build_app(cfg, store=store, lockout=lockout, claude=fake, kit_api=PairedKit())
+    monkeypatch.setattr(inventory_identity, "_epoch", lambda *_: pytest.fail("web opened private Hub epoch"))
+    headers = {"Origin": ORIGIN}
+    with _client(web) as client:
+        record = client.get(f"/intake/api/spools/{sid}").json()
+        assert record["inventory_authority"] == generation[0]
+        draft = {**item, "count": 1, "duplicate_product": {"id": record["spool"]["filament"]["id"],
+                                                         "authority": record["inventory_authority"]}}
+        def add(line):
+            return client.post("/intake/api/add", headers=headers, json={"items": [line], "dry_run": False})
+        before = len(sm.get("spool"))
+        assert add(draft).status_code == 200 and len(sm.get("spool")) == before + 1
+        generation[0] = "b" * 64
+        assert add(draft).status_code == 400 and len(sm.get("spool")) == before + 1
+        generation.clear()
+        assert "inventory_authority" not in client.get(f"/intake/api/spools/{sid}").json()
+        assert add({**item, "count": 1}).status_code == 200 and len(sm.get("spool")) == before + 2

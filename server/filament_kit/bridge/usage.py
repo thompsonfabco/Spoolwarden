@@ -179,7 +179,7 @@ def _registered(spool) -> float | None:
     return None if when is None else when.timestamp()
 
 
-def _same_spool(spoolman, rec: dict, at: float) -> None:
+def _same_spool(spoolman, rec: dict, at: float, *, pinned=False) -> None:
     """Spoolman's spool ids are reused: delete the newest spool, add one, and it has the old id. An Undo then would take
     grams off a spool that never fed that print. So the spool must have been there when the print ended. When that can't be
     shown, nothing is written: the guard exists to stop a wrong write."""
@@ -191,6 +191,17 @@ def _same_spool(spoolman, rec: dict, at: float) -> None:
             raise SpoolChanged(f"usage entry {entry}: its spool is gone from Spoolman; nothing was changed") from None
         raise
     registered = _registered(spool)
+    if pinned:
+        from ..inventory_identity import authority_id, observation
+        evidence = observation(spool)
+        if (not evidence.get("inventory_authority") or not evidence.get("spool_registered")
+                or evidence["inventory_authority"] != rec.get("inventory_authority")
+                or evidence["inventory_authority"] != authority_id(config.load())
+                or evidence["spool_registered"] != rec.get("spool_registered")
+                or spool.get("id") != rec.get("spool_id")
+                or registered is None or int(registered) > int(at)):
+            raise SpoolChanged(f"usage entry {entry}: its original inventory and spool could not be verified")
+        return
     if registered is None:
         raise SpoolChanged(f"usage entry {entry}: can't tell when its spool was added; nothing was changed")
     if registered > at:
@@ -735,13 +746,16 @@ def _read(serial: str, since: str | None = None) -> tuple[list[dict], dict[str, 
     return out, undone
 
 
-def _view(rec: dict, undone: dict) -> dict:
+def _view(rec: dict, undone: dict, evidence=False) -> dict:
     base = ('id', 'at', 'job', 'grams', 'spool_id', 'slot', 'observe')
     e = {k: rec.get(k) for k in base}
     e['observe'] = bool(e['observe'])
     e['undone'] = rec['id'] in undone
     for k in ('material', 'vendor', 'name', 'color_hex', 'printer_name'):
         if rec.get(k):
+            e[k] = rec[k]
+    for k in ('inventory_authority', 'spool_registered', 'print_id', 'price_amount', 'price_weight_g', 'price_currency', 'price_source'):
+        if evidence and k in rec:
             e[k] = rec[k]
     if rec.get('outcome') in OUTCOMES:
         e['outcome'] = rec['outcome']
@@ -792,12 +806,12 @@ def by_month(items: list[dict]) -> list[dict]:
     return out
 
 
-def entries(serial: str, days: float = UNDO_DAYS, *, by: str | None = None) -> list[dict] | dict:
+def entries(serial: str, days: float = UNDO_DAYS, *, by: str | None = None, evidence=False) -> list[dict] | dict:
     """The printer's entries of the last `days` days, newest first (or `{months: [...]}` when `by='month'`).
     UsageNotFound for a malformed serial; a printer without a log has none."""
     since = _now() - max(0.0, float(days)) * 86400
     recs, undone = _read(serial, _iso(since)[:7] if since > 0 else None)
-    out = [_view(r, undone) for r in recs if (_epoch(r.get('at')) or 0) >= since]
+    out = [_view(r, undone, evidence) for r in recs if (_epoch(r.get('at')) or 0) >= since]
     out.reverse()
     if by == 'month':
         return {'months': by_month(out)}
@@ -812,7 +826,37 @@ def _written(rec: dict) -> bool:
             and isinstance(g, (int, float)) and g > 0)
 
 
-def undo(entry_id: str, spoolman) -> dict:
+def undo(entry_id: str, spoolman, *, require_origin=False) -> dict:
+    from .. import inventory
+
+    # Share the selection/rotation lock through the final credit and local confirmation.
+    with inventory._LOCK:
+        return _undo(entry_id, spoolman, require_origin)
+
+
+def _pinned_credit(serial, rec, at, spoolman):
+    from .. import operational_state
+
+    entry = rec["id"]
+    intent = _dir(serial) / DIR / ("credit-" + entry + ".json")
+    evidence = {k: rec.get(k) for k in ("inventory_authority", "spool_registered", "spool_id", "grams")}
+    prior = operational_state.read(intent, None)
+    if prior and (prior.get("identity") != evidence or prior.get("state") == "pending"):
+        raise SpoolChanged("The previous credit needs reconciliation. No additional credit was sent.")
+    if not prior or prior.get("state") != "confirmed":
+        _same_spool(spoolman, rec, at, pinned=True)
+        operational_state.write(intent, {"identity": evidence, "state": "pending"})
+        try:
+            inventory_provider(spoolman).record_usage(rec["spool_id"], -float(rec["grams"]))
+        except SpoolmanError as exc:
+            if exc.status in (400, 401, 403, 404, 405, 409, 422):
+                operational_state.write(intent, {"identity": evidence, "state": "refused"})
+            raise
+        operational_state.write(intent, {"identity": evidence, "state": "confirmed"})
+    _write_line(serial, {"undo": entry, "at": _iso(_now())})
+
+
+def _undo(entry_id: str, spoolman, require_origin: bool) -> dict:
     """Give an entry's grams back to its spool (`use_weight` negative) once, within 7 days; returns the entry.
     The undo line is written before the spool is credited, so a failed write credits nothing and a second Undo
     cannot credit twice; a failed credit takes the line back. Spoolman is called outside the module lock, and
@@ -843,16 +887,19 @@ def undo(entry_id: str, spoolman) -> dict:
         raise UsageNotFound(f"no usage entry {entry_id}")
     serial, rec, at, undone = found
     try:
-        _same_spool(spoolman, rec, at)
-        _write_line(serial, {'undo': entry_id, 'at': _iso(_now())})
-        try:
-            inventory_provider(spoolman).record_usage(int(rec['spool_id']), -float(rec['grams']))
-        except BaseException:
+        if require_origin or rec.get("inventory_authority") or isinstance(getattr(spoolman, "inventory_backend_key", None), str):
+            _pinned_credit(serial, rec, at, spoolman)
+        else:
+            _same_spool(spoolman, rec, at)
+            _write_line(serial, {'undo': entry_id, 'at': _iso(_now())})
             try:
-                _write_line(serial, {'undo_failed': entry_id, 'at': _iso(_now())})
-            except OSError as e:
-                log.error("usage: printer %s: undo of %s failed and could not be taken back: %s", serial, entry_id, e)
-            raise
+                inventory_provider(spoolman).record_usage(int(rec['spool_id']), -float(rec['grams']))
+            except BaseException:
+                try:
+                    _write_line(serial, {'undo_failed': entry_id, 'at': _iso(_now())})
+                except OSError as e:
+                    log.error("usage: printer %s: undo of %s failed and could not be taken back: %s", serial, entry_id, e)
+                raise
     finally:
         with _lock:
             _undoing.discard(entry_id)
@@ -862,7 +909,8 @@ def undo(entry_id: str, spoolman) -> dict:
     pname = rec.get('printer_name') or (registry.display_name(p) if p else serial)
     event_sink.emit("usage.undone", {"type": "printer", "id": serial, "name": pname},
                     {"printer": serial, "job": rec.get('job'), "spool": rec.get('spool_id'),
-                     "grams": rec.get('grams'), "entry": entry_id})
+                     "grams": rec.get('grams'), "entry": entry_id, "ended": rec.get("ended"),
+                     **{k: rec[k] for k in ("inventory_authority", "spool_registered") if rec.get(k)}})
     return _view(rec, undone)
 
 
@@ -1209,6 +1257,8 @@ def _apply_settlement_plan(
     spoolman, observe: bool,
 ) -> tuple[list[dict], bool]:
     pname = registry.display_name(p)
+    from .. import usage_cost
+    print_id = uuid.uuid4().hex  # All filament allocations of this settlement belong to one print.
     out, deducted = [], False
     for f, grams, g, label, how, ok in plan:
         here = []
@@ -1246,14 +1296,17 @@ def _apply_settlement_plan(
         log.info("usage: printer %s: %s %s g filament %s (mapping %s, %s) -> %s spool %s%s", serial,
                  'would deduct' if observe else 'deducted', grams, f['id'], g, how, label, entry['spool_id'],
                  f" [{entry['error']}]" if entry.get('error') else '')
-        out.append(append(serial, entry))
+        from ..inventory_identity import observation
+        origin = observation(spool)
+        price = usage_cost.snapshot(spool) if not entry.get('error') else {}
+        out.append(append(serial, {**entry, **origin, **price, 'print_id': print_id}))
         if spool and not observe and not entry.get('error'):
             deducted = True
             event_sink.emit(
                 "usage.recorded",
                 {"type": "printer", "id": serial, "name": pname},
                 {
-                    "printer": serial, "job": name, "spool": spool.get('id'),
+                    "printer": serial, "job": name, "spool": spool.get('id'), "entry": out[-1]["id"], "ended": _epoch(out[-1]["at"]), **origin,
                     "material": (spool.get("filament") or {}).get("material"), "grams": grams,
                     "run": event_sink.runs.last(serial, name) or None,
                 },
@@ -1270,7 +1323,7 @@ def settle(serial: str, job: dict, pct: float, spoolman) -> list[dict]:
 
     def fail(error: str) -> list[dict]:
         log.warning("usage: printer %s: job %r not settled: %s", serial, name, error)
-        return [append(serial, {'job': name, 'grams': None, 'spool_id': None, 'slot': None, 'observe': False,
+        return [append(serial, {'job': name, 'print_id': uuid.uuid4().hex, 'grams': None, 'spool_id': None, 'slot': None, 'observe': False,
                                 'material': None, 'vendor': None, 'name': None, 'color_hex': None,
                                 'printer_name': pname, 'outcome': outcome, 'error': error})]
     if p is None or not name:

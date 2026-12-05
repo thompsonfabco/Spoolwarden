@@ -7,22 +7,42 @@ appends. Retention and capacity apply across all sources.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import asdict
 from itertools import chain
 from datetime import datetime, timezone
 import math
 import logging
+import os
 from pathlib import Path
 import threading
 import time
 
-from . import config, demo, operational_state, telemetry_pages
+from . import config, demo, operational_state, telemetry_pages, telemetry_projection_pages
 from .telemetry import checked_sample
 
 FILE = "telemetry-history.json"
 CAPACITY = 10000
 RETENTION = 30 * 86400
 log = logging.getLogger(__name__)
+_SNAPSHOT_LOCK = threading.RLock()  # Coordination across Hub API and setup views of the same paged store.
+
+
+@contextmanager
+def snapshot_lock(index_path):
+    """Hold across backup capture or writer publication of this index and its immutable pages."""
+    from .events.sqlite_backend import _FileLock
+    from . import pairing
+
+    path = Path(index_path)
+    pairing.make_state_dir(path.parent)
+    def give(fd):
+        if getattr(os, "geteuid", lambda: -1)() == 0:
+            owner = path.parent.stat()
+            os.fchown(fd, owner.st_uid, owner.st_gid)
+    lock = path.with_name("." + path.name + ".snapshot-lock")
+    with _SNAPSHOT_LOCK, _FileLock(lock, needed=True, give=give):
+        yield
 
 
 class TelemetryHistory:
@@ -36,13 +56,16 @@ class TelemetryHistory:
         self.path = path
         self.capacity = capacity
         self.retention = retention_seconds
-        self._lock = threading.Lock()
+        self._lock = _SNAPSHOT_LOCK
 
     def _path(self) -> Path:
         return self.path if self.path is not None else demo.where(config.paths().state / FILE, FILE)
 
+    def _snapshot(self, path):
+        return operational_state.read(path, {"version": 1, "samples": []})
+
     def _index(self, path):
-        return telemetry_pages.unpack(operational_state.read(path, {"version": 1, "samples": []}))
+        return telemetry_pages.unpack(self._snapshot(path))
 
     def _recent(self, rows, now):
         out = []
@@ -76,14 +99,73 @@ class TelemetryHistory:
             path = self._path()
             if real_only and demo.is_on():
                 raise ValueError("real measurements unavailable during demo")
-            pages, tail = self._index(path)
-            telemetry_pages.publish(path, pages, self._recent(tail, now) + rows, self.capacity)
+            with snapshot_lock(path):
+                snapshot = self._snapshot(path)
+                pages, tail = telemetry_pages.unpack(snapshot)
+                days = self._days(snapshot, now)
+                telemetry_pages.publish(path, pages, self._recent(tail, now) + rows, self.capacity,
+                                        cursors=snapshot.get("observation_cursors"), rollups=days)
+                telemetry_projection_pages.retire(path, snapshot.get("observation_days", {}), days)
         return len(rows)
+
+    def _days(self, snapshot, now):
+        # Include the current incomplete UTC day; each source has at most one bucket per day.
+        cutoff = int((now - self.retention) // 86400)
+        return {day: rows for day, rows in snapshot.get("observation_days", {}).items() if int(day) >= cutoff}
+
+    def daily_observations(self, metric, source):
+        self.registry.get(metric)
+        if not source:
+            raise ValueError("scoped observation source required")
+        with self._lock:
+            days = self._days(self._snapshot(self._path()), time.time())
+        return [{"utc_day": int(day), **rows[source]} for day, rows in sorted(days.items(), key=lambda r: int(r[0]))
+                if source in rows and rows[source]["metric"] == metric]
+
+    def record_observation(self, metric, source, value, metadata, *, epoch, sequence, aggregate_value=None, retain_projection=False):
+        """Commit one trusted, normalized pair and its delivery cursor in the same snapshot."""
+        if type(sequence) is not int or not 0 <= sequence < 2**63 or not isinstance(epoch, str) or len(epoch) != 36:
+            raise ValueError("invalid observation cursor")
+        now = time.time()
+        row = asdict(checked_sample(self.registry, metric, source, value, now))
+        row["observation"] = {**metadata, "received_at": now, "epoch": epoch, "sequence": sequence}
+        with self._lock:
+            if demo.is_on():
+                raise ValueError("real measurements unavailable during demo")
+            path = self._path()
+            with snapshot_lock(path):
+                snapshot = self._snapshot(path)
+                cursors = snapshot.get("observation_cursors", {})
+                # Registration bounds enrollment. Retired identities still protect against stale retries.
+                if source not in cursors and len(cursors) >= 512:
+                    raise ValueError("observation enrollment capacity reached")
+                previous = cursors.get(source)
+                if previous and previous[0] == epoch and sequence <= previous[1]:
+                    return 0
+                cursors[source] = [epoch, sequence]
+                pages, tail = telemetry_pages.unpack(snapshot)
+                days = self._days(snapshot, now)
+                bucket = days.setdefault(str(int(now // 86400)), {}).setdefault(source, {
+                    "metric": metric, "samples": 0, "valid": 0, "minimum": None, "maximum": None,
+                    "first_received": now, "last_received": now})
+                if retain_projection:
+                    telemetry_projection_pages.append(path, str(int(now // 86400)), source, bucket, row["observation"])
+                bucket["samples"] += 1
+                bucket["last_received"] = now
+                corrected = aggregate_value
+                if type(corrected) in (int, float) and math.isfinite(corrected):
+                    bucket["minimum"] = corrected if not bucket["valid"] else min(corrected, bucket["minimum"])
+                    bucket["maximum"] = corrected if not bucket["valid"] else max(corrected, bucket["maximum"])
+                    bucket["valid"] += 1
+                telemetry_pages.publish(path, pages, self._recent(tail, now) + [row], self.capacity,
+                                        cursors=cursors, rollups=days)
+                telemetry_projection_pages.retire(path, snapshot.get("observation_days", {}), days)
+        return 1
 
     def record(self, metric, source, value):
         return self.record_many([(metric, source, value)])
 
-    def read(self, metric, *, source=None, limit=1000):
+    def _rows(self, metric, source, limit, observations):
         self.registry.get(metric)
         if type(limit) is not int or not 1 <= limit <= 10000:
             raise ValueError("invalid telemetry limit")
@@ -97,13 +179,69 @@ class TelemetryHistory:
                 recent = self._recent(block, now)[-remaining:]
                 for row in reversed(recent):
                     if row.get("metric") == metric and (source is None or source == row.get("source")):
-                        matches.append(checked_sample(self.registry, metric, row["source"], row["value"], row["at"]))
+                        if observations and not isinstance(row.get("observation"), dict):
+                            continue
+                        matches.append(row)
                         if len(matches) == limit:
                             break
                 remaining -= len(recent)
                 if len(matches) == limit or not remaining:
                     break
             return tuple(reversed(matches))
+
+    def read(self, metric, *, source=None, limit=1000):
+        return tuple(checked_sample(self.registry, metric, row["source"], row["value"], row["at"])
+                     for row in self._rows(metric, source, limit, False))
+
+    def observations(self, metric, source, *, limit=1000):
+        if not source:
+            raise ValueError("scoped observation source required")
+        return tuple(row["observation"] for row in self._rows(metric, source, limit, True))
+
+    def scoped_observations(self, metric, sources):
+        """Scan the one bounded store once for observations from the authorized source set."""
+        self.registry.get(metric)
+        sources = frozenset(sources)
+        if len(sources) > 256:
+            raise ValueError("too many observation sources")
+        if not sources:
+            return ()
+        with self._lock:
+            rows = self._load(self._path(), time.time())
+        return tuple(row["observation"] for row in rows if row["metric"] == metric and row["source"] in sources
+                     and isinstance(row.get("observation"), dict))
+
+    def projection_evidence(self, metric, sources, start, end):
+        """Read scoped durable evidence and merge any retained rows from before the projection upgrade."""
+        self.registry.get(metric)
+        sources = frozenset(sources)
+        if len(sources) > 256 or not start < end <= start + 30 * 86400 + 1:
+            raise ValueError("Invalid environmental evidence window")
+        if not sources:
+            return ()
+        path = self._path()
+        now = time.time()
+        with self._lock, snapshot_lock(path):
+            days = self._days(self._snapshot(path), now)
+            unique = {}
+            def include(row):
+                when = row.get("observed_at_estimate")
+                if when is None or not start - 86400 <= when <= end or row["received_at"] <= now - self.retention:
+                    return
+                unique[(row["receiver"], row["epoch"], row["sequence"])] = row
+                if len(unique) > telemetry_projection_pages.READ_LIMIT:
+                    raise ValueError("Narrow the device or time window for environmental history")
+            for day, series in days.items():
+                if int(day) < int((start - 86400) // 86400) or int(day) > int((end + 86400) // 86400):
+                    continue
+                for source in sources.intersection(series):
+                    bucket = series[source]
+                    if bucket["metric"] == metric and "projection_copy" in bucket:
+                        for row in telemetry_projection_pages.read(path, day, source, bucket["projection_copy"]):
+                            include(row)
+            for row in self.scoped_observations(metric, sources):
+                include(row)
+        return tuple(unique.values())
 
     def monthly(self, months, *, printer=None):
         """Expose only approved, global sample summaries, never source IDs.
@@ -152,8 +290,18 @@ class TelemetryHistory:
             path = self._path()
             if not path.exists():
                 return
-            rows = self._load(path, time.time())
-            operational_state.write(path, {"version": 1, "samples": rows})
-            operational_state.safe_fs.fsync_dir(path.parent)
-            # Also collect orphan pages left by an interrupted publication.
-            telemetry_pages.discard(path, range(telemetry_pages.SLOTS))
+            with snapshot_lock(path):
+                rows = self._load(path, time.time())
+                snapshot = self._snapshot(path)
+                cursors = snapshot.get("observation_cursors")
+                compact = {"version": 1, "samples": rows}
+                days = self._days(snapshot, time.time())
+                if days:
+                    compact["observation_days"] = days
+                if cursors:
+                    compact["observation_cursors"] = cursors
+                operational_state.write(path, compact)
+                operational_state.safe_fs.fsync_dir(path.parent)
+                # Also collect orphan pages left by an interrupted publication.
+                telemetry_pages.discard(path, range(telemetry_pages.SLOTS))
+                telemetry_projection_pages.retire(path, snapshot.get("observation_days", {}), days)

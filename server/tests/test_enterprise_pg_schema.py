@@ -117,12 +117,19 @@ EXPECTED_TABLES_0001: frozenset[tuple[str, str]] = frozenset({
     ("audit", "siem_target"),
 })
 
-# Full set of expected tables after all bundled migrations (0001 + 0002 ctx.key + 0005 webauthn tables).
+# Intended workshop tables and permitted direct write operations at schema version eight.
+WORKSHOP_WRITES = {
+    "workshop_center": {"insert", "update", "delete"}, "workshop_choice": {"insert", "update", "delete"},
+    "workshop_group": {"insert", "update", "delete"}, "workshop_handoff": {"insert"},
+    "workshop_handoff_care": {"insert"}, "workshop_ack": {"insert"}, "workshop_fact": set(),
+}
+
+# Full set of tables expected after the base, context key, WebAuthn and workshop migrations.
 EXPECTED_TABLES_ALL: frozenset[tuple[str, str]] = EXPECTED_TABLES_0001 | {
     ("ctx", "key"),
     ("identity", "credential_webauthn"),
     ("auth", "challenge"),
-}
+} | {("ops", table) for table in WORKSHOP_WRITES}
 
 NEW_SECURITY_KINDS = frozenset({
     "auth.factor_enrolled",
@@ -371,10 +378,16 @@ def test_manifest_xml_completeness_and_security_invariants():
         assert schemas[name].attrib["backup"] == "none"
     assert LOGIN_ROLES <= set(schemas["restore_state"].attrib["usage"].split())
 
-    # 57 tables
     tables = {(el.attrib["schema"], el.attrib["name"]): el for el in root.findall("table")}
-    assert len(tables) == 57
+    assert len(tables) == 64
     assert set(tables) == EXPECTED_TABLES_ALL
+    for name, writes in WORKSHOP_WRITES.items():
+        table = tables[("ops", name)]
+        assert table.attrib["backup"] == "data"
+        assert {role for read in table.findall("read") for role in read.attrib["role"].split()} == {"service_r", "service_w"}
+        assert all(write.attrib["role"] == "service_w" for write in table.findall("write"))
+        assert {op for write in table.findall("write") for op in write.attrib["ops"].split()} == writes
+        assert any(p.get("mode") == "restrictive" and p.get("command") == "select" for p in table.findall("policy"))
 
     # Plan Review 2 change 4: restore_state.restore_pending SELECT + policy for all 7 login roles
     rp = tables[("restore_state", "restore_pending")]

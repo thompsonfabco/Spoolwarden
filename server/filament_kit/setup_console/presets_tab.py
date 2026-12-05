@@ -83,6 +83,15 @@ def routes(page) -> list[tuple]:
     async def read(request, body):
         return await anyio.to_thread.run_sync(_view)
 
+    async def lineage(request, body):
+        need_on()
+        target = body.get("target")
+        name = body.get("name")
+        if target not in ("bambu_studio", "orca", "prusa", "superslicer") or (
+                name is not None and (not isinstance(name, str) or len(name) > 255)):
+            raise Refused(400, "Choose a valid slicer preset.")
+        return await anyio.to_thread.run_sync(builds.preset_lineage, target, name)
+
     async def parents(request, body):
         need_on()
         material = request.query_params.get("material", "").strip()[:200]
@@ -162,6 +171,6 @@ def routes(page) -> list[tuple]:
                 "chosen": [{"line_id": u["line_id"], "target": u["target"], "name": u["name"], "file": u.get("file"),
                             "keys": u["keys"]} for u in chosen]}
 
-    return [("/presets", page.guard(read), "GET"), ("/presets/parents", page.guard(parents), "GET"),
+    return [("/presets", page.guard(read), "GET"), ("/presets/lineage", w(lineage), "POST"), ("/presets/parents", page.guard(parents), "GET"),
             ("/presets/build", w(build), "POST"), ("/presets/restore_deleted", w(restore_deleted), "POST"),
             ("/presets/lines/{id}/parent", w(set_parent), "POST"), ("/presets/updates", w(updates), "POST")]

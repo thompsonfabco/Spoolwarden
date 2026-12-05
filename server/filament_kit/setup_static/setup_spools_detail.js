@@ -1,3 +1,4 @@
+import { displayMass } from "./setup_display_units.js";
 // Spool detail view, dry-run change helper, home sheet, and facts.
 import { api, needCode, theCode, hubText } from "./setup_core.js";
 import { hubHasHistory } from "./setup_history.js";
@@ -68,7 +69,7 @@ function factsOf(v, use) {
   return spKv([
     [tx("spools_col_number"), `#${v.id}`, { mono: true }], [tx("common_field_brand"), v.vendor], [tx("common_field_name"), v.name], [tx("common_field_material"), v.material],
     [tx("common_field_colour"), v.color_hex ? "#" + v.color_hex : null, { mono: true }],
-    [tx("spools_fact_left"), left == null ? tx("spools_not_weighed") : net ? `${tx("common_grams", { grams: left })} / ${tx("common_grams", { grams: net })}` : tx("common_grams", { grams: left }), { mono: true }],
+    [tx("spools_fact_left"), left == null ? tx("spools_not_weighed") : net ? `${displayMass(left, g => tx("common_grams", { grams: g }))} / ${displayMass(net, g => tx("common_grams", { grams: g }))}` : displayMass(left, g => tx("common_grams", { grams: g })), { mono: true }],
     [tx("spools_fact_state"), [tx(v.state === "sealed" ? "common_sealed" : v.state === "opened" ? "spool_state_opened" : "common_empty"), v.low ? ", " + tx("spools_low") : ""].join("")],
     [tx("common_field_location"), v.location], [tx("spool_field_tag"), v.tag, { mono: true }], [tx("common_field_lot"), v.lot],
     [tx("spools_fact_last_use"), use === undefined ? "…" : use ? tx("spools_last_use", { grams: grams(use.grams) ?? "?", printer: use.printer, at: when(use.at) }) : tx("spools_last_use_none")]]);
@@ -151,6 +152,55 @@ function buildDetailActions(v0, view, spPlaces, spToast) {
   return { weight, weightGo, weightBox, move, moveGo, moveBox, linkGo, linkBox, emptyGo, emptyBox, printGo };
 }
 
+function passportPanel(view, record) {
+  const locator = spX("p", {}), timeline = spX("div", { "aria-live": "polite" });
+  const panel = spX("details", {}, spX("summary", {}, tx("passport_title")), locator);
+  let generation = 0;
+  function locatorText(loc) {
+    return tx("passport_last_known", { location: loc.location || tx("common_unknown"),
+      at: loc.at ? when(loc.at) : tx("common_unknown") });
+  }
+  const print = SW.btn(tx("passport_print"), { run: () => {
+    const win = window.open("", "_blank");
+    if (!win) { SW.toast(tx("passport_print_blocked"), "warn"); return; }
+    win.opener = null;
+    win.document.title = tx("passport_locator");
+    const title = win.document.createElement("h1"), place = win.document.createElement("p");
+    title.textContent = "#" + view.v.id + " " + spName(view.v);
+    place.textContent = locator.textContent;
+    win.document.body.append(title, place);
+    win.focus(); win.print();
+  } });
+  panel.append(print, timeline);
+  panel.addEventListener("toggle", async () => {
+    const mine = ++generation;
+    if (!panel.open) return;
+    locator.textContent = locatorText({ location: view.v.location, at: view.v.checked_out_since });
+    timeline.replaceChildren();
+    try {
+      const base = await record();
+      if (mine !== generation) return;
+      locator.textContent = locatorText(base.locator);
+      const data = await api(`spools/${view.v.id}/passport?authority=${encodeURIComponent(base.authority)}`);
+      if (mine !== generation) return;
+      locator.textContent = locatorText(data.locator);
+      const list = spX("ol", {});
+      for (const ev of data.events) {
+        const about = [ev.title, ev.text, ev.actor, ev.source, ev.undone ? tx("spools_event_undone") : "",
+          ev.mass_delta_g == null ? "" : tx("passport_delta", { grams: ev.mass_delta_g })].filter(Boolean);
+        const ref = ev.link ? spX("a", { href: ev.link }, when(ev.at)) : spX("time", { dateTime: ev.at }, when(ev.at));
+        list.append(spX("li", {}, ref, " · " + about.join(" · ")));
+      }
+      timeline.replaceChildren(spX("p", {}, tx("passport_coverage", {
+        earliest: data.earliest ? when(data.earliest) : tx("common_unknown")
+      })), ...(data.unbound_history ? [spX("p", {}, tx("passport_unbound"))] : []), list);
+    } catch (e) {
+      if (mine === generation) timeline.replaceChildren(spX("p", {}, hubText(e.message)));
+    }
+  });
+  return panel;
+}
+
 export function spoolDetail(v0, view, id, { spPlaces, spToast, spCanCO, spReturn, wanted, spaddressOf }) {
   let use;
   const facts = spE("div", "spools-facts");
@@ -189,10 +239,11 @@ export function spoolDetail(v0, view, id, { spPlaces, spToast, spCanCO, spReturn
   const actions = (field, button, out) => spE("div", "spools-act", spE("div", "spools-act__row", field, button), out);
   view.paintDetail = (nv) => { title.textContent = spName(nv); paintFacts(nv); paintHome(nv); syncEmpty(nv); };
   paintFacts(v0); paintHome(v0); syncEmpty(v0);
-  api(`spools/${v0.id}`).then((r) => { use = r.last_use || null; paintFacts(view.v); }, () => { use = null; paintFacts(view.v); });
+  const readRecord = () => api(`spools/${v0.id}`);
+  readRecord().then((r) => { use = r.last_use || null; paintFacts(view.v); }, () => { use = null; paintFacts(view.v); });
   const region = spX("section", { class: "detail", id, "aria-labelledby": id + "-title", hidden: true }, spE("header", "detail__head", back, title, closeBtn),
     spE("div", "detail__body",
-      spE("div", "detail__section", spE("h3", "detail__heading", tx("spools_fact_state")), facts, homeLine),
+      spE("div", "detail__section", spE("h3", "detail__heading", tx("spools_fact_state")), facts, homeLine, passportPanel(view, readRecord)),
       hubHasHistory("activity") ? spE("div", "detail__section", spE("h3", "detail__heading", tx("spools_events_title")), eventsBox) : null,
       spE("div", "detail__section", spE("h3", "detail__heading", tx("spools_group_change")),
         actions(act.weight, act.weightGo, act.weightBox), actions(act.move, act.moveGo, act.moveBox),

@@ -78,6 +78,7 @@ class _PolicyEntry:
     roles: tuple[str, ...] = ()
     using: str | None = None
     with_check: str | None = None
+    restrictive: bool = False  # Intersect this policy with the role's ordinary direct-access policies.
 
 
 @dataclass(frozen=True)
@@ -258,6 +259,7 @@ def _load_manifest(manifest_path: Path | None = None) -> _Manifest:
                                 roles=proles,
                                 using=pusing,
                                 with_check=pcheck,
+                                restrictive=sub.get("mode") == "restrictive",
                             )
                         )
 

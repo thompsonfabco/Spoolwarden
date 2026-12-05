@@ -40,6 +40,7 @@ what it was before the Orca target.
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import math
 import re
@@ -444,7 +445,8 @@ def _build_line(line: Line, fs: list[dict], ids: list[int], *, printers, store: 
         return []                                   # reported by lines.problems
     sv = values.spoolman_values(fs)
     material = sv.material or line.material
-    entry = values.merged_entry(library.lookup(line.vendor, line.product))
+    lookup = library.lookup(line.vendor, line.product)
+    entry = values.merged_entry(lookup)
     abrasive = bool(values.ABRASIVE.search(material or "")) \
         or bool(values.ABRASIVE.search(str((entry or {}).get("material") or "")))
     bad = values.unsupported_nozzles(entry)
@@ -513,7 +515,7 @@ def _build_line(line: Line, fs: list[dict], ids: list[int], *, printers, store: 
             continue
         try:
             row = _build_preset(line, name, printer, chamber, nozzle, parent, sv, material, btype, entry, ids,
-                                store=store, live_preset=live_preset, snapshot=snapshot, base_out=base_out,
+                                store=store, lookup=lookup, live_preset=live_preset, snapshot=snapshot, base_out=base_out,
                                 user_id=user_id, now=now, problems=problems, clamps=clamps, edits=edits,
                                 recorded=recorded.get(name), partial=partial, carried=carried,
                                 notes=(kept_notes or {}).get(name))
@@ -529,8 +531,23 @@ def _build_line(line: Line, fs: list[dict], ids: list[int], *, printers, store: 
     return rows
 
 
+def _lineage(parent, template, lookup, fields, sources, edited):
+    """Track effective field ownership without copying configuration values to the manifest."""
+    def revision(data):
+        if data is None:
+            return None
+        return hashlib.sha256(json.dumps(data, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+    if inapp.MARK in inapp.notes_text(fields.get("filament_notes")).splitlines():
+        sources["filament_notes"] = "generator_and_slicer_edit"
+    return {"version": 1, "parent": parent, "parent_revision": revision(template) if template else None,
+            "catalog_revision": revision(lookup.library) if lookup else None,
+            "owner_library_revision": revision(lookup.local) if lookup else None,
+            "fields": {key: "slicer_edit" if key in edited else sources.get(key, "generator") for key in fields}}
+
+
 def _build_preset(line: Line, name: str, printer: str, chamber, nozzle: str, parent: str, sv, material, btype,
-                  entry, ids, *, store: Store, live_preset, snapshot, base_out: Path, user_id: str, now: float,
+                  entry, ids, *, store: Store, lookup=None, live_preset, snapshot, base_out: Path, user_id: str, now: float,
                   problems, clamps, edits, recorded: dict | None = None, partial: Path | None = None,
                   carried: dict[str, dict] | None = None, notes: list[str] | None = None) -> dict | None:
     # 1. the flattened parent
@@ -548,10 +565,15 @@ def _build_preset(line: Line, name: str, printer: str, chamber, nozzle: str, par
                 "compatible_printers": [f"{printer} {nozzle} nozzle"], "compatible_printers_condition": "",
                 "compatible_prints": [], "compatible_prints_condition": "",
                 "version": version if isinstance(version, str) and version else DEFAULT_VERSION})
+    sources = {key: "system_parent" for key in template}
+    sources.update({key: "generator" for key in ("name", "from", "filament_settings_id", "filament_vendor",
+                    "filament_type", "inherits", "filament_id", "compatible_printers", "compatible_printers_condition",
+                    "compatible_prints", "compatible_prints_condition", "filament_notes")})
     # 3. library (always: hardened material), 4. Spoolman
     values.apply_library(cfg, entry, template=template, printer=printer, nozzle=nozzle, chamber_max=chamber,
-                         log=clamps, material=material)
+                         log=clamps, material=material, sources=sources, local=lookup.local if lookup else None)
     protected = values.apply_spoolman(cfg, sv, variants=variants, template=template)
+    sources.update(dict.fromkeys(protected, "inventory"))
     # 7 (before 5, so the owner's note lines go above the ids line). Notes in the Decision's order.
     summary = f"One profile for every {line.vendor} {line.product} colour in Spoolman ({sv.colors})."
     spec = values.spec_notes(entry)
@@ -573,6 +595,7 @@ def _build_preset(line: Line, name: str, printer: str, chamber, nozzle: str, par
         else:                               # the in-app value was only "nil": the parent's again
             if TV in template:
                 cfg[TV] = copy.deepcopy(template[TV])
+                sources[TV] = "system_parent"
             edits.append(f"{name}: {TV} was only \"nil\" in the app; the parent's value is used")
     # 6. protected values outside a published bound: reported, kept
     values.report_outside(cfg, entry, protected, clamps)
@@ -594,7 +617,8 @@ def _build_preset(line: Line, name: str, printer: str, chamber, nozzle: str, par
     _write(base_out, name, cfg, info)
     if mine and carried is not None:
         carried[name] = mine
-    return {"name": name, "line_id": line.line_id, "printer": printer, "nozzle": nozzle,
+    return {"lineage": _lineage(parent, parent_cfg, lookup, cfg, sources, taken - ({TV} if TV in taken and not edited else set())),
+            "name": name, "line_id": line.line_id, "printer": printer, "nozzle": nozzle,
             "filament_id": cfg["filament_id"], "filament_type": _first(cfg["filament_type"]),
             "nozzle_temp_min": _int(cfg["nozzle_temperature_range_low"]),
             "nozzle_temp_max": _int(cfg["nozzle_temperature_range_high"]), "spoolman_ids": ids}
@@ -812,7 +836,8 @@ def _build_orca_line(line: Line, fs: list[dict], ids: list[int], *, t: OrcaTarge
     store = t.store
     sv = values.spoolman_values(fs)
     material = sv.material or line.material
-    entry = values.merged_entry(library.lookup(line.vendor, line.product))
+    lookup = library.lookup(line.vendor, line.product)
+    entry = values.merged_entry(lookup)
     abrasive = bool(values.ABRASIVE.search(material or "")) \
         or bool(values.ABRASIVE.search(str((entry or {}).get("material") or "")))
     bad = values.unsupported_nozzles(entry)
@@ -876,7 +901,7 @@ def _build_orca_line(line: Line, fs: list[dict], ids: list[int], *, t: OrcaTarge
             template, base_id = {}, lib_row.get("setting_id")
         try:
             row = _build_orca_preset(line, name, p, nozzle, parent, template, base_id, sv, material, entry, ids,
-                                     t=t, live_preset=live_preset, out_tree=out_tree, now=now, problems=problems,
+                                     t=t, lookup=lookup, live_preset=live_preset, out_tree=out_tree, now=now, problems=problems,
                                      clamps=clamps, edits=edits, recorded=recorded.get(name), carried=carried,
                                      notes=kept_notes.get(name))
         except OSError:
@@ -913,7 +938,7 @@ def check_orca_preset(cfg: dict) -> list[str]:
 
 
 def _build_orca_preset(line: Line, name: str, p: OrcaPrinter, nozzle: str, parent: str, template: dict, base_id,
-                       sv, material, entry, ids, *, t: OrcaTarget, live_preset, out_tree: Path, now: float,
+                       sv, material, entry, ids, *, t: OrcaTarget, lookup=None, live_preset, out_tree: Path, now: float,
                        problems, clamps, edits, recorded: dict | None, carried: dict[str, dict],
                        notes: list[str] | None) -> dict | None:
     # 1. the parent's values (only to compare against: the preset inherits them)
@@ -924,9 +949,11 @@ def _build_orca_preset(line: Line, name: str, p: OrcaPrinter, nozzle: str, paren
     variants = _variants(tmpl) if p.bambu else t.store.printer_variants(p.name)
     # 2. library on the parent's values, Spoolman on top (the Bambu Studio policy)
     full = copy.deepcopy(tmpl)
+    sources = {key: "system_parent" for key in tmpl}
     values.apply_library(full, entry, template=tmpl, printer=p.name, nozzle=nozzle, chamber_max=p.chamber,
-                         log=clamps, material=material)
+                         log=clamps, material=material, sources=sources, local=lookup.local if lookup else None)
     protected = values.apply_spoolman(full, sv, variants=variants, template=tmpl)
+    sources.update(dict.fromkeys(protected, "inventory"))
     # 3. only what differs from the parent, never G-code, plus the preset's own keys
     cfg = {k: v for k, v in full.items() if (k not in tmpl or inapp.norm(v) != inapp.norm(tmpl[k]))
            and "gcode" not in k.lower()}
@@ -937,8 +964,11 @@ def _build_orca_preset(line: Line, name: str, p: OrcaPrinter, nozzle: str, paren
                 "filament_type": [ftype], "inherits": parent, "compatible_printers": [p.compatible(nozzle)],
                 "filament_extruder_variant": list(variants),
                 "version": version if isinstance(version, str) and version else ORCA_DEFAULT_VERSION})
+    sources.update(dict.fromkeys(("name", "from", "filament_settings_id", "filament_vendor", "filament_type",
+                    "inherits", "compatible_printers", "filament_extruder_variant", "version", "filament_notes"), "generator"))
     fid = (live_cfg or {}).get("filament_id")
     if isinstance(fid, str) and fid:
+        sources["filament_id"] = "slicer_edit"
         cfg["filament_id"] = fid                    # the owner's preset keeps its filament id (adoption)
     summary = f"One profile for every {line.vendor} {line.product} colour in Spoolman ({sv.colors})."
     spec = values.spec_notes(entry)
@@ -976,7 +1006,8 @@ def _build_orca_preset(line: Line, name: str, p: OrcaPrinter, nozzle: str, paren
     if mine:
         carried[name] = mine
     view = {**tmpl, **cfg}
-    return {"target": ORCA, "name": name, "line_id": line.line_id, "printer": p.name, "nozzle": nozzle,
+    return {"lineage": _lineage(parent, template, lookup, view, sources, mine),
+            "target": ORCA, "name": name, "line_id": line.line_id, "printer": p.name, "nozzle": nozzle,
             "parent": parent, "filament_id": cfg.get("filament_id"), "filament_type": ftype,
             "nozzle_temp_min": _int(view.get("nozzle_temperature_range_low")),
             "nozzle_temp_max": _int(view.get("nozzle_temperature_range_high")), "spoolman_ids": ids}

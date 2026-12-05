@@ -292,6 +292,11 @@ def _write(kind, subject, actor, data, kw, to=None):
         log.exception("event %s not written", kind)
         return None
     if ev is not None:
+        try:
+            from . import webhooks
+            webhooks.enqueue(ev)
+        except Exception:
+            log.warning("Webhook queue unavailable for event %s", kind)
         buf = _captured.get()
         if buf is not None:
             buf.append(ev)
@@ -423,9 +428,11 @@ def spool_data(kind: str, **values):
 def emit_spool(kind: str, spool: dict | None, spool_id=None, *, undo_of: int | None = None, **values) -> dict | None:
     """A spool event (`spool.moved` ...): the values are `spool`, `before_*` and `after_*` (None ones are left out),
     and the request's `batch`."""
+    from .inventory_identity import observation
+
     s = spool_subject(spool, spool_id)
     extra = (_spool_extra.get() or {}).get(kind) or {}
-    data = {"spool": s["id"], **extra, **{k: v for k, v in values.items() if v is not None}}
+    data = {"spool": s["id"], **observation(spool), **extra, **{k: v for k, v in values.items() if v is not None}}
     if current_batch():
         data["batch"] = current_batch()
     kw = {"undo_of": undo_of} if undo_of is not None else {}

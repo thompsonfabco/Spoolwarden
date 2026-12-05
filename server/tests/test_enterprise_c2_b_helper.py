@@ -926,7 +926,8 @@ def test_f091_a_role_in_use_outside_users_is_not_deleted(use):
 
 # The reviewed classification of every op (P6).
 # enterprise_sessions_revoke_all ends every session and drops every seal, like session_seals_drop all (F-113)
-_REVIEWED_CODE_ALWAYS = {"backup_password_set", "backup_password_remove", "backup_open",
+# Helper operations that require a fresh setup code even with a valid account session.
+_REVIEWED_CODE_ALWAYS = {"backup_password_set", "backup_password_remove", "backup_open", "backup_assurance",
                          "enterprise_sessions_revoke_all"}
 _REVIEWED_SESSION_ENOUGH = {
     "enterprise_get", "enterprise_policy_set", "enterprise_user_op", "enterprise_role_op", "enterprise_secret_set",

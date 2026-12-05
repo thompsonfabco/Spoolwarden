@@ -1780,6 +1780,7 @@ def _listed() -> dict[tuple[str, str, str], tuple[int, str]]:
 
 
 # Modules with documented per-module path-operation reasons (including PG-era enterprise/store and auth modules)
+# Reviewed storage and operational modules with their permitted filesystem purpose.
 PG_MODULE_REASONS: dict[str, str] = {
     "alerts.py": TRUSTED,
     "alerts_api.py": TRUSTED,
@@ -1818,6 +1819,19 @@ PG_MODULE_REASONS: dict[str, str] = {
     "enterprise/store/conninfo.py": ETC + " (database.xml read only)",
     "enterprise/store/drill.py": ROOTONLY + " (throwaway drill cluster under /var/tmp)",
     "enterprise/store/event_import.py": READ + " (base-install XML event store import/carry via safe_fs)",
+    "plugins/environment_monitoring/source_fixture.py": READ + " (operator-selected bounded offline capture)",
+    "alert_delivery.py": "service-owned delivery ledger and delivery settings in the Hub state folder",
+    "enterprise/store/repos/capacity.py": READ + " (capacity of the local PostgreSQL filesystem)",
+    "inventory/observations.py": "service-owned SQLite journal of user-entered observations",
+    "inventory_health.py": "service-owned SQLite acknowledgements grouped by inventory authority",
+    "operations_assurance.py": READ + " (check enrollment and available storage for the selected Hub)",
+    "setup_console/inventory_preferences_tab.py": "service-owned per-account SQLite preferences",
+    "setup_console/overview_layout.py": "service-owned per-account SQLite dashboard preferences",
+    "shopping_list.py": "service-owned shopping state under the selected inventory authority",
+    "update_preflight.py": READ + " (existing telemetry index and selected inventory state before update)",
+    "usage_cost.py": "service-owned cost settings folder for the selected reporting currency",
+    "webhooks.py": "service-owned SQLite subscription state and outbound delivery queue",
+    "work_admission.py": "local service writer and maintenance lock, with private owner permissions",
     "enterprise/store/health/__init__.py": READ,
     "enterprise/store/health/pg_checks.py": READ + " (bundled manifest.xml and backups dir probe)",
     "enterprise/store/health/probes.py": READ + " (database.xml, restore-pending.xml, and disk usage probe)",

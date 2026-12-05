@@ -934,7 +934,7 @@ def _build_once(sm, now: float) -> dict:
             if orca is not None and ostore is not None and orca.printers:
                 sproblems += [f"Orca Slicer system presets: {p}" for p in ostore.problems]
             problems = sproblems + [p for p in manifest.get("problems", []) if p not in sproblems]
-            problems += slicer_exports.generate_all(tmp, filaments, models, slicer_exports.configured_registry())
+            problems += slicer_exports.generate_all(tmp, filaments, models, slicer_exports.configured_registry(), stamp=stamp)
             manifest.update(
                 stamp=stamp, created=now, live_hash=meta.get("live_hash"),
                 system_hash=meta.get("system_hash"), user_id=meta.get("user_id"),
@@ -946,6 +946,14 @@ def _build_once(sm, now: float) -> dict:
                     orca_system_hash=_system_hash(meta, "orca_system"),
                     orca_user_id=meta.get("orca_user_id"),
                 )
+            # Keep provenance with the retained build, outside the archived family manifest read by legacy clients.
+            lineage = {}
+            for row in manifest["presets"]:
+                if "lineage" in row:
+                    target = row.get("target", generate.BAMBU_STUDIO)
+                    lineage.setdefault(target, {})[row["name"]] = row.pop("lineage")
+            if lineage:
+                statexml.write_plain(tmp / "lineage.json", lineage)
             with open(tmp / "BUILD.json", "w", encoding="utf-8", newline="\n") as fh:
                 json.dump(manifest, fh, indent=2, ensure_ascii=False)
             statexml.write_plain(tmp / "BUILD.json", manifest)
@@ -1043,6 +1051,40 @@ def export_state() -> dict:
     stamp = cur.get("stamp") if cur else None
     folder = _builds() / stamp if isinstance(stamp, str) and STAMP_RE.fullmatch(stamp) else None
     return {"stamp": stamp, "exports": slicer_exports.available(folder, slicer_exports.configured_registry())}
+
+
+def preset_lineage(target, name=None):
+    """Read the current target's actual generated manifest and owner installation report."""
+    cur = current()
+    stamp = (cur or {}).get("stamp")
+    rows = []
+    if stamp and target in (generate.BAMBU_STUDIO, generate.ORCA):
+        installed = _installed() or {}
+        orca = target == generate.ORCA
+        submitted = installed.get("device_id") and installed.get("device_id") == owner()
+        matching = submitted and installed.get("orca_stamp" if orca else "stamp") == stamp
+        written = _written(installed, "orca_written" if orca else "written")
+        names = {n.casefold() for n in written or []}
+        lineage = (statexml.read(_builds() / stamp / "lineage.json") or {}).get(target, {}) if name else {}
+        for row in (manifest(stamp) or {}).get("presets", []):
+            if row.get("target", generate.BAMBU_STUDIO) != target:
+                continue
+            if name and name != row["name"]:
+                continue
+            state = "installed" if matching and (written is None or row["name"].casefold() in names) else "unconfirmed"
+            rows.append({"name": row["name"], "state": state, **({"lineage": lineage.get(name, row.get("lineage"))} if name else {})})
+    elif stamp:
+        try:
+            adapter = slicer_exports.configured_registry().get(target)
+            raw, _ = slicer_exports._read(_builds() / stamp, adapter)
+            doc = json.loads(raw)
+        except (KeyError, TypeError, ValueError, OSError):
+            doc = {}
+        for item in doc.get("files", []):
+            if not name or item["name"] == name:
+                rows.append({"name": item["name"], "state": "local_receipt",
+                             **({"lineage": item.get("lineage")} if name else {})})
+    return {"build_id": stamp, "target": target, "presets": rows}
 
 
 def export_zip(stamp: str, target: str, version: int, device_id: str) -> bytes:

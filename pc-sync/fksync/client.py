@@ -382,7 +382,7 @@ class Client:
         data = self._request("GET", f"/api/sync/build?{query}", raw=True,
                              max_bytes=MAX_TOTAL + MAX_MANIFEST + (2 << 20))
         return read_archive(data, target=target, format=format, schema_version=schema_version,
-                            manifest_sha256=manifest_sha256)
+                            manifest_sha256=manifest_sha256, expected_build=stamp)
 
     def installed(self, stamp: str, trees: list[str] | None = None, written: dict | None = None) -> dict:
         """Report an install; `trees` = what went in: ["base"] or ["base", "orca"]; `written` = the

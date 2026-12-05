@@ -111,6 +111,7 @@ class SetupPage:
     # ---------- routes ----------
     def routes(self) -> list[Route]:
         from .. import setup_console
+        from ..setup_console import kiosk
         g = self.guard
         w = lambda fn: self.guard(fn, write=True)  # noqa: E731
         hw = lambda fn: self.guard(fn, write="helper")  # noqa: E731
@@ -169,6 +170,7 @@ class SetupPage:
                 *extra_static_routes,
             ]
             + [Route("/setup/api" + p, fn, methods=[m]) for p, fn, m in table]
+            + kiosk.display_routes(self)
             + extra_plugin_routes
             + auth_routes
         )
@@ -592,6 +594,8 @@ class SetupPage:
         raw: bool,
         body_limit: int | None = None,
     ) -> tuple[dict, str | None, dict | None] | JSONResponse:
+        if any(k in request.headers for k in ("x-display-session", "x-display-pairing")):
+            return JSONResponse({"error": "Read-only display credential."}, 403)
         if not self._lan(request):
             return JSONResponse({"error": HOME_ONLY}, 403)
         if not self._host_ok(request):
@@ -607,6 +611,7 @@ class SetupPage:
         pub = await anyio.to_thread.run_sync(_public_policy) if ent_on else None
         toggles = _toggles_from_public(pub) if pub is not None else {}
         multiuser = ent_on and bool(toggles.get("multiuser_login"))
+        request.state.multiuser_login = multiuser
         rbac_on = ent_on and bool(toggles.get("rbac"))
         code_fallback = (
             await anyio.to_thread.run_sync(_fallback_effective_from_public, pub, toggles)
@@ -715,7 +720,8 @@ class SetupPage:
                 if user is not None:
                     from .. import event_sink
                     actor = {"type": "user", "id": user.get("username") or "", "name": user.get("display_name") or user.get("username") or ""}
-                    with event_sink.acting(actor):
+                    from ..events.sink import spool_caller
+                    with event_sink.acting(actor), spool_caller(request.cookies.get(sessions.SESSION_COOKIE), user.get("user_id")):
                         res = await fn(request, body)
                 else:
                     res = await fn(request, body)

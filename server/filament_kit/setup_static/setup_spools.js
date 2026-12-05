@@ -1,6 +1,12 @@
+import { displayMass } from "./setup_display_units.js";
 // The Spools section of the Hub page.
 import { api, S, hubError, needCode, theCode, hubText } from "./setup_core.js";
 import { hubCanExport, hubHasHistory } from "./setup_history.js";
+import { inventoryReportItems } from "./setup_inventory_report.js";
+import { inventoryPreferences } from "./setup_inventory_preferences.js";
+import { inventoryAdvice } from "./setup_inventory_advice.js";
+import { openInventoryBulk } from "./setup_inventory_bulk.js";
+import { inventoryHealth } from "./setup_inventory_health.js";
 import { spName, grams, when, spHomeText, spPrintAt, spoolDetail } from "./setup_spools_detail.js";
 
 const SW = globalThis.SW;
@@ -70,8 +76,8 @@ const spReturn = (id, button) => needCode(async () => {
   }
 });
 
-async function spDownloadCsv(set, fallback) {
-  const r = await fetch(`/setup/api/export/${set}.csv`, { credentials: "same-origin", headers: { "X-Setup-Code": theCode() } });
+async function spDownloadCsv(path, fallback) {
+  const r = await fetch("/setup/api/" + path, { credentials: "same-origin", headers: { "X-Setup-Code": theCode() } });
   if (!r.ok) { let d = {}; try { d = await r.json(); } catch { /* not JSON */ } throw hubError(r.status, d); }
   const m = /filename="([^"]+)"/.exec(r.headers.get("Content-Disposition") || "");
   const url = URL.createObjectURL(await r.blob());
@@ -80,12 +86,13 @@ async function spDownloadCsv(set, fallback) {
   setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
 const spCsvItem = (set, key) => ({ label: tx(key), icon: "download", action: `download-${set}`,
-  run: () => needCode(async () => { try { await spDownloadCsv(set, set + ".csv"); } catch (e) { if (e.locked) throw e; SW.toast(tx("spools_csv_failed", { reason: hubText(e.message) }), "bad"); } }) });
+  run: () => needCode(async () => { try { await spDownloadCsv("export/" + encodeURIComponent(set) + ".csv", set + ".csv"); } catch (e) { if (e.locked) throw e; SW.toast(tx("spools_csv_failed", { reason: hubText(e.message) }), "bad"); } }) });
 
-const st = { q: "", filter: "", rows: [], total: 0, more: false, url: null, ready: false, filters: null, checked: null, reorder: null };
+// Current list query, selection authority, pagination and rendered stock.
+const st = { q: "", filter: "", sort: "id_asc", filamentId: null, authority: null, listAuthority: null, rows: [], total: 0, more: false, url: null, ready: false, filters: null, checked: null, reorder: null };
 const wanted = new Set(), chosen = new Set(), views = new Map();
 let lastPick = null, box = null, parts = null, seq = 0, storage = null;
-const queryOf = (offset) => `spools?${new URLSearchParams({ ...(st.q ? { q: st.q } : {}), ...(st.filter ? { filter: st.filter } : {}), offset, limit: PAGE })}`;
+const queryOf = (offset) => `spools?${new URLSearchParams({ ...(st.q ? { q: st.q } : {}), ...(st.filter ? { filter: st.filter } : {}), ...(st.sort === "id_desc" ? { sort: st.sort } : {}), ...(st.filamentId ? { filament_id: st.filamentId, authority: st.authority } : {}), offset, limit: PAGE })}`;
 
 const spPICK = "select";
 const spCOLUMNS = [[spPICK, "spools_select_all", 1], ["expand", "common_details", 1, true], ["visual", "spools_col_colour", 1, true], ["number", "spools_col_number", 1, false, true], ["title", "spools_col_spool", 1, false, true],
@@ -108,7 +115,7 @@ function cellsOf(v) {
     number: [spE("span", "mono", `#${v.id}`)],
     title: [spName(v)],
     material: [key("common_field_material"), v.material || null],
-    left: [key("spools_col_left"), left == null ? spE("span", "muted", tx("spools_not_weighed")) : spE("span", "mono", tx("common_grams", { grams: left }))],
+    left: [key("spools_col_left"), left == null ? spE("span", "muted", tx("spools_not_weighed")) : spE("span", "mono", displayMass(left, g => tx("common_grams", { grams: g })))],
     where: [key("spools_col_where"), v.location ? v.location : spE("span", "muted", tx("spools_no_place"))],
     state: [SW.status(v.state === "sealed" ? "note" : v.state === "opened" ? "ok" : "off", { small: true, text: tx(v.state === "sealed" ? "common_sealed" : v.state === "opened" ? "spool_state_opened" : "common_empty") }),
       v.low ? SW.status("needs_look", { small: true, text: tx("spools_low") }) : null,
@@ -205,9 +212,14 @@ function spHeader() {
   const more = SW.iconBtn("more", tx("spools_more_actions"), { cls: "spools-more" });
   more.dataset.pageMenu = "1";
   SW.menu(more, () => [
+    ...inventoryReportItems(() => ({ q: st.q, filter: st.filter, sort: st.sort, filament_id: st.filamentId, authority: st.listAuthority, ids: [...chosen] })),
     ...(csv.length ? [{ heading: tx("spools_download_csv") }, ...csv, { separator: true }] : []),
     { label: SW.t("csv_import_menu"), icon: "upload", action: "import-csv",
       run: () => needCode(() => globalThis.SW_CSV_IMPORT && globalThis.SW_CSV_IMPORT({ kind: "spools", opener: more, onDone: () => reload() })) },
+    { label: tx("inventory_epoch_title"), action: "rotate-inventory-generation", run: () => needCode(() => SW.ask({
+      title: tx("inventory_epoch_title"), kind: "confirm", text: tx("inventory_epoch_explain"), confirm: tx("inventory_epoch_confirm"),
+      run: async () => { await api("spools/rotate-generation", { authority: st.listAuthority, confirmed: true, code: theCode() }); await reload(); }
+    })) },
     ...(S?.passphrase?.web && hubWebMenuItemHook ? [{ separator: true }, hubWebMenuItemHook()] : []),
   ], { label: tx("spools_more_actions") });
   pageHeadHook(null, spX("div", { class: "page-head__actions" }, more));
@@ -240,6 +252,7 @@ function spClear(focus) {
 
 function spSelectionBar() {
   return spE("div", "spools-selbar", { role: "group", "aria-label": tx("spools_selection"), hidden: true }, spE("span", "spools-selcount"),
+    SW.btn(tx("bulk_title"), { run: e => openInventoryBulk(e.currentTarget, [...chosen], st.listAuthority, reload) }),
     spX("button", { class: "btn spools-print", type: "button", on: { click: () => { const ids = st.rows.filter((v) => chosen.has(v.id) && Number.isFinite(v.id)).map((v) => v.id); if (ids.length) spPrintAt(ids); } } }, tx("spools_print_labels")),
     spX("button", { class: "btn btn--ghost spools-clearsel", type: "button", on: { click: () => spClear(true) } }, tx("spools_clear_selection")));
 }
@@ -271,14 +284,65 @@ function spToolbar() {
 }
 
 function clearFilters() {
-  st.q = ""; st.filter = "";
+  st.q = ""; st.filter = ""; st.sort = "id_asc"; st.filamentId = null; st.authority = null;
   const inp = box && box.querySelector('input[type="search"]');
   if (inp) inp.value = "";
   if (parts && parts.chips) spPaintChips();
   reload();
 }
 
+function shoppingPanel(data) {
+  const section = spE("section", "panel", spE("h3", "", tx("shopping_title")));
+  const rows = data.shopping.filter(r => r.quantity === null || r.quantity > 0);
+  if (rows.length) {
+    section.append(spX("ul", {}, rows.map(r => spX("li", {}, tx("shopping_line", {
+      name: r.name, qty: r.quantity ?? tx("common_unknown"), unit: tx(r.unit === "g" ? "shopping_grams" : "shopping_spools")
+    })))));
+    section.append(SW.btn(tx("shopping_export"), { run: () => needCode(async () => {
+      try { await spDownloadCsv("spools/export/shopping.csv", "shopping-list.csv"); }
+      catch (e) { if (e.locked) throw e; SW.toast(hubText(e.message), "bad"); }
+    }) }));
+  } else section.append(spE("p", "muted", tx("shopping_empty")));
+  if (!data.shopping.length) return section;
+
+  const selector = SW.field({ label: tx("shopping_product"), type: "select",
+    options: data.shopping.map(r => ({ value: String(r.filament_id), label: r.name + " (#" + r.filament_id + ")" })) });
+  const editor = spX("div", {});
+  function edit() {
+    const row = data.shopping.find(r => String(r.filament_id) === selector._control.value);
+    const unit = SW.field({ label: tx("shopping_unit"), type: "select", value: row.unit,
+      options: ["spools", "g"].map(u => ({ value: u, label: tx(u === "g" ? "shopping_grams" : "shopping_spools") })) });
+    const field = (key, value) => SW.field({ label: tx(key), type: "number", optional: true, decimal: true,
+      attrs: { type: "number", min: "0", max: "1000000000" }, value: value ?? "" });
+    const target = field("shopping_target", row.target), pending = field("shopping_pending", row.pending);
+    const quantity = field("shopping_override", row.override);
+    const fields = [target, pending, quantity].map(f => f._control);
+    function setStep() { fields.forEach(el => { el.step = unit._control.value === "g" ? "any" : "1"; }); }
+    unit._control.addEventListener("change", () => { fields.forEach(el => { el.value = ""; }); setStep(); });
+    setStep();
+    editor.replaceChildren(spE("p", "muted", tx("shopping_stock", {
+      sealed: row.sealed, opened: row.opened, grams: row.remaining_g ?? tx("common_unknown")
+    })), unit, target, pending, quantity, SW.btn(tx("common_save_changes"), { run: () => {
+      if (!fields.every(el => el.reportValidity())) return;
+      const number = f => f._control.value === "" ? null : f._control.valueAsNumber;
+      needCode(async () => {
+        try {
+          await api(`spools/reorder/${row.filament_id}`, { code: theCode(), authority: data.authority,
+            revision: row.revision, unit: unit._control.value, target: number(target), pending: number(pending), quantity: number(quantity) });
+          await reload();
+        } catch (e) { if (e.locked) throw e; SW.toast(hubText(e.message), "bad"); }
+      });
+    } }));
+  }
+  selector._control.addEventListener("change", edit);
+  section.append(spX("details", {}, spX("summary", {}, tx("shopping_edit")),
+    selector, editor));
+  edit();
+  return section;
+}
+
 function paintReorder() {
+  if (st.reorder && st.reorder.shopping) parts.shopping.replaceChildren(shoppingPanel(st.reorder));
   const data = st.reorder, q = st.q.trim().toLowerCase(), allItems = (data && data.items) || [];
   const items = q ? allItems.filter((r) => String(r.id).includes(q) || (r.filament || "").toLowerCase().includes(q) || (r.material || "").toLowerCase().includes(q) || (r.last_seller || "").toLowerCase().includes(q)) : allItems;
   views.clear(); chosen.clear(); spSync();
@@ -304,7 +368,7 @@ function paintReorder() {
       spCell("visual", 1, SW.swatch(sphexOf({ color_hex: r.color }), {})), spCell("number", 1, spE("span", "mono", `#${r.id}`)),
       spCell("title", 1, spX("a", { class: "coll__title", href: spaddressOf(r.id) }, r.filament || tx("spools_unnamed"))),
       spCell("material", 2, key("common_field_material"), r.material || null),
-      spCell("left", 1, key("spools_col_left"), left == null ? spE("span", "muted", tx("spools_not_weighed")) : spE("span", "mono", tx("common_grams", { grams: left }))),
+      spCell("left", 1, key("spools_col_left"), left == null ? spE("span", "muted", tx("spools_not_weighed")) : spE("span", "mono", displayMass(left, g => tx("common_grams", { grams: g })))),
       spCell("stock", 2, key("spools_reorder_col_stock"), stock), spCell("burn", 3, key("spools_reorder_col_burn"), burn),
       spCell("days", 1, key("spools_reorder_col_days_left"), days), spCell("order", 2, key("spools_reorder_col_order"), order)));
   });
@@ -326,6 +390,7 @@ function paintReorder() {
 
 function paint() {
   parts.head.replaceChildren(spHeader());
+  parts.shopping.replaceChildren();
   if (st.filter === "reorder") { paintReorder(); return; }
   if (!st.rows.length) {
     views.clear();
@@ -360,8 +425,8 @@ async function reload() {
     const at = addressId();
     const [r, one] = await Promise.all([api(queryOf(0)), at != null ? api(`spools/${at}`).catch(() => null) : null]);
     if (mine !== seq) return;
-    Object.assign(st, { reorder: null, rows: r.spools, total: r.total, more: r.has_more, url: r.spoolman_url || null, ready: true, filters: r.filters || null });
-    if (one && !st.rows.some((v) => v.id === one.spool.id)) st.rows.unshift(one.spool);
+    Object.assign(st, { reorder: null, listAuthority: r.authority, rows: r.spools, total: r.total, more: r.has_more, url: r.spoolman_url || null, ready: true, filters: r.filters || null });
+    if (one && one.authority === r.authority && !st.rows.some((v) => v.id === one.spool.id)) st.rows.unshift(one.spool);
     spPaintChips(); spCount(); chosen.clear(); lastPick = null; paint();
     Object.assign(parts.list.dataset, { renderedQuery, renderedFilter });
     parts.list.removeAttribute("aria-busy"); SW.announce(tx("spools_count", { count: st.total }));
@@ -374,6 +439,7 @@ async function more(button) {
   try {
     const r = await api(queryOf(st.rows.length));
     if (mine !== seq) return;
+    if (r.authority !== st.listAuthority) return reload();
     const known = new Set(st.rows.map((v) => v.id));
     st.rows.push(...r.spools.filter((v) => !known.has(v.id)));
     Object.assign(st, { total: r.total, more: r.has_more });
@@ -387,9 +453,26 @@ async function more(button) {
 }
 
 function region() {
+  const code = /^#spools\/q\/([sl][A-Za-z0-9_-]{16})$/.exec(location.hash);
+  if (code) {
+    const result = spE("div", "spools", spE("p", "", tx("common_working")));
+    api("spools/labels/" + code[1]).then(row => {
+      result.replaceChildren(spE("h2", "", row.name || "#" + row.id),
+        spE("p", "", [row.id, row.material, row.location, row.archived ? tx("adv_archived") : ""].filter(Boolean).join(" · ")));
+    }).catch(e => result.replaceChildren(spE("p", "", hubText(e.message))));
+    return result;
+  }
   box = spE("div", "spools"); chosen.clear(); lastPick = null;
-  parts = { head: spE("div", "spools-headbox"), sel: spSelectionBar(), list: spE("div", "spools-listbox"), foot: spE("div", "spools-foot") };
-  box.append(parts.head, spToolbar(), parts.sel, parts.list, parts.foot);
+  parts = { head: spE("div", "spools-headbox"), sel: spSelectionBar(), shopping: spE("div", ""), list: spE("div", "spools-listbox"), foot: spE("div", "spools-foot") };
+  const preferences = inventoryPreferences({
+    current: () => ({ q: st.q, filter: st.filter, sort: st.sort, filament_id: st.filamentId, authority: st.authority }),
+    apply: ({ q, filter, sort, filament_id, authority }) => {
+      Object.assign(st, { q, filter, sort, filamentId: filament_id, authority: filament_id ? authority : null });
+      box.querySelector('input[type="search"]').value = q;
+      spPaintChips(); return reload();
+    }
+  });
+  box.append(parts.head, spToolbar(), preferences, parts.sel, parts.shopping, parts.list, parts.foot, inventoryHealth(), inventoryAdvice());
   box.addEventListener("keydown", (e) => {
     if (e.key !== "Escape" || e.defaultPrevented || !chosen.size || document.querySelector("dialog[open]") || e.target.closest("input:not([type=checkbox]), select, textarea")) return;
     spClear(false);
@@ -401,8 +484,8 @@ function region() {
       const at = addressId();
       const [r, one] = await Promise.all([api(queryOf(0)), at != null ? api(`spools/${at}`).catch(() => null) : null]);
       if (mine !== seq) return;
-      Object.assign(st, { rows: r.spools, total: r.total, more: r.has_more, url: r.spoolman_url || null, ready: true, filters: r.filters || null });
-      if (one && !st.rows.some((v) => v.id === one.spool.id)) st.rows.unshift(one.spool);
+      Object.assign(st, { listAuthority: r.authority, rows: r.spools, total: r.total, more: r.has_more, url: r.spoolman_url || null, ready: true, filters: r.filters || null });
+      if (one && one.authority === r.authority && !st.rows.some((v) => v.id === one.spool.id)) st.rows.unshift(one.spool);
       if (at != null) wanted.add(at);
       // Initial ready state includes the checked-out count when supported.
       // A failed count still leaves the plain label and does not hide inventory.
