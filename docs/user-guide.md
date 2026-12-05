@@ -1767,7 +1767,7 @@ order list through the Hub: phones, Slicer Sync and the Weigh Station are refuse
 
 ## Update
 
-The former `filament-kit` command remains a compatibility alias for `spoolwarden`.
+Spoolwarden was called filament-kit; the old command remains a compatibility alias for `spoolwarden`.
 
 `sudo spoolwarden update` downloads the newest release, checks its signature and hash as get.sh does, stops
 Spoolwarden, installs it (no questions) and starts it again. It keeps your spools, settings, key and paired phones, and the

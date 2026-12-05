@@ -7,7 +7,7 @@ own in [Spoolman](https://github.com/Donkie/Spoolman), and connects those spools
 a spool from your phone, load it into a printer slot, and the printer gets the right filament setting while the
 filament it uses comes off that spool. It also builds Slicer presets for every filament you own.
 
-One command installs Spoolwarden. The Features menu lets you choose modules and shows their dependencies.
+One command installs Spoolwarden. The Features menu lets you choose features and shows their dependencies.
 AI is optional. Bambu Lab printers are supported as listed below; Klipper printers connect through Moonraker, and
 Prusa support is planned. Printer specifications are stored in editable data files. Automatic updates are optional. The whole of Spoolwarden is free software (GPL-3.0).
 
@@ -31,7 +31,7 @@ I've worked a 20-year career in IT and understand that security - even for somet
 
 Spoolwarden is always free. Use it in your business - I don't mind.
 
-Plus: Are you a print farm owner and you're worried about having several employees access the system? Install the optional Enterprise feature to add in multi-user login support and role-based security. (Available as an opt-in module since v0.7.0; see [Enterprise documentation](docs/enterprise.md).)
+Plus: Are you a print farm owner and you're worried about having several employees access the system? Install the optional Enterprise feature to add in multi-user login support and role-based security. (Available as an opt-in feature since v0.7.0; see [Enterprise documentation](docs/enterprise.md).)
 
 ## What you need
 
@@ -218,4 +218,4 @@ terms: [THIRD-PARTY.md](THIRD-PARTY.md).
 
 ## Project website
 
-Visit [Spoolwarden — Thompson FabCo](https://thompsonfabco.com/) for feature overviews, documentation and project architecture.
+Visit the [Spoolwarden project repository](https://github.com/thompsonfabco/Spoolwarden) for feature overviews, documentation and project architecture.

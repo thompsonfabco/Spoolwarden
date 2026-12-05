@@ -1,4 +1,4 @@
-# Android app user guide
+# Phone app user guide
 
 Pair the app with your Hub, configure printers and add spools manually or from label photos. Before starting, [install the Hub](install-server.md) and [install the app](install-android-app.md).
 

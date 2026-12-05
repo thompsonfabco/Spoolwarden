@@ -71,7 +71,15 @@ const ready = async (look) => {
   await sleep(300);
 };
 const search = $.bind(null, ".spools-toolbar input[type=search]");
-const type = async (value) => { const c = $(".spools-toolbar input[type=search]"); c.value = value; c.dispatchEvent(new Event("input", { bubbles: true })); await sleep(900); };
+const type = async (value) => {
+  const c = $(".spools-toolbar input[type=search]");
+  c.value = value; c.dispatchEvent(new Event("input", { bubbles: true }));
+  // Wait for the requested query to be rendered, not an arbitrary delay.
+  await until(() => {
+    const list = $(".spools-listbox");
+    return list && list.dataset.renderedQuery === value && list.getAttribute("aria-busy") !== "true";
+  }, "search results for " + value);
+};
 const chip = (f) => $(`.spools-chip[data-filter="${f}"]`);
 const settle = async (check, what) => { await until(check, what); await sleep(150); };
 """

@@ -1313,6 +1313,7 @@ MODULE_REASON: dict[str, str] = {
     'orders_import.py': CLI_OWN,
     'output.py': 'no file: `install` is a word in a printed command, terminal size',
     'profiles/builds.py': "traced (X-a-05): the build unit and `presets` commands run as filament-kit (the CLI wrapper's runuser default); root reaches only request_rebuild (from `config`), which writes through pairing._write_atomic and make_state_dir (safe_fs as root)",
+    'profiles/exports.py': 'traced: generation runs inside the unpublished build owned by the unprivileged kit build worker; reads are through safe_fs from validated immutable build paths; no root command invokes export generation',
     'profiles/generate.py': 'traced (X-a-05): its writes are called only from builds.run_build (the build job, filament-kit); root imports it for constants (profiles/index.py)',
     'profiles/lines.py': 'traced (X-a-05): the `lines` commands (run as filament-kit by the wrapper) and the kit server; no root command writes the line store',
     'profiles/updates.py': 'traced (X-a-05): called only from builds.apply_updates (`presets updates`, run as filament-kit by the wrapper)',

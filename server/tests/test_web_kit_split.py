@@ -245,8 +245,11 @@ def test_no_kit_folder_is_writable_by_the_web_user(kit, tmp_path):
         (st / d).mkdir()
     web_access.shared_files(os.getuid(), os.getgid(), chown=lambda *a: None)
     web_access.grant(54321, os.getuid())
-    for d in ("profiles", "library", "web"):
+    for d in ("profiles", "library"):
         assert acl.users_of(st / d)[54321] & acl.W == 0, d
+    # Reader tokens moved to Hub-only state/web. The web service must not
+    # regain read or write access there merely to satisfy the legacy test.
+    assert 54321 not in acl.users_of(st / "web")
     assert 54321 not in acl.users_of(st / "failed")
     assert acl.users_of(st / "profiles", acl.DEFAULT)[54321] & acl.W == 0
     assert not (st / "reads.json").exists() or 54321 not in acl.users_of(st / "reads.json")

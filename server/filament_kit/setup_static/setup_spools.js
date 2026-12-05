@@ -345,13 +345,16 @@ function paintFoot() {
 
 async function reload() {
   const mine = ++seq;
+  const renderedQuery = st.q, renderedFilter = st.filter;
   parts.list.setAttribute("aria-busy", "true");
   try {
     if (st.filter === "reorder") {
       const r = await api("spools/reorder");
       if (mine !== seq) return;
       Object.assign(st, { reorder: r, rows: [], total: (r.items || []).length, more: false });
-      parts.list.removeAttribute("aria-busy"); chosen.clear(); lastPick = null; paint(); SW.announce(tx("spools_count", { count: st.total }));
+      chosen.clear(); lastPick = null; paint();
+      Object.assign(parts.list.dataset, { renderedQuery, renderedFilter });
+      parts.list.removeAttribute("aria-busy"); SW.announce(tx("spools_count", { count: st.total }));
       return;
     }
     const at = addressId();
@@ -359,7 +362,9 @@ async function reload() {
     if (mine !== seq) return;
     Object.assign(st, { reorder: null, rows: r.spools, total: r.total, more: r.has_more, url: r.spoolman_url || null, ready: true, filters: r.filters || null });
     if (one && !st.rows.some((v) => v.id === one.spool.id)) st.rows.unshift(one.spool);
-    parts.list.removeAttribute("aria-busy"); spPaintChips(); spCount(); chosen.clear(); lastPick = null; paint(); SW.announce(tx("spools_count", { count: st.total }));
+    spPaintChips(); spCount(); chosen.clear(); lastPick = null; paint();
+    Object.assign(parts.list.dataset, { renderedQuery, renderedFilter });
+    parts.list.removeAttribute("aria-busy"); SW.announce(tx("spools_count", { count: st.total }));
   } catch (e) { if (mine !== seq) return; parts.list.removeAttribute("aria-busy"); SW.toast(hubText(e.message), "bad"); }
 }
 
@@ -404,6 +409,7 @@ function region() {
       await spCount(mine);
       if (mine !== seq) return;
       L.done(); spPaintChips(); paint();
+      Object.assign(parts.list.dataset, { renderedQuery: st.q, renderedFilter: st.filter });
       if (at != null) { const it = parts.list.querySelector(`.coll__item[data-id="${at}"]`); if (it) it.scrollIntoView({ block: "start" }); }
     } catch (e) { if (mine !== seq) return; L.done(SW.errorState({ title: tx("spools_error"), text: hubText(e.message), onTry: start })); }
   }

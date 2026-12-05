@@ -18,6 +18,7 @@ import re
 import shutil
 import zipfile
 
+from .. import safe_fs
 from ..core.registry import ContributionRegistry
 from .generate import safe_name
 from .errors import ProfileError
@@ -109,14 +110,17 @@ def generate_all(folder: Path, filaments: list[dict], models: list[str],
     problems = []
     for target in registry.values():
         dest = folder / "exports" / target.key
+        created = False
         try:
             raw, files = _encode(target, target.generate(deepcopy(filaments), tuple(models)))
             dest.mkdir(parents=True, exist_ok=False)
+            created = True
             for name, data in files.items():
                 (dest / name).write_bytes(data)
             (dest / _MANIFEST).write_bytes(raw)
         except Exception as exc:
-            shutil.rmtree(dest, ignore_errors=True)
+            if created:
+                shutil.rmtree(dest, ignore_errors=True)
             # Errors from a generator could include private inventory details.
             problems.append(f"{target.key}: export unavailable ({type(exc).__name__})")
             log.warning("slicer export failed: %s", target.key)
@@ -129,7 +133,9 @@ def _read(folder: Path, target: ExportTarget) -> tuple[bytes, dict[str, bytes]]:
     if (folder.is_symlink() or dest.parent.is_symlink() or dest.is_symlink()
             or mp.is_symlink() or not mp.is_file() or mp.stat().st_size > MAX_MANIFEST):
         raise ValueError("export unavailable")
-    raw = mp.read_bytes()
+    raw = safe_fs.read_bytes(mp, max_bytes=MAX_MANIFEST + 1)
+    if len(raw) > MAX_MANIFEST:
+        raise ValueError("export manifest too large")
     obj = json.loads(raw)
     if (not isinstance(obj, dict) or obj.get("version") != VERSION or obj.get("target") != target.key
             or obj.get("format") != target.format or obj.get("schema_version") != target.schema_version
@@ -152,7 +158,7 @@ def _read(folder: Path, target: ExportTarget) -> tuple[bytes, dict[str, bytes]]:
         total += size
         if size != item["size"] or not 0 < size <= MAX_FILE or total > MAX_TOTAL:
             raise ValueError("export size limit")
-        data = path.read_bytes()
+        data = safe_fs.read_bytes(path, max_bytes=MAX_FILE + 1)
         if len(data) != size or hashlib.sha256(data).hexdigest() != item["sha256"]:
             raise ValueError("export integrity mismatch")
         _payload(data, target.format)
