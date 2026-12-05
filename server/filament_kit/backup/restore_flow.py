@@ -13,6 +13,7 @@ from typing import Callable, NamedTuple
 from .. import backup_crypt, backup_io as bio, config, demo, events, modules, output, safe_fs
 from ..core.hooks import get_providers
 from ..inventory_database import verify_snapshot
+from ..rule_journal import FILE as RULE_JOURNAL
 from .archive import create
 from .policy import (
     BASE_HOST_FILES,
@@ -405,6 +406,13 @@ def _prepare_and_verify_restore(
     except Exception as e:  # noqa: BLE001
         out(f"error: {e}. Nothing was changed.")
         return None
+    # Keep the original receipts in the verified archive for investigation. A
+    # restored Hub starts planning at its current event head, even for an
+    # older backup that contains pending actions for identical event IDs.
+    m.items = [item for item in m.items if not (
+        item.root == "var/lib/filament-kit" and
+        (item.path == RULE_JOURNAL or item.path.startswith(RULE_JOURNAL + "/"))
+    )]
     return work_zip, m, opened_with
 
 

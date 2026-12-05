@@ -61,6 +61,29 @@ function alertsDevice() {
     notify, note, h("div", { class: "actions" }, test, recent), res);
 }
 
+function ruleQueue() {
+  const result = h("div", { role: "status" });
+  const button = SW.btn(axt("settings_rule_queue"), { cls: "btn--ghost", action: "rule-queue", run: async () => {
+    result.replaceChildren();
+    SW.busy(button, SW.t("common_working"));
+    try {
+      const view = await api("alerts/rules", { code: theCode() });
+      if (!view.available || !view.pending.length) {
+        result.textContent = axt(view.available ? "settings_rule_queue_empty" : "settings_rule_queue_unavailable");
+      } else {
+        result.append(h("ul", {}, ...view.pending.map((row) => h("li", {
+          textContent: axt("settings_rule_queue_entry", {
+            event: row.event_id, rule: row.rule, action: row.action, status: axt("settings_rule_" + row.status),
+          }),
+        }))));
+      }
+    } catch (err) {
+      result.textContent = hubText(err.message);
+    } finally { SW.idle(button); }
+  } });
+  return h("div", {}, button, result);
+}
+
 // ----- the group -----
 export function alertsGroup({ al }) {
   const sw = (key, label, hint, on) => {
@@ -103,7 +126,7 @@ export function alertsGroup({ al }) {
   el = setGroup("alerts", { desc: axt("settings_alerts_desc"), save: axt("settings_alerts_save"),
     badges: [SW.status("note", { small: true, cls: "alerts__count", text: alertsState(al) })],
     body: [h("div", { class: "alerts__types" }, ...switches), ...fields] });
-  el._after = alertsDevice();
+  el._after = h("div", {}, alertsDevice(), ruleQueue());
 
   const syncDependents = () => {
     const form = el.elements;

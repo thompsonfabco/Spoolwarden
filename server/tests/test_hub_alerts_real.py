@@ -66,6 +66,8 @@ def test_the_test_alert_arrives_once_and_a_saved_change_is_the_hub_s(hub_stub, t
     page = drive(hub_stub, tmp_path, HELPERS + r"""
 await open();
 await unlockAll();
+$('.settings__group[data-id="alerts"] [data-action="rule-queue"]').click();
+await until(() => text($('.settings__group[data-id="alerts"]')).includes("The rule queue is empty."), "the rule queue");
 $('.settings__group[data-id="alerts"] [data-action="alerts-test"]').click();
 await until(() => $(".toasts .toast"), "the test alert");
 out.toast = text($(".toast__text"));

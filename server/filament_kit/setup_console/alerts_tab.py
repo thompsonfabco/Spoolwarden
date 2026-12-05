@@ -86,6 +86,12 @@ def routes(page) -> list[tuple]:
     async def alerts_get(request, body):
         return await anyio.to_thread.run_sync(alerts_api.alerts_view)
 
+    async def rule_queue(request, body):
+        try:
+            return await anyio.to_thread.run_sync(request.app.state.ctx.rule_journal.overview)
+        except (OSError, ValueError, events.EventError):
+            raise Refused(503, "The rule queue could not be read.") from None
+
     async def low(request, body):
         def run() -> dict:
             try:
@@ -114,5 +120,6 @@ def routes(page) -> list[tuple]:
         return {"ok": True, "test": await anyio.to_thread.run_sync(alerts_api.queue_test, f"client:{client}")}
 
     return [("/events", page.guard(events_get), "GET"), ("/alerts", page.guard(alerts_get), "GET"),
+            ("/alerts/rules", page.guard(rule_queue, write=True), "POST"),
             ("/spools/low", page.guard(low), "GET"), ("/storage-use", page.guard(storage_use), "GET"),
             ("/settings/alerts", page.guard(save, write=True), "POST"), ("/alerts/test", page.guard(test), "POST")]

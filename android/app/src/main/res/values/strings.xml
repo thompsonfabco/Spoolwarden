@@ -4566,6 +4566,14 @@
     <string name="settings_alerts_save">Save alerts</string>
     <!-- 1=fields -->
     <string name="settings_alerts_saved">Saved: %1$s.</string>
+    <string name="settings_rule_queue">Inspect rule queue</string>
+    <string name="settings_rule_queue_empty">The rule queue is empty.</string>
+    <string name="settings_rule_queue_unavailable">The rule queue is unavailable in demo mode.</string>
+    <!-- 1=event 2=rule 3=action 4=status -->
+    <string name="settings_rule_queue_entry">Event %1$s · %2$s · %3$s · %4$s</string>
+    <string name="settings_rule_pending">Pending</string>
+    <string name="settings_rule_claimed">Claimed</string>
+    <string name="settings_rule_denied">Denied</string>
     <string name="settings_alerts_recent">Recent alerts</string>
     <string name="settings_alerts_phone_hint">Android shows a small permanent notification while Spoolwarden watches the Hub.</string>
     <string name="alerts_watching_title">Watching the Hub for alerts</string>

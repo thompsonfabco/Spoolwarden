@@ -25,6 +25,7 @@ from ..telemetry import configured_registry as telemetry_registry
 from ..telemetry_history import TelemetryHistory
 from ..hardware_readers import configured_registry as hardware_registry
 from ..telemetry_ingress import StationIngress
+from ..rule_journal import RuleJournal
 
 
 @dataclass
@@ -47,6 +48,7 @@ class AppContext:
     telemetry: TelemetryHistory | None = None  # module-owned ingestion uses the shared history
     hardware_readers: Any = None  # sealed, enabled module polling registry
     station_ingress: StationIngress | None = None  # authenticated, opt-in station samples
+    rule_journal: RuleJournal = field(default_factory=RuleJournal)
 
     def station_client(self) -> StationClient | None:
         """Return a cached ``StationClient`` for the configured station URL."""

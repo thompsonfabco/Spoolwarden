@@ -472,6 +472,22 @@ def test_native_inventory_round_trip(kit, monkeypatch, nightly):
     assert _spools(kit) == [(1, "E2E PLA")]
 
 
+def test_restore_keeps_old_rule_receipts_in_archive_and_starts_at_current_head(kit):
+    from filament_kit.rule_journal import FILE, RuleJournal
+
+    journal = kit / "state" / FILE
+    journal.write_text(json.dumps({"version": 1, "cursor": 1, "pending": [
+        {"status": "pending", "rule": "old", "event_id": 1, "action": "print.notify", "arguments": []}
+    ]}))
+    z = backup.create()
+    with zipfile.ZipFile(z) as archive:
+        assert archive.read("files/var/lib/filament-kit/" + FILE) == journal.read_bytes()
+    assert backup.restore(z, yes=True, run=Runner()) == 0
+    assert not journal.exists()
+    from filament_kit import events
+    assert RuleJournal().overview() == {"available": True, "cursor": events.last_id(), "pending": []}
+
+
 def test_a_nightly_backup_becomes_the_same_zip(kit, tmp_path):
     tgz = tmp_path / "2026-11-09.tar.gz"
     with tarfile.open(tgz, "w:gz") as tf:

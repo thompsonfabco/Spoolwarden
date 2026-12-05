@@ -116,6 +116,19 @@ def client(app, who=HOME, base=BASE):
     return TestClient(app, base_url=base, client=who)
 
 
+def test_rule_queue_requires_settings_unlock(app, monkeypatch):
+    calls = []
+    view = {"available": True, "cursor": 7, "pending": []}
+    monkeypatch.setattr(app.state.ctx.rule_journal, "overview", lambda: calls.append(True) or view)
+    hub = client(app)
+    path = "/setup/api/alerts/rules"
+    assert hub.post(path, json={}, headers=H).status_code == 403
+    assert calls == []
+    response = hub.post(path, json={"code": CODE}, headers=H)
+    assert response.status_code == 200 and response.json() == view
+    assert calls == [True]
+
+
 def post(c, path, body=None, code=CODE, headers=H):
     b = dict(body or {})
     if code is not None:
