@@ -617,6 +617,13 @@ def test_make_release_tarball_passes_extract_and_the_sums_check(tmp_path, key):
         assert "fk-printer-pack/fkpack.py" in names and "fk-printer-pack/cfg/fk_spool.cfg" in names
         assert not any("/tests" in n or "__pycache__" in n for n in names), names
         assert b"\r\n" not in pack.extractfile("fk-printer-pack/fk-printer-pack.sh").read()
+    import zipfile
+    with zipfile.ZipFile(dist / "spoolwarden-printer-pack.zip") as pack_update:
+        import json
+        info = json.loads(pack_update.read("release_info.json"))
+        assert info["version"] == "v" + version
+        assert info["asset_name"] == "spoolwarden-printer-pack.zip"
+        assert "runtime/fk_spool.cfg" in pack_update.namelist()
     assert not (dist / "stage").exists()
     sums = "".join(f"{hashlib.sha256(f.read_bytes()).hexdigest()}  {f.name}\n" for f in (tarball, hw)).encode()
     (dist / release.SUMS).write_bytes(sums)

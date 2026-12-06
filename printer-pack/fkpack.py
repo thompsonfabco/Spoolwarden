@@ -32,6 +32,7 @@ import json
 import os
 import re
 import shutil
+import shlex
 import socket
 import subprocess
 import sys
@@ -40,6 +41,10 @@ import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PARTS = ("spool", "check", "loadtemp", "nfc", "lasttag", "moonraker")
+UPDATE_SECTION = "update_manager spoolwarden-printer-pack"
+UPDATE_ASSET = "spoolwarden-printer-pack.zip"
+UPDATE_BEGIN = "# BEGIN Spoolwarden printer pack updater"
+UPDATE_END = "# END Spoolwarden printer pack updater"
 SCRIPT_MOONRAKER = 'MOONRAKER = "http://localhost:7125"'    # the line in scripts/*.py that install replaces
 INCLUDE = "[include filament-kit/*.cfg]"
 SAVE_CONFIG = "#*# <---------------------- SAVE_CONFIG ---------------------->"
@@ -52,7 +57,7 @@ SERVICE_FILES = {"lasttag": ("lasttag/lasttag.py", "lasttag/allow")}   # files a
 LASTTAG_PORT = 5002                  # an existing lasttag keeps it; a new install may take 443
 LASTTAG_HTTPS_PORT = 443
 LASTTAG_CAPS = "CapabilityBoundingSet=CAP_NET_BIND_SERVICE\nAmbientCapabilities=CAP_NET_BIND_SERVICE\n"
-EMPTY = {"files": [], "include": False, "services": [], "asvc": [], "moonraker": [], "nfc": None}
+EMPTY = {"files": [], "include": False, "services": [], "asvc": [], "moonraker": [], "nfc": None, "managed_updates": False}
 
 
 class PackError(Exception):
@@ -88,6 +93,11 @@ class Pack:
         self.out = out or print
         self.run = run or (lambda cmd, **kw: subprocess.run(cmd, check=True, **kw))
         self.manifest_path = os.path.join(self.dest, ".manifest")
+        self.payload = HERE
+        # This directory is replaced by Moonraker. It must contain no device
+        # config, credentials, mutable state or unrelated files.
+        self.update_dir = os.path.abspath(os.path.join(self.home, "spoolwarden-printer-pack"))
+        self.managed = False
         self.changed = False      # a Klipper config file was written or edited: a restart is needed
         self.moonraker_changed = False      # moonraker.conf was edited: Moonraker reads it only when it starts
 
@@ -132,6 +142,7 @@ class Pack:
                     continue
                 m[key].append(v)
         m["include"] = raw.get("include") is True
+        m["managed_updates"] = raw.get("managed_updates") is True
         nfc = raw.get("nfc")
         if isinstance(nfc, dict) and nfc.get("dir") == self.nfc_dir() and nfc.get("state") in ("started", "done"):
             m["nfc"] = {"dir": nfc["dir"], "state": nfc["state"]}
@@ -153,27 +164,138 @@ class Pack:
         with open(self.manifest_path, "w", encoding="utf-8") as f:
             json.dump(m, f, indent=1)
 
-    def write(self, m, rel, text, mode=0o644):
-        """Write a file of the pack (refuses a file that exists and is not the pack's own)."""
+    def _target(self, m, rel):
         path = os.path.join(self.dest, rel)
-        if os.path.exists(path) and rel not in m["files"]:
+        root = os.path.realpath(self.cfg) + os.sep
+        if not self._inside(rel) or not os.path.realpath(os.path.dirname(path)).startswith(root):
+            raise PackError("pack file is outside printer configuration")
+        if os.path.lexists(path) and rel not in m["files"]:
             raise PackError("{} exists and was not written by the pack; not overwriting it".format(path))
         os.makedirs(os.path.dirname(path), exist_ok=True)
+        return path
+
+    def write(self, m, rel, text, mode=0o644):
+        """Replace an owned file atomically; never write through a managed symlink."""
+        path = self._target(m, rel)
         try:
             with open(path, encoding="utf-8") as f:
-                same = f.read() == text
+                same = not os.path.islink(path) and f.read() == text
         except OSError:
             same = False
         if not same and rel.endswith(".cfg"):
             self.changed = True
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(text)
-        os.chmod(path, mode)
+        with tempfile.TemporaryDirectory(prefix=".fk-file-", dir=os.path.dirname(path)) as staged:
+            temp = os.path.join(staged, "new")
+            with open(temp, "w", encoding="utf-8") as f:
+                f.write(text)
+            os.chmod(temp, mode)
+            os.replace(temp, path)
+        self._add(m["files"], rel)
+
+    def link_payload(self, m, rel, source):
+        path = self._target(m, rel)
+        published = os.path.join(self.payload, source)
+        if not os.path.isfile(published):
+            raise PackError("the managed printer pack is missing " + source)
+        if not os.path.islink(path) or os.readlink(path) != published:
+            with tempfile.TemporaryDirectory(prefix=".fk-link-", dir=os.path.dirname(path)) as staged:
+                temp = os.path.join(staged, "new")
+                os.symlink(published, temp)
+                os.replace(temp, path)
+            if rel.endswith(".cfg"):
+                self.changed = True
         self._add(m["files"], rel)
 
     def _read_pack(self, rel):
-        with open(os.path.join(HERE, rel), encoding="utf-8") as f:
+        with open(os.path.join(self.payload, rel), encoding="utf-8") as f:
             return f.read()
+
+    def prepare_updates(self):
+        """Stage a reviewed payload once; a reinstall must not downgrade it."""
+        if not release_metadata(HERE):
+            raise PackError("use the verified release tarball, not a source checkout, for managed updates")
+        dest = self.update_dir
+        home = os.path.abspath(self.home)
+        if ("\n" in dest or "\r" in dest or not os.path.isdir(home)
+                or os.path.commonpath([os.path.realpath(dest), os.path.realpath(self.data)])
+                in (os.path.realpath(dest), os.path.realpath(self.data))):
+            raise PackError("choose a printer data directory separate from the Moonraker-managed pack")
+        if os.path.lexists(dest):
+            if os.path.islink(dest) or not release_metadata(dest):
+                raise PackError("the managed pack path already contains unrelated software")
+        else:
+            with tempfile.TemporaryDirectory(prefix=".spoolwarden-pack-", dir=home) as temp:
+                staged = os.path.join(temp, "payload")
+                shutil.copytree(HERE, staged, ignore=shutil.ignore_patterns("tests", "__pycache__", "*.pyc", ".git"))
+                os.rename(staged, dest)
+        self.payload, self.managed = dest, True
+
+    def updater_block(self, m):
+        services = []
+        if m["include"] and any(rel.endswith(".cfg") for rel in m["files"]):
+            services.append("klipper")
+        if "lasttag" in m["services"]:
+            services.append("lasttag")
+        line = "managed_services: {}\n".format(", ".join(services)) if services else ""
+        return ("{}\n[{}]\ntype: zip\nchannel: stable\nrepo: thompsonfabco/Spoolwarden\n"
+                "path: {}\nis_system_service: False\n{}{}\n").format(
+                    UPDATE_BEGIN, UPDATE_SECTION, self.update_dir, line, UPDATE_END)
+
+    def owns_updater(self, block):
+        return block in (self.updater_block({"include": k, "files": ["managed.cfg"],
+                                            "services": ["lasttag"] if l else []})
+                         for k in (True, False) for l in (True, False))
+
+    def updater_config(self):
+        path = os.path.join(self.cfg, "moonraker.conf")
+        with open(path, encoding="utf-8") as file:
+            text = file.read()
+        try:
+            effective = self._get("/server/config")["config"]
+        except (KeyError, OSError, ValueError, TypeError):
+            raise PackError("cannot read Moonraker's effective config; updater not registered") from None
+        if not isinstance(effective, dict):
+            raise PackError("Moonraker's effective config was not readable")
+        current = updater_span(text)
+        if current is None and (has_section(text, UPDATE_SECTION) or UPDATE_SECTION in effective):
+            raise PackError("a printer-pack updater is already configured outside the pack's managed block")
+        if current is not None and not self.owns_updater(current.group()):
+            raise PackError("the printer-pack updater block was edited locally; leaving it alone")
+        return path, text, current, effective
+
+    def register_updates(self, m):
+        path, text, current, effective = self.updater_config()
+        block = self.updater_block(m)
+        if current:
+            left, right = current.span()
+            new = text[:left] + block + text[right:]
+        else:
+            lead = "" if has_section(text, "update_manager") or "update_manager" in effective else "[update_manager]\n\n"
+            new = text.rstrip("\n") + "\n\n" + lead + block
+        if new == text or self.edit(path, new, "Register the Spoolwarden printer pack with Moonraker's Update Manager"):
+            m["managed_updates"] = True
+            self.moonraker_changed |= new != text
+            self.out("  Spoolwarden printer pack will appear in Moonraker's software updates")
+        else:
+            self.out("  software updates not registered; run install --managed-updates again to finish")
+
+    def unregister_updates(self, m):
+        if not m["managed_updates"]:
+            return False
+        path = os.path.join(self.cfg, "moonraker.conf")
+        with open(path, encoding="utf-8") as file:
+            text = file.read()
+        span = updater_span(text)
+        if span is None:
+            return False
+        if not self.owns_updater(span.group()):
+            self.out("  Moonraker updater was edited locally; remove it by hand if desired")
+            return True
+        start, end = span.span()
+        if self.edit(path, text[:start] + text[end:], "Remove the pack's Moonraker update entry"):
+            self.out("  managed payload kept at {}; restart Moonraker to remove the entry".format(self.update_dir))
+            return False
+        return True
 
     # --- edits to the owner's files -----------------------------------------------------------------------------
     def edit(self, path, new_text, why):
@@ -191,7 +313,12 @@ class Pack:
             self.out("  left as it is")
             return False
         if old:
-            shutil.copy2(path, "{}.bak-fk-{}".format(path, stamp()))
+            base = "{}.bak-fk-{}".format(path, stamp())
+            backup, n = base, 0
+            while os.path.lexists(backup):
+                n += 1
+                backup = "{}-{}".format(base, n)
+            shutil.copy2(path, backup)
         with open(path, "w", encoding="utf-8") as f:
             f.write(new_text)
         return True
@@ -215,17 +342,48 @@ class Pack:
 
     # --- parts -----------------------------------------------------------------------------------------------------
     def part_spool(self, m, objs, scan_ok, scan_unknown):
-        text = self._read_pack("cfg/fk_spool.cfg")
+        text = self._read_pack("runtime/fk_scan_feedback.cfg" if self.managed else "cfg/fk_spool.cfg")
         text = text.replace("@SCAN_OK@", scan_ok or 'M118 Spool {params.ID|default("?")} scanned')
         text = text.replace("@SCAN_UNKNOWN@", scan_unknown or 'RESPOND TYPE=error MSG="Tag matches no spool"')
-        self.write(m, "fk_spool.cfg", text)
+        if self.managed:
+            if not scan_ok and not scan_unknown:
+                text = self.saved_scan_feedback(m) or text
+            self.link_payload(m, "fk_spool.cfg", "runtime/fk_spool.cfg")
+            self.write(m, "fk_scan_feedback.cfg", text)
+        else:
+            self.write(m, "fk_spool.cfg", text)
+            if "fk_scan_feedback.cfg" in m["files"]:
+                path = self._target(m, "fk_scan_feedback.cfg")
+                if os.path.lexists(path):
+                    os.unlink(path)
+                m["files"].remove("fk_scan_feedback.cfg")
         if {"gcode_macro SET_ACTIVE_SPOOL", "gcode_macro CLEAR_ACTIVE_SPOOL"} & objs and \
                 "fk_active_spool.cfg" not in m["files"]:
             self.out("  SET_ACTIVE_SPOOL / CLEAR_ACTIVE_SPOOL already present: the printer's own are kept")
+        elif self.managed:
+            self.link_payload(m, "fk_active_spool.cfg", "cfg/fk_active_spool.cfg")
         else:
             self.write(m, "fk_active_spool.cfg", self._read_pack("cfg/fk_active_spool.cfg"))
         self.out("  spool macros written. For a multi-tool printer, add this line at the end of your tool-change "
                  "macro (T0, T1 ...):\n    _FK_TOOL_CHANGED T=<the tool number>")
+
+    def saved_scan_feedback(self, m):
+        for rel in ("fk_scan_feedback.cfg", "fk_spool.cfg"):
+            if rel not in m["files"]:
+                continue
+            path = os.path.join(self.dest, rel)
+            try:
+                with open(path, encoding="utf-8") as file:
+                    text = file.read()
+            except OSError:
+                continue
+            if rel == "fk_scan_feedback.cfg":
+                return text
+            start = text.find("[gcode_macro _FK_SCAN_OK]")
+            end = text.find("[gcode_macro _FK_ON_SPOOL_SET]")
+            if 0 <= start < end:
+                return text[start:end]
+        return None
 
     def has_shell_command(self):
         return os.path.exists(os.path.join(self.klipper_dir, "klippy", "extras", "gcode_shell_command.py"))
@@ -242,14 +400,30 @@ class Pack:
             self.out("  {}: skipped, Klipper has no gcode_shell_command extra (install it with KIAUH first)".format(
                 which))
             return False
+        base = "fk_spool_check" if which == "check" else "fk_load_temp"
+        scripts = [base + ".py"] + ([base + ".sh"] if which == "loadtemp" else [])
+        for script in scripts:
+            rel = "scripts/" + script
+            if self.managed:
+                self.link_payload(m, rel, rel)
+            else:
+                self.write(m, rel, self._script(rel) if rel.endswith(".py") else self._read_pack(rel), 0o755)
+        if self.managed:
+            self.link_payload(m, base + ".cfg", "runtime/" + base + ".cfg")
+            glue = self._read_pack("runtime/" + base + "_command.cfg")
+            glue = glue.replace("command: ", "command: env FK_PACK_MOONRAKER={} ".format(shlex.quote(self.moonraker)), 1)
+            self.write(m, base + "_command.cfg", glue.replace("@PACK@", shlex.quote(self.dest)))
+        else:
+            self.write(m, base + ".cfg", self._read_pack("cfg/" + base + ".cfg").replace("@PACK@", shlex.quote(self.dest)))
+            rel = base + "_command.cfg"
+            if rel in m["files"]:
+                path = self._target(m, rel)
+                if os.path.lexists(path):
+                    os.unlink(path)
+                m["files"].remove(rel)
         if which == "check":
-            self.write(m, "scripts/fk_spool_check.py", self._script("scripts/fk_spool_check.py"), 0o755)
-            self.write(m, "fk_spool_check.cfg", self._read_pack("cfg/fk_spool_check.cfg").replace("@PACK@", self.dest))
             self.out("  spool check written: call _FK_SPOOL_CHECK FILAMENT=... VENDOR=... in your print start macro")
         else:
-            self.write(m, "scripts/fk_load_temp.py", self._script("scripts/fk_load_temp.py"), 0o755)
-            self.write(m, "scripts/fk_load_temp.sh", self._read_pack("scripts/fk_load_temp.sh"), 0o755)
-            self.write(m, "fk_load_temp.cfg", self._read_pack("cfg/fk_load_temp.cfg").replace("@PACK@", self.dest))
             self.out("  load temperature written: _FK_LOAD_LOOKUP.temp holds the active spool's temperature")
             self.say_load_temp_trigger(m)
         return True
@@ -277,11 +451,11 @@ class Pack:
         return os.path.join(self.home, "nfc2klipper")
 
     def patches(self):
-        d = os.path.join(HERE, "nfc2klipper", "patches")
+        d = os.path.join(self.payload, "nfc2klipper", "patches")
         return [os.path.join(d, p) for p in sorted(os.listdir(d)) if p.endswith(".patch")]
 
     def pin(self):
-        with open(os.path.join(HERE, "nfc2klipper", "PIN"), encoding="utf-8") as f:
+        with open(os.path.join(self.payload, "nfc2klipper", "PIN"), encoding="utf-8") as f:
             return f.read().strip()
 
     def nfc_status(self):
@@ -430,7 +604,10 @@ class Pack:
             return
         if self.foreign_unit(m, "lasttag"):
             return
-        self.write(m, "lasttag/lasttag.py", self._read_pack("lasttag/lasttag.py"))
+        if self.managed:
+            self.link_payload(m, "lasttag/lasttag.py", "lasttag/lasttag.py")
+        else:
+            self.write(m, "lasttag/lasttag.py", self._read_pack("lasttag/lasttag.py"))
         allow_path = os.path.join(self.dest, "lasttag", "allow")
         try:
             with open(allow_path, encoding="utf-8") as f:
@@ -540,7 +717,7 @@ class Pack:
 
     # --- the commands ----------------------------------------------------------------------------------------------
     def install(self, parts, scan_ok="", scan_unknown="", nfc_device="tty:USB0:pn532", spoolman="", web=False,
-                allow=()):
+                allow=(), managed_updates=False):
         if spoolman and not SPOOLMAN_URL.fullmatch(spoolman):
             raise PackError("the Spoolman URL must be one http:// or https:// address")
         for a in allow:
@@ -552,6 +729,18 @@ class Pack:
         if not os.path.isfile(os.path.join(self.cfg, "printer.cfg")):
             raise PackError("no printer.cfg in {}; give --data <printer_data folder>".format(self.cfg))
         m = self.manifest()
+        if managed_updates or m["managed_updates"]:
+            if not SPOOLMAN_URL.fullmatch(self.moonraker) or "#" in self.moonraker:
+                raise PackError("the local Moonraker URL is not safe for managed helper commands")
+            if self.print_state() not in IDLE:
+                raise PackError("finish the current print and confirm Klipper is idle before installing a managed update")
+            self.updater_config()
+            self.prepare_updates()
+            conversion = {"spool": "fk_spool.cfg", "check": "fk_spool_check.cfg",
+                          "loadtemp": "fk_load_temp.cfg", "lasttag": "lasttag/lasttag.py"}
+            # An existing installation can opt in without selecting new parts.
+            parts = list(parts) + [part for part, rel in conversion.items()
+                                   if rel in m["files"] and part not in parts]
         if not spoolman and ("moonraker" in parts or ("nfc" in parts and self.nfc_will_install(m))):
             spoolman = self.ask_spoolman()
         self.changed = False
@@ -576,6 +765,8 @@ class Pack:
             self.save_manifest(m)
         if any(f.endswith(".cfg") for f in m["files"]):
             self.add_include(m)
+        if self.managed:
+            self.register_updates(m)
         self.save_manifest(m)
         restart_klipper = self.changed and m["include"]
         if restart_klipper or self.moonraker_changed:
@@ -623,6 +814,7 @@ class Pack:
         objs = self.objects()
         m = self.manifest()
         self.out("Spoolwarden printer pack in {}".format(self.dest))
+        self.out("  Moonraker updates: {}".format("registered" if m["managed_updates"] else "not registered"))
         self.out("  files: {}".format(", ".join(m["files"]) or "none"))
         self.out("  include line in printer.cfg: {}".format("yes" if m["include"] else "no"))
         for name in ("SET_ACTIVE_SPOOL", "CLEAR_ACTIVE_SPOOL", "FK_SET_TOOL_SPOOL", "FK_SPOOL_CHECK",
@@ -646,6 +838,7 @@ class Pack:
 
     def uninstall(self):
         m = self.manifest()
+        keep_updater = self.unregister_updates(m)
         kept = []
         for s in m["services"]:
             if not self.ask("Remove the {} service the pack installed?".format(s)):
@@ -659,7 +852,7 @@ class Pack:
         keep_files = [f for s in kept for f in SERVICE_FILES.get(s, ())]
         for rel in m["files"]:
             p = os.path.join(self.dest, rel)
-            if rel not in keep_files and os.path.exists(p):
+            if rel not in keep_files and os.path.lexists(p):
                 os.remove(p)
         asvc = os.path.join(self.data, "moonraker.asvc")
         gone = [a for a in m["asvc"] if a not in kept]
@@ -680,9 +873,10 @@ class Pack:
         for d in (os.path.join(self.dest, "scripts"), os.path.join(self.dest, "lasttag")):
             if os.path.isdir(d) and not os.listdir(d):
                 os.rmdir(d)
-        if kept:
+        if kept or keep_updater:
             left = json.loads(json.dumps(EMPTY))
-            left.update(files=keep_files, services=kept, asvc=[a for a in m["asvc"] if a in kept])
+            left.update(files=keep_files, services=kept, asvc=[a for a in m["asvc"] if a in kept],
+                        managed_updates=keep_updater)
             self.save_manifest(left)
             self.out("the pack's manifest keeps what you kept: " + ", ".join(kept))
         elif os.path.exists(self.manifest_path):
@@ -691,6 +885,25 @@ class Pack:
             os.rmdir(self.dest)
         self.out("printer pack removed; restart Klipper (RESTART) to unload its macros")
         return 0
+
+
+def updater_span(text):
+    pattern = r"^" + re.escape(UPDATE_BEGIN) + r"\n.*?^" + re.escape(UPDATE_END) + r"\n"
+    return re.search(pattern, text, flags=re.MULTILINE | re.DOTALL)
+
+
+def release_metadata(path):
+    try:
+        with open(os.path.join(path, "release_info.json"), encoding="utf-8") as file:
+            info = json.load(file)
+    except (OSError, ValueError):
+        return None
+    if (isinstance(info, dict) and info.get("project_name") == "Spoolwarden"
+            and info.get("project_owner") == "thompsonfabco" and info.get("asset_name") == UPDATE_ASSET
+            and re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+(?:[-.][A-Za-z0-9.-]+)?", str(info.get("version")))
+            and os.path.isfile(os.path.join(path, "runtime", "fk_spool.cfg"))):
+        return info
+    return None
 
 
 def _read_line(question):
@@ -792,6 +1005,7 @@ def main(argv=None):
     ap.add_argument("--spoolman", default="", help="the kit's Spoolman URL, e.g. http://filament.home.arpa:7912")
     ap.add_argument("--web", action="store_true", help="turn on nfc2klipper's web page (port 5001, no password)")
     ap.add_argument("--allow", default="", help="lasttag: comma list of IP addresses that may read it (the kit server)")
+    ap.add_argument("--managed-updates", action="store_true", help="register verified release assets with Moonraker")
     ap.add_argument("--yes", action="store_true", help="answer yes to every question (for scripted installs)")
     a = ap.parse_args(argv)
     if os.geteuid() == 0 if hasattr(os, "geteuid") else False:
@@ -813,8 +1027,10 @@ def main(argv=None):
                 return 1
         else:
             parts = [p for p in PARTS if pack.ask("Install part '{}'?".format(p))]
+        managed = a.managed_updates or (release_metadata(HERE) and pack.ask(
+            "Manage the printer pack through Moonraker's software updates?"))
         return pack.install(parts, a.scan_ok, a.scan_unknown, a.nfc_device, a.spoolman, a.web,
-                            [x.strip() for x in a.allow.split(",") if x.strip()])
+                            [x.strip() for x in a.allow.split(",") if x.strip()], managed_updates=managed)
     except PackError as e:
         print("error: {}".format(e), file=sys.stderr)
         return 1

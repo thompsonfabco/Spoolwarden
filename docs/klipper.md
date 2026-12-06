@@ -130,6 +130,16 @@ its files and stays in the pack's list, a reinstall keeps lasttag's allow list u
 nfc2klipper install that stopped halfway is finished by the next install. An nfc2klipper that is already installed
 is checked against the pack's version but never changed. If Klipper is not in `~/klipper`, give `--klipper <folder>`.
 
+### Moonraker software updates
+
+After unpacking a verified release that includes the managed printer-pack assets,
+run `sh fk-printer-pack.sh install --managed-updates` as the printer user, or accept
+the installer prompt. This registers `spoolwarden-printer-pack` in Moonraker's native
+Update Manager. Restart Moonraker once to see it in Mainsail or Fluidd. Updates refresh
+the pack's macros and helpers without replacing printer configuration, changing
+`[spoolman]`, or managing the separate nfc2klipper checkout. Update while idle.
+See the [printer pack README](../printer-pack/README.md) for installation details.
+
 ## Printer models
 
 What Spoolwarden knows about Klipper printer models (how to recognise them, their slots, their OrcaSlicer printer names,

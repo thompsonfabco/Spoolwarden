@@ -1145,7 +1145,7 @@ def test_release_workflow_sums_step_runs(tmp_path, with_library):
     dist.mkdir()
     for f in ("spoolwarden-1.2.3.tar.gz", "spoolwarden.apk", "spoolwarden-sync-setup-1.2.3.exe",
               "spoolwarden-sync-linux-x86_64-1.2.3.tar.gz",
-              "bambu_hardware.xml", "klipper_hardware.xml", "fk-printer-pack.tar.gz") + (("library.tar.gz",) if with_library else ()):
+              "bambu_hardware.xml", "klipper_hardware.xml", "fk-printer-pack.tar.gz", "spoolwarden-printer-pack.zip") + (("library.tar.gz",) if with_library else ()):
         (dist / f).write_bytes(f.encode())
     (tmp_path / "get.sh").write_text("#!/bin/sh\n", encoding="utf-8")
     out = tmp_path / "out"

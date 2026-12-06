@@ -154,10 +154,11 @@ cp server/filament_kit/bridge/klipper/klipper_hardware.xml "$dist/klipper_hardwa
 echo "built $dist/klipper_hardware.xml"
 
 # ---------- Klipper printer pack ----------
-# fk-printer-pack.tar.gz unpacks to fk-printer-pack/ on a printer (`spoolwarden klipper pack` prints the command);
-# run with sh, so no file needs an exec bit.
-tar -czf "$dist/fk-printer-pack.tar.gz" --owner=0 --group=0 --numeric-owner --mode='u+rwX,go+rX,go-w'     --exclude=tests --exclude=__pycache__ --transform='s,^printer-pack,fk-printer-pack,' printer-pack
-echo "built $dist/fk-printer-pack.tar.gz"
+# The verified bootstrap tar and Moonraker's update zip have the same payload.
+pack_python=python3
+command -v "$pack_python" >/dev/null 2>&1 || pack_python=python
+"$pack_python" -I tools/build_printer_pack.py --output "$dist" --version "$version"
+echo "built $dist/fk-printer-pack.tar.gz and $dist/spoolwarden-printer-pack.zip"
 
 # ---------- library asset (optional) ----------
 # The filament-library data is a separate release asset, library-<date>.tar.gz, plus library.tar.gz under the
