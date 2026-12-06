@@ -41,6 +41,7 @@ import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PARTS = ("spool", "check", "loadtemp", "nfc", "lasttag", "moonraker")
+UPDATE_REPO = "thompsonfabco/Spoolwarden"
 UPDATE_SECTION = "update_manager spoolwarden-printer-pack"
 UPDATE_ASSET = "spoolwarden-printer-pack.zip"
 UPDATE_BEGIN = "# BEGIN Spoolwarden printer pack updater"
@@ -237,9 +238,9 @@ class Pack:
         if "lasttag" in m["services"]:
             services.append("lasttag")
         line = "managed_services: {}\n".format(", ".join(services)) if services else ""
-        return ("{}\n[{}]\ntype: zip\nchannel: stable\nrepo: thompsonfabco/Spoolwarden\n"
+        return ("{}\n[{}]\ntype: zip\nchannel: stable\nrepo: {}\n"
                 "path: {}\nis_system_service: False\n{}{}\n").format(
-                    UPDATE_BEGIN, UPDATE_SECTION, self.update_dir, line, UPDATE_END)
+                    UPDATE_BEGIN, UPDATE_SECTION, UPDATE_REPO, self.update_dir, line, UPDATE_END)
 
     def owns_updater(self, block):
         return block in (self.updater_block({"include": k, "files": ["managed.cfg"],
@@ -898,8 +899,9 @@ def release_metadata(path):
             info = json.load(file)
     except (OSError, ValueError):
         return None
-    if (isinstance(info, dict) and info.get("project_name") == "Spoolwarden"
-            and info.get("project_owner") == "thompsonfabco" and info.get("asset_name") == UPDATE_ASSET
+    if (isinstance(info, dict)
+            and f"{info.get('project_owner')}/{info.get('project_name')}" == UPDATE_REPO
+            and info.get("asset_name") == UPDATE_ASSET
             and re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+(?:[-.][A-Za-z0-9.-]+)?", str(info.get("version")))
             and os.path.isfile(os.path.join(path, "runtime", "fk_spool.cfg"))):
         return info

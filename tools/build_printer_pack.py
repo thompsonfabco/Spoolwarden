@@ -10,6 +10,7 @@ import tarfile
 import tempfile
 import zipfile
 
+REPO = "thompsonfabco/Spoolwarden"
 ASSET = "spoolwarden-printer-pack.zip"
 
 
@@ -44,8 +45,9 @@ def build(source: Path, output: Path, version: str) -> None:
             glue, macros = _split((source_cfg / (name + ".cfg")).read_text(encoding="utf-8"), header)
             (runtime / (name + ".cfg")).write_text(macros, encoding="utf-8")
             (runtime / (name + "_command.cfg")).write_text(glue, encoding="utf-8")
+        owner, project = REPO.split("/")
         (pack / "release_info.json").write_text(json.dumps({
-            "project_name": "Spoolwarden", "project_owner": "thompsonfabco",
+            "project_name": project, "project_owner": owner,
             "version": "v" + version.removeprefix("v"), "asset_name": ASSET,
         }, indent=2) + "\n", encoding="utf-8")
 

@@ -138,7 +138,7 @@ the installer prompt. This registers `spoolwarden-printer-pack` in Moonraker's n
 Update Manager. Restart Moonraker once to see it in Mainsail or Fluidd. Updates refresh
 the pack's macros and helpers without replacing printer configuration, changing
 `[spoolman]`, or managing the separate nfc2klipper checkout. Update while idle.
-See the [printer pack README](../printer-pack/README.md) for installation details.
+See the [Klipper add-on installation guide](../printer-pack/README.md) for installation details.
 
 ## Printer models
 

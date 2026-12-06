@@ -50,7 +50,8 @@ def test_archive_payload_and_moonraker_release_info_agree(bootstrap):
         assert "release_info.json" in archive.namelist()
         assert not any("tests/" in n or n.startswith("fk-printer-pack/") for n in archive.namelist())
         info = json.loads(archive.read("release_info.json"))
-        assert info == {"project_name": "Spoolwarden", "project_owner": "thompsonfabco",
+        owner, project = "thompsonfabco/Spoolwarden".split("/")
+        assert info == {"project_name": project, "project_owner": owner,
                         "version": "v0.7.6", "asset_name": "spoolwarden-printer-pack.zip"}
         assert set(archive.namelist()) == {p.relative_to(source).as_posix()
                                           for p in source.rglob("*") if p.is_file()}
