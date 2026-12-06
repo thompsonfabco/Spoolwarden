@@ -1,3 +1,4 @@
 """Spoolwarden PC sync."""
 
-__version__ = "0.7.5"
+# The PC Sync package and release tools read this version.
+__version__ = "0.7.6"
