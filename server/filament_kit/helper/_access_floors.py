@@ -99,7 +99,7 @@ _FRESH_PROOF_READ_ACTIONS: dict[str, frozenset] = {
     "enterprise_service_account_op": frozenset({"list"}),
     "enterprise_ldap_sync_op": frozenset({"accounts"}),
 }
-_FRESH_PROOF_JOBS = frozenset({"update", "rollback", "station_pair", "local_intake_install"})
+_FRESH_PROOF_JOBS = frozenset({"update", "rollback", "station_pair", "local_intake_install", "inventory_migrate"})
 _RECHECK_OPS = frozenset({
     "enterprise_user_op", "enterprise_mfa_reset", "enterprise_enrol_code_issue", "enterprise_factor_revoke",
     "session_seals_drop", "enterprise_service_account_op",

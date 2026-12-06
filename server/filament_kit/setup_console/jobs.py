@@ -189,6 +189,8 @@ def routes(page) -> list[tuple]:
                         su_body = signin.step_up_body(step_up)
                         raise Refused(403, su_body.pop("error"), **su_body)
         req = {"op": "job", "code": body.get("code", ""), "name": name}
+        if name == "inventory_migrate":
+            req["confirm"] = body.get("confirm")
         if name == "restore":           # the typed word and the hash shown, checked by the helper
             req["confirm"] = body.get("confirm")
             req["sha256"] = body.get("sha256")

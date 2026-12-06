@@ -8,6 +8,7 @@ import { backupsGroup } from "./setup_backup.js";
 import { voiceGroup } from "./setup_voice.js";
 import { setSeen, registerSettingsUiHooks } from "./setup_settings_ui.js";
 import { groupAppearance, groupGeneral, groupLabelReader } from "./setup_settings_general.js";
+import { inventoryGroup } from "./setup_inventory_migration.js";
 import { groupNetwork, groupSecurity, groupCatalog } from "./setup_settings_system.js";
 
 const SW = globalThis.SW;
@@ -15,6 +16,7 @@ const SET_GROUPS = [
   ["appearance", "settings_group_appearance", "half-circle", groupAppearance, null],
   ["general", "settings_group_general", "settings", groupGeneral, "general"],
   ["storage", "settings_group_storage", "spool", (d) => storageGroup(d), "storage"],
+  ["inventory", "settings_group_inventory", "spool", inventoryGroup, "general"],
   ALERTS_GROUP,
   ["label-reader", "settings_group_label_reader", "camera", groupLabelReader, "general"],
   ["backups", "settings_group_backups", "download", (d) => backupsGroup(d), null],
@@ -62,6 +64,7 @@ function listState(id) {
   if (id === "storage") return setSeen.st ? SW.t("settings_state_storage", { count: setSeen.st.locations.length }) : "";
   if (id === "catalog") return lib ? (lib.source === "none" ? SW.t("settings_state_catalog_none") : String(lib.version)) : "";
   if (!g) return "";
+  if (id === "inventory") return g.native_inventory ? SW.t("settings_inventory_native") : SW.t("settings_inventory_spoolman");
   if (id === "general") return String(v.server_name || "");
   if (id === "label-reader") {
     const order = g.ai_intake_on && g.local_intake_on ? SW.t("settings_reader_order_" + ({ auto: "auto", "local-then-cloud": "local_cloud", "cloud-then-local": "cloud_local",

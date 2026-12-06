@@ -193,6 +193,32 @@ Set the local PC Sync environment variable `SPOOLWARDEN_SUPERSLICER_DATADIR` to 
 
 On Windows, the released PrusaSlicer 2.9.7 and SuperSlicer 2.5.59.13 executables each loaded the INI from the corresponding Hub export archive into a fresh profile and saved it again. The corresponding Linux checks used SuperSlicer 2.5.59.13 and the official PrusaSlicer 2.8.1 AppImage executable with its required runtime libraries supplied in an isolated directory. All four combinations preserved the six exported settings. The opt-in regression in `server/tests/test_native_slicer_roundtrip.py` can repeat the check with an absolute executable path in `FK_TEST_PRUSASLICER` or `FK_TEST_SUPERSLICER`. [PrusaSlicer 2.9.7](https://github.com/prusa3d/PrusaSlicer/releases/tag/version_2.9.7) and [SuperSlicer 2.5.59.13](https://github.com/supermerill/SuperSlicer/releases/tag/2.5.59.13).
 
+## Guided inventory migration
+
+For the Hub-managed Spoolman service using its standard local SQLite file and loopback API
+origin, open **Settings → Inventory → Migrate to native inventory**. Finish active prints and
+pause tools that write straight to Spoolman before confirming. The Hub cannot identify every
+independent client for you. Enterprise requires a configured backup password and normal
+authorization for changing Features, including fresh proof from the built-in administrator.
+
+The background job holds a SQLite write reservation on the old inventory, captures active and
+archived records over the local Spoolman API, creates a pre-migration Hub backup, and verifies
+each imported record and relationship. It won't replace an existing native database or
+migrate a remote or independently managed Spoolman service. It checks the native listener on
+loopback before stopping local Spoolman and restarting Hub services with the new configuration.
+The original Spoolman SQLite file is not deleted. Reconfigure direct clients and check spool
+counts and a sample of archived spools before resuming work. Spoolman-specific settings and
+custom field definitions are kept in the backup, not installed into native inventory.
+
+The same action is available to root with `sudo spoolwarden inventory-migrate --yes` after
+pausing external writers. For an error or interrupted job, check the job log and the selected
+`inventory_backend` before taking action. If it is still Spoolman, leave the native service
+disabled and recover the old managed service if it was stopped. Preserve any staged
+`/var/lib/spoolwarden-inventory/inventory.db` and related journal files before retrying; the job
+will not overwrite them. If native was selected, keep Spoolman stopped and recover the Hub on
+native. Do not flip back without reconciling writes accepted after the switch. For cases that
+don't meet the guided prerequisites, use the offline procedure below.
+
 ## Offline inventory migration
 
 Run `python tools/import-inventory.py snapshot.json inventory.db` against a consistent offline snapshot. The input is an object with three arrays named `vendors`, `filaments`, and `spools`. Include archived spools. Foreign keys may be supplied as nested records or explicit IDs. Matching numeric IDs, quantities, custom fields and archive flags survive import. Missing references, duplicate IDs or conflicting references roll back the entire transaction. An occupied destination database is refused. Before cutover, run `python tools/import-inventory.py --verify snapshot.json inventory.db` against the same offline snapshot. Verification opens the staged database read-only, checks SQLite integrity, and compares every ID, relationship and stored field across all three tables. A difference returns a nonzero exit status. Keep independent writers stopped until verification and cutover are complete.
