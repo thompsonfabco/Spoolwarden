@@ -8,6 +8,9 @@ import csv
 from contextlib import closing
 import io
 import json
+import logging
+import math
+import time
 from pathlib import Path
 import sqlite3
 
@@ -19,7 +22,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route, WebSocketRoute
 
 from .inventory_database import NativeInventory
-from . import http_body
+from . import http_body, moonraker_takeover as takeover
 from .spoolman import EXTRA_FIELDS, SpoolmanError
 
 
@@ -54,8 +57,50 @@ def _export_csv(inventory, kind):
     return Response(bytes(output), media_type="text/csv")
 
 
-def create_app(database: Path, *, moonraker_only=False):
+def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | None = None):
+    if legacy_policy is not None:
+        moonraker_only = True
     uri = database.resolve().as_uri() + "?mode=rw"
+
+    reports: dict[str, tuple[int, int]] = {}
+    log = logging.getLogger("uvicorn.error")
+
+    def admission(connection) -> int:
+        if legacy_policy is None:
+            return 200
+        try:
+            policy, armed = takeover.read_policy(legacy_policy)
+        except (OSError, ValueError):
+            return 503
+        if ("origin" in connection.headers or connection.client is None
+                or connection.client.host not in policy.clients):
+            return 403
+        return 200 if armed else 503
+
+    def rate_ok(peer: str) -> bool:
+        minute = int(time.monotonic() // 60)
+        seen, count = reports.get(peer, (-1, 0))
+        if seen != minute:
+            count = 0
+        # Bound retained state even if the root-managed allowlist changes.
+        if peer not in reports and len(reports) >= takeover.MAX_CLIENTS:
+            reports.clear()
+        reports[peer] = (minute, count + 1)
+        return count < 240
+
+    def probe():
+        with closing(sqlite3.connect(uri, uri=True, timeout=2)) as db:
+            db.execute("SELECT s.id FROM spool s JOIN filament f ON f.id=s.filament_id LIMIT 1").fetchone()
+
+    async def readiness(request):
+        if request.client is None or request.client.host != "127.0.0.1" or "origin" in request.headers:
+            return JSONResponse({"message": "not authorized"}, status_code=403)
+        try:
+            takeover.read_policy(legacy_policy)
+            await run_in_threadpool(probe)
+        except (OSError, ValueError, sqlite3.Error):
+            return JSONResponse({"message": "not ready"}, status_code=503)
+        return JSONResponse({"name": takeover.NAME})
 
     def dispatch(request, body):
         if moonraker_only:
@@ -102,7 +147,11 @@ def create_app(database: Path, *, moonraker_only=False):
                         return getattr(inventory, "update_" + kind)(key, body)
                 if kind == "spool" and operation[2:] == ["use"] and method == "PUT":
                     if set(body) == {"use_length"}:
-                        return inventory.record_usage(key, length_mm=body["use_length"])
+                        length = body["use_length"]
+                        if legacy_policy is not None and (type(length) not in (int, float) or
+                                not math.isfinite(length) or not 0 < length <= 100_000):
+                            raise SpoolmanError("invalid or excessive extrusion length", 422)
+                        return inventory.record_usage(key, length_mm=length)
                     if not moonraker_only and set(body) == {"use_weight"}:
                         return inventory.record_usage(key, body["use_weight"])
                     raise SpoolmanError("expected one usage measurement", 422)
@@ -119,14 +168,21 @@ def create_app(database: Path, *, moonraker_only=False):
             raise SpoolmanError("Inventory maintenance is in progress", 503) from None
 
     async def endpoint(request):
+        status = admission(request)
+        if status != 200:
+            return JSONResponse({"message": "printer not allowed or inventory not ready"}, status_code=status)
+        if legacy_policy is not None and request.method == "PUT" and not rate_ok(request.client.host):
+            return JSONResponse({"message": "printer usage rate exceeded"}, status_code=429)
         try:
             body = {}
             if request.method in ("POST", "PUT", "PATCH"):
                 if request.headers.get("origin") or request.headers.get("content-type", "").split(";")[0] != "application/json":
                     return JSONResponse({"message": "expected a local JSON client"}, status_code=415)
-                body = await http_body.read_json_object(request, cap=1 << 20)
+                body = await http_body.read_json_object(request, cap=1024 if legacy_policy else 1 << 20)
             result = await run_in_threadpool(dispatch_admitted, request, body)
             if moonraker_only:
+                if legacy_policy is not None and request.method == "PUT":
+                    log.info("Moonraker inventory usage accepted: peer=%s spool=%s", request.client.host, result["id"])
                 return JSONResponse({"id": result["id"]})
             return result if isinstance(result, Response) else JSONResponse(result)
         except SpoolmanError as exc:
@@ -141,7 +197,7 @@ def create_app(database: Path, *, moonraker_only=False):
     async def spool_socket(socket):
         # Moonraker gates extrusion reporting on this connection. The native
         # store retains archived spools and has no delete operation to announce.
-        if "origin" in socket.headers:
+        if "origin" in socket.headers or admission(socket) != 200:
             await socket.close(code=1008)
             return
         await socket.accept()
@@ -154,8 +210,19 @@ def create_app(database: Path, *, moonraker_only=False):
                        Route("/api/v1/spool/{spool_id:int}/use", endpoint, methods=["PUT"])])
     else:
         routes.append(Route("/api/v1/{operation:path}", endpoint, methods=["GET", "POST", "PATCH", "PUT"]))
+    if legacy_policy is not None:
+        # Legacy Moonraker may address the Hub by an existing DNS name. Drop
+        # proxy headers and enforce the peer allowlist on HTTP and WebSocket.
+        routes.append(Route(takeover.READY, readiness, methods=["GET"]))
+        return _legacy_app(routes)
     return Starlette(routes=routes, middleware=[
         Middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])])
+
+
+def _legacy_app(routes):
+    app = Starlette(routes=routes)
+    app.router.redirect_slashes = False
+    return app
 
 def main():
     import uvicorn
@@ -165,11 +232,20 @@ def main():
     parser.add_argument("--port", type=int, default=7913)
     parser.add_argument("--moonraker-bind", type=ipaddress.IPv4Address,
                         help="serve only remote Moonraker spool checks and extrusion over mutual TLS")
+    parser.add_argument("--legacy-policy", type=Path, help="managed same-port stock Moonraker compatibility")
     parser.add_argument("--server-cert", type=Path)
     parser.add_argument("--server-key", type=Path)
     parser.add_argument("--client-ca", type=Path, help="dedicated CA for authorized Moonraker clients")
     args = parser.parse_args()
     credentials = (args.server_cert, args.server_key, args.client_ca)
+    if args.legacy_policy is not None:
+        if args.moonraker_bind is not None or any(credentials):
+            parser.error("legacy takeovers and mutual TLS listeners are separate services")
+        policy, _ = takeover.read_policy(args.legacy_policy)
+        uvicorn.run(create_app(args.database, legacy_policy=args.legacy_policy), host=policy.bind,
+                    port=takeover.PORT, proxy_headers=False, access_log=False, limit_concurrency=128,
+                    ws_max_size=4096)
+        return
     if args.moonraker_bind is not None:
         if not all(credentials) or args.moonraker_bind.is_unspecified or args.moonraker_bind.is_multicast:
             parser.error("Moonraker requires a specific bind address and all three TLS files")

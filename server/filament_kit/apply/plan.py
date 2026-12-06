@@ -7,6 +7,7 @@ from typing import Callable
 from .. import config, modules, remote
 from ..core.hooks import get_providers
 from ..inventory_backends import NATIVE_UNIT, NATIVE_URL
+from .. import moonraker_takeover as takeover
 from ..modules import MODULES
 from ..station import voice
 from .station_sync import _resolve_all, default_resolve, station_dropin
@@ -49,9 +50,14 @@ def plan(cfg: dict, *, resolve: Callable[[str], list[str]] = default_resolve,
     A = Action
     acts: list[Action] = []
     native_inventory = cfg.get("inventory_backend") == "native"
+    bridge = takeover.for_config(cfg) if "server" in on else None
     if native_inventory:
         acts += [A("user", "spoolwarden-inventory"), A("install_unit", NATIVE_UNIT)]
+    if bridge is not None:
+        acts.extend(bridge.install_actions())
     else:
+        acts.append(A("disable", takeover.UNIT))
+    if not native_inventory:
         acts.append(A("disable", NATIVE_UNIT))
     if "enterprise" in on:
         acts.append(A("enterprise_db_prep"))
@@ -128,6 +134,9 @@ def plan(cfg: dict, *, resolve: Callable[[str], list[str]] = default_resolve,
     if native_inventory:
         acts += [A("enable", NATIVE_UNIT), A("wait_http", NATIVE_URL + "/api/v1/info"),
                  A("retire_spoolman", "spoolman.service")]
+    if bridge is not None:
+        acts += [A("enable", takeover.UNIT), A("wait_http", f"http://127.0.0.1:{takeover.PORT}{takeover.READY}"),
+                 bridge.policy_action(armed=True)]
     if "spoolman" in on:
         acts += [A("enable", "spoolman.service"), A("wait_http", SPOOLMAN_INFO)]
     if "server" in on:

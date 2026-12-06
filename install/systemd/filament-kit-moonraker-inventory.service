@@ -1,0 +1,27 @@
+[Unit]
+Description=Spoolwarden stock Moonraker compatibility on the former Spoolman port
+After=filament-kit-inventory.service
+Requisite=filament-kit-inventory.service
+PartOf=filament-kit-inventory.service
+
+[Service]
+Type=simple
+User=spoolwarden-inventory
+Group=spoolwarden-inventory
+StateDirectory=spoolwarden-inventory
+StateDirectoryMode=0700
+UMask=0077
+ExecStart=/opt/filament-kit/venv/bin/python -I -m filament_kit.native_inventory_service /var/lib/spoolwarden-inventory/inventory.db --legacy-policy /etc/filament-kit-moonraker-inventory.json
+Restart=on-failure
+RestartSec=5
+ProtectSystem=strict
+ProtectHome=yes
+NoNewPrivileges=yes
+PrivateTmp=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+IPAddressDeny=any
+IPAddressAllow=localhost
+
+[Install]
+WantedBy=multi-user.target

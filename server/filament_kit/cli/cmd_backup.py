@@ -227,7 +227,7 @@ def _handle_inventory_migrate(args, **_kw) -> int:
     import sqlite3
     import subprocess
 
-    from .. import apply, backup, inventory_migration
+    from .. import apply, backup, inventory_migration, work_admission
 
     if not args.yes:
         output.error("Pause printers and direct inventory clients before running with --yes.")
@@ -235,7 +235,8 @@ def _handle_inventory_migrate(args, **_kw) -> int:
     try:
         inventory_migration.migrate()
     except (inventory_migration.MigrationError, backup.BackupError, apply.ApplyError,
-            OSError, ValueError, sqlite3.Error, subprocess.SubprocessError, http.client.HTTPException) as exc:
+            OSError, ValueError, sqlite3.Error, subprocess.SubprocessError, http.client.HTTPException,
+            work_admission.WorkBusy) as exc:
         _err_line(f"inventory migration did not finish: {exc}")
         return 1
     return 0

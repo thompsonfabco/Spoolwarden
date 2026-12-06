@@ -197,27 +197,50 @@ On Windows, the released PrusaSlicer 2.9.7 and SuperSlicer 2.5.59.13 executables
 
 For the Hub-managed Spoolman service using its standard local SQLite file and loopback API
 origin, open **Settings → Inventory → Migrate to native inventory**. Finish active prints and
-pause tools that write straight to Spoolman before confirming. The Hub cannot identify every
-independent client for you. Enterprise requires a configured backup password and normal
-authorization for changing Features, including fresh proof from the built-in administrator.
+pause other tools that write straight to Spoolman before confirming. The Hub cannot identify
+every independent client. Enterprise requires a backup password and fresh proof from the
+built-in administrator.
 
-The background job holds a SQLite write reservation on the old inventory, captures active and
-archived records over the local Spoolman API, creates a pre-migration Hub backup, and verifies
-each imported record and relationship. It won't replace an existing native database or
-migrate a remote or independently managed Spoolman service. It checks the native listener on
-loopback before stopping local Spoolman and restarting Hub services with the new configuration.
-The original Spoolman SQLite file is not deleted. Reconfigure direct clients and check spool
-counts and a sample of archived spools before resuming work. Spoolman-specific settings and
-custom field definitions are kept in the backup, not installed into native inventory.
+The job reserves the old SQLite database against writes, backs up the Hub, captures active
+and archived inventory records, and verifies each imported record and relationship. It won't
+replace a native database or migrate a remote or independently managed Spoolman instance.
+The original SQLite file stays intact; Spoolman-specific settings and custom field definitions
+remain in its backup.
 
-The same action is available to root with `sudo spoolwarden inventory-migrate --yes` after
-pausing external writers. For an error or interrupted job, check the job log and the selected
-`inventory_backend` before taking action. If it is still Spoolman, leave the native service
-disabled and recover the old managed service if it was stopped. Preserve any staged
-`/var/lib/spoolwarden-inventory/inventory.db` and related journal files before retrying; the job
-will not overwrite them. If native was selected, keep Spoolman stopped and recover the Hub on
-native. Do not flip back without reconciling writes accepted after the switch. For cases that
-don't meet the guided prerequisites, use the offline procedure below.
+### Stock Moonraker on the old Spoolman address
+
+For registered Klipper printers already using the Hub's direct HTTP Spoolman origin, the
+guided cutover keeps their **existing `[spoolman]` URL**. No printer-side changes or restart
+are required. Before cutting over, the Hub checks each printer's settings and connection,
+pins its one stable private IPv4 address within the previous Spoolman allowlist, and checks
+that the printers are idle. Use DHCP reservations. Routed or separate trusted printer
+networks are supported if those source addresses are visible to the Hub. A TLS proxy,
+port override or loopback tunnel isn't a supported automatic takeover; the job refuses
+rather than changing printers to a different URL.
+
+After verifying native inventory on loopback port 7913, the job stops Spoolman and stages
+the replacement listener on the old bind and port 7912. It verifies readiness and saves the
+selected backend before enabling the listener's writes. A pre-commit failure stops the
+replacement before restoring Spoolman. After commit, reconcile any new writes before
+reverting. A successful cutover allows stock Moonraker to reconnect on its own.
+
+The old port is **not** a general Spoolman API: it offers the spool WebSocket, existence
+checks and bounded extrusion reports only. It doesn't expose inventory editing, listing,
+exports, or the web UI. Clients that used those routes, including some printer pack extras,
+need a separate compatibility decision. On sites without registered Klipper printers the
+guided cutover leaves the compatibility listener off. The firewall and listener both
+restrict access to admitted peers. IP allowlisting is not strong identity on a shared
+network; don't forward port 7912 or use this endpoint on an untrusted printer network.
+The optional certificate-authenticated listener is separate. Keep the full native API local.
+
+The root CLI equivalent is `sudo spoolwarden inventory-migrate --yes`. After any failure or
+interruption, keep printers paused, inspect the job log and configured `inventory_backend`,
+and keep the other writer stopped. When Spoolman is still selected, preserve any staged
+native database and journal files before retrying. When native is selected, keep Spoolman
+stopped and use `sudo spoolwarden features apply` to restore the configured listeners. Verify
+a check and actual usage deduction before returning the printer to normal service. The
+compatibility listener logs accepted reports by source compatibility peer and spool ID to its
+service journal; this is not a replacement for Enterprise user audit records.
 
 ## Offline inventory migration
 

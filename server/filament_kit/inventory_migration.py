@@ -13,7 +13,9 @@ import tempfile
 import time
 from urllib.parse import urlencode
 
-from . import apply, backup, config, demo, modules, steps
+from . import apply, backup, config, demo, modules, steps, work_admission
+from . import moonraker_takeover as takeover
+from .bridge import registry
 from .backup.archive import _spoolman_pin
 from .backup.policy import native_db
 from .inventory_backends import NATIVE_UNIT, NATIVE_URL
@@ -113,16 +115,24 @@ def _owns_source(pid: int, source_stat) -> None:
     raise MigrationError("Could not verify that the running Spoolman uses the managed SQLite file.")
 
 
-def _wait_native() -> None:
+def _wait_http_identity(port: int, path: str, name: str) -> None:
     for _ in range(20):
         try:
-            result, _, _ = _download(7913, "/api/v1/info")
-            if isinstance(result, dict) and result.get("name") == "Spoolwarden inventory":
+            result, _, _ = _download(port, path)
+            if isinstance(result, dict) and result.get("name") == name:
                 return
         except (OSError, ValueError, http.client.HTTPException, MigrationError):
             pass
         time.sleep(1)
-    raise MigrationError("The new native inventory service did not pass its health check.")
+    raise MigrationError(f"{name} did not pass its health check on port {port}.")
+
+
+def _wait_native() -> None:
+    _wait_http_identity(7913, "/api/v1/info", "Spoolwarden inventory")
+
+
+def _wait_takeover() -> None:
+    _wait_http_identity(takeover.PORT, takeover.READY, takeover.NAME)
 
 
 def _candidate(raw: dict, cfg: dict) -> dict:
@@ -173,10 +183,12 @@ def _check_target(target: Path) -> None:
         raise MigrationError("Stop the existing native inventory service before migrating.")
 
 
-def _rollback(raw: dict, units: list[str], *, saved: bool, paused: bool, native: bool) -> None:
+def _rollback(raw: dict, units: list[str], *, saved: bool, paused: bool, native: bool, bridge: bool) -> None:
     # Never restart the old writer until its configuration is authoritative again.
     if saved:
         config.save(raw)
+    if bridge:
+        _systemctl("disable", "--now", takeover.UNIT)
     if native:
         _systemctl("disable", "--now", NATIVE_UNIT)
     if paused:
@@ -185,12 +197,14 @@ def _rollback(raw: dict, units: list[str], *, saved: bool, paused: bool, native:
 
 
 def _cutover(raw: dict, candidate: dict, target: Path, snapshot: dict, units: list[str], step,
-             release_gate) -> None:
+             release_gate, policy: takeover.Policy | None = None, before_switch=lambda: None) -> None:
     step("Importing and verifying native inventory")
-    apply.execute([apply.Action("user", USER), apply.Action("install_unit", NATIVE_UNIT),
-                   apply.Action("daemon_reload")])
+    actions = [apply.Action("user", USER), apply.Action("install_unit", NATIVE_UNIT)]
+    if policy is not None:
+        actions += policy.install_actions()
+    apply.execute([*actions, apply.Action("daemon_reload")])
     _stage(target, snapshot)
-    native = paused = saved = committed = False
+    native = paused = saved = committed = bridge = False
     try:
         step("Checking the native service")
         native = True
@@ -199,22 +213,32 @@ def _cutover(raw: dict, candidate: dict, target: Path, snapshot: dict, units: li
         if config.load_raw() != raw:
             raise MigrationError("Hub settings changed during migration. No cutover was made.")
         step("Switching the Hub to native inventory")
+        before_switch()
         paused = True
         _systemctl("stop", *units)
         _systemctl("disable", "--now", SOURCE_UNIT)
+        if policy is not None:
+            bridge = True
+            _systemctl("start", takeover.UNIT)
+            _wait_takeover()
+            _systemctl("enable", takeover.UNIT)
         release_gate()
         saved = True  # config.save can change JSON before failing to write XML.
         config.save(candidate)
         # Do not roll back once the new writer may have accepted a write.
         committed = True
-        _systemctl("start", *units)
+        try:
+            if policy is not None:
+                apply.execute([policy.policy_action(armed=True)])
+        finally:
+            _systemctl("start", *units)
     except Exception:
         if committed:
-            raise MigrationError("Native inventory was selected, but the Hub did not restart cleanly. "
-                                 "Keep Spoolman stopped and check the Hub service log.") from None
+            raise MigrationError("Native inventory was selected, but activation did not finish cleanly. "
+                                 "Keep Spoolman stopped and check the Hub and Moonraker service logs.") from None
         try:
             release_gate()
-            _rollback(raw, units, saved=saved, paused=paused, native=native)
+            _rollback(raw, units, saved=saved, paused=paused, native=native, bridge=bridge)
         except (OSError, ValueError, subprocess.SubprocessError, MigrationError) as exc:
             raise MigrationError("Automatic recovery did not finish. Keep inventory clients paused and "
                                  "check which backend is selected before starting services.") from exc
@@ -238,13 +262,24 @@ def migrate() -> None:
     pin = _spoolman_pin(source)
     if pin is None or not stat.S_ISREG(pin.st_mode):
         raise MigrationError("The managed Spoolman SQLite file is unavailable.")
+    printers = registry.load()
+    policy = takeover.for_migration(cfg, printers)
     candidate = _candidate(raw, cfg)
+    if policy is not None:
+        candidate["native_moonraker"] = policy.config()
+    else:
+        candidate.pop("native_moonraker", None)
     units = [HUB] + ([WEB] if "web" in modules.enabled(cfg) else [])
     # Open the source through Spoolman before SQLite creates any journal sidecars.
     _download(7912, "/api/v1/info")
     step = steps.Steps(6).next
     step("Pausing inventory writes")
-    with closing(sqlite3.connect(source.as_uri() + "?mode=rw", uri=True, timeout=5)) as gate:
+    klipper = {key: p for key, p in printers.items() if p.family == "klipper"}
+    with work_admission.lease(work_admission.printer_lock(), exclusive=True), closing(
+            sqlite3.connect(source.as_uri() + "?mode=rw", uri=True, timeout=5)) as gate:
+        if policy is not None:
+            work_admission.refresh(klipper)
+            work_admission.check_idle(klipper)
         # A reserved SQLite lock blocks every writer, including direct LAN/API clients.
         # The existing API and online backup can still read the frozen committed state.
         gate.execute("BEGIN IMMEDIATE")
@@ -259,6 +294,12 @@ def migrate() -> None:
         step("Saving a pre-migration Hub backup")
         saved_backup = backup.create(actor="inventory-migration")
         print(f"Pre-migration Hub backup: {saved_backup.name}", flush=True)
-        _cutover(raw, candidate, target, snapshot, units, step, gate.close)
+        def before_switch():
+            if policy is not None:
+                work_admission.refresh(klipper)
+                work_admission.check_idle(klipper)
+        _cutover(raw, candidate, target, snapshot, units, step, gate.close, policy, before_switch)
+    if policy is not None:
+        print("Registered Moonraker printers can reconnect to the previous Spoolman address and port.", flush=True)
     print("Native inventory is active. The original Spoolman database was not deleted.", flush=True)
     print("Imported inventory records and custom values, not Spoolman settings or custom field definitions.", flush=True)

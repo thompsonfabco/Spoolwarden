@@ -57,7 +57,7 @@ if [ -x "$FK_VENV/bin/filament-kit" ]; then
 fi
 if [ -z "$UNITS" ]; then
     UNITS="filament-kit-setup.socket filament-kit-setup@.service filament-kit-setup-job@.service filament-kit-setup-apply.service filament-kit-web.service filament-kit-station.service filament-kit-station-pair.path filament-kit-station-pair.service filament-kit-build.path filament-kit-build.service filament-kit-library.timer filament-kit-library.service filament-kit-backup.timer filament-kit-backup.service filament-kit-update.timer filament-kit-update.service filament-kit-egress.timer filament-kit-egress.service filament-kit-db-maint.timer filament-kit-db-maint.service filament-kit-ldap-sync.timer filament-kit-ldap-sync.service filament-kit.service spoolman.service"
-    UNITS="$UNITS filament-kit-inventory.service"
+    UNITS="$UNITS filament-kit-moonraker-inventory.service filament-kit-inventory.service"
 fi
 for u in $UNITS; do
     if [ "$u" = spoolman.service ] && [ "$KIT_SPOOLMAN" -eq 0 ]; then
@@ -66,7 +66,8 @@ for u in $UNITS; do
     systemctl disable --now "$u" 2>/dev/null || true
     rm -f "$SYSTEMD_DIR/$u"
 done
-rm -rf /etc/systemd/system/filament-kit-station.service.d
+rm -rf /etc/systemd/system/filament-kit-station.service.d "$SYSTEMD_DIR/filament-kit-moonraker-inventory.service.d"
+rm -f /etc/filament-kit-moonraker-inventory.json
 
 # BEGIN enterprise-db check
 # Default uninstall stops and disables the local `spoolwarden` PostgreSQL cluster while keeping its data and config.

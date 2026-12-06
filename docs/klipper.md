@@ -71,6 +71,13 @@ in `slot-map.xml` in the printer's folder under the Hub's state; delete it to go
 
 ## Filament usage
 
+On a supported guided migration of Hub-managed Spoolman, a registered printer already using
+the Hub's direct Spoolman URL keeps that URL and reconnects on its own. Stock Moonraker
+does not need a pack, tunnel, client certificate, config edit or restart for this compatibility
+path. The old port accepts spool checks and extrusion only, not the full Spoolman API.
+See [guided inventory migration](architecture/EXTENSIBILITY_FRAMEWORKS.md#guided-inventory-migration)
+for access controls and compatibility limits.
+
 Moonraker deducts the filament it uses from the active spool in Spoolman while it prints (its own `[spoolman]`
 support). The Hub only records each finished job in the printer's usage log; those entries cannot be undone from the
 Hub (correct the spool in Spoolman instead). The printer status warns when Moonraker reports usage to another

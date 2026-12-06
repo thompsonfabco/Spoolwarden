@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from .. import address_cli, apply, config, demo, modules, output
 from ..inventory_backends import NATIVE_UNIT
+from ..moonraker_takeover import UNIT as MOONRAKER_UNIT
 from . import context
 from .common import _and_list, _bare, _err_line
 from .modules_menu import (
@@ -24,7 +25,7 @@ from .registry import ArgSpec, CommandSpec
 def cmd_modules_units() -> int:
     """Every unit of every module, with companion services (uninstall.sh reads this)."""
     units = [u for mod in modules.MODULES.values() for unit in mod.units for u in apply._unit_files(unit)]
-    units.append(NATIVE_UNIT)
+    units.extend((NATIVE_UNIT, MOONRAKER_UNIT))
     output.emit({"units": units})
     for u in units:
         print(u)
