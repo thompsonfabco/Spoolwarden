@@ -29,7 +29,7 @@ const notifySwitch = () => $(".toggle__input", device());
 """
 
 
-def test_the_group_is_fourth_and_reads_the_hub_s_alert_settings(hub_stub, tmp_path):
+def test_the_group_follows_inventory_and_reads_the_hub_s_alert_settings(hub_stub, tmp_path):
     page = drive(hub_stub, tmp_path, HELPERS + r"""
 await open();
 out.order = $$(".subnav__link").map((a) => a.dataset.id);
@@ -47,7 +47,7 @@ out.list = text($('.settings__row[data-id="alerts"] .settings__state'));
 out.dirty = dirty();
 out.reads = (await calls("alerts")).length;
 """)
-    assert page["order"][:5] == ["appearance", "general", "storage", "alerts", "label-reader"]
+    assert page["order"][:6] == ["appearance", "general", "storage", "inventory", "alerts", "label-reader"]
     assert page["title"] == "Alerts" and page["desc"] == "What Spoolwarden warns you about, and where." and page["badge"] == "6 of 8 on"
     assert page["switches"] == [["runout", "Filament ran out", True, "On"], ["paused", "Print paused", True, "On"], ["failed", "Print failed or stopped", True, "On"],
                                 ["printer_error", "Printer error", True, "On"], ["finished", "Print finished", False, "Off"], ["storage", "Storage almost full", True, "On"],
@@ -261,7 +261,7 @@ def test_the_phone_list_says_how_many_alerts_are_on(hub_stub, tmp_path):
     page = drive(hub_stub, tmp_path, HELPERS + r"""
 location.hash = "#settings";
 await until(() => $('.settings__row[data-id="alerts"] .settings__state') && text($('.settings__row[data-id="alerts"] .settings__state')), "the state");
-out.rows = $$(".settings__row").map((r) => [r.dataset.id, text($(".settings__name", r))]).slice(2, 5);
+out.rows = $$(".settings__row").map((r) => [r.dataset.id, text($(".settings__name", r))]).slice(2, 6);
 out.state = text($('.settings__row[data-id="alerts"] .settings__state'));
 """, width=390)
-    assert page["rows"] == [["storage", "Storage locations"], ["alerts", "Alerts"], ["label-reader", "Label Reader"]] and page["state"] == "2 of 8 on"
+    assert page["rows"] == [["storage", "Storage locations"], ["inventory", "Inventory"], ["alerts", "Alerts"], ["label-reader", "Label Reader"]] and page["state"] == "2 of 8 on"
