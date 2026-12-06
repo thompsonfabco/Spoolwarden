@@ -74,7 +74,8 @@ def test_moonraker_active_spool_requires_connected_matching_inventory_endpoint()
                              query=lambda wanted: {"print_stats": {"state": "standby"}})
     conn = SimpleNamespace(client=client, effective_state=lambda: "connected", p=SimpleNamespace(host="192.0.2.20"),
                            sub=SimpleNamespace(connected=True, objects={"print_stats": ["state"]}))
-    provider = SimpleNamespace(_conn=lambda pid: conn, hw=hardware.load, slot_map=lambda pid: {},
+    provider = SimpleNamespace(_conn=lambda pid: conn, reporting_url=lambda url: url,
+                               hw=hardware.load, slot_map=lambda pid: {},
                                model=lambda pid: (hardware.GENERIC, None, adapters.get("single")))
     def report(url):
         return manager.KlipperFamily.readiness_slots(provider, "klipper", url)

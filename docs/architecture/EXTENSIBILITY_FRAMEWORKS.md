@@ -226,8 +226,11 @@ reverting. A successful cutover allows stock Moonraker to reconnect on its own.
 
 The old port is **not** a general Spoolman API: it offers the spool WebSocket, existence
 checks and bounded extrusion reports only. It doesn't expose inventory editing, listing,
-exports, or the web UI. Clients that used those routes, including some printer pack extras,
-need a separate compatibility decision. On sites without registered Klipper printers the
+exports, or the web UI. Mainsail and Fluidd use the list for their spool pickers, so a
+reconnected printer with an already active spool does not prove users can choose the next
+spool. Verify spool selection through the intended workflow and confirm that a short print
+deducts from the newly selected spool. Also verify pending use drains after a normal
+reconnect. Some Klipper add-on features need broader inventory reads. On sites without registered Klipper printers the
 guided cutover leaves the compatibility listener off. The firewall and listener both
 restrict access to admitted peers. IP allowlisting is not strong identity on a shared
 network; don't forward port 7912 or use this endpoint on an untrusted printer network.

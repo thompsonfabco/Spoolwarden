@@ -223,7 +223,6 @@ def _handle_restore(args, **_kw) -> int:
 
 
 def _handle_inventory_migrate(args, **_kw) -> int:
-    import http.client
     import sqlite3
     import subprocess
 
@@ -235,7 +234,7 @@ def _handle_inventory_migrate(args, **_kw) -> int:
     try:
         inventory_migration.migrate()
     except (inventory_migration.MigrationError, backup.BackupError, apply.ApplyError,
-            OSError, ValueError, sqlite3.Error, subprocess.SubprocessError, http.client.HTTPException,
+            OSError, ValueError, sqlite3.Error, subprocess.SubprocessError, inventory_migration.LocalTransportError,
             work_admission.WorkBusy) as exc:
         _err_line(f"inventory migration did not finish: {exc}")
         return 1

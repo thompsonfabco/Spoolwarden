@@ -34,6 +34,9 @@ MAX_PAGE_BYTES = 4 * 1024 * 1024
 MAX_CAPTURE_BYTES = 128 * 1024 * 1024
 
 
+LocalTransportError = http.client.HTTPException
+
+
 class MigrationError(RuntimeError):
     pass
 

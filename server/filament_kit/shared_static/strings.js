@@ -4012,7 +4012,7 @@ window.SW_TEXT = Object.freeze({
   "settings_inventory_spoolman": "Spoolman or another provider",
   "inventory_migrate_button": "Migrate to native inventory",
   "inventory_migrate_unavailable": "Automatic migration is available for the Hub-managed local Spoolman installation.",
-  "inventory_migrate_prompt": "Finish prints and pause direct inventory tools. Registered Klipper printers with a verified direct connection to this Hub keep their Moonraker settings and reconnect to the same port. Other Spoolman clients may need changes. The Hub backs up and verifies the import before switching. Spoolman settings and custom field definitions stay in the backup.",
+  "inventory_migrate_prompt": "Finish prints and pause direct inventory tools. Registered Klipper printers with a verified direct connection to this Hub keep their Moonraker settings and reconnect to the same port. This preserves extrusion reporting, not the Mainsail or Fluidd spool picker. Other Spoolman clients may need changes. The Hub backs up and verifies the import before switching. Spoolman settings and custom field definitions stay in the backup.",
   "inventory_migrate_started": "Migration started. Follow the job status for the result.",
   "job_title_inventory_migrate": "Migrating inventory to native SQLite",
   "job_title_port_change": "Changing the Hub's port",
