@@ -141,3 +141,78 @@ def test_preflight_pins_registered_printer_and_verifies_existing_endpoint(monkey
         "server": "https://print-hub.home.arpa:7912"}})
     with pytest.raises(ValueError, match="direct Spoolman port"):
         takeover.for_migration({"spoolman": {"allow": ["192.168.50.0/24"]}}, printers)
+
+
+def test_linked_nfc_uid_returns_only_identity_to_opted_in_printer(bridge):
+    dbfile, app, arm = bridge
+    with closing(sqlite3.connect(dbfile)) as db:
+        inv = NativeInventory(db)
+        inv.update_spool(7, {"extra": {"nfc_id": json.dumps("aa:0b:cc:dd")}, "location": "Private bin"})
+    arm(True)
+    settings = dbfile.with_name("policy.json")
+    other_ip = "192.168.50.19"
+    with TestClient(app, base_url=OLD, client=(PRINTER, 1234)) as client:
+        route = "/api/v1/nfc/AA%3Ab%3Acc%3Add"
+        assert client.get(route).status_code == 403
+        settings.write_text(json.dumps({**SPEC, "armed": True, "clients": [PRINTER, other_ip],
+                                        "nfc_readers": [PRINTER]}))
+        response = client.get(route)
+        assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
+        assert response.json() == {"id": 7, "filament": {"id": 2}}
+        assert client.get("/api/v1/nfc/aa:bb:cc:dd").status_code == 404
+        assert client.get("/api/v1/nfc/aa:bb").status_code == 422
+        assert client.get(route, headers={"Origin": OLD}).status_code == 403
+        assert client.patch("/api/v1/spool/7", json={"location": "Elsewhere"}).status_code == 405
+        assert client.get("/api/v1/spool").status_code == 404
+        assert client.put("/api/v1/spool/7/use", json={"use_length": 100}).status_code == 200
+    with TestClient(app, base_url=OLD, client=(other_ip, 1234)) as other:
+        assert other.get(route, headers={"X-Forwarded-For": PRINTER}).status_code == 403
+
+
+def test_nfc_read_only_service_fails_on_ambiguous_tags_and_offers_no_usage(bridge):
+    dbfile, _, _ = bridge
+    uid = "aa:bb:cc:dd"
+    with closing(sqlite3.connect(dbfile)) as db:
+        inv = NativeInventory(db)
+        inv.update_spool(7, {"extra": {"nfc_id": json.dumps(uid)}})
+        db.execute("INSERT INTO spool SELECT 8, filament_id, payload FROM spool WHERE id=7")
+        db.commit()
+    # Tests the application surface; mTLS is enforced by the server transport in main().
+    app = create_app(dbfile, nfc_read_only=True)
+    with TestClient(app, base_url="https://hub.example") as client:
+        route = f"/api/v1/nfc/{uid}"
+        assert client.get(route).status_code == 409
+        assert client.get("/api/v1/spool/7").status_code == 404
+        assert client.put("/api/v1/spool/7/use", json={"use_length": 100}).status_code == 404
+        assert client.post(route, json={}).status_code == 405
+        with closing(sqlite3.connect(dbfile)) as db:
+            NativeInventory(db).update_spool(8, {"archived": True})
+        assert client.get(route).json() == {"id": 7, "filament": {"id": 2}}
+
+
+def test_nfc_policy_scope_is_a_subset_of_remote_moonraker_peers():
+    assert takeover.Policy.parse({**SPEC, "nfc_readers": [PRINTER]}).nfc_readers == (PRINTER,)
+    for readers in ([PRINTER, PRINTER], ["192.168.50.90"], ["127.0.0.1"], PRINTER, [[]]):
+        with pytest.raises(ValueError):
+            takeover.Policy.parse({**SPEC, "nfc_readers": readers})
+
+
+def test_nfc_transport_requires_tls_and_enables_client_cert_verification(monkeypatch, tmp_path):
+    import ssl
+    import sys
+    import uvicorn
+    from filament_kit import native_inventory_service
+
+    calls = []
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kw: calls.append(kw))
+    cmd = ["service", str(tmp_path / "db"), "--nfc-read-only"]
+    for args in ([], ["--moonraker-bind", "127.0.0.2"]):
+        monkeypatch.setattr(sys, "argv", cmd + args)
+        with pytest.raises(SystemExit):
+            native_inventory_service.main()
+    assert calls == []
+    monkeypatch.setattr(sys, "argv", cmd + ["--moonraker-bind", "127.0.0.2", "--server-cert", "server.pem",
+                                            "--server-key", "server.key", "--client-ca", "clients.pem"])
+    native_inventory_service.main()
+    assert calls[0]["ssl_cert_reqs"] == ssl.CERT_REQUIRED and calls[0]["ssl_ca_certs"] == "clients.pem"
+    assert calls[0]["proxy_headers"] is False

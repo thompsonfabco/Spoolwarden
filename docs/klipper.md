@@ -150,3 +150,66 @@ printer (its state says `unknown_model`).
 - **Sovol M1D**: an unverified placeholder (seven tools: `L` and `C1` … `C6`). Sovol has not published its firmware
   yet; when the printer is in hand, `python tools/capture_klipper.py --host <printer> --out m1d` records what is needed
   (read only) to fill the entry in.
+
+### Existing tags linked by ID after native inventory migration
+
+Linked tags keep their existing spool and filament IDs. Update the printer-side Tag
+Reader before relying on it after cutover. Moonraker's existing `[spoolman]` URL does
+not change. The reader looks up only the scanned tag and gets its spool and filament
+IDs, not the tag list or the rest of the inventory. An unlinked or archived tag cannot
+select a spool; duplicate active matches are refused.
+
+New add-on installs include the reader update. For an existing **pinned** checkout,
+on an idle printer use the add-on bundle's
+`nfc2klipper/patches/0003-native-nfc-lookup.patch`. Verify that
+`git -C ~/nfc2klipper rev-parse HEAD` matches the bundle's `nfc2klipper/PIN`, then
+run `git -C ~/nfc2klipper apply --check /absolute/path/to/0003-native-nfc-lookup.patch`
+before running the same command without `--check`. If the check fails, do not force
+the patch or reset local changes. Leave the Tag Reader's settings unchanged until
+the Hub's lookup is ready; the update is inert without `nfc-lookup-url`.
+
+**Certificate-authenticated reader (recommended).** On the Hub, run the native
+inventory service as the inventory service user on a separate port with
+`--nfc-read-only`, `--moonraker-bind` set to the Hub's private address, and
+`--server-cert`, `--server-key`, and `--client-ca` set as in the
+[mutual TLS setup](architecture/EXTENSIBILITY_FRAMEWORKS.md#managing-the-local-inventory-service).
+For example, under the inventory service account:
+
+```sh
+/opt/filament-kit/venv/bin/python -I -m filament_kit.native_inventory_service \
+  /var/lib/spoolwarden-inventory/inventory.db --nfc-read-only --moonraker-bind 192.168.1.21 --port 7915 \
+  --server-cert /etc/spoolwarden-inventory/server.pem --server-key /etc/spoolwarden-inventory/server.key \
+  --client-ca /etc/spoolwarden-inventory/nfc-client-ca.pem
+```
+
+Use a dedicated CA for authorized NFC readers. Make the listener persistent using
+your service manager, restrict the port to the reader network, and give this reader
+its own client certificate. The NFC-only listener has no spool-use or inventory
+edit routes. No credentials go over the legacy HTTP port.
+
+Under `[spoolman]` in the printer's active `nfc2klipper.cfg`, add:
+
+```toml
+nfc-lookup-url = "https://inventory.example.lan:7915"
+nfc-lookup-ca = "/absolute/path/to/hub-server-ca.pem"
+nfc-lookup-cert = "/absolute/path/to/this-reader.pem"
+nfc-lookup-key = "/absolute/path/to/this-reader.key"
+```
+
+Use a name present in the Hub server certificate and keep the reader key private
+and readable only by the reader service account. A failed certificate check does
+not fall back to plain HTTP or the full inventory list.
+
+**Trusted private network without certificates.** Before migration, use
+`sudo spoolwarden inventory-migrate --yes --legacy-nfc-reader <printer-ip>` on
+the Hub. The IP must be the registered printer's stable private address; this option
+is off by default and does not admit any new network peers. In the reader config,
+set only `nfc-lookup-url` to the unchanged HTTP Spoolman origin, such as
+`http://inventory.example.lan:7912`. IP filtering is not authentication.
+Use a trusted printer network and never forward this port to the internet.
+
+Restart only the Tag Reader service, after configuring both ends and while idle.
+Test with two already-linked tags: scan each, verify Moonraker's active spool ID
+changes, then confirm a short print deducts usage from the second spool. This path
+does not implement the printer reader's **Set in Spoolman** button or automatic
+OpenTag3D inventory creation. Link or edit tags through Spoolwarden instead.

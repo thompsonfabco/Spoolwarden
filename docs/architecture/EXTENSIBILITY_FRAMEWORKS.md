@@ -225,7 +225,7 @@ replacement before restoring Spoolman. After commit, reconcile any new writes be
 reverting. A successful cutover allows stock Moonraker to reconnect on its own.
 
 The old port is **not** a general Spoolman API: it offers the spool WebSocket, existence
-checks and bounded extrusion reports only. It doesn't expose inventory editing, listing,
+checks and bounded extrusion reports, plus individual NFC lookup for explicitly opted-in readers. It doesn't expose inventory editing, listing,
 exports, or the web UI. Mainsail and Fluidd use the list for their spool pickers, so a
 reconnected printer with an already active spool does not prove users can choose the next
 spool. Verify spool selection through the intended workflow and confirm that a short print

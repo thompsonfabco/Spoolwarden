@@ -28,10 +28,11 @@ PRIVATE = tuple(ipaddress.IPv4Network(net) for net in (
 class Policy:
     bind: str
     clients: tuple[str, ...]
+    nfc_readers: tuple[str, ...] = ()
 
     @classmethod
     def parse(cls, value: dict) -> Policy:
-        if not isinstance(value, dict) or set(value) != {"bind", "clients"}:
+        if not isinstance(value, dict) or set(value) not in ({"bind", "clients"}, {"bind", "clients", "nfc_readers"}):
             raise ValueError("invalid Moonraker compatibility settings")
         bind, clients = value["bind"], value["clients"]
         if bind not in ("127.0.0.1", "0.0.0.0") or not isinstance(clients, list) or not 1 <= len(clients) <= MAX_CLIENTS:
@@ -43,10 +44,18 @@ class Policy:
             raise ValueError("Moonraker client addresses must be unique")
         if any(ip != LOCAL and (bind == "127.0.0.1" or not any(ip in net for net in PRIVATE)) for ip in addrs):
             raise ValueError("Moonraker takeover accepts only local or private printer addresses")
-        return cls(bind, tuple(sorted(map(str, addrs))))
+        readers = value.get("nfc_readers", [])
+        if (not isinstance(readers, list) or len(readers) > len(addrs)
+                or any(not isinstance(r, str) or r not in clients or r == str(LOCAL) for r in readers)
+                or len(set(readers)) != len(readers)):
+            raise ValueError("NFC readers must be distinct remote printers already admitted to the Moonraker listener")
+        return cls(bind, tuple(sorted(map(str, addrs))), tuple(sorted(readers)))
 
     def config(self) -> dict:
-        return {"bind": self.bind, "clients": list(self.clients)}
+        result = {"bind": self.bind, "clients": list(self.clients)}
+        if self.nfc_readers:
+            result["nfc_readers"] = list(self.nfc_readers)
+        return result
 
     def policy_action(self, *, armed: bool):
         from .apply import Action
@@ -115,12 +124,15 @@ def _check_printer_origin(printer, ip):
         raise ValueError("Couldn't verify a registered printer's Moonraker settings before migration.") from None
 
 
-def for_migration(cfg: dict, printers) -> Policy | None:
+def for_migration(cfg: dict, printers, *, nfc_readers=()) -> Policy | None:
     """Pin prior, registered printer peers. Never inherit a whole LAN allowlist."""
     from .apply.systemd_units import spoolman_allow, spoolman_bind
 
     known = [p for p in printers.values() if p.family == "klipper" and p.configured]
+    readers = list(nfc_readers)
     if not known:
+        if readers:
+            raise ValueError("NFC lookup requires a registered Klipper printer")
         return None
     bind = spoolman_bind()
     old = [ipaddress.ip_network(net) for net in spoolman_allow(cfg)]
@@ -137,4 +149,4 @@ def for_migration(cfg: dict, printers) -> Policy | None:
         Policy.parse({"bind": bind, "clients": [str(ip)]})
         _check_printer_origin(printer, ip)
         clients.append(str(ip))
-    return Policy.parse({"bind": bind, "clients": clients})
+    return Policy.parse({"bind": bind, "clients": clients, "nfc_readers": readers})

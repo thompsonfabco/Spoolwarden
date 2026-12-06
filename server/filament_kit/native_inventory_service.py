@@ -22,7 +22,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route, WebSocketRoute
 
 from .inventory_database import NativeInventory
-from . import http_body, moonraker_takeover as takeover
+from . import http_body, moonraker_takeover as takeover, tags
 from .spoolman import EXTRA_FIELDS, SpoolmanError
 
 
@@ -57,36 +57,71 @@ def _export_csv(inventory, kind):
     return Response(bytes(output), media_type="text/csv")
 
 
-def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | None = None):
+def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | None = None,
+               nfc_read_only=False):
+    if nfc_read_only and (moonraker_only or legacy_policy is not None):
+        raise ValueError("NFC-only TLS service cannot share stock Moonraker routes")
     if legacy_policy is not None:
         moonraker_only = True
-    uri = database.resolve().as_uri() + "?mode=rw"
+    path_uri = database.resolve().as_uri()
+    uri = path_uri + "?mode=rw"
 
     reports: dict[str, tuple[int, int]] = {}
+    nfc_reads: dict[str, tuple[int, int]] = {}
     log = logging.getLogger("uvicorn.error")
 
-    def admission(connection) -> int:
+    def admission(connection, *, nfc=False) -> int:
+        if (nfc or legacy_policy is not None) and "origin" in connection.headers:
+            return 403
         if legacy_policy is None:
             return 200
         try:
             policy, armed = takeover.read_policy(legacy_policy)
         except (OSError, ValueError):
             return 503
-        if ("origin" in connection.headers or connection.client is None
-                or connection.client.host not in policy.clients):
+        if connection.client is None or connection.client.host not in (policy.nfc_readers if nfc else policy.clients):
             return 403
         return 200 if armed else 503
 
-    def rate_ok(peer: str) -> bool:
+    def rate_ok(peer: str, *, nfc=False) -> bool:
+        reads = nfc_reads if nfc else reports
         minute = int(time.monotonic() // 60)
-        seen, count = reports.get(peer, (-1, 0))
+        seen, count = reads.get(peer, (-1, 0))
         if seen != minute:
             count = 0
         # Bound retained state even if the root-managed allowlist changes.
-        if peer not in reports and len(reports) >= takeover.MAX_CLIENTS:
-            reports.clear()
-        reports[peer] = (minute, count + 1)
+        if peer not in reads and len(reads) >= takeover.MAX_CLIENTS:
+            reads.clear()
+        reads[peer] = (minute, count + 1)
         return count < 240
+
+    def read_nfc_identity(uid):
+        with closing(sqlite3.connect(path_uri + "?mode=ro", uri=True, timeout=2)) as db:
+            return NativeInventory(db).nfc_identity(uid)
+
+    async def nfc_lookup(request):
+        headers = {"Cache-Control": "no-store"}
+        status = admission(request, nfc=True)
+        if status != 200:
+            return JSONResponse({"message": "reader not allowed or inventory not ready"}, status_code=status,
+                                headers=headers)
+        if request.client is not None and not rate_ok(request.client.host, nfc=True):
+            return JSONResponse({"message": "reader lookup rate exceeded"}, status_code=429, headers=headers)
+        raw = request.path_params["uid"]
+        if len(raw) > 59 or request.url.query:
+            return JSONResponse({"message": "invalid tag UID"}, status_code=422, headers=headers)
+        try:
+            uid = tags.normalize_uid(raw)
+            if len(uid.split(":")) > 20:
+                raise ValueError("tag too long")
+            result = await run_in_threadpool(read_nfc_identity, uid)
+            return JSONResponse(result, headers=headers)
+        except ValueError:
+            return JSONResponse({"message": "invalid tag UID"}, status_code=422, headers=headers)
+        except SpoolmanError as exc:
+            return JSONResponse({"message": str(exc)}, status_code=exc.status or 503, headers=headers)
+        except sqlite3.Error:
+            return JSONResponse({"message": "inventory database unavailable"}, status_code=503, headers=headers)
 
     def probe():
         with closing(sqlite3.connect(uri, uri=True, timeout=2)) as db:
@@ -204,6 +239,10 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
         if (await socket.receive())["type"] != "websocket.disconnect":
             await socket.close(code=1003)
 
+    nfc_route = Route("/api/v1/nfc/{uid}", nfc_lookup, methods=["GET"])
+    if nfc_read_only:
+        # main() serves this application only on a listener that requires a client certificate.
+        return _legacy_app([nfc_route])
     routes = [WebSocketRoute("/api/v1/spool", spool_socket)]
     if moonraker_only:
         routes.extend([Route("/api/v1/spool/{spool_id:int}", endpoint, methods=["GET"]),
@@ -213,7 +252,7 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
     if legacy_policy is not None:
         # Legacy Moonraker may address the Hub by an existing DNS name. Drop
         # proxy headers and enforce the peer allowlist on HTTP and WebSocket.
-        routes.append(Route(takeover.READY, readiness, methods=["GET"]))
+        routes.extend([nfc_route, Route(takeover.READY, readiness, methods=["GET"])])
         return _legacy_app(routes)
     return Starlette(routes=routes, middleware=[
         Middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])])
@@ -232,12 +271,15 @@ def main():
     parser.add_argument("--port", type=int, default=7913)
     parser.add_argument("--moonraker-bind", type=ipaddress.IPv4Address,
                         help="serve only remote Moonraker spool checks and extrusion over mutual TLS")
+    parser.add_argument("--nfc-read-only", action="store_true", help="only tag lookup; requires mutual TLS")
     parser.add_argument("--legacy-policy", type=Path, help="managed same-port stock Moonraker compatibility")
     parser.add_argument("--server-cert", type=Path)
     parser.add_argument("--server-key", type=Path)
     parser.add_argument("--client-ca", type=Path, help="dedicated CA for authorized Moonraker clients")
     args = parser.parse_args()
     credentials = (args.server_cert, args.server_key, args.client_ca)
+    if args.nfc_read_only and (args.moonraker_bind is None or args.legacy_policy is not None):
+        parser.error("NFC-only authentication requires a separate TLS bind and all three TLS files")
     if args.legacy_policy is not None:
         if args.moonraker_bind is not None or any(credentials):
             parser.error("legacy takeovers and mutual TLS listeners are separate services")
@@ -249,7 +291,8 @@ def main():
     if args.moonraker_bind is not None:
         if not all(credentials) or args.moonraker_bind.is_unspecified or args.moonraker_bind.is_multicast:
             parser.error("Moonraker requires a specific bind address and all three TLS files")
-        uvicorn.run(create_app(args.database, moonraker_only=True), host=str(args.moonraker_bind), port=args.port,
+        uvicorn.run(create_app(args.database, moonraker_only=not args.nfc_read_only, nfc_read_only=args.nfc_read_only),
+                    host=str(args.moonraker_bind), port=args.port, limit_concurrency=64,
                     ssl_certfile=str(args.server_cert), ssl_keyfile=str(args.server_key),
                     ssl_ca_certs=str(args.client_ca), ssl_cert_reqs=ssl.CERT_REQUIRED,
                     proxy_headers=False, access_log=False)

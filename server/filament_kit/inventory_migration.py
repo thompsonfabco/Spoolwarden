@@ -249,7 +249,7 @@ def _cutover(raw: dict, candidate: dict, target: Path, snapshot: dict, units: li
         raise
 
 
-def migrate() -> None:
+def migrate(*, nfc_readers=()) -> None:
     if demo.is_on():
         raise MigrationError("Leave demo mode before migrating inventory.")
     raw, cfg = config.load_raw(), config.load()
@@ -266,7 +266,7 @@ def migrate() -> None:
     if pin is None or not stat.S_ISREG(pin.st_mode):
         raise MigrationError("The managed Spoolman SQLite file is unavailable.")
     printers = registry.load()
-    policy = takeover.for_migration(cfg, printers)
+    policy = takeover.for_migration(cfg, printers, nfc_readers=nfc_readers)
     candidate = _candidate(raw, cfg)
     if policy is not None:
         candidate["native_moonraker"] = policy.config()
