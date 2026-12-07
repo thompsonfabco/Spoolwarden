@@ -24,7 +24,7 @@ const OVERVIEW = "overview";      // the section's name in TABS; its catalogue k
 const CHECK_STATUS = { ok: "ok", fail: "needs_look" };      // anything else is a note
 const CHECK_ORDER = { fail: 0, info: 1, ok: 2 };
 // a fix that is a command (the Hub writes "run: sudo …" or "sudo …") is shown as a code block with Copy
-const FIX_COMMAND = /^(?:run: )?((?:sudo|filament-kit) .+)$/;
+const FIX_COMMAND = /^(?:run: )?((?:sudo|filament-kit|spoolwarden) .+)$/;
 
 // how long ago, as the catalogue says it; a day or more is the date
 function ovAgo(ms) {

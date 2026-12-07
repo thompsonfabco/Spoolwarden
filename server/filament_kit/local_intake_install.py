@@ -477,7 +477,7 @@ def _save_listed(fetcher, rel: dict, table: dict, name: str, dest: Path) -> None
 
 
 def _extract_code(tarball: Path, version: str, dest: Path) -> Path:
-    """Unpack the verified code tarball: plain files and folders under filament-kit-vision-<version>/ only."""
+    """Unpack the verified code tarball: plain files and folders under spoolwarden-vision-<version>/ only."""
     top = f"{NAME}-{version}"
     with tarfile.open(tarball, "r:gz") as tf:
         members = tf.getmembers()

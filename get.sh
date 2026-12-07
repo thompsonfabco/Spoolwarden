@@ -23,7 +23,7 @@
 # signature with the release public key carried below (ed25519, checked with the system python3), then
 # downloads the tarball and checks its hash against the signed list. Anything that does not match: it stops and
 # installs nothing. Then it unpacks into a temporary folder, keeps a copy of the verified release in
-# /opt/filament-kit/releases/ (for `filament-kit update --rollback`), runs install.sh with the terminal (so its
+# /opt/filament-kit/releases/ (for `spoolwarden update --rollback`), runs install.sh with the terminal (so its
 # questions work through the pipe; without a terminal install.sh asks nothing) and removes the temporary folder.
 # Piped, sudo (use_pty) starts bash as a background job of its terminal. Under sudo-rs, Ubuntu 25.10+'s default, the
 # first command to touch the terminal (install.sh's questions, apt) stops for good; so before install.sh runs this

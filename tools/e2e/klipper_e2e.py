@@ -136,7 +136,7 @@ def main(variant, data):
             ok("tap (SET_ACTIVE_SPOOL on the printer): follow mode moved the spools")
             gcodes = Path(data) / "gcodes"
             # long enough for Moonraker's history to see it print (a print of a second or two can be missed)
-            (gcodes / "e2e.gcode").write_text("M117 filament-kit e2e\n" + "G4 P1000\n" * 8 + "M117 done\n")
+            (gcodes / "e2e.gcode").write_text("M117 Spoolwarden e2e\n" + "G4 P1000\n" * 8 + "M117 done\n")
             mr("/printer/print/start?filename=e2e.gcode", {})
             wait_for(lambda: fam.status(pid)["gcode_state"] == "FINISH", 60, "the print to finish")
             wait_for(lambda: fam.usage(pid, 1), 30, "a usage entry")
