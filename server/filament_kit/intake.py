@@ -309,7 +309,7 @@ def _orders_text(orders: list[dict]) -> str:
 
 def _failed_dir() -> Path:
     """The kit's own (state/failed), or the web unit's (FK_FAILED_DIR, in its own folder: it writes no kit folder)."""
-    failed = env_for_old("FK_FAILED_DIR")
+    failed = env_for_old("FK_FAILED_DIR") or os.environ.get("FK_FAILED_DIR")
     return Path(failed) if failed else config.paths().state / "failed"
 
 

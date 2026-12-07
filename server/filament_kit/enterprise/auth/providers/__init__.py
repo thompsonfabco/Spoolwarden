@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextvars
+import os
 import sys
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -79,7 +80,7 @@ def in_helper_context(hint: dict[str, Any] | None = None) -> bool:
     explicit = _IN_HELPER_CTX.get()
     if explicit is not None:
         return explicit
-    if env_for_old("FK_PROCESS") == "helper":
+    if "helper" in (env_for_old("FK_PROCESS"), os.environ.get("FK_PROCESS")):     # either name says helper
         return True
     return _called_from_setup_helper()
 

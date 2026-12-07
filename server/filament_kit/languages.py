@@ -47,7 +47,7 @@ class LanguageError(Exception):
 
 
 def _strings_dir() -> Path:
-    raw = env_for_old("FK_STRINGS_DIR")
+    raw = env_for_old("FK_STRINGS_DIR") or os.environ.get("FK_STRINGS_DIR")
     base = Path(raw) if raw else (Path(__file__).resolve().parents[2] / "strings")
     return base.resolve()
 

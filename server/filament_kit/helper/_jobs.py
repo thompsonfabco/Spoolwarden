@@ -101,7 +101,7 @@ def job_name_of(first_line: str) -> str | None:
 
 
 def _no_systemd() -> bool:
-    return env_for_old("FK_NO_SYSTEMD") == "1"
+    return (env_for_old("FK_NO_SYSTEMD") or os.environ.get("FK_NO_SYSTEMD")) == "1"
 
 
 class CannotTell(subprocess.SubprocessError):

@@ -9,6 +9,7 @@ import pytest
 from filament_kit import config, intake, languages, local_intake_install, steps
 from filament_kit.backup import policy
 from filament_kit.enterprise import secrets_store
+from filament_kit.enterprise.auth import providers
 from filament_kit.enterprise.store import drill
 from filament_kit.enterprise.store.restore import models
 from filament_kit.envnames import new_name
@@ -129,3 +130,39 @@ def test_local_intake_install_env_reads(monkeypatch, tmp_path):
         assert local_intake_install._conflicting_server_install() is not None
     _set(monkeypatch, "FK_VISION_SERVER_PATHS", str(present), str(tmp_path / "absent"))      # the new name wins
     assert local_intake_install._conflicting_server_install() is None
+
+
+def test_process_is_helper_when_either_name_says_so(monkeypatch):
+    _set(monkeypatch, "FK_PROCESS", "helper", "other")
+    assert providers.in_helper_context() is True
+    _set(monkeypatch, "FK_PROCESS", "other", "helper")
+    assert providers.in_helper_context() is True
+
+
+def test_an_empty_new_name_falls_through_to_the_old_name(monkeypatch, tmp_path):
+    old, other = str(tmp_path / "old"), str(tmp_path / "new")
+    (tmp_path / "old").mkdir()
+    _set(monkeypatch, "FK_WEB_STATE", old, "")
+    assert config.paths().web == tmp_path / "old"
+    _set(monkeypatch, "FK_WEB_STATE", None, None)
+    _set(monkeypatch, "FK_STATE", old, "")
+    assert config.paths().web == tmp_path / "old-web"
+    _set(monkeypatch, "FK_FAILED_DIR", old, "")
+    assert intake._failed_dir() == tmp_path / "old"
+    _set(monkeypatch, "FK_STRINGS_DIR", old, "")
+    assert languages._strings_dir() == (tmp_path / "old").resolve()
+    _set(monkeypatch, "FK_DRILL_TMP", old, "")
+    assert drill._drill_base_dir() == tmp_path / "old"
+    _set(monkeypatch, "FK_LOCAL_INTAKE_STORE", old, "")
+    assert local_intake_install.store() == tmp_path / "old"
+    (tmp_path / "old" / "psql").write_text("", encoding="utf-8")
+    _set(monkeypatch, "FK_PG_BIN", old, "")
+    assert models.find_pg_binary("psql") == tmp_path / "old" / "psql"
+    _set(monkeypatch, "FK_VISION_SERVER_PATHS", old, "")
+    assert local_intake_install._conflicting_server_install() is not None
+    _set(monkeypatch, "FK_NO_SYSTEMD", "1", "")
+    assert _jobs._no_systemd() is True
+    for old_name, value in (("FK_FAILED_DIR", other), ("FK_LOCAL_INTAKE_STORE", other)):     # a non-empty new name still wins
+        _set(monkeypatch, old_name, old, value)
+    assert intake._failed_dir() == tmp_path / "new"
+    assert local_intake_install.store() == tmp_path / "new"

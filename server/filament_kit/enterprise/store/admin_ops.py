@@ -477,7 +477,7 @@ def _list_pg_clusters(run_fn: Callable[..., Any]) -> list[dict[str, Any]]:
 
 
 def _stop_hub_units(run_fn: Callable[..., Any], say: Callable[[str], None]) -> list[str]:
-    if env_for_old("FK_NO_SYSTEMD") == "1" and run_fn is subprocess.run:
+    if (env_for_old("FK_NO_SYSTEMD") or os.environ.get("FK_NO_SYSTEMD")) == "1" and run_fn is subprocess.run:
         return []
     stopped: list[str] = []
     for unit in HUB_UNITS:

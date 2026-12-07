@@ -81,7 +81,7 @@ def default_fetcher(cfg: dict) -> release.Fetcher:
 
 
 def store() -> Path:
-    return Path(env_for_old("FK_LOCAL_INTAKE_STORE") or STORE)
+    return Path(env_for_old("FK_LOCAL_INTAKE_STORE") or os.environ.get("FK_LOCAL_INTAKE_STORE") or STORE)
 
 
 RECORD = "installed.json"
@@ -342,7 +342,7 @@ def _sizes(d: dict) -> dict:
 
 def _conflicting_server_install() -> str | None:
     """Return a description if standalone filament-vision-server is present, else None."""
-    raw = (env_for_old("FK_VISION_SERVER_PATHS", "") or "").strip()
+    raw = (env_for_old("FK_VISION_SERVER_PATHS") or os.environ.get("FK_VISION_SERVER_PATHS") or "").strip()
     if raw:
         paths = [Path(p) for p in raw.split(os.pathsep) if p]
     else:
@@ -670,7 +670,7 @@ def _sync_reader_token() -> None:
     """Save the installed reader's bearer token into `<etc>/local_intake_token` so health/read calls authenticate.
     A token that cannot be saved ends in an InstallError that says what to do; the kit's settings stay unchanged."""
     import xml.etree.ElementTree as ET
-    state_dir = Path(env_for_old("FK_LOCAL_INTAKE_STATE_DIR") or f"/var/lib/{NAME}")
+    state_dir = Path(env_for_old("FK_LOCAL_INTAKE_STATE_DIR") or os.environ.get("FK_LOCAL_INTAKE_STATE_DIR") or f"/var/lib/{NAME}")
     raw = _read_reader_config(state_dir / "service_config.xml")
     if raw is None:
         return

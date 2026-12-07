@@ -37,10 +37,10 @@ def paths() -> Paths:
 def _web_state() -> Path:
     """FK_WEB_STATE; else beside an FK_STATE given (tests, a dev copy: `<state>-web`); else the installed place.
     Each is read under its SPOOLWARDEN_ name first."""
-    web = env_for_old("FK_WEB_STATE")
+    web = env_for_old("FK_WEB_STATE") or os.environ.get("FK_WEB_STATE")     # an empty new name falls through
     if web:
         return Path(web)
-    state = env_for_old("FK_STATE")
+    state = env_for_old("FK_STATE") or os.environ.get("FK_STATE")
     if state:
         st = Path(state)
         return st.with_name(st.name + "-web")

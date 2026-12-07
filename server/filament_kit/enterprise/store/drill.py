@@ -66,7 +66,7 @@ _PRIVATE_DIR_MODE = 0o700 if os.name != "nt" else 0o777
 
 
 def _drill_base_dir() -> Path:
-    override = env_for_old("FK_DRILL_TMP")
+    override = env_for_old("FK_DRILL_TMP") or os.environ.get("FK_DRILL_TMP")
     if override:
         base = Path(override)
         base.mkdir(parents=True, exist_ok=True)
