@@ -66,11 +66,14 @@ def execute_one(journal, cfg, caller, *, permission):
             raise ValueError("rule audit was not durably acknowledged")
 
     def execute(intent):
+        from .plugins.print_management import control_gate
+
         # Recheck the request-level and resource authorization immediately
         # before invoking the feature, not only when claiming the journal.
         if demo.is_on() or not authorize(intent):
             raise ValueError("rule authorization changed before dispatch")
-        get(intent).execute(intent)
+        with control_gate.forbid_printer_actuation():
+            get(intent).execute(intent)
 
     if not executors.keys():
         return False

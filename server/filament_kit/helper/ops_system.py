@@ -147,7 +147,10 @@ def _module(req: dict) -> dict:
         err = _plan_error(cfg)
     if err:
         raise Refused(400, err)
-    config.save(cfg)
+    try:
+        config.save(cfg)
+    except modules.ModuleError as exc:
+        raise Refused(409, str(exc)) from None
     _emit_settings_changed(group="modules", feature=name, on="true" if want else "false",
                            names=",".join(sorted(answers)) if answers else None)
     _jobs._start_apply(checked=True)
@@ -181,7 +184,10 @@ def _mode(req: dict) -> dict:
     err = _plan_error(out)
     if err:
         raise Refused(400, err)
-    config.save(out)
+    try:
+        config.save(out)
+    except modules.ModuleError as exc:
+        raise Refused(409, str(exc)) from None
     _emit_settings_changed(group="modules", names="mode")
     _jobs._start_apply(checked=True)
     return {"changed": True, "notes": notes, "modules": sorted(modules.enabled(out))}

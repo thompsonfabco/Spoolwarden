@@ -90,6 +90,10 @@ def routes(page, sm: Spoolman | None = None, camera_hub=None) -> list[tuple]:
         """The bridge's errors as the page's refusals, with the kit routes' codes beside the sentence (None: not one of them)."""
         def r(status, code, text=None):
             return Refused(status, text if text is not None else str(e), code=code)
+        from ..plugins.print_management import control_gate
+
+        if isinstance(e, control_gate.ControlBlocked):
+            return r(409, e.code)
         mod = auto_mod()
         err_types = tuple(t for t in (getattr(mod, "AutoError", None), getattr(mod, "NoSlot", None)) if isinstance(t, type))
         if err_types and isinstance(e, err_types):

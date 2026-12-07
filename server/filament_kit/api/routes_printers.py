@@ -393,6 +393,12 @@ async def printer_command(request: Request):
         return _module_off(e.family)
     except family.NotSupported:
         return _err(409, "not_supported", "this printer does not support that control")
+    except Exception as e:
+        from ..plugins.print_management import control_gate
+
+        if isinstance(e, control_gate.ControlBlocked):
+            return _err(409, e.code, str(e))
+        raise
     if isinstance(printers, family.Printers) and printers.family_of(serial) not in ("bambu", "klipper") and reply.get("ok") is False:
         return _err(409, "refused", "the printer refused the control")
     return JSONResponse({"ok": True, "reply": reply})

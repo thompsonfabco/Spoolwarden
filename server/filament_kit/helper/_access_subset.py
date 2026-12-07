@@ -68,7 +68,7 @@ def _subset_role_create(req: dict, role_id: str, caller_role: str, rbac) -> str 
             fn_overrides = rbac._normalize_functions(functions)
         except rbac.RoleError as e:
             raise Refused(400, str(e)) from e
-        cand_perms = {fn: fn_overrides.get(fn, sec_levels.get(sec, rbac.NA)) for sec, fns in rbac.SECTIONS.items() for fn in fns}
+        cand_perms = rbac.permission_levels(sec_levels, fn_overrides)
         if not _pg_role_is_subset(cand_perms, caller_role):
             return "cannot create role with permissions exceeding caller permissions"
         if not _is_builtin_administrator(caller_role) and _is_builtin_administrator(role_id):
@@ -97,7 +97,7 @@ def _subset_role_update(req: dict, role_id: str, caller_role: str, rbac) -> str 
             merged_fn = rbac._normalize_functions(functions) if functions is not None else dict(existing.functions or {})
         except rbac.RoleError as e:
             raise Refused(400, str(e)) from e
-        cand_perms = {fn: merged_fn.get(fn, merged_sec.get(sec, rbac.NA)) for sec, fns in rbac.SECTIONS.items() for fn in fns}
+        cand_perms = rbac.permission_levels(merged_sec, merged_fn)
         if not _pg_role_is_subset(cand_perms, caller_role):
             return "cannot update role with permissions exceeding caller permissions"
     return None

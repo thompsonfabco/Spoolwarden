@@ -39,6 +39,8 @@ _SEEDED_TABLES: tuple[tuple[str, str], ...] = (
     ("ops", "task"),
     ("ops", "schema_migration"),
     ("ops", "schema_state"),
+    ("production", "lifecycle_edge"),  # Trusted transition catalogue installed by the local migration.
+    ("production", "control"),  # Restore always starts with a fresh epoch and closed admission.
     ("audit", "kind"),
     ("audit", "chain_head"),
 )
@@ -89,6 +91,10 @@ _STEP4_GROWABLE_TABLES: frozenset[str] = frozenset({
     "auth.session_revocation",
     "federation.saml_assertion_seen",
     "federation.oidc_logout_jti",
+    "production.lifecycle_fact",
+    "production.inventory_authority",
+    "production.scope_deployment",
+    "production.artifact_blob_hold",
 })
 
 # live.xml's account columns; for an account in both the live name, source, issuer, subject, must-change flag,
@@ -503,6 +509,10 @@ def serialize_dump_manifest(manifest: DumpManifest, *, tag: str = "enterprise-db
             item.set("min", lo)
         if hi is not None:
             item.set("max", hi)
+    if manifest.artifact_blobs:
+        pa_el = ET.SubElement(root, "production-artifacts")
+        for digest, byte_length in manifest.artifact_blobs:
+            ET.SubElement(pa_el, "blob", digest=digest, byte_length=str(byte_length))
     return root
 
 
@@ -529,6 +539,11 @@ def parse_dump_manifest(el: ET.Element) -> DumpManifest:
         name = t.get("name") or ""
         if name:
             partition_ranges[name] = (t.get("min"), t.get("max"))
+    artifact_blobs: list[tuple[str, int]] = []
+    for b in el.iterfind("production-artifacts/blob"):
+        digest = b.get("digest") or ""
+        if digest:
+            artifact_blobs.append((digest, int(b.get("byte_length") or "0")))
     return DumpManifest(
         sha256=el.get("sha256") or "",
         pg_major=int(el.get("pg_major") or "16"),
@@ -537,6 +552,7 @@ def parse_dump_manifest(el: ET.Element) -> DumpManifest:
         row_counts=row_counts,
         chain_head=chain_head,
         partition_ranges=partition_ranges,
+        artifact_blobs=tuple(artifact_blobs),
     )
 
 

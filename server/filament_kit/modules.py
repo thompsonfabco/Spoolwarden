@@ -149,7 +149,7 @@ def enabled(cfg: dict) -> frozenset[str]:
 # Modules newer than an earlier release, with the version that added them. That release's `validate` refuses the
 # name even when false, and `update --rollback` ends in its `modules apply`.
 NEWER: dict[str, tuple[int, int, int]] = {"klipper": (0, 4, 0), "local_intake": (0, 5, 3), "enterprise": (0, 7, 0),
-                                         "environment_monitoring": (0, 7, 6)}
+                                         "environment_monitoring": (0, 7, 6), "print_management": (0, 7, 6)}  # Omit new opt-ins on rollback.
 
 
 def module_map(on, before: dict | None = None) -> dict[str, bool]:

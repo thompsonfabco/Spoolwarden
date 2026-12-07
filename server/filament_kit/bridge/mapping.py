@@ -537,37 +537,40 @@ class Mapper:
     def _begin(self, serial: str, auto: bool = False) -> tuple[_Job, _ProcessLock]:
         if registry.load().get(serial) is None:
             raise UnknownPrinter(serial)
-        self.manual.expire(serial)      # a manual session nobody has touched for a while no longer blocks this
-        with self._lock:
-            j = self._jobs.get(serial)
-            if j is not None and (j.state == "running" or not j.released.wait(5)):
-                raise AlreadyRunning(serial)    # a finished job is still giving the printer back: wait for that
-            with _MANUAL_GUARD:
-                if serial in _MANUAL:
-                    raise ManualRunning(serial)
-                _MAPPING_NOW.add(serial)
-            try:
-                plock = _take_for_mapping(serial)
-                try:
-                    check_ready(self._m, serial)
-                except BaseException:
-                    _give_back(serial, plock)
-                    raise
-            except BaseException:
+        from ..plugins.print_management import control_gate
+
+        with control_gate.acquire_printer(serial, "map_start"):
+            self.manual.expire(serial)      # a manual session nobody has touched for a while no longer blocks this
+            with self._lock:
+                j = self._jobs.get(serial)
+                if j is not None and (j.state == "running" or not j.released.wait(5)):
+                    raise AlreadyRunning(serial)    # a finished job is still giving the printer back: wait for that
                 with _MANUAL_GUARD:
-                    _MAPPING_NOW.discard(serial)
-                raise
-            job = _Job(uuid.uuid4().hex, auto=auto)
-            if auto:
-                saved = ams.load_map(serial)
-                job.step = REMAP_SUSPECT_STEP if saved.suspect and not saved.stale else REMAP_STEP
-            self._jobs[serial] = job        # registered first: an abort from now on reaches it directly
-            asked = self._abort_pending.pop(serial, None)
-            if self._closing.is_set() or (asked is not None and time.monotonic() - asked <= ABORT_PENDING_TTL):
-                job.abort.set()
-        _save_status(serial, job)
-        log.info("mapping on %s: job %s started", registry.log_label(serial), job.id)
-        return job, plock
+                    if serial in _MANUAL:
+                        raise ManualRunning(serial)
+                    _MAPPING_NOW.add(serial)
+                try:
+                    plock = _take_for_mapping(serial)
+                    try:
+                        check_ready(self._m, serial)
+                    except BaseException:
+                        _give_back(serial, plock)
+                        raise
+                except BaseException:
+                    with _MANUAL_GUARD:
+                        _MAPPING_NOW.discard(serial)
+                    raise
+                job = _Job(uuid.uuid4().hex, auto=auto)
+                if auto:
+                    saved = ams.load_map(serial)
+                    job.step = REMAP_SUSPECT_STEP if saved.suspect and not saved.stale else REMAP_STEP
+                self._jobs[serial] = job        # registered first: an abort from now on reaches it directly
+                asked = self._abort_pending.pop(serial, None)
+                if self._closing.is_set() or (asked is not None and time.monotonic() - asked <= ABORT_PENDING_TTL):
+                    job.abort.set()
+            _save_status(serial, job)
+            log.info("mapping on %s: job %s started", registry.log_label(serial), job.id)
+            return job, plock
 
     def start(self, serial: str, auto: bool = False) -> str:
         """Start the job on a background thread; returns its id. `auto`: started because the printer's layout
@@ -1076,7 +1079,13 @@ class LayoutWatch:
         if not (m.stale or m.suspect):           # a job (manual or ours) already made a fresh map
             seen.pending = False
             return False
-        return True
+        from ..plugins.print_management import control_gate
+
+        try:
+            with control_gate.acquire_printer(serial, "auto_remap"):
+                return True
+        except control_gate.ControlBlocked:
+            return False
 
     def _start(self, serial: str) -> None:
         def go():

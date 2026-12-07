@@ -1,0 +1,383 @@
+"""Bounded quarantine uploads and immutable, scoped artifact publication."""
+from contextlib import contextmanager, nullcontext
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import sys
+import threading
+from uuid import UUID
+
+from ... import config
+from ...enterprise import store
+from ...enterprise.store.repos import production_uploads as uploads
+from . import artifact_parser, artifact_snapshot, service
+from .companion import auth as companion_auth
+
+
+CHUNK_BYTES = 1024 * 1024  # Maximum buffered request chunk and hash read size.
+MAX_BYTES = 512 * CHUNK_BYTES  # Default maximum declared artifact size.
+_SCAN_LOCK = threading.Lock()  # Advance the local scratch sweep once per batch across racing intake requests.
+_scan_path = None  # The scratch directory associated with the current incremental sweep.
+_scan_iter = None  # Bounded directory iterator, closed at end of scan or state-root change.
+
+
+class UploadError(Exception):
+    """An intake refusal with a stable public code."""
+
+    def __init__(self, status, code):
+        super().__init__(code)
+        self.status = status
+        self.code = code
+
+
+def _write_tx(proof, callback, *, project=None):
+    if sys.platform != "linux":
+        raise UploadError(503, "inspection_unavailable")
+    service.require_capability("manual_execution")
+    if isinstance(proof, companion_auth.PrincipalProof):
+        if proof.principal_kind == "service_account" and not service.capability_enabled("companion_submission"):
+            raise store.PermissionDenied("companion submission disabled")
+        return companion_auth.scoped_write_tx(
+            proof,
+            action="production.jobs.submit",
+            min_level=2,
+            op="submit",
+            project=project,
+            callback=lambda tx, _actor: callback(tx),
+        )
+    token, user_id = proof
+    with store.get("service").write.user(token, expected_user_id=user_id) as (tx, _):
+        return callback(tx)
+
+
+def _sync_dir(path):
+    fd = os.open(path, os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _directories():
+    root = config.paths().state
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    parent = root / "production"
+    quarantine, objects = parent / "quarantine", parent / "artifacts"
+    for directory in (parent, quarantine, objects):
+        try:
+            directory.mkdir(mode=0o700)
+        except FileExistsError:
+            pass
+        else:
+            _sync_dir(directory.parent)
+        info = directory.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_mode & 0o022:
+            raise UploadError(503, "storage_unavailable")
+    return quarantine, objects
+
+
+def _locked(tx, upload_id):
+    row = uploads.locked(tx, upload_id)
+    if not row:
+        raise UploadError(404, "not_found")
+    return row
+
+
+def _reply(upload_id, offset, state, artifact_id=None, disposition=None):
+    result = {"upload_id": str(upload_id), "offset": offset, "state": state}
+    if artifact_id:
+        result.update(artifact_id=str(artifact_id), disposition=disposition)
+    return result
+
+
+def _stream(path, writable=False):
+    fd = os.open(path, (os.O_RDWR if writable else os.O_RDONLY) | os.O_NOFOLLOW | os.O_NONBLOCK)
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise UploadError(503, "storage_unavailable")
+    return os.fdopen(fd, "r+b" if writable else "rb")
+
+
+def _checksum(stream):
+    digest = hashlib.sha256()
+    stream.seek(0)
+    for chunk in iter(lambda: stream.read(CHUNK_BYTES), b""):
+        digest.update(chunk)
+    stream.seek(0)
+    return digest.hexdigest()
+
+
+def _reap_one(upload_id, quarantine, objects, *, locked: bool = False):
+    # The same digest lock protects object promotion. Only discard a newly linked orphan of this scratch inode.
+    with nullcontext() if locked else artifact_snapshot.snapshot_lock(config.paths().state):
+        with store.get("service").write.task("production_artifact_seal") as tx:
+            path = quarantine / str(upload_id)
+            outcome = uploads.reap(tx, upload_id, path.exists())
+            if not outcome:
+                return
+            if outcome[1]:
+                obj = objects / outcome[1]
+                try:
+                    same = os.path.samestat(path.lstat(), obj.lstat())
+                except FileNotFoundError:
+                    same = False
+                if same and outcome[2]:
+                    return
+                if same:
+                    obj.unlink()
+                    _sync_dir(objects)
+            path.unlink(missing_ok=True)
+            _sync_dir(quarantine)
+
+
+def _sweep(quarantine, objects):
+    global _scan_path, _scan_iter
+    with store.get("service").write.task("production_artifact_seal") as tx:
+        candidates = uploads.expired(tx)
+    with _SCAN_LOCK:
+        if _scan_path != quarantine and _scan_iter is not None:
+            _scan_iter.close()
+            _scan_iter = None
+        if _scan_iter is None:
+            _scan_path = quarantine
+            _scan_iter = os.scandir(quarantine)
+        for _ in range(12):
+            item = next(_scan_iter, None)
+            if item is None:
+                _scan_iter.close()
+                _scan_iter = None
+                break
+            try:
+                ident = UUID(item.name)
+            except ValueError:
+                continue
+            if str(ident) == item.name:
+                candidates.append(ident)
+    for ident in dict.fromkeys(candidates):
+        _reap_one(ident, quarantine, objects)
+
+
+def sweep_expired():
+    """Bounded maintenance for a locally enabled manual profile, including its drain period."""
+    if sys.platform != "linux":
+        return
+    cfg = config.load()
+    if not service.capability_enabled("manual_execution", cfg, during_drain=True):
+        return
+    if not (config.paths().state / "production" / "quarantine").is_dir():
+        return
+    service.require_capability("core", during_drain=True)
+    _sweep(*_directories())
+
+
+def create(proof, *, size, sha256, filename, project=""):
+    if (type(size) is not int or not 1 <= size <= MAX_BYTES or not isinstance(sha256, str)
+            or not re.fullmatch("[a-f0-9]{64}", sha256) or not isinstance(filename, str)
+            or not 1 <= len(filename) <= 200 or not filename.isprintable() or "/" in filename or chr(92) in filename
+            or Path(filename).suffix.lower() not in {".gcode", ".3mf"}
+            or not isinstance(project, str) or len(project) > 160):
+        raise UploadError(422, "invalid_declaration")
+
+    def _check_budget(tx):
+        if not uploads.guard(tx, "budget"):
+            raise UploadError(403, "denied")
+
+    _write_tx(proof, _check_budget, project=project)
+    quarantine, objects = _directories()
+    # Recover expired disk space before reserving, so a failed cleanup never loses an already-committed upload ID.
+    _sweep(quarantine, objects)
+
+    def _reserve(tx):
+        if not uploads.guard(tx, "budget"):
+            raise UploadError(403, "denied")
+        reserved = uploads.reserve(tx, size, sha256, filename, project, shutil.disk_usage(quarantine).free)
+        if not reserved:
+            raise UploadError(403, "denied")
+        if reserved[0] == "quota":
+            raise UploadError(429, "upload_quota")
+        ident = reserved[1]
+        # A concurrent sweep must wait until the row is visible before deciding this UUID is an orphan.
+        if not uploads.guard(tx, "scratch", ident):
+            raise UploadError(409, "upload_closed")
+        fd = os.open(quarantine / str(ident), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        os.close(fd)
+        _sync_dir(quarantine)
+        return ident
+
+    ident = _write_tx(proof, _reserve, project=project)
+    return _reply(ident, 0, "open")
+
+
+def append(proof, upload_id, *, offset, data):
+    if type(offset) is not int or offset < 0 or not isinstance(data, bytes) or not 1 <= len(data) <= CHUNK_BYTES:
+        raise UploadError(422, "invalid_chunk")
+
+    def _append(tx):
+        row = _locked(tx, upload_id)
+        if row["state"] != "open" or offset != row["received"] or offset+len(data) > row["byte_length"]:
+            raise UploadError(409, "offset_conflict")
+        quarantine, _ = _directories()
+        with _stream(quarantine / str(upload_id), writable=True) as output:
+            if os.fstat(output.fileno()).st_size < offset:
+                raise UploadError(503, "storage_unavailable")
+            # A failed DB commit can leave a durable suffix. The committed offset identifies the writable prefix.
+            output.truncate(offset)
+            output.seek(offset)
+            output.write(data)
+            output.flush()
+            os.fsync(output.fileno())
+        if not uploads.advance(tx, upload_id, offset, len(data)):
+            raise UploadError(409, "offset_conflict")
+
+    _write_tx(proof, _append)
+    return _reply(upload_id, offset+len(data), "open")
+
+
+def cancel(proof, upload_id):
+    def _cancel(tx):
+        row = _locked(tx, upload_id)
+        if not uploads.cancel(tx, upload_id):
+            raise UploadError(409, "upload_closed")
+        return row
+
+    row = _write_tx(proof, _cancel)
+    _reap_one(upload_id, *_directories())
+    return _reply(upload_id, row["received"], "cancelled")
+
+
+def _publish(tx, upload_id, path, objects, digest, stream):
+    if not uploads.guard(tx, "blob", upload_id):
+        raise UploadError(409, "upload_closed")
+    # A hard link is atomic, never overwrites an existing digest, and keeps data on the same filesystem.
+    os.fchmod(stream.fileno(), 0o400)
+    os.fsync(stream.fileno())
+    try:
+        os.link(path, objects / digest, follow_symlinks=False)
+    except FileExistsError:
+        with _stream(objects / digest) as existing:
+            if _checksum(existing) != digest:
+                raise UploadError(503, "storage_unavailable")
+    _sync_dir(objects)
+
+
+@contextmanager
+def _inspection_slot(stream, quarantine):
+    try:
+        import fcntl
+    except ImportError as exc:
+        raise UploadError(503, "inspection_unavailable") from exc
+
+    # Independent Hub processes share these flock locks. Process exit releases them without stale lease cleanup.
+    try:
+        fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        raise UploadError(409, "inspection_in_progress") from None
+    slot = None
+    try:
+        for index in range(4):
+            fd = os.open(quarantine / f".parser-slot-{index}", os.O_NOFOLLOW | os.O_CREAT | os.O_RDWR, 0o600)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                os.close(fd)
+                continue
+            except BaseException:
+                os.close(fd)
+                raise
+            slot = fd
+            break
+        if slot is None:
+            raise UploadError(429, "inspection_busy")
+        yield
+    finally:
+        if slot is not None:
+            os.close(slot)
+        fcntl.flock(stream, fcntl.LOCK_UN)
+
+
+def _ready(row, upload_id):
+    if row["state"] == "finalized":
+        return _reply(upload_id, row["received"], "finalized", row["artifact_id"], row["disposition"])
+    if row["state"] == "rejected":
+        raise UploadError(422, "artifact_rejected")
+    if row["state"] not in {"open", "verified"} or row["received"] != row["byte_length"]:
+        raise UploadError(409, "upload_incomplete")
+
+
+def finalize(proof, upload_id):
+    def _begin(tx):
+        row = _locked(tx, upload_id)
+        previous = _ready(row, upload_id)
+        if previous:
+            return previous, None, None, None, None
+        quarantine, objects = _directories()
+        return None, row, quarantine, objects, quarantine / str(upload_id)
+
+    previous, row, quarantine, objects, path = _write_tx(proof, _begin)
+    if previous:
+        return previous
+    # A complete file cannot accept any more chunks. Keep its inode open while parsing outside database locks.
+    try:
+        stream = _stream(path)
+    except FileNotFoundError:
+        previous = _write_tx(proof, lambda tx: _ready(_locked(tx, upload_id), upload_id))
+        if previous:
+            return previous
+        raise UploadError(503, "storage_unavailable")
+    manifest = None
+    lock_cm = artifact_snapshot.snapshot_lock(config.paths().state)
+    lock_entered = False
+    try:
+        with stream, _inspection_slot(stream, quarantine):
+            info = os.fstat(stream.fileno())
+            if info.st_size == row["byte_length"] and _checksum(stream) == row["digest"]:
+                try:
+                    manifest = artifact_parser.inspect_file(stream, row["filename"])
+                except artifact_parser.ParserUnavailable as exc:
+                    raise UploadError(503, "inspection_unavailable") from exc
+                except ValueError:
+                    pass
+            lock_cm.__enter__()
+            lock_entered = True
+
+            def _publish_tx(tx):
+                previous_inner = _ready(_locked(tx, upload_id), upload_id)
+                if previous_inner:
+                    return previous_inner
+                if not os.path.samestat(info, path.lstat()):
+                    raise UploadError(503, "storage_unavailable")
+                if manifest is not None:
+                    _publish(tx, upload_id, path, objects, row["digest"], stream)
+                return None
+
+            previous = _write_tx(proof, _publish_tx)
+            if previous:
+                return previous
+        manifest_hash = None
+        if manifest is not None:
+            manifest_hash = hashlib.sha256(json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        with store.get("service").write.task("production_artifact_seal") as tx:
+            attested = uploads.attest(tx, upload_id, row["digest"], manifest, manifest_hash)
+        if manifest is None and attested:
+            _reap_one(upload_id, quarantine, objects, locked=True)
+            raise UploadError(422, "artifact_rejected")
+        # Recheck the session, grant, project membership and activation after parser work and immediately before admission.
+
+        def _commit_tx(tx):
+            artifact_id = uploads.commit(tx, upload_id)
+            committed = _locked(tx, upload_id) if artifact_id is not None else None
+            return artifact_id, committed
+
+        artifact_id, committed = _write_tx(proof, _commit_tx)
+        if artifact_id is None:
+            _reap_one(upload_id, quarantine, objects, locked=True)
+            raise UploadError(409, "upload_closed")
+        _reap_one(upload_id, quarantine, objects, locked=True)
+        return _reply(upload_id, row["received"], "finalized", artifact_id, committed["disposition"])
+    finally:
+        if lock_entered:
+            lock_cm.__exit__(*sys.exc_info())

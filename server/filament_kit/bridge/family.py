@@ -63,10 +63,13 @@ class Printers:
         for name, provider in (providers or {}).items():
             self._providers.register(name, provider)
         self._providers.seal()
+        # Production reads share these providers and their existing connection lifetimes.
+        from ..plugins.print_management.fleet import FleetObservations
+        self.production_fleet = FleetObservations(self)
 
-    def family_of(self, pid: str) -> str:
+    def family_of(self, pid: str, *, missing: str = "bambu") -> str:
         p = registry.load().get(pid)
-        return p.family if p is not None else "bambu"
+        return p.family if p is not None else missing
 
     def provider_for(self, family_name: str):
         """Return the active provider, or None for unknown or disabled families."""
@@ -74,6 +77,15 @@ class Printers:
             return self._providers.get(family_name)
         except KeyError:
             return None
+
+    def production_dispatch_port(self, pid: str):
+        """Return the reviewed family dispatch port without falling back for unknown printers."""
+        family = self.family_of(pid, missing="")
+        if family not in ("klipper", "bambu"):
+            return None
+        provider = self.provider_for(family)
+        factory = getattr(provider, "production_dispatch_port", None)
+        return factory(pid) if callable(factory) else None
 
     def extension_names(self) -> tuple[str, ...]:
         return tuple(name for name in self._providers.keys()
@@ -149,6 +161,12 @@ class Printers:
             raise NotSupported("Printer maintenance is in progress") from None
 
     def _dispatch_command(self, pid: str, action: str) -> dict:
+        from ..plugins.print_management import control_gate
+
+        with control_gate.acquire_printer(pid, action):
+            return self._dispatch_command_inner(pid, action)
+
+    def _dispatch_command_inner(self, pid: str, action: str) -> dict:
         fam, f = self._of(pid)
         if f is None:
             raise ModuleOff(fam)
@@ -210,3 +228,4 @@ class NotSupported(Exception):
 
 class RecordedByMoonraker(Exception):
     """A Klipper usage entry: Moonraker deducted it in Spoolman; the kit cannot undo it."""
+

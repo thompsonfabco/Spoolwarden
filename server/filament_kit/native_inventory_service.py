@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
+import tempfile
 import ipaddress
 import ssl
 import csv
-from contextlib import closing
+from contextlib import asynccontextmanager, closing
 import io
 import json
 from pathlib import Path
@@ -54,7 +56,39 @@ def _export_csv(inventory, kind):
     return Response(bytes(output), media_type="text/csv")
 
 
-def create_app(database: Path, *, moonraker_only=False):
+def _store_identity(database):
+    stat = database.stat()
+    return hashlib.sha256(f"{stat.st_dev}:{stat.st_ino}".encode()).hexdigest()
+
+
+def _writer_proof(database):
+    from . import work_admission
+
+    store = _store_identity(database)
+    prefix = f".writer-{store}-"
+    suffix = ".admission-lock"
+    active = []
+    for path in database.parent.glob(prefix+"*"+suffix):
+        fingerprint = path.name[len(prefix):-len(suffix)]
+        try:
+            with work_admission.lease(path, exclusive=True):
+                pass
+        except work_admission.WorkBusy:
+            active.append(fingerprint)
+    return {"store":store,"writer_cas":sorted(active)}
+
+
+def create_app(database: Path, *, moonraker_only=False, writer_ca=None):
+    @asynccontextmanager
+    async def lifespan(app):
+        if writer_ca is None:
+            yield
+        else:
+            from . import work_admission
+            path = database.with_name(f".writer-{_store_identity(database)}-{writer_ca}.admission-lock")
+            with work_admission.lease(path):
+                yield
+
     uri = database.resolve().as_uri() + "?mode=rw"
 
     def dispatch(request, body):
@@ -78,6 +112,8 @@ def create_app(database: Path, *, moonraker_only=False):
             if operation == ["info"] and method == "GET":
                 db.execute("SELECT s.payload, f.payload, v.payload FROM spool s "
                            "JOIN filament f ON f.id=s.filament_id LEFT JOIN vendor v ON v.id=f.vendor_id LIMIT 0")
+                if request.query_params.get("writer_authority") == "true":
+                    return _writer_proof(database)
                 return {"version": "1.0", "name": "Spoolwarden inventory"}
             if len(operation) == 2 and operation[0] == "field" and method == "GET":
                 return [{"key": key, "name": key, "field_type": typ} for entity, key, typ in EXTRA_FIELDS
@@ -154,7 +190,7 @@ def create_app(database: Path, *, moonraker_only=False):
                        Route("/api/v1/spool/{spool_id:int}/use", endpoint, methods=["PUT"])])
     else:
         routes.append(Route("/api/v1/{operation:path}", endpoint, methods=["GET", "POST", "PATCH", "PUT"]))
-    return Starlette(routes=routes, middleware=[
+    return Starlette(routes=routes, lifespan=lifespan, middleware=[
         Middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])])
 
 def main():
@@ -173,10 +209,19 @@ def main():
     if args.moonraker_bind is not None:
         if not all(credentials) or args.moonraker_bind.is_unspecified or args.moonraker_bind.is_multicast:
             parser.error("Moonraker requires a specific bind address and all three TLS files")
-        uvicorn.run(create_app(args.database, moonraker_only=True), host=str(args.moonraker_bind), port=args.port,
-                    ssl_certfile=str(args.server_cert), ssl_keyfile=str(args.server_key),
-                    ssl_ca_certs=str(args.client_ca), ssl_cert_reqs=ssl.CERT_REQUIRED,
-                    proxy_headers=False, access_log=False)
+        # Pin the single reviewed CA to the very bytes loaded by the TLS listener.
+        pem = args.client_ca.read_bytes()
+        with tempfile.TemporaryDirectory() as folder:
+            frozen_ca = Path(folder) / "client-ca.pem"
+            frozen_ca.write_bytes(pem)
+            fingerprint = hashlib.sha256(pem).hexdigest()
+            if pem.count(b"-----BEGIN CERTIFICATE-----")==1:
+                fingerprint = hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem.decode("ascii"))).hexdigest()
+            uvicorn.run(create_app(args.database, moonraker_only=True, writer_ca=fingerprint),
+                        host=str(args.moonraker_bind), port=args.port,
+                        ssl_certfile=str(args.server_cert), ssl_keyfile=str(args.server_key),
+                        ssl_ca_certs=str(frozen_ca), ssl_cert_reqs=ssl.CERT_REQUIRED,
+                        proxy_headers=False, access_log=False)
         return
     if any(credentials):
         parser.error("TLS files require --moonraker-bind")

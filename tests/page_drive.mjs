@@ -132,7 +132,12 @@ async function main() {
     // waits for the effect it expects
     const drive = async (o) => {
       if (o.click) for (const type of ["mousePressed", "mouseReleased"]) await send("Input.dispatchMouseEvent", { type, x: o.click[0], y: o.click[1], button: "left", clickCount: 1 });
-      if (o.scheme) await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: o.scheme }] });
+      if (o.scheme || o.reducedMotion) {
+        const features = [];
+        if (o.scheme) features.push({ name: "prefers-color-scheme", value: o.scheme });
+        if (o.reducedMotion) features.push({ name: "prefers-reduced-motion", value: o.reducedMotion });
+        await send("Emulation.setEmulatedMedia", { features });
+      }
     };
     await send("Page.enable");
     await send("Runtime.enable");

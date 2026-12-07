@@ -132,6 +132,33 @@ def _capture_live_state(live_conninfo: str, live_xml_path: Path) -> str:
                 )
 
             root.set("mode", "same_host")
+            cur.execute("SELECT to_regclass('production.scope_deployment')")
+            scope_revision = 0
+            if cur.fetchone()[0] is not None:
+                cur.execute("SELECT revision FROM production.scope_deployment WHERE singleton")
+                policy = cur.fetchone()
+                scope_revision = policy[0] if policy else 0
+            root.set("production_scope_revision", str(scope_revision))
+            cur.execute("SELECT to_regclass('production.inventory_authority')")
+            if cur.fetchone()[0] is not None:
+                cur.execute("SELECT authority_id,backend,generation,snapshot_digest FROM production.inventory_authority WHERE singleton")
+                authority = cur.fetchone()
+                if authority:
+                    ET.SubElement(root,"production-inventory",authority=authority[0],backend=authority[1],
+                                  generation=str(authority[2]),digest=authority[3])
+            cur.execute("SELECT to_regclass('production.printer_profile')")
+            if cur.fetchone()[0] is not None:
+                cur.execute(
+                    "SELECT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid='production.printer_profile'::regclass "
+                    "AND attname='configuration_floor' AND NOT attisdropped)"
+                )
+                if cur.fetchone()[0]:
+                    cur.execute("SELECT printer_id, configuration_floor FROM production.printer_profile ORDER BY printer_id")
+                    floors_el = ET.SubElement(root, "production-printer-floors")
+                    for printer_id, floor in cur.fetchall():
+                        ET.SubElement(floors_el, "printer", id=str(printer_id), floor=str(int(floor)))
+
+
 
             # 1. Policy document + derived rows
             pol_cols = (
@@ -330,6 +357,56 @@ def _capture_live_state(live_conninfo: str, live_xml_path: Path) -> str:
                     for name, val in zip(tcols, row):
                         _append_field_el(item, name, val)
 
+            # 10. Production gateway bindings, protocol profiles, and automation grants (guarded for pre-0027/0029)
+            cur.execute("SELECT to_regclass('production.gateway_client_binding') IS NOT NULL")
+            if cur.fetchone()[0]:
+                gcb_cols = (
+                    "service_account_id", "owner_id", "client_kind", "allowed_endpoints",
+                    "allowed_projects", "allowed_profiles", "allowed_operations",
+                    "require_mtls", "max_requests_per_min", "enabled", "revoked_at",
+                )
+                cur.execute(
+                    "SELECT service_account_id, owner_id, client_kind, allowed_endpoints, "
+                    "allowed_projects, allowed_profiles, allowed_operations, "
+                    "require_mtls, max_requests_per_min, enabled, revoked_at "
+                    "FROM production.gateway_client_binding ORDER BY service_account_id"
+                )
+                gcb_el = ET.SubElement(root, "gateway-client-bindings")
+                for row in cur.fetchall():
+                    item = ET.SubElement(gcb_el, "row")
+                    for name, val in zip(gcb_cols, row):
+                        _append_field_el(item, name, val)
+
+            cur.execute("SELECT to_regclass('production.gateway_protocol_profile') IS NOT NULL")
+            if cur.fetchone()[0]:
+                gpp_cols = ("profile_id", "profile_revision", "status", "invalidated_reason", "invalidated_at")
+                cur.execute(
+                    "SELECT profile_id, profile_revision, status, invalidated_reason, invalidated_at "
+                    "FROM production.gateway_protocol_profile ORDER BY profile_id, profile_revision"
+                )
+                gpp_el = ET.SubElement(root, "gateway-protocol-profiles")
+                for row in cur.fetchall():
+                    item = ET.SubElement(gpp_el, "row")
+                    for name, val in zip(gpp_cols, row):
+                        _append_field_el(item, name, val)
+
+            cur.execute("SELECT to_regclass('production.automation_grant') IS NOT NULL")
+            if cur.fetchone()[0]:
+                ag_cols = (
+                    "grant_id", "scope_kind", "scope_id", "allowed_actions",
+                    "revoked_at", "revoked_by", "revoke_reason",
+                )
+                cur.execute(
+                    "SELECT grant_id, scope_kind, scope_id, allowed_actions, "
+                    "revoked_at, revoked_by, revoke_reason "
+                    "FROM production.automation_grant ORDER BY grant_id"
+                )
+                ag_el = ET.SubElement(root, "automation-grants")
+                for row in cur.fetchall():
+                    item = ET.SubElement(ag_el, "row")
+                    for name, val in zip(ag_cols, row):
+                        _append_field_el(item, name, val)
+
             conn.rollback()
     except psycopg.Error as exc:
         try:
@@ -363,8 +440,16 @@ def _read_live_state(live_xml_path: Path) -> dict[str, Any]:
     mode = root.get("mode", "disaster")
     out: dict[str, Any] = {
         "mode": mode,
+        "production_scope_revision": int(root.get("production_scope_revision", "-1")),
         "file_last_id": int(root.get("file_last_id") or "0"),
         "chain_head": None,
+    }
+    inventory = root.find("production-inventory")
+    out["production_inventory"] = inventory.attrib if inventory is not None else None
+    out["production_printer_floors"] = {
+        el.get("id") or "": int(el.get("floor") or "1")
+        for el in root.findall("production-printer-floors/printer")
+        if el.get("id")
     }
     if mode != "same_host":
         return out
@@ -399,6 +484,14 @@ def _read_live_state(live_xml_path: Path) -> dict[str, Any]:
     for el_name, _sch, _tbl in _LIVE_REPLACED_TABLES + _LIVE_UNION_TABLES:
         if root.find(el_name) is not None:
             out[el_name] = [_row_dict(r) for r in root.findall(f"{el_name}/row")]
+    for xml_name, dict_key in (
+        ("gateway-client-bindings", "gateway_client_bindings"),
+        ("gateway-protocol-profiles", "gateway_protocol_profiles"),
+        ("automation-grants", "automation_grants"),
+    ):
+        el = root.find(xml_name)
+        if el is not None:
+            out[dict_key] = [_row_dict(r) for r in el.findall("row")]
     return out
 
 

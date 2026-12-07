@@ -921,3 +921,56 @@ def test_a_store_that_cannot_be_read_does_not_stop_the_restore(kit, monkeypatch)
         raise OSError("unreadable")
     monkeypatch.setattr(events, "last_id", boom)
     assert backup.restore(z, yes=True, run=Runner()) == 0
+
+def test_print_management_activation_excluded_from_create_and_restore(kit, monkeypatch):
+    marker = config.PRINT_MANAGEMENT_MARKER
+    (kit / "etc" / marker).write_bytes(b"enabled\n")
+    (kit / "etc" / (marker + ".123.tmp")).write_bytes(b"enabled\n")
+    with zipfile.ZipFile(backup.create()) as archive:
+        assert not any(marker in name for name in archive.namelist())
+    # An older archive may have included local activation state.
+    excluded = backup.archive._excluded
+    monkeypatch.setattr(backup.archive, "_excluded",
+                        lambda root, path: False if marker in path else excluded(root, path))
+    old = backup.create()
+    with zipfile.ZipFile(old) as archive:
+        assert "files/etc/filament-kit/" + marker in archive.namelist()
+    restored = backup.verify(old, with_host_files=True)
+    assert not any(marker in item.path for item in restored.files)
+    assert "etc/filament-kit/" + marker in restored.left_out
+
+
+def test_admission_epoch_and_temporary_names_excluded_even_with_host_files(kit, monkeypatch):
+    name = config.PRINT_ADMISSION_ANCHOR
+    for suffix in ("", ".123.tmp", ".lock"):
+        (kit / "etc" / (name+suffix)).write_text("archive must not restore this")
+    with zipfile.ZipFile(backup.create()) as clean:
+        assert not any(name in n for n in clean.namelist())
+    excluded = backup.archive._excluded
+    monkeypatch.setattr(backup.archive, "_excluded",
+                        lambda root, path: False if name in path else excluded(root, path))
+    old = backup.create()
+    with zipfile.ZipFile(old) as archive:
+        assert "files/etc/filament-kit/" + name in archive.namelist()
+    plan = backup.verify(old, with_host_files=True)
+    assert all(name not in item.path for item in plan.files)
+    assert all("etc/filament-kit/"+name+suffix in plan.left_out for suffix in ("", ".123.tmp", ".lock"))
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the operating admission anchor is POSIX-only")
+def test_whole_hub_restore_rotates_active_anchor_before_services(kit, monkeypatch):
+    from filament_kit.plugins.print_management import admission_anchor
+
+    (kit / "etc").chmod(0o750)
+    monkeypatch.setattr(admission_anchor, "_trusted_owner", os.geteuid)
+    old = admission_anchor.rotate()
+    archive = backup.create()
+    start_values = []
+    runner = Runner()
+    def run(args):
+        if args[1:3] == ["modules", "apply"]:
+            start_values.append(admission_anchor.read())
+        return runner(args)
+    assert backup.restore(archive, yes=True, run=run) == 0
+    fresh = admission_anchor.read()
+    assert fresh is not None and fresh != old and start_values == [fresh]

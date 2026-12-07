@@ -1,0 +1,193 @@
+"""Private production observations from the Hub's existing printer dispatcher."""
+from __future__ import annotations
+
+import math
+import time
+from dataclasses import dataclass
+from threading import Lock
+from uuid import UUID
+
+from ...bridge import provider_status, registry
+from ...core.plugins import enabled_trusted_plugins
+from . import service
+
+
+# Released provider job states, translated without inventing an idle transition.
+_EXECUTION = {
+    "IDLE": "idle", "PREPARE": "preparing", "SLICING": "preparing", "RUNNING": "printing",
+    "PAUSE": "paused", "FINISH": "finished", "FAILED": "failed",
+}
+_STALE_SECONDS = 15  # Initial observation-age limit; never confers readiness.
+
+
+class SupersededObservation(Exception):
+    """The caller must discard this read and resolve the current registration."""
+
+
+@dataclass(frozen=True)
+class ManagedRunEvidence:
+    """A trusted adapter can attach this typed record to the same read that supplies its private status."""
+    observation_id: UUID  # Stable identity of the source record, including repeated delivery.
+    attempt_id: UUID  # Managed attempt matched by the adapter's trusted operation correlation.
+    plate_id: UUID  # Target physical work unit.
+    operation_id: UUID  # Server-issued start operation independently identified by the adapter.
+    artifact_digest: str  # Immutable artifact confirmed by the matched device record.
+    run: str  # Exact source run identity.
+    state: str  # Explicit observed outcome; ambiguous samples must use uncertain.
+    proof: str  # Correlated observation, reconciliation, or affirmative no-start evidence.
+
+
+@dataclass(frozen=True)
+class PhysicalSnapshot:
+    """A qualified adapter's complete report from the current connection."""
+    tool: str  # Installed tool identity.
+    slot: str  # Actual selected material slot.
+    mapping: str  # Revision of the verified material mapping.
+    configuration: str  # Digest of the effective executable configuration.
+    physical_revision: str  # Changes on bed, door, plate, tool or power-related evidence loss.
+
+
+@dataclass(frozen=True)
+class Observation:
+    family: str                       # Source family from the existing printer registry.
+    generation: int                   # Registration generation supplied by the production owner.
+    revision: int                     # Ordering within this Hub dispatcher's lifetime.
+    sampled_at: float                 # Wall time of this read, including failed observations.
+    reported_at: float | None         # Producer timestamp when explicitly available.
+    connectivity: str                 # online, offline, stale, unknown, or unsupported.
+    execution: str                    # Current job state, unknown for unavailable samples.
+    percent: float | None             # Bounded progress from the released common shape.
+    slot_presence: tuple[bool | None, ...]  # Advisory ordered slots; never spool identities.
+    session: str | None = None        # Opaque source connection epoch when proven by the adapter.
+    profile_revision: int = 8         # Release profile contract for these observations.
+    readiness: str = "unconfirmed"    # Printer status cannot establish operator clearance.
+    stage: bool = False               # No production staging qualification in this release.
+    start: bool = False               # No production start qualification in this release.
+    remaining_min: int | None = None  # Adapter estimate from the common projection.
+    layer: int | None = None          # Current layer when reported.
+    total_layers: int | None = None   # Declared layer count when reported.
+    slots_reported: bool = False      # An explicitly reported empty list differs from missing slot data.
+    temperatures: tuple = ()          # Normalized current nozzle, bed and chamber readings.
+    physical_snapshot: PhysicalSnapshot | None = None  # No physical eligibility from advisory display slots.
+    managed_evidence: ManagedRunEvidence | None = None  # Private adapter evidence, never projected to status readers.
+
+
+
+def _enabled_provider(cfg, family):
+    if family in ("bambu", "klipper"):
+        module = "printers" if family == "bambu" else "klipper"
+        return cfg["modules"].get(module) is True
+    return any(key == family for plugin in enabled_trusted_plugins(cfg)
+               if cfg["modules"].get(plugin.meta.name) is True for key, _factory in plugin.printer_factories)
+
+
+def _slot_presence(raw, common):
+    if "slots" in common:
+        return tuple(slot["present"] for slot in common["slots"])
+    units = raw.get("ams")
+    if not isinstance(units, list) or len(units) > 64:
+        return ()
+    presence = []
+    for unit in units:
+        slots = unit.get("slots") if isinstance(unit, dict) else None
+        if not isinstance(slots, list) or len(slots) + len(presence) > 64:
+            return ()
+        for slot in slots:
+            if not isinstance(slot, dict):
+                return ()
+            value = slot.get("present")
+            presence.append(value if type(value) is bool else None)
+    return tuple(presence)
+
+
+def _read(provider, pid, family):
+    try:
+        state = provider.state(pid)
+        if state == "offline":
+            return "offline", {}
+        if state != "connected" and not (family == "klipper" and state == "unknown_model"):
+            return "unknown", {}
+        reader = provider.production_status if family in ("bambu", "klipper") else provider.status
+        report = reader(pid)
+        return ("online", report) if isinstance(report, dict) else ("unknown", {})
+    except Exception:  # Provider errors can carry private upstream URLs or response bodies.
+        return "unknown", {}
+
+
+class FleetObservations:
+    """Project observations without a background poller or another device connection."""
+
+    def __init__(self, printers):
+        from .gateway_status import StatusBroker
+        self.gateway = StatusBroker()
+        self._printers = printers
+        self._lock = Lock()
+        self._latest = {}
+        self._revision = 0
+
+    def observe(self, pid: str, *, generation: int, enrollment: int | None = None,
+                event_epoch=None, station=None) -> Observation:
+        """Read for a trusted registration generation. Discard superseded completions."""
+        cfg = service.require_capability("core", during_drain=True)
+        if type(generation) is not int or generation < 1:
+            raise ValueError("positive printer registration generation required")
+        record = registry.load().get(pid)
+        family = self._printers.family_of(pid, missing="")
+        if record is None or record.family != family:
+            raise SupersededObservation("printer registration is unavailable")
+
+        with self._lock:
+            previous = self._latest.get(pid)
+            if previous and generation < previous[0]:
+                raise SupersededObservation("obsolete printer registration")
+            self._revision += 1
+            revision = self._revision
+            reported_floor = previous[2] if previous and previous[0] == generation else None
+            self._latest[pid] = (generation, revision, reported_floor)
+
+        provider = self._printers.provider_for(family)
+        if provider is None or not _enabled_provider(cfg, family):
+            connectivity, raw = "unsupported", {}
+        elif not record.configured:
+            connectivity, raw = "unknown", {}
+        else:
+            connectivity, raw = _read(provider, pid, family)
+        sampled_at = time.time()
+        reported = raw.get("updated")
+        if type(reported) not in (int, float) or not 0 < reported <= sampled_at or not math.isfinite(reported):
+            reported = None
+        if connectivity == "online" and reported is not None and sampled_at - reported > _STALE_SECONDS:
+            connectivity = "stale"
+        # A cache read alone never establishes when its device data was observed.
+        if connectivity == "online" and reported is None:
+            connectivity = "unknown"
+
+        common = provider_status.normalize(raw)
+        execution = _EXECUTION.get(common["gcode_state"], "unknown") if connectivity == "online" else "unknown"
+        session = raw.get("session")
+        if not isinstance(session, str) or len(session) != 32 or any(c not in "0123456789abcdef" for c in session):
+            session = None
+        from . import station_feed
+        snapshot = (station_feed.observe(provider, pid, generation, enrollment, event_epoch, session, reported, station)
+                    if connectivity == "online" else None)
+        temps = common["temps"]
+        sensors = ((temps["nozzle"] or [None])[0], temps["bed"], temps["chamber"])
+        presence = _slot_presence(raw, common)
+        observation = Observation(family, generation, revision, sampled_at, reported, connectivity,
+                                  execution, common["percent"], presence, session,
+                                  physical_snapshot=snapshot,
+                                  managed_evidence=(raw["managed_evidence"] if connectivity=="online" and
+                                    type(raw.get("managed_evidence")) is ManagedRunEvidence else None),
+                                  slots_reported=bool(presence) or raw.get("slots") == [] or raw.get("ams") == [],
+                                  remaining_min=common["remaining_min"], layer=common["layer"],
+                                  total_layers=common["total_layers"],
+                                  temperatures=tuple(s["current"] if s else None for s in sensors))
+        if registry.load().get(pid) != record:
+            raise SupersededObservation("printer registration changed during observation")
+        with self._lock:
+            current = self._latest[pid]
+            if current[:2] != (generation, revision) or (
+                    reported is not None and reported_floor is not None and reported < reported_floor):
+                raise SupersededObservation("obsolete printer report")
+            self._latest[pid] = (generation, revision, reported if reported is not None else reported_floor)
+        return observation

@@ -7,6 +7,7 @@ import json
 import os
 import threading
 import time
+from uuid import uuid4
 
 import httpx
 
@@ -118,6 +119,7 @@ class PrusaLink:
         self.host = host
         self._auth = httpx.DigestAuth(user, password)
         self._transport = transport
+        self._session = None  # Current observed endpoint identity interval.
         self._lock = threading.Lock()
         self._cached = None
 
@@ -176,7 +178,7 @@ class PrusaLink:
         if demo.is_on():
             return "not_configured", {}, {}
         if not fresh and self._cached:
-            serial, expiry, result = self._cached
+            serial, expiry, result, _observed_at = self._cached
             if serial == pid and time.monotonic() < expiry:
                 return result
         try:
@@ -192,7 +194,11 @@ class PrusaLink:
             result = ("unauthorized" if exc.response.status_code in (401, 403) else "offline", {}, {})
         except (ValueError, httpx.HTTPError):
             result = ("offline", {}, {})
-        self._cached = (pid, time.monotonic() + 2, result)
+        if result[0] != "connected":
+            self._session = None
+        elif not self._cached or self._cached[0] != pid or self._session is None:
+            self._session = uuid4().hex
+        self._cached = (pid, time.monotonic() + 2, result, time.time())
         return result
 
     def state(self, pid):
@@ -202,12 +208,14 @@ class PrusaLink:
     def status(self, pid):
         with self._lock:
             state, printer, job = self._snapshot(pid)
+            observed_at = self._cached[3] if state == "connected" else None
+            session = self._session
         if state != "connected":
             return None
         remaining = job.get("time_remaining")
         def temperature(name):
             return {"current": printer.get("temp_" + name), "target": printer.get("target_" + name)}
-        return {"gcode_state": _STATES.get(printer["state"], "UNKNOWN"), "percent": job.get("progress"),
+        return {"updated": observed_at, "session": session, "gcode_state": _STATES.get(printer["state"], "UNKNOWN"), "percent": job.get("progress"),
                 "remaining_min": (remaining + 59) // 60 if type(remaining) is int and remaining >= 0 else None,
                 "temps": {"bed": temperature("bed"), "nozzle": [temperature("nozzle")]}}
 
@@ -222,16 +230,19 @@ class PrusaLink:
             return _CONTROLS.get(printer.get("state"), ()) if type(job.get("id")) is int and job["id"] >= 0 else ()
 
     def command(self, pid, action):
-        with self._lock:
-            _, printer, job = self._snapshot(pid, fresh=True)
-            job_id = job.get("id")
-            if type(job_id) is not int or job_id < 0 or action not in _CONTROLS.get(printer.get("state"), ()):
-                return {"ok": False}
-            path = f"/api/v1/job/{job_id}"
-            try:
-                ok = self._request("DELETE", path) if action == "stop" else self._request("PUT", path + "/" + action)
-                return {"ok": ok}
-            except (ValueError, httpx.HTTPError):
-                return {"ok": False}
-            finally:
-                self._cached = None
+        from ..plugins.print_management import control_gate
+
+        with control_gate.acquire_printer(pid, action):
+            with self._lock:
+                _, printer, job = self._snapshot(pid, fresh=True)
+                job_id = job.get("id")
+                if type(job_id) is not int or job_id < 0 or action not in _CONTROLS.get(printer.get("state"), ()):
+                    return {"ok": False}
+                path = f"/api/v1/job/{job_id}"
+                try:
+                    ok = self._request("DELETE", path) if action == "stop" else self._request("PUT", path + "/" + action)
+                    return {"ok": ok}
+                except (ValueError, httpx.HTTPError):
+                    return {"ok": False}
+                finally:
+                    self._cached = None

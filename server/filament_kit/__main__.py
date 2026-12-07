@@ -261,7 +261,11 @@ def main() -> None:
         # no bridge at all: the printer routes answer 409 module_off and never reach these stand-ins
         hub = _NoHub()
         app = create_app(sm, printers=object(), camera_hub=hub, mapper=object(), enabled_modules=on)
-        app.router.lifespan_context = printer_lifespan(None, loop=event_parts(sm, ctx=app.state.ctx)[1], **ent_kw)
+        _, loop = event_parts(sm, ctx=app.state.ctx)
+        if "print_management" in on:
+            from .plugins.print_management.external_runs import ExternalRuns
+            loop.production_health = ExternalRuns(None).tick
+        app.router.lifespan_context = printer_lifespan(None, loop=loop, **ent_kw)
     serve(app, hub, **serve_options(cfg, etc))
 
 

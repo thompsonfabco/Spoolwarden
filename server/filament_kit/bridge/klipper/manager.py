@@ -23,6 +23,7 @@ import logging
 import math
 import threading
 import time
+from uuid import uuid4
 import urllib.parse
 from pathlib import Path
 
@@ -92,6 +93,10 @@ class _Conn:
         self.lane_last: dict = {}                # lane_data values the kit last wrote (only changes are sent)
         self.job_state: str | None = None        # print_stats.state as last seen (job-end detection)
         self.updated: float | None = None
+        self.pm_session = uuid4().hex  # Opaque source identity across status updates in a subscription.
+        self.pm_epoch: int | None = None  # Current subscription generation for auxiliary observations.
+        self.pm_fields: dict[str, set[str]] = {}  # Fields actually reported within that generation.
+        self.job_sample: tuple[int, float] | None = None  # Websocket drop count and time of last explicit state.
         self.sub: Subscriber | None = None
         self.lock = threading.RLock()
         self._stop = threading.Event()
@@ -116,6 +121,10 @@ class _Conn:
         with self.lock:
             changed = (state, message) != (self.state, self.message)
             self.state, self.message = state, message
+            if state not in ONLINE:
+                self.job_sample = None
+                self.pm_epoch = None
+                self.pm_fields.clear()
         if changed:
             self.fam._emit(self.p.serial, "klippy", {"state": state})
 
@@ -261,8 +270,17 @@ class _Conn:
         ended = False
         klippy = (delta.get("webhooks") or {}) if isinstance(delta.get("webhooks"), dict) else {}
         with self.lock:
+            epoch = self.sub.drops if self.sub is not None else 0
+            if epoch != self.pm_epoch:
+                self.pm_fields.clear()
+                self.pm_session = uuid4().hex
+                self.pm_epoch = epoch
+            if (isinstance(reported, dict) and reported.get("state") == "printing" and
+                    self.job_state not in ("printing", "paused")):
+                self.pm_fields.get("virtual_sdcard", set()).discard("progress")
             for obj, fields in delta.items():
                 if isinstance(fields, dict):
+                    self.pm_fields.setdefault(obj, set()).update(fields)
                     self.status.setdefault(obj, {}).update(fields)
             now = (self.status.get("print_stats") or {}).get("state")
             # a change INTO an end state ends a job; a short print can go standby -> complete between two updates
@@ -272,6 +290,8 @@ class _Conn:
                 log.info("klipper %s: print %s -> %s", self.p.serial, self.job_state, now)
             self.job_state = now
             self.updated = time.time()
+            if isinstance(reported, dict) and "state" in reported:
+                self.job_sample = (epoch, self.updated)
             if self.state not in ONLINE and self.detected is not None and self.state != "klippy_not_ready":
                 self.state = "connected" if self.detected.model_key != "generic" else "unknown_model"
         if klippy.get("state") in ("shutdown", "error", "startup"):
@@ -612,6 +632,58 @@ class KlipperFamily(LoadsMixin):
                 if slot.spool_id is not None and (slot.present is True or
                     (slot.present is None and (adapter.name == "single" or slot.active) and slot.spool_id == spool_id))]
 
+    def production_dispatch_port(self, pid: str):
+        from ...plugins.print_management.dispatch_ports import KlipperDispatchPort
+
+        return KlipperDispatchPort(self, pid)
+
+    def production_station_report(self, pid: str, challenge: dict):
+        """Read the enrolled site's optional signed station extension on the existing transport."""
+        c = self._conn(pid)
+        if c is None:
+            return None
+        with c.lock:
+            sub = c.sub
+            seq = c.job_sample
+            if (c.state != "connected" or sub is None or not sub.connected or seq != (sub.drops, challenge["reported_at"])
+                    or c.pm_session != challenge["session"]):
+                return None
+        try:
+            frame = c.client._call("GET", "/server/spoolwarden/readiness", query=challenge)
+        except (OSError, MoonrakerError):
+            return None
+        if self._conn(pid) is not c:
+            return None
+        with c.lock:
+            if c.sub is not sub or not sub.connected or c.job_sample != seq or sub.drops != seq[0]:
+                return None
+        return frame
+
+    def production_status(self, pid: str) -> dict | None:
+        """Read job-state evidence from this subscription epoch only."""
+        c = self._conn(pid)
+        if c is None:
+            return None
+        with c.lock:
+            sub = c.sub
+            if (c.state not in ONLINE or sub is None or not sub.connected or
+                    c.job_sample is None or c.job_sample[0] != sub.drops):
+                return None
+            state = GCODE_STATE.get(c.job_state, "UNKNOWN")
+            session = c.pm_session
+            drops, observed = c.job_sample
+            fresh = {obj: {key: c.status[obj][key] for key in keys} for obj, keys in c.pm_fields.items()}
+            progress = fresh.get("virtual_sdcard", {}).get("progress")
+        model, system, adapter = self.model(pid)
+        units = adapter.read(fresh, None, None, model, system, self.hw())
+        if not sub.connected or sub.drops != drops:
+            return None
+        if not any(slot.present is not None for unit in units for slot in unit.slots):
+            units = ()
+        return {"gcode_state": state, "updated": observed, "session": session,
+                "percent": progress * 100 if type(progress) in (int, float) and 0 <= progress <= 1 else None,
+                "ams": [{"slots": [{"present": slot.present} for slot in unit.slots]} for unit in units]}
+
     def status(self, pid: str) -> dict | None:
         c = self._conn(pid)
         if c is None:
@@ -726,28 +798,31 @@ class KlipperFamily(LoadsMixin):
 
     # --- commands ------------------------------------------------------------------------------------------------
     def command(self, pid: str, action: str) -> dict:
-        c = self._need(pid)
-        if c.state not in ONLINE:
-            raise PrinterOffline(pid)
-        model, _system, _adapter = self.model(pid)
-        try:
-            if action in ("pause", "resume"):
-                c.client.print_action(action)
-            elif action == "stop":
-                c.client.print_action("cancel")
-            elif action in ("light_on", "light_off"):
-                g = model.light_on if action == "light_on" else model.light_off
-                if not g:
-                    return {"ok": False, "reply": {"reason": "not_supported",
-                                                   "message": "no light gcode in klipper_hardware.xml for this printer"}}
-                c.client.gcode(kh.fill(g))
-            else:
-                raise ValueError(f"unknown action {action}")
-        except Offline:
-            raise PrinterOffline(pid) from None
-        except MoonrakerError as e:
-            return {"ok": False, "reply": {"reason": "refused", "message": str(e)}}
-        return {"ok": True, "reply": {"result": "success"}}
+        from ...plugins.print_management import control_gate
+
+        with control_gate.acquire_printer(pid, action):
+            c = self._need(pid)
+            if c.state not in ONLINE:
+                raise PrinterOffline(pid)
+            model, _system, _adapter = self.model(pid)
+            try:
+                if action in ("pause", "resume"):
+                    c.client.print_action(action)
+                elif action == "stop":
+                    c.client.print_action("cancel")
+                elif action in ("light_on", "light_off"):
+                    g = model.light_on if action == "light_on" else model.light_off
+                    if not g:
+                        return {"ok": False, "reply": {"reason": "not_supported",
+                                                       "message": "no light gcode in klipper_hardware.xml for this printer"}}
+                    c.client.gcode(kh.fill(g))
+                else:
+                    raise ValueError(f"unknown action {action}")
+            except Offline:
+                raise PrinterOffline(pid) from None
+            except MoonrakerError as e:
+                return {"ok": False, "reply": {"reason": "refused", "message": str(e)}}
+            return {"ok": True, "reply": {"result": "success"}}
 
 
 def _percent(st: dict) -> int:
@@ -778,3 +853,4 @@ def _temps(st: dict) -> dict:
     chamber = next((k for k in st if k.startswith("temperature_sensor") and "chamber" in k.lower()), None)
     return {"nozzle": [t(k) for k in exts], "bed": t("heater_bed"),
             "chamber": {"current": (st.get(chamber) or {}).get("temperature"), "target": None} if chamber else None}
+

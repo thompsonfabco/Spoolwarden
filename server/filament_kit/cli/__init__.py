@@ -29,6 +29,7 @@ from .. import (
     klipper_cli,
     library,
     locations_cli,
+    modules,
     output,
     pairing,
     safe_fs,
@@ -467,6 +468,9 @@ def main(argv: list[str] | None = None, *, client_factory=None, manager_factory=
             where = f"{e.filename}: " if e.filename else ""
             output.error(f"{where}permission denied.", "run it with sudo:", cmd=context._sudo_command("sudo spoolwarden"))
             return output.NEEDS_SUDO
+        except modules.ModuleError as e:
+            output.error(str(e))
+            return 1
         except demo.NotInDemo as e:
             output.error(e.message)
             return 1

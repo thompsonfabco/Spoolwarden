@@ -313,7 +313,11 @@ def test_custom_role_crud_and_protections(enterprise_env):
     assert created["sections"]["spools"] == rbac.RW
     assert created["sections"]["printers"] == rbac.RO
     assert created["sections"]["enterprise"] == rbac.NA
-    assert created["functions"] == {"printers.control": rbac.RW, "spools.import_export": rbac.NA}
+    assert created["functions"] == {
+        **dict.fromkeys(rbac.SECTIONS["production"], rbac.NA),
+        "printers.control": rbac.RW,
+        "spools.import_export": rbac.NA,
+    }
 
     # Section master + per-function override precedence
     assert rbac.allows("floor_lead", "spools.inventory", rbac.RW) is True

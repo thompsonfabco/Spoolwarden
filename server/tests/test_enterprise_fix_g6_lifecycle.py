@@ -320,7 +320,12 @@ def test_scim_route_filter_and_invalid_filter():
 
 
 def _all_rw_role() -> str:
-    rbac.create_role("allrw", "All RW", {sec: rbac.RW for sec in rbac.SECTIONS}, {})
+    rbac.create_role(
+        "allrw",
+        "All RW",
+        {sec: rbac.RW for sec in rbac.SECTIONS},
+        {fn: rbac.RW for fn in rbac.SECTIONS["production"]},
+    )
     assert rbac.is_subset_of("administrator", "allrw")
     return "allrw"
 

@@ -67,7 +67,7 @@ def test_a_delegated_manager_revokes_a_managed_accounts_sessions_and_markers(pg_
     with get_store("helper").write.helper() as tx:
         roles_repo.create_role(tx, role_id="usermgr", name="User manager",
                                sections=dict(rbac.BUILTIN_ROLES["operator"]["sections"]),
-                               functions={"enterprise.users": rbac.RW})
+                               functions={**rbac.BUILTIN_ROLES["operator"]["functions"], "enterprise.users": rbac.RW})
     mgr = users.create_user("mona", "usermgr", password="Mn5-willow-garnet-34")
     users.create_user("boss", "administrator", password=ADMIN_PW)
     vic = users.create_user("victor", "operator", password="Wd8-cedar-lagoon-27")

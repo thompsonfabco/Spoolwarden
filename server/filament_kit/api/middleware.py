@@ -151,6 +151,10 @@ def _key_floor_refusal(principal, e: Exception) -> JSONResponse | None:
 
 def _bridge_error(e: Exception) -> JSONResponse | None:
     """Slot mapping, loading and usage errors; None for anything else."""
+    from ..plugins.print_management import control_gate
+
+    if isinstance(e, control_gate.ControlBlocked):
+        return _err(409, e.code, str(e))
     if isinstance(e, auto_slot.AutoError):
         return _err(e.status, e.code, e.message)
     if isinstance(e, usage.UsageError):
@@ -575,13 +579,13 @@ def _principal_from_session(sess: dict, perms: dict[str, int]):
     )
 
 
-def _verify_enterprise_token(token: str) -> tuple[dict | None, object | None, str | None]:
+def _verify_enterprise_token(token: str, *, touch: bool = True) -> tuple[dict | None, object | None, str | None]:
     """Verify an Enterprise user Bearer token."""
     if "enterprise" not in modules.enabled(config.load()):
         return None, None, None
     from .. import enterprise
 
-    sess = enterprise.sessions.validate_session(token)
+    sess = enterprise.sessions.validate_session(token) if touch else enterprise.sessions.validate_session(token, touch=False)
     if sess is None:
         return None, None, "session_expired" if token.startswith(("fks_", "fk_")) else "unauthorized"
     role_id = str(sess.get("role") or "")

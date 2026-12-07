@@ -34,7 +34,9 @@ TTL = 900.0                  # seconds an assignment waits for the filament (and
 SETTLE = 3.0                 # seconds the slot must stay loaded and read before the first send
 POLL = 2.0                   # seconds between checks
 MAX_SENDS = 5                # sends of one assignment, the first included
-FINAL = (loading.NoPreset, loading.NotFound, loading.SlotWriteFailed)   # waiting does not change these
+from ..plugins.print_management import control_gate
+
+FINAL = (loading.NoPreset, loading.NotFound, loading.SlotWriteFailed, control_gate.ControlBlocked)  # waiting does not change these
 EXT_KIND = "ext"
 
 

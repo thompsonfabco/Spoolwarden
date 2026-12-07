@@ -225,7 +225,7 @@ def test_rh002_delegated_users_rw_cannot_clear_must_change_password(enterprise_e
         "usrrw",
         "Users RW",
         sections=dict(rbac.get_role("viewer")["sections"]),
-        functions={"enterprise.users": rbac.RW},
+        functions={**rbac.BUILTIN_ROLES["viewer"]["functions"], "enterprise.users": rbac.RW},
     )
     mgr = users.create_user("mgr", "usrrw", password=OPS_PW)
     enterprise_seal.enrol_totp(mgr["id"])

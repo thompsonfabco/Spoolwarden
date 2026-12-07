@@ -211,7 +211,10 @@ class MaintenanceLoop:
                 if demo.is_on():
                     break
                 try:
-                    task.run()
+                    from ..plugins.print_management import control_gate
+
+                    with control_gate.forbid_printer_actuation():
+                        task.run()
                     count += 1
                 except Exception:
                     log.warning("module maintenance failed: %s", task.key)
