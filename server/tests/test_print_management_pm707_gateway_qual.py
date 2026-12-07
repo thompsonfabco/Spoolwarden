@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import os
 import time
 from uuid import uuid4
@@ -31,10 +32,34 @@ _DISABLED_NATIVE_MEDIA_ROUTES = (
     ("POST", "gateway/endpoints/{}/commands"),
     ("GET", "gateway/qualification"),
 )  # Disabled native/media routes that must return 404 even when DB enabled=true.
+_PHASE_TIMEOUT_S = 120  # Overall limit for one cap phase (open, hold, probe, release); a hang fails the test instead.
+_PROBE_TIMEOUT_S = 5  # Limit for one cap probe request, and for the held streams to end after release.
+
+
+def _sse_scope(url: str, token: str, port: int) -> dict:
+    """Build the ASGI HTTP scope for a GET of an SSE route with a bearer token."""
+    return {
+        "type": "http",
+        "asgi": {"version": "3.0", "spec_version": "2.3"},
+        "http_version": "1.1",
+        "method": "GET",
+        "scheme": "http",
+        "path": url,
+        "raw_path": url.encode(),
+        "query_string": b"",
+        "headers": [(b"authorization", ("Bearer " + token).encode())],
+        "client": ("127.0.0.1", port),
+        "server": ("testserver", 80),
+        "root_path": "",
+    }
 
 
 async def _hold_sse(app, url: str, token: str, ready: asyncio.Event, release: asyncio.Event):
-    """Open an SSE stream, signal ready on 200 + first chunk, and hold until release."""
+    """Open an SSE stream, signal ready on 200 + first chunk, and hold until release.
+
+    No time limit of its own: the stream ends when release is set, or when the server ends it, which the
+    caller checks before each cap probe. The caller bounds the whole phase with _run_phase.
+    """
     first = True
 
     async def receive():
@@ -51,24 +76,84 @@ async def _hold_sse(app, url: str, token: str, ready: asyncio.Event, release: as
         elif message.get("body"):
             ready.set()
 
-    scope = {
-        "type": "http",
-        "asgi": {"version": "3.0", "spec_version": "2.3"},
-        "http_version": "1.1",
-        "method": "GET",
-        "scheme": "http",
-        "path": url,
-        "raw_path": url.encode(),
-        "query_string": b"",
-        "headers": [(b"authorization", ("Bearer " + token).encode())],
-        "client": ("127.0.0.1", 3456),
-        "server": ("testserver", 80),
-        "root_path": "",
-    }
     try:
-        await asyncio.wait_for(app(scope, receive, send), timeout=30)
+        await app(_sse_scope(url, token, 3456), receive, send)
     finally:
         ready.set()
+
+
+async def _probe_sse_status(app, url: str, token: str) -> tuple[int, bytes]:
+    """GET an SSE route and return (status, body) without ever holding a stream open.
+
+    A refused request (429) completes on its own. An accepted one (200) is disconnected as soon as its
+    response starts, so a probe that is wrongly accepted ends at once instead of streaming forever.
+    """
+    first = True
+    disconnect = asyncio.Event()
+    status = None
+    body = []
+
+    async def receive():
+        nonlocal first
+        if first:
+            first = False
+            return {"type": "http.request", "body": b"", "more_body": False}
+        await disconnect.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        nonlocal status
+        if message["type"] == "http.response.start":
+            status = message["status"]
+            if status == 200:
+                disconnect.set()
+        elif message["type"] == "http.response.body":
+            body.append(message.get("body", b""))
+
+    try:
+        await asyncio.wait_for(app(_sse_scope(url, token, 5678), receive, send), timeout=_PROBE_TIMEOUT_S)
+    except TimeoutError:
+        pytest.fail(f"cap probe of {url} did not end within {_PROBE_TIMEOUT_S}s (status {status})")
+    return status, b"".join(body)
+
+
+def _assert_holds_alive(tasks, broker, expected: dict) -> None:
+    """Fail naming the ended streams if any held stream ended before a cap probe, then check the broker counts."""
+    ended = [idx for idx, (_, t) in enumerate(tasks) if t.done()]
+    if ended:
+        results = ["cancelled" if tasks[idx][1].cancelled() else repr(tasks[idx][1].exception()) for idx in ended]
+        pytest.fail(
+            f"{len(ended)} of {len(tasks)} held streams ended before the cap probe "
+            f"(indexes {ended}, results {results}), so the cap is not full"
+        )
+    counts = {user: broker._subscribers.get(user, 0) for user in expected}
+    assert counts == expected, f"held stream counts {counts} != expected {expected} before the cap probe"
+    assert sum(broker._subscribers.values()) == sum(expected.values()), dict(broker._subscribers)
+
+
+async def _release_holds(release: asyncio.Event, tasks) -> None:
+    """Release every held stream and wait (bounded) for them to end; cancel any that do not."""
+    release.set()
+    pending = [t for _, t in tasks]
+    if not pending:
+        return
+    _done, stuck = await asyncio.wait(pending, timeout=_PROBE_TIMEOUT_S)
+    for t in stuck:
+        t.cancel()
+    await asyncio.gather(*pending, return_exceptions=True)
+    assert not stuck, f"{len(stuck)} held streams did not end within {_PROBE_TIMEOUT_S}s of release"
+
+
+def _run_phase(name: str, coro) -> None:
+    """Run one async test phase under an overall time limit, so a slow or broken run fails instead of hanging."""
+
+    async def _bounded():
+        try:
+            await asyncio.wait_for(coro, timeout=_PHASE_TIMEOUT_S)
+        except TimeoutError:
+            pytest.fail(f"{name} did not finish within {_PHASE_TIMEOUT_S}s")
+
+    asyncio.run(_bounded())
 
 
 async def _watch_until_close(app, url: str, token: str, on_snapshot=None) -> tuple[list[bytes], float]:
@@ -96,21 +181,7 @@ async def _watch_until_close(app, url: str, token: str, on_snapshot=None) -> tup
         elif message["type"] == "http.response.body" and not message.get("more_body", False):
             closed.set()
 
-    scope = {
-        "type": "http",
-        "asgi": {"version": "3.0", "spec_version": "2.3"},
-        "http_version": "1.1",
-        "method": "GET",
-        "scheme": "http",
-        "path": url,
-        "raw_path": url.encode(),
-        "query_string": b"",
-        "headers": [(b"authorization", ("Bearer " + token).encode())],
-        "client": ("127.0.0.1", 4567),
-        "server": ("testserver", 80),
-        "root_path": "",
-    }
-    await asyncio.wait_for(app(scope, receive, send), timeout=5.0)
+    await asyncio.wait_for(app(_sse_scope(url, token, 4567), receive, send), timeout=5.0)
     return chunks, time.perf_counter() - started
 
 
@@ -245,19 +316,15 @@ def test_at043_gateway_fanout_caps_revocation_and_disabled_routes(pg_store, pg_r
                 for _ in range(20):
                     ready = asyncio.Event()
                     tasks.append((ready, asyncio.create_task(_hold_sse(app, f"{route}/{ep0}/events", tok0, ready, release))))
-                await asyncio.wait_for(asyncio.gather(*(r.wait() for r, _ in tasks)), timeout=30)
-                for _, t in tasks:
-                    if t.done():
-                        t.result()
-                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as ac:
-                    capped = await ac.get(f"{route}/{ep0}/events", headers={"Authorization": "Bearer " + tok0})
-                    assert capped.status_code == 429 and capped.json()["error"] == "subscription_limit"
+                await asyncio.gather(*(r.wait() for r, _ in tasks))
+                _assert_holds_alive(tasks, broker, {uid0: 20})
+                status, body = await _probe_sse_status(app, f"{route}/{ep0}/events", tok0)
+                assert status == 429, f"per-user cap probe got {status}, not 429 (accepted as a stream)"
+                assert json.loads(body)["error"] == "subscription_limit"
             finally:
-                release.set()
-                if tasks:
-                    await asyncio.gather(*(t for _, t in tasks))
+                await _release_holds(release, tasks)
 
-        asyncio.run(_check_per_user_cap())
+        _run_phase("per-user cap phase", _check_per_user_cap())
         assert broker._subscribers.get(uid0, 0) == 0
         broker.release(uid0)
         broker.release("missing-user-id")
@@ -276,21 +343,17 @@ def test_at043_gateway_fanout_caps_revocation_and_disabled_routes(pg_store, pg_r
                         item = (ready, asyncio.create_task(_hold_sse(app, f"{route}/{ep}/events", tok, ready, release)))
                         batch.append(item)
                         tasks.append(item)
-                    await asyncio.wait_for(asyncio.gather(*(r.wait() for r, _ in batch)), timeout=30)
-                    for _, t in batch:
-                        if t.done():
-                            t.result()
+                    await asyncio.gather(*(r.wait() for r, _ in batch))
+                    _assert_holds_alive(tasks, broker, {users[i][0]: 20 for i in range(u_idx + 1)})
                 _, tok5, _d5 = users[5]
                 ep5 = user_endpoints[5]
-                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as ac:
-                    hub_capped = await ac.get(f"{route}/{ep5}/events", headers={"Authorization": "Bearer " + tok5})
-                    assert hub_capped.status_code == 429 and hub_capped.json()["error"] == "subscription_limit"
+                status, body = await _probe_sse_status(app, f"{route}/{ep5}/events", tok5)
+                assert status == 429, f"Hub cap probe got {status}, not 429 (accepted as a stream)"
+                assert json.loads(body)["error"] == "subscription_limit"
             finally:
-                release.set()
-                if tasks:
-                    await asyncio.gather(*(t for _, t in tasks))
+                await _release_holds(release, tasks)
 
-        asyncio.run(_check_hub_cap())
+        _run_phase("Hub cap phase", _check_hub_cap())
         assert sum(broker._subscribers.values()) == 0
 
         # 4. Cross-scope cursor forgery denial & tampered cursor denial.
