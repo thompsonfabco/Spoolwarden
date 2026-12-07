@@ -23,6 +23,7 @@ tests/page_audit.js | if (f.type === "number") add("field attribute differs from
 tests/page_audit.js | if (got !== v) add("field attribute differs from 07 9.1", f, `${f.name}: ${k}="${got}", wants "${v}"`); | 1 | a text the test compares
 tests/test_design_components.py | "aria-busy", "role=status", "cell", "07 9.1", "44 x 44", "horizontal page scroll", "zoom"): | 1 | a text the test compares
 tests/test_design_lints.py | assert not found, "a field with an empty label (07 AUT-4):\n" + "\n".join(f"{f}:{ln}: {w}" for (f, w), lns in found.items() for ln in lns) | 1 | a message in a test assertion
+tools/rename/move_package.py | ALIAS_ROW = "R15"  # the guard row that owns the activity-alias line | 1 | the guard row id the script writes the alias line under
 android/app/src/main/java/com/thompsonfabco/filamentkit/MainActivity.kt | // The Hub's default theme is kept for the phones that have not chosen (S6.3). | 1 | 2026-11-22: parked file per Brief 30 Step 8
 android/app/src/main/java/com/thompsonfabco/filamentkit/MainActivity.kt | * without that, Console (S6.3). Both come as flows, so a choice made in Settings recomposes the theme at once. [content] | 1 | 2026-11-22: parked file per Brief 30 Step 8
 android/app/src/main/java/com/thompsonfabco/filamentkit/MainActivity.kt | /** The Hub's default theme ([wire], from `GET api/info`) is kept for the phones that have not chosen (S6.3). */ | 1 | 2026-11-22: parked file per Brief 30 Step 8

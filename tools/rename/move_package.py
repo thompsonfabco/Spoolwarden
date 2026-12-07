@@ -5,7 +5,7 @@
 
 What one run does on a checkout (the plan's section 6.3), acting only on files from `git ls-files`:
   1. Moves, with `git mv`: server/<old package> -> server/spoolwarden and, in each of the five Android source sets
-     (main, test, androidTest, debug, release), java/com/thompsonfabco/<old> -> java/com/thompsonfabco/spoolwarden.
+     (main, test, androidTest, debug, release), the old package folder under java/ -> the spoolwarden one.
   2. Rewrites the package name in Python imports, dotted strings, monkeypatch targets, `-m` texts, logger names, paths
      and shell/CI/doc references; the Android package in Kotlin, ProGuard, the build namespace and the token generators.
      The Kotlin applicationId, the stored event ids of the helper and the stub-dist schema path stay (KEEP_SPANS).
@@ -58,10 +58,13 @@ NEW_SERVER_DIR = f"server/{NEW_NAME}/"  # repository-relative folder of the new 
 ANDROID_SETS = ("main", "test", "androidTest", "debug", "release")  # the Android source sets the script moves
 MANIFEST = "android/app/src/main/AndroidManifest.xml"  # the manifest that gets the activity-alias
 ANDROID_SET_DIRS = ("java", "res", "assets")  # folders allowed inside a source set; only java/ holds a package
-ANDROID_OLD_PATH = f"com/thompsonfabco/{OLD_ANDROID}"  # old package as a path
-ANDROID_NEW_PATH = f"com/thompsonfabco/{NEW_NAME}"  # new package as a path
-ANDROID_OLD_DOTTED = f"com.thompsonfabco.{OLD_ANDROID}"  # old package, dotted
-ANDROID_NEW_DOTTED = f"com.thompsonfabco.{NEW_NAME}"  # new package, dotted
+ANDROID_OLD_PATH = "com/thompsonfabco/filamentkit"  # old package as a path
+ANDROID_NEW_PATH = "com/thompsonfabco/spoolwarden"  # new package as a path
+ANDROID_OLD_DOTTED = "com.thompsonfabco.filamentkit"  # old package, dotted
+ANDROID_NEW_DOTTED = "com.thompsonfabco.spoolwarden"  # new package, dotted
+ANDROID_OLD_FLAT = "com__thompsonfabco__filamentkit"  # old package as an allow-list file name part
+ANDROID_NEW_FLAT = "com__thompsonfabco__spoolwarden"  # new package as an allow-list file name part
+ALIAS_ROW = "R15"  # the guard row that owns the activity-alias line
 SERVER_KNOWN_DIRS = (OLD_NAME, NEW_NAME, "tests")  # folders under server/ the script has a rule for
 GUARD_FILE = "tests/old_names.txt"  # the guard's data file
 GUARD_TOOL = "tools/check_old_names.py"  # the guard's tool (also holds the baseline area list)
@@ -88,10 +91,10 @@ PID_FILE = "pid"  # file in a run folder holding the owner's process id
 KEPT_PREFIX = "w-move-kept-"  # a kept diff folder: no pid file, so never removed automatically
 RECOVERY = "recover: run `git reset --hard && git clean -fd` on this checkout (nothing is committed), then run the script again"  # said after a half-finished real run
 MERGED_WPS = ("A2", "A3", "A4", "B0", "B1", "B2", "B3", "B4", "B5", "B6")  # packages already on main before T0: the real run sets their lists to merged
-PYPROJECT = "server/pyproject.toml"  # the program's dist: renamed, and its console scripts move to the stub dist (R1, R2)
+PYPROJECT = "server/pyproject.toml"  # the program's dist: renamed, and its console scripts move to the stub dist
 WP_DIR = "tests/rename_wp/"  # ownership lists; PENDING lines need one per package
 WP_STUB = "STATE | open\n# the full list is frozen when the package starts\n"  # a new ownership list for a package that has not started
-BRIDGE_ALIAS = (f"BRIDGE | {MANIFEST} | com\\.thompsonfabco\\.{OLD_ANDROID}\\.MainActivity | 1 | R15 | never")  # the guard line for the activity-alias (R15)
+BRIDGE_ALIAS = f"BRIDGE | {MANIFEST} | {ANDROID_OLD_DOTTED}.MainActivity | 1 | {ALIAS_ROW} | never"  # the guard line for the activity-alias
 PENDING_RULES = (  # (glob, package): section-4 paths left to later packages (plan 6.3)
     ("pc-sync/fksync/**", "C6"),
     ("pc-sync/fksync.spec", "C6"),
@@ -103,27 +106,31 @@ PENDING_RULES = (  # (glob, package): section-4 paths left to later packages (pl
 EXEMPT_GLOBS = (  # files whose text the script never rewrites (compared on the pre-move path)
     "release-notes/*", "server/tests/data/v0.3.0/*", f"server/{OLD_NAME}/_vendor/*", "tests/rename_wp/*",
     "tests/test_old_names.py", "tests/test_check_old_names.py", "tools/rename/*", "tests/test_rename_move.py",
-    "tools/make_stub_dist.py", "server/tests/test_make_stub_dist*.py", "server/tests/test_stub_dist*.py",
+    "tools/make_stub_dist.py", "server/tests/test_make_stub_dist*.py",
 )
 KEEP_SPANS = (  # (glob on the pre-move path, regex of text to leave alone, why)
     (f"server/{OLD_NAME}/helper/tx.py", rf'"{OLD_NAME}\.helper"', "K13 stored event id"),
     (f"server/{OLD_NAME}/helper/server.py", rf'"{OLD_NAME}\.helper"', "K13 stored event id"),
     ("server/tests/test_enterprise_rc1_audit_capture.py", rf'"{OLD_NAME}\.helper"', "K13 stored event id"),
-    ("*", rf"(?<![A-Za-z0-9_./\\-]){OLD_NAME}/enterprise/store/schema\.xml", "stub dist schema member (R1)"),
+    ("*", rf"(?<![A-Za-z0-9_./\\-]){OLD_NAME}/enterprise/store/schema\.xml", "stub dist schema member"),
     (f"android/app/src/test/java/{ANDROID_OLD_PATH}/SmokeTest.kt",
-     rf'(?<=")com\.thompsonfabco\.{OLD_ANDROID}(?=", BuildConfig\.APPLICATION_ID)', "the test pins the application id (K1)"),
-    ("install/install.sh", rf"(?m)^from {OLD_NAME} import config$", "runs in the venv before pip: the old program (and, through the stub, the new)"),
+     rf'(?<="){re.escape(ANDROID_OLD_DOTTED)}(?=", BuildConfig\.APPLICATION_ID)', "the test pins the application id (K1)"),
+    ("server/tests/test_stub_dist.py", rf'"{OLD_NAME}"(?=, "{NEW_NAME}")', "the generator takes the old name as an argument"),
+    ("server/tests/test_stub_dist.py", rf"(?<=is still `){OLD_NAME}(?=`)", "the docstring names the program as it was before the move"),
+    ("install/install.sh", rf"(?m)^[ \t]*from {OLD_NAME} import config$", "runs in the venv before pip: the new program first, the old one when it is not there"),
     ("install/install.sh", rf"site-packages/{OLD_NAME}/library_data", "looks into the old venv before pip for the bundled library"),
-    ("install/uninstall.sh", rf"from {OLD_NAME}\.enterprise\.store import remote as store_remote", "runs in whatever venv is installed: the old name works on both"),
+    ("install/uninstall.sh", rf"from {OLD_NAME}\.enterprise\.store import remote as store_remote", "runs in whatever venv is installed: the new program first, the old one when it is not there"),
     ("tools/make_release.sh", rf"(?m)^OLD_PKG={OLD_NAME}$", "names the stub package"),
     ("tools/make_release.sh", rf"(?<= / ){OLD_NAME}(?= until the package move)", "comment about the stub package"),
-    ("server/tests/test_readme.py", rf'"com/thompsonfabco/{OLD_ANDROID}"', "K19 allowed old name"),
-    ("android/app/build.gradle.kts", rf'(?<=applicationId = ")com\.thompsonfabco\.{OLD_ANDROID}', "K1 application id"),
+    ("server/tests/test_readme.py", rf'"{ANDROID_OLD_PATH}"', "K19 allowed old name"),
+    ("android/app/build.gradle.kts", rf'(?<=applicationId = "){re.escape(ANDROID_OLD_DOTTED)}', "K1 application id"),
     (f"android/app/src/androidTest/java/{ANDROID_OLD_PATH}/LocalNetworkDeniedTest.kt",
-     rf"(?<=pm revoke )com\.thompsonfabco\.{OLD_ANDROID}", "adb takes the application id"),
+     rf"(?<=pm revoke ){re.escape(ANDROID_OLD_DOTTED)}", "adb takes the application id"),
     (f"android/app/src/test/java/{ANDROID_OLD_PATH}/update/UpdateTextsTest.kt",
-     rf"(?<=Existing package )com\.thompsonfabco\.{OLD_ANDROID}", "Android's message names the application id"),
+     rf"(?<=Existing package ){re.escape(ANDROID_OLD_DOTTED)}", "Android's message names the application id"),
 )
+TRY_BOTH_FILES = ("install/install.sh", "install/uninstall.sh")  # files whose kept old-name import runs before the new program is installed
+TRY_BOTH_LINE = re.compile(rf"(?m)^([ \t]*)from {OLD_NAME}((?:\.[A-Za-z_.]+)? import [^\r\n]*)(\r?\n)")  # the kept old-name import line
 PY_TOKEN = re.compile(rf"(?<![A-Za-z0-9_]){OLD_NAME}(?![A-Za-z0-9_-])")  # the package as a whole word (not a wheel name, not a longer identifier)
 ANDROID_PATH = re.compile(re.escape(ANDROID_OLD_PATH) + r"(?![A-Za-z0-9_])")  # the package as a path
 ANDROID_DOTTED = re.compile(re.escape(ANDROID_OLD_DOTTED) + r"(?![A-Za-z0-9_])")  # the package, dotted
@@ -132,7 +139,7 @@ ANDROID_DOTTED_GLOBS = ("android/app/src/*.kt", "android/app/proguard-rules.pro"
 MAIN_FILTER = re.compile(r'[ \t]*<intent-filter>\s*<action android:name="android\.intent\.action\.MAIN" />\s*'
                          r'<category android:name="android\.intent\.category\.LAUNCHER" />\s*</intent-filter>[ \t]*\r?\n')  # the launcher filter of MainActivity
 README_TEST = "server/tests/test_readme.py"  # its ALLOWED_REPO_PATHS tuple must list the new package literals
-README_PAIR = re.compile(rf'("com\.thompsonfabco\.{OLD_ANDROID}", "{re.escape(ANDROID_OLD_PATH)}",)(?! "com\.thompsonfabco\.{NEW_NAME}")')  # the old pair, not yet followed by the new one
+README_PAIR = re.compile(rf'("{re.escape(ANDROID_OLD_DOTTED)}", "{re.escape(ANDROID_OLD_PATH)}",)(?! "{re.escape(ANDROID_NEW_DOTTED)}")')  # the old pair, not yet followed by the new one
 ALIAS_NAME = f'android:name="{ANDROID_OLD_DOTTED}.MainActivity"'  # marks that the alias is already written
 SENTINEL = "\x00K{}\x00"  # placeholder for a protected span (text files hold no NUL)
 
@@ -344,6 +351,20 @@ def rewrite_text(old_path: str, text: str, counts: Counter) -> str:
     return restore(out, spans)
 
 
+def rewrite_try_both(text: str, counts: Counter) -> str:
+    """Turn each kept old-name import into: try the new package, fall back to the old one on ImportError."""
+    def wrap(match):
+        previous = text[:match.start()].rstrip("\r\n").rsplit("\n", 1)[-1].strip()
+        if previous == "except ImportError:":
+            return match.group(0)  # already the fallback of a try-both block
+        indent, rest, eol = match.group(1), match.group(2), match.group(3)
+        counts["try-both-import"] += 1
+        return (f"{indent}try:{eol}{indent}    from {NEW_NAME}{rest}{eol}{indent}except ImportError:{eol}"
+                f"{indent}    from {OLD_NAME}{rest}{eol}")
+
+    return TRY_BOTH_LINE.sub(wrap, text)
+
+
 def rewrite_manifest(text: str, problems: list[str]) -> tuple[str, int]:
     """Move MAIN/LAUNCHER from MainActivity to an activity-alias with the old name; return (text, 1 when changed)."""
     if ALIAS_NAME in text:
@@ -433,8 +454,8 @@ def rewrite_guard(text: str, final_paths: list[str], alias: bool, counts: Counte
                 if glob not in present and any(fnmatch.fnmatchcase(path, glob) for path in final_paths):
                     out.append(f"PENDING | {glob} | {package}")
                     counts["guard-pending"] += 1
-    has_alias = any(line.startswith("BRIDGE |") and f" | {MANIFEST} | " in line and " | R15 | " in line for line in out)
-    if alias and not has_alias and any(line.strip() == "ROW | R15" for line in out):
+    has_alias = any(line.startswith("BRIDGE |") and f" | {MANIFEST} | " in line and f" | {ALIAS_ROW} | " in line for line in out)
+    if alias and not has_alias and any(line.strip() == f"ROW | {ALIAS_ROW}" for line in out):
         last = max((i for i, line in enumerate(out) if line.startswith("BRIDGE |")), default=None)
         if last is None:
             last = next(i for i, line in enumerate(out) if line.startswith("PATHS |"))
@@ -494,7 +515,7 @@ def build_plan(root: Path, guard: bool = True) -> Plan:
             name = path.rsplit("/", 1)[1]
             renamed = name
             for old, new in ((f"server__{OLD_NAME}__", f"server__{NEW_NAME}__"),
-                             (f"com__thompsonfabco__{OLD_ANDROID}__", f"com__thompsonfabco__{NEW_NAME}__")):
+                             (f"{ANDROID_OLD_FLAT}__", f"{ANDROID_NEW_FLAT}__")):
                 renamed = renamed.replace(old, new, 1) if old in name else renamed
             if renamed != name:
                 target = path.rsplit("/", 1)[0] + "/" + renamed
@@ -529,6 +550,8 @@ def build_plan(root: Path, guard: bool = True) -> Plan:
             if path.startswith(ALLOWLIST_DIR):
                 source = allow_sources.get(path.rsplit("/", 1)[1], old_path)
             result = rewrite_text(source, text, counts)
+            if path in TRY_BOTH_FILES:
+                result = rewrite_try_both(result, counts)
             if path == README_TEST:
                 result, n = README_PAIR.subn(lambda m: m.group(1) + f' "{ANDROID_NEW_DOTTED}", "{ANDROID_NEW_PATH}",', result)
                 counts["readme-allowed-paths"] += n

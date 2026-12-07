@@ -26,7 +26,13 @@ import move_package as mp  # noqa: E402  # in-process runs (cleanup tests)
 
 OLD = "filament_kit"  # the old package name as the fixture spells it
 OLD_AND = "filamentkit"  # the old Android package leaf
-ANDROID_MAIN = f"android/app/src/main/java/com/thompsonfabco/{OLD_AND}"  # fixture main source folder
+OLD_DOT = mp.ANDROID_OLD_DOTTED  # the old Android package, dotted
+NEW_DOT = mp.ANDROID_NEW_DOTTED  # the new Android package, dotted
+OLD_SL = mp.ANDROID_OLD_PATH  # the old Android package as a path
+NEW_SL = mp.ANDROID_NEW_PATH  # the new Android package as a path
+OLD_FLAT = mp.ANDROID_OLD_FLAT  # the old Android package in an allow-list file name
+NEW_FLAT = mp.ANDROID_NEW_FLAT  # the new Android package in an allow-list file name
+ANDROID_MAIN = f"android/app/src/main/java/{OLD_SL}"  # fixture main source folder
 MANIFEST = """<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <application android:label="x">
@@ -49,10 +55,10 @@ GUARD = f"""# fixture guard file
 ROW | K1
 ROW | K13
 ROW | K20
-ROW | R15
+ROW | {mp.ALIAS_ROW}
 PATHS | off
 KEEP | server/pyproject.toml | ^filament-kit =  | 1 | K20 | console script
-KEEP | android/app/build.gradle.kts | applicationId = "com\\.thompsonfabco\\.{OLD_AND}" | 1 | K1 | app identity
+KEEP | android/app/build.gradle.kts | applicationId = "{re.escape(OLD_DOT)}" | 1 | K1 | app identity
 KEEP | server/{OLD}/helper/tx.py | "{OLD}\\.helper" | 1 | K13 | stored audit event ids
 OWNS | W | N1 |
 COUNT | N1 | server/{OLD}/ | 99
@@ -78,27 +84,27 @@ FILES = {  # fixture path -> text
     f"server/{OLD}/release.py": RELEASE_PY,
     "server/tests/test_mod.py": f'def test_x(monkeypatch):\n    monkeypatch.setattr("{OLD}.mod.LIMIT", 1)\n    # python -m {OLD}.firstrun\n',
     "get.sh": GET_SH,
-    "android/app/build.gradle.kts": (f'android {{\n    namespace = "com.thompsonfabco.{OLD_AND}"\n    defaultConfig {{\n'
-                                     f'        applicationId = "com.thompsonfabco.{OLD_AND}"\n    }}\n}}\n'),
-    "android/app/proguard-rules.pro": f"-keep class com.thompsonfabco.{OLD_AND}.** {{ *; }}\n",
+    "android/app/build.gradle.kts": (f'android {{\n    namespace = "{OLD_DOT}"\n    defaultConfig {{\n'
+                                     f'        applicationId = "{OLD_DOT}"\n    }}\n}}\n'),
+    "android/app/proguard-rules.pro": f"-keep class {OLD_DOT}.** {{ *; }}\n",
     "android/app/src/main/AndroidManifest.xml": MANIFEST,
     "android/app/src/main/res/values/strings.xml": "<resources/>\n",
-    f"{ANDROID_MAIN}/MainActivity.kt": f"package com.thompsonfabco.{OLD_AND}\n\nimport com.thompsonfabco.{OLD_AND}.net.Api\n",
-    f"{ANDROID_MAIN}/net/Api.kt": f"package com.thompsonfabco.{OLD_AND}.net\n",
-    f"android/app/src/test/java/com/thompsonfabco/{OLD_AND}/SmokeTest.kt": (
-        f'package com.thompsonfabco.{OLD_AND}\n\nclass SmokeTest {{ val id = assertEquals("com.thompsonfabco.{OLD_AND}", BuildConfig.APPLICATION_ID) }}\n'),
-    f"android/app/src/androidTest/java/com/thompsonfabco/{OLD_AND}/EndToEndTest.kt": f"package com.thompsonfabco.{OLD_AND}\n",
-    f"android/app/src/debug/java/com/thompsonfabco/{OLD_AND}/DebugTools.kt": f"package com.thompsonfabco.{OLD_AND}\n",
-    f"android/app/src/release/java/com/thompsonfabco/{OLD_AND}/ReleaseTools.kt": f"package com.thompsonfabco.{OLD_AND}\n",
+    f"{ANDROID_MAIN}/MainActivity.kt": f"package {OLD_DOT}\n\nimport {OLD_DOT}.net.Api\n",
+    f"{ANDROID_MAIN}/net/Api.kt": f"package {OLD_DOT}.net\n",
+    f"android/app/src/test/java/{OLD_SL}/SmokeTest.kt": (
+        f'package {OLD_DOT}\n\nclass SmokeTest {{ val id = assertEquals("{OLD_DOT}", BuildConfig.APPLICATION_ID) }}\n'),
+    f"android/app/src/androidTest/java/{OLD_SL}/EndToEndTest.kt": f"package {OLD_DOT}\n",
+    f"android/app/src/debug/java/{OLD_SL}/DebugTools.kt": f"package {OLD_DOT}\n",
+    f"android/app/src/release/java/{OLD_SL}/ReleaseTools.kt": f"package {OLD_DOT}\n",
     f"tests/allowlists/strings/server__{OLD}__mod.py.txt": (f'server/{OLD}/mod.py | "{OLD}.mod" | a logger name\n'
                                                            f'server/{OLD}/mod.py | "{OLD}.alerts" | a logger name\n'),
-    f"tests/allowlists/strings/android__app__src__main__java__com__thompsonfabco__{OLD_AND}__MainActivity.kt.txt": (
+    f"tests/allowlists/strings/android__app__src__main__java__{OLD_FLAT}__MainActivity.kt.txt": (
         f"{ANDROID_MAIN}/MainActivity.kt | Hello | a greeting\n"),
     "tests/allowlists/strings/README.md": "The format.\n",
     "tests/absent_references_exceptions.txt": (f"server/tests/test_mod.py | x | 1 | a reason\n"
                                                f"{ANDROID_MAIN}/MainActivity.kt | y | 1 | a reason\n"),
     "tests/old_names.txt": GUARD,
-    "server/tests/test_readme.py": f'ALLOWED_REPO_PATHS = ("a", "com.thompsonfabco.{OLD_AND}", "com/thompsonfabco/{OLD_AND}",\n                      "b")\n',
+    "server/tests/test_readme.py": f'ALLOWED_REPO_PATHS = ("a", "{OLD_DOT}", "{OLD_SL}",\n                      "b")\n',
 }  # the fixture repository's files
 TOOL_COPIES = ("tools/check_old_names.py", "tools/sign_release.py")  # real tools copied into the fixture
 
@@ -189,21 +195,21 @@ def test_run_moves_and_rewrites(tmp_path):
     assert "spoolwarden.mod.LIMIT" in read(repo, "server/tests/test_mod.py") and "-m spoolwarden.firstrun" in read(repo, "server/tests/test_mod.py")
     assert "[project.scripts]" not in read(repo, "server/pyproject.toml")  # the stub dist owns the scripts
     for source_set in ("main", "test", "androidTest", "debug", "release"):
-        assert (repo / f"android/app/src/{source_set}/java/com/thompsonfabco/spoolwarden").is_dir()
-        assert not (repo / f"android/app/src/{source_set}/java/com/thompsonfabco/{OLD_AND}").exists()
-    assert "package com.thompsonfabco.spoolwarden\n" in read(repo, f"android/app/src/main/java/com/thompsonfabco/spoolwarden/MainActivity.kt")
-    assert f'namespace = "com.thompsonfabco.spoolwarden"' in read(repo, "android/app/build.gradle.kts")
-    assert f'applicationId = "com.thompsonfabco.{OLD_AND}"' in read(repo, "android/app/build.gradle.kts")
-    assert f'"com.thompsonfabco.{OLD_AND}", BuildConfig.APPLICATION_ID' in read(repo, f"android/app/src/test/java/com/thompsonfabco/spoolwarden/SmokeTest.kt")
-    assert "com.thompsonfabco.spoolwarden.**" in read(repo, "android/app/proguard-rules.pro")
+        assert (repo / f"android/app/src/{source_set}/java/{NEW_SL}").is_dir()
+        assert not (repo / f"android/app/src/{source_set}/java/{OLD_SL}").exists()
+    assert f"package {NEW_DOT}\n" in read(repo, f"android/app/src/main/java/{NEW_SL}/MainActivity.kt")
+    assert f'namespace = "{NEW_DOT}"' in read(repo, "android/app/build.gradle.kts")
+    assert f'applicationId = "{OLD_DOT}"' in read(repo, "android/app/build.gradle.kts")
+    assert f'"{OLD_DOT}", BuildConfig.APPLICATION_ID' in read(repo, f"android/app/src/test/java/{NEW_SL}/SmokeTest.kt")
+    assert f"{NEW_DOT}.**" in read(repo, "android/app/proguard-rules.pro")
     manifest = read(repo, "android/app/src/main/AndroidManifest.xml")
     alias = manifest[manifest.index("<activity-alias"):]
-    assert f'android:name="com.thompsonfabco.{OLD_AND}.MainActivity"' in alias and "intent.category.LAUNCHER" in alias
+    assert f'android:name="{OLD_DOT}.MainActivity"' in alias and "intent.category.LAUNCHER" in alias
     assert "intent.category.LAUNCHER" not in manifest[:manifest.index("<activity-alias")] and 'android:scheme="spoolwarden"' in manifest
     assert "(see spoolwarden.updates)" in read(repo, "get.sh")  # sync-get carried the rewritten release.py
     allow = repo / "tests/allowlists/strings"
     assert (allow / "server__spoolwarden__mod.py.txt").is_file() and not (allow / f"server__{OLD}__mod.py.txt").exists()
-    assert (allow / "android__app__src__main__java__com__thompsonfabco__spoolwarden__MainActivity.kt.txt").is_file()
+    assert (allow / f"android__app__src__main__java__{NEW_FLAT}__MainActivity.kt.txt").is_file()
     lines = read(repo, "tests/allowlists/strings/server__spoolwarden__mod.py.txt").splitlines()
     assert lines == sorted(lines) and all(line.startswith("server/spoolwarden/mod.py") for line in lines)
     assert "server/tests/test_mod.py" in read(repo, "tests/absent_references_exceptions.txt")
@@ -216,8 +222,8 @@ def test_readme_test_allows_the_new_package_literals(tmp_path):
     repo = make_repo(tmp_path / "repo")
     assert move(repo).returncode == 0
     text = read(repo, "server/tests/test_readme.py")
-    assert f'"com.thompsonfabco.{OLD_AND}", "com/thompsonfabco/{OLD_AND}", "com.thompsonfabco.spoolwarden", "com/thompsonfabco/spoolwarden",' in text
-    assert text.count("com.thompsonfabco.spoolwarden") == 1  # a second run adds nothing (test_a_second_run_is_a_no_op)
+    assert f'"{OLD_DOT}", "{OLD_SL}", "{NEW_DOT}", "{NEW_SL}",' in text
+    assert text.count(NEW_DOT) == 1  # a second run adds nothing (test_a_second_run_is_a_no_op)
 
 
 def test_the_program_dist_is_renamed_and_loses_its_scripts(tmp_path):
@@ -236,20 +242,38 @@ def test_make_release_keeps_the_stub_package_name(tmp_path):
     assert f"OLD_PKG={OLD}\n" in text and f"/ {OLD} until the package move" in text and "ls server/spoolwarden/x" in text
 
 
-def test_code_that_runs_before_pip_keeps_the_old_name(tmp_path):
+def test_code_that_runs_before_pip_tries_the_new_name_and_falls_back_to_the_old(tmp_path):
     repo = make_repo(tmp_path / "repo")
     assert move(repo).returncode == 0
     text = read(repo, "install/install.sh")
-    assert f"\nfrom {OLD} import config\n" in text and f"site-packages/{OLD}/library_data" in text  # before the new wheels are in
+    assert f"\ntry:\n    from spoolwarden import config\nexcept ImportError:\n    from {OLD} import config\n" in text
+    assert f"site-packages/{OLD}/library_data" in text  # looks into the old venv, before the new wheels are in
     assert "from spoolwarden import modules" in text and "-m spoolwarden.firstrun" in text  # after pip
-    assert f"from {OLD}.enterprise.store import remote" in read(repo, "install/uninstall.sh")
+    assert ("    try:\n        from spoolwarden.enterprise.store import remote as store_remote\n    except ImportError:\n"
+            f"        from {OLD}.enterprise.store import remote as store_remote\n") in read(repo, "install/uninstall.sh")
+    git(repo, "add", "-A")
+    before = snapshot(repo)
+    assert move(repo).returncode == 0 and snapshot(repo) == before  # a second run wraps nothing again
+
+
+def test_the_real_tree_path_of_the_stub_dist_test_moves_but_its_stub_arguments_stay(tmp_path):
+    test = (f'"""Until the package move the program is still `{OLD}`."""\n'
+            f'REAL_PKG = ROOT / "server" / "{OLD}"\n'
+            f'files = gen.build_files(REAL_PKG, "{OLD}", "spoolwarden", "enterprise/store/schema.xml")\n'
+            f'assert files["{OLD}/enterprise/store/schema.xml"]\n')
+    repo = make_repo(tmp_path / "repo", {"server/tests/test_stub_dist.py": test})
+    assert move(repo).returncode == 0
+    text = read(repo, "server/tests/test_stub_dist.py")
+    assert 'REAL_PKG = ROOT / "server" / "spoolwarden"' in text
+    assert f'build_files(REAL_PKG, "{OLD}", "spoolwarden", "enterprise/store/schema.xml")' in text
+    assert f'files["{OLD}/enterprise/store/schema.xml"]' in text and f"is still `{OLD}`" in text
 
 
 def test_the_alias_gets_one_guard_line(tmp_path):
     repo = make_repo(tmp_path / "repo")
     assert move(repo).returncode == 0
     guard = read(repo, "tests/old_names.txt")
-    assert guard.count("| R15 | never") == 1 and r"AndroidManifest.xml | com\.thompsonfabco\." in guard
+    assert guard.count(f"| {mp.ALIAS_ROW} | never") == 1 and f"AndroidManifest.xml | {OLD_DOT}.MainActivity" in guard
 
 
 def test_missing_ownership_lists_are_created_once(tmp_path):
@@ -452,16 +476,17 @@ def commit_feature_edit(repo: Path, edit) -> None:
     git(repo, "checkout", "-q", "main")
 
 
-def test_port_branch_carries_guard_line_changes(tmp_path):
+@pytest.mark.parametrize("eol", ["\n", "\r\n"], ids=["lf-guard", "crlf-guard"])
+def test_port_branch_carries_guard_line_changes(tmp_path, eol):
     repo = make_repo(tmp_path / "repo")
 
     def edit(path: Path) -> None:
         guard = path / "tests/old_names.txt"
-        text = guard.read_text(encoding="utf-8")
+        text = guard.read_bytes().decode("utf-8")
         text = text.replace("COUNT | N1 |  | 99", "COUNT | N1 |  | 120")
-        text = text.replace(f'KEEP | android/app/build.gradle.kts | applicationId = "com\\.thompsonfabco\\.{OLD_AND}" | 1 | K1 | app identity\n', "")
+        text = text.replace(f'KEEP | android/app/build.gradle.kts | applicationId = "{re.escape(OLD_DOT)}" | 1 | K1 | app identity\n', "")
         text = text.replace("OWNS | W | N1 |", f'KEEP | server/{OLD}/helper/tx.py | "{OLD}\\.helper" | 2 | K13 | a second id\nOWNS | W | N1 |')
-        guard.write_text(text, encoding="utf-8")
+        guard.write_bytes(text.replace("\n", eol).encode("utf-8"))  # the branch's guard file has its own line endings
         (path / f"server/{OLD}/util.py").write_text("Y = 3\n", encoding="utf-8")
 
     commit_feature_edit(repo, edit)
@@ -474,9 +499,18 @@ def test_port_branch_carries_guard_line_changes(tmp_path):
     guard = git(repo, "show", "feature-ported:tests/old_names.txt")
     assert f'KEEP | server/spoolwarden/helper/tx.py | "{OLD}\\.helper" | 2 | K13 | a second id' in guard
     assert "K1 | app identity" not in guard and "COUNT | N1 |  | 120" not in guard
+    assert guard.count("PATHS |") == 1  # only the changed lines are carried, not the whole file
     assert "Y = 3" in git(repo, "show", "feature-ported:server/spoolwarden/util.py")
     assert "replace the branch: git branch -f feature feature-ported" in done.stdout
     assert list(scratch.iterdir()) == [] and len(git(repo, "worktree", "list").strip().splitlines()) == 1
+
+
+def test_carrying_guard_lines_keeps_the_line_endings_of_the_file():
+    import port_branch as pb
+    text = "# guard\r\nROW | K1\r\nPATHS | on\r\nKEEP | a | b | 1 | K1 | x\r\nKEEP | e | f | 1 | K1 | z\r\nCOUNT | N1 |  | 99\r\n"
+    out = pb.carry_guard_lines(text, ["KEEP | a | b | 1 | K1 | x"], ["KEEP | c | d | 1 | K1 | y"])
+    assert out == "# guard\r\nROW | K1\r\nPATHS | on\r\nKEEP | e | f | 1 | K1 | z\r\nKEEP | c | d | 1 | K1 | y\r\nCOUNT | N1 |  | 99\r\n"
+    assert pb.carry_guard_lines(text.replace("\r\n", "\n"), [], ["KEEP | c | d | 1 | K1 | y"]).count("\r") == 0
 
 
 def test_port_branch_reports_a_change_to_the_guard_tool(tmp_path):

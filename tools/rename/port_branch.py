@@ -62,7 +62,7 @@ def moved_tree(repo: Path, commit: str, scratch: Path, label: str, cleanup: mp.C
 
 def guard_changes(repo: Path, base_tree: str, tip_tree: str) -> tuple[list[str], list[str]]:
     """The non-COUNT lines the branch removed from and added to tests/old_names.txt (as in the branch, not yet rewritten)."""
-    diff = mp.git(repo, "diff", "-U0", base_tree, tip_tree, "--", mp.GUARD_FILE).stdout.decode("utf-8")
+    diff = mp.git(repo, "diff", "-U0", "--ignore-cr-at-eol", base_tree, tip_tree, "--", mp.GUARD_FILE).stdout.decode("utf-8")
     removed, added = [], []
     for line in diff.split("\n"):
         if line.startswith(("+++", "---", "@@")) or line[:1] not in ("+", "-"):
@@ -75,7 +75,8 @@ def guard_changes(repo: Path, base_tree: str, tip_tree: str) -> tuple[list[str],
 
 def carry_guard_lines(text: str, removed: list[str], added: list[str]) -> str:
     """Apply removed and added guard lines (rewritten like the move rewrites them) to the W commit's guard text."""
-    lines = text.split("\n")
+    eol = "\r\n" if "\r\n" in text else "\n"  # the guard file keeps its own line endings
+    lines = [line[:-1] if line.endswith("\r") else line for line in text.split("\n")]
     for old in removed:
         target = mp.rewrite_guard_line(old)
         if target in lines:
@@ -88,7 +89,7 @@ def carry_guard_lines(text: str, removed: list[str], added: list[str]) -> str:
         same = [i for i, other in enumerate(lines) if other.split("|", 1)[0].strip() == kind]
         marker = next((i for i, other in enumerate(lines) if other.startswith("# COUNT lines")), len(lines))
         lines.insert(same[-1] + 1 if same else marker, line)
-    return "\n".join(lines)
+    return eol.join(lines)
 
 
 def port(repo: Path, branch: str, onto: str, name: str | None, keep_patch: Path | None) -> int:
