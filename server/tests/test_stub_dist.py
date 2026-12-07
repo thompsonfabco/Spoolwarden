@@ -2,10 +2,9 @@
 program's package, so an old updater that is still running (and the old `-m` commands in the unit files) keep working
 after the package move.
 
-The generator takes the old and the new package name as arguments. Until the package move the program is still
-`spoolwarden`, so these tests build the stubs from a tiny made-up pair of packages (`oldpkg` -> `newpkg`) in a temp
-folder, and one test reads the real source tree. Child interpreters run the imports, so nothing in the test process
-changes. Every folder a test makes is removed when it ends."""
+The generator takes the old and the new package name as arguments, so these tests build the stubs from a tiny made-up
+pair of packages (`oldpkg` -> `newpkg`) in a temp folder, and one test reads the real source tree. Child interpreters
+run the imports, so nothing in the test process changes. Every folder a test makes is removed when it ends."""
 import base64
 import hashlib
 import importlib.util
