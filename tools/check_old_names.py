@@ -7,11 +7,15 @@
                               come from that commit (`git show`), so a gate checks the commit it is judging.
   --gate BASE [--branch B] [--rev COMMIT]
                               the merge gate: compare the guard file and the ownership files of COMMIT (default HEAD;
-                              `WORKTREE` reads the working tree) with those of BASE. A raised COUNT, a new KEEP, BRIDGE
-                              or PENDING line, or a changed PATHS line is refused unless the branch (B, else the current
-                              branch) is `rename/<WP>`, an OWNS line of BASE gives <WP> the class and area (a COUNT
-                              raise) or <WP> owns anything (the other changes), and every new KEEP/BRIDGE line cites a
-                              ROW of BASE. Any other branch may only lower counts. When BASE has no guard file the gate
+                              `WORKTREE` reads the working tree) with those of BASE. A raised COUNT, or a new or changed
+                              KEEP, BRIDGE or PENDING line, is refused unless the branch (B, else the current branch) is
+                              `rename/<WP>`, <WP> owns something in BASE, an OWNS line of BASE gives <WP> the class and
+                              area (a COUNT raise: that of the COUNT; a KEEP/BRIDGE line: the area of its glob's literal
+                              prefix, for every class N1-N6 on the lines it takes, or its regex matches when it takes
+                              none), and every new KEEP/BRIDGE line cites a ROW of BASE. A KEEP/BRIDGE line whose only
+                              change is a lower <max> is free, like a lowered COUNT. Any change to an OWNS or ROW line
+                              is refused unless the branch is `rename/A4` or `rename/W`; a PATHS change unless it is
+                              `rename/W`. Any other branch may only lower counts. When BASE has no guard file the gate
                               passes (bootstrap: the guard's own merge is judged by its test alone).
   --tighten                   rewrite every COUNT line down to the current count (never up)
   --baseline [--fit-keep]     rewrite all COUNT lines from the current tree (a COUNT line for every baseline area, so
@@ -58,10 +62,13 @@ from __future__ import annotations
 import argparse
 import bisect
 import fnmatch
+import io
 import os
 import re
 import subprocess
 import sys
+import tarfile
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -87,6 +94,8 @@ PATH_CLASSES = ("N1", "N2", "N3", "N4")  # classes checked on tracked paths when
 BASELINE_AREAS = ["server/tests/", "server/filament_kit/", "server/filament_kit/bridge/klipper/", "server/", "android/",
                   "pc-sync/", "install/", "get.sh", "tools/make_release.sh", "tools/", ".github/", "station/",
                   "printer-pack/", "tests/allowlists/", "tests/", "docs/", "release-notes/", ""]  # areas of a new baseline
+OWNS_BRANCHES = ("rename/A4", "rename/W")  # the only branches that may change OWNS or ROW lines
+PATHS_BRANCH = "rename/W"  # the only branch that may change the PATHS line
 MAX_EXAMPLES = 3  # how many `path:line` examples a failing COUNT line prints
 
 
@@ -289,11 +298,13 @@ class Result:
     examples: dict[tuple[str, str], list[str]] = field(default_factory=dict)  # first `path:line` per (class, area)
     taken: list[int] = field(default_factory=list)  # lines taken per guard entry, index as Guard.entries
     alive: list[bool] = field(default_factory=list)  # whether each entry matched something
+    classes: list[set[str]] = field(default_factory=list)  # classes found on the lines each entry took, index as Guard.entries
 
 
 def scan(root: Path, guard: Guard, wp_states: dict[str, str]) -> Result:
     """Scan the repository and apply the hit model; `wp_states` maps a WP id to `open` or `merged`."""
-    result = Result(taken=[0] * len(guard.entries), alive=[False] * len(guard.entries))
+    result = Result(taken=[0] * len(guard.entries), alive=[False] * len(guard.entries),
+                    classes=[set() for _ in guard.entries])
     areas = guard.areas()
     files = list_files(root)
     globbed = [[fnmatch.fnmatchcase(path, entry.glob) for entry in guard.entries] for path in files]
@@ -321,6 +332,7 @@ def scan(root: Path, guard: Guard, wp_states: dict[str, str]) -> Result:
             taker = next((i for i in mine if guard.entries[i].regex.search(line)), None)
             if taker is not None:
                 result.taken[taker] += 1
+                result.classes[taker] |= names
                 continue
             area = area_of(path, areas)
             for name in sorted(names):
@@ -462,6 +474,23 @@ def owner_may(guard: Guard, wp: str, name: str, area: str) -> bool:
     return any(w == wp and c == name and a == best for w, c, a in guard.owns)
 
 
+def _entry_key(entry: Entry) -> tuple[str, str, str, str, str]:
+    """A KEEP/BRIDGE line as the gate compares it: everything but its max."""
+    return entry.kind, entry.glob, entry.pattern, entry.row, entry.note
+
+
+def _head_scan(root: Path, head_rev: str | None, head: Guard, head_states: dict[str, str]) -> Result:
+    """Scan the checked tree: the working tree when `head_rev` is None, else that commit exported to a temporary folder."""
+    if head_rev is None:
+        return scan(root, head, head_states)
+    done = subprocess.run(["git", "-C", str(root), "archive", "--format=tar", head_rev], capture_output=True)
+    if done.returncode != 0:
+        raise WpFilesError(f"git archive {head_rev}: {done.stderr.decode('utf-8', 'replace').strip()}")
+    with tempfile.TemporaryDirectory() as tmp, tarfile.open(fileobj=io.BytesIO(done.stdout)) as tar:
+        tar.extractall(tmp, filter="data") if hasattr(tarfile, "data_filter") else tar.extractall(tmp)
+        return scan(Path(tmp), head, head_states)
+
+
 def gate(root: Path, base: str, branch: str | None, rev: str | None) -> int:
     """The merge gate; see the module docstring. `rev` None means HEAD, `WORKTREE` the working tree."""
     try:
@@ -482,10 +511,15 @@ def gate(root: Path, base: str, branch: str | None, rev: str | None) -> int:
     wp = branch[len("rename/"):] if branch.startswith("rename/") and "/" not in branch[len("rename/"):] else None
     problems: list[str] = []
     raised = [(key, old.counts.get(key, 0), n) for key, n in sorted(head.counts.items()) if n > old.counts.get(key, 0)]
-    old_lines = {(e.kind, e.glob, e.pattern, e.maximum, e.row, e.note) for e in old.entries}
-    new_entries = [e for e in head.entries if (e.kind, e.glob, e.pattern, e.maximum, e.row, e.note) not in old_lines]
+    old_maxima: dict[tuple[str, str, str, str, str], list[int]] = {}  # old KEEP/BRIDGE line without its max -> the maxima
+    for e in old.entries:
+        old_maxima.setdefault(_entry_key(e), []).append(e.maximum)
+    # a line is new when no old line equals it and it is not the same line with a lower max (a pure decrease is free)
+    new_idx = [i for i, e in enumerate(head.entries)
+               if e.maximum not in old_maxima.get(_entry_key(e), []) and not any(m > e.maximum for m in old_maxima.get(_entry_key(e), []))]
+    new_entries = [head.entries[i] for i in new_idx]
     new_pending = [p for p in head.pending if p[:2] not in {q[:2] for q in old.pending}]
-    changes = bool(raised or new_entries or new_pending or head.paths_on != old.paths_on)
+    changes = bool(raised or new_entries or new_pending)
     for (name, area), before, after in raised:
         if wp is None or not owner_may(old, wp, name, area):
             problems.append(f"COUNT {name} in {area!r} raised {before} -> {after}: branch {branch!r} does not own it")
@@ -493,11 +527,29 @@ def gate(root: Path, base: str, branch: str | None, rev: str | None) -> int:
         problems.append(f"branch {branch!r} is not rename/<WP>: it may only lower counts")
     elif changes and not any(w == wp for w, _, _ in old.owns):
         problems.append(f"package {wp} owns nothing in {GUARD_PATH} of {base}")
+    if set(head.owns) != set(old.owns) or head.rows != old.rows:
+        if branch not in OWNS_BRANCHES:
+            problems.append(f"OWNS or ROW lines changed: only {' and '.join(OWNS_BRANCHES)} may change them, not {branch!r}")
+    if head.paths_on != old.paths_on and branch != PATHS_BRANCH:
+        problems.append(f"PATHS changed: only {PATHS_BRANCH} may change it, not {branch!r}")
     if wp is not None:
         problems += [f"{e.kind} line {e.number} ({e.glob}) cites {e.row!r}, which is no ROW of {base}"
                      for e in new_entries if e.row not in old.rows]
         problems += [f"PENDING {glob} names package {name}, which is not open" for glob, name, _ in new_pending
                      if head_states.get(name) != "open"]
+        if new_idx:
+            try:
+                taken = _head_scan(root, head_rev, head, head_states).classes
+            except (GuardError, WpFilesError, OSError, tarfile.TarError) as exc:
+                print(f"error: {exc}", file=sys.stderr)
+                return 2
+            areas = old.areas()
+            for i in new_idx:
+                e = head.entries[i]
+                area = area_of(re.split(r"[*?\[]", e.glob, 1)[0], areas)
+                classes = taken[i] or {name for name in CLASSES if CLASS_RX[name].search(e.pattern)}
+                problems += [f"{e.kind} line {e.number} ({e.glob}) takes {name} in {area!r}: package {wp} does not own it"
+                             for name in sorted(classes) if not owner_may(old, wp, name, area)]
     problems += [f"package {name}: state went from merged to open" for name, state in old_states.items()
                  if state == "merged" and head_states.get(name) == "open"]
     for problem in problems:

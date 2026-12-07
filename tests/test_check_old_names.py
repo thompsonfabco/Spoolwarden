@@ -424,7 +424,8 @@ def test_gate_refuses_new_pending_for_a_merged_package_and_a_paths_change(tmp_pa
     _gate_repo(tmp_path, "PATHS | off")
     _gate_edit(tmp_path, "PATHS | off", "PATHS | on")
     assert _run(tmp_path, capsys, "--gate", "base", "--branch", "feature/x")[0] == 1
-    assert _run(tmp_path, capsys, "--gate", "base", "--branch", "rename/B0") == (0, "")
+    assert _run(tmp_path, capsys, "--gate", "base", "--branch", "rename/B0")[0] == 1  # only rename/W may flip PATHS
+    assert _run(tmp_path, capsys, "--gate", "base", "--branch", "rename/W") == (0, "")
     _git(tmp_path, "reset", "-q", "--hard", "base")
     _write(tmp_path, "a/one.txt", "x\n")
     _wp(tmp_path, "C6", "STATE | merged", "a/one.txt")
@@ -461,3 +462,53 @@ def test_gate_reads_the_checked_commit_not_the_working_tree(tmp_path, capsys):
     _guard(tmp_path, *GATE_BASE)  # the working tree is back to the base; the commit is not
     assert _run(tmp_path, capsys, "--gate", "base", "--branch", "feature/x")[0] == 1
     assert _run(tmp_path, capsys, "--gate", "base", "--branch", "feature/x", "--rev", "WORKTREE") == (0, "")
+
+
+def _gate_append(root: Path, *lines: str) -> None:
+    """Append lines to the guard file and commit them on top of the base."""
+    with (root / "tests" / "old_names.txt").open("a", encoding="utf-8", newline="\n") as handle:
+        handle.write("\n".join(lines) + "\n")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "append")
+
+
+def test_gate_lets_only_a4_and_w_change_owns_and_row_lines(tmp_path, capsys):
+    _gate_repo(tmp_path)
+    _gate_append(tmp_path, "OWNS | X | N1 |")  # an every-area grant
+    for branch in ("feature/x", "rename/B0"):
+        code, out = _run(tmp_path, capsys, "--gate", "base", "--branch", branch)
+        assert code == 1 and "OWNS or ROW lines changed" in out
+    assert _run(tmp_path, capsys, "--gate", "base", "--branch", "rename/A4") == (0, "")
+    _git(tmp_path, "reset", "-q", "--hard", "base")
+    _gate_append(tmp_path, "ROW | K9")
+    code, out = _run(tmp_path, capsys, "--gate", "base", "--branch", "rename/B0")
+    assert code == 1 and "OWNS or ROW lines changed" in out
+    assert _run(tmp_path, capsys, "--gate", "base", "--branch", "rename/A4") == (0, "")
+    _git(tmp_path, "reset", "-q", "--hard", "base")
+    _gate_edit(tmp_path, "OWNS | B0 | N1 | server/", "OWNS | B0 | N1 | srv/")  # W's prefix rewrite
+    assert _run(tmp_path, capsys, "--gate", "base", "--branch", "rename/W") == (0, "")
+    assert _run(tmp_path, capsys, "--gate", "base", "--branch", "rename/B0")[0] == 1
+
+
+def test_gate_checks_class_and_area_of_a_raised_or_new_keep_line(tmp_path, capsys):
+    _write(tmp_path, "server/tests/a.txt", "filament-kit\n")
+    _write(tmp_path, "server/tests/b.txt", "filament-kit\n")
+    _gate_repo(tmp_path, "OWNS | E1 | N2 | server/", "KEEP | server/tests/a.txt | filament-kit | 1 | K1 | data")
+    _gate_edit(tmp_path, "filament-kit | 1 | K1", "filament-kit | 2 | K1")  # a raised max is a changed line
+    code, out = _run(tmp_path, capsys, "--gate", "base", "--branch", "rename/E1")  # E1 owns N2, the line takes N1
+    assert code == 1 and "takes N1 in 'server/tests/'" in out and "package E1 does not own it" in out
+    assert _run(tmp_path, capsys, "--gate", "base", "--branch", "rename/C6") == (0, "")  # C6 owns N1 there
+    _git(tmp_path, "reset", "-q", "--hard", "base")
+    _gate_append(tmp_path, "KEEP | server/tests/b.txt | filament-kit | 1 | K1 | data")  # a new line
+    assert _run(tmp_path, capsys, "--gate", "base", "--branch", "rename/E1")[0] == 1
+    assert _run(tmp_path, capsys, "--gate", "base", "--branch", "rename/C6") == (0, "")
+    _git(tmp_path, "reset", "-q", "--hard", "base")
+def test_gate_lets_any_branch_lower_a_keep_max_but_not_raise_it(tmp_path, capsys):
+    _write(tmp_path, "a/one.txt", "x\n")
+    _gate_repo(tmp_path, "COUNT | N1 | a/ | 0", "KEEP | a/one.txt | x | 2 | K1 | data")
+    _gate_edit(tmp_path, "x | 2 | K1", "x | 1 | K1")
+    assert _run(tmp_path, capsys, "--gate", "base", "--branch", "main") == (0, "")
+    _git(tmp_path, "reset", "-q", "--hard", "base")
+    _gate_edit(tmp_path, "x | 2 | K1", "x | 3 | K1")
+    code, out = _run(tmp_path, capsys, "--gate", "base", "--branch", "main")
+    assert code == 1 and "may only lower counts" in out
