@@ -89,6 +89,7 @@ KEEP | release-notes/v0.[4-7].* | . | 139 | K18 | release notes of past versions
 KEEP | server/tests/test_readme.py | thompsonfabco/filament-kit | 3 | K19 | no new repository under the old name
 KEEP | server/pyproject.toml | ^filament-kit =  | 1 | K20 | console script every updater runs after an install
 KEEP | install/spoolwarden-cli.sh | venv/bin/filament-kit | 1 | K20 | console script every updater runs after an install
+KEEP | tools/make_release.sh | ^OLD_DIST=filament-kit  | 1 | K20 | console script name the stub dist declares (--script "$OLD_DIST=...")
 KEEP | install/systemd/filament-kit* | filament-kit | 70 | H1 | Hub host layout names stay in Part 1
 KEEP | install/avahi/filament-kit.service | filament-kit | 0 | H1 | Hub host layout names stay in Part 1
 KEEP | install/filament-kit-wrapper.sh | filament-kit | 2 | H1 | Hub host layout names stay in Part 1
