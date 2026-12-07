@@ -160,7 +160,7 @@ def hub_caller(request) -> Caller | None:
         return None
     if getattr(state, "enterprise_user", None) is not None:
         from .enterprise import sessions
-        return caller("user", request.cookies.get(sessions.SESSION_COOKIE, ""))
+        return caller("user", (sessions.session_token(request.cookies) or ""))
     from .setup_page import _CLIENT         # the client key the grant was issued to (the guard sets it)
     return caller("setup_code", getattr(state, "setup_code_grant_ref", None), _CLIENT.get())
 

@@ -9,6 +9,8 @@ import threading
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
+from ...envnames import env_for_old
+
 if TYPE_CHECKING:
     from .signin import SignInOutcome
 
@@ -66,7 +68,7 @@ def _unix_call(req: dict[str, Any], timeout: float) -> dict[str, Any]:
             "setup helper Unix socket is not available on this platform",
             code="helper_unavailable",
         )
-    sock_path = os.environ.get("FK_SETUP_SOCKET", DEFAULT_SOCKET_PATH)
+    sock_path = env_for_old("FK_SETUP_SOCKET", DEFAULT_SOCKET_PATH)
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
             sock.settimeout(float(timeout))

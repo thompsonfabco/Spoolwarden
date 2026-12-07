@@ -8,6 +8,7 @@ from typing import Iterable, NamedTuple
 
 from .. import backup_io as bio
 from .. import config, demo, event_sink, modules, release, safe_fs
+from ..envnames import new_name
 
 log = logging.getLogger(__name__)
 
@@ -198,12 +199,18 @@ def roots() -> list[tuple[str, Path]]:
     ]
 
 
+def _env(old: str, default: str | None = None) -> str | None:
+    """The value of an old variable name read through the backup seam: its SPOOLWARDEN_ name first, then the old one."""
+    value = bio.env(new_name(old))
+    return value if value is not None else bio.env(old, default)
+
+
 def spoolman_db() -> Path:
-    return Path(bio.env("FK_SPOOLMAN_DB", "/var/lib/spoolman/spoolman.db"))
+    return Path(_env("FK_SPOOLMAN_DB", "/var/lib/spoolman/spoolman.db"))
 
 
 def native_db() -> Path:
-    return Path(bio.env("FK_NATIVE_INVENTORY_DB", "/var/lib/spoolwarden-inventory/inventory.db"))
+    return Path(_env("FK_NATIVE_INVENTORY_DB", "/var/lib/spoolwarden-inventory/inventory.db"))
 
 
 def backups_dir() -> Path:
@@ -222,7 +229,7 @@ def _is_root() -> bool:
 
 
 def _no_systemd() -> bool:
-    return bio.env("FK_NO_SYSTEMD") == "1"
+    return _env("FK_NO_SYSTEMD") == "1"
 
 
 def default_run(cmd: list[str]) -> int:

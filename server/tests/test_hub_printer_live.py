@@ -15,6 +15,7 @@ from starlette.applications import Starlette
 from starlette.responses import Response
 from starlette.testclient import TestClient
 
+from filament_kit import newnames
 from filament_kit import camera_ticket, config, modules, setup_page, trusted
 from filament_kit.bridge import camera, family, loading, mapping, pending, registry, usage
 from filament_kit.bridge.connection import NoReply, PrinterOffline
@@ -309,7 +310,7 @@ def test_the_first_request_with_a_ticket_spends_it_and_sets_the_camera_session_c
     ok = _stream(stub, SERIAL, f"?ticket={t}")
     assert ok.status_code == 200 and ok.headers["content-type"].startswith("multipart/x-mixed-replace") and stub.cam.acquired == [(SERIAL, "mjpeg")]
     cookie = _session_cookie(ok).lower()
-    assert printer_live_tab.SESSION_COOKIE == "fk_setup_camera" and cookie.startswith("fk_setup_camera=")
+    assert printer_live_tab.SESSION_COOKIE == newnames.CAMERA_COOKIE and cookie.startswith(f"{newnames.CAMERA_COOKIE}=")
     for part in ("httponly", "secure", "samesite=strict", f"path=/setup/api/printers/{SERIAL}/camera".lower()):
         assert part in cookie, (part, cookie)
     assert "max-age" not in cookie and "expires" not in cookie, cookie                      # a session cookie: the Hub's memory decides the end
@@ -324,7 +325,7 @@ def test_the_playlist_takes_the_ticket_and_the_segments_then_take_the_cookie_for
     assert _stream(stub, SERIAL, name="camera/seg1.ts").status_code == 403                           # no ticket on a segment, no cookie: no
     t = _ticket(stub)
     first = _stream(stub, SERIAL, f"?ticket={t}", name="camera/index.m3u8")
-    assert first.status_code == 200 and "fk_setup_camera=" in _session_cookie(first)
+    assert first.status_code == 200 and f"{newnames.CAMERA_COOKIE}=" in _session_cookie(first)
     seg = _stream(stub, SERIAL, name="camera/seg1.ts")                                                # the jar sends the cookie: its path matches
     assert seg.status_code == 200 and seg.content == b"ts"
     assert _stream(stub, SERIAL, name="camera/index.m3u8").status_code == 200                         # the playlist again, with the cookie

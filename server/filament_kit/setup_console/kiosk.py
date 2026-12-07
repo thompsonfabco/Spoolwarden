@@ -67,7 +67,7 @@ def _scope(cfg):
 def _issuer(request):
     user = getattr(request.state, "enterprise_user", None)
     if user:
-        return _digest(request.cookies.get(sessions.SESSION_COOKIE))
+        return _digest(sessions.session_token(request.cookies))
     return None
 
 
@@ -121,7 +121,7 @@ def display_routes(page):
                "Content-Security-Policy": "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'"}
     def plain_display(request):
         return (page._lan(request) and page._host_ok(request) and
-                not any(request.cookies.get(k) for k in (sessions.SESSION_COOKIE, trusted.COOKIE)) and
+                not (sessions.session_token(request.cookies) or trusted.cookie_token(request.cookies)) and
                 not any(k in request.headers for k in ("authorization", "x-setup-code")))
     async def view(request):
         if not plain_display(request):

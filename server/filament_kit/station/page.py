@@ -6,7 +6,7 @@ the station's allow-list, or a browser holding the station's own session. That s
 
   the Hub, unlocked, asks `POST /ticket` (over its pinned call, with a proof that it holds the pairing) ->
   `{ticket, expires_in: 60}` and opens `<station address>#ticket=<ticket>`; the page hands the ticket to `POST /session`
-  -> a cookie `fk_station_session`, valid 60 minutes, on the station's own origin.
+  -> a cookie `newnames.STATION_COOKIE` (the old name `fk_station_session` is still accepted), valid 60 minutes, on the station's own origin.
   (Who may ask what is guard.py.)
 
 A ticket works once, within 60 seconds. Tickets and sessions are kept in memory (a restart ends them). The proof is an HMAC
@@ -27,8 +27,11 @@ import threading
 import time
 from pathlib import Path
 
+from .. import newnames
+
 STATIC = Path(__file__).with_name("static")
-COOKIE = "fk_station_session"
+COOKIE = newnames.STATION_COOKIE   # the station session cookie, set under this name only
+LEGACY_COOKIE = "fk_station_session"   # the name before the rename: read when the new one is missing, never set
 TICKET_SECONDS = 60
 SESSION_SECONDS = 3600
 PROOF_SECONDS = 60          # how far a proof's time may be from the station's clock
@@ -241,13 +244,17 @@ class Access:
             return sid
 
     def session_ok(self, cookie_header: str | None) -> bool:
+        found: dict[str, str] = {}
         for part in (cookie_header or "").split(";"):
             name, _, value = part.strip().partition("=")
-            if name == COOKIE and value:
-                with self._lock:
-                    expires = self._sessions.get(value, 0)
-                return expires > self.clock()
-        return False
+            if name in (COOKIE, LEGACY_COOKIE) and value:
+                found.setdefault(name, value)
+        value = found.get(COOKIE) or found.get(LEGACY_COOKIE)     # the new name's value; the old one's only when it is missing
+        if not value:
+            return False
+        with self._lock:
+            expires = self._sessions.get(value, 0)
+        return expires > self.clock()
 
 
 def cookie_header(session_id: str) -> str:

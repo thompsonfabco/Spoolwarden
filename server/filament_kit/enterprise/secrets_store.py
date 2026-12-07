@@ -17,6 +17,7 @@ from typing import Any
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
+from ..envnames import env_for_old
 from .. import config, pairing, perms as perm_table, safe_fs
 
 log = logging.getLogger("filament_kit.enterprise.secrets_store")
@@ -61,7 +62,7 @@ def _master_key_path() -> Path:
 
 def credential_path() -> Path:
     """The encrypted credential (systemd-creds, bound to this host): root only, outside every backup and restore."""
-    return Path(os.environ.get("FK_CREDSTORE", "/etc/credstore.encrypted")) / "spoolwarden-enterprise-master-key"
+    return Path(env_for_old("FK_CREDSTORE", "/etc/credstore.encrypted")) / "spoolwarden-enterprise-master-key"
 
 
 def _key_mode_path() -> Path:

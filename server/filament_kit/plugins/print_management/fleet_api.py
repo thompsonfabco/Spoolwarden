@@ -40,7 +40,7 @@ async def handle(request):
 def hub_routes(page):
     async def handle_browser(request, body):
         user = getattr(request.state, "enterprise_user", None) or {}
-        token = request.cookies.get(sessions.SESSION_COOKIE)
+        token = sessions.session_token(request.cookies)
         proof = (sha256(token.encode()).digest(), user["id"]) if token and user.get("id") else None
         return await run_in_threadpool(_read, request, proof)
 

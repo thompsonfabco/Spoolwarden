@@ -14,7 +14,7 @@ from collections.abc import Iterator
 from typing import Any
 from uuid import UUID
 
-from ... import config
+from ... import config, newnames
 from ..policy import load_policy
 
 # Multi-tier administrator lockout parameters (P9, F-067 / F-068 / F-106).
@@ -36,7 +36,8 @@ MAX_USERNAME_LEN = 64
 
 # E22(a) device marker (P9, F-067 / F-068): an opaque 256-bit random token the server issues; it counts as known only
 # while its SHA-256 row `known:<user_id>|dev:<hex>` is live in auth.network_marker, and P7 changes delete that row.
-DEVICE_COOKIE = "__Host-fk_device"
+DEVICE_COOKIE = newnames.DEVICE_COOKIE
+LEGACY_DEVICE_COOKIE = "__Host-fk_device"   # the name before the rename: still set beside the new one, and read first
 DEVICE_HEADER = "x-spoolwarden-device"
 _DEVICE_RE = re.compile(r"[A-Za-z0-9_.-]{16,96}")
 
@@ -175,6 +176,12 @@ def new_device_marker(user_id: str = "") -> str:
 def clean_device_marker(raw: object) -> str:
     """Return `raw` if syntactically valid as a device marker, else `""`."""
     return raw if isinstance(raw, str) and _DEVICE_RE.fullmatch(raw) else ""
+
+
+def device_cookie_marker(cookies: Any) -> str:
+    """The device marker from a request's cookies, read old name first: the old name's value if it is a valid marker,
+    else the new name's value if valid, else `""`. The one place that reads either name."""
+    return clean_device_marker(cookies.get(LEGACY_DEVICE_COOKIE)) or clean_device_marker(cookies.get(DEVICE_COOKIE))
 
 
 def revoke_device_markers(user_id: str, *, tx: Any = None) -> int:

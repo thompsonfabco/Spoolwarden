@@ -28,7 +28,7 @@ _HUB_PREFIX = "/setup/api/production/"  # URL prefix stripped when delegating to
 
 def _browser_proof(request):
     user = getattr(request.state, "enterprise_user", None) or {}
-    token = request.cookies.get(sessions.SESSION_COOKIE)
+    token = sessions.session_token(request.cookies)
     uid = user.get("id")
     if not token or not uid:
         return None

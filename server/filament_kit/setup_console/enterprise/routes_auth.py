@@ -12,13 +12,12 @@ from ... import demo, http_body
 from ...enterprise import login_gate, policy, rbac, sessions, users
 from .context import (
     EnterpriseRouteCtx,
-    SESSION_COOKIE,
-    _CONSENT_COOKIE,
     _LOGIN_REFUSED,
     _VALID_PROVIDERS,
     _admins_local_only_text,
     _clear_session_cookie,
     _consent_page,
+    _delete_consent,
     _consent_record,
     _gate_full_reply,
     _in_account_gate,
@@ -102,7 +101,7 @@ async def login_post(ctx: EnterpriseRouteCtx, request: Request):
 
 
 async def logout_post(ctx: EnterpriseRouteCtx, request: Request):
-    token = request.cookies.get(SESSION_COOKIE)
+    token = sessions.session_token(request.cookies)
     if not demo.is_on() and isinstance(token, str) and token:
         sess = await anyio.to_thread.run_sync(lambda: sessions.validate_session(token, touch=False))
         if sess:
@@ -115,7 +114,7 @@ async def logout_post(ctx: EnterpriseRouteCtx, request: Request):
 
 
 async def me_get(ctx: EnterpriseRouteCtx, request: Request):
-    token = request.cookies.get(SESSION_COOKIE)
+    token = sessions.session_token(request.cookies)
     if demo.is_on() or not isinstance(token, str) or not token:
         return JSONResponse({"authenticated": False, "user": None}, headers={"Cache-Control": "no-store"})
     sess = await anyio.to_thread.run_sync(sessions.validate_session, token)
@@ -162,7 +161,7 @@ async def consent_post(ctx: EnterpriseRouteCtx, request: Request):
     rec = _consent_record(request, form.get("id") or "", pop=True)
     user = rec["user"]
     source = str(rec.get("source_session") or "")
-    source_token = str(rec.get("source_token") or request.cookies.get(SESSION_COOKIE) or "")
+    source_token = str(rec.get("source_token") or sessions.session_token(request.cookies) or "")
     if source:
         # Verify the source browser session is still alive via ctx.begin_user
         if source_token:
@@ -191,7 +190,7 @@ async def consent_post(ctx: EnterpriseRouteCtx, request: Request):
     sep = "&" if "?" in redirect_uri else "?"
     params = urlencode({"code": code, **({"state": state} if state else {})})
     resp = RedirectResponse(f"{redirect_uri}{sep}{params}", status_code=302)
-    resp.delete_cookie(_CONSENT_COOKIE, path="/", secure=True, httponly=True, samesite="lax")
+    _delete_consent(resp)
     return resp
 
 
@@ -210,7 +209,7 @@ async def client_login(ctx: EnterpriseRouteCtx, request: Request):
         raise Refused(400, "invalid redirect_uri", field="redirect_uri")
     if not isinstance(code_challenge, str) or not code_challenge.strip():
         raise Refused(400, "code_challenge is required", field="code_challenge")
-    token = request.cookies.get(SESSION_COOKIE)
+    token = sessions.session_token(request.cookies)
     if getattr(request.state, "store_break_glass", False):
         token = None
     sess = await anyio.to_thread.run_sync(sessions.validate_session, token) if isinstance(token, str) and token else None
@@ -478,7 +477,7 @@ async def factors_available_get(ctx: EnterpriseRouteCtx, request: Request):
     def _run():
         from ...enterprise.auth import signin
         principal = None
-        raw_sess = request.cookies.get(SESSION_COOKIE)
+        raw_sess = sessions.session_token(request.cookies)
         if isinstance(raw_sess, str) and raw_sess:
             sess = sessions.validate_session(raw_sess)
             if sess:

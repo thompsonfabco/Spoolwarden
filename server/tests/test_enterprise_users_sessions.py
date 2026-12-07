@@ -12,6 +12,7 @@ import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
+from filament_kit import newnames
 from filament_kit import config, pairing, helper as setup_helper, setup_page
 from filament_kit.api import create_app
 from filament_kit.enterprise import policy, sessions, users
@@ -437,7 +438,7 @@ def test_setup_page_and_enterprise_tab_auth_routes():
     r = c.post("/auth/login", headers=origin_hdr, json={"username": "web_admin", "password": "web-admin-password-123"})
     assert r.status_code == 200, r.text
     assert r.json()["ok"] is True
-    assert "__Host-fk_session" in c.cookies
+    assert newnames.SESSION_COOKIE in c.cookies
 
     # /auth/me reflects authenticated user
     me = c.get("/auth/me")

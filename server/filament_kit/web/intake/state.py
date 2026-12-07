@@ -310,10 +310,10 @@ class IntakeStateMixin:
 
     def _session_user(self, request: Request) -> dict | None:
         from ...enterprise import store
-        from ...enterprise.sessions import SESSION_COOKIE
+        from ...enterprise.sessions import session_token
         from ...enterprise.store.errors import RoleCheckError, SchemaIncompatibleError, StoreUnavailable
 
-        tok = request.cookies.get(SESSION_COOKIE)
+        tok = session_token(request.cookies)
         if not tok:
             return None
         token_hash = hashlib.sha256(tok.encode("utf-8")).digest()

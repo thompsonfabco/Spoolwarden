@@ -95,7 +95,7 @@ def routes(page) -> list[tuple]:
         if not enterprise.is_enabled() or not user:
             raise Refused(403, "Sign in to Enterprise to access workshop operations.")
         try:
-            result = await anyio.to_thread.run_sync(workshop.request, request.cookies.get(sessions.SESSION_COOKIE),
+            result = await anyio.to_thread.run_sync(workshop.request, sessions.session_token(request.cookies),
                                                      user.get("user_id"), body if request.method == "POST" else None)
         except PermissionDenied as exc:
             raise Refused(403, str(exc)) from None

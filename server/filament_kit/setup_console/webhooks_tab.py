@@ -21,7 +21,7 @@ def routes(page):
             user = getattr(request.state, "enterprise_user", None)
             if not user or not await anyio.to_thread.run_sync(page._rbac_allowed, user, "POST", "/setup/api/webhooks"):
                 raise Refused(403, "Administrator permission required.")
-            token = request.cookies.get(sessions.SESSION_COOKIE)
+            token = sessions.session_token(request.cookies)
             if not token:
                 raise Refused(403, "Sign in to manage subscriptions.")
             issuer = hashlib.sha256(token.encode()).digest()

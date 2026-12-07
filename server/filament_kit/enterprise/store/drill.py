@@ -24,6 +24,7 @@ from pathlib import Path
 from defusedxml import ElementTree as SafeET
 
 from ... import config
+from ...envnames import env_for_old
 from . import restore
 from .errors import StoreError
 from .types import DrillResult, RestoreResult
@@ -65,7 +66,7 @@ _PRIVATE_DIR_MODE = 0o700 if os.name != "nt" else 0o777
 
 
 def _drill_base_dir() -> Path:
-    override = os.environ.get("FK_DRILL_TMP")
+    override = env_for_old("FK_DRILL_TMP")
     if override:
         base = Path(override)
         base.mkdir(parents=True, exist_ok=True)

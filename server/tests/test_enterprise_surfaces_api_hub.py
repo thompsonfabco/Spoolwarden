@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from starlette.testclient import TestClient
 
+from filament_kit import newnames
 from filament_kit import api, config, modules, pairing, helper as setup_helper, setup_page, trusted
 from filament_kit.helper import tx as helper_tx
 from filament_kit.enterprise import rbac
@@ -391,7 +392,7 @@ def test_client_login_redirect_and_consent_flow_local_and_federated(monkeypatch)
             loc = r1.headers["location"]
             assert loc.startswith("/auth/client-login/consent?id=")
             rec_id = loc.split("id=", 1)[1]
-            consent_cookie = r1.cookies.get("__Host-fk_consent")
+            consent_cookie = r1.cookies.get(newnames.CONSENT_COOKIE)
             assert consent_cookie
 
             r2 = client.get(loc, cookies={"__Host-fk_consent": consent_cookie})
@@ -458,7 +459,7 @@ def test_client_login_json_consent_form_on_login_and_mfa_verify(monkeypatch):
         assert body["ok"] is True
         assert body["user"]["username"] == "alice"
         assert body["redirect_uri"].startswith("/auth/client-login/consent?id=")
-        assert r.cookies.get("__Host-fk_consent")
+        assert r.cookies.get(newnames.CONSENT_COOKIE)
 
     # 2) POST /auth/mfa/verify serves BOTH 200 JSON form (Accept: application/json) AND 302 redirect form
     monkeypatch.setattr(
@@ -479,7 +480,7 @@ def test_client_login_json_consent_form_on_login_and_mfa_verify(monkeypatch):
         )
         assert r_json.status_code == 200
         assert r_json.json()["redirect_uri"].startswith("/auth/client-login/consent?id=")
-        assert r_json.cookies.get("__Host-fk_consent")
+        assert r_json.cookies.get(newnames.CONSENT_COOKIE)
 
         r_redir = client.post(
             "/auth/mfa/verify",
@@ -488,7 +489,7 @@ def test_client_login_json_consent_form_on_login_and_mfa_verify(monkeypatch):
         )
         assert r_redir.status_code == 302
         assert r_redir.headers["location"].startswith("/auth/client-login/consent?id=")
-        assert r_redir.cookies.get("__Host-fk_consent")
+        assert r_redir.cookies.get(newnames.CONSENT_COOKIE)
 
 
 def test_api_auth_exchange_frozen_wire_shape_and_errors(monkeypatch):

@@ -14,11 +14,11 @@ from ... import demo, http_body
 from ...enterprise import ldap_auth, policy, rbac, saml_auth, sessions, users
 from .context import (
     EnterpriseRouteCtx,
-    SESSION_COOKIE,
     _MAX_PEM_BYTES,
     _MAX_SAML_BYTES,
     _SSO_NONCE_COOKIE,
     _SSO_UI_META,
+    _sso_nonce,
     _bool_field,
     _clear_session_cookie,
     _drop_consents,
@@ -247,7 +247,7 @@ async def ldap_claim(ctx: EnterpriseRouteCtx, request: Request, body: dict):
     from_host = _str_field(body, "from_host", required=True, max_len=512) or ""
     r = await ctx.page._helper({"op": "enterprise_ldap_claim", "code": body.get("code", ""), "old_host": from_host})
     claimed_ids = [str(uid) for uid in (r.get("claimed_ids") or [])]
-    token = request.cookies.get(SESSION_COOKIE) or ""
+    token = sessions.session_token(request.cookies) or ""
 
     def _names() -> list[str]:
         # the page has always named the claimed accounts by username, as the command line does
@@ -290,7 +290,7 @@ async def ldap_sync(ctx: EnterpriseRouteCtx, request: Request, body: dict):
     # the accounts and their changes are the helper's: it takes this request's code or administrator session
     cred = {
         "code": body.get("code", ""),
-        "enterprise_session": request.cookies.get(SESSION_COOKIE) or "",
+        "enterprise_session": sessions.session_token(request.cookies) or "",
         "client": ctx.page._client_key(request),
     }
     grant_ref = getattr(request.state, "setup_code_grant_ref", None)
@@ -608,7 +608,7 @@ async def saml_acs(ctx: EnterpriseRouteCtx, request: Request):
     relay_state = relay_vals[0] if relay_vals else ""
     if not isinstance(saml_response, str) or not saml_response.strip():
         raise Refused(400, "SAMLResponse is required", field="SAMLResponse")
-    cookie_nonce = request.cookies.get(_SSO_NONCE_COOKIE) or ""
+    cookie_nonce = _sso_nonce(request.cookies)
     if not cookie_nonce:
         ctx.emit(
             "auth.login_failed",
@@ -697,7 +697,7 @@ async def saml_logout(ctx: EnterpriseRouteCtx, request: Request):
     if request.method == "GET":
         raise Refused(405, "POST is required for user-initiated logout")
 
-    token = request.cookies.get(SESSION_COOKIE)
+    token = sessions.session_token(request.cookies)
     sess = None
     if isinstance(token, str) and token:
         sess = await anyio.to_thread.run_sync(lambda: sessions.validate_session(token, touch=False))
@@ -806,7 +806,7 @@ async def oidc_callback(ctx: EnterpriseRouteCtx, request: Request):
     oidc_state = q.get("state") or ""
     if not code or not oidc_state:
         raise Refused(400, "code and state are required")
-    cookie_nonce = request.cookies.get(_SSO_NONCE_COOKIE) or ""
+    cookie_nonce = _sso_nonce(request.cookies)
     if not cookie_nonce or not secrets.compare_digest(cookie_nonce, oidc_state):
         ctx.emit(
             "auth.login_failed",

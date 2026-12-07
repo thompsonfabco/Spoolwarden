@@ -22,7 +22,7 @@ import anyio
 from starlette.responses import Response, StreamingResponse
 
 from .. import alerts_api, audit_read, csv_io, event_kinds, event_sink, events, health, redact, trusted, undo
-from ..enterprise.sessions import SESSION_COOKIE
+from ..enterprise.sessions import session_token
 from ..spoolman import SpoolmanError
 from .texts import say
 
@@ -57,7 +57,7 @@ async def page_actor(page, request) -> dict:
     principal = getattr(request.state, "principal", None)
     if principal is not None and getattr(principal, "type", None) == "user":
         return {"type": "user", "id": principal.username, "name": principal.username}
-    token = request.cookies.get(trusted.COOKIE)
+    token = trusted.cookie_token(request.cookies)
     if token and trusted.TOKEN.fullmatch(token):
         try:
             st = await page._helper({"op": "trust_status", "token": token})
@@ -350,7 +350,7 @@ def routes(page) -> list[tuple]:
     async def report_start(request, body):
         req = {"op": "job", "name": "report", "code": body.get("code", "")}
         if getattr(request.state, "enterprise_user", None) is not None:
-            req["enterprise_session"] = request.cookies.get(SESSION_COOKIE, "")
+            req["enterprise_session"] = (session_token(request.cookies) or "")
         await page._helper(req)
         page.audit(request, "Hub report started")
         return {"ok": True, "name": "report"}
@@ -358,7 +358,7 @@ def routes(page) -> list[tuple]:
     async def _serve_report(request, code):
         req = {"op": "report_open", "code": code}
         if getattr(request.state, "enterprise_user", None) is not None:
-            req["enterprise_session"] = request.cookies.get(SESSION_COOKIE, "")
+            req["enterprise_session"] = (session_token(request.cookies) or "")
         reply, fh = await page._helper_file(req)
         name = reply["download"]
         page.audit(request, f"Hub report {name} downloaded")

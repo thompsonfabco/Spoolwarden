@@ -20,7 +20,7 @@ Printers routes have them.
     POST usage/{entry_id}/undo {code}           {entry}
     POST printers/{serial}/camera/ticket {code} {ticket, expires_in: 60}: for a computer that is not trusted (camera_ticket.py keeps the
                                                 tickets). The FIRST camera request with ?ticket=<ticket> (the stream or the HLS playlist) spends it
-                                                and sets the camera session's cookie (fk_setup_camera; path /setup/api/printers/<id>/camera, HttpOnly,
+                                                and sets the camera session's cookie (`camera_ticket.COOKIE_NAME`; path /setup/api/printers/<id>/camera, HttpOnly,
                                                 Secure, SameSite=Strict, no Max-Age): that printer, 10 minutes from its last camera request, in
                                                 memory (camera_ticket.py); at most 8 sessions, the ninth ticket is 429 `too_many_views`
     GET  printers/{serial}/camera.mjpeg[?ticket=]   the stream as the kit route gives it: a ticket, the camera session's cookie or the cookie of
@@ -55,7 +55,7 @@ except ImportError:  # AS1 adds bridge/auto_slot.py beside this step
     auto_slot = None  # type: ignore[assignment]
 
 LABEL = re.compile(r"[A-Za-z0-9-]{1,16}")
-SESSION_COOKIE = "fk_setup_camera"      # a session cookie (no Max-Age): the Hub's memory decides the end
+SESSION_COOKIE = camera_ticket.COOKIE_NAME      # a session cookie (no Max-Age): the Hub's memory decides the end
 MAX_DAYS = 366.0
 DAYS = 7.0
 OFFLINE = "the printer is offline; check that it is on and on the network"
@@ -467,7 +467,7 @@ def routes(page, sm: Spoolman | None = None, camera_hub=None) -> list[tuple]:
                 raise Refused(429, str(e), code="too_many_views") from None
             if sid is not None:
                 return sid
-        if camera_ticket.verify_session(serial, request.cookies.get(SESSION_COOKIE)):
+        if camera_ticket.verify_session(serial, camera_ticket.session_id_from(request.cookies)):
             return None
         body: dict = {}
         if page._trusted_token(request, body) is None:
@@ -483,9 +483,10 @@ def routes(page, sm: Spoolman | None = None, camera_hub=None) -> list[tuple]:
 
     async def close(request, body):
         serial = page._serial(request)
-        r = camera_ticket.close_session(serial, request.cookies.get(SESSION_COOKIE))      # always {closed: true}
+        r = camera_ticket.close_session(serial, camera_ticket.session_id_from(request.cookies))      # always {closed: true}
         res = JSONResponse(r, headers={"Cache-Control": "no-store"})
-        res.delete_cookie(SESSION_COOKIE, path=camera_ticket.session_cookie(serial, "")["path"], secure=True, httponly=True, samesite="strict")
+        for name in (SESSION_COOKIE, camera_ticket.LEGACY_COOKIE_NAME):
+            res.delete_cookie(name, path=camera_ticket.session_cookie(serial, "")["path"], secure=True, httponly=True, samesite="strict")
         return res
 
     def stream_of(path: str, serial: str, request: Request):

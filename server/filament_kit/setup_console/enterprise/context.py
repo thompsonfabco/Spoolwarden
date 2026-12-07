@@ -16,13 +16,14 @@ import anyio
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
-from ... import config, demo, event_sink, modules, pairing, redact
+from ... import config, demo, event_sink, modules, newnames, pairing, redact
 from ...enterprise import ldap_auth, login_gate, pending_cap, policy, rbac, sessions, users
 
 log = logging.getLogger(__name__)
 
 SESSION_COOKIE = sessions.SESSION_COOKIE
-_SSO_NONCE_COOKIE = "__Host-fk_sso_nonce"   # __Host-: Secure, Path=/, no Domain (no sibling host can plant one)
+_SSO_NONCE_COOKIE = newnames.SSO_NONCE_COOKIE   # __Host-: Secure, Path=/, no Domain (no sibling host can plant one)
+_LEGACY_SSO_NONCE_COOKIE = "__Host-fk_sso_nonce"   # the name before the rename: read when the new one is missing; cleared
 _ID_RE = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 _ACCESS_LEVELS = frozenset({"NA", "RO", "RW"})
 _VALID_PROVIDERS = frozenset({"local", "ldap"})
@@ -36,7 +37,8 @@ _CLIENT_LOGIN_TTL_S = 300        # how long the "allow this sign-in" page stays 
 # chooses the words the page shows. A sign-in through the app link (custom scheme) is never named: any phone app can
 # register that scheme, so the page says only that an app on the phone asks (there are no App Links yet).
 _KNOWN_CLIENTS = frozenset({"pc-sync"})
-_CONSENT_COOKIE = "__Host-fk_consent"   # binds an "allow this sign-in" page to the browser that signed in
+_CONSENT_COOKIE = newnames.CONSENT_COOKIE   # binds an "allow this sign-in" page to the browser that signed in
+_LEGACY_CONSENT_COOKIE = "__Host-fk_consent"   # the name before the rename: read when the new one is missing; cleared
 _CONSENT_LOCK = threading.Lock()
 _CONSENT: dict[str, dict] = {}   # id -> one pending client sign-in waiting for the user's Allow (single use)
 # The one answer every refused console login gets (wrong password, unknown name, locked, refused address), byte for
@@ -286,14 +288,38 @@ def _set_session_cookie(resp: Response, token: str, max_age: int | None = None) 
 
 
 def _set_device_cookie(resp: Response, marker: str, had: str) -> None:
-    """The device marker of a full sign-in (users.DEVICE_COOKIE, P9): set when the browser had none (or another)."""
+    """The device marker of a full sign-in (users.DEVICE_COOKIE and its old name, P9): set when the browser had none (or another)."""
     if marker and marker != had:
-        resp.set_cookie(users.DEVICE_COOKIE, marker, max_age=400 * 86400, httponly=True, secure=True,
-                        samesite="lax", path="/")
+        # both names: the release before the rename reads the old one
+        for name in (users.roles_binding.LEGACY_DEVICE_COOKIE, users.DEVICE_COOKIE):
+            resp.set_cookie(name, marker, max_age=400 * 86400, httponly=True, secure=True, samesite="lax", path="/")
 
 
 def _clear_session_cookie(resp: Response) -> None:
-    resp.delete_cookie(SESSION_COOKIE, path="/", httponly=True, secure=True, samesite="lax")
+    for name in (SESSION_COOKIE, sessions.LEGACY_SESSION_COOKIE):
+        resp.delete_cookie(name, path="/", httponly=True, secure=True, samesite="lax")
+
+
+def _sso_nonce(cookies) -> str:
+    """The sign-in nonce cookie's value, new name first, the old name's only when the new one is missing."""
+    return cookies.get(_SSO_NONCE_COOKIE) or cookies.get(_LEGACY_SSO_NONCE_COOKIE) or ""
+
+
+def _delete_sso_nonce(resp: Response, samesite: str | None) -> None:
+    """Clear the sign-in nonce cookie under both names."""
+    for name in (_SSO_NONCE_COOKIE, _LEGACY_SSO_NONCE_COOKIE):
+        resp.delete_cookie(name, path="/", secure=True, httponly=True, samesite=samesite)
+
+
+def _consent_bind(cookies) -> str:
+    """The consent cookie's value, new name first, the old name's only when the new one is missing."""
+    return cookies.get(_CONSENT_COOKIE) or cookies.get(_LEGACY_CONSENT_COOKIE) or ""
+
+
+def _delete_consent(resp: Response) -> None:
+    """Clear the consent cookie under both names."""
+    for name in (_CONSENT_COOKIE, _LEGACY_CONSENT_COOKIE):
+        resp.delete_cookie(name, path="/", secure=True, httponly=True, samesite="lax")
 
 
 def _safe_redirect_uri(uri: str | None, challenge_method: str | None = None) -> bool:
@@ -480,7 +506,7 @@ def _pkce_consent_reply(user: dict, client_type: str, code_challenge: str, redir
 
 def _consent_record(request: Request, rec_id: str, *, pop: bool) -> dict:
     from ...setup_page import Refused
-    bind = request.cookies.get(_CONSENT_COOKIE) or ""
+    bind = _consent_bind(request.cookies)
     with _CONSENT_LOCK:
         rec = _CONSENT.get(rec_id or "")
         if rec is None or not bind or not secrets.compare_digest(rec["bind"], bind):
@@ -612,7 +638,7 @@ class EnterpriseRouteCtx:
                     # break-glass login="off" with the store down: multi-user login is overlaid off, so the route
                     # answers as it does then and reads no session
                     request.state.store_break_glass = not store_up
-                raw_sess = request.cookies.get(SESSION_COOKIE)
+                raw_sess = sessions.session_token(request.cookies)
                 if isinstance(raw_sess, str) and raw_sess and not request.state.store_break_glass:
                     sess = await anyio.to_thread.run_sync(sessions.validate_session, raw_sess)
                     if sess is not None:
@@ -682,7 +708,7 @@ class EnterpriseRouteCtx:
     def hub_client_ctx(self, request: Request, *, kind: str = "browser", surface: str = "hub", client_type: str = "hub"):
         from ...enterprise.auth.types import ClientContext
         client_ip = self.page._effective_client_ip(request)
-        device_marker = users.clean_device_marker(request.cookies.get(users.DEVICE_COOKIE))
+        device_marker = users.roles_binding.device_cookie_marker(request.cookies)
         net = users.client_network(client_ip) if client_ip else ""
         return ClientContext(
             kind=kind,
@@ -697,7 +723,7 @@ class EnterpriseRouteCtx:
 
     def session_principal(self, request: Request) -> tuple[str, dict, object]:
         from ...setup_page import Refused, _principal_from_session_dict
-        token = request.cookies.get(SESSION_COOKIE)
+        token = sessions.session_token(request.cookies)
         if not isinstance(token, str) or not token:
             raise Refused(401, "authentication required")
         sess = sessions.validate_session(token)
@@ -780,7 +806,7 @@ class EnterpriseRouteCtx:
         delete_sso_cookie: str | None = None,
         mfa_error: bool = False,
     ) -> Response:
-        had_device = users.clean_device_marker(request.cookies.get(users.DEVICE_COOKIE))
+        had_device = users.roles_binding.device_cookie_marker(request.cookies)
         state = outcome.state
         if state == "REFUSED":
             status = int(outcome.http_status or 401)
@@ -804,7 +830,7 @@ class EnterpriseRouteCtx:
                 # says so; the session it already had stays as it was
                 resp = RedirectResponse(_with_sso_error(redirect_to, code), status_code=302)
                 if delete_sso_cookie:
-                    resp.delete_cookie(_SSO_NONCE_COOKIE, path="/", secure=True, httponly=True, samesite=delete_sso_cookie)
+                    _delete_sso_nonce(resp, delete_sso_cookie)
                 return resp
             if status == 429:
                 retry_after = max(1, int(outcome.retry_after_s or 1))
@@ -906,7 +932,7 @@ class EnterpriseRouteCtx:
             if outcome.device_marker:
                 _set_device_cookie(resp, outcome.device_marker, had_device)
             if delete_sso_cookie:
-                resp.delete_cookie(_SSO_NONCE_COOKIE, path="/", secure=True, httponly=True, samesite=delete_sso_cookie)
+                _delete_sso_nonce(resp, delete_sso_cookie)
             return resp
 
         if json_response:
@@ -927,5 +953,5 @@ class EnterpriseRouteCtx:
         if outcome.device_marker:
             _set_device_cookie(resp, outcome.device_marker, had_device)
         if delete_sso_cookie:
-            resp.delete_cookie(_SSO_NONCE_COOKIE, path="/", secure=True, httponly=True, samesite=delete_sso_cookie)
+            _delete_sso_nonce(resp, delete_sso_cookie)
         return resp

@@ -34,6 +34,7 @@ import time
 from pathlib import Path
 
 from . import config, demo, library, local_reader, locks, modules, read_confidence, tagsources
+from .envnames import env_for_old
 from .profiles import builds, lines, statexml
 from .spoolman import Spoolman
 
@@ -308,7 +309,8 @@ def _orders_text(orders: list[dict]) -> str:
 
 def _failed_dir() -> Path:
     """The kit's own (state/failed), or the web unit's (FK_FAILED_DIR, in its own folder: it writes no kit folder)."""
-    return Path(os.environ["FK_FAILED_DIR"]) if os.environ.get("FK_FAILED_DIR") else config.paths().state / "failed"
+    failed = env_for_old("FK_FAILED_DIR")
+    return Path(failed) if failed else config.paths().state / "failed"
 
 
 def _write_new(path: Path, data: bytes) -> None:
