@@ -23,6 +23,9 @@ from . import __version__
 DEFAULT_PORT = 8710
 _FP = re.compile(r"^[0-9a-fA-F]{64}$")
 _TOKEN = re.compile(r"^[!-~]{1,512}$")  # printable ASCII, no spaces: safe in a header, never echoed
+PAIR_SCHEMES = ("fkit", "spoolwarden")  # pairing-link schemes: what Hubs emit today and the new name, both accepted
+LINK_PREFIXES = ("fkit:", "spoolwarden:")  # how a pasted pairing link starts (lower case), as told from an address
+HOST_PORT_FORM = re.compile(r"spoolwarden:\d+")  # `spoolwarden:8710`: a Hub named spoolwarden and its port, not a link
 
 
 class Offline(Exception):
@@ -64,14 +67,24 @@ class PairLink:
     ips: list[str] = field(default_factory=list)
 
 
+def is_pair_link(text: str) -> bool:
+    """True if `text` starts like a pairing link (`fkit:` or `spoolwarden:`), so it must never be shown or used as an
+    address; whether it is a valid one is parse_link's answer. `spoolwarden:8710` (only a port after the colon) stays
+    an address: a Hub may be called spoolwarden. A mistyped link such as `spoolwarden:/pair?...` is still a link, so
+    its token is never echoed in an address error."""
+    head = (text or "").strip().lower()
+    return head.startswith(LINK_PREFIXES) and not HOST_PORT_FORM.fullmatch(head)
+
+
 def parse_link(text: str) -> PairLink:
-    """Parse `fkit://pair?h=<host>&p=<port>&t=<token>&fp=<sha256>&ip=<ip>...` (ip repeats 0..n times)."""
+    """Parse `fkit://pair?h=<host>&p=<port>&t=<token>&fp=<sha256>&ip=<ip>...` (ip repeats 0..n times); the scheme may
+    also be `spoolwarden`."""
     text = (text or "").strip()
     try:
         u = urllib.parse.urlsplit(text)
     except ValueError:
         raise ValueError("not a Spoolwarden pairing link") from None
-    if u.scheme.lower() != "fkit" or u.netloc.lower() != "pair":
+    if u.scheme.lower() not in PAIR_SCHEMES or u.netloc.lower() != "pair":
         raise ValueError("not a Spoolwarden pairing link")
     try:
         params = urllib.parse.parse_qs(u.query, keep_blank_values=True, strict_parsing=bool(u.query))

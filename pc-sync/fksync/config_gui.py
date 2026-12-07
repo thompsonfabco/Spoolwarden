@@ -511,7 +511,7 @@ class ConfigWindow:
         err_msg = ""
         rc = 1
         try:
-            if raw.lower().startswith("fkit:"):
+            if client.is_pair_link(raw):
                 link = client.parse_link(raw)
                 cfg = {"host": link.host, "port": link.port, "fp": link.fp, "ips": list(link.ips)}
                 self.controller.dirs.ensure()

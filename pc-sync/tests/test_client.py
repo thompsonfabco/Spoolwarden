@@ -18,8 +18,30 @@ def test_parse_link_two_ips():
     assert client.parse_link("  " + link + "\n").ips == ["192.168.1.20", "10.0.0.5"]
 
 
+def test_parse_link_takes_the_new_scheme_like_the_old_one():
+    q = f"pair?h=fk-server.local&p=8710&t=tok%2Fen_1&fp={FP}&ip=192.168.1.20"
+    old = client.parse_link("fkit://" + q)
+    assert client.parse_link("spoolwarden://" + q) == old
+    assert client.parse_link("SpoolWarden://" + q) == old
+    assert client.parse_link("FKIT://" + q) == old
+
+
+@pytest.mark.parametrize("text, is_link", [
+    ("fkit://pair?h=a", True), ("FKIT:x", True), ("  spoolwarden://pair?h=a", True), ("SpoolWarden://", True),
+    ("fk-server.local", False), ("spoolwarden.local", False), ("spoolwarden-hub:8710", False), ("", False),
+    ("spoolwarden:8710", False), ("spoolwarden", False), (None, False),
+    ("spoolwarden:/pair?h=a&t=x", True), ("spoolwarden:pair?t=x", True), ("Spoolwarden:", True),
+    (" SPOOLWARDEN:8710 ", False),
+])
+def test_is_pair_link_knows_both_schemes(text, is_link):
+    assert client.is_pair_link(text) is is_link
+
+
 @pytest.mark.parametrize("bad", [
     "https://fk-server.local:8710/",
+    "spoolwarden://other?h=a&p=1&t=x&fp=" + FP,
+    "spoolwarden://pair?h=a&p=1&t=x",                # no fp
+    "spoolwardn://pair?h=a&p=1&t=x&fp=" + FP,        # misspelt scheme
     "fkit://other?h=a&p=1&t=x&fp=" + FP,
     "fkit://pair?h=a&p=1&t=x",                       # no fp
     "fkit://pair?h=a&p=0&t=x&fp=" + FP,              # bad port
