@@ -27,7 +27,7 @@ import urllib.parse
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from . import demo
+from . import demo, hostlayout
 from .pairing import AmbiguousStation
 
 
@@ -39,8 +39,10 @@ def _say(key: str, /, **values) -> str:
 
 # Texts for the Checks rows and the page (moves them to the catalogue).
 TEXT_STATION_CERT_CHANGED = "The Weigh Station's certificate is not the one the Hub trusts."
-TEXT_STATION_CERT_FIX = ("Restart the Weigh Station so it tells the Hub its new certificate "
-                         "(sudo systemctl restart filament-kit-station), or pair it again.")
+TEXT_STATION_CERT_FIX_TEMPLATE = ("Restart the Weigh Station so it tells the Hub its new certificate "
+                                  "(sudo systemctl restart {unit}), or pair it again.")  # catalogue form ({unit} open)
+TEXT_STATION_CERT_FIX = TEXT_STATION_CERT_FIX_TEMPLATE.replace(
+    "{unit}", hostlayout.STATION_UNIT.removesuffix(".service"))  # the fix as shown, the station's unit filled in
 TEXT_STATION_NOT_HTTPS = "The Weigh Station {name} is not using HTTPS. Update it."
 # the row for a station that said it could not make its certificate ("plain by necessity")
 TEXT_STATION_NOT_HTTPS_AT = "The Weigh Station at {address} is not using HTTPS."

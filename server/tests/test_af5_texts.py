@@ -66,7 +66,7 @@ def test_every_say_in_the_code_names_a_text():
 
 def test_the_fields_of_a_text_are_known():
     known = {"port", "text", "address", "name", "family", "number", "count", "done", "total", "version", "reason",
-             "step", "command", "product"}
+             "step", "command", "product", "unit", "path"}
     for key, text in MESSAGES.items():
         for part in (text.values() if isinstance(text, dict) else [text]):
             assert set(re.findall(r"\{(\w+)\}", part)) <= known, key

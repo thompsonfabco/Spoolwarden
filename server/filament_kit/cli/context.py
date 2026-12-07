@@ -20,7 +20,7 @@ import urllib.request
 from pathlib import Path
 from types import SimpleNamespace
 
-from .. import apply, config, demo, modules, output, pairing, secret_input, steps
+from .. import apply, config, demo, envnames, hostlayout, modules, output, pairing, secret_input, steps
 from .. import status as status_rows
 from ..core.constants import Timeouts
 from ..spoolman import Spoolman
@@ -57,7 +57,7 @@ def _is_root() -> bool:
 
 
 def _no_systemd() -> bool:
-    return os.environ.get("FK_NO_SYSTEMD") == "1"
+    return envnames.env_for_old("FK_NO_SYSTEMD") == "1"
 
 
 def _tty() -> bool:
@@ -92,10 +92,11 @@ def _restart_service() -> bool:
 
 
 def _cli_actor(args=None) -> str:
-    """Honor FILAMENT_KIT_ACTOR when a Hub-page job or scheduled timer runs a CLI command (D8)."""
+    """Honor SPOOLWARDEN_ACTOR (or the old FILAMENT_KIT_ACTOR) when a Hub-page job or scheduled timer runs a CLI
+    command (D8)."""
     if args is not None and getattr(args, "scheduled", False):
         return "hub"
-    actor = os.environ.get("FILAMENT_KIT_ACTOR", "")
+    actor = envnames.env_for_old("FILAMENT_KIT_ACTOR", "")
     return actor if actor in ("page", "cli", "hub") else "cli"
 
 
@@ -315,7 +316,7 @@ def _log_to_journal() -> None:
         handler = logging.handlers.SysLogHandler(address=address)
     except OSError:
         return
-    handler.ident = "filament-kit: "
+    handler.ident = "spoolwarden: "
     handler.setFormatter(logging.Formatter("%(levelname)s %(name)s: %(message)s"))
     handler._filament_kit_journal = True
     app_log.addHandler(handler)
@@ -403,10 +404,10 @@ def write_passphrase(text: str) -> Path:
             config._give_by_table(dest, fh.fileno())
         os.chmod(tmp, 0o640)
         try:
-            shutil.chown(tmp, user="root", group="filament-kit")
+            shutil.chown(tmp, user="root", group=hostlayout.HUB_GROUP)
         except (LookupError, OSError) as e:
             tmp.unlink(missing_ok=True)
-            raise GroupMissing(f"cannot give {dest} to the filament-kit group ({e})") from None
+            raise GroupMissing(f"cannot give {dest} to the {hostlayout.HUB_GROUP} group ({e})") from None
         config.grant_web_read(tmp)
         os.replace(tmp, dest)
     except BaseException:

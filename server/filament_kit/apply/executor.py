@@ -15,7 +15,7 @@ import urllib.request
 from pathlib import Path
 from typing import Callable
 
-from .. import config, demo, firstrun, hubport, modules, pairing, remote, secret_input
+from .. import config, demo, envnames, firstrun, hostlayout, hubport, modules, pairing, remote, secret_input
 from ..core.constants import FileMode, Timeouts
 from .egress import _enterprise_deps, _enterprise_egress_dropin
 from .plan import Action
@@ -77,8 +77,8 @@ def _is_tty() -> bool:
 
 def _guided() -> bool:
     """Guided Setup was chosen at the installer's first question: nothing else is asked, and the
-    install ends with the address and the setup code. install.sh sets FK_GUIDED=1 for this one run."""
-    return os.environ.get("FK_GUIDED") == "1"
+    install ends with the address and the setup code. install.sh sets FK_GUIDED=1 for this one run (SPOOLWARDEN_GUIDED=1 is read first)."""
+    return envnames.env_for_old("FK_GUIDED") == "1"
 
 
 def _can_ask() -> bool:
@@ -690,7 +690,7 @@ def _wait_for_server(port: int) -> None:
         time.sleep(1)
     if not tty:
         raise ApplyError(f"Spoolwarden did not answer on port {port} within {seconds} s; "
-                         "see: journalctl -u filament-kit")
+                         f"see: journalctl -u {hostlayout.HUB_UNIT.removesuffix('.service')}")
 
 
 def finish(cfg: dict, *, run: Callable[[list[str]], None] = run_checked, pairing: bool = True) -> None:

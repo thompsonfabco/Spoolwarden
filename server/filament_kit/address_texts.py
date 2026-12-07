@@ -16,7 +16,7 @@ from . import output
 
 PRODUCT, COMMAND = "Spoolwarden", "spoolwarden"
 
-MESSAGES: dict[str, str | dict] = {
+MESSAGES: dict[str, str | dict] = {  # the address and check texts by key; equal to strings/en.json
     # ---- the Hub's port: Settings > Network and addresses, `port`
     "port_row_label": "Hub port",
     "port_change": "Change port",
@@ -156,7 +156,7 @@ MESSAGES: dict[str, str | dict] = {
     "check_devices_out_of_date_fix": "see Devices on the Hub page",
     "check_station_cert_changed": "The Weigh Station's certificate is not the one the Hub trusts.",
     "check_station_cert_fix": "Restart the Weigh Station so it tells the Hub its new certificate "
-                              "(sudo systemctl restart filament-kit-station), or pair it again.",
+                              "(sudo systemctl restart {unit}), or pair it again.",
     "check_tag_not_https": "The tag source {address} is not using HTTPS.",
     "check_tag_cert_changed": "The certificate of the tag source {address} has changed.",
     "check_tag_cert_fix": "Save the tag source again to trust the new certificate.",
@@ -172,7 +172,7 @@ MESSAGES: dict[str, str | dict] = {
     # Spoolman's listener while the Enterprise module is on (status.py)
     "check_spoolman_open": "Spoolman answers on port 7912 from other machines, with no sign-in, while Enterprise is on.",
     "check_spoolman_open_fix": "To keep it to this machine, set spoolman.host to 127.0.0.1 in "
-                               "/etc/filament-kit/config.json, then: sudo {command} modules apply (printers and other "
+                               "{path}, then: sudo {command} modules apply (printers and other "
                                "machines then can't reach Spoolman directly).",
     # A reverse proxy on this machine that is not a trusted proxy while the Enterprise module is on (status.py)
     "check_proxy_untrusted": "Requests from this machine reach the Hub carrying X-Forwarded-For, but 127.0.0.1 is not a "
@@ -205,7 +205,7 @@ MIRRORED = {
     "check_station_not_https_at": ("station_client", "TEXT_STATION_NOT_HTTPS_AT"),
     "check_station_not_https_why": ("station_client", "TEXT_STATION_NOT_HTTPS_WHY"),
     "check_station_cert_changed": ("station_client", "TEXT_STATION_CERT_CHANGED"),
-    "check_station_cert_fix": ("station_client", "TEXT_STATION_CERT_FIX"),
+    "check_station_cert_fix": ("station_client", "TEXT_STATION_CERT_FIX_TEMPLATE"),
     "check_tag_not_https": ("tagsources", "TEXT_NOT_HTTPS"),
     "check_tag_cert_changed": ("tagsources", "TEXT_CERT_CHANGED"),
     "check_tag_cert_fix": ("tagsources", "TEXT_CERT_FIX"),

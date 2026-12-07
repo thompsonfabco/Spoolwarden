@@ -10,7 +10,7 @@ import threading
 from datetime import datetime, timezone
 from typing import Any
 
-from .. import demo, event_sink
+from .. import demo, envnames, event_sink, hostlayout
 from . import acme_client, certs, ldap_auth, policy, rbac, secrets_store, sessions, siem, users
 
 log = logging.getLogger("filament_kit.enterprise.scheduler")
@@ -87,7 +87,7 @@ def _ask_helper(req: dict) -> dict | None:
     Plan Review 2 change 1: keeps `setup_helper.store_reply_events(reply)` intact for the Enterprise-OFF base-install
     path (no-op when Enterprise is ON because the helper emits directly to PG and omits `"events"` from its reply).
     """
-    sock_path = os.environ.get("FK_SETUP_SOCKET", "/run/filament-kit-setup/setup.sock")
+    sock_path = envnames.env_for_old("FK_SETUP_SOCKET", hostlayout.SETUP_SOCKET_PATH)
     if not hasattr(socket, "AF_UNIX") or not os.path.exists(sock_path):
         return None
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
@@ -285,7 +285,7 @@ def _root() -> bool:
 def _ask_sync_helper(fields: dict, credential: dict | None) -> dict:
     """`enterprise_ldap_sync_op` with the Hub request's credential (its grant, code, and session); none: refused here."""
     if not credential:
-        raise LdapSyncRefused("the LDAP sync pass runs as root (filament-kit-ldap-sync.timer) or from the Hub page")
+        raise LdapSyncRefused(f"the LDAP sync pass runs as root ({hostlayout.LDAP_SYNC_TIMER}) or from the Hub page")
     from .auth import helper_client
 
     req = dict(fields)

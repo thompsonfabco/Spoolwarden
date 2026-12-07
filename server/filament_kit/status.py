@@ -17,7 +17,7 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Iterable, Iterator
 
-from . import address_texts, config, demo, modules, output, pairing, remote
+from . import address_texts, config, demo, hostlayout, modules, output, pairing, remote
 
 OK, FAIL, INFO, DETAIL = "ok", "fail", "info", "detail"
 _MARKS = {"OK": OK, "--": INFO}
@@ -420,7 +420,7 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
             ok, url = cli._api_answers(cfg["port"])
             api_up = ok
             yield Row(OK if ok else FAIL, f"Spoolwarden API {'answering' if ok else 'not answering'} at {url}",
-                      "sudo journalctl -u filament-kit -n 50", group="Hub", key="hub.api")
+                      f"sudo journalctl -u {hostlayout.HUB_UNIT.removesuffix('.service')} -n 50", group="Hub", key="hub.api")
 
     if "server" in on or "spoolman" in on:
         try:
@@ -486,7 +486,7 @@ def _spoolman_open_rows(cfg: dict) -> Iterator[Row]:
     same row reaches `spoolwarden status`, the Overview, the apps' checks and the health history (they all use rows())."""
     from . import apply
     if apply.spoolman_open():
-        yield Row(FAIL, address_texts.say("check_spoolman_open"), address_texts.say("check_spoolman_open_fix"),
+        yield Row(FAIL, address_texts.say("check_spoolman_open"), address_texts.say("check_spoolman_open_fix", path=f"{hostlayout.ETC_DIR}/config.json"),
                   group="Spoolman", key="spoolman.open")
 
 

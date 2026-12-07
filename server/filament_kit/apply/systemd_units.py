@@ -8,7 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from .. import config, hubport, modules
+from .. import config, envnames, hostlayout, hubport, modules
 from ..core.constants import FileMode
 from ..modules import ModuleError
 from ..station import voice
@@ -176,9 +176,9 @@ _HINTS = {
     "user": f"see the useradd message above, then {_AGAIN}",
     "spoolman_fetch": f"see the Spoolman messages above, then {_AGAIN}",
     "spoolman_allow": f"check the disk is writable, then {_AGAIN}",
-    "install_unit": f"run the install command again: {config.GET_COMMAND} (the unit files live in /opt/filament-kit/resources)",
+    "install_unit": f"run the install command again: {config.GET_COMMAND} (the unit files live in {hostlayout.OPT_RESOURCES_DIR})",
     "install_file": f"check the disk is writable, then {_AGAIN}",
-    "station_pairing_owner": f"check the station's user exists (id filament-kit-station), then {_AGAIN}",
+    "station_pairing_owner": f"check the station's user exists (id {hostlayout.STATION_USER}), then {_AGAIN}",
     "remove_file": "remove it by hand: sudo rm <arg>",
     "enable": "see: journalctl -u <arg>",
     "daemon_reload": "see: journalctl -b",
@@ -244,7 +244,7 @@ def run_checked(cmd: list[str]) -> None:
 
 
 def _no_systemd() -> bool:
-    return os.environ.get("FK_NO_SYSTEMD") == "1"
+    return envnames.env_for_old("FK_NO_SYSTEMD") == "1"
 
 
 def _under(root: Path, path: str | Path) -> Path:
