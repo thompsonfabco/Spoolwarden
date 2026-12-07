@@ -256,6 +256,12 @@ def _job(req: dict) -> dict:
     if name == "restore_host_files":
         raise Refused(400, "ask the restore job with with_host_files")
     _jobs._not_applying()
+    if name == "inventory_migrate":
+        from filament_kit import inventory_migration
+        if req.get("confirm") != "migrate":
+            raise Refused(400, "confirm migration after pausing printers and direct inventory clients")
+        if not inventory_migration.eligible(config.load()):
+            raise Refused(409, "automatic migration requires the Hub-managed local Spoolman service")
     if name in ("update", "rollback"):
         from filament_kit import updates
         why = updates.job_refusal(name)

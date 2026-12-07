@@ -406,7 +406,7 @@ def test_the_config_menu_asks_in_the_hub_pages_words_and_a_no_removes_nothing(re
 
 def test_nothing_in_the_setup_helper_jobs_waits_for_an_answer():
     from filament_kit import helper as setup_helper
-    for name in ("update", "rollback", "library_rollback", "remote_issue", "restore"):
+    for name in ("update", "rollback", "library_rollback", "remote_issue", "restore", "inventory_migrate"):
         assert "--yes" in setup_helper.JOBS[name], name
 
 

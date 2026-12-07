@@ -9,11 +9,13 @@ middle), Spoolman's `settings_extruder_temp`, a material default (PLA 220, PETG/
 usage: fk_load_temp.py SPOOL_ID
 """
 import json
+import os
 import re
 import sys
 import urllib.request
 
 MOONRAKER = "http://localhost:7125"
+MOONRAKER = os.environ.get("FK_PACK_MOONRAKER", MOONRAKER)
 DEFAULTS = (("PLA", 220), ("PETG", 235), ("PCTG", 235), ("TPU", 235), ("ABS", 250), ("ASA", 250))
 MIN_EXTRUDER_TEMP = 150
 MAX_EXTRUDER_TEMP = 400

@@ -206,6 +206,7 @@ def test_f052_every_unit_that_runs_the_kit_is_classified_for_the_credential():
         "filament-kit-ldap-sync.service": "LDAP sync pass (root, no User=): the bind password is decrypted by root "
                                           "itself with systemd-creds, as the root command line",
         "filament-kit-library.service": "library update: no enterprise secret",
+        "filament-kit-moonraker-inventory.service": "shares the native SQLite database and does not use Enterprise credentials",
         "filament-kit-inventory.service": "the native inventory service uses its own local SQLite database",
         "filament-kit-station-pair.service": "the station's pairing: no enterprise secret",
         "filament-kit-station.service": "the station PC: no enterprise module",

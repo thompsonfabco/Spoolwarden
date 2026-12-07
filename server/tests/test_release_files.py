@@ -168,7 +168,7 @@ def test_task_runs_every_ten_minutes():
 
 
 def test_server_and_pc_sync_versions_match():
-    assert _version("server/filament_kit/__init__.py") == _version("pc-sync/fksync/__init__.py") == "0.7.5"
+    assert _version("server/filament_kit/__init__.py") == _version("pc-sync/fksync/__init__.py") == "0.7.6"
     # both wheels read __version__: one number, typed once
     pc_sync = _read("pc-sync/pyproject.toml")
     assert not re.search(r'^version = ', pc_sync.split("[project.optional-dependencies]")[0], re.M)
@@ -1145,7 +1145,7 @@ def test_release_workflow_sums_step_runs(tmp_path, with_library):
     dist.mkdir()
     for f in ("spoolwarden-1.2.3.tar.gz", "spoolwarden.apk", "spoolwarden-sync-setup-1.2.3.exe",
               "spoolwarden-sync-linux-x86_64-1.2.3.tar.gz",
-              "bambu_hardware.xml", "klipper_hardware.xml", "fk-printer-pack.tar.gz") + (("library.tar.gz",) if with_library else ()):
+              "bambu_hardware.xml", "klipper_hardware.xml", "fk-printer-pack.tar.gz", "spoolwarden-printer-pack.zip") + (("library.tar.gz",) if with_library else ()):
         (dist / f).write_bytes(f.encode())
     (tmp_path / "get.sh").write_text("#!/bin/sh\n", encoding="utf-8")
     out = tmp_path / "out"

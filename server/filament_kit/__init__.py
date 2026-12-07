@@ -1,4 +1,5 @@
 """Spoolwarden server."""
 
-__version__ = "0.7.5"
+# The Hub package and release tools read this version.
+__version__ = "0.7.6"
 API_VERSION = 1

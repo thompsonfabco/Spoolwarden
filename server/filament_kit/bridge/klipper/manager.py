@@ -27,7 +27,7 @@ from uuid import uuid4
 import urllib.parse
 from pathlib import Path
 
-from ... import config, demo, hostaddr
+from ... import config, demo, hostaddr, moonraker_takeover
 from .. import registry
 from ..connection import PrinterOffline, UnknownPrinter
 from . import adapters, detect, discovery, lanes
@@ -155,7 +155,7 @@ class _Conn:
         adapter = adapters.get(system.adapter) if system else adapters.get("single")
         lane_db = c.db_get("lane_data") if system and system.adapter == "lanedata" else None
         try:
-            warn = kusage.spoolman_warning(c.server_config(), getattr(self.fam.sm, "base_url", None), self.p.host)
+            warn = kusage.spoolman_warning(c.server_config(), self.fam.reporting_url(), self.p.host)
         except MoonrakerError:
             warn = None
         connected = kusage.spoolman_connected(c, self.spoolman_connected)
@@ -600,7 +600,13 @@ class KlipperFamily(LoadsMixin):
                 "percent": _percent(st), "message": clean_text(ps.get("message") or ""), "sensors": sensors,
                 "slot": active}
 
+    def reporting_url(self, url=None):
+        if url is None:
+            url = getattr(self.sm, "base_url", None)
+        return moonraker_takeover.reporting_url(config.load(), url)
+
     def readiness_slots(self, pid, url):
+        url = self.reporting_url(url)
         c = self._conn(pid)
         if c is None or c.effective_state() not in ("connected", "unknown_model") or not (c.sub and c.sub.connected):
             return None
@@ -608,7 +614,8 @@ class KlipperFamily(LoadsMixin):
         endpoint = (configuration.get("spoolman") or {}).get("server")
         if not isinstance(endpoint, str) or not isinstance(url, str):
             return None
-        remote, selected = urllib.parse.urlsplit(endpoint), urllib.parse.urlsplit(url)
+        remote = urllib.parse.urlsplit(endpoint if "://" in endpoint else "http://" + endpoint)
+        selected = urllib.parse.urlsplit(url)
         if (remote.scheme, remote.path.rstrip("/"), remote.query, remote.fragment) != (
                 selected.scheme, selected.path.rstrip("/"), selected.query, selected.fragment):
             return None
@@ -766,7 +773,7 @@ class KlipperFamily(LoadsMixin):
         origin = observation(spool)
         if origin:
             try:
-                report = kusage.spoolman_report(c.client.server_config(), getattr(self.sm, "base_url", None), c.p.host)
+                report = kusage.spoolman_report(c.client.server_config(), self.reporting_url(), c.p.host)
             except MoonrakerError:
                 report = {}
             if report.get("match") != "same":

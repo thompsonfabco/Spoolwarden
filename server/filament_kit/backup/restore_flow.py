@@ -615,7 +615,10 @@ def restore(
                 return 1
         audit_before = _audit_state()
         step("Stopping the services")
-        if m.native_inventory and not _no_systemd():
+        # The compatibility listener is PartOf the native unit. Quiesce
+        # its printer writes even when restoring a backup that uses Spoolman.
+        current_bridge = config.load().get("native_moonraker") is not None
+        if (m.native_inventory or current_bridge) and not _no_systemd():
             from ..inventory_backends import NATIVE_UNIT
             if run(["systemctl", "stop", NATIVE_UNIT]) != 0:
                 out("Could not stop the native inventory service. Restore was cancelled.")

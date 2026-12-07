@@ -222,7 +222,36 @@ def _handle_restore(args, **_kw) -> int:
     )
 
 
+def _handle_inventory_migrate(args, **_kw) -> int:
+    import sqlite3
+    import subprocess
+
+    from .. import apply, backup, inventory_migration, work_admission
+
+    if not args.yes:
+        output.error("Pause printers and direct inventory clients before running with --yes.")
+        return output.USAGE
+    try:
+        inventory_migration.migrate(nfc_readers=getattr(args, "legacy_nfc_reader", ()))
+    except (inventory_migration.MigrationError, backup.BackupError, apply.ApplyError,
+            OSError, ValueError, sqlite3.Error, subprocess.SubprocessError, inventory_migration.LocalTransportError,
+            work_admission.WorkBusy) as exc:
+        _err_line(f"inventory migration did not finish: {exc}")
+        return 1
+    return 0
+
+
 COMMANDS: tuple[CommandSpec, ...] = (
+    CommandSpec(
+        path=("inventory-migrate",),
+        help="migrate managed local Spoolman inventory to native SQLite (root)",
+        args=(ArgSpec(("--yes",), {"action": "store_true", "help": "confirm printers and direct writers are paused"}),
+              ArgSpec(("--legacy-nfc-reader",), {"action": "append", "default": [], "metavar": "IP",
+                      "help": "permit this registered printer's IP to look up individual linked tags on the old port; "
+                              "trusted private network only"})),
+        requires_root=True,
+        handler=_handle_inventory_migrate,
+    ),
     CommandSpec(path=("backup",), help="a whole-kit backup as one zip: make one, list them (root)"),
     CommandSpec(
         path=("backup", "create"),

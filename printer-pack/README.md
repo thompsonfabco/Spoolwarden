@@ -11,13 +11,41 @@ The part of Spoolwarden that runs on a Klipper printer. The Spoolwarden Hub talk
   service;
 - optional Moonraker settings: report usage to the kit's Spoolman, announce Moonraker on the LAN.
 
-Run on the printer as its normal user:
+## Install and update
 
-    sh fk-printer-pack.sh install      # asks about each part and every change
-    sh fk-printer-pack.sh status
-    sh fk-printer-pack.sh uninstall
+On the Hub, run `sudo spoolwarden klipper add-on` for the verified installer commands
+for your Hub release. Run the printed commands over SSH as the printer's normal user.
+Select only the parts you need. On releases that ship the Moonraker ZIP, choose the
+Update Manager option at install time, or run:
 
-It never overwrites a file it did not write, and shows a diff and asks before its only edits to your own config (one
-include line in `printer.cfg`, the `moonraker.conf` sections). Install and uninstall can be run again at any time.
-Options: `--data <printer_data>`, `--klipper <klipper folder>` (default `~/klipper`), `--moonraker <url>`,
+```sh
+sh fk-printer-pack.sh install --managed-updates
+```
+
+You can opt an existing pack in without selecting extra parts. After the initial
+Moonraker restart, **spoolwarden-printer-pack** appears in the software update list
+in clients such as Mainsail and Fluidd. Use Update Manager while the printer is idle.
+It uses Moonraker's standard stable GitHub ZIP channel. The initial install uses the
+Hub-verified archive; stock Moonraker downloads later updates using its normal GitHub
+release trust path rather than re-running the Hub signature verifier.
+
+The updater replaces only `~/spoolwarden-printer-pack`, a dedicated payload directory.
+Installed macros and helper scripts link to it. Device config, custom scan responses,
+allowlists and printer data stay outside it. When installed, the pack's lasttag helper
+can update with the pack; Moonraker does not upgrade the separate nfc2klipper checkout
+or provision new hardware/services. Run the installer again to add or change parts.
+The basic `[spoolman]` connection works without this pack, and adding Update Manager
+does not change its server URL.
+
+```sh
+sh fk-printer-pack.sh status
+sh fk-printer-pack.sh uninstall
+```
+
+The installer shows a diff and asks before editing your `printer.cfg` or
+`moonraker.conf`; it keeps backups. Uninstall can remove the pack's update entry
+without removing your `[spoolman]` settings or unrelated updaters. The payload stays
+on disk in case a service you kept still uses it.
+
+Options: `--data <printer_data>`, `--klipper <klipper folder>`, `--moonraker <url>`,
 `--parts`, `--spoolman <url>`, `--allow <IP addresses>` (lasttag), `--yes`.

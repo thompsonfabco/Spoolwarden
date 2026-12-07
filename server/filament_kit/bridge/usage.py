@@ -909,7 +909,8 @@ def _undo(entry_id: str, spoolman, require_origin: bool) -> dict:
     pname = rec.get('printer_name') or (registry.display_name(p) if p else serial)
     event_sink.emit("usage.undone", {"type": "printer", "id": serial, "name": pname},
                     {"printer": serial, "job": rec.get('job'), "spool": rec.get('spool_id'),
-                     "grams": rec.get('grams'), "entry": entry_id, "ended": rec.get("ended"),
+                     "grams": rec.get('grams'), "entry": entry_id,
+                     **({"ended": rec["ended"]} if rec.get("ended") is not None else {}),
                      **{k: rec[k] for k in ("inventory_authority", "spool_registered") if rec.get(k)}})
     return _view(rec, undone)
 

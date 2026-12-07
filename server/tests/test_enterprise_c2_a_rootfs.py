@@ -1116,6 +1116,14 @@ NOFILE = "reads no file and writes none"
 ROOTONLY = "a root-only folder (the backups folder, /run/filament-kit-setup): no service user can plant a name"
 
 ALLOW: dict[tuple[str, str, str], tuple[int, str]] = {
+    ("inventory_migration.py", "_stage", ".mkdir"): (1, "create the native state folder in the trusted /var/lib parent"),
+    ("inventory_migration.py", "_stage", "os.open"): (1, "pin the state directory with O_DIRECTORY | O_NOFOLLOW before using its descriptor"),
+    ("inventory_migration.py", "_stage", "tempfile.TemporaryDirectory"): (1, "root-only staging sibling in the state directory's trusted parent"),
+    ("inventory_migration.py", "_stage", ".chmod"): (1, "restrict root's private staged SQLite file"),
+    ("inventory_migration.py", "_stage", "os.chown"): (1, "give only the inventory service ownership of the protected staged file"),
+    ("inventory_migration.py", "_stage", ".open"): (1, "sync a file inside root's private staging directory"),
+    ("inventory_migration.py", "_stage", "os.link"): (1, "publish without replacement into the pinned destination directory"),
+    ("moonraker_takeover.py", "read_policy", ".open"): (1, "read-only, root-owned policy at a fixed /etc path"),
     ("alerts.py", "filesystems", "shutil.disk_usage"): (1, NOFILE),
     ("alerts.py", "save", ".mkdir"): (1, TRUSTED + " (alerts.xml is directly in it); the write is EventStore._atomic"),
     ("alerts_api.py", "send_test_to_all", ".mkdir"): (1, TRUSTED + "; the write is EventStore._atomic"),

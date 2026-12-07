@@ -21,6 +21,7 @@ import time
 import urllib.request
 
 MOONRAKER = "http://localhost:7125"
+MOONRAKER = os.environ.get("FK_PACK_MOONRAKER", MOONRAKER)
 SAFE = re.compile(r"[^A-Za-z0-9 .,:()+/_-]")     # what a gcode message may hold (no quote, ; # * { } or newline)
 LOG = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))),
                    "logs", "fk_spool_check.log")   # <printer_data>/config/filament-kit/scripts/this -> <printer_data>/logs
