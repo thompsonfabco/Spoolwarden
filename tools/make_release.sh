@@ -55,7 +55,7 @@ zpy=python3
 command -v "$zpy" >/dev/null 2>&1 || zpy=python
 for whl in "$stage"/"$pkg"-"$version"-*.whl; do
     listing=$("$zpy" -m zipfile -l "$whl") || { echo "error: cannot list $whl" >&2; exit 1; }
-    if printf '%s\n' "$listing" | grep -E "(^| )$pkg/library_data/library/" >/dev/null; then
+    if printf '%s\n' "$listing" | grep -E '(^| )filament_kit/library_data/library/' >/dev/null; then
         echo "error: $whl bundles library entries; they belong in the library-<date>.tar.gz asset" >&2
         exit 1
     fi
@@ -185,10 +185,10 @@ tar -tzf "$out"
 # ---------- hardware data asset ----------
 # The updater's hardware data feed (updates.hardware_feed) takes bambu_hardware.xml from the release, checked
 # against the signed SHA256SUMS like the tarball; it is the same file the wheel bundles.
-cp "server/$pkg/bridge/bambu_hardware.xml" "$dist/bambu_hardware.xml"
+cp server/filament_kit/bridge/bambu_hardware.xml "$dist/bambu_hardware.xml"
 echo "built $dist/bambu_hardware.xml"
 # klipper_hardware.xml the same way (Klipper printers, updates.HW_ASSETS).
-cp "server/$pkg/bridge/klipper/klipper_hardware.xml" "$dist/klipper_hardware.xml"
+cp server/filament_kit/bridge/klipper/klipper_hardware.xml "$dist/klipper_hardware.xml"
 echo "built $dist/klipper_hardware.xml"
 
 # ---------- Klipper printer pack ----------
