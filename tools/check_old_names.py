@@ -76,7 +76,8 @@ ROOT = Path(__file__).resolve().parent.parent  # repository root
 WP_DIR = "tests/rename_wp"  # repository-relative folder holding the ownership files
 STATES = ("open", "merged")  # the two states line 1 may name
 GUARD_PATH = "tests/old_names.txt"  # repository-relative guard data file
-ITSELF = {GUARD_PATH, "tests/test_old_names.py", "tests/test_check_old_names.py", "tools/check_old_names.py"}  # the guard's own files, never scanned
+ITSELF = {GUARD_PATH, "tests/test_old_names.py", "tests/test_check_old_names.py", "tools/check_old_names.py",
+          "tools/rename/move_package.py", "tools/rename/port_branch.py", "tests/test_rename_move.py"}  # the guard's own files and the W move script with its tests, never scanned
 ITSELF_PREFIX = WP_DIR + "/"  # the ownership files are the guard's own files too
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".pytest_cache", "pytest-tmp", "_vendor", ".gradle", ".venv", "venv"}  # as tests/test_no_absent_references.py
 SKIP_SUFFIXES = {".lock", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".bmp", ".icns", ".svg", ".woff", ".woff2",
