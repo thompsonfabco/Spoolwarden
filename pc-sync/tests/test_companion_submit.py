@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 from fksync import __main__ as cli, client, store, submit_client, submit_queue, submit_store
-from tests.tls_helper import make_cert
+from tls_helper import make_cert
 
 
 class _MockHandler(BaseHTTPRequestHandler):
