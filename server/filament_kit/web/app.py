@@ -103,7 +103,7 @@ def build_app(cfg: dict | None = None, *, sm: Spoolman | None = None, claude=Non
     lockout = lockout if lockout is not None else auth.Lockout()
     tools = tools if tools is not None else mcp_tools.Tools(sm, kit_api=kit_api, kit_writes=True)
 
-    mcp = MCPServer("filament-kit", title="Filament inventory", instructions=mcp_tools.instructions(cfg, tools.storage_list() if live else None),
+    mcp = MCPServer("spoolwarden", title="Filament inventory", instructions=mcp_tools.instructions(cfg, tools.storage_list() if live else None),
                     version=__version__, auth_server_provider=auth.Provider(
                         store, public, admin_required=enterprise_login_required,
                         approver_ok=functools.partial(hub_approver_ok, lambda: tools.kit())),

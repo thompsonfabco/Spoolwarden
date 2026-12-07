@@ -240,7 +240,7 @@ void showBootScreen(ReaderState& st) {
   display.setTextColor(SSD1306_WHITE);
   display.setTextSize(1);
   display.setCursor(0, 0);
-  display.print("filament-kit reader\nconnecting WiFi...");
+  display.print("Spoolwarden reader\nconnecting WiFi...");
   display.display();
 }
 

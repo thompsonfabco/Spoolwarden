@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# End-to-end test of filament-kit's Klipper support on a scratch Klipper + Moonraker (WSL Ubuntu or any Linux box
+# End-to-end test of Spoolwarden's Klipper support on a scratch Klipper + Moonraker (WSL Ubuntu or any Linux box
 # with sudo). No printer hardware: Klipper runs with its Linux-process MCU and `kinematics: none`, Spoolman is the
 # server tests' fake Spoolman. Steps (spec §9):
 #   1. build/run Klipper (pinned tag) + Moonraker (pinned tag) under $WORK

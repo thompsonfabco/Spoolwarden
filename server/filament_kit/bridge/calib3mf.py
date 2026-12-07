@@ -327,7 +327,7 @@ def build(slots: list[str], project: Project | None = None) -> bytes:
             '<model unit="millimeter" xml:lang="en-US" '
             'xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" '
             'xmlns:BambuStudio="http://schemas.bambulab.com/package/2021">\n'
-            ' <metadata name="Application">filament-kit</metadata>\n'
+            ' <metadata name="Application">Spoolwarden</metadata>\n'
             ' <metadata name="BambuStudio:3mfVersion">1</metadata>\n'
             ' <metadata name="Title">slot calibration</metadata>\n'
             ' <resources/>\n'
@@ -443,7 +443,7 @@ def _build_project(labels: list[str], pr: Project) -> bytes:
             '<model unit="millimeter" xml:lang="en-US" '
             'xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" '
             'xmlns:BambuStudio="http://schemas.bambulab.com/package/2021">\n'
-            ' <metadata name="Application">filament-kit</metadata>\n'
+            ' <metadata name="Application">Spoolwarden</metadata>\n'
             ' <metadata name="BambuStudio:3mfVersion">1</metadata>\n'
             ' <metadata name="Title">slot calibration</metadata>\n <resources/>\n <build/>\n</model>\n',
         GCODE: code,

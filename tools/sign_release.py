@@ -10,7 +10,7 @@
                          match the public key in release.py, so a release that get.sh cannot verify is never made
   pubkey --key-file F    print the public key of a private key file
 
-Needs the `cryptography` package (a dependency of filament-kit). The private key is never printed or logged.
+Needs the `cryptography` package (a dependency of Spoolwarden). The private key is never printed or logged.
 """
 from __future__ import annotations
 
