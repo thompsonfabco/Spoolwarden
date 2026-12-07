@@ -15,7 +15,8 @@
                               none), and every new KEEP/BRIDGE line cites a ROW of BASE. A KEEP/BRIDGE line whose only
                               change is a lower <max> is free, like a lowered COUNT. Any change to an OWNS or ROW line
                               is refused unless the branch is `rename/A4` or `rename/W`; a PATHS change unless it is
-                              `rename/W`. Any other branch may only lower counts. When BASE has no guard file the gate
+                              `rename/W`. On those two branches a new or changed KEEP/BRIDGE line needs no OWNS line (it
+                              must still cite a ROW of BASE and match something). Any other branch may only lower counts. When BASE has no guard file the gate
                               passes (bootstrap: the guard's own merge is judged by its test alone).
   --tighten                   rewrite every COUNT line down to the current count (never up)
   --baseline [--fit-keep]     rewrite all COUNT lines from the current tree (a COUNT line for every baseline area, so
@@ -526,7 +527,7 @@ def gate(root: Path, base: str, branch: str | None, rev: str | None) -> int:
             problems.append(f"COUNT {name} in {area!r} raised {before} -> {after}: branch {branch!r} does not own it")
     if changes and wp is None:
         problems.append(f"branch {branch!r} is not rename/<WP>: it may only lower counts")
-    elif changes and not any(w == wp for w, _, _ in old.owns):
+    elif changes and not (branch in OWNS_BRANCHES) and not any(w == wp for w, _, _ in old.owns):
         problems.append(f"package {wp} owns nothing in {GUARD_PATH} of {base}")
     if set(head.owns) != set(old.owns) or head.rows != old.rows:
         if branch not in OWNS_BRANCHES:
@@ -540,13 +541,18 @@ def gate(root: Path, base: str, branch: str | None, rev: str | None) -> int:
                      if head_states.get(name) != "open"]
         if new_idx:
             try:
-                taken = _head_scan(root, head_rev, head, head_states).classes
+                scanned = _head_scan(root, head_rev, head, head_states)
+                taken, alive = scanned.classes, scanned.alive
             except (GuardError, WpFilesError, OSError, tarfile.TarError) as exc:
                 print(f"error: {exc}", file=sys.stderr)
                 return 2
             areas = old.areas()
             for i in new_idx:
                 e = head.entries[i]
+                if branch in OWNS_BRANCHES:  # the guard's own branches fix its data: no OWNS line needed, but the line must match something
+                    if not alive[i]:
+                        problems.append(f"{e.kind} line {e.number} ({e.glob}) matches nothing")
+                    continue
                 area = area_of(re.split(r"[*?\[]", e.glob, maxsplit=1)[0], areas)
                 classes = taken[i] or {name for name in CLASSES if CLASS_RX[name].search(e.pattern)}
                 problems += [f"{e.kind} line {e.number} ({e.glob}) takes {name} in {area!r}: package {wp} does not own it"

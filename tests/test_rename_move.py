@@ -48,7 +48,10 @@ MANIFEST = """<?xml version="1.0" encoding="utf-8"?>
 GUARD = f"""# fixture guard file
 ROW | K1
 ROW | K13
+ROW | K20
+ROW | R15
 PATHS | off
+KEEP | server/pyproject.toml | ^filament-kit =  | 1 | K20 | console script
 KEEP | android/app/build.gradle.kts | applicationId = "com\\.thompsonfabco\\.{OLD_AND}" | 1 | K1 | app identity
 KEEP | server/{OLD}/helper/tx.py | "{OLD}\\.helper" | 1 | K13 | stored audit event ids
 OWNS | W | N1 |
@@ -58,7 +61,12 @@ COUNT | N1 |  | 99
 RELEASE_PY = f'"""release (see {OLD}.updates)."""\nPUBKEY = ""\n'  # fixture release.py, embedded in get.sh
 GET_SH = "#!/bin/sh\ncat > \"$tmp/fk_release.py\" <<'FK_RELEASE_PY'\n" + RELEASE_PY + "FK_RELEASE_PY\necho done\n"  # get.sh carrying release.py
 FILES = {  # fixture path -> text
-    "server/pyproject.toml": f'[tool.setuptools.package-data]\n{OLD} = ["x"]\nspoolwarden = "{OLD}.cli:main"\n',
+    "server/pyproject.toml": (f'[project]\nname = "filament-kit"\ndynamic = ["version"]\n\n[project.scripts]\nspoolwarden = "{OLD}.cli:main"\n'
+                              f'filament-kit = "{OLD}.cli:main"\n\n[tool.setuptools.package-data]\n{OLD} = ["x"]\n'),
+    "tools/make_release.sh": f"# the dist: filament-kit / {OLD} until the package move\nOLD_PKG={OLD}\nls server/{OLD}/x\n",
+    "install/install.sh": (f"SAVED=$(python -c \"\nfrom {OLD} import config\n\")\nfor d in \"$VENV\"/lib/site-packages/{OLD}/library_data; do :; done\n"
+                           f"python -I -c 'from {OLD} import modules'\npython -I -m {OLD}.firstrun\n"),
+    "install/uninstall.sh": f"    from {OLD}.enterprise.store import remote as store_remote\n",
     f"server/{OLD}/__init__.py": '__version__ = "1"\n',
     f"server/{OLD}/__main__.py": f'"""Run: python -m {OLD}"""\n',
     f"server/{OLD}/mod.py": (f'import logging\nfrom {OLD} import config\nimport {OLD}.util\nLIMIT = 5\n'
@@ -179,7 +187,7 @@ def test_run_moves_and_rewrites(tmp_path):
     assert "from spoolwarden import config" in mod and "import spoolwarden.util" in mod and 'getLogger("spoolwarden.mod")' in mod
     assert f'"{OLD}-1-py3-none-any.whl"' in mod and f'"{OLD}/enterprise/store/schema.xml"' in mod  # wheel name and stub schema stay
     assert "spoolwarden.mod.LIMIT" in read(repo, "server/tests/test_mod.py") and "-m spoolwarden.firstrun" in read(repo, "server/tests/test_mod.py")
-    assert 'spoolwarden = "spoolwarden.cli:main"' in read(repo, "server/pyproject.toml")
+    assert "[project.scripts]" not in read(repo, "server/pyproject.toml")  # the stub dist owns the scripts
     for source_set in ("main", "test", "androidTest", "debug", "release"):
         assert (repo / f"android/app/src/{source_set}/java/com/thompsonfabco/spoolwarden").is_dir()
         assert not (repo / f"android/app/src/{source_set}/java/com/thompsonfabco/{OLD_AND}").exists()
@@ -210,6 +218,74 @@ def test_readme_test_allows_the_new_package_literals(tmp_path):
     text = read(repo, "server/tests/test_readme.py")
     assert f'"com.thompsonfabco.{OLD_AND}", "com/thompsonfabco/{OLD_AND}", "com.thompsonfabco.spoolwarden", "com/thompsonfabco/spoolwarden",' in text
     assert text.count("com.thompsonfabco.spoolwarden") == 1  # a second run adds nothing (test_a_second_run_is_a_no_op)
+
+
+def test_the_program_dist_is_renamed_and_loses_its_scripts(tmp_path):
+    repo = make_repo(tmp_path / "repo")
+    assert move(repo).returncode == 0
+    text = read(repo, "server/pyproject.toml")
+    assert 'name = "spoolwarden"' in text and "[project.scripts]" not in text and "filament-kit =" not in text
+    assert "[tool.setuptools.package-data]" in text and "\n\n\n" not in text
+    assert "K20 | console script" not in read(repo, "tests/old_names.txt")
+
+
+def test_make_release_keeps_the_stub_package_name(tmp_path):
+    repo = make_repo(tmp_path / "repo")
+    assert move(repo).returncode == 0
+    text = read(repo, "tools/make_release.sh")
+    assert f"OLD_PKG={OLD}\n" in text and f"/ {OLD} until the package move" in text and "ls server/spoolwarden/x" in text
+
+
+def test_code_that_runs_before_pip_keeps_the_old_name(tmp_path):
+    repo = make_repo(tmp_path / "repo")
+    assert move(repo).returncode == 0
+    text = read(repo, "install/install.sh")
+    assert f"\nfrom {OLD} import config\n" in text and f"site-packages/{OLD}/library_data" in text  # before the new wheels are in
+    assert "from spoolwarden import modules" in text and "-m spoolwarden.firstrun" in text  # after pip
+    assert f"from {OLD}.enterprise.store import remote" in read(repo, "install/uninstall.sh")
+
+
+def test_the_alias_gets_one_guard_line(tmp_path):
+    repo = make_repo(tmp_path / "repo")
+    assert move(repo).returncode == 0
+    guard = read(repo, "tests/old_names.txt")
+    assert guard.count("| R15 | never") == 1 and r"AndroidManifest.xml | com\.thompsonfabco\." in guard
+
+
+def test_missing_ownership_lists_are_created_once(tmp_path):
+    repo = make_repo(tmp_path / "repo", {"pc-sync/fksync/a.py": "x = 1\n"})
+    done = move(repo)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert read(repo, "tests/rename_wp/C6.files").startswith("STATE | open\n#")
+    assert "PENDING | pc-sync/fksync/** | C6" in read(repo, "tests/old_names.txt")
+    before = snapshot(repo)
+    assert move(repo).returncode == 0 and snapshot(repo) == before
+
+
+CMD_TEST_FIXTURE = (  # the console-script test as the repository has it before the move
+    'import re\n\n\ndef test_the_python_package_has_both_console_scripts():\n    text = _text("server/pyproject.toml")\n'
+    f"    assert re.search(r'^spoolwarden = \"{OLD}\\.cli:main\"', text, re.M)\n"
+    f"    assert re.search(r'^filament-kit = \"{OLD}\\.cli:main\"', text, re.M)\n\n\ndef test_other():\n    from {OLD} import apply\n")
+
+
+def test_the_console_script_test_is_rewritten_once(tmp_path):
+    repo = make_repo(tmp_path / "repo", {"server/tests/test_spoolwarden_command.py": CMD_TEST_FIXTURE})
+    done = move(repo)
+    assert done.returncode == 0, done.stdout + done.stderr
+    text = read(repo, "server/tests/test_spoolwarden_command.py")
+    assert '"[project.scripts]" not in text' in text and 'OLD_DIST=filament-kit" in release' in text
+    assert "--script \"$OLD_DIST=$pkg.cli:main\"" in text and "from spoolwarden import apply" in text
+    assert "spoolwarden = \"" not in text
+    before = snapshot(repo)
+    assert move(repo).returncode == 0 and snapshot(repo) == before
+
+
+def test_a_missing_console_script_test_body_is_a_problem(tmp_path):
+    repo = make_repo(tmp_path / "repo", {"server/tests/test_spoolwarden_command.py": "def test_other():\n    pass\n"})
+    before = snapshot(repo)
+    done = move(repo)
+    assert done.returncode == 2 and "console-script test body" in done.stderr
+    assert snapshot(repo) == before
 
 
 def test_k13_event_id_is_kept(tmp_path):

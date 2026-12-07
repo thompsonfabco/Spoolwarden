@@ -512,3 +512,25 @@ def test_gate_lets_any_branch_lower_a_keep_max_but_not_raise_it(tmp_path, capsys
     _gate_edit(tmp_path, "x | 2 | K1", "x | 3 | K1")
     code, out = _run(tmp_path, capsys, "--gate", "base", "--branch", "main")
     assert code == 1 and "may only lower counts" in out
+
+
+def test_gate_lets_a4_and_w_fix_keep_lines_without_an_owns_line(tmp_path, capsys):
+    _write(tmp_path, "a/one.txt", "filament-kit xx\n")
+    _gate_repo(tmp_path, "COUNT | N1 | a/ | 0", "KEEP | a/one.txt | x | 1 | K1 | old")
+    _gate_edit(tmp_path, "KEEP | a/one.txt | x | 1 | K1 | old", "KEEP | a/one.txt | xx | 1 | K1 | corrected")
+    assert _run(tmp_path, capsys, "--gate", "base", "--branch", "rename/A4") == (0, "")
+    assert _run(tmp_path, capsys, "--gate", "base", "--branch", "rename/W") == (0, "")
+    code, out = _run(tmp_path, capsys, "--gate", "base", "--branch", "rename/B0")  # B0 owns nothing in a/
+    assert code == 1 and "does not own it" in out
+
+
+def test_gate_still_needs_a_row_and_a_match_from_a4(tmp_path, capsys):
+    _write(tmp_path, "a/one.txt", "xx\n")
+    _gate_repo(tmp_path, "COUNT | N1 | a/ | 0")
+    _gate_append(tmp_path, "ROW | K9", "KEEP | a/one.txt | xx | 1 | K9 | a row the base does not have")
+    code, out = _run(tmp_path, capsys, "--gate", "base", "--branch", "rename/A4")
+    assert code == 1 and "no ROW of base" in out
+    _git(tmp_path, "reset", "-q", "--hard", "base")
+    _gate_append(tmp_path, "KEEP | a/one.txt | nomatch | 1 | K1 | matches nothing")
+    code, out = _run(tmp_path, capsys, "--gate", "base", "--branch", "rename/A4")
+    assert code == 1 and "matches nothing" in out
