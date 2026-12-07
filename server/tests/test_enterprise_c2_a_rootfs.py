@@ -1838,6 +1838,7 @@ PG_MODULE_REASONS: dict[str, str] = {
     "plugins/print_management/reservations.py": OPERATOR + " (operator-supplied material review JSON file)",
     "plugins/print_management/scope_admin.py": OPERATOR + " (operator-supplied scope policy JSON file)",
     "plugins/print_management/usage_cutover.py": OPERATOR + " (snapshot file and client CA PEM read during usage cutover)",
+    "plugins/print_management/webhooks.py": "service-owned encrypted webhook subscriptions, key, and delivery queue under the Hub state folder",
     "alert_delivery.py": "service-owned delivery ledger and delivery settings in the Hub state folder",
     "enterprise/store/repos/capacity.py": READ + " (capacity of the local PostgreSQL filesystem)",
     "inventory/observations.py": "service-owned SQLite journal of user-entered observations",

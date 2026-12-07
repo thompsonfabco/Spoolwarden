@@ -301,6 +301,7 @@ OUTSIDE = {
     "plugins/print_management/gateway/status_stream.py": "local gateway status stream asyncio queues for the Hub",
     "plugins/print_management/gateway_status_api.py": "local gateway status stream for the Hub",
     "plugins/print_management/usage_cutover.py": "local client CA certificate validation during usage cutover",
+    "plugins/print_management/webhooks.py": "egress-validated HTTPS webhook deliveries for opt-in print management subscriptions",
     "release.py": "the signed release download",
     "report.py": "this machine's name",
     "setup_console/voice_tab.py": "the Hub page's local checks",

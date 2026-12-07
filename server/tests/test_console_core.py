@@ -1012,7 +1012,7 @@ def test_every_tab_the_shell_lists_has_its_view():
     # the ten sections of foundations 8 in their two groups (Everyday the first five, System the rest), named from
     # the catalogue; the old addresses #modules and #intake lead to their new names
     assert re.findall(r"^  (\w+): \[", block, re.M) == [
-        "overview", "printers", "spools", "analytics", "recent", "devices",
+        "overview", "printers", "spools", "production", "analytics", "recent", "devices",
         "presets", "features", "settings", "flash", "updates", "logs", "enterprise",
     ]
     assert '["everyday", "nav_everyday", 0, 7], ["system", "nav_system", 7, 13]' in block

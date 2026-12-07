@@ -20,6 +20,9 @@ BROWSER_LANE = (
     "test_languages.py",
     "test_vodev_devices.py",
     "test_enterprise_ldap_live.py",
+    "test_print_management_fleet_ui.py",
+    "test_print_management_queue_ui.py",
+    "test_print_management_stage4_6_ui.py",
 )
 
 

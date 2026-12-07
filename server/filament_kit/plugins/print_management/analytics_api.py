@@ -42,6 +42,7 @@ MAINTENANCE_DUE_ALERT = alerts.AlertType(
     "extension.print_management.maintenance_due",
     "Print management maintenance due",
     ("extension.print_management.service_status",),
+    hub_only=True,
 )  # Non-sensitive redacted alert definition for maintenance-due reminders.
 alert_type = MAINTENANCE_DUE_ALERT  # Alias exported for Wave 3 plugin wiring.
 
