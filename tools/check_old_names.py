@@ -1,9 +1,48 @@
 #!/usr/bin/env python3
-"""Checks for the rename sweep. Today: `--wp-files`, the work-package ownership check.
+"""Checks for the rename sweep: the old-name guard and the work-package ownership check.
 
+  (no option)                 the guard: scan the repository for old names and compare with tests/old_names.txt
   --wp-files [--rev COMMIT]   read every tests/rename_wp/*.files and fail when two work packages whose state is `open`
                               list the same path. Without --rev the files come from the working tree; with --rev they
                               come from that commit (`git show`), so a gate checks the commit it is judging.
+  --gate BASE [--branch B] [--rev COMMIT]
+                              the merge gate: compare the guard file and the ownership files of COMMIT (default HEAD;
+                              `WORKTREE` reads the working tree) with those of BASE. A raised COUNT, a new KEEP, BRIDGE
+                              or PENDING line, or a changed PATHS line is refused unless the branch (B, else the current
+                              branch) is `rename/<WP>`, an OWNS line of BASE gives <WP> the class and area (a COUNT
+                              raise) or <WP> owns anything (the other changes), and every new KEEP/BRIDGE line cites a
+                              ROW of BASE. Any other branch may only lower counts. When BASE has no guard file the gate
+                              passes (bootstrap: the guard's own merge is judged by its test alone).
+  --tighten                   rewrite every COUNT line down to the current count (never up)
+  --baseline [--fit-keep]     rewrite all COUNT lines from the current tree (a COUNT line for every baseline area, so
+                              each is a known area); with --fit-keep also set every KEEP/BRIDGE <max> to its current
+                              count. Hand-written lines of any other kind are kept as they are.
+
+The guard. Classes (a hit is one line of a file for one class, or, with `PATHS | on`, a tracked path):
+  N1 filament-kit in any spelling   N2 the `fkit` word   N3 `fksync`/`fkpack`/`FKSYNC_`   N4 `FK_X`, `fk-x`, `fk_x`, `fkX`
+  N5 `KitApi` `KitCap` `KitRoute` `KitProxy` `KitWire`   N6 the prose "the kit" and "Kit API"
+Scanned: `git ls-files` (a walk of the tree when there is no .git), minus ITSELF (the guard's own files), SKIP_DIRS and
+SKIP_SUFFIXES (as tests/test_no_absent_references.py). Release notes are scanned.
+
+Data file tests/old_names.txt, one line each, fields separated by `|` (KEEP and BRIDGE: by ` | ` with spaces, so a regex
+may hold a bare `|`; the regex and glob may not hold ` | `, the reason may). Blank lines and `#` lines are ignored.
+  ROW | <id>                                  a row id of the plan that KEEP/BRIDGE lines may cite
+  KEEP | <glob> | <regex> | <max> | <ROW> | <reason>     (the row is a K row or H1)
+  BRIDGE | <glob> | <regex> | <max> | <ROW> | <retire at version or never>     (the row is an R row)
+  PENDING | <path glob> | <WP>               covers paths while tests/rename_wp/<WP>.files says `open`; fails once `merged`
+  COUNT | <class> | <area> | <n>             lines allowed per class and area (a missing line is 0)
+  PATHS | on|off                              `on`: a tracked path matching N1-N4 and covered by no KEEP/BRIDGE/PENDING fails
+  OWNS | <WP> | <class> | <area>             the gate lets <WP> raise that class in that area; an empty area is a grant
+                                              for every area (it does not compete in the longest-prefix choice)
+
+Hit model. Areas are the path prefixes named in COUNT and OWNS lines, plus the empty prefix; the longest prefix wins.
+For each line of a file with at least one hit, the KEEP/BRIDGE lines whose glob matches the path are tried in file order;
+the first whose regex matches the line text takes the whole line (every class on it) and counts one toward its <max>.
+A line nobody takes counts one per class toward COUNT of its path's area. The check fails when a KEEP/BRIDGE line has
+more taken lines than <max>, when a COUNT is exceeded, when a KEEP/BRIDGE line is dead (no scanned path matches its glob,
+or its regex matches neither a line of a matching file nor the path of one; path matches count while PATHS is off, so
+host-layout path globs stay alive), when a PENDING glob matches no path or names a merged (or unknown) package, and, with
+PATHS on, for every uncovered N1-N4 path. A path hit is never counted, only covered or failed.
 
 Ownership file format (tests/rename_wp/<WP>.files):
   line 1       `STATE | open` or `STATE | merged`
@@ -11,20 +50,44 @@ Ownership file format (tests/rename_wp/<WP>.files):
                `<repo>:<path>` so it can never equal a path of this repository; blank lines and lines starting with `#`
                are ignored.
 
-Exit status: 0 and no output when no two open lists share a path; 1 and one line per shared path naming the packages;
-2 when a file is malformed (bad line 1, unknown state, duplicate path in one file, absolute or backslash path) or git
-cannot supply the commit's files.
+Exit status: 0 when the check passes; 1 and one line per finding when it fails; 2 when an input is malformed (an
+ownership file or the guard file) or git cannot supply what was asked.
 """
 from __future__ import annotations
 
 import argparse
+import bisect
+import fnmatch
+import os
+import re
 import subprocess
 import sys
+from dataclasses import dataclass, field
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent  # repository root
 WP_DIR = "tests/rename_wp"  # repository-relative folder holding the ownership files
 STATES = ("open", "merged")  # the two states line 1 may name
+GUARD_PATH = "tests/old_names.txt"  # repository-relative guard data file
+ITSELF = {GUARD_PATH, "tests/test_old_names.py", "tests/test_check_old_names.py", "tools/check_old_names.py"}  # the guard's own files, never scanned
+ITSELF_PREFIX = WP_DIR + "/"  # the ownership files are the guard's own files too
+SKIP_DIRS = {".git", "node_modules", "__pycache__", ".pytest_cache", "pytest-tmp", "_vendor", ".gradle", ".venv", "venv"}  # as tests/test_no_absent_references.py
+SKIP_SUFFIXES = {".lock", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".bmp", ".icns", ".svg", ".woff", ".woff2",
+                 ".ttf", ".otf", ".eot", ".tiff"}  # binary and generated files, as tests/test_no_absent_references.py
+CLASSES = {  # class id -> pattern of one old-name form
+    "N1": r"(?i)filament[-_ ]?kit",
+    "N2": r"(?<![A-Za-z0-9])fkit(?![A-Za-z0-9])",
+    "N3": r"(?<![A-Za-z0-9])(?:fk(?:sync|pack)|FKSYNC_)",
+    "N4": r"(?<![A-Za-z0-9])(?:FK_[A-Z]|fk[-_][a-z]|fk[A-Z])",
+    "N5": r"\bKit(?:Api|Cap|Route|Proxy|Wire)\b",
+    "N6": r"(?i)\bthe kit\b|\bKit API\b",
+}
+CLASS_RX = {name: re.compile(pattern) for name, pattern in CLASSES.items()}  # compiled CLASSES
+PATH_CLASSES = ("N1", "N2", "N3", "N4")  # classes checked on tracked paths when PATHS is on
+BASELINE_AREAS = ["server/tests/", "server/filament_kit/", "server/filament_kit/bridge/klipper/", "server/", "android/",
+                  "pc-sync/", "install/", "get.sh", "tools/make_release.sh", "tools/", ".github/", "station/",
+                  "printer-pack/", "tests/allowlists/", "tests/", "docs/", "release-notes/", ""]  # areas of a new baseline
+MAX_EXAMPLES = 3  # how many `path:line` examples a failing COUNT line prints
 
 
 class WpFilesError(Exception):
@@ -99,18 +162,378 @@ def check_wp_files(root: Path, rev: str | None) -> int:
     return 1 if overlaps else 0
 
 
+class GuardError(Exception):
+    """The guard data file is malformed, or git cannot supply a file or commit."""
+
+
+@dataclass
+class Entry:
+    """One KEEP or BRIDGE line."""
+
+    kind: str  # `KEEP` or `BRIDGE`
+    glob: str  # path glob (fnmatch, `*` crosses `/`)
+    pattern: str  # regex text, matched against line text and against the path
+    maximum: int  # most lines this entry may take
+    row: str  # plan row it cites
+    note: str  # reason, or the version at which a bridge retires
+    number: int  # line number in the guard file
+    regex: re.Pattern = field(init=False)  # compiled pattern
+
+    def __post_init__(self) -> None:
+        self.regex = re.compile(self.pattern, re.MULTILINE)
+
+
+@dataclass
+class Guard:
+    """The parsed tests/old_names.txt."""
+
+    paths_on: bool = False  # `PATHS | on`
+    rows: set[str] = field(default_factory=set)  # ROW ids
+    entries: list[Entry] = field(default_factory=list)  # KEEP and BRIDGE lines in file order
+    pending: list[tuple[str, str, int]] = field(default_factory=list)  # PENDING (glob, WP, line number)
+    counts: dict[tuple[str, str], int] = field(default_factory=dict)  # COUNT (class, area) -> n
+    owns: list[tuple[str, str, str]] = field(default_factory=list)  # OWNS (WP, class, area)
+    lines: list[str] = field(default_factory=list)  # the file's lines as read, comments included
+
+    def areas(self) -> list[str]:
+        """Every area named by a COUNT or OWNS line, plus the root, longest first."""
+        names = {area for _, area in self.counts} | {area for _, _, area in self.owns} | {""}
+        return sorted(names, key=len, reverse=True)
+
+
+def parse_guard(text: str, name: str = GUARD_PATH) -> Guard:
+    """Parse the guard file's text; raise GuardError naming the line on any malformed or inconsistent line."""
+    guard = Guard(lines=text.splitlines())
+    seen_paths = False
+    for number, raw in enumerate(guard.lines, start=1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        where = f"{name}:{number}"
+        kind = line.split("|", 1)[0].strip()
+        if kind in ("KEEP", "BRIDGE"):
+            parts = line.split(" | ", 5)
+            if len(parts) != 6 or not parts[3].strip().isdigit():
+                raise GuardError(f"{where}: {kind} needs `{kind} | glob | regex | max | row | reason`")
+            try:
+                guard.entries.append(Entry(kind, parts[1].strip(), parts[2].strip(), int(parts[3]), parts[4].strip(),
+                                           parts[5].strip(), number))
+            except re.error as exc:
+                raise GuardError(f"{where}: bad regex: {exc}") from exc
+            continue
+        parts = [part.strip() for part in line.split("|")]
+        if kind == "ROW" and len(parts) == 2 and re.fullmatch(r"[KHR]\d+", parts[1]):
+            guard.rows.add(parts[1])
+        elif kind == "PATHS" and len(parts) == 2 and parts[1] in ("on", "off") and not seen_paths:
+            guard.paths_on, seen_paths = parts[1] == "on", True
+        elif kind == "PENDING" and len(parts) == 3 and parts[1] and parts[2]:
+            guard.pending.append((parts[1], parts[2], number))
+        elif kind == "COUNT" and len(parts) == 4 and parts[1] in CLASSES and parts[3].isdigit():
+            if (parts[1], parts[2]) in guard.counts:
+                raise GuardError(f"{where}: duplicate COUNT for {parts[1]} in {parts[2]!r}")
+            guard.counts[(parts[1], parts[2])] = int(parts[3])
+        elif kind == "OWNS" and len(parts) == 4 and parts[1] and parts[2] in CLASSES:
+            guard.owns.append((parts[1], parts[2], parts[3]))
+        else:
+            raise GuardError(f"{where}: unrecognised or malformed line: {line}")
+    for entry in guard.entries:
+        wanted = "K" if entry.kind == "KEEP" else "R"
+        if entry.row not in guard.rows or not (entry.row.startswith(wanted) or entry.row == "H1" and wanted == "K"):
+            raise GuardError(f"{name}:{entry.number}: {entry.kind} cites {entry.row!r}, which is not a {wanted} ROW of this file")
+    return guard
+
+
+def list_files(root: Path) -> list[str]:
+    """Repository-relative paths to scan: `git ls-files` in a checkout, a walk of the tree otherwise; ITSELF and the
+    skip lists removed."""
+    names: list[str] | None = None
+    if (root / ".git").exists():
+        done = subprocess.run(["git", "-C", str(root), "ls-files", "-z"], capture_output=True)
+        if done.returncode == 0:
+            names = [n for n in done.stdout.decode("utf-8").split("\0") if n and (root / n).is_file()]
+    if names is None:
+        names = []
+        for folder, dirs, files in os.walk(root):
+            dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS)
+            rel_dir = Path(folder).relative_to(root).as_posix()
+            names.extend(f if rel_dir == "." else f"{rel_dir}/{f}" for f in sorted(files))
+    return sorted(n for n in names if not (set(n.split("/")[:-1]) & SKIP_DIRS or n in ITSELF or n.startswith(ITSELF_PREFIX)
+                                           or Path(n).suffix.lower() in SKIP_SUFFIXES))
+
+
+def area_of(path: str, areas: list[str]) -> str:
+    """The longest area (areas are sorted longest first) that is a prefix of path."""
+    return next(area for area in areas if path.startswith(area))
+
+
+def _read_text(path: Path) -> str | None:
+    """The file's text, or None for a binary or non-UTF-8 file."""
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return None
+    if b"\0" in data[:8192]:
+        return None
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+
+
+@dataclass
+class Result:
+    """What one scan found."""
+
+    problems: list[str] = field(default_factory=list)  # one line per failure
+    counts: dict[tuple[str, str], int] = field(default_factory=dict)  # untaken lines per (class, area)
+    examples: dict[tuple[str, str], list[str]] = field(default_factory=dict)  # first `path:line` per (class, area)
+    taken: list[int] = field(default_factory=list)  # lines taken per guard entry, index as Guard.entries
+    alive: list[bool] = field(default_factory=list)  # whether each entry matched something
+
+
+def scan(root: Path, guard: Guard, wp_states: dict[str, str]) -> Result:
+    """Scan the repository and apply the hit model; `wp_states` maps a WP id to `open` or `merged`."""
+    result = Result(taken=[0] * len(guard.entries), alive=[False] * len(guard.entries))
+    areas = guard.areas()
+    files = list_files(root)
+    globbed = [[fnmatch.fnmatchcase(path, entry.glob) for entry in guard.entries] for path in files]
+    for path, flags in zip(files, globbed):
+        mine = [i for i, flag in enumerate(flags) if flag]
+        text = _read_text(root / path)
+        for i in mine:
+            if not result.alive[i] and guard.entries[i].regex.search(path):
+                result.alive[i] = True
+        if text is None:
+            continue
+        for i in mine:
+            if not result.alive[i] and guard.entries[i].regex.search(text):
+                result.alive[i] = True
+        found: dict[int, set[str]] = {}
+        starts: list[int] | None = None
+        for name, rx in CLASS_RX.items():
+            for match in rx.finditer(text):
+                if starts is None:
+                    starts = [0] + [m.end() for m in re.finditer("\n", text)]
+                found.setdefault(bisect.bisect_right(starts, match.start()), set()).add(name)
+        for number, names in sorted(found.items()):
+            end = starts[number] - 1 if number < len(starts) else len(text)
+            line = text[starts[number - 1]:end].rstrip("\r")
+            taker = next((i for i in mine if guard.entries[i].regex.search(line)), None)
+            if taker is not None:
+                result.taken[taker] += 1
+                continue
+            area = area_of(path, areas)
+            for name in sorted(names):
+                result.counts[(name, area)] = result.counts.get((name, area), 0) + 1
+                result.examples.setdefault((name, area), []).append(f"{path}:{number}")
+    _judge(guard, wp_states, files, globbed, result, areas)
+    return result
+
+
+def _judge(guard: Guard, wp_states: dict[str, str], files: list[str], globbed: list[list[bool]], result: Result,
+           areas: list[str]) -> None:
+    """Turn the scan into problems: dead or over-full entries, exceeded counts, pending lines, uncovered paths."""
+    for i, entry in enumerate(guard.entries):
+        where = f"{GUARD_PATH}:{entry.number}"
+        if not result.alive[i]:
+            result.problems.append(f"{where}: {entry.kind} line matches nothing ({entry.glob} | {entry.pattern})")
+        elif result.taken[i] > entry.maximum:
+            result.problems.append(f"{where}: {entry.kind} {entry.row} takes {result.taken[i]} lines, more than its max "
+                                   f"{entry.maximum} ({entry.glob})")
+    for (name, area), found in sorted(result.counts.items()):
+        allowed = guard.counts.get((name, area), 0)
+        if found > allowed:
+            sample = ", ".join(result.examples[(name, area)][:MAX_EXAMPLES])
+            result.problems.append(f"COUNT {name} in {area!r}: {found} lines, allowed {allowed} (e.g. {sample})")
+    pending_live = [False] * len(guard.pending)
+    for path, flags in zip(files, globbed):
+        covered = False
+        for n, (glob, _, _) in enumerate(guard.pending):
+            if fnmatch.fnmatchcase(path, glob):
+                pending_live[n] = covered = True
+        if not guard.paths_on or covered:
+            continue
+        hit = [name for name in PATH_CLASSES if CLASS_RX[name].search(path)]
+        if hit and not any(flag and guard.entries[i].regex.search(path) for i, flag in enumerate(flags)):
+            result.problems.append(f"path {path}: old name ({', '.join(hit)}) not covered by KEEP, BRIDGE or PENDING")
+    for n, (glob, wp, number) in enumerate(guard.pending):
+        where = f"{GUARD_PATH}:{number}"
+        if not pending_live[n]:
+            result.problems.append(f"{where}: PENDING line matches nothing ({glob})")
+        elif wp_states.get(wp) != "open":
+            result.problems.append(f"{where}: PENDING {glob} names package {wp}, whose state is "
+                                   f"{wp_states.get(wp, 'unknown')} (must be open)")
+
+
+def _wp_states(root: Path, rev: str | None) -> dict[str, str]:
+    """{WP id: state} from the ownership files in the working tree, or in commit `rev`."""
+    try:
+        return {wp: state for wp, (state, _) in read_wp_files(root, rev).items()}
+    except WpFilesError as exc:
+        raise GuardError(str(exc)) from exc
+
+
+def read_guard(root: Path, rev: str | None) -> Guard:
+    """Parse the guard file from the working tree, or from commit `rev`; GuardError when it cannot be read."""
+    try:
+        text = (root / GUARD_PATH).read_text(encoding="utf-8") if rev is None else _git(root, "show", f"{rev}:{GUARD_PATH}")
+    except (OSError, WpFilesError) as exc:
+        raise GuardError(f"cannot read {GUARD_PATH}: {exc}") from exc
+    return parse_guard(text)
+
+
+def check_guard(root: Path) -> int:
+    """The default check: print each problem and return the exit status."""
+    try:
+        guard = read_guard(root, None)
+        result = scan(root, guard, _wp_states(root, None))
+    except GuardError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    for problem in result.problems:
+        print(problem)
+    return 1 if result.problems else 0
+
+
+def _rewrite(root: Path, guard: Guard, counts: dict[tuple[str, str], int], maxima: dict[int, int] | None) -> None:
+    """Write the guard file with COUNT lines replaced by `counts` and, when `maxima` is given, new KEEP/BRIDGE maxima."""
+    out: list[str] = []
+    for number, raw in enumerate(guard.lines, start=1):
+        if raw.startswith("COUNT |") or raw.strip() == COUNT_MARK:
+            continue
+        entry = next((e for e in guard.entries if e.number == number), None)
+        if entry is not None and maxima is not None:
+            parts = raw.split(" | ", 5)
+            parts[3] = str(maxima[number])
+            raw = " | ".join(parts)
+        out.append(raw)
+    while out and not out[-1].strip():
+        out.pop()
+    out += ["", COUNT_MARK]
+    out += [f"COUNT | {name} | {area} | {n}" for (name, area), n in sorted(counts.items(), key=lambda kv: (kv[0][1], kv[0][0]))]
+    (root / GUARD_PATH).write_text("\n".join(out) + "\n", encoding="utf-8", newline="\n")
+
+
+COUNT_MARK = "# COUNT lines: generated by `tools/check_old_names.py --baseline`, lowered by `--tighten`"  # separates hand-written lines from the generated counts
+
+
+def tighten(root: Path) -> int:
+    """Lower every COUNT line to the current count; never raise one."""
+    try:
+        guard = read_guard(root, None)
+        result = scan(root, guard, _wp_states(root, None))
+    except GuardError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    counts = {key: min(n, result.counts.get(key, 0)) for key, n in guard.counts.items()}
+    _rewrite(root, guard, counts, None)
+    return 0
+
+
+def baseline(root: Path, fit_keep: bool) -> int:
+    """Regenerate the COUNT lines from the tree (and with fit_keep, the KEEP/BRIDGE maxima)."""
+    try:
+        guard = read_guard(root, None)
+        extra = sorted({a for _, _, a in guard.owns} | {a for _, a in guard.counts}, key=len, reverse=True)
+        for area in BASELINE_AREAS + extra:  # every known area gets a COUNT line so it stays a known area
+            guard.counts.setdefault(("N1", area), 0)
+        result = scan(root, guard, _wp_states(root, None))
+    except GuardError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    counts = {key: n for key, n in result.counts.items() if n}
+    for _, area in list(guard.counts):
+        if not any(a == area for _, a in counts):
+            counts[("N1", area)] = 0
+    maxima = {e.number: result.taken[i] for i, e in enumerate(guard.entries)} if fit_keep else None
+    _rewrite(root, guard, counts, maxima)
+    return 0
+
+
+def owner_may(guard: Guard, wp: str, name: str, area: str) -> bool:
+    """Whether `wp` may raise class `name` in `area`: it holds a grant for every area, or it is among the owners at the
+    longest OWNS prefix of `area` for that class."""
+    if any(w == wp and c == name and a == "" for w, c, a in guard.owns):
+        return True
+    prefixes = [a for _, c, a in guard.owns if c == name and a and area.startswith(a)]
+    if not prefixes:
+        return False
+    best = max(prefixes, key=len)
+    return any(w == wp and c == name and a == best for w, c, a in guard.owns)
+
+
+def gate(root: Path, base: str, branch: str | None, rev: str | None) -> int:
+    """The merge gate; see the module docstring. `rev` None means HEAD, `WORKTREE` the working tree."""
+    try:
+        _git(root, "rev-parse", "--verify", f"{base}^{{commit}}")
+        head_rev = None if rev == "WORKTREE" else (rev or "HEAD")
+        if branch is None:
+            branch = _git(root, "rev-parse", "--abbrev-ref", "HEAD").strip()
+        if not _git(root, "ls-tree", "--name-only", base, "--", GUARD_PATH).strip():
+            print(f"gate: {base} has no {GUARD_PATH}; bootstrap, nothing to compare")
+            return 0
+        head = read_guard(root, head_rev)
+        head_states = _wp_states(root, head_rev)
+        old = read_guard(root, base)
+        old_states = _wp_states(root, base)
+    except (GuardError, WpFilesError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    wp = branch[len("rename/"):] if branch.startswith("rename/") and "/" not in branch[len("rename/"):] else None
+    problems: list[str] = []
+    raised = [(key, old.counts.get(key, 0), n) for key, n in sorted(head.counts.items()) if n > old.counts.get(key, 0)]
+    old_lines = {(e.kind, e.glob, e.pattern, e.maximum, e.row, e.note) for e in old.entries}
+    new_entries = [e for e in head.entries if (e.kind, e.glob, e.pattern, e.maximum, e.row, e.note) not in old_lines]
+    new_pending = [p for p in head.pending if p[:2] not in {q[:2] for q in old.pending}]
+    changes = bool(raised or new_entries or new_pending or head.paths_on != old.paths_on)
+    for (name, area), before, after in raised:
+        if wp is None or not owner_may(old, wp, name, area):
+            problems.append(f"COUNT {name} in {area!r} raised {before} -> {after}: branch {branch!r} does not own it")
+    if changes and wp is None:
+        problems.append(f"branch {branch!r} is not rename/<WP>: it may only lower counts")
+    elif changes and not any(w == wp for w, _, _ in old.owns):
+        problems.append(f"package {wp} owns nothing in {GUARD_PATH} of {base}")
+    if wp is not None:
+        problems += [f"{e.kind} line {e.number} ({e.glob}) cites {e.row!r}, which is no ROW of {base}"
+                     for e in new_entries if e.row not in old.rows]
+        problems += [f"PENDING {glob} names package {name}, which is not open" for glob, name, _ in new_pending
+                     if head_states.get(name) != "open"]
+    problems += [f"package {name}: state went from merged to open" for name, state in old_states.items()
+                 if state == "merged" and head_states.get(name) == "open"]
+    for problem in problems:
+        print(problem)
+    return 1 if problems else 0
+
+
 def main(argv: list[str] | None = None, root: Path = ROOT) -> int:
     """Entry point; `root` is the repository to check (tests pass a temporary one)."""
     parser = argparse.ArgumentParser(description="Rename sweep checks.")
     parser.add_argument("--wp-files", action="store_true", help="fail when two open work packages share a path")
-    parser.add_argument("--rev", help="with --wp-files: read the ownership files from this commit")
+    parser.add_argument("--rev", help="with --wp-files or --gate: read the files from this commit (--gate: WORKTREE = working tree)")
+    parser.add_argument("--gate", metavar="BASE", help="compare the guard file of the checked commit with BASE's")
+    parser.add_argument("--branch", help="with --gate: the branch name (default: the current branch)")
+    parser.add_argument("--tighten", action="store_true", help="lower every COUNT line to the current count")
+    parser.add_argument("--baseline", action="store_true", help="regenerate the COUNT lines from the tree")
+    parser.add_argument("--fit-keep", action="store_true", help="with --baseline: also set every KEEP/BRIDGE max")
     args = parser.parse_args(argv)
-    if args.rev and not args.wp_files:
-        parser.error("--rev needs --wp-files")
+    modes = [bool(args.wp_files), bool(args.gate), args.tighten, args.baseline]
+    if sum(modes) > 1:
+        parser.error("choose one of --wp-files, --gate, --tighten, --baseline")
+    if args.rev and not (args.wp_files or args.gate):
+        parser.error("--rev needs --wp-files or --gate")
+    if args.branch and not args.gate:
+        parser.error("--branch needs --gate")
+    if args.fit_keep and not args.baseline:
+        parser.error("--fit-keep needs --baseline")
     if args.wp_files:
         return check_wp_files(root, args.rev)
-    parser.error("no check selected (use --wp-files)")
-    return 2
+    if args.gate:
+        return gate(root, args.gate, args.branch, args.rev)
+    if args.tighten:
+        return tighten(root)
+    if args.baseline:
+        return baseline(root, args.fit_keep)
+    return check_guard(root)
 
 
 if __name__ == "__main__":

@@ -8,3 +8,4 @@ tests/rename_wp/A2.files
 tests/rename_wp/A3.files
 tests/rename_wp/A4.files
 tests/rename_wp/B0.files
+tests/test_no_absent_references.py
