@@ -1664,10 +1664,10 @@ yourself (on this computer or another one, for example one with a GPU); the Hub 
 It needs the `server` Feature (Hub service), and the Anthropic key is not needed for it. Turn it on with
 `sudo spoolwarden features on label-reader-local`. You can have it on beside `ai_intake`, and the two work together.
 
-**Install the reader on this computer.** The reader itself is the `filament-kit-vision` program, downloaded from its
+**Install the reader on this computer.** The reader itself is the `spoolwarden-vision` program, downloaded from its
 own public release. Run `sudo spoolwarden local-intake install`: it shows the latest signed release with its
-download size, disk space and time for each tier, asks, installs it (the service `filament-kit-vision`, in
-`/opt/filament-kit-vision`, its own settings in `/etc/filament-kit-vision/`), switches `local_intake` on and points
+download size, disk space and time for each tier, asks, installs it (the service `spoolwarden-vision`, in
+`/opt/spoolwarden-vision`, its own settings in `/var/lib/spoolwarden-vision/`), switches `local_intake` on and points
 the Hub at it. `--tier auto|cpu|gpu` picks the tier (the default is the **Local reader tier** setting),
 `--version X.Y.Z` names a version (the only way back to an older one) and `--yes` skips the question.
 `spoolwarden local-intake plan` only shows what the latest release needs. On the Hub page, **Settings**, **Label Reader**, **On this Hub**: **Check what an install needs**, then **Install <version> (<tier> tier)**; once it is installed the
