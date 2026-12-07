@@ -156,7 +156,7 @@ whether a phishing-resistant factor was used (`phishing_resistant`), and `auth_t
   `aal` or freshness window, the Hub returns HTTP `403` with `{"error": "step_up_required", ...}` and the user completes
   an in-session second-factor check through the root helper (`enterprise_factor_step_up`), which can only raise assurance
   upward.
-- Directory and SSO accounts meet the same floors on the Kit API, the Hub page, the phone web app and the clients'
+- Directory and SSO accounts meet the same floors on the Hub API, the Hub page, the phone web app and the clients'
   sign-in hand-off. A SAML or OIDC session is `aal 2` when the identity provider reports a multi-factor method (`amr`
   `mfa`, `otp`, `hwk`, `swk` or `sc`) or its `acr` / `AuthnContextClassRef` is listed in policy `sso.mfa_contexts`
   (the database decides, at sign-in); otherwise `aal 1`. An LDAP password session is `aal 1`.

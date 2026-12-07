@@ -57,7 +57,7 @@ tab is open in that browser; a tab in the background can be up to a minute late,
 (off until you turn it on) makes the app watch the Hub and notify you for each alert, with Android's small permanent
 notification **Watching the Hub for alerts**. It needs the phone to reach the Hub, so away from home nothing arrives until
 it does. In the phone web app, notifications with the app closed use Web Push, which stays off until you set
-`"web": {"push": true}` and install `filament-kit[push]`; it works at the `web` Feature's address, and on an iPhone from the
+`"web": {"push": true}` and install `spoolwarden[push]`; it works at the `web` Feature's address, and on an iPhone from the
 Home Screen. **Send a test alert** is on the same pages, and `sudo spoolwarden alerts test` sends one to every device that
 asks within a minute.
 
@@ -139,3 +139,12 @@ The files on the Releases page now carry the Spoolwarden name, and only that nam
   the earlier version; the programs, their folder, the scheduled task and the saved pairing keep their names.
 - **Saved links** to a download by its old name (`releases/latest/download/filament-kit.apk` and the like) stop
   working; use the new name.
+
+## Other names that changed
+
+- **Log lines.** The Hub's log lines are tagged `spoolwarden`, and the logger names in them start with `spoolwarden`.
+  A filter on the old tag needs the new one: `journalctl -t spoolwarden`. The service names do not change, so a
+  filter by service (`journalctl -u`) works as before.
+- **The Claude connector.** The Hub's MCP server now calls itself `spoolwarden`. A client that keeps its permissions
+  by server name may ask for them once more.
+- **Web Push.** The extra to install is now `spoolwarden[push]`.
