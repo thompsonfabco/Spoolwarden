@@ -18,7 +18,7 @@ runpy.run_module(..., alter_sys=True) when it is itself __main__, and is an alia
 
 Both package names are arguments, so the tests run it on a made-up pair. Until the package move the release build does
 not call it (the program is still the old name); at the move, server/pyproject.toml names the new dist and
-tools/make_release.sh starts building the stub with --old-pkg filament_kit and --new-pkg spoolwarden.
+tools/make_release.sh starts building the stub with --old-pkg set to the old package and --new-pkg to the new one.
 """
 from __future__ import annotations
 
