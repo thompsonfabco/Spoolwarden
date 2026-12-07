@@ -16,3 +16,4 @@ server/filament_kit/address_texts.py
 server/filament_kit/cli/context.py
 server/tests/test_cli_presets.py
 server/tests/test_af5_texts.py
+server/filament_kit/spools_cli.py
