@@ -127,6 +127,8 @@ ALLOWED_REPO_PATHS = ("github.com/thompsonfabco/Spoolwarden", "-R thompsonfabco/
                       "ko-fi.com/thompsonfabco",
                       # the reader's repository, from the constant (no owner value typed here)
                       f"github.com/{local_intake_install.MODULE_REPO}", local_intake_install.MODULE_REPO)
+# the app's package as an allow-list file name (tests/allowlists/: the source path with / as __)
+ALLOWED_REPO_PATHS += tuple(p.replace("/", "__") for p in ALLOWED_REPO_PATHS if p.startswith("com/"))
 
 
 @pytest.mark.parametrize("rel", PUBLIC_DOCS)

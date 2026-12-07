@@ -46,7 +46,7 @@ ROW | R17
 PATHS | off
 
 # KEEP: names that stay forever.
-KEEP | android/app/build.gradle.kts | applicationId = "com\.thompsonfabco\.filamentkit" | 1 | K1 | app identity
+KEEP | android/app/build.gradle.kts | applicationId = "com.thompsonfabco.filamentkit" | 1 | K1 | app identity
 KEEP | tools/android_keystore.ps1 | filament-kit|FKKS[12] | 4 | K2 | release signing alias, keystore folder, backup magic
 KEEP | android/app/build.gradle.kts | keyAlias = "filament-kit" | 1 | K2 | release signing alias
 KEEP | tools/make_release.sh | filament-kit.release\.jks | 1 | K2 | keystore folder
