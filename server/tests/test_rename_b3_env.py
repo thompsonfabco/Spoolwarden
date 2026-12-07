@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit import config, intake, languages, steps
+from filament_kit import config, intake, languages, local_intake_install, steps
 from filament_kit.backup import policy
 from filament_kit.enterprise import secrets_store
 from filament_kit.enterprise.store import drill
@@ -113,3 +113,19 @@ def test_enterprise_env_reads(monkeypatch, tmp_path):
     assert models.find_pg_binary("psql") == tmp_path / "pg" / "psql"
     _set(monkeypatch, "FK_PG_BIN", str(tmp_path / "pg"), None)
     assert models.find_pg_binary("psql") == tmp_path / "pg" / "psql"
+
+
+def test_local_intake_install_env_reads(monkeypatch, tmp_path):
+    _set(monkeypatch, "FK_LOCAL_INTAKE_STORE", str(tmp_path / "s-old"), None)
+    assert local_intake_install.store() == tmp_path / "s-old"
+    _set(monkeypatch, "FK_LOCAL_INTAKE_STORE", str(tmp_path / "s-old"), str(tmp_path / "s-new"))
+    assert local_intake_install.store() == tmp_path / "s-new"
+    _set(monkeypatch, "FK_VISION_SERVER_PATHS", None, None)
+    assert local_intake_install._conflicting_server_install() is None
+    present = tmp_path / "vision-server"
+    present.mkdir()
+    for old_value, new_value in ((str(present), None), (str(tmp_path / "absent"), str(present)), (None, str(present))):
+        _set(monkeypatch, "FK_VISION_SERVER_PATHS", old_value, new_value)
+        assert local_intake_install._conflicting_server_install() is not None
+    _set(monkeypatch, "FK_VISION_SERVER_PATHS", str(present), str(tmp_path / "absent"))      # the new name wins
+    assert local_intake_install._conflicting_server_install() is None
