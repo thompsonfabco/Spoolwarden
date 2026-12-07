@@ -393,3 +393,137 @@ def test_port_branch_cleans_up_after_a_conflict(tmp_path):
     assert len(git(repo, "worktree", "list").strip().splitlines()) == 1
     assert sorted(git(repo, "branch", "--format=%(refname:short)").split()) == ["feature", "main"]
     assert list(scratch.iterdir()) == []
+
+
+def dead_pid() -> int:
+    """The id of a process that has ended."""
+    child = subprocess.Popen([sys.executable, "-c", "pass"])
+    child.wait()
+    return child.pid
+
+
+def make_run_folder(parent: Path, name: str, pid: int | None) -> Path:
+    """A fake run folder under `parent`, with a pid file when `pid` is given."""
+    folder = parent / name
+    folder.mkdir()
+    (folder / "leftover.txt").write_text("x", encoding="utf-8")
+    if pid is not None:
+        (folder / "pid").write_text(str(pid), encoding="ascii")
+    return folder
+
+
+def scratch_env(scratch: Path) -> dict:
+    """An environment whose temporary folder is `scratch`."""
+    return {**os.environ, "TMPDIR": str(scratch), "TEMP": str(scratch), "TMP": str(scratch)}
+
+
+def test_a_run_removes_stale_folders_of_its_own_prefix_only(tmp_path):
+    repo = make_repo(tmp_path / "repo")
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    stale = make_run_folder(scratch, "w-move-stale", dead_pid())
+    live = make_run_folder(scratch, "w-move-live", os.getpid())
+    no_pid = make_run_folder(scratch, "w-move-nopid", None)
+    other_prefix = make_run_folder(scratch, "w-port-stale", dead_pid())
+    unrelated = make_run_folder(scratch, "other-stale", dead_pid())
+    done = sh(repo, sys.executable, str(MOVE_SCRIPT), "--root", str(repo), "--dry-run", env=scratch_env(scratch))
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert not stale.exists()
+    assert live.exists() and no_pid.exists() and other_prefix.exists() and unrelated.exists()
+
+
+def test_a_port_removes_stale_port_folders_only(tmp_path):
+    repo = make_repo(tmp_path / "repo")
+    make_feature_and_w_commit(repo, conflict=False)
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    stale = make_run_folder(scratch, "w-port-stale", dead_pid())
+    live = make_run_folder(scratch, "w-port-live", os.getpid())
+    move_folder = make_run_folder(scratch, "w-move-stale", dead_pid())
+    assert run_port(repo, scratch).returncode == 0
+    assert not stale.exists() and live.exists() and move_folder.exists()
+
+
+def commit_feature_edit(repo: Path, edit) -> None:
+    """On a new branch `feature` apply `edit(repo)`, commit, and go back to main."""
+    git(repo, "checkout", "-q", "-b", "feature")
+    edit(repo)
+    commit_all(repo, "feature: change the guard")
+    git(repo, "checkout", "-q", "main")
+
+
+def test_port_branch_carries_guard_line_changes(tmp_path):
+    repo = make_repo(tmp_path / "repo")
+
+    def edit(path: Path) -> None:
+        guard = path / "tests/old_names.txt"
+        text = guard.read_text(encoding="utf-8")
+        text = text.replace("COUNT | N1 |  | 99", "COUNT | N1 |  | 120")
+        text = text.replace(f'KEEP | android/app/build.gradle.kts | applicationId = "com\\.thompsonfabco\\.{OLD_AND}" | 1 | K1 | app identity\n', "")
+        text = text.replace("OWNS | W | N1 |", f'KEEP | server/{OLD}/helper/tx.py | "{OLD}\\.helper" | 2 | K13 | a second id\nOWNS | W | N1 |')
+        guard.write_text(text, encoding="utf-8")
+        (path / f"server/{OLD}/util.py").write_text("Y = 3\n", encoding="utf-8")
+
+    commit_feature_edit(repo, edit)
+    assert move(repo).returncode == 0
+    commit_all(repo, "refactor: move the package")
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    done = run_port(repo, scratch)
+    assert done.returncode == 0, done.stdout + done.stderr
+    guard = git(repo, "show", "feature-ported:tests/old_names.txt")
+    assert f'KEEP | server/spoolwarden/helper/tx.py | "{OLD}\\.helper" | 2 | K13 | a second id' in guard
+    assert "K1 | app identity" not in guard and "COUNT | N1 |  | 120" not in guard
+    assert "Y = 3" in git(repo, "show", "feature-ported:server/spoolwarden/util.py")
+    assert "replace the branch: git branch -f feature feature-ported" in done.stdout
+    assert list(scratch.iterdir()) == [] and len(git(repo, "worktree", "list").strip().splitlines()) == 1
+
+
+def test_port_branch_reports_a_change_to_the_guard_tool(tmp_path):
+    repo = make_repo(tmp_path / "repo")
+    commit_feature_edit(repo, lambda path: (path / "tools/check_old_names.py").write_text(
+        (path / "tools/check_old_names.py").read_text(encoding="utf-8") + "\n# a change\n", encoding="utf-8"))
+    assert move(repo).returncode == 0
+    commit_all(repo, "refactor: move the package")
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    done = run_port(repo, scratch)
+    assert done.returncode == 1 and "the lead ports it by hand" in done.stdout
+    assert sorted(git(repo, "branch", "--format=%(refname:short)").split()) == ["feature", "main"]
+    assert list(scratch.iterdir()) == [] and len(git(repo, "worktree", "list").strip().splitlines()) == 1
+
+
+def test_port_branch_says_so_when_the_branch_is_missing(tmp_path):
+    repo = make_repo(tmp_path / "repo")
+    done = sh(repo, sys.executable, str(PORT_SCRIPT), "no-such-branch", "--repo", str(repo))
+    assert done.returncode == 2 and "no such branch or commit: no-such-branch" in done.stderr
+
+
+def test_the_real_run_sets_the_package_lists_to_merged(tmp_path):
+    lists = {f"tests/rename_wp/{wp}.files": f"STATE | open\nserver/{OLD}/mod.py\n" for wp in ("A2", "B1", "B6")}
+    repo = make_repo(tmp_path / "repo", {**lists, "tests/rename_wp/C9.files": "STATE | open\nx\n"})
+    done = move(repo)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "ownership lists set to merged: A2, B1, B6" in done.stdout
+    for wp in ("A2", "B1", "B6"):
+        assert read(repo, f"tests/rename_wp/{wp}.files") == f"STATE | merged\nserver/{OLD}/mod.py\n"  # paths stay as frozen
+    assert read(repo, "tests/rename_wp/C9.files").startswith("STATE | open")
+    before = snapshot(repo)
+    again = move(repo)
+    assert again.returncode == 0 and snapshot(repo) == before and "none (already merged" in again.stdout
+
+
+def test_a_pending_line_for_a_merged_package_is_reported(tmp_path):
+    repo = make_repo(tmp_path / "repo", {"pc-sync/fksync/a.py": "x = 1\n", "tests/rename_wp/B1.files": "STATE | open\na\n",
+                                         "tests/old_names.txt": GUARD + "PENDING | pc-sync/fksync/** | B1\n"})
+    done = move(repo)
+    assert done.returncode == 1 and "names package B1, which is set to merged" in done.stdout
+
+
+def test_a_failed_real_run_says_how_to_recover_and_a_dry_run_does_not(tmp_path):
+    repo = make_repo(tmp_path / "repo", {f"docs/{OLD.replace('_', '-')}-notes.md": "notes\n"})
+    done = move(repo)
+    assert done.returncode == 1 and "git reset --hard && git clean -fd" in done.stdout
+    fresh = make_repo(tmp_path / "fresh", {f"docs/{OLD.replace('_', '-')}-notes.md": "notes\n"})
+    assert "git reset --hard" not in move(fresh, "--dry-run").stdout
+    assert "git reset --hard && git clean -fd" in sh(repo, sys.executable, str(MOVE_SCRIPT), "--help").stdout

@@ -21,6 +21,15 @@ the run before anything is written. `--dry-run` works on a throwaway copy of the
 touched), prints a summary, and writes the unified diff and the summary to a temporary folder that is removed when the
 run ends unless `--keep-diff` is given. `--skip-guard` leaves the guard files alone (port_branch.py uses it).
 
+Temporary folders: one run folder `w-move-*` under the system temp folder holds the run's tree copy and diff, and a `pid`
+file with the owner's process id. At start the script removes `w-move-*` folders whose `pid` file names a process that
+is no longer running (a run that was killed hard); a folder without a `pid` file is never touched. A `--keep-diff`
+folder is moved out to `w-move-kept-*`, which has no `pid` file and stays until you delete it.
+
+Recovery: a real run that stops after it began writing (a guard failure, a git or sync-get error) is not rolled back,
+and nothing is committed. On the window checkout run `git reset --hard && git clean -fd`, then run the script again.
+The summary of such a run says so.
+
 Exit status: 0 done and the guard has nothing to say; 1 the guard lists problems (uncovered paths first); 2 the run
 could not start (unknown directory, bad tree, git failure).
 """
@@ -74,6 +83,11 @@ CMD_TEST_NEW = (  # what the test says once the program dist declares no scripts
     '    release = _text("tools/make_release.sh")\n'
     '    assert \'--script "$OLD_DIST=$pkg.cli:main"\' in release and \'--script "$prog_dist=$pkg.cli:main"\' in release\n'
     '    assert "OLD_DIST=filament-kit" in release\n')
+RUN_PREFIX = "w-move-"  # name start of this script's temporary run folders (and of the kept diff folder)
+PID_FILE = "pid"  # file in a run folder holding the owner's process id
+KEPT_PREFIX = "w-move-kept-"  # a kept diff folder: no pid file, so never removed automatically
+RECOVERY = "recover: run `git reset --hard && git clean -fd` on this checkout (nothing is committed), then run the script again"  # said after a half-finished real run
+MERGED_WPS = ("A2", "A3", "A4", "B0", "B1", "B2", "B3", "B4", "B5", "B6")  # packages already on main before T0: the real run sets their lists to merged
 PYPROJECT = "server/pyproject.toml"  # the program's dist: renamed, and its console scripts move to the stub dist (R1, R2)
 WP_DIR = "tests/rename_wp/"  # ownership lists; PENDING lines need one per package
 WP_STUB = "STATE | open\n# the full list is frozen when the package starts\n"  # a new ownership list for a package that has not started
@@ -123,6 +137,50 @@ ALIAS_NAME = f'android:name="{ANDROID_OLD_DOTTED}.MainActivity"'  # marks that t
 SENTINEL = "\x00K{}\x00"  # placeholder for a protected span (text files hold no NUL)
 
 
+def pid_alive(pid: int) -> bool:
+    """Whether a process with this id is running (never sends a signal on Windows: os.kill would end it)."""
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        import ctypes
+        handle = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return False
+        code = ctypes.c_ulong()
+        ok = ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(code))
+        ctypes.windll.kernel32.CloseHandle(handle)
+        return bool(ok) and code.value == 259  # STILL_ACTIVE
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def make_run_dir(prefix: str) -> Path:
+    """A new run folder under the system temp folder, with the owner's pid recorded in it."""
+    folder = Path(tempfile.mkdtemp(prefix=prefix))
+    (folder / PID_FILE).write_text(str(os.getpid()), encoding="ascii")
+    return folder
+
+
+def clean_stale(prefix: str) -> list[Path]:
+    """Remove run folders of this prefix whose recorded owner is gone; anything without a readable pid file stays."""
+    removed: list[Path] = []
+    for folder in Path(tempfile.gettempdir()).glob(prefix + "*"):
+        pid_file = folder / PID_FILE
+        try:
+            pid = int(pid_file.read_text(encoding="ascii").strip())
+        except (OSError, ValueError):
+            continue
+        if folder.is_dir() and not pid_alive(pid):
+            remove_tree(folder)
+            removed.append(folder)
+    return removed
+
+
 class MoveError(Exception):
     """The run cannot start or cannot continue; the message says why."""
 
@@ -136,6 +194,8 @@ class Plan:
     contents: dict[str, str] = field(default_factory=dict)  # new path -> new text of each rewritten file
     replaced: Counter = field(default_factory=Counter)  # rule -> number of replacements
     files_per_rule: Counter = field(default_factory=Counter)  # rule -> number of files it changed
+    merged: list[str] = field(default_factory=list)  # packages whose ownership list this run sets to merged
+    notes: list[str] = field(default_factory=list)  # things to tell the operator that are not failures
     created: list[str] = field(default_factory=list)  # ownership lists the run creates (new files)
     problems: list[str] = field(default_factory=list)  # reasons the run must not start
 
@@ -341,25 +401,30 @@ def rewrite_glob(text: str) -> str:
     return text.replace(f"server/{OLD_NAME}", f"server/{NEW_NAME}").replace(ANDROID_OLD_PATH, ANDROID_NEW_PATH)
 
 
+def rewrite_guard_line(line: str) -> str:
+    """One guard line as the move rewrites it: globs and areas follow the moved folders (KEEP, BRIDGE, OWNS, COUNT, PENDING)."""
+    kind = line.split("|", 1)[0].strip()
+    if kind in ("KEEP", "BRIDGE"):
+        parts = line.split(" | ", 5)
+        if len(parts) == 6:
+            parts[1] = rewrite_glob(parts[1])
+            return " | ".join(parts)
+        return line
+    return rewrite_glob(line) if kind in ("OWNS", "COUNT", "PENDING") else line
+
+
 def rewrite_guard(text: str, final_paths: list[str], alias: bool, counts: Counter) -> str:
     """The guard file: globs and areas follow the move, PATHS goes on, PENDING lines are written."""
     out: list[str] = []
     present = {line.split("|")[1].strip() for line in text.split("\n") if line.startswith("PENDING |") and line.count("|") >= 2}
     for line in text.split("\n"):
         kind = line.split("|", 1)[0].strip()
-        new = line
         if kind in ("KEEP", "BRIDGE"):
             parts = line.split(" | ", 5)
-            if len(parts) == 6:
-                if parts[1] == PYPROJECT and parts[2].startswith("^filament-kit ="):
-                    counts["guard-dropped"] += 1  # the console script entry is gone from pyproject.toml (K20 stays on install/spoolwarden-cli.sh)
-                    continue
-                parts[1] = rewrite_glob(parts[1])
-                new = " | ".join(parts)
-        elif kind in ("OWNS", "COUNT", "PENDING"):
-            new = rewrite_glob(line)
-        elif kind == "PATHS":
-            new = "PATHS | on"
+            if len(parts) == 6 and parts[1] == PYPROJECT and parts[2].startswith("^filament-kit ="):
+                counts["guard-dropped"] += 1  # the console script entry is gone from pyproject.toml (K20 stays on install/spoolwarden-cli.sh)
+                continue
+        new = "PATHS | on" if kind == "PATHS" else rewrite_guard_line(line)
         if new != line:
             counts["guard-lines"] += 1
         out.append(new)
@@ -499,8 +564,21 @@ def plan_guard(root: Path, plan: Plan, final: list[str]) -> None:
     for rule, n in counts.items():
         plan.replaced[rule] += n
         plan.files_per_rule[rule] += 1
+    for wp in MERGED_WPS:
+        path = f"{WP_DIR}{wp}.files"
+        if path not in final:
+            continue
+        current = read_text(root / path)
+        first, _, rest = current.partition("\n")
+        if first.rstrip("\r") != "STATE | merged":
+            plan.contents[path] = "STATE | merged" + ("\r" if first.endswith("\r") else "") + "\n" * (1 if "\n" in current else 0) + rest
+            plan.merged.append(wp)
+            plan.replaced["wp-list-merged"] += 1
+            plan.files_per_rule["wp-list-merged"] += 1
     for line in result.split("\n"):
         parts = [part.strip() for part in line.split("|")]
+        if parts[0] == "PENDING" and len(parts) == 3 and parts[2] in MERGED_WPS:
+            plan.notes.append(f"PENDING line {parts[1]} names package {parts[2]}, which is set to merged: the guard will fail on it")
         wp_file = f"{WP_DIR}{parts[2]}.files" if parts[0] == "PENDING" and len(parts) == 3 else None
         if wp_file and wp_file not in final and wp_file not in plan.contents:
             plan.contents[wp_file] = WP_STUB
@@ -570,32 +648,40 @@ def guard_phase(root: Path, summary: list[str]) -> list[str]:
     return uncovered + [line for line in lines if not line.startswith("path ")]
 
 
-def run(root: Path, guard: bool = True, sync: bool = True) -> tuple[int, list[str], Plan]:
-    """Do the whole move on `root`. Return (exit status, summary lines, plan)."""
+def run(root: Path, guard: bool = True, sync: bool = True, recover: bool = False) -> tuple[int, list[str], Plan]:
+    """Do the whole move on `root`. Return (exit status, summary lines, plan). `recover`: say how to undo a half-done run."""
     summary: list[str] = []
     plan = build_plan(root, guard)
     if plan.problems:
         raise MoveError("the move cannot start:\n  " + "\n  ".join(plan.problems))
-    apply_moves(root, plan)
-    write_contents(root, plan)
-    summary.append(f"files moved: {len(plan.moves)} (server {sum(1 for p in plan.moves if p.startswith('server/'))}, "
-                   f"android {sum(1 for p in plan.moves if p.startswith('android/'))})")
-    summary.append(f"allow-list files renamed: {len(plan.renames)}")
-    summary.append(f"files rewritten: {len(plan.contents)}")
-    for rule in sorted(plan.replaced):
-        summary.append(f"  rule {rule}: {plan.replaced[rule]} replacement(s) in {plan.files_per_rule[rule]} file(s)")
-    if sync:
-        sync_get(root, summary)
-    problems: list[str] = []
-    if guard:
-        problems = guard_phase(root, summary)
-    return (1 if problems else 0), summary + [f"  {line}" for line in problems], plan
+    try:
+        apply_moves(root, plan)
+        write_contents(root, plan)
+        summary.append(f"files moved: {len(plan.moves)} (server {sum(1 for p in plan.moves if p.startswith('server/'))}, "
+                       f"android {sum(1 for p in plan.moves if p.startswith('android/'))})")
+        summary.append(f"allow-list files renamed: {len(plan.renames)}")
+        summary.append(f"files rewritten: {len(plan.contents)}")
+        for rule in sorted(plan.replaced):
+            summary.append(f"  rule {rule}: {plan.replaced[rule]} replacement(s) in {plan.files_per_rule[rule]} file(s)")
+        if guard:
+            summary.append(f"ownership lists set to merged: {', '.join(plan.merged) or 'none (already merged or absent)'}")
+        summary += [f"note: {note}" for note in plan.notes]
+        if sync:
+            sync_get(root, summary)
+        problems: list[str] = []
+        if guard:
+            problems = guard_phase(root, summary)
+    except MoveError as exc:
+        if recover:
+            raise MoveError(f"{exc}\n{RECOVERY}") from exc
+        raise
+    status = 1 if problems or plan.notes else 0
+    return status, summary + [f"  {line}" for line in problems] + ([RECOVERY] if recover and status else []), plan
 
 
-def dry_copy(root: Path, cleanup: Cleanup) -> Path:
-    """A throwaway repository holding the tracked files of `root` as they are on disk."""
-    base = Path(tempfile.mkdtemp(prefix="w-move-tree-"))
-    cleanup.remove_tree(base)
+def dry_copy(root: Path, base: Path) -> Path:
+    """A throwaway repository in `base` holding the tracked files of `root` as they are on disk."""
+    base.mkdir()
     for name in tracked_files(root):
         target = base / name
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -610,7 +696,7 @@ def dry_copy(root: Path, cleanup: Cleanup) -> Path:
 
 def main(argv: list[str] | None = None) -> int:
     """Entry point."""
-    parser = argparse.ArgumentParser(description="The W package move.")
+    parser = argparse.ArgumentParser(description="The W package move.", epilog=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--root", default=str(ROOT), help="the checkout to change (default: the one holding this script)")
     parser.add_argument("--dry-run", action="store_true", help="work on a copy; write a diff and a summary to a temporary folder")
     parser.add_argument("--keep-diff", action="store_true", help="with --dry-run: keep the diff folder")
@@ -622,21 +708,27 @@ def main(argv: list[str] | None = None) -> int:
     root = Path(args.root).resolve()
     try:
         with Cleanup() as cleanup:
+            clean_stale(RUN_PREFIX)
             target = root
             diff_dir = None
             if args.dry_run:
-                diff_dir = Path(tempfile.mkdtemp(prefix="w-move-diff-"))
-                finished = {"ok": False}  # a kept diff folder is removed anyway when the run did not finish
-                cleanup.add(lambda: None if args.keep_diff and finished["ok"] else remove_tree(diff_dir))
-                target = dry_copy(root, cleanup)
-            status, summary, plan = run(target, guard=not args.skip_guard, sync=not args.no_sync_get)
+                run_dir = make_run_dir(RUN_PREFIX)
+                cleanup.remove_tree(run_dir)
+                diff_dir = run_dir / "diff"
+                diff_dir.mkdir()
+                target = dry_copy(root, run_dir / "tree")
+            status, summary, plan = run(target, guard=not args.skip_guard, sync=not args.no_sync_get, recover=not args.dry_run)
             if diff_dir is not None:
                 git(target, "add", "-A")
                 diff = git(target, "diff", "--cached", "-M", "--binary", "HEAD").stdout
                 (diff_dir / "w-move.diff").write_bytes(diff)
                 (diff_dir / "summary.txt").write_text("\n".join(summary) + "\n", encoding="utf-8")
-                finished["ok"] = True
-                summary.append(f"dry run: diff and summary in {diff_dir}" + ("" if args.keep_diff else " (removed when this run ends; use --keep-diff)"))
+                where = diff_dir
+                if args.keep_diff:
+                    where = Path(tempfile.mkdtemp(prefix=KEPT_PREFIX))
+                    for item in diff_dir.iterdir():
+                        shutil.move(str(item), str(where / item.name))
+                summary.append(f"dry run: diff and summary in {where}" + ("" if args.keep_diff else " (removed when this run ends; use --keep-diff)"))
             print("\n".join(summary))
             return status
     except MoveError as exc:
