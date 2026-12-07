@@ -234,7 +234,8 @@ def direct_cookie_reads(source: str, rel: str) -> list[int]:
 
 def test_the_scan_catches_a_direct_read_and_lets_a_helper_through():
     bad = "def f(request):\n    return request.cookies.get(sessions.SESSION_COOKIE)\n"
-    sub = "def f(request):\n    return request.cookies[trusted.COOKIE]\n"
+    sub = "def f(request):\n    return request.cookies[sessions.SESSION_COOKIE]\n"
+    bare = "def f(request):\n    return request.cookies[COOKIE]\n"
     lit = "def f(request):\n    return request.cookies.get('__Host-fk_consent')\n"
     ok = "def session_token(cookies):\n    return cookies.get(SESSION_COOKIE)\n"
     assert direct_cookie_reads(bad, "x.py") == [2]
