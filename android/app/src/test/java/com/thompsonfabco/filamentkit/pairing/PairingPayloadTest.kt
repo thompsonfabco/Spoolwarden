@@ -19,6 +19,14 @@ class PairingPayloadTest {
     }
 
     @Test
+    fun theNewSchemeIsAcceptedLikeTheOldOne() {
+        val old = parsePairingUri("fkit://pair?h=kit.local&p=8443&t=tok&fp=$fp&ip=192.168.1.20")
+        assertEquals(old, parsePairingUri("spoolwarden://pair?h=kit.local&p=8443&t=tok&fp=$fp&ip=192.168.1.20"))
+        assertEquals(old, parsePairingUri("SpoolWarden://PAIR?h=kit.local&p=8443&t=tok&fp=$fp&ip=192.168.1.20"))
+        assertEquals(old, parsePairingUri("FKIT://pair?h=kit.local&p=8443&t=tok&fp=$fp&ip=192.168.1.20"))
+    }
+
+    @Test
     fun ipIsOptional() {
         val p = parsePairingUri("fkit://pair?h=kit.local&p=8443&t=tok&fp=$fp")
         assertEquals(emptyList<String>(), p.ips)
@@ -35,11 +43,17 @@ class PairingPayloadTest {
         assertBad("http://pair?h=kit.local&p=8443&t=tok&fp=$fp")
         assertBad("https://kit.local/pair?h=kit.local&p=8443&t=tok&fp=$fp")
         assertBad("fkit://other?h=kit.local&p=8443&t=tok&fp=$fp")
+        assertBad("spoolwarden://other?h=kit.local&p=8443&t=tok&fp=$fp")
+        assertBad("spoolwarden://printers/p-3")
+        assertBad("spoolwardn://pair?h=kit.local&p=8443&t=tok&fp=$fp")
+        assertBad("//pair?h=kit.local&p=8443&t=tok&fp=$fp")
         assertBad("not a uri at all")
     }
 
     @Test
     fun rejectsMissingFields() {
+        assertBad("spoolwarden://pair?p=8443&t=tok&fp=$fp")
+        assertBad("spoolwarden://pair")
         assertBad("fkit://pair?p=8443&t=tok&fp=$fp")
         assertBad("fkit://pair?h=kit.local&t=tok&fp=$fp")
         assertBad("fkit://pair?h=kit.local&p=8443&fp=$fp")

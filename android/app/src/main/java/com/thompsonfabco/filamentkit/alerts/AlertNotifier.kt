@@ -100,14 +100,23 @@ class AlertNotifier(private val context: Context) {
         private const val TEST_TAG = "alert:test"
 
         /** The intent extras of a tapped alert: its place and the place's id (the printer's). */
-        const val EXTRA_ALERT = "filamentkit.alert"
-        const val EXTRA_PLACE = "filamentkit.alert.place"
-        const val EXTRA_PLACE_ID = "filamentkit.alert.place_id"
+        const val EXTRA_ALERT = "spoolwarden.alert"                       // marks an alert's tap
+        const val EXTRA_PLACE = "spoolwarden.alert.place"                 // the alert's place (printer, running_low, ...)
+        const val EXTRA_PLACE_ID = "spoolwarden.alert.place_id"           // the place's id (the printer's)
+
+        /** The same extras under the old names: notifications posted before the update still carry them (one release). */
+        const val OLD_EXTRA_ALERT = "filamentkit.alert"                   // old name of EXTRA_ALERT
+        const val OLD_EXTRA_PLACE = "filamentkit.alert.place"             // old name of EXTRA_PLACE
+        const val OLD_EXTRA_PLACE_ID = "filamentkit.alert.place_id"       // old name of EXTRA_PLACE_ID
 
         /** The place an alert's tap carries, null for any other intent. A test alert and a place-less one open the list. */
-        fun targetOf(intent: Intent?): AlertTarget? {
-            if (intent?.getBooleanExtra(EXTRA_ALERT, false) != true) return deepLinkTarget(intent?.dataString)
-            return alertTarget(intent.getStringExtra(EXTRA_PLACE), intent.getStringExtra(EXTRA_PLACE_ID))
+        fun targetOf(intent: Intent?): AlertTarget? = when {
+            intent == null -> deepLinkTarget(null)
+            intent.getBooleanExtra(EXTRA_ALERT, false) ->
+                alertTarget(intent.getStringExtra(EXTRA_PLACE), intent.getStringExtra(EXTRA_PLACE_ID))
+            intent.getBooleanExtra(OLD_EXTRA_ALERT, false) ->
+                alertTarget(intent.getStringExtra(OLD_EXTRA_PLACE), intent.getStringExtra(OLD_EXTRA_PLACE_ID))
+            else -> deepLinkTarget(intent.dataString)
         }
     }
 }

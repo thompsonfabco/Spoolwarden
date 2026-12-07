@@ -4,10 +4,16 @@ import java.net.URI
 import java.net.URISyntaxException
 import java.net.URLDecoder
 
-/** What the server's pairing QR carries: `fkit://pair?h=<host>.local&p=<port>&t=<token>&fp=<sha256 hex>&ip=<ipv4>...`. */
+/**
+ * What the server's pairing QR carries: `fkit://pair?h=<host>.local&p=<port>&t=<token>&fp=<sha256 hex>&ip=<ipv4>...`
+ * (or the same with `spoolwarden://pair`).
+ */
 data class PairingPayload(val host: String, val port: Int, val token: String, val fingerprint: String, val ips: List<String>)
 
 private val FINGERPRINT = Regex("[0-9a-fA-F]{64}")
+
+/** The pairing link's schemes: `fkit` (what Hubs emit today) and `spoolwarden` (the new name), both accepted forever. */
+private val PAIRING_SCHEMES = setOf("fkit", "spoolwarden")
 
 /**
  * Parses the pairing QR text. Values are form-encoded (the server builds them with `urlencode(..., doseq=True)`),
@@ -21,7 +27,7 @@ fun parsePairingUri(uri: String): PairingPayload {
     } catch (e: URISyntaxException) {
         throw IllegalArgumentException("Not a Spoolwarden pairing code", e)
     }
-    require(parsed.scheme.equals("fkit", ignoreCase = true) && parsed.host.equals("pair", ignoreCase = true)) {
+    require(parsed.scheme?.lowercase() in PAIRING_SCHEMES && parsed.host.equals("pair", ignoreCase = true)) {
         "Not a Spoolwarden pairing code"
     }
 
