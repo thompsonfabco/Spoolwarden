@@ -13,14 +13,14 @@ import ssl
 
 import pytest
 
-from filament_kit import __main__ as kit_main
-from filament_kit import apply, config, events, helper as setup_helper
-from filament_kit.events import sink as events_sink
-from filament_kit.helper import tx as helper_tx
-from filament_kit.enterprise import policy
-from filament_kit.enterprise.store import cluster
-from filament_kit.enterprise.store.errors import StoreUnavailable
-from filament_kit.apply import executor as apply_executor, systemd_units as apply_systemd_units
+from spoolwarden import __main__ as kit_main
+from spoolwarden import apply, config, events, helper as setup_helper
+from spoolwarden.events import sink as events_sink
+from spoolwarden.helper import tx as helper_tx
+from spoolwarden.enterprise import policy
+from spoolwarden.enterprise.store import cluster
+from spoolwarden.enterprise.store.errors import StoreUnavailable
+from spoolwarden.apply import executor as apply_executor, systemd_units as apply_systemd_units
 
 DB_DROPIN = apply_systemd_units.ENTERPRISE_DB_DROPIN.format(unit="filament-kit.service")
 
@@ -147,7 +147,7 @@ def test_enterprise_ops_without_the_code_are_refused_with_the_module_off(op, dir
     """Before: enterprise_scim_op, enterprise_approver_check, enterprise_sso_status and enterprise_change_password had
     no module-off gate and went to the store (`_pg_get_toggles`, the helper's store) on a base install; the others
     had a gate of their own each. Now one gate in front of every one of them."""
-    from filament_kit.enterprise import store
+    from spoolwarden.enterprise import store
     config.save({"placement": {"box_count": 2}, "modules": {"enterprise": False}})
     _database_xml()                                           # configured once, now off
     opened: list[str] = []
@@ -161,7 +161,7 @@ def test_enterprise_ops_without_the_code_are_refused_with_the_module_off(op, dir
     reply = setup_helper.handle({"op": op, "client": "loopback"})
     assert reply["ok"] is False and reply["status"] == 409 and reply["error"] == "the Enterprise Feature is off", reply
     assert opened == []
-    from filament_kit.enterprise.store import audit_spool
+    from spoolwarden.enterprise.store import audit_spool
     assert not any(audit_spool.spool_dir(s).exists() for s in ("root", "service"))
 
 
@@ -185,7 +185,7 @@ def _down(*a, **k):
 def test_the_kit_server_starts_with_the_database_down(dirs, monkeypatch):
     """Before: serve_options let StoreUnavailable from get_toggles out, so main() stopped and the base functions with
     it."""
-    from filament_kit.enterprise.auth.signin import factor_dispatch as signin_fd
+    from spoolwarden.enterprise.auth.signin import factor_dispatch as signin_fd
     config.save({"placement": {"box_count": 2}, "modules": {"enterprise": True}})
     monkeypatch.setattr(policy, "get_toggles", _down)
     spooled: list[tuple[bool, str]] = []
@@ -209,8 +209,8 @@ def test_with_the_database_down_client_certificates_stay_required_where_they_cou
 
 
 def test_the_kit_server_starts_against_a_real_store_that_cannot_be_reached(dirs, monkeypatch):
-    from filament_kit.enterprise import store
-    from filament_kit.enterprise.auth.signin import factor_dispatch as signin_fd
+    from spoolwarden.enterprise import store
+    from spoolwarden.enterprise.auth.signin import factor_dispatch as signin_fd
     store.reset_for_tests()
     config.save({"placement": {"box_count": 2}, "modules": {"enterprise": True}})
     _database_xml()

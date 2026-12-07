@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit import cli, config, modules, output, share_corrections as sc, spools_cli
+from spoolwarden import cli, config, modules, output, share_corrections as sc, spools_cli
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -40,7 +40,7 @@ class _Ui:
         yield
 
 
-from filament_kit.cli import config_items, config_menu
+from spoolwarden.cli import config_items, config_menu
 
 
 def _menu():
@@ -75,7 +75,7 @@ def test_the_deleted_corrections_are_counted_in_the_singular_too(monkeypatch, ca
 
 
 def test_the_program_name_in_these_texts_is_the_constant_not_a_literal():
-    text = "".join(p.read_text(encoding="utf-8") for p in (ROOT / "server" / "filament_kit" / "cli").glob("*.py"))
+    text = "".join(p.read_text(encoding="utf-8") for p in (ROOT / "server" / "spoolwarden" / "cli").glob("*.py"))
     assert not re.findall(r'output\.fill\([^\n]*command="spoolwarden"', text)
 
 

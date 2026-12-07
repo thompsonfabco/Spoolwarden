@@ -9,12 +9,12 @@ from uuid import uuid4
 import pytest
 from starlette.testclient import TestClient
 
-from filament_kit import cli, config, demo, modules, webhooks
-from filament_kit.api import create_app
-from filament_kit.cli import context
-from filament_kit.enterprise import store
-from filament_kit.enterprise.store.repos import production_dispatch
-from filament_kit.plugins.print_management import (
+from spoolwarden import cli, config, demo, modules, webhooks
+from spoolwarden.api import create_app
+from spoolwarden.cli import context
+from spoolwarden.enterprise import store
+from spoolwarden.enterprise.store.repos import production_dispatch
+from spoolwarden.plugins.print_management import (
     admission_anchor,
     control_gate,
     dispatch,

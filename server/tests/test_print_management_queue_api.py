@@ -10,11 +10,11 @@ import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
-from filament_kit import config, demo, helper, setup_page
-from filament_kit.enterprise import policy, sessions
-from filament_kit.enterprise.auth import signin
-from filament_kit.enterprise.store.repos import production_dispatch, production_jobs, production_runs
-from filament_kit.plugins.print_management import admission_anchor, fleet, service
+from spoolwarden import config, demo, helper, setup_page
+from spoolwarden.enterprise import policy, sessions
+from spoolwarden.enterprise.auth import signin
+from spoolwarden.enterprise.store.repos import production_dispatch, production_jobs, production_runs
+from spoolwarden.plugins.print_management import admission_anchor, fleet, service
 from test_enterprise_pg_ctx_catalog_grants import _seed_role
 from test_enterprise_pg_job_lifecycle import _paused_run, _terminal_fact
 from test_print_management_admission_anchor import host  # noqa: F401 -- POSIX admission anchor fixture.

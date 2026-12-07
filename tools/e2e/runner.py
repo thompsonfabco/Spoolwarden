@@ -136,7 +136,7 @@ class E2E(CoreScenariosMixin, EnterpriseScenariosMixin):
 
     def _seed(self, sc: str) -> None:
         """What d leaves for c and g: a paired token and one opened spool whose filament has the tag UID."""
-        r = fx.kit_python("from filament_kit import pairing; print(pairing.issue('e2e').code)")
+        r = fx.kit_python("from spoolwarden import pairing; print(pairing.issue('e2e').code)")
         code, body = fx.jhttp("POST", f"{fx.KIT}/api/pair", body={"code": r.stdout.strip()})
         if code != 200 or not isinstance(body, dict) or not body.get("token"):
             raise fx.Fail(f"known state: pairing refused: {code}")

@@ -13,8 +13,8 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit.cli import cmd_reader, reader_usb
-from filament_kit import cli, config, pairing, reader_setup as rs, reader_tokens
+from spoolwarden.cli import cmd_reader, reader_usb
+from spoolwarden import cli, config, pairing, reader_setup as rs, reader_tokens
 
 TOKEN = "A" * 20 + "b-c_d" + "9" * 18                          # the shape token_urlsafe(32) makes: 43 characters
 KEY = "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEabc+/=\nxyz=\n-----END PUBLIC KEY-----\n"
@@ -120,7 +120,7 @@ def test_a_certificate_without_a_local_name_or_none_refuses_with_a_text_that_say
 
 
 def test_home_settings_are_the_certificate_the_first_address_and_the_printer(hub, monkeypatch):
-    from filament_kit.bridge import registry
+    from spoolwarden.bridge import registry
     serial = registry.add_bambu("01P00A000000001", "Garage", "X1C", "192.0.2.50", "12345678").serial
     assert rs.home_settings(serial) == {"root_ca": hub, "hub_ip": "192.0.2.7", "printer": serial}
     assert rs.home_settings()["printer"] == ""
@@ -566,7 +566,7 @@ class _FakeSerial:
 @pytest.fixture
 def fake_serial(monkeypatch):
     import types
-    from filament_kit.station import panel
+    from spoolwarden.station import panel
     monkeypatch.setitem(sys.modules, "serial", types.SimpleNamespace(Serial=_FakeSerial))
     clock = iter(x * 0.5 for x in range(10000))              # the 3 s wait for a HELLO passes without waiting
     monkeypatch.setattr(panel, "time", types.SimpleNamespace(time=lambda: next(clock)))
@@ -737,17 +737,17 @@ def test_the_buzzer_options_read_bare_buzzer_and_buzzer_with_driver_board_everyw
     root = Path(cli.__file__).resolve().parents[3]
     texts = __import__("json").loads((root / "strings" / "en.json").read_text(encoding="utf-8"))
     assert texts["flash_buzzer_high"] == "Bare buzzer" and texts["flash_buzzer_older"] == "Buzzer with driver board"
-    for rel in ("strings/strings.js", "server/filament_kit/shared_static/strings.js",
+    for rel in ("strings/strings.js", "server/spoolwarden/shared_static/strings.js",
                 "android/app/src/main/res/values/strings.xml"):
         text = (root / rel).read_text(encoding="utf-8")
         assert "Bare buzzer" in text and "Buzzer with driver board" in text, rel
         assert "Older 3-pin" not in text and "the build in the parts list" not in text, rel
-    for rel in (*(str(p.relative_to(root)) for p in sorted((root / "server/filament_kit/cli").rglob("*.py"))),
-                "server/filament_kit/reader_setup.py"):
+    for rel in (*(str(p.relative_to(root)) for p in sorted((root / "server/spoolwarden/cli").rglob("*.py"))),
+                "server/spoolwarden/reader_setup.py"):
         text = (root / rel).read_text(encoding="utf-8")
         assert "3-pin" not in text and "MOSFET" not in text, rel
     assert any("a [b]are buzzer" in p.read_text(encoding="utf-8")
-               for p in (root / "server/filament_kit/cli").rglob("*.py"))
+               for p in (root / "server/spoolwarden/cli").rglob("*.py"))
 
 
 def test_default_ota_pubkey_precedence_and_home_settings(hub, tmp_path, monkeypatch):

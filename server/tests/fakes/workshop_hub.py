@@ -7,10 +7,10 @@ import shutil
 import httpx
 import pytest
 
-from filament_kit import api, config, intake_history, library, modules, pairing, reader_tokens, setup_code
-from filament_kit.bridge import registry
-from filament_kit.helper import _jobs as helper_jobs
-from filament_kit.spoolman import Spoolman
+from spoolwarden import api, config, intake_history, library, modules, pairing, reader_tokens, setup_code
+from spoolwarden.bridge import registry
+from spoolwarden.helper import _jobs as helper_jobs
+from spoolwarden.spoolman import Spoolman
 
 import test_builds as TB
 import test_generate as TG

@@ -7,11 +7,11 @@ import ssl
 from types import SimpleNamespace
 from uuid import uuid4
 
-from filament_kit.plugins.print_management import service
-from filament_kit.plugins.print_management.companion.auth import PrincipalProof
-from filament_kit.plugins.print_management.companion.identity import RateLimiter
-from filament_kit.plugins.print_management.gateway import listener
-from filament_kit.plugins.print_management.gateway.parser import (
+from spoolwarden.plugins.print_management import service
+from spoolwarden.plugins.print_management.companion.auth import PrincipalProof
+from spoolwarden.plugins.print_management.companion.identity import RateLimiter
+from spoolwarden.plugins.print_management.gateway import listener
+from spoolwarden.plugins.print_management.gateway.parser import (
     MAX_JSON_BYTES,
     MAX_UPLOAD_BYTES,
     ParserRejection,
@@ -20,9 +20,9 @@ from filament_kit.plugins.print_management.gateway.parser import (
     parse_profile_request,
     validate_host_header,
 )
-from filament_kit.plugins.print_management.gateway.protocols.base import ProtocolError
-from filament_kit.plugins.print_management.gateway.protocols.moonraker import MOONRAKER_SPEC
-from filament_kit.plugins.print_management.gateway.protocols.print_host import PRINT_HOST_SPEC
+from spoolwarden.plugins.print_management.gateway.protocols.base import ProtocolError
+from spoolwarden.plugins.print_management.gateway.protocols.moonraker import MOONRAKER_SPEC
+from spoolwarden.plugins.print_management.gateway.protocols.print_host import PRINT_HOST_SPEC
 
 ENDPOINT_ID = str(uuid4())  # Test endpoint UUID.
 

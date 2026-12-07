@@ -1,7 +1,7 @@
 # Orca Spoolwarden Agent (`orca-spoolwarden-agent`)
 
 Standalone, separately distributable `PrinterAgentBase` adapter for Orca Slicer.
-Never imported by `server/filament_kit/`.
+Never imported by `server/spoolwarden/`.
 
 ## Security & Contract Guarantees
 

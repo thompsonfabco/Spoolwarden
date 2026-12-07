@@ -24,21 +24,21 @@ import pytest
 from test_console_core import owned  # noqa: F401
 from test_setup_page import env  # noqa: F401
 
-from filament_kit import apply, cli, config, event_sink, events, health, hub_view, helper as setup_helper, status, watch
-from filament_kit.cli import cmd_core
-from filament_kit.helper import ops_enterprise_policy
-from filament_kit.enterprise import acme_client, oidc_auth, policy, saml_auth, siem, users
-from filament_kit.enterprise.siem import transport as siem_transport
-from filament_kit.apply import egress as apply_egress, station_sync as apply_station_sync, systemd_units as apply_systemd_units
+from spoolwarden import apply, cli, config, event_sink, events, health, hub_view, helper as setup_helper, status, watch
+from spoolwarden.cli import cmd_core
+from spoolwarden.helper import ops_enterprise_policy
+from spoolwarden.enterprise import acme_client, oidc_auth, policy, saml_auth, siem, users
+from spoolwarden.enterprise.siem import transport as siem_transport
+from spoolwarden.apply import egress as apply_egress, station_sync as apply_station_sync, systemd_units as apply_systemd_units
 
 ROOT = Path(__file__).resolve().parents[2]
-REQS = ROOT / "server" / "filament_kit" / "enterprise-requirements.txt"
+REQS = ROOT / "server" / "spoolwarden" / "enterprise-requirements.txt"
 
 
 def _egress():
     """enterprise/egress.py is new with this fix: imported in the tests that use it, so the file still runs on
     the tree before it and each test fails there for its own reason."""
-    from filament_kit.enterprise import egress
+    from spoolwarden.enterprise import egress
     return egress
 
 
@@ -396,7 +396,7 @@ def real_ldap(monkeypatch):
 
 
 def test_ldap_service_bind_search_and_user_bind_with_the_real_library(real_ldap):
-    from filament_kit.enterprise import ldap_auth
+    from spoolwarden.enterprise import ldap_auth
     info = ldap_auth.authenticate_ldap("alice", "alice-pw", dict(LDAP_CFG), bind_pw="svc-pw")
     # keyed on the directory plus the entry's stable id (F-120, ldap.id_attribute auto); the DN is the bind hint
     assert info["issuer"] == "ldap:dc.corp.example"
@@ -409,7 +409,7 @@ def test_ldap_service_bind_search_and_user_bind_with_the_real_library(real_ldap)
 
 
 def test_ldap_a_wrong_password_a_wrong_service_password_or_a_filter_injection_is_refused(real_ldap):
-    from filament_kit.enterprise import ldap_auth
+    from spoolwarden.enterprise import ldap_auth
     with pytest.raises(ldap_auth.LdapError, match="Invalid username or password"):
         ldap_auth.authenticate_ldap("alice", "nope", dict(LDAP_CFG), bind_pw="svc-pw")
     with pytest.raises(ldap_auth.LdapError, match="bind failed"):
@@ -421,7 +421,7 @@ def test_ldap_a_wrong_password_a_wrong_service_password_or_a_filter_injection_is
 
 def test_ldap_connections_never_follow_referrals(real_ldap):
     """A referral would carry the bind to a server the directory names; before, ldap3's default (follow) was kept."""
-    from filament_kit.enterprise import ldap_auth
+    from spoolwarden.enterprise import ldap_auth
     ldap_auth.authenticate_ldap("bob", "bob-pw", dict(LDAP_CFG), bind_pw="svc-pw")
     assert real_ldap and all(c.auto_referrals is False for c in real_ldap)
 
@@ -470,7 +470,7 @@ def test_ldaps_checks_the_server_name_against_its_certificate(tmp_path, monkeypa
     the TLS step (and then fails at the bind, there being no LDAP server behind it). The listener is on this machine,
     which enterprise egress refuses (F-082): the egress filter is lifted here, the name check is what is tested."""
     from cryptography import x509
-    from filament_kit.enterprise import egress, ldap_auth
+    from spoolwarden.enterprise import egress, ldap_auth
     monkeypatch.setattr(ldap_auth, "_check_host", lambda host: None)
     monkeypatch.setattr(egress, "refused_address", lambda ip: None)
     wrong_cert, wrong_key = _tls_cert(x509.DNSName("other.example"))
@@ -517,7 +517,7 @@ def test_the_requirements_file_is_package_data_so_the_signed_release_carries_it(
     """The wheel is inside the tarball whose hash SHA256SUMS.sig signs (tools/make_release.sh, release.py)."""
     assert apply_egress.ENTERPRISE_REQUIREMENTS.samefile(REQS)
     data = tomllib.loads((ROOT / "server/pyproject.toml").read_text(encoding="utf-8"))
-    assert "enterprise-requirements.txt" in data["tool"]["setuptools"]["package-data"]["filament_kit"]
+    assert "enterprise-requirements.txt" in data["tool"]["setuptools"]["package-data"]["spoolwarden"]
     assert "uv build --wheel server" in (ROOT / "tools/make_release.sh").read_text(encoding="utf-8")
 
 
@@ -888,7 +888,7 @@ def test_a_host_with_control_characters_never_reaches_the_connect_line():
 
 def test_apply_time_discovery_uses_the_enterprise_ca_bundle(monkeypatch):
     """Before: discovery ran without the CA bundle the sign-in uses, so an IdP behind a private CA failed at apply."""
-    from filament_kit.enterprise import users
+    from spoolwarden.enterprise import users
     seen = []
     monkeypatch.setattr(users, "get_secret", lambda name: "-----PEM-----" if name == "ca_bundle" else None)
     monkeypatch.setattr(oidc_auth, "discover", lambda issuer, ca_pem="", **k: seen.append(ca_pem) or {})

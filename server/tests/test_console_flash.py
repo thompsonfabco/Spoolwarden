@@ -14,10 +14,10 @@ from pathlib import Path
 import pytest
 from test_setup_page import AWAY, BASE, CODE, H, HOME, Helper, client, env, make, post  # noqa: F401
 
-from filament_kit import cli, config, reader_flash as rf, reader_setup as rs, reader_tokens, helper as setup_helper
-from filament_kit.cli import reader_usb
-from filament_kit.helper import _jobs as helper_jobs, ops_printers
-from filament_kit.profiles import statexml
+from spoolwarden import cli, config, reader_flash as rf, reader_setup as rs, reader_tokens, helper as setup_helper
+from spoolwarden.cli import reader_usb
+from spoolwarden.helper import _jobs as helper_jobs, ops_printers
+from spoolwarden.profiles import statexml
 
 STATIC = Path(cli.__file__).parent.parent / "setup_static"
 ROOT = Path(cli.__file__).resolve().parents[3]
@@ -45,7 +45,7 @@ HUB_IP = "192.0.2.7"
 @pytest.fixture
 def home(monkeypatch):
     """The Hub's own certificate in the etc folder (as the real maker writes it) and its home name and address."""
-    from filament_kit import pairing
+    from spoolwarden import pairing
     etc = config.paths().etc
     etc.mkdir(parents=True, exist_ok=True)
     pairing.make_cert("fkhub", [HUB_IP], etc)
@@ -55,7 +55,7 @@ def home(monkeypatch):
 
 
 def _printer(name="Garage"):
-    from filament_kit.bridge import registry
+    from spoolwarden.bridge import registry
     return registry.add_bambu("01P00A000000001", name, "X1C", "192.0.2.50", "12345678").serial
 
 
@@ -186,7 +186,7 @@ def test_the_server_way_carries_the_chosen_printer_and_refuses_a_bad_one(app, mo
 
 
 def _klipper(name="Bench"):
-    from filament_kit.bridge import registry
+    from spoolwarden.bridge import registry
     return registry.add_klipper(name, "mainsail.local").serial
 
 

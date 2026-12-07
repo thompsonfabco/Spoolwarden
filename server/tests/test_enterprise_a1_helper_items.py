@@ -14,13 +14,13 @@ from starlette.testclient import TestClient
 from test_enterprise_pg_backup_restore import _conninfo
 from test_enterprise_r12_rw1_last_admin import _newboss_live_oldboss_in_dump, _users
 
-from filament_kit import api, config, helper as setup_helper, pairing, setup_code
-from filament_kit.helper import _auth_scim
-from filament_kit.enterprise import policy, rbac, service_accounts, sessions, users
-from filament_kit.enterprise.auth import helper_client
-from filament_kit.enterprise.store import restore
-from filament_kit.enterprise.store.errors import PermissionDenied, StoreError
-from filament_kit.spoolman import Spoolman
+from spoolwarden import api, config, helper as setup_helper, pairing, setup_code
+from spoolwarden.helper import _auth_scim
+from spoolwarden.enterprise import policy, rbac, service_accounts, sessions, users
+from spoolwarden.enterprise.auth import helper_client
+from spoolwarden.enterprise.store import restore
+from spoolwarden.enterprise.store.errors import PermissionDenied, StoreError
+from spoolwarden.spoolman import Spoolman
 
 CODE = "13572468"
 ADMIN_PW = "Tq7-zebra-lantern-91"
@@ -134,7 +134,7 @@ def test_a1_12_a_database_refusal_of_a_key_short_of_a_floor_is_step_up_unavailab
 
     def refused(*_a, **_k):
         raise PermissionDenied("permission denied for function", sqlstate="42501")
-    from filament_kit import alerts_api
+    from spoolwarden import alerts_api
     monkeypatch.setattr(alerts_api, "events_answer", refused)
 
     def ask():
@@ -160,7 +160,7 @@ def test_a1_16_a_step_4_disagreement_leaves_the_store_closed_at_loaded_and_aband
 ):
     """Before: step 4 checked the rows it wrote rather than the forecast's own function on the same inputs, and its
     refusal offered only --abandon."""
-    from filament_kit.enterprise.store.restore import never_wider as restore_never_wider
+    from spoolwarden.enterprise.store.restore import never_wider as restore_never_wider
     dump = _newboss_live_oldboss_in_dump(pg_role_conn, tmp_path)
     ci = _conninfo(pg_cluster, pg_db, "sw_owner")
     marker = tmp_path / "restore-pending.xml"

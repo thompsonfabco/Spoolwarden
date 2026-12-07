@@ -25,9 +25,9 @@ from cryptography.x509.oid import NameOID
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
-from filament_kit import api, apply, config, event_sink, pairing, helper as setup_helper, setup_page
-from filament_kit.helper import access as helper_access
-from filament_kit.enterprise import (
+from spoolwarden import api, apply, config, event_sink, pairing, helper as setup_helper, setup_page
+from spoolwarden.helper import access as helper_access
+from spoolwarden.enterprise import (
     acme_client,
     certs,
     ldap_auth,
@@ -44,8 +44,8 @@ from filament_kit.enterprise import (
     siem,
     users,
 )
-from filament_kit.enterprise.auth import helper_client
-from filament_kit.spoolman import Spoolman
+from spoolwarden.enterprise.auth import helper_client
+from spoolwarden.spoolman import Spoolman
 
 
 @pytest.fixture(autouse=True)
@@ -445,7 +445,7 @@ def test_h4_crash_safe_master_key_rotation():
     assert count >= 2
     assert users.get_secret("ldap_bind_pw") == "bind-secret-value"
     assert users.get_secret("siem_webhook_secret") == "webhook-secret-value"
-    from filament_kit.enterprise import root_mfa
+    from spoolwarden.enterprise import root_mfa
     # the next step's code: enrolment's confirm took this step's, and a step is never taken twice (replay)
     assert root_mfa.verify(u["id"], mfa.totp_code(secret, time.time() + 30)) is True
 
@@ -545,7 +545,7 @@ def test_l2_l5_l6_cert_ca_constraint_siem_crlf_and_mfa_recovery_consistency():
     with pytest.raises(certs.CertError, match="not a CA"):
         certs.cert_upload(chain_pem, leaf_key_pem)
 
-    from filament_kit.enterprise.siem import formatters as siem_formatters
+    from spoolwarden.enterprise.siem import formatters as siem_formatters
     # L5: siem_formatters._format_syslog strips \r\n
     syslog_line = siem_formatters._format_syslog(
         {"kind": "auth.login\r\nFAKE", "ts": "2026-01-01T00:00:00Z\r\n", "data": {"msg": "a\r\nb"}},
@@ -862,8 +862,8 @@ def test_round8_mfa_disable_single_verification():
 
 def _pending_totp(user_id: str):
     """The user's unexpired pending authenticator, or None (`identity.credential` in state 'pending')."""
-    from filament_kit.enterprise.store import get as get_store
-    from filament_kit.enterprise.store.repos import credentials as cred_repos
+    from spoolwarden.enterprise.store import get as get_store
+    from spoolwarden.enterprise.store.repos import credentials as cred_repos
     with get_store("helper").write.helper() as tx:
         return cred_repos.get_pending_totp(tx, user_id)
 
@@ -978,7 +978,7 @@ def test_round9_validate_session_returns_none_for_deleted_user():
 
 
 def test_round9_ssrf_blocks_cgnat_and_ipv4_mapped_ipv6():
-    from filament_kit.enterprise.siem import transport as siem_transport
+    from spoolwarden.enterprise.siem import transport as siem_transport
     for host in ("100.64.0.1", "[::ffff:100.64.0.1]"):
         with pytest.raises(oidc_auth.OidcError):
             oidc_auth._resolve_and_pin_ip(f"https://{host}/", allow_private_ip=False)
@@ -1190,7 +1190,7 @@ def test_round11_api_mfa_verify_uses_shared_mfa_challenge_lock(spoolman_url):
 
 
 def test_round12_safe_redirect_uri_rejects_backslash_and_userinfo():
-    from filament_kit.setup_console import enterprise as enterprise_tab
+    from spoolwarden.setup_console import enterprise as enterprise_tab
 
     assert enterprise_tab._safe_redirect_uri("http://evil.com\\@127.0.0.1:8080/cb") is False
     assert enterprise_tab._safe_redirect_uri("http://user@127.0.0.1:8080/cb") is False
@@ -1199,7 +1199,7 @@ def test_round12_safe_redirect_uri_rejects_backslash_and_userinfo():
 
 
 def test_round12_intake_rbac_enforced_when_multiuser_on_rbac_off():
-    from filament_kit.web import intake
+    from spoolwarden.web import intake
 
     _enable_enterprise_policy(multiuser_login=True, rbac=False)
     u_view = users.create_user("viewer_intake_r12", "viewer", password="correct-horse-battery-1")
@@ -1227,7 +1227,7 @@ def test_round12_intake_rbac_enforced_when_multiuser_on_rbac_off():
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows: no owners; the lock is taken without safe_fs or the "
                                                     "owner table (perms.apply runs on POSIX only)")
 def test_round12_locked_file_chowns_state_lock_when_root(monkeypatch):
-    from filament_kit import perms, safe_fs
+    from spoolwarden import perms, safe_fs
     seen = []
     monkeypatch.setattr(perms, "apply", lambda key, fd: seen.append(key))     # the owner table decides (P2)
     spool_dir = config.paths().state / "enterprise" / "audit-spool"

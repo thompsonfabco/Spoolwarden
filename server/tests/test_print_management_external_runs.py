@@ -4,8 +4,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from filament_kit import watch
-from filament_kit.plugins.print_management import external_runs as ingest
+from spoolwarden import watch
+from spoolwarden.plugins.print_management import external_runs as ingest
 
 
 def test_watch_poll_observes_only_when_enabled(monkeypatch):

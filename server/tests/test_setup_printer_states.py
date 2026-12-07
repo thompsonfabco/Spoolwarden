@@ -7,8 +7,8 @@ import io
 
 import pytest
 
-from filament_kit import api, trusted
-from filament_kit.bridge import registry, status
+from spoolwarden import api, trusted
+from spoolwarden.bridge import registry, status
 from test_setup_page import (AWAY, CODE, HOME, SERIAL, STATIC, client, env, helper, make)  # noqa: F401
 from test_setup_trusted import _trust
 
@@ -108,7 +108,7 @@ def test_the_per_printer_replies_are_unchanged(env, helper, fleet):
     assert keys[kl.serial] == {"serial", "serial_hash", "name", "model", "ip", "configured", "state", "pinned", "family",
                                "host", "port", "api_key", "lane_data", "redacted"}
     p = registry.load()[SERIAL]
-    from filament_kit.api import routes_printers as api_printers
+    from spoolwarden.api import routes_printers as api_printers
     assert set(api_printers._printer_view(p, mgr)) == {"id", "name", "model", "serial", "ip", "configured", "state", "camera",
                                                        "model_name", "summary", "family", "pinned", "auto", "auto_possible"}
 

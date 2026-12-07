@@ -1,9 +1,9 @@
 """C1: XML 1.0 cannot hold most control characters; a name from the LAN must never make a data file unreadable."""
 import time
 
-from filament_kit.bridge import registry, xmlfile
-from filament_kit.bridge.klipper import detect
-from filament_kit.bridge.klipper import usage as kusage
+from spoolwarden.bridge import registry, xmlfile
+from spoolwarden.bridge.klipper import detect
+from spoolwarden.bridge.klipper import usage as kusage
 
 
 def test_clean_drops_invalid_xml_characters():

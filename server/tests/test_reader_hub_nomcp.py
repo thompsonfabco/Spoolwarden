@@ -17,15 +17,15 @@ class Block:
             raise ModuleNotFoundError("No module named " + repr(name))
 sys.meta_path.insert(0, Block())
 sys.path.insert(0, sys.argv[1])
-from filament_kit import config
-from filament_kit.api import routes_intake as api
-from filament_kit.spoolman import Spoolman
+from spoolwarden import config
+from spoolwarden.api import routes_intake as api
+from spoolwarden.spoolman import Spoolman
 cfg = config.load()
 routes = api._intake_web_app(cfg, Spoolman(cfg["spoolman_url"]), None)
 paths = {r.path for r in routes}
 assert "/reader/healthz" in paths and "/reader/scan" in paths and "/reader/printers" in paths, sorted(paths)
 assert not [m for m in sys.modules if m == "mcp" or m.startswith("mcp.")], "mcp was imported"
-assert "filament_kit.web.auth" not in sys.modules
+assert "spoolwarden.web.auth" not in sys.modules
 print("OK")
 """
 

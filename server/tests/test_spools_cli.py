@@ -8,8 +8,8 @@ import builtins
 
 import pytest
 
-from filament_kit import output, spools_cli
-from filament_kit.web.slots import SlotError
+from spoolwarden import output, spools_cli
+from spoolwarden.web.slots import SlotError
 from hub_fakes import FakeApi, FakePage, run_json, spool_view
 
 

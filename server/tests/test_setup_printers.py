@@ -9,15 +9,15 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit import cli, hostaddr, klipper_cli, modules, release, setup_page
-from filament_kit import secret_input
-from filament_kit.cli import printer_menu
-from filament_kit.bridge import mapping, registry
-from filament_kit.bridge.connection import PrinterOffline
-from filament_kit.bridge.klipper import discovery
-from filament_kit.bridge.klipper.moonraker import Offline, Unauthorized
-from filament_kit.bridge.slottest import PrinterBusy
-from filament_kit.setup_console import printers_tab
+from spoolwarden import cli, hostaddr, klipper_cli, modules, release, setup_page
+from spoolwarden import secret_input
+from spoolwarden.cli import printer_menu
+from spoolwarden.bridge import mapping, registry
+from spoolwarden.bridge.connection import PrinterOffline
+from spoolwarden.bridge.klipper import discovery
+from spoolwarden.bridge.klipper.moonraker import Offline, Unauthorized
+from spoolwarden.bridge.slottest import PrinterBusy
+from spoolwarden.setup_console import printers_tab
 from test_setup_page import (CODE, H, HOSTNAME, SERIAL, STATIC, FakeManager, client, env, helper, make, manager, post)  # noqa: F401
 
 KEY = "abcdef0123456789abcdef0123456789"
@@ -58,7 +58,7 @@ class FakeMapper:
     def report(self, serial):
         if self.fail:
             raise self.fail
-        from filament_kit.bridge import printer_report
+        from spoolwarden.bridge import printer_report
         path = printer_report.save(serial, b"<printer-report format='1'/>", "H2D")
         return {"name": path.name, "xml": "<printer-report/>", "path": str(path)}
 
@@ -275,7 +275,7 @@ def test_klipper_probe_asks_for_printer_info_without_saving(both, monkeypatch, f
 
 
 def test_a_klipper_printer_is_added_with_a_name_and_no_access_code(both, manager, caplog):
-    caplog.set_level(logging.INFO, logger="filament_kit")
+    caplog.set_level(logging.INFO, logger="spoolwarden")
     c = client(both)
     r = post(c, "printers/klipper", {"host": NAME, "name": "Workshop"})
     assert r.status_code == 200, r.text
@@ -285,7 +285,7 @@ def test_a_klipper_printer_is_added_with_a_name_and_no_access_code(both, manager
 
 
 def test_the_api_key_is_write_only(both, manager, caplog):
-    caplog.set_level(logging.INFO, logger="filament_kit")
+    caplog.set_level(logging.INFO, logger="spoolwarden")
     c = client(both)
     r = post(c, "printers/klipper", {"host": NAME, "port": "7130", "name": "Workshop", "api_key": KEY})
     assert r.status_code == 200 and KEY not in r.text
@@ -473,7 +473,7 @@ def scanned(monkeypatch):
 
 
 def test_scan_finds_and_lists_for_picking(both, scanned, caplog):
-    caplog.set_level(logging.INFO, logger="filament_kit")
+    caplog.set_level(logging.INFO, logger="spoolwarden")
     c = client(both)
     r = post(c, "printers/scan", {})
     assert r.status_code == 200 and scanned == ["192.168.1.0/24"]
@@ -522,9 +522,9 @@ def test_detect_never_returns_the_key(both, kl, monkeypatch):
 @pytest.fixture
 def mapped(env, helper, manager, names, monkeypatch):
     fake = FakeMapper()
-    import filament_kit.api as api
+    import spoolwarden.api as api
     from test_setup_page import Spoolman
-    on = modules.enabled(__import__("filament_kit.config", fromlist=["load"]).load()) | {"klipper"}
+    on = modules.enabled(__import__("spoolwarden.config", fromlist=["load"]).load()) | {"klipper"}
     app = api.create_app(Spoolman("http://127.0.0.1:9"), printers=manager, camera_hub=object(), mapper=fake, enabled_modules=on,
                          setup={"helper": helper, "hosts": lambda: {HOSTNAME}})
     return app, fake
@@ -614,8 +614,8 @@ def test_a_family_with_its_module_off_is_not_rendered():
 
 def test_map_by_loading_filament_on_a_klipper_printer(env, helper, manager, kl):
     """The page's routes reach the Klipper family's session (bridge/klipper/manual.py), not the Bambu mapper."""
-    from filament_kit.bridge import family
-    from filament_kit.bridge.klipper import manual as kmanual
+    from spoolwarden.bridge import family
+    from spoolwarden.bridge.klipper import manual as kmanual
     from test_klipper_manual_map import StubFamily
     k = type("K", (), {"manual": kmanual.KlipperManualMaps(StubFamily(labels=("T0",))), "sync": lambda self: None})()
     c = client(make(env, helper, family.Printers(bambu=manager, klipper=k), add=frozenset({"klipper"})))
@@ -667,7 +667,7 @@ def test_a_file_that_exists_but_is_not_a_report_name_is_refused(mapped, name):
     """The 404s above could come from a file that is simply not there; here every name has a real file behind it."""
     app, _ = mapped
     _bambu()
-    from filament_kit import config
+    from spoolwarden import config
     d = config.paths().state / "printers" / SERIAL
     d.mkdir(parents=True, exist_ok=True)
     for decoy in (d / "printers.xml", d / "printers.xml.bak", d / "notes.txt", d.parent / "decoy.txt",
@@ -684,8 +684,8 @@ def test_a_file_that_exists_but_is_not_a_report_name_is_refused(mapped, name):
                                   "printer-report-H2D-20261110-120000.xml/", "x/printer-report-H2D-20261110-120000.xml",
                                   "printer-report-H2D-20261110-120000.xml\n"])
 def test_read_saved_takes_only_a_report_name(mapped, name):
-    from filament_kit import config
-    from filament_kit.bridge import printer_report
+    from spoolwarden import config
+    from spoolwarden.bridge import printer_report
     d = config.paths().state / "printers" / SERIAL
     d.mkdir(parents=True, exist_ok=True)
     (d / "printers.xml").write_text("<secret/>")
@@ -700,7 +700,7 @@ def test_read_saved_takes_only_a_report_name(mapped, name):
 def test_a_planted_link_is_not_followed(mapped, tmp_path):
     app, _ = mapped
     _bambu()
-    from filament_kit import config
+    from spoolwarden import config
     d = config.paths().state / "printers" / SERIAL
     d.mkdir(parents=True, exist_ok=True)
     secret = tmp_path / "secret"
@@ -722,7 +722,7 @@ def test_an_offline_printer_says_so(mapped):
 def test_the_row_says_when_a_report_would_help(mapped):
     app, _ = mapped
     _bambu()
-    from filament_kit import config
+    from spoolwarden import config
     import json
     d = config.paths().state / "printers" / SERIAL
     d.mkdir(parents=True, exist_ok=True)
@@ -738,7 +738,7 @@ def test_the_row_says_when_a_report_would_help(mapped):
 def test_the_states_read_says_which_bambu_printers_hold_a_slot_map(both, kl):
     """The design, Hub page: the Connection column says "Slots mapped" for a printer whose map the Hub holds. The read stays light (a file
     check, no connection) and a Klipper printer has no such field."""
-    from filament_kit.bridge import ams
+    from spoolwarden.bridge import ams
     _bambu()
     c = client(both)
     locked = c.get("/setup/api/printers/states").json()
@@ -785,7 +785,7 @@ def test_the_scan_refusals_name_the_subnet_field(both, scanned):
 
 def test_the_add_on_refusal_carries_its_reason_and_the_page_reads_that_not_the_text(both, monkeypatch):
     """The page shows the add-on text and Try again from the reply's `reason`, so a rewording cannot break it."""
-    from filament_kit import klipper_cli, release
+    from spoolwarden import klipper_cli, release
 
     def bad(v, cfg):
         raise release.ReleaseError("a bad signature")
@@ -797,9 +797,9 @@ def test_the_add_on_refusal_carries_its_reason_and_the_page_reads_that_not_the_t
 
 
 def test_extension_setup_routes_keep_discovery_and_onboarding_guarded(env, helper, manager, monkeypatch):
-    from filament_kit.bridge import family, onboarding
+    from spoolwarden.bridge import family, onboarding
     from types import SimpleNamespace
-    from filament_kit.setup_page import SetupPage
+    from spoolwarden.setup_page import SetupPage
 
     provider = SimpleNamespace(discover=lambda: [onboarding.Candidate("candidate1", "Test")])
     printers = family.Printers(providers={"extra": provider})

@@ -19,8 +19,8 @@ from pathlib import Path
 import fk_pg
 import pytest
 
-from filament_kit.enterprise.store import drill, restore
-from filament_kit.enterprise.store.errors import StoreError
+from spoolwarden.enterprise.store import drill, restore
+from spoolwarden.enterprise.store.errors import StoreError
 
 
 # ---------------------------------------------------------------- no pipes for the start (any platform)

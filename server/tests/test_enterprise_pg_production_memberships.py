@@ -5,7 +5,7 @@ from uuid import uuid4
 import psycopg
 import pytest
 
-from filament_kit.enterprise import policy
+from spoolwarden.enterprise import policy
 from test_print_management_ownership import _login
 
 
@@ -100,7 +100,7 @@ def test_scope_intersections_and_cursor_revocation(pg_role_conn, pg_store):
 
 
 def test_hidden_allocated_attempt_cannot_appear_settled(pg_role_conn, pg_store):
-    from filament_kit.enterprise.store.repos import production_jobs as jobs
+    from spoolwarden.enterprise.store.repos import production_jobs as jobs
     from test_enterprise_pg_job_lifecycle import _paused_run, _session
 
     owner = pg_role_conn("sw_owner",autocommit=True)

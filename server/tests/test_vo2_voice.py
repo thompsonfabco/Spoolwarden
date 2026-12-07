@@ -12,11 +12,11 @@ import pytest
 from test_console_general import app  # noqa: F401
 from test_setup_page import client, env, post  # noqa: F401
 
-from filament_kit import config, helper as setup_helper, station_client, voice_state
-from filament_kit.profiles import statexml
-from filament_kit.setup_console import general_tab, voice_tab
-from filament_kit.setup_page import Refused
-from filament_kit.station_client import StationCallError
+from spoolwarden import config, helper as setup_helper, station_client, voice_state
+from spoolwarden.profiles import statexml
+from spoolwarden.setup_console import general_tab, voice_tab
+from spoolwarden.setup_page import Refused
+from spoolwarden.station_client import StationCallError
 
 
 class Station:
@@ -161,7 +161,7 @@ def test_apply_the_helper_the_installer_and_the_updater_never_read_it():
 
 
 def test_the_state_backup_takes_the_file_with_the_state_folder():
-    from filament_kit import backup
+    from spoolwarden import backup
     state = dict(backup.roots())["var/lib/filament-kit"]
     assert state == config.paths().state and _file().parent == state
 
@@ -464,7 +464,7 @@ def test_the_root_side_never_touches_voice_xml_it_asks_the_service():
 @pytest.fixture
 def wire(monkeypatch):
     """The real `call` path with the network replaced: records the headers and the body of each call."""
-    from filament_kit.station import page
+    from spoolwarden.station import page
     seen = []
     key = page.token_key("a station token 0123456789")
     monkeypatch.setattr(station_client, "station_endpoint", lambda url: ("127.0.0.1", 5003, "ab" * 32))
@@ -480,7 +480,7 @@ def wire(monkeypatch):
 @pytest.mark.parametrize("send", [lambda: station_client.send_voice("http://h", {"speed": 90}),
                                   lambda: station_client.voice_test("http://h", {"speed": 90})])
 def test_the_voice_calls_carry_a_proof_the_station_accepts(wire, send):
-    from filament_kit.station import page
+    from spoolwarden.station import page
     seen, key, _ = wire
     send()
     path, headers, body = seen[0]
@@ -494,7 +494,7 @@ def test_the_voice_calls_need_the_proof_and_go_plain_only_to_a_station_with_no_c
     """A voice call needs the pairing proof, as the station's /settings does. Integration: with the wave's
     rule, a station that told the Hub no certificate is called over plain HTTP for a change, carrying
     the proof; so without a key nothing is sent at all, and without a certificate it is sent plain WITH the proof."""
-    from filament_kit.station import page
+    from spoolwarden.station import page
     seen, key, mp = wire
     mp.setattr(station_client, "proof_key", lambda *, pinned=True: None)
     with pytest.raises(StationCallError):
@@ -508,7 +508,7 @@ def test_the_voice_calls_need_the_proof_and_go_plain_only_to_a_station_with_no_c
 
 
 def test_a_proof_made_for_other_values_or_another_key_is_not_good(wire):
-    from filament_kit.station import page
+    from spoolwarden.station import page
     seen, key, _ = wire
     station_client.send_voice("http://h", {"speed": 90})
     _, headers, body = seen[0]
@@ -521,10 +521,10 @@ def test_a_proof_made_for_other_values_or_another_key_is_not_good(wire):
                                   lambda: station_client.voice_test("http://h", {"speed": 90})])
 def test_the_sender_proof_passes_the_station_check_of_both_voice_routes(wire, send):
     """Cross-check with the station's own verifier (station.page.Access.proof_ok). The station's routes on branch
-    vo1-station-voice (server/filament_kit/station/http.py:203, 10f2386c) accept a /voice or /voice/test call only when
+    vo1-station-voice (server/spoolwarden/station/http.py:203, 10f2386c) accept a /voice or /voice/test call only when
     `caller == guard.LISTED and proof is not None and access.proof_ok("voice", proof, raw)`, `raw` being the exact body
     bytes; the same call is made here with the sender's proof. A proof of purpose "settings" is not good there."""
-    from filament_kit.station import page
+    from spoolwarden.station import page
     seen, key, _ = wire
     send()
     path, headers, body = seen[0]

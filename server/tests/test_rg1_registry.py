@@ -6,11 +6,11 @@ from __future__ import annotations
 
 import pytest
 
-from filament_kit import alerts_cli, cli, config, output, spools_cli, status
+from spoolwarden import alerts_cli, cli, config, output, spools_cli, status
 import time
-from filament_kit.cli import cmd_station
-from filament_kit.station import panel, panel_flash, panel_setup
-from filament_kit.station import state as station_state
+from spoolwarden.cli import cmd_station
+from spoolwarden.station import panel, panel_flash, panel_setup
+from spoolwarden.station import state as station_state
 
 
 def run(capsys, argv):
@@ -150,7 +150,7 @@ def test_panel_wifi_off_goes_back_to_usb_even_with_no_panel_there(bench, monkeyp
 
 
 def test_panel_wifi_off_with_no_panel_on_usb_says_panel_still_holds_settings(bench, monkeypatch, capsys):
-    from filament_kit import spools_cli
+    from spoolwarden import spools_cli
     monkeypatch.setattr(panel, "open_panel", lambda dev: None)
     monkeypatch.setattr(panel_setup, "disable", lambda send=None: {"panel_link": "usb", "panel_forgotten": False})
     assert cmd_station.cmd_station_panel_wifi(off=True, run=bench.run) == 0

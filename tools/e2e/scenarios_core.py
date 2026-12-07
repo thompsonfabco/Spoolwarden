@@ -83,7 +83,7 @@ class CoreScenariosMixin:
         on = {k for k, v in (cfg.get("modules") or {}).items() if v}
         run.check(sc, "ai_intake is off and there is no API key",
                   "ai_intake" not in on and not (fx.ETC / "anthropic_key").exists(), str(sorted(on)))
-        r = fx.kit_python("from filament_kit import pairing; print(pairing.issue('e2e').code)")
+        r = fx.kit_python("from spoolwarden import pairing; print(pairing.issue('e2e').code)")
         code_txt = r.stdout.strip()
         if r.returncode or not re.fullmatch(r"\d{6}", code_txt):
             raise fx.Fail(f"cannot issue a pairing code: {r.stderr[-400:]}")
@@ -136,7 +136,7 @@ class CoreScenariosMixin:
         code = secrets.token_hex(4)                  # a throwaway Access Code for the fake printer only
         self.printer = fake_printer.Broker(fx.SERIAL, code, self.run.work / "printer-certs")
         # what `spoolwarden config` -> Printers -> add printer does (registry.upsert of a fresh, configured entry)
-        r = fx.kit_python("import os\nfrom filament_kit.bridge import registry\n"
+        r = fx.kit_python("import os\nfrom spoolwarden.bridge import registry\n"
                           f"registry.upsert(registry.Printer({fx.SERIAL!r}, 'E2E H2D', 'O1D', '127.0.0.1', "
                           "os.environ['FK_E2E_CODE'], True))", env_extra={"FK_E2E_CODE": code})
         if r.returncode:

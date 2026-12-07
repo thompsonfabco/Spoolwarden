@@ -1,10 +1,10 @@
 """Spool and usage events written by the code that changes things, through the event sink."""
 import pytest
 
-from filament_kit import event_sink, inventory, storage
-from filament_kit.event_sink import NullSink, StoreSink
-from filament_kit.events import EventStore
-from filament_kit.spoolman import Spoolman
+from spoolwarden import event_sink, inventory, storage
+from spoolwarden.event_sink import NullSink, StoreSink
+from spoolwarden.events import EventStore
+from spoolwarden.spoolman import Spoolman
 
 RULES = {"pla_location": "Rack 1", "box_prefix": "Storage box ", "box_count": 2,
          "overflow": "Overflow", "sealed_location": "Sealed stock"}
@@ -127,7 +127,7 @@ def test_a_failing_sink_or_hook_never_fails_the_spool_change(sm):
 def test_the_store_sink_swallows_a_store_error(sm):
     class Broken:
         def write(self, *a, **k):
-            from filament_kit.events import EventError
+            from spoolwarden.events import EventError
             raise EventError("a link")
     event_sink.set_sink(StoreSink(Broken()))
     assert new_spool(sm)

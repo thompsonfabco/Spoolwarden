@@ -10,8 +10,8 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from filament_kit.enterprise.store import render
-from filament_kit.enterprise.store.errors import RoleCheckError
+from spoolwarden.enterprise.store import render
+from spoolwarden.enterprise.store.errors import RoleCheckError
 
 APPEND = "SELECT api.event_append(NULL, %s, %s, %s, %s, %s, NULL, '{}'::text[], '{}'::text[], NULL)"
 

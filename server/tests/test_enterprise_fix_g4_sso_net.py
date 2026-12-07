@@ -18,14 +18,14 @@ from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.testclient import TestClient
 
-from filament_kit import newnames
-from filament_kit import config, pairing, helper as setup_helper, setup_page
-from filament_kit.enterprise import oidc_auth, pending_cap, policy, saml_auth, sessions, users
-from filament_kit.enterprise.auth import helper_client, signin
-from filament_kit.enterprise.auth.types import ClientContext
-from filament_kit.enterprise.store import get as get_store
-from filament_kit.setup_console import enterprise as enterprise_tab
-from filament_kit.setup_page import SetupPage
+from spoolwarden import newnames
+from spoolwarden import config, pairing, helper as setup_helper, setup_page
+from spoolwarden.enterprise import oidc_auth, pending_cap, policy, saml_auth, sessions, users
+from spoolwarden.enterprise.auth import helper_client, signin
+from spoolwarden.enterprise.auth.types import ClientContext
+from spoolwarden.enterprise.store import get as get_store
+from spoolwarden.setup_console import enterprise as enterprise_tab
+from spoolwarden.setup_page import SetupPage
 
 BASE = "https://workshop-hub:8710"
 ORIGIN = {"Origin": BASE}

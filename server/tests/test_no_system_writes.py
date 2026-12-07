@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit import apply
+from spoolwarden import apply
 
 
 def test_a_planted_write_to_a_system_path_is_refused_and_recorded(system_writes):

@@ -3,8 +3,8 @@ import threading
 
 import pytest
 
-from filament_kit import newnames
-from filament_kit import camera_ticket as ct
+from spoolwarden import newnames
+from spoolwarden import camera_ticket as ct
 
 
 class Clock:

@@ -12,10 +12,10 @@ from fakes import local_reader_fake as lrf
 from fakes.claude_fake import FakeClaude
 from starlette.testclient import TestClient
 
-from filament_kit import config, intake, local_reader, modules, pairing
-from filament_kit import secret_input
-from filament_kit.api import create_app
-from filament_kit.spoolman import Spoolman
+from spoolwarden import config, intake, local_reader, modules, pairing
+from spoolwarden import secret_input
+from spoolwarden.api import create_app
+from spoolwarden.spoolman import Spoolman
 from test_setup_page import env  # noqa: F401  (a fixture: the setup page's test settings)
 
 JPEG = b"\xff\xd8\xff\xe0" + b"x" * 100
@@ -364,7 +364,7 @@ def test_a_mode_change_keeps_the_local_reader():
 # ---------- status, the setup page's reader test, the CLI ----------
 
 def test_status_rows(fake_reader, dead_url, monkeypatch):
-    from filament_kit import local_intake_install, status
+    from spoolwarden import local_intake_install, status
     url, data = fake_reader
     setup(url)
     rows = list(status.local_reader_rows(config.load()))
@@ -395,7 +395,7 @@ def test_the_setup_page_tests_the_reader(fake_reader, env):
 
 
 def test_cli_status_and_test(sm, spoolman_url, fake_reader, dead_url, capsys, tmp_path):
-    from filament_kit import cli
+    from spoolwarden import cli
     url, data = fake_reader
     setup(url, {"spoolman": True, "server": True, "local_intake": True})
     cfg = config.load()
@@ -421,7 +421,7 @@ def test_cli_config_label_reader(monkeypatch):
     """5 Label Reader with both readers on: 1 Engine order, 5 Address, 6 Tier."""
     import io
     import sys
-    from filament_kit import cli, config
+    from spoolwarden import cli, config
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
     cfg = config.load()
     cfg["modules"] = {**{n: True for n in BOTH}, "local_intake": True}
@@ -444,7 +444,7 @@ RULES = {"pla_location": "Rack 1", "box_prefix": "Storage box ", "box_count": 2,
 
 
 def _record(sm, photo=True):
-    from filament_kit import intake_history, inventory
+    from spoolwarden import intake_history, inventory
     it = {k: v for k, v in lrf.ITEM.items() if k not in ("photos", "existing_filament_id", "estimates",
                                                          "sealed_reason", "line")}
     if photo:
@@ -454,7 +454,7 @@ def _record(sm, photo=True):
 
 
 def test_the_local_reader_revises_a_record_for_free(sm, fake_reader):
-    from filament_kit import intake_history
+    from spoolwarden import intake_history
     url, data = fake_reader
     setup(url, {"spoolman": True, "server": True, "local_intake": True})
     hid, cap = _record(sm), Cap()
@@ -469,7 +469,7 @@ def test_the_local_reader_revises_a_record_for_free(sm, fake_reader):
 
 
 def test_a_local_reader_without_revise_gives_way_to_claude(sm, fake_reader):
-    from filament_kit import intake_history
+    from spoolwarden import intake_history
     url, data = fake_reader
     setup(url)
     data["errors"] = [(404, "not_found", None)]
@@ -479,7 +479,7 @@ def test_a_local_reader_without_revise_gives_way_to_claude(sm, fake_reader):
 
 
 def test_a_record_without_a_photo_is_not_sent_to_the_local_reader(sm, fake_reader):
-    from filament_kit import intake_history
+    from spoolwarden import intake_history
     url, data = fake_reader
     setup(url, {"spoolman": True, "server": True, "local_intake": True})
     hid = _record(sm, photo=False)
@@ -562,7 +562,7 @@ def test_the_page_sets_and_removes_the_reader_token_with_the_code(env, caplog):
 
 
 def test_the_cli_sets_the_reader_token_hidden(monkeypatch, capsys):
-    from filament_kit import cli
+    from spoolwarden import cli
     monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     monkeypatch.setattr(secret_input, "ask", lambda prompt: "tok-cli-2")
     assert cli.main(["local-intake", "token"]) == 0
@@ -582,7 +582,7 @@ def test_a_reader_that_needs_a_token_says_where_to_set_it(fake_reader):
 
 
 def test_the_cli_token_needs_root(monkeypatch, capsys):
-    from filament_kit import cli
+    from spoolwarden import cli
     monkeypatch.delenv("FK_NO_SYSTEMD", raising=False)
     monkeypatch.setattr(cli.context, "_is_root", lambda: False)
     assert cli.main(["local-intake", "token"]) == 3 and "administrator rights" in capsys.readouterr().err

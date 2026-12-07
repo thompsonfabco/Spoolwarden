@@ -3,7 +3,7 @@ import os
 
 import pytest
 
-from filament_kit import config, library, pairing
+from spoolwarden import config, library, pairing
 
 
 @pytest.fixture(autouse=True)

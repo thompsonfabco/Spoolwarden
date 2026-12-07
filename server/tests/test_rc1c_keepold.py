@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit.profiles import builds, lines as lines_mod, statexml, updates as updates_mod
+from spoolwarden.profiles import builds, lines as lines_mod, statexml, updates as updates_mod
 
 import test_builds as TB
 import test_generate as TG

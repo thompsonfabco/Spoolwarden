@@ -179,6 +179,6 @@ def full_disk(monkeypatch, used=96):
     """The Hub's disk `used` per cent full for the code of alerts.py (the Storage row of the Checks is measured there)."""
     from collections import namedtuple
 
-    from filament_kit import alerts
+    from spoolwarden import alerts
     usage = namedtuple("usage", "total used free")
     monkeypatch.setattr(alerts.shutil, "disk_usage", lambda path: usage(100_000_000_000, used * 1_000_000_000, (100 - used) * 1_000_000_000))

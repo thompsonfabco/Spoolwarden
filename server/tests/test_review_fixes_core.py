@@ -25,8 +25,8 @@ def _block_password_hash(monkeypatch: pytest.MonkeyPatch) -> None:
     real_import = builtins.__import__
 
     def _fake_import(name, globals=None, locals=None, fromlist=(), level=0):
-        if name == "filament_kit.enterprise.auth" or (
-            name == "filament_kit.enterprise.auth.password_hash"
+        if name == "spoolwarden.enterprise.auth" or (
+            name == "spoolwarden.enterprise.auth.password_hash"
         ):
             raise ImportError("blocked for fallback test")
         if fromlist and "password_hash" in fromlist and name.endswith("enterprise.auth"):
@@ -41,7 +41,7 @@ def _b64_nopad(raw: bytes) -> str:
 
 
 def test_verify_password_phc_fallback_valid_and_validation_guards(monkeypatch: pytest.MonkeyPatch) -> None:
-    from filament_kit.helper import _auth_crypto
+    from spoolwarden.helper import _auth_crypto
 
     _block_password_hash(monkeypatch)
     salt = b"0123456789abcdef"
@@ -78,7 +78,7 @@ def test_verify_password_phc_fallback_valid_and_validation_guards(monkeypatch: p
 
 
 def test_acl_read_returns_none_only_for_no_acl_errnos(monkeypatch: pytest.MonkeyPatch) -> None:
-    from filament_kit import acl
+    from spoolwarden import acl
 
     no_acl_err = next(iter(acl._NO_ACL_ERRNOS))
     monkeypatch.setattr(
@@ -106,7 +106,7 @@ def test_acl_read_returns_none_only_for_no_acl_errnos(monkeypatch: pytest.Monkey
 
 
 def test_web_access_copy_closes_fds_on_fdopen_failure(monkeypatch: pytest.MonkeyPatch) -> None:
-    from filament_kit import nofollow, web_access
+    from spoolwarden import nofollow, web_access
 
     closed: list[int] = []
     unlinked: list[str] = []
@@ -166,8 +166,8 @@ def test_web_access_copy_closes_fds_on_fdopen_failure(monkeypatch: pytest.Monkey
 
 
 def test_outbox_load_moves_unreadable_under_file_lock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from filament_kit import events
-    from filament_kit.web.event_outbox import Outbox
+    from spoolwarden import events
+    from spoolwarden.web.event_outbox import Outbox
 
     outbox_path = tmp_path / "events-outbox.xml"
     outbox_path.write_text("<not-valid-xml", encoding="utf-8")
@@ -205,10 +205,10 @@ def test_outbox_load_moves_unreadable_under_file_lock(tmp_path: Path, monkeypatc
 
 
 def test_should_audit_logs_debug_on_policy_error(monkeypatch: pytest.MonkeyPatch, caplog) -> None:
-    from filament_kit import enterprise, event_sink
+    from spoolwarden import enterprise, event_sink
 
     monkeypatch.setattr(enterprise, "is_enabled", lambda: (_ for _ in ()).throw(RuntimeError("pg down")))
-    with caplog.at_level(logging.DEBUG, logger="filament_kit.event_sink"):
+    with caplog.at_level(logging.DEBUG, logger="spoolwarden.event_sink"):
         assert event_sink._should_audit("spool.moved") is True
     assert any("policy read failed checking activity_audit" in rec.message for rec in caplog.records)
 
@@ -219,7 +219,7 @@ def test_should_audit_logs_debug_on_policy_error(monkeypatch: pytest.MonkeyPatch
 
 
 def test_enterprise_requires_admin_and_check_mapped_role_toggles(monkeypatch: pytest.MonkeyPatch) -> None:
-    from filament_kit.helper import access
+    from spoolwarden.helper import access
 
     pg_calls = []
     monkeypatch.setattr(access, "_pg_get_toggles", lambda: pg_calls.append(1) or {"rbac": True})

@@ -8,15 +8,15 @@ plugins {
 
 // The app carries the kit's version, so nothing here is bumped by hand. The code is the release workflow's formula.
 val kitVersion: MatchResult = Regex("""(?m)^__version__ = "(\d+)\.(\d+)\.(\d+)"\s*$""")
-    .find(rootDir.resolve("../server/filament_kit/__init__.py").readText())
-    ?: error("server/filament_kit/__init__.py has no MAJOR.MINOR.PATCH __version__")
+    .find(rootDir.resolve("../server/spoolwarden/__init__.py").readText())
+    ?: error("server/spoolwarden/__init__.py has no MAJOR.MINOR.PATCH __version__")
 val kitVersionCode = kitVersion.groupValues.let { (_, major, minor, patch) ->
     major.toInt() * 10000 + minor.toInt() * 100 + patch.toInt()
 }
 
 
 android {
-    namespace = "com.thompsonfabco.filamentkit"
+    namespace = "com.thompsonfabco.spoolwarden"
     compileSdk = 37
 
     defaultConfig {

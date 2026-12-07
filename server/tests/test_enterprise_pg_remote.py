@@ -15,8 +15,8 @@ import pytest
 
 import fk_pg
 from fakes import serving
-from filament_kit.enterprise.store import remote
-from filament_kit.enterprise.store.errors import RoleCheckError
+from spoolwarden.enterprise.store import remote
+from spoolwarden.enterprise.store.errors import RoleCheckError
 
 _CUSTOM_ROLES: dict[str, str] = {
     "owner": "hub_owner",

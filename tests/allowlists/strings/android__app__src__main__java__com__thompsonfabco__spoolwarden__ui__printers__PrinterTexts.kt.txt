@@ -1,0 +1,3 @@
+android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/printers/PrinterTexts.kt | id | wire key or value, not shown (EV7b)
+android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/printers/PrinterTexts.kt | name | wire key or value, not shown (EV7b)
+android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/printers/PrinterTexts.kt | vendor | wire key or value, not shown (EV7b)

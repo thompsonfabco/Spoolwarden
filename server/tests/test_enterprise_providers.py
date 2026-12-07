@@ -13,11 +13,11 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 
-from filament_kit.enterprise import ldap_auth, mfa, oidc_auth, policy, saml_auth, scim, secrets_store
-from filament_kit.enterprise.auth import helper_client, providers, registry
-from filament_kit.enterprise.auth.helper_client import HelperRefused
-from filament_kit.enterprise.auth.pending import PendingSignIn
-from filament_kit.enterprise.auth.providers import (
+from spoolwarden.enterprise import ldap_auth, mfa, oidc_auth, policy, saml_auth, scim, secrets_store
+from spoolwarden.enterprise.auth import helper_client, providers, registry
+from spoolwarden.enterprise.auth.helper_client import HelperRefused
+from spoolwarden.enterprise.auth.pending import PendingSignIn
+from spoolwarden.enterprise.auth.providers import (
     LdapProvider,
     OidcProvider,
     PasswordProvider,
@@ -27,11 +27,11 @@ from filament_kit.enterprise.auth.providers import (
     WebAuthnProvider,
     helper_execution,
 )
-from filament_kit.enterprise.auth.providers.password import _hash_phc_scrypt
-from filament_kit.enterprise.auth.types import AccountRef, AuthenticatorProvider, ClientContext, FactorError, Kind
-from filament_kit.enterprise.store.repos import credentials as creds_repo
-from filament_kit.enterprise.store.repos import secrets as secrets_repo
-from filament_kit.enterprise.store.repos import users as users_repo
+from spoolwarden.enterprise.auth.providers.password import _hash_phc_scrypt
+from spoolwarden.enterprise.auth.types import AccountRef, AuthenticatorProvider, ClientContext, FactorError, Kind
+from spoolwarden.enterprise.store.repos import credentials as creds_repo
+from spoolwarden.enterprise.store.repos import secrets as secrets_repo
+from spoolwarden.enterprise.store.repos import users as users_repo
 
 
 def _client_ctx(surface: str = "hub") -> ClientContext:

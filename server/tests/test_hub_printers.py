@@ -10,9 +10,9 @@ import os
 
 import pytest
 
-from filament_kit import api, pairing, setup_page
-from filament_kit.bridge import mapping as bridge_mapping, registry, status as bridge_status, tlspin
-from filament_kit.profiles import statexml
+from spoolwarden import api, pairing, setup_page
+from spoolwarden.bridge import mapping as bridge_mapping, registry, status as bridge_status, tlspin
+from spoolwarden.profiles import statexml
 
 from test_hub_page_audit import _missing, _node, _run, _serve, hub_app  # noqa: F401
 from test_hub_presets_ui import AsHttps, T, _drive
@@ -432,9 +432,9 @@ ADDON_COMMANDS = SCAN_AND_ADDON % ("await quiet();", """
 
 @pytest.fixture
 def klipper_tools(monkeypatch, printers_hub):
-    from filament_kit import klipper_cli, setup_page
-    from filament_kit.bridge.klipper import discovery
-    from filament_kit.setup_console import printers_tab
+    from spoolwarden import klipper_cli, setup_page
+    from spoolwarden.bridge.klipper import discovery
+    from spoolwarden.setup_console import printers_tab
     monkeypatch.setattr(printers_tab, "SCAN_GAP", 0)
     for mod in (setup_page, setup_page.app):
         monkeypatch.setattr(mod, "CHECK_GAP", 0)      # the passes of one run read the commands a few seconds apart
@@ -1060,7 +1060,7 @@ return { hlsLoaded, hlsSupported, nativeHls, hlsCalls, videoMounted, noHlsShown,
 
 def test_select_second_core_one_l_from_discovery(monkeypatch, request, tmp_path):
     import httpx
-    from filament_kit.bridge import family, prusalink
+    from spoolwarden.bridge import family, prusalink
 
     serials = {"192.168.1.21": "CORE001", "192.168.1.22": "CORE002"}
 

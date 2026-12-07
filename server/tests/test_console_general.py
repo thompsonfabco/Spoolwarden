@@ -7,9 +7,9 @@ from pathlib import Path
 import pytest
 from test_setup_page import Helper, client, env, make, post  # noqa: F401
 
-from filament_kit import cli, config, remote, helper as setup_helper
-from filament_kit.helper import _jobs as helper_jobs, ops_printers, ops_storage, ops_system, server as helper_server
-from filament_kit.setup_console import general_tab
+from spoolwarden import cli, config, remote, helper as setup_helper
+from spoolwarden.helper import _jobs as helper_jobs, ops_printers, ops_storage, ops_system, server as helper_server
+from spoolwarden.setup_console import general_tab
 
 STATIC = Path(cli.__file__).parent.parent / "setup_static"
 
@@ -284,8 +284,8 @@ def test_the_view_and_local_intake_health_show_local_intake_url(app, monkeypatch
 
 
 def test_history_use_counts_valid_record_folders_without_parsing_json(app, monkeypatch):
-    from filament_kit import intake_history
-    from filament_kit.profiles import statexml
+    from spoolwarden import intake_history
+    from spoolwarden.profiles import statexml
     root = intake_history._root()
     good = root / "abcdef012345"
     good.mkdir(parents=True, exist_ok=True)
@@ -307,9 +307,9 @@ def test_history_use_counts_valid_record_folders_without_parsing_json(app, monke
 ])
 def test_log_level_saves_and_applies_live(app, restarts, applies, level, expected):
     import logging
-    from filament_kit import logging_cfg
+    from spoolwarden import logging_cfg
 
-    fk = logging.getLogger("filament_kit")
+    fk = logging.getLogger("spoolwarden")
     st = logging.getLogger("intake-station")
     old_fk, old_st = fk.level, st.level
     try:
@@ -334,9 +334,9 @@ def test_log_level_invalid_is_refused(app, restarts, applies, bad):
 
 def test_log_level_in_group_saves_and_applies_live(app, restarts, applies):
     import logging
-    from filament_kit import logging_cfg
+    from spoolwarden import logging_cfg
 
-    fk = logging.getLogger("filament_kit")
+    fk = logging.getLogger("spoolwarden")
     st = logging.getLogger("intake-station")
     old_fk, old_st = fk.level, st.level
     try:

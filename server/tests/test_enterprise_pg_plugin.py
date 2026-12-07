@@ -12,8 +12,8 @@ import xml.etree.ElementTree as ET
 
 import pytest
 
-from filament_kit import apply
-from filament_kit.apply import egress as apply_egress
+from spoolwarden import apply
+from spoolwarden.apply import egress as apply_egress
 
 REPO = Path(__file__).resolve().parents[2]
 PLUGIN_DIR = REPO / "tools" / "testenv_plugin"
@@ -196,7 +196,7 @@ def test_f083_helper_module_swallowed_import_fails_on_linux(tmp_path):
 # ---------------------------------------------------------------- Packaging, pinning & CI/testenv wiring
 
 def test_enterprise_requirements_pins_psycopg_pool_pyjwt_and_no_downgrades():
-    reqs_path = REPO / "server" / "filament_kit" / "enterprise-requirements.txt"
+    reqs_path = REPO / "server" / "spoolwarden" / "enterprise-requirements.txt"
     text = reqs_path.read_text(encoding="utf-8")
     joined = re.sub(r"\\\s*\n\s*", " ", "\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith("#")))
     pins: dict[str, tuple[str, list[str]]] = {}
@@ -216,7 +216,7 @@ def test_enterprise_requirements_pins_psycopg_pool_pyjwt_and_no_downgrades():
 
 def test_pyproject_package_data_includes_store_assets():
     data = tomllib.loads((REPO / "server" / "pyproject.toml").read_text(encoding="utf-8"))
-    pkg_data = set(data["tool"]["setuptools"]["package-data"]["filament_kit"])
+    pkg_data = set(data["tool"]["setuptools"]["package-data"]["spoolwarden"])
     for asset in (
         "enterprise/store/manifest.xml",
         "enterprise/store/schema.xml",

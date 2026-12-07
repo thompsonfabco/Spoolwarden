@@ -1,7 +1,7 @@
 import pytest
 
-from filament_kit import config
-from filament_kit.modules import (
+from spoolwarden import config
+from spoolwarden.modules import (
     LEGACY, MODES, MODULES, ModuleError, dependents, enabled, mode_of, set_mode, validate,
 )
 
@@ -233,7 +233,7 @@ def test_validate_checks_web_lan_entries_are_networks():
 # ---------- checklist menu ----------
 
 def test_menu_lines_generic_and_marks_needs():
-    from filament_kit import modules
+    from spoolwarden import modules
     lines = modules.menu_lines({})
     assert len(lines) == len(MODULES)
     for i, (n, m) in enumerate(MODULES.items(), 1):
@@ -249,27 +249,27 @@ def test_menu_lines_generic_and_marks_needs():
 
 
 def test_toggle_on_pulls_needs_and_says_so():
-    from filament_kit import modules
+    from spoolwarden import modules
     on, notes = modules.toggle(frozenset(), "remote")
     assert on == {"remote", "web", "server"}
     assert "web" in notes[0] and "server" in notes[0]
 
 
 def test_toggle_off_lists_transitive_dependents():
-    from filament_kit import modules
+    from spoolwarden import modules
     on, notes = modules.toggle(MODES["server"] | {"web", "remote"}, "server")
     assert not ({"server", "web", "remote", "ai_intake", "printers", "presets"} & on)
     assert "web" in notes[0] and "remote" in notes[0]
 
 
 def test_toggle_unknown():
-    from filament_kit import modules
+    from spoolwarden import modules
     with pytest.raises(ModuleError):
         modules.toggle(frozenset(), "nope")
 
 
 def test_preset_keeps_opt_ins():
-    from filament_kit import modules
+    from spoolwarden import modules
     on, _ = modules.preset(MODES["server"] | {"web"}, "server")
     assert "web" in on
     on, _ = modules.preset(MODES["server"] | {"web"}, "station")
@@ -277,7 +277,7 @@ def test_preset_keeps_opt_ins():
 
 
 def test_close_selection():
-    from filament_kit import modules
+    from spoolwarden import modules
     on, notes = modules.close_selection(["spoolman", "printers"])
     assert on == {"spoolman", "printers", "server"} and notes
     with pytest.raises(ModuleError):
@@ -285,7 +285,7 @@ def test_close_selection():
 
 
 def test_missing_and_collect_settings():
-    from filament_kit import config, modules
+    from spoolwarden import config, modules
     cfg = config.DEFAULTS
     assert modules.missing_settings(frozenset({"server"}), cfg) == []
     assert modules.missing_settings(frozenset({"web", "orders", "station"}), cfg) == [
@@ -329,7 +329,7 @@ def test_set_mode_keeps_ai_intake_that_was_on():
 
 def test_klipper_module_is_opt_in_and_survives_enabled():
     """__main__ starts the Klipper bridge only when enabled() returns "klipper": an unknown name is dropped there."""
-    from filament_kit.modules import enabled
+    from spoolwarden.modules import enabled
     assert MODULES["klipper"].depends == ("server",) and MODULES["klipper"].units == ()
     assert "klipper" not in MODES["server"] and "klipper" not in MODES["all-in-one"]
     assert "klipper" in enabled({"modules": {"server": True, "klipper": True}})

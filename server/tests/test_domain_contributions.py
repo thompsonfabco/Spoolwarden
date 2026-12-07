@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from filament_kit import alerts, analytics, orders_import
+from spoolwarden import alerts, analytics, orders_import
 
 
 def test_order_parser_uses_common_normalization():

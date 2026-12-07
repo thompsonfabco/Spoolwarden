@@ -1,6 +1,6 @@
 import pytest
 
-from filament_kit.bridge import models
+from spoolwarden.bridge import models
 
 
 @pytest.mark.parametrize("model,name", [

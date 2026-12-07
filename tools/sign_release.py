@@ -4,8 +4,8 @@
   keygen --out PATH      make an ed25519 key pair; the private key goes to PATH (mode 0600, never overwritten),
                          only the public key is printed. Keep PATH off the repo; add its contents as the GitHub
                          Actions secret FK_RELEASE_KEY yourself (repo Settings > Secrets and variables > Actions).
-  set-pubkey KEY         write the public key (base64) into server/filament_kit/release.py and get.sh
-  sync-get               copy server/filament_kit/release.py into get.sh (after editing release.py)
+  set-pubkey KEY         write the public key (base64) into server/spoolwarden/release.py and get.sh
+  sync-get               copy server/spoolwarden/release.py into get.sh (after editing release.py)
   sign SUMS              write SUMS.sig with the key in FK_RELEASE_KEY (or --key-file); refuses when the key does not
                          match the public key in release.py, so a release that get.sh cannot verify is never made
   pubkey --key-file F    print the public key of a private key file
@@ -22,7 +22,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-RELEASE_PY = Path("server/filament_kit/release.py")
+RELEASE_PY = Path("server/spoolwarden/release.py")
 GET_SH = Path("get.sh")
 BEGIN = "cat > \"$tmp/fk_release.py\" <<'FK_RELEASE_PY'\n"
 END = "\nFK_RELEASE_PY\n"

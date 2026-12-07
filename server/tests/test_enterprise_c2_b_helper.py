@@ -26,8 +26,8 @@ from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
-from filament_kit import backup, config, events, helper as setup_helper, pairing, setup_code, setup_page
-from filament_kit.helper import (
+from spoolwarden import backup, config, events, helper as setup_helper, pairing, setup_code, setup_page
+from spoolwarden.helper import (
     _auth_crypto,
     access as helper_access,
     ops_system,
@@ -35,10 +35,10 @@ from filament_kit.helper import (
     server as helper_server,
     tx as helper_tx,
 )
-from filament_kit.enterprise import (mfa, policy, rbac, root_mfa, secrets_store, service_accounts, sessions, siem, users)
-from filament_kit.enterprise.auth import helper_client
-from filament_kit.enterprise.store import get as get_store
-from filament_kit.enterprise.store.repos import credentials as cred_repos
+from spoolwarden.enterprise import (mfa, policy, rbac, root_mfa, secrets_store, service_accounts, sessions, siem, users)
+from spoolwarden.enterprise.auth import helper_client
+from spoolwarden.enterprise.store import get as get_store
+from spoolwarden.enterprise.store.repos import credentials as cred_repos
 
 CODE = "13572468"
 HOST = "workshop-hub"

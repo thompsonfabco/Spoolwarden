@@ -8,8 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit.station import panel, panel_flash as pf
-from filament_kit.station import state as st
+from spoolwarden.station import panel, panel_flash as pf
+from spoolwarden.station import state as st
 
 
 class Done:

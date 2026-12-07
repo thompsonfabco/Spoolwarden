@@ -1,7 +1,7 @@
 """The Slicer Sync's own state files as XML: config, state, the install marker, the pairing
 kept aside, and the build marker files (BUILD, KEPT) of an installed build.
 
-The codec is the Hub's (`filament_kit/profiles/statexml.py`): the two write the same bytes for the same data, and a
+The codec is the Hub's (`spoolwarden/profiles/statexml.py`): the two write the same bytes for the same data, and a
 test holds them to it. Slicer Sync has no dependencies, so reading uses the standard parser after the two things a
 local file never needs are refused: a DOCTYPE and an entity declaration. A file larger than MAX_BYTES is not read.
 

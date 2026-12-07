@@ -4,11 +4,11 @@ import pytest
 from fakes.claude_fake import FakeClaude
 from starlette.testclient import TestClient
 
-from filament_kit import config, inventory, pairing
-from filament_kit.profiles import statexml
-from filament_kit.api import create_app
-from filament_kit.spoolman import Spoolman
-from filament_kit.inventory import mutations as inv_mutations, spoolman_client as inv_client
+from spoolwarden import config, inventory, pairing
+from spoolwarden.profiles import statexml
+from spoolwarden.api import create_app
+from spoolwarden.spoolman import Spoolman
+from spoolwarden.inventory import mutations as inv_mutations, spoolman_client as inv_client
 
 JPEG = b"\xff\xd8\xff\xe0" + b"x" * 100
 PNG = b"\x89PNG\r\n\x1a\n" + b"0" * 50
@@ -101,7 +101,7 @@ def test_unpair_revokes_only_the_caller(sm, caplog):
     c = client(sm)
     mine, other = token(), token()
     device = pairing.authorize(mine)[0]
-    with caplog.at_level("INFO", logger="filament_kit.api"):
+    with caplog.at_level("INFO", logger="spoolwarden.api"):
         r = c.delete("/api/pair", headers=auth(mine))
     assert r.status_code == 200 and r.json() == {"revoked": True}
     assert c.get("/api/spools", headers=auth(mine)).status_code == 401
@@ -345,7 +345,7 @@ def test_read_oversized_hint_400(sm, caplog):
 
 
 def test_add_failed_502_partial(sm, monkeypatch):
-    from filament_kit.spoolman import SpoolmanError
+    from spoolwarden.spoolman import SpoolmanError
     real_post, spools = sm.post, []
 
     def post(path, body):
@@ -690,7 +690,7 @@ def test_x_spoolwarden_client_records_home_assistant_kind(sm):
 def test_read_retry_and_revise_refund_cap_on_outage(sm):
     import anthropic
     import httpx
-    from filament_kit import intake_history, inventory
+    from spoolwarden import intake_history, inventory
     reads = config.paths().state / "reads.json"
     fake = FakeClaude(READ, raises=anthropic.APIConnectionError(request=httpx.Request("POST", "https://x")))
     c = client(sm, fake)

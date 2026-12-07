@@ -10,16 +10,16 @@ from typing import Any
 
 import pytest
 
-from filament_kit import config, status
-from filament_kit.enterprise.store import audit_spool, break_glass, health
-from filament_kit.enterprise.store.errors import (
+from spoolwarden import config, status
+from spoolwarden.enterprise.store import audit_spool, break_glass, health
+from spoolwarden.enterprise.store.errors import (
     RestorePendingError,
     RoleCheckError,
     SchemaIncompatibleError,
     StoreUnavailable,
 )
-from filament_kit.enterprise.store.types import DrillResult, MaintenanceReport
-from filament_kit.helper import ops_enterprise_policy
+from spoolwarden.enterprise.store.types import DrillResult, MaintenanceReport
+from spoolwarden.helper import ops_enterprise_policy
 
 
 @pytest.fixture
@@ -196,7 +196,7 @@ def test_status_row_maps_store_exceptions_and_marker_files(
     env_paths: dict[str, Path],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import filament_kit.enterprise.store as store_mod
+    import spoolwarden.enterprise.store as store_mod
 
     # Unreachable store -> StoreUnavailable
     monkeypatch.setattr(store_mod, "get", lambda proc="service": (_ for _ in ()).throw(StoreUnavailable("down")))
@@ -258,7 +258,7 @@ def test_db_panel_summary_contains_contracted_keys_local_and_remote(
                 "pool_max": 6,
             }
 
-    import filament_kit.enterprise.store as store_mod
+    import spoolwarden.enterprise.store as store_mod
     monkeypatch.setattr(store_mod, "get", lambda proc="service": _FakeStore())
     drill_at = datetime(2026, 11, 29, 2, 0, 0, tzinfo=timezone.utc)
     monkeypatch.setattr(
@@ -390,7 +390,7 @@ def test_pg_run_maintenance_retention_siem_guard_cleanup_analyze_and_drill(
     - runs weekly ANALYZE on first pass and skips on immediate second pass;
     - invokes drill.run_drill() when include_drill=True.
     """
-    from filament_kit.enterprise.store.repos import events as events_repo
+    from spoolwarden.enterprise.store.repos import events as events_repo
 
     now = datetime.now(timezone.utc)
     old_dt = datetime(2023, 1, 15, 12, 0, 0, tzinfo=timezone.utc)
@@ -453,8 +453,8 @@ def test_pg_run_maintenance_retention_siem_guard_cleanup_analyze_and_drill(
     )
 
     # The syslog target is the one forwarding sends to (the guard waits for active targets only).
-    from filament_kit import helper as setup_helper
-    from filament_kit.enterprise import policy
+    from spoolwarden import helper as setup_helper
+    from spoolwarden.enterprise import policy
 
     with pg_store["helper"].write.helper() as tx:
         pol = policy._normalize_policy(policy.DEFAULTS)
@@ -494,7 +494,7 @@ def test_pg_run_maintenance_retention_siem_guard_cleanup_analyze_and_drill(
         failures_in_a_row=0,
         removed_by_never_wider={},
     )
-    import filament_kit.enterprise.store.drill as drill_mod
+    import spoolwarden.enterprise.store.drill as drill_mod
     monkeypatch.setattr(drill_mod, "run_drill", lambda *, dump_path=None: fake_drill)
 
     rep2 = health.run_maintenance(include_drill=True)

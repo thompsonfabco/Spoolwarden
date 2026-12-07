@@ -23,20 +23,20 @@ from starlette.applications import Starlette
 from starlette.routing import Route
 from starlette.testclient import TestClient
 
-from filament_kit import (cli, config, event_kinds, event_sink, events, pairing, setup_code, helper as setup_helper,
+from spoolwarden import (cli, config, event_kinds, event_sink, events, pairing, setup_code, helper as setup_helper,
                           setup_page)
-from filament_kit import apply
-from filament_kit.cli import enterprise_ops
-from filament_kit.helper import _access_floors, server as helper_server, tx as helper_tx
-from filament_kit.api import create_app
-from filament_kit.enterprise import policy, sessions, siem, users
-from filament_kit.enterprise.siem import pump as siem_pump, transport as siem_transport
-from filament_kit.enterprise.auth import helper_client
-from filament_kit.enterprise.store import get as get_store
-from filament_kit.setup_console import enterprise as enterprise_tab
-from filament_kit.spoolman import Spoolman
-from filament_kit.web import event_outbox as eo
-from filament_kit.events import sqlite_backend as events_sqlite
+from spoolwarden import apply
+from spoolwarden.cli import enterprise_ops
+from spoolwarden.helper import _access_floors, server as helper_server, tx as helper_tx
+from spoolwarden.api import create_app
+from spoolwarden.enterprise import policy, sessions, siem, users
+from spoolwarden.enterprise.siem import pump as siem_pump, transport as siem_transport
+from spoolwarden.enterprise.auth import helper_client
+from spoolwarden.enterprise.store import get as get_store
+from spoolwarden.setup_console import enterprise as enterprise_tab
+from spoolwarden.spoolman import Spoolman
+from spoolwarden.web import event_outbox as eo
+from spoolwarden.events import sqlite_backend as events_sqlite
 
 PKG = Path(event_sink.__file__).parent
 CODE = "13572468"
@@ -48,7 +48,7 @@ ADMIN_PW = "Tq7-zebra-lantern-91"
 
 def _export_audit() -> dict:
     """The audit decision the export's route passes (F-076: the store shows security events only with one)."""
-    from filament_kit import audit_read
+    from spoolwarden import audit_read
     return {"audit": audit_read.decide(None, module_on=False)} if hasattr(audit_read, "shows_security") else {}
 
 
@@ -437,7 +437,7 @@ def _sink_classes():
             if s not in seen:
                 seen.add(s)
                 todo.append(s)
-    return {_sink_name(c) for c in seen if c.__module__.startswith("filament_kit")}     # not the sinks other tests define
+    return {_sink_name(c) for c in seen if c.__module__.startswith("spoolwarden")}     # not the sinks other tests define
 
 
 def test_p11_every_process_sink_hands_security_events_on(tmp_path):
@@ -570,7 +570,7 @@ def _probe_setup(c, method, url, **kw):
 
 def test_f076_every_setup_page_event_route_decides_on_the_audit_right():
     policy.save_policy(policy._normalize_policy({}))     # module on, no saved policy: 503 (fail closed)
-    from filament_kit import report
+    from spoolwarden import report
     _audit_events()
     report.collect(journal_fn=lambda unit, n: [])
     page = setup_page.SetupPage(helper=_FileHelper(), hosts=lambda: {HOST})
@@ -604,7 +604,7 @@ def test_f076_every_setup_page_event_route_decides_on_the_audit_right():
 
 
 def test_f076_the_audit_decision_ignores_the_toggles():
-    from filament_kit import audit_read
+    from spoolwarden import audit_read
     for toggles in ({}, {"multiuser_login": True}, {"rbac": True}, {"multiuser_login": True, "rbac": True}):
         pol = policy.load_policy()
         pol["toggles"].update({"multiuser_login": False, "rbac": False, **toggles})
@@ -616,7 +616,7 @@ def test_f076_the_audit_decision_ignores_the_toggles():
 
 
 def test_f117_siem_kinds_are_hidden_with_every_other_security_kind():
-    from filament_kit import audit_read
+    from spoolwarden import audit_read
     res = {"events": [{"kind": k} for k in ("siem.gap", "siem.anchor", "auth.login", "device.paired", "spool.moved")],
            "conditions": [{"kind": "siem.gap"}, {"kind": "spool.low"}]}
     audit_read.strip(res)
@@ -630,7 +630,7 @@ def test_f076_the_phone_web_app_hides_security_events_without_a_signed_in_audit_
     policy.save_policy(policy._normalize_policy({}))     # module on, no saved policy: 503 (fail closed)
     pytest.importorskip("mcp")
     from test_web_printers import FakeKit, make_app, signed
-    from filament_kit import modules
+    from spoolwarden import modules
 
     sec = [{"id": i + 1, "kind": k} for i, k in enumerate(("auth.login_failed", "siem.gap", "device.paired"))]
 
@@ -641,7 +641,7 @@ def test_f076_the_phone_web_app_hides_security_events_without_a_signed_in_audit_
                         "conditions": [{"kind": "siem.gap"}]}
             return super().get(path)
 
-    from filament_kit.web import auth
+    from spoolwarden.web import auth
     mods = {n: True for n in modules.MODES["server"]}
     mods.update({"web": True, "enterprise": True})
     config.save({"modules": mods, "web": {"public_url": "https://spools.example.test", "lan": ["192.168.1.0/24"]}})
@@ -677,8 +677,8 @@ def test_f065_r2_every_announce_site_uses_the_one_classification():
     """Every function that announces a policy change to the SIEM decides through delivery_changes (or
     notice_delivery_change); the module and secret notices have their own single inputs. No module keeps a private
     list of delivery fields."""
-    import filament_kit
-    root = Path(filament_kit.__file__).parent
+    import spoolwarden
+    root = Path(spoolwarden.__file__).parent
     own = {"notice_module_change": "modules.enterprise", "notice_secret_change": "DELIVERY_SECRETS",
            "notice": "the notice itself", "notice_delivery_change": "the one entry"}
     sites, private = {}, []
@@ -728,8 +728,8 @@ def test_f073_r2_poison_events_in_a_row_never_block_the_head(monkeypatch, n):
 
 def test_f078_r2_an_unwritable_cursor_reports_once_holds_its_place_and_fails_the_check(monkeypatch):
     """When updating audit.siem_target fails, SIEM cursor error is surfaced in status.siem_rows() without resending."""
-    from filament_kit import status
-    from filament_kit.enterprise.store.repos import siem as siem_repos
+    from spoolwarden import status
+    from spoolwarden.enterprise.store.repos import siem as siem_repos
     _forwarding_on()
     _policy_events(3)
     monkeypatch.setattr(
@@ -751,8 +751,8 @@ def test_f095_r2_events_written_before_their_kind_was_chained_are_outside_the_ch
     3.4 and 1.2): it is written there before the upgrade and imported."""
     import csv
     import io
-    from filament_kit.enterprise.store import event_import
-    from filament_kit.setup_console import history_tab
+    from spoolwarden.enterprise.store import event_import
+    from spoolwarden.setup_console import history_tab
     file_store = events.EventStore()                # the file store the module's enable imports
     old = event_kinds.is_security
     monkeypatch.setattr(events_sqlite.event_kinds, "is_security", lambda k: str(k).startswith(event_kinds.SECURITY_PREFIXES))
@@ -775,7 +775,7 @@ def test_f095_r2_events_written_before_their_kind_was_chained_are_outside_the_ch
 
 def test_f076_r2_the_hub_report_leaves_security_events_out():
     """d-R01 test_a4: the report's events section named auth.login_failed [hub:alice]."""
-    from filament_kit import report
+    from spoolwarden import report
     events.write("auth.login_failed", {"type": "hub", "id": "alice"}, event_sink.HUB, {"username": "alice"})
     events.write("spool.moved", {"type": "spool", "id": "7"}, event_sink.HUB, {"spool": "7"})
     lines = report._events_section()
@@ -790,7 +790,7 @@ def test_f095_r3_an_always_chained_kind_never_leaves_the_chain(pg_role_conn):
     append-only trigger off, and the row is made to pass the table's check (unhashed means not security)."""
     import csv
     import io
-    from filament_kit.setup_console import history_tab
+    from spoolwarden.setup_console import history_tab
     event_sink.emit("auth.login", {"type": "hub", "id": "boss"}, {"method": "local"})
     one = _kinds_stored("auth.login")[0]
     assert one["id"] == 1
@@ -820,7 +820,7 @@ async def _zz_direct(request):
 
 
 def _zz_helper():
-    from filament_kit import alerts_api
+    from spoolwarden import alerts_api
     return alerts_api.events_answer(newest=50)
 
 
@@ -832,7 +832,7 @@ async def _zz_deep(request):
 
 async def _zz_decided(request):
     from starlette.responses import JSONResponse
-    from filament_kit import audit_read
+    from spoolwarden import audit_read
     return JSONResponse(events.read(newest=50, audit=audit_read.decide({"role": "administrator"})))
 
 
@@ -900,9 +900,9 @@ def test_f076_r4_the_inner_read_has_no_everything_switch():
 def test_f076_r4_every_named_reader_is_listed_and_still_reads():
     """Every `audit_read.token(...)` in the package is a listed internal reader (with its reason), at the place the
     list names; forged decisions and tokens are refused; the legitimate readers still get security events."""
-    import filament_kit
-    from filament_kit import audit_read, report
-    root = Path(filament_kit.__file__).parent
+    import spoolwarden
+    from spoolwarden import audit_read, report
+    root = Path(spoolwarden.__file__).parent
     uses = set()
     for path in root.rglob("*.py"):
         tree = ast.parse(path.read_text(encoding="utf-8"))
@@ -938,5 +938,5 @@ def test_f076_r4_every_named_reader_is_listed_and_still_reads():
         siem._pump()
     assert {"auth.login_failed", "siem.gap", "device.paired"} <= set(sent)
     assert any("security events left out" in ln for ln in report._events_section())
-    from filament_kit import alerts_api
+    from spoolwarden import alerts_api
     assert "auth.login_failed" in [e["kind"] for e in alerts_api.newest(50, audit=audit_read.token("cli"))]

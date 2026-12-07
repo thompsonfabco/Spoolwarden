@@ -21,11 +21,11 @@ from test_enterprise_a1_helper_items import (  # noqa: F401  (env is a fixture)
     env,
 )
 
-from filament_kit import api, pairing
-from filament_kit.helper import _access_floors, _auth_scim
-from filament_kit.enterprise import rbac, service_accounts, users
-from filament_kit.enterprise.auth import policy_eval
-from filament_kit.spoolman import Spoolman
+from spoolwarden import api, pairing
+from spoolwarden.helper import _access_floors, _auth_scim
+from spoolwarden.enterprise import rbac, service_accounts, users
+from spoolwarden.enterprise.auth import policy_eval
+from spoolwarden.spoolman import Spoolman
 
 # ---------------------------------------------------------------- A1-12: the Kit API's step-up check for a key
 
@@ -103,8 +103,8 @@ def test_a1_17_the_kit_route_and_the_web_unit_carry_the_stamp(env, spoolman_url,
     import json
     from types import SimpleNamespace
 
-    from filament_kit.web import app as web_app
-    from filament_kit.web import slots
+    from spoolwarden.web import app as web_app
+    from spoolwarden.web import slots
 
     users.create_user("boss", "administrator", password=ADMIN_PW)
     pairer = _pairer()

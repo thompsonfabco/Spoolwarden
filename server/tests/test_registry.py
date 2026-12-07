@@ -4,9 +4,9 @@ import stat
 
 import pytest
 
-from filament_kit import hostaddr
-from filament_kit.bridge import registry
-from filament_kit.bridge.registry import Printer
+from spoolwarden import hostaddr
+from spoolwarden.bridge import registry
+from spoolwarden.bridge.registry import Printer
 
 
 @pytest.fixture(autouse=True)

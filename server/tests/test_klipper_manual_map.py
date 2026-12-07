@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import pytest
 
-from filament_kit import config
-from filament_kit.bridge import manual as bambu_manual, registry
-from filament_kit.bridge.klipper import manual as kmanual
-from filament_kit.bridge.klipper.adapters.base import SlotState, UnitState
-from filament_kit.bridge.klipper.manager import KlipperFamily
+from spoolwarden import config
+from spoolwarden.bridge import manual as bambu_manual, registry
+from spoolwarden.bridge.klipper import manual as kmanual
+from spoolwarden.bridge.klipper.adapters.base import SlotState, UnitState
+from spoolwarden.bridge.klipper.manager import KlipperFamily
 
 PID = "m1d"
 
@@ -226,7 +226,7 @@ def test_the_map_file_is_xml_and_survives_odd_text(env):
 # ---------------------------------------------------------------- the real family: shown and used under the owner's names
 @pytest.fixture
 def sm(spoolman_url):
-    from filament_kit.spoolman import Spoolman
+    from spoolwarden.spoolman import Spoolman
     s = Spoolman(spoolman_url)
     s.ensure_fields()
     return s

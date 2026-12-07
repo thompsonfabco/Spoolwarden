@@ -11,8 +11,8 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit import apply, config, firstrun, hubport, modules, setup_code
-from filament_kit.apply import executor as apply_executor
+from spoolwarden import apply, config, firstrun, hubport, modules, setup_code
+from spoolwarden.apply import executor as apply_executor
 
 ROOT = Path(__file__).resolve().parents[2]
 TEXT = (ROOT / "install" / "install.sh").read_text(encoding="utf-8")
@@ -234,7 +234,7 @@ def test_only_a_first_install_decides_a_port():
 
 def test_the_first_run_file_is_made_by_the_first_install_only():
     assert 'if [ "$FIRST_INSTALL" -eq 1 ] && [ "$HUB_HERE" -eq 1 ]; then\n    # shellcheck disable=SC2086\n' \
-           '    "$VENV/bin/python" -I -m filament_kit.firstrun new $ASKED' in TEXT
+           '    "$VENV/bin/python" -I -m spoolwarden.firstrun new $ASKED' in TEXT
 
 
 def test_the_program_install_sh_calls_answers(capsys):
@@ -309,7 +309,7 @@ def test_guided_setup_asks_no_first_run_question(env, monkeypatch):
     monkeypatch.setattr(apply_executor, "_can_ask", lambda: True)
     monkeypatch.setattr(apply_executor, "_ask", lambda prompt: pytest.fail(f"asked: {prompt}"))
     monkeypatch.setattr(apply_executor.secret_input, "ask", lambda prompt: pytest.fail("asked for the key"))
-    from filament_kit import cli
+    from spoolwarden import cli
     monkeypatch.setattr(cli.cmd_certs, "cmd_cert", lambda: 0)
     monkeypatch.setattr(setup_code, "ensure", lambda: None)
     (env / "opt" / "resources" / "avahi").mkdir(parents=True)
@@ -326,7 +326,7 @@ def test_the_terminal_questions_mark_the_first_run_steps(env, monkeypatch):
     answers = iter(["My Hub", "y"])
     monkeypatch.setattr(apply_executor, "_can_ask", lambda: True)
     monkeypatch.setattr(apply_executor, "_ask", lambda prompt: next(answers))
-    from filament_kit import cli
+    from spoolwarden import cli
     monkeypatch.setattr(cli.cmd_certs, "cmd_cert", lambda: 0)
     monkeypatch.setattr(setup_code, "ensure", lambda: None)
     monkeypatch.setattr(apply, "write_hub_dropin", lambda ex, port: None)

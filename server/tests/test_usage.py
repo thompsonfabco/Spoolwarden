@@ -7,11 +7,11 @@ import pytest
 
 from fakes.fake_ftps import FakeFtps
 from fakes.fake_paho import LEAF, FakeClient, FakePrinter
-from filament_kit import config, pairing
-from filament_kit.bridge import ams, connection, ftps, registry, usage
-from filament_kit.bridge.connection import Manager
-from filament_kit.bridge.registry import Printer
-from filament_kit.spoolman import Spoolman
+from spoolwarden import config, pairing
+from spoolwarden.bridge import ams, connection, ftps, registry, usage
+from spoolwarden.bridge.connection import Manager
+from spoolwarden.bridge.registry import Printer
+from spoolwarden.spoolman import Spoolman
 
 SERIAL = "0948ZZ0A0000001"
 NAME = "Office H2D"
@@ -829,7 +829,7 @@ def test_unseen_number_not_learned_when_two_slots_match(rig, sd, spoolman_fake_s
 def test_two_mismatched_prints_make_the_map_suspect_and_ask_for_a_remap(rig, sd, spoolman_fake_store):
     """A2 holds PETG but the slice puts white PLA there: not deducted (slot_mismatch). Two such prints in a row:
     suspect, logging only, and LayoutWatch is asked to re-map when idle."""
-    from filament_kit.bridge import mapping
+    from spoolwarden.bridge import mapping
     mapping._REMAP_REQUESTS.discard(SERIAL)
     ams.save_map(SERIAL, ams.SlotMap(slots=dict(CALIBRATED), calibrated=True, observe=False, scheme="legacy"))
     put(sd, "/cache/bracket_v3_plate_1.gcode.3mf", build_3mf(TWO_COLOUR))
@@ -881,7 +881,7 @@ def test_usage_map_save_is_dropped_when_the_map_changed_meanwhile(env):
 
 @pytest.fixture
 def collected():
-    from filament_kit import event_sink
+    from spoolwarden import event_sink
 
     class Collect(event_sink.NullSink):
         def __init__(self):
@@ -900,7 +900,7 @@ def collected():
 
 def test_a_settled_print_writes_usage_recorded_per_spool_and_checks_running_low_once(rig, sd, spoolman_fake_store,
                                                                                    collected):
-    from filament_kit import event_sink
+    from spoolwarden import event_sink
     calibrate()
     put(sd, "/cache/bracket_v3_plate_1.gcode.3mf", build_3mf(TWO_COLOUR))
     event_sink.runs.begin(SERIAL, "bracket_v3")                    # the watcher made the print's run

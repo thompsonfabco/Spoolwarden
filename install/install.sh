@@ -148,7 +148,10 @@ if [ -z "$SERVER_ADDR" ] && ! [ -t 0 ] && { [ "$MODE" = station ] || [ "$MODE" =
     # The settings are read by the Hub's own Python (config.xml or config.json, whichever the program reads).
     if [ -x "$VENV/bin/python" ]; then
         SAVED_ADDR=$(FK_ETC="$SAVED_DIR" SPOOLWARDEN_ETC="$SAVED_DIR" "$VENV/bin/python" -I -c "
-from filament_kit import config
+try:
+    from spoolwarden import config
+except ImportError:
+    from filament_kit import config
 allow = (config.load_raw().get('station') or {}).get('allow') or []
 $PICK" 2>/dev/null) || SAVED_ADDR=""
     fi
@@ -218,7 +221,7 @@ if grep -qi microsoft /proc/sys/kernel/osrelease 2>/dev/null; then
 fi
 
 # --modules names are checked now, before any package or venv work, against the module registry inside the
-# wheel (a wheel is a zip file; the names come from filament_kit/modules.py and filament_kit/plugins/).
+# wheel (a wheel is a zip file; the names come from spoolwarden/modules.py and spoolwarden/plugins/).
 if [ "$MODE" = custom ]; then
     python3 -I - "$WHEEL" "$CUSTOM" <<'PYEOF' || exit 1
 import ast, re, sys, zipfile, zlib
@@ -237,12 +240,12 @@ except (OSError, zipfile.BadZipFile, zipfile.LargeZipFile) as e:
 
 with zctx as z:
     try:
-        text = _read_bounded(z, "filament_kit/modules.py")
+        text = _read_bounded(z, "spoolwarden/modules.py")
     except (KeyError, OSError, zipfile.BadZipFile, zipfile.LargeZipFile, RuntimeError, NotImplementedError, ValueError, UnicodeDecodeError, zlib.error, EOFError) as e:
         sys.exit(f"error: invalid wheel ({e})")
     known = list(dict.fromkeys(re.findall(r'_m\(\s*[\'"]([a-z0-9_]+)[\'"]', text)))
     for info in sorted(z.namelist()):
-        if info == "filament_kit/plugins/__init__.py" or not re.fullmatch(r"filament_kit/plugins/([a-z0-9_]+)(?:/(?:plugin|__init__))?\.py", info):
+        if info == "spoolwarden/plugins/__init__.py" or not re.fullmatch(r"spoolwarden/plugins/([a-z0-9_]+)(?:/(?:plugin|__init__))?\.py", info):
             continue
         try:
             tree = ast.parse(_read_bounded(z, info), filename=info)
@@ -454,7 +457,7 @@ fi
 if [ "$MODE" = custom ]; then
     CUSTOM=$(FK_MODULES="$CUSTOM" "$VENV/bin/python" -I -c '
 import os, sys
-from filament_kit import modules
+from spoolwarden import modules
 try:
     chosen, notes = modules.close_selection(os.environ["FK_MODULES"].split(","))
 except modules.ModuleError as e:
@@ -517,7 +520,7 @@ pick_port() {          # $1 name ("Hub", "Weigh Station"), $2 kind, $3 offered p
             typed=""
             read -r -p "Port for the $who [$offered]: " typed || true
             if [ -z "$typed" ]; then echo "$offered"; return; fi
-            if out=$("$VENV/bin/python" -I -m filament_kit.hubport check "$typed" 2>&1); then echo "$out"; return; fi
+            if out=$("$VENV/bin/python" -I -m spoolwarden.hubport check "$typed" 2>&1); then echo "$out"; return; fi
             echo "$out" >&2
         done
     fi
@@ -537,13 +540,13 @@ case "$MODE:$CUSTOM," in custom:*,server,*) HUB_HERE=1 ;; esac
 case "$MODE:$CUSTOM," in custom:*,station,*) STATION_HERE=1 ;; esac
 case "$MODE:$CUSTOM," in custom:*,remote,*) REMOTE_CHOSEN=1 ;; esac
 if [ "$FIRST_INSTALL" -eq 1 ] && [ "$HUB_HERE" -eq 1 ]; then
-    offer=$("$VENV/bin/python" -I -m filament_kit.hubport offer "$([ "$REMOTE_CHOSEN" -eq 1 ] && echo remote || echo plain)" 2>/dev/null) || offer=""
+    offer=$("$VENV/bin/python" -I -m spoolwarden.hubport offer "$([ "$REMOTE_CHOSEN" -eq 1 ] && echo remote || echo plain)" 2>/dev/null) || offer=""
     if [ -n "$offer" ]; then
         if [ "${offer%% *}" = free ]; then HUB_PORT="${offer##* }"; else HUB_PORT=$(pick_port Hub "${offer%% *}" "${offer##* }"); fi
     fi
 fi
 if [ "$FIRST_INSTALL" -eq 1 ] && [ "$STATION_HERE" -eq 1 ]; then
-    offer=$("$VENV/bin/python" -I -m filament_kit.hubport station-offer "$([ "$HUB_HERE" -eq 1 ] && echo hub || echo alone)" 2>/dev/null) || offer=""
+    offer=$("$VENV/bin/python" -I -m spoolwarden.hubport station-offer "$([ "$HUB_HERE" -eq 1 ] && echo hub || echo alone)" 2>/dev/null) || offer=""
     case "${offer%% *}" in
         "") ;;
         free | beside) STATION_PORT="${offer##* }" ;;
@@ -555,7 +558,7 @@ if [ -n "$MODE" ]; then
     # server_name yet, so `modules apply` asks the first-run questions.
     FK_MODE="$MODE" FK_MODULES="$CUSTOM" FK_AI="$AI_INTAKE" FK_SETS="$SETS" FK_SERVER="$SERVER_ADDR" FK_HUB_PORT="$HUB_PORT" FK_STATION_PORT="$STATION_PORT" FK_LOCAL_STATION_URL="$LOCAL_STATION_URL" FK_NO_SYSTEMD=1 SPOOLWARDEN_NO_SYSTEMD=1 "$VENV/bin/python" -I -c '
 import os, sys
-from filament_kit import config, modules
+from spoolwarden import config, modules
 cfg = config.load_raw()     # config.xml, else config.json; no defaults merged in
 mode = os.environ["FK_MODE"]
 if mode == "custom":
@@ -608,7 +611,7 @@ fi
 # the first-run file: the Getting started panel shows on a new Hub, with the steps asked here marked
 if [ "$FIRST_INSTALL" -eq 1 ] && [ "$HUB_HERE" -eq 1 ]; then
     # shellcheck disable=SC2086
-    "$VENV/bin/python" -I -m filament_kit.firstrun new $ASKED || echo "note: the Getting started list could not be prepared"
+    "$VENV/bin/python" -I -m spoolwarden.firstrun new $ASKED || echo "note: the Getting started list could not be prepared"
 fi
 # Guided Setup: modules apply asks nothing and ends with the address and the setup code
 if [ "$GUIDED" -eq 1 ]; then export FK_GUIDED=1; fi

@@ -1,7 +1,7 @@
 import importlib.util
 from pathlib import Path
 
-from filament_kit.profiles import inapp
+from spoolwarden.profiles import inapp
 
 PC_SYNC_INAPP = Path(__file__).resolve().parents[2] / "pc-sync" / "fksync" / "inapp.py"
 

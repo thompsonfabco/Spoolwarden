@@ -4,8 +4,8 @@ from types import SimpleNamespace
 import pytest
 from starlette.testclient import TestClient
 
-from filament_kit.setup_console.overview_layout import WIDGETS, _layout, normalize
-from filament_kit.setup_page import Refused
+from spoolwarden.setup_console.overview_layout import WIDGETS, _layout, normalize
+from spoolwarden.setup_page import Refused
 from fakes.workshop_hub import hub_app  # noqa: F401 -- complete disposable Hub
 from test_setup_page import CODE
 

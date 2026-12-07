@@ -9,9 +9,9 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit import config, event_kinds, events
-from filament_kit.events import EventError, EventStore
-from filament_kit.events import schema as events_schema, sqlite_backend as events_sqlite
+from spoolwarden import config, event_kinds, events
+from spoolwarden.events import EventError, EventStore
+from spoolwarden.events import schema as events_schema, sqlite_backend as events_sqlite
 
 PRINTER = {"type": "printer", "id": "p-3", "name": "Workshop X1"}
 HUB = {"type": "hub"}

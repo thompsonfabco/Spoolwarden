@@ -17,10 +17,10 @@ from types import SimpleNamespace
 import fk_pg
 import pytest
 
-from filament_kit.enterprise.store import remote, render
-from filament_kit.enterprise.store import repos
+from spoolwarden.enterprise.store import remote, render
+from spoolwarden.enterprise.store import repos
 
-_STORE_DIR = Path(__file__).resolve().parents[1] / "filament_kit" / "enterprise" / "store"
+_STORE_DIR = Path(__file__).resolve().parents[1] / "spoolwarden" / "enterprise" / "store"
 _LOGIN_ROLES = ("sw_service_r", "sw_service_w", "sw_web_r", "sw_helper_r", "sw_helper_w", "sw_backup", "sw_owner")
 _DEVICE_KINDS = ("legacy_role", "web_role", "intake_role", "station_role", "cli_role", "ha_role", "reader_role")
 
@@ -185,7 +185,7 @@ def test_login_roles_cannot_hold_the_sign_in_lock_or_write_large_objects(pg_role
 
 
 def test_rls_gate_refuses_a_login_role_or_public_holding_a_lock_function(pg_role_conn):
-    from filament_kit.enterprise.store import errors as store_errors
+    from spoolwarden.enterprise.store import errors as store_errors
     owner = pg_role_conn("sw_owner")
     render.check_rls_gate(owner)
     owner.commit()
@@ -250,7 +250,7 @@ def test_an_undeclared_scope_lists_no_accounts(pg_role_conn):
 
 
 def test_rls_gate_refuses_an_undeclared_or_unmarked_manager_scope(pg_role_conn):
-    from filament_kit.enterprise.store import errors as store_errors
+    from spoolwarden.enterprise.store import errors as store_errors
     owner = pg_role_conn("sw_owner")
     with owner.cursor() as cur:
         cur.execute("UPDATE policy.function SET manager_scope = true WHERE name = 'spools.inventory'")
@@ -542,7 +542,7 @@ def test_a_context_opens_and_verifies_on_a_hot_standby_and_never_replays(pg_clus
     same backend opens nothing and yields no rows (RF-080, accepted)."""
     import psycopg
 
-    from filament_kit.enterprise.store import render as pg_render
+    from spoolwarden.enterprise.store import render as pg_render
 
     primary, pdirs = _throwaway_pg(pg_cluster, "prim", [])
     standby = None
@@ -626,7 +626,7 @@ def test_rls_gate_finds_one_missing_or_one_added_policy(pg_role_conn):
             "ORDER BY policyname LIMIT 1"
         )
         victim = cur.fetchone()[0]
-    from filament_kit.enterprise.store import errors as store_errors
+    from spoolwarden.enterprise.store import errors as store_errors
     with owner.cursor() as cur:
         cur.execute("SELECT count(*) FROM pg_catalog.pg_policies WHERE schemaname = 'auth' AND tablename = 'session'")
         assert cur.fetchone()[0] >= 3
@@ -685,7 +685,7 @@ def test_notify_is_bounded_and_its_function_form_closed(pg_role_conn, pg_cluster
     """NOTIFY takes no privilege: the cluster configuration bounds its queue (max_notify_queue_pages, PostgreSQL 17+),
     and pg_notify / pg_logical_emit_message are closed to login roles. A listener that never reads fills the bounded
     queue in about 8 MB, then NOTIFY is refused."""
-    from filament_kit.enterprise.store import cluster as pg_conf
+    from spoolwarden.enterprise.store import cluster as pg_conf
 
     for role in _LOGIN_ROLES:
         conn = pg_role_conn(role)
@@ -892,9 +892,9 @@ def test_a_stored_token_hash_opens_nothing(pg_role_conn):
 
 
 def test_auditor_min_aal_round_trips_and_asks_step_up_on_audit_routes():
-    from filament_kit.enterprise import policy
-    from filament_kit.enterprise.auth import signin
-    from filament_kit.enterprise.auth.types import Assurance, Principal
+    from spoolwarden.enterprise import policy
+    from spoolwarden.enterprise.auth import signin
+    from spoolwarden.enterprise.auth.types import Assurance, Principal
 
     assert policy.DEFAULTS["sessions"]["auditor_min_aal"] == 1
     pol = policy._normalize_policy({"sessions": {"auditor_min_aal": 2}})

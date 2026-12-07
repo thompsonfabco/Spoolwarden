@@ -13,8 +13,8 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit import config, library
-from filament_kit.profiles import statexml
+from spoolwarden import config, library
+from spoolwarden.profiles import statexml
 
 FIXTURE = Path(__file__).parent / "data" / "library"
 BUNDLED = Path(__file__).parent / "data" / "library_snapshot"   # stands in for a downloaded library (conftest)

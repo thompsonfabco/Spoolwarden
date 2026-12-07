@@ -19,10 +19,10 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit import backup, backup_crypt, config, perms
-from filament_kit.enterprise.store import restore
-from filament_kit.enterprise.store.errors import RestorePendingError, StoreError
-from filament_kit.profiles import statexml
+from spoolwarden import backup, backup_crypt, config, perms
+from spoolwarden.enterprise.store import restore
+from spoolwarden.enterprise.store.errors import RestorePendingError, StoreError
+from spoolwarden.profiles import statexml
 
 ROOT = Path(__file__).resolve().parents[2]
 WINDOWS = sys.platform == "win32"

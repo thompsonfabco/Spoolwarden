@@ -235,9 +235,9 @@ def test_stage4_6_js_routes_exist_in_hub_api():
     """Verify every /production/... path called by Stage 4-6 JS modules exists in hub_api.hub_routes(None)."""
     from pathlib import Path
     import re
-    from filament_kit.plugins.print_management import fleet_api, hub_api
+    from spoolwarden.plugins.print_management import fleet_api, hub_api
 
-    js_dir = Path(__file__).resolve().parents[1] / "filament_kit" / "setup_static"
+    js_dir = Path(__file__).resolve().parents[1] / "spoolwarden" / "setup_static"
     js_files = [
         "setup_production.js",
         "setup_production_queue.js",

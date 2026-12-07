@@ -16,18 +16,18 @@ import enterprise_seal
 import pytest
 from starlette.testclient import TestClient
 
-from filament_kit import backup, cli, config, demo, inventory_backends, inventory_identity, modules
-from filament_kit.api import create_app
-from filament_kit.cli import context
-from filament_kit.backup import assurance
-from filament_kit.enterprise import store
-from filament_kit.enterprise.store.repos import (
+from spoolwarden import backup, cli, config, demo, inventory_backends, inventory_identity, modules
+from spoolwarden.api import create_app
+from spoolwarden.cli import context
+from spoolwarden.backup import assurance
+from spoolwarden.enterprise import store
+from spoolwarden.enterprise.store.repos import (
     production_dispatch,
     production_jobs,
     production_reservations,
     production_runs,
 )
-from filament_kit.plugins.print_management import (
+from spoolwarden.plugins.print_management import (
     admission_anchor,
     dispatch,
     dispatch_ports,
@@ -35,8 +35,8 @@ from filament_kit.plugins.print_management import (
     service,
     usage_cutover,
 )
-from filament_kit.plugins.print_management.fleet import Observation, PhysicalSnapshot
-from filament_kit.rule_journal import FILE as RULE_JOURNAL_FILE, RuleJournal
+from spoolwarden.plugins.print_management.fleet import Observation, PhysicalSnapshot
+from spoolwarden.rule_journal import FILE as RULE_JOURNAL_FILE, RuleJournal
 from test_enterprise_pg_job_lifecycle import _paused_run, _session, _terminal_fact
 from test_enterprise_pg_restore_scope import _ci, _release
 from test_print_management_admission_anchor import host  # noqa: F401 -- POSIX admission anchor fixture.

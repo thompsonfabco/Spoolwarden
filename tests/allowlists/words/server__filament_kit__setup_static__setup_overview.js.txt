@@ -1,2 +1,0 @@
-server/filament_kit/setup_static/setup_overview.js | all-in-one | 1 | identifier, not shown
-server/filament_kit/setup_static/setup_overview.js | intake | 1 | identifier, not shown

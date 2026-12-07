@@ -1,0 +1,1 @@
+server/spoolwarden/web/static/app-add-card.js | input | 2 | built inline today; moves into the field component when the view is rebuilt

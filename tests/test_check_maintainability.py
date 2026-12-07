@@ -338,7 +338,7 @@ def test_generated_and_synced_paths_excluded(tmp_path: Path) -> None:
     """Generated and synced paths must not be flagged for missing variable comments."""
     shared = _write(
         tmp_path,
-        "server/filament_kit/shared_static/app.js",
+        "server/spoolwarden/shared_static/app.js",
         "const GENERATED_VAL = 1;\n",
     )
     strings_js = _write(tmp_path, "strings/strings.js", "const STRINGS = {};\n")
@@ -348,7 +348,7 @@ def test_generated_and_synced_paths_excluded(tmp_path: Path) -> None:
     sec_table = _write(tmp_path, "android/SecurityTable.kt", "val SEC_MODE = 1\n")
     theme_init = _write(tmp_path, "tokens/theme-init.js", "const THEME = 'dark';\n")
 
-    assert cm.analyze_brace_file(shared, "server/filament_kit/shared_static/app.js").uncommented_var_decls == []
+    assert cm.analyze_brace_file(shared, "server/spoolwarden/shared_static/app.js").uncommented_var_decls == []
     assert cm.analyze_brace_file(strings_js, "strings/strings.js").uncommented_var_decls == []
     assert cm.analyze_brace_file(tokens_kt, "android/Tokens.kt").uncommented_var_decls == []
     assert cm.analyze_brace_file(tokens_js, "web-shared/tokens.js").uncommented_var_decls == []

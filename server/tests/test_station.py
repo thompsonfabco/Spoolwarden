@@ -1,4 +1,4 @@
-"""filament_kit.station: scale report parsing, the read-only HTTP view, and finding the button panel by its HELLO.
+"""spoolwarden.station: scale report parsing, the read-only HTTP view, and finding the button panel by its HELLO.
 
 Hardware loops (hidraw select, nfcpy, aplay) are Linux-only and not run here; these tests cover the pure pieces
 they are built from, with fake reports and a fake serial port.
@@ -16,11 +16,11 @@ from http.server import ThreadingHTTPServer
 
 import pytest
 
-from filament_kit import __version__
-from filament_kit.station import http as station_http
-from filament_kit.station import nfc as station_nfc
-from filament_kit.station import panel as station_panel
-from filament_kit.station import scale, state
+from spoolwarden import __version__
+from spoolwarden.station import http as station_http
+from spoolwarden.station import nfc as station_nfc
+from spoolwarden.station import panel as station_panel
+from spoolwarden.station import scale, state
 
 
 # --- scale reports -------------------------------------------------------------------------------------------------

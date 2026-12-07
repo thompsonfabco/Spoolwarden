@@ -33,16 +33,16 @@ from test_enterprise_r12_helper_ops import (  # noqa: F401  (enterprise_env is a
 )
 from test_enterprise_surfaces_api_hub import _build_app, _fake_store
 
-from filament_kit import event_kinds, events, history_cli, helper as setup_helper, setup_page, undo
-from filament_kit.enterprise import db_cli, policy, siem, users
-from filament_kit.enterprise.auth import signin
-from filament_kit.enterprise.auth.types import ClientContext
-from filament_kit.enterprise.store import admin_ops, audit_spool, event_import, health, restore
-from filament_kit.enterprise.store import get as get_store
-from filament_kit.enterprise.store.repos import events as events_repo
-from filament_kit.enterprise.store.repos import lockout as lockout_repo
-from filament_kit.enterprise.store.repos import users as users_repo
-from filament_kit.web.slots import CLI_DEVICE
+from spoolwarden import event_kinds, events, history_cli, helper as setup_helper, setup_page, undo
+from spoolwarden.enterprise import db_cli, policy, siem, users
+from spoolwarden.enterprise.auth import signin
+from spoolwarden.enterprise.auth.types import ClientContext
+from spoolwarden.enterprise.store import admin_ops, audit_spool, event_import, health, restore
+from spoolwarden.enterprise.store import get as get_store
+from spoolwarden.enterprise.store.repos import events as events_repo
+from spoolwarden.enterprise.store.repos import lockout as lockout_repo
+from spoolwarden.enterprise.store.repos import users as users_repo
+from spoolwarden.web.slots import CLI_DEVICE
 
 ISS = "https://idp.example.test"
 CB = "http://127.0.0.1:9999/cb"
@@ -55,11 +55,11 @@ CB = "http://127.0.0.1:9999/cb"
 def test_rg003_the_kit_api_factor_route_refuses_a_redirect_sign_in(monkeypatch, provider):
     """Before: the Kit API's /api/auth/factor/verify handed a captured RelayState or code to the engine."""
     app = _build_app(monkeypatch, helper_fn=lambda req: {"ok": True})
-    monkeypatch.setattr("filament_kit.enterprise.store.get", lambda proc="service": _fake_store())
+    monkeypatch.setattr("spoolwarden.enterprise.store.get", lambda proc="service": _fake_store())
     ran: list = []
     monkeypatch.setattr(signin, "continue_step", lambda *a, **k: ran.append(a))
     emitted: list = []
-    monkeypatch.setattr("filament_kit.event_sink.emit", lambda kind, subject, data=None, **kw: emitted.append(
+    monkeypatch.setattr("spoolwarden.event_sink.emit", lambda kind, subject, data=None, **kw: emitted.append(
         (kind, dict(data or {}))))
     with TestClient(app) as client:
         r = client.post("/api/auth/factor/verify",
@@ -97,7 +97,7 @@ def test_rg017_a_federated_code_exchanged_without_its_redirect_is_spent(enterpri
 def test_rg049_the_service_revokes_one_accounts_device_markers(enterprise_env, monkeypatch):
     """Before: the service's maintenance task deleted by prefix, now refused (42501), and the broad except made
     the revocation a silent 0 with the markers kept."""
-    from filament_kit.enterprise.auth import helper_client
+    from spoolwarden.enterprise.auth import helper_client
     vic = users.create_user("victor", "operator", password=OPS_PW)
     other = users.create_user("olga", "operator", password=OPS_PW)
     monkeypatch.setattr(helper_client, "root_process", lambda: False)     # the kit server's own path
@@ -239,7 +239,7 @@ def _stored(pg_role_conn, nid: int) -> tuple:
 
 def test_rg037_a_restore_record_is_stored_no_earlier_than_the_event_before_it(enterprise_env, pg_role_conn):
     """Before: the owner's restore record took the Python clock, behind a later-stored row of a lower id."""
-    from filament_kit.enterprise.store.restore import steps as restore_steps
+    from spoolwarden.enterprise.store.restore import steps as restore_steps
     ahead = _head_ahead(pg_role_conn, 30)
     owner = pg_role_conn("sw_owner")
     with owner.transaction():
@@ -284,9 +284,9 @@ def test_plain_undo_finds_the_command_lines_change_under_its_pairing(monkeypatch
     """Before: plain `undo` asked only for actor `cli`; with Enterprise on the command line's Hub changes are
     stored under its pairing (`device:<id>`), so the newest one was never found."""
     monkeypatch.setattr(history_cli, "_need_root", lambda command: None)
-    monkeypatch.setattr("filament_kit.config.load", lambda: {})
-    monkeypatch.setattr("filament_kit.modules.enabled", lambda cfg: {"server", "enterprise"})
-    monkeypatch.setattr("filament_kit.pairing.devices", lambda: [{"id": "dev-cli", "name": CLI_DEVICE}])
+    monkeypatch.setattr("spoolwarden.config.load", lambda: {})
+    monkeypatch.setattr("spoolwarden.modules.enabled", lambda cfg: {"server", "enterprise"})
+    monkeypatch.setattr("spoolwarden.pairing.devices", lambda: [{"id": "dev-cli", "name": CLI_DEVICE}])
     now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     asked: list[str] = []
 

@@ -10,19 +10,19 @@ from pathlib import Path
 import enterprise_seal
 import pytest
 
-from filament_kit import audit_read, config, event_sink, events, pairing, setup_code, helper as setup_helper
-from filament_kit.helper import ops_enterprise_policy
-from filament_kit.enterprise import policy, scheduler, scim, secrets_store, siem, users
-from filament_kit.enterprise.auth import helper_client, signin
-from filament_kit.enterprise.auth.signin import lockout as signin_lockout
-from filament_kit.enterprise.siem import config as siem_config, pump as siem_pump, transport as siem_transport
-from filament_kit.enterprise.auth.types import ClientContext
-from filament_kit.enterprise.store import audit_spool, health
-from filament_kit.enterprise.store.errors import ConstraintViolation, PermissionDenied, StoreError
-from filament_kit.enterprise.store.repos import events as events_repo
-from filament_kit.enterprise.store.repos import federation as fed_repos
-from filament_kit.enterprise.store.repos import ops as ops_repo
-from filament_kit.enterprise.store.repos import siem as siem_repo
+from spoolwarden import audit_read, config, event_sink, events, pairing, setup_code, helper as setup_helper
+from spoolwarden.helper import ops_enterprise_policy
+from spoolwarden.enterprise import policy, scheduler, scim, secrets_store, siem, users
+from spoolwarden.enterprise.auth import helper_client, signin
+from spoolwarden.enterprise.auth.signin import lockout as signin_lockout
+from spoolwarden.enterprise.siem import config as siem_config, pump as siem_pump, transport as siem_transport
+from spoolwarden.enterprise.auth.types import ClientContext
+from spoolwarden.enterprise.store import audit_spool, health
+from spoolwarden.enterprise.store.errors import ConstraintViolation, PermissionDenied, StoreError
+from spoolwarden.enterprise.store.repos import events as events_repo
+from spoolwarden.enterprise.store.repos import federation as fed_repos
+from spoolwarden.enterprise.store.repos import ops as ops_repo
+from spoolwarden.enterprise.store.repos import siem as siem_repo
 
 CODE = "24681357"
 SCIM_TOKEN = "scim-token-rc1"
@@ -244,7 +244,7 @@ def test_rate_limited_sign_in_failure_is_written_with_the_kinds_own_value_names(
     assert len(failed) == 1
     assert failed[0].values.get("username") == "mallory"
     assert failed[0].values.get("ip") == "192.0.2.7"
-    from filament_kit.enterprise.auth.signin import factor_dispatch as signin_fd
+    from spoolwarden.enterprise.auth.signin import factor_dispatch as signin_fd
     assert failed[0].values.get("method") == signin_fd._event_method("password")
     assert set(failed[0].values) <= {"username", "method", "ip", "reason"}
 
@@ -253,7 +253,7 @@ def test_rate_limited_sign_in_failure_is_written_with_the_kinds_own_value_names(
 
 
 def test_a_refused_helper_operation_is_audited_by_the_helper(ent, pg_role_conn, caplog):
-    caplog.set_level("WARNING", logger="filament_kit.setup_helper.security")
+    caplog.set_level("WARNING", logger="spoolwarden.setup_helper.security")
     r = setup_helper.handle({"op": "general", "key": "server_name", "value": "Hub", "code": "11111111",
                              "client": "192.0.2.44"})
     assert r["ok"] is False and r["status"] == 403

@@ -26,8 +26,8 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit import apply, audit_read, config, event_sink, events, pairing, setup_code, helper as setup_helper
-from filament_kit.apply import executor as apply_executor
+from spoolwarden import apply, audit_read, config, event_sink, events, pairing, setup_code, helper as setup_helper
+from spoolwarden.apply import executor as apply_executor
 
 SERVER_DIR = Path(__file__).resolve().parents[1]
 PROOF_APP_NAME = "fk-module-off-proof"     # libpq's default application_name in the proof's subprocess (PGAPPNAME)
@@ -80,7 +80,7 @@ def test_module_off_subprocess_never_imports_psycopg_or_connects_to_pg(tmp_path)
     script = r"""
 import json, sys
 from starlette.testclient import TestClient
-from filament_kit import api, config, events, modules, pairing
+from spoolwarden import api, config, events, modules, pairing
 
 config.save({"placement": {"box_count": 2}, "modules": {"enterprise": False}})
 assert "enterprise" not in modules.enabled(config.load())
@@ -152,9 +152,9 @@ def test_module_off_opens_zero_pg_connections_on_running_cluster(tmp_path, pg_cl
 import json, os, sys
 from pathlib import Path
 from starlette.testclient import TestClient
-from filament_kit import api, apply, config, events, helper, pairing, setup_page
-from filament_kit.apply import executor as apply_executor
-from filament_kit.enterprise import scheduler
+from spoolwarden import api, apply, config, events, helper, pairing, setup_page
+from spoolwarden.apply import executor as apply_executor
+from spoolwarden.enterprise import scheduler
 config.save({"placement": {"box_count": 2}, "modules": {"enterprise": False}})
 tok = pairing.redeem_code(pairing.issue("test-hub").code)
 c = TestClient(api.create_app())
@@ -230,7 +230,7 @@ def test_module_off_apply_plan_has_zero_pg_actions_packages_or_units(tmp_path, m
 def test_module_off_explicit_false_key_plans_one_off_step_that_carries_nothing_later(tmp_path, monkeypatch):
     """`enterprise: false` (turned off once) keeps one `enterprise_db off` step in every plan; only the apply that
     turned the module off (its database drop-ins still there) carries the events."""
-    from filament_kit.enterprise.store import cluster
+    from spoolwarden.enterprise.store import cluster
     for name in ("etc", "state", "opt"):
         d = tmp_path / name
         d.mkdir(exist_ok=True)

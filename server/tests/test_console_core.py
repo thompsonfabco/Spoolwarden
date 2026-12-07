@@ -13,11 +13,11 @@ from pathlib import Path
 import pytest
 from test_setup_page import (CODE, SERIAL, STATIC, Helper, client, env, make, post)  # noqa: F401
 
-from filament_kit import config, modules, redact, release, helper as setup_helper, status, updates
-from filament_kit.helper import _jobs as helper_jobs, ops_system
-from filament_kit.bridge import registry
-from filament_kit.bridge.registry import Printer
-from filament_kit.setup_console import jobs
+from spoolwarden import config, modules, redact, release, helper as setup_helper, status, updates
+from spoolwarden.helper import _jobs as helper_jobs, ops_system
+from spoolwarden.bridge import registry
+from spoolwarden.bridge.registry import Printer
+from spoolwarden.setup_console import jobs
 
 PRINTER_IP = "192.0.2.41"
 STATION = "http://192.0.2.30:5003"
@@ -49,7 +49,7 @@ def app(env, helper):  # noqa: F811
 @pytest.fixture
 def owned(env, monkeypatch):  # noqa: F811
     """A server that knows its owner's addresses, with Spoolman and the station answering in words that name them."""
-    from filament_kit import cli
+    from spoolwarden import cli
     registry.upsert(Printer(SERIAL, "Bench", "O1D", PRINTER_IP, "12345678", True))
     c = config.load()
     c["spoolman_url"] = SPOOLMAN
@@ -108,7 +108,7 @@ def test_job_run_refuses_a_name_off_the_list(env, monkeypatch, name):  # noqa: F
 
 
 def test_a_job_writes_its_own_end_to_the_journal(env, caplog):  # noqa: F811
-    caplog.set_level("INFO", logger="filament_kit")
+    caplog.set_level("INFO", logger="spoolwarden")
     assert setup_helper.run_job("check", [sys.executable, "-c", "pass"]) == 0
     assert "setup: job check finished (exit 0)" in caplog.text
 
@@ -274,7 +274,7 @@ def test_a_job_off_the_list_is_refused_before_the_helper(app, helper, name):
 def test_a_job_that_starts_writes_one_audit_line_without_the_code(app, monkeypatch, caplog):
     started = []
     monkeypatch.setattr(helper_jobs, "_start_job", lambda n, why="", checked=False: started.append(n))
-    caplog.set_level("INFO", logger="filament_kit")
+    caplog.set_level("INFO", logger="spoolwarden")
     assert post(client(app), "job", {"name": "check"}).json() == {"ok": True, "name": "check"}
     assert started == ["check"]
     assert "setup: job check started from 192.0.2.20" in caplog.text and CODE not in caplog.text
@@ -636,7 +636,7 @@ def test_overview_with_the_code_is_whole_and_a_wrong_code_counts(app, owned, hel
 
 
 def test_overview_never_tries_the_anthropic_key(app, owned, monkeypatch):
-    from filament_kit import cli
+    from spoolwarden import cli
     cfg = config.load()
     cfg["modules"]["ai_intake"] = True
     config.save(cfg)
@@ -660,11 +660,11 @@ def test_overview_is_remembered_briefly(app, owned, monkeypatch):
 
 
 def test_missing_fields_offer_the_fix_and_the_fix_needs_the_code(app, owned, monkeypatch, caplog):
-    from filament_kit import cli
+    from spoolwarden import cli
     monkeypatch.setattr(cli.Spoolman, "missing_fields", lambda self: ["nfc_id"])
     made = []
     monkeypatch.setattr(cli.Spoolman, "ensure_fields", lambda self: made.append(1) or ["nfc_id"])
-    caplog.set_level("INFO", logger="filament_kit")
+    caplog.set_level("INFO", logger="spoolwarden")
     c = client(app)
     row = next(x for x in c.get("/setup/api/overview").json()["rows"] if x["action"])
     assert row["action"] == "ensure_fields" and "nfc_id" in row["text"]
@@ -674,7 +674,7 @@ def test_missing_fields_offer_the_fix_and_the_fix_needs_the_code(app, owned, mon
 
 
 def test_a_whole_overview_asks_the_helper_for_the_stations_pairing(app, owned, helper, monkeypatch):
-    from filament_kit.station import server_api
+    from spoolwarden.station import server_api
     cfg = config.load()
     cfg["modules"]["station"] = True
     config.save(cfg)
@@ -689,7 +689,7 @@ def test_a_whole_overview_asks_the_helper_for_the_stations_pairing(app, owned, h
 
 
 def test_cli_status_has_no_console_rows(env, monkeypatch, capsys):  # noqa: F811
-    from filament_kit import cli
+    from spoolwarden import cli
     monkeypatch.setattr(cli.Spoolman, "ping", lambda self: "1.2.3")
     monkeypatch.setattr(cli.Spoolman, "missing_fields", lambda self: pytest.fail("the CLI's status does not ask"))
     cli.main(["status"])
@@ -941,7 +941,7 @@ def test_the_job_unit_is_nothing_an_update_stops():
 def test_the_job_unit_as_shipped():
     run = (SYSTEMD / "filament-kit-setup-job@.service").read_text(encoding="utf-8")
     assert re.findall(r"^ExecStart=.*$", run, re.M) == [
-        "ExecStart=/opt/filament-kit/venv/bin/python -I -m filament_kit.helper job-run %i"]
+        "ExecStart=/opt/filament-kit/venv/bin/python -I -m spoolwarden.helper job-run %i"]
     assert "Type=oneshot" in run and "PartOf" not in run
     timeout = int(re.search(r"TimeoutStartSec=(\d+)min", run).group(1)) * 60
     assert jobs.STALE_AFTER > timeout

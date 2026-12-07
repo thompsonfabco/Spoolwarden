@@ -4,11 +4,11 @@ from datetime import datetime, timezone
 
 import pytest
 
-from filament_kit import alerts, config, event_sink, inventory, station_client, watch
-from filament_kit.event_sink import StoreSink
-from filament_kit.events import EventStore
-from filament_kit.spoolman import SpoolmanError
-from filament_kit.status import Row
+from spoolwarden import alerts, config, event_sink, inventory, station_client, watch
+from spoolwarden.event_sink import StoreSink
+from spoolwarden.events import EventStore
+from spoolwarden.spoolman import SpoolmanError
+from spoolwarden.status import Row
 
 Usage = namedtuple("Usage", "total used free")
 GB = 1000 ** 3
@@ -296,7 +296,7 @@ def test_old_month_files_are_deleted_once_a_day_with_the_setting(sink, store, en
     loop.tick()
     assert [e["data"]["job"] for e in store.read()["events"]] == ["b"]
     called = []
-    monkeypatch.setattr("filament_kit.events.prune", lambda days: called.append(days) or [])
+    monkeypatch.setattr("spoolwarden.events.prune", lambda days: called.append(days) or [])
     t[0] += 3600
     loop.tick()
     assert called == []                                              # not again within the day

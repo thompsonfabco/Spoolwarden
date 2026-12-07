@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-SCRIPT = ROOT / "server" / "filament_kit" / "setup_static" / "setup_devices_detail.js"
+SCRIPT = ROOT / "server" / "spoolwarden" / "setup_static" / "setup_devices_detail.js"
 SENTENCE = "This Weigh Station answers only the addresses on its allow-list."
 
 

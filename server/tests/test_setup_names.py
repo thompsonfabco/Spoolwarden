@@ -8,8 +8,8 @@ import pytest
 from test_console_core import Manager  # noqa: F401
 from test_setup_page import client, env, make, post, Helper  # noqa: F401
 
-from filament_kit import apply, cli, config, modules
-from filament_kit.cli import cmd_features
+from spoolwarden import apply, cli, config, modules
+from spoolwarden.cli import cmd_features
 
 NAMES = {"hub": "server", "weigh-station": "station", "hub-with-weigh-station": "all-in-one"}
 

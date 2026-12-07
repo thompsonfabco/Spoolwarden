@@ -7,7 +7,7 @@ import types
 
 import pytest
 
-from filament_kit.station import nfc as station_nfc
+from spoolwarden.station import nfc as station_nfc
 
 
 @pytest.fixture(autouse=True)
@@ -168,7 +168,7 @@ def test_other_open_errors_do_not_try_to_unwedge(monkeypatch):
 
 
 def test_sigterm_handler_stops_the_reader_then_exits(monkeypatch):
-    from filament_kit.station import __main__ as station_main
+    from spoolwarden.station import __main__ as station_main
     calls = []
     monkeypatch.setattr(station_main.nfc, "stop", lambda: calls.append("stop") or True)
     with pytest.raises(SystemExit) as e:

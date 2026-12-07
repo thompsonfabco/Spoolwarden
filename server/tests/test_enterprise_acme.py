@@ -13,8 +13,8 @@ from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
-from filament_kit import config, pairing, setup_page
-from filament_kit.enterprise import acme_client, certs
+from spoolwarden import config, pairing, setup_page
+from spoolwarden.enterprise import acme_client, certs
 
 
 @pytest.fixture(autouse=True)

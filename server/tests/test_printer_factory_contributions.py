@@ -2,8 +2,8 @@
 from types import SimpleNamespace
 
 import pytest
-from filament_kit import __main__ as server
-from filament_kit.core import plugins
+from spoolwarden import __main__ as server
+from spoolwarden.core import plugins
 
 
 def test_factory_activation(monkeypatch):

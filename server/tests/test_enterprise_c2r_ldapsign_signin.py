@@ -18,12 +18,12 @@ from types import SimpleNamespace
 import enterprise_seal
 import pytest
 
-from filament_kit import config, pairing, helper as setup_helper
-from filament_kit.enterprise import ldap_auth, policy, sessions, users
-from filament_kit.enterprise.auth import helper_client, signin
-from filament_kit.enterprise.auth.types import ClientContext
-from filament_kit.enterprise.store import get as get_store
-from filament_kit.enterprise.store.repos import lockout as lockout_repo
+from spoolwarden import config, pairing, helper as setup_helper
+from spoolwarden.enterprise import ldap_auth, policy, sessions, users
+from spoolwarden.enterprise.auth import helper_client, signin
+from spoolwarden.enterprise.auth.types import ClientContext
+from spoolwarden.enterprise.store import get as get_store
+from spoolwarden.enterprise.store.repos import lockout as lockout_repo
 
 ADMIN_PW = "Tq7-zebra-lantern-91"
 DN = "uid=alice,ou=people,dc=example,dc=test"
@@ -236,7 +236,7 @@ def test_rg019_aliases_of_an_administrators_entry_share_its_gate_and_slow_down(m
     _ldap_on()
     chief = users.create_user("lchief", "administrator", source="ldap", issuer=ISSUER, subject=f"entryUUID:{UUID}")
     _directory(monkeypatch, [_Entry(DN, {"memberOf": [], "uid": ["lchief"], "entryUUID": [UUID]})])
-    from filament_kit.enterprise.auth.signin import lockout as signin_lockout
+    from spoolwarden.enterprise.auth.signin import lockout as signin_lockout
     lock_max, window_s = signin_lockout._lock_params(policy.load_policy())
     with get_store("service").write.task("signin") as tx:
         for _ in range(lock_max + 3):

@@ -6,12 +6,12 @@ import logging
 
 import pytest
 
-from filament_kit import config, logging_cfg
+from spoolwarden import config, logging_cfg
 
 
 @pytest.fixture(autouse=True)
 def _restore_loggers():
-    fk = logging.getLogger("filament_kit")
+    fk = logging.getLogger("spoolwarden")
     st = logging.getLogger("intake-station")
     fk_level, st_level = fk.level, st.level
     yield
@@ -59,17 +59,17 @@ def test_to_int(raw, expected):
 def test_apply_level_updates_both_loggers():
     lvl = logging_cfg.apply_level("debug")
     assert lvl == logging.DEBUG
-    assert logging.getLogger("filament_kit").level == logging.DEBUG
+    assert logging.getLogger("spoolwarden").level == logging.DEBUG
     assert logging.getLogger("intake-station").level == logging.DEBUG
 
     lvl = logging_cfg.apply_level("error")
     assert lvl == logging.ERROR
-    assert logging.getLogger("filament_kit").level == logging.ERROR
+    assert logging.getLogger("spoolwarden").level == logging.ERROR
     assert logging.getLogger("intake-station").level == logging.ERROR
 
 
 def test_configure_sets_handler_without_duplication():
-    name = "filament_kit.test_logging_cfg_unique"
+    name = "spoolwarden.test_logging_cfg_unique"
     logger = logging.getLogger(name)
     logger.handlers.clear()
     buf = io.StringIO()
@@ -78,13 +78,13 @@ def test_configure_sets_handler_without_duplication():
         assert lvl == logging.WARNING
         assert len(logger.handlers) == 1
         assert logger.propagate is False
-        assert logging.getLogger("filament_kit").level == logging.WARNING
+        assert logging.getLogger("spoolwarden").level == logging.WARNING
         assert logging.getLogger("intake-station").level == logging.WARNING
 
         # Calling configure again must not add a second handler
         logging_cfg.configure({"log_level": "debug"}, stream=buf, logger_name=name)
         assert len(logger.handlers) == 1
-        assert logging.getLogger("filament_kit").level == logging.DEBUG
+        assert logging.getLogger("spoolwarden").level == logging.DEBUG
         assert logging.getLogger("intake-station").level == logging.DEBUG
 
         logger.setLevel(logging.INFO)

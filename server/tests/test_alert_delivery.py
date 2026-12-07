@@ -3,7 +3,7 @@ from datetime import datetime
 
 import pytest
 
-from filament_kit import alert_delivery as delivery
+from spoolwarden import alert_delivery as delivery
 
 
 def utc(stamp):
@@ -79,7 +79,7 @@ def test_one_shots_deduplicate_without_collapsing_distinct_events():
 
 
 def test_account_preferences_are_isolated_and_only_feed_readers_can_use_the_self_route(tmp_path, monkeypatch):
-    from filament_kit.enterprise import rbac
+    from spoolwarden.enterprise import rbac
     monkeypatch.setenv("FK_STATE", str(tmp_path))
     delivery.hub_schedule("first", {"enabled": True, "zone": "America/New_York"})
     assert delivery.hub_schedule("first")["enabled"] is True

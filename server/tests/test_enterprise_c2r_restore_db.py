@@ -14,9 +14,9 @@ import pytest
 from test_enterprise_pg_backup_restore import (_conninfo, _dump_as_backup, _release, _seed_local_user, _seed_policy,
                                                _seed_service_account)
 
-from filament_kit.enterprise.store import drill, restore
-from filament_kit.enterprise.store.errors import StoreError
-from filament_kit.enterprise.store.types import DrillResult
+from spoolwarden.enterprise.store import drill, restore
+from spoolwarden.enterprise.store.errors import StoreError
+from spoolwarden.enterprise.store.types import DrillResult
 
 BOSS = "usr_boss0000000001"
 ANN = "usr_ann00000000001"

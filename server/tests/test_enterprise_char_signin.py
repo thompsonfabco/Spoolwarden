@@ -22,8 +22,8 @@ from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
 from fakes import serving
-from filament_kit import newnames
-from filament_kit import (
+from spoolwarden import newnames
+from spoolwarden import (
     api,
     audit_read,
     config,
@@ -34,7 +34,7 @@ from filament_kit import (
     helper as setup_helper,
     setup_page,
 )
-from filament_kit.enterprise import (
+from spoolwarden.enterprise import (
     ldap_auth,
     mfa,
     oidc_auth,
@@ -45,9 +45,9 @@ from filament_kit.enterprise import (
     sessions,
     users,
 )
-from filament_kit.spoolman import Spoolman
-from filament_kit.web import app as web_app
-from filament_kit.web import intake
+from spoolwarden.spoolman import Spoolman
+from spoolwarden.web import app as web_app
+from spoolwarden.web import intake
 
 ORIGIN = {"Origin": "https://workshop-hub:8710"}
 OP_PW = "Lm2-violet-anchor-77"
@@ -84,14 +84,14 @@ def enterprise_signin_env(request, tmp_path, monkeypatch):
         pass
     pairing.make_cert("fkhost", [], tmp_path / "etc")
     config.save({"placement": {"box_count": 2}, "modules": {"enterprise": True}})
-    from filament_kit.enterprise.users import passwords as users_passwords
+    from spoolwarden.enterprise.users import passwords as users_passwords
     monkeypatch.setattr(users_passwords, "SCRYPT", {"n": 2 ** 10, "r": 8, "p": 1, "maxmem": 2 ** 26})
-    from filament_kit.enterprise.auth import password_hash
+    from spoolwarden.enterprise.auth import password_hash
     monkeypatch.setattr(password_hash, "SCRYPT_LN", 10, raising=False)
     monkeypatch.setattr(password_hash, "SCRYPT_N", 2 ** 10, raising=False)
     monkeypatch.setattr(password_hash, "SCRYPT_MAXMEM", 2 ** 26, raising=False)
     if not hasattr(api, "_call_setup_helper"):
-        from filament_kit.enterprise.auth import helper_client
+        from spoolwarden.enterprise.auth import helper_client
 
         helper_client.set_transport(_real_helper_call)
     setup_code.write("13572468")
@@ -99,7 +99,7 @@ def enterprise_signin_env(request, tmp_path, monkeypatch):
     event_sink.set_sink(event_sink.StoreSink())
     yield
     if not hasattr(api, "_call_setup_helper"):
-        from filament_kit.enterprise.auth import helper_client
+        from spoolwarden.enterprise.auth import helper_client
 
         helper_client.set_transport(None)
     event_sink.set_sink(None)
@@ -120,7 +120,7 @@ def _wire_helper(monkeypatch, handler):
         if hasattr(mfa, "ROOT_HELPER"):
             monkeypatch.setattr(mfa, "ROOT_HELPER", handler)
         return
-    from filament_kit.enterprise.auth import helper_client
+    from spoolwarden.enterprise.auth import helper_client
 
     helper_client.set_transport(handler)
 

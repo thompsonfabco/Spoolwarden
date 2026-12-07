@@ -18,7 +18,7 @@ from test_enterprise_r12_helper_ops import (  # noqa: F401  (enterprise_env is a
     enterprise_env,
 )
 
-from filament_kit.enterprise import policy, rbac, sessions, users
+from spoolwarden.enterprise import policy, rbac, sessions, users
 
 
 def _boss() -> tuple[str, dict]:

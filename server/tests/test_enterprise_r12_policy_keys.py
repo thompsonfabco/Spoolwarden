@@ -10,12 +10,12 @@ from pathlib import Path
 import enterprise_seal
 import pytest
 
-from filament_kit import config, event_sink, pairing, helper as setup_helper
-from filament_kit.enterprise import policy, rbac, scim, users
-from filament_kit.enterprise.auth import helper_client
-from filament_kit.enterprise.store import get as get_store
-from filament_kit.enterprise.store.repos import policy as policy_repo
-from filament_kit.enterprise.store.repos import users as users_repo
+from spoolwarden import config, event_sink, pairing, helper as setup_helper
+from spoolwarden.enterprise import policy, rbac, scim, users
+from spoolwarden.enterprise.auth import helper_client
+from spoolwarden.enterprise.store import get as get_store
+from spoolwarden.enterprise.store.repos import policy as policy_repo
+from spoolwarden.enterprise.store.repos import users as users_repo
 
 ADMIN_PW = "Tq7-zebra-lantern-91"
 OPS_PW = "Op-long-pass-4421-x"
@@ -25,7 +25,7 @@ MFA_CONTEXTS = [
     "urn:oasis:names:tc:SAML:2.0:ac:classes:MobileTwoFactorContract",
     "urn:oasis:names:tc:SAML:2.0:ac:classes:MobileTwoFactorUnregistered",
 ]
-MANIFEST = Path(__file__).resolve().parents[1] / "filament_kit" / "enterprise" / "store" / "manifest.xml"
+MANIFEST = Path(__file__).resolve().parents[1] / "spoolwarden" / "enterprise" / "store" / "manifest.xml"
 
 
 @pytest.fixture
@@ -223,7 +223,7 @@ def test_rc5_the_scim_refusal_treats_a_custom_admin_class_role_as_no_administrat
 
 
 def test_w11_a_same_host_restore_keeps_the_live_scim_managed_flag(env, pg_cluster, pg_db, pg_role_conn, tmp_path):
-    from filament_kit.enterprise.store import restore
+    from spoolwarden.enterprise.store import restore
 
     carol = users.create_user("carol", "operator", password=OPS_PW)
     dave = users.create_user("dave", "operator", password=OPS_PW)

@@ -7,7 +7,7 @@ The Weigh Station panel uses an ESP32-C3 Super Mini connected by USB (native ser
 - a 3-wire passive buzzer, and a speaker on a MAX98357 amplifier module that says what happened;
 - a BME280 (or BMP280 + AHT20) for room air.
 
-The C3 handles input and output. The station service (`filament_kit.station`) controls the workflow, display text and speech. Workflow changes do not normally require a panel firmware update. A USB webcam on the station PC photographs new
+The C3 handles input and output. The station service (`spoolwarden.station`) controls the workflow, display text and speech. Workflow changes do not normally require a panel firmware update. A USB webcam on the station PC photographs new
 spools for recognition. The station is installed as the `station` module (`spoolwarden modules`) and runs as
 `filament-kit-station.service`.
 
@@ -111,7 +111,7 @@ it is). After 5 s without an `L` (service stopped), the panel turns its lamps of
 
 **Speech.** The PC makes each phrase with Piper, using its `en_US-libritts_r-medium` voice, speaker 0 (see the
 third-party notices below). The voices the kit knows are one table in
-`filament_kit/station/voice.py`, with their download address, pinned SHA-256 hashes and licence; the default voice is
+`spoolwarden/station/voice.py`, with their download address, pinned SHA-256 hashes and licence; the default voice is
 one line at its top, and `station.voice` (or `STATION_PIPER_VOICE`, a model path) picks another. The service loads the voice once at start, which takes about a second, and then makes each phrase in about
 0.1 s. Without Piper or its voice model, or with `station.tts` set to `espeak` (`STATION_TTS=espeak`), it uses
 espeak-ng instead. For a C3 panel, ffmpeg then filters the phrase with a high-pass at 150 Hz, a low-pass at 3.6 kHz

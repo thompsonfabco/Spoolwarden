@@ -483,9 +483,9 @@ def write_database_xml(etc_dir: Path, cluster: PgCluster, dbname: str) -> Path:
 
 
 def _store_package_dir() -> Path:
-    import filament_kit
+    import spoolwarden
 
-    return Path(filament_kit.__file__).resolve().parent / "enterprise" / "store"
+    return Path(spoolwarden.__file__).resolve().parent / "enterprise" / "store"
 
 
 def clone_strategy() -> str:
@@ -670,7 +670,7 @@ def _os_user() -> str:
 def render_test_pg_ident(os_user: str) -> str:
     """The production ``pg_ident.conf`` with the kit's OS users replaced by ``os_user``; root keeps the helper's,
     the owner's and the backup's roles exactly as installed."""
-    from filament_kit.enterprise.store import cluster as cluster_mod
+    from spoolwarden.enterprise.store import cluster as cluster_mod
 
     out: list[str] = []
     for line in cluster_mod.render_pg_ident().splitlines():
@@ -875,7 +875,7 @@ def pg_template_db(pg_cluster: PgCluster) -> str:
             )
         )
 
-    from filament_kit.enterprise.store import remote, render
+    from spoolwarden.enterprise.store import remote, render
 
     # the catalogue grants bootstrap.sql gives the spoolwarden database (the RLS gate refuses a database without them)
     with psycopg.connect(pg_cluster.conninfo(dbname=TEMPLATE_DB, user="postgres"), autocommit=True) as conn:
@@ -910,14 +910,14 @@ def pg_db(
         monkeypatch.setenv("FK_ETC", str(etc_dir))
     write_database_xml(etc_dir, pg_cluster, dbname)
     # trust auth hands this process the helper's roles, so here it stands in for root (pg_ident_db does not)
-    from filament_kit.enterprise.auth import helper_client
+    from spoolwarden.enterprise.auth import helper_client
 
     monkeypatch.setattr(helper_client, "root_process", lambda: True)
 
     try:
         yield dbname
     finally:
-        store_mod = sys.modules.get("filament_kit.enterprise.store")
+        store_mod = sys.modules.get("spoolwarden.enterprise.store")
         if store_mod is not None and hasattr(store_mod, "reset_for_tests"):
             try:
                 store_mod.reset_for_tests()
@@ -948,13 +948,13 @@ def pg_ident_db(
     etc_dir.mkdir(parents=True, exist_ok=True)
     monkeypatch.setenv("FK_ETC", str(etc_dir))
     write_database_xml(etc_dir, pg_cluster, dbname)
-    store_mod = sys.modules.get("filament_kit.enterprise.store")
+    store_mod = sys.modules.get("spoolwarden.enterprise.store")
     if store_mod is not None and hasattr(store_mod, "reset_for_tests"):
         store_mod.reset_for_tests()
     try:
         yield dbname
     finally:
-        store_mod = sys.modules.get("filament_kit.enterprise.store")
+        store_mod = sys.modules.get("spoolwarden.enterprise.store")
         if store_mod is not None and hasattr(store_mod, "reset_for_tests"):
             try:
                 store_mod.reset_for_tests()
@@ -982,7 +982,7 @@ def pg_ro_db(pg_cluster: PgCluster, pg_template_db: str) -> Iterator[str]:
 @pytest.fixture(scope="function")
 def pg_store(pg_db: str) -> Iterator[dict[str, Any]]:
     """Return ``dict[ProcessName, Store]`` wired to ``pg_db``, resetting pools on teardown."""
-    from filament_kit.enterprise import store
+    from spoolwarden.enterprise import store
 
     store.reset_for_tests()
     stores: dict[str, Any] = {}

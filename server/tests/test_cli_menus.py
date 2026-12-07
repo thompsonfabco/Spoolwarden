@@ -8,10 +8,10 @@ import sys
 
 import pytest
 
-from filament_kit.cli import cmd_config, common as cli_common, config_save, context, modules_menu
-from filament_kit import cli, config, menu_ui, modules, output, secret_input, storage
-from filament_kit.cli import printer_map, printer_menu
-from filament_kit.bridge import registry
+from spoolwarden.cli import cmd_config, common as cli_common, config_save, context, modules_menu
+from spoolwarden import cli, config, menu_ui, modules, output, secret_input, storage
+from spoolwarden.cli import printer_map, printer_menu
+from spoolwarden.bridge import registry
 
 BOTH = {n: True for n in ("spoolman", "server", "ai_intake", "local_intake", "backup", "web", "library", "station")}
 
@@ -838,15 +838,15 @@ def cert(monkeypatch):
         if isinstance(box[0], Exception):
             raise box[0]
         return box[0]
-    monkeypatch.setattr("filament_kit.setup_page.setup_serial", setup_serial)
-    monkeypatch.setattr("filament_kit.setup_page.app.setup_serial", setup_serial)
+    monkeypatch.setattr("spoolwarden.setup_page.setup_serial", setup_serial)
+    monkeypatch.setattr("spoolwarden.setup_page.app.setup_serial", setup_serial)
     return box, asked
 
 
 @pytest.fixture(autouse=True)
 def no_printer_answers(monkeypatch):
-    monkeypatch.setattr("filament_kit.setup_page.setup_serial", lambda ip, timeout=5: (_ for _ in ()).throw(OSError("off")))
-    monkeypatch.setattr("filament_kit.setup_page.app.setup_serial", lambda ip, timeout=5: (_ for _ in ()).throw(OSError("off")))
+    monkeypatch.setattr("spoolwarden.setup_page.setup_serial", lambda ip, timeout=5: (_ for _ in ()).throw(OSError("off")))
+    monkeypatch.setattr("spoolwarden.setup_page.app.setup_serial", lambda ip, timeout=5: (_ for _ in ()).throw(OSError("off")))
 
 
 def test_an_empty_serial_is_read_from_the_printers_certificate(secrets, cert, monkeypatch, capsys):

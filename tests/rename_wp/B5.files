@@ -1,4 +1,4 @@
-STATE | open
+STATE | merged
 server/filament_kit/cli/printer_map.py
 server/filament_kit/cli/printer_manual_map.py
 server/filament_kit/helper/ops_system.py

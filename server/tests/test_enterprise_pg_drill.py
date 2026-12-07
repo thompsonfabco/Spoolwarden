@@ -20,10 +20,10 @@ from pathlib import Path
 import pytest
 
 import fk_pg
-from filament_kit.enterprise.store import drill, restore
+from spoolwarden.enterprise.store import drill, restore
 
 ROOT = Path(__file__).resolve().parents[2]
-DRILL_SRC = ROOT / "server" / "filament_kit" / "enterprise" / "store" / "drill.py"
+DRILL_SRC = ROOT / "server" / "spoolwarden" / "enterprise" / "store" / "drill.py"
 
 _SQL_KEYWORD_RE = re.compile(
     r"\b(?:SELECT|INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM|CREATE\s+(?:TABLE|SCHEMA|INDEX|POLICY|VIEW|FUNCTION)|"

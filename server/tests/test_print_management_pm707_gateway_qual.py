@@ -11,13 +11,13 @@ import httpx
 import pytest
 from starlette.testclient import TestClient
 
-from filament_kit import backup, config, demo
-from filament_kit.api import create_app
-from filament_kit.bridge import registry
-from filament_kit.bridge.family import Printers
-from filament_kit.enterprise import policy
-from filament_kit.plugins.print_management import service
-from filament_kit.plugins.print_management.external_runs import ExternalRuns
+from spoolwarden import backup, config, demo
+from spoolwarden.api import create_app
+from spoolwarden.bridge import registry
+from spoolwarden.bridge.family import Printers
+from spoolwarden.enterprise import policy
+from spoolwarden.plugins.print_management import service
+from spoolwarden.plugins.print_management.external_runs import ExternalRuns
 from test_enterprise_pg_restore_scope import _release
 from test_print_management_load_at027 import _FleetReports
 from test_print_management_ownership import _login

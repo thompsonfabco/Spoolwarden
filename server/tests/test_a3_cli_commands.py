@@ -9,12 +9,12 @@ from pathlib import Path
 import pytest
 from starlette.testclient import TestClient
 
-from filament_kit import cli, config, klipper_cli, modules, output, pairing, spools_cli, status as status_mod
-from filament_kit.cli import config_items, config_menu, help_text, intake_corrections
-from filament_kit.api import create_app
-from filament_kit.bridge import ams, registry
-from filament_kit.bridge.registry import Printer
-from filament_kit.spoolman import Spoolman
+from spoolwarden import cli, config, klipper_cli, modules, output, pairing, spools_cli, status as status_mod
+from spoolwarden.cli import config_items, config_menu, help_text, intake_corrections
+from spoolwarden.api import create_app
+from spoolwarden.bridge import ams, registry
+from spoolwarden.bridge.registry import Printer
+from spoolwarden.spoolman import Spoolman
 from test_inventory import RULES, item
 
 
@@ -38,7 +38,7 @@ class _HubKitAdapter:
         self.headers = {"Authorization": f"Bearer {token}", "X-Spoolwarden-Client": "web/0.7.0"}
 
     def _call(self, method: str, path: str, body=None):
-        from filament_kit.web.slots import SlotError
+        from spoolwarden.web.slots import SlotError
         r = getattr(self.client, method.lower())(path, headers=self.headers, **({"json": body} if body is not None else {}))
         data = r.json()
         if r.status_code >= 400:
@@ -160,7 +160,7 @@ def test_catalog_local_remove_and_add_ask_are_mounted(spoolman_url, monkeypatch,
 # ---------- d: Share corrections in config/status & list/package without sudo ----------
 
 def test_corrections_list_and_package_need_no_sudo_and_status_config_show_share_corrections(tmp_path, monkeypatch, capsys):
-    from filament_kit import local_intake_install as lii, local_reader, reader_corrections
+    from spoolwarden import local_intake_install as lii, local_reader, reader_corrections
     cfg = config.load()
     cfg["modules"]["local_intake"] = True
     cfg.setdefault("label_reader", {})["share_corrections"] = True
@@ -216,7 +216,7 @@ def test_corrections_list_and_package_need_no_sudo_and_status_config_show_share_
 
 
 def test_share_corrections_uses_singular_for_one_waiting(monkeypatch, tmp_path, capsys):
-    from filament_kit import share_corrections as sc
+    from spoolwarden import share_corrections as sc
     monkeypatch.setenv("FK_CONFIG", str(tmp_path / "cfg"))
     cfg = config.load()
     cfg.setdefault("modules", {})["local_intake"] = True

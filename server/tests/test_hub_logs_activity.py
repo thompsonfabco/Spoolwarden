@@ -130,7 +130,7 @@ class StubHub:
 @pytest.fixture
 def stubbed(request, monkeypatch):
     """The Hub page served through the stub: (the page's address, the stub)."""
-    from filament_kit import setup_console
+    from spoolwarden import setup_console
 
     mounted = setup_console.routes
     monkeypatch.setattr(setup_console, "routes", lambda page: mounted(page) + [

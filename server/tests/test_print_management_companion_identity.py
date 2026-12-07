@@ -8,14 +8,14 @@ from uuid import uuid4
 
 import pytest
 
-from filament_kit.plugins.print_management import service
-from filament_kit.plugins.print_management.companion import auth as companion_auth
-from filament_kit.plugins.print_management.companion.identity import (
+from spoolwarden.plugins.print_management import service
+from spoolwarden.plugins.print_management.companion import auth as companion_auth
+from spoolwarden.plugins.print_management.companion.identity import (
     GatewayClientError,
     RateLimiter,
     validate_binding_spec,
 )
-from filament_kit.plugins.print_management.gateway import listener
+from spoolwarden.plugins.print_management.gateway import listener
 
 SAMPLE_ENDPOINT_ID = str(uuid4())  # Deterministic test endpoint UUID.
 FOREIGN_ENDPOINT_ID = str(uuid4())  # Foreign endpoint UUID for scope denial tests.
@@ -89,7 +89,7 @@ def test_rate_limiter_enforces_per_client_cap():
 
 def test_at096_scoped_tx_denies_when_effective_actor_empty(monkeypatch):
     """AT-096: scoped_tx/scoped_write_tx deny when ctx.production_effective_actor returns empty."""
-    from filament_kit.enterprise import store
+    from spoolwarden.enterprise import store
 
     fake_tx = MagicMock()
     fake_sa_row = SimpleNamespace(service_account_id="sa_1", role_id="operator")
@@ -138,8 +138,8 @@ def test_s3_pg_effective_actor_companion_submit_media_ticket_and_restore(
     """S3-#10: Real PG 0027 test for effective_actor, companion_submit, media_ticket, helper roles, and restore."""
     import hashlib
     from datetime import datetime, timedelta, timezone
-    from filament_kit.enterprise.store import restore
-    from filament_kit.enterprise.store.repos import production_gateway_clients
+    from spoolwarden.enterprise.store import restore
+    from spoolwarden.enterprise.store.repos import production_gateway_clients
     from test_print_management_ownership import _login
 
     owner = pg_role_conn("sw_owner", autocommit=True)
@@ -296,8 +296,8 @@ def test_s3_pg_scope_deployment_bound_sa_and_deleted_sa_restore(
     """S3-#10: scope_deployment.enabled=true with bound SA and same-host restore after deleting a bound SA."""
     import hashlib
     from datetime import datetime, timedelta, timezone
-    from filament_kit.enterprise.store import restore
-    from filament_kit.enterprise.store.repos import production_gateway_clients
+    from spoolwarden.enterprise.store import restore
+    from spoolwarden.enterprise.store.repos import production_gateway_clients
     from test_print_management_ownership import _login
 
     owner = pg_role_conn("sw_owner", autocommit=True)
@@ -458,10 +458,10 @@ def test_s3_pg_http_media_relay_and_handle_native_tenant_isolation(
     """HTTP-level media_relay (X-Media-Ticket without Authorization + direct SA bearer) and handle_native tenant isolation."""
     import hashlib
     from datetime import datetime, timedelta, timezone
-    from filament_kit import config
-    from filament_kit.enterprise import store
-    from filament_kit.enterprise.store.repos import production_gateway_clients
-    from filament_kit.plugins.print_management.gateway import media_relay
+    from spoolwarden import config
+    from spoolwarden.enterprise import store
+    from spoolwarden.enterprise.store.repos import production_gateway_clients
+    from spoolwarden.plugins.print_management.gateway import media_relay
     from test_print_management_ownership import _login
 
     monkeypatch.setenv("FK_STATE", str(tmp_path / "state"))
@@ -609,9 +609,9 @@ def test_s3_pg_r1_r2_rn_cli_empty_projects_submit_reconcile_and_native_qual(
     import json
     from datetime import datetime, timedelta, timezone
     from starlette.datastructures import QueryParams
-    from filament_kit.enterprise import store
-    from filament_kit.enterprise.store.repos import production_gateway_clients
-    from filament_kit.plugins.print_management import admission_anchor, jobs_api
+    from spoolwarden.enterprise import store
+    from spoolwarden.enterprise.store.repos import production_gateway_clients
+    from spoolwarden.plugins.print_management import admission_anchor, jobs_api
     from test_print_management_ownership import _login
 
     del pg_cluster, pg_db

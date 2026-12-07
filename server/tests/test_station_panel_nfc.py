@@ -8,10 +8,10 @@ import types
 
 import pytest
 
-from filament_kit.station import flow
-from filament_kit.station import nfc as station_nfc
-from filament_kit.station import panel as station_panel
-from filament_kit.station import state as st
+from spoolwarden.station import flow
+from spoolwarden.station import nfc as station_nfc
+from spoolwarden.station import panel as station_panel
+from spoolwarden.station import state as st
 
 UID = bytes([4, 0x77, 0x90, 0x0E, 9, 0x22, 0x89])
 FORMATTED = "4:77:90:e:9:22:89"

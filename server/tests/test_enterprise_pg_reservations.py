@@ -6,10 +6,10 @@ from uuid import uuid4
 
 from psycopg.types.json import Jsonb
 
-from filament_kit import config, inventory_identity
-from filament_kit.enterprise.store.repos import production_reservations as repo
-from filament_kit.plugins.print_management import admission_anchor, reservations
-from filament_kit.spoolman import Spoolman
+from spoolwarden import config, inventory_identity
+from spoolwarden.enterprise.store.repos import production_reservations as repo
+from spoolwarden.plugins.print_management import admission_anchor, reservations
+from spoolwarden.spoolman import Spoolman
 from test_enterprise_pg_job_lifecycle import _session
 from test_enterprise_pg_manual_storage import _plan
 
@@ -235,8 +235,8 @@ def test_at071_sealed_duplicate_location_and_review_cli_invalidation(uploads, pg
     import json
     from types import SimpleNamespace
     import pytest
-    from filament_kit import storage
-    from filament_kit.cli import context
+    from spoolwarden import storage
+    from spoolwarden.cli import context
 
     _,owner,*_ = uploads
     writer = pg_store["service"].write
@@ -315,7 +315,7 @@ def test_observe_stock_rejects_non_numeric_lower_g_and_negative_mass_terms(uploa
     cfg = config.load()
     authority = inventory_identity.authority_id(cfg)
     import pytest
-    from filament_kit.enterprise import store
+    from spoolwarden.enterprise import store
     with pytest.raises(store.StoreError, match="invalid_stock_payload"):
         with writer.task("production_cost_capture") as tx:
             repo.sample(tx,authority,1,"7","birth",datetime.now(timezone.utc),"d"*64,{"lower_g":"not-a-number"})

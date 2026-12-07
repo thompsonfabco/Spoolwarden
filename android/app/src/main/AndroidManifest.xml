@@ -30,10 +30,6 @@
             android:configChanges="uiMode"
             android:exported="true"
             android:theme="@style/Theme.App.Starting">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
             <!-- spoolwarden://printers/{id}, spoolwarden://spools/{id} and spoolwarden://recent/{hid} (05-android-app 2.5) -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
@@ -51,6 +47,16 @@
                 <data android:scheme="spoolwarden" android:host="auth" android:pathPrefix="/callback" />
             </intent-filter>
         </activity>
+        <!-- Old launcher entry: shortcuts and notification taps made before the package moved still resolve. -->
+        <activity-alias
+            android:name="com.thompsonfabco.filamentkit.MainActivity"
+            android:exported="true"
+            android:targetActivity="com.thompsonfabco.spoolwarden.MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
         <receiver
             android:name=".update.InstallResultReceiver"
             android:exported="false" />

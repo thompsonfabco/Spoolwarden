@@ -6,9 +6,9 @@ import json
 
 import pytest
 
-from filament_kit import analytics, config, orders_import
-from filament_kit.bridge import registry, usage as busage
-from filament_kit.spoolman import SpoolmanError
+from spoolwarden import analytics, config, orders_import
+from spoolwarden.bridge import registry, usage as busage
+from spoolwarden.spoolman import SpoolmanError
 
 
 class FakeSpoolman:
@@ -135,7 +135,7 @@ def test_orders_import_json_and_errors():
 
 
 def test_analytics_tab_routes_and_import(env):
-    from filament_kit import modules, setup_code
+    from spoolwarden import modules, setup_code
     from test_setup_page import CODE, Helper, client, make, post
 
     cfg = config.load()

@@ -4,11 +4,11 @@ import logging
 
 import pytest
 
-from filament_kit import profiles
-from filament_kit.bridge import connection, loading, pending, registry, status
-from filament_kit.bridge.connection import Manager
-from filament_kit.bridge.registry import Printer
-from filament_kit.spoolman import Spoolman
+from spoolwarden import profiles
+from spoolwarden.bridge import connection, loading, pending, registry, status
+from spoolwarden.bridge.connection import Manager
+from spoolwarden.bridge.registry import Printer
+from spoolwarden.spoolman import Spoolman
 from fakes.fake_paho import FakeClient, FakePrinter
 
 SERIAL, NAME = "S1", "Office H2D"
@@ -109,7 +109,7 @@ def test_assign_to_an_empty_slot_waits_then_survives_the_wipe(rig, sm, store, ca
     # the pushall that follows the send is a snapshot of the slot as set: answered after the push(WIPED) below it would
     # put the setting back before the tick looks. This test is about the wipe, so no pushall follows the send.
     monkeypatch.setattr(connection, "PUSHALL_AFTER_COMMAND", 3600.0)
-    with caplog.at_level(logging.INFO, logger="filament_kit"):
+    with caplog.at_level(logging.INFO, logger="spoolwarden"):
         r = assign(rig, sm, store)
         assert r["pending"] is True and r["confirmed"] is None and "slot A3" in r["message"]
         assert sends(c) == [] and sm.get(f"spool/{sm.sp['id']}")["location"] == "Rack 1"   # nothing sent, no Spoolman
@@ -128,7 +128,7 @@ def test_assign_to_an_empty_slot_waits_then_survives_the_wipe(rig, sm, store, ca
         run(store, 1, 2)
         assert len(sends(c)) == 2 and a3(m)["preset_id"] == "P8a1b2c3"       # set again
     assert sm.get(f"spool/{sm.sp['id']}")["location"] == f"{NAME} – AMS A3"
-    msgs = [r.getMessage() for r in caplog.records if r.name.startswith("filament_kit")]
+    msgs = [r.getMessage() for r in caplog.records if r.name.startswith("spoolwarden")]
     assert sum(x.startswith("pending ") for x in msgs) == 1
     assert sum(x.startswith("applied ") for x in msgs) == 2 and not any(x.startswith("dropped") for x in msgs)
 
@@ -174,7 +174,7 @@ def test_a_newer_waiting_assignment_replaces_the_older(rig, sm, store):
 def test_a_spool_with_its_own_rfid_is_not_overridden(rig, sm, store, caplog):
     _, _, c = rig
     assign(rig, sm, store)
-    with caplog.at_level(logging.INFO, logger="filament_kit"):
+    with caplog.at_level(logging.INFO, logger="spoolwarden"):
         push(rig, RFID, "7000f")
         run(store, 4, 4)
     assert sends(c) == [] and store.jobs() == {}
@@ -184,7 +184,7 @@ def test_a_spool_with_its_own_rfid_is_not_overridden(rig, sm, store, caplog):
 def test_expires_after_15_minutes(rig, sm, store, caplog):
     _, _, c = rig
     assign(rig, sm, store)
-    with caplog.at_level(logging.INFO, logger="filament_kit"):
+    with caplog.at_level(logging.INFO, logger="spoolwarden"):
         run(store, 1, pending.TTL - 1)
         assert set(store.jobs()) == {(SERIAL, "A3")}
         run(store, 1, 2)

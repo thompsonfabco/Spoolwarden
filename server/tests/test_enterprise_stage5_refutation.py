@@ -22,25 +22,25 @@ from xml.etree import ElementTree as ET
 
 import pytest
 
-from filament_kit import backup, config, helper as setup_helper
-from filament_kit.helper import _auth_enrol, _auth_factors, server as helper_server, tx as helper_tx
-from filament_kit.enterprise import policy, scim
-from filament_kit.enterprise.auth import helper_client, password_hash, providers as auth_providers
-from filament_kit.enterprise.auth.providers import (
+from spoolwarden import backup, config, helper as setup_helper
+from spoolwarden.helper import _auth_enrol, _auth_factors, server as helper_server, tx as helper_tx
+from spoolwarden.enterprise import policy, scim
+from spoolwarden.enterprise.auth import helper_client, password_hash, providers as auth_providers
+from spoolwarden.enterprise.auth.providers import (
     password as password_provider,
     recovery as recovery_provider,
     totp as totp_provider,
 )
-from filament_kit.enterprise.auth.pending import PendingSignIn, hash_ref
-from filament_kit.enterprise.auth.types import AccountRef, ClientContext, CredentialMeta
-from filament_kit.enterprise.store import break_glass, render
-from filament_kit.enterprise.store.errors import (
+from spoolwarden.enterprise.auth.pending import PendingSignIn, hash_ref
+from spoolwarden.enterprise.auth.types import AccountRef, ClientContext, CredentialMeta
+from spoolwarden.enterprise.store import break_glass, render
+from spoolwarden.enterprise.store.errors import (
     RestorePendingError,
     RoleCheckError,
     SchemaIncompatibleError,
     StoreUnavailable,
 )
-from filament_kit.enterprise.store.types import PublicPolicyRow, UserRecord
+from spoolwarden.enterprise.store.types import PublicPolicyRow, UserRecord
 
 STORE_DIR = Path(render.__file__).resolve().parent.parent
 MANIFEST_PATH = STORE_DIR / "manifest.xml"
@@ -212,7 +212,7 @@ def test_role_check_and_schema_incompatible_subclass_store_unavailable():
 
 
 def test_load_policy_and_helper_pg_load_policy_fail_closed_when_document_empty(monkeypatch):
-    from filament_kit.enterprise.store.repos import policy as policy_repo
+    from spoolwarden.enterprise.store.repos import policy as policy_repo
 
     fake_tx = SimpleNamespace(kind="helper", read_only=True)
     monkeypatch.setattr(policy_repo, "current", lambda tx: None)
@@ -234,7 +234,7 @@ def test_load_policy_and_helper_pg_load_policy_fail_closed_when_document_empty(m
 
 
 def test_public_policy_applies_break_glass_overlay_when_db_unavailable(tmp_path, monkeypatch):
-    from filament_kit.enterprise.store.repos import policy as policy_repo
+    from spoolwarden.enterprise.store.repos import policy as policy_repo
 
     monkeypatch.setenv("FK_ETC", str(tmp_path / "etc"))
     monkeypatch.setattr(
@@ -280,7 +280,7 @@ def test_backup_exclude_covers_break_glass_and_setup_code_fallback():
 
 @pytest.mark.parametrize("prior_disabled_by", ["admin", "hub"])
 def test_scim_patch_preserves_hub_or_admin_disabled_by(monkeypatch, prior_disabled_by):
-    from filament_kit.enterprise.store.repos import roles as roles_repo, users as users_repo
+    from spoolwarden.enterprise.store.repos import roles as roles_repo, users as users_repo
 
     now = datetime.now(timezone.utc)
     existing = UserRecord(

@@ -8,10 +8,10 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit import apply, cli, config, modules, remote
-from filament_kit.apply import Action
-from filament_kit.modules import ModuleError
-from filament_kit.apply import executor as apply_executor, station_sync as apply_station_sync
+from spoolwarden import apply, cli, config, modules, remote
+from spoolwarden.apply import Action
+from spoolwarden.modules import ModuleError
+from spoolwarden.apply import executor as apply_executor, station_sync as apply_station_sync
 
 INSTALL = Path(__file__).resolve().parents[2] / "install"
 FORBIDDEN = re.compile(r"\b(nft|nftables|ufw|iptables|ip6tables|pfsense|firewall-cmd)\b", re.I)

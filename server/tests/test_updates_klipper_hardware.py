@@ -5,9 +5,9 @@ import re
 
 import pytest
 
-from filament_kit import updates
-from filament_kit.bridge import hardware
-from filament_kit.bridge.klipper import hardware as khw
+from spoolwarden import updates
+from spoolwarden.bridge import hardware
+from spoolwarden.bridge.klipper import hardware as khw
 from test_updates import Runner, _cfg, _state, env, key, srv  # noqa: F401  (fixtures)
 from test_updates_hardware import xml as bambu_xml
 
@@ -75,7 +75,7 @@ def test_release_build_publishes_the_klipper_files():
     from test_updates import ROOT
     make = (ROOT / "tools/make_release.sh").read_text(encoding="utf-8")
     wf = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
-    assert 'cp server/filament_kit/bridge/klipper/klipper_hardware.xml "$dist/klipper_hardware.xml"' in make
+    assert 'cp server/spoolwarden/bridge/klipper/klipper_hardware.xml "$dist/klipper_hardware.xml"' in make
     assert "fk-printer-pack.tar.gz" in make
     sums = re.search(r'assets="([^"]*)"', wf).group(1)
     assert "klipper_hardware.xml" in sums and "fk-printer-pack.tar.gz" in sums

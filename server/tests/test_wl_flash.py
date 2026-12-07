@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit.station import panel_flash as pf
-from filament_kit.station import state as st
+from spoolwarden.station import panel_flash as pf
+from spoolwarden.station import state as st
 
 SENTENCE = ("The panel was flashed from scratch, so its Wi-Fi set-up is gone. "
             "On the Weigh Station's computer, run: sudo spoolwarden weigh-station panel-wifi")

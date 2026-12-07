@@ -2,9 +2,9 @@
 from types import SimpleNamespace
 
 import pytest
-from filament_kit import demo, operational_state, rules, telemetry
-from filament_kit.rule_journal import RuleJournal
-from filament_kit.telemetry_history import TelemetryHistory
+from spoolwarden import demo, operational_state, rules, telemetry
+from spoolwarden.rule_journal import RuleJournal
+from spoolwarden.telemetry_history import TelemetryHistory
 
 
 @pytest.fixture
@@ -31,7 +31,7 @@ def test_history_reopen_and_capacity(tmp_path, state_io):
 
 def test_history_pages_survive_interrupted_append_and_trim(tmp_path, monkeypatch, state_io):
     import time
-    from filament_kit import telemetry_pages
+    from spoolwarden import telemetry_pages
 
     reg = telemetry.build_registry((telemetry.MetricSpec("n", "g"),))
     path = tmp_path / "history.json"
@@ -75,7 +75,7 @@ def test_history_hot_append_does_not_read_sealed_pages(tmp_path, state_io, monke
 
 
 def test_recent_reads_stop_at_matching_page_and_respect_global_capacity(tmp_path, monkeypatch, state_io):
-    from filament_kit import telemetry_pages
+    from spoolwarden import telemetry_pages
 
     path = tmp_path / "history.json"
     reg = telemetry.build_registry((telemetry.MetricSpec("n", "g"),))
@@ -99,7 +99,7 @@ def test_recent_reads_stop_at_matching_page_and_respect_global_capacity(tmp_path
 
 
 def test_history_syncs_new_page_before_publishing_index(tmp_path, state_io, monkeypatch):
-    from filament_kit import telemetry_pages
+    from spoolwarden import telemetry_pages
 
     path = tmp_path / "history.json"
     history = TelemetryHistory(telemetry.build_registry((telemetry.MetricSpec("n", "g"),)), path=path)
@@ -118,7 +118,7 @@ def test_history_reopens_after_writer_process_exit(phase, expected_end):
     from pathlib import Path
     import subprocess
     import sys
-    from filament_kit import config
+    from spoolwarden import config
 
     path = config.paths().state / "history.json"
     reg = telemetry.build_registry((telemetry.MetricSpec("sequence", "count"),))
@@ -128,8 +128,8 @@ def test_history_reopens_after_writer_process_exit(phase, expected_end):
 import os
 from pathlib import Path
 import sys
-from filament_kit import operational_state, telemetry
-from filament_kit.telemetry_history import TelemetryHistory
+from spoolwarden import operational_state, telemetry
+from spoolwarden.telemetry_history import TelemetryHistory
 path, phase = Path(sys.argv[1]), sys.argv[2]
 real_write = operational_state.write
 def write(target, value):

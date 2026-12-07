@@ -12,8 +12,8 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit import klipper_cli, output, spools_cli
-from filament_kit.web.slots import SlotError
+from spoolwarden import klipper_cli, output, spools_cli
+from spoolwarden.web.slots import SlotError
 from hub_fakes import FakeApi, run_json, spool_view
 
 P = {"serial": "S1", "name": "Workshop"}

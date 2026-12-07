@@ -8,12 +8,12 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit import cli, config, hostaddr, klipper_cli
-from filament_kit import secret_input
-from filament_kit.cli import printer_ops
-from filament_kit.bridge import registry
-from filament_kit.bridge.klipper import discovery
-from filament_kit.bridge.klipper import hardware as kh
+from spoolwarden import cli, config, hostaddr, klipper_cli
+from spoolwarden import secret_input
+from spoolwarden.cli import printer_ops
+from spoolwarden.bridge import registry
+from spoolwarden.bridge.klipper import discovery
+from spoolwarden.bridge.klipper import hardware as kh
 
 DATA = Path(__file__).parent / "data" / "klipper"
 
@@ -259,7 +259,7 @@ def test_detect_wait_line_shows_only_when_the_call_is_slow(moonraker, capsys, mo
     """The design's section 6.6: a progress line, once, on standard error, after PROGRESS_AFTER seconds with no other
     output. The conftest holds that at 3600 for every test; here it is small and the call's speed decides."""
     import time
-    from filament_kit import output
+    from spoolwarden import output
     registry.add_klipper("SV08 MAX", moonraker.host, moonraker.port)
     real = klipper_cli.detect
 

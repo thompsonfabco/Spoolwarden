@@ -1,4 +1,4 @@
-"""Unit tests for the stat-keyed cache in ``filament_kit.config.load_raw``."""
+"""Unit tests for the stat-keyed cache in ``spoolwarden.config.load_raw``."""
 from __future__ import annotations
 
 import json
@@ -6,8 +6,8 @@ import os
 
 import pytest
 
-from filament_kit import config
-from filament_kit.profiles import statexml
+from spoolwarden import config
+from spoolwarden.profiles import statexml
 
 
 @pytest.fixture

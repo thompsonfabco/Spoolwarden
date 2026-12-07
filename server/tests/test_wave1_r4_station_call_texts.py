@@ -4,13 +4,13 @@ import ast
 import json
 from pathlib import Path
 
-from filament_kit import station_client
+from spoolwarden import station_client
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_no_station_call_error_carries_a_literal_sentence():
-    tree = ast.parse((ROOT / "server" / "filament_kit" / "station_client.py").read_text(encoding="utf-8"))
+    tree = ast.parse((ROOT / "server" / "spoolwarden" / "station_client.py").read_text(encoding="utf-8"))
     literal = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "StationCallError" and len(node.args) > 1:

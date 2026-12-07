@@ -9,8 +9,8 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit.plugins.presets.plugin import PLUGIN
-from filament_kit.profiles import exports
+from spoolwarden.plugins.presets.plugin import PLUGIN
+from spoolwarden.profiles import exports
 
 
 def _settings(path, keys):

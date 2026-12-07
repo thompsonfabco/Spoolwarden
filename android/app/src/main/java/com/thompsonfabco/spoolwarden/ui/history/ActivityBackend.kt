@@ -1,0 +1,38 @@
+package com.thompsonfabco.spoolwarden.ui.history
+
+import com.thompsonfabco.spoolwarden.net.ActivityEvent
+import com.thompsonfabco.spoolwarden.net.Api
+import com.thompsonfabco.spoolwarden.net.ApiError
+import com.thompsonfabco.spoolwarden.net.UndoAnswer
+import com.thompsonfabco.spoolwarden.net.UsageMonth
+import java.io.File
+
+/**
+ * The Hub's activity and undo calls as the spool and printer screens need them. The defaults answer like an
+ * older Hub (no events, 404 on undo), so a backend or a test fake that does not know them compiles and offers no Undo.
+ */
+interface ActivityBackend {
+    /** `GET api/events?activity=1` for [subject] (`spool:<id>`), newest first. */
+    suspend fun activity(subject: String, limit: Int): List<ActivityEvent> = emptyList()
+
+    /** `POST api/events/{id}/undo`; 409 is a refusal, 404 an older Hub. */
+    suspend fun undoEvent(id: Long): UndoAnswer = throw ApiError(404, "not_found", "not_found")
+
+    /** `GET api/printers/{id}/usage?by=month`; null when the Hub has no such view (an older Hub). */
+    suspend fun usageByMonth(printerId: String): List<UsageMonth>? = null
+
+    /** `GET api/export/{set}.csv` into [to]; 404 is an older Hub. */
+    suspend fun exportCsv(set: String, to: File, days: Int? = null, printer: String? = null): Unit =
+        throw ApiError(404, "not_found", "not_found")
+
+    companion object {
+        /** Calls go to whatever [current] returns at that moment, so a re-pair reaches the screen. */
+        fun of(current: () -> Api): ActivityBackend = object : ActivityBackend {
+            override suspend fun activity(subject: String, limit: Int) = current().activity(subject, limit)
+            override suspend fun undoEvent(id: Long) = current().undoEvent(id)
+            override suspend fun usageByMonth(printerId: String) = current().usageByMonth(printerId)
+            override suspend fun exportCsv(set: String, to: File, days: Int?, printer: String?) =
+                current().exportCsv(set, to, days, printer)
+        }
+    }
+}

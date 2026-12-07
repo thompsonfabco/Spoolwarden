@@ -17,10 +17,10 @@ import time
 import pytest
 from fakes import local_reader_fake as lrf
 
-from filament_kit import cli, config, intake, intake_history, local_intake_install, local_reader, reader_corrections, helper as setup_helper, share_corrections, share_queue
-from filament_kit.cli import intake_corrections
-from filament_kit.helper import _jobs as helper_jobs
-from filament_kit.spoolman import Spoolman
+from spoolwarden import cli, config, intake, intake_history, local_intake_install, local_reader, reader_corrections, helper as setup_helper, share_corrections, share_queue
+from spoolwarden.cli import intake_corrections
+from spoolwarden.helper import _jobs as helper_jobs
+from spoolwarden.spoolman import Spoolman
 
 from test_hub_page_audit import ALLOW, _run, hub_app, hub_change, ITEM  # noqa: F401
 from test_hub_presets_ui import _drive, T, hub  # noqa: F401

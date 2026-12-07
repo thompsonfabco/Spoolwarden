@@ -8,10 +8,10 @@ import zipfile
 
 import pytest
 
-from filament_kit import analytics, event_sink, events
-from filament_kit.bridge import ams, registry, usage as busage
-from filament_kit.bridge.klipper import usage as kusage
-from filament_kit.spoolman import SpoolmanError
+from spoolwarden import analytics, event_sink, events
+from spoolwarden.bridge import ams, registry, usage as busage
+from spoolwarden.bridge.klipper import usage as kusage
+from spoolwarden.spoolman import SpoolmanError
 
 
 class FakeSpoolman:

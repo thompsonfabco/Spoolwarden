@@ -3,9 +3,9 @@ import json
 
 import pytest
 
-from filament_kit import __version__, config, events, hub_view, modules, reader_tokens, status, updates
-from filament_kit.bridge import registry
-from filament_kit.bridge.registry import Printer
+from spoolwarden import __version__, config, events, hub_view, modules, reader_tokens, status, updates
+from spoolwarden.bridge import registry
+from spoolwarden.bridge.registry import Printer
 
 HOME_ADDR = "10.1.2.3"
 
@@ -74,7 +74,7 @@ def test_version_and_update(monkeypatch):
 
 def test_catalog_says_its_version_and_last_check(monkeypatch, no_library):
     assert get()["catalog"] == {}                                    # nothing downloaded, never checked
-    from filament_kit import library
+    from spoolwarden import library
     monkeypatch.setattr(library, "last_check", lambda: {"at": 1_800_000_000, "ok": True, "error": None})
     assert get()["catalog"]["checked_at"] == "2027-01-15T08:00:00+00:00"
 
@@ -104,7 +104,7 @@ def test_backup_last_time_and_nightly(monkeypatch):
 
 
 def test_reader_engine_and_the_key_never_its_value(tmp_path):
-    from filament_kit import cli
+    from spoolwarden import cli
     assert get()["reader"]["key_set"] is False
     (tmp_path / "etc" / cli.KEY_FILE).write_text("sk-ant-secret-value")
     r = get()["reader"]

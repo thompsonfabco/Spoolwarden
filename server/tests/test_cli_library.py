@@ -6,7 +6,7 @@ import urllib.error
 
 import pytest
 
-from filament_kit import cli, config, library
+from spoolwarden import cli, config, library
 from step_lines import sentences
 
 
@@ -23,7 +23,7 @@ def env(tmp_path, monkeypatch):
 @pytest.fixture
 def rebuilds(monkeypatch):
     """Records `builds.request_rebuild` calls instead of writing the request file."""
-    from filament_kit.profiles import builds
+    from spoolwarden.profiles import builds
     calls = []
     monkeypatch.setattr(builds, "request_rebuild", lambda reason, live_hash=None: calls.append(reason))
     return calls

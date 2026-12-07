@@ -6,12 +6,12 @@ from uuid import uuid4
 
 import pytest
 
-from filament_kit import config, inventory_backends, inventory_identity
-from filament_kit.bridge import usage
-from filament_kit.bridge.klipper import usage as klipper_usage
-from filament_kit.enterprise.store.repos import production_jobs, production_usage
-from filament_kit.inventory_port import inventory_provider
-from filament_kit.plugins.print_management import external_runs, usage_cutover, usage_links
+from spoolwarden import config, inventory_backends, inventory_identity
+from spoolwarden.bridge import usage
+from spoolwarden.bridge.klipper import usage as klipper_usage
+from spoolwarden.enterprise.store.repos import production_jobs, production_usage
+from spoolwarden.inventory_port import inventory_provider
+from spoolwarden.plugins.print_management import external_runs, usage_cutover, usage_links
 from test_enterprise_pg_job_lifecycle import _paused_run, _session
 from test_print_management_uploads import uploads
 
@@ -21,8 +21,8 @@ def test_repeat_authoritative_source_and_cutover(pg_store, pg_role_conn, tmp_pat
     from contextlib import closing
     import sqlite3
 
-    from filament_kit.inventory_database import NativeInventory, import_inventory
-    from filament_kit.spoolman import Spoolman
+    from spoolwarden.inventory_database import NativeInventory, import_inventory
+    from spoolwarden.spoolman import Spoolman
 
     monkeypatch.setenv("FK_STATE", str(tmp_path/"state"))
     cfg = {"inventory_backend":backend,"spoolman_url":inventory_backends.NATIVE_URL if backend=="native" else "http://writer.invalid"}
@@ -191,10 +191,10 @@ def test_cli_capture_import_verify_switch_and_authenticated_remote_writer(pg_sto
     import httpx
     import uvicorn
     from fakes import serving
-    from filament_kit import cli, native_inventory_service, pairing
-    from filament_kit.cli import context
-    from filament_kit.inventory_database import NativeInventory, import_inventory
-    from filament_kit.spoolman import Spoolman
+    from spoolwarden import cli, native_inventory_service, pairing
+    from spoolwarden.cli import context
+    from spoolwarden.inventory_database import NativeInventory, import_inventory
+    from spoolwarden.spoolman import Spoolman
 
     owner = pg_role_conn("sw_owner",autocommit=True)
     cfg = {"modules":{"server":True,"enterprise":True,"print_management":True},"print_management":{"profile":"manual_core"},

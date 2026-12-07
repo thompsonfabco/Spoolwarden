@@ -1,4 +1,4 @@
-"""The web unit's token reaches exactly api.WEB_ROUTES, and those are exactly what filament_kit/web calls."""
+"""The web unit's token reaches exactly api.WEB_ROUTES, and those are exactly what spoolwarden/web calls."""
 from __future__ import annotations
 
 import re
@@ -8,10 +8,10 @@ import pytest
 from starlette.routing import Route
 from starlette.testclient import TestClient
 
-from filament_kit import config, pairing
-from filament_kit.api import create_app
-from filament_kit.api import middleware as api
-from filament_kit.spoolman import Spoolman
+from spoolwarden import config, pairing
+from spoolwarden.api import create_app
+from spoolwarden.api import middleware as api
+from spoolwarden.spoolman import Spoolman
 
 WEB = Path(api.__file__).resolve().parents[1] / "web"
 PUBLIC = {("GET", "/api/info"), ("POST", "/api/pair"), ("POST", "/api/auth/login"), ("POST", "/api/auth/exchange"),
@@ -83,7 +83,7 @@ def test_every_listed_route_lets_the_web_token_through(app):
 
 
 def _calls_in_web() -> set[str]:
-    """Every /api/ path written in filament_kit/web, with what a format string fills in as 1."""
+    """Every /api/ path written in spoolwarden/web, with what a format string fills in as 1."""
     out = set()
     for f in WEB.rglob("*.py"):
         for literal in re.findall(r"""f?["'](/api/[^"'?]*)""", f.read_text(encoding="utf-8")):
@@ -114,14 +114,14 @@ def test_every_path_the_web_unit_writes_is_listed():
 
 
 def test_the_slot_paths_are_listed():
-    from filament_kit.web import slots
+    from spoolwarden.web import slots
     assert api._web_may("GET", slots.printer_path("SERIAL"))
     assert api._web_may("POST", slots.load_path("SERIAL", "A1"))
 
 
 def test_every_listed_route_is_one_the_web_unit_writes():
     """The other way: nothing stays listed once the web unit stops calling it."""
-    from filament_kit.web import slots
+    from spoolwarden.web import slots
     calls = _calls_in_web() | {slots.printer_path("1"), slots.load_path("1", "1"), "/api/printers/1/slots/1/unload",
                                "/api/printers/1/camera/1", "/api/events/1/undo", "/api/library/local/1"}
     for method, template in api.WEB_ROUTES:

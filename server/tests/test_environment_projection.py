@@ -1,8 +1,8 @@
 """Paired source fixtures for gap-aware exposure, policy revision and historical move attribution."""
 from datetime import datetime, timezone
 
-from filament_kit.plugins.environment_monitoring.projection import evaluate
-from filament_kit.plugins.environment_monitoring.review import drying_reminder
+from spoolwarden.plugins.environment_monitoring.projection import evaluate
+from spoolwarden.plugins.environment_monitoring.review import drying_reminder
 
 
 def iso(seconds):

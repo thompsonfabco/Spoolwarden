@@ -9,7 +9,7 @@ Type=oneshot
 # a job may install packages (apt), download a release or the library
 TimeoutStartSec=60min
 # %i, not %I: the name goes through unchanged, and the job checks it against the closed list
-ExecStart=/opt/filament-kit/venv/bin/python -I -m filament_kit.helper job-run %i
+ExecStart=/opt/filament-kit/venv/bin/python -I -m spoolwarden.helper job-run %i
 # Hardening that leaves a job's root work alone (F-059, F-107): it installs packages (apt writes /usr, /var/lib/apt,
 # /var/lib/dpkg, /var/cache), writes /etc (units, nginx, avahi, users), /opt (the venv, pip) and the state folders,
 # reloads udev (udevadm trigger writes /sys) and restarts units. ProtectSystem=strict cannot hold such an installer

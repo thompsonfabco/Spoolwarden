@@ -6,7 +6,7 @@ from starlette.applications import Starlette
 from starlette.responses import StreamingResponse
 from starlette.routing import Route
 
-from filament_kit.bridge import camera, registry
+from spoolwarden.bridge import camera, registry
 
 
 

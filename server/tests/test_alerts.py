@@ -4,7 +4,7 @@ import stat
 
 import pytest
 
-from filament_kit import alerts, config
+from spoolwarden import alerts, config
 
 
 @pytest.fixture(autouse=True)
@@ -111,7 +111,7 @@ def test_a_link_in_place_of_the_file_is_not_followed(state, tmp_path):
 
 
 def test_a_state_folder_that_cannot_be_written_keeps_the_settings_in_memory(state, monkeypatch):
-    from filament_kit import events
+    from spoolwarden import events
 
     def refuse(self, f, data):
         raise PermissionError(13, "Permission denied")
@@ -171,7 +171,7 @@ def test_keep_days_setting_in_config():
 
 
 def test_losing_the_last_admin_login_is_an_alert_type_on_by_default():
-    from filament_kit import alerts_api
+    from spoolwarden import alerts_api
     assert alerts.type_of("enterprise.admin_login_lost") == "admin_login_lost"
     assert alerts.load()["types"]["admin_login_lost"] is True
     ev = {"id": 1, "at": "2026-11-29T01:00:00Z", "kind": "enterprise.admin_login_lost", "severity": "bad",

@@ -2,11 +2,11 @@
 import pytest
 from starlette.testclient import TestClient
 
-from filament_kit import config, hostaddr, pairing
-from filament_kit.api import create_app
-from filament_kit.bridge import family, registry
-from filament_kit.bridge.klipper import discovery
-from filament_kit.bridge.klipper.manager import KlipperFamily
+from spoolwarden import config, hostaddr, pairing
+from spoolwarden.api import create_app
+from spoolwarden.bridge import family, registry
+from spoolwarden.bridge.klipper import discovery
+from spoolwarden.bridge.klipper.manager import KlipperFamily
 
 ON = frozenset({"server", "printers", "klipper"})
 
@@ -94,7 +94,7 @@ def test_api_list_has_family():
 
 def test_api_list_klipper_model_name():
     """model_name (the app session's field) comes from klipper_hardware.xml; generic falls back to the model text."""
-    from filament_kit.bridge.klipper import hardware as kh
+    from spoolwarden.bridge.klipper import hardware as kh
 
     class Named(FakeKlipper):
         key = "SOVOL-SV08-MAX"
@@ -227,7 +227,7 @@ def test_scan_route_refuses_a_public_range_on_the_real_family():
 
 
 def test_printer_get_reports_a_refused_klipper_override(tmp_path):
-    from filament_kit.bridge.klipper import hardware as kh
+    from spoolwarden.bridge.klipper import hardware as kh
     kh._reset_cache()
     try:
         c = _client()
@@ -270,7 +270,7 @@ def test_add_klipper_twice_is_refused_and_says_which():
 
 def test_manual_map_on_klipper_is_the_klipper_session():
     """Map by loading filament: a Klipper printer has its own session behind the same routes (was 409)."""
-    from filament_kit.bridge.klipper import manual as kmanual
+    from spoolwarden.bridge.klipper import manual as kmanual
     from test_klipper_manual_map import StubFamily
     registry.add_klipper("SV08 MAX", "h")
     k = FakeKlipper()

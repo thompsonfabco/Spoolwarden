@@ -9,13 +9,13 @@ import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
-from filament_kit import cli, config, modules, pairing, reader_corrections, setup_page
-from filament_kit import getting_started, status as status_rows
-from filament_kit.cli import cmd_core, context
-from filament_kit.api import create_app
-from filament_kit.bridge import family
-from filament_kit.spoolman import Spoolman
-from filament_kit.web.intake import IntakeApp
+from spoolwarden import cli, config, modules, pairing, reader_corrections, setup_page
+from spoolwarden import getting_started, status as status_rows
+from spoolwarden.cli import cmd_core, context
+from spoolwarden.api import create_app
+from spoolwarden.bridge import family
+from spoolwarden.spoolman import Spoolman
+from spoolwarden.web.intake import IntakeApp
 
 
 ON = frozenset({"server", "printers", "klipper", "local_intake"})
@@ -111,7 +111,7 @@ def test_cli_status_without_root_queries_helper_for_backup_done(monkeypatch):
     monkeypatch.setattr(cli.context, "_is_root", lambda: False)
     monkeypatch.setattr(cli.context, "_no_systemd", lambda: False)
     monkeypatch.setattr(modules, "enabled", lambda cfg: {"server"})
-    from filament_kit import helper as setup_helper
+    from spoolwarden import helper as setup_helper
     ops = []
 
     def helper(self, req):                                  # D11: only an op the real helper has ("unknown request" otherwise)
@@ -131,7 +131,7 @@ def test_cli_backup_password_json_refusal_and_yes_flag(monkeypatch, capsys):
     assert "backup password" in capsys.readouterr().err
 
     # the real history_cli function and the real helper function (D11): --yes is handed over, nothing is asked, the password goes
-    from filament_kit import backup
+    from spoolwarden import backup
     monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     backup.write_password("correct horse battery")
 

@@ -155,7 +155,7 @@ def test_release_notes_are_written_for_the_current_version():
     """The workflow refuses a tag without release-notes/v<version>.md and publishes it as the release body."""
     text = _read(".github/workflows/release.yml")
     assert 'release-notes/v$version.md' in text and "body_path: release-notes/v${{ needs.version.outputs.version }}.md" in text
-    version = _version("server/filament_kit/__init__.py")
+    version = _version("server/spoolwarden/__init__.py")
     notes = _read(f"release-notes/v{version}.md")
     assert re.match(rf"# (filament-kit|Spoolwarden) {re.escape(version)}$", notes.split(chr(10))[0]) and len(notes) > 200
 
@@ -168,14 +168,14 @@ def test_task_runs_every_ten_minutes():
 
 
 def test_server_and_pc_sync_versions_match():
-    assert _version("server/filament_kit/__init__.py") == _version("pc-sync/fksync/__init__.py") == "0.7.6"
+    assert _version("server/spoolwarden/__init__.py") == _version("pc-sync/fksync/__init__.py") == "0.7.6"
     # both wheels read __version__: one number, typed once
     pc_sync = _read("pc-sync/pyproject.toml")
     assert not re.search(r'^version = ', pc_sync.split("[project.optional-dependencies]")[0], re.M)
     assert 'dynamic = ["version"]' in pc_sync and 'version = {attr = "fksync.__version__"}' in pc_sync
     server = _read("server/pyproject.toml")
     assert not re.search(r'^version = ', server.split("[project.optional-dependencies]")[0], re.M)
-    assert 'dynamic = ["version"]' in server and 'version = {attr = "filament_kit.__version__"}' in server
+    assert 'dynamic = ["version"]' in server and 'version = {attr = "spoolwarden.__version__"}' in server
 
 
 SPOOLMAN_SHA = "bcc961af4c20d7ad7f1740f5609cd3efd94c4556baafaeba5036122dd7e46704"
@@ -203,7 +203,7 @@ def test_release_version_code_defaults_to_the_workflows_formula():
     assert "10#$v_major * 10000 + 10#$v_minor * 100 + 10#$v_patch" in text
     gradle = _read("android/app/build.gradle.kts")
     assert "major.toInt() * 10000 + minor.toInt() * 100 + patch.toInt()" in gradle
-    assert 'resolve("../server/filament_kit/__init__.py")' in gradle      # the file every Gradle build reads
+    assert 'resolve("../server/spoolwarden/__init__.py")' in gradle      # the file every Gradle build reads
     # the release and Android workflows check the whole repository out, so that file is where Gradle looks
     for wf in ("release.yml", "android.yml"):
         text = _read(f".github/workflows/{wf}")
@@ -257,7 +257,7 @@ def test_station_extra_in_pyproject():
 
 
 def test_web_extra_pins_mcp_exactly():
-    """filament_kit.web imports MCP SDK internals and install.sh runs `pip install --upgrade`, so a range would pull
+    """spoolwarden.web imports MCP SDK internals and install.sh runs `pip install --upgrade`, so a range would pull
     any future SDK: the web extra pins the exact version it was built against."""
     text = _read("server/pyproject.toml")
     assert re.search(r'^web = \["mcp==2\.3\.0"\]', text, re.M)
@@ -302,7 +302,7 @@ def test_uninstall_removes_the_kits_remote_files():
     """Task 9 (WSL): uninstall left the kit's router conf, its deploy hook and its route (to a port nothing serves
     any more). Like `modules disable remote`: only the kit's own files; nginx, certbot, the certificate,
     mcp-route and other routes stay. The certbot timer drop-in goes with --purge."""
-    from filament_kit import remote
+    from spoolwarden import remote
     text = _read("install/uninstall.sh")
     i = text.index("# remote:")
     block = text[i:text.index("rm -rf /opt/filament-kit")]
@@ -360,7 +360,7 @@ def test_install_usage_mentions_server():
 
 def _save_snippet() -> str:
     text = _read("install/install.sh")
-    start = text.index("import os, sys\nfrom filament_kit import config, modules")
+    start = text.index("import os, sys\nfrom spoolwarden import config, modules")
     return text[start:text.index("\n'\n", start)]
 
 
@@ -472,7 +472,7 @@ def test_install_modules_station_alone_still_needs_address_without_terminal(tmp_
 def test_install_modules_unknown_name_fails(tmp_path):
     venv, env = _stub_venv(tmp_path)
     part = _install_part("# A custom list is closed first", "# A station whose server is on another machine")
-    from filament_kit import modules
+    from spoolwarden import modules
     r = _run_part('MODE=custom\nCUSTOM=",bogus"\n' + part, venv, env, tmp_path)
     assert r.returncode == 1 and "bogus" in r.stderr and "use feature names from:" in r.stderr
     with pytest.raises(modules.ModuleError, match="unknown feature 'bogus'"):
@@ -580,14 +580,14 @@ def test_install_unknown_module_name_is_caught_before_packages(tmp_path):
     import subprocess
     import sys
     import zipfile
-    from filament_kit import modules
+    from spoolwarden import modules
 
     whl = tmp_path / "filament_kit-0.whl"
-    pkg_root = ROOT / "server" / "filament_kit"
+    pkg_root = ROOT / "server" / "spoolwarden"
     with zipfile.ZipFile(whl, "w") as z:
-        z.writestr("filament_kit/modules.py", (pkg_root / "modules.py").read_text("utf-8"))
+        z.writestr("spoolwarden/modules.py", (pkg_root / "modules.py").read_text("utf-8"))
         for plugin_py in sorted((pkg_root / "plugins").glob("*/plugin.py")):
-            z.writestr(f"filament_kit/plugins/{plugin_py.parent.name}/plugin.py", plugin_py.read_text("utf-8"))
+            z.writestr(f"spoolwarden/plugins/{plugin_py.parent.name}/plugin.py", plugin_py.read_text("utf-8"))
     part = _install_part("# --modules names are checked now", "FIRST_INSTALL=1")
     f = tmp_path / "early.sh"
     f.write_text('MODE=custom\nWHEEL="$1"\nCUSTOM="$2"\n' + part + 'echo passed\n', newline="\n")
@@ -618,7 +618,7 @@ def test_install_unknown_module_name_is_caught_before_packages(tmp_path):
 
     minimal_whl = tmp_path / "filament_kit-minimal-0.whl"
     with zipfile.ZipFile(minimal_whl, "w") as z:
-        z.writestr("filament_kit/modules.py", (pkg_root / "modules.py").read_text("utf-8"))
+        z.writestr("spoolwarden/modules.py", (pkg_root / "modules.py").read_text("utf-8"))
     min_arg = str(minimal_whl).replace(chr(92), "/")
     min_ok = subprocess.run([_bash(), str(f), min_arg, ",spoolman,server"], capture_output=True, text=True, timeout=30, env=env)
     min_bad = subprocess.run([_bash(), str(f), min_arg, ",server,bogus"], capture_output=True, text=True, timeout=30, env=env)
@@ -627,12 +627,12 @@ def test_install_unknown_module_name_is_caught_before_packages(tmp_path):
 
     synth_whl = tmp_path / "filament_kit-synth-0.whl"
     with zipfile.ZipFile(synth_whl, "w") as z:
-        z.writestr("filament_kit/modules.py", (pkg_root / "modules.py").read_text("utf-8"))
-        z.writestr("filament_kit/plugins/__init__.py", 'META = ModuleMeta(name="not_a_plugin")\n')
-        z.writestr("filament_kit/plugins/alpha1.py", 'META = ModuleMeta("alpha1", label="Alpha 1")\n')
-        z.writestr("filament_kit/plugins/beta_two/__init__.py", 'META = plugins.ModuleMeta(name="beta_two")\n')
-        z.writestr("filament_kit/plugins/broken/plugin.py", b"\xff\xfe\x00invalid utf-8")
-        z.writestr("filament_kit/plugins/bad_syntax/plugin.py", "def broken(:\n")
+        z.writestr("spoolwarden/modules.py", (pkg_root / "modules.py").read_text("utf-8"))
+        z.writestr("spoolwarden/plugins/__init__.py", 'META = ModuleMeta(name="not_a_plugin")\n')
+        z.writestr("spoolwarden/plugins/alpha1.py", 'META = ModuleMeta("alpha1", label="Alpha 1")\n')
+        z.writestr("spoolwarden/plugins/beta_two/__init__.py", 'META = plugins.ModuleMeta(name="beta_two")\n')
+        z.writestr("spoolwarden/plugins/broken/plugin.py", b"\xff\xfe\x00invalid utf-8")
+        z.writestr("spoolwarden/plugins/bad_syntax/plugin.py", "def broken(:\n")
     synth_arg = str(synth_whl).replace(chr(92), "/")
     synth_ok = subprocess.run([_bash(), str(f), synth_arg, ",alpha1,beta_two"], capture_output=True, text=True, timeout=30, env=env)
     assert synth_ok.returncode == 0 and "passed" in synth_ok.stdout, synth_ok.stderr
@@ -647,7 +647,7 @@ def test_install_unknown_module_name_is_caught_before_packages(tmp_path):
 
     crc_whl = tmp_path / "filament_kit-crc-0.whl"
     with zipfile.ZipFile(crc_whl, "w", compression=zipfile.ZIP_STORED) as z:
-        z.writestr("filament_kit/modules.py", b'_m("server")\n# CRC_TARGET_PAYLOAD_12345')
+        z.writestr("spoolwarden/modules.py", b'_m("server")\n# CRC_TARGET_PAYLOAD_12345')
     crc_whl.write_bytes(crc_whl.read_bytes().replace(b"CRC_TARGET_PAYLOAD_12345", b"CRC_TARGET_PAYLOAD_99999"))
     crc_bad = subprocess.run([_bash(), str(f), str(crc_whl).replace(chr(92), "/"), ",server"],
                              capture_output=True, text=True, timeout=30, env=env)
@@ -655,14 +655,14 @@ def test_install_unknown_module_name_is_caught_before_packages(tmp_path):
 
     missing_whl = tmp_path / "filament_kit-missing-0.whl"
     with zipfile.ZipFile(missing_whl, "w") as z:
-        z.writestr("filament_kit/plugins/alpha1.py", 'META = ModuleMeta("alpha1")\n')
+        z.writestr("spoolwarden/plugins/alpha1.py", 'META = ModuleMeta("alpha1")\n')
     missing = subprocess.run([_bash(), str(f), str(missing_whl).replace(chr(92), "/"), ",alpha1"],
                              capture_output=True, text=True, timeout=30, env=env)
     assert missing.returncode != 0 and "Traceback" not in missing.stderr and "error:" in missing.stderr and "passed" not in missing.stdout
 
     huge_whl = tmp_path / "filament_kit-huge-0.whl"
     with zipfile.ZipFile(huge_whl, "w", compression=zipfile.ZIP_DEFLATED) as z:
-        z.writestr("filament_kit/modules.py", b'_m("server")\n' + b"#" * (1024 * 1024))
+        z.writestr("spoolwarden/modules.py", b'_m("server")\n' + b"#" * (1024 * 1024))
     huge = subprocess.run([_bash(), str(f), str(huge_whl).replace(chr(92), "/"), ",server"],
                           capture_output=True, text=True, timeout=30, env=env)
     assert huge.returncode != 0 and "Traceback" not in huge.stderr and "error:" in huge.stderr and "passed" not in huge.stdout
@@ -751,8 +751,8 @@ def test_station_upgrade_with_a_damaged_config_xml_uses_config_json(tmp_path):
 def _hub_python(path):
     """A stand-in for the Hub's venv python that keeps -I (isolated mode ignores PYTHONPATH, so the kit's folder is put on
     sys.path from inside the -c code, as the venv's site-packages would): the program's own import path is tested."""
-    import filament_kit
-    src = Path(filament_kit.__file__).resolve().parent.parent.as_posix()
+    import spoolwarden
+    src = Path(spoolwarden.__file__).resolve().parent.parent.as_posix()
     path.parent.mkdir(parents=True, exist_ok=True)
     body = ('#!/bin/sh\n[ "$1" = -I ] && [ "$2" = -c ] || exit 97\ncode="$3"; shift 3\n'
             f'exec "{Path(sys.executable).as_posix()}" -I -c "import sys; sys.path.insert(0, \'{src}\')\n$code" "$@"\n')
@@ -783,7 +783,7 @@ def test_station_upgrade_reads_config_xml_with_the_hubs_python(tmp_path, monkeyp
     one: only the Hub-Python path gives kit.example.lan; the plain-JSON fallback would say json.example.lan."""
     import hashlib
     import json
-    from filament_kit.profiles import statexml
+    from spoolwarden.profiles import statexml
     etc = tmp_path / "etc"
     etc.mkdir()
     monkeypatch.setenv("FK_ETC", str(etc))
@@ -799,7 +799,7 @@ def test_station_upgrade_reads_config_xml_with_the_hubs_python(tmp_path, monkeyp
 def test_station_upgrade_takes_a_json_changed_after_a_rollback_with_the_hubs_python(tmp_path, monkeypatch):
     """Config.json was changed after config.xml was saved (an older release after a rollback): it wins."""
     import json
-    from filament_kit import config
+    from spoolwarden import config
     etc = tmp_path / "etc"
     etc.mkdir()
     monkeypatch.setenv("FK_ETC", str(etc))
@@ -963,7 +963,7 @@ def test_wrapper_takes_a_running_install_for_no_half_install(tmp_path):
 
 @pytest.mark.skipif(not _bash(), reason="needs bash")
 def test_wrapper_prints_the_repair_and_still_runs_the_program(tmp_path):
-    from filament_kit import config
+    from spoolwarden import config
     rc, out, err = _wrapper_half(tmp_path, state='{"previous": "1.2.3", "held": null}')
     assert rc == 0 and out == "ran status\n"
     assert "stopped halfway" in err and f"  {config.GET_COMMAND} --version 1.2.3\n" in err
@@ -971,7 +971,7 @@ def test_wrapper_prints_the_repair_and_still_runs_the_program(tmp_path):
 
 @pytest.mark.skipif(not _bash(), reason="needs bash")
 def test_wrapper_reads_the_repair_version_from_state_xml_with_the_kits_python(tmp_path):
-    from filament_kit.profiles import statexml
+    from spoolwarden.profiles import statexml
     xml = statexml.dumps("state", {"previous": "1.2.3", "held": None})
     rc, out, err = _wrapper_half(tmp_path, state_xml=xml)
     assert "--version 1.2.3\n" in err, err
@@ -988,7 +988,7 @@ def test_wrapper_repair_line_takes_a_state_json_changed_after_a_rollback(tmp_pat
     (previous=0.6.2, failed=N) and stops halfway. The wrapper reads the state as updates.half_install does, so its repair
     line carries --version 0.6.2, and the two agree."""
     import json
-    from filament_kit import config, updates
+    from spoolwarden import config, updates
 
     def v062_changes_the_state(releases):
         updates.statexml.write(releases / "state.json", {"previous": None, "held": "2.0.0"}, 0o644, state_owned=False,
@@ -1003,14 +1003,14 @@ def test_wrapper_repair_line_takes_a_state_json_changed_after_a_rollback(tmp_pat
 
 @pytest.mark.skipif(not _bash(), reason="needs bash")
 def test_wrapper_with_no_program_prints_the_repair_and_exits_1(tmp_path):
-    from filament_kit import config
+    from spoolwarden import config
     rc, out, err = _wrapper_half(tmp_path, program=False)
     assert rc == 1 and out == ""
     assert err.endswith(f"  {config.GET_COMMAND}\n")       # no state: the plain line
 
 
 def test_the_page_shows_the_repair_line_unless_a_job_is_running():
-    assert "u.half_install && !r.job.running" in _read("server/filament_kit/setup_static/setup_overview.js")
+    assert "u.half_install && !r.job.running" in _read("server/spoolwarden/setup_static/setup_overview.js")
 
 
 def _wrapper_status(tmp_path, *, uid="0", folder=True, prog='echo "paired 192.0.2.10:8710"') -> list[str]:
@@ -1238,7 +1238,7 @@ def test_releases_ship_license_and_third_party_notices():
 
 def test_the_library_builder_imports_without_the_kits_dependencies():
     """release.yml builds library.tar.gz with the runner's plain Python (tools/build_library_asset.py imports
-    filament_kit.library): it must not need cryptography or any other kit dependency (v0.3.0's first release run
+    spoolwarden.library): it must not need cryptography or any other kit dependency (v0.3.0's first release run
     failed with ModuleNotFoundError: cryptography)."""
     code = ("import sys\n"
             "for m in ('cryptography', 'starlette', 'uvicorn', 'httpx', 'anthropic', 'mcp', 'defusedxml'):\n"
@@ -1358,7 +1358,7 @@ def test_e2e_scenario_f_checks_installed_unit_descriptions_and_rename_notice(tmp
 @pytest.mark.skipif(not _bash(), reason="needs bash")
 def test_install_restore_prints_once_only_rename_notice_and_uses_features_wording(tmp_path):
     sh = (ROOT / "install" / "install.sh").read_text(encoding="utf-8")
-    mods = (ROOT / "server" / "filament_kit" / "modules.py").read_text(encoding="utf-8")
+    mods = (ROOT / "server" / "spoolwarden" / "modules.py").read_text(encoding="utf-8")
     assert "module names" not in sh and "module names" not in mods
     fns = "\n".join(re.findall(r"^(?:from_old_name|renamed_note)\(\) \{.*\}$", sh, re.M))
     restore_block = re.search(r"# ---------- restore:.*?^fi$", sh, re.M | re.S).group(0)

@@ -1,6 +1,6 @@
 """Report contribution ordering and duplicate rejection."""
 import pytest
-from filament_kit import report
+from spoolwarden import report
 
 
 def test_report_registry_rejects_duplicate():

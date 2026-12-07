@@ -1,8 +1,0 @@
-android/app/src/main/java/com/thompsonfabco/filamentkit/ui/home/PresetUpdates.kt | bambu | today's literal in the app; moves to the string catalogue when its screen is rebuilt (S4.3)
-android/app/src/main/java/com/thompsonfabco/filamentkit/ui/home/PresetUpdates.kt | bambu_studio | today's literal in the app; moves to the string catalogue when its screen is rebuilt (S4.3)
-android/app/src/main/java/com/thompsonfabco/filamentkit/ui/home/PresetUpdates.kt | module_off | today's literal in the app; moves to the string catalogue when its screen is rebuilt (S4.3)
-android/app/src/main/java/com/thompsonfabco/filamentkit/ui/home/PresetUpdates.kt | offline | today's literal in the app; moves to the string catalogue when its screen is rebuilt (S4.3)
-android/app/src/main/java/com/thompsonfabco/filamentkit/ui/home/PresetUpdates.kt | orca | today's literal in the app; moves to the string catalogue when its screen is rebuilt (S4.3)
-android/app/src/main/java/com/thompsonfabco/filamentkit/ui/home/PresetUpdates.kt | orca_slicer | today's literal in the app; moves to the string catalogue when its screen is rebuilt (S4.3)
-android/app/src/main/java/com/thompsonfabco/filamentkit/ui/home/PresetUpdates.kt | unauthorized | today's literal in the app; moves to the string catalogue when its screen is rebuilt (S4.3)
-android/app/src/main/java/com/thompsonfabco/filamentkit/ui/home/PresetUpdates.kt | updates_changed | today's literal in the app; moves to the string catalogue when its screen is rebuilt (S4.3)

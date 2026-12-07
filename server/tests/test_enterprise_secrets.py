@@ -5,11 +5,11 @@ import secrets
 
 import pytest
 
-from filament_kit import config, pairing
-from filament_kit.enterprise import secrets_store, users
-from filament_kit.enterprise.secrets_store import SecretsError
-from filament_kit.enterprise.store import get as get_store
-from filament_kit.enterprise.store.repos import secrets as secret_repos
+from spoolwarden import config, pairing
+from spoolwarden.enterprise import secrets_store, users
+from spoolwarden.enterprise.secrets_store import SecretsError
+from spoolwarden.enterprise.store import get as get_store
+from spoolwarden.enterprise.store.repos import secrets as secret_repos
 
 
 @pytest.fixture(autouse=True)

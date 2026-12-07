@@ -5,8 +5,8 @@ from uuid import uuid4
 import pytest
 from starlette.testclient import TestClient
 
-from filament_kit import config
-from filament_kit.api import create_app
+from spoolwarden import config
+from spoolwarden.api import create_app
 from test_print_management_admission_anchor import host
 from test_print_management_ownership import _login
 
@@ -134,8 +134,8 @@ def test_unselected_routes_remain_absent_for_scoped_administrator(scoped):
 
 
 def test_scoped_upload_and_job_writes_recheck_membership(scoped, host, pg_store, monkeypatch):
-    from filament_kit import cli
-    from filament_kit.cli import context
+    from spoolwarden import cli
+    from spoolwarden.cli import context
     from test_print_management_uploads import declaration
 
     db, call, left, _, left_id, rows = scoped
@@ -196,7 +196,7 @@ def test_scoped_upload_and_job_writes_recheck_membership(scoped, host, pg_store,
     assert call(left,"GET","submission-reconciliation?project=project-one").json().get("items") == []
     # Project membership is intact; restore just the reviewed pool membership for the project-level checks below.
     db.execute("INSERT INTO production.scope_membership VALUES(%s,'dept-one','site-one','scope-one','pool-scope-one')",(left_id,))
-    from filament_kit.enterprise.store.repos import production_jobs as jobs
+    from spoolwarden.enterprise.store.repos import production_jobs as jobs
     archive_context = call(left,"POST","admission-contexts",json=order)
     assert archive_context.status_code in (200,201), archive_context.text
     archive_order = {**order, **{k:archive_context.json()[k] for k in transport}}

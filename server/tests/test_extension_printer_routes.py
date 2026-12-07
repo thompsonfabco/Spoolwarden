@@ -2,9 +2,9 @@
 from types import SimpleNamespace
 
 import pytest
-from filament_kit import demo
-from filament_kit.api import routes_bridge
-from filament_kit.bridge import family, registry
+from spoolwarden import demo
+from spoolwarden.api import routes_bridge
+from spoolwarden.bridge import family, registry
 
 
 def test_extension_operation_dispatch(monkeypatch):
@@ -37,7 +37,7 @@ def test_extension_operation_blocked_in_demo(monkeypatch):
 
 
 def test_extension_catalogue_is_advisory_and_demo_safe(monkeypatch):
-    from filament_kit import demo
+    from spoolwarden import demo
     monkeypatch.setattr(demo, "is_on", lambda: False)
     printers = family.Printers(providers={"extra": SimpleNamespace(discover=lambda: [], onboard=lambda x: None)})
     assert printers.extension_catalogue() == [{"family": "extra", "operations": ["discover", "onboard"]}]

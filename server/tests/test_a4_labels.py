@@ -8,9 +8,9 @@ import xml.etree.ElementTree as ET
 import pytest
 from starlette.testclient import TestClient
 
-from filament_kit import cli, config, inventory, modules, output, pairing
-from filament_kit.api import create_app
-from filament_kit.spoolman import Spoolman
+from spoolwarden import cli, config, inventory, modules, output, pairing
+from spoolwarden.api import create_app
+from spoolwarden.spoolman import Spoolman
 from test_inventory import RULES, item
 
 
@@ -87,7 +87,7 @@ def test_kit_label_svg_and_open_short_address_redirect_are_mounted(sm):
 
 def test_setup_console_labels_tab_routes_are_mounted(sm, monkeypatch):
     sid = _seed_spool(sm)
-    from filament_kit.setup_console import labels_tab
+    from spoolwarden.setup_console import labels_tab
     monkeypatch.setattr(labels_tab, "_spoolman", lambda: sm)
     app = create_app(sm=sm)
     c = TestClient(app, client=("127.0.0.1", 1234), base_url="https://127.0.0.1:8710", raise_server_exceptions=False)
@@ -115,7 +115,7 @@ def test_cli_spool_label_writes_svg_and_prints_note_and_json(sm, tmp_path, monke
         def get(self, path):
             r = tc.get(path, headers=hdrs)
             if r.status_code >= 400:
-                from filament_kit.web.slots import SlotError
+                from spoolwarden.web.slots import SlotError
                 raise SlotError(r.status_code, r.json().get("message", ""), body=r.json())
             return r.json()
 

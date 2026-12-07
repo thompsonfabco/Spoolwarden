@@ -1,0 +1,6 @@
+android/app/src/main/java/com/thompsonfabco/spoolwarden/alerts/DeepLinks.kt | %2B | not text: URI scheme, path word or charset name of the spoolwarden:// deep links, not shown to a person
+android/app/src/main/java/com/thompsonfabco/spoolwarden/alerts/DeepLinks.kt | UTF-8 | not text: URI scheme, path word or charset name of the spoolwarden:// deep links, not shown to a person
+android/app/src/main/java/com/thompsonfabco/spoolwarden/alerts/DeepLinks.kt | printers | not text: URI scheme, path word or charset name of the spoolwarden:// deep links, not shown to a person
+android/app/src/main/java/com/thompsonfabco/spoolwarden/alerts/DeepLinks.kt | recent | not text: URI scheme, path word or charset name of the spoolwarden:// deep links, not shown to a person
+android/app/src/main/java/com/thompsonfabco/spoolwarden/alerts/DeepLinks.kt | spools | not text: URI scheme, path word or charset name of the spoolwarden:// deep links, not shown to a person
+android/app/src/main/java/com/thompsonfabco/spoolwarden/alerts/DeepLinks.kt | spoolwarden:// | not text: URI scheme, path word or charset name of the spoolwarden:// deep links, not shown to a person

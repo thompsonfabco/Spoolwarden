@@ -9,8 +9,8 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit import apply, cli, config, modules, updates
-from filament_kit.apply import executor as apply_executor, systemd_units as apply_systemd_units
+from spoolwarden import apply, cli, config, modules, updates
+from spoolwarden.apply import executor as apply_executor, systemd_units as apply_systemd_units
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = (ROOT / "install" / "spoolman.sh").read_text(encoding="utf-8")

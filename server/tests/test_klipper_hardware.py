@@ -3,7 +3,7 @@ import os
 
 import pytest
 
-from filament_kit.bridge.klipper import hardware as kh
+from spoolwarden.bridge.klipper import hardware as kh
 
 
 @pytest.fixture(autouse=True)

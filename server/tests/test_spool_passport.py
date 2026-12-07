@@ -5,11 +5,11 @@ import json
 
 import pytest
 
-from filament_kit import inventory, spool_passport
-from filament_kit.inventory_backends import NATIVE_URL, configured_client
-from filament_kit.inventory_identity import authority_id, observation
-from filament_kit.inventory_port import inventory_provider
-from filament_kit.spoolman import Spoolman
+from spoolwarden import inventory, spool_passport
+from spoolwarden.inventory_backends import NATIVE_URL, configured_client
+from spoolwarden.inventory_identity import authority_id, observation
+from spoolwarden.inventory_port import inventory_provider
+from spoolwarden.spoolman import Spoolman
 
 
 def _event(i, kind, authority="inventory-a", **data):
@@ -64,7 +64,7 @@ def test_observed_port_preserves_transport_shape_and_uses_selected_authority(nam
 
 
 def test_passport_enterprise_reads_caller_scoped_operational_events_only(monkeypatch):
-    from filament_kit import audit_read
+    from spoolwarden import audit_read
 
     reads = []
     proof = audit_read.caller("user", "example-session")
@@ -106,8 +106,8 @@ def test_passport_enterprise_reads_caller_scoped_operational_events_only(monkeyp
 @pytest.mark.parametrize("name,url", [("spoolman", "http://inventory.test"), ("native", NATIVE_URL)])
 def test_replaced_authority_refuses_undo_even_with_matching_after_values(name, url, tmp_path, monkeypatch):
     from datetime import datetime, timezone
-    from filament_kit import events, undo
-    from filament_kit.inventory_identity import rotate
+    from spoolwarden import events, undo
+    from spoolwarden.inventory_identity import rotate
     cfg = {"spoolman_url": url, "inventory_backend": name}
     row = {"id": 7, "registered": "2026-11-01T00:00:00Z", "location": "Shelf"}
     monkeypatch.setattr(Spoolman, "get", lambda self, path: row.copy())
@@ -139,7 +139,7 @@ def test_generation_read_waits_for_an_in_progress_publication(tmp_path, monkeypa
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
 
-    from filament_kit import inventory_identity as identity
+    from spoolwarden import inventory_identity as identity
 
     path = tmp_path / "epoch"
     publishing, reader_started, can_publish = Event(), Event(), Event()
@@ -176,9 +176,9 @@ def test_generation_read_waits_for_an_in_progress_publication(tmp_path, monkeypa
 
 def test_spool_detail_last_use_uses_only_current_public_authority(monkeypatch):
     from types import SimpleNamespace
-    from filament_kit import enterprise
-    from filament_kit.bridge import usage
-    from filament_kit.setup_console import spools_tab
+    from spoolwarden import enterprise
+    from spoolwarden.bridge import usage
+    from spoolwarden.setup_console import spools_tab
     spool = {"id": 7, "registered": "2026-11-01T00:00:00Z"}
     rows = [{"spool_id": 7, "grams": 15, "at": "2026-11-02T00:00:00Z", "inventory_authority": "B"},
             {"spool_id": 7, "grams": 41, "at": "2026-11-03T00:00:00Z", "inventory_authority": "A"}]
@@ -193,8 +193,8 @@ def test_spool_detail_last_use_uses_only_current_public_authority(monkeypatch):
 def test_native_birth_is_immutable_and_precise_in_whole_second_event_history():
     import sqlite3
     from contextlib import closing
-    from filament_kit.inventory_database import NativeInventory, import_inventory
-    from filament_kit.spoolman import SpoolmanError
+    from spoolwarden.inventory_database import NativeInventory, import_inventory
+    from spoolwarden.spoolman import SpoolmanError
 
     with closing(sqlite3.connect(":memory:")) as db:
         import_inventory(db, vendors=[], filaments=[{"id": 1}], spools=[{"id": 6, "filament_id": 1}])

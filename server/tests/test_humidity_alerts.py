@@ -5,11 +5,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from filament_kit import alerts, alerts_api, event_kinds, event_sink, watch
-from filament_kit.bridge import layout, registry, status
-from filament_kit.event_sink import StoreSink
-from filament_kit.events import EventStore
-from filament_kit.station_client import StationUnreachable
+from spoolwarden import alerts, alerts_api, event_kinds, event_sink, watch
+from spoolwarden.bridge import layout, registry, status
+from spoolwarden.event_sink import StoreSink
+from spoolwarden.events import EventStore
+from spoolwarden.station_client import StationUnreachable
 
 
 @pytest.fixture(autouse=True)

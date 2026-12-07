@@ -2,8 +2,8 @@
 
 import pytest
 
-from filament_kit import config
-from filament_kit.bridge import ams, layout, mapping
+from spoolwarden import config
+from spoolwarden.bridge import ams, layout, mapping
 
 
 def unit(uid, n=4):
@@ -235,7 +235,7 @@ def test_saved_label_missing_from_the_layout_marks_stale(rig):
 
 
 def test_old_ext_key_is_not_missing_on_the_h2d(rig):
-    from filament_kit.bridge import registry
+    from spoolwarden.bridge import registry
     w, mgr, mapper, clock = rig
     registry.upsert(registry.Printer("S1", "Lab", "O1D", "10.0.0.5", "13572468", True))
     rep = report(vt_tray={"id": "254", "tray_type": "PLA"})

@@ -14,8 +14,8 @@ import pytest
 
 from fakes.fake_certs import Leaf
 from fakes.fake_ftps import FakeFtps
-from filament_kit.bridge import ams, calib3mf, ftps, registry, status
-from filament_kit.bridge.registry import Printer
+from spoolwarden.bridge import ams, calib3mf, ftps, registry, status
+from spoolwarden.bridge.registry import Printer
 
 CODE = "13572468"
 SERIAL = "0948AB123456789"
@@ -155,7 +155,7 @@ class FakeManager:
         return {"command": "project_file", "result": "success"}
 
     def _native(self, pr):
-        from filament_kit.bridge import hardware
+        from spoolwarden.bridge import hardware
         hw = hardware.load()
         reads, native = hw.scheme(self.reads), hw.scheme(self.native)
         exts = {254, 255}
@@ -1056,7 +1056,7 @@ def test_the_job_is_traced_in_the_log_with_codes_only(fake_ftp, printer, caplog)
     m = FakeManager(fake_ftp.root, "native", report=owner_h2d_report())
     m.report["fail_reason"] = SERIAL                       # a serial-shaped value in a traced field is left out
     m.report["hms"] = [{"attr": 0x07008000, "code": 0x00020001}]
-    with caplog.at_level(logging.INFO, logger="filament_kit.bridge.calib3mf"):
+    with caplog.at_level(logging.INFO, logger="spoolwarden.bridge.calib3mf"):
         calib3mf.run(m, SERIAL, slotmap_for(m.report))
     lines = [r.getMessage() for r in caplog.records if "calibration trace" in r.getMessage()]
     assert any("sent legacy [0, 2, 128, 129], reply" in x and '"result": "success"' in x for x in lines), lines
@@ -1222,7 +1222,7 @@ def test_both_files_failing_ends_after_two_jobs(fake_ftp, printer):
 
 
 def test_the_job_file_ladder_order():
-    from filament_kit.bridge import hardware
+    from spoolwarden.bridge import hardware
     hw = hardware.load()
     assert calib3mf.job_files(hw.model("N7")) == ["project", "minimal"]      # the model's hint first
     assert calib3mf.job_files(hw.model("O1D")) == ["minimal", "project"]     # the H2D keeps minimal until it refuses
@@ -1232,8 +1232,8 @@ def test_the_job_file_ladder_order():
 
 def test_the_slot_map_keeps_the_file_the_printer_answered(fake_ftp, printer, monkeypatch):
     """Through the mapping job: the answered file is saved in the printer's map and starts the next run."""
-    from filament_kit.bridge import mapping, slottest
-    from filament_kit.bridge.slottest import SlotTestResult
+    from spoolwarden.bridge import mapping, slottest
+    from spoolwarden.bridge.slottest import SlotTestResult
     _model_printer("N7")
     m = FakeManager(fake_ftp.root, "native", report=one_unit_report())
     m.file_says = {"project": "failed"}

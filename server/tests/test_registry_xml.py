@@ -5,8 +5,8 @@ import sys
 
 import pytest
 
-from filament_kit.bridge import registry
-from filament_kit.bridge.registry import Printer
+from spoolwarden.bridge import registry
+from spoolwarden.bridge.registry import Printer
 
 
 @pytest.fixture

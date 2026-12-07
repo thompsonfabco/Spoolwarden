@@ -9,8 +9,8 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit import updates
-from filament_kit.apply import station_sync
+from spoolwarden import updates
+from spoolwarden.apply import station_sync
 
 SCHEMA = b'<schema version="7" compatible_from="3"/>\n'          # the made-up schema every release in these tests carries
 PIPER = "piper-tts==1.8.0"                                         # the pin the program dist's [station-tts] extra holds
@@ -158,7 +158,7 @@ def test_the_station_voice_step_reads_the_tts_choice_by_either_name(monkeypatch,
     ({}, None),
 ])
 def test_release_reads_the_token_by_either_name(monkeypatch, env, expect):
-    from filament_kit import release
+    from spoolwarden import release
     for name in ("SPOOLWARDEN_GITHUB_TOKEN", "FK_GITHUB_TOKEN"):
         monkeypatch.delenv(name, raising=False)
     for name, value in env.items():
@@ -167,7 +167,7 @@ def test_release_reads_the_token_by_either_name(monkeypatch, env, expect):
 
 
 def test_release_finds_the_demo_marker_under_either_state_name(tmp_path, monkeypatch):
-    from filament_kit import release
+    from spoolwarden import release
     new, old = tmp_path / "new", tmp_path / "old"
     for root in (new, old):
         (root / "demo").mkdir(parents=True)

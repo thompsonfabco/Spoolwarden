@@ -14,9 +14,9 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit import apply, config
-from filament_kit.enterprise.store import cluster
-from filament_kit.apply import systemd_units as apply_systemd_units
+from spoolwarden import apply, config
+from spoolwarden.enterprise.store import cluster
+from spoolwarden.apply import systemd_units as apply_systemd_units
 
 ROOT = Path(__file__).resolve().parents[2]
 INSTALL = ROOT / "install"

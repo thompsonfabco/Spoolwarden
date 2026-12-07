@@ -251,7 +251,7 @@ Run `python tools/import-inventory.py snapshot.json inventory.db` against a cons
 
 ## Native inventory HTTP service
 
-Run `python -m filament_kit.native_inventory_service inventory.db` under the inventory service account with read/write access to a migrated database. The server listens on 127.0.0.1 port 7913 by default and accepts the port override `--port`. The configuration value `spoolman_url` selects its origin for the Hub's existing HTTP client. Use a separate test configuration to validate the migration before changing live inventory writers.
+Run `python -m spoolwarden.native_inventory_service inventory.db` under the inventory service account with read/write access to a migrated database. The server listens on 127.0.0.1 port 7913 by default and accepts the port override `--port`. The configuration value `spoolman_url` selects its origin for the Hub's existing HTTP client. Use a separate test configuration to validate the migration before changing live inventory writers.
 
 The service supports vendor and filament creation, nested spool reads, archive filtering, field discovery, usage deductions and undo. Every request opens its own database connection. Concurrent updates serialize inside SQLite. The Hub can download spool and filament CSV exports through this service. Spool exports include archived stock. The files include related record IDs and names, and preserve additional record fields in a JSON column. External-client networking, coordinated production cutover and service management require further integration.
 
@@ -276,7 +276,7 @@ Hub ZIP backups and nightly archives capture the selected native database throug
 For Moonraker on the same host, set the `[spoolman]` server to `http://127.0.0.1:7913`. The native service accepts the spool WebSocket connection and extrusion reports in millimetres. Set each filament's diameter in millimetres and density in grams per cubic centimetre before sending length reports. The service reads both values and updates the spool in a single transaction. For a printer on another host, run a second inventory process as the inventory service user against the same database. Supply a specific Hub LAN address, a server certificate and key, and a dedicated CA for authorized Moonraker clients. Each client certificate signed by that CA can check spool IDs and report consumed length for any spool. Keep the CA signing key offline. The ordinary Hub service stays on loopback.
 
 ```sh
-/opt/filament-kit/venv/bin/python -I -m filament_kit.native_inventory_service \
+/opt/filament-kit/venv/bin/python -I -m spoolwarden.native_inventory_service \
   /var/lib/spoolwarden-inventory/inventory.db --moonraker-bind 192.168.1.21 --port 7914 \
   --server-cert /etc/spoolwarden-inventory/server.pem --server-key /etc/spoolwarden-inventory/server.key \
   --client-ca /etc/spoolwarden-inventory/moonraker-ca.pem

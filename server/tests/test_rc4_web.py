@@ -10,8 +10,8 @@ import pytest
 
 pytest.importorskip("mcp")
 
-from filament_kit.web import push  # noqa: E402
-from filament_kit.web.slots import SlotError  # noqa: E402
+from spoolwarden.web import push  # noqa: E402
+from spoolwarden.web.slots import SlotError  # noqa: E402
 from test_web_printers import AWAY, H, HOME, ManagingKit, ORIGIN, SERIAL, env, make_app, signed  # noqa: E402,F401
 from starlette.testclient import TestClient  # noqa: E402
 
@@ -211,7 +211,7 @@ def test_the_twins_new_refusals_are_sentences_in_the_twins_shape(env, monkeypatc
 
 
 def test_the_print_page(env, monkeypatch):
-    from filament_kit import config, pairing
+    from spoolwarden import config, pairing
     monkeypatch.setattr(pairing, "short_hostname", lambda: "workshop")
     cfg = config.load()
     cfg["port"] = 443
@@ -262,7 +262,7 @@ def test_a_sheet_lays_its_labels_by_the_tables_margins_and_pitches():
     """The design, components's table: left and top margin, pitch across and down, label size, 3 across, page size, no padding
     of the page's own at print; the print page's script offers the five sizes in a select with the line for a sheet."""
     from pathlib import Path
-    static = Path(__file__).resolve().parents[1] / "filament_kit" / "web" / "static"
+    static = Path(__file__).resolve().parents[1] / "spoolwarden" / "web" / "static"
     css = (static / "app.css").read_text(encoding="utf-8")
     table = {"a4-63x34": (210, 297, 63.5, 33.9, 7.25, 12.9, 66.0, 33.9), "a4-70x37": (210, 297, 70, 37, 0, 0.5, 70, 37),
              "letter-66x25": (215.9, 279.4, 66.675, 25.4, 4.7625, 12.7, 69.85, 25.4)}
@@ -361,14 +361,14 @@ def test_a_bambu_printer_is_added_by_the_address_typed_and_a_klipper_key_is_kept
 
 def test_the_add_sheet_sends_the_address_and_no_serial_field():
     from pathlib import Path
-    text = (Path(__file__).resolve().parents[1] / "filament_kit" / "web" / "static" / "printers-add.js").read_text(encoding="utf-8")
+    text = (Path(__file__).resolve().parents[1] / "spoolwarden" / "web" / "static" / "printers-add.js").read_text(encoding="utf-8")
     assert "address: v(f.bAddr)" in text and "bSerial" not in text and "printer_guided_serial_missing" not in text
     assert "printer_guided_found_at" in text
 
 
 def test_the_scripts_hold_the_new_places():
     from pathlib import Path
-    static = Path(__file__).resolve().parents[1] / "filament_kit" / "web" / "static"
+    static = Path(__file__).resolve().parents[1] / "spoolwarden" / "web" / "static"
     text = "\n".join(p.read_text(encoding="utf-8") for p in sorted(static.glob("app*.js")))
     for words in ("function languageGroup(", 'api("languages")', "spoolwarden.language", 'api("demo/leave"', 'tt("demo_banner")',
                   'action: "print-label"', "/labels?ids=", 'api("share-corrections")',

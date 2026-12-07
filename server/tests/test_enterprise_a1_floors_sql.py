@@ -8,7 +8,7 @@ import hashlib
 import secrets
 from datetime import datetime, timedelta, timezone
 
-from filament_kit.enterprise.auth import policy_eval
+from spoolwarden.enterprise.auth import policy_eval
 
 
 def _sha256(val: bytes | str) -> bytes:

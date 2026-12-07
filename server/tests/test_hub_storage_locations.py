@@ -10,9 +10,9 @@ from __future__ import annotations
 import httpx
 import pytest
 
-from filament_kit import storage
-from filament_kit.spoolman import SpoolmanError
-from filament_kit.storage import ANY, CONTAINERS, MATERIALS, Location, Storage
+from spoolwarden import storage
+from spoolwarden.spoolman import SpoolmanError
+from spoolwarden.storage import ANY, CONTAINERS, MATERIALS, Location, Storage
 from test_hub_page_audit import hub_app  # noqa: F401
 from test_hub_presets_ui import _drive, T, hub  # noqa: F401
 from test_hub_settings import PRELUDE
@@ -136,7 +136,7 @@ def test_the_group_lists_the_locations_with_the_counts_unknown_when_spoolman_doe
     class Down:
         def get(self, path):
             raise SpoolmanError("spoolman_unreachable", status=None)
-    monkeypatch.setattr("filament_kit.setup_console.storage_tab.Spoolman", lambda url: Down())
+    monkeypatch.setattr("spoolwarden.setup_console.storage_tab.Spoolman", lambda url: Down())
     page = _drive_storage(hub, tmp_path, r"""
 out.names = names();
 out.cells = Object.fromEntries(names().map((n) => [n, cells(n).full]));
@@ -632,8 +632,8 @@ out.locAfter = names();
 
 @pytest.mark.parametrize("width", [1280, 390])
 def test_spoolman_down_shows_visible_notice_and_unknown_remove_count(hub, tmp_path, width, monkeypatch):
-    from filament_kit import inventory
-    from filament_kit.spoolman import SpoolmanError
+    from spoolwarden import inventory
+    from spoolwarden.spoolman import SpoolmanError
     monkeypatch.setattr(inventory, "_used_locations", lambda sm: (_ for _ in ()).throw(SpoolmanError("down", 0)))
     page = _drive_storage(hub, tmp_path, r"""
 out.notice = text($('[data-notice="spoolman_unreachable"]'));

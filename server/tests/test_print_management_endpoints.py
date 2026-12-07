@@ -6,9 +6,9 @@ from uuid import uuid4
 import pytest
 from starlette.testclient import TestClient
 
-from filament_kit import config
-from filament_kit.api import create_app
-from filament_kit.enterprise import policy
+from spoolwarden import config
+from spoolwarden.api import create_app
+from spoolwarden.enterprise import policy
 from test_enterprise_pg_ctx_catalog_grants import _seed_role
 from test_print_management_ownership import _login
 

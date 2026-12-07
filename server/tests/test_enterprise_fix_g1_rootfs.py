@@ -18,11 +18,11 @@ from pathlib import Path
 import enterprise_seal
 import pytest
 
-from filament_kit import backup, backup_crypt, config, safe_fs, helper as setup_helper
-from filament_kit.enterprise import policy, secrets_store, sessions, users
-from filament_kit.enterprise.auth import helper_client, pending as auth_pending
-from filament_kit.enterprise.store import get as get_store
-from filament_kit.enterprise.store.repos import signin as signin_repos
+from spoolwarden import backup, backup_crypt, config, safe_fs, helper as setup_helper
+from spoolwarden.enterprise import policy, secrets_store, sessions, users
+from spoolwarden.enterprise.auth import helper_client, pending as auth_pending
+from spoolwarden.enterprise.store import get as get_store
+from spoolwarden.enterprise.store.repos import signin as signin_repos
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX links, owners and modes")
 
@@ -464,7 +464,7 @@ def test_f059d_the_setup_job_unit_is_hardened_without_breaking_its_root_work():
     for k in ("RestrictSUIDSGID", "ProtectKernelTunables", "ProtectKernelModules", "PrivateTmp", "User"):
         assert k not in d, k
     assert d["ProtectSystem"] == "full" and d["ReadWritePaths"] == "/etc /usr"       # F-107: /boot and /efi only
-    assert d["ExecStart"].endswith("-m filament_kit.helper job-run %i")
+    assert d["ExecStart"].endswith("-m spoolwarden.helper job-run %i")
 
 
 def test_f059d_the_backup_unit_is_hardened():
@@ -579,7 +579,7 @@ def test_x01_the_backup_walk_never_reads_a_hard_linked_file(kit, victim):
 
 
 def test_x02_root_printer_report_never_writes_into_a_linked_printer_folder(kit, victim, monkeypatch):
-    from filament_kit.bridge import printer_report
+    from spoolwarden.bridge import printer_report
     pr = kit / "state" / "printers"
     pr.mkdir()
     (pr / "SERIAL123").symlink_to(victim.dir, target_is_directory=True)
@@ -593,7 +593,7 @@ def test_x02_root_printer_report_never_writes_into_a_linked_printer_folder(kit, 
 
 
 def test_x02_root_pairing_writers_refuse_a_linked_folder_and_a_hard_link(kit, victim, monkeypatch):
-    from filament_kit import pairing
+    from spoolwarden import pairing
     st = kit / "state"
     (st / "linked").symlink_to(victim.dir, target_is_directory=True)
     os.link(victim.file, st / "hard.lock")
@@ -612,7 +612,7 @@ def test_x02_root_pairing_writers_refuse_a_linked_folder_and_a_hard_link(kit, vi
 
 
 def test_x02_root_pairing_writers_still_hand_new_files_and_folders_to_the_state_owner(kit, monkeypatch):
-    from filament_kit import pairing
+    from spoolwarden import pairing
     st = kit / "state"
     calls = _fake_root(monkeypatch)
     pairing.make_state_dir(st / "printers" / "S1")
@@ -630,7 +630,7 @@ def test_x02_root_pairing_writers_still_hand_new_files_and_folders_to_the_state_
 
 
 def test_x04_root_report_cleanup_never_removes_files_through_a_folder_swapped_after_the_write(kit, victim, monkeypatch):
-    from filament_kit.bridge import printer_report
+    from spoolwarden.bridge import printer_report
     d = kit / "state" / "printers" / "SERIAL123"
     d.mkdir(parents=True)
     for i in range(printer_report.KEEP + 2):       # root's own report-named files in the link's target
@@ -650,7 +650,7 @@ def test_x04_root_report_cleanup_never_removes_files_through_a_folder_swapped_af
 
 
 def test_x04_root_report_cleanup_still_keeps_the_last_ones(kit, monkeypatch):
-    from filament_kit.bridge import printer_report
+    from spoolwarden.bridge import printer_report
     d = kit / "state" / "printers" / "SERIAL123"
     d.mkdir(parents=True)
     for i in range(printer_report.KEEP + 2):
@@ -667,7 +667,7 @@ def test_x05_the_nightly_is_written_by_the_kits_own_walk():
     service users' folders."""
     text = (ROOT / "install" / "backup.sh").read_text(encoding="utf-8")
     lines = [ln.strip() for ln in text.splitlines() if not ln.strip().startswith("#")]
-    assert any(ln.startswith('"$PYTHON" -I -m filament_kit.backup nightly-tar "$tmp" "$work"') for ln in lines)
+    assert any(ln.startswith('"$PYTHON" -I -m spoolwarden.backup nightly-tar "$tmp" "$work"') for ln in lines)
     assert not any(ln.startswith("tar ") or "--exclude" in ln or "-links +1" in ln for ln in lines), lines
 
 

@@ -1,7 +1,7 @@
 import socket
 import time
 
-from filament_kit.bridge import discovery
+from spoolwarden.bridge import discovery
 
 NOTIFY = (
     "NOTIFY * HTTP/1.1\r\n"

@@ -6,10 +6,10 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 
-from filament_kit import config, pairing, status
-from filament_kit.station import http as station_http
-from filament_kit.station import state as st
-from filament_kit.station_client import StationCertChanged, StationClient
+from spoolwarden import config, pairing, status
+from spoolwarden.station import http as station_http
+from spoolwarden.station import state as st
+from spoolwarden.station_client import StationCertChanged, StationClient
 
 STATE = {"tag": "04:aa", "tag_at": None, "held": None, "scale": None, "scale_at": None, "air": None, "air_at": 0,
          "last": None, "last_at": None, "held_at": None, "panel": None, "panel_version": None, "panel_nfc": None,

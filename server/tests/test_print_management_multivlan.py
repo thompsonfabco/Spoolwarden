@@ -15,12 +15,12 @@ from uuid import uuid4
 import pytest
 from starlette.testclient import TestClient
 
-from filament_kit import config
-from filament_kit.api import create_app
-from filament_kit.bridge import registry
-from filament_kit.bridge.family import Printers
-from filament_kit.enterprise import policy
-from filament_kit.plugins.print_management import admission_anchor
+from spoolwarden import config
+from spoolwarden.api import create_app
+from spoolwarden.bridge import registry
+from spoolwarden.bridge.family import Printers
+from spoolwarden.enterprise import policy
+from spoolwarden.plugins.print_management import admission_anchor
 from pm_multivlan_driver import (
     CANONICAL_BACKEND,
     CANONICAL_SETTINGS,
@@ -211,7 +211,7 @@ def test_multivlan_at034_isolated_manual_dispatch(pg_role_conn, pg_store, tmp_pa
     _activate_pm_with_db(tmp_path, monkeypatch, profile="full_production")
     cfg_digest = _canonical_config_digest()
     monkeypatch.setattr("test_print_management_dispatch._CONFIG_DIGEST", cfg_digest)
-    from filament_kit.plugins.print_management.fleet import PhysicalSnapshot as _PhysicalSnapshot
+    from spoolwarden.plugins.print_management.fleet import PhysicalSnapshot as _PhysicalSnapshot
 
     monkeypatch.setattr(
         "test_print_management_dispatch.PhysicalSnapshot",
@@ -301,7 +301,7 @@ def test_multivlan_at034_isolated_manual_dispatch(pg_role_conn, pg_store, tmp_pa
 @pytest.mark.skipif(sys.platform != "linux" or os.environ.get("FK_PM_MULTIVLAN") != "1", reason=_SKIP_REASON)
 def test_multivlan_at055_isolated_native_gateway_and_camera_relay(pg_role_conn, pg_store, tmp_path, monkeypatch):
     """Exercise native gateway submit quarantine, unapproved start refusal, camera relay, <=5s revoke, and 409 reset."""
-    from filament_kit.enterprise.store.repos import production_gateway_qualification
+    from spoolwarden.enterprise.store.repos import production_gateway_qualification
     from test_print_management_gateway_qualification import ALL_PASS_FEATURES
 
     _activate_pm_with_db(tmp_path, monkeypatch, profile="full_production")
@@ -442,8 +442,8 @@ def test_multivlan_at055_isolated_native_gateway_and_camera_relay(pg_role_conn, 
 def test_multivlan_at042_isolated_external_path_exclusion(pg_role_conn, pg_store, tmp_path, monkeypatch):
     """Verify client->device ports 7125/8080/8883 are dropped by nft and dispatch.execute_command aborts on external activity."""
     from psycopg.types.json import Jsonb
-    from filament_kit.enterprise.store.repos import production_automation
-    from filament_kit.plugins.print_management.fleet import PhysicalSnapshot as _PhysicalSnapshot
+    from spoolwarden.enterprise.store.repos import production_automation
+    from spoolwarden.plugins.print_management.fleet import PhysicalSnapshot as _PhysicalSnapshot
 
     db = pg_role_conn("sw_owner", autocommit=True)
     _activate_pm_with_db(tmp_path, monkeypatch, profile="full_production")

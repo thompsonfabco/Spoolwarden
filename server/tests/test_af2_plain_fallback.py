@@ -7,12 +7,12 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 
-from filament_kit import pairing, station_client
-from filament_kit.station import __main__ as station_main
-from filament_kit.station import http as station_http
-from filament_kit.station import server_api
-from filament_kit.station import state as st
-from filament_kit.station_client import StationCertChanged, StationClient, StationUnreachable
+from spoolwarden import pairing, station_client
+from spoolwarden.station import __main__ as station_main
+from spoolwarden.station import http as station_http
+from spoolwarden.station import server_api
+from spoolwarden.station import state as st
+from spoolwarden.station_client import StationCertChanged, StationClient, StationUnreachable
 
 STATE = {"tag": "04:aa", "tag_at": None, "held": None}
 

@@ -50,7 +50,7 @@ def test_the_shared_script_has_the_panes_tile_and_only_the_navigation_part_grew(
     from pathlib import Path
     js = (Path(__file__).resolve().parents[2] / "web-shared" / "constants.js").read_text(encoding="utf-8")
     assert 'export const THEMES = ["console", "workbench", "palette", "panes"];' in js
-    assert (Path(__file__).resolve().parents[2] / "server" / "filament_kit" / "shared_static" / "constants.js").read_text(encoding="utf-8") == js
+    assert (Path(__file__).resolve().parents[2] / "server" / "spoolwarden" / "shared_static" / "constants.js").read_text(encoding="utf-8") == js
 
 
 # the metrics of the Hub page under each look at one width (the driver opens the page at that width, so its media queries answer);

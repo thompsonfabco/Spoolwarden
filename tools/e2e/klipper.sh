@@ -94,8 +94,8 @@ venv "$WORK/kit-env" "$(reqkey kit "$REPO/server/pyproject.toml")" -e "$REPO/ser
 exec 9>&-                    # setup is done; the processes started below must not hold the lock
 # kit-env's editable install points at whichever tree created it: PYTHONPATH makes it this one, and this checks it did
 PYTHONPATH=$REPO/server "$WORK/kit-env/bin/python" -c '
-import os, sys, filament_kit
-where = os.path.realpath(filament_kit.__file__)
+import os, sys, spoolwarden
+where = os.path.realpath(spoolwarden.__file__)
 sys.exit(f"FAILED: the kit code comes from {where}, not this tree" if not where.startswith(os.path.realpath(sys.argv[1]) + os.sep) else 0)
 ' "$REPO/server"
 

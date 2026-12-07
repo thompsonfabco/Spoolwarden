@@ -6,8 +6,8 @@ from typing import Any
 
 import pytest
 
-from filament_kit.enterprise.auth import policy_eval, restrictions
-from filament_kit.enterprise.auth.types import (
+from spoolwarden.enterprise.auth import policy_eval, restrictions
+from spoolwarden.enterprise.auth.types import (
     AccountRef,
     Challenge,
     ClientContext,

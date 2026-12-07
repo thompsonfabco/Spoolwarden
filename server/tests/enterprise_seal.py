@@ -16,12 +16,12 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Iterator
 
-from filament_kit import helper as setup_helper
-from filament_kit.enterprise import mfa, root_mfa, sessions, users
-from filament_kit.enterprise.auth import helper_client, password_hash
-from filament_kit.enterprise.store import get as get_store
-from filament_kit.enterprise.store.repos import credentials as cred_repos
-from filament_kit.enterprise.store.repos import sessions as sess_repos
+from spoolwarden import helper as setup_helper
+from spoolwarden.enterprise import mfa, root_mfa, sessions, users
+from spoolwarden.enterprise.auth import helper_client, password_hash
+from spoolwarden.enterprise.store import get as get_store
+from spoolwarden.enterprise.store.repos import credentials as cred_repos
+from spoolwarden.enterprise.store.repos import sessions as sess_repos
 
 _FACTORS: dict[tuple[int, str], tuple[str, list[str]]] = {}
 
@@ -36,7 +36,7 @@ def fast_scrypt(monkeypatch) -> None:
     monkeypatch.setattr(password_hash, "SCRYPT_LN", 10, raising=False)
     monkeypatch.setattr(password_hash, "SCRYPT_N", 2 ** 10, raising=False)
     monkeypatch.setattr(password_hash, "SCRYPT_MAXMEM", 2 ** 26, raising=False)
-    from filament_kit.enterprise.users import passwords as users_passwords
+    from spoolwarden.enterprise.users import passwords as users_passwords
     monkeypatch.setattr(users_passwords, "SCRYPT", {"n": 2 ** 10, "r": 8, "p": 1, "maxmem": 2 ** 26}, raising=False)
 
 
@@ -353,8 +353,8 @@ def exchange_test_pkce_code(
     user_agent: str = "pytest",
 ) -> tuple[str, dict[str, Any]]:
     """Exchange a PKCE code through the real `enterprise.auth.signin.exchange_pkce` engine."""
-    from filament_kit.enterprise.auth import signin
-    from filament_kit.enterprise.auth.types import ClientContext
+    from spoolwarden.enterprise.auth import signin
+    from spoolwarden.enterprise.auth.types import ClientContext
 
     outcome = signin.exchange_pkce(
         code,

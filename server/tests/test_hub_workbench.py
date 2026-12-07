@@ -19,7 +19,7 @@ from test_web_app_audit import ALLOW as WEB_ALLOW, VIEWS as WEB_VIEWS, served  #
 
 ROOT = Path(__file__).resolve().parents[2]
 CSS = (ROOT / "web-shared" / "components.css").read_text(encoding="utf-8")
-SERVED_CSS = (ROOT / "server" / "filament_kit" / "shared_static" / "components.css").read_text(encoding="utf-8")
+SERVED_CSS = (ROOT / "server" / "spoolwarden" / "shared_static" / "components.css").read_text(encoding="utf-8")
 WB = ':root[data-look="workbench"]'
 GROUP = re.compile(r"/\*\s*profile:\s*([a-z-]+)=([a-z-]+)[^*]*\*/")
 

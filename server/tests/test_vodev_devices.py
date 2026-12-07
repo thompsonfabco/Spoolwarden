@@ -6,8 +6,8 @@ import json
 import re
 import subprocess
 
-from filament_kit import station_client
-from filament_kit.setup_console import device_tab  # noqa: F401
+from spoolwarden import station_client
+from spoolwarden.setup_console import device_tab  # noqa: F401
 
 from test_hub_device_tab import env_hub, stub, SETTINGS  # noqa: F401
 from test_setup_page import env, helper, manager  # noqa: F401
@@ -110,7 +110,7 @@ def test_the_flash_notice_is_the_catalogue_sentence_while_the_station_carries_on
 
 
 def test_the_devices_row_of_a_station_shows_the_notice_only_when_the_state_carries_it(env, monkeypatch):
-    from filament_kit import config
+    from spoolwarden import config
     monkeypatch.setattr(device_tab, "_pairings", lambda: [{"id": "s1", "name": "Bench", "type": "station"}])
     monkeypatch.setattr(device_tab, "_readers", lambda: [])
     monkeypatch.setattr(station_client, "station_reach", lambda devs, url: {})

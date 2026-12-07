@@ -1,4 +1,4 @@
-STATE | open
+STATE | merged
 tests/test_old_names.py
 tests/old_names.txt
 tools/check_old_names.py

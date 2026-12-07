@@ -12,13 +12,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from filament_kit.cli import cmd_backup, cmd_core, cmd_spools, config_save, context, help_text
-from filament_kit import apply, backup, cli, config, intake, library, modules, output, remote, secret_input, helper as setup_helper
-from filament_kit import firstrun
-from filament_kit.cli import intake_recent
-from filament_kit.helper import ops_system
-from filament_kit import status as status_rows
-from filament_kit.spoolman import SpoolmanError
+from spoolwarden.cli import cmd_backup, cmd_core, cmd_spools, config_save, context, help_text
+from spoolwarden import apply, backup, cli, config, intake, library, modules, output, remote, secret_input, helper as setup_helper
+from spoolwarden import firstrun
+from spoolwarden.cli import intake_recent
+from spoolwarden.helper import ops_system
+from spoolwarden import status as status_rows
+from spoolwarden.spoolman import SpoolmanError
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -430,7 +430,7 @@ def test_setup_code_without_a_terminal_shows_the_address_and_says_where_the_code
 
 
 def test_setup_code_revoke_trusted_says_how_many_and_what_each_needs(capsys, monkeypatch):
-    from filament_kit import trusted
+    from spoolwarden import trusted
     monkeypatch.setattr(trusted, "revoke_all", lambda: 2)
     rc, out, _ = run(capsys, ["setup-code", "--revoke-trusted", "--yes"])
     assert "2 trusted computers revoked. Each needs the setup code again." in out
@@ -517,7 +517,7 @@ def test_the_removal_runs_with_its_lines_indented_and_reports_its_last_line(caps
 
 
 def test_uninstall_ends_with_one_sentence_or_a_failed_row_naming_the_last_line(capsys, monkeypatch, tmp_path):
-    from filament_kit import release, updates
+    from spoolwarden import release, updates
     kept = tmp_path / "kept"
     kept.mkdir()
     (kept / "uninstall.sh").write_text("# x\n")
@@ -733,7 +733,7 @@ def audit(monkeypatch):
     monkeypatch.setattr(cli.context, "_hub_audit", REAL_AUDIT)
     monkeypatch.setattr(cli.context, "_journal_address", lambda: "/dev/log")
     monkeypatch.setattr(logging.handlers, "SysLogHandler", _Journal)
-    logging.getLogger("filament_kit").handlers[:] = []
+    logging.getLogger("spoolwarden").handlers[:] = []
     return lambda: [ln for h in _Journal.made for ln in h.lines]
 
 
@@ -774,7 +774,7 @@ def test_catalog_token_remove_says_so_when_none_was_set(capsys):
 
 
 def test_config_show_json_is_the_hubs_general_values(capsys):
-    from filament_kit.setup_console import general_tab
+    from spoolwarden.setup_console import general_tab
     modules_on("spoolman", "server")                         # the menu hides the reader and voice rows; the Hub's values stay
     cfg = config.load()
     cfg["appearance"] = {"theme": "no-such-theme"}
@@ -928,7 +928,7 @@ def test_restore_password_file_is_passed_to_backup_restore(capsys, monkeypatch, 
         seen.update(kw)
         return 0
 
-    from filament_kit import backup
+    from spoolwarden import backup
     for mod in (cli, cli.context):
         monkeypatch.setattr(mod, "_is_root", lambda: True)
     for mod in (backup, backup.restore_flow):
@@ -940,7 +940,7 @@ def test_restore_password_file_is_passed_to_backup_restore(capsys, monkeypatch, 
 
 
 def test_printer_load_auto_calls_auto_slot_route(capsys, monkeypatch):
-    from filament_kit import klipper_cli
+    from spoolwarden import klipper_cli
     seen = []
 
     class _Api:

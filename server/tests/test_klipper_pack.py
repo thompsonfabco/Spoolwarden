@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit import klipper_cli, release, updates
+from spoolwarden import klipper_cli, release, updates
 from test_updates import _cfg, env, key, srv  # noqa: F401  (fixtures)
 
 PACK = "fk-printer-pack.tar.gz"

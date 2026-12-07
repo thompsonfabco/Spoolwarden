@@ -8,8 +8,8 @@ import time
 
 import pytest
 
-from filament_kit import config, setup_code, helper as setup_helper
-from filament_kit.helper import access as helper_access
+from spoolwarden import config, setup_code, helper as setup_helper
+from spoolwarden.helper import access as helper_access
 from test_setup_page import CODE, SERIAL, client, env, helper, make, manager, post  # noqa: F401
 
 KL_NAME = "printer.example.com"

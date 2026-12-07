@@ -7,10 +7,10 @@ from uuid import uuid4
 import psycopg
 import pytest
 
-from filament_kit import config, inventory_identity
-from filament_kit.enterprise import policy
-from filament_kit.enterprise.store.repos import production_manual as manual
-from filament_kit.inventory_port import SpoolmanInventory
+from spoolwarden import config, inventory_identity
+from spoolwarden.enterprise import policy
+from spoolwarden.enterprise.store.repos import production_manual as manual
+from spoolwarden.inventory_port import SpoolmanInventory
 from test_print_management_ownership import _login
 from test_print_management_admission_anchor import host  # disposable root-owned anchor fixture
 
@@ -136,7 +136,7 @@ def test_circuit_verdict_includes_hidden_members_and_frozen_revision(pg_store, p
         owner.execute("INSERT INTO production.circuit_binding VALUES(%s,1,'late',NULL,false,1)", (circuit,))
 
 def test_context_receipts_age_and_epoch_replay(host, pg_store, pg_role_conn):
-    from filament_kit.plugins.print_management import admission_anchor
+    from spoolwarden.plugins.print_management import admission_anchor
 
     owner = pg_role_conn("sw_owner", autocommit=True)
     with owner.transaction(), owner.cursor() as cur:

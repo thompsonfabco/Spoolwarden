@@ -6,10 +6,10 @@ import queue
 
 import pytest
 
-from filament_kit import cli, config
-from filament_kit.cli import printer_manual_map
-from filament_kit.bridge import ams, manual, mapping, registry
-from filament_kit.web.slots import SlotError
+from spoolwarden import cli, config
+from spoolwarden.cli import printer_manual_map
+from spoolwarden.bridge import ams, manual, mapping, registry
+from spoolwarden.web.slots import SlotError
 
 SERIAL = "0948ZZ0A0000001"
 

@@ -10,9 +10,9 @@ import types
 import pytest
 from test_cli_modules import _deep, _stdin, _terminal, applied, env  # noqa: F401  (fixtures and helpers)
 
-from filament_kit.cli import cmd_station, context, modules_menu, reader_usb
-from filament_kit import apply, cli, config, modules, output
-from filament_kit.station import server_api
+from spoolwarden.cli import cmd_station, context, modules_menu, reader_usb
+from spoolwarden import apply, cli, config, modules, output
+from spoolwarden.station import server_api
 
 ESC = "\x1b"
 
@@ -385,7 +385,7 @@ def test_tag_reader_new_token_is_audited_and_json_gives_the_token_once(env, caps
     rc, out, _ = run(capsys, "tag-reader", "list", "--json")
     assert rc == 0 and got["token"] not in out and json.loads(out)[0]["id"] == got["id"]
     assert run(capsys, "tag-reader", "revoke", "bench", "--yes")[1] == f"Revoked the token {got['id']}.\n"
-    audit = [r.getMessage().split(" from ")[0] for r in caplog.records if r.name == "filament_kit.setup_page"]
+    audit = [r.getMessage().split(" from ")[0] for r in caplog.records if r.name == "spoolwarden.setup_page"]
     assert audit == [f"setup: reader token {got['id']} made", f"setup: reader token {got['id']} revoked"]
 
 

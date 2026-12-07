@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit.bridge.klipper import detect
-from filament_kit.bridge.klipper import hardware as kh
+from spoolwarden.bridge.klipper import detect
+from spoolwarden.bridge.klipper import hardware as kh
 
 DATA = Path(__file__).parent / "data" / "klipper"
 
@@ -88,7 +88,7 @@ def test_unverified_flag_from_model(etc):
 
 
 def test_probe_uses_client(moonraker):
-    from filament_kit.bridge.klipper.moonraker import Moonraker
+    from spoolwarden.bridge.klipper.moonraker import Moonraker
     moonraker.objects = objs("afc")
     moonraker.db = {"mainsail": {}}
     d = detect.probe(Moonraker(moonraker.host, moonraker.port), kh.load())

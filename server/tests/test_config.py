@@ -5,7 +5,7 @@ import stat
 
 import pytest
 
-from filament_kit import config
+from spoolwarden import config
 
 
 @pytest.fixture

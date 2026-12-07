@@ -14,10 +14,10 @@ import pytest
 from starlette.responses import JSONResponse
 from starlette.testclient import TestClient
 
-from filament_kit import api, cli, config, helper as setup_helper, modules, pairing, setup_code
-from filament_kit.api.middleware import _json
-from filament_kit.api.router import mount_routes
-from filament_kit.core import (
+from spoolwarden import api, cli, config, helper as setup_helper, modules, pairing, setup_code
+from spoolwarden.api.middleware import _json
+from spoolwarden.api.router import mount_routes
+from spoolwarden.core import (
     AuthProvider,
     AuthorizationProvider,
     BackupRestoreGuard,
@@ -40,12 +40,12 @@ from filament_kit.core import (
     core_providers,
     discover_plugins,
 )
-from filament_kit.setup_page.manifest import (
+from spoolwarden.setup_page.manifest import (
     _plugin_asset_url,
     discover_hub_tabs,
     plugin_asset_urls,
 )
-from filament_kit.spoolman import Spoolman
+from spoolwarden.spoolman import Spoolman
 
 CODE = "12345678"
 HOSTNAME = "kit.local"
@@ -74,8 +74,8 @@ def isolated_hub_env(tmp_path: Path, monkeypatch):
 
 
 def _install_synthetic_builtin_plugin(monkeypatch, plugin_mod_name: str, plugin: HubPlugin) -> None:
-    """Register a synthetic built-in plugin under ``filament_kit.plugins.*`` without disk edits."""
-    full_name = f"filament_kit.plugins.{plugin_mod_name}"
+    """Register a synthetic built-in plugin under ``spoolwarden.plugins.*`` without disk edits."""
+    full_name = f"spoolwarden.plugins.{plugin_mod_name}"
     mod = ModuleType(full_name)
     mod.PLUGIN = plugin  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, full_name, mod)
@@ -84,7 +84,7 @@ def _install_synthetic_builtin_plugin(monkeypatch, plugin_mod_name: str, plugin:
 
     def _patched_iter_modules(path=None, prefix=""):
         yield from real_iter_modules(path, prefix=prefix)
-        if prefix == "filament_kit.plugins.":
+        if prefix == "spoolwarden.plugins.":
             yield pkgutil.ModuleInfo(None, full_name, True)
 
     monkeypatch.setattr(pkgutil, "iter_modules", _patched_iter_modules)
@@ -210,7 +210,7 @@ def test_builtin_plugin_contributes_routes_manifest_assets_cli_and_meta_without_
     plugin = _make_zero_core_plugin(static_dir)
     _install_synthetic_builtin_plugin(monkeypatch, "zero_core_plugin", plugin)
 
-    # 1. Discovery marks filament_kit.plugins.* as trusted=True and preserves ModuleMeta & CommandSpec.
+    # 1. Discovery marks spoolwarden.plugins.* as trusted=True and preserves ModuleMeta & CommandSpec.
     discovered = discover_plugins(include_entry_points=False)
     assert "zero_core_plugin" in discovered
     found = discovered["zero_core_plugin"]

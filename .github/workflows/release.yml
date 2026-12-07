@@ -48,7 +48,7 @@ jobs:
         id: check
         run: |
           version="${GITHUB_REF_NAME#v}"
-          server=$(sed -n 's/^__version__ = "\(.*\)"\r\{0,1\}$/\1/p' server/filament_kit/__init__.py)
+          server=$(sed -n 's/^__version__ = "\(.*\)"\r\{0,1\}$/\1/p' server/spoolwarden/__init__.py)
           sync=$(sed -n 's/^__version__ = "\(.*\)"\r\{0,1\}$/\1/p' pc-sync/fksync/__init__.py)
           if [ "$version" != "$server" ] || [ "$version" != "$sync" ]; then
             echo "::error::tag $GITHUB_REF_NAME does not match __version__ (server $server, pc-sync $sync)"
@@ -312,8 +312,8 @@ jobs:
           sys.path.insert(0, "tools")
           import sign_release
           from pathlib import Path
-          if sign_release.embedded(Path("get.sh").read_text()) != Path("server/filament_kit/release.py").read_text():
-              sys.exit("::error::get.sh does not carry server/filament_kit/release.py: run tools/sign_release.py sync-get")
+          if sign_release.embedded(Path("get.sh").read_text()) != Path("server/spoolwarden/release.py").read_text():
+              sys.exit("::error::get.sh does not carry server/spoolwarden/release.py: run tools/sign_release.py sync-get")
           EOF
 
       - name: SHA256SUMS and its signature

@@ -8,9 +8,9 @@ from __future__ import annotations
 
 import pytest
 
-from filament_kit.enterprise import rbac
-from filament_kit.enterprise.store import ConstraintViolation, StoreError, Tx
-from filament_kit.enterprise.store.repos import roles as roles_repo
+from spoolwarden.enterprise import rbac
+from spoolwarden.enterprise.store import ConstraintViolation, StoreError, Tx
+from spoolwarden.enterprise.store.repos import roles as roles_repo
 
 
 class _FakeIntegrityError(Exception):

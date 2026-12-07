@@ -6,9 +6,9 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit.inventory_database import import_inventory
-from filament_kit.inventory_database import NativeInventory
-from filament_kit.inventory_port import inventory_provider
+from spoolwarden.inventory_database import import_inventory
+from spoolwarden.inventory_database import NativeInventory
+from spoolwarden.inventory_port import inventory_provider
 
 
 def test_operator_snapshot_roundtrip_with_open_wal(tmp_path):

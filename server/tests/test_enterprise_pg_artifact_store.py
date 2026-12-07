@@ -8,11 +8,11 @@ from uuid import UUID, uuid4
 
 import pytest
 
-from filament_kit import config
-from filament_kit.backup import policy as backup_policy
-from filament_kit.enterprise import policy
-from filament_kit.enterprise.store.repos import production_uploads
-from filament_kit.plugins.print_management import artifact_store as intake
+from spoolwarden import config
+from spoolwarden.backup import policy as backup_policy
+from spoolwarden.enterprise import policy
+from spoolwarden.enterprise.store.repos import production_uploads
+from spoolwarden.plugins.print_management import artifact_store as intake
 from test_print_management_ownership import _login
 
 
@@ -129,7 +129,7 @@ def test_verified_object_replay_and_orphan_cleanup(uploaders, pg_store, monkeypa
     _reserve(bob,b"still pending")
     assert lost_blob.exists()
     intake.cancel(bob,other_pending)
-    from filament_kit.core.maintenance import configured_tasks
+    from spoolwarden.core.maintenance import configured_tasks
     cleanup = configured_tasks(config.load()).get("print_management.upload_cleanup")
     cleanup.run()
     assert not lost_blob.exists() and not (root/"quarantine"/str(lost)).exists()
@@ -146,7 +146,7 @@ def test_parser_capacity_and_duplicate_exclusion_across_processes(tmp_path):
 from contextlib import ExitStack
 from pathlib import Path
 import sys
-from filament_kit.plugins.print_management.artifact_store import _inspection_slot
+from spoolwarden.plugins.print_management.artifact_store import _inspection_slot
 root=Path(sys.argv[1])
 with ExitStack() as stack:
     for i in range(4):

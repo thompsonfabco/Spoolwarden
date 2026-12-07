@@ -5,10 +5,10 @@ import pytest
 from fakes.claude_fake import FakeClaude
 from starlette.testclient import TestClient
 
-from filament_kit import config, inventory, pairing, station_flow, tags
-from filament_kit.api import create_app
-from filament_kit.inventory import mutations as inventory_mutations
-from filament_kit.spoolman import Spoolman
+from spoolwarden import config, inventory, pairing, station_flow, tags
+from spoolwarden.api import create_app
+from spoolwarden.inventory import mutations as inventory_mutations
+from spoolwarden.spoolman import Spoolman
 
 JPEG = b"\xff\xd8\xff\xe0" + b"x" * 100
 UID = "a:b:c:d:e:f:1"
@@ -111,7 +111,7 @@ def test_recognize_with_claude(sm):
 
 
 def test_recognize_ignores_a_fresh_tap_so_the_photo_decides_sealed(sm, monkeypatch):
-    from filament_kit import tagsources
+    from spoolwarden import tagsources
     monkeypatch.setattr(tagsources, "fresh_unknown_tag", lambda cfg, sm: {"nfc_id": UID, "age_seconds": 2})
     b = recognize(client(sm, FakeClaude(read_reply(sealed=True, sealed_reason="in vacuum bag"))), auth()).json()
     assert b["item"]["sealed"] is True and b["display"][2] == "sealed"
@@ -170,7 +170,7 @@ def test_bad_photo_is_400(sm):
 
 
 def test_recognize_accepts_multiple_images(sm, monkeypatch):
-    from filament_kit import intake
+    from spoolwarden import intake
     seen_images = []
     real_read = intake.read_labels
 

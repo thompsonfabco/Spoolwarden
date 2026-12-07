@@ -8,10 +8,10 @@ from pathlib import Path
 import pytest
 from starlette.testclient import TestClient
 
-from filament_kit import alerts_api, backup, config, event_sink, events, hub_view, inventory, modules, pairing, reader_api, station_client, undo
-from filament_kit.api import create_app
-from filament_kit.bridge import auto_slot
-from filament_kit.spoolman import Spoolman
+from spoolwarden import alerts_api, backup, config, event_sink, events, hub_view, inventory, modules, pairing, reader_api, station_client, undo
+from spoolwarden.api import create_app
+from spoolwarden.bridge import auto_slot
+from spoolwarden.spoolman import Spoolman
 
 
 @pytest.fixture

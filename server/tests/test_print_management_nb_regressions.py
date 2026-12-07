@@ -10,10 +10,10 @@ from uuid import uuid4
 
 from starlette.testclient import TestClient
 
-from filament_kit import config
-from filament_kit.api import create_app
-from filament_kit.enterprise.store.repos import production_assignment, production_automation, production_dispatch
-from filament_kit.plugins.print_management import assignment_api, assignment_rules, service
+from spoolwarden import config
+from spoolwarden.api import create_app
+from spoolwarden.enterprise.store.repos import production_assignment, production_automation, production_dispatch
+from spoolwarden.plugins.print_management import assignment_api, assignment_rules, service
 from tests.test_print_management_stage5_automation_work_orders import (
     _pg_login,
     _pg_seed_automated_attempt,
@@ -85,7 +85,7 @@ def test_nb3_candidates_rule_set_id_fails_closed_without_fallback(tmp_path, monk
         lambda _tx, rid: {"outcome": "ok", "rule_set": explicit_rule_set} if rid == requested_rule_id else {"outcome": "not_found"},
     )
     monkeypatch.setattr(
-        "filament_kit.plugins.print_management.assignment_engine.evaluate",
+        "spoolwarden.plugins.print_management.assignment_engine.evaluate",
         lambda _snap, rule: (
             seen_rules.append(rule)
             or SimpleNamespace(

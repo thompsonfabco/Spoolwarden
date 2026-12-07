@@ -19,14 +19,14 @@ from pathlib import Path
 import pytest
 from starlette.testclient import TestClient
 
-from filament_kit import (api, apply, cli, config, modules, pairing, reader_tokens, setup_code, helper as setup_helper,
+from spoolwarden import (api, apply, cli, config, modules, pairing, reader_tokens, setup_code, helper as setup_helper,
                           setup_page)
 import shutil
-from filament_kit.helper import _jobs as helper_jobs, access as helper_access, ops_storage, ops_system, protocol as helper_protocol
-from filament_kit.bridge import registry
-from filament_kit.setup_page import CSS_SECTIONS, SHELL_SCRIPTS
-from filament_kit.spoolman import Spoolman
-from filament_kit.apply import executor as apply_executor
+from spoolwarden.helper import _jobs as helper_jobs, access as helper_access, ops_storage, ops_system, protocol as helper_protocol
+from spoolwarden.bridge import registry
+from spoolwarden.setup_page import CSS_SECTIONS, SHELL_SCRIPTS
+from spoolwarden.spoolman import Spoolman
+from spoolwarden.apply import executor as apply_executor
 from test_shared_files import SETUP_CSP, check_files, check_sprite_first
 
 CODE = "12345678"
@@ -38,7 +38,7 @@ AWAY = ("203.0.113.9", 50000)
 KEY = "sk-ant-EXAMPLE"
 SERIAL = "0948ZZ0A0000001"
 PASS = "correct horse battery staple"
-STATIC = Path(__file__).resolve().parent.parent / "filament_kit" / "setup_static"
+STATIC = Path(__file__).resolve().parent.parent / "spoolwarden" / "setup_static"
 
 
 class FakeManager:
@@ -63,7 +63,7 @@ def env(tmp_path, monkeypatch):
     setup_code.write(CODE)
     monkeypatch.setattr(shutil, "chown", lambda *a, **k: None)   # no filament-kit group on a test machine
     applied = []
-    from filament_kit.helper import server as helper_server
+    from spoolwarden.helper import server as helper_server
     stub_apply = lambda checked=False: applied.append(True)
     for mod in (helper_jobs, helper_server):
         monkeypatch.setattr(mod, "_start_apply", stub_apply)
@@ -196,7 +196,7 @@ def test_the_registry_mounts_the_section_routes_and_assets_once(app):
 
 
 def test_remote_preview_warns_when_the_hub_uses_port_443(app, monkeypatch):
-    from filament_kit import hubport
+    from spoolwarden import hubport
     monkeypatch.setattr(hubport, "REMOTE_EXCLUDES_HUB_443", True)
     cfg = config.load()
     cfg["port"] = 443
@@ -303,7 +303,7 @@ def test_the_code_is_accepted_with_a_dash_or_spaces(app):
 # ---------- write-only secrets, the CLI's files, audit lines ----------
 
 def test_anthropic_key_lands_where_the_cli_puts_it_and_is_never_shown(app, caplog):
-    caplog.set_level(logging.INFO, logger="filament_kit")
+    caplog.set_level(logging.INFO, logger="spoolwarden")
     c = client(app)
     r = post(c, "key", {"key": KEY})
     assert r.status_code == 200 and KEY not in r.text
@@ -340,8 +340,8 @@ def test_a_bad_key_is_refused_without_echoing_it(app):
 
 def test_web_passphrase_is_stored_as_the_cli_stores_it(app, caplog):
     pytest.importorskip("mcp")  # the web extra
-    from filament_kit.web import auth
-    caplog.set_level(logging.INFO, logger="filament_kit")
+    from spoolwarden.web import auth
+    caplog.set_level(logging.INFO, logger="spoolwarden")
     c = client(app)
     assert post(c, "passphrase", {"passphrase": "short"}).status_code == 400
     r = post(c, "passphrase", {"passphrase": PASS})
@@ -359,7 +359,7 @@ def test_the_hub_no_longer_offers_library_token_routes(app):
 
 
 def test_reader_token_is_shown_once_and_only_its_hash_is_kept(app, caplog):
-    caplog.set_level(logging.INFO, logger="filament_kit")
+    caplog.set_level(logging.INFO, logger="spoolwarden")
     c = client(app)
     r = post(c, "readers", {"name": "bench"}).json()
     tok = r["token"]
@@ -375,7 +375,7 @@ def test_reader_token_is_shown_once_and_only_its_hash_is_kept(app, caplog):
 
 
 def test_pairing_from_the_page_is_the_clis_pairing(app, caplog, monkeypatch):
-    caplog.set_level(logging.INFO, logger="filament_kit")
+    caplog.set_level(logging.INFO, logger="spoolwarden")
     pairing.make_cert("kit", ["192.0.2.5"], config.paths().etc)
     c = client(app)
     r = post(c, "pair", {"kind": "pc"}).json()
@@ -394,8 +394,8 @@ def test_pairing_from_the_page_is_the_clis_pairing(app, caplog, monkeypatch):
 # ---------- printers ----------
 
 def test_printer_added_by_ip_with_the_serial_from_its_certificate(app, manager, monkeypatch, caplog):
-    from filament_kit import setup_page
-    caplog.set_level(logging.INFO, logger="filament_kit")
+    from spoolwarden import setup_page
+    caplog.set_level(logging.INFO, logger="spoolwarden")
     monkeypatch.setattr(setup_page.app, "setup_serial", lambda ip: SERIAL)
     c = client(app)
     r = post(c, "printers", {"ip": "192.0.2.40", "access_code": "12345678", "name": "H2D"})
@@ -413,7 +413,7 @@ def test_printer_added_by_ip_with_the_serial_from_its_certificate(app, manager, 
 
 
 def test_printer_added_under_a_taken_name_gets_a_free_one(app, manager, monkeypatch):
-    from filament_kit import setup_page
+    from spoolwarden import setup_page
     serials = iter([SERIAL, "03W00X123456789", SERIAL])
     monkeypatch.setattr(setup_page.app, "setup_serial", lambda ip: next(serials))
     c = client(app)
@@ -424,7 +424,7 @@ def test_printer_added_under_a_taken_name_gets_a_free_one(app, manager, monkeypa
 
 
 def test_printer_typed_serial_is_upper_cased_and_checked_against_the_certificate(app, monkeypatch):
-    from filament_kit import setup_page
+    from spoolwarden import setup_page
 
     def unreachable(ip):
         raise OSError("refused")
@@ -528,8 +528,8 @@ def test_a_klipper_printer_has_no_access_code_to_set(env, helper, manager):
 
 
 def test_klipper_test_asks_moonraker_not_a_tls_handshake(env, helper, manager, moonraker, monkeypatch):
-    from filament_kit.bridge import tlspin
-    from filament_kit.bridge.klipper import moonraker as mr
+    from spoolwarden.bridge import tlspin
+    from spoolwarden.bridge.klipper import moonraker as mr
     monkeypatch.setattr(tlspin, "leaf_fp", lambda *a, **k: pytest.fail("a TLS handshake for a Klipper printer"))
     monkeypatch.setattr(setup_page.app, "CHECK_GAP", 0)
     k = _klipper(host="printer.example.com", port=7126, key="MOONRAKER-KEY-EXAMPLE")
@@ -582,7 +582,7 @@ def test_setup_script_gives_klipper_rows_no_access_code_button():
 # ---------- modules, addresses, the apply ----------
 
 def test_module_switch_uses_the_checklist_rules_and_starts_an_apply(app, env, caplog):
-    caplog.set_level(logging.INFO, logger="filament_kit")
+    caplog.set_level(logging.INFO, logger="spoolwarden")
     c = client(app)
     pv = c.get("/setup/api/modules/preview?name=orders").json()
     assert pv["on"] is True and "ai_intake" in pv["after"] and any("ai_intake" in n for n in pv["notes"])
@@ -696,7 +696,7 @@ def test_helper_unit_files_keep_it_closed():
     svc = (systemd / "filament-kit-setup@.service").read_text(encoding="utf-8")
     assert "StandardInput=socket" in svc and "ProtectSystem=strict" in svc
     assert ("ReadWritePaths=/etc/filament-kit -/var/backups/filament-kit\n" in svc
-            and "-m filament_kit.helper\n" in svc)
+            and "-m spoolwarden.helper\n" in svc)
     run = (systemd / "filament-kit-setup-job@.service").read_text(encoding="utf-8")
     assert "helper job-run %i" in run
 
@@ -799,7 +799,7 @@ def test_helper_client_over_a_real_socket_like_systemd_accept(env, tmp_path):
     import socket
     import subprocess
     import threading
-    from filament_kit import setup_page
+    from spoolwarden import setup_page
     # the test user is neither root nor filament-kit: one helper as shipped (refused by SO_PEERCRED), one that also
     # accepts this test's uid
     # An uninstalled checkout must still exercise this tree's real helper under isolated Python.
@@ -807,9 +807,9 @@ def test_helper_client_over_a_real_socket_like_systemd_accept(env, tmp_path):
     package_root = str(Path(__file__).resolve().parents[1])
     boot = f"import sys; sys.path.insert(0, {package_root!r}); "
     as_shipped = [sys.executable, "-I", "-c", boot +
-                  "import runpy; runpy.run_module('filament_kit.helper', run_name='__main__', alter_sys=True)"]
-    this_uid = [sys.executable, "-I", "-c", boot + "import os; from filament_kit import helper as h; "
-                "from filament_kit.helper import protocol as p; "
+                  "import runpy; runpy.run_module('spoolwarden.helper', run_name='__main__', alter_sys=True)"]
+    this_uid = [sys.executable, "-I", "-c", boot + "import os; from spoolwarden import helper as h; "
+                "from spoolwarden.helper import protocol as p; "
                 "p._allowed_uids = lambda: {0, os.getuid()}; sys.exit(h.main([]))"]
 
     def one(cmd, name):
@@ -853,8 +853,8 @@ def _leaf(cn: str) -> bytes:
 
 
 def test_setup_serial_reads_the_cn_of_the_printers_leaf(monkeypatch):
-    from filament_kit import setup_page
-    from filament_kit.bridge import tlspin
+    from spoolwarden import setup_page
+    from spoolwarden.bridge import tlspin
     seen = []
     monkeypatch.setattr(tlspin, "_leaf_der", lambda ip, port, timeout: seen.append((ip, port)) or _leaf(SERIAL))
     assert setup_page.setup_serial("192.0.2.40") == SERIAL and seen == [("192.0.2.40", 8883)]
@@ -897,7 +897,7 @@ def test_r1_hash_is_written_without_a_group(monkeypatch, env):
 
 
 def test_r1_the_check_op_is_the_only_code_check(app, helper, monkeypatch):
-    from filament_kit import setup_page
+    from spoolwarden import setup_page
     assert not hasattr(setup_page.SetupPage(None, helper=helper), "lockout")
     src = Path(setup_page.__file__).read_text(encoding="utf-8")
     assert "setup_code.check" not in src and "Lockout" not in src.replace("lockout (", "")  # never in the server
@@ -1003,7 +1003,7 @@ def test_m_plan_check_in_the_helper_does_not_resolve_names(env, monkeypatch):
 
 
 def test_m_body_size_is_capped_before_reading(app):
-    from filament_kit import setup_page
+    from spoolwarden import setup_page
     c = client(app)
     r = c.post("/setup/api/key", content=b"x" * (setup_page.MAX_BODY + 1),
                headers={**H, "Content-Type": "application/json"})
@@ -1065,7 +1065,7 @@ def test_r2b_tmpfiles_makes_the_run_folder_from_boot():
 
 def test_r2b_web_state_lives_in_its_own_folder(env):
     pytest.importorskip("mcp")  # the web extra
-    from filament_kit.web import app as web_app, push, slots
+    from spoolwarden.web import app as web_app, push, slots
     w = config.paths().web
     assert w != config.paths().state and w.name.endswith("-web")
     assert web_app.oauth_file() == w / "oauth.json"
@@ -1075,7 +1075,7 @@ def test_r2b_web_state_lives_in_its_own_folder(env):
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="root runs this on Linux (descriptors, /proc)")
 def test_r2b_migration_copies_the_web_files_and_keeps_reader_tokens(env):
     import os
-    from filament_kit import web_access
+    from spoolwarden import web_access
     old = config.paths().state / "web"
     old.mkdir(parents=True, exist_ok=True)
     (old / "oauth.json").write_text('{"clients": {"c1": {}}}', encoding="utf-8")
@@ -1099,7 +1099,7 @@ def test_r2b_migration_copies_the_web_files_and_keeps_reader_tokens(env):
 @pytest.mark.skipif(sys.platform == "win32", reason="file modes")
 def test_r2b_migration_modes(env):
     import os
-    from filament_kit import web_access
+    from spoolwarden import web_access
     old = config.paths().state / "web"
     old.mkdir(parents=True, exist_ok=True)
     (old / "reader_tokens").write_text("<reader-tokens/>", encoding="utf-8")
@@ -1111,7 +1111,7 @@ def test_r2b_migration_modes(env):
 
 @pytest.mark.skipif(sys.platform == "win32", reason="root runs this on Linux (folder descriptors)")
 def test_r2b_web_pairs_once_as_root_and_keeps_an_existing_token(env):
-    from filament_kit import web_access
+    from spoolwarden import web_access
     pairing.make_cert("kit", ["192.0.2.5"], config.paths().etc)
     config.paths().web.mkdir(parents=True, exist_ok=True)
     assert web_access.pair(5001, 5001, chown=lambda *a: None) is True
@@ -1122,7 +1122,7 @@ def test_r2b_web_pairs_once_as_root_and_keeps_an_existing_token(env):
 
 
 def test_r2b_web_without_a_token_and_without_pairing_rights_says_how(env, monkeypatch):
-    from filament_kit.web import slots
+    from spoolwarden.web import slots
 
     def denied(*a, **k):
         raise PermissionError("devices.json")
@@ -1134,7 +1134,7 @@ def test_r2b_web_without_a_token_and_without_pairing_rights_says_how(env, monkey
 
 @pytest.mark.skipif(sys.platform == "win32", reason="root runs this on Linux (folder descriptors)")
 def test_r2b_shared_lock_files_exist(env):
-    from filament_kit import web_access
+    from spoolwarden import web_access
     web_access.shared_files(1000, 1000, chown=lambda *a: None)
     st = config.paths().state
     for name in web_access.LOCK_FILES:
@@ -1142,7 +1142,7 @@ def test_r2b_shared_lock_files_exist(env):
 
 
 def _acls_or_skip(path):
-    from filament_kit import acl
+    from spoolwarden import acl
     if not acl.supported():
         pytest.skip("no xattrs here")
     try:
@@ -1154,7 +1154,7 @@ def _acls_or_skip(path):
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX ACLs")
 def test_r2b_grants_give_the_web_user_exactly_its_paths(env, tmp_path):
     import os
-    from filament_kit import acl, web_access
+    from spoolwarden import acl, web_access
     _acls_or_skip(tmp_path)
     st, etc = config.paths().state, config.paths().etc
     for d in ("web", "reader-fw", "profiles", "library", "library-local"):
@@ -1187,7 +1187,7 @@ def test_r2b_grants_give_the_web_user_exactly_its_paths(env, tmp_path):
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX ACLs")
 def test_r2b_acl_round_trip_keeps_the_mode_and_other_entries(tmp_path):
     import os
-    from filament_kit import acl
+    from spoolwarden import acl
     f = tmp_path / "f"
     f.write_text("x", encoding="utf-8")
     os.chmod(f, 0o640)
@@ -1198,7 +1198,7 @@ def test_r2b_acl_round_trip_keeps_the_mode_and_other_entries(tmp_path):
 
 
 def test_r2b_acl_encoding():
-    from filament_kit import acl
+    from spoolwarden import acl
     data = acl.encode([(acl.OTHER, 0, acl.UNDEFINED), (acl.USER, 4, 1001), (acl.USER_OBJ, 6, acl.UNDEFINED)])
     assert acl.decode(data) == [(acl.USER_OBJ, 6, acl.UNDEFINED), (acl.USER, 4, 1001), (acl.OTHER, 0, acl.UNDEFINED)]
     with pytest.raises(ValueError):
@@ -1268,7 +1268,7 @@ def test_r2b_web_state_without_the_web_user_stops_the_apply(env, monkeypatch):
 # ---------- the client address cannot be forged from loopback ----------
 
 def test_kit_server_takes_no_proxy_headers():
-    from filament_kit import __main__ as kit_main
+    from spoolwarden import __main__ as kit_main
     opts = kit_main.serve_options({"port": 8710}, Path("/etc/filament-kit"))
     assert opts["proxy_headers"] is False and opts["forwarded_allow_ips"] == ""
 
@@ -1277,7 +1277,7 @@ def test_x_forwarded_for_from_loopback_does_not_change_the_client(tmp_path):
     """Through uvicorn's own app wrapping, with the kit server's options: the client stays the socket's."""
     import asyncio
     import uvicorn
-    from filament_kit import __main__ as kit_main
+    from spoolwarden import __main__ as kit_main
     seen = []
 
     async def app(scope, receive, send):
@@ -1434,7 +1434,7 @@ def test_the_names_setting_takes_dns_names_only():
 
 
 def test_the_state_lists_an_old_station_pairing_as_a_weigh_station_and_whether_it_answers(app, monkeypatch):
-    from filament_kit import station_client
+    from spoolwarden import station_client
     pairing.make_cert("kit", ["192.0.2.5"], config.paths().etc)
     p = pairing.issue(device_hint="station")
     pairing.redeem_code(p.code)

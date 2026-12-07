@@ -3,8 +3,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from filament_kit import device_capabilities as caps
-from filament_kit.core import plugins
+from spoolwarden import device_capabilities as caps
+from spoolwarden.core import plugins
 
 
 def test_station_and_unknown_device():

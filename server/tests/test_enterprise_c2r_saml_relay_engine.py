@@ -7,8 +7,8 @@ from __future__ import annotations
 
 from urllib.parse import parse_qs, urlsplit
 
-from filament_kit.enterprise import saml_auth
-from filament_kit.enterprise.auth import signin
+from spoolwarden.enterprise import saml_auth
+from spoolwarden.enterprise.auth import signin
 from test_enterprise_rc1_federation import (  # noqa: F401  (env is a fixture)
     _ctx,
     _saml_response,

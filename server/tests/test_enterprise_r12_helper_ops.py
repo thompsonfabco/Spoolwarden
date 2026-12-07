@@ -10,12 +10,12 @@ import hashlib
 import enterprise_seal
 import pytest
 
-from filament_kit import config, helper as setup_helper, pairing, setup_code
-from filament_kit.helper import _access_floors, _access_subset, _auth_scim, tx as helper_tx
-from filament_kit.enterprise import policy, rbac, scheduler, sessions, users
-from filament_kit.enterprise.auth import helper_client
-from filament_kit.enterprise.store import get as get_store
-from filament_kit.enterprise.store.repos import credentials as cred_repos
+from spoolwarden import config, helper as setup_helper, pairing, setup_code
+from spoolwarden.helper import _access_floors, _access_subset, _auth_scim, tx as helper_tx
+from spoolwarden.enterprise import policy, rbac, scheduler, sessions, users
+from spoolwarden.enterprise.auth import helper_client
+from spoolwarden.enterprise.store import get as get_store
+from spoolwarden.enterprise.store.repos import credentials as cred_repos
 
 CODE = "13572468"
 ADMIN_PW = "Tq7-zebra-lantern-91"
@@ -221,7 +221,7 @@ def test_w10_the_sync_never_deactivates_the_last_active_builtin_administrator(en
     lea = _ldap_admin()
     boss_id = users.get_by_username("boss")["id"]
     with get_store("helper").write.helper() as tx:
-        from filament_kit.enterprise.store.repos import users as users_repo
+        from spoolwarden.enterprise.store.repos import users as users_repo
         users_repo.update_user(tx, boss_id, active=False)
     got = scheduler.apply_ldap_changes(policy.load_policy(), [{"user_id": lea["id"], "deactivate": True}])
     assert got[lea["id"]]["result"] == "admin_refused", got
@@ -341,7 +341,7 @@ def test_w04_a_write_on_another_account_meets_the_admin_function_floor(enterpris
 def test_w04_connector_approval_needs_the_admin_floor(enterprise_env):
     """Before: the approval session's assurance was not read; an aal-1 session of a devices.paired RW role approved.
     The web unit reads the approval session; the Hub's approver check holds it to admin_min_aal."""
-    from filament_kit.web import app as web_app
+    from spoolwarden.web import app as web_app
     web_role = policy.load_policy()["devices"]["web_role"]
     fns = {fn: lvl for fn, lvl in rbac.effective_permissions(web_role).items() if lvl}
     fns["devices.paired"] = rbac.RW

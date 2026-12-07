@@ -1,9 +1,9 @@
 import pytest
 
-from filament_kit import apply, config, modules
-from filament_kit.modules import ModuleError, set_mode
-from filament_kit.station import voice
-from filament_kit.apply import systemd_units as apply_systemd_units
+from spoolwarden import apply, config, modules
+from spoolwarden.modules import ModuleError, set_mode
+from spoolwarden.station import voice
+from spoolwarden.apply import systemd_units as apply_systemd_units
 
 
 def _cfg(**over):
@@ -35,7 +35,7 @@ def test_legacy_config_plans_todays_install():
 
 
 def test_native_inventory_switch_checks_readiness_before_retiring_spoolman():
-    from filament_kit.inventory_backends import NATIVE_URL, NATIVE_UNIT, configured_client
+    from spoolwarden.inventory_backends import NATIVE_URL, NATIVE_UNIT, configured_client
     cfg = _cfg(inventory_backend="native", spoolman_url=NATIVE_URL,
                modules={"spoolman": False, "server": True})
     actions = [(a.kind, a.arg) for a in apply.plan(cfg)]

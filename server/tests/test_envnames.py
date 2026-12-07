@@ -2,7 +2,7 @@
 present, even with an empty value (how the path variables are read today)."""
 import pytest
 
-from filament_kit import envnames
+from spoolwarden import envnames
 
 
 def test_only_the_new_name_set(monkeypatch):

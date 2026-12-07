@@ -5,9 +5,9 @@ import sys
 
 import pytest
 
-from filament_kit.cli import common as cli_common, context, modules_menu
-from filament_kit import apply, cli, config, modules
-from filament_kit.apply import station_sync as apply_station_sync
+from spoolwarden.cli import common as cli_common, context, modules_menu
+from spoolwarden import apply, cli, config, modules
+from spoolwarden.apply import station_sync as apply_station_sync
 
 
 @pytest.fixture(autouse=True)

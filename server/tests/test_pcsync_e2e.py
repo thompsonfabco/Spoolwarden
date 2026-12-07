@@ -17,12 +17,12 @@ import pytest
 import uvicorn
 
 from fakes import serving
-from filament_kit.profiles import statexml
-from filament_kit import config, library, pairing
-from filament_kit.api import create_app
-from filament_kit.bridge import registry
-from filament_kit.bridge.registry import Printer
-from filament_kit.profiles import builds, preset_for
+from spoolwarden.profiles import statexml
+from spoolwarden import config, library, pairing
+from spoolwarden.api import create_app
+from spoolwarden.bridge import registry
+from spoolwarden.bridge.registry import Printer
+from spoolwarden.profiles import builds, preset_for
 
 import test_generate as TG
 from test_builds import FakeSm, SUNLU
@@ -571,7 +571,7 @@ def test_unparsable_system_preset_is_a_problem_not_a_refusal(tmp_path, server, m
 # ---------- existing presets are never replaced; updates are listed and applied on request ----------
 
 def test_existing_presets_stay_until_their_update_is_accepted(tmp_path, server, monkeypatch, capsys):
-    from filament_kit import cli
+    from spoolwarden import cli
     _, sm = server
     pc, _ = installed_first_build(tmp_path, server, monkeypatch)
     assert pc.run() == "up_to_date"
@@ -684,7 +684,7 @@ def test_stable_after_beta_is_a_first_sync_and_beta_stays_current(tmp_path, serv
 
 
 def test_the_wait_for_bambu_studio_reaches_the_server(tmp_path, server, monkeypatch):
-    from filament_kit import cli
+    from spoolwarden import cli
     pc, _ = installed_first_build(tmp_path, server, monkeypatch)
     pc.now += 3600
     assert sync.run_once(pc.client, pc.folders, pc.dirs, running=lambda: True, now=pc.now) == "studio_running"

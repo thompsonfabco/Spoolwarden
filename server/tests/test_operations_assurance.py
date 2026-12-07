@@ -6,8 +6,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from filament_kit import operations_assurance as ops
-from filament_kit.setting_changes import setting_changes
+from spoolwarden import operations_assurance as ops
+from spoolwarden.setting_changes import setting_changes
 from fakes.workshop_hub import hub_app  # noqa: F401 - disposable Hub and local code authority
 
 
@@ -85,7 +85,7 @@ def test_hub_restricts_operational_evidence_and_forbids_caller_targets(hub_app, 
 
 
 def test_general_save_and_dry_run_emit_only_safe_changes(enabled, monkeypatch):
-    from filament_kit.helper import ops_storage
+    from spoolwarden.helper import ops_storage
     cfg = {"appearance": {"theme": "console"}, "server_name": "private value"}
     written = []
     emitted = []
@@ -103,7 +103,7 @@ def test_general_save_and_dry_run_emit_only_safe_changes(enabled, monkeypatch):
 
 
 def test_only_growth_check_uses_the_existing_disk_warning_switch(enabled):
-    from filament_kit import alerts
+    from spoolwarden import alerts
     settings = alerts.load()
     event = {"kind": "check.failed", "condition": {"key": "check:extension.server.inventory-growth"}}
     assert alerts.is_alert(event, settings)
@@ -117,7 +117,7 @@ def test_exported_settings_diff_contains_only_typed_public_changes(hub_app):
     import csv
     import io
     from starlette.testclient import TestClient
-    from filament_kit.helper import ops_storage
+    from spoolwarden.helper import ops_storage
     from test_setup_page import CODE
 
     canaries = {"password": "fixture-password-do-not-export", "token": "fixture-token-do-not-export",
@@ -138,8 +138,8 @@ def test_exported_settings_diff_contains_only_typed_public_changes(hub_app):
 
 
 def test_forecast_crossing_warns_once_clears_and_rearms(enabled, monkeypatch):
-    from filament_kit import alerts, events, event_sink, watch
-    from filament_kit.core import maintenance
+    from spoolwarden import alerts, events, event_sink, watch
+    from spoolwarden.core import maintenance
 
     clock = [time.time()]
     free = [2 * 86400]

@@ -8,9 +8,9 @@ import psycopg
 import pytest
 from psycopg.types.json import Jsonb
 
-from filament_kit import config
-from filament_kit.enterprise.store.repos import production_jobs as jobs
-from filament_kit.plugins.print_management import admission_anchor
+from spoolwarden import config
+from spoolwarden.enterprise.store.repos import production_jobs as jobs
+from spoolwarden.plugins.print_management import admission_anchor
 from test_enterprise_pg_manual_storage import _plan
 from test_print_management_admission_anchor import host
 from test_print_management_ownership import _login
@@ -280,8 +280,8 @@ def test_revoked_actor_run_observation_and_terminal_evidence(pg_store,pg_role_co
     assert record(run="other-run")["outcome"] == "conflict"
     assert record(epoch=uuid4())["outcome"] == "conflict"
     if outcome=="failed":
-        from filament_kit.plugins.print_management.external_runs import ExternalRuns
-        from filament_kit.plugins.print_management.fleet import ManagedRunEvidence, Observation
+        from spoolwarden.plugins.print_management.external_runs import ExternalRuns
+        from spoolwarden.plugins.print_management.fleet import ManagedRunEvidence, Observation
         monkeypatch.setenv("FK_STATE",str(tmp_path/"state"))
         config.save({"modules":{"enterprise":True,"server":True,"print_management":True}})
         evidence = ManagedRunEvidence(observed["observation_id"],attempt,plate,op,"1"*64,"run-42","failed","correlated_run")

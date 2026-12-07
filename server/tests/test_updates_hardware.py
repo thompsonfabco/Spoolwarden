@@ -6,8 +6,8 @@ import re
 
 import pytest
 
-from filament_kit import updates
-from filament_kit.bridge import hardware
+from spoolwarden import updates
+from spoolwarden.bridge import hardware
 from test_updates import Runner, _cfg, _state, env, key, srv  # noqa: F401  (fixtures)
 
 HW = "bambu_hardware.xml"
@@ -169,7 +169,7 @@ def test_release_build_signs_and_publishes_the_hardware_file():
     from test_updates import ROOT
     make = (ROOT / "tools/make_release.sh").read_text(encoding="utf-8")
     wf = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
-    assert 'cp server/filament_kit/bridge/bambu_hardware.xml "$dist/bambu_hardware.xml"' in make
+    assert 'cp server/spoolwarden/bridge/bambu_hardware.xml "$dist/bambu_hardware.xml"' in make
     sums = re.search(r'assets="([^"]*)"', wf).group(1)       # the files the sums step signs and publishes
     assert "bambu_hardware.xml" in sums
     assert wf.count("dist/bambu_hardware.xml") >= 2           # uploaded by the build job and published

@@ -25,13 +25,13 @@ from pathlib import Path
 import enterprise_seal
 import pytest
 
-from filament_kit import apply, backup, backup_crypt, cli, config, safe_fs
-from filament_kit import secret_input
-from filament_kit.cli import enterprise_ops
-from filament_kit.enterprise import acme_client, secrets_store, users
-from filament_kit.enterprise.store import get as get_store
-from filament_kit.enterprise.store.repos import ops as ops_repos
-from filament_kit.apply import executor as apply_executor, systemd_units as apply_systemd_units
+from spoolwarden import apply, backup, backup_crypt, cli, config, safe_fs
+from spoolwarden import secret_input
+from spoolwarden.cli import enterprise_ops
+from spoolwarden.enterprise import acme_client, secrets_store, users
+from spoolwarden.enterprise.store import get as get_store
+from spoolwarden.enterprise.store.repos import ops as ops_repos
+from spoolwarden.apply import executor as apply_executor, systemd_units as apply_systemd_units
 
 ROOT = Path(__file__).resolve().parents[2]
 KEY = "enterprise/master.key"
@@ -335,7 +335,7 @@ def test_f094_a_root_rotation_keeps_the_acme_account_key_readable_by_the_kit(kit
 
 @posix_files
 def test_f098_a_hard_link_with_a_newline_or_made_during_the_walk_is_not_in_the_nightly(kit, tmp_path, monkeypatch):
-    from filament_kit import nofollow
+    from spoolwarden import nofollow
     shadow = tmp_path / "shadow"
     shadow.write_text("root:HASH\n")
     os.chmod(shadow, 0o600)
@@ -633,10 +633,10 @@ def _real(alias: str):
     import json
     import socket
 
-    from filament_kit.backup import __main__ as b_main, archive, policy, restore_flow, retention, verifier as verify_mod
-    from filament_kit.enterprise import sessions, siem
-    from filament_kit.enterprise.store import admin_ops, conninfo
-    from filament_kit.plugins.print_management import admission_anchor
+    from spoolwarden.backup import __main__ as b_main, archive, policy, restore_flow, retention, verifier as verify_mod
+    from spoolwarden.enterprise import sessions, siem
+    from spoolwarden.enterprise.store import admin_ops, conninfo
+    from spoolwarden.plugins.print_management import admission_anchor
     inner = {"admin_ops": admin_ops, "admission_anchor": admission_anchor, "apply": apply, "conninfo": conninfo,
              "json": json, "sessions": sessions, "siem": siem, "socket": socket}
     if not WINDOWS:
@@ -734,7 +734,7 @@ def _violations(source: str) -> list[str]:
     return bad
 
 
-BACKUP_DIR = ROOT / "server" / "filament_kit" / "backup"
+BACKUP_DIR = ROOT / "server" / "spoolwarden" / "backup"
 BACKUP_SRC = BACKUP_DIR / "archive.py"
 
 
@@ -815,7 +815,7 @@ _FILE_EVENTS = {"open", "os.remove", "os.rename", "os.chmod", "os.chown", "os.mk
                 "shutil.copyfile", "shutil.copymode", "shutil.copystat", "shutil.move", "shutil.chown",
                 "shutil.copytree", "shutil.unpack_archive", "sqlite3.connect", "tempfile.mkstemp",
                 "tempfile.mkdtemp", "subprocess.Popen", "os.system", "os.exec", "os.posix_spawn", "os.startfile"}
-_PKG = str(ROOT / "server" / "filament_kit")
+_PKG = str(ROOT / "server" / "spoolwarden")
 
 
 def _owner_file() -> str:
@@ -850,7 +850,7 @@ def _hook(event, args):
         _AUDIT["bad"].append(f"{owner} itself: {event} {args!r:.120}")
     elif owner == "backup_io.py":
         _AUDIT["seen"] += 1
-        from filament_kit import backup_io
+        from spoolwarden import backup_io
         if backup_io._MARKED[0]:
             return
         for p in _path_args(args):
@@ -901,7 +901,7 @@ def test_p1_at_run_time_backup_nightly_verify_restore_and_upload_touch_files_onl
 
 
 def test_p1_the_audit_hook_catches_a_name_based_call(kit, audited):
-    from filament_kit import backup_io
+    from spoolwarden import backup_io
     (kit / "state" / "x").write_text("x")
     code = compile("def by_name(p):\n    return open(p).read()\n", backup_io.__file__, "exec")
     ns: dict = {}
@@ -915,7 +915,7 @@ def test_p1_the_audit_hook_catches_a_name_based_call(kit, audited):
 
 @pytest.fixture
 def bio():
-    from filament_kit import backup_io
+    from spoolwarden import backup_io
     return backup_io
 
 

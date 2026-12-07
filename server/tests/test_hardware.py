@@ -3,8 +3,8 @@ import os
 
 import pytest
 
-from filament_kit.bridge import hardware, models
-from filament_kit.cli import context
+from spoolwarden.bridge import hardware, models
+from spoolwarden.cli import context
 
 
 @pytest.fixture(autouse=True)
@@ -368,7 +368,7 @@ def test_override_newer_than_bundled_applies(_etc):
 
 
 def test_status_prints_the_ignored_override(_etc, capsys):
-    from filament_kit import cli
+    from spoolwarden import cli
     _override(_etc, '<models><model code="C12" name="P1S Old"/></models>', version="1")
     assert context._hardware_lines() is True                   # a note, not a failure
     out = capsys.readouterr().out

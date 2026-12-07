@@ -3,7 +3,7 @@ program's package, so an old updater that is still running (and the old `-m` com
 after the package move.
 
 The generator takes the old and the new package name as arguments. Until the package move the program is still
-`filament_kit`, so these tests build the stubs from a tiny made-up pair of packages (`oldpkg` -> `newpkg`) in a temp
+`spoolwarden`, so these tests build the stubs from a tiny made-up pair of packages (`oldpkg` -> `newpkg`) in a temp
 folder, and one test reads the real source tree. Child interpreters run the imports, so nothing in the test process
 changes. Every folder a test makes is removed when it ends."""
 import base64
@@ -22,7 +22,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]       # the repository root
 SCRIPT = ROOT / "tools" / "make_release.sh"        # the release build, which calls the generator
 GENERATOR = ROOT / "tools" / "make_stub_dist.py"   # the stub dist generator under test
-REAL_PKG = ROOT / "server" / "filament_kit"        # the real program's source, for the one test that reads it
+REAL_PKG = ROOT / "server" / "spoolwarden"        # the real program's source, for the one test that reads it
 
 # Modules the real source tree must report as runnable with -m (every `__main__.py`, and modules with a guard).
 REAL_RUNNABLE = {"__main__.py", "backup/__main__.py", "helper/__main__.py", "station/__main__.py", "web/__main__.py",

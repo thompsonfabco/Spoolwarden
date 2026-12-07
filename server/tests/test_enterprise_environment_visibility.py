@@ -7,8 +7,8 @@ import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
-from filament_kit import config, helper, setup_page
-from filament_kit.enterprise import policy, rbac, sessions, users
+from spoolwarden import config, helper, setup_page
+from spoolwarden.enterprise import policy, rbac, sessions, users
 from test_enterprise_users_sessions import enterprise_env  # noqa: F401 -- isolated PostgreSQL role authority
 from test_nested_inventory_visibility import selected_workshop, upstream_workshop  # noqa: F401 -- selected transports
 

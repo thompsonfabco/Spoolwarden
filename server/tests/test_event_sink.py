@@ -1,8 +1,8 @@
 """The event sink: the actor and batch of a request, the run book, the store sink."""
 import pytest
 
-from filament_kit import event_sink
-from filament_kit.events import EventStore
+from spoolwarden import event_sink
+from spoolwarden.events import EventStore
 
 
 @pytest.fixture(autouse=True)

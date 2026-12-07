@@ -10,8 +10,8 @@ import time
 
 import pytest
 
-from filament_kit import config, intake, local_intake_install as lii, pairing, station_requests as sr
-from filament_kit.profiles import statexml
+from spoolwarden import config, intake, local_intake_install as lii, pairing, station_requests as sr
+from spoolwarden.profiles import statexml
 
 POSIX = pytest.mark.skipif(sys.platform == "win32", reason="POSIX modes")
 DEVICES = [

@@ -12,7 +12,7 @@ from urllib.parse import urlparse
 import httpx
 import pytest
 
-from filament_kit import inventory
+from spoolwarden import inventory
 from test_hub_page_audit import hub_app, _serve  # noqa: F401
 from test_hub_presets_ui import AsHttps, _drive, T  # noqa: F401
 
@@ -214,8 +214,8 @@ TAGS = [None, "4:de:ad:be", "4:a1:b2:c3", "4:77:90:0e"]          # what the read
 
 def test_a_spools_detail_shows_its_facts_and_each_change_previews_first_and_needs_the_code(hub, stock, spoolman_url, tmp_path, monkeypatch):
     import time
-    from filament_kit import tagsources
-    from filament_kit.bridge import registry, usage
+    from spoolwarden import tagsources
+    from spoolwarden.bridge import registry, usage
     taps = iter(TAGS)
 
     def latest(cfg):
@@ -223,10 +223,10 @@ def test_a_spools_detail_shows_its_facts_and_each_change_previews_first_and_need
         return None if uid is None else {"nfc_id": uid, "read_at_unix": time.time() - 30, "age_seconds": 30, "reader": "station", "held": False}
 
     monkeypatch.setattr(tagsources, "latest", latest)
-    from filament_kit import config
-    from filament_kit.inventory_backends import configured_client
-    from filament_kit.inventory_identity import observation
-    from filament_kit.inventory_port import inventory_provider
+    from spoolwarden import config
+    from spoolwarden.inventory_backends import configured_client
+    from spoolwarden.inventory_identity import observation
+    from spoolwarden.inventory_port import inventory_provider
 
     observed = inventory_provider(configured_client(config.load())).get_spool(1)
     recorded = {"job": "cube", "grams": 41.5,
@@ -423,7 +423,7 @@ def test_in_panes_the_spools_summaries_stay_readable_blocks(hub, stock, tmp_path
 
 def test_a_hub_that_names_no_filters_shows_the_four_chips_and_no_checked_out(hub, stock, tmp_path, monkeypatch):
     """The Checked out chip is drawn only when the list answer's `filters` has it; an older Hub's answer has none."""
-    from filament_kit.setup_console import spools_tab
+    from spoolwarden.setup_console import spools_tab
     monkeypatch.setattr(spools_tab, "filters", lambda: None)
     page = _go(hub, tmp_path, r"""
 out.chips = $$(".spools-chip").map(text);

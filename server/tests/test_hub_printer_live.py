@@ -15,19 +15,19 @@ from starlette.applications import Starlette
 from starlette.responses import Response
 from starlette.testclient import TestClient
 
-from filament_kit import newnames
-from filament_kit import camera_ticket, config, modules, setup_page, trusted
-from filament_kit.bridge import camera, family, loading, mapping, pending, registry, usage
-from filament_kit.bridge.connection import NoReply, PrinterOffline
-from filament_kit.setup_console import printer_live_tab
-from filament_kit.spoolman import Spoolman
+from spoolwarden import newnames
+from spoolwarden import camera_ticket, config, modules, setup_page, trusted
+from spoolwarden.bridge import camera, family, loading, mapping, pending, registry, usage
+from spoolwarden.bridge.connection import NoReply, PrinterOffline
+from spoolwarden.setup_console import printer_live_tab
+from spoolwarden.spoolman import Spoolman
 
 from test_hub_page_audit import hub_app  # noqa: F401
 from test_hub_presets_ui import ROOT, T, _drive, hub  # noqa: F401
 from test_setup_page import BASE, CODE, H, HOME, HOSTNAME, env, helper  # noqa: F401
 from test_setup_trusted import AGENT
 
-STATIC = ROOT / "server" / "filament_kit" / "setup_static"
+STATIC = ROOT / "server" / "spoolwarden" / "setup_static"
 JS = STATIC / "setup_printer_live.js"
 CSS = STATIC / "setup_printer_live.css"
 SERIAL = "00M00A000000001"

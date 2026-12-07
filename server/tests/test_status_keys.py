@@ -10,7 +10,7 @@ import pytest
 from test_console_core import owned  # noqa: F401
 from test_setup_page import env  # noqa: F401
 
-from filament_kit import cli, config, event_sink, events, status, watch
+from spoolwarden import cli, config, event_sink, events, status, watch
 
 
 def _rows_with_everything(monkeypatch):

@@ -10,10 +10,10 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit import apply, cli, config, modules, release, updates
-from filament_kit.cli import cmd_core
-from filament_kit.apply import Action
-from filament_kit.apply import systemd_units as apply_systemd_units
+from spoolwarden import apply, cli, config, modules, release, updates
+from spoolwarden.cli import cmd_core
+from spoolwarden.apply import Action
+from spoolwarden.apply import systemd_units as apply_systemd_units
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -301,7 +301,7 @@ def test_install_sh_removes_the_040_setup_apply_unit(tmp_path):
 def test_passphrase_docstrings_name_only_the_claude_connector():
     """The phone web app has no sign-in: the passphrase only approves Claude's connector on /login."""
     pytest.importorskip("mcp")  # the web extra
-    from filament_kit.web import auth
+    from spoolwarden.web import auth
     if cmd_core.cmd_web_passphrase.__doc__ is None:
         pytest.skip("docstrings are stripped (python -OO)")
     doc = " ".join(cmd_core.cmd_web_passphrase.__doc__.split())

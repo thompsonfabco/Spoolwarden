@@ -1,0 +1,3 @@
+android/app/src/main/java/com/thompsonfabco/spoolwarden/data/AppSecurityPrefs.kt | app_security | not text: a storage key of this phone's security rows (S-15, S-16)
+android/app/src/main/java/com/thompsonfabco/spoolwarden/data/AppSecurityPrefs.kt | update_check | not text: a storage key of this phone's security rows (S-15, S-16)
+android/app/src/main/java/com/thompsonfabco/spoolwarden/data/AppSecurityPrefs.kt | update_github | not text: a storage key of this phone's security rows (S-15, S-16)

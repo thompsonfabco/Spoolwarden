@@ -31,7 +31,7 @@
 //                         fingerprint token cfg store). A line over 256 characters is answered "ERR long" and dropped, never
 //                         cut short. Limits: name 1-32 bytes, password 8-63 bytes (or "-": an open network), address at
 //                         most 64 characters, port 1-65535, fingerprint 64 hex digits (the station certificate's SHA-256),
-//                         token 32 hex digits. The station's side is server/filament_kit/station/panel_setup.py.
+//                         token 32 hex digits. The station's side is server/spoolwarden/station/panel_setup.py.
 // The PC resends "L" every second; with no "L" for 5 s (station service stopped) the lamps go dark and the display
 // says the station is offline ("Waiting for PC" before the first "L" since boot). The OLED (SSD1306 128x64, I2C
 // 0x3C) shares the bus with the air sensor and the PN532

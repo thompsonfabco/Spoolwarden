@@ -19,18 +19,18 @@ from fido2.cose import ES256, EdDSA
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
-from filament_kit import config, pairing, helper as setup_helper, setup_page
-from filament_kit.cli import main as cli_main
-from filament_kit.enterprise import mfa, policy, sessions, users
-from filament_kit.enterprise.auth import helper_client, registry, signin
-from filament_kit.enterprise.auth.helper_client import HelperRefused
-from filament_kit.enterprise.auth.providers import WebAuthnProvider
-from filament_kit.enterprise.auth.restrictions import RESTRICTION_ENROL_PHR
-from filament_kit.enterprise.auth.types import AccountRef, ClientContext
-from filament_kit.enterprise.store import get as get_store
-from filament_kit.enterprise.store.repos import credentials as cred_repos
-from filament_kit.enterprise.store.repos import events as events_repo
-from filament_kit.setup_page.auth_gate import _principal_from_session_dict
+from spoolwarden import config, pairing, helper as setup_helper, setup_page
+from spoolwarden.cli import main as cli_main
+from spoolwarden.enterprise import mfa, policy, sessions, users
+from spoolwarden.enterprise.auth import helper_client, registry, signin
+from spoolwarden.enterprise.auth.helper_client import HelperRefused
+from spoolwarden.enterprise.auth.providers import WebAuthnProvider
+from spoolwarden.enterprise.auth.restrictions import RESTRICTION_ENROL_PHR
+from spoolwarden.enterprise.auth.types import AccountRef, ClientContext
+from spoolwarden.enterprise.store import get as get_store
+from spoolwarden.enterprise.store.repos import credentials as cred_repos
+from spoolwarden.enterprise.store.repos import events as events_repo
+from spoolwarden.setup_page.auth_gate import _principal_from_session_dict
 
 
 # Default RP ID used across WebAuthn tests.
@@ -983,7 +983,7 @@ def test_self_revoke_admin_revoke_reset_mfa_and_cli(capsys, monkeypatch):
     # CLI: enterprise passkey list & enterprise passkey remove
     c4 = _enrol_via_provider(user["id"], VirtualAuthenticator(alg="ES256", uv=True), name="CLI Key").id
     assert c3 != c4
-    from filament_kit.cli import context as cli_context
+    from spoolwarden.cli import context as cli_context
     monkeypatch.setattr(cli_context, "_is_root", lambda: True)
     rc_list = cli_main(["--json", "enterprise", "passkey", "list", user["username"]])
     assert rc_list == 0

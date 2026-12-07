@@ -3,8 +3,8 @@ from uuid import uuid4
 
 import pytest
 
-from filament_kit import cli
-from filament_kit.cli import context
+from spoolwarden import cli
+from spoolwarden.cli import context
 from test_print_management_admission_anchor import host
 from test_print_management_uploads import declaration, uploads
 
@@ -119,7 +119,7 @@ def test_unknown_context_is_reviewed_without_replaying_demand(orders):
 
 
 def test_restored_job_review_preserves_run_history_and_independent_holds(orders):
-    from filament_kit.plugins.print_management import admission_anchor
+    from spoolwarden.plugins.print_management import admission_anchor
     from test_enterprise_pg_ctx_catalog_grants import _seed_role
     from test_print_management_ownership import _login
 
@@ -170,7 +170,7 @@ def test_restored_job_review_preserves_run_history_and_independent_holds(orders)
                          ids=["accepted", "rejected", "partial"])
 def test_scoped_inspection_only_after_completed_run(uploads, pg_store, accepted, rejected, state):
     from datetime import datetime, timezone
-    from filament_kit.enterprise.store.repos import production_jobs
+    from spoolwarden.enterprise.store.repos import production_jobs
     from test_enterprise_pg_job_lifecycle import _paused_run
 
     call, db, alice, bob, viewer = uploads
@@ -255,7 +255,7 @@ def test_scoped_inspection_only_after_completed_run(uploads, pg_store, accepted,
 
 def test_cancelled_order_no_longer_contributes_open_or_pending_units(orders, pg_store):
     import hashlib
-    from filament_kit.enterprise.store.repos import production_jobs
+    from spoolwarden.enterprise.store.repos import production_jobs
 
     call, db, alice, bob, _, body = orders
     response = call(alice, "POST", "jobs", json=_new_order(call, alice, body))

@@ -18,8 +18,8 @@ from pathlib import Path
 import httpx
 import pytest
 
-from filament_kit import cli, config, pairing, helper as setup_helper
-from filament_kit.helper import _jobs as helper_jobs
+from spoolwarden import cli, config, pairing, helper as setup_helper
+from spoolwarden.helper import _jobs as helper_jobs
 
 from fakes import serving
 from fakes.workshop_hub import ITEM, hub_app  # noqa: F401 -- shared fixtures and audit data
@@ -328,7 +328,7 @@ def test_the_updates_section_passes_the_audit_with_an_update_available_held_back
     """AUT-5 on Updates in its states (no allow-list: nothing of Updates is allowed any more), with what each shows: the
     Version list, Check now and the primary Update to <version> in the header, the refusal, release notes, Roll back with
     its note, the uninstall command in a code block with Copy, and the nightly sentence in the Update dialog."""
-    from filament_kit import updates
+    from spoolwarden import updates
     data = {**UPDATES, **UPDATES_STATES[state]}
     monkeypatch.setattr(updates, "view", lambda cfg: data)
     rows, refused = UPDATES_ROWS[state]
@@ -461,7 +461,7 @@ def test_no_two_hub_page_scripts_declare_the_same_top_level_name():
     """The Hub page's scripts are ES modules (`<script type="module">`), so module-scoped names (e.g. `const SW =
     globalThis.SW`) do not collide across files; a name the browser's window or every object already has is still
     refused so module code does not shadow globals like `open` or `scrollTo`."""
-    for path in sorted((ROOT / "server" / "filament_kit" / "setup_static").glob("setup*.js")):
+    for path in sorted((ROOT / "server" / "spoolwarden" / "setup_static").glob("setup*.js")):
         for name in _declared_names(path.read_text(encoding="utf-8")):
             assert name not in BROWSER_NAMES, f"{name} in {path.name} replaces a name the browser or every object has"
 

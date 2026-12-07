@@ -14,8 +14,8 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit import acl, config, nofollow, pairing, web_access
-from filament_kit.bridge import printer_report
+from spoolwarden import acl, config, nofollow, pairing, web_access
+from spoolwarden.bridge import printer_report
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX only: root runs this on Linux")
 ROOT = hasattr(os, "geteuid") and os.geteuid() == 0
@@ -373,7 +373,7 @@ def test_pin_upload_works_in_the_helper_units_own_sandbox(tmp_path, monkeypatch)
     """Finding 1: pin_upload under the unit's sandbox (its ReadWritePaths mapped onto scratch folders of the
     same kind; ProtectHome relaxed to read-only only so this checkout and its Python can load)."""
     import secrets as _secrets
-    from filament_kit import backup
+    from spoolwarden import backup
     tag = _secrets.token_hex(4)
     E, S, K = Path(f"/etc/fk-root-{tag}"), Path(f"/var/lib/fk-root-{tag}"), Path(f"/var/backups/fk-root-{tag}")
     try:
@@ -397,7 +397,7 @@ def test_pin_upload_works_in_the_helper_units_own_sandbox(tmp_path, monkeypatch)
             if key in unit:
                 value = " ".join(mapped.get(p, p) for p in unit[key].split()) if key == "ReadWritePaths" else unit[key]
                 props += ["-p", f"{key}={value}"]
-        code = ("import sys\nfrom filament_kit import backup\nm, sha = backup.pin_upload()\n"
+        code = ("import sys\nfrom spoolwarden import backup\nm, sha = backup.pin_upload()\n"
                 "print('PINNED', sha, len(m.files))")
         env = [f"-E{k}={v}" for k, v in (("FK_ETC", E), ("FK_STATE", S), ("FK_BACKUPS", K), ("FK_NO_SYSTEMD", "1"),
                                          ("PYTHONPATH", Path(__file__).resolve().parents[1]))]

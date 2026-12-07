@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import pytest
 
-from filament_kit import cli, config
-from filament_kit.enterprise import policy, scheduler
-from filament_kit.enterprise.store import break_glass
+from spoolwarden import cli, config
+from spoolwarden.enterprise import policy, scheduler
+from spoolwarden.enterprise.store import break_glass
 
 
 @pytest.fixture

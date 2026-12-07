@@ -12,8 +12,8 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit import acl, config, web_access
-from filament_kit.profiles import statexml
+from spoolwarden import acl, config, web_access
+from spoolwarden.profiles import statexml
 
 DATA = Path(__file__).parent / "data" / "settings_xml"
 LINUX = pytest.mark.skipif(sys.platform == "win32", reason="POSIX ACLs")

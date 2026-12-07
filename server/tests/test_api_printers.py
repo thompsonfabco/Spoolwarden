@@ -3,11 +3,11 @@ import logging
 import pytest
 from starlette.testclient import TestClient
 
-from filament_kit import config, pairing
-from filament_kit.api import create_app
-from filament_kit.bridge import registry
-from filament_kit.bridge.connection import NoReply, PrinterOffline, UnknownPrinter
-from filament_kit.bridge.models import camera_kind
+from spoolwarden import config, pairing
+from spoolwarden.api import create_app
+from spoolwarden.bridge import registry
+from spoolwarden.bridge.connection import NoReply, PrinterOffline, UnknownPrinter
+from spoolwarden.bridge.models import camera_kind
 
 CODE = "12345678"
 SERIAL = "01P00A111111111"
@@ -195,10 +195,10 @@ def test_add_connected_keeps_code(client, mgr):
 
 def test_wrong_code_printer_rekeyed_with_real_manager(monkeypatch):
     import threading
-    from filament_kit.api.routes_printers import FIRST_STATE_WAIT  # noqa: F401
-    from filament_kit.bridge.connection import Manager
+    from spoolwarden.api.routes_printers import FIRST_STATE_WAIT  # noqa: F401
+    from spoolwarden.bridge.connection import Manager
     from test_connection import FakeClient
-    monkeypatch.setattr("filament_kit.api.routes_printers.FIRST_STATE_WAIT", 3.0)
+    monkeypatch.setattr("spoolwarden.api.routes_printers.FIRST_STATE_WAIT", 3.0)
 
     class Client(FakeClient):
         def connect_async(self, host, port, keepalive):
@@ -250,7 +250,7 @@ def test_status_null_when_not_connected_and_404(client, mgr):
 
 def test_command_ok_and_logged(client, mgr, caplog):
     add_configured(mgr)
-    caplog.set_level(logging.INFO, logger="filament_kit.api")
+    caplog.set_level(logging.INFO, logger="spoolwarden.api")
     r = client.post(f"/api/printers/{SERIAL}/command", json={"action": "pause"})
     no_code(r)
     assert r.status_code == 200 and r.json() == {"ok": True, "reply": {"command": "pause"}}
@@ -332,7 +332,7 @@ def test_list_survives_one_bad_summary(client, mgr):
 
 
 def test_printer_get_reports_hardware_errors_and_warnings(client, mgr, tmp_path):
-    from filament_kit.bridge import hardware
+    from spoolwarden.bridge import hardware
     add_configured(mgr)
     hardware._reset_cache()
     try:

@@ -6,12 +6,12 @@ import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
-from filament_kit import newnames
-from filament_kit import audit_read, config, events, pairing, helper as setup_helper, setup_page
-from filament_kit.enterprise import mfa, policy, root_mfa, sessions, users
-from filament_kit.enterprise.auth import helper_client
-from filament_kit.enterprise.store import get as get_store
-from filament_kit.enterprise.store.repos import credentials as cred_repos
+from spoolwarden import newnames
+from spoolwarden import audit_read, config, events, pairing, helper as setup_helper, setup_page
+from spoolwarden.enterprise import mfa, policy, root_mfa, sessions, users
+from spoolwarden.enterprise.auth import helper_client
+from spoolwarden.enterprise.store import get as get_store
+from spoolwarden.enterprise.store.repos import credentials as cred_repos
 
 
 @pytest.fixture(autouse=True)

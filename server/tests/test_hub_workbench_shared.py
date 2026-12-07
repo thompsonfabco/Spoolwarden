@@ -5,10 +5,10 @@ from __future__ import annotations
 
 import pytest
 
-from filament_kit import api, cli, config, modules, setup_code, helper as setup_helper
+from spoolwarden import api, cli, config, modules, setup_code, helper as setup_helper
 import shutil
-from filament_kit.helper import _jobs as helper_jobs
-from filament_kit.spoolman import Spoolman
+from spoolwarden.helper import _jobs as helper_jobs
+from spoolwarden.spoolman import Spoolman
 from fakes import serving
 from test_hub_page_audit import hub_app  # noqa: F401
 from test_hub_presets_ui import _drive, T, hub  # noqa: F401

@@ -13,16 +13,16 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 CATALOGUE = json.loads((ROOT / "strings" / "en.json").read_text(encoding="utf-8"))
-SOURCES = sorted([*(ROOT / "server" / "filament_kit").rglob("*.py"), *(ROOT / "pc-sync" / "fksync").rglob("*.py")])
+SOURCES = sorted([*(ROOT / "server" / "spoolwarden").rglob("*.py"), *(ROOT / "pc-sync" / "fksync").rglob("*.py")])
 CALLS = ("catalogue_text", "_catalogue_text", "_t")
 
 # (path relative to the repository, line text of the call) -> why its key or fallback is not a literal
 ALLOWED_DYNAMIC = {
-    ("server/filament_kit/station/page.py", "return catalogue_text(key, raw, **{k: str(v) for k, v in values.items()})"):
+    ("server/spoolwarden/station/page.py", "return catalogue_text(key, raw, **{k: str(v) for k, v in values.items()})"):
         "say(): the key is the caller's; it is looked up in the catalogue itself, so it cannot be missing",
-    ("server/filament_kit/station/page.py", "TEXTS = {k: catalogue_text(k, v) for k, v in _PAGE_DEFAULTS.items()}"):
+    ("server/spoolwarden/station/page.py", "TEXTS = {k: catalogue_text(k, v) for k, v in _PAGE_DEFAULTS.items()}"):
         "the page's keys are _PAGE_DEFAULTS', checked by test_the_page_defaults_are_the_catalogue_texts",
-    ("server/filament_kit/station/panel_setup.py", "return catalogue_text(key, text)"):
+    ("server/spoolwarden/station/panel_setup.py", "return catalogue_text(key, text)"):
         "_t(): panel_setup's own wrapper; every call of _t in the module is read as a call with its literals",
 }
 
@@ -106,7 +106,7 @@ def test_every_catalogue_fallback_is_the_catalogue_text():
 
 def test_the_page_defaults_are_the_catalogue_texts():
     """station/page.py's _PAGE_DEFAULTS is a table of keys and their English fallbacks."""
-    from filament_kit.station import page
+    from spoolwarden.station import page
     wrong = {k: (v, CATALOGUE.get(k)) for k, v in page._PAGE_DEFAULTS.items() if CATALOGUE.get(k) != v}
     assert not wrong, wrong
 

@@ -4,10 +4,10 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit import hostlayout as hl
+from spoolwarden import hostlayout as hl
 
 ROOT = Path(__file__).resolve().parents[2]             # the repository root
-PKG = "server/filament_kit/"                           # the program's folder, relative to the root
+PKG = "server/spoolwarden/"                           # the program's folder, relative to the root
 UNIT_DIR = ROOT / "install" / "systemd"                # where the unit files are kept
 
 
@@ -122,7 +122,7 @@ def test_unit_names_the_code_uses_are_the_constants():
 
 def test_unit_files_start_what_the_constants_say():
     assert f"ExecStart={hl.VENV_SCRIPT} update --scheduled" in _unit(hl.UPDATE_UNIT)
-    assert f"ExecStart={hl.OPT_VENV_DIR}/bin/python -I -m filament_kit.station" in _unit(hl.STATION_UNIT)
+    assert f"ExecStart={hl.OPT_VENV_DIR}/bin/python -I -m spoolwarden.station" in _unit(hl.STATION_UNIT)
     assert hl.OPT_RESOURCES_DIR.startswith(hl.OPT_DIR + "/")
     assert hl.VENV_SCRIPT.startswith(hl.OPT_VENV_DIR + "/bin/")
     assert hl.SETUP_SOCKET_PATH.startswith(hl.SETUP_RUN_DIR + "/")

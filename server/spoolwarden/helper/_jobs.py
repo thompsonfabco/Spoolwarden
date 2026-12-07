@@ -1,0 +1,296 @@
+"""Systemd job runner and lock management for `helper.server`."""
+
+from __future__ import annotations
+
+from contextlib import contextmanager
+import logging
+import os
+from pathlib import Path
+import shutil
+import signal
+import subprocess
+import sys
+
+try:
+    import fcntl
+except ImportError:  # Windows dev PCs: tests only
+    fcntl = None
+
+from spoolwarden import config, demo, setup_code
+
+from ..envnames import env_for_old, new_name
+from .protocol import Refused
+from .tx import _incomplete
+
+log = logging.getLogger(__name__)
+
+JOB_PREFIX = "filament-kit-setup-job@"
+UPDATE_UNIT = "filament-kit-update.service"
+ACTIVE = ("activating", "active", "deactivating", "reloading")
+JOBS = {
+    "apply": ("modules", "apply", "--no-pair"),
+    "update": ("update", "--yes"),
+    "rollback": ("update", "--rollback", "--yes"),
+    "check": ("update", "--check"),
+    "station_pair": ("station", "pair", "--local"),
+    "library_update": ("library", "update"),
+    "library_rollback": ("library", "rollback", "--yes"),
+    "remote_issue": ("remote", "issue", "--yes"),
+    "backup": ("backup", "create"),
+    "inventory_migrate": ("inventory-migrate", "--yes"),
+    "restore": ("restore", "--uploaded", "--yes"),
+    "restore_host_files": ("restore", "--uploaded", "--yes", "--with-host-files"),
+    "local_intake_plan": ("local-intake", "plan"),
+    "local_intake_install": ("local-intake", "install", "--yes", "--planned"),
+    "local_intake_remove": ("local-intake", "remove", "--yes"),
+    "local_intake_share": ("local-intake", "share-corrections"),
+    "corrections_send": ("label-reader", "corrections", "send"),
+    "reader_setup": ("reader", "setup", "--pending"),
+    "port_change": ("port", "--yes"),
+    "report": ("report",),
+}
+WRAPPER = "/usr/local/bin/spoolwarden"
+FINISHED = "==> finished (exit"
+JOURNAL_MAX = 64 * 1024
+JOURNAL_LINES = 200
+APPLYING = "the last change is still being applied; wait until it has finished"
+BUSY = {
+    "apply": APPLYING,
+    "update": "an update is running; wait until it has finished",
+    "rollback": "a rollback is running; wait until it has finished",
+    "check": "the check for updates is running; try again in a moment",
+    "station_pair": "the Weigh Station is being paired; wait until it has finished",
+    "library_update": "the Filament Catalog is being updated; wait until it has finished",
+    "library_rollback": "the Filament Catalog is going back; wait until it has finished",
+    "remote_issue": "the certificate is being issued; wait until it has finished",
+    "backup": "a backup is being written; wait until it has finished",
+    "inventory_migrate": "inventory migration is running; wait until it has finished",
+    "restore": "a restore is running; wait until it has finished",
+    "restore_host_files": "a restore is running; wait until it has finished",
+    "local_intake_plan": "the reader's release is being checked; try again in a moment",
+    "local_intake_install": "the local label reader is being installed; wait until it has finished",
+    "local_intake_remove": "the local label reader is being removed; wait until it has finished",
+    "local_intake_share": "the Label Reader is being set for sharing corrections; wait until it has finished",
+    "corrections_send": "the corrections are being sent; wait until it has finished",
+    "reader_setup": "a Tag Reader is being set up; wait until it has finished",
+    "port_change": "the Hub's port is being changed; wait until it has finished",
+    "report": "a Hub report is being collected; wait until it has finished",
+}
+HEADER_WORDS = ("spoolwarden", "filament-kit")
+
+
+def run_dir() -> Path:
+    return Path(env_for_old("FK_SETUP_RUN", "/run/filament-kit-setup"))
+
+
+def job_log() -> Path:
+    return run_dir() / "job.log"
+
+
+def job_unit(name: str) -> str:
+    return f"{JOB_PREFIX}{name}.service"
+
+
+def header(name: str) -> str:
+    return f"==> {HEADER_WORDS[0]} " + " ".join(JOBS[name])
+
+
+def job_name_of(first_line: str) -> str | None:
+    line = first_line.strip()
+    return next((n for n in JOBS if any(line == f"==> {w} " + " ".join(JOBS[n]) for w in HEADER_WORDS)), None)
+
+
+def _no_systemd() -> bool:
+    return (env_for_old("FK_NO_SYSTEMD") or os.environ.get("FK_NO_SYSTEMD")) == "1"
+
+
+class CannotTell(subprocess.SubprocessError):
+    """systemctl gave no answer (it can fail during a daemon-reload)."""
+
+
+def _asked(*args: str) -> str:
+    r = subprocess.run(["systemctl", *args], capture_output=True, text=True, timeout=30, check=False)
+    if r.returncode != 0:
+        raise CannotTell(f"systemctl {args[0]} exited {r.returncode}")
+    return r.stdout
+
+
+def _running_jobs() -> list[str]:
+    names: list[str] = []
+    pattern = JOB_PREFIX + "*"
+    units = _asked("list-units", "--all", "--plain", "--no-legend", pattern)
+    queued = _asked("list-jobs", "--plain", "--no-legend", pattern)
+    for line in units.splitlines():
+        f = line.split()
+        if len(f) >= 3 and f[0].startswith(JOB_PREFIX) and f[2] in ACTIVE:
+            names.append(f[0][len(JOB_PREFIX):].removesuffix(".service"))
+    for line in queued.splitlines():
+        unit = next((w for w in line.split() if w.startswith(JOB_PREFIX)), None)
+        if unit:
+            names.append(unit[len(JOB_PREFIX):].removesuffix(".service"))
+    return names
+
+
+def _other_units() -> list[str]:
+    if _asked("show", "--property=ActiveState", "--value", UPDATE_UNIT).strip() in ACTIVE:
+        return [UPDATE_UNIT]
+    return []
+
+
+def _applying() -> bool:
+    if _no_systemd():
+        return False
+    return bool(_running_jobs()) or bool(_other_units())
+
+
+def _busy_text() -> str:
+    if not _no_systemd():
+        try:
+            names = _running_jobs()
+            if names:
+                return BUSY.get(names[0], APPLYING)
+            if UPDATE_UNIT in _other_units():
+                return BUSY["update"]
+        except CannotTell:
+            pass
+    try:
+        with open(job_log(), encoding="utf-8", errors="replace") as fh:
+            return BUSY.get(job_name_of(fh.readline()), APPLYING)
+    except OSError:
+        return APPLYING
+
+
+@contextmanager
+def _job_lock():
+    if _no_systemd():
+        yield
+        return
+    fd = os.open(config.paths().etc / "job.lock", os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    try:
+        if fcntl is not None:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def _not_applying() -> None:
+    try:
+        busy = _applying()
+    except CannotTell:
+        log.warning("setup helper: systemctl gave no answer on what is running")
+        raise Refused(503, "The Hub can't tell whether a job is running just now. Try again in a moment.") from None
+    if busy:
+        raise Refused(409, _busy_text())
+
+
+def _start_job(name: str, why: str = "", checked: bool = False) -> None:
+    if name not in JOBS:
+        raise Refused(400, "no such job")
+    if _no_systemd():
+        return
+    if not checked:
+        _not_applying()
+    unit = job_unit(name)
+    try:
+        r = subprocess.run(["systemctl", "start", "--no-block", unit], capture_output=True, text=True,
+                           timeout=60, check=False)
+        failed, err = r.returncode != 0, r.stderr.strip()
+    except (subprocess.TimeoutExpired, OSError) as e:
+        failed, err = True, type(e).__name__
+    if failed:
+        log.error("setup helper: cannot start %s: %s", unit, err)
+        text = why or f"the job did not start; at the Hub: sudo spoolwarden {' '.join(JOBS[name])}"
+        _incomplete(f"{name}: {text}")
+        raise Refused(500, text)
+
+
+def _start_apply(checked: bool = False) -> None:
+    _start_job("apply", "saved, but the apply did not start; run at the Hub: sudo spoolwarden features apply", checked)
+
+
+def _sweep_stale_reader_pending() -> None:
+    from spoolwarden import reader_flash
+    etc = reader_flash.pending_path().parent
+    if not (reader_flash.pending_path().exists() or (etc / reader_flash.OLD_PENDING).exists()
+            or any(etc.glob(reader_flash.pending_path().stem + ".*"))):
+        return
+    with _job_lock():
+        if not _no_systemd():
+            try:
+                if "reader_setup" in _running_jobs():
+                    return
+            except CannotTell:
+                return
+        try:
+            reader_flash.drop_pending()
+        except OSError:
+            pass
+
+
+def _exec_job_cmd(name: str, cmd: list[str], fh) -> int:
+    old = None
+    try:
+        old = signal.signal(signal.SIGTERM, lambda *a: None)
+    except ValueError:
+        pass
+    try:
+        job_env = {**os.environ, "PYTHONUNBUFFERED": "1"}
+        if name in ("backup", "restore", "update", "rollback"):
+            job_env["FILAMENT_KIT_ACTOR"] = "page"      # the old name: an older program run as the job reads it
+            job_env[new_name("FILAMENT_KIT_ACTOR")] = "page"
+        r = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=fh, stderr=subprocess.STDOUT, check=False, env=job_env)
+        return r.returncode
+    except OSError as e:
+        fh.write(f"error: {e}\n")
+        return 1
+    finally:
+        if old is not None:
+            signal.signal(signal.SIGTERM, old)
+        if name == "reader_setup":
+            from spoolwarden import reader_flash
+            try:
+                reader_flash.drop_pending()
+            except OSError:
+                pass
+
+
+def run_job(name: str, cmd: list[str] | None = None) -> int:
+    from .ops_system import _consume_pending_port
+    demo.stop()
+    d = run_dir()
+    d.mkdir(mode=0o750, parents=True, exist_ok=True)
+    os.chmod(d, 0o750)
+    root = hasattr(os, "geteuid") and os.geteuid() == 0
+    if root:
+        shutil.chown(d, user="root", group=setup_code.GROUP)
+    fd = os.open(job_log(), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o640)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        if root:
+            os.fchmod(fh.fileno(), 0o640)
+            os.fchown(fh.fileno(), 0, setup_code._gid(setup_code.GROUP))
+        if cmd is None and name == "port_change":
+            fh.write(header(name) + "\n")
+            fh.flush()
+            try:
+                port = _consume_pending_port()
+            except (OSError, UnicodeDecodeError, ValueError) as e:
+                fh.write(f"error: {e}\n\n{FINISHED} 1)\n")
+                log.info("setup: job %s failed before start (%s)", name, e)
+                return 1
+            cmd = [WRAPPER, "port", str(port), "--yes"]
+        else:
+            cmd = cmd or [WRAPPER, *JOBS[name]]
+            fh.write(header(name) + "\n")
+            fh.flush()
+        code = _exec_job_cmd(name, cmd, fh)
+        fh.write(f"\n{FINISHED} {code})\n")
+    log.info("setup: job %s finished (exit %s)", name, code)
+    return code
+
+
+def job_run(name: str) -> int:
+    if name not in JOBS:
+        print("not a job", file=sys.stderr)
+        return 2
+    return run_job(name)

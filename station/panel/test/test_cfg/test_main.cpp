@@ -1,6 +1,6 @@
 // Host-side (PlatformIO native) tests for lib/panel_core/panel_cfg: the 256-character line reader, the three set-up
 // lines (CFG WIFI, CFG LINK, CFG CLEAR) with every ERR reason and the boundary lengths, the fingerprint check and the
-// HELLO line. The grammar is the station's (server/filament_kit/station/panel_setup.py: LINE_WIFI, LINE_LINK,
+// HELLO line. The grammar is the station's (server/spoolwarden/station/panel_setup.py: LINE_WIFI, LINE_LINK,
 // LINE_CLEAR). Run: pio test -e native
 #include <unity.h>
 #include <cstdio>

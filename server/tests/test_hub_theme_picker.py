@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit import config
+from spoolwarden import config
 
 from test_hub_page_audit import _run, hub_app, hub_change  # noqa: F401
 from test_hub_presets_ui import _drive, T, hub  # noqa: F401
@@ -88,7 +88,7 @@ def test_theme_init_sets_the_metas_of_the_stored_look_in_the_web_app(served, tmp
 
 
 def test_theme_init_carries_the_surface_of_every_theme_in_light_and_dark():
-    text = (ROOT / "server" / "filament_kit" / "shared_static" / "theme-init.js").read_text(encoding="utf-8")
+    text = (ROOT / "server" / "spoolwarden" / "shared_static" / "theme-init.js").read_text(encoding="utf-8")
     for look in TOKENS:
         assert f'"{look}": {json.dumps(_surfaces(look))}' in text
 

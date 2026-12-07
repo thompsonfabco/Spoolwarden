@@ -4,8 +4,8 @@ import time
 
 import pytest
 
-from filament_kit import inventory, tags
-from filament_kit.spoolman import EXTRA_FIELDS, Spoolman, SpoolmanError
+from spoolwarden import inventory, tags
+from spoolwarden.spoolman import EXTRA_FIELDS, Spoolman, SpoolmanError
 
 RULES = {"pla_location": "Rack 1", "box_prefix": "Storage box ", "box_count": 2,
          "overflow": "Overflow", "sealed_location": "Sealed stock"}
@@ -480,8 +480,8 @@ def test_add_and_link_spoolman_error_while_linking_reports_created_spool(sm, mon
 
 # ---------- Task 7b: product lines on add ----------
 
-from filament_kit import config  # noqa: E402
-from filament_kit.profiles import builds, errors as profile_errors, lines as lines_mod  # noqa: E402
+from spoolwarden import config  # noqa: E402
+from spoolwarden.profiles import builds, errors as profile_errors, lines as lines_mod  # noqa: E402
 
 
 def _request_file():
@@ -539,7 +539,7 @@ def _upload_store():
 
     import test_builds as TB
     TB.pair("a")
-    from filament_kit.profiles import builds
+    from spoolwarden.profiles import builds
     builds.store_upload("system", io.BytesIO(TB.system_zip()), device_id="a")
 
 
@@ -570,7 +570,7 @@ def test_no_store_any_parent_accepted(sm):
 def test_inventory_has_no_own_store_or_parent_check():
     import inspect
 
-    from filament_kit import intake
+    from spoolwarden import intake
     assert not hasattr(inventory, "system_store") and not hasattr(inventory, "check_parent")
     assert not hasattr(inventory, "UnknownParent")
     assert "inventory" not in inspect.getsource(intake).split("log = ")[0]
@@ -828,8 +828,8 @@ def test_open_spool_weight_is_capped_at_a_full_spool_like_the_edit(sm):
 
 @pytest.fixture
 def printers(tmp_path, monkeypatch):
-    from filament_kit.bridge import registry
-    from filament_kit.bridge.registry import Printer
+    from spoolwarden.bridge import registry
+    from spoolwarden.bridge.registry import Printer
     monkeypatch.setenv("FK_STATE", str(tmp_path / "state"))
     registry.upsert(Printer("S1", "Office H2D", "O1D", "10.0.0.5", "13572468", True))
     registry.upsert(Printer("K1", "Big Sovol", family="klipper", host="sv.local"))
@@ -864,7 +864,7 @@ def test_a_sealed_or_empty_spool_is_never_low_and_a_shelf_is_not_a_slot(sm, prin
 
 
 def test_the_low_threshold_is_the_alert_setting(sm, printers):
-    from filament_kit import alerts
+    from spoolwarden import alerts
     s = _opened(sm, 300)
     assert inventory.spool_view(sm.get(f"spool/{s['id']}"))["low"] is False
     alerts.save({"running_low_g": 400})
@@ -908,7 +908,7 @@ SLOT = "Office H2D \u2013 AMS A2"
 
 @pytest.fixture
 def store(printers):
-    from filament_kit import event_sink, events
+    from spoolwarden import event_sink, events
     st = events.store()
     event_sink.set_sink(event_sink.StoreSink(st))
     yield st
@@ -983,7 +983,7 @@ def test_the_view_and_the_filter_know_checked_out_spools(sm, printers):
 
 
 def test_send_back_goes_home_else_by_the_placement_rules(sm, printers):
-    from filament_kit import storage
+    from spoolwarden import storage
     s = _out(sm, home="Rack 2")
     assert inventory.send_back(sm, sm.get(f"spool/{s['id']}"), dry=True) == "Rack 2"
     assert sm.get(f"spool/{s['id']}")["location"] == SLOT                    # a dry run writes nothing
@@ -1098,7 +1098,7 @@ def test_an_older_release_spool_still_reads_checked_out_and_an_empty_unmarked_on
 
 
 def test_return_of_a_spool_with_no_home_places_it_by_the_rules_and_answers_that_place(sm, store):
-    from filament_kit import storage
+    from spoolwarden import storage
     s = _out_no_home(sm)
     expect = inventory.auto_place(sm, sm.get(f"spool/{s['id']}"), storage.current())[0]
     r = inventory.return_spool(sm, s["id"], grams=640)
@@ -1163,8 +1163,8 @@ def test_every_extra_the_kit_writes_matches_its_registered_type():
 
 
 def test_duplicate_draft_creates_new_identity_and_requires_original_authority(spoolman_url):
-    from filament_kit.inventory_backends import configured_client
-    from filament_kit.inventory_identity import authority_id
+    from spoolwarden.inventory_backends import configured_client
+    from spoolwarden.inventory_identity import authority_id
     cfg = {"spoolman_url": spoolman_url}
     sm = configured_client(cfg)
     sm.ensure_fields()
@@ -1187,10 +1187,10 @@ def test_duplicate_from_selected_native_source_preserves_exact_product_and_mass(
     import sqlite3
     from contextlib import closing
     from starlette.testclient import TestClient
-    from filament_kit.inventory_backends import NATIVE_URL, configured_client
-    from filament_kit.inventory_database import import_inventory
-    from filament_kit.inventory_identity import authority_id
-    from filament_kit.native_inventory_service import create_app
+    from spoolwarden.inventory_backends import NATIVE_URL, configured_client
+    from spoolwarden.inventory_database import import_inventory
+    from spoolwarden.inventory_identity import authority_id
+    from spoolwarden.native_inventory_service import create_app
 
     path = tmp_path / "inventory.db"
     products = [{"id": n, "vendor_id": 1, "name": "PLA+ Grey", "color_hex": color, "spool_weight": 210}

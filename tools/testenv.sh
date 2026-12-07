@@ -177,7 +177,7 @@ sys.exit(2 if bad else 0)
 PY
 }
 disk_guard "$CACHE" || exit 2
-key=$( { cat "$ROOT/server/pyproject.toml" "$ROOT/server/filament_kit/enterprise-requirements.txt" "$ROOT/pc-sync/pyproject.toml"; python3 --version; } | sha256sum | cut -c1-16)
+key=$( { cat "$ROOT/server/pyproject.toml" "$ROOT/server/spoolwarden/enterprise-requirements.txt" "$ROOT/pc-sync/pyproject.toml"; python3 --version; } | sha256sum | cut -c1-16)
 VENV=${FK_TEST_VENV:-$CACHE/venv-$key}   # FK_TEST_VENV: the recipe's own tests, which have one already
 export PIP_CACHE_DIR=$CACHE/pip
 (
@@ -191,7 +191,7 @@ export PIP_CACHE_DIR=$CACHE/pip
         cp -r "$ROOT/server" "$ROOT/pc-sync" "$src/" \
             && python3 -m venv "$VENV" \
             && "$VENV/bin/python" -m pip install -q --require-hashes --only-binary :all: \
-                -r "$src/server/filament_kit/enterprise-requirements.txt" \
+                -r "$src/server/spoolwarden/enterprise-requirements.txt" \
             && "$VENV/bin/python" -m pip install -q "$src/server[test,web,enterprise]" "$src/pc-sync[test]" \
             && touch "$VENV/.done"
         rm -rf "$src"

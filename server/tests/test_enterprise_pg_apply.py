@@ -10,10 +10,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from filament_kit import apply, config, modules, perms
-from filament_kit.apply import Action
-from filament_kit.enterprise.store import cluster
-from filament_kit.apply import systemd_units as apply_systemd_units
+from spoolwarden import apply, config, modules, perms
+from spoolwarden.apply import Action
+from spoolwarden.enterprise.store import cluster
+from spoolwarden.apply import systemd_units as apply_systemd_units
 
 ROOT = Path(__file__).resolve().parents[2]
 INSTALL = ROOT / "install"
@@ -233,11 +233,11 @@ def test_execute_enterprise_db_on_remote_writes_remote_dropins(tmp_path, monkeyp
             "[Service]\nPrivateNetwork=no\nIPAddressDeny=any\nIPAddressAllow=10.20.0.15/32\n"
         ),
     }
-    import filament_kit.enterprise.store as ent_store
+    import spoolwarden.enterprise.store as ent_store
 
     seen_cfg: list[dict] = []
     fake_remote_mod = SimpleNamespace(render_remote_dropins=lambda cfg: seen_cfg.append(cfg) or fake_dropins)
-    monkeypatch.setitem(sys.modules, "filament_kit.enterprise.store.remote", fake_remote_mod)
+    monkeypatch.setitem(sys.modules, "spoolwarden.enterprise.store.remote", fake_remote_mod)
     monkeypatch.setattr(ent_store, "remote", fake_remote_mod, raising=False)
     monkeypatch.setattr(cluster, "migrate_and_import_events", lambda **kw: (4, 0))
 

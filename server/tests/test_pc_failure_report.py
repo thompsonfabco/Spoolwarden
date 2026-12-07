@@ -5,8 +5,8 @@ import json
 
 import pytest
 
-from filament_kit import cli, config, modules
-from filament_kit.profiles import builds
+from spoolwarden import cli, config, modules
+from spoolwarden.profiles import builds
 
 
 

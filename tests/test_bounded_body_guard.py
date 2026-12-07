@@ -5,23 +5,23 @@ import ast
 import pathlib
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-PKG = ROOT / "server" / "filament_kit"
+PKG = ROOT / "server" / "spoolwarden"
 
 # Dated exception list (2026-11-23): only bounded multipart form() calls with explicit max_files/max_fields
 # or the login form (web/auth.py). No request.json() or request.body() is allowed outside http_body.py.
 BOUNDED_FORM_FILES = {
-    "server/filament_kit/api/routes_intake.py",  # request.form(max_files=intake.MAX_PHOTOS, max_fields=10)
-    "server/filament_kit/web/intake/upload.py", # request.form(max_files=intake.MAX_PHOTOS, max_fields=10)
+    "server/spoolwarden/api/routes_intake.py",  # request.form(max_files=intake.MAX_PHOTOS, max_fields=10)
+    "server/spoolwarden/web/intake/upload.py", # request.form(max_files=intake.MAX_PHOTOS, max_fields=10)
 }
-AUTH_FORM_FILE = "server/filament_kit/web/auth.py"  # login form; Starlette default multipart cap
+AUTH_FORM_FILE = "server/spoolwarden/web/auth.py"  # login form; Starlette default multipart cap
 
 # Known bounded request.stream() consumers outside http_body.py.
 STREAM_EXCEPTIONS = {
-    ("server/filament_kit/api/routes_spools.py", "_import_csv"),
-    ("server/filament_kit/profiles_api.py", "_read_capped"),
-    ("server/filament_kit/profiles_api.py", "_StreamReader.__init__"),
-    ("server/filament_kit/setup_console/backup_tab.py", "upload_zip"),
-    ("server/filament_kit/setup_console/history_tab.py", "_import_csv"),
+    ("server/spoolwarden/api/routes_spools.py", "_import_csv"),
+    ("server/spoolwarden/profiles_api.py", "_read_capped"),
+    ("server/spoolwarden/profiles_api.py", "_StreamReader.__init__"),
+    ("server/spoolwarden/setup_console/backup_tab.py", "upload_zip"),
+    ("server/spoolwarden/setup_console/history_tab.py", "_import_csv"),
 }
 
 
@@ -146,6 +146,6 @@ def test_nested_closure_inherits_outer_request_alias():
         "        return await r.json()\n"
         "    return await inner()\n"
     )
-    visitor = _BodyReadVisitor("server/filament_kit/example.py")
+    visitor = _BodyReadVisitor("server/spoolwarden/example.py")
     visitor.visit(ast.parse(src, filename="example.py"))
-    assert visitor.bad == ["server/filament_kit/example.py:3: r.json()"]
+    assert visitor.bad == ["server/spoolwarden/example.py:3: r.json()"]

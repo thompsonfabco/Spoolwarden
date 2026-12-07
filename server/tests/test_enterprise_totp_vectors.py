@@ -5,7 +5,7 @@ import base64
 
 import pytest
 
-from filament_kit.enterprise import mfa
+from spoolwarden.enterprise import mfa
 
 # Standard 20-byte ASCII test secret from RFC 4226 Appendix D and RFC 6238 Appendix B (SHA-1).
 RFC_SECRET_BYTES = b"12345678901234567890"

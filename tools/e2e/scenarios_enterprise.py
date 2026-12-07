@@ -121,7 +121,7 @@ class EnterpriseScenariosMixin:
         if r.returncode:
             raise fx.Fail("install of the previous release failed; see the log")
         old_descs = self._installed_unit_descriptions()
-        r = fx.kit_python("from filament_kit import pairing; print(pairing.issue('e2e').code)")
+        r = fx.kit_python("from spoolwarden import pairing; print(pairing.issue('e2e').code)")
         code, body = fx.jhttp("POST", f"{fx.KIT}/api/pair", body={"code": r.stdout.strip()})
         if code != 200 or not isinstance(body, dict) or not body.get("token"):
             raise fx.Fail(f"pairing on {old} refused: {code}")
@@ -138,7 +138,7 @@ class EnterpriseScenariosMixin:
         access_code = secrets.token_hex(4)
         self.printer = fake_printer.Broker(fx.CT_PRINTER_SERIAL, access_code, run.work / "cross-tag-printer-certs",
                                           host=fx.CT_PRINTER_IP)
-        r = fx.kit_python("import os\nfrom filament_kit.bridge import registry\n"
+        r = fx.kit_python("import os\nfrom spoolwarden.bridge import registry\n"
                           f"registry.add_bambu({fx.CT_PRINTER_SERIAL!r}, {fx.CT_PRINTER_NAME!r}, 'C11', "
                           f"{fx.CT_PRINTER_IP!r}, os.environ['FK_E2E_CODE'])", env_extra={"FK_E2E_CODE": access_code})
         run.check(sc, f"{old}: a printer is added (example name, {fx.CT_PRINTER_IP})", r.returncode == 0, r.stderr[-400:])
@@ -196,7 +196,7 @@ class EnterpriseScenariosMixin:
     def _save_cfg(self, cfg: dict) -> None:
         """config.json as the kit's own config.save writes it (mode, owner and the web unit's read ACL stay as the
         kit leaves them; write_cfg's plain replace drops that ACL)."""
-        r = fx.root_python(f"import json\nfrom filament_kit import config\nconfig.save(json.loads({json.dumps(cfg)!r}))")
+        r = fx.root_python(f"import json\nfrom spoolwarden import config\nconfig.save(json.loads({json.dumps(cfg)!r}))")
         if r.returncode:
             raise fx.Fail(f"cannot save config.json through the kit: {r.stderr[-400:]}")
 
@@ -445,7 +445,7 @@ class EnterpriseScenariosMixin:
         if r.returncode:
             raise fx.Fail("install of the old release failed; see the log")
         fx.wait_for(lambda: fx.jhttp("GET", f"{fx.KIT}/api/info")[0] == 200 or None, 90, 2, "the kit API")
-        r = fx.kit_python("from filament_kit import pairing; print(pairing.issue('e2e').code)")
+        r = fx.kit_python("from spoolwarden import pairing; print(pairing.issue('e2e').code)")
         code, body = fx.jhttp("POST", f"{fx.KIT}/api/pair", body={"code": r.stdout.strip()})
         if code != 200 or not isinstance(body, dict) or not body.get("token"):
             raise fx.Fail(f"pairing on {old} refused: {code}")
@@ -567,7 +567,7 @@ class EnterpriseScenariosMixin:
         auth = {"Authorization": f"Bearer {self.token}"}
         fk = "/usr/local/bin/filament-kit"
         version = fx.installed_version()
-        r = fx.root_python("from filament_kit import setup_code, trusted\n"
+        r = fx.root_python("from spoolwarden import setup_code, trusted\n"
                            "print(setup_code.ensure())\nprint(trusted.add('e2e browser', '192.0.2.20')[1])")
         lines = r.stdout.split()
         if r.returncode or len(lines) != 2:
@@ -620,7 +620,7 @@ class EnterpriseScenariosMixin:
                           ("tag", "the tag finds its spool"), ("printers", "the same printers")):
             run.check(sc, f"after the restore: {what}", after[key] == before[key],
                       f"before {before[key]!r}, after {after[key]!r}")
-        r = fx.root_python("import sys\nfrom filament_kit import setup_code, trusted\n"
+        r = fx.root_python("import sys\nfrom spoolwarden import setup_code, trusted\n"
                            f"print(bool(setup_code.check({code!r})), trusted.status({trust!r})['trusted'])")
         run.check(sc, "after the restore: the same setup code, and the trusted computer is still trusted",
                   r.stdout.split() == ["True", "True"], r.stdout + r.stderr[-400:])

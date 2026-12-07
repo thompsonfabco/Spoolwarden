@@ -4,8 +4,8 @@ Applies to [v0.7.2](../release-notes/v0.7.2.md). Some hardware and compatibility
 
 ## Confirmed limitations
 
-- **Demo mode:** The current [demo implementation](../server/filament_kit/demo/__init__.py) has `MOUNTABLE = False` pending completion of isolation checks.
-- **Klipper usage reversal:** Moonraker deducts filament directly; the Hub records usage but cannot undo those entries. Correct the spool in Spoolman. See [Klipper](klipper.md) and the [usage implementation](../server/filament_kit/bridge/klipper/usage.py).
+- **Demo mode:** The current [demo implementation](../server/spoolwarden/demo/__init__.py) has `MOUNTABLE = False` pending completion of isolation checks.
+- **Klipper usage reversal:** Moonraker deducts filament directly; the Hub records usage but cannot undo those entries. Correct the spool in Spoolman. See [Klipper](klipper.md) and the [usage implementation](../server/spoolwarden/bridge/klipper/usage.py).
 - **Translations:** English, German and Russian packs are present; German and Russian are marked as not human-reviewed in the [language manifest](../strings/languages.xml).
 - **Printer support:** Consult the [printer support documentation](../README.md#supported-printers) for model-specific verification and planned support rather than assuming every supported model has been bench-tested.
 

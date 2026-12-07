@@ -8,7 +8,7 @@ import json
 import pytest
 
 from conftest import old_rows
-from filament_kit import cli, config, modules, updates
+from spoolwarden import cli, config, modules, updates
 
 DEAD = "http://192.0.2.77:9"
 

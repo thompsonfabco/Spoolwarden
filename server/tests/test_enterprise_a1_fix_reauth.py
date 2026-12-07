@@ -9,9 +9,9 @@ from __future__ import annotations
 import datetime as dt
 import time
 
-from filament_kit.enterprise.auth import pending as pending_mod
-from filament_kit.enterprise.auth import signin
-from filament_kit.enterprise.store import get as get_store
+from spoolwarden.enterprise.auth import pending as pending_mod
+from spoolwarden.enterprise.auth import signin
+from spoolwarden.enterprise.store import get as get_store
 from test_enterprise_r12_sso_reauth import (  # noqa: F401  (env is a fixture)
     AC,
     _ctx,

@@ -10,8 +10,8 @@ import pytest
 from test_console_core import PLANTED, app, helper, owned  # noqa: F401
 from test_setup_page import client, env, post  # noqa: F401
 
-from filament_kit import config, intake_history, status
-from filament_kit.setup_console import summaries
+from spoolwarden import config, intake_history, status
+from spoolwarden.setup_console import summaries
 
 GROUPS = {"Hub", "Spoolman", "Label Reader", "Weigh Station", "Devices", "Printers", "Slicer presets", "Filament Catalog"}
 
@@ -38,7 +38,7 @@ def test_the_whole_overview_carries_the_groups_too(app, owned, helper):
 
 
 def test_collect_files_every_kind_of_row_under_a_group(owned, monkeypatch):
-    from filament_kit import cli
+    from spoolwarden import cli
     monkeypatch.setattr(cli.Spoolman, "missing_fields", lambda self: ["nfc_id"])
     cfg = config.load()
     cfg["modules"].update(presets=True, library=True, printers=True, ai_intake=True, station=True)

@@ -20,19 +20,19 @@ import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
-from filament_kit import (backup, cli, config, event_kinds, event_sink, events, pairing, helper as setup_helper, setup_page,
+from spoolwarden import (backup, cli, config, event_kinds, event_sink, events, pairing, helper as setup_helper, setup_page,
                           status, watch)
-from filament_kit import secret_input
-from filament_kit.cli import enterprise_ops
-from filament_kit.helper import _jobs as helper_jobs, tx as helper_tx
-from filament_kit.enterprise import policy, scheduler, sessions, siem, users
-from filament_kit.enterprise.siem import (config as siem_config, formatters as siem_formatters,
+from spoolwarden import secret_input
+from spoolwarden.cli import enterprise_ops
+from spoolwarden.helper import _jobs as helper_jobs, tx as helper_tx
+from spoolwarden.enterprise import policy, scheduler, sessions, siem, users
+from spoolwarden.enterprise.siem import (config as siem_config, formatters as siem_formatters,
                                           pump as siem_pump, transport as siem_transport)
-from filament_kit.enterprise.auth import helper_client
-from filament_kit.enterprise.store import get as get_store, health
-from filament_kit.enterprise.store.repos import siem as siem_repo
-from filament_kit.setup_console import history_tab
-from filament_kit.events import schema as events_schema
+from spoolwarden.enterprise.auth import helper_client
+from spoolwarden.enterprise.store import get as get_store, health
+from spoolwarden.enterprise.store.repos import siem as siem_repo
+from spoolwarden.setup_console import history_tab
+from spoolwarden.events import schema as events_schema
 
 PKG = Path(event_sink.__file__).parent
 HOOK = "https://siem.example.test/ingest"
@@ -42,7 +42,7 @@ PASSWORD = "correct-horse-battery-staple-9"
 
 def _export_audit() -> dict:
     """The audit decision the export's route passes (F-076: the store shows security events only with one)."""
-    from filament_kit import audit_read
+    from spoolwarden import audit_read
     return {"audit": audit_read.decide(None, module_on=False)} if hasattr(audit_read, "shows_security") else {}
 
 
@@ -317,7 +317,7 @@ def _choice_safe(kind: str, data: dict) -> dict:
 
 
 def test_f024_every_literal_security_emit_in_the_tree_passes_the_store_schema(tmp_path):
-    """A walk of server/filament_kit: every call that emits or writes a security kind by name, pushed through the
+    """A walk of server/spoolwarden: every call that emits or writes a security kind by name, pushed through the
     store's validation with the subject, actor and value names it uses."""
     store = events.EventStore(tmp_path / "ev")
     failures, seen = [], 0
@@ -376,8 +376,8 @@ def _enterprise_subcommands():
 
 
 def test_f046_every_state_changing_enterprise_command_leaves_an_audit_event(monkeypatch, tmp_path):
-    from filament_kit.enterprise import store as ent_store
-    from filament_kit.enterprise.store.repos import credentials as cred_repo
+    from spoolwarden.enterprise import store as ent_store
+    from spoolwarden.enterprise.store.repos import credentials as cred_repo
 
     monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     # as root the command line writes its events through the helper role (the only writer of the command-line actor)
@@ -754,7 +754,7 @@ def test_f007_a_database_restore_that_stops_forwarding_is_noticed_from_the_resto
     SIEM set before hears that forwarding stopped. The database restore is replaced by one that installs that policy;
     the notice taken before it would have found nothing changed."""
     import sqlite3
-    from filament_kit import backup_io
+    from spoolwarden import backup_io
     sent, _ = collector
     monkeypatch.setenv("FK_BACKUPS", str(tmp_path / "backups"))
     monkeypatch.setenv("FK_SPOOLMAN_DB", str(tmp_path / "spoolman" / "spoolman.db"))

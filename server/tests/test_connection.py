@@ -6,9 +6,9 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit.bridge import connection, registry
-from filament_kit.bridge.connection import Manager, NoReply, PrinterOffline, UnknownPrinter
-from filament_kit.bridge.registry import Printer
+from spoolwarden.bridge import connection, registry
+from spoolwarden.bridge.connection import Manager, NoReply, PrinterOffline, UnknownPrinter
+from spoolwarden.bridge.registry import Printer
 from fakes.fake_paho import LEAF, FakeClient, FakePrinter, Msg  # noqa: F401  (re-exported for other tests)
 
 DATA = Path(__file__).parent / "data"

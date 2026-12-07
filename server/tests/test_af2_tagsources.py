@@ -7,9 +7,9 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 
-from filament_kit import pairing, station_client, tagsources
-from filament_kit.station import http as station_http
-from filament_kit.station import state as st
+from spoolwarden import pairing, station_client, tagsources
+from spoolwarden.station import http as station_http
+from spoolwarden.station import state as st
 
 
 @pytest.fixture(autouse=True)

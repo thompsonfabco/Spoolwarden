@@ -1,4 +1,0 @@
-android/app/src/main/java/com/thompsonfabco/filamentkit/ui/printers/PrinterNotices.kt | cert_changed | today's literal in the app; moves to the string catalogue when its screen is rebuilt (S4.3)
-android/app/src/main/java/com/thompsonfabco/filamentkit/ui/printers/PrinterNotices.kt | connected | today's literal in the app; moves to the string catalogue when its screen is rebuilt (S4.3)
-android/app/src/main/java/com/thompsonfabco/filamentkit/ui/printers/PrinterNotices.kt | needs_developer_mode | today's literal in the app; moves to the string catalogue when its screen is rebuilt (S4.3)
-android/app/src/main/java/com/thompsonfabco/filamentkit/ui/printers/PrinterNotices.kt | wrong_code | today's literal in the app; moves to the string catalogue when its screen is rebuilt (S4.3)

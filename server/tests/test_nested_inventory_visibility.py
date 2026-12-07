@@ -12,9 +12,9 @@ import httpx
 import pytest
 from starlette.testclient import TestClient
 
-from filament_kit import config, inventory_backends
-from filament_kit.inventory_database import import_inventory
-from filament_kit.native_inventory_service import create_app
+from spoolwarden import config, inventory_backends
+from spoolwarden.inventory_database import import_inventory
+from spoolwarden.native_inventory_service import create_app
 from fakes import serving
 from fakes.workshop_hub import hub_app  # noqa: F401
 from test_setup_page import CODE

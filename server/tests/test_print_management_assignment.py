@@ -182,8 +182,8 @@ def test_at082_circuit_completeness_and_allowance_guards_hold(uploads, pg_store,
 
 def test_color_and_material_mismatch_hold_while_normalized_hex_succeeds(uploads, pg_store, monkeypatch):
     from datetime import datetime, timedelta, timezone
-    from filament_kit.plugins.print_management import reservations
-    from filament_kit.spoolman import Spoolman
+    from spoolwarden.plugins.print_management import reservations
+    from spoolwarden.spoolman import Spoolman
     from test_enterprise_pg_reservations import _ready_assignment
     from test_print_management_ownership import _login
 
@@ -227,7 +227,7 @@ def test_color_and_material_mismatch_hold_while_normalized_hex_succeeds(uploads,
 
 
 def test_color_optional_hex_and_hex_only_channel_validation(uploads, pg_store, monkeypatch):
-    from filament_kit.spoolman import Spoolman
+    from spoolwarden.spoolman import Spoolman
     from test_enterprise_pg_reservations import _ready_assignment
     from test_print_management_ownership import _login
 
@@ -273,7 +273,7 @@ def test_color_optional_hex_and_hex_only_channel_validation(uploads, pg_store, m
 
 
 def test_drain_mode_blocks_assign_but_allows_unassign_and_reads(uploads, pg_store, monkeypatch):
-    from filament_kit import config
+    from spoolwarden import config
     from test_enterprise_pg_reservations import _ready_assignment
     from test_print_management_ownership import _login
 

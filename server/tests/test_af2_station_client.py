@@ -6,10 +6,10 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 
-from filament_kit import config, pairing, station_client
-from filament_kit.station import http as station_http
-from filament_kit.station import state as st
-from filament_kit.station_client import StationCertChanged, StationClient, StationUnreachable
+from spoolwarden import config, pairing, station_client
+from spoolwarden.station import http as station_http
+from spoolwarden.station import state as st
+from spoolwarden.station_client import StationCertChanged, StationClient, StationUnreachable
 
 STATE = {"tag": "04:aa", "tag_at": None, "held": None, "scale": None, "scale_at": None, "air": None, "air_at": 0,
          "last": None, "last_at": None, "held_at": None, "panel": None, "panel_version": None, "panel_nfc": None,
@@ -125,7 +125,7 @@ def test_two_stations_that_said_hello_are_refused_not_guessed(stations):
     with pytest.raises(StationUnreachable, match="two Weigh Stations are paired"):
         StationClient(f"http://127.0.0.1:{plain_port}", backoff=0).state()
     assert hits == [] and station_client.station_https("http://127.0.0.1:5003") == "unreachable"
-    from filament_kit import tagsources
+    from spoolwarden import tagsources
     assert tagsources.latest({"station": {"url": "http://127.0.0.1:1"}}) is None
 
 

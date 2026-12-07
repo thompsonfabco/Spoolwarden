@@ -10,9 +10,9 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 from starlette.testclient import TestClient
 
-from filament_kit import api, http_body, pairing, reader_api, reader_tokens, setup_page
-from filament_kit.setup_console import voice_tab
-from filament_kit.web import intake
+from spoolwarden import api, http_body, pairing, reader_api, reader_tokens, setup_page
+from spoolwarden.setup_console import voice_tab
+from spoolwarden.web import intake
 
 
 @pytest.fixture

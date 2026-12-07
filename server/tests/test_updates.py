@@ -11,8 +11,8 @@ import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519
 
-from filament_kit import apply, cli, config, modules, release, updates
-from filament_kit.profiles import statexml
+from spoolwarden import apply, cli, config, modules, release, updates
+from spoolwarden.profiles import statexml
 from step_lines import sentences
 from test_release import FakeRelease, make_tarball
 
@@ -530,7 +530,7 @@ def test_rollback_reinstalls_the_previous_and_holds_the_newer(env, srv, key, mon
 
 
 def test_rollback_refuses_retained_076_after_same_port_moonraker_cutover(env, srv, monkeypatch, capsys):
-    from filament_kit.inventory_backends import NATIVE_URL
+    from spoolwarden.inventory_backends import NATIVE_URL
 
     srv.add("0.7.6")
     updates._download(srv.fetcher(), "o/r", "0.7.6")
@@ -759,7 +759,7 @@ def test_a_rollback_writes_its_two_steps(env, srv, monkeypatch, capsys):
     assert updates.update(cfg, fetcher=srv.fetcher(), run=Runner()) == 0
     monkeypatch.setattr(updates, "current_version", lambda: "1.1.0")
     capsys.readouterr()
-    from filament_kit import steps
+    from spoolwarden import steps
     monkeypatch.setattr(steps, "_made_here", False)     # the rollback is a job of its own (a new process on a Hub)
     assert updates.rollback(cfg, run=Runner()) == 0
     assert sentences(capsys.readouterr().out, 2) == ["Finding the kept version", "Installing 1.0.0"]
@@ -767,7 +767,7 @@ def test_a_rollback_writes_its_two_steps(env, srv, monkeypatch, capsys):
 
 def test_real_update_dispatches_stored_event_to_configured_webhook(env, srv, key, monkeypatch):
     import json
-    from filament_kit import events, webhook_transport, webhooks
+    from spoolwarden import events, webhook_transport, webhooks
     monkeypatch.setattr(webhook_transport, "approve", lambda *_: None)
     webhooks.configure({"url": "https://hooks.example.test/delivery", "kinds": ["hub.updated"]})
     deliveries = []

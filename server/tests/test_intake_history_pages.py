@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import pytest
 
-from filament_kit import api, config, intake_history, inventory, modules
-from filament_kit.spoolman import Spoolman
+from spoolwarden import api, config, intake_history, inventory, modules
+from spoolwarden.spoolman import Spoolman
 from test_setup_page import BASE, CODE, H, HOSTNAME, Helper, client, env, post  # noqa: F401  (env is a fixture)
 
 JPEG = b"\xff\xd8\xff\xe0" + b"z" * 80
@@ -82,7 +82,7 @@ def test_the_kits_phone_web_app_has_the_history(setup):
 
 
 def test_the_web_modules_page_has_no_history():
-    from filament_kit.web.intake import IntakeApp
+    from spoolwarden.web.intake import IntakeApp
 
     class Tools:
         sm = None
@@ -94,7 +94,7 @@ def test_the_web_modules_page_has_no_history():
 
 
 def test_spoolman_down_returns_503_instead_of_500(setup, monkeypatch):
-    from filament_kit.spoolman import SpoolmanError
+    from spoolwarden.spoolman import SpoolmanError
     app, _sm, hid, _sid = setup
     monkeypatch.setattr(intake_history, "apply", lambda *a, **k: (_ for _ in ()).throw(SpoolmanError("down")))
     r = post(client(app), f"intake/history/{hid}/apply", {"item": 0, "values": {"vendor": "X"}})
@@ -102,8 +102,8 @@ def test_spoolman_down_returns_503_instead_of_500(setup, monkeypatch):
 
 
 def test_setup_and_webapp_revise_refund_cap_on_outage(setup, monkeypatch):
-    from filament_kit import intake
-    from filament_kit.profiles import statexml
+    from spoolwarden import intake
+    from spoolwarden.profiles import statexml
     app, _sm, hid, _sid = setup
     reads = config.paths().state / "reads.json"
 
@@ -117,7 +117,7 @@ def test_setup_and_webapp_revise_refund_cap_on_outage(setup, monkeypatch):
     r = post(client(app), f"intake/history/{hid}/revise", {"note": "brand is X"})
     assert r.status_code == 502 and statexml.read_list(reads) == []
 
-    from filament_kit.web.intake import IntakeApp, KitCap
+    from spoolwarden.web.intake import IntakeApp, KitCap
     refunded = []
     monkeypatch.setattr(IntakeApp, "_ai", lambda self: True)
     monkeypatch.setattr(KitCap, "take", lambda self: setattr(self, "ticket", "t1"))

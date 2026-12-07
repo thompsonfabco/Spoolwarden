@@ -1,8 +1,8 @@
 """Trusted module contributions are reachable from ordinary domain entry points."""
 from types import SimpleNamespace
 
-from filament_kit import orders_import, alerts
-from filament_kit.core import plugins
+from spoolwarden import orders_import, alerts
+from spoolwarden.core import plugins
 
 
 def test_production_order_parser(monkeypatch):

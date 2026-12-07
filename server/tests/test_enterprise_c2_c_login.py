@@ -18,16 +18,16 @@ import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
-from filament_kit import api, config, event_sink, pairing, setup_code, helper as setup_helper, setup_page, trusted
-from filament_kit.helper import _auth_scim, access as helper_access
-from filament_kit.enterprise import ldap_auth, mfa, policy, rbac, root_mfa, secrets_store, service_accounts, sessions, users
-from filament_kit.enterprise.users import roles_binding as users_rb
-from filament_kit.enterprise.auth import helper_client, pending as auth_pending, signin
-from filament_kit.enterprise.auth.types import ClientContext
-from filament_kit.enterprise.store import get as get_store
-from filament_kit.enterprise.store.repos import credentials as cred_repos
-from filament_kit.enterprise.store.repos import signin as signin_repos
-from filament_kit.spoolman import Spoolman
+from spoolwarden import api, config, event_sink, pairing, setup_code, helper as setup_helper, setup_page, trusted
+from spoolwarden.helper import _auth_scim, access as helper_access
+from spoolwarden.enterprise import ldap_auth, mfa, policy, rbac, root_mfa, secrets_store, service_accounts, sessions, users
+from spoolwarden.enterprise.users import roles_binding as users_rb
+from spoolwarden.enterprise.auth import helper_client, pending as auth_pending, signin
+from spoolwarden.enterprise.auth.types import ClientContext
+from spoolwarden.enterprise.store import get as get_store
+from spoolwarden.enterprise.store.repos import credentials as cred_repos
+from spoolwarden.enterprise.store.repos import signin as signin_repos
+from spoolwarden.spoolman import Spoolman
 
 ORIGIN = {"Origin": "https://workshop-hub:8710"}
 PKG = Path(api.__file__).resolve().parent.parent
@@ -562,7 +562,7 @@ def _web_token() -> str:
 def _mcp_grant(tmp: Path, flag: dict, approved_by: str = "", approver_ok=None):
     from mcp.shared.auth import OAuthClientInformationFull
 
-    from filament_kit.web import auth
+    from spoolwarden.web import auth
     store = auth.Store(tmp / "web" / "oauth.json")
     cb = "https://claude.ai/api/mcp/auth_callback"
     store.d["clients"]["cid"] = OAuthClientInformationFull(client_id="cid", redirect_uris=[cb]).model_dump(mode="json")
@@ -895,8 +895,8 @@ def test_f069_login_page_records_the_approvers_account_id_and_the_app_wires_the_
     pytest.importorskip("mcp")
     from urllib.parse import parse_qs, urlparse
 
-    from filament_kit.web import app as web_app
-    from filament_kit.web import auth
+    from spoolwarden.web import app as web_app
+    from spoolwarden.web import auth
     public, origin, home = "https://mcp.example.test/filament", "https://mcp.example.test", ("192.168.1.20", 50000)
     passfile = tmp_path / "web_passphrase"
     passfile.write_text(auth.hash_passphrase("correct horse battery") + "\n", encoding="utf-8")
@@ -976,7 +976,7 @@ def test_f067_wrong_passwords_share_the_same_ceiling(monkeypatch):
     _toggles()
     # each refused try still spends one constant-time dummy verification: keep that call, at the cheapest scrypt cost,
     # so the 720 tries finish (this tests the lockout counters, not the hash cost)
-    from filament_kit.enterprise.auth import password_hash as _ph
+    from spoolwarden.enterprise.auth import password_hash as _ph
     cheap = _ph.hash_password("dummy-constant-time-secret-0000", ln=_ph.MIN_LN)
     monkeypatch.setattr(_ph, "dummy_verify", lambda secret="": _ph.verify_password(
         secret if isinstance(secret, str) else "", cheap))
@@ -1063,7 +1063,7 @@ def test_f106_networks_inside_web_lan_share_one_known_lane_counter():
     20 /24s gave 20 counters. Now every network inside web.lan or the administrator allow-list counts on one shared
     known-lane counter, so guessers outside it (the account counter) cannot push the home networks onto a delayed
     counter."""
-    from filament_kit.enterprise.users import roles_binding as users_roles_binding
+    from spoolwarden.enterprise.users import roles_binding as users_roles_binding
     admin = users.create_user("chief_f", "administrator", password=ADMIN_PW)
     pol = _toggles()
     assert "10.0.0.0/8" in (config.load().get("web") or {}).get("lan", [])
@@ -1095,7 +1095,7 @@ def test_f106_outside_guessers_never_push_a_home_network_onto_their_delayed_over
 def test_p9_worst_case_store_with_known_addresses_stays_under_the_read_cap():
     """Lockouts and markers live in PostgreSQL tables (`auth.attempt_counter`, `auth.attempt`, `auth.network_marker`),
     eliminating XML file-size caps while keeping per-account key caps bounded."""
-    from filament_kit.enterprise.store.repos import lockout as lockout_repos
+    from spoolwarden.enterprise.store.repos import lockout as lockout_repos
     st = get_store("service")
     assert st.write is not None
     with st.write.task("signin") as tx:
@@ -1276,8 +1276,8 @@ def test_e14_calls_for_a_reader_are_held_to_the_reader_role(api_app):
 
 def test_e14_the_reader_api_names_its_reader_on_every_kit_call(monkeypatch):
     """Before: reader_api.py called the kit API as the web unit, naming no reader."""
-    from filament_kit import reader_api as reader
-    from filament_kit.web import slots
+    from spoolwarden import reader_api as reader
+    from spoolwarden.web import slots
     sent: list = []
     monkeypatch.setattr(slots, "_http_json", lambda req, timeout, ctx: sent.append(dict(req.header_items())) or {})
     kit = slots.KitApi(base_url="http://127.0.0.1:1")
@@ -1297,7 +1297,7 @@ def test_e14_a_grant_ends_at_once_when_the_hub_revokes_its_approvers_sessions(tm
     """Before: the approver's answer was kept 60 s and knew nothing of revoked sessions; revoking every session of the
     approver (or disabling the approver) left the grant working."""
     pytest.importorskip("mcp")
-    from filament_kit.web import auth
+    from spoolwarden.web import auth
     _toggles()
     boss = users.create_user("boss_g", "administrator", password=ADMIN_PW)
     _keep_admin("e14")
@@ -1351,7 +1351,7 @@ def _ldap_admin(monkeypatch) -> tuple[dict, dict]:
     # These tests make thousands of tries; each refused try still spends one constant-time dummy verification. Keep
     # that call on every path, but at the cheapest scrypt cost, so the day-long loops finish (they test the lockout
     # keys, not the hash cost).
-    from filament_kit.enterprise.auth import password_hash as _ph
+    from spoolwarden.enterprise.auth import password_hash as _ph
     cheap = _ph.hash_password("dummy-constant-time-secret-0000", ln=_ph.MIN_LN)
     monkeypatch.setattr(_ph, "dummy_verify", lambda secret="": _ph.verify_password(
         secret if isinstance(secret, str) else "", cheap))

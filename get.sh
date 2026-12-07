@@ -175,7 +175,7 @@ fk_main() {
 
 Standard library only, no package imports: get.sh carries this file verbatim (between its FK_RELEASE_PY lines,
 kept in step by `tools/sign_release.py sync-get`) and runs it with the system python3 before anything is
-installed; the updater (`filament_kit.updates`) imports it.
+installed; the updater (`spoolwarden.updates`) imports it.
 
 A release holds the tarball `spoolwarden-<version>.tar.gz` (`filament-kit-<version>.tar.gz` up to 0.6.12, still
 read), `SHA256SUMS` (sha256sum lines for every asset) and `SHA256SUMS.sig` (base64 of the ed25519 signature of
@@ -225,11 +225,11 @@ class ReleaseError(Exception):
     """A release could not be found, fetched or verified; the message says which and what to do."""
 
 
-NOT_IN_DEMO = "Not in the demo."      # the same sentence as filament_kit.demo.NOT_IN_DEMO (this file imports no package)
+NOT_IN_DEMO = "Not in the demo."      # the same sentence as spoolwarden.demo.NOT_IN_DEMO (this file imports no package)
 
 
 def _env_first(new: str, old: str, default: str = "") -> str:
-    """The value of `new` if it is set (even empty), else of `old`, else `default` (the same rule as filament_kit.envnames,
+    """The value of `new` if it is set (even empty), else of `old`, else `default` (the same rule as spoolwarden.envnames,
     which this file cannot import)."""
     if new in os.environ:
         return os.environ[new]

@@ -21,8 +21,8 @@ from uuid import UUID, uuid4
 
 import pytest
 
-from filament_kit.enterprise import store as store_pkg
-from filament_kit.enterprise.store import (
+from spoolwarden.enterprise import store as store_pkg
+from spoolwarden.enterprise.store import (
     ConstraintViolation,
     PermissionDenied,
     ReadHandle,
@@ -201,8 +201,8 @@ def test_store_imports_never_load_psycopg_eagerly() -> None:
     server_root = Path(__file__).resolve().parents[1]
     script = (
         "import sys\n"
-        "import filament_kit.enterprise.store as s\n"
-        "from filament_kit.enterprise.store import types, errors, conninfo, handles, tx, pool\n"
+        "import spoolwarden.enterprise.store as s\n"
+        "from spoolwarden.enterprise.store import types, errors, conninfo, handles, tx, pool\n"
         "assert 'psycopg' not in sys.modules, 'psycopg eagerly imported'\n"
         "assert 'psycopg_pool' not in sys.modules, 'psycopg_pool eagerly imported'\n"
         "print('OK')\n"
@@ -402,9 +402,9 @@ def test_conninfo_remote_delegates_all_refusals_to_remote_module(
         if cfg.get("require_auth") in ("password", "md5"):
             raise RoleCheckError("weak auth refused", check="auth")
 
-    fake_remote = pytypes.ModuleType("filament_kit.enterprise.store.remote")
+    fake_remote = pytypes.ModuleType("spoolwarden.enterprise.store.remote")
     fake_remote.validate_remote_config = fake_validate  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, "filament_kit.enterprise.store.remote", fake_remote)
+    monkeypatch.setitem(sys.modules, "spoolwarden.enterprise.store.remote", fake_remote)
     monkeypatch.setattr(store_pkg, "remote", fake_remote, raising=False)
 
     # Refusals propagate from remote.validate_remote_config.
@@ -755,14 +755,14 @@ def test_read_and_write_handles_contexts_and_refusals() -> None:
 
 def test_tx_event_validation_sanitization_and_commit_rules(monkeypatch: pytest.MonkeyPatch) -> None:
     spooled: list[dict[str, Any]] = []
-    fake_spool = pytypes.ModuleType("filament_kit.enterprise.store.audit_spool")
+    fake_spool = pytypes.ModuleType("spoolwarden.enterprise.store.audit_spool")
 
     def _record_spool(**kwargs):
         spooled.append(kwargs)
         return kwargs.get("spool_id") or uuid4()
 
     fake_spool.spool_event = _record_spool  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, "filament_kit.enterprise.store.audit_spool", fake_spool)
+    monkeypatch.setitem(sys.modules, "spoolwarden.enterprise.store.audit_spool", fake_spool)
     monkeypatch.setattr(store_pkg, "audit_spool", fake_spool, raising=False)
 
     # 1. Validation: reject 'raises'/'clears', reject naive datetime, truncate & strip bad chars.
@@ -1028,14 +1028,14 @@ def test_live_tx_event_queue_and_lock_timeout_rules(
 ) -> None:
     store_pkg.reset_for_tests()
     spooled: list[dict[str, Any]] = []
-    fake_spool = pytypes.ModuleType("filament_kit.enterprise.store.audit_spool")
+    fake_spool = pytypes.ModuleType("spoolwarden.enterprise.store.audit_spool")
 
     def _record_spool(**kwargs):
         spooled.append(kwargs)
         return kwargs.get("spool_id") or uuid4()
 
     fake_spool.spool_event = _record_spool  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, "filament_kit.enterprise.store.audit_spool", fake_spool)
+    monkeypatch.setitem(sys.modules, "spoolwarden.enterprise.store.audit_spool", fake_spool)
     monkeypatch.setattr(store_pkg, "audit_spool", fake_spool, raising=False)
 
     try:

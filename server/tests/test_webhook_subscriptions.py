@@ -7,7 +7,7 @@ import socket
 
 import pytest
 
-from filament_kit import event_sink, events, webhook_transport, webhooks
+from spoolwarden import event_sink, events, webhook_transport, webhooks
 
 
 def event(eid=9, kind="backup.finished"):

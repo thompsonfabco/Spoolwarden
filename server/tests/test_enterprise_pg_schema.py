@@ -9,10 +9,10 @@ from pathlib import Path
 import defusedxml.ElementTree as DET
 import pytest
 
-from filament_kit import event_kinds
-from filament_kit.enterprise import rbac
+from spoolwarden import event_kinds
+from spoolwarden.enterprise import rbac
 
-STORE_DIR = Path(__file__).resolve().parents[1] / "filament_kit" / "enterprise" / "store"
+STORE_DIR = Path(__file__).resolve().parents[1] / "spoolwarden" / "enterprise" / "store"
 BASE_SQL_PATH = STORE_DIR / "migrations" / "0001_base.sql"
 BOOTSTRAP_SQL_PATH = STORE_DIR / "bootstrap.sql"
 MANIFEST_XML_PATH = STORE_DIR / "manifest.xml"
@@ -1115,7 +1115,7 @@ def test_pg_append_only_and_monotonic_triggers(pg_db, pg_role_conn):
 
 
 def test_production_restore_orders_profile_dependents(tmp_path):
-    from filament_kit.enterprise.store.restore.pg_dump_restore import _select_restore_toc
+    from spoolwarden.enterprise.store.restore.pg_dump_restore import _select_restore_toc
 
     tables = ("gateway_endpoint", "external_run", "endpoint_binding", "usage_receipt",
               "observation_checkpoint", "printer_profile")

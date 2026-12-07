@@ -1,7 +1,7 @@
 """The spoken form of a material and of the first two display lines (spoken.py)."""
 import pytest
 
-from filament_kit import spoken
+from spoolwarden import spoken
 
 
 @pytest.mark.parametrize("mat, said", [

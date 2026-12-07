@@ -1,4 +1,4 @@
-"""filament_kit.station panel pieces (speech on the panel's speaker, room air, the webcam picture, the HTTP view):
+"""spoolwarden.station panel pieces (speech on the panel's speaker, room air, the webcam picture, the HTTP view):
 ported from filament-ops station/test_panel.py; the intake flow itself is in test_station_flow_panel.py. That test drove a fake D1 mini on a pty with espeak-ng and ffmpeg for real;
 these use subprocess fakes and a recording serial port, so they run anywhere."""
 from __future__ import annotations
@@ -14,9 +14,9 @@ from http.server import ThreadingHTTPServer
 
 import pytest
 
-from filament_kit.station import air, beep, camera, panel, speech, wire
-from filament_kit.station import http as station_http
-from filament_kit.station import state as st
+from spoolwarden.station import air, beep, camera, panel, speech, wire
+from spoolwarden.station import http as station_http
+from spoolwarden.station import state as st
 
 JPEG = b"\xff\xd8\xff\xe0" + b"j" * 20000
 

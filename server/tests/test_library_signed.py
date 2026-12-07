@@ -10,7 +10,7 @@ import urllib.error
 
 import pytest
 
-from filament_kit import cli, config, library, release
+from spoolwarden import cli, config, library, release
 from test_library import served  # noqa: F401  (fixture)
 from test_library_on_request import env, fixture_files, fresh, put, tar_bytes  # noqa: F401  (fixtures)
 from test_updates import key  # noqa: F401  (fixture)

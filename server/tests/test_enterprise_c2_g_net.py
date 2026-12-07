@@ -29,19 +29,19 @@ from starlette.testclient import TestClient
 from test_console_core import owned  # noqa: F401
 from test_setup_page import env  # noqa: F401
 
-from filament_kit import apply, cli, config, event_sink, hub_view, modules, pairing, helper as setup_helper, status
-from filament_kit.cli import context, enterprise_ops
-from filament_kit.api import create_app
-from filament_kit.apply import egress as apply_egress
-from filament_kit.enterprise import egress, policy, rbac, sessions, users
-from filament_kit.enterprise.auth import helper_client
-from filament_kit.enterprise.store.errors import ConstraintViolation
-from filament_kit.setup_page import SetupPage
-from filament_kit.spoolman import Spoolman
-from filament_kit.apply import egress as apply_egress, systemd_units as apply_systemd_units
+from spoolwarden import apply, cli, config, event_sink, hub_view, modules, pairing, helper as setup_helper, status
+from spoolwarden.cli import context, enterprise_ops
+from spoolwarden.api import create_app
+from spoolwarden.apply import egress as apply_egress
+from spoolwarden.enterprise import egress, policy, rbac, sessions, users
+from spoolwarden.enterprise.auth import helper_client
+from spoolwarden.enterprise.store.errors import ConstraintViolation
+from spoolwarden.setup_page import SetupPage
+from spoolwarden.spoolman import Spoolman
+from spoolwarden.apply import egress as apply_egress, systemd_units as apply_systemd_units
 
 ROOT = Path(__file__).resolve().parents[2]
-PKG = ROOT / "server" / "filament_kit"
+PKG = ROOT / "server" / "spoolwarden"
 ADMIN_PW = "Tq7-zebra-lantern-91"
 
 
@@ -204,7 +204,7 @@ def test_the_timer_run_says_nothing_when_nothing_changed(monkeypatch, capsys):
 NET = ("socket", "ssl", "asyncio", "smtplib", "ftplib", "poplib", "imaplib", "telnetlib", "http.client",
        "urllib.request", "xmlrpc.client", "httpx", "requests", "aiohttp", "ldap3", "websockets", "paho", "selectors",
        "urllib3", "anthropic", "mcp", "pywebpush", "uvicorn", "zeroconf")
-# Every third-party package filament_kit imports, with what it is; a new one fails until it is placed here (the
+# Every third-party package spoolwarden imports, with what it is; a new one fails until it is placed here (the
 # network-capable ones are in NET as well, so they meet the rules below)
 THIRD_PARTY = {
     "httpx": "network: HTTP Digest authentication for the configured LAN PrusaLink printer",
@@ -418,7 +418,7 @@ def third_party_reports(rel: str, source: str) -> list[str]:
                 [node.module] if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module else [])
         for m in mods:
             top = m.split(".")[0]
-            if top not in sys.stdlib_module_names and top != "filament_kit" and top not in THIRD_PARTY:
+            if top not in sys.stdlib_module_names and top != "spoolwarden" and top not in THIRD_PARTY:
                 bad.append(f"{rel}:{node.lineno} import {m} (not in THIRD_PARTY)")
     return bad
 
@@ -492,7 +492,7 @@ def test_every_outbound_form_in_an_enterprise_module_is_reported(form):
 
 
 def test_outbound_network_access_is_only_in_the_egress_wrapper():
-    """E15: every file of filament_kit is walked. In the Enterprise module only egress.py (the wrapper) opens, resolves
+    """E15: every file of spoolwarden is walked. In the Enterprise module only egress.py (the wrapper) opens, resolves
     or wraps; the other modules use only the harmless names of ENTERPRISE_ALLOWED; every other file that uses a
     network module is listed in OUTSIDE with what it talks to. A new use anywhere fails here until it is placed."""
     bad = []
@@ -620,8 +620,8 @@ def _paths():
     """Every Enterprise outbound path (E19), each as host -> a call that reaches it: OIDC discovery, the token and
     JWKS fetches (the back-channel key fetch, when merged, is the same _fetch_json), ACME, SIEM webhook and syslog,
     LDAP, and the egress proxy by name. SCIM makes no outbound connection."""
-    from filament_kit.enterprise import acme_client, ldap_auth, oidc_auth
-    from filament_kit.enterprise.siem import transport as siem_transport
+    from spoolwarden.enterprise import acme_client, ldap_auth, oidc_auth
+    from spoolwarden.enterprise.siem import transport as siem_transport
 
     def web(h):
         return f"[{h}]" if ":" in h else h
@@ -751,7 +751,7 @@ LDAP_ATTACKS = ["ldap://127.0.0.1:7912", "ldaps://[fd00:ec2::254]:80", "ldaps://
 @pytest.mark.parametrize("url", LDAP_ATTACKS)
 def test_ldap_to_a_refused_address_opens_no_socket(url, monkeypatch):
     """The refuter's attack: ldap_auth.test_connection opened sockets to each of these (ldap3 connects by itself)."""
-    from filament_kit.enterprise import ldap_auth
+    from spoolwarden.enterprise import ldap_auth
     seen = []
     real = socket.socket.connect
 
@@ -768,7 +768,7 @@ def test_ldap_to_a_refused_address_opens_no_socket(url, monkeypatch):
 
 def test_an_ldap_name_answering_a_refused_address_is_never_connected(monkeypatch):
     """A DNS answer of 127.0.0.1 for the directory's name: ldap3's own lookup is filtered, so nothing connects."""
-    from filament_kit.enterprise import ldap_auth
+    from spoolwarden.enterprise import ldap_auth
     import threading
     srv = socket.create_server(("127.0.0.1", 0))
     srv.settimeout(3)
@@ -848,7 +848,7 @@ def _request(peer: str, **headers):
 
 @pytest.fixture
 def note_reset(monkeypatch):
-    from filament_kit.enterprise import forwarded
+    from spoolwarden.enterprise import forwarded
     monkeypatch.setattr(forwarded, "_last_note", 0.0)
 
 
@@ -919,7 +919,7 @@ def test_no_device_role_is_administrator_class():
 
 @pytest.fixture
 def sm(spoolman_url, monkeypatch, pg_store):
-    from filament_kit.enterprise.users import passwords as users_passwords
+    from spoolwarden.enterprise.users import passwords as users_passwords
     monkeypatch.setattr(users_passwords, "SCRYPT", {"n": 2 ** 10, "r": 8, "p": 1, "maxmem": 2 ** 26})
     config.save({"placement": {"box_count": 2}, "modules": {"enterprise": True}})
     pairing.make_cert("fkhost", [], config.paths().etc)
@@ -943,7 +943,7 @@ def test_an_administrator_class_device_role_meets_the_admin_allow_list_for_every
     """Device roles (and every kind but legacy and Home Assistant) skipped the admin allow-list. No device kind may
     hold an administrator-class role (all seven are policy.NO_ADMIN_DEVICE_ROLE_KEYS): making the role so is refused
     for every kind, and a role that reads administrator-class anyway is refused at use, before any allow-list."""
-    from filament_kit.web.slots import CLI_DEVICE
+    from spoolwarden.web.slots import CLI_DEVICE
     users.create_user("boss", "administrator", password=ADMIN_PW)
     rbac.create_role("helper", "Helper", {}, {"spools.inventory": rbac.RO})
     pol = policy.load_policy()
@@ -1005,8 +1005,8 @@ def _multiuser_legacy(allowlist=None):
 def test_a_device_cannot_switch_off_the_security_alerts(sm, who):
     """The refuter (E8a): a legacy phone (and the web unit's and phone web app's roles, X-g3-02) switched off the
     setup_code and admin_login_lost alerts with `PATCH /api/alerts` (200), the I4 detection control included."""
-    from filament_kit import alerts_api
-    from filament_kit.web.slots import INTAKE_DEVICE
+    from spoolwarden import alerts_api
+    from spoolwarden.web.slots import INTAKE_DEVICE
     assert set(alerts_api.security_types()) == {"setup_code", "admin_login_lost"}
     tok = _device("Pixel") if who == "phone" else _device(INTAKE_DEVICE, role=pairing.WEB_ROLE)
     _multiuser_legacy(["10.99.0.0/16"])
@@ -1076,7 +1076,7 @@ def test_an_unknown_device_role_is_refused_and_cannot_be_created_admin_class_lat
 def test_an_administrator_class_role_on_a_cli_token_is_refused_at_use(sm, monkeypatch):
     """The refuter's R4 at request time: the CLI token's `DELETE /api/pair` went 403 -> 200 with the default empty
     allow-list once its role was made administrator-class. Whatever made it so, the kind refuses it (E8b)."""
-    from filament_kit.web.slots import CLI_DEVICE
+    from spoolwarden.web.slots import CLI_DEVICE
     _multiuser_legacy()
     rbac.create_role("helper", "Helper", {}, {"printers.manage": rbac.RW})
     pol = policy.load_policy()

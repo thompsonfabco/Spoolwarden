@@ -8,8 +8,8 @@ import pytest
 from starlette.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
-from filament_kit.inventory_database import import_inventory
-from filament_kit.native_inventory_service import create_app
+from spoolwarden.inventory_database import import_inventory
+from spoolwarden.native_inventory_service import create_app
 
 
 def test_native_http_inventory_lifecycle(tmp_path):
@@ -61,7 +61,7 @@ def test_moonraker_local_connection_and_extrusion_report(tmp_path):
 
 
 def test_native_csv_export_preserves_relationships_extras_and_archived_stock(tmp_path, monkeypatch):
-    from filament_kit import inventory_backends
+    from spoolwarden import inventory_backends
 
     path = tmp_path / "inventory.db"
     with closing(sqlite3.connect(path)) as db:
@@ -92,7 +92,7 @@ def test_remote_moonraker_requires_client_tls_and_only_accepts_extrusion(tmp_pat
     import uvicorn
     from websockets.sync.client import connect
     from fakes import serving
-    from filament_kit import native_inventory_service, pairing
+    from spoolwarden import native_inventory_service, pairing
 
     path = tmp_path / "inventory.db"
     with closing(sqlite3.connect(path)) as db:

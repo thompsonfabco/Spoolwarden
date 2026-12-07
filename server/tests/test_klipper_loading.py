@@ -6,12 +6,12 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit import inventory
-from filament_kit.bridge import loading, registry, status
-from filament_kit.bridge.klipper import hardware as kh
-from filament_kit.bridge.klipper import loads
-from filament_kit.bridge.klipper.manager import KlipperFamily
-from filament_kit.spoolman import Spoolman
+from spoolwarden import inventory
+from spoolwarden.bridge import loading, registry, status
+from spoolwarden.bridge.klipper import hardware as kh
+from spoolwarden.bridge.klipper import loads
+from spoolwarden.bridge.klipper.manager import KlipperFamily
+from spoolwarden.spoolman import Spoolman
 
 DATA = Path(__file__).parent / "data" / "klipper"
 LOC = "SV08 MAX – T0"
@@ -514,7 +514,7 @@ def test_clear_offline_is_spoolman_only(sm, fil):
 
 
 def test_unload_of_a_slot_with_no_safe_gcode_is_a_not_found(printer, sm, fil, monkeypatch):
-    from filament_kit.bridge.klipper.adapters.base import UnknownSlot
+    from spoolwarden.bridge.klipper.adapters.base import UnknownSlot
     fam, pid, fake = printer
     s = spool(sm, fil, "Shelf 1")
     assert fam.load(sm, pid, "T0", s["id"], False, sealed_location="Sealed stock")["confirmed"] is True
@@ -558,8 +558,8 @@ def test_nozzle_assumed_from_xml(printer):
 
 
 def test_a_klipper_load_writes_spool_loaded_and_unloaded_in_one_batch(printer, sm, fil, tmp_path):
-    from filament_kit import event_sink
-    from filament_kit.events import EventStore
+    from spoolwarden import event_sink
+    from spoolwarden.events import EventStore
     store = EventStore(tmp_path / "state" / "events")
     event_sink.set_sink(event_sink.StoreSink(store))
     try:
@@ -600,7 +600,7 @@ def test_a_klipper_load_records_home_and_time_and_slot_to_slot_keeps_them(printe
 
 
 def test_a_klipper_unload_with_no_home_is_placed_by_the_rules(printer, sm, fil):
-    from filament_kit import storage
+    from spoolwarden import storage
     fam, pid, fake = printer
     s = spool(sm, fil, LOC)                                   # recorded in the slot, no home
     goes = inventory.auto_place(sm, s, storage.current())[0]

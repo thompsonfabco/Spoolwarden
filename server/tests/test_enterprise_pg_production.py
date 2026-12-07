@@ -4,8 +4,8 @@ from uuid import uuid4
 
 import pytest
 
-from filament_kit.enterprise.store import restore
-from filament_kit.enterprise.store.repos import production
+from spoolwarden.enterprise.store import restore
+from spoolwarden.enterprise.store.repos import production
 
 
 def _record(conn, key, owner_id="operator"):
@@ -62,7 +62,7 @@ def test_production_scope_requires_verified_identity_and_grant(pg_role_conn):
     import psycopg
     from test_enterprise_pg_ctx_catalog_grants import _seed_policy, _seed_role, _seed_session, _seed_user
 
-    from filament_kit.enterprise.store.repos import roles
+    from spoolwarden.enterprise.store.repos import roles
 
     owner = pg_role_conn("sw_owner", autocommit=True)
     action = "production.events.view"
@@ -235,8 +235,8 @@ def test_production_restore_rotates_epoch_and_preserves_journal(pg_cluster, pg_d
         ("section", 2)]
 
 def test_shared_history_survives_descriptor_removal_without_private_data(pg_store, pg_role_conn, monkeypatch):
-    from filament_kit import alerts_api, config, event_kinds, events, rules
-    from filament_kit.setup_console.history_tab import _export_enterprise_activity
+    from spoolwarden import alerts_api, config, event_kinds, events, rules
+    from spoolwarden.setup_console.history_tab import _export_enterprise_activity
 
     config.save({"modules": {"enterprise": True}})
     kind = "extension.print_management.service_status"

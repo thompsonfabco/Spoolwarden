@@ -10,13 +10,13 @@ import pytest
 import uvicorn
 from fakes.claude_fake import FakeClaude
 
-from filament_kit import config, inventory, pairing, tags
-from filament_kit.api import create_app
-from filament_kit.inventory import mutations as inventory_mutations
-from filament_kit.spoolman import Spoolman
-from filament_kit.station import camera, flow, nfc, panel, server_api, speech
-from filament_kit.station import scale as station_scale
-from filament_kit.station import state as st
+from spoolwarden import config, inventory, pairing, tags
+from spoolwarden.api import create_app
+from spoolwarden.inventory import mutations as inventory_mutations
+from spoolwarden.spoolman import Spoolman
+from spoolwarden.station import camera, flow, nfc, panel, server_api, speech
+from spoolwarden.station import scale as station_scale
+from spoolwarden.station import state as st
 
 UID = "a:b:c:d:e:f:1"
 JPEG = b"\xff\xd8\xff\xe0" + b"x" * 100

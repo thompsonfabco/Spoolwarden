@@ -3,7 +3,7 @@
 - **Status:** Design-Only Feasibility ADR (Not Deployed)
 - **Ticket / Capability:** `PM-705` / `edge_design`
 - **Target Profile Baseline:** `manual_core` (profile revision `8`, `edge_design` disabled)
-- **Related Anchors:** `server/filament_kit/plugins/print_management/plugin.py`, `server/filament_kit/plugins/print_management/service.py`, `server/filament_kit/plugins/print_management/admission_anchor.py`, `server/filament_kit/plugins/print_management/control_gate.py`, `docs/print-management-release-runbook.md`
+- **Related Anchors:** `server/spoolwarden/plugins/print_management/plugin.py`, `server/spoolwarden/plugins/print_management/service.py`, `server/spoolwarden/plugins/print_management/admission_anchor.py`, `server/spoolwarden/plugins/print_management/control_gate.py`, `docs/print-management-release-runbook.md`
 
 ---
 

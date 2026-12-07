@@ -9,9 +9,9 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from filament_kit import events
-from filament_kit.enterprise import siem
-from filament_kit.enterprise.store import admin_ops, event_import
+from spoolwarden import events
+from spoolwarden.enterprise import siem
+from spoolwarden.enterprise.store import admin_ops, event_import
 
 ZERO = events.ZERO_HASH
 _AT = "2026-11-29T12:00:00Z"
@@ -150,7 +150,7 @@ def test_rg010_the_import_makes_the_partition_of_a_month_the_database_lacks(pg_r
 def test_rg010_an_import_that_fails_still_ends_every_session(pg_cluster, pg_db, pg_role_conn, monkeypatch, tmp_path):
     """Off to on: the revocation of everything signed in before is committed before the import, so an import that
     fails (as the partition statement did) cannot leave sessions from the module's last "on" period."""
-    from filament_kit.enterprise.store import cluster, migrate
+    from spoolwarden.enterprise.store import cluster, migrate
 
     monkeypatch.setattr(cluster, "_owner_connect_kwargs", lambda db_cfg=None: {
         "host": pg_cluster.connect_host, "port": pg_cluster.port, "dbname": pg_db, "user": "sw_owner"})

@@ -20,11 +20,11 @@ from starlette.applications import Starlette
 from starlette.routing import Mount
 
 from fakes import serving
-from filament_kit import config, intake_history, inventory, modules
-from filament_kit.profiles import lines
-from filament_kit.spoolman import Spoolman
-from filament_kit.web import mcp_tools
-from filament_kit.web.intake import IntakeApp
+from spoolwarden import config, intake_history, inventory, modules
+from spoolwarden.profiles import lines
+from spoolwarden.spoolman import Spoolman
+from spoolwarden.web import mcp_tools
+from spoolwarden.web.intake import IntakeApp
 from test_web_printers import SERIAL, FakeKit
 
 pytestmark = pytest.mark.browser_audit      # tools/testenv runs the browser audits as a group of 2 workers
@@ -1243,7 +1243,7 @@ def test_add_spools_draft_states_pass_the_audit(served_add, name):
 def test_a_brand_typed_before_the_vendor_list_arrives_still_gets_its_empty_spool_weight(served_add, monkeypatch):
     """The list of brands is asked for when the page loads; a brand typed first is filled in when the list comes (here it takes 2 s)."""
     import time
-    from filament_kit import inventory
+    from spoolwarden import inventory
     real = inventory.vendors
 
     def slow(sm):

@@ -1,4 +1,4 @@
-"""The whole-kit backup zip and its restore (filament_kit/backup.py), the CLI around them and the scripts' parts."""
+"""The whole-kit backup zip and its restore (spoolwarden/backup.py), the CLI around them and the scripts' parts."""
 from __future__ import annotations
 
 import hashlib
@@ -16,8 +16,8 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit import __version__, backup, cli, config, release, helper as setup_helper
-from filament_kit.helper import _jobs as helper_jobs, ops_backup, ops_system
+from spoolwarden import __version__, backup, cli, config, release, helper as setup_helper
+from spoolwarden.helper import _jobs as helper_jobs, ops_backup, ops_system
 from step_lines import sentences
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -279,7 +279,7 @@ def test_restore_brings_every_file_and_the_database_back(kit, capsys):
 
 
 def test_the_backup_holds_storage_xml_and_a_restore_puts_it_back(kit):
-    from filament_kit import storage
+    from spoolwarden import storage
     storage.migrate_at_start()
     assert (kit / "state" / "storage.xml").exists() and not (kit / "etc" / "storage.xml").exists()
     saved = (kit / "state" / "storage.xml").read_bytes()
@@ -292,7 +292,7 @@ def test_the_backup_holds_storage_xml_and_a_restore_puts_it_back(kit):
 
 
 def test_a_restore_of_a_backup_without_storage_xml_migrates_from_the_restored_config_at_the_first_start(kit):
-    from filament_kit import storage
+    from spoolwarden import storage
     cfg = config.load()
     cfg["placement"] = {"box_count": 5}
     config.save(cfg)
@@ -332,9 +332,9 @@ def test_a_backup_from_another_host_makes_a_new_certificate(kit, monkeypatch, ca
 def _verify_mod():
     import importlib
     try:
-        return importlib.import_module("filament_kit.backup.verifier")
+        return importlib.import_module("spoolwarden.backup.verifier")
     except ModuleNotFoundError:
-        return importlib.import_module("filament_kit.backup.verify")
+        return importlib.import_module("spoolwarden.backup.verify")
 
 
 def test_a_newer_kits_backup_is_refused_with_what_to_install(kit, monkeypatch, capsys):
@@ -428,8 +428,8 @@ def test_a_restore_that_works_says_features_not_modules(kit, capsys):
 @pytest.mark.parametrize("nightly", [False, True])
 def test_native_inventory_round_trip(kit, monkeypatch, nightly):
     from contextlib import closing
-    from filament_kit.inventory_backends import NATIVE_URL
-    from filament_kit.inventory_database import import_inventory
+    from spoolwarden.inventory_backends import NATIVE_URL
+    from spoolwarden.inventory_database import import_inventory
 
     db_path = kit / "inventory" / "inventory.db"
     db_path.parent.mkdir()
@@ -486,7 +486,7 @@ def test_restore_rolls_back_legacy_archive_missing_selected_native_database(kit,
 
 @pytest.mark.parametrize("existing", [True, False])
 def test_restore_with_failed_inventory_generation_rolls_back(kit, monkeypatch, existing):
-    from filament_kit import inventory_identity
+    from spoolwarden import inventory_identity
     archive = backup.create()
     db = kit / "spoolman" / "spoolman.db"
     if existing:
@@ -508,7 +508,7 @@ def test_restore_with_failed_inventory_generation_rolls_back(kit, monkeypatch, e
 
 
 def test_restore_keeps_old_rule_receipts_in_archive_and_starts_at_current_head(kit):
-    from filament_kit.rule_journal import FILE, RuleJournal
+    from spoolwarden.rule_journal import FILE, RuleJournal
 
     journal = kit / "state" / FILE
     journal.write_text(json.dumps({"version": 1, "cursor": 1, "pending": [
@@ -519,7 +519,7 @@ def test_restore_keeps_old_rule_receipts_in_archive_and_starts_at_current_head(k
         assert archive.read("files/var/lib/filament-kit/" + FILE) == journal.read_bytes()
     assert backup.restore(z, yes=True, run=Runner()) == 0
     assert not journal.exists()
-    from filament_kit import events
+    from spoolwarden import events
     assert RuleJournal().overview() == {"available": True, "cursor": events.last_id(), "pending": []}
 
 
@@ -815,7 +815,7 @@ def test_backup_keep_waits_for_a_running_job_and_runs_under_the_lock(kit, monkey
 def test_scripts():
     text = (ROOT / "install" / "backup.sh").read_text(encoding="utf-8")
     assert 'chmod 700 "$DEST"' in text and "chgrp" not in text and "chmod 640" not in text
-    assert "filament_kit.backup keep-days" in text and "-mtime +$((KEEP - 1))" in text
+    assert "spoolwarden.backup keep-days" in text and "-mtime +$((KEEP - 1))" in text
     inst = (ROOT / "install" / "install.sh").read_text(encoding="utf-8")
     assert '--restore) [ $# -ge 2 ] || usage; RESTORE="$2"' in inst
     assert 'exec /usr/local/bin/spoolwarden restore --yes "$RESTORE"' in inst
@@ -867,7 +867,7 @@ def test_a_restore_onto_an_empty_machine_has_five_steps(kit, monkeypatch, capsys
 
 def test_the_apply_inside_a_restore_writes_no_step_lines_of_its_own(kit, monkeypatch):
     """`modules apply` runs as a child of the restore, into the same log: its Steps stay silent."""
-    from filament_kit import steps
+    from spoolwarden import steps
     monkeypatch.setattr(steps.os, "getpid", lambda: 4242)
     monkeypatch.setenv(steps.ENV, "4141")       # another process holds the job
     lines = []
@@ -881,7 +881,7 @@ def test_the_apply_inside_a_restore_writes_no_step_lines_of_its_own(kit, monkeyp
 
 def test_a_second_steps_in_the_same_process_stays_quiet_and_k_stops_at_n(monkeypatch):
     """The design, components: one N per job log, and K never passes N (drift J1, J2)."""
-    from filament_kit import steps
+    from spoolwarden import steps
     lines = []
     first = steps.Steps(2, out=lines.append)
     for text in ("a", "b", "c"):
@@ -893,7 +893,7 @@ def test_a_second_steps_in_the_same_process_stays_quiet_and_k_stops_at_n(monkeyp
 
 
 def test_a_restore_carries_the_event_ids_so_none_is_given_twice(kit):
-    from filament_kit import events
+    from spoolwarden import events
     sub, hub = {"type": "hub"}, {"type": "hub"}
     for _ in range(3):
         events.write("print.started", {"type": "printer", "id": "p"}, hub, {"job": "a"})
@@ -907,14 +907,14 @@ def test_a_restore_carries_the_event_ids_so_none_is_given_twice(kit):
 
 
 def test_a_restore_onto_a_hub_with_no_events_changes_nothing_about_ids(kit):
-    from filament_kit import events
+    from spoolwarden import events
     z = backup.create(actor=None)
     assert backup.restore(z, yes=True, run=Runner(), actor=None) == 0
     assert events.write("print.started", {"type": "printer", "id": "p"}, {"type": "hub"}, {"job": "a"})["id"] == 1
 
 
 def test_a_store_that_cannot_be_read_does_not_stop_the_restore(kit, monkeypatch):
-    from filament_kit import events
+    from spoolwarden import events
     z = backup.create()
 
     def boom():
@@ -959,7 +959,7 @@ def test_admission_epoch_and_temporary_names_excluded_even_with_host_files(kit, 
 
 @pytest.mark.skipif(os.name != "posix", reason="the operating admission anchor is POSIX-only")
 def test_whole_hub_restore_rotates_active_anchor_before_services(kit, monkeypatch):
-    from filament_kit.plugins.print_management import admission_anchor
+    from spoolwarden.plugins.print_management import admission_anchor
 
     (kit / "etc").chmod(0o750)
     monkeypatch.setattr(admission_anchor, "_trusted_owner", os.geteuid)

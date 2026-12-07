@@ -11,10 +11,10 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from filament_kit import cli, event_kinds, events
-from filament_kit.enterprise import siem
-from filament_kit.enterprise.store import admin_ops, event_import
-from filament_kit.enterprise.store.repos import events as events_repo
+from spoolwarden import cli, event_kinds, events
+from spoolwarden.enterprise import siem
+from spoolwarden.enterprise.store import admin_ops, event_import
+from spoolwarden.enterprise.store.repos import events as events_repo
 
 
 def _now() -> datetime:
@@ -281,7 +281,7 @@ def test_audit_verify_command_checks_the_chain_start_and_anchors(pg_store, pg_ro
     """`enterprise audit verify`: an honest trail verifies with the SIEM's anchors; a wrong anchor fails; deleting the
     oldest rows fails, also with a prune_log row and the chain head's prune fields written to match (a fake prune);
     a prune with its chained audit.pruned event is accepted, with an anchor it removed."""
-    from filament_kit.enterprise.auth import helper_client
+    from spoolwarden.enterprise.auth import helper_client
 
     _five_events(pg_role_conn)
     h = _hashes(pg_role_conn)
@@ -359,7 +359,7 @@ def test_a_start_hash_the_database_names_is_no_merge_base(pg_store, pg_role_conn
                                                           tamper, planted):
     """A's proof plus one more write: row 4's `prev_hash` planted as a prune anchor (prune_log or the chain head),
     then a merge naming it as its base. The whole-trail command must still fail, with the SIEM's anchors."""
-    from filament_kit.enterprise.auth import helper_client
+    from spoolwarden.enterprise.auth import helper_client
 
     _five_events(pg_role_conn)
     h = _hashes(pg_role_conn)
@@ -501,7 +501,7 @@ def test_an_imported_file_record_cannot_wipe_the_trail(pg_store, pg_role_conn, m
     """Every row deleted and one forged `events-files` audit.pruned written after the zero hash: with the SIEM's
     anchors (plus a heartbeat that anchors the forged record) it fails; without anchors the command says the start is
     unproven."""
-    from filament_kit.enterprise.auth import helper_client
+    from spoolwarden.enterprise.auth import helper_client
 
     _five_events(pg_role_conn)
     h = _hashes(pg_role_conn)
@@ -530,7 +530,7 @@ def test_a_planted_future_anchor_time_removes_nothing(pg_store, pg_role_conn, mo
     """Ids 1 to 4 deleted (2 and 4 anchored an hour ago), a forged audit.pruned, and a chained siem.anchor row the
     database writer planted for it with `at` 400 days ahead, which the forwarder sends as stored: the planted time is
     unusable, so the prune removes nothing. Controls: the same at only one day ahead, and the SIEM's own received_at."""
-    from filament_kit.enterprise.auth import helper_client
+    from spoolwarden.enterprise.auth import helper_client
 
     _five_events(pg_role_conn)
     h = _hashes(pg_role_conn)

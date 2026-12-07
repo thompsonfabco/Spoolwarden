@@ -6,7 +6,7 @@ import secrets
 
 import pytest
 
-from filament_kit.enterprise.auth import password_hash
+from spoolwarden.enterprise.auth import password_hash
 
 
 def _make_legacy_hash(secret: str) -> str:
@@ -129,7 +129,7 @@ def test_the_dummy_verifications_cost_the_same_as_a_real_password_hash():
     """The refusal paths spend one dummy verification so a refused try looks like a wrong password. Both dummy hashes
     must use the shipped default cost (ln=17, r=8, p=1), the same as a stored password; no configuration or
     environment lowers it. Tests that make thousands of tries may swap the dummy call in their own fixture only."""
-    from filament_kit.enterprise.users import passwords as users_passwords
+    from spoolwarden.enterprise.users import passwords as users_passwords
 
     password_hash.dummy_verify("probe")
     assert password_hash._DUMMY_HASH is not None

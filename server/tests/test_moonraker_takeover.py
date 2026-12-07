@@ -8,11 +8,11 @@ import pytest
 from starlette.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
-from filament_kit import apply, inventory_migration as migration, moonraker_takeover as takeover
-from filament_kit.bridge.registry import Printer
-from filament_kit.inventory_backends import NATIVE_UNIT, NATIVE_URL
-from filament_kit.inventory_database import NativeInventory, import_inventory
-from filament_kit.native_inventory_service import create_app
+from spoolwarden import apply, inventory_migration as migration, moonraker_takeover as takeover
+from spoolwarden.bridge.registry import Printer
+from spoolwarden.inventory_backends import NATIVE_UNIT, NATIVE_URL
+from spoolwarden.inventory_database import NativeInventory, import_inventory
+from spoolwarden.native_inventory_service import create_app
 
 PRINTER = "192.168.50.18"
 SPEC = {"bind": "0.0.0.0", "clients": [PRINTER]}
@@ -127,8 +127,8 @@ def test_migration_disables_compat_before_restoring_old_spoolman(monkeypatch, tm
 
 
 def test_preflight_pins_registered_printer_and_verifies_existing_endpoint(monkeypatch):
-    from filament_kit.apply import systemd_units
-    from filament_kit.bridge.klipper import moonraker, usage
+    from spoolwarden.apply import systemd_units
+    from spoolwarden.bridge.klipper import moonraker, usage
 
     monkeypatch.setattr(systemd_units, "spoolman_bind", lambda: "0.0.0.0")
     monkeypatch.setattr(socket, "getaddrinfo", lambda *args: [(2, 1, 6, "", (PRINTER, 7125))])
@@ -201,7 +201,7 @@ def test_nfc_transport_requires_tls_and_enables_client_cert_verification(monkeyp
     import ssl
     import sys
     import uvicorn
-    from filament_kit import native_inventory_service
+    from spoolwarden import native_inventory_service
 
     calls = []
     monkeypatch.setattr(uvicorn, "run", lambda app, **kw: calls.append(kw))

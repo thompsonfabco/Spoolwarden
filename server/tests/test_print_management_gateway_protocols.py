@@ -6,13 +6,13 @@ from uuid import uuid4
 import json
 import pytest
 
-from filament_kit.plugins.print_management.gateway.parser import parse_json_rpc, parse_profile_request
-from filament_kit.plugins.print_management.gateway.protocols import get_adapter
-from filament_kit.plugins.print_management.gateway.protocols.base import (
+from spoolwarden.plugins.print_management.gateway.parser import parse_json_rpc, parse_profile_request
+from spoolwarden.plugins.print_management.gateway.protocols import get_adapter
+from spoolwarden.plugins.print_management.gateway.protocols.base import (
     ProtocolError,
     is_valid_virtual_alias,
 )
-from filament_kit.plugins.print_management.gateway.protocols.moonraker import ALLOWED_OBJECTS
+from spoolwarden.plugins.print_management.gateway.protocols.moonraker import ALLOWED_OBJECTS
 
 VALID_ALIAS = f"sw-{'a' * 32}.gcode"  # Valid owned virtual file alias for Moonraker tests.
 

@@ -15,8 +15,8 @@ import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519
 
-from filament_kit import config, modules, release, updates
-from filament_kit.enterprise.store import errors as store_errors, migrate
+from spoolwarden import config, modules, release, updates
+from spoolwarden.enterprise.store import errors as store_errors, migrate
 
 
 def _make_release_tarball(
@@ -124,7 +124,7 @@ def _fresh_owner_db(pg_cluster):
             ).format(sql.Identifier(db_name))
         )
     # the catalogue grants bootstrap.sql gives the spoolwarden database (the RLS gate refuses a database without them)
-    from filament_kit.enterprise.store import remote
+    from spoolwarden.enterprise.store import remote
 
     with psycopg.connect(
         host=pg_cluster.connect_host,
@@ -456,7 +456,7 @@ def test_pg_run_migrations_to_version_and_no_render(pg_cluster, pg_template_db):
 
 
 def test_pg_pre_dump_called_only_when_pending_on_existing_db(pg_db, pg_role_conn, tmp_path, monkeypatch):
-    from filament_kit.enterprise.store import restore
+    from spoolwarden.enterprise.store import restore
 
     migs_dir = tmp_path / "migrations"
     shutil.copytree(migrate.MIGRATIONS_DIR, migs_dir)
@@ -552,7 +552,7 @@ def test_pg_rls_gate_refuses_unmanaged_table_and_rolls_back(pg_db, pg_role_conn,
 
 
 def test_pg_older_release_over_newer_compatible_schema_is_additive(pg_db, pg_role_conn, monkeypatch):
-    from filament_kit.enterprise.store import render as render_mod
+    from spoolwarden.enterprise.store import render as render_mod
 
     owner_conn = pg_role_conn("sw_owner")
     # Simulate a newer release (version 31, compatible_from 4) adding a table + grant to sw_service_r.
@@ -640,7 +640,7 @@ def test_pg_updates_schema_fits_reads_real_schema_state(pg_db, pg_role_conn, rel
 
 def test_populated_workshop_upgrade_repairs_only_provable_attribution(pg_cluster, pg_template_db, pg_role_conn):
     from datetime import datetime, timezone
-    from filament_kit.enterprise.store.event_import import _ensure_event_month_partition
+    from spoolwarden.enterprise.store.event_import import _ensure_event_month_partition
 
     with _fresh_owner_db(pg_cluster) as (db_name, owner):
         assert migrate.run_migrations(owner, to_version=7, render=False, pre_dump=False) == 7

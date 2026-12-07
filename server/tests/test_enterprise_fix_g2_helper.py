@@ -24,12 +24,12 @@ from starlette.applications import Starlette
 from starlette.routing import Route
 from starlette.testclient import TestClient
 
-from filament_kit import audit_read, cli, config, event_sink, events, helper as setup_helper, pairing, setup_code, setup_page, trusted
-from filament_kit.helper import access as helper_access, ops_certs
-from filament_kit.enterprise import acme_client, certs, policy, root_mfa, scheduler, secrets_store, sessions, users
-from filament_kit.enterprise.auth import helper_client
-from filament_kit.enterprise.store import get as get_store, render
-from filament_kit.enterprise.store.repos import ops as ops_repos
+from spoolwarden import audit_read, cli, config, event_sink, events, helper as setup_helper, pairing, setup_code, setup_page, trusted
+from spoolwarden.helper import access as helper_access, ops_certs
+from spoolwarden.enterprise import acme_client, certs, policy, root_mfa, scheduler, secrets_store, sessions, users
+from spoolwarden.enterprise.auth import helper_client
+from spoolwarden.enterprise.store import get as get_store, render
+from spoolwarden.enterprise.store.repos import ops as ops_repos
 
 CODE = "13572468"
 HOST = "workshop-hub"
@@ -262,7 +262,7 @@ def test_f006_break_glass_is_the_root_command_line_and_every_use_is_a_bad_event(
     assert helper_access._access({"op": "enterprise_policy_set", "code": CODE, "client": "10.0.0.9"}) is None
     used = [d for k, d in _stored_events() if k == "auth.setup_code_used"]
     assert used and used[-1]["op"] == "enterprise_policy_set" and used[-1]["ip"] == "10.0.0.9"
-    from filament_kit import event_kinds
+    from spoolwarden import event_kinds
     assert event_kinds.get("auth.setup_code_used").severity == "bad"
     assert cli._main(["enterprise", "setup-code-fallback", "off"]) == 0
     with pytest.raises(setup_helper.Refused) as e:
@@ -531,7 +531,7 @@ def test_f059c_account_key_is_never_stored_in_clear_in_the_state_folder():
 def test_a1_a_demo_marker_planted_mid_request_moves_no_trust_read():
     """Demo mode is refused while Enterprise is enabled (§16.2 Q11), and even a marker planted on disk never
     moves PostgreSQL trust reads off the real database."""
-    from filament_kit import demo
+    from spoolwarden import demo
     admin = users.create_user("boss", "administrator", password=ADMIN_PW)
     _multiuser()
     tok, _ = enterprise_seal.mint_test_session(admin, kind="browser", auth_method="local", aal=1)
@@ -547,7 +547,7 @@ def test_a1_a_demo_marker_planted_mid_request_moves_no_trust_read():
 
 
 def test_a5_the_break_glass_switch_ignores_a_demo_marker(monkeypatch):
-    from filament_kit import demo
+    from spoolwarden import demo
     monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     policy.set_setup_code_fallback_break_glass(True)
     marker = demo.folder() / demo.MARKER
@@ -682,7 +682,7 @@ def test_a7_restore_job_needs_the_code_even_with_an_administrator_session():
 def test_rf002_a_restore_job_needs_the_administrator_role_not_only_backups_rw():
     """A restore puts back the Enterprise database: a role with system.backups RW, a sealed session and the code
     is still refused unless it is the administrator."""
-    from filament_kit.enterprise import rbac
+    from spoolwarden.enterprise import rbac
 
     rbac.create_role("backupop", "Backup operator", {}, {"system.backups": rbac.RW})
     users.create_user("boss", "administrator", password=ADMIN_PW)
@@ -699,7 +699,7 @@ def test_rf002_a_restore_job_needs_the_administrator_role_not_only_backups_rw():
 
 
 def test_i4_setup_code_use_is_an_alert_type_on_by_default():
-    from filament_kit import alerts, alerts_api
+    from spoolwarden import alerts, alerts_api
     assert alerts.type_of("auth.setup_code_used") == "setup_code"
     assert alerts.load()["types"]["setup_code"] is True
     ev = {"id": 1, "at": "2026-11-29T01:00:00Z", "kind": "auth.setup_code_used", "severity": "bad",
@@ -834,7 +834,7 @@ def test_n2_code_use_survives_a_read_only_state_folder_in_the_helper(monkeypatch
     helper's journal holds its own line."""
     import logging
     import stat
-    from filament_kit import alerts
+    from spoolwarden import alerts
     users.create_user("boss", "administrator", password=ADMIN_PW)
     _multiuser()
     policy.set_setup_code_fallback_break_glass(True)
@@ -854,10 +854,10 @@ def test_n2_code_use_survives_a_read_only_state_folder_in_the_helper(monkeypatch
 
     page = setup_page.SetupPage(helper=read_only_helper, hosts=lambda: {HOST})
     c = TestClient(Starlette(routes=page.routes()), client=("127.0.0.1", 1234), base_url=BASE)
-    with caplog.at_level(logging.WARNING, logger="filament_kit.helper.security"):
+    with caplog.at_level(logging.WARNING, logger="spoolwarden.helper.security"):
         r = c.get("/setup/api/enterprise/sessions", headers={"X-Setup-Code": CODE})
     assert r.status_code == 200, r.text
-    journal = [rec.getMessage() for rec in caplog.records if rec.name.startswith("filament_kit.helper.security")]
+    journal = [rec.getMessage() for rec in caplog.records if rec.name.startswith("spoolwarden.helper.security")]
     assert any("event auth.setup_code_used" in m and "op=check" in m for m in journal), journal
     evs = events.read(since=0, limit=events.LIMIT_MAX, audit=audit_read.decide({"role": "administrator"}))["events"]
     stored = [e for e in evs if e["kind"] == "auth.setup_code_used"]
@@ -888,8 +888,8 @@ def test_n2b_the_helper_reply_carries_its_security_events_and_the_kit_takes_only
 
 
 def test_r1_kit_api_sign_out_of_a_console_session_ends_root_access(spoolman_url):
-    from filament_kit.api import create_app
-    from filament_kit.spoolman import Spoolman
+    from spoolwarden.api import create_app
+    from spoolwarden.spoolman import Spoolman
     users.create_user("boss", "administrator", password=ADMIN_PW)
     _multiuser()
     tok = _sealed("boss", ADMIN_PW)
@@ -903,7 +903,7 @@ def test_r1_kit_api_sign_out_of_a_console_session_ends_root_access(spoolman_url)
 
 
 def test_r2_a_restore_clears_every_seal():
-    from filament_kit import backup
+    from spoolwarden import backup
     users.create_user("boss", "administrator", password=ADMIN_PW)
     _multiuser()
     tok = _sealed("boss", ADMIN_PW)
@@ -915,13 +915,13 @@ def test_r2_a_restore_clears_every_seal():
 
 def test_r2b_backups_leave_the_seals_out():
     from pathlib import Path
-    from filament_kit import backup
+    from spoolwarden import backup
     assert "auth.session_seal" in render.backup_spec().exclude_table_data
     assert "auth.session" in render.backup_spec().exclude_table_data
     assert backup._excluded("etc/filament-kit", "enterprise/session_seals.xml")
     assert backup._excluded("etc/filament-kit", "enterprise/session_seals.lock")
     script = (Path(__file__).resolve().parents[2] / "install" / "backup.sh").read_text(encoding="utf-8")
-    assert "filament_kit.backup nightly-tar" in script     # the nightly is written with the same exclusion list
+    assert "spoolwarden.backup nightly-tar" in script     # the nightly is written with the same exclusion list
 
 
 def test_r3_the_per_user_session_cap_ends_the_evicted_seal():
@@ -994,12 +994,12 @@ def test_r4b_the_helper_keeps_its_own_idle_time(pg_role_conn):
 def test_r6_the_journal_line_survives_log_level_error():
     import io
     import logging
-    from filament_kit import logging_cfg
+    from spoolwarden import logging_cfg
     users.create_user("boss", "administrator", password=ADMIN_PW)
     _multiuser()
     policy.set_setup_code_fallback_break_glass(True)
     buf = io.StringIO()
-    lg = logging.getLogger("filament_kit")
+    lg = logging.getLogger("spoolwarden")
     h = logging.StreamHandler(buf)
     lg.addHandler(h)
     before = lg.level

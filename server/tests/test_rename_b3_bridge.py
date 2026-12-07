@@ -2,11 +2,11 @@
 calibration-job prefix, and the backup names a restore reads."""
 import pytest
 
-from filament_kit import newnames
-from filament_kit.backup import policy
-from filament_kit.bridge import usage
-from filament_kit.bridge.klipper import adapters, lanes
-from filament_kit.bridge.klipper import hardware as kh
+from spoolwarden import newnames
+from spoolwarden.backup import policy
+from spoolwarden.bridge import usage
+from spoolwarden.bridge.klipper import adapters, lanes
+from spoolwarden.bridge.klipper import hardware as kh
 
 
 @pytest.fixture(autouse=True)
@@ -70,7 +70,7 @@ def test_the_set_and_clear_gcode_is_the_old_name_which_both_pack_generations_ans
 
 
 def test_a_system_with_its_own_macro_name_gets_no_twin():
-    from filament_kit.bridge.klipper.adapters import toolchanger
+    from spoolwarden.bridge.klipper.adapters import toolchanger
     custom = type("S", (), {"spool_var_macro": "MY_SPOOLS", "spool_var": None})()
     assert toolchanger._macros(custom) == ("gcode_macro MY_SPOOLS",)
     plain = type("S", (), {"spool_var_macro": "FK_TOOL_SPOOLS", "spool_var": None})()

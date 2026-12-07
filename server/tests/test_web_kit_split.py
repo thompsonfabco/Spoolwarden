@@ -12,10 +12,10 @@ from pathlib import Path
 import pytest
 from starlette.testclient import TestClient
 
-from filament_kit import api, config, intake, modules, pairing, web_access
-from filament_kit.profiles import statexml
-from filament_kit.spoolman import Spoolman
-from filament_kit.apply import executor as apply_executor
+from spoolwarden import api, config, intake, modules, pairing, web_access
+from spoolwarden.profiles import statexml
+from spoolwarden.spoolman import Spoolman
+from spoolwarden.apply import executor as apply_executor
 
 ROOT = Path(__file__).resolve().parents[2]
 LINUX = pytest.mark.skipif(sys.platform == "win32", reason="POSIX only")
@@ -130,7 +130,7 @@ def test_root_pairing_of_the_web_unit_marks_its_device(kit):
 
 
 def test_apply_marks_the_web_units_old_pairing(kit, monkeypatch):
-    from filament_kit import apply
+    from spoolwarden import apply
     import types
     seen = []
     monkeypatch.delenv("FK_NO_SYSTEMD", raising=False)
@@ -145,8 +145,8 @@ def test_apply_marks_the_web_units_old_pairing(kit, monkeypatch):
 
 def test_web_cap_asks_the_kit():
     pytest.importorskip("mcp")  # the web extra
-    from filament_kit.web import slots
-    from filament_kit.web.intake import KitCap
+    from spoolwarden.web import slots
+    from spoolwarden.web.intake import KitCap
 
     class Kit:
         def __init__(self):
@@ -185,13 +185,13 @@ def test_an_unconfigured_web_unit_is_not_restarted_forever():
     """FA-044: __main__ exits 2 when web.public_url is missing; a restart every 5 s would only repeat it."""
     unit = (ROOT / "install/systemd/filament-kit-web.service").read_text(encoding="utf-8")
     assert "RestartPreventExitStatus=2\n" in unit and "return 2" in (
-        ROOT / "server/filament_kit/web/__main__.py").read_text(encoding="utf-8")
+        ROOT / "server/spoolwarden/web/__main__.py").read_text(encoding="utf-8")
 
 
 # ---------- preset writes through the kit ----------
 
 def test_kit_routes_for_the_webs_preset_writes(kit, monkeypatch):
-    from filament_kit.web import presets
+    from spoolwarden.web import presets
     seen = []
     monkeypatch.setattr(presets, "add_ids", lambda sm, line, ids: seen.append(("add", line, ids)) or {"output": "a"})
     monkeypatch.setattr(presets, "add_line", lambda sm, *a: seen.append(("new", *a)) or {"output": "n"})
@@ -208,7 +208,7 @@ def test_kit_routes_for_the_webs_preset_writes(kit, monkeypatch):
 
 
 def test_web_tools_send_preset_writes_to_the_kit(kit):
-    from filament_kit.web import mcp_tools
+    from spoolwarden.web import mcp_tools
 
     class Kit:
         calls = []
@@ -225,7 +225,7 @@ def test_web_tools_send_preset_writes_to_the_kit(kit):
 
 
 def test_the_web_app_builds_its_tools_with_kit_writes():
-    src = (ROOT / "server/filament_kit/web/app.py").read_text(encoding="utf-8")
+    src = (ROOT / "server/spoolwarden/web/app.py").read_text(encoding="utf-8")
     assert "mcp_tools.Tools(sm, kit_api=kit_api, kit_writes=True)" in src
 
 
@@ -233,7 +233,7 @@ def test_the_web_app_builds_its_tools_with_kit_writes():
 
 @LINUX
 def test_no_kit_folder_is_writable_by_the_web_user(kit, tmp_path):
-    from filament_kit import acl
+    from spoolwarden import acl
     if not acl.supported():
         pytest.skip("no xattrs")
     try:
@@ -260,7 +260,7 @@ def test_no_kit_folder_is_writable_by_the_web_user(kit, tmp_path):
 def test_the_apply_takes_back_the_web_users_read_on_the_old_slot_token(kit, tmp_path):
     """An install that used the old scanner's slot service granted the web unit read on its token
     file; with slot_service gone, the next `modules apply` (web_access.grant) takes that grant back."""
-    from filament_kit import acl
+    from spoolwarden import acl
     if not acl.supported():
         pytest.skip("no xattrs")
     token = kit / "etc" / "h2d_token"
@@ -382,7 +382,7 @@ def test_keep_does_not_follow_a_planted_link(kit, monkeypatch, tmp_path):
 # ---------- minors ----------
 
 def test_grant_web_read_warns_with_the_file_name(kit, monkeypatch, caplog):
-    from filament_kit import acl
+    from spoolwarden import acl
     monkeypatch.setattr(config.os, "geteuid", lambda: 0, raising=False)
     monkeypatch.setattr(config, "uid_of", lambda u: 54321)
     monkeypatch.setattr(acl, "supported", lambda: True)
@@ -407,11 +407,11 @@ def test_read_cap_is_replaced_atomically_again(kit):
 
 
 def test_backup_keeps_the_acls(monkeypatch):
-    # the nightly is written by filament_kit/backup.py (nightly-tar), which keeps ACLs and extended attributes as GNU
+    # the nightly is written by spoolwarden/backup.py (nightly-tar), which keeps ACLs and extended attributes as GNU
     # tar's --acls --xattrs keep them (SCHILY.acl.access, SCHILY.xattr.*)
-    from filament_kit import backup
+    from spoolwarden import backup
     text = (ROOT / "install/backup.sh").read_text(encoding="utf-8")
-    assert "filament_kit.backup nightly-tar" in text
+    assert "spoolwarden.backup nightly-tar" in text
     entries = ((0x01, 6, 0xFFFFFFFF), (0x02, 4, 4242), (0x04, 4, 0xFFFFFFFF), (0x10, 4, 0xFFFFFFFF),
                (0x20, 0, 0xFFFFFFFF))
     blob = (2).to_bytes(4, "little") + b"".join(t.to_bytes(2, "little") + bytes([p, 0]) + i.to_bytes(4, "little")
@@ -432,9 +432,9 @@ def test_standalone_selected_inventory_with_distinct_service_uids(backend, monke
     import subprocess
     import tempfile
     import traceback
-    from filament_kit import inventory_backends, inventory_identity
-    from filament_kit.inventory_port import inventory_provider
-    from filament_kit.web import mcp_tools
+    from spoolwarden import inventory_backends, inventory_identity
+    from spoolwarden.inventory_port import inventory_provider
+    from spoolwarden.web import mcp_tools
 
     other = pwd.getpwnam("nobody")
     cfg = {"spoolman_url": inventory_backends.NATIVE_URL, "inventory_backend": backend}
@@ -466,7 +466,7 @@ def test_standalone_selected_inventory_with_distinct_service_uids(backend, monke
         def check():
             with pytest.raises(PermissionError):
                 epoch.read_bytes()
-            from filament_kit.web.app import _inventory_client
+            from spoolwarden.web.app import _inventory_client
             client = _inventory_client(cfg, lambda: pytest.fail("ordinary read contacted the Hub"), TestTransport)
             port = inventory_provider(client)
             assert port.get_spool(1)["id"] == 1 and port.list_spools()[0]["id"] == 1
@@ -491,8 +491,8 @@ def test_standalone_selected_inventory_with_distinct_service_uids(backend, monke
 
 
 def test_paired_web_inventory_origin_does_not_disclose_endpoint_or_grant_viewers(kit):
-    from filament_kit.inventory_backends import configured_client
-    from filament_kit.inventory_identity import authority_id, selection_key, web_draft_authority
+    from spoolwarden.inventory_backends import configured_client
+    from spoolwarden.inventory_identity import authority_id, selection_key, web_draft_authority
 
     cfg = config.load()
     app = api.create_app(configured_client(cfg), enabled_modules=frozenset())

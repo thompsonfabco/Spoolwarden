@@ -11,13 +11,13 @@ import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
-from filament_kit import audit_read, config, event_sink, events, pairing, setup_code, helper as setup_helper, setup_page
-from filament_kit.api import create_app
-from filament_kit.enterprise import policy, rbac, sessions, siem, users
-from filament_kit.enterprise.siem import pump as siem_pump
-from filament_kit.enterprise.auth import helper_client
-from filament_kit.enterprise.store.repos import events as events_repo
-from filament_kit.spoolman import Spoolman
+from spoolwarden import audit_read, config, event_sink, events, pairing, setup_code, helper as setup_helper, setup_page
+from spoolwarden.api import create_app
+from spoolwarden.enterprise import policy, rbac, sessions, siem, users
+from spoolwarden.enterprise.siem import pump as siem_pump
+from spoolwarden.enterprise.auth import helper_client
+from spoolwarden.enterprise.store.repos import events as events_repo
+from spoolwarden.spoolman import Spoolman
 
 CODE = "13572468"
 HOST = "workshop-hub"
@@ -227,7 +227,7 @@ class _HubOverTestClient:
 
 def test_the_phone_web_app_relays_a_signed_in_users_session_so_the_feed_reads_in_their_context(spoolman_url,
                                                                                             contexts):
-    from filament_kit.web.intake import IntakeApp
+    from spoolwarden.web.intake import IntakeApp
 
     sm = Spoolman(spoolman_url)
     sm.ensure_fields()

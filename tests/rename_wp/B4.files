@@ -1,4 +1,4 @@
-STATE | open
+STATE | merged
 server/filament_kit/updates.py
 server/filament_kit/update_preflight.py
 server/filament_kit/release.py

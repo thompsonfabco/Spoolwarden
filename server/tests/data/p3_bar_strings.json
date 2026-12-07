@@ -398,7 +398,7 @@
  "firstrun.py::_main": {
   "reason": "command-line usage text",
   "values": [
-   "usage: python -I -m filament_kit.firstrun new [name|storage|features ...] | mark name|storage|features"
+   "usage: python -I -m spoolwarden.firstrun new [name|storage|features ...] | mark name|storage|features"
   ]
  },
  "hub_view.py::<module>": {
@@ -410,7 +410,7 @@
  "hubport.py::_main": {
   "reason": "command-line usage text",
   "values": [
-   "usage: python -I -m filament_kit.hubport state PORT | check PORT [change] | next PORT | offer remote|plain | station-offer hub|alone"
+   "usage: python -I -m spoolwarden.hubport state PORT | check PORT [change] | next PORT | offer remote|plain | station-offer hub|alone"
   ]
  },
  "intake.py::<module>": {

@@ -6,9 +6,9 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit import apply, cli, config, modules, secret_input
-from filament_kit.apply import Action
-from filament_kit.apply import executor as apply_executor, station_sync as apply_station_sync, systemd_units as apply_systemd_units
+from spoolwarden import apply, cli, config, modules, secret_input
+from spoolwarden.apply import Action
+from spoolwarden.apply import executor as apply_executor, station_sync as apply_station_sync, systemd_units as apply_systemd_units
 from step_lines import sentences
 
 INSTALL = Path(__file__).resolve().parents[2] / "install"
@@ -287,7 +287,7 @@ class _Terminal:
 
 
 def test_nothing_is_asked_under_json_at_a_terminal(tmp_path, monkeypatch, capsys):
-    from filament_kit import output, setup_code
+    from spoolwarden import output, setup_code
     monkeypatch.setattr(cli, "cmd_cert", lambda: 0)
     monkeypatch.setattr(apply, "_tty", lambda: True)
     monkeypatch.setattr(apply_executor.sys, "stdin", _Terminal())
@@ -311,7 +311,7 @@ def test_nothing_is_asked_under_json_at_a_terminal(tmp_path, monkeypatch, capsys
 
 
 def test_a_question_of_the_apply_is_shown_with_quiet(monkeypatch, capsys):
-    from filament_kit import output
+    from spoolwarden import output
     monkeypatch.setattr(apply_executor.sys, "stdin", type("S", (), {"readline": lambda self: "s\n"})())
     output.configure(quiet=True)
     try:
@@ -485,7 +485,7 @@ def test_a_failed_apply_stops_at_the_step_it_was_in(tmp_path, monkeypatch, capsy
 
 
 def test_server_setup_first_run_header_is_shown_with_quiet(tmp_path, monkeypatch, capsys):
-    from filament_kit import output
+    from spoolwarden import output
     monkeypatch.setattr(cli, "cmd_cert", lambda: 0)
     monkeypatch.setattr(apply, "_tty", lambda: True)
     answers = iter(["Workshop\n", "y\n"])
@@ -501,7 +501,7 @@ def test_server_setup_first_run_header_is_shown_with_quiet(tmp_path, monkeypatch
 
 
 def test_remote_route_and_off_write_kit_routes_atomically(tmp_path):
-    from filament_kit import remote
+    from spoolwarden import remote
     ex = apply._Exec(Recorder(), _res(tmp_path), tmp_path)
     book = apply_systemd_units._under(ex.root, remote.KIT_ROUTES)
     apply_station_sync._remote_route(ex, "spoolwarden", 8710)

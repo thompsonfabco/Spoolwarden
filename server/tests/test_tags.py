@@ -1,6 +1,6 @@
 import pytest
 
-from filament_kit import tags
+from spoolwarden import tags
 
 
 def test_format_uid():

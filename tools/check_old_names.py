@@ -93,7 +93,7 @@ CLASSES = {  # class id -> pattern of one old-name form
 }
 CLASS_RX = {name: re.compile(pattern) for name, pattern in CLASSES.items()}  # compiled CLASSES
 PATH_CLASSES = ("N1", "N2", "N3", "N4")  # classes checked on tracked paths when PATHS is on
-BASELINE_AREAS = ["server/tests/", "server/filament_kit/", "server/filament_kit/bridge/klipper/", "server/", "android/",
+BASELINE_AREAS = ["server/tests/", "server/spoolwarden/", "server/spoolwarden/bridge/klipper/", "server/", "android/",
                   "pc-sync/", "install/", "get.sh", "tools/make_release.sh", "tools/", ".github/", "station/",
                   "printer-pack/", "tests/allowlists/", "tests/", "docs/", "release-notes/", ""]  # areas of a new baseline
 OWNS_BRANCHES = ("rename/A4", "rename/W")  # the only branches that may change OWNS or ROW lines

@@ -188,7 +188,7 @@ inventory service as the inventory service user on a separate port with
 For example, under the inventory service account:
 
 ```sh
-/opt/filament-kit/venv/bin/python -I -m filament_kit.native_inventory_service \
+/opt/filament-kit/venv/bin/python -I -m spoolwarden.native_inventory_service \
   /var/lib/spoolwarden-inventory/inventory.db --nfc-read-only --moonraker-bind 192.168.1.21 --port 7915 \
   --server-cert /etc/spoolwarden-inventory/server.pem --server-key /etc/spoolwarden-inventory/server.key \
   --client-ca /etc/spoolwarden-inventory/nfc-client-ca.pem

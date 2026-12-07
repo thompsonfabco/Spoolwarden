@@ -10,12 +10,12 @@ import time
 
 import pytest
 
-from filament_kit import cli
-from filament_kit.bridge import ams, calib3mf, connection, mapping, registry, slottest, snapshot
-from filament_kit.bridge.calib3mf import CalibResult
-from filament_kit.bridge.connection import Manager
-from filament_kit.bridge.registry import Printer
-from filament_kit.profiles import statexml
+from spoolwarden import cli
+from spoolwarden.bridge import ams, calib3mf, connection, mapping, registry, slottest, snapshot
+from spoolwarden.bridge.calib3mf import CalibResult
+from spoolwarden.bridge.connection import Manager
+from spoolwarden.bridge.registry import Printer
+from spoolwarden.profiles import statexml
 from fakes.fake_paho import FakeClient, FakePrinter
 from test_slottest import ADDR, LABELS, REPORT, assert_back_to_original, no_test_colour_left
 
@@ -493,7 +493,7 @@ def test_cli_signal_aborts_even_when_its_message_cannot_be_printed(rig, monkeypa
         if a and "Stopping" in str(a[0]):
             raise err
         return real(*a, **k)
-    from filament_kit.cli import printer_map
+    from spoolwarden.cli import printer_map
     monkeypatch.setattr(printer_map, "print", flaky, raising=False)
     rc = cli.main(["printer", "map", SERIAL, "--yes"], manager_factory=lambda s: m)
     assert seen["stop"] is True and rc != 0
@@ -505,7 +505,7 @@ def test_calibration_saves_and_clears_its_snapshot(monkeypatch, tmp_path):
     from test_calib3mf import FakeManager as CalibManager, SERIAL as CS, CODE, slotmap_for
     from fakes.fake_certs import Leaf
     from fakes.fake_ftps import FakeFtps
-    from filament_kit.bridge import ftps
+    from spoolwarden.bridge import ftps
     f = FakeFtps(Leaf(CS), tmp_path / "sd", CODE)
     monkeypatch.setattr(ftps, "PORT", f.port)
     try:

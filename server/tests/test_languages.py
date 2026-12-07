@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit import config, pairing
+from spoolwarden import config, pairing
 from test_hub_page_audit import hub_app  # noqa: F401
 from test_hub_presets_ui import _drive, hub  # noqa: F401
 from test_hub_settings import PRELUDE

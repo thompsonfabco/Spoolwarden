@@ -1,6 +1,6 @@
 """Operational rule planning must remain bounded and side-effect free."""
 import pytest
-from filament_kit import rules
+from spoolwarden import rules
 
 
 def registry():

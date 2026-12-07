@@ -5,11 +5,11 @@ import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
-from filament_kit import alerts_api, api, config, modules, pairing, setup_code, helper as setup_helper
-from filament_kit.helper import ops_storage
-from filament_kit.bridge import registry
-from filament_kit.spoolman import Spoolman
-from filament_kit.web import intake, mcp_tools
+from spoolwarden import alerts_api, api, config, modules, pairing, setup_code, helper as setup_helper
+from spoolwarden.helper import ops_storage
+from spoolwarden.bridge import registry
+from spoolwarden.spoolman import Spoolman
+from spoolwarden.web import intake, mcp_tools
 from test_setup_page import BASE, CODE, H, HOME, SERIAL, FakeManager, Helper, client, env, helper, make, manager, post  # noqa: F401
 from test_setup_trusted import _trust
 

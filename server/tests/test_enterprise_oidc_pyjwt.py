@@ -17,10 +17,10 @@ import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
 
-from filament_kit.enterprise import oidc_auth, policy
-from filament_kit.enterprise.oidc_auth import BACKCHANNEL_LOGOUT_EVENT, OidcError
-from filament_kit.enterprise.store.repos import sessions as sessions_repo
-from filament_kit.enterprise.store.repos import users as users_repo
+from spoolwarden.enterprise import oidc_auth, policy
+from spoolwarden.enterprise.oidc_auth import BACKCHANNEL_LOGOUT_EVENT, OidcError
+from spoolwarden.enterprise.store.repos import sessions as sessions_repo
+from spoolwarden.enterprise.store.repos import users as users_repo
 
 
 def _b64u(data: bytes) -> str:
@@ -131,7 +131,7 @@ def _make_logout_token(priv, *, kid: str = "k-rsa", alg: str = "RS256", extra_he
 def test_oidc_auth_imports_pyjwt_lazily():
     code = (
         "import sys; "
-        "import filament_kit.enterprise.oidc_auth; "
+        "import spoolwarden.enterprise.oidc_auth; "
         "assert 'jwt' not in sys.modules, 'jwt was eagerly imported!'"
     )
     proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)

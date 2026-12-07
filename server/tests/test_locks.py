@@ -10,7 +10,7 @@ import time
 
 import pytest
 
-from filament_kit import intake, inventory, locks
+from spoolwarden import intake, inventory, locks
 
 try:
     import fcntl  # noqa: F401
@@ -82,8 +82,8 @@ def test_second_process_waits_for_the_lock(tmp_path):
 
 def _add_one(url, state, barrier, out):
     os.environ["FK_STATE"] = state
-    from filament_kit import inventory as inv
-    from filament_kit.spoolman import Spoolman
+    from spoolwarden import inventory as inv
+    from spoolwarden.spoolman import Spoolman
     sm = Spoolman(url)
     real_post = sm.post
 
@@ -102,7 +102,7 @@ def _add_one(url, state, barrier, out):
 @needs_fcntl
 def test_two_processes_adding_never_pick_the_same_box(tmp_path, spoolman_url, spoolman_fake_store):
     """Review focus 3: `web` and `server` adding spools at once never pick the same storage box."""
-    from filament_kit.spoolman import Spoolman
+    from spoolwarden.spoolman import Spoolman
     Spoolman(spoolman_url).ensure_fields()
     ctx = mp.get_context("spawn")
     barrier, out = ctx.Barrier(2), ctx.Queue()

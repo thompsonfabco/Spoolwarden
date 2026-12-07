@@ -8,7 +8,7 @@ import tempfile
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
-from filament_kit.inventory_database import verify_snapshot as verify
+from spoolwarden.inventory_database import verify_snapshot as verify
 
 
 def open_existing(path, mode):

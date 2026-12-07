@@ -5,10 +5,10 @@ from contextlib import closing
 import pytest
 from starlette.testclient import TestClient
 
-from filament_kit.inventory_database import import_inventory
-from filament_kit.native_inventory_service import create_app
-from filament_kit.setup_console.inventory_preferences_tab import preferences
-from filament_kit.setup_page import Refused
+from spoolwarden.inventory_database import import_inventory
+from spoolwarden.native_inventory_service import create_app
+from spoolwarden.setup_console.inventory_preferences_tab import preferences
+from spoolwarden.setup_page import Refused
 from fakes.workshop_hub import hub_app  # noqa: F401 -- disposable Spoolman and guarded Hub
 from test_setup_page import CODE
 

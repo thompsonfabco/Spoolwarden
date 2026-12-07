@@ -15,14 +15,14 @@ from types import SimpleNamespace
 import enterprise_seal
 import pytest
 
-from filament_kit import cli, config, pairing, helper as setup_helper
-from filament_kit import apply
-from filament_kit.enterprise import db_cli, policy, users
-from filament_kit.enterprise.auth import helper_client
-from filament_kit.enterprise.store import break_glass, network_lkg
-from filament_kit.enterprise.store import get as get_store
-from filament_kit.enterprise.store.repos import policy as policy_repo
-from filament_kit.enterprise.store.types import RestoreResult
+from spoolwarden import cli, config, pairing, helper as setup_helper
+from spoolwarden import apply
+from spoolwarden.enterprise import db_cli, policy, users
+from spoolwarden.enterprise.auth import helper_client
+from spoolwarden.enterprise.store import break_glass, network_lkg
+from spoolwarden.enterprise.store import get as get_store
+from spoolwarden.enterprise.store.repos import policy as policy_repo
+from spoolwarden.enterprise.store.types import RestoreResult
 
 ADMIN_PW = "Tq7-zebra-lantern-91"
 
@@ -156,7 +156,7 @@ def test_rg033_a_command_line_save_writes_the_file_after_its_commit(capsys):
 def test_rg033_a_disaster_restore_rewrites_the_last_known_network_policy(monkeypatch, tmp_path):
     """Before: nothing rewrote network-lkg.xml after a restore, so the file kept the network policy of the database
     the restore replaced (or stayed missing)."""
-    from filament_kit.enterprise.store import restore
+    from spoolwarden.enterprise.store import restore
 
     _login_and_rbac_on(admin_allowlist=["10.9.0.0/16"], trusted_proxies=["10.0.0.0/8"])
     network_lkg.lkg_path().unlink()

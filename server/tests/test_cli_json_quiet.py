@@ -14,10 +14,10 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit import apply, cli, config, modules, output, pairing, reader_tokens, status, updates
-from filament_kit.cli import cmd_config, cmd_features, cmd_reader, cmd_station, context, intake_recent, reader_usb
-from filament_kit.setup_console import overview
-from filament_kit.apply import executor as apply_executor
+from spoolwarden import apply, cli, config, modules, output, pairing, reader_tokens, status, updates
+from spoolwarden.cli import cmd_config, cmd_features, cmd_reader, cmd_station, context, intake_recent, reader_usb
+from spoolwarden.setup_console import overview
+from spoolwarden.apply import executor as apply_executor
 
 
 @pytest.fixture(autouse=True)
@@ -156,7 +156,7 @@ def test_a_stored_secret_is_set_true(capsys):
 
 
 def test_a_code_the_command_was_asked_to_make_is_printed(capsys):
-    from filament_kit import setup_code
+    from spoolwarden import setup_code
     got = doc(run(capsys, ["setup-code", "--new", "--yes", "--json"])[1])
     assert got == {"ok": True, "address": got["address"], "code": setup_code.shown(setup_code.ensure())}
     assert doc(run(capsys, ["setup-code", "--json"])[1])["code"] == {"set": True}      # later it is stored: not shown
@@ -456,7 +456,7 @@ def test_quiet_setup_code_new_prints_the_code_and_no_other_line(capsys, monkeypa
 
 
 def test_a_new_setup_code_is_printed_without_a_terminal_too(capsys, monkeypatch):
-    from filament_kit import setup_code
+    from spoolwarden import setup_code
     monkeypatch.setattr(context.apply, "_tty", lambda: False)
     out = run(capsys, ["setup-code", "--new", "--yes"])[1]
     assert f"setup code: {setup_code.shown(setup_code.ensure())}" in out
@@ -464,7 +464,7 @@ def test_a_new_setup_code_is_printed_without_a_terminal_too(capsys, monkeypatch)
 
 
 def test_quiet_drops_the_station_pair_result(capsys, monkeypatch):
-    from filament_kit.station import server_api
+    from spoolwarden.station import server_api
     monkeypatch.setattr(cmd_station.os, "geteuid", lambda: 0, raising=False)
     monkeypatch.setattr(server_api, "parse_link", lambda text: server_api.Link("kit.example", 8710, "t", "fp", []))
     monkeypatch.setattr(server_api, "pair_with_link",
@@ -477,7 +477,7 @@ def test_quiet_drops_the_station_pair_result(capsys, monkeypatch):
 
 
 def test_a_failed_or_stopped_flash_prints_no_result_line_with_quiet(capsys, monkeypatch, tmp_path):
-    from filament_kit import reader_setup as rs
+    from spoolwarden import reader_setup as rs
     monkeypatch.setattr(rs, "find_pio", lambda who=None: "/usr/bin/pio")
     monkeypatch.setattr(rs, "owner", lambda: None)
     monkeypatch.setattr(rs, "is_source", lambda p: True)
@@ -553,8 +553,8 @@ def test_a_progress_line_is_not_drawn_with_quiet(capsys, monkeypatch):
 _CHILD = """
 import subprocess, sys
 sys.path.insert(0, sys.argv[1])
-from filament_kit.cli import cmd_config, cmd_reader, cmd_station, context, intake_recent
-from filament_kit import cli, output
+from spoolwarden.cli import cmd_config, cmd_reader, cmd_station, context, intake_recent
+from spoolwarden import cli, output
 
 def dispatch(args, **k):
     subprocess.run([sys.executable, "-c", "print('from the child')"], check=True)
@@ -565,7 +565,7 @@ def dispatch(args, **k):
             print("what was asked for")
     return 0
 
-from filament_kit.cli import registry
+from spoolwarden.cli import registry
 registry.dispatch_spec = lambda args, **_kw: dispatch(args)
 raise SystemExit(cli.main(sys.argv[2:]))
 """

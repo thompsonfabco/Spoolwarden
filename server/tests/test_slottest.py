@@ -3,10 +3,10 @@ import re
 
 import pytest
 
-from filament_kit import config
-from filament_kit.bridge import connection, registry, slottest
-from filament_kit.bridge.connection import Manager, PrinterOffline
-from filament_kit.bridge.registry import Printer
+from spoolwarden import config
+from spoolwarden.bridge import connection, registry, slottest
+from spoolwarden.bridge.connection import Manager, PrinterOffline
+from spoolwarden.bridge.registry import Printer
 from fakes.fake_paho import FakeClient, FakePrinter
 
 SERIAL = "S1"

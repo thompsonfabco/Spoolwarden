@@ -1,4 +1,4 @@
-"""Tests for `filament_kit.enterprise.certs`."""
+"""Tests for `spoolwarden.enterprise.certs`."""
 from __future__ import annotations
 
 import datetime as dt
@@ -9,8 +9,8 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
-from filament_kit import config, demo, pairing
-from filament_kit.enterprise import certs, users
+from spoolwarden import config, demo, pairing
+from spoolwarden.enterprise import certs, users
 
 
 @pytest.fixture

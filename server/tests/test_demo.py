@@ -9,13 +9,13 @@ import urllib.request
 
 import pytest
 
-from filament_kit import demo, demo_cli, event_sink, output, watch
-from filament_kit.bridge import loading, registry
-from filament_kit.bridge.connection import PrinterOffline
-from filament_kit.demo import inventory, printers, routes
-from filament_kit.event_sink import StoreSink
-from filament_kit.events import EventStore
-from filament_kit.spoolman import Spoolman, SpoolmanError
+from spoolwarden import demo, demo_cli, event_sink, output, watch
+from spoolwarden.bridge import loading, registry
+from spoolwarden.bridge.connection import PrinterOffline
+from spoolwarden.demo import inventory, printers, routes
+from spoolwarden.event_sink import StoreSink
+from spoolwarden.events import EventStore
+from spoolwarden.spoolman import Spoolman, SpoolmanError
 
 DASH = "–"
 
@@ -130,7 +130,7 @@ def test_leave_deletes_the_folder_and_brings_the_hub_back(env):
 
 
 def test_stopped_switch_does_not_touch_state_on_leave(env):
-    from filament_kit.bridge.connection import Manager
+    from spoolwarden.bridge.connection import Manager
     sw = printers.Switch(Manager(port=1), printers.Family("bambu", Spoolman("http://127.0.0.1:1")))
     sw.stop()
     on()
@@ -584,7 +584,7 @@ def test_the_parser(env):
 
 def test_on_and_off_need_root_without_the_test_switch(env, monkeypatch, capsys):
     monkeypatch.delenv("FK_NO_SYSTEMD")
-    from filament_kit import cli
+    from spoolwarden import cli
     monkeypatch.setattr(cli.context, "_is_root", lambda: False)
     monkeypatch.setattr(cli.context, "_invoked", [])                  # what an earlier test's main() left would name its command
     assert demo_cli.run_demo(Args("on")) == 3 and not demo.is_on()
@@ -593,7 +593,7 @@ def test_on_and_off_need_root_without_the_test_switch(env, monkeypatch, capsys):
 
 
 def test_demo_generation_is_read_only_until_explicit_rotation_and_expires_on_leave(env):
-    from filament_kit import config, inventory_identity
+    from spoolwarden import config, inventory_identity
     cfg = config.load()
     on()
     state = env / "state"

@@ -9,7 +9,7 @@ import pytest
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 
-from filament_kit import config, pairing
+from spoolwarden import config, pairing
 
 
 @pytest.fixture(autouse=True)

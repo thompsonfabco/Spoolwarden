@@ -22,10 +22,10 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from fido2 import cbor
 from fido2.cose import ES256
 
-from filament_kit import config, event_kinds, pairing, helper as setup_helper
-from filament_kit.enterprise import ldap_auth, mfa, oidc_auth, policy, saml_auth, sessions, users
-from filament_kit.enterprise.auth import helper_client, registry, signin
-from filament_kit.enterprise.auth.types import (
+from spoolwarden import config, event_kinds, pairing, helper as setup_helper
+from spoolwarden.enterprise import ldap_auth, mfa, oidc_auth, policy, saml_auth, sessions, users
+from spoolwarden.enterprise.auth import helper_client, registry, signin
+from spoolwarden.enterprise.auth.types import (
     AccountRef,
     AuthenticatorProvider,
     ClientContext,
@@ -33,11 +33,11 @@ from filament_kit.enterprise.auth.types import (
     Kind,
     UiDescriptor,
 )
-from filament_kit.enterprise.store import get as get_store
-from filament_kit.enterprise.store.repos import credentials as cred_repos
-from filament_kit.enterprise.store.repos import events as event_repos
-from filament_kit.enterprise.store.repos import lockout as lockout_repos
-from filament_kit.enterprise.store.repos import signin as signin_repos
+from spoolwarden.enterprise.store import get as get_store
+from spoolwarden.enterprise.store.repos import credentials as cred_repos
+from spoolwarden.enterprise.store.repos import events as event_repos
+from spoolwarden.enterprise.store.repos import lockout as lockout_repos
+from spoolwarden.enterprise.store.repos import signin as signin_repos
 
 VALID_INPUT_KINDS = {"password", "code", "redirect", "webauthn", "custom"}
 VALID_SURFACES = {"hub", "api", "web_intake", "web_relay", "client_browser"}
@@ -381,7 +381,7 @@ def test_provider_applicability_respects_policy_and_r10(env, provider_id):
         # A local account without that credential may have it (so it can enrol its first one), but the engine never
         # offers or verifies it at sign-in (CONTRACT.md, sign-in engine lines: applicable() = active local account,
         # continue_step and step_up_verify refuse a second factor whose credential the account does not hold)
-        from filament_kit.enterprise.auth.signin import factor_dispatch as signin_fd
+        from spoolwarden.enterprise.auth.signin import factor_dispatch as signin_fd
         without = _sample_account("local", frozenset({"password"}))
         assert p.applicable(without, pol, ctx) is True
         assert signin_fd._holds_credential(p, without) is False

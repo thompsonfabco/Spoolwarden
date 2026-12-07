@@ -96,7 +96,10 @@ srv = dict(server.attrib) if server is not None else {}
 roles = dict(roles_el.attrib) if roles_el is not None else {}
 cfg = {**srv, "server": srv, "roles": roles}
 try:
-    from filament_kit.enterprise.store import remote as store_remote
+    try:
+        from spoolwarden.enterprise.store import remote as store_remote
+    except ImportError:
+        from filament_kit.enterprise.store import remote as store_remote
     print(store_remote.render_dba_drop_script(cfg))
 except Exception:
     ident = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")

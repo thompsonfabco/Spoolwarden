@@ -13,11 +13,11 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit import apply, cli, config, modules, updates
-from filament_kit.cli import modules_menu
+from spoolwarden import apply, cli, config, modules, updates
+from spoolwarden.cli import modules_menu
 from test_updates import Runner, _cfg, _state, env, key, srv  # noqa: F401  (fixtures)
 
-OLD_SRC = Path(__file__).parent / "data" / "v0.3.0" / "modules.py.txt"   # v0.3.0:server/filament_kit/modules.py
+OLD_SRC = Path(__file__).parent / "data" / "v0.3.0" / "modules.py.txt"   # v0.3.0:server/spoolwarden/modules.py
 
 
 @pytest.fixture(scope="module")
@@ -37,7 +37,7 @@ def test_the_frozen_copy_is_v0_3_0s_file():
     root = Path(__file__).resolve().parents[2]
     if not git:
         pytest.skip("no git")
-    got = subprocess.run([git, "-C", str(root), "show", "v0.3.0:server/filament_kit/modules.py"],
+    got = subprocess.run([git, "-C", str(root), "show", "v0.3.0:server/spoolwarden/modules.py"],
                          capture_output=True)
     if got.returncode:
         pytest.skip("tag v0.3.0 is not in this checkout (a shallow clone)")

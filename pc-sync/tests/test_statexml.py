@@ -41,7 +41,7 @@ def test_a_file_that_is_not_one_is_refused(bad):
 def test_same_bytes_as_the_hub_writes():
     sys.path.insert(0, str(REPO / "server"))
     try:
-        from filament_kit.profiles import statexml as hub_side
+        from spoolwarden.profiles import statexml as hub_side
     except ImportError:
         pytest.skip("the Hub's package is not on the path (the pc-sync tests run alone)")
     finally:

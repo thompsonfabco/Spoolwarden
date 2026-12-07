@@ -12,8 +12,8 @@ from urllib.parse import parse_qs, urlparse
 
 import pytest
 
-from filament_kit.enterprise import oidc_auth, saml_auth, sessions
-from filament_kit.setup_console import enterprise as enterprise_tab
+from spoolwarden.enterprise import oidc_auth, saml_auth, sessions
+from spoolwarden.setup_console import enterprise as enterprise_tab
 from test_enterprise_fix_g4_sso_net import (  # noqa: F401  (enterprise_env is an autouse fixture)
     ORIGIN,
     _client,

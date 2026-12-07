@@ -8,9 +8,9 @@ from pathlib import Path
 import floor_vectors
 import pytest
 
-from filament_kit import helper
-from filament_kit.enterprise.auth import policy_eval
-from filament_kit.helper import _access_floors, tx as helper_tx
+from spoolwarden import helper
+from spoolwarden.enterprise.auth import policy_eval
+from spoolwarden.helper import _access_floors, tx as helper_tx
 
 
 def _principal(row: dict) -> dict:
@@ -63,7 +63,7 @@ def test_w04_a_session_principal_is_read_by_its_auth_method():
 
 
 def test_w04_the_helper_has_no_floor_comparison_of_its_own():
-    """Static: in filament_kit/helper/*.py no comparison reads a policy floor (`*_min_aal`, a `floor` or the
+    """Static: in spoolwarden/helper/*.py no comparison reads a policy floor (`*_min_aal`, a `floor` or the
     caller's aal); the floors are `policy_eval.floor_ok`'s."""
     offenders = []
     attrs: set[str] = set()

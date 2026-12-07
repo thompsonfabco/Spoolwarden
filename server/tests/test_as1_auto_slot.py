@@ -10,16 +10,16 @@ import pytest
 from starlette.testclient import TestClient
 
 from fakes.fake_paho import FakeClient, FakePrinter
-from filament_kit import config, event_sink, pairing, profiles
-from filament_kit.api import create_app
-from filament_kit.bridge import auto_slot, connection, family, loading, pending, registry
-from filament_kit.bridge.connection import Manager, PrinterOffline, UnknownPrinter
-from filament_kit.bridge.klipper import hardware as kh
-from filament_kit.bridge.klipper import loads
-from filament_kit.bridge.klipper.manager import KlipperFamily
-from filament_kit.bridge.registry import Printer
-from filament_kit.events import EventStore
-from filament_kit.spoolman import Spoolman
+from spoolwarden import config, event_sink, pairing, profiles
+from spoolwarden.api import create_app
+from spoolwarden.bridge import auto_slot, connection, family, loading, pending, registry
+from spoolwarden.bridge.connection import Manager, PrinterOffline, UnknownPrinter
+from spoolwarden.bridge.klipper import hardware as kh
+from spoolwarden.bridge.klipper import loads
+from spoolwarden.bridge.klipper.manager import KlipperFamily
+from spoolwarden.bridge.registry import Printer
+from spoolwarden.events import EventStore
+from spoolwarden.spoolman import Spoolman
 
 DATA_KLIPPER = Path(__file__).parent / "data" / "klipper"
 SERIAL = "S1"

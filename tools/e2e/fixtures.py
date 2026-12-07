@@ -190,7 +190,7 @@ def installed_version() -> str | None:
     if not VENV_PY.exists():
         return None
     r = subprocess.run(
-        [str(VENV_PY), "-I", "-c", "import filament_kit; print(filament_kit.__version__)"],
+        [str(VENV_PY), "-I", "-c", "import spoolwarden; print(spoolwarden.__version__)"],
         capture_output=True,
         text=True,
     )
@@ -380,7 +380,7 @@ class Releases:
         return dict(self.run.env, PATH=f"{venv / 'bin'}:{os.environ.get('PATH', '/usr/bin:/bin')}")
 
     def base_version(self) -> str:
-        m = re.search(r'^__version__ = "([^"]+)"', (SRC / "server/filament_kit/__init__.py").read_text(), re.M)
+        m = re.search(r'^__version__ = "([^"]+)"', (SRC / "server/spoolwarden/__init__.py").read_text(), re.M)
         return m[1]
 
     def build(self, version: str) -> Path:
@@ -388,7 +388,7 @@ class Releases:
         tree = self.copy_tree(self.work / f"tree-{version}")
         sign_release.set_pubkey(tree, self.pub)
         # server/pyproject.toml takes its version from __version__ (dynamic), so only this file carries it
-        for rel, pat in (("server/filament_kit/__init__.py", r'^__version__ = "[^"]+"'),):
+        for rel, pat in (("server/spoolwarden/__init__.py", r'^__version__ = "[^"]+"'),):
             f = tree / rel
             text = f.read_text(encoding="utf-8")
             new = re.sub(pat, pat.split(" = ")[0].lstrip("^") + f' = "{version}"', text, count=1, flags=re.M)
@@ -439,7 +439,7 @@ class Releases:
                 f"FK_E2E_GIT_DIR names its .git): {r.stderr[-400:]}"
             )
         sign_release.set_pubkey(tree, self.pub)
-        m = re.search(r'^__version__ = "([^"]+)"', (tree / "server/filament_kit/__init__.py").read_text(encoding="utf-8"), re.M)
+        m = re.search(r'^__version__ = "([^"]+)"', (tree / "server/spoolwarden/__init__.py").read_text(encoding="utf-8"), re.M)
         dist = self.work / f"dist-{tag}"
         env = dict(self.build_env(), FK_DIST=str(dist), FK_NO_APP="1", FK_LIBRARY_SRC=str(self.work / "no-library"))
         r = self.run.sh(["bash", str(tree / "tools" / "make_release.sh")], name=f"make-release-{tag}", env=env, cwd=tree)

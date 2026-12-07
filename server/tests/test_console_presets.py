@@ -7,9 +7,9 @@ from pathlib import Path
 import pytest
 from test_setup_page import CODE, H, Helper, client, env, make, post  # noqa: F401
 
-from filament_kit import cli, config, modules
-from filament_kit.profiles import builds
-from filament_kit.profiles import lines as lines_mod
+from spoolwarden import cli, config, modules
+from spoolwarden.profiles import builds
+from spoolwarden.profiles import lines as lines_mod
 
 STATIC = Path(cli.__file__).parent.parent / "setup_static"
 

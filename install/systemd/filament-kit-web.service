@@ -6,11 +6,11 @@ Wants=network-online.target
 [Service]
 Type=simple
 # its own user, never in the filament-kit group: the setup page's root helper refuses it (socket 660
-# root:filament-kit + SO_PEERCRED), and it reaches only the kit files it needs (ACLs, filament_kit/web_access.py)
+# root:filament-kit + SO_PEERCRED), and it reaches only the kit files it needs (ACLs, spoolwarden/web_access.py)
 User=filament-kit-web
 Group=filament-kit-web
 WorkingDirectory=/var/lib/filament-kit-web
-ExecStart=/opt/filament-kit/venv/bin/python -I -m filament_kit.web
+ExecStart=/opt/filament-kit/venv/bin/python -I -m spoolwarden.web
 Restart=on-failure
 RestartSec=5
 # exit 2 = not configured (web.public_url missing): a restart cannot fix it; applying the config starts the unit again

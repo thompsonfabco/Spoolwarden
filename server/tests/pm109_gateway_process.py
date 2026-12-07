@@ -50,9 +50,9 @@ class FixtureProvider:
 
 def _hub(root):
     import uvicorn
-    from filament_kit.api import create_app
-    from filament_kit.bridge.family import Printers
-    from filament_kit.plugins.print_management.external_runs import ExternalRuns
+    from spoolwarden.api import create_app
+    from spoolwarden.bridge.family import Printers
+    from spoolwarden.plugins.print_management.external_runs import ExternalRuns
 
     # Verify the isolated Hub address is local before opening any backend connection.
     with socket.socket() as check:

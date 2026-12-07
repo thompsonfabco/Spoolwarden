@@ -5,8 +5,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from filament_kit.enterprise import policy
-from filament_kit.enterprise.store.repos import production
+from spoolwarden.enterprise import policy
+from spoolwarden.enterprise.store.repos import production
 from test_enterprise_pg_production import _record
 from test_print_management_ownership import _login
 

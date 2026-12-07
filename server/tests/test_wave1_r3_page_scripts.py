@@ -6,7 +6,7 @@ import json
 import re
 from pathlib import Path
 
-PKG = Path(__file__).resolve().parents[1] / "filament_kit"
+PKG = Path(__file__).resolve().parents[1] / "spoolwarden"
 STATIC = PKG / "setup_static"
 CATALOGUE = Path(__file__).resolve().parents[2] / "strings" / "en.json"
 

@@ -4,9 +4,9 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit.profiles import statexml
-from filament_kit import config, library
-from filament_kit.profiles import bbl, lines
+from spoolwarden.profiles import statexml
+from spoolwarden import config, library
+from spoolwarden.profiles import bbl, lines
 
 LIB = Path(__file__).parent / "data" / "library"
 BBL = Path(__file__).parent / "data" / "bbl"
@@ -302,7 +302,7 @@ def test_corrupt_lines_file_moved_aside_and_raises(raw):
     p.write_bytes(raw)
     with pytest.raises(lines.LineStoreError) as ei:
         lines.load()
-    from filament_kit.profiles import errors
+    from spoolwarden.profiles import errors
     assert isinstance(ei.value, errors.ProfileError)
     assert (ei.value.status, ei.value.code) == (500, "lines_corrupt")
     assert not p.exists()
@@ -596,7 +596,7 @@ def test_filament_in_two_lines_is_reported_and_dropped_from_the_later_one(lib, s
 # ---------- Task 7c: one parent gate, one text limit ----------
 
 def test_check_parent_gate(store):
-    from filament_kit.profiles.errors import ProfileError
+    from spoolwarden.profiles.errors import ProfileError
     usable = next(b for b in sorted(store.bases()) if lines.usable(store, b))
     lines.check_parent(usable, store)
     lines.check_parent("No Such Preset", None)          # no store uploaded yet: anything, re-checked at build

@@ -8,9 +8,9 @@ from uuid import uuid4
 import pytest
 from starlette.testclient import TestClient
 
-from filament_kit import config
-from filament_kit.api import create_app
-from filament_kit.plugins.print_management import artifact_store
+from spoolwarden import config
+from spoolwarden.api import create_app
+from spoolwarden.plugins.print_management import artifact_store
 from test_print_management_ownership import _login
 
 

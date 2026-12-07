@@ -2,7 +2,7 @@ import os
 import platform
 import socket
 
-from filament_kit import config, pairing, setup_page
+from spoolwarden import config, pairing, setup_page
 
 
 def test_every_host_name_lookup_answers_the_made_up_name():

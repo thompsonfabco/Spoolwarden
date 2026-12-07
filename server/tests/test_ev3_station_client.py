@@ -11,11 +11,11 @@ from http.server import BaseHTTPRequestHandler
 
 import pytest
 
-from filament_kit import config, pairing, station_client
-from filament_kit.station import http as station_http
-from filament_kit.station import page, settings
-from filament_kit.station import state as st
-from filament_kit.station_client import StationCallError, StationClient, StationUnreachable
+from spoolwarden import config, pairing, station_client
+from spoolwarden.station import http as station_http
+from spoolwarden.station import page, settings
+from spoolwarden.station import state as st
+from spoolwarden.station_client import StationCallError, StationClient, StationUnreachable
 
 VIEW = {"tag": "04:aa", "tag_at": None, "held": None, "scale": None, "scale_at": None, "air": None, "air_at": 0,
         "last": None, "last_at": None, "held_at": None, "panel": None, "panel_version": None, "panel_nfc": None,

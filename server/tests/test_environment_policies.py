@@ -3,8 +3,8 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from filament_kit.plugins.environment_monitoring import policies
-from filament_kit.plugins.environment_monitoring.manual import SessionConflict
+from spoolwarden.plugins.environment_monitoring import policies
+from spoolwarden.plugins.environment_monitoring.manual import SessionConflict
 
 
 def test_material_variants_and_historical_effective_dates(tmp_path):

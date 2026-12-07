@@ -11,11 +11,11 @@ from starlette.applications import Starlette
 from starlette.routing import Route
 from starlette.testclient import TestClient
 
-from filament_kit import backup, setup_code, helper as setup_helper, trusted
-from filament_kit.helper import ops_backup
-from filament_kit.setup_console import start_tab
-from filament_kit.setup_page import SetupPage
-from filament_kit.station import guard as station_guard, page as station_page, settings as station_settings
+from spoolwarden import backup, setup_code, helper as setup_helper, trusted
+from spoolwarden.helper import ops_backup
+from spoolwarden.setup_console import start_tab
+from spoolwarden.setup_page import SetupPage
+from spoolwarden.station import guard as station_guard, page as station_page, settings as station_settings
 from test_setup_page import BASE, CODE, H, HOME, HOSTNAME, Helper, client, env, helper, make  # noqa: F401
 
 

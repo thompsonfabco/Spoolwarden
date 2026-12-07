@@ -6,7 +6,7 @@ import time
 
 import pytest
 
-from filament_kit.bridge.klipper import moonraker as mr
+from spoolwarden.bridge.klipper import moonraker as mr
 
 
 def _client(fake, **kw):
@@ -380,7 +380,7 @@ def test_a_refused_later_subscribe_is_not_a_disconnect(moonraker):
     (b'{"error": {"code": 401, "message": "Unauthorized"}}', True),
 ])
 def test_non_moonraker_401_403_is_not_unauthorized_or_discovered(code, body, expect_unauth):
-    from filament_kit.bridge.klipper import discovery
+    from spoolwarden.bridge.klipper import discovery
 
     class H(http.server.BaseHTTPRequestHandler):
         def do_GET(self):

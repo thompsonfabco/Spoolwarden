@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit import library
-from filament_kit.profiles import bbl, generate as G, inapp, lines
+from spoolwarden import library
+from spoolwarden.profiles import bbl, generate as G, inapp, lines
 
 LIB = Path(__file__).parent / "data" / "library"
 STD, HF = "Direct Drive Standard", "Direct Drive High Flow"

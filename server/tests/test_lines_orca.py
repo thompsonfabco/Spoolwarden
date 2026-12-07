@@ -4,9 +4,9 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit.profiles import statexml
-from filament_kit import config, library
-from filament_kit.profiles import errors, lines, orca
+from spoolwarden.profiles import statexml
+from spoolwarden import config, library
+from spoolwarden.profiles import errors, lines, orca
 
 LIB = Path(__file__).parent / "data" / "library"
 ORCA = Path(__file__).parent / "data" / "orca" / "system"

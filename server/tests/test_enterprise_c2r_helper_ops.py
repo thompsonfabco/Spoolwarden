@@ -23,8 +23,8 @@ from test_enterprise_r12_helper_ops import (  # noqa: F401  (enterprise_env is a
     enterprise_env,
 )
 
-from filament_kit import audit_read, backup, config, events, helper as setup_helper
-from filament_kit.helper import (
+from spoolwarden import audit_read, backup, config, events, helper as setup_helper
+from spoolwarden.helper import (
     _access_floors,
     _auth_users,
     access as helper_access,
@@ -32,8 +32,8 @@ from filament_kit.helper import (
     ops_enterprise_secrets,
     tx as helper_tx,
 )
-from filament_kit.enterprise import mfa, policy, rbac, scheduler, sessions, users
-from filament_kit.enterprise.store.errors import PermissionDenied
+from spoolwarden.enterprise import mfa, policy, rbac, scheduler, sessions, users
+from spoolwarden.enterprise.store.errors import PermissionDenied
 
 NEW_PW = "Nw7-harbor-violet-55"
 

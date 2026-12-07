@@ -1,7 +1,7 @@
 """bridge.family: the dispatcher routes each printer to its family by the registry's `family`."""
 import pytest
 
-from filament_kit.bridge import family, registry
+from spoolwarden.bridge import family, registry
 
 
 @pytest.fixture(autouse=True)

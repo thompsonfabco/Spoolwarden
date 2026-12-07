@@ -5,12 +5,12 @@ import threading
 
 import pytest
 
-from filament_kit import inventory, profiles, storage
-from filament_kit.bridge import ams, connection, loading, registry, slottest
-from filament_kit.bridge.connection import Manager, PrinterOffline, UnknownPrinter
-from filament_kit.bridge.registry import Printer
-from filament_kit.spoolman import Spoolman
-from filament_kit.inventory import mutations as inv_mutations
+from spoolwarden import inventory, profiles, storage
+from spoolwarden.bridge import ams, connection, loading, registry, slottest
+from spoolwarden.bridge.connection import Manager, PrinterOffline, UnknownPrinter
+from spoolwarden.bridge.registry import Printer
+from spoolwarden.spoolman import Spoolman
+from spoolwarden.inventory import mutations as inv_mutations
 from fakes.fake_paho import FakeClient, FakePrinter
 
 SERIAL = "S1"
@@ -573,7 +573,7 @@ def test_clear_of_the_slot_the_running_print_feeds_is_refused(rig, sm, fil, monk
 
 # ---------------------------------------------------------------- I1: one writer per printer (load vs mapping)
 
-from filament_kit.bridge import mapping  # noqa: E402
+from spoolwarden.bridge import mapping  # noqa: E402
 
 
 class FakeFcntl:
@@ -723,8 +723,8 @@ def test_calibrated_external_missing_from_the_report_keeps_kind_ext(rig):
 
 @pytest.fixture
 def evstore(tmp_path):
-    from filament_kit import event_sink
-    from filament_kit.events import EventStore
+    from spoolwarden import event_sink
+    from spoolwarden.events import EventStore
     s = EventStore(tmp_path / "state" / "events")
     event_sink.set_sink(event_sink.StoreSink(s))
     yield s

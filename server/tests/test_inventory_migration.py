@@ -5,9 +5,9 @@ import sqlite3
 
 import pytest
 
-from filament_kit import inventory_migration as mig
-from filament_kit.helper import _access_floors, access, ops_system
-from filament_kit.inventory_database import verify_import
+from spoolwarden import inventory_migration as mig
+from spoolwarden.helper import _access_floors, access, ops_system
+from spoolwarden.inventory_database import verify_import
 
 SNAP = {
     "vendors": [{"id": 4, "name": "V"}],

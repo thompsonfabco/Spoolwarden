@@ -11,7 +11,7 @@ import json
 import os
 import subprocess
 
-from filament_kit import config, helper as setup_helper, storage
+from spoolwarden import config, helper as setup_helper, storage
 
 from test_hub_page_audit import _run, hub_app, hub_change  # noqa: F401
 from test_hub_presets_ui import _drive, T, hub  # noqa: F401
@@ -313,7 +313,7 @@ return out;
 
 
 def test_catalog_has_no_token_and_adds_and_removes_custom_entry_via_form(hub, monkeypatch, tmp_path):
-    from filament_kit.profiles import builds
+    from spoolwarden.profiles import builds
     rebuilds: list[str] = []
     monkeypatch.setattr(builds, "request_rebuild", lambda why: rebuilds.append(why))
     _switch_on("library")

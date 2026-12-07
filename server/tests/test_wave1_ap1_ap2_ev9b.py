@@ -9,12 +9,12 @@ import pytest
 from cryptography import x509
 from starlette.testclient import TestClient
 
-from filament_kit import cli, config, pairing, setup_page
-from filament_kit.api import create_app
-from filament_kit.bridge import family, registry
-from filament_kit.bridge.klipper import moonraker
-from filament_kit.spoolman import Spoolman
-from filament_kit.web.intake import IntakeApp
+from spoolwarden import cli, config, pairing, setup_page
+from spoolwarden.api import create_app
+from spoolwarden.bridge import family, registry
+from spoolwarden.bridge.klipper import moonraker
+from spoolwarden.spoolman import Spoolman
+from spoolwarden.web.intake import IntakeApp
 
 
 ON = frozenset({"server", "printers", "klipper", "local_intake"})

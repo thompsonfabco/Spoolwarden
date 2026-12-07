@@ -1,6 +1,6 @@
 """Operational samples have explicit units, bounds and retention."""
 import pytest
-from filament_kit import telemetry
+from spoolwarden import telemetry
 
 
 def test_capacity_and_source_filter():

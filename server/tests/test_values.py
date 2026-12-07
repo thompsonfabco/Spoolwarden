@@ -1,5 +1,5 @@
-from filament_kit.library import Lookup
-from filament_kit.profiles import values as V
+from spoolwarden.library import Lookup
+from spoolwarden.profiles import values as V
 
 STD, HF = "Direct Drive Standard", "Direct Drive High Flow"
 

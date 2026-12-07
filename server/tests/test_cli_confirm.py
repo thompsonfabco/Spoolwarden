@@ -13,12 +13,12 @@ import types
 
 import pytest
 
-from filament_kit import cli, modules, output, reader_tokens, release, updates
-from filament_kit import secret_input
-from filament_kit.cli import cmd_catalog_presets, printer_manual_map, printer_map
-from filament_kit.cli import cmd_core
-from filament_kit.bridge import registry
-from filament_kit.profiles import builds
+from spoolwarden import cli, modules, output, reader_tokens, release, updates
+from spoolwarden import secret_input
+from spoolwarden.cli import cmd_catalog_presets, printer_manual_map, printer_map
+from spoolwarden.cli import cmd_core
+from spoolwarden.bridge import registry
+from spoolwarden.profiles import builds
 
 SERIAL = "01S00C111111111"
 
@@ -112,19 +112,19 @@ def _apply_updates_old(m, rec, tmp_path):
 
 
 def _setup_code_new(m, rec, tmp_path):
-    from filament_kit import setup_code
+    from spoolwarden import setup_code
     m.setattr(setup_code, "generate", lambda: rec("generate")() or "code")
     m.setattr(setup_code, "write", lambda code: None)
     m.setattr(setup_code, "page_url", lambda cfg: "https://hub.example/setup")
     m.setattr(setup_code, "shown", lambda code: code)
     m.setattr(setup_code, "ensure", lambda: "code")
-    from filament_kit import trusted
+    from spoolwarden import trusted
     m.setattr(trusted, "listing", lambda: [])
     return ["setup-code", "--new"], "Make a new setup code? The old one stops working."
 
 
 def _setup_code_revoke(m, rec, tmp_path):
-    from filament_kit import setup_code, trusted
+    from spoolwarden import setup_code, trusted
     m.setattr(setup_code, "ensure", lambda: "code")
     m.setattr(setup_code, "page_url", lambda cfg: "https://hub.example/setup")
     m.setattr(setup_code, "shown", lambda code: code)
@@ -175,14 +175,14 @@ def _rollback(m, rec, tmp_path):
 
 
 def _remote_issue(m, rec, tmp_path):
-    from filament_kit import remote
+    from spoolwarden import remote
     m.setattr(modules, "enabled", lambda cfg: {"remote"})
     m.setattr(remote, "issue", lambda cfg, **k: rec("issue")() or 0)
     return ["remote", "issue"], "Get the certificate now? Port 80 on your router must reach this Hub while it runs."
 
 
 def _local_intake_remove(m, rec, tmp_path):
-    from filament_kit import local_intake_install as lii
+    from spoolwarden import local_intake_install as lii
     m.setattr(lii, "installed", lambda: {"version": "0.2.0"})
     m.setattr(lii, "remove", lambda **k: rec("remove")())
     m.setattr(modules, "enabled", lambda cfg: {"server", "local_intake"})
@@ -191,7 +191,7 @@ def _local_intake_remove(m, rec, tmp_path):
 
 
 def _intake_revise(m, rec, tmp_path):
-    from filament_kit import intake, intake_history
+    from spoolwarden import intake, intake_history
     m.setattr(intake, "reading_on", lambda cfg: True)
     m.setattr(intake_history, "get", lambda rid: {"id": rid})           # the record is kept
     proposal = {"reader": None, "before": {"vendor": "Example"}, "after": {"vendor": "Sample"},
@@ -302,7 +302,7 @@ def test_apply_updates_lists_nothing_when_nobody_can_answer(rec, monkeypatch, te
 def test_setup_code_new_with_revoke_asks_both_and_a_no_to_the_second_stops_before_either(rec, monkeypatch, terminal,
                                                                                          capsys, tmp_path):
     argv, _ = _setup_code_new(monkeypatch, rec, tmp_path)
-    from filament_kit import trusted
+    from spoolwarden import trusted
     monkeypatch.setattr(trusted, "revoke_all", lambda: rec("revoke_all")() or 2)
     asked = terminal(True, "y", "n")
     rc, out, _ = run(capsys, [*argv, "--revoke-trusted"])
@@ -405,13 +405,13 @@ def test_the_config_menu_asks_in_the_hub_pages_words_and_a_no_removes_nothing(re
 
 
 def test_nothing_in_the_setup_helper_jobs_waits_for_an_answer():
-    from filament_kit import helper as setup_helper
+    from spoolwarden import helper as setup_helper
     for name in ("update", "rollback", "library_rollback", "remote_issue", "restore", "inventory_migrate"):
         assert "--yes" in setup_helper.JOBS[name], name
 
 
 def test_a_pairing_nobody_claimed_is_removed_the_same_way(rec, monkeypatch, terminal, capsys):
-    from filament_kit import pairing
+    from spoolwarden import pairing
     monkeypatch.setattr(pairing, "devices", lambda: [])                  # the list shows claimed pairings only
     monkeypatch.setattr(pairing, "_read", lambda name: [{"id": "u1", "name": "Shop phone", "claimed": None}])
     monkeypatch.setattr(pairing, "revoke", lambda i: rec("revoke")() == 0)

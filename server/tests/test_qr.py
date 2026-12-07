@@ -9,8 +9,8 @@ from pathlib import Path
 import pytest
 from test_setup_page import app, client, env, helper, manager, post  # noqa: F401
 
-from filament_kit import cli, config, modules, pairing, qr, setup_page
-from filament_kit.qr import segno
+from spoolwarden import cli, config, modules, pairing, qr, setup_page
+from spoolwarden.qr import segno
 
 consts = segno.consts
 
@@ -257,7 +257,7 @@ def test_the_package_data_carries_the_vendored_folder():
     import fnmatch
     import tomllib
     cfg = tomllib.loads((PKG.parent / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["setuptools"]
-    patterns = cfg["package-data"]["filament_kit"]
+    patterns = cfg["package-data"]["spoolwarden"]
     assert (VENDOR / "__init__.py").is_file() and (VENDOR / "segno" / "__init__.py").is_file()
     for f in VENDOR.rglob("*"):
         if f.is_dir() or "__pycache__" in f.parts:

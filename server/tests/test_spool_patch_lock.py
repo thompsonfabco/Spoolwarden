@@ -8,7 +8,7 @@ import time
 
 import pytest
 
-from filament_kit import config, inventory
+from spoolwarden import config, inventory
 
 
 @pytest.fixture

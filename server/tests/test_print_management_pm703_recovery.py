@@ -12,14 +12,14 @@ import psycopg
 import pytest
 from starlette.testclient import TestClient
 
-from filament_kit import backup, backup_crypt, cli, config, modules
-from filament_kit.api import create_app
-from filament_kit.bridge import family, registry
-from filament_kit.enterprise import store
-from filament_kit.enterprise.store import restore
-from filament_kit.enterprise.store.errors import RestorePendingError
-from filament_kit.enterprise.store.repos import production_dispatch
-from filament_kit.plugins.print_management import admission_anchor, service, usage_cutover
+from spoolwarden import backup, backup_crypt, cli, config, modules
+from spoolwarden.api import create_app
+from spoolwarden.bridge import family, registry
+from spoolwarden.enterprise import store
+from spoolwarden.enterprise.store import restore
+from spoolwarden.enterprise.store.errors import RestorePendingError
+from spoolwarden.enterprise.store.repos import production_dispatch
+from spoolwarden.plugins.print_management import admission_anchor, service, usage_cutover
 from test_enterprise_pg_restore_scope import _ci, _release
 from test_print_management_admission_anchor import host  # noqa: F401 -- POSIX admission anchor fixture.
 from test_print_management_ownership import _login
@@ -261,7 +261,7 @@ def test_pm703_inventory_backends_quiesce_preserve_snapshots_and_at084_retry(
         pytest.skip("root-owned admission authority is POSIX-only")
     cfg = _setup_backup_env(tmp_path, monkeypatch, pg_store, backend=backend)
     selected = cfg["inventory_backend"]
-    from filament_kit import inventory_identity
+    from spoolwarden import inventory_identity
 
     authority = inventory_identity.authority_id(cfg)
     owner = pg_role_conn("sw_owner", autocommit=True)

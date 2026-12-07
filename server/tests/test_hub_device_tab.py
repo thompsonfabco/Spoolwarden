@@ -15,12 +15,12 @@ from http.server import BaseHTTPRequestHandler
 
 import pytest
 
-from filament_kit import config, pairing, station_client
-from filament_kit.setup_console import device_tab
-from filament_kit.station import http as station_http
-from filament_kit.station import page as station_page
-from filament_kit.station import state as station_state
-from filament_kit.web.slots import INTAKE_DEVICE
+from spoolwarden import config, pairing, station_client
+from spoolwarden.setup_console import device_tab
+from spoolwarden.station import http as station_http
+from spoolwarden.station import page as station_page
+from spoolwarden.station import state as station_state
+from spoolwarden.web.slots import INTAKE_DEVICE
 
 from test_hub_devices import DEVICES_PRELUDE, _T
 from test_hub_page_audit import CODE, hub_app, hub_change  # noqa: F401
@@ -744,7 +744,7 @@ def test_a_station_without_a_certificate_has_its_settings_changed_with_the_proof
     page ticket over plain HTTP: it refuses with the not-pinned text and no ticket request leaves. The station is the real handler."""
     from http.server import ThreadingHTTPServer
     import http.client
-    from filament_kit.station import settings as station_settings
+    from spoolwarden.station import settings as station_settings
     c, st = env_hub
     sent = []
     real_call = station_client.bounded_call

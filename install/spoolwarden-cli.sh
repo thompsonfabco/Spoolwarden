@@ -32,7 +32,7 @@ if [ -d "$KIT_OPT" ] && [ ! -f "$KIT_OPT/.fk-installed" ] && ! kit_installing; t
         if earlier=$("$KIT_OPT/venv/bin/python" -I -c '
 import sys
 from pathlib import Path
-from filament_kit.profiles import statexml
+from spoolwarden.profiles import statexml
 p = (statexml.read(Path(sys.argv[1]), mode=0o644, state_owned=False) or {}).get("previous")
 print(p if isinstance(p, str) else "")
 ' "$KIT_OPT/releases/state.json" 2>/dev/null); then

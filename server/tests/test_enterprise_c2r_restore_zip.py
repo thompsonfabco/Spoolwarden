@@ -13,9 +13,9 @@ import enterprise_seal
 import pytest
 from test_enterprise_pg_backup_restore import _release
 
-from filament_kit import backup, backup_io, config
-from filament_kit.enterprise.store import audit_spool, break_glass
-from filament_kit.enterprise.store import restore as pg_restore
+from spoolwarden import backup, backup_io, config
+from spoolwarden.enterprise.store import audit_spool, break_glass
+from spoolwarden.enterprise.store import restore as pg_restore
 
 PASSWORD = "a-long-backup-password"
 LKG = b'<?xml version="1.0" encoding="utf-8"?>\n<network-lkg version="1"><admin-allowlist/></network-lkg>\n'
@@ -208,8 +208,8 @@ def test_rg041_the_last_admin_check_records_a_refusal_when_it_cannot_decide(kit,
         dump = tmp_path / "check.dump"
         dump.write_bytes(zf.read("enterprise/spoolwarden.dump"))
 
-    from filament_kit.enterprise.store import errors as store_errors
-    from filament_kit.enterprise.store.restore import steps as restore_steps
+    from spoolwarden.enterprise.store import errors as store_errors
+    from spoolwarden.enterprise.store.restore import steps as restore_steps
 
     def no_live(*_a, **_k):
         raise store_errors.StoreUnavailable("the live database cannot be read")
@@ -222,7 +222,7 @@ def test_rg041_the_last_admin_check_records_a_refusal_when_it_cannot_decide(kit,
 
 
 def _plain(z: Path, tmp_path: Path) -> Path:
-    from filament_kit import backup_crypt
+    from spoolwarden import backup_crypt
     if not backup_crypt.is_encrypted(z):
         return z
     out = tmp_path / "plain.zip"

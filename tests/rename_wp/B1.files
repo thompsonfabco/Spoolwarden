@@ -1,4 +1,4 @@
-STATE | open
+STATE | merged
 android/app/src/androidTest/java/com/thompsonfabco/filamentkit/ui/pair/QrDecoderComparisonTest.kt
 android/app/src/main/java/com/thompsonfabco/filamentkit/alerts/AlertNotifier.kt
 android/app/src/main/java/com/thompsonfabco/filamentkit/net/Discovery.kt

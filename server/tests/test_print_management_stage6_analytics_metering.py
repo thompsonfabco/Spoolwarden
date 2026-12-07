@@ -9,9 +9,9 @@ from types import SimpleNamespace
 import pytest
 from starlette.testclient import TestClient
 
-from filament_kit import demo, modules
-from filament_kit.enterprise import store
-from filament_kit.plugins.print_management import (
+from spoolwarden import demo, modules
+from spoolwarden.enterprise import store
+from spoolwarden.plugins.print_management import (
     analytics_api,
     analytics_rollup,
     energy_attribution,
@@ -680,7 +680,7 @@ def test_0030_stage6_postgres_invariants(pg_role_conn):
     import psycopg
     from test_enterprise_pg_ctx_catalog_grants import _seed_policy, _seed_role, _seed_session, _seed_user
 
-    from filament_kit.enterprise.store.repos import production_analytics
+    from spoolwarden.enterprise.store.repos import production_analytics
 
     owner = pg_role_conn("sw_owner", autocommit=True)
     with owner.transaction(), owner.cursor() as cur:

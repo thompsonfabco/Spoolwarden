@@ -11,7 +11,7 @@ from uuid import UUID, uuid4
 
 import pytest
 
-from filament_kit.enterprise.store import audit_spool, break_glass
+from spoolwarden.enterprise.store import audit_spool, break_glass
 
 
 @pytest.fixture
@@ -43,7 +43,7 @@ def test_break_glass_set_login_off_writes_xml_and_overlays_toggles(
     env_paths: dict[str, Path],
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    caplog.set_level(logging.INFO, logger="filament_kit.enterprise.break_glass.security")
+    caplog.set_level(logging.INFO, logger="spoolwarden.enterprise.break_glass.security")
     break_glass.set_login_off(reason="database unreachable", actor="cli-root")
 
     path = env_paths["etc"] / "enterprise" / "break-glass.xml"
@@ -91,7 +91,7 @@ def test_break_glass_clear_removes_file_and_returns_status(
     assert break_glass.is_active() is True
 
     caplog.clear()
-    caplog.set_level(logging.INFO, logger="filament_kit.enterprise.break_glass.security")
+    caplog.set_level(logging.INFO, logger="spoolwarden.enterprise.break_glass.security")
     assert break_glass.clear(actor="cli-root") is True
     assert break_glass.is_active() is False
     assert not (env_paths["etc"] / "enterprise" / "break-glass.xml").exists()
@@ -146,7 +146,7 @@ def test_audit_spool_writes_chained_xml_and_mirrors_root_to_journal(
     env_paths: dict[str, Path],
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    caplog.set_level(logging.INFO, logger="filament_kit.enterprise.audit_spool.root")
+    caplog.set_level(logging.INFO, logger="spoolwarden.enterprise.audit_spool.root")
     t1 = datetime(2026, 11, 29, 14, 0, 0, 100000, tzinfo=timezone.utc)
     t2 = t1 + timedelta(seconds=5)
 
@@ -233,7 +233,7 @@ def test_pg_break_glass_and_spool_drain_idempotency(
     pg_role_conn,
 ) -> None:
     """When DB is reachable, break_glass writes directly; spooled events drain once idempotently."""
-    from filament_kit.enterprise.store.repos import events as events_repo
+    from spoolwarden.enterprise.store.repos import events as events_repo
 
     # 1. Spool two root events as if DB were down.
     t0 = datetime(2026, 11, 29, 10, 0, 0, tzinfo=timezone.utc)
@@ -317,7 +317,7 @@ def test_pg_audit_spool_detects_broken_local_chain_on_missing_or_tampered_file(
     pg_store: dict,
 ) -> None:
     """Deleting a middle file, tampering a file, or removing the tail emits `audit.spool_broken`."""
-    from filament_kit.enterprise.store.repos import events as events_repo
+    from spoolwarden.enterprise.store.repos import events as events_repo
 
     t0 = datetime(2026, 11, 29, 11, 0, 0, tzinfo=timezone.utc)
     for i in range(3):

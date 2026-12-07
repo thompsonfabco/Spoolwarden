@@ -12,9 +12,9 @@ import time
 import urllib.request
 from pathlib import Path
 
-from filament_kit.bridge import registry
-from filament_kit.bridge.klipper.manager import KlipperFamily
-from filament_kit.spoolman import Spoolman
+from spoolwarden.bridge import registry
+from spoolwarden.bridge.klipper.manager import KlipperFamily
+from spoolwarden.spoolman import Spoolman
 
 MR_PORT = int(os.environ.get("FK_E2E_MOONRAKER_PORT") or 7125)
 SM_PORT = int(os.environ.get("FK_E2E_SPOOLMAN_PORT") or 7912)

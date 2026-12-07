@@ -10,9 +10,9 @@ from starlette.routing import Route
 from starlette.testclient import TestClient
 from test_qr import decode  # the reader of a QR symbol, written from ISO 18004 and not from the encoder
 
-from filament_kit import config, labels, pairing, qr
-from filament_kit.setup_console import labels_tab
-from filament_kit.spoolman import SpoolmanError
+from spoolwarden import config, labels, pairing, qr
+from spoolwarden.setup_console import labels_tab
+from spoolwarden.spoolman import SpoolmanError
 
 SIZES5 = ["62x29", "50x30", "a4-63x34", "a4-70x37", "letter-66x25"]
 NS = "{http://www.w3.org/2000/svg}"
@@ -462,7 +462,7 @@ class StubPage:
     """The page's `guard`, as far as these routes need it: the handler gets (request, body); a Refused is the page's shape."""
 
     def guard(self, fn, write=False, raw=False):
-        from filament_kit.setup_page import Refused
+        from spoolwarden.setup_page import Refused
 
         async def route(request):
             try:
@@ -510,9 +510,9 @@ def test_the_page_refuses_in_its_own_shape(monkeypatch):
 
 @pytest.mark.parametrize("backend", ["spoolman", "native"])
 def test_signed_in_label_lookup_refuses_replaced_or_deleted_stock_and_tracks_storage_rename(backend, monkeypatch):
-    from filament_kit import storage
-    from filament_kit.inventory_backends import NATIVE_URL
-    from filament_kit.inventory_identity import authority_id, rotate
+    from spoolwarden import storage
+    from spoolwarden.inventory_backends import NATIVE_URL
+    from spoolwarden.inventory_identity import authority_id, rotate
     cfg = {"inventory_backend": backend, "spoolman_url": NATIVE_URL if backend == "native" else "http://stock.test"}
     gen = authority_id(cfg)
     stock = [spool(214)]

@@ -6,7 +6,7 @@
 # pointing at app0) and application, at the offsets PlatformIO's own upload writes them (pio run -t upload -v).
 # intake-panel-program.bin is the application alone (firmware.bin), written at 0x10000: the station writes it, not the
 # whole image, to a panel on firmware 14 or later with the same flash layout, so the Wi-Fi set-up in NVS (0x9000) survives.
-# A change of the flash layout goes into LAYOUT_BREAKS in server/filament_kit/station/panel_flash.py.
+# A change of the flash layout goes into LAYOUT_BREAKS in server/spoolwarden/station/panel_flash.py.
 # Needs PlatformIO (PIO: its command, default py -3 -m platformio) and esptool 5.6.0, the kit's pin (ESPTOOL: its
 # command, default python -m esptool; pip install esptool==5.6.0). boot_app0.bin comes from PlatformIO's Arduino core
 # package, under PLATFORMIO_CORE_DIR (default ~/.platformio).

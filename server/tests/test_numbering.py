@@ -3,8 +3,8 @@ under the model's schemes decodes back to that slot's label in usage. (The calib
 proving shift8, is `test_calib3mf.test_16_units_8_ht_and_two_externals_proved_by_one_job`.)"""
 import pytest
 
-from filament_kit.bridge import ams, calib3mf, hardware, layout, registry, usage
-from filament_kit.bridge.registry import Printer
+from spoolwarden.bridge import ams, calib3mf, hardware, layout, registry, usage
+from spoolwarden.bridge.registry import Printer
 
 SERIAL = "S16"
 

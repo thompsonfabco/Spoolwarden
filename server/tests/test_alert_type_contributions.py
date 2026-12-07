@@ -2,8 +2,8 @@
 from types import SimpleNamespace
 
 import pytest
-from filament_kit import alerts, event_kinds
-from filament_kit.core import plugins
+from spoolwarden import alerts, event_kinds
+from spoolwarden.core import plugins
 
 
 def test_extension_alert_roundtrip(monkeypatch):

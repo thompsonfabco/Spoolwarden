@@ -15,11 +15,11 @@ from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
 from fakes.fake_certs import Leaf
-from filament_kit import cli, config, pairing
-from filament_kit.api import create_app
-from filament_kit.bridge import camera, connection, registry, tlspin
-from filament_kit.bridge.connection import Manager
-from filament_kit.bridge.registry import Printer
+from spoolwarden import cli, config, pairing
+from spoolwarden.api import create_app
+from spoolwarden.bridge import camera, connection, registry, tlspin
+from spoolwarden.bridge.connection import Manager
+from spoolwarden.bridge.registry import Printer
 from test_connection import FakeClient
 
 CODE = "13572468"
@@ -266,7 +266,7 @@ def test_cn_of_another_printer_is_refused_on_first_connect(manager, clients):
 
 
 def test_api_re_add_clears_the_pin_and_re_pins(monkeypatch):
-    monkeypatch.setattr("filament_kit.api.routes_printers.FIRST_STATE_WAIT", 3.0)
+    monkeypatch.setattr("spoolwarden.api.routes_printers.FIRST_STATE_WAIT", 3.0)
     config.save({})
     pairing.make_cert("fkhost", [], config.paths().etc)
     a, b = Leaf(SERIAL), Leaf(SERIAL)

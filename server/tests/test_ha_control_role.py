@@ -5,10 +5,10 @@ import json
 
 from starlette.testclient import TestClient
 
-from filament_kit import api, cli, config, modules, pairing
-from filament_kit.cli import cmd_devices
-from filament_kit.bridge import registry
-from filament_kit.spoolman import Spoolman
+from spoolwarden import api, cli, config, modules, pairing
+from spoolwarden.cli import cmd_devices
+from spoolwarden.bridge import registry
+from spoolwarden.spoolman import Spoolman
 from test_setup_page import CODE, SERIAL, FakeManager, app, client, env, helper, make, manager, post  # noqa: F401
 
 
@@ -36,7 +36,7 @@ def test_ha_control_routes_and_authed_enforcement(env, manager):
         ("POST", "/api/printers/{id}/slots/{label}/unload"),
         ("POST", "/api/printers/{id}/slots/{label}/clear"),
     }
-    from filament_kit.api import middleware as api_mw
+    from spoolwarden.api import middleware as api_mw
     assert set(api_mw.VIEWER_ROUTES) <= set(api_mw.HA_CONTROL_ROUTES)
     assert expected_control <= set(api_mw.HA_CONTROL_ROUTES)
 

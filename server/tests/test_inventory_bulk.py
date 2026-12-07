@@ -6,14 +6,14 @@ import sqlite3
 import pytest
 from starlette.testclient import TestClient
 
-from filament_kit import tags, tagsources
-from filament_kit.inventory import bulk
-from filament_kit.inventory_backends import NATIVE_URL
-from filament_kit.inventory_database import import_inventory
-from filament_kit.inventory_identity import authority_id, rotate
-from filament_kit.native_inventory_service import create_app
-from filament_kit.setup_page import Refused
-from filament_kit.spoolman import Spoolman
+from spoolwarden import tags, tagsources
+from spoolwarden.inventory import bulk
+from spoolwarden.inventory_backends import NATIVE_URL
+from spoolwarden.inventory_database import import_inventory
+from spoolwarden.inventory_identity import authority_id, rotate
+from spoolwarden.native_inventory_service import create_app
+from spoolwarden.setup_page import Refused
+from spoolwarden.spoolman import Spoolman
 
 
 @pytest.mark.parametrize("backend", ["spoolman", "native"])

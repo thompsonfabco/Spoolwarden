@@ -6,8 +6,8 @@ import threading
 import pytest
 
 import test_reader as tr
-from filament_kit import config, hub_view, reader_tokens
-from filament_kit.reader_tokens import SeenBuffer, SeenError, SeenStore, TokenStore, flush, record_seen
+from spoolwarden import config, hub_view, reader_tokens
+from spoolwarden.reader_tokens import SeenBuffer, SeenError, SeenStore, TokenStore, flush, record_seen
 
 env, sm, kit, queue, app, client = tr.env, tr.sm, tr.kit, tr.queue, tr.app, tr.client   # fixtures
 T0 = 1_800_000_000.0
@@ -194,7 +194,7 @@ def test_a_damaged_file_knows_nothing_and_never_raises(env, raw):
 
 def test_a_reader_call_is_handed_to_the_hub_with_its_build(app, env, monkeypatch):
     tid, tok = TokenStore().issue("bench")
-    from filament_kit import reader_api
+    from spoolwarden import reader_api
     sent = threading.Event()
     real = reader_api.flush
 
@@ -213,7 +213,7 @@ def test_a_reader_call_is_handed_to_the_hub_with_its_build(app, env, monkeypatch
 
 def test_a_reader_is_served_when_the_hub_does_not_answer(app, env, monkeypatch):
     tid, tok = TokenStore().issue("bench")
-    from filament_kit import reader_api
+    from spoolwarden import reader_api
 
     def boom(buf):
         raise RuntimeError("hub down")
@@ -276,7 +276,7 @@ def test_the_hand_over_thread_is_waited_for_by_the_suite(env, monkeypatch):
     for it, so it never outlives its test (it did, and wrote to the default state folder during another test)."""
     from types import SimpleNamespace
     from conftest import wait_for_reader_seen_threads
-    from filament_kit import reader_api
+    from spoolwarden import reader_api
     release, flushed = threading.Event(), []
     monkeypatch.setattr(reader_api, "flush", lambda seen: (release.wait(5), flushed.append(1)))
     r = reader_api.Reader(SimpleNamespace(kit_bridge=lambda: None), None)

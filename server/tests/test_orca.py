@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit.profiles import orca
+from spoolwarden.profiles import orca
 
 ORCA = Path(__file__).parent / "data" / "orca" / "system"
 
@@ -136,7 +136,7 @@ def test_orca_store_uses_only_public_bbl_api():
     """Fix M3: bbl.Store has public lookups; OrcaStore calls no private Store method."""
     import inspect
     import re as _re
-    from filament_kit.profiles import bbl
+    from spoolwarden.profiles import bbl
     s = bbl.Store.load(ORCA / "BBL" / "filament")
     assert "Bambu PLA Basic @BBL H2D" in s.instantiable() and "fdm_filament_pla" not in s.instantiable()
     cfg = s.resolved("Bambu PLA Basic @BBL H2D")

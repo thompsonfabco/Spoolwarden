@@ -1,4 +1,4 @@
-STATE | open
+STATE | merged
 filament-library:README.md
 filament-library:research/unreachable.md
 filament-library:tools/scan_owner_data.py

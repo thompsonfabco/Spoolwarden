@@ -19,16 +19,16 @@ from starlette.applications import Starlette
 from starlette.routing import Route
 from starlette.testclient import TestClient
 
-from filament_kit import cli, config, modules, pairing, helper as setup_helper
-from filament_kit.helper import access as helper_access, ops_enterprise_policy
-from filament_kit.api import create_app
-from filament_kit.api import middleware as api
-from filament_kit.enterprise import policy, rbac, service_accounts, sessions, users
-from filament_kit.enterprise.auth import helper_client
-from filament_kit.enterprise.store.errors import ConstraintViolation
-from filament_kit.spoolman import Spoolman
-from filament_kit.web import slots
-from filament_kit.web.slots import CLI_DEVICE, INTAKE_DEVICE
+from spoolwarden import cli, config, modules, pairing, helper as setup_helper
+from spoolwarden.helper import access as helper_access, ops_enterprise_policy
+from spoolwarden.api import create_app
+from spoolwarden.api import middleware as api
+from spoolwarden.enterprise import policy, rbac, service_accounts, sessions, users
+from spoolwarden.enterprise.auth import helper_client
+from spoolwarden.enterprise.store.errors import ConstraintViolation
+from spoolwarden.spoolman import Spoolman
+from spoolwarden.web import slots
+from spoolwarden.web.slots import CLI_DEVICE, INTAKE_DEVICE
 
 ADMIN_PW, OP_PW, VIEW_PW = "Tq7-zebra-lantern-91", "Mv2-copper-meadow-38", "Kx4-orchid-harbor-52"
 
@@ -209,7 +209,7 @@ class _ClientKit(slots.KitApi):
 def test_the_connectors_writes_carry_the_web_units_role(sm):
     """The connector (web unit) writes through the web unit's token: its printer slot tool is refused once the web
     unit's role has no printer rights (before, the token reached the printer routes whatever the policy said)."""
-    from filament_kit.web import mcp_tools
+    from spoolwarden.web import mcp_tools
     users.create_user("boss", "administrator", password=ADMIN_PW)
     web = _device("web (MCP)", role=pairing.WEB_ROLE)
     _toggles(multiuser_login=True)
@@ -423,7 +423,7 @@ def test_the_sync_role_keeps_the_pc_sync_and_loses_preset_writes(sm):
 
 
 def test_the_whole_job_log_is_redacted_for_an_enterprise_user(monkeypatch, tmp_path):
-    from filament_kit.setup_console import jobs
+    from spoolwarden.setup_console import jobs
     monkeypatch.setenv("FK_SETUP_RUN", str(tmp_path / "run"))
     p = setup_helper.job_log()
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -441,8 +441,8 @@ def test_the_whole_job_log_is_redacted_for_an_enterprise_user(monkeypatch, tmp_p
 # ---------- F-056, F-060: the phone web app's checks ----------
 
 def _intake_app(sm):
-    from filament_kit.web import mcp_tools
-    from filament_kit.web.intake import IntakeApp
+    from spoolwarden.web import mcp_tools
+    from spoolwarden.web.intake import IntakeApp
     tools = mcp_tools.Tools(sm, kit_api=SimpleNamespace(), load_config=config.load)
     ia = IntakeApp(tools, public_url=None, lan_cidrs=[], kit_api=SimpleNamespace())
 
@@ -479,9 +479,9 @@ def test_the_phone_web_app_checks_the_routed_path_and_refuses_a_root_path_mismat
 def test_the_phone_web_app_refuses_a_session_whose_user_cannot_be_read(sm, monkeypatch):
     """A session whose user cannot be read never becomes a user: with the store down the read raises
     StoreUnavailable (answered 503 ent_db_unavailable, never 401 and never a user)."""
-    from filament_kit.enterprise.store import errors as store_errors
-    from filament_kit.web import mcp_tools
-    from filament_kit.web.intake import IntakeApp
+    from spoolwarden.enterprise.store import errors as store_errors
+    from spoolwarden.web import mcp_tools
+    from spoolwarden.web.intake import IntakeApp
     op = users.create_user("op", "operator", password=OP_PW)
     tok = enterprise_seal.mint_test_session(op, kind="browser")[0]
     req = SimpleNamespace(cookies={sessions.SESSION_COOKIE: tok})
@@ -491,7 +491,7 @@ def test_the_phone_web_app_refuses_a_session_whose_user_cannot_be_read(sm, monke
 
     def unavailable(*_a, **_kw):
         raise store_errors.StoreUnavailable("db down")
-    monkeypatch.setattr("filament_kit.enterprise.store.get", unavailable)
+    monkeypatch.setattr("spoolwarden.enterprise.store.get", unavailable)
     with pytest.raises(store_errors.StoreUnavailable):
         ia._session_user(req)
 
@@ -549,7 +549,7 @@ def test_approving_the_connector_needs_an_administrator_under_multi_user_login(t
     pytest.importorskip("mcp")
     from urllib.parse import parse_qs, urlparse
 
-    from filament_kit.web import auth
+    from spoolwarden.web import auth
     public, origin, home = "https://mcp.example.test/filament", "https://mcp.example.test", ("192.168.1.20", 50000)
     passfile = tmp_path / "web_passphrase"
     passfile.write_text(auth.hash_passphrase("correct horse battery") + "\n", encoding="utf-8")
@@ -595,7 +595,7 @@ def test_the_hub_checks_the_approving_administrator(sm, spoolman_url):
     pytest.importorskip("mcp")
     from fakes import serving
 
-    from filament_kit.web import app as web_app
+    from spoolwarden.web import app as web_app
     users.create_user("boss", "administrator", password=ADMIN_PW)
     users.create_user("op", "operator", password=OP_PW)
     web = _device("web (MCP)", role=pairing.WEB_ROLE)
@@ -732,7 +732,7 @@ class _FakeMcp:
 def test_the_connectors_spool_writes_go_through_the_hub_under_the_web_role(sm):
     """The connector's add_spools wrote Spoolman from the web unit itself, whatever the web unit's role was."""
     pytest.importorskip("mcp")
-    from filament_kit.web import mcp_tools
+    from spoolwarden.web import mcp_tools
     users.create_user("boss", "administrator", password=ADMIN_PW)
     web = _device("web (MCP)", role=pairing.WEB_ROLE)
     _toggles(multiuser_login=True)
@@ -783,7 +783,7 @@ def test_module_off_the_web_token_and_the_connector_keep_their_base_behaviour(sm
     """Module off: the two connector routes stayed open to the web and intake tokens (400 instead of base's 403), and
     the connector wrote through the Hub instead of Spoolman."""
     pytest.importorskip("mcp")
-    from filament_kit.web import mcp_tools
+    from spoolwarden.web import mcp_tools
     config.save({"placement": {"box_count": 2}, "modules": {}})
     web = _device("web (MCP)", role=pairing.WEB_ROLE)
     intake = _device(INTAKE_DEVICE, role=pairing.WEB_ROLE)

@@ -6,8 +6,8 @@ import pytest
 
 from fakes.fake_certs import Leaf
 from fakes.fake_ftps import FakeFtps
-from filament_kit.bridge import ftps, registry, tlspin
-from filament_kit.bridge.registry import Printer
+from spoolwarden.bridge import ftps, registry, tlspin
+from spoolwarden.bridge.registry import Printer
 
 CODE = "13572468"
 SERIAL = "0948AB123456789"

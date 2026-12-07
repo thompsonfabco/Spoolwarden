@@ -11,9 +11,9 @@ import pytest
 
 pytest.importorskip("mcp")
 
-from filament_kit import config  # noqa: E402
-from filament_kit.web import push  # noqa: E402
-from filament_kit.web.slots import SlotError  # noqa: E402
+from spoolwarden import config  # noqa: E402
+from spoolwarden.web import push  # noqa: E402
+from spoolwarden.web.slots import SlotError  # noqa: E402
 from test_web_printers import AWAY, FakeKit, H, env, kit, make_app, signed  # noqa: E402,F401
 
 EP = "https://fcm.googleapis.com/a"

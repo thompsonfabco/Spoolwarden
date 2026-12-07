@@ -7,11 +7,11 @@ from starlette.testclient import TestClient
 import enterprise_seal
 import pytest
 
-from filament_kit import backup, config, pairing, setup_code, helper as setup_helper, setup_page, trusted
-from filament_kit.helper import ops_backup, server as helper_server
-from filament_kit.enterprise import ldap_auth, policy, rbac, scheduler, sessions, users
-from filament_kit.enterprise.auth import helper_client
-from filament_kit.enterprise.store import break_glass
+from spoolwarden import backup, config, pairing, setup_code, helper as setup_helper, setup_page, trusted
+from spoolwarden.helper import ops_backup, server as helper_server
+from spoolwarden.enterprise import ldap_auth, policy, rbac, scheduler, sessions, users
+from spoolwarden.enterprise.auth import helper_client
+from spoolwarden.enterprise.store import break_glass
 
 BASE = "https://workshop-hub:8710"
 ORIGIN = {"Origin": BASE}

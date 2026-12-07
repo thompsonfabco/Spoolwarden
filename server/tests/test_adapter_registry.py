@@ -1,8 +1,8 @@
 """Filament adapters can be assembled without changing lookup logic."""
 import pytest
 
-from filament_kit.bridge.klipper import adapters
-from filament_kit.bridge.klipper.adapters.base import Adapter
+from spoolwarden.bridge.klipper import adapters
+from spoolwarden.bridge.klipper.adapters.base import Adapter
 
 
 class ExtraAdapter(Adapter):

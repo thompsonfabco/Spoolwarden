@@ -10,8 +10,8 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit.station import flow, settings
-from filament_kit.station import state as st
+from spoolwarden.station import flow, settings
+from spoolwarden.station import state as st
 
 
 def make(tmp_path, **installed):
@@ -150,7 +150,7 @@ def test_a_file_that_cannot_be_written_refuses_and_changes_nothing(tmp_path):
 
 def test_the_speaker_volume_is_sent_to_the_panel_after_a_change(monkeypatch):
     sent = []
-    from filament_kit.station import panel
+    from spoolwarden.station import panel
     monkeypatch.setattr(panel, "send_volume", lambda: sent.append(st.settings["speaker_volume"]))
     monkeypatch.setitem(st.settings, "speaker_volume", 33)
     settings.after_change({"beep"})

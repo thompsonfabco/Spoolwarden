@@ -9,8 +9,8 @@ import pytest
 from fakes import local_reader_fake as lrf
 from fakes.claude_fake import FakeClaude
 
-from filament_kit import config, intake, intake_history, inventory, local_reader, pairing, read_confidence
-from filament_kit.spoolman import Spoolman
+from spoolwarden import config, intake, intake_history, inventory, local_reader, pairing, read_confidence
+from spoolwarden.spoolman import Spoolman
 from test_intake_history import ITEM, JPEG, READ, RULES
 
 BOTH = {"spoolman": True, "server": True, "ai_intake": True, "local_intake": True}

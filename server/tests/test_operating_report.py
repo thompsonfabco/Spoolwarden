@@ -6,7 +6,7 @@ from decimal import Decimal
 
 import pytest
 
-from filament_kit import audit_read, events, operating_report as reports, usage_cost
+from spoolwarden import audit_read, events, operating_report as reports, usage_cost
 
 
 def moment(value):
@@ -42,7 +42,7 @@ def test_month_edges_removed_printers_unknowns_and_original_currency_outputs():
 
 
 def test_snapshot_authority_and_history_are_preserved(tmp_path, monkeypatch):
-    from filament_kit.inventory_identity import ObservedSpool
+    from spoolwarden.inventory_identity import ObservedSpool
     monkeypatch.setenv("FK_STATE", str(tmp_path))
     price = {"initial_weight": 1000, "price": 20}
     spool = ObservedSpool(price, "first")
@@ -90,7 +90,7 @@ def test_scoped_report_reads_only_authorized_usage_and_journal_undo(monkeypatch)
         def read(self, cursor, limit, kinds, **opts):
             assert opts["audit"] is decision
             def item(n, kind, entry):
-                from filament_kit.events.schema import _event
+                from spoolwarden.events.schema import _event
                 from xml.etree import ElementTree as ET
                 event = ET.fromstring(f'<event id="{n}" kind="{kind}" at="2026-12-01T02:00:00Z" subject-name="Allowed">'
                                       f'<v name="entry">{entry}</v><v name="printer">allowed</v><v name="grams">50</v>'
@@ -128,7 +128,7 @@ def test_scoped_report_reads_only_authorized_usage_and_journal_undo(monkeypatch)
 
 
 def test_hub_monthly_html_and_csv_have_same_totals(tmp_path, monkeypatch):
-    from filament_kit import config, modules, setup_code
+    from spoolwarden import config, modules, setup_code
     from test_setup_page import CODE, Helper, client, make
     for key in ("state", "etc"):
         path = tmp_path / key

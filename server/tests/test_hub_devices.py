@@ -12,9 +12,9 @@ import time
 
 import pytest
 
-from filament_kit import pairing, helper as setup_helper, station_requests, trusted
-from filament_kit.helper import server as helper_server
-from filament_kit.web.slots import INTAKE_DEVICE
+from spoolwarden import pairing, helper as setup_helper, station_requests, trusted
+from spoolwarden.helper import server as helper_server
+from spoolwarden.web.slots import INTAKE_DEVICE
 
 from test_hub_page_audit import CODE, ROOT, _missing, _node, _run, hub_app, hub_change  # noqa: F401
 

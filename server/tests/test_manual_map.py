@@ -5,7 +5,7 @@ import copy
 
 import pytest
 
-from filament_kit.bridge import ams, manual, mapping, registry
+from spoolwarden.bridge import ams, manual, mapping, registry
 
 SERIAL = "0948ZZ0A0000001"
 

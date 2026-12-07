@@ -14,10 +14,10 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit import config, event_sink
-from filament_kit.bridge import usage
-from filament_kit.profiles import statexml
-from filament_kit.spoolman import SpoolmanError
+from spoolwarden import config, event_sink
+from spoolwarden.bridge import usage
+from spoolwarden.profiles import statexml
+from spoolwarden.spoolman import SpoolmanError
 
 SERIAL = "0948ZZ0A0000001"
 NOW = 1_795_000_000.0       # 2026-11-18T10:26:40Z
@@ -216,9 +216,9 @@ needs_flock = pytest.mark.skipif(fcntl is None, reason="flock: Linux only")
 
 
 def _sub_env():
-    import filament_kit
+    import spoolwarden
     env = dict(os.environ)
-    env["PYTHONPATH"] = os.pathsep.join([str(Path(filament_kit.__file__).parent.parent), env.get("PYTHONPATH", "")])
+    env["PYTHONPATH"] = os.pathsep.join([str(Path(spoolwarden.__file__).parent.parent), env.get("PYTHONPATH", "")])
     return env
 
 
@@ -251,7 +251,7 @@ def test_two_processes_making_the_first_appends_lose_nothing():
     d = _dir()
     d.mkdir(parents=True)
     (d / "usage.jsonl").write_text(json.dumps(_entry(E1, "2026-11-10T10:00:00Z")) + "\n", encoding="utf-8")
-    code = ("import sys\nfrom filament_kit.bridge import usage\n"
+    code = ("import sys\nfrom spoolwarden.bridge import usage\n"
             "for i in range(30): usage.append('%s', {'job': sys.argv[1] + str(i), 'at': '2026-11-12T10:00:00Z'})\n" % SERIAL)
     procs = [subprocess.Popen([sys.executable, "-c", code, tag], env=_sub_env()) for tag in ("p", "q")]
     assert [p.wait(60) for p in procs] == [0, 0]
@@ -743,13 +743,13 @@ def test_a_pending_lock_held_by_another_process_is_waited_for_only_so_long(monke
 def test_one_process_draining_and_one_pending_at_once_lose_and_double_nothing():
     ids = [f"{i:032x}" for i in range(1, 401)]
     drain = os.linesep.join([
-        "import time", "from filament_kit.bridge import usage",
+        "import time", "from spoolwarden.bridge import usage",
         "for _ in range(1500):",
         "    with usage._flocked('%s'):" % SERIAL,
         "        usage._drain('%s')" % SERIAL,
         "    time.sleep(0.0005)"])
     pend = os.linesep.join([
-        "import sys, time", "from filament_kit.bridge import usage",
+        "import sys, time", "from spoolwarden.bridge import usage",
         "for i in sys.argv[1:]:",
         "    usage._pend('%s', {'id': i, 'at': '2026-11-12T10:00:00Z', 'job': 'j' + i, 'grams': 1.0, 'spool_id': 7, 'slot': 'A1', 'observe': False})" % SERIAL,
         "    pass"])

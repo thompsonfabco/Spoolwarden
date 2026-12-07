@@ -41,17 +41,17 @@ from types import SimpleNamespace
 import pytest
 from starlette.testclient import TestClient
 
-from filament_kit import __main__ as hub_main
+from spoolwarden import __main__ as hub_main
 import shutil
-from filament_kit.cli import registry as cli_registry
-from filament_kit import cli, config, csv_io, demo, event_sink, events, intake, local_reader, modules, pairing, setup_code, helper as setup_helper, setup_page, status, web_access
-from filament_kit.helper import _jobs as helper_jobs
-from filament_kit.api import create_app
-from filament_kit.bridge import camera, family, mapping, registry
-from filament_kit.bridge.connection import Manager
-from filament_kit.bridge.klipper.manager import KlipperFamily
-from filament_kit.demo import printers
-from filament_kit.spoolman import Spoolman
+from spoolwarden.cli import registry as cli_registry
+from spoolwarden import cli, config, csv_io, demo, event_sink, events, intake, local_reader, modules, pairing, setup_code, helper as setup_helper, setup_page, status, web_access
+from spoolwarden.helper import _jobs as helper_jobs
+from spoolwarden.api import create_app
+from spoolwarden.bridge import camera, family, mapping, registry
+from spoolwarden.bridge.connection import Manager
+from spoolwarden.bridge.klipper.manager import KlipperFamily
+from spoolwarden.demo import printers
+from spoolwarden.spoolman import Spoolman
 
 ON = frozenset({"server", "printers", "klipper", "local_intake"})
 CODE = "12345678"
@@ -167,7 +167,7 @@ def fk_env(tmp_path, monkeypatch):
     cfg["web"] = {**cfg["web"], "lan": ["192.0.2.0/24"]}
     config.save(cfg)
     monkeypatch.setattr(setup_code, "SCRYPT", {**setup_code.SCRYPT, "n": 2 ** 10})
-    from filament_kit.web import auth as web_auth
+    from spoolwarden.web import auth as web_auth
     if hasattr(web_auth, "SCRYPT"):
         monkeypatch.setattr(web_auth, "SCRYPT", {**web_auth.SCRYPT, "n": 2 ** 10})
     setup_code.write(CODE)
@@ -686,7 +686,7 @@ def test_the_mount_guard_fails_a_mountable_demo_with_a_list_left(monkeypatch):
 def test_start_refuses_while_the_demo_is_not_mountable(tmp_path):
     """`demo.MOUNTABLE` is False in the product: `start()` raises `NotMountable` and makes nothing, so wiring the demo into
     a command or a route before the leak lists are empty switches nothing on."""
-    from filament_kit.demo import routes
+    from spoolwarden.demo import routes
     assert demo.MOUNTABLE is False
     before = snapshot(tmp_path)
     with pytest.raises(demo.NotMountable) as e:
@@ -809,7 +809,7 @@ def test_push_stops_in_the_demo(tmp_path, monkeypatch, mountable):
     "Not in the demo.", the alert feed tells no phone, and the sender, the subscriptions file and the VAPID key are not
     touched; a subscription made before the demo is left as it was."""
     pytest.importorskip("mcp")
-    from filament_kit.web import app as web_app, auth, push
+    from spoolwarden.web import app as web_app, auth, push
     real_sender = push.webpush_sender                     # the real one, for the direct call below
     public, origin = "https://mcp.example.test/filament", "https://mcp.example.test"
     cfg = config.load()
@@ -1008,7 +1008,7 @@ def test_a_bambu_manager_started_before_the_demo_goes_quiet_when_it_starts(tmp_p
     (as `main()` wires it, behind a `Switch`), keeps no connection open and sends the printer nothing once `demo.start()`
     returned, and `demo.leave()` puts the connection back for what the real registry holds. The fake client records every
     call: a call after the switch fails the test; before it, the calls prove the test sees a printer being talked to."""
-    from filament_kit.bridge import connection
+    from spoolwarden.bridge import connection
     monkeypatch.setattr(connection, "QUIET_PUSHALL", 0)                  # a connected printer gets a pushall every round
     out = Outside(monkeypatch, tmp_path)
     sm = Spoolman("http://127.0.0.1:1")
@@ -1061,7 +1061,7 @@ class FakeMoonraker:
         self.log, self.host, self.port, self._key = log, host, port, api_key
 
     def __getattr__(self, name):
-        from filament_kit.bridge.klipper.moonraker import Offline
+        from spoolwarden.bridge.klipper.moonraker import Offline
 
         def call(*a, **k):
             self.log.append(f"{name}")
@@ -1105,7 +1105,7 @@ def test_the_root_helper_and_the_system_jobs_refuse_before_any_process(tmp_path,
     page's own code check answers 409 "Not in the demo." before it starts anything; and the code that runs as root on its
     own (the apply, the update and its rollback, the backup and its timer, the job runner) refuses the same way. A process,
     a socket or a write outside the demo's folder fails the test."""
-    from filament_kit import apply, backup, updates
+    from spoolwarden import apply, backup, updates
     monkeypatch.delenv("FK_NO_SYSTEMD")
     demo.start(spoolman=type("E", (), {"get": lambda self, p: []})(), registry_load=lambda: {})
     out = Outside(monkeypatch, tmp_path)

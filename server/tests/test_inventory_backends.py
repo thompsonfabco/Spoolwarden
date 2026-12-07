@@ -2,10 +2,10 @@
 from types import SimpleNamespace
 
 import pytest
-from filament_kit import demo, inventory_backends as backends
-from filament_kit.core import plugins
-from filament_kit.inventory_port import inventory_provider
-from filament_kit.spoolman import Spoolman, SpoolmanError
+from spoolwarden import demo, inventory_backends as backends
+from spoolwarden.core import plugins
+from spoolwarden.inventory_port import inventory_provider
+from spoolwarden.spoolman import Spoolman, SpoolmanError
 
 
 def test_default_and_unknown():
@@ -48,7 +48,7 @@ def test_disabled_backend_never_falls_back(monkeypatch):
 
 
 def test_report_queries_the_selected_inventory_service(monkeypatch):
-    from filament_kit import report, updates
+    from spoolwarden import report, updates
 
     version = {"version": "2.1.0"}
     spec = backends.InventoryBackend("extra.transport", lambda url, timeout: lambda *args: version)

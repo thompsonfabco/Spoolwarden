@@ -4,8 +4,8 @@ import socket
 
 import pytest
 
-from filament_kit import apply, config, hubport, modules
-from filament_kit.apply import executor as apply_executor
+from spoolwarden import apply, config, hubport, modules
+from spoolwarden.apply import executor as apply_executor
 
 
 @pytest.fixture(autouse=True)

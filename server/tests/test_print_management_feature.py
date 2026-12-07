@@ -7,10 +7,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from filament_kit import config, demo, modules
-from filament_kit.core import maintenance, plugins
-from filament_kit.enterprise import store
-from filament_kit.plugins.print_management import service
+from spoolwarden import config, demo, modules
+from spoolwarden.core import maintenance, plugins
+from spoolwarden.enterprise import store
+from spoolwarden.plugins.print_management import service
 
 
 def _cfg(profile="manual_core", draining=False):
@@ -22,8 +22,8 @@ def _cfg(profile="manual_core", draining=False):
 def test_first_import_keeps_feature_visible(first):
     server = Path(__file__).resolve().parents[1]
     env = dict(os.environ, PYTHONPATH=str(server))
-    code = ("import importlib, sys; importlib.import_module('filament_kit.plugins.print_management.' + sys.argv[1]); "
-            "from filament_kit import modules; assert 'print_management' in modules.MODULES")
+    code = ("import importlib, sys; importlib.import_module('spoolwarden.plugins.print_management.' + sys.argv[1]); "
+            "from spoolwarden import modules; assert 'print_management' in modules.MODULES")
     subprocess.run([sys.executable, "-B", "-c", code, first], cwd=server, env=env, check=True, timeout=30)
 
 
@@ -222,8 +222,8 @@ def test_damaged_managed_configuration_refuses_and_preserves_recovery(monkeypatc
 
 
 def test_real_cli_commands_and_rejected_change_do_not_audit(monkeypatch, tmp_path, capsys):
-    from filament_kit import cli
-    from filament_kit.cli import context
+    from spoolwarden import cli
+    from spoolwarden.cli import context
 
     monkeypatch.setenv("FK_ETC", str(tmp_path))
     monkeypatch.setattr(context, "_require_root", lambda: True)
@@ -281,7 +281,7 @@ def test_interrupted_activation_and_removal_are_retryable(tmp_path, monkeypatch)
 
 def test_copied_settings_do_not_activate_a_new_host(tmp_path, monkeypatch):
     import shutil
-    from filament_kit import cli
+    from spoolwarden import cli
 
     source, target = tmp_path / "source", tmp_path / "target"
     monkeypatch.setenv("FK_ETC", str(source))
@@ -310,8 +310,8 @@ def test_unmanaged_enterprise_recovery(tmp_path, monkeypatch):
 
 def test_same_host_rollback_cannot_widen_profile_or_cancel_drain(monkeypatch, tmp_path):
     import json
-    from filament_kit import cli
-    from filament_kit.cli import context
+    from spoolwarden import cli
+    from spoolwarden.cli import context
 
     monkeypatch.setenv("FK_ETC", str(tmp_path))
     monkeypatch.setattr(context, "_require_root", lambda: True)
@@ -342,8 +342,8 @@ def test_same_host_rollback_cannot_widen_profile_or_cancel_drain(monkeypatch, tm
 
 
 def test_interrupted_policy_write_stays_fenced_until_root_drain(monkeypatch, tmp_path):
-    from filament_kit import cli
-    from filament_kit.cli import context
+    from spoolwarden import cli
+    from spoolwarden.cli import context
 
     monkeypatch.setenv("FK_ETC", str(tmp_path))
     monkeypatch.setattr(context, "_require_root", lambda: True)
@@ -368,8 +368,8 @@ def test_interrupted_policy_write_stays_fenced_until_root_drain(monkeypatch, tmp
 @pytest.mark.parametrize("off_flags", [{"print_management": False}, {}])
 def test_root_drain_recovers_locally_approved_observation_after_off_restore(monkeypatch, tmp_path, off_flags):
     import json
-    from filament_kit import cli
-    from filament_kit.cli import context
+    from spoolwarden import cli
+    from spoolwarden.cli import context
 
     monkeypatch.setenv("FK_ETC", str(tmp_path))
     monkeypatch.setattr(demo, "is_on", lambda: False)
@@ -392,8 +392,8 @@ def test_root_drain_recovers_locally_approved_observation_after_off_restore(monk
 
 def test_root_drain_cannot_reenable_missing_enterprise_on_restore(monkeypatch, tmp_path):
     import json
-    from filament_kit import cli
-    from filament_kit.cli import context
+    from spoolwarden import cli
+    from spoolwarden.cli import context
 
     monkeypatch.setenv("FK_ETC", str(tmp_path))
     monkeypatch.setattr(context, "_require_root", lambda: True)
@@ -407,8 +407,8 @@ def test_root_drain_cannot_reenable_missing_enterprise_on_restore(monkeypatch, t
 @pytest.mark.parametrize("mode", ["off", "observe_only", "manual_core", "demo"])
 def test_unavailable_operations_through_public_dispatchers(monkeypatch, tmp_path, mode):
     from starlette.testclient import TestClient
-    from filament_kit import cli, output, rule_execution, rules
-    from filament_kit.api import create_app
+    from spoolwarden import cli, output, rule_execution, rules
+    from spoolwarden.api import create_app
 
     for name in ("etc", "state", "opt"):
         monkeypatch.setenv("FK_" + name.upper(), str(tmp_path / name))
@@ -470,7 +470,7 @@ def test_unavailable_operations_through_public_dispatchers(monkeypatch, tmp_path
         # Receipt retention has legitimate DB work in manual mode, after all denied operations above.
         scheduled = []
         if mode in {"observe_only", "manual_core"}:
-            from filament_kit.plugins.print_management import (
+            from spoolwarden.plugins.print_management import (
                 assignment_reconcile,
                 dispatch,
                 maintenance_schedule,
@@ -483,7 +483,7 @@ def test_unavailable_operations_through_public_dispatchers(monkeypatch, tmp_path
             monkeypatch.setattr(maintenance_schedule, "service_schedules_tick", lambda: None)
             monkeypatch.setattr(sample_ingest, "prune_expired_samples", lambda: None)
         if mode == "manual_core":
-            from filament_kit.enterprise.store.repos import production_jobs
+            from spoolwarden.enterprise.store.repos import production_jobs
             monkeypatch.setattr(production_jobs, "retention_tick", lambda: scheduled.append("retention"))
         assert maintenance.MaintenanceLoop(config_loader=lambda: cfg).tick() == (7 if mode in {"observe_only", "manual_core"} else 0)
         assert scheduled == (
@@ -497,8 +497,8 @@ def test_unavailable_operations_through_public_dispatchers(monkeypatch, tmp_path
 
 def test_unmanaged_paired_inventory_read_still_succeeds(monkeypatch, tmp_path):
     from starlette.testclient import TestClient
-    from filament_kit import pairing
-    from filament_kit.api import create_app
+    from spoolwarden import pairing
+    from spoolwarden.api import create_app
 
     for name in ("etc", "state", "opt"):
         folder = tmp_path / name

@@ -9,13 +9,13 @@ import secrets
 import enterprise_seal
 import pytest
 
-from filament_kit import config, pairing, helper as setup_helper
-from filament_kit.enterprise import rbac, sessions, users
-from filament_kit.enterprise.auth import helper_client
-from filament_kit.enterprise.store import get as get_store
-from filament_kit.enterprise.store.errors import PermissionDenied
-from filament_kit.enterprise.store.repos import roles as roles_repo
-from filament_kit.enterprise.store.repos import sessions as sessions_repo
+from spoolwarden import config, pairing, helper as setup_helper
+from spoolwarden.enterprise import rbac, sessions, users
+from spoolwarden.enterprise.auth import helper_client
+from spoolwarden.enterprise.store import get as get_store
+from spoolwarden.enterprise.store.errors import PermissionDenied
+from spoolwarden.enterprise.store.repos import roles as roles_repo
+from spoolwarden.enterprise.store.repos import sessions as sessions_repo
 
 ADMIN_PW = "Tq7-zebra-lantern-91"
 

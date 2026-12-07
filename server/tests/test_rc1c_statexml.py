@@ -12,8 +12,8 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit import config
-from filament_kit.profiles import builds, lines as lines_mod, statexml
+from spoolwarden import config
+from spoolwarden.profiles import builds, lines as lines_mod, statexml
 
 import test_builds as TB
 import test_generate as TG

@@ -3,7 +3,7 @@ import uuid
 
 import pytest
 
-from filament_kit import printer_care as care
+from spoolwarden import printer_care as care
 
 
 def change(action, **values):

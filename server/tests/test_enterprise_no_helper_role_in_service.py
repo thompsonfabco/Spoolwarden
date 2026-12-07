@@ -22,7 +22,7 @@ from pathlib import Path
 import pytest
 from fk_pg import pg_ident_db  # noqa: F401 - the production pg_ident fixture (tools/testenv_plugin/fk_pg.py)
 
-PKG = Path(__file__).resolve().parents[1] / "filament_kit"
+PKG = Path(__file__).resolve().parents[1] / "spoolwarden"
 
 # Whole modules only root runs.
 ROOT_ONLY_MODULES: dict[str, str] = {
@@ -32,7 +32,7 @@ ROOT_ONLY_MODULES: dict[str, str] = {
     "helper/_access_floors.py": "the root setup helper's floor checks (runs only in filament-kit-setup@.service as root)",
     "helper/_auth_factors.py": "the root setup helper's factor verifier (runs only in filament-kit-setup@.service as root)",
     "enterprise/root_mfa.py": "the root helper's own second-factor store (etc/root-mfa, root 0700); called from "
-                              "filament_kit.helper, the root CLI (cli.py enterprise reset-mfa) and the helper-verified "
+                              "spoolwarden.helper, the root CLI (cli.py enterprise reset-mfa) and the helper-verified "
                               "TOTP provider",
     "enterprise/store/admin_ops.py": "root `spoolwarden db ...` operations (upgrade, audit export, LDAP claim, their "
                                      "root events)",
@@ -58,9 +58,9 @@ ROOT_ONLY_FUNCTIONS: dict[tuple[str, str], str] = {
     ("enterprise/rbac.py", "create_role"): "no kit-server caller; the Hub uses the helper op enterprise_role_op",
     ("enterprise/rbac.py", "update_role"): "no kit-server caller; the Hub uses the helper op enterprise_role_op",
     ("enterprise/rbac.py", "delete_role"): "no kit-server caller; the Hub uses the helper op enterprise_role_op",
-    ("enterprise/saml_auth.py", "ensure_sp_keypair"): "called only by filament_kit.helper (enterprise_saml_sp_key)",
+    ("enterprise/saml_auth.py", "ensure_sp_keypair"): "called only by spoolwarden.helper (enterprise_saml_sp_key)",
     ("enterprise/secrets_store.py", "set_config_secret"): "callers: users.set_secret, whose callers are root "
-                                                          "(certs.cert_ca_bundle via filament_kit.helper, the CLI)",
+                                                          "(certs.cert_ca_bundle via spoolwarden.helper, the CLI)",
     ("enterprise/secrets_store.py", "delete_config_secret"): "callers: users.delete_secret (root, as above)",
     ("enterprise/secrets_store.py", "rotate_all_secrets"): "`enterprise rotate-key` at the root command line",
     ("enterprise/secrets_store.py", "finish_key_rotation"): "callers: rotate_all_secrets, the root "
@@ -74,8 +74,8 @@ ROOT_ONLY_FUNCTIONS: dict[tuple[str, str], str] = {
                                                                     "in verify(); the kit forwards to the helper",
     ("enterprise/auth/providers/totp.py", "_verify_in_helper"): "as password.py",
     ("enterprise/auth/providers/recovery.py", "_verify_in_helper"): "as password.py",
-    ("enterprise/auth/providers/webauthn.py", "helper_begin"): "called only by filament_kit.helper (_auth_factors) as root",
-    ("enterprise/auth/providers/webauthn.py", "helper_verify"): "called only by filament_kit.helper (_auth_factors) as root",
+    ("enterprise/auth/providers/webauthn.py", "helper_begin"): "called only by spoolwarden.helper (_auth_factors) as root",
+    ("enterprise/auth/providers/webauthn.py", "helper_verify"): "called only by spoolwarden.helper (_auth_factors) as root",
     ("plugins/print_management/gateway/qualification.py", "gateway_qualification_command"): "root-only CLI subcommand (requires_root=True, checked via context._require_root())",
 }
 
@@ -265,9 +265,9 @@ def test_pg_ident_refuses_the_helper_roles_to_the_kit_user(pg_cluster, pg_ident_
 
 
 def test_service_process_paths_never_reach_the_helper_role(pg_ident_db, monkeypatch):  # noqa: F811
-    from filament_kit.enterprise import policy, scim, service_accounts, sessions, store, users
-    from filament_kit.enterprise.auth import helper_client
-    from filament_kit.enterprise.store.errors import PermissionDenied
+    from spoolwarden.enterprise import policy, scim, service_accounts, sessions, store, users
+    from spoolwarden.enterprise.auth import helper_client
+    from spoolwarden.enterprise.store.errors import PermissionDenied
 
     assert helper_client.root_process() is False
 
@@ -319,7 +319,7 @@ def _seed_as_helper(pg_cluster, dbname: str, fn):
     for the session, so the database checks the helper role's own grants and context."""
     import psycopg
 
-    from filament_kit.enterprise.store.tx import Tx
+    from spoolwarden.enterprise.store.tx import Tx
 
     with psycopg.connect(pg_cluster.conninfo(dbname=dbname, user="postgres")) as conn:
         with conn.cursor() as cur:
@@ -343,11 +343,11 @@ def test_hub_sessions_route_for_an_aal1_admin_never_reaches_the_helper_role(pg_c
 
     from starlette.testclient import TestClient
 
-    from filament_kit import api, config, setup_page
-    from filament_kit.enterprise import sessions, store, users
-    from filament_kit.enterprise.store.repos import sessions as sessions_repo
-    from filament_kit.enterprise.store.repos import users as users_repo
-    from filament_kit.enterprise.store.types import PublicPolicyRow
+    from spoolwarden import api, config, setup_page
+    from spoolwarden.enterprise import sessions, store, users
+    from spoolwarden.enterprise.store.repos import sessions as sessions_repo
+    from spoolwarden.enterprise.store.repos import users as users_repo
+    from spoolwarden.enterprise.store.types import PublicPolicyRow
 
     raw = secrets.token_urlsafe(32)
 
@@ -412,11 +412,11 @@ def test_hub_user_update_by_an_aal1_admin_reaches_the_helper(pg_cluster, pg_iden
 
     from starlette.testclient import TestClient
 
-    from filament_kit import api, config, setup_page
-    from filament_kit.enterprise import sessions, store, users
-    from filament_kit.enterprise.store.repos import sessions as sessions_repo
-    from filament_kit.enterprise.store.repos import users as users_repo
-    from filament_kit.enterprise.store.types import PublicPolicyRow
+    from spoolwarden import api, config, setup_page
+    from spoolwarden.enterprise import sessions, store, users
+    from spoolwarden.enterprise.store.repos import sessions as sessions_repo
+    from spoolwarden.enterprise.store.repos import users as users_repo
+    from spoolwarden.enterprise.store.types import PublicPolicyRow
 
     raw = secrets.token_urlsafe(32)
 

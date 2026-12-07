@@ -8,11 +8,11 @@ import pytest
 from fakes.claude_fake import FakeClaude
 from starlette.testclient import TestClient
 
-from filament_kit import config, intake_history, inventory, pairing
-from filament_kit.api import create_app
-from filament_kit.intake import read_labels
-from filament_kit.profiles import statexml
-from filament_kit.spoolman import Spoolman
+from spoolwarden import config, intake_history, inventory, pairing
+from spoolwarden.api import create_app
+from spoolwarden.intake import read_labels
+from spoolwarden.profiles import statexml
+from spoolwarden.spoolman import Spoolman
 
 JPEG = b"\xff\xd8\xff\xe0" + b"x" * 100
 JPEG2 = b"\xff\xd8\xff\xe0" + b"y" * 120
@@ -214,7 +214,7 @@ def test_a_proposal_must_be_text(sm):
 
 def test_the_add_tool_says_nothing_of_the_history_to_other_callers(sm):
     """The MCP tool result carries `saved` / `tag` only for the kit's own page."""
-    from filament_kit.web import mcp_tools
+    from spoolwarden.web import mcp_tools
     tools = mcp_tools.Tools(sm)
     it = {k: v for k, v in ITEM.items() if k not in ("photos", "existing_filament_id", "estimates", "sealed_reason")}
     out = tools.add_spools([it], True)
@@ -400,8 +400,8 @@ def test_history_needs_a_token(sm):
 
 
 def test_cli_lists_records_with_their_photo_paths(sm, capsys, monkeypatch):
-    from filament_kit import cli
-    from filament_kit.cli import intake_recent
+    from spoolwarden import cli
+    from spoolwarden.cli import intake_recent
     monkeypatch.setattr(cli.cmd_intake, "Spoolman", lambda url: sm)
     monkeypatch.setattr(intake_recent, "Spoolman", lambda url: sm)
     _, hid = add(sm, read_id=read(sm)["read_id"])
@@ -419,8 +419,8 @@ def test_cli_lists_records_with_their_photo_paths(sm, capsys, monkeypatch):
 
 
 def test_cli_edits_some_of_the_spools(sm, capsys, monkeypatch):
-    from filament_kit import cli
-    from filament_kit.cli import intake_recent
+    from spoolwarden import cli
+    from spoolwarden.cli import intake_recent
     monkeypatch.setattr(cli.cmd_intake, "Spoolman", lambda url: sm)
     monkeypatch.setattr(intake_recent, "Spoolman", lambda url: sm)
     r, hid = add(sm, count=2)
@@ -441,7 +441,7 @@ def test_a_corrected_brand_joins_the_filament_that_has_it_and_takes_its_values(s
 
 
 def test_the_intake_station_save_is_recorded_with_its_photo(sm, monkeypatch):
-    from filament_kit import station_flow
+    from spoolwarden import station_flow
     out = read(sm, images=(JPEG,))
     item = {k: v for k, v in ITEM.items() if k not in ("photos", "estimates")}
     item["read_id"] = out["read_id"]

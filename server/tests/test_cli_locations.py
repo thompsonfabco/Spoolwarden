@@ -12,12 +12,12 @@ import sys
 import pytest
 from starlette.testclient import TestClient
 
-from filament_kit.cli import cmd_config
-from filament_kit import apply, cli, config, inventory, locations_cli, output, pairing, storage, storage_api
-from filament_kit.api import create_app
-from filament_kit.spoolman import SpoolmanError
-from filament_kit.storage import ANY, CONTAINERS, MATERIALS, Location, Storage
-from filament_kit.apply import executor as apply_executor
+from spoolwarden.cli import cmd_config
+from spoolwarden import apply, cli, config, inventory, locations_cli, output, pairing, storage, storage_api
+from spoolwarden.api import create_app
+from spoolwarden.spoolman import SpoolmanError
+from spoolwarden.storage import ANY, CONTAINERS, MATERIALS, Location, Storage
+from spoolwarden.apply import executor as apply_executor
 
 
 class FakeSm:
@@ -606,7 +606,7 @@ def test_the_remove_question_counts_spools_as_storage_used_does(capsys):
 
 def test_the_overflow_and_any_sentence_is_said_once_by_add_edit_and_default_overflow(capsys, sm):
     from pathlib import Path
-    from filament_kit.locations_cli import text
+    from spoolwarden.locations_cli import text
     sentence = text("storage_error_overflow_any")
     assert run(capsys, sm, "locations", "add", "Shelf", "--takes", "any")[0] == 0
     seen = [run(capsys, sm, "locations", "add", "Rack 2", "--takes", "any", "--overflow")[2],

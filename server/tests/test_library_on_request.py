@@ -13,7 +13,7 @@ import pytest
 import test_generate as tg
 import test_library as tl
 from test_library import served  # noqa: F401  (fixture)
-from filament_kit import cli, library, modules
+from spoolwarden import cli, library, modules
 
 ROOT = Path(__file__).resolve().parents[2]
 PACKAGED = Path(library.__file__).parent / "library_data"
@@ -401,7 +401,7 @@ def test_install_sh_hands_the_old_library_to_the_new_program():
 # switching the library on downloads it
 
 def test_plan_downloads_when_library_on_and_missing(fresh):
-    from filament_kit import apply
+    from spoolwarden import apply
     cfg = modules.set_mode({}, "server", say=None)
     cfg["modules"]["library"] = True
     acts = apply.plan(cfg)
@@ -413,7 +413,7 @@ def test_plan_downloads_when_library_on_and_missing(fresh):
 
 
 def test_plan_does_not_download_when_a_copy_exists():
-    from filament_kit import apply
+    from spoolwarden import apply
     cfg = modules.set_mode({}, "server", say=None)
     cfg["modules"]["library"] = True
     assert library.load().source == "updated"
@@ -422,7 +422,7 @@ def test_plan_does_not_download_when_a_copy_exists():
 
 def test_library_fetch_failure_is_a_warning(capsys):
     import subprocess
-    from filament_kit import apply
+    from spoolwarden import apply
     ran = []
 
     def run(cmd):

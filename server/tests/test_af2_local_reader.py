@@ -6,7 +6,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from filament_kit import local_reader, pairing, station_client
+from spoolwarden import local_reader, pairing, station_client
 
 HEALTH = {"status": "ok", "api_version": "1.0", "module_version": "1.2.3", "tiers": {"cpu": {"usable": True}}}
 FP_OTHER = "ab" * 32

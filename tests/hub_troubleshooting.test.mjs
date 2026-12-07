@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { troubleshootingGuide, guidedSteps } from "../server/filament_kit/setup_static/setup_troubleshooting.js";
+import { troubleshootingGuide, guidedSteps } from "../server/spoolwarden/setup_static/setup_troubleshooting.js";
 
 test("failed checks use a fixed diagnostic guide while healthy and disabled checks add no instructions", () => {
   assert.equal(troubleshootingGuide("spoolman.reachable", "fail", true).step, "guide_inventory");

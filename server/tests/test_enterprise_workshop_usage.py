@@ -5,9 +5,9 @@ import uuid
 
 import enterprise_seal
 
-from filament_kit import analytics
-from filament_kit.enterprise import policy, rbac, store, users, workshop
-from filament_kit.enterprise.store.repos.events import append_via_api
+from spoolwarden import analytics
+from spoolwarden.enterprise import policy, rbac, store, users, workshop
+from spoolwarden.enterprise.store.repos.events import append_via_api
 from test_enterprise_users_sessions import enterprise_env  # noqa: F401
 
 

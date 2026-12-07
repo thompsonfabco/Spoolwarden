@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from filament_kit import config
-from filament_kit.api import routes_intake as api
+from spoolwarden import config
+from spoolwarden.api import routes_intake as api
 from test_setup_page import BASE, HOME, Helper, client, env, make  # noqa: F401  (env is a fixture)
 
 ORIGIN = BASE           # https://kit.local:8710: the page's own origin in the kit server
@@ -42,7 +42,7 @@ def test_a_post_needs_the_pages_own_origin(app):
 
 def test_it_pairs_as_its_own_device_and_sends_no_push(monkeypatch, env):  # noqa: F811
     made = {}
-    from filament_kit.web import intake, slots
+    from spoolwarden.web import intake, slots
 
     real = intake.IntakeApp.__init__
 
@@ -61,7 +61,7 @@ def test_it_pairs_as_its_own_device_and_sends_no_push(monkeypatch, env):  # noqa
 
 def test_the_kits_own_pairing_is_built_in_and_not_revoked_from_the_page(app):
     from test_setup_page import post
-    from filament_kit import pairing
+    from spoolwarden import pairing
     pairing.make_cert("kit", ["192.0.2.5"], config.paths().etc)
     own = pairing.issue(api.INTAKE_DEVICE).token
     pairing.check(own)
@@ -76,7 +76,7 @@ def test_the_kits_own_pairing_is_built_in_and_not_revoked_from_the_page(app):
 
 
 def test_its_refused_token_says_a_restart_fixes_it(env, caplog):  # noqa: F811
-    from filament_kit.web import slots
+    from spoolwarden.web import slots
     kit = slots.KitApi(token_file=config.paths().state / api.INTAKE_TOKEN, device=api.INTAKE_DEVICE)
     with caplog.at_level("ERROR"):
         kit._refuse()

@@ -5,10 +5,10 @@ import subprocess
 
 import pytest
 
-from filament_kit import apply, cli, config, modules, pairing
-from filament_kit.cli import cmd_config
-from filament_kit.modules import ModuleError
-from filament_kit.apply import station_sync as apply_station_sync, systemd_units as apply_systemd_units
+from spoolwarden import apply, cli, config, modules, pairing
+from spoolwarden.cli import cmd_config
+from spoolwarden.modules import ModuleError
+from spoolwarden.apply import station_sync as apply_station_sync, systemd_units as apply_systemd_units
 
 HOME = " ".join(apply_station_sync.HOME_RANGES)
 

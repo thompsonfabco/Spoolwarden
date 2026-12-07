@@ -12,8 +12,8 @@ import time
 
 import pytest
 
-from filament_kit import config, intake, intake_history, inventory, pairing
-from filament_kit.spoolman import Spoolman
+from spoolwarden import config, intake, intake_history, inventory, pairing
+from spoolwarden.spoolman import Spoolman
 
 from test_hub_page_audit import CODE, ITEM, ROOT, _missing, _node, _run, _serve, hub_app  # noqa: F401  (hub_app is a fixture)
 

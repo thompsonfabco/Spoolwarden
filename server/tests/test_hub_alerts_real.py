@@ -7,7 +7,7 @@ from __future__ import annotations
 import httpx
 import pytest
 
-from filament_kit import alerts, events
+from spoolwarden import alerts, events
 from hub_alerts_stub import drive, full_disk, hub_app, hub_stub  # noqa: F401
 
 LOOKS = ["console", "workbench", "palette", "panes"]

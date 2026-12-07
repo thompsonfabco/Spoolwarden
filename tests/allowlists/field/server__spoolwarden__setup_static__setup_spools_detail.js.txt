@@ -1,0 +1,1 @@
+server/spoolwarden/setup_static/setup_spools_detail.js | input | 1 | addEventListener("input") match on SW.field() control, not a raw input element

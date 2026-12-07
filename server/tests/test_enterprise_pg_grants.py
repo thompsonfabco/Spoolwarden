@@ -451,7 +451,7 @@ def test_sw_mint_and_sw_api_grants_and_single_command_policies(pg_role_conn):
 def test_render_py_has_zero_formatted_sql():
     render_dir = (
         Path(__file__).resolve().parents[1]
-        / "filament_kit"
+        / "spoolwarden"
         / "enterprise"
         / "store"
         / "render"
@@ -478,7 +478,7 @@ def test_render_py_has_zero_formatted_sql():
 def test_0002_ctx_rls_sql_lint_and_grant_before_reset_role():
     mig_path = (
         Path(__file__).resolve().parents[1]
-        / "filament_kit"
+        / "spoolwarden"
         / "enterprise"
         / "store"
         / "migrations"

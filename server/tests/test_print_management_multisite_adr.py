@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from filament_kit.plugins.print_management.plugin import PLUGIN
+from spoolwarden.plugins.print_management.plugin import PLUGIN
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]  # Repository root containing docs/ and server/.
 _ADR_PATH = _REPO_ROOT / "docs" / "print-management-multisite-adr.md"  # PM-705 feasibility ADR document.

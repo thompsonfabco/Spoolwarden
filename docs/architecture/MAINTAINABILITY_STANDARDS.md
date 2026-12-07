@@ -40,7 +40,7 @@ How to extend in 2 steps:
 
 ### Variable declaration comments
 - Every new or modified **module/file-level variable, constant, or class/struct/dataclass field** in **both production and test files** must carry a brief comment stating what the variable is for (its purpose, unit, or invariant).
-- **Exclusions:** Generated or synced files (`server/filament_kit/shared_static/`, `strings/strings.js`, `tokens.*`, `theme-init.js`, `SpoolwardenTokens.kt`, `SecurityTable.kt`, `Tokens.kt`, `Strings.kt`, `esptool.bundle.js`, `hls.min.js`), local variables inside function bodies, and existing untouched legacy files (no mass retroactive edits required).
+- **Exclusions:** Generated or synced files (`server/spoolwarden/shared_static/`, `strings/strings.js`, `tokens.*`, `theme-init.js`, `SpoolwardenTokens.kt`, `SecurityTable.kt`, `Tokens.kt`, `Strings.kt`, `esptool.bundle.js`, `hls.min.js`), local variables inside function bodies, and existing untouched legacy files (no mass retroactive edits required).
 - **Placement:** Prefer **inline trailing comments** (e.g., `MAX_RETRIES = 3  # upper bound for transient RPC retries`) where line length allows to minimize LOC growth; fall back to a comment on the line directly above for multi-line declarations or long lines.
 
 ### "Why" Comments Over "What" Narration
@@ -91,7 +91,7 @@ Replace long `if/elif` chains, giant `switch` blocks, and duplicated boilerplate
 | CLI Commands | `CommandSpec` | Subcommand table mapping command name, parser builder, and `run(args)` entrypoint. |
 | Setup Helper RPC Ops | `OpSpec` | Operation table mapping op name, schema validator, privilege/guard check, and handler. |
 | Settings & Config | `SettingGroupSpec` / `SettingFieldSpec` | Declarative schema driving both backend validation/persistence and UI rendering. |
-| Constants & Policies | `filament_kit.core.constants` | Single source of truth for timeouts, request body limits, file/dir modes, and RBAC roles. |
+| Constants & Policies | `spoolwarden.core.constants` | Single source of truth for timeouts, request body limits, file/dir modes, and RBAC roles. |
 | JS UI Descriptors | `web-shared/constants.js` + `setup_form_kit.js` | Shared descriptor tables for form fields, validation hints, status badges, and API endpoints. |
 
 **Rule of thumb:** If adding a new endpoint, CLI subcommand, RPC op, or setting requires editing more than one `if/elif` dispatch chain, convert that dispatch to a table.
@@ -102,8 +102,8 @@ Replace long `if/elif` chains, giant `switch` blocks, and duplicated boilerplate
 
 Spoolwarden separates **leaf Hub feature modules** from **cross-cutting core infrastructure** using two complementary mechanisms:
 
-### A. Hub Plugin Auto-Discovery (`server/filament_kit/plugins/<name>/`)
-Standard Hub modules (printer adapters, intake helpers, calibration tools, UI tabs) live in `server/filament_kit/plugins/<name>/` and export:
+### A. Hub Plugin Auto-Discovery (`server/spoolwarden/plugins/<name>/`)
+Standard Hub modules (printer adapters, intake helpers, calibration tools, UI tabs) live in `server/spoolwarden/plugins/<name>/` and export:
 
 ```python
 PLUGIN = HubPlugin(
@@ -114,14 +114,14 @@ PLUGIN = HubPlugin(
 )
 ```
 
-- **Auto-discovered at boot** by scanning `filament_kit.plugins.*`.
+- **Auto-discovered at boot** by scanning `spoolwarden.plugins.*`.
 - Adding or removing a standard Hub plugin requires **zero edits** to core server files or other plugins.
-- Plugins must not import private internals of sibling plugins; shared contracts come from `filament_kit.core`.
+- Plugins must not import private internals of sibling plugins; shared contracts come from `spoolwarden.core`.
 
-### B. Typed Core Provider Ports (`filament_kit/core/hooks.py`)
+### B. Typed Core Provider Ports (`spoolwarden/core/hooks.py`)
 Cross-cutting subsystems such as `enterprise` cannot act as isolated leaf plugins because they govern authentication, authorization, storage encryption/backup, audit logging, and network policy across the entire server.
 
-Instead of scattering `if enterprise_enabled:` branches through core code, `filament_kit/core/hooks.py` defines **6 typed Core Provider Ports**:
+Instead of scattering `if enterprise_enabled:` branches through core code, `spoolwarden/core/hooks.py` defines **6 typed Core Provider Ports**:
 
 1. `AuthProvider` — session/token verification, login/SSO flows, and identity resolution.
 2. `AuthorizationProvider` — RBAC/policy evaluation for routes, ops, and resources.

@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from filament_kit import config, event_sink, pairing
-from filament_kit.enterprise import policy, scim, users
+from spoolwarden import config, event_sink, pairing
+from spoolwarden.enterprise import policy, scim, users
 
 ADMIN_PW = "Tq7-zebra-lantern-91"
 IDP = "https://idp.example/metadata"

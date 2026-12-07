@@ -9,7 +9,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 
-from filament_kit import cli, config, pairing, station_client
+from spoolwarden import cli, config, pairing, station_client
 
 
 @pytest.fixture(autouse=True)

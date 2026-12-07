@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 
 import pytest
 
-from filament_kit.bridge import xmlfile
+from spoolwarden.bridge import xmlfile
 
 SCHEMA = xmlfile.E(attrs={"version": xmlfile.text}, required=("version",),
                    children={"items": xmlfile.E(children={"item": xmlfile.E(

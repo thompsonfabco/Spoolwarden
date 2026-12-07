@@ -9,8 +9,8 @@ import pytest
 from test_console_core import app, helper, owned  # noqa: F401
 from test_setup_page import client, env  # noqa: F401
 
-from filament_kit import cli, config, redact, status, storage
-from filament_kit.storage import ANY, CONTAINERS, MATERIALS, Location, Storage
+from spoolwarden import cli, config, redact, status, storage
+from spoolwarden.storage import ANY, CONTAINERS, MATERIALS, Location, Storage
 
 SAVE = "Storage locations could not be saved"
 READ = "Storage locations could not be read"
@@ -18,7 +18,7 @@ READ = "Storage locations could not be read"
 
 @pytest.fixture(autouse=True)
 def fresh(monkeypatch):
-    from filament_kit import setup_console
+    from spoolwarden import setup_console
     monkeypatch.setattr(setup_console.Cached, "get", lambda self, stamp, fn: fn())      # no 5 s memory in a test
     monkeypatch.setattr(storage, "_logged", set())
     monkeypatch.setattr(storage, "_save_failed", None)

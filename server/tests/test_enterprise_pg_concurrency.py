@@ -11,7 +11,7 @@ from typing import Any, Callable
 
 import pytest
 
-from filament_kit.enterprise.store import repos
+from spoolwarden.enterprise.store import repos
 
 _TEST_PHC = "$scrypt$ln=17,r=8,p=1$AAAAAAAAAAAAAAAAAAAAAA$BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
 _TEST_SEED = "enc:v2:dGVzdHNlZWQxMjM0NTY="

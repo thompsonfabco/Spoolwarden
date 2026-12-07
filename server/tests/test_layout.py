@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit.bridge import ams, hardware, layout, status
+from spoolwarden.bridge import ams, hardware, layout, status
 
 DATA = Path(__file__).parent / "data"
 
@@ -59,7 +59,7 @@ def test_sixteen_units_mixed_with_ht_and_two_externals_get_unique_labels():
 
 def test_clash_suffix_fits_the_load_route_label_pattern():
     """FA-013: a clashing unit's labels must still pass api.LABEL, or the slot could never be loaded."""
-    from filament_kit.api import routes_bridge as api
+    from spoolwarden.api import routes_bridge as api
 
     def u(label):
         return layout.UnitInfo(3, "ams", "AMS", label, (), True, None,
@@ -253,7 +253,7 @@ def test_h2d_fixture_every_model(model):
 
 
 def test_usage_guess_label_uses_the_first_scheme_and_unlimited_labels():
-    from filament_kit.bridge import usage
+    from spoolwarden.bridge import usage
     assert usage._guess_label(6) == "B3" and usage._guess_label(129) == "HT-B"       # no model: legacy
     assert usage._guess_label(254) == "Ext" and usage._guess_label(255) is None
     assert usage._guess_label(4 * 30 + 1) == "AE2"                                   # unit 30: no 26 limit

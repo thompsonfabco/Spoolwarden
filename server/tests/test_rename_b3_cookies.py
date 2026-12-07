@@ -1,6 +1,6 @@
 """B3: cookie names after the rename.
 
-New names: the seven in `filament_kit.newnames`. The device marker and the trusted-computer token are set under both names and
+New names: the seven in `spoolwarden.newnames`. The device marker and the trusted-computer token are set under both names and
 read old name first; the other five are set under the new name only and read new name first, the old name only when the
 new one is missing. Every read goes through one helper per cookie; a scan fails on a direct read anywhere else."""
 from __future__ import annotations
@@ -13,12 +13,12 @@ from types import SimpleNamespace
 import pytest
 from starlette.responses import Response
 
-from filament_kit import camera_ticket, newnames, trusted
-from filament_kit.enterprise import sessions, users
-from filament_kit.enterprise.users import roles_binding
-from filament_kit.setup_console.enterprise import context
-from filament_kit.setup_page import Refused
-from filament_kit.station import page as station_page
+from spoolwarden import camera_ticket, newnames, trusted
+from spoolwarden.enterprise import sessions, users
+from spoolwarden.enterprise.users import roles_binding
+from spoolwarden.setup_console.enterprise import context
+from spoolwarden.setup_page import Refused
+from spoolwarden.station import page as station_page
 
 OLD_NAMES = {"__Host-fk_session", "__Host-fk_device", "__Host-fk_sso_nonce", "__Host-fk_consent", "fk_setup_trusted",
              "fk_setup_camera", "fk_station_session"}      # every cookie name from before the rename
@@ -27,7 +27,7 @@ NEW_NAMES = {newnames.SESSION_COOKIE, newnames.DEVICE_COOKIE, newnames.SSO_NONCE
 MARKER_OLD = "M" * 32       # a device marker as an older release set it
 MARKER_NEW = "N" * 32       # a device marker as this release set it
 TOKEN_A, TOKEN_B = "A" * 43, "B" * 43      # two trusted-computer tokens (43 characters of the token alphabet)
-SRC = Path(__file__).resolve().parents[1] / "filament_kit"      # the production package the scan reads
+SRC = Path(__file__).resolve().parents[1] / "spoolwarden"      # the production package the scan reads
 
 
 def _set_cookie_names(resp: Response) -> list[str]:

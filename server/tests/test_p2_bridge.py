@@ -7,10 +7,10 @@ import time
 
 import pytest
 
-from filament_kit import config
-from filament_kit.bridge import ams, connection, layout, loading, registry, slottest
-from filament_kit.bridge.connection import Manager, slot_setting
-from filament_kit.bridge.registry import Printer
+from spoolwarden import config
+from spoolwarden.bridge import ams, connection, layout, loading, registry, slottest
+from spoolwarden.bridge.connection import Manager, slot_setting
+from spoolwarden.bridge.registry import Printer
 from fakes.fake_paho import FakeClient, FakePrinter
 from test_loading import FakePresets
 
@@ -43,7 +43,7 @@ def test_external_slot_command_by_kind_and_model_addressing():
         assert (pr["ams_id"], pr["tray_id"]) == (ext, 0) and "slot_id" not in pr
     pr = slot_setting(254, 0, SETTING)["print"]                     # no kind: never the external rule
     assert (pr["ams_id"], pr["tray_id"]) == (254, 0) and "slot_id" not in pr
-    from filament_kit.bridge import hardware
+    from spoolwarden.bridge import hardware
     hw = hardware.load()
     assert hw.model("O1D").external_addressing == "tray-is-ams"
     assert hw.model("N6").external_addressing == "tray-is-ams"      # the X2D, like the H2D (unverified)
@@ -174,7 +174,7 @@ def test_slot_test_confirms_every_slot_of_16_units_ht_and_two_externals():
 
 
 def test_load_into_the_right_external_holder(spoolman_url):
-    from filament_kit.spoolman import Spoolman
+    from spoolwarden.spoolman import Spoolman
     sm = Spoolman(spoolman_url)
     sm.ensure_fields()
     v = sm.post("vendor", {"name": "Acme"})
@@ -251,7 +251,7 @@ def test_get_version_rate_limited_with_a_trailing_ask(monkeypatch):
 
 
 def test_old_ext_location_shows_on_ext_l_and_is_moved_back(spoolman_url):
-    from filament_kit.spoolman import Spoolman
+    from spoolwarden.spoolman import Spoolman
     sm = Spoolman(spoolman_url)
     sm.ensure_fields()
     v = sm.post("vendor", {"name": "Acme"})
@@ -284,7 +284,7 @@ def test_saved_map_key_ext_is_read_as_ext_l():
                                      calibrated=True, observe=False))
     m = ams.load_map(SERIAL)
     assert set(m.slots) == {"A1", "Ext-L"}
-    from filament_kit.bridge import usage
+    from spoolwarden.bridge import usage
     assert usage.decode(254, m, "O1D") == ("Ext-L", "map")        # usage decodes 254 to Ext-L
     registry.upsert(Printer(SERIAL, "Lab", "P1S", "10.0.0.5", "13572468", True))
     assert set(ams.load_map(SERIAL).slots) == {"A1", "Ext"}       # a single-holder printer keeps "Ext"

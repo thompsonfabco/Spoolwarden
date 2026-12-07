@@ -4,8 +4,8 @@ from __future__ import annotations
 import asyncio
 from types import SimpleNamespace
 
-from filament_kit.plugins.print_management import service
-from filament_kit.plugins.print_management.gateway import qualification
+from spoolwarden.plugins.print_management import service
+from spoolwarden.plugins.print_management.gateway import qualification
 
 ALL_PASS_FEATURES = {k: "pass" for k in qualification.REQUIRED_FEATURES}  # Valid 10-key feature result map.
 
@@ -78,7 +78,7 @@ def test_at057_drift_invalidation_migration_triggers_present():
     """AT-057: 0027 migration defines drift-invalidation triggers disabling native_enabled on version/printer drift."""
     from pathlib import Path
 
-    sql_path = Path(__file__).resolve().parents[1] / "filament_kit" / "enterprise" / "store" / "migrations" / "0027_production_gateway_and_companion.sql"
+    sql_path = Path(__file__).resolve().parents[1] / "spoolwarden" / "enterprise" / "store" / "migrations" / "0027_production_gateway_and_companion.sql"
     sql_text = sql_path.read_text(encoding="utf-8")
     assert "invalidate_protocol_profile_drift" in sql_text
     assert "disable_native_on_profile_invalidation" in sql_text
@@ -102,8 +102,8 @@ def test_s3_pg_qualification_cli_drift_triggers_and_restore(
 ):
     """S3-#5 & S3-#10: Real PG 0027 test for filtered record_qualification, drift triggers, and same-host restore."""
     from uuid import uuid4
-    from filament_kit.enterprise.store import restore
-    from filament_kit.enterprise.store.repos import production_gateway_qualification
+    from spoolwarden.enterprise.store import restore
+    from spoolwarden.enterprise.store.repos import production_gateway_qualification
     from test_print_management_ownership import _login
 
     manifest = _valid_manifest(profile_id="orca-host", firmware_version="1.0.0")

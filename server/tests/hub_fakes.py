@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 
-from filament_kit.web.slots import SlotError
+from spoolwarden.web.slots import SlotError
 
 
 class FakeApi:
@@ -69,7 +69,7 @@ def run_json(fn):
     """(exit code, the document) of `fn()` run as `--json` runs a command."""
     import io
     import sys
-    from filament_kit import output
+    from spoolwarden import output
     output.configure(json=True)
     real, buf = sys.stdout, io.StringIO()
     sys.stdout = buf

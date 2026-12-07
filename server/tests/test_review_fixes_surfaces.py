@@ -8,9 +8,9 @@ import anyio
 import pytest
 from starlette.testclient import TestClient
 
-from filament_kit import backup, config, modules, setup_code
-from filament_kit.setup_console import backup_tab, jobs, summaries
-from filament_kit.station import panel, state as st
+from spoolwarden import backup, config, modules, setup_code
+from spoolwarden.setup_console import backup_tab, jobs, summaries
+from spoolwarden.station import panel, state as st
 from test_enterprise_c3_fixes import (  # noqa: F401
     ADMIN_PW,
     _make_page_and_client,
@@ -182,7 +182,7 @@ def test_su01_summaries_enterprise_status_and_store_unavailable(monkeypatch):
         def __init__(self, toggles_on):
             self.toggles_on = toggles_on
 
-    import filament_kit.setup_page as sp
+    import spoolwarden.setup_page as sp
 
     monkeypatch.setattr(sp, "_public_policy", lambda: _Pub(frozenset({"oidc_sso"})))
     assert summaries._enterprise(cfg_on) == "SSO on"

@@ -1,0 +1,1 @@
+server/spoolwarden/web/static/app-spools-sheet.js | input | 3 | built inline today; moves into the field component when the view is rebuilt

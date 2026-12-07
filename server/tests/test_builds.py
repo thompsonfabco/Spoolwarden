@@ -10,12 +10,12 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit.profiles import statexml
-from filament_kit import config, library, pairing, profiles
-from filament_kit.profiles import inapp as inapp_mod
-from filament_kit.bridge import registry
-from filament_kit.bridge.registry import Printer
-from filament_kit.profiles import builds, errors, generate as G
+from spoolwarden.profiles import statexml
+from spoolwarden import config, library, pairing, profiles
+from spoolwarden.profiles import inapp as inapp_mod
+from spoolwarden.bridge import registry
+from spoolwarden.bridge.registry import Printer
+from spoolwarden.profiles import builds, errors, generate as G
 
 import test_generate as TG
 
@@ -477,7 +477,7 @@ def test_empty_system_upload_is_refused_and_keeps_the_old_store():
 def test_system_store_parses_outside_the_live_lock(monkeypatch):
     pair("a")
     builds.store_upload("system", io.BytesIO(system_zip()), device_id="a")
-    from filament_kit.profiles import bbl
+    from spoolwarden.profiles import bbl
     held = []
     real = bbl.Store.parse
 
@@ -640,7 +640,7 @@ def test_set_state_is_one_locked_read_modify_write(env, monkeypatch):
 
 
 def test_status_says_the_pc_must_sync_while_waiting_on_live(env, capsys):
-    from filament_kit import cli
+    from spoolwarden import cli
     synced(env)
     b1 = builds.run_build(env, now=TG.NOW)["stamp"]
     builds.store_upload("live", io.BytesIO(_live_zip_of(b1)), device_id="a", user_id="1")

@@ -6,14 +6,14 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit import config, intake, languages, local_intake_install, steps
-from filament_kit.backup import policy
-from filament_kit.enterprise import secrets_store
-from filament_kit.enterprise.auth import providers
-from filament_kit.enterprise.store import drill
-from filament_kit.enterprise.store.restore import models
-from filament_kit.envnames import new_name
-from filament_kit.helper import _jobs
+from spoolwarden import config, intake, languages, local_intake_install, steps
+from spoolwarden.backup import policy
+from spoolwarden.enterprise import secrets_store
+from spoolwarden.enterprise.auth import providers
+from spoolwarden.enterprise.store import drill
+from spoolwarden.enterprise.store.restore import models
+from spoolwarden.envnames import new_name
+from spoolwarden.helper import _jobs
 
 
 def _set(monkeypatch, old: str, old_value: str | None, new_value: str | None) -> None:

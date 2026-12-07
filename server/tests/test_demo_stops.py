@@ -10,12 +10,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from filament_kit import __main__ as main_mod
-from filament_kit import setup_code
-from filament_kit import alerts, backup, demo, event_sink, events, reader_tokens, release, helper as setup_helper, storage
-from filament_kit.bridge import printer_report, registry
-from filament_kit.bridge.connection import Manager
-from filament_kit.bridge.klipper.manager import KlipperFamily
+from spoolwarden import __main__ as main_mod
+from spoolwarden import setup_code
+from spoolwarden import alerts, backup, demo, event_sink, events, reader_tokens, release, helper as setup_helper, storage
+from spoolwarden.bridge import printer_report, registry
+from spoolwarden.bridge.connection import Manager
+from spoolwarden.bridge.klipper.manager import KlipperFamily
 
 
 class Empty:
@@ -129,7 +129,7 @@ def test_the_tag_reader_gets_no_token_in_the_demo(env):
 
 
 def test_the_web_readers_firmware_scan_and_hand_over_stop_in_the_demo(env):
-    from filament_kit import reader_api
+    from spoolwarden import reader_api
     r = reader_api.Reader(SimpleNamespace(kit_bridge=lambda: None), None)
     on()
     for call in (r.fw, r.scan):
@@ -156,12 +156,12 @@ def test_the_hub_records_in_the_demo_folder(env):
 def test_the_package_data_holds_the_demo_sample():
     root = Path(__file__).resolve().parents[1]
     text = (root / "pyproject.toml").read_text(encoding="utf-8")
-    assert '"demo/*.xml"' in text and (root / "filament_kit" / "demo" / "sample.xml").is_file()
+    assert '"demo/*.xml"' in text and (root / "spoolwarden" / "demo" / "sample.xml").is_file()
 
 
 def test_the_presets_cannot_be_changed_in_the_demo(env):
-    from filament_kit import profiles_api
-    from filament_kit.profiles.errors import ProfileError
+    from spoolwarden import profiles_api
+    from spoolwarden.profiles.errors import ProfileError
     seen = []
 
     async def fn(request):
@@ -179,9 +179,9 @@ def test_the_presets_cannot_be_changed_in_the_demo(env):
 def test_main_wires_the_real_and_the_pretend_family_through_a_switch(env, monkeypatch):
     """`main()` itself (the server not served): the printers' family is a Switch that follows the demo's marker at each call
     (real Manager off, pretend family on), the camera hub is the one app and lifespan share."""
-    from filament_kit import config, modules
-    from filament_kit.bridge import camera
-    from filament_kit.demo import printers as demo_printers
+    from spoolwarden import config, modules
+    from spoolwarden.bridge import camera
+    from spoolwarden.demo import printers as demo_printers
     cfg = config.load()
     cfg["modules"] = {n: n in {*modules.MODES["server"], "klipper"} for n in modules.MODULES}
     config.save(cfg)
@@ -217,7 +217,7 @@ def test_the_registry_shows_the_demos_printers_and_takes_no_write(env):
 
 
 def test_the_catalog_download_stops_in_the_demo(env):
-    from filament_kit import library
+    from spoolwarden import library
     on()
     with pytest.raises(library.LibraryError, match="Not in the demo."):
         library.update("https://example.invalid/library.tar.gz", opener=lambda *a, **k: pytest.fail("reached outside"))
@@ -225,7 +225,7 @@ def test_the_catalog_download_stops_in_the_demo(env):
 
 def test_usage_lands_in_the_demos_folder_and_not_in_the_real_state(env):
     """The pretend printers' usage (the log, the monthly files, the slot map) never lands in <state>/printers."""
-    from filament_kit.bridge import usage
+    from spoolwarden.bridge import usage
     on()
     usage.append("00M00A000000001", {"job": "j1", "grams": 5.0, "spool_id": 1, "slot": "A1", "observe": False})
     assert usage.entries("00M00A000000001", days=3650)
@@ -253,8 +253,8 @@ def test_the_demos_event_ids_continue_above_the_real_log_and_the_real_log_above_
 def test_a_demo_print_goes_through_the_real_tracker_and_the_switch_and_leaves_nothing_behind(env):
     """The Tracker wired to the demo's Switch (as `main()` wires it) sees the pretend X1's print end; the
     demo records it itself, so no file lands under the real state folder and no `no_mapping` entry piles up."""
-    from filament_kit.bridge import usage
-    from filament_kit.demo import printers as demo_printers
+    from spoolwarden.bridge import usage
+    from spoolwarden.demo import printers as demo_printers
     pid = "00M00A000000001"
     real = Manager(client_factory=lambda *a, **k: SimpleNamespace(), port=1)
     switch = demo_printers.Switch(real, demo_printers.Family("bambu", Empty()))
@@ -272,7 +272,7 @@ def test_a_demo_print_goes_through_the_real_tracker_and_the_switch_and_leaves_no
 
 def test_the_slot_snapshot_lands_in_the_demos_folder_and_not_in_the_real_state(env):
     """What the slot test must put back is kept in the demo's folder, so leaving the demo leaves no pending restore."""
-    from filament_kit.bridge import snapshot
+    from spoolwarden.bridge import snapshot
     pid = "00M00A000000001"
     on()
     snapshot.save(pid, "slottest", [{"label": "A1", "ams_id": 0, "tray_id": 0, "setting": {"tray_type": "PLA"}}])

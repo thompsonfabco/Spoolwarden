@@ -6,8 +6,8 @@ from types import SimpleNamespace
 import httpx
 from starlette.testclient import TestClient
 
-from filament_kit.bridge import connection, layout
-from filament_kit.inventory import readiness_slots
+from spoolwarden.bridge import connection, layout
+from spoolwarden.inventory import readiness_slots
 from fakes.workshop_hub import hub_app  # noqa: F401 -- disposable inventory authority and guarded Hub
 from test_setup_page import CODE, FakeManager
 
@@ -67,7 +67,7 @@ def test_source_rejects_stale_conflicting_and_invisible_identities(monkeypatch):
 
 
 def test_moonraker_active_spool_requires_connected_matching_inventory_endpoint():
-    from filament_kit.bridge.klipper import adapters, hardware, manager
+    from spoolwarden.bridge.klipper import adapters, hardware, manager
     endpoint = "http://192.0.2.14:7912/workshop"
     client = SimpleNamespace(server_config=lambda: {"spoolman": {"server": endpoint}}, spool_id=lambda: 21,
                              spoolman_status=lambda: {"spoolman_connected": True},

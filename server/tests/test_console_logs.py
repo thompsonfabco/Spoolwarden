@@ -8,8 +8,8 @@ from pathlib import Path
 import pytest
 from test_setup_page import CODE, Helper, client, env, make, post  # noqa: F401
 
-from filament_kit import cli, config, helper as setup_helper
-from filament_kit.helper import _jobs as helper_jobs
+from spoolwarden import cli, config, helper as setup_helper
+from spoolwarden.helper import _jobs as helper_jobs
 
 STATIC = Path(cli.__file__).parent.parent / "setup_static"
 STRINGS = json.loads((Path(__file__).resolve().parents[2] / "strings" / "en.json").read_text(encoding="utf-8"))

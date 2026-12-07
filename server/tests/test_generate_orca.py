@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit.profiles import bbl, generate as G, inapp, lines, orca
+from spoolwarden.profiles import bbl, generate as G, inapp, lines, orca
 
 import test_generate as TG
 
@@ -310,8 +310,8 @@ def test_orca_nozzle_rules_follow_the_bambu_ones(tmp_path):
 
 
 def test_local_library_orca_parent_wins_in_the_merged_entry():
-    from filament_kit.profiles import values
-    from filament_kit.library import Lookup
+    from spoolwarden.profiles import values
+    from spoolwarden.library import Lookup
     lib = {"vendor": "SUNLU", "product": "PLA+ 2.0", "orca_parent": "Generic PLA", "fields": {}}
     loc = {"vendor": "SUNLU", "product": "PLA+ 2.0", "orca_parent": "SUNLU PLA+ 2.0", "fields": {}}
     assert values.merged_entry(Lookup(lib, loc))["orca_parent"] == "SUNLU PLA+ 2.0"

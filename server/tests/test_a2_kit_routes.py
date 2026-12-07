@@ -9,17 +9,17 @@ import pytest
 from starlette.routing import Route
 from starlette.testclient import TestClient
 
-from filament_kit import __version__, config, firstrun, hub_view, inventory, modules, pairing, reader_tokens, storage
-from filament_kit.api import create_app
-from filament_kit.bridge import ams, loading, pending, registry, status as bridge_status
-from filament_kit.bridge.registry import Printer
-from filament_kit.setup_console import device_tab
-from filament_kit.spoolman import Spoolman
+from spoolwarden import __version__, config, firstrun, hub_view, inventory, modules, pairing, reader_tokens, storage
+from spoolwarden.api import create_app
+from spoolwarden.bridge import ams, loading, pending, registry, status as bridge_status
+from spoolwarden.bridge.registry import Printer
+from spoolwarden.setup_console import device_tab
+from spoolwarden.spoolman import Spoolman
 from test_inventory import RULES, item
 
 ROOT = Path(__file__).resolve().parents[2]
-API_KT = ROOT / "android/app/src/main/java/com/thompsonfabco/filamentkit/net/Api.kt"
-SERVER_FK = ROOT / "server" / "filament_kit"
+API_KT = ROOT / "android/app/src/main/java/com/thompsonfabco/spoolwarden/net/Api.kt"
+SERVER_FK = ROOT / "server" / "spoolwarden"
 
 # Routes intentionally not mounted yet (A4 labels / Wave H demo & languages).
 DEFERRED_CLIENT_ROUTES = {
@@ -165,7 +165,7 @@ def test_local_library_routes_list_create_from_form_delete_and_enforce_scopes(sm
 def test_auto_location_spoolman_url_and_getting_started_counts(sm, monkeypatch):
     sid = _seed_spool(sm, location="", comment="")
     firstrun.set_hidden(False)
-    from filament_kit import backup
+    from spoolwarden import backup
     for mod in (backup, backup.archive):
         monkeypatch.setattr(mod, "listing", lambda *a, **k: (_ for _ in ()).throw(AssertionError("must not list backups")))
 
