@@ -12,3 +12,5 @@ tools/e2e/klipper_e2e.py
 tools/e2e/klipper.sh
 get.sh
 tools/sign_release.py
+server/tests/test_cli_command_marks.py
+server/tests/test_cli_presets.py
