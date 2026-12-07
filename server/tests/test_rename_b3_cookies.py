@@ -238,10 +238,10 @@ def test_the_scan_catches_a_direct_read_and_lets_a_helper_through():
     lit = "def f(request):\n    return request.cookies.get('__Host-fk_consent')\n"
     ok = "def session_token(cookies):\n    return cookies.get(SESSION_COOKIE)\n"
     assert direct_cookie_reads(bad, "x.py") == [2]
-    assert direct_cookie_reads(sub, "x.py") == [2] and direct_cookie_reads(sub.replace("trusted.COOKIE", "k"), "x.py") == []
+    assert direct_cookie_reads(sub, "x.py") == [2] and direct_cookie_reads(sub.replace("sessions.SESSION_COOKIE", "k"), "x.py") == []
     assert direct_cookie_reads(lit, "x.py") == [2]
     assert direct_cookie_reads(ok, "x.py") == []
-    assert direct_cookie_reads(sub, "trusted.py") == [2]
+    assert direct_cookie_reads(bare, "x.py") == [] and direct_cookie_reads(bare, "trusted.py") == [2]
 
 
 def test_no_module_reads_a_renamed_cookie_outside_its_helper():
