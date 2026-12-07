@@ -338,12 +338,12 @@ def test_the_texts_other_places_print_hold_no_marker(monkeypatch, tmp_path):
 
 
 # the setup page's own pattern (setup_static/setup_overview.js FIX_COMMAND), ported
-FIX_COMMAND = re.compile(r"^(?:run: )?((?:sudo|filament-kit) .+)$")
+FIX_COMMAND = re.compile(r"^(?:run: )?((?:sudo|filament-kit|spoolwarden) .+)$")
 
 
 def test_the_setup_pages_pattern_matches_every_status_fix_that_is_a_command():
     src = (ROOT / "setup_static" / "setup_overview.js").read_text(encoding="utf-8")
-    assert "const FIX_COMMAND = /^(?:run: )?((?:sudo|filament-kit) .+)$/;" in src      # the port is of this one
+    assert "const FIX_COMMAND = /^(?:run: )?((?:sudo|filament-kit|spoolwarden) .+)$/;" in src      # the port is of this one
     seen = 0
     for line, text in texts(ROOT / "status.py"):
         if not (text.startswith("run: ") or re.match(r"(?:sudo|spoolwarden|filament-kit|systemctl|journalctl) ", text))                 or not COMMAND.search(text):

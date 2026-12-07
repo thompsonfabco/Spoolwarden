@@ -231,7 +231,7 @@ def test_an_audit_line_reaches_the_journal_handler_and_prints_nothing(capsys, fa
     intake_recent._history_audit("rid1", "revised")
     assert capsys.readouterr() == ("", "")
     (handler,) = fake_journal.made                             # one handler for both lines
-    assert handler.address == "/dev/log" and handler.ident == "filament-kit: "
+    assert handler.address == "/dev/log" and handler.ident == "spoolwarden: "
     assert len(handler.lines) == 2
     assert handler.lines[0].startswith("INFO filament_kit.setup_page: setup: probe change from ")
     assert "setup: recently added record rid1 revised from " in handler.lines[1]

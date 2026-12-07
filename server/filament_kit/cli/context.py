@@ -315,7 +315,7 @@ def _log_to_journal() -> None:
         handler = logging.handlers.SysLogHandler(address=address)
     except OSError:
         return
-    handler.ident = "filament-kit: "
+    handler.ident = "spoolwarden: "
     handler.setFormatter(logging.Formatter("%(levelname)s %(name)s: %(message)s"))
     handler._filament_kit_journal = True
     app_log.addHandler(handler)
