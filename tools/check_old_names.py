@@ -546,7 +546,7 @@ def gate(root: Path, base: str, branch: str | None, rev: str | None) -> int:
             areas = old.areas()
             for i in new_idx:
                 e = head.entries[i]
-                area = area_of(re.split(r"[*?\[]", e.glob, 1)[0], areas)
+                area = area_of(re.split(r"[*?\[]", e.glob, maxsplit=1)[0], areas)
                 classes = taken[i] or {name for name in CLASSES if CLASS_RX[name].search(e.pattern)}
                 problems += [f"{e.kind} line {e.number} ({e.glob}) takes {name} in {area!r}: package {wp} does not own it"
                              for name in sorted(classes) if not owner_may(old, wp, name, area)]
