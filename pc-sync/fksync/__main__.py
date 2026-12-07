@@ -24,6 +24,7 @@ from fksync import __version__, client, statexml, store, studio, sync, sync_io, 
 
 BUSY_PAIR = "A sync run is in progress; try again in a minute. Nothing was changed."
 APP = "filament-kit-sync"
+SHOW_LINK_ENV = ("SPOOLWARDEN_SYNC_SHOW_LINK", "FKSYNC_SHOW_LINK")  # either set to 1 shows the pasted link (new name, old)
 _HOST = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,252})$")
 
 
@@ -41,8 +42,9 @@ def _ask(prompt: str) -> str:
 def _ask_link() -> str | None:
     """The pairing link carries the token, so at a terminal it is read without echo (not left in the scrollback);
     empty means "type the Hub address instead". Piped stdin (tests, scripts) keeps the one visible line, and
-    FKSYNC_SHOW_LINK=1 switches the hiding off. Returns None if an fkit: link was rejected at the visible prompt."""
-    if os.environ.get("FKSYNC_SHOW_LINK") == "1" or sys.stdin is None or not sys.stdin.isatty():
+    SPOOLWARDEN_SYNC_SHOW_LINK=1 (or the old FKSYNC_SHOW_LINK=1) switches the hiding off. Returns None if a pairing link
+    was rejected at the visible prompt."""
+    if any(os.environ.get(name) == "1" for name in SHOW_LINK_ENV) or sys.stdin is None or not sys.stdin.isatty():
         return _ask("Paste the pairing link, or type the Hub address:")
     try:
         text = getpass.getpass(
@@ -56,7 +58,7 @@ def _ask_link() -> str | None:
         _out("Pairing input received.")
         return text
     addr = _ask("Server address:")
-    if addr.lower().startswith("fkit:"):
+    if client.is_pair_link(addr):
         _out("Pairing links contain a secret token and cannot be entered at the visible Server address prompt.")
         _out("Run 'pair' again and paste the fkit: link at the hidden prompt.")
         return None
@@ -202,7 +204,7 @@ def cmd_pair(dirs: store.AppDirs, appdata: Path | None = None,
     if not text:
         _out("Nothing entered.")
         return 1
-    if text.lower().startswith("fkit:"):
+    if client.is_pair_link(text):
         try:
             link = client.parse_link(text)
         except ValueError as e:

@@ -75,10 +75,19 @@ def _dirs(paths):
     return store.AppDirs(paths[1] / "filament-kit-sync")
 
 
-def _link(srv):
+def _link(srv, scheme="fkit"):
     q = urllib.parse.urlencode({"h": "127.0.0.1", "p": srv.port, "t": LINK_TOKEN, "fp": srv.fp,
                                 "ip": ["127.0.0.2"]}, doseq=True)
-    return f"fkit://pair?{q}"
+    return f"{scheme}://pair?{q}"
+
+
+def test_pair_with_a_spoolwarden_link_pairs_like_the_old_one(srv, paths, capsys):
+    assert _main(paths, "pair", stdin=_link(srv, "spoolwarden") + "\n") == 0
+    dirs = _dirs(paths)
+    assert store.load_token(dirs) == LINK_TOKEN
+    cfg = store.load_config(dirs)
+    assert cfg["host"] == "127.0.0.1" and cfg["port"] == srv.port and cfg["fp"] == srv.fp
+    assert LINK_TOKEN not in capsys.readouterr().out
 
 
 def test_pair_link_then_run_never_shows_token(srv, paths, capsys):
@@ -287,6 +296,7 @@ def _tty_pair(paths, monkeypatch, hidden, typed="", env=None):
         return hidden
     monkeypatch.setattr("getpass.getpass", fake_getpass)
     monkeypatch.delenv("FKSYNC_SHOW_LINK", raising=False)
+    monkeypatch.delenv("SPOOLWARDEN_SYNC_SHOW_LINK", raising=False)
     for k, v in (env or {}).items():
         monkeypatch.setenv(k, v)
     monkeypatch.setattr(sys, "stdin", _Tty(typed))
@@ -307,10 +317,28 @@ def test_pair_at_a_terminal_empty_link_asks_for_the_address_visibly(paths, srv, 
     assert len(prompts) == 1
 
 
-def test_pair_show_link_switch_keeps_the_visible_prompt(paths, srv, monkeypatch):
-    rc, prompts = _tty_pair(paths, monkeypatch, "unused", typed=_link(srv) + "\n", env={"FKSYNC_SHOW_LINK": "1"})
+@pytest.mark.parametrize("name", ["SPOOLWARDEN_SYNC_SHOW_LINK", "FKSYNC_SHOW_LINK"])
+def test_pair_show_link_switch_keeps_the_visible_prompt(paths, srv, monkeypatch, name):
+    rc, prompts = _tty_pair(paths, monkeypatch, "unused", typed=_link(srv) + "\n", env={name: "1"})
     assert rc == 0
     assert prompts == []
+
+
+@pytest.mark.parametrize("value", ["0", "", "yes"])
+def test_pair_show_link_switch_only_counts_when_it_is_1(paths, srv, monkeypatch, value):
+    rc, prompts = _tty_pair(paths, monkeypatch, _link(srv) + "\n",
+                            env={"SPOOLWARDEN_SYNC_SHOW_LINK": value, "FKSYNC_SHOW_LINK": value})
+    assert rc == 0
+    assert len(prompts) == 1 and "not shown" in prompts[0]
+
+
+@pytest.mark.parametrize("scheme", ["fkit", "spoolwarden"])
+def test_a_link_typed_at_the_visible_address_prompt_is_refused(paths, srv, monkeypatch, capsys, scheme):
+    rc, prompts = _tty_pair(paths, monkeypatch, "", typed=_link(srv, scheme) + "\n")
+    assert rc == 1
+    out = capsys.readouterr().out
+    assert "cannot be entered at the visible Server address prompt" in out
+    assert LINK_TOKEN not in out
 
 
 def test_pair_with_a_bare_host_finds_the_hub_on_the_second_port(paths, srv, monkeypatch, capsys):
