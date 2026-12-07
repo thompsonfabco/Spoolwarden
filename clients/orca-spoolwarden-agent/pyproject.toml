@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "orca-spoolwarden-agent"
+version = "0.1.0"
+description = "Standalone dedicated Spoolwarden PrinterAgentBase plugin for Orca Slicer (strict HTTPS/WSS, zero direct printer I/O)"
+readme = "README.md"
+requires-python = ">=3.12"
+license = {text = "GPL-3.0-or-later"}
+dependencies = []
+
+[project.optional-dependencies]
+test = ["pytest==8.3.4", "cryptography>=44"]
+
+[tool.setuptools]
+packages = ["orca_spoolwarden_agent"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

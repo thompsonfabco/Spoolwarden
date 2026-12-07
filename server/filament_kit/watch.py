@@ -74,6 +74,7 @@ class Watcher:
         self.settle, self.grace, self._clock = settle, grace, clock
         self._lock = threading.RLock()
         self._p: dict[str, _Printer] = {}
+        self._production_ingest = None  # Opt-in ingestion shares the watcher and its live dispatcher.
         self._bambu = None
         self._klipper = None
         from .printer_observations import Recorder
@@ -91,6 +92,10 @@ class Watcher:
         """Listen to the Bambu Manager and the KlipperFamily (either may be None)."""
         self._bambu, self._klipper = bambu, klipper
         self._providers = providers
+        self._production_ingest = None
+        if providers is not None and hasattr(providers, "production_fleet"):
+            from .plugins.print_management.external_runs import ExternalRuns
+            self._production_ingest = ExternalRuns(providers.production_fleet)
         if bambu is not None:
             bambu.add_listener(self.on_report)
         if klipper is not None:
@@ -417,6 +422,8 @@ class Watcher:
                 work_admission.publish(admission, time.time())
             self._extension_seen.intersection_update(printers)
             self._forget_removed(printers)
+        if self._production_ingest is not None:
+            self._production_ingest.tick()
 
     def _forget_removed(self, printers: dict) -> None:
         """A removed printer: its raised conditions are cleared at once (`subject_removed`), its state forgotten."""
@@ -658,6 +665,7 @@ class Loop:
         self.rule_journal = None  # optional Hub-owned operational intent journal
         self.hardware_readers = None  # trusted module polling registry
         self.maintenance = None  # trusted periodic feature tasks
+        self.production_health = None  # Optional health publisher on installations without printer families.
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -692,6 +700,7 @@ class Loop:
                  ("checks", lambda: check_rows(self.sink, self._rows()) if self._rows else None),
                  ("prune", self._prune),
                  ("hardware", self._check_hardware),
+                 ("production health", lambda: self.production_health() if self.production_health else None),
                  ("rules", lambda: self.rule_journal.poll() if self.rule_journal else None),
                  ("maintenance", lambda: self.maintenance.tick() if self.maintenance else None)]
         for name, step in steps:

@@ -200,6 +200,10 @@ def _render_views(
                 view_specs.append((v_schema, EVENT_NEWEST_VIEW, tbl, lvl, readers, False))
                 seen_views.add((v_schema, EVENT_NEWEST_VIEW))
 
+    scoped_projections = {
+        fn.name for fn in manifest.functions if fn.schema == "v_self" and fn.name.startswith("read_")
+    }
+
     for v_schema in active_v_schemas:
         schema_usage.setdefault(v_schema, set()).add(views_role)
         cur.execute(
@@ -239,6 +243,8 @@ def _render_views(
             if not vis_cols:
                 continue
 
+            projection = "read_" + v_name
+            scoped = tbl.schema == "production" and v_schema == "v_self" and projection in scoped_projections
             existing_vcols = _existing_view_columns(cur, v_schema, v_name)
             recreate = True
             if existing_vcols is not None and existing_vcols != vis_cols:
@@ -252,6 +258,9 @@ def _render_views(
                         )
                     )
 
+                    if scoped:
+                        cur.execute(sql.SQL("DROP FUNCTION IF EXISTS {}()").format(sql.Identifier(v_schema, projection)))
+
             if recreate:
                 where_expr = _view_where_clause(sql, tbl, cols, lvl)
                 if latest_only:
@@ -264,18 +273,46 @@ def _render_views(
                     tail = sql.SQL(" ORDER BY id DESC" if v_name == EVENT_NEWEST_VIEW else " ORDER BY id")
                 else:
                     tail = sql.SQL("")
+                select_columns = [sql.Identifier(c) for c in vis_cols]
+                if (tbl.schema, tbl.name) == ("production", "private_event"):
+                    # Number only rows surviving the sealed scope and epoch predicates.
+                    select_columns[vis_cols.index("stream_sequence")] = sql.SQL(
+                        "row_number() OVER (PARTITION BY event_epoch ORDER BY stream_sequence) AS stream_sequence"
+                    )
+                select_query = sql.SQL("SELECT {} FROM {}.{} WHERE {}{}").format(
+                    sql.SQL(", ").join(select_columns), sql.Identifier(tbl.schema), sql.Identifier(tbl.name),
+                    where_expr, tail,
+                )
+                if scoped:
+                    # Run this exact public projection under the existing non-login view owner.
+                    # Readers can execute it directly with precisely the same columns and sealed scope.
+                    cur.execute(
+                        "SELECT a.attname, pg_catalog.format_type(a.atttypid,a.atttypmod) "
+                        "FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid=a.attrelid "
+                        "JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace "
+                        "WHERE n.nspname=%s AND c.relname=%s AND a.attnum>0 AND NOT a.attisdropped",
+                        (tbl.schema, tbl.name),
+                    )
+                    types = dict(cur.fetchall())
+                    returns = sql.SQL(", ").join(
+                        sql.SQL("{} {}").format(sql.Identifier(col), sql.SQL(types[col])) for col in vis_cols
+                    )
+                    function = sql.Identifier(v_schema, projection)
+                    cur.execute(sql.SQL(
+                        "CREATE OR REPLACE FUNCTION {}() RETURNS TABLE ({}) LANGUAGE sql STABLE SECURITY DEFINER "
+                        "SET search_path=pg_catalog,pg_temp AS {}"
+                    ).format(function, returns, sql.Literal(select_query.as_string(cur))))
+                    cur.execute(sql.SQL("REVOKE ALL ON FUNCTION {}() FROM PUBLIC").format(function))
+                    # Initial installation renders function grants before creating these projections.
+                    cur.execute(sql.SQL("GRANT EXECUTE ON FUNCTION {}() TO {}").format(
+                        function, sql.SQL(", ").join(map(sql.Identifier, readers)),
+                    ))
+                    select_query = sql.SQL("SELECT {} FROM {}()").format(
+                        sql.SQL(", ").join(map(sql.Identifier, vis_cols)), function,
+                    )
                 cur.execute(
-                    sql.SQL(
-                        "CREATE OR REPLACE VIEW {}.{} WITH (security_barrier = true) AS "
-                        "SELECT {} FROM {}.{} WHERE {}{}"
-                    ).format(
-                        sql.Identifier(v_schema),
-                        sql.Identifier(v_name),
-                        sql.SQL(", ").join(sql.Identifier(c) for c in vis_cols),
-                        sql.Identifier(tbl.schema),
-                        sql.Identifier(tbl.name),
-                        where_expr,
-                        tail,
+                    sql.SQL("CREATE OR REPLACE VIEW {}.{} WITH (security_barrier = true) AS {}").format(
+                        sql.Identifier(v_schema), sql.Identifier(v_name), select_query,
                     )
                 )
 

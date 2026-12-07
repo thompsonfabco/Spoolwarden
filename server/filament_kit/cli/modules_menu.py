@@ -57,6 +57,7 @@ _FEATURE_KEYS = {
     "updates": "updates",
     "enterprise": "enterprise",
     "environment-monitoring": "environment_monitoring",
+    "print-management": "print_management",
 }
 _KEY_OF = {old: new for new, old in _FEATURE_KEYS.items()}
 _NEEDS_SHOWN = {"server": ["Spoolman"], "ai_intake": ["API key"]}
@@ -252,7 +253,11 @@ def _apply_features(ui, cfg: dict, chosen, explicit, on, raw_apply) -> tuple[boo
         if err:
             output.error(f"{err}\nNothing was applied.")
             return False, 1
-        config.save(new)
+        try:
+            config.save(new)
+        except modules.ModuleError as exc:
+            output.error(str(exc))
+            return False, 1
         rc = context._run_apply(pairing=False)
         if rc == 0:
             output.out(f"Features applied: {short}.")

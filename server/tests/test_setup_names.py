@@ -20,6 +20,7 @@ TITLES = {
     "presets": "Slicer presets", "library": "Filament Catalog", "backup": "Nightly backup",
     "station": "Weigh Station", "web": "Web access", "remote": "Remote access", "orders": "Order history",
     "updates": "Automatic updates", "enterprise": "Enterprise", "environment_monitoring": "Environment monitoring",
+    "print_management": "Print management",
 }
 
 

@@ -342,7 +342,8 @@ def test_rg056_a_refusal_before_the_caller_is_resolved_still_names_the_user(ente
 def _deleg_users() -> tuple[str, dict]:
     """A delegated administrator whose role covers viewer's, with enterprise.users RW."""
     rbac.create_role("delegu", "Delegated users", sections=dict(rbac.get_role("viewer")["sections"]),
-                     functions={"enterprise.users": rbac.RW, "enterprise.toggles": rbac.RO})
+                     functions={**rbac.BUILTIN_ROLES["viewer"]["functions"],
+                                "enterprise.users": rbac.RW, "enterprise.toggles": rbac.RO})
     tok = _role_user("delegu", {}, "dana")
     return tok, users.get_by_username("dana")
 
@@ -467,7 +468,7 @@ def test_rg025_the_helper_hands_the_scheduler_the_caller_and_the_allowed_changes
     admin = _ldap_user("lea", "administrator")
     # a role covering viewer's, with enterprise.sso RW
     rbac.create_role("ssoplus", "SSO plus", sections=dict(rbac.get_role("viewer")["sections"]),
-                     functions={"enterprise.sso": rbac.RW})
+                     functions={**rbac.BUILTIN_ROLES["viewer"]["functions"], "enterprise.sso": rbac.RW})
     tok = _role_user("ssoplus", {}, "sso")
     me = users.get_by_username("sso")
     seen = {}

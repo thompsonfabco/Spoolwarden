@@ -1,0 +1,260 @@
+import { api, h, S } from "./setup_core.js";
+import { later } from "./setup_regions.js";
+import { renderCommandView, renderJobView, renderQueueView, renderReconciliationView } from "./setup_production_queue.js";
+import { renderAssignmentView } from "./setup_production_assignment.js";
+import { renderTasksView, renderWorkOrdersView, renderAutomationPanel } from "./setup_production_work_orders.js";
+import { renderAnalyticsView, renderMaintenanceView } from "./setup_production_analytics.js";
+
+const SW = globalThis.SW; // The Hub's active theme, language and accessible status components.
+const PAGE = 25; // Requests bound both the printer list and each printer's observed-run timeline.
+const STATES = ["online", "offline", "stale", "unsupported", "unknown"]; // Filter values accepted by the fleet API.
+
+function hasProdPerm(action) {
+  const enterprise = S?.enterprise, user = enterprise?.user;
+  if (!S?.modules?.some(m => m.name === "print_management" && m.on === true) || !user?.id ||
+      user.restrictions?.length || user.must_change_password || user.mfa_enroll_required) return false;
+  // With RBAC off the Hub guard accepts the built-in administrator alone; the
+  // verified session still carries the effective production grant used by the API.
+  if (enterprise.rbac === false) {
+    return user.role === "administrator" && Number(user.permissions?.[action]) >= 1;
+  }
+  return Number(enterprise.permissions?.[action]) >= 1;
+}
+
+export function fleetVisible() {
+  return hasProdPerm("production.fleet.view");
+}
+
+export function jobsVisible() {
+  return hasProdPerm("production.jobs.view");
+}
+
+export function productionVisible() {
+  return fleetVisible() || jobsVisible() || hasProdPerm("production.analytics.view") || hasProdPerm("production.rules.view");
+}
+
+function link(args) {
+  const query = new URLSearchParams();
+  for (const [k, v] of Object.entries(args)) if (v) query.set(k, v);
+  return "#production" + (query.size ? "?" + query : "");
+}
+
+function hasCap(st, name) {
+  const caps = st?.capabilities;
+  if (Array.isArray(caps)) return caps.includes(name);
+  return Boolean(caps && caps[name] === true);
+}
+
+function subnav(active, st) {
+  const tabs = [
+    ["fleet", SW.t("prod_nav_fleet"), "#production"],
+    ["queue", SW.t("prod_nav_queue"), link({ view: "queue" })],
+    ["reconciliation", SW.t("prod_nav_reconciliation"), link({ view: "reconciliation" })],
+  ];
+  if ((st?.assignment_enabled === true || hasCap(st, "assignment")) &&
+      (hasProdPerm("production.assignment.manage") || hasProdPerm("production.rules.view"))) {
+    tabs.push(["assignment", SW.t("prod_nav_assignment"), link({ view: "assignment" })]);
+  }
+  if ((st?.work_orders_enabled === true || hasCap(st, "work_orders")) && hasProdPerm("production.jobs.view")) {
+    tabs.push(["work_orders", SW.t("prod_nav_work_orders"), link({ view: "work_orders" })]);
+  }
+  if ((st?.work_orders_enabled === true || hasCap(st, "work_orders") || st?.tasks_enabled === true) &&
+      (hasProdPerm("production.jobs.view") || hasProdPerm("production.fleet.ready"))) {
+    tabs.push(["tasks", SW.t("prod_nav_tasks"), link({ view: "tasks" })]);
+  }
+  if ((st?.analytics_enabled === true || hasCap(st, "analytics")) && hasProdPerm("production.analytics.view")) {
+    tabs.push(["analytics", SW.t("prod_nav_analytics"), link({ view: "analytics" })]);
+  }
+  if ((st?.maintenance_schedule_enabled === true || hasCap(st, "maintenance_schedule")) &&
+      (hasProdPerm("production.fleet.view") || hasProdPerm("production.maintenance.manage"))) {
+    tabs.push(["maintenance", SW.t("prod_nav_maintenance"), link({ view: "maintenance" })]);
+  }
+  const current = active === "job" || active === "command" ? "queue" : active;
+  return h("nav", { class: "subnav", "aria-label": SW.t("prod_subnav") },
+    tabs.map(([key, label, href]) => h("a", {
+      class: "subnav__tab",
+      href,
+      "aria-current": current === key ? "page" : null,
+    }, label)));
+}
+
+function renderDrainBanner(st) {
+  if (!st || (!st.draining && !st.recovery_hold)) return null;
+  const counts = SW.t("prod_drain_counts", {
+    pending: st.pending_commands ?? st.pending_count ?? 0,
+    admitted: st.admitted_commands ?? st.admitted_count ?? 0,
+    uncertain: st.uncertain_commands ?? st.uncertain_count ?? 0,
+  });
+  return h("div", { class: "banner banner--warn", role: "status" },
+    SW.icon("warning", "icon--s"),
+    h("p", { class: "banner__text" }, SW.t("prod_drain_banner"), " ", counts));
+}
+
+function stamp(value) {
+  return value ? h("time", { dateTime: value }, new Date(value).toLocaleString(document.documentElement.lang))
+    : SW.t("common_unknown");
+}
+
+function status(value) {
+  return SW.status(value === "online" ? "connected" : value === "offline" ? "offline" : "note",
+    { text: SW.t("prod_" + value) });
+}
+
+function pager(args, offset, more) {
+  return h("nav", { "aria-label": SW.t("prod_pages") },
+    offset > 0 && h("a", { class: "btn", href: link({ ...args, offset: Math.max(0, offset - PAGE) }) }, SW.t("common_previous")),
+    more && h("a", { class: "btn", href: link({ ...args, offset: offset + PAGE }) }, SW.t("common_next")));
+}
+
+function detail(data, offset, filter) {
+  const facts = [[SW.t("prod_owner"), data.owner_id], [SW.t("prod_family"), data.family],
+    [SW.t("prod_state"), status(data.connectivity)], [SW.t("prod_execution"), SW.t("prod_" + data.execution)],
+    [SW.t("prod_readiness"), SW.t("prod_unconfirmed")], [SW.t("prod_reported"), stamp(data.reported_at)],
+    [SW.t("prod_sampled"), stamp(data.sampled_at)]];
+  if (data.pool_id) facts.push([SW.t("prod_pool"), data.pool_id]);
+  if (data.project_id) facts.push([SW.t("prod_project"), data.project_id]);
+  const body = h("div", {}, h("a", { href: link({ status: filter }) }, SW.t("common_back")),
+    h("h2", {}, data.id), h("dl", {}, facts.flatMap(([label, val]) => [
+      h("dt", {}, label), h("dd", {}, val ?? SW.t("common_unknown"))])));
+  if (data.runs) {
+    const items = data.runs.map(run => h("li", {}, SW.t("prod_" + run.state), " · ", stamp(run.started_at),
+      run.ended_at && h("span", {}, " – ", stamp(run.ended_at))));
+    body.append(h("h3", {}, SW.t("prod_runs")), items.length ? h("ul", {}, items) : h("p", {}, SW.t("prod_no_runs")),
+      pager({ id: data.id, status: filter }, offset, data.more));
+  }
+  return body;
+}
+
+export function productionTab() {
+  const root = h("section", { class: "card", "data-production": "" });
+  if (!productionVisible()) {
+    root.append(h("p", { role: "status" }, SW.t("prod_denied")));
+    return root;
+  }
+  const query = new URLSearchParams(location.hash.split("?")[1] || "");
+  const view = query.get("view") || "fleet";
+  const navSlot = h("div");
+  const drainSlot = h("div", { class: "stack" });
+  const autoSlot = h("div", { class: "stack" });
+  function paintSubnav(st) {
+    navSlot.replaceChildren(subnav(view, st));
+  }
+  function paintDrain(st) {
+    const banner = renderDrainBanner(st);
+    if (banner) drainSlot.replaceChildren(banner);
+    else drainSlot.replaceChildren();
+  }
+  const cachedStatus = S?.print_management?.status || S?.production?.status;
+  paintSubnav(cachedStatus);
+  if (cachedStatus) paintDrain(cachedStatus);
+  if (productionVisible()) {
+    later(api("production/status").then(st => {
+      if (!drainSlot.isConnected) return;
+      if (st && S) S.production = { ...(S.production || {}), status: st };
+      paintSubnav(st);
+      paintDrain(st);
+      if (autoSlot.isConnected) renderAutomationPanel(autoSlot);
+      root.dispatchEvent(new CustomEvent("prod-status-updated", { detail: st }));
+    }).catch(() => {}));
+  }
+  if (view === "fleet" && !fleetVisible()) {
+    root.append(navSlot, drainSlot, h("p", { role: "status" }, SW.t("prod_denied")));
+    return root;
+  }
+  root.append(navSlot, drainSlot);
+  if (view === "queue") { renderQueueView(root, query); return root; }
+  if (view === "job") { renderJobView(root, query); return root; }
+  if (view === "command") { renderCommandView(root, query); return root; }
+  if (view === "reconciliation") { renderReconciliationView(root, query); return root; }
+  if (view === "assignment") { renderAssignmentView(root, query); return root; }
+  if (view === "work_orders") { renderWorkOrdersView(root, query); return root; }
+  if (view === "tasks") { renderTasksView(root, query); return root; }
+  if (view === "analytics") { renderAnalyticsView(root, query); return root; }
+  if (view === "maintenance") { renderMaintenanceView(root, query); return root; }
+  root.append(autoSlot);
+  if (cachedStatus) renderAutomationPanel(autoSlot);
+  const id = query.get("id"), filter = query.get("status");
+  const offset = Math.min(1000000, Math.max(0, Number.parseInt(query.get("offset"), 10) || 0));
+  const params = new URLSearchParams({ offset: String(offset), limit: String(PAGE) });
+  if (!id && STATES.includes(filter)) params.set("status", filter);
+  const list = h("div", { "aria-live": "polite", "aria-busy": "true" });
+  if (!id) {
+    const select = SW.field({
+      type: "select",
+      name: "fleet_status",
+      label: SW.t("prod_state"),
+      value: filter || "",
+      options: ["", ...STATES].map(key => ({ value: key, label: SW.t("prod_" + (key || "all")) })),
+    });
+    select._control.addEventListener("change", () => {
+      location.hash = link({ status: select._control.value });
+    });
+    root.append(h("h2", {}, SW.t("prod_fleet")), select);
+  }
+  root.append(list);
+  const path = "production/fleet" + (id ? "/" + encodeURIComponent(id) : "") + "?" + params;
+  let refreshTimer, expiryTimer, stopped = false;
+
+  function replace(...nodes) {
+    const focused = list.contains(document.activeElement) ? document.activeElement.closest("a")?.href : null;
+    list.replaceChildren(...nodes);
+    if (focused) [...list.querySelectorAll("a")].find(a => a.href === focused)?.focus({ preventScroll: true });
+  }
+
+  function paint(data, began) {
+    clearTimeout(expiryTimer);
+    const elapsed = Math.max(performance.now() - began.monotonic, Date.now() - began.wall);
+    let remaining = Infinity;
+    function age(printer) {
+      if (printer.connectivity !== "online") return printer;
+      const valid = Number.isFinite(printer.fresh_for_ms) ? Math.min(printer.fresh_for_ms, 15000) - elapsed : 0;
+      if (valid <= 0) return { ...printer, connectivity: "stale", execution: "unknown" };
+      remaining = Math.min(remaining, valid);
+      return printer;
+    }
+    if (id) replace(detail(age(data), offset, filter));
+    else {
+      const rows = data.printers.map(age).filter(p => !filter || p.connectivity === filter)
+        .map(p => h("li", {}, h("a", { href: link({ id: p.id, status: filter }) }, p.id), " ",
+          status(p.connectivity), " · ", stamp(p.reported_at)));
+      replace(rows.length ? h("ul", {}, rows) : h("p", {}, SW.t("prod_empty")), pager({ status: filter }, offset, data.more));
+    }
+    if (Number.isFinite(remaining)) expiryTimer = setTimeout(() => {
+      if (!stopped && root.isConnected) paint(data, began);
+    }, Math.ceil(remaining));
+  }
+
+  function stop() {
+    stopped = true;
+    clearTimeout(refreshTimer);
+    clearTimeout(expiryTimer);
+    observer.disconnect();
+    window.removeEventListener("pagehide", stop);
+  }
+  const observer = new MutationObserver(() => { if (!root.isConnected) stop(); });
+  queueMicrotask(() => {
+    if (!root.isConnected) { stop(); return; }
+    // The shell replaces the immediate region on navigation and refresh.
+    observer.observe(root.parentNode, { childList: true });
+    window.addEventListener("pagehide", stop);
+  });
+
+  async function refresh() {
+    const began = { monotonic: performance.now(), wall: Date.now() };
+    try {
+      const data = await api(path);
+      if (!stopped && root.isConnected) paint(data, began);
+    } catch (e) {
+      if (stopped || !root.isConnected) return;
+      clearTimeout(expiryTimer);
+      replace(h("p", { role: "status" }, SW.t(e.status === 403 || e.status === 401 ? "prod_denied" :
+        e.status === 404 ? "prod_not_found" : "prod_unavailable")));
+      if ([401, 403, 404].includes(e.status)) stop();
+    } finally {
+      list.setAttribute("aria-busy", "false");
+      if (!stopped && root.isConnected) refreshTimer = setTimeout(refresh, 10000);
+    }
+  }
+  later(refresh());
+  return root;
+}

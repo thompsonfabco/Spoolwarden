@@ -84,6 +84,19 @@ class ReadHandle:
                 raise translated from exc
             raise
 
+    def production_drain_clear(self) -> bool:
+        """With no production schema there can be no production work. Otherwise require the owner verdict."""
+        with self._open_read_tx(consistency="fresh") as (_conn, cur):
+            cur.execute("SELECT pg_catalog.to_regnamespace('production') IS NOT NULL")
+            row = cur.fetchone()
+            if row is None:
+                raise StoreUnavailable("cannot inspect the production schema", reason="schema_unknown")
+            if row[0] is False:
+                return True
+            cur.execute("SELECT ctx.production_drain_clear()")
+            verdict = cur.fetchone()
+            return verdict is not None and verdict[0] is True
+
     def public_policy(self) -> PublicPolicyRow:
         """Query ctx.public_policy() without a user context (pre-sign-in gate)."""
         with self._open_read_tx(consistency="fresh") as (_conn, cur):

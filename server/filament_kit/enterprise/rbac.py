@@ -6,6 +6,8 @@ import os
 import re
 from typing import Any
 
+from ..plugins.print_management import permissions as production_permissions
+
 
 class RoleError(ValueError):
     """Raised on invalid role definitions or operations."""
@@ -15,7 +17,9 @@ NA, RO, RW = 0, 1, 2
 LEVEL_NAMES: dict[int, str] = {0: "NA", 1: "RO", 2: "RW"}
 NAME_LEVELS: dict[str, int] = {"NA": 0, "RO": 1, "RW": 2}
 
+# Canonical function groups presented to the role editor.
 SECTIONS: dict[str, tuple[str, ...]] = {
+    "production": tuple(production_permissions.BUILTIN_LEVELS),
     "spools": ("spools.inventory", "spools.storage", "spools.import_export", "spools.labels"),
     "printers": ("printers.manage", "printers.slots", "printers.control", "printers.camera"),
     "presets": ("presets.manage", "presets.sync"),
@@ -169,6 +173,16 @@ DEVICE_ROLES: dict[str, dict] = {
 }
 
 
+def _install_production_defaults():
+    for role in (*BUILTIN_ROLES.values(), *DEVICE_ROLES.values()):
+        role["sections"]["production"] = NA
+        for action, (operator, viewer) in production_permissions.BUILTIN_LEVELS.items():
+            role["functions"][action] = {"administrator": RW, "operator": operator, "viewer": viewer}.get(role["id"], NA)
+
+
+_install_production_defaults()
+
+
 def _is_root() -> bool:
     return hasattr(os, "geteuid") and os.geteuid() == 0
 
@@ -197,7 +211,7 @@ def _normalize_sections(sections: dict | None) -> dict[str, int]:
 
 
 def _normalize_functions(functions: dict | None) -> dict[str, int]:
-    out: dict[str, int] = {}
+    out = dict.fromkeys(production_permissions.BUILTIN_LEVELS, NA)
     if not functions:
         return out
     for fn, lvl in functions.items():
@@ -269,9 +283,13 @@ def get_role(role_id: str, *, tx: Any = None) -> dict | None:
 
 
 def _role_perms(role: dict) -> dict[str, int]:
-    sec_levels = role.get("sections", {})
-    fn_overrides = role.get("functions", {})
-    return {fn: int(fn_overrides.get(fn, sec_levels.get(sec, NA))) for sec, fns in SECTIONS.items() for fn in fns}
+    return permission_levels(role.get("sections", {}), role.get("functions", {}))
+
+
+def permission_levels(sections, functions):
+    """Production actions always need an explicit level. Legacy sections retain their defaults."""
+    return {fn: int(functions.get(fn, NA if sec == "production" else sections.get(sec, NA)))
+            for sec, actions in SECTIONS.items() for fn in actions}
 
 
 def _refuse_admin_device_role(role_id: str, role: dict, *, tx: Any = None) -> None:
@@ -595,6 +613,13 @@ def route_permission(method: str, path: str) -> tuple[str, int] | None:
     upper_method = (method or "GET").upper()
     need = RO if upper_method in ("GET", "HEAD", "OPTIONS") else RW
 
+    if clean_path.startswith("/setup/api/production/"):
+        suffix = clean_path.removeprefix("/setup/api/production")
+        if upper_method in ("GET", "HEAD") and suffix == "/status":
+            return ("production.jobs.view", RO)
+        return production_permissions.route_permission(upper_method, suffix)
+    if clean_path.startswith("/api/production/v1/"):
+        return production_permissions.route_permission(upper_method, clean_path.removeprefix("/api/production/v1"))
     if clean_path in ("/setup/api/enterprise/overview", "/setup/api/operations/enterprise-capacity"):
         return ("enterprise.toggles", RO)
     if clean_path == "/setup/api/enterprise/activity":

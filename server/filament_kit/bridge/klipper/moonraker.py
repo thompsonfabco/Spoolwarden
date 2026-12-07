@@ -16,6 +16,7 @@ run on the subscriber's thread and must not block for long.
 """
 from __future__ import annotations
 
+import copy
 import http.client
 import itertools
 import json
@@ -84,6 +85,18 @@ class Moonraker:
             h["X-Api-Key"] = self._key
         return h
 
+    def production_transport(self):
+        """Reuse the enrolled identity with one direct, nonredirecting opener for every production request."""
+        transport = getattr(self, "_production_link", None)
+        if transport is None:
+            transport = copy.copy(self)
+            transport._direct_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
+            self._production_link = transport
+        return transport
+
+    def open_enrolled(self, req):
+        return getattr(self, "_direct_opener", _OPENER).open(req, timeout=self.timeout)
+
     def _call(self, method: str, path: str, *, query: dict | None = None, body: dict | None = None):
         demo.stop()                  # no call to a printer in the demo
         url = self.base + path + (("?" + urllib.parse.urlencode(query, safe=",")) if query else "")
@@ -94,7 +107,7 @@ class Moonraker:
         req = urllib.request.Request(url, data=data, method=method, headers=headers)
         log.debug("moonraker %s:%s %s %s", self.host, self.port, method, path)
         try:
-            with _OPENER.open(req, timeout=self.timeout) as r:
+            with self.open_enrolled(req) as r:
                 raw = r.read(MAX_BODY + 1)
                 log.debug("moonraker %s:%s %s %s -> HTTP %s (%d bytes)",
                           self.host, self.port, method, path, getattr(r, "status", 200), len(raw))
@@ -329,3 +342,4 @@ class Subscriber:
             if self._stop.wait(delay):
                 break
             delay = min(delay * 2, self.backoff[1])
+

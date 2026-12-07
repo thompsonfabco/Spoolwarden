@@ -867,12 +867,161 @@ def cmd_recover(dirs, target, name, *, apply=False):
     return 1
 
 
+def _read_submit_token(*, token_stdin: bool = False) -> str:
+    """Read a companion submit token from stdin or hidden prompt; never from argv."""
+    if token_stdin or sys.stdin is None or not sys.stdin.isatty():
+        line = sys.stdin.readline() if sys.stdin is not None else ""
+        return line.strip()
+    try:
+        return getpass.getpass("Submit service-account token (hidden): ").strip()
+    except (EOFError, OSError):
+        return ""
+
+
+def _build_submit_client(dirs: store.AppDirs):
+    from fksync import submit_client, submit_store
+
+    sdirs = submit_store.SubmitDirs.from_base(dirs)
+    cfg = submit_store.load_submit_config(sdirs)
+    token = submit_store.load_submit_token(sdirs)
+    if not cfg.get("host") or not token:
+        return sdirs, None
+    return sdirs, submit_client.SubmitClient(cfg, token)
+
+
+def cmd_submit_enroll(
+    dirs: store.AppDirs,
+    *,
+    address: str,
+    ca_cert: str | None = None,
+    fp: str | None = None,
+    tls_mode: str = "strict_ca",
+    token_stdin: bool = False,
+) -> int:
+    """Enroll a separate companion submit service-account token without touching preset sync."""
+    from fksync import submit_store
+
+    try:
+        host, port = _parse_address(address, bare=client.DEFAULT_PORT)
+    except ValueError as exc:
+        _out(f"Invalid Hub address: {exc}")
+        return 1
+    token = _read_submit_token(token_stdin=token_stdin)
+    if not token or not client._TOKEN.match(token):
+        _out("A valid submit token is required via stdin or hidden prompt.")
+        return 1
+    sdirs = submit_store.SubmitDirs.from_base(dirs)
+    cfg: dict[str, object] = {"host": host, "port": port, "tls_mode": tls_mode}
+    if ca_cert:
+        cfg["ca_cert"] = ca_cert
+    if fp:
+        cfg["fp"] = fp.lower()
+    submit_store.save_submit_config(sdirs, cfg)
+    submit_store.save_submit_token(sdirs, token)
+    _out(f"Enrolled companion submit credential for {_at(host, port or client.DEFAULT_PORT)}.")
+    return 0
+
+
+def cmd_submit(
+    dirs: store.AppDirs,
+    *,
+    file_path: str,
+    project: str = "",
+    pool: str | None = None,
+    printer: str | None = None,
+    queue_offline: bool = False,
+) -> int:
+    """Upload and submit a printable artifact, or enqueue it in the opt-in offline queue."""
+    from fksync import submit_queue, submit_store
+
+    sdirs, sc = _build_submit_client(dirs)
+    if sc is None:
+        _out(f"Companion submit is not enrolled; run '{APP} submit-enroll' first.")
+        return 1
+    path = Path(file_path)
+    try:
+        if queue_offline:
+            rec = submit_queue.enqueue(sdirs, sc, path, project_id=project, pool_id=pool, printer_id=printer)
+            rec = submit_queue.process_item(sdirs, sc, rec.queue_id)
+            _out(f"{rec.queue_id}: {rec.status}")
+            return 0 if rec.status in ("submitted", "pending", "uploaded") else 1
+        fin = sc.upload_file(path, project=project)
+        artifact_id = str(fin.get("artifact_id") or "")
+        ctx = sc.create_admission_context(artifact_id, project_id=project, pool_id=pool, printer_id=printer)
+        res = sc.submit_job(
+            artifact_id=artifact_id,
+            admission_context_id=str(ctx.get("admission_context_id") or ctx.get("context_id") or ""),
+            admission_epoch=str(ctx.get("admission_epoch") or ctx.get("epoch") or ""),
+            idempotency_key=str(ctx.get("idempotency_key") or ""),
+            project_id=project,
+            pool_id=pool,
+            printer_id=printer,
+        )
+        _out(f"Submitted job {res.get('job_id', '')} ({res.get('outcome', 'ok')}).")
+        return 0
+    except (FileNotFoundError, submit_store.QuotaExceeded, submit_queue.ConfirmationRequired, client.ApiError,
+            client.Offline, client.CertChanged) as exc:
+        _out(f"Submit failed: {exc}")
+        return 1
+
+
+def cmd_submit_queue(dirs: store.AppDirs, args) -> int:
+    """Manage the opt-in companion offline submission queue."""
+    from fksync import submit_queue, submit_store
+
+    sdirs = submit_store.SubmitDirs.from_base(dirs)
+    if args.queue_cmd == "list":
+        records = submit_store.list_records(sdirs)
+        for rec in records:
+            _out(f"{rec.queue_id}  {rec.status}  {rec.filename}  {rec.destination}")
+        if not records:
+            _out("Submit queue is empty.")
+        return 0
+
+    _, sc = _build_submit_client(dirs)
+    if sc is None:
+        _out(f"Companion submit is not enrolled; run '{APP} submit-enroll' first.")
+        return 1
+    if args.queue_cmd == "retry":
+        results = submit_queue.retry_all(sdirs, sc)
+        for rec in results:
+            _out(f"{rec.queue_id}: {rec.status}")
+        return 0
+    if args.queue_cmd == "reconcile":
+        rows = submit_queue.reconcile(sdirs, sc, getattr(args, "queue_id", None))
+        for row in rows:
+            _out(json.dumps(row))
+        return 0
+    if args.queue_cmd == "new-order":
+        confirm = bool(args.yes) or (_ask("Create a new order for this held item? [y/N]").lower() in ("y", "yes"))
+        try:
+            rec = submit_queue.new_order(sdirs, sc, args.queue_id, confirm=confirm)
+        except (KeyError, FileNotFoundError, submit_queue.ConfirmationRequired, client.ApiError, client.Offline) as exc:
+            _out(f"New order failed: {exc}")
+            return 1
+        _out(f"Created new order {rec.queue_id} ({rec.status}).")
+        return 0
+    if args.queue_cmd == "watch":
+        submit_queue.watch_folder(
+            sdirs,
+            sc,
+            Path(args.folder),
+            project_id=args.project or "",
+            destination=args.destination or "hub",
+            poll_interval=args.interval,
+            max_ticks=1 if args.once else None,
+        )
+        return 0
+    return 1
+
+
 def _parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog=APP, description="Sync Bambu Studio (and Orca Slicer) filament presets with Spoolwarden.")
     p.add_argument("--version", action="version", version=f"{APP} {__version__}")
     p.add_argument("--appdata", help=argparse.SUPPRESS)
     p.add_argument("--localappdata", help=argparse.SUPPRESS)
-    cmds = "pair,login,run,watch,status,unpair,config,apply-updates,exports,recover" + (",install-timer,uninstall-timer" if _linux() else "")
+    cmds = ("pair,login,run,watch,status,unpair,config,apply-updates,exports,recover,"
+            "submit-enroll,submit,submit-queue" + (",install-timer,uninstall-timer" if _linux() else ""))
     sub = p.add_subparsers(dest="cmd", required=True, metavar="{" + cmds + "}")
     pr = sub.add_parser("pair", help="pair this PC with the Hub (paste the link from 'sudo spoolwarden pair --pc')")
     pr.add_argument("--secondary", action="store_true", help="pair this PC as a secondary (pull-only) PC")
@@ -914,6 +1063,33 @@ def _parser() -> argparse.ArgumentParser:
     native.add_argument("--status", action="store_true", help="inspect this PC's staged and native install receipts offline")
     native.add_argument("--plan", action="store_true", help="preview installation into the local slicer")
     native.add_argument("--install", action="store_true", help="install managed presets into the local slicer")
+    se = sub.add_parser("submit-enroll", help="enroll a separate companion submit credential (reads token from stdin/prompt)")
+    se.add_argument("--address", required=True, help="Hub host or host:port")
+    se.add_argument("--ca-cert", help="path to Hub CA certificate PEM for strict TLS verification")
+    se.add_argument("--fp", help="optional leaf certificate SHA-256 fingerprint pin")
+    se.add_argument("--tls-mode", default="strict_ca", choices=["strict_ca", "pinned", "strict_ca_pinned"])
+    se.add_argument("--token-stdin", action="store_true", help="read the submit token from stdin")
+    sb = sub.add_parser("submit", help="upload and submit a printable artifact via companion submit")
+    sb.add_argument("file", help="path to the printable artifact (.gcode, .bgcode, .3mf)")
+    sb.add_argument("--project", default="", help="production project identifier")
+    sb.add_argument("--pool", help="target printer pool ID")
+    sb.add_argument("--printer", help="target printer ID")
+    sb.add_argument("--queue", action="store_true", help="stage in the opt-in offline submission queue")
+    sq = sub.add_parser("submit-queue", help="manage the opt-in offline submission queue")
+    sq_sub = sq.add_subparsers(dest="queue_cmd", required=True)
+    sq_sub.add_parser("list", help="list queued submission items")
+    sq_sub.add_parser("retry", help="retry pending queued items with original context/key")
+    sq_rec = sq_sub.add_parser("reconcile", help="query reconciliation status for held items")
+    sq_rec.add_argument("--queue-id", help="optional specific queue_id to inspect")
+    sq_new = sq_sub.add_parser("new-order", help="explicitly supersede a held item and create a new order")
+    sq_new.add_argument("queue_id", help="queue_id of the held item")
+    sq_new.add_argument("-y", "--yes", action="store_true", help="confirm creating a new order without prompting")
+    sq_w = sq_sub.add_parser("watch", help="watch an explicit export folder for completed artifacts")
+    sq_w.add_argument("folder", help="folder to watch")
+    sq_w.add_argument("--project", default="", help="production project identifier")
+    sq_w.add_argument("--destination", default="hub", help="target pool/printer or 'hub'")
+    sq_w.add_argument("--interval", type=float, default=0.5, help="poll interval in seconds")
+    sq_w.add_argument("--once", action="store_true", help="run one poll cycle and exit")
     if _linux():
         sub.add_parser("install-timer", help="run the sync every 10 minutes (a systemd user timer; no root)")
         sub.add_parser("uninstall-timer", help="stop and remove the systemd user timer")
@@ -953,6 +1129,14 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_exports(dirs, args.target, native=args.plan or args.install, apply=args.install, status=args.status)
     if args.cmd == "apply-updates":
         return cmd_apply_updates(dirs, args.folder, None if args.all else args.name, args.dry_run)
+    if args.cmd == "submit-enroll":
+        return cmd_submit_enroll(dirs, address=args.address, ca_cert=args.ca_cert, fp=args.fp,
+                                 tls_mode=args.tls_mode, token_stdin=args.token_stdin)
+    if args.cmd == "submit":
+        return cmd_submit(dirs, file_path=args.file, project=args.project, pool=args.pool,
+                          printer=args.printer, queue_offline=args.queue)
+    if args.cmd == "submit-queue":
+        return cmd_submit_queue(dirs, args)
     if args.cmd == "config":
         from fksync import config_gui
         gui_argv = []

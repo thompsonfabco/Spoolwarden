@@ -1,0 +1,124 @@
+"""Mapping from Hub `gateway-status.json` snapshots to Orca Slicer's native `print` envelope."""
+from __future__ import annotations
+
+STATE_MAP = {
+    "idle": "IDLE",
+    "ready": "IDLE",
+    "printing": "RUNNING",
+    "running": "RUNNING",
+    "paused": "PAUSE",
+    "pause": "PAUSE",
+    "finished": "FINISH",
+    "finish": "FINISH",
+    "complete": "FINISH",
+    "completed": "FINISH",
+    "failed": "FAILED",
+    "error": "FAILED",
+    "held": "PAUSE",
+    "approval_required": "PAUSE",
+    "awaiting_approval": "PAUSE",
+    "quarantined": "PAUSE",
+    "offline": "OFFLINE",
+    "unavailable": "OFFLINE",
+    "unknown": "OFFLINE",
+}  # normalized mapping from Hub gateway state strings to Orca gcode_state values
+
+
+def _as_float(value, default: float = 0.0) -> float:
+    try:
+        return float(value) if value is not None else default
+    except (TypeError, ValueError):
+        return default
+
+
+def _as_int(value, default: int = 0) -> int:
+    try:
+        return int(value) if value is not None else default
+    except (TypeError, ValueError):
+        return default
+
+
+def _pick(mapping: dict, *keys: str):
+    """Return the first non-None value for keys in mapping, or None."""
+    for key in keys:
+        if key in mapping and mapping[key] is not None:
+            return mapping[key]
+    return None
+
+
+def clear_stale_state(*, reason: str = "disconnected") -> dict:
+    """Return a clean disconnected `print` envelope with zeroed progress and temperatures."""
+    return {
+        "print": {
+            "gcode_state": "OFFLINE",
+            "mc_percent": 0,
+            "mc_remaining_time": 0,
+            "nozzle_temper": 0.0,
+            "nozzle_target_temper": 0.0,
+            "bed_temper": 0.0,
+            "bed_target_temper": 0.0,
+            "chamber_temper": 0.0,
+            "subtask_name": "",
+            "spoolwarden_available": False,
+            "spoolwarden_reason": reason,
+        }
+    }
+
+
+def map_gateway_status(snapshot: dict) -> dict:
+    """Translate a Hub `gateway-status.json` snapshot into Orca's native `print` JSON envelope."""
+    if not isinstance(snapshot, dict):
+        return clear_stale_state(reason="invalid_snapshot")
+    if snapshot.get("stale") is True or snapshot.get("available") is False:
+        return clear_stale_state(reason=str(snapshot.get("reason") or "stale"))
+
+    conn_state = str(snapshot.get("connection_state") or "").strip().lower()
+    if conn_state in ("offline", "stale", "disconnected"):
+        return clear_stale_state(reason=str(snapshot.get("reason") or conn_state))
+
+    raw_state = str(
+        snapshot.get("gcode_state")
+        or snapshot.get("printer_state")
+        or snapshot.get("state")
+        or ("idle" if conn_state == "connected" else "offline")
+    ).strip().lower()
+    gcode_state = STATE_MAP.get(raw_state, "OFFLINE")
+    held = raw_state in ("held", "approval_required", "awaiting_approval", "quarantined") or bool(
+        snapshot.get("approval_held")
+    )
+
+    temps = snapshot.get("temperatures_c") if isinstance(snapshot.get("temperatures_c"), dict) else {}
+    nozzle_val = _pick(snapshot, "nozzle_temp", "nozzle_temper")
+    if nozzle_val is None:
+        nozzle_val = temps.get("nozzle")
+    nozzle_target_val = _pick(snapshot, "nozzle_target_temp", "nozzle_target_temper")
+    if nozzle_target_val is None:
+        nozzle_target_val = temps.get("nozzle_target")
+    bed_val = _pick(snapshot, "bed_temp", "bed_temper")
+    if bed_val is None:
+        bed_val = temps.get("bed")
+    bed_target_val = _pick(snapshot, "bed_target_temp", "bed_target_temper")
+    if bed_target_val is None:
+        bed_target_val = temps.get("bed_target")
+    chamber_val = _pick(snapshot, "chamber_temp", "chamber_temper")
+    if chamber_val is None:
+        chamber_val = temps.get("chamber")
+
+    envelope: dict[str, object] = {
+        "gcode_state": gcode_state,
+        "mc_percent": max(0, min(100, _as_int(_pick(snapshot, "progress_percent", "mc_percent")))),
+        "mc_remaining_time": max(0, _as_int(_pick(snapshot, "remaining_seconds", "eta_seconds", "mc_remaining_time"))),
+        "nozzle_temper": _as_float(nozzle_val),
+        "nozzle_target_temper": _as_float(nozzle_target_val),
+        "bed_temper": _as_float(bed_val),
+        "bed_target_temper": _as_float(bed_target_val),
+        "chamber_temper": _as_float(chamber_val),
+        "subtask_name": str(snapshot.get("job_name") or snapshot.get("subtask_name") or ""),
+        "spoolwarden_available": gcode_state != "OFFLINE",
+        "spoolwarden_held": held,
+    }
+    if snapshot.get("held_reason"):
+        envelope["spoolwarden_held_reason"] = str(snapshot["held_reason"])
+    if snapshot.get("endpoint_id"):
+        envelope["spoolwarden_endpoint_id"] = str(snapshot["endpoint_id"])
+    return {"print": envelope}

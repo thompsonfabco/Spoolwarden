@@ -25,7 +25,8 @@ from .lockout import (
 )
 
 _ADMIN_PERM_PREFIXES = ("enterprise.", "system.")
-_ADMIN_PERM_EXACT = frozenset({"devices.paired"})
+# Writes to these functions use the same admin assurance floor as enterprise and system settings.
+_ADMIN_PERM_EXACT = frozenset({"devices.paired", "production.gateway.manage", "production.circuits.manage", "production.rules.publish"})
 # the functions whose reads of other accounts' rows are manager-level and whose writes change another account (the
 # manifest's manager scopes, policy.function.manager_scope)
 _MANAGER_SCOPE_FNS = frozenset({"enterprise.users"})

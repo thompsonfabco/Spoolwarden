@@ -625,6 +625,10 @@ def restore(
                 return 1
         _stop_kit(run)
         step("Putting the backup in place")
+        # The settings directory will be replaced. Preserve only the fact that
+        # this host used an admission anchor; a restored value can never authorize work.
+        reset_admission = (bio.exists(config.paths().etc / config.PRINT_ADMISSION_ANCHOR)
+                           or "print_management" in m.modules)
         kept_password = _password_bytes()
         kept_master_key = _master_key_bytes()
         kept_key_mode = _key_mode_bytes()
@@ -650,6 +654,13 @@ def restore(
         if swapped_res is None:
             return 1
         swapped, db_target, db_old, ent_dump = swapped_res
+        if reset_admission:
+            from ..plugins.print_management import admission_anchor
+            try:
+                admission_anchor.rotate()
+            except OSError as exc:
+                out(f"Could not establish the restored admission fence ({type(exc).__name__}). Services remain stopped.")
+                return 1
         _carry_event_ids(last_event)
         _carry_master_key(m, kept_master_key)
         _carry_key_mode(kept_key_mode)
@@ -685,6 +696,16 @@ def restore(
                 log.warning("restore: %s", e)
             except OSError:
                 pass
+        if reset_admission and ent_dump is None and rc == 0 and "enterprise" in _modules_here():
+            # A settings-only restore can select an older server. Its gate cannot
+            # match the fresh host epoch while services start and the owner reconciles.
+            from ..enterprise.store import StoreError, admin_ops
+            try:
+                with admin_ops.open_owner_connection() as conn, conn.cursor() as cur:
+                    admission_anchor.prepare(cur, recover=True)
+            except (OSError, StoreError) as exc:
+                out(f"Admission remains fenced; guarded recovery is required ({type(exc).__name__}).")
+                return 1
         if not _finish_enterprise_and_services(m, ent_dump, audit_before, rc, run, out):
             return 1
         if rc != 0:

@@ -494,7 +494,7 @@ def test_a_managers_transaction_unlocks_a_non_administrator_it_manages_and_nothi
         # an account write needs enterprise.users RW and a role covering the target's (ctx.may_manage)
         roles_repo.create_role(tx, role_id="usermgr", name="User manager",
                                sections=dict(rbac.BUILTIN_ROLES["operator"]["sections"]),
-                               functions={"enterprise.users": rbac.RW})
+                               functions={**rbac.BUILTIN_ROLES["operator"]["functions"], "enterprise.users": rbac.RW})
     mgr = users.create_user("mona", "usermgr", password="Mn5-willow-garnet-34")
     boss = users.create_user("boss", "administrator", password=ADMIN_PW)
     vic = users.create_user("victor", "operator", password="Wd8-cedar-lagoon-27")
@@ -557,7 +557,7 @@ def test_a_managers_unlock_never_clears_a_name_key_another_account_shares_by_cas
         # an account write needs enterprise.users RW and a role covering the target's (ctx.may_manage)
         roles_repo.create_role(tx, role_id="usermgr", name="User manager",
                                sections=dict(rbac.BUILTIN_ROLES["operator"]["sections"]),
-                               functions={"enterprise.users": rbac.RW})
+                               functions={**rbac.BUILTIN_ROLES["operator"]["functions"], "enterprise.users": rbac.RW})
     mgr = users.create_user("mona", "usermgr", password="Mn5-willow-garnet-34")
     users.create_user("boss", "administrator", password=ADMIN_PW)
     eva_admin = users.create_user("Éva", "administrator", password="Qz3-falcon-ember-61")

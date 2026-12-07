@@ -23,6 +23,7 @@ import { presetsTab, registerPresetsHooks } from "./setup_presets.js";
 import { logsTab, registerLogsHooks } from "./setup_logs.js";
 import { intakeTab, registerIntakeHooks } from "./setup_intake.js";
 import { spoolsTab, registerSpoolsHooks } from "./setup_spools.js";
+import { fleetVisible, productionTab, productionVisible } from "./setup_production.js";
 import { analyticsTab } from "./setup_analytics.js";
 import { flashTab, registerFlashHooks } from "./setup_flash.js";
 import { enterpriseTab, entStepUpDialog, enterpriseSignInCard } from "./setup_enterprise.js";
@@ -40,6 +41,7 @@ const TABS = {
   overview: ["nav_overview", "overview", () => [overviewTab]],
   printers: ["nav_printers", "printer", () => printersTab()],
   spools: ["nav_spools", "spool", () => spoolsTab()],
+  production: ["prod_title", "printer", () => [productionTab]],
   analytics: ["nav_analytics", "scale", () => [analyticsTab]],
   recent: ["nav_recently_added", "recent", () => [intakeTab]],
   devices: ["nav_devices", "devices", () => [pairCard, stationAsksCard, webAppCard, readersCard, trustCard]],
@@ -148,6 +150,10 @@ function refresh(at, sent) {
     startDemoBar(nextState.demo === true, page.parentElement);
     setLangApply();
     paintEnterpriseUser();
+    const fleetItem = navEl.querySelector('a[href="#production"]')?.parentElement;
+    if (productionVisible() && !fleetItem) {
+      navEl.querySelector('a[href="#printers"]').parentElement.after(h("li", {}, navItem("production")));
+    } else if (!productionVisible() && fleetItem) fleetItem.remove();
     // Unlocking can move the form's result box while the state request is in flight.
     const r = at && regionOf(at);
     if (!at) render();
@@ -218,7 +224,7 @@ function navItem(s) {
 
 function navigation() {
   navEl.setAttribute("aria-label", SW.t("nav_label"));
-  const names = Object.keys(TABS);
+  const names = Object.keys(TABS).filter(name => name !== "production");
   for (const [group, key, from, to] of GROUPS) {
     navEl.append(h("h2", { class: "nav__heading", id: "nav-" + group }, SW.t(key)),
       h("ul", { class: "nav__group", "data-group": group, "aria-labelledby": "nav-" + group }, names.slice(from, to).map((s) => h("li", {}, navItem(s)))));

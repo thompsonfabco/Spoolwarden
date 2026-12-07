@@ -209,6 +209,13 @@ def _map_direct(serial: str, p, manager_factory, mapping, PrinterOffline, Unknow
         except (PrinterOffline, UnknownPrinter):
             _err_line("the printer is offline (or its Access Code is wrong); check that it is on and on the network")
             return 1
+        except Exception as e:
+            from ..plugins.print_management import control_gate
+
+            if isinstance(e, control_gate.ControlBlocked):
+                _err_line(str(e))
+                return 1
+            raise
         finally:
             _restore_signals(old)
     finally:

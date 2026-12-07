@@ -76,6 +76,7 @@ ROOT_ONLY_FUNCTIONS: dict[tuple[str, str], str] = {
     ("enterprise/auth/providers/recovery.py", "_verify_in_helper"): "as password.py",
     ("enterprise/auth/providers/webauthn.py", "helper_begin"): "called only by filament_kit.helper (_auth_factors) as root",
     ("enterprise/auth/providers/webauthn.py", "helper_verify"): "called only by filament_kit.helper (_auth_factors) as root",
+    ("plugins/print_management/gateway/qualification.py", "gateway_qualification_command"): "root-only CLI subcommand (requires_root=True, checked via context._require_root())",
 }
 
 ROOT_CHECKS = frozenset({"_is_root", "root_process", "geteuid"})

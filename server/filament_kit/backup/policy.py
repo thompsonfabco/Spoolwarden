@@ -42,7 +42,7 @@ EXCLUDE = {
         "enterprise/break-glass.xml", "enterprise/network-lkg.xml", "enterprise/setup_code_fallback",
         "enterprise/audit-spool", ROOT_MFA,
     ),
-    "var/lib/filament-kit": ("profiles/live/system", "library/versions", UPLOAD, "enterprise/audit-spool"),
+    "var/lib/filament-kit": ("profiles/live/system", "library/versions", "production/quarantine", UPLOAD, "enterprise/audit-spool"),
 }
 # The master key's, key-mode switch's, and restore marker's files in every form a writer leaves them (`.new`, a crash's
 # `<name>.<pid>.<hex>.tmp`, the `.lock`): the key moves only by key-export, the switch changes only by the root
@@ -52,7 +52,8 @@ KEY_FILES = re.compile(
 )
 EXCLUDE_GLOB = {
     "var/lib/filament-kit": (re.compile(r"profiles/builds/[^/]+\.tmp(/.*)?"),),
-    "etc/filament-kit": (KEY_FILES,),
+    "etc/filament-kit": (KEY_FILES, re.compile(re.escape(config.PRINT_MANAGEMENT_MARKER) + r"(?:\..*)?"),
+                         re.compile(re.escape(config.PRINT_ADMISSION_ANCHOR) + r"(?:\..*)?")),
 }
 # This Hub's host-bound files in etc/filament-kit: a zip restore keeps the live copies and brings a backup's back only
 # with `with_host_files` (moving to a new host). The Enterprise ones always; the base install's (its certificate, the
@@ -251,7 +252,7 @@ WEBHOOK_DB = "webhook-delivery.sqlite3"  # Restored rules remain dormant until e
 def _excluded(root: str, rel: str) -> bool:
     if root == "var/lib/filament-kit" and rel in (WEBHOOK_DB + "-wal", WEBHOOK_DB + "-shm", WEBHOOK_DB + "-journal", "webhook-delivery.lock"):
         return True
-    if root == "var/lib/filament-kit" and rel == ".telemetry-history.json.snapshot-lock":
+    if root == "var/lib/filament-kit" and rel in (".telemetry-history.json.snapshot-lock", "production/.artifact-snapshot.lock"):
         return True
     if any(rel == p or rel.startswith(p + "/") for p in EXCLUDE.get(root, ())):
         return True

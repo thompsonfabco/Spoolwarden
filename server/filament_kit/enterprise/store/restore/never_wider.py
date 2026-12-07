@@ -383,6 +383,10 @@ def _reconcile_service_accounts(
         sa_id_s = str(sa_id)
         lsa = live_sas.get(sa_id_s)
         if lsa is None or str(lsa["role_id"]) not in live_roles:
+            cur.execute(
+                "DELETE FROM production.gateway_client_binding WHERE service_account_id = %s",
+                (sa_id_s,),
+            )
             cur.execute("DELETE FROM identity.service_account WHERE id = %s", (sa_id_s,))
             kept_live_keys.append(f"removed_sa:{sa_name}")
             continue
@@ -612,7 +616,218 @@ def _apply_never_wider(
         restored_roles, restored_grants_by_role, role_changes,
     )
 
+    kept_live_keys.extend(_reconcile_production_gateway_and_automation(cur, live, disaster=False))
+
     return removed_accounts, role_changes, kept_live_keys, policy_carried
+
+
+def _table_exists(cur: Any, schema: str, table: str) -> bool:
+    cur.execute("SELECT to_regclass(%s) IS NOT NULL", (f"{schema}.{table}",))
+    return bool(cur.fetchone()[0])
+
+
+def _column_exists(cur: Any, schema: str, table: str, column: str) -> bool:
+    cur.execute(
+        "SELECT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass(%s) "
+        "AND attname = %s AND NOT attisdropped)",
+        (f"{schema}.{table}", column),
+    )
+    return bool(cur.fetchone()[0])
+
+
+def _intersect_wildcard_allowlist(dump_vals: Any, live_vals: Any) -> tuple[list[str], bool]:
+    """Intersect two allowlists where ``[]`` means unrestricted wildcard.
+
+    Returns ``(result, disjoint)``. When both lists are non-empty and their
+    intersection is empty, ``disjoint`` is ``True`` so the caller revokes the
+    binding rather than emitting ``[]`` (which would widen to wildcard).
+    """
+    dump_list = [str(x) for x in (dump_vals or [])]
+    live_list = [str(x) for x in (live_vals or [])]
+    if not dump_list and not live_list:
+        return [], False
+    if not dump_list:
+        return live_list, False
+    if not live_list:
+        return dump_list, False
+    live_set = set(live_list)
+    inter = [x for x in dump_list if x in live_set]
+    if not inter:
+        return [], True
+    return inter, False
+
+
+def _reconcile_production_gateway_and_automation(
+    cur: Any,
+    live: dict[str, Any],
+    *,
+    disaster: bool,
+) -> list[str]:
+    """Enforce Stage 3 (gateway) and Stage 5 (automation) never-wider invariants on restore."""
+    changes: list[str] = []
+
+    if _table_exists(cur, "production", "gateway_endpoint"):
+        if _column_exists(cur, "production", "gateway_endpoint", "native_enabled"):
+            cur.execute(
+                "UPDATE production.gateway_endpoint "
+                "SET enabled = false, native_enabled = false, binding_digest = NULL, revision = revision + 1 "
+                "WHERE enabled OR native_enabled OR binding_digest IS NOT NULL"
+            )
+        else:
+            cur.execute(
+                "UPDATE production.gateway_endpoint "
+                "SET enabled = false, binding_digest = NULL, revision = revision + 1 "
+                "WHERE enabled OR binding_digest IS NOT NULL"
+            )
+        if cur.rowcount:
+            changes.append("gateway_endpoint_disabled")
+
+    if _table_exists(cur, "production", "gateway_media_ticket"):
+        cur.execute("DELETE FROM production.gateway_media_ticket")
+        if cur.rowcount:
+            changes.append("gateway_media_tickets_cleared")
+
+    if _table_exists(cur, "production", "gateway_client_binding"):
+        if disaster:
+            cur.execute(
+                "UPDATE production.gateway_client_binding "
+                "SET enabled = false, revoked_at = COALESCE(revoked_at, clock_timestamp()), revision = revision + 1 "
+                "WHERE enabled OR revoked_at IS NULL"
+            )
+            if cur.rowcount:
+                changes.append("gateway_client_bindings_revoked")
+        else:
+            cur.execute(
+                "UPDATE production.gateway_client_binding b "
+                "SET enabled = false, revoked_at = COALESCE(b.revoked_at, clock_timestamp()), revision = b.revision + 1 "
+                "FROM identity.service_account sa "
+                "WHERE b.service_account_id = sa.id "
+                "AND (NOT sa.active OR EXISTS ("
+                "  SELECT 1 FROM identity.service_account_disable d WHERE d.service_account_id = sa.id"
+                ")) AND (b.enabled OR b.revoked_at IS NULL)"
+            )
+            if cur.rowcount:
+                changes.append("gateway_client_bindings_disabled_sa")
+            if "gateway_client_bindings" in live:
+                live_bindings = {
+                    str(b["service_account_id"]): b for b in (live.get("gateway_client_bindings") or [])
+                }
+                cur.execute(
+                    "SELECT service_account_id, allowed_endpoints, allowed_projects, allowed_profiles, "
+                    "allowed_operations, require_mtls, max_requests_per_min, enabled, revoked_at "
+                    "FROM production.gateway_client_binding"
+                )
+                for sa_id, eps, projs, profs, ops, mtls, rpm, enabled, revoked_at in cur.fetchall():
+                    lb = live_bindings.get(str(sa_id))
+                    if lb is None or not bool(lb.get("enabled", True)) or lb.get("revoked_at") is not None:
+                        if enabled or revoked_at is None:
+                            cur.execute(
+                                "UPDATE production.gateway_client_binding "
+                                "SET enabled = false, revoked_at = COALESCE(revoked_at, %s, clock_timestamp()), "
+                                "revision = revision + 1 WHERE service_account_id = %s",
+                                (lb.get("revoked_at") if lb else None, sa_id),
+                            )
+                            changes.append(f"gateway_client_binding_revoked:{sa_id}")
+                        continue
+                    new_eps, eps_disjoint = _intersect_wildcard_allowlist(eps, lb.get("allowed_endpoints"))
+                    new_projs, projs_disjoint = _intersect_wildcard_allowlist(projs, lb.get("allowed_projects"))
+                    new_profs, profs_disjoint = _intersect_wildcard_allowlist(profs, lb.get("allowed_profiles"))
+                    if eps_disjoint or projs_disjoint or profs_disjoint:
+                        if enabled or revoked_at is None:
+                            cur.execute(
+                                "UPDATE production.gateway_client_binding "
+                                "SET enabled = false, revoked_at = COALESCE(revoked_at, clock_timestamp()), "
+                                "revision = revision + 1 WHERE service_account_id = %s",
+                                (sa_id,),
+                            )
+                            changes.append(f"gateway_client_binding_revoked:{sa_id}")
+                        continue
+                    live_ops = {str(x) for x in (lb.get("allowed_operations") or [])}
+                    new_ops = [str(x) for x in (ops or []) if str(x) in live_ops]
+                    new_mtls = bool(mtls) or bool(lb.get("require_mtls", False))
+                    new_rpm = min(int(rpm), int(lb.get("max_requests_per_min", rpm)))
+                    if (
+                        new_eps != [str(x) for x in (eps or [])]
+                        or new_projs != [str(x) for x in (projs or [])]
+                        or new_profs != [str(x) for x in (profs or [])]
+                        or new_ops != [str(x) for x in (ops or [])]
+                        or new_mtls != bool(mtls)
+                        or new_rpm != int(rpm)
+                    ):
+                        cur.execute(
+                            "UPDATE production.gateway_client_binding "
+                            "SET allowed_endpoints = %s::uuid[], allowed_projects = %s::text[], "
+                            "allowed_profiles = %s::text[], allowed_operations = %s::text[], "
+                            "require_mtls = %s, max_requests_per_min = %s, revision = revision + 1 "
+                            "WHERE service_account_id = %s",
+                            (new_eps, new_projs, new_profs, new_ops, new_mtls, new_rpm, sa_id),
+                        )
+                        changes.append(f"gateway_client_binding_narrowed:{sa_id}")
+
+    if not disaster and _table_exists(cur, "production", "gateway_protocol_profile"):
+        if "gateway_protocol_profiles" in live:
+            for lp in live.get("gateway_protocol_profiles") or []:
+                if lp.get("status") == "invalidated" or lp.get("invalidated_at") is not None:
+                    cur.execute(
+                        "UPDATE production.gateway_protocol_profile "
+                        "SET status = 'invalidated', "
+                        "invalidated_reason = COALESCE(%s, invalidated_reason, 'invalidated on live host before restore'), "
+                        "invalidated_at = COALESCE(%s, invalidated_at, clock_timestamp()) "
+                        "WHERE profile_id = %s AND profile_revision = %s AND status = 'pass'",
+                        (
+                            lp.get("invalidated_reason"),
+                            lp.get("invalidated_at"),
+                            lp["profile_id"],
+                            int(lp["profile_revision"]),
+                        ),
+                    )
+                    if cur.rowcount:
+                        changes.append(f"gateway_protocol_profile_invalidated:{lp['profile_id']}@{lp['profile_revision']}")
+
+    latch_disarmed = _table_exists(cur, "production", "automation_latch")
+    if latch_disarmed:
+        cur.execute(
+            "UPDATE production.automation_latch "
+            "SET armed = false, active_grant_id = NULL, latch_generation = latch_generation + 1, "
+            "disarmed_at = COALESCE(disarmed_at, clock_timestamp()), "
+            "disarm_reason = COALESCE(disarm_reason, 'restore: latch disarmed') "
+            "WHERE armed OR active_grant_id IS NOT NULL"
+        )
+        if cur.rowcount:
+            changes.append("automation_latches_disarmed")
+
+    if _table_exists(cur, "production", "automation_grant"):
+        if not disaster and "automation_grants" in live:
+            for lg in live.get("automation_grants") or []:
+                if lg.get("revoked_at") is not None:
+                    cur.execute(
+                        "UPDATE production.automation_grant "
+                        "SET revoked_at = COALESCE(%s, clock_timestamp()), "
+                        "revoked_by = COALESCE(%s, 'restore'), "
+                        "revoke_reason = COALESCE(%s, 'restore: live revocation carried') "
+                        "WHERE grant_id = %s AND revoked_at IS NULL",
+                        (
+                            lg.get("revoked_at"),
+                            lg.get("revoked_by") or None,
+                            lg.get("revoke_reason") or None,
+                            lg["grant_id"],
+                        ),
+                    )
+                    if cur.rowcount:
+                        changes.append(f"automation_grant_revoked:{lg['grant_id']}")
+        if latch_disarmed or disaster:
+            reason = "disaster restore: grant revoked" if disaster else "restore: latch disarmed, grant revoked"
+            cur.execute(
+                "UPDATE production.automation_grant "
+                "SET revoked_at = clock_timestamp(), revoked_by = 'restore', "
+                "revoke_reason = %s "
+                "WHERE revoked_at IS NULL",
+                (reason,),
+            )
+            if cur.rowcount:
+                changes.append("automation_grants_revoked")
+
+    return changes
 
 
 def _apply_disaster_invalidation(cur: Any) -> list[str]:
@@ -633,6 +848,7 @@ def _apply_disaster_invalidation(cur: Any) -> list[str]:
     cur.execute("DELETE FROM federation.scim_token RETURNING singleton")
     if cur.fetchone() is not None:
         invalidated.append("scim_token_invalidated")
+    invalidated.extend(_reconcile_production_gateway_and_automation(cur, {}, disaster=True))
     return invalidated
 
 

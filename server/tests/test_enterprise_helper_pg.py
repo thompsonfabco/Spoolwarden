@@ -449,7 +449,8 @@ def test_enrol_code_issue_b04_subset_enforcement_and_enrolment(pg_helper_env):
         # within it (the subset rule compares every function), an operator's or an administrator's is not
         repos.roles.create_role(
             tx, role_id="usermgr", name="User manager",
-            sections=dict(rbac.BUILTIN_ROLES["viewer"]["sections"]), functions={"enterprise.users": rbac.RW},
+            sections=dict(rbac.BUILTIN_ROLES["viewer"]["sections"]),
+            functions={**rbac.BUILTIN_ROLES["viewer"]["functions"], "enterprise.users": rbac.RW},
         )
     boss_id = _seed_local_user(pg_helper_env, "boss", ADMIN_PW, "administrator")
     _seed_totp(pg_helper_env, boss_id)

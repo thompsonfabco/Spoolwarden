@@ -422,9 +422,13 @@ def routes(page) -> list[tuple]:
         serial = page._serial(request)
 
         def run() -> str:
+            from ..plugins.print_management import control_gate
+
             m = mapper_of(serial)
             try:
                 return m.start(serial)
+            except control_gate.ControlBlocked as e:
+                raise Refused(409, str(e)) from None
             except mapping.AlreadyRunning as e:
                 raise Refused(409, e.message) from None
             except mapping.CertChanged:

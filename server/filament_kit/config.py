@@ -435,12 +435,42 @@ def _audit_module_off(cfg: dict) -> None:
         logging.getLogger("filament_kit.config").warning("SIEM notice for the module change failed", exc_info=True)
 
 
-def save(cfg: dict) -> None:
+PRINT_ADMISSION_ANCHOR = ".print-management-admission-epoch"  # Local recovery epoch, never imported from a backup.
+PRINT_MANAGEMENT_MARKER = ".print-management-enabled"  # Machine-local approval, excluded from backups.
+
+
+def print_management_activation() -> bytes | None:
+    """Only a completed local activation permits entry. A removal in progress is already fenced."""
+    try:
+        return (paths().etc / PRINT_MANAGEMENT_MARKER).read_bytes()
+    except FileNotFoundError:
+        return None
+
+
+def save(cfg: dict, *, reconcile_print_policy: bool = False) -> None:
     """Both forms (the JSON form stays for one release, for `update --rollback`)."""
     from .profiles import statexml
-    _audit_module_off(cfg)
     xf = _xml_file()
     with _save_lock(xf.parent):
+        # The root-owned marker survives damage to both settings files during managed operation.
+        managed_marker = xf.parent / PRINT_MANAGEMENT_MARKER
+        activation = print_management_activation()
+        try:
+            before = load_raw()
+        except (ValueError, OSError):
+            if activation is not None and activation != b"release-approved\n":
+                from .modules import ModuleError
+                raise ModuleError("restore readable settings before changing a potentially managed installation") from None
+            before = {}  # Without local activation, repaired settings cannot admit any production work.
+        old_modules = before.get("modules") if isinstance(before, dict) else None
+        new_modules = cfg.get("modules")
+        old_managed = isinstance(old_modules, dict) and old_modules.get("print_management")
+        new_managed = isinstance(new_modules, dict) and new_modules.get("print_management")
+        next_record = None
+        if activation is not None or old_managed or new_managed:
+            from .plugins.print_management.service import next_approval
+            next_record = next_approval(before, cfg, activation, reconcile=reconcile_print_policy)
+        _audit_module_off(cfg)
         if any(x.startswith(f"{xf} (") for x in statexml.problems()) and xf.exists() and _parses_broken(xf):
             _set_aside(xf)                  # never write over what could not be read (a passing read error keeps the file)
             statexml.clear_problem(xf)
@@ -448,7 +478,14 @@ def save(cfg: dict) -> None:
         # config.json first, then config.xml with its hash: a stop in between leaves a hash that does not match, and the
         # next read takes the newer JSON
         try:
+            if next_record is None and activation is not None and activation != b"release-approved\n":
+                _write(managed_marker, lambda fh: fh.write(b"release-approved\n"))
             _write(_file(), lambda fh: fh.write(js))
             _write(xf, lambda fh: fh.write(statexml.dumps("config", {**cfg, "json_sha256": hashlib.sha256(js).hexdigest()})))
+            if next_record is not None and next_record != activation:
+                # Write approval last. A partial update leaves a mismatched pair fenced.
+                _write(managed_marker, lambda fh: fh.write(next_record))
+            elif next_record is None and activation is not None:
+                managed_marker.unlink(missing_ok=True)
         finally:
             _invalidate_load_cache()

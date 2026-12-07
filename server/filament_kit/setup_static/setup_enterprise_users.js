@@ -59,7 +59,7 @@ function buildRoleSectionRow(roleId, sec, secLevels, funcLevels, legacyPerms) {
   const secLabel = sec.labelKey ? SW.t(sec.labelKey) : (sec.label || sec.id);
   const funcs = Array.isArray(sec.functions) && sec.functions.length ? sec.functions : ["view"];
   const secLegacy = legacyPerms[sec.id] && typeof legacyPerms[sec.id] === "object" ? legacyPerms[sec.id] : {};
-  const currentVals = funcs.map((fn) => { const k = fnKey(sec.id, fn); return funcLevels[k] || funcLevels[fn] || entNormLevel(secLegacy[fn]) || entNormLevel(secLegacy[k]) || secLevels[sec.id] || "NA"; });
+  const currentVals = funcs.map((fn) => { const k = fnKey(sec.id, fn); return funcLevels[k] || funcLevels[fn] || entNormLevel(secLegacy[fn]) || entNormLevel(secLegacy[k]) || (sec.id === "production" ? "NA" : secLevels[sec.id]) || "NA"; });
   const masterVal = secLevels[sec.id] || (currentVals.every((v) => v === currentVals[0]) ? currentVals[0] : "NA");
   secLevels[sec.id] = ENT_PERM_LEVELS.includes(masterVal) ? masterVal : "NA";
   const funcSegs = {};
@@ -76,7 +76,7 @@ function buildRoleSectionRow(roleId, sec, secLevels, funcLevels, legacyPerms) {
     funcSegs[fn] = fSeg;
     return h("div", { class: "ent__func-row" }, h("span", { class: "ent__func-name", textContent: fn }), fSeg);
   });
-  return h("div", { class: "ent__section" }, h("div", { class: "ent__section-head" }, h("h4", { class: "ent__section-title", textContent: secLabel }), masterSeg), h("div", { class: "ent__funcs" }, ...funcEls));
+  return h("div", { class: "ent__section" }, h("div", { class: "ent__section-head" }, h("h4", { class: "ent__section-title", textContent: secLabel }), sec.id === "production" ? null : masterSeg), h("div", { class: "ent__funcs" }, ...funcEls));
 }
 
 function entRoleCard(role, sections, box) {
