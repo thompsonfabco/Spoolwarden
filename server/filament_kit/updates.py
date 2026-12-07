@@ -50,17 +50,20 @@ try:
 except ImportError:  # Windows dev PCs: tests only
     fcntl = None
 
-from . import __version__, config, demo, event_sink, modules, output, release, steps
+from . import __version__, config, demo, envnames, event_sink, modules, output, release, steps
 from .profiles import statexml
 from . import update_preflight
 from .release import ReleaseError
 
-SCHEDULES = {"daily": 20 * 3600, "weekly": 6.5 * 86400}
+SCHEDULES = {"daily": 20 * 3600, "weekly": 6.5 * 86400}   # seconds between automatic checks, by schedule name
 STATE = "state.json"        # state.xml is read first; this one is written too, for one release, for a rollback
-MODULE = "updates"
-HW_ASSET = "bambu_hardware.xml"
+MODULE = "updates"                # the module name the automatic update is switched on under
+HW_ASSET = "bambu_hardware.xml"    # the Bambu hardware data file a release carries
 NOTES_LIMIT = 32 * 1024         # characters of a release's notes kept for the setup console
-BUSY_TEXT = "a printer is mapping or loading; try again when it is done"
+BUSY_TEXT = "a printer is mapping or loading; try again when it is done"   # said when an update waits for a busy printer
+SCHEMA_WHEEL_PREFIXES = ("filament_kit-", "spoolwarden-")        # release wheels that may carry the Enterprise schema.xml (the stub dist's, the program's)
+SCHEMA_WHEEL_MEMBERS = ("filament_kit/enterprise/store/schema.xml",
+                        "spoolwarden/enterprise/store/schema.xml")  # where that file sits inside such a wheel, old package name first
 # (release asset, module with BUNDLED/override_path/validate/file_version/MAX_BYTES, state.json key). The Bambu key
 # stays "hardware" so existing installs keep recognising the file their feed installed.
 HW_ASSETS = (("bambu_hardware.xml", "filament_kit.bridge.hardware", "hardware"),
@@ -191,7 +194,7 @@ def printers_idle():
 
 # ---------------------------------------------------------------- install
 
-UNIT_DIR = "/etc/systemd/system"
+UNIT_DIR = "/etc/systemd/system"       # where the unit files live (the host layout)
 
 
 def _units(cfg: dict) -> tuple[list[str], list[str]]:
@@ -202,7 +205,7 @@ def _units(cfg: dict) -> tuple[list[str], list[str]]:
 
 
 def _systemctl(run, verb: str, units: list[str]) -> None:
-    if units and os.environ.get("FK_NO_SYSTEMD") != "1":
+    if units and envnames.env_for_old("FK_NO_SYSTEMD") != "1":
         run(["systemctl", verb, *units])
 
 
@@ -301,7 +304,7 @@ def _remove_units_left_behind(before: set[str], version: str, run: Callable[[lis
     A template (`name@.service`) is only disabled and its file removed, never stopped: the setup page's rollback runs
     inside filament-kit-setup-job@rollback.service, and removing the file does not end an instance that is running."""
     after = _shipped_units()
-    if os.environ.get("FK_NO_SYSTEMD") == "1" or not after:     # no list: nothing says what `version` ships
+    if envnames.env_for_old("FK_NO_SYSTEMD") == "1" or not after:     # no list: nothing says what `version` ships
         return
     removed = []
     for unit in sorted(u for u in before - after if u.startswith("filament-kit")):
@@ -331,7 +334,7 @@ def _install_older(cfg: dict, version: str, run: Callable[[list[str]], int]) -> 
 
 
 def _require_root() -> bool:
-    if os.environ.get("FK_NO_SYSTEMD") != "1" and hasattr(os, "geteuid") and os.geteuid() != 0:
+    if envnames.env_for_old("FK_NO_SYSTEMD") != "1" and hasattr(os, "geteuid") and os.geteuid() != 0:
         from .cli import _sudo_command
         output.need_sudo(_sudo_command("sudo spoolwarden update"))
         return False
@@ -877,16 +880,15 @@ def _target_schema_requirement(target: str) -> tuple[int, int] | None:
             if not release._member_ok(m, top) or not m.isfile():
                 continue
             rel_name = m.name[len(top) + 1:]
-            if rel_name.startswith("filament_kit-") and rel_name.endswith(".whl") and "/" not in rel_name:
+            if rel_name.startswith(SCHEMA_WHEEL_PREFIXES) and rel_name.endswith(".whl") and "/" not in rel_name:
                 if m.size > max_whl:
                     raise ReleaseError(f"{rel_name} in release {target} is too large to inspect")
                 fh = tf.extractfile(m)
                 if fh is None:
                     continue
                 with zipfile.ZipFile(io.BytesIO(fh.read())) as zf:
-                    try:
-                        info = zf.getinfo("filament_kit/enterprise/store/schema.xml")
-                    except KeyError:
+                    info = next((zf.getinfo(n) for n in SCHEMA_WHEEL_MEMBERS if n in zf.namelist()), None)
+                    if info is None:
                         continue
                     if info.file_size > max_xml:
                         raise ReleaseError(f"schema.xml in {target} is too large")

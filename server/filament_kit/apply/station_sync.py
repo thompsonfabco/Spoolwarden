@@ -14,7 +14,7 @@ import tempfile
 from pathlib import Path
 from typing import Callable
 
-from .. import config, demo, hubport, modules, remote
+from .. import config, demo, envnames, hubport, modules, remote
 from ..core.constants import FileMode
 from ..modules import ModuleError
 from ..station import voice
@@ -34,17 +34,17 @@ from .systemd_units import (
     spoolman_allow,
 )
 
-PAGE_FROM = ("home", "subnets", "allowed")
-LOOPBACK_RANGES = ("127.0.0.0/8", "::1/128")
+PAGE_FROM = ("home", "subnets", "allowed")      # the values of station.page_from
+LOOPBACK_RANGES = ("127.0.0.0/8", "::1/128")      # this computer's own address ranges
 HOME_RANGES = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "fc00::/7", "fe80::/10",
-               *LOOPBACK_RANGES)
+               *LOOPBACK_RANGES)   # the home-network ranges a page opens from under page_from home
 PAGE_MARK = "# page_from="      # the drop-in says which value wrote it: an older drop-in has no such line
-PAGE_UNREAD = "(the subnets could not be read)"
+PAGE_UNREAD = "(the subnets could not be read)"      # the note when this machine's subnets cannot be read
 TEXT_PAGE_NOW_HOME = ("Weigh Station: its page now opens from computers on your home network; its data still answers "
                       "only the Hub and a browser the Hub has let in. To keep it to the allow-list: "
-                      "sudo spoolwarden config set station.page_from allowed")
+                      "sudo spoolwarden config set station.page_from allowed")   # said when the page now opens from the home network
 TEXT_PAGE_UNREAD = ("Weigh Station: the subnets of this machine could not be read, so its page opens from the home "
-                    "network ranges, as for station.page_from home.")
+                    "network ranges, as for station.page_from home.")   # said when the subnets could not be read
 # udev applies rules in file-name order and the last GROUP= wins: the name sorts after the ops station's
 
 def default_resolve(host: str) -> list[str]:
@@ -367,19 +367,22 @@ def _remote_print(ex: _Exec, arg: tuple) -> None:
 
 
 def _tts_requirements() -> list[str]:
-    """The [station-tts] extra's requirements, from the installed package's metadata (pyproject is the one pin)."""
-    try:
-        reqs = importlib.metadata.requires("filament-kit") or []
-    except importlib.metadata.PackageNotFoundError:
-        return []
-    return [r.split(";")[0].strip() for r in reqs if "station-tts" in r.split(";", 1)[-1]]
+    """The [station-tts] extra's requirements, from the installed package's metadata (pyproject is the one pin).
+    `spoolwarden` is asked first: where it is installed, `filament-kit` is only the stub dist, which has no extra."""
+    for dist in ("spoolwarden", "filament-kit"):
+        try:
+            reqs = importlib.metadata.requires(dist) or []
+        except importlib.metadata.PackageNotFoundError:
+            continue
+        return [r.split(";")[0].strip() for r in reqs if "station-tts" in r.split(";", 1)[-1]]
+    return []
 
 
 def _station_voice(ex: _Exec, name: str) -> None:
     """Piper for the button panel's speech: the [station-tts] extra into this venv, then the voice into
     resources/voice (pinned hashes). No network: a note; a mismatch: a warning. espeak-ng speaks either way, and
     the install goes on (_step turns any failure here into a warning: final review I3)."""
-    if os.environ.get("FK_STATION_TTS") == "espeak":
+    if envnames.env_for_old("FK_STATION_TTS") == "espeak":
         print("FK_STATION_TTS=espeak: the panel speaks with espeak-ng (no Piper voice)")
         return
     print(f"\n==> The button panel's voice (Piper, {name})")

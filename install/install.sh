@@ -18,7 +18,7 @@ ETC=/etc/filament-kit
 STATE=/var/lib/filament-kit
 OPT=/opt/filament-kit
 VENV="$OPT/venv"
-SYSTEMD_DIR="${FK_SYSTEMD_DIR:-/etc/systemd/system}"
+SYSTEMD_DIR="${SPOOLWARDEN_SYSTEMD_DIR:-${FK_SYSTEMD_DIR:-/etc/systemd/system}}"
 SERVICE_USER=filament-kit
 DEFAULT_HUB_PORT=443
 LOCAL_STATION_URL="http://127.0.0.1:5003"
@@ -40,6 +40,29 @@ bad_addr() { case "$1" in "" | */* | *"*"* | *" "*) return 0 ;; esac; return 1; 
 # the old command and not the new one is such a host. Only text: the old command and every unit, path and key stay.
 from_old_name() { [ -e "$1/filament-kit" ] && [ ! -e "$1/spoolwarden" ]; }
 renamed_note() { printf '\nfilament-kit is now called Spoolwarden. The command is spoolwarden; filament-kit still works for now.\n'; }
+
+# The program's pip steps (the venv exists; WHEEL and STUB_WHEEL are set). A two-wheel release (STUB_WHEEL set) installs
+# both wheels with ONE pip command: pip resolves and downloads everything before it removes anything, upgrades the
+# old `filament-kit` dist in place, and puts a requirement's old files back if that requirement fails to install, so a
+# pip or network failure leaves the old program. No separate `pip uninstall`. The stub dist owns BOTH console
+# scripts: the old dist's RECORD lists their paths and pip deletes them when it replaces that dist, and the
+# replacing dist (the stub) writes them in the same step. Last, both scripts must exist: a missing one fails the
+# install loudly (the updater runs `filament-kit` after every install).
+install_program() {
+    local py="$VENV/bin/python" script
+    if [ -n "$STUB_WHEEL" ]; then
+        # [station,web]: any module can be switched on later without the tarball
+        "$py" -m pip install -q --upgrade "${WHEEL}[station,web]" "$STUB_WHEEL"
+        # Same version number on a rebuild: make sure the new code is in place.
+        "$py" -m pip install -q --force-reinstall --no-deps "$WHEEL" "$STUB_WHEEL"
+    else
+        "$py" -m pip install -q --upgrade "${WHEEL}[station,web]"
+        "$py" -m pip install -q --force-reinstall --no-deps "$WHEEL"
+    fi
+    for script in filament-kit spoolwarden; do
+        [ -x "$VENV/bin/$script" ] || die "the install finished without $VENV/bin/$script; run the install command again: $AGAIN"
+    done
+}
 
 # --set KEY=VALUE: a setting a chosen module needs, the ones the module menu asks for (repeatable)
 add_set() {
@@ -116,7 +139,7 @@ fi
 # A station re-run without --server and without a terminal (the updater, get.sh piped to bash) keeps the server
 # address the station already has: the first non-local station.allow entry of its config. At a terminal the
 # custom menu or the "Server address" prompt below decide. FK_ETC: tests only, as in the program.
-SAVED_DIR="${FK_ETC:-$ETC}"
+SAVED_DIR="${SPOOLWARDEN_ETC:-${FK_ETC:-$ETC}}"
 # The first lines of the address pick, for both readers below: the first non-local station.allow entry.
 PICK='print(next((str(a).strip() for a in allow if str(a).strip() not in ("127.0.0.1", "localhost", "::1")), ""))'
 if [ -z "$SERVER_ADDR" ] && ! [ -t 0 ] && { [ "$MODE" = station ] || [ "$MODE" = custom ]; } \
@@ -124,7 +147,7 @@ if [ -z "$SERVER_ADDR" ] && ! [ -t 0 ] && { [ "$MODE" = station ] || [ "$MODE" =
     SAVED_ADDR=""
     # The settings are read by the Hub's own Python (config.xml or config.json, whichever the program reads).
     if [ -x "$VENV/bin/python" ]; then
-        SAVED_ADDR=$(FK_ETC="$SAVED_DIR" "$VENV/bin/python" -I -c "
+        SAVED_ADDR=$(FK_ETC="$SAVED_DIR" SPOOLWARDEN_ETC="$SAVED_DIR" "$VENV/bin/python" -I -c "
 from filament_kit import config
 allow = (config.load_raw().get('station') or {}).get('allow') or []
 $PICK" 2>/dev/null) || SAVED_ADDR=""
@@ -159,16 +182,27 @@ if [ -d "$HERE/install/systemd" ]; then
 else
     RES="$HERE"
 fi
-WHEEL=""
-for w in "$HERE"/filament_kit-*.whl; do
+WHEEL=""                   # the program wheel: spoolwarden-*.whl in a two-wheel release, else filament_kit-*.whl
+STUB_WHEEL=""              # the stub dist's filament_kit-*.whl (two-wheel release only; it owns both console scripts)
+for w in "$HERE"/spoolwarden-*.whl; do
     if [ -f "$w" ]; then
         WHEEL="$w"
+    fi
+done
+TWO_WHEELS=0
+[ -z "$WHEEL" ] || TWO_WHEELS=1
+for w in "$HERE"/filament_kit-*.whl; do
+    if [ -f "$w" ]; then
+        if [ "$TWO_WHEELS" -eq 1 ]; then STUB_WHEEL="$w"; else WHEEL="$w"; fi
     fi
 done
 
 # ---------- 0. checks ----------
 [ "$(id -u)" -eq 0 ] || die "run as root: sudo ./install.sh"
-[ -n "$WHEEL" ] || die "no filament_kit-*.whl found next to install.sh"
+[ -n "$WHEEL" ] || die "no spoolwarden-*.whl or filament_kit-*.whl found next to install.sh"
+case "${WHEEL##*/}" in
+    spoolwarden-*) [ -n "$STUB_WHEEL" ] || die "spoolwarden-*.whl needs the stub filament_kit-*.whl next to install.sh" ;;
+esac
 [ -r /etc/os-release ] || die "cannot read /etc/os-release"
 # shellcheck disable=SC1091
 . /etc/os-release
@@ -176,7 +210,7 @@ major=${VERSION_ID%%.*}
 if [ "${ID:-}" != ubuntu ] || ! [ "$major" -ge "$MIN_UBUNTU_MAJOR" ] 2>/dev/null; then
     die "Ubuntu 24.04 or newer is required (found ${PRETTY_NAME:-unknown})"
 fi
-if [ "${FK_NO_SYSTEMD:-}" != 1 ] && [ ! -d /run/systemd/system ]; then
+if [ "${SPOOLWARDEN_NO_SYSTEMD:-${FK_NO_SYSTEMD:-}}" != 1 ] && [ ! -d /run/systemd/system ]; then
     die "systemd is not running on this computer, and Spoolwarden runs as systemd services"
 fi
 if grep -qi microsoft /proc/sys/kernel/osrelease 2>/dev/null; then
@@ -298,10 +332,7 @@ fi
 rm -f "$FK_MARKER"
 [ -x "$VENV/bin/python" ] || python3 -m venv "$VENV"
 "$VENV/bin/python" -m pip install -q --upgrade pip
-# [station,web]: any module can be switched on later without the tarball
-"$VENV/bin/python" -m pip install -q --upgrade "${WHEEL}[station,web]"
-# Same version number on a rebuild: make sure the new code is in place.
-"$VENV/bin/python" -m pip install -q --force-reinstall --no-deps "$WHEEL"
+install_program
 "$VENV/bin/python" -m compileall -q "$VENV/lib" >/dev/null || true
 if [ -n "$LEGACY_LIB" ]; then
     runuser -u "$SERVICE_USER" -- "$VENV/bin/filament-kit" library adopt "$LEGACY_LIB"         || echo "warning: could not keep the earlier library; run: sudo spoolwarden library update"
@@ -320,16 +351,16 @@ install -d -m 755 "$OPT/resources"
 cp -R "$RES/systemd" "$RES/avahi" "$RES/remote" "$OPT/resources/"
 install -m 755 "$RES/spoolman.sh" "$OPT/resources/spoolman.sh"
 # 0.4.0's setup job unit is gone (apply-run with it): an upgrade removes the file it left behind.
-OLD_APPLY_UNIT="${FK_SYSTEMD_DIR:-/etc/systemd/system}/filament-kit-setup-apply.service"
+OLD_APPLY_UNIT="${SPOOLWARDEN_SYSTEMD_DIR:-${FK_SYSTEMD_DIR:-/etc/systemd/system}}/filament-kit-setup-apply.service"
 if [ -e "$OLD_APPLY_UNIT" ]; then
     rm -f "$OLD_APPLY_UNIT"
-    if [ "${FK_NO_SYSTEMD:-}" != 1 ]; then systemctl daemon-reload || true; fi
+    if [ "${SPOOLWARDEN_NO_SYSTEMD:-${FK_NO_SYSTEMD:-}}" != 1 ]; then systemctl daemon-reload || true; fi
 fi
 # Enterprise PostgreSQL: filament-kit-backup.service no longer loads the enterprise master key.
 if [ -e "$OLD_BACKUP_KEY_DROPIN" ]; then
     rm -f "$OLD_BACKUP_KEY_DROPIN"
     rmdir "$(dirname "$OLD_BACKUP_KEY_DROPIN")" 2>/dev/null || true
-    if [ "${FK_NO_SYSTEMD:-}" != 1 ]; then systemctl daemon-reload || true; fi
+    if [ "${SPOOLWARDEN_NO_SYSTEMD:-${FK_NO_SYSTEMD:-}}" != 1 ]; then systemctl daemon-reload || true; fi
 fi
 # The button panel's firmware (the whole image, the program image alone and its VERSION): the station reflashes a panel on another version.
 # In a release tarball it is install/panel/, in a source checkout station/panel/firmware/.
@@ -522,7 +553,7 @@ fi
 if [ -n "$MODE" ]; then
     # Only the modules and the station link change; on a first install there is no
     # server_name yet, so `modules apply` asks the first-run questions.
-    FK_MODE="$MODE" FK_MODULES="$CUSTOM" FK_AI="$AI_INTAKE" FK_SETS="$SETS" FK_SERVER="$SERVER_ADDR" FK_HUB_PORT="$HUB_PORT" FK_STATION_PORT="$STATION_PORT" FK_LOCAL_STATION_URL="$LOCAL_STATION_URL" FK_NO_SYSTEMD=1 "$VENV/bin/python" -I -c '
+    FK_MODE="$MODE" FK_MODULES="$CUSTOM" FK_AI="$AI_INTAKE" FK_SETS="$SETS" FK_SERVER="$SERVER_ADDR" FK_HUB_PORT="$HUB_PORT" FK_STATION_PORT="$STATION_PORT" FK_LOCAL_STATION_URL="$LOCAL_STATION_URL" FK_NO_SYSTEMD=1 SPOOLWARDEN_NO_SYSTEMD=1 "$VENV/bin/python" -I -c '
 import os, sys
 from filament_kit import config, modules
 cfg = config.load_raw()     # config.xml, else config.json; no defaults merged in

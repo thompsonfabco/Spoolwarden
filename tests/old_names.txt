@@ -186,9 +186,9 @@ COUNT | N3 | docs/ | 4
 COUNT | N4 | docs/ | 16
 COUNT | N5 | docs/ | 3
 COUNT | N6 | docs/ | 3
-COUNT | N1 | get.sh | 7
+COUNT | N1 | get.sh | 8
 COUNT | N4 | get.sh | 46
-COUNT | N1 | install/ | 101
+COUNT | N1 | install/ | 107
 COUNT | N4 | install/ | 39
 COUNT | N6 | install/ | 43
 COUNT | N1 | pc-sync/ | 142
@@ -204,7 +204,7 @@ COUNT | N1 | release-notes/ | 11
 COUNT | N4 | release-notes/ | 1
 COUNT | N1 | server/ | 6
 COUNT | N4 | server/ | 1
-COUNT | N1 | server/filament_kit/ | 661
+COUNT | N1 | server/filament_kit/ | 663
 COUNT | N2 | server/filament_kit/ | 5
 COUNT | N3 | server/filament_kit/ | 2
 COUNT | N4 | server/filament_kit/ | 103
@@ -213,10 +213,10 @@ COUNT | N6 | server/filament_kit/ | 406
 COUNT | N1 | server/filament_kit/bridge/klipper/ | 7
 COUNT | N4 | server/filament_kit/bridge/klipper/ | 8
 COUNT | N6 | server/filament_kit/bridge/klipper/ | 30
-COUNT | N1 | server/tests/ | 4478
+COUNT | N1 | server/tests/ | 4530
 COUNT | N2 | server/tests/ | 32
 COUNT | N3 | server/tests/ | 19
-COUNT | N4 | server/tests/ | 1125
+COUNT | N4 | server/tests/ | 1150
 COUNT | N5 | server/tests/ | 42
 COUNT | N6 | server/tests/ | 299
 COUNT | N1 | station/ | 12
@@ -230,5 +230,5 @@ COUNT | N2 | tests/allowlists/ | 1
 COUNT | N1 | tools/ | 132
 COUNT | N4 | tools/ | 169
 COUNT | N6 | tools/ | 46
-COUNT | N1 | tools/make_release.sh | 13
+COUNT | N1 | tools/make_release.sh | 17
 COUNT | N4 | tools/make_release.sh | 30
