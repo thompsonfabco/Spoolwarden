@@ -112,3 +112,13 @@ def test_native_rollback_guard_does_not_require_any_telemetry(state):
     cfg = {"inventory_backend": "native", "spoolman_url": NATIVE_URL}
     assert not (state / "telemetry-history.json").exists()
     assert "native inventory" in pre.site(cfg, older=True, target="0.7.4")
+
+
+def test_migrated_moonraker_rollback_floor_only_applies_to_configured_listener(state):
+    from filament_kit.inventory_backends import NATIVE_URL
+
+    native = {"inventory_backend": "native", "spoolman_url": NATIVE_URL}
+    migrated = {**native, "native_moonraker": {"bind": "127.0.0.1", "clients": ["127.0.0.1"]}}
+    assert "Moonraker compatibility listener" in pre.site(migrated, older=True, target="0.7.6")
+    assert pre.site(native, older=True, target="0.7.6") is None
+    assert pre.site(migrated, older=True, target="0.7.7") is None

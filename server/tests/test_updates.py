@@ -529,6 +529,26 @@ def test_rollback_reinstalls_the_previous_and_holds_the_newer(env, srv, key, mon
     assert run.installed == ["spoolwarden-1.1.0"] and _state(env)["held"] is None
 
 
+def test_rollback_refuses_retained_076_after_same_port_moonraker_cutover(env, srv, monkeypatch, capsys):
+    from filament_kit.inventory_backends import NATIVE_URL
+
+    srv.add("0.7.6")
+    updates._download(srv.fetcher(), "o/r", "0.7.6")
+    updates._write_state(previous="0.7.6")
+    db = env / "state" / "inventory.db"
+    db.touch()
+    monkeypatch.setenv("FK_NATIVE_INVENTORY_DB", str(db))
+    cfg = _cfg(env, on=("server", "updates", "inventory"), inventory_backend="native", spoolman_url=NATIVE_URL,
+               native_moonraker={"bind": "127.0.0.1", "clients": ["127.0.0.1"]})
+
+    assert "Moonraker compatibility listener" in updates.job_refusal("rollback", verified="0.7.6")
+    run = Runner()
+    assert updates.rollback(cfg, run=run) == 1
+    assert "Moonraker compatibility listener" in capsys.readouterr().err
+    assert run.cmds == []
+    assert _state(env)["previous"] == "0.7.6"
+
+
 def test_rollback_without_a_kept_version(env, key, capsys):
     assert updates.rollback(_cfg(env), run=Runner()) == 1
     assert "nothing to roll back to" in capsys.readouterr().err
