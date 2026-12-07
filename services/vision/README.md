@@ -24,6 +24,11 @@ Evaluated on a held-out real-world test split (excluded from all training sets):
 | **CPU Hybrid** (`RF-DETR-N` + `MobileNetV3-Large` + `RapidOCR`) | 44 | 84.09% | 95.45% | 93.18% | 79.55% | 6.16 s |
 | **GPU VLM** (`Qwen2.5-VL-7B-Instruct` 4-bit NF4 LoRA) | 24 | 91.67% | 91.67% | 95.83% | 83.33% | 42.65 s (incl. cold load) |
 
+Source development lives in `services/vision/` in the Spoolwarden repository.
+The [existing Vision releases](https://github.com/thompsonfabco/spoolwarden-vision/releases) continue to serve
+Hub-managed and standalone installs. See the [source and release migration guide](../../docs/architecture/VISION_REPOSITORY_MOVE.md)
+for packaging and release maintenance.
+
 ## Installation (Ubuntu Linux)
 
 ```bash

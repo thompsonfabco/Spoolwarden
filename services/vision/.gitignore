@@ -17,6 +17,7 @@ scratch/
 *.pt
 *.pth
 *.onnx
+models/**/*.npz
 *.joblib
 *.safetensors
 *.bin
@@ -32,6 +33,11 @@ models/gpu/**/README.md
 models/gpu/**/training_meta.xml
 runs/
 wandb/
+
+configs/service_config.xml
+data/install_ed25519.pem
+data/install_ed25519.pub
+data/feedback_queue/
 
 # --- Python / tooling ---
 .venv/

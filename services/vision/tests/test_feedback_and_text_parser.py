@@ -45,7 +45,8 @@ def test_pickle_free_text_parser_npz() -> None:
     assert CatalogMatcher().normalize_material("PLA", "Rapid PETG") == "PETG"
 
 
-def test_feedback_http_roundtrip_and_ingest(tmp_path: Path) -> None:
+def test_feedback_http_roundtrip_and_ingest(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("SPOOLWARDEN_VISION_STATE_DIR", str(tmp_path / "state"))
     # 1. Start a mock write-only Apps Script receiver
     received: list[dict] = []
 
@@ -426,4 +427,3 @@ def test_section14_feedback_security_and_contract(tmp_path: Path, monkeypatch) -
         srv.server_close()
         mock_srv.shutdown()
         mock_srv.server_close()
-

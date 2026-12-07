@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Clean-host root + default prefix (/opt/spoolwarden-vision) + default user (filament-kit) + systemd test.
+# Clean-host root + default prefix (/opt/spoolwarden-vision) + default user (spoolwarden-vision) + systemd test.
 # Run as root on a Linux host with systemd (e.g. Debian/Ubuntu VM or systemd-enabled container):
 #   sudo bash tests/test_linux_root_systemd.sh /path/to/release-bundle-dir
 
@@ -20,15 +20,15 @@ if [[ -n "$BUNDLE_DIR" ]]; then
   ARGS+=(--local-bundle-dir "$BUNDLE_DIR")
 fi
 
-echo "[test_linux_root_systemd] Installing with defaults (root, /opt/spoolwarden-vision, user spoolwarden, systemd)..."
+echo "[test_linux_root_systemd] Installing with defaults (root, /opt/spoolwarden-vision, user spoolwarden-vision, systemd)..."
 bash "$INSTALLER" "${ARGS[@]}"
 
-echo "[test_linux_root_systemd] Verifying spoolwarden user owns only /var/lib/spoolwarden-vision..."
-id spoolwarden >/dev/null
+echo "[test_linux_root_systemd] Verifying spoolwarden-vision user owns only /var/lib/spoolwarden-vision..."
+id spoolwarden-vision >/dev/null
 OWNER_PREFIX="$(stat -c '%U' /opt/spoolwarden-vision)"
 OWNER_STATE="$(stat -c '%U' /var/lib/spoolwarden-vision)"
 [[ "$OWNER_PREFIX" == "root" ]] || { echo "FAIL: /opt/spoolwarden-vision owned by $OWNER_PREFIX, expected root" >&2; exit 1; }
-[[ "$OWNER_STATE" == "filament-kit" ]] || { echo "FAIL: /var/lib/spoolwarden-vision owned by $OWNER_STATE, expected spoolwarden" >&2; exit 1; }
+[[ "$OWNER_STATE" == "spoolwarden-vision" ]] || { echo "FAIL: /var/lib/spoolwarden-vision owned by $OWNER_STATE, expected spoolwarden-vision" >&2; exit 1; }
 
 echo "[test_linux_root_systemd] Verifying systemd unit and /v1/health..."
 systemctl is-active --quiet spoolwarden-vision
@@ -50,7 +50,7 @@ TOKEN_AFTER="$(grep -o 'token="[^"]*"' /var/lib/spoolwarden-vision/service_confi
 echo "[test_linux_root_systemd] Verifying --uninstall preserves state and --purge removes it..."
 bash "$INSTALLER" --uninstall
 [[ -d /var/lib/spoolwarden-vision ]] || { echo "FAIL: state dir removed on non-purge uninstall" >&2; exit 1; }
-! id spoolwarden >/dev/null 2>&1 || { echo "FAIL: installer-created user spoolwarden still exists" >&2; exit 1; }
+! id spoolwarden-vision >/dev/null 2>&1 || { echo "FAIL: installer-created user spoolwarden-vision still exists" >&2; exit 1; }
 
 bash "$INSTALLER" --uninstall --purge
 [[ ! -d /var/lib/spoolwarden-vision ]] || { echo "FAIL: state dir survived --purge" >&2; exit 1; }

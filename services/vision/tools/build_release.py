@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
 import subprocess
 import tarfile
@@ -43,7 +44,10 @@ def build_release(version: str = VERSION, key_file: Path | None = None) -> Path:
     out_dir.mkdir(parents=True, exist_ok=True)
 
     # 1. Source tarball from git tracked files (plain files only, top dir spoolwarden-vision-<version>/)
-    tracked = subprocess.check_output(["git", "ls-files"], cwd=ROOT, text=True).splitlines()
+    tracked = subprocess.check_output(
+        ["git", "ls-files", "-z", "--", "."], cwd=ROOT
+    ).split(b"\0")
+    tracked = [os.fsdecode(path) for path in tracked if path]
     code_tar = out_dir / f"spoolwarden-vision-{version}.tar.gz"
     top_prefix = f"spoolwarden-vision-{version}"
     with tarfile.open(code_tar, "w:gz", format=tarfile.USTAR_FORMAT) as tf:
