@@ -175,8 +175,8 @@ COUNT | N6 |  | 15
 COUNT | N1 | .github/ | 19
 COUNT | N3 | .github/ | 4
 COUNT | N4 | .github/ | 34
-COUNT | N1 | android/ | 3461
-COUNT | N2 | android/ | 24
+COUNT | N1 | android/ | 3470
+COUNT | N2 | android/ | 26
 COUNT | N4 | android/ | 26
 COUNT | N5 | android/ | 21
 COUNT | N6 | android/ | 3
@@ -192,9 +192,9 @@ COUNT | N1 | install/ | 101
 COUNT | N4 | install/ | 39
 COUNT | N6 | install/ | 43
 COUNT | N1 | pc-sync/ | 142
-COUNT | N2 | pc-sync/ | 19
-COUNT | N3 | pc-sync/ | 141
-COUNT | N4 | pc-sync/ | 20
+COUNT | N2 | pc-sync/ | 22
+COUNT | N3 | pc-sync/ | 144
+COUNT | N4 | pc-sync/ | 22
 COUNT | N6 | pc-sync/ | 15
 COUNT | N1 | printer-pack/ | 30
 COUNT | N3 | printer-pack/ | 56
@@ -225,7 +225,7 @@ COUNT | N6 | station/ | 6
 COUNT | N1 | tests/ | 92
 COUNT | N4 | tests/ | 1
 COUNT | N6 | tests/ | 2
-COUNT | N1 | tests/allowlists/ | 1434
+COUNT | N1 | tests/allowlists/ | 1439
 COUNT | N2 | tests/allowlists/ | 1
 COUNT | N1 | tools/ | 132
 COUNT | N4 | tools/ | 169
