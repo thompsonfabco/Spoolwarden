@@ -72,7 +72,7 @@ rm -f /etc/filament-kit-moonraker-inventory.json
 # BEGIN enterprise-db check
 # Default uninstall stops and disables the local `spoolwarden` PostgreSQL cluster while keeping its data and config.
 # Remote databases are never touched; we capture the DBA drop script before /opt/filament-kit is removed.
-DB_XML="${FK_ETC:-/etc/filament-kit}/enterprise/database.xml"
+DB_XML="${SPOOLWARDEN_ETC:-${FK_ETC:-/etc/filament-kit}}/enterprise/database.xml"
 REMOTE_DBA_DROP=""
 if [ -f "$DB_XML" ] && grep -qs 'mode="remote"' "$DB_XML"; then
     PY_BIN=""

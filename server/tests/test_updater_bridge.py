@@ -185,6 +185,8 @@ SHELL_READS = [
      "FK_SYSTEMD_DIR", "/etc/systemd/system"),
     ("install/install.sh", "${SPOOLWARDEN_ETC:-${FK_ETC:-$ETC}}", "SPOOLWARDEN_ETC", "FK_ETC", "/etc/filament-kit"),
     ("install/install.sh", "${SPOOLWARDEN_NO_SYSTEMD:-${FK_NO_SYSTEMD:-}}", "SPOOLWARDEN_NO_SYSTEMD", "FK_NO_SYSTEMD", ""),
+    ("install/uninstall.sh", "${SPOOLWARDEN_ETC:-${FK_ETC:-/etc/filament-kit}}", "SPOOLWARDEN_ETC", "FK_ETC",
+     "/etc/filament-kit"),
     ("get.sh", "${SPOOLWARDEN_STATE:-${FK_STATE:-/var/lib/filament-kit}}", "SPOOLWARDEN_STATE", "FK_STATE",
      "/var/lib/filament-kit"),
 ]
@@ -199,6 +201,9 @@ def test_the_shell_texts_carry_the_nested_form_at_every_site():
     assert "${FK_SYSTEMD_DIR:-/etc/systemd/system}" in install            # the pin in test_hostlayout stays a substring
     assert 'FK_ETC="$SAVED_DIR" SPOOLWARDEN_ETC="$SAVED_DIR"' in install   # a child process gets both names
     assert "FK_NO_SYSTEMD=1 SPOOLWARDEN_NO_SYSTEMD=1" in install
+    uninstall = (root / "install/uninstall.sh").read_text(encoding="utf-8")
+    assert 'DB_XML="${SPOOLWARDEN_ETC:-${FK_ETC:-/etc/filament-kit}}/enterprise/database.xml"' in uninstall
+    assert uninstall.count("FK_ETC") == 1                                   # no read under the old name alone
     get = (root / "get.sh").read_text(encoding="utf-8")
     assert 'local state="${SPOOLWARDEN_STATE:-${FK_STATE:-/var/lib/filament-kit}}"' in get
     assert "SPOOLWARDEN_GITHUB_TOKEN" in get and get.count("_env_first(") == 3    # the definition and its two uses
