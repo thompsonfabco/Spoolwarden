@@ -88,6 +88,11 @@ def test_venv_names_are_built_from_the_opt_folder():
     assert '"venv" / "bin" / "filament-kit"' in _text(PKG + "updates.py")
 
 
+def test_resources_folder_is_the_one_the_installer_fills():
+    assert hl.OPT_RESOURCES_DIR == hl.OPT_DIR + "/resources"
+    assert 'install -d -m 755 "$OPT/resources"' in _text("install/install.sh")
+
+
 def test_unit_files_are_exactly_the_install_folder():
     assert sorted(hl.UNIT_FILES) == sorted(p.name for p in UNIT_DIR.iterdir() if p.is_file())
     assert len(set(hl.UNIT_FILES)) == len(hl.UNIT_FILES)
