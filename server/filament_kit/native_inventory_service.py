@@ -328,6 +328,13 @@ def main():
     if args.moonraker_bind is not None:
         if not all(credentials) or args.moonraker_bind.is_unspecified or args.moonraker_bind.is_multicast:
             parser.error("Moonraker requires a specific bind address and all three TLS files")
+        if args.nfc_read_only:
+            uvicorn.run(create_app(args.database, moonraker_only=False, nfc_read_only=True),
+                        host=str(args.moonraker_bind), port=args.port, limit_concurrency=64,
+                        ssl_certfile=str(args.server_cert), ssl_keyfile=str(args.server_key),
+                        ssl_ca_certs=str(args.client_ca), ssl_cert_reqs=ssl.CERT_REQUIRED,
+                        proxy_headers=False, access_log=False)
+            return
         # Pin the single reviewed CA to the very bytes loaded by the TLS listener.
         pem = args.client_ca.read_bytes()
         with tempfile.TemporaryDirectory() as folder:
@@ -337,9 +344,7 @@ def main():
             if pem.count(b"-----BEGIN CERTIFICATE-----") == 1:
                 fingerprint = hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem.decode("ascii"))).hexdigest()
             uvicorn.run(
-                create_app(args.database, moonraker_only=not args.nfc_read_only,
-                           nfc_read_only=args.nfc_read_only,
-                           writer_ca=(None if args.nfc_read_only else fingerprint)),
+                create_app(args.database, moonraker_only=True, writer_ca=fingerprint),
                 host=str(args.moonraker_bind), port=args.port, limit_concurrency=64,
                 ssl_certfile=str(args.server_cert), ssl_keyfile=str(args.server_key),
                 ssl_ca_certs=str(frozen_ca), ssl_cert_reqs=ssl.CERT_REQUIRED,
