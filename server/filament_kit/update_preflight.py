@@ -23,7 +23,8 @@ def site(cfg, *, older=False, target=None, live=True):
         printers = registry.peek()
         if older and any(p.family not in ("bambu", "klipper") for p in printers.values()):
             return "The rollback target has no verified compatibility declaration for these contributed printer families."
-        if older and target and cfg.get("native_moonraker") and release.parse_version(target) < (0, 7, 6):
+        # The published 0.7.6 package does not ship the same-port Moonraker listener.
+        if older and target and cfg.get("native_moonraker") and release.parse_version(target) <= (0, 7, 6):
             return "The rollback target predates the configured Moonraker compatibility listener."
         legacy = older and target and release.parse_version(target) < (0, 7, 5)
         if legacy and cfg.get("inventory_backend") == "native":

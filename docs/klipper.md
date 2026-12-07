@@ -76,7 +76,9 @@ the Hub's direct Spoolman URL keeps that URL and reconnects on its own. Stock Mo
 does not need a pack, tunnel, client certificate, config edit or restart for this compatibility
 path. The old port accepts spool checks and extrusion only, not the full Spoolman API.
 See [guided inventory migration](architecture/EXTENSIBILITY_FRAMEWORKS.md#guided-inventory-migration)
-for access controls and compatibility limits.
+for access controls and compatibility limits. After a cutover that enables this listener, the
+Hub blocks software rollback to 0.7.6 and earlier: those releases cannot serve the old port.
+Software rollback is not an undo of the inventory migration.
 
 Moonraker deducts the filament it uses from the active spool in Spoolman while it prints (its own `[spoolman]`
 support). The Hub only records each finished job in the printer's usage log; those entries cannot be undone from the
