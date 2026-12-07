@@ -5337,7 +5337,8 @@
     </plurals>
     <string name="check_devices_out_of_date_fix">see Devices on the Hub page</string>
     <string name="check_station_cert_changed">The Weigh Station\'s certificate is not the one the Hub trusts.</string>
-    <string name="check_station_cert_fix">Restart the Weigh Station so it tells the Hub its new certificate (sudo systemctl restart filament-kit-station), or pair it again.</string>
+    <!-- 1=unit -->
+    <string name="check_station_cert_fix">Restart the Weigh Station so it tells the Hub its new certificate (sudo systemctl restart %1$s), or pair it again.</string>
     <!-- 1=address -->
     <string name="check_tag_not_https">The tag source %1$s is not using HTTPS.</string>
     <!-- 1=address -->
@@ -5353,7 +5354,8 @@
     <string name="check_reader_cert_changed">The Label Reader at %1$s presents a different certificate than the one the Hub trusts.</string>
     <string name="check_reader_cert_fix">Press Test in Settings > Label Reader to trust the new certificate.</string>
     <string name="check_spoolman_open">Spoolman answers on port 7912 from other machines, with no sign-in, while Enterprise is on.</string>
-    <string name="check_spoolman_open_fix">To keep it to this machine, set spoolman.host to 127.0.0.1 in /etc/filament-kit/config.json, then: sudo spoolwarden modules apply (printers and other machines then can\'t reach Spoolman directly).</string>
+    <!-- 1=path -->
+    <string name="check_spoolman_open_fix">To keep it to this machine, set spoolman.host to 127.0.0.1 in %1$s, then: sudo spoolwarden modules apply (printers and other machines then can\'t reach Spoolman directly).</string>
     <string name="check_proxy_untrusted">Requests from this machine reach the Hub carrying X-Forwarded-For, but 127.0.0.1 is not a trusted proxy: every client behind that proxy counts as the home network.</string>
     <string name="check_proxy_untrusted_fix">If a reverse proxy on this machine forwards to the Hub, add 127.0.0.1/32 (and ::1/128) to Trusted proxies in Enterprise > Network Posture on the Hub page. If none should, find the program on this machine that sends X-Forwarded-For.</string>
     <string name="devices_kind_phone">Phone</string>
@@ -6082,7 +6084,8 @@
     <!-- 1=value -->
     <string name="cli_grams_bad">%1$s is not a number of grams.</string>
     <string name="cli_hub_down">the Hub is not running, so nothing can be read or changed.</string>
-    <string name="cli_hub_down_fix">start it: sudo systemctl start filament-kit.service</string>
+    <!-- 1=unit -->
+    <string name="cli_hub_down_fix">start it: sudo systemctl start %1$s</string>
     <!-- 1=n -->
     <string name="cli_import_ask_locations">Apply %1$s location changes?</string>
     <!-- 1=n -->
