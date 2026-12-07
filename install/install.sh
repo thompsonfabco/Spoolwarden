@@ -18,7 +18,7 @@ ETC=/etc/filament-kit
 STATE=/var/lib/filament-kit
 OPT=/opt/filament-kit
 VENV="$OPT/venv"
-SYSTEMD_DIR="${FK_SYSTEMD_DIR:-/etc/systemd/system}"
+SYSTEMD_DIR="${SPOOLWARDEN_SYSTEMD_DIR:-${FK_SYSTEMD_DIR:-/etc/systemd/system}}"
 SERVICE_USER=filament-kit
 DEFAULT_HUB_PORT=443
 LOCAL_STATION_URL="http://127.0.0.1:5003"
@@ -139,7 +139,7 @@ fi
 # A station re-run without --server and without a terminal (the updater, get.sh piped to bash) keeps the server
 # address the station already has: the first non-local station.allow entry of its config. At a terminal the
 # custom menu or the "Server address" prompt below decide. FK_ETC: tests only, as in the program.
-SAVED_DIR="${FK_ETC:-$ETC}"
+SAVED_DIR="${SPOOLWARDEN_ETC:-${FK_ETC:-$ETC}}"
 # The first lines of the address pick, for both readers below: the first non-local station.allow entry.
 PICK='print(next((str(a).strip() for a in allow if str(a).strip() not in ("127.0.0.1", "localhost", "::1")), ""))'
 if [ -z "$SERVER_ADDR" ] && ! [ -t 0 ] && { [ "$MODE" = station ] || [ "$MODE" = custom ]; } \
@@ -147,7 +147,7 @@ if [ -z "$SERVER_ADDR" ] && ! [ -t 0 ] && { [ "$MODE" = station ] || [ "$MODE" =
     SAVED_ADDR=""
     # The settings are read by the Hub's own Python (config.xml or config.json, whichever the program reads).
     if [ -x "$VENV/bin/python" ]; then
-        SAVED_ADDR=$(FK_ETC="$SAVED_DIR" "$VENV/bin/python" -I -c "
+        SAVED_ADDR=$(FK_ETC="$SAVED_DIR" SPOOLWARDEN_ETC="$SAVED_DIR" "$VENV/bin/python" -I -c "
 from filament_kit import config
 allow = (config.load_raw().get('station') or {}).get('allow') or []
 $PICK" 2>/dev/null) || SAVED_ADDR=""
@@ -210,7 +210,7 @@ major=${VERSION_ID%%.*}
 if [ "${ID:-}" != ubuntu ] || ! [ "$major" -ge "$MIN_UBUNTU_MAJOR" ] 2>/dev/null; then
     die "Ubuntu 24.04 or newer is required (found ${PRETTY_NAME:-unknown})"
 fi
-if [ "${FK_NO_SYSTEMD:-}" != 1 ] && [ ! -d /run/systemd/system ]; then
+if [ "${SPOOLWARDEN_NO_SYSTEMD:-${FK_NO_SYSTEMD:-}}" != 1 ] && [ ! -d /run/systemd/system ]; then
     die "systemd is not running on this computer, and Spoolwarden runs as systemd services"
 fi
 if grep -qi microsoft /proc/sys/kernel/osrelease 2>/dev/null; then
@@ -351,16 +351,16 @@ install -d -m 755 "$OPT/resources"
 cp -R "$RES/systemd" "$RES/avahi" "$RES/remote" "$OPT/resources/"
 install -m 755 "$RES/spoolman.sh" "$OPT/resources/spoolman.sh"
 # 0.4.0's setup job unit is gone (apply-run with it): an upgrade removes the file it left behind.
-OLD_APPLY_UNIT="${FK_SYSTEMD_DIR:-/etc/systemd/system}/filament-kit-setup-apply.service"
+OLD_APPLY_UNIT="${SPOOLWARDEN_SYSTEMD_DIR:-${FK_SYSTEMD_DIR:-/etc/systemd/system}}/filament-kit-setup-apply.service"
 if [ -e "$OLD_APPLY_UNIT" ]; then
     rm -f "$OLD_APPLY_UNIT"
-    if [ "${FK_NO_SYSTEMD:-}" != 1 ]; then systemctl daemon-reload || true; fi
+    if [ "${SPOOLWARDEN_NO_SYSTEMD:-${FK_NO_SYSTEMD:-}}" != 1 ]; then systemctl daemon-reload || true; fi
 fi
 # Enterprise PostgreSQL: filament-kit-backup.service no longer loads the enterprise master key.
 if [ -e "$OLD_BACKUP_KEY_DROPIN" ]; then
     rm -f "$OLD_BACKUP_KEY_DROPIN"
     rmdir "$(dirname "$OLD_BACKUP_KEY_DROPIN")" 2>/dev/null || true
-    if [ "${FK_NO_SYSTEMD:-}" != 1 ]; then systemctl daemon-reload || true; fi
+    if [ "${SPOOLWARDEN_NO_SYSTEMD:-${FK_NO_SYSTEMD:-}}" != 1 ]; then systemctl daemon-reload || true; fi
 fi
 # The button panel's firmware (the whole image, the program image alone and its VERSION): the station reflashes a panel on another version.
 # In a release tarball it is install/panel/, in a source checkout station/panel/firmware/.
@@ -553,7 +553,7 @@ fi
 if [ -n "$MODE" ]; then
     # Only the modules and the station link change; on a first install there is no
     # server_name yet, so `modules apply` asks the first-run questions.
-    FK_MODE="$MODE" FK_MODULES="$CUSTOM" FK_AI="$AI_INTAKE" FK_SETS="$SETS" FK_SERVER="$SERVER_ADDR" FK_HUB_PORT="$HUB_PORT" FK_STATION_PORT="$STATION_PORT" FK_LOCAL_STATION_URL="$LOCAL_STATION_URL" FK_NO_SYSTEMD=1 "$VENV/bin/python" -I -c '
+    FK_MODE="$MODE" FK_MODULES="$CUSTOM" FK_AI="$AI_INTAKE" FK_SETS="$SETS" FK_SERVER="$SERVER_ADDR" FK_HUB_PORT="$HUB_PORT" FK_STATION_PORT="$STATION_PORT" FK_LOCAL_STATION_URL="$LOCAL_STATION_URL" FK_NO_SYSTEMD=1 SPOOLWARDEN_NO_SYSTEMD=1 "$VENV/bin/python" -I -c '
 import os, sys
 from filament_kit import config, modules
 cfg = config.load_raw()     # config.xml, else config.json; no defaults merged in

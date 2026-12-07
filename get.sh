@@ -116,7 +116,7 @@ fk_outer_tty() {
 # (updates.printers_idle). Every printer's mapping.lock is held (exclusive, not waiting) until this script ends,
 # so neither can start while install.sh stops and replaces the services. A fresh install has no printers yet.
 fk_hold_printers() {
-    local state="${SPOOLWARDEN_STATE-${FK_STATE:-/var/lib/filament-kit}}" lock fd name
+    local state="${SPOOLWARDEN_STATE:-${FK_STATE:-/var/lib/filament-kit}}" lock fd name
     [ -d "$state/printers" ] || return 0
     for lock in "$state"/printers/*/mapping.lock; do
         [ -e "$lock" ] || continue

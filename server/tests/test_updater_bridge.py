@@ -179,18 +179,45 @@ def test_release_finds_the_demo_marker_under_either_state_name(tmp_path, monkeyp
     assert release._demo_on() is False
 
 
-def test_get_sh_reads_the_new_names_first_and_carries_release_py():
+# every shell read of a variable that has a new name: (file, the expansion as written there, new name, old name, default)
+SHELL_READS = [
+    ("install/install.sh", "${SPOOLWARDEN_SYSTEMD_DIR:-${FK_SYSTEMD_DIR:-/etc/systemd/system}}", "SPOOLWARDEN_SYSTEMD_DIR",
+     "FK_SYSTEMD_DIR", "/etc/systemd/system"),
+    ("install/install.sh", "${SPOOLWARDEN_ETC:-${FK_ETC:-$ETC}}", "SPOOLWARDEN_ETC", "FK_ETC", "/etc/filament-kit"),
+    ("install/install.sh", "${SPOOLWARDEN_NO_SYSTEMD:-${FK_NO_SYSTEMD:-}}", "SPOOLWARDEN_NO_SYSTEMD", "FK_NO_SYSTEMD", ""),
+    ("get.sh", "${SPOOLWARDEN_STATE:-${FK_STATE:-/var/lib/filament-kit}}", "SPOOLWARDEN_STATE", "FK_STATE",
+     "/var/lib/filament-kit"),
+]
+
+
+def test_the_shell_texts_carry_the_nested_form_at_every_site():
+    root = Path(__file__).resolve().parents[2]
+    install = (root / "install/install.sh").read_text(encoding="utf-8")
+    assert install.count("${SPOOLWARDEN_SYSTEMD_DIR:-${FK_SYSTEMD_DIR:-/etc/systemd/system}}") == 2
+    assert install.count("${SPOOLWARDEN_NO_SYSTEMD:-${FK_NO_SYSTEMD:-}}") == 3
+    assert install.count("${SPOOLWARDEN_ETC:-${FK_ETC:-$ETC}}") == 1
+    assert "${FK_SYSTEMD_DIR:-/etc/systemd/system}" in install            # the pin in test_hostlayout stays a substring
+    assert 'FK_ETC="$SAVED_DIR" SPOOLWARDEN_ETC="$SAVED_DIR"' in install   # a child process gets both names
+    assert "FK_NO_SYSTEMD=1 SPOOLWARDEN_NO_SYSTEMD=1" in install
+    get = (root / "get.sh").read_text(encoding="utf-8")
+    assert 'local state="${SPOOLWARDEN_STATE:-${FK_STATE:-/var/lib/filament-kit}}"' in get
+    assert "SPOOLWARDEN_GITHUB_TOKEN" in get and get.count("_env_first(") == 3    # the definition and its two uses
+
+
+@pytest.mark.parametrize("case, env, which", [
+    ("new only", {"NEW": "n"}, "n"), ("old only", {"OLD": "o"}, "o"), ("both, new wins", {"NEW": "n", "OLD": "o"}, "n"),
+    ("new empty, old used", {"NEW": "", "OLD": "o"}, "o"), ("neither, default", {}, None),
+])
+@pytest.mark.parametrize("rel, expr, new, old, default", SHELL_READS)
+def test_each_shell_read_takes_the_new_name_first(rel, expr, new, old, default, case, env, which):
     import shutil
     import subprocess
-    root = Path(__file__).resolve().parents[2]
-    text = (root / "get.sh").read_text(encoding="utf-8")
-    assert 'local state="${SPOOLWARDEN_STATE-${FK_STATE:-/var/lib/filament-kit}}"' in text
-    assert "SPOOLWARDEN_GITHUB_TOKEN" in text and text.count("_env_first(") == 3    # the definition and its two uses
     sh = shutil.which("sh")
-    if sh:
-        expr = "${SPOOLWARDEN_STATE-${FK_STATE:-/var/lib/filament-kit}}"
-        for env, want in (({}, "/var/lib/filament-kit"), ({"FK_STATE": "/o"}, "/o"),
-                          ({"SPOOLWARDEN_STATE": "/n", "FK_STATE": "/o"}, "/n"), ({"SPOOLWARDEN_STATE": ""}, "")):
-            r = subprocess.run([sh, "-c", f'printf %s "{expr}"'], env={"PATH": "/usr/bin:/bin", **env},
-                               capture_output=True, text=True)
-            assert r.stdout == want, (env, r.stdout)
+    if not sh:
+        pytest.skip("needs sh")
+    names = {"NEW": new, "OLD": old}
+    child = {names[k]: v for k, v in env.items()}
+    want = {"n": child.get(new), "o": child.get(old), None: default}[which]
+    r = subprocess.run([sh, "-c", f'ETC=/etc/filament-kit; printf %s "{expr}"'], env={"PATH": "/usr/bin:/bin", **child},
+                       capture_output=True, text=True)
+    assert r.stdout == want, (case, r.stdout)
