@@ -1280,7 +1280,7 @@ GROUP_F = 'group f owns it (E2: backup.py, backup.sh, the restore and its upload
 TOOL = 'release and build tooling, run by a developer or CI on their own checkout'
 READ = 'a read only (O_NOFOLLOW where it matters), nothing is changed'
 
-MODULE_REASON: dict[str, str] = {
+MODULE_REASON: dict[str, str] = {      # why each package module is safe from root, by path under the package
     'backup/archive.py': GROUP_F,
     'backup/policy.py': GROUP_F,
     'backup/restore_flow.py': GROUP_F,
@@ -1333,7 +1333,7 @@ MODULE_REASON: dict[str, str] = {
     'reader_setup.py': 'the reader build for the sudo user: a mkdtemp copy handed to them (follow_symlinks=False), and an output file they named',
     'reader_tokens.py': "a read only (O_NOFOLLOW where it matters), nothing is changed (and the kit's own token store)",
     'release.py': TOOL,
-    'report.py': "root's own paths only (/opt, /etc/systemd, a mkdtemp folder of root's, the root-only report and backups folders): no service user can plant a name there (/var/lib/filament-kit-report, root 0700)",
+    'report.py': "root's own paths only (/opt, /etc/systemd, a mkdtemp folder of root's, the root-only report and backups folders): no service user can plant a name there (/var/backups/filament-kit, root 0700)",
     'setup_console/backup_tab.py': 'group f owns it (E2: backup.py, backup.sh, the restore and its upload); their F-097..F-104 work (kit process)',
     'setup_console/enterprise/__init__.py': NET,
     'setup_console/enterprise/context.py': NET,
