@@ -1,0 +1,10 @@
+STATE | open
+tests/test_old_names.py
+tests/old_names.txt
+tools/check_old_names.py
+tests/test_check_old_names.py
+tests/rename_wp/A1.files
+tests/rename_wp/A2.files
+tests/rename_wp/A3.files
+tests/rename_wp/A4.files
+tests/rename_wp/B0.files
