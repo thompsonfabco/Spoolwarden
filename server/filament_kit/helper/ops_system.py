@@ -12,7 +12,7 @@ import stat
 import subprocess
 import time
 
-from filament_kit import config, modules, trusted
+from filament_kit import config, hostlayout, modules, trusted
 from filament_kit.core.plugins import AccessRule, OpSpec
 
 from .access import TRUST_OFF, _CODE_GRANT_TTL_S, _code_grant_admin_level
@@ -62,11 +62,11 @@ def _plan_error(cfg: dict) -> str | None:
 def _restart_kit() -> None:
     if not _jobs._no_systemd():
         try:
-            subprocess.run(["systemctl", "restart", "--no-block", "filament-kit.service"], stdin=subprocess.DEVNULL,
+            subprocess.run(["systemctl", "restart", "--no-block", hostlayout.HUB_UNIT], stdin=subprocess.DEVNULL,
                            capture_output=True, timeout=30, check=False)
         except (subprocess.TimeoutExpired, OSError) as e:
             _incomplete(f"the change is saved, but the Hub did not restart ({type(e).__name__}); at the Hub: "
-                        "sudo systemctl restart filament-kit")
+                        f"sudo systemctl restart {hostlayout.HUB_UNIT.removesuffix('.service')}")
 
 
 def _check(req: dict) -> dict:

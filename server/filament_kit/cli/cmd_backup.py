@@ -4,7 +4,7 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from .. import config, firstrun, history_cli, output, steps
+from .. import config, firstrun, history_cli, hostlayout, output, steps
 from . import context
 from .common import _err_line, _iso
 from .registry import ArgSpec, CommandSpec
@@ -241,7 +241,7 @@ def _handle_inventory_migrate(args, **_kw) -> int:
     return 0
 
 
-COMMANDS: tuple[CommandSpec, ...] = (
+COMMANDS: tuple[CommandSpec, ...] = (  # the `backup` commands this module registers
     CommandSpec(
         path=("inventory-migrate",),
         help="migrate managed local Spoolman inventory to native SQLite (root)",
@@ -255,12 +255,12 @@ COMMANDS: tuple[CommandSpec, ...] = (
     CommandSpec(path=("backup",), help="a whole-kit backup as one zip: make one, list them (root)"),
     CommandSpec(
         path=("backup", "create"),
-        help="write a backup zip (default: into /var/backups/filament-kit)",
+        help=f"write a backup zip (default: into {hostlayout.BACKUPS_DIR})",
         args=(ArgSpec(("--out",), {"help": "the folder to write it into"}),),
         requires_root=True,
         handler=_handle_backup_create,
     ),
-    CommandSpec(path=("backup", "list"), help="the backups in /var/backups/filament-kit", requires_root=True, handler=_handle_backup_list),
+    CommandSpec(path=("backup", "list"), help=f"the backups in {hostlayout.BACKUPS_DIR}", requires_root=True, handler=_handle_backup_list),
     CommandSpec(
         path=("backup", "keep"),
         help="keep the nightly backups for this many days (1 to 365)",

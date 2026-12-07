@@ -5,7 +5,7 @@ import signal
 import sys
 import time
 
-from .. import config, output, secret_input
+from .. import config, hostlayout, output, secret_input
 from ..bridge import registry
 from . import context, printer_manual_map
 from .common import CONNECT_POLL, CONNECT_WAIT, REPORT_WAIT, _err_line
@@ -149,7 +149,8 @@ def cmd_printer_map(serial: str, manager_factory, manual: bool = False, yes: boo
     if manual:
         api = context._server_api()
         if api is None:
-            _err_line("map by loading filament needs the running kit server.\nfix: sudo systemctl start filament-kit")
+            _err_line("map by loading filament needs the running kit server.\nfix: sudo systemctl start "
+                      + hostlayout.HUB_UNIT.removesuffix(".service"))
             return output.HUB_DOWN
         return printer_manual_map._manual_map_via_server(api, serial)
     if p.family != "bambu":

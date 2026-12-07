@@ -7,7 +7,7 @@ import sys
 import threading
 import time
 
-from .. import output
+from .. import hostlayout, output
 from ..bridge import registry
 from .common import MANUAL_POLL, SHARE_WAIT, _err_line
 
@@ -180,7 +180,8 @@ def _manual_map_via_server(api, serial: str, lines=None, *, on_stop=None, restor
     from . import printer_map
 
     if not hasattr(api, "post"):
-        _err_line("map by loading filament needs the running kit server.\nfix: sudo systemctl start filament-kit")
+        _err_line("map by loading filament needs the running kit server.\nfix: sudo systemctl start "
+                      + hostlayout.HUB_UNIT.removesuffix(".service"))
         return output.HUB_DOWN
     if on_stop is None:
         on_stop = printer_map._on_stop_signals

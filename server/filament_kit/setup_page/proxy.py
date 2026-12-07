@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlparse
 
-from .. import config, helper, modules, pairing
+from .. import config, envnames, helper, hostlayout, modules, pairing
 from ..enterprise import policy
 
 log = logging.getLogger(__name__)
@@ -36,7 +36,7 @@ class HelperClient:
     """One request to the root helper over its socket: one JSON line out, one back."""
 
     def __init__(self, path: str | None = None, timeout: float = 120):
-        self.path = path or os.environ.get("FK_SETUP_SOCKET", "/run/filament-kit-setup/setup.sock")
+        self.path = path or envnames.env_for_old("FK_SETUP_SOCKET", hostlayout.SETUP_SOCKET_PATH)
         self.timeout = timeout
 
     def open_file(self, req: dict):
@@ -95,7 +95,7 @@ class HelperClient:
             return {
                 "ok": False,
                 "status": 503,
-                "error": "the setup helper is not running; at the server: sudo systemctl enable --now filament-kit-setup.socket",
+                "error": f"the setup helper is not running; at the server: sudo systemctl enable --now {hostlayout.SETUP_SOCKET_UNIT}",
             }
 
 

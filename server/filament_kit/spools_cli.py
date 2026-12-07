@@ -31,14 +31,14 @@ import datetime
 import sys
 import urllib.parse
 
-from . import output
+from . import hostlayout, output
 
 # ---------- texts (catalogue keys; {name} fields are filled with str.format) ----------
 
 COMMAND = "spoolwarden"
 
 CLI_HUB_DOWN = "the Hub is not running, so nothing can be read or changed."
-CLI_HUB_DOWN_FIX = "start it: sudo systemctl start filament-kit.service"
+CLI_HUB_DOWN_FIX = "start it: sudo systemctl start {unit}"  # {unit}: the Hub's unit (hostlayout.HUB_UNIT)
 CLI_SPOOLS_EMPTY = "No spools yet. Add your first one from your phone."
 CLI_SPOOLS_NONE_MATCH = "No spool matches."
 CLI_SPOOLS_COUNT_ONE = "1 spool."
@@ -147,7 +147,7 @@ def fail(e) -> int:
     """Print a refusal of the Hub (a web.slots.SlotError) as an error; its exit code (2 for what was asked wrongly,
     4 when nothing answered, else 1)."""
     if getattr(e, "code", None) == "unreachable":
-        output.error(CLI_HUB_DOWN, CLI_HUB_DOWN_FIX)
+        output.error(CLI_HUB_DOWN, CLI_HUB_DOWN_FIX.format(unit=hostlayout.HUB_UNIT))
         return output.HUB_DOWN
     output.error(str(e).rstrip(".") + ".")
     return output.USAGE if getattr(e, "http", None) in (400, 404) else output.FAILED
@@ -155,7 +155,7 @@ def fail(e) -> int:
 
 def down() -> int:
     """No Hub answers (`api` is None)."""
-    output.error(CLI_HUB_DOWN, CLI_HUB_DOWN_FIX)
+    output.error(CLI_HUB_DOWN, CLI_HUB_DOWN_FIX.format(unit=hostlayout.HUB_UNIT))
     return output.HUB_DOWN
 
 

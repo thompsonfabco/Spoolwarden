@@ -9,7 +9,7 @@ import socket
 import sys
 import time
 
-from filament_kit import config, demo, logging_cfg
+from filament_kit import config, demo, hostlayout, logging_cfg
 from filament_kit.core.plugins import bootstrap_core_providers
 
 from . import _jobs
@@ -233,7 +233,8 @@ def _handle(req) -> dict:
             return _with_events({"ok": False, "status": mapped.status, "error": mapped.message, **mapped.extra})
         log.exception("setup helper: %s failed", op_label)
         return _with_events({"ok": False, "status": 500,
-                             "error": "the setup helper failed; see: journalctl -u 'filament-kit-setup@*'"})
+                             "error": "the setup helper failed; see: journalctl -u "
+                                      f"'{hostlayout.SETUP_TEMPLATE_UNIT.replace('@.service', '@*')}'"})
 
 
 def main(argv: list[str] | None = None) -> int:

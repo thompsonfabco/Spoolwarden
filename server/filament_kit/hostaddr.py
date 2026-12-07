@@ -15,7 +15,7 @@ import socket
 import threading
 from typing import NamedTuple
 
-from . import demo
+from . import demo, hostlayout
 
 _HOSTNAME = re.compile(r"(?=.{1,253}$)([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}"
                        r"[A-Za-z0-9])?)*\.?")
@@ -25,9 +25,11 @@ LOOKUP_WAIT = 5.0
 # equal): the home networks, IPv4 and IPv6. The unit's own lines for the update check are not here.
 SERVICE_REACH = tuple(ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
                                                          "fe80::/10", "fc00::/7"))
+_HUB = hostlayout.HUB_UNIT.removesuffix(".service")  # the Hub's unit as the fix text names it
+# the note for an address the Hub's unit may not reach; {where} and {net} are filled by reach_note
 UNREACHABLE = ("{where} is outside the networks the kit's service may reach (home networks: 10/8, 172.16/12, 192.168/16, "
-               "fe80::/10, fc00::/7), so it will show offline until its network is allowed: sudo systemctl edit filament-kit, "
-               "add the two lines [Service] and IPAddressAllow={net}, then sudo systemctl restart filament-kit")
+               f"fe80::/10, fc00::/7), so it will show offline until its network is allowed: sudo systemctl edit {_HUB}, "
+               f"add the two lines [Service] and IPAddressAllow={{net}}, then sudo systemctl restart {_HUB}")
 
 
 class Inspected(NamedTuple):

@@ -8,7 +8,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from .. import address_cli, config, getting_started, history_cli, modules, output, secret_input
+from .. import address_cli, config, getting_started, history_cli, hostlayout, modules, output, secret_input
 from .. import status as status_rows
 from . import cmd_features, context
 from .common import GroupMissing, _err_line, _input_ended
@@ -103,8 +103,8 @@ def cmd_web_passphrase() -> int:
     except GroupMissing as e:
         _err_line(
             f"{e}; nothing was changed\n"
-            "fix: install the kit first (it creates the filament-kit user and group), "
-            "or: sudo groupadd --system filament-kit"
+            f"fix: install the kit first (it creates the {hostlayout.HUB_USER} user and group), "
+            f"or: sudo groupadd --system {hostlayout.HUB_GROUP}"
         )
         return 1
     except ValueError as e:
