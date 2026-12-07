@@ -30,6 +30,8 @@ def test_parse_link_takes_the_new_scheme_like_the_old_one():
     ("fkit://pair?h=a", True), ("FKIT:x", True), ("  spoolwarden://pair?h=a", True), ("SpoolWarden://", True),
     ("fk-server.local", False), ("spoolwarden.local", False), ("spoolwarden-hub:8710", False), ("", False),
     ("spoolwarden:8710", False), ("spoolwarden", False), (None, False),
+    ("spoolwarden:/pair?h=a&t=x", True), ("spoolwarden:pair?t=x", True), ("Spoolwarden:", True),
+    (" SPOOLWARDEN:8710 ", False),
 ])
 def test_is_pair_link_knows_both_schemes(text, is_link):
     assert client.is_pair_link(text) is is_link

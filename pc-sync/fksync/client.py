@@ -24,7 +24,8 @@ DEFAULT_PORT = 8710
 _FP = re.compile(r"^[0-9a-fA-F]{64}$")
 _TOKEN = re.compile(r"^[!-~]{1,512}$")  # printable ASCII, no spaces: safe in a header, never echoed
 PAIR_SCHEMES = ("fkit", "spoolwarden")  # pairing-link schemes: what Hubs emit today and the new name, both accepted
-LINK_PREFIXES = ("fkit:", "spoolwarden://")  # how a pasted pairing link starts (lower case), as told from an address
+LINK_PREFIXES = ("fkit:", "spoolwarden:")  # how a pasted pairing link starts (lower case), as told from an address
+HOST_PORT_FORM = re.compile(r"spoolwarden:\d+")  # `spoolwarden:8710`: a Hub named spoolwarden and its port, not a link
 
 
 class Offline(Exception):
@@ -67,11 +68,12 @@ class PairLink:
 
 
 def is_pair_link(text: str) -> bool:
-    """True if `text` starts like a pairing link (`fkit:` or `spoolwarden://`), so it must never be shown or used as an
-    address; whether it is a valid one is parse_link's answer. `spoolwarden:8710` stays an address: a Hub may be
-    called spoolwarden."""
+    """True if `text` starts like a pairing link (`fkit:` or `spoolwarden:`), so it must never be shown or used as an
+    address; whether it is a valid one is parse_link's answer. `spoolwarden:8710` (only a port after the colon) stays
+    an address: a Hub may be called spoolwarden. A mistyped link such as `spoolwarden:/pair?...` is still a link, so
+    its token is never echoed in an address error."""
     head = (text or "").strip().lower()
-    return head.startswith(LINK_PREFIXES)
+    return head.startswith(LINK_PREFIXES) and not HOST_PORT_FORM.fullmatch(head)
 
 
 def parse_link(text: str) -> PairLink:

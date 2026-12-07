@@ -341,6 +341,24 @@ def test_a_link_typed_at_the_visible_address_prompt_is_refused(paths, srv, monke
     assert LINK_TOKEN not in out
 
 
+@pytest.mark.parametrize("mistyped", ["spoolwarden:/pair?h=127.0.0.1&t={t}", "spoolwarden:pair?t={t}"])
+def test_a_mistyped_spoolwarden_link_is_refused_as_a_link_without_its_token(paths, capsys, mistyped):
+    """A `spoolwarden:` link with a slash missing is still a link: refused as one, and its token is never printed."""
+    assert _main(paths, "pair", stdin=mistyped.format(t=LINK_TOKEN) + "\n") == 1
+    out = capsys.readouterr().out
+    assert "That link does not work" in out and "port number" not in out
+    assert LINK_TOKEN not in out
+
+
+@pytest.mark.parametrize("mistyped", ["spoolwarden:/pair?h=127.0.0.1&t={t}", "spoolwarden:pair?t={t}"])
+def test_a_mistyped_spoolwarden_link_at_the_visible_prompt_is_refused(paths, monkeypatch, capsys, mistyped):
+    rc, prompts = _tty_pair(paths, monkeypatch, "", typed=mistyped.format(t=LINK_TOKEN) + "\n")
+    assert rc == 1
+    out = capsys.readouterr().out
+    assert "cannot be entered at the visible Server address prompt" in out
+    assert LINK_TOKEN not in out
+
+
 def test_pair_with_a_bare_host_finds_the_hub_on_the_second_port(paths, srv, monkeypatch, capsys):
     """no port typed, so the Hub is looked for on 443, then 8710 (here: a closed port, then the Hub); the port found is saved."""
     s = socket.socket()
