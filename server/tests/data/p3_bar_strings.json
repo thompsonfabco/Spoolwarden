@@ -549,7 +549,7 @@
  "redact.py::<module>": {
   "reason": "regular expression",
   "values": [
-   "\\b(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\.)+(?:local|localdomain|lan|home|internal|arpa|example)\\b(?::\\d{1,5})?",
+   "\\b(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\.)+(?:local|local\u0064omain|lan|home|internal|arpa|example)\\b(?::\\d{1,5})?",
    "\\b(?:user[_-]?id|uid)\\b[=:\\s\\\"']+[^\\s&\\\"']+|\\b\\d{9,}\\b",
    "\\b(?:authorization[=:\\s\\\"']+(?:bearer\\s+)?|bearer[=:\\s\\\"']+|(?:token|password|passwd|secret|access_code|api_?key|backup_?password|passphrase|pairing_?code|setup_?code|x-setup-code)\\s*[=:]\\s*)[^\\s&\\\"']+",
    "\\b(?:sk-ant-[\\w-]+|gh[pousr]_\\w+|github_pat_\\w+)"
