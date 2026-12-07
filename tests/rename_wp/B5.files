@@ -1,0 +1,16 @@
+STATE | open
+server/filament_kit/cli/printer_map.py
+server/filament_kit/cli/printer_manual_map.py
+server/filament_kit/helper/ops_system.py
+server/filament_kit/hostaddr.py
+server/filament_kit/status.py
+server/filament_kit/apply/executor.py
+server/filament_kit/cli/cmd_core.py
+server/filament_kit/apply/systemd_units.py
+server/filament_kit/cli/cmd_backup.py
+server/filament_kit/enterprise/scheduler.py
+server/filament_kit/helper/server.py
+server/filament_kit/setup_page/proxy.py
+server/filament_kit/station_client.py
+server/filament_kit/address_texts.py
+# after A1 merges, add: server/filament_kit/cli/context.py
