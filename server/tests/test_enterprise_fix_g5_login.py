@@ -20,8 +20,8 @@ from spoolwarden.enterprise.store import get as get_store
 from spoolwarden.enterprise.store.repos import signin as signin_repos
 from spoolwarden.spoolman import Spoolman
 
-ORIGIN = {"Origin": "https://workshop-hub:8710"}
-DN = "uid=alice,ou=people,dc=example,dc=test"
+ORIGIN = {"Origin": "https://workshop-hub:8710"}  # Same-origin header the browser-login posts carry.
+DN = "uid=alice,ou=people,dc=example,dc=test"  # Directory entry of the LDAP test user.
 
 
 @pytest.fixture(autouse=True)
@@ -271,7 +271,7 @@ def test_f011_thirty_wrong_codes_over_six_challenges_from_three_ips_lock_the_acc
     u = users.create_user("dave", "operator", password="Lm2-violet-anchor-77")
     secret = _enrol(u["id"])
     _toggles()
-    clients = [_api_client(api_app, ip) for ip in ("192.168.1.11", "192.168.1.12", "192.168.1.13")]
+    clients = [_api_client(api_app, ip) for ip in ("192.0.2.11", "192.0.2.12", "192.0.2.13")]
     for i in range(6):
         c = clients[i % 3]
         r = c.post("/api/auth/login", json={"username": "dave", "password": "Lm2-violet-anchor-77"})

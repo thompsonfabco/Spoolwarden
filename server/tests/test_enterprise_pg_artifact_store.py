@@ -14,6 +14,7 @@ from spoolwarden.enterprise import policy
 from spoolwarden.enterprise.store.repos import production_uploads
 from spoolwarden.plugins.print_management import artifact_store as intake
 from test_print_management_ownership import _login
+from test_print_management_uploads import _LINUX_INTAKE
 
 
 @pytest.fixture
@@ -34,6 +35,7 @@ def _reserve(proof, data):
     return UUID(result["upload_id"])
 
 
+@_LINUX_INTAKE
 def test_artifact_offset_quota_and_cancel(uploaders, pg_store):
     _,alice,bob = uploaders
     data = b"; fixture\n"
@@ -72,6 +74,7 @@ def test_artifact_offset_quota_and_cancel(uploaders, pg_store):
     assert not backup_policy._excluded("var/lib/filament-kit", "production/artifacts/" + "0"*64)
 
 
+@_LINUX_INTAKE
 def test_verified_object_replay_and_orphan_cleanup(uploaders, pg_store, monkeypatch):
     owner,alice,bob = uploaders
     data = b"; inert fixture\n"
