@@ -13,4 +13,6 @@ server/filament_kit/helper/server.py
 server/filament_kit/setup_page/proxy.py
 server/filament_kit/station_client.py
 server/filament_kit/address_texts.py
-# after A1 merges, add: server/filament_kit/cli/context.py
+server/filament_kit/cli/context.py
+server/tests/test_cli_presets.py
+server/tests/test_af5_texts.py
