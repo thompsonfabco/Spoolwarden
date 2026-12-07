@@ -1,4 +1,4 @@
-STATE | open
+STATE | merged
 server/filament_kit/web/app.py
 server/filament_kit/bridge/calib3mf.py
 server/filament_kit/setup_static/setup_overview.js

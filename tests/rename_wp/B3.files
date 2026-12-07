@@ -61,7 +61,7 @@ server/filament_kit/steps.py
 server/filament_kit/trusted.py
 server/filament_kit/web/intake/routes.py
 server/filament_kit/web/intake/state.py
-# after A1 merges, add: server/filament_kit/local_intake_install.py
+server/filament_kit/local_intake_install.py
 server/tests/test_camera_ticket.py
 server/tests/test_hub_printer_live.py
 server/tests/test_ev3_station_page.py
