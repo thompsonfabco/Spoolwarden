@@ -13,7 +13,10 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Literal
 
-SESSION_COOKIE = "__Host-fk_session"   # __Host-: Secure, Path=/, no Domain
+from .. import newnames
+
+SESSION_COOKIE = newnames.SESSION_COOKIE   # __Host-: Secure, Path=/, no Domain
+LEGACY_SESSION_COOKIE = "__Host-fk_session"   # the name before the rename: read only when the new one is missing, never set
 SESSION_TOKEN_PREFIX = "fks_"
 PKCE_TTL_S = 120
 MFA_CHALLENGE_TTL_S = 180
@@ -29,6 +32,12 @@ _PER_ADDRESS_BUCKETS = frozenset({"saml_login", "oidc_login", "oidc_backchannel_
 
 class SessionError(ValueError):
     """Raised on invalid session or PKCE operations."""
+
+
+def session_token(cookies: Any) -> str | None:
+    """The session cookie's value from a request's cookies: the new name's value, else the old name's, else None.
+    The one place that reads either name."""
+    return cookies.get(SESSION_COOKIE) or cookies.get(LEGACY_SESSION_COOKIE) or None
 
 
 def _is_root() -> bool:

@@ -18,6 +18,7 @@ from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.testclient import TestClient
 
+from filament_kit import newnames
 from filament_kit import config, pairing, helper as setup_helper, setup_page
 from filament_kit.enterprise import oidc_auth, pending_cap, policy, saml_auth, sessions, users
 from filament_kit.enterprise.auth import helper_client, signin
@@ -339,14 +340,14 @@ def _set_cookie_lines(r) -> list[str]:
 
 
 def test_f044_session_and_sso_cookies_carry_the_host_prefix():
-    assert sessions.SESSION_COOKIE == "__Host-fk_session"
-    assert enterprise_tab._SSO_NONCE_COOKIE == "__Host-fk_sso_nonce"
+    assert sessions.SESSION_COOKIE == newnames.SESSION_COOKIE
+    assert enterprise_tab._SSO_NONCE_COOKIE == newnames.SSO_NONCE_COOKIE
     _policy()
     users.create_user("cookie_user", "operator", password="correct-horse-battery-1")
     c = _client()
     r = c.post("/auth/login", headers=ORIGIN, json={"username": "cookie_user", "password": "correct-horse-battery-1"})
     assert r.status_code == 200, r.text
-    lines = [ln for ln in _set_cookie_lines(r) if ln.startswith("__Host-fk_session=")]
+    lines = [ln for ln in _set_cookie_lines(r) if ln.startswith(f"{newnames.SESSION_COOKIE}=")]
     assert lines, _set_cookie_lines(r)
     for ln in lines:
         low = ln.lower()
@@ -394,12 +395,12 @@ def test_f044_sso_state_cookie_set_with_the_host_prefix(oidc_endpoint):
     c = _client()
     r = c.get("/auth/saml/login", follow_redirects=False)
     assert r.status_code == 302, r.text
-    lines = [ln for ln in _set_cookie_lines(r) if ln.startswith("__Host-fk_sso_nonce=")]
+    lines = [ln for ln in _set_cookie_lines(r) if ln.startswith(f"{newnames.SSO_NONCE_COOKIE}=")]
     assert lines and all("secure" in ln.lower() and "path=/" in ln.lower() and "domain=" not in ln.lower() for ln in lines)
     _oidc_policy()
     r = c.get("/auth/oidc/login", follow_redirects=False)
     assert r.status_code == 302, r.text
-    assert any(ln.startswith("__Host-fk_sso_nonce=") for ln in _set_cookie_lines(r))
+    assert any(ln.startswith(f"{newnames.SSO_NONCE_COOKIE}=") for ln in _set_cookie_lines(r))
 
 
 def test_f044_no_reader_uses_the_old_cookie_names():

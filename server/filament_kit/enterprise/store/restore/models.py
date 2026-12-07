@@ -16,6 +16,7 @@ from typing import Any, Callable
 from defusedxml import ElementTree as SafeET
 
 from .... import config, safe_fs
+from ....envnames import env_for_old
 from .. import cluster
 from ..errors import StoreError, StoreUnavailable
 from ..types import ChainHeadRecord, DumpManifest
@@ -300,7 +301,7 @@ def _atomic_write_bytes(
 
 def find_pg_binary(tool: str, *, preferred_major: int | None = None) -> Path:
     """Locate ``pg_dump``, ``pg_restore``, ``psql``, ``initdb``, or ``pg_ctl``."""
-    env_bin = os.environ.get("FK_PG_BIN")
+    env_bin = env_for_old("FK_PG_BIN") or os.environ.get("FK_PG_BIN")
     if env_bin:
         cand = Path(env_bin) / tool
         if cand.is_file():

@@ -34,7 +34,7 @@ def routes(page) -> list[tuple]:
             toggles = _toggles_from_public(pub) if pub is not None else {}
             if bool(toggles.get("multiuser_login")):
                 return {"enabled": False, "trusted": False, "id": None, "name": None, "expires": None}
-        token = request.cookies.get(trusted.COOKIE)
+        token = trusted.cookie_token(request.cookies)
         try:
             return await page._helper({"op": "trust_status", "token": token if isinstance(token, str) else None})
         except Refused:            # no helper yet: the page still works, with the code
@@ -75,7 +75,7 @@ def routes(page) -> list[tuple]:
 
     async def revoke_all(request, body):
         r = await page._helper({"op": "trust_revoke_all", "code": _code(body)})
-        request.state.clear_trust = bool(request.cookies.get(trusted.COOKIE))
+        request.state.clear_trust = bool(trusted.cookie_token(request.cookies))
         page.audit(request, f"all trusted computers revoked ({r.get('count', 0)})")
         return {"ok": True, "count": r.get("count", 0)}
 
@@ -85,7 +85,7 @@ def routes(page) -> list[tuple]:
             raise Refused(400, "enabled must be true or false")
         r = await page._helper({"op": "trust_enabled", "code": _code(body), "enabled": on})
         if not on:
-            request.state.clear_trust = bool(request.cookies.get(trusted.COOKIE))
+            request.state.clear_trust = bool(trusted.cookie_token(request.cookies))
         page.audit(request, f"trusted computers turned {'on' if on else 'off'}")
         return {"ok": True, "enabled": on, "forgotten": r.get("forgotten", 0)}
 

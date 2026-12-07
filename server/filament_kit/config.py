@@ -12,6 +12,8 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from .envnames import env_for_old
+
 
 @dataclass(frozen=True)
 class Paths:
@@ -24,20 +26,23 @@ class Paths:
 
 def paths() -> Paths:
     return Paths(
-        etc=Path(os.environ.get("FK_ETC", "/etc/filament-kit")),
-        state=Path(os.environ.get("FK_STATE", "/var/lib/filament-kit")),
-        backups=Path(os.environ.get("FK_BACKUPS", "/var/backups/filament-kit")),
-        opt=Path(os.environ.get("FK_OPT", "/opt/filament-kit")),
+        etc=Path(env_for_old("FK_ETC", "/etc/filament-kit")),
+        state=Path(env_for_old("FK_STATE", "/var/lib/filament-kit")),
+        backups=Path(env_for_old("FK_BACKUPS", "/var/backups/filament-kit")),
+        opt=Path(env_for_old("FK_OPT", "/opt/filament-kit")),
         web=_web_state(),
     )
 
 
 def _web_state() -> Path:
-    """FK_WEB_STATE; else beside an FK_STATE given (tests, a dev copy: `<state>-web`); else the installed place."""
-    if os.environ.get("FK_WEB_STATE"):
-        return Path(os.environ["FK_WEB_STATE"])
-    if os.environ.get("FK_STATE"):
-        st = Path(os.environ["FK_STATE"])
+    """FK_WEB_STATE; else beside an FK_STATE given (tests, a dev copy: `<state>-web`); else the installed place.
+    Each is read under its SPOOLWARDEN_ name first."""
+    web = env_for_old("FK_WEB_STATE") or os.environ.get("FK_WEB_STATE")     # an empty new name falls through
+    if web:
+        return Path(web)
+    state = env_for_old("FK_STATE") or os.environ.get("FK_STATE")
+    if state:
+        st = Path(state)
         return st.with_name(st.name + "-web")
     return Path("/var/lib/filament-kit-web")
 

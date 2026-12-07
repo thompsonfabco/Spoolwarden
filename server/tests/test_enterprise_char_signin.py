@@ -22,6 +22,7 @@ from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
 from fakes import serving
+from filament_kit import newnames
 from filament_kit import (
     api,
     audit_read,
@@ -637,7 +638,7 @@ def test_hub_console_ldap_oidc_and_saml_signin(monkeypatch):
     r_o1 = c_oidc.get("/auth/oidc/login", follow_redirects=False)
     assert r_o1.status_code == 302
     assert r_o1.headers["location"].startswith("https://idp.example.test/authorize")
-    assert len(_set_cookie_headers(r_o1, "__Host-fk_sso_nonce")) == 1
+    assert len(_set_cookie_headers(r_o1, newnames.SSO_NONCE_COOKIE)) == 1
 
     # Nonce mismatch -> 400 + auth.login_failed(method="oidc", reason="nonce_mismatch").
     r_o_bad = c_oidc.get("/auth/oidc/callback?code=abc&state=wrong-state", follow_redirects=False)
@@ -691,9 +692,9 @@ def test_hub_console_ldap_oidc_and_saml_signin(monkeypatch):
     c_saml = _setup_client()
     r_s1 = c_saml.get("/auth/saml/login", follow_redirects=False)
     assert r_s1.status_code == 302
-    assert len(_set_cookie_headers(r_s1, "__Host-fk_sso_nonce")) == 1
+    assert len(_set_cookie_headers(r_s1, newnames.SSO_NONCE_COOKIE)) == 1
     # the IdP echoes the opaque RelayState of this browser's sign-in (saml_auth.relay_state_for its cookie)
-    relay = saml_auth.relay_state_for(c_saml.cookies.get("__Host-fk_sso_nonce"))
+    relay = saml_auth.relay_state_for(c_saml.cookies.get(newnames.SSO_NONCE_COOKIE))
     r_s2 = c_saml.post("/auth/saml/acs", data={"SAMLResponse": saml_resp_b64, "RelayState": relay}, follow_redirects=False)
     assert r_s2.status_code == 302
     assert r_s2.headers["location"] == "/setup"
@@ -740,7 +741,7 @@ def test_pkce_client_login_consent_desktop_sync_and_exchange(api_app):
     assert r_cl.status_code == 302
     consent_url = r_cl.headers["location"]
     assert consent_url.startswith("/auth/client-login/consent?id=")
-    consent_cookies = _set_cookie_headers(r_cl, "__Host-fk_consent")
+    consent_cookies = _set_cookie_headers(r_cl, newnames.CONSENT_COOKIE)
     assert len(consent_cookies) == 1
     assert "httponly" in consent_cookies[0].lower() and "secure" in consent_cookies[0].lower()
 

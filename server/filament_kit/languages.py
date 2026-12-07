@@ -23,6 +23,7 @@ import defusedxml.ElementTree as DET
 from defusedxml import DefusedXmlException
 
 from . import config, locks, pairing
+from .envnames import env_for_old
 
 log = logging.getLogger("filament_kit.languages")
 
@@ -46,7 +47,7 @@ class LanguageError(Exception):
 
 
 def _strings_dir() -> Path:
-    raw = os.environ.get("FK_STRINGS_DIR")
+    raw = env_for_old("FK_STRINGS_DIR") or os.environ.get("FK_STRINGS_DIR")
     base = Path(raw) if raw else (Path(__file__).resolve().parents[2] / "strings")
     return base.resolve()
 

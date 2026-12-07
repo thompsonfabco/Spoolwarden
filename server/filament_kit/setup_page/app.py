@@ -442,7 +442,7 @@ class SetupPage:
     @staticmethod
     def _trusted_token(request: Request, body: dict) -> str | None:
         code = body.get("code")
-        token = request.cookies.get(trusted.COOKIE)
+        token = trusted.cookie_token(request.cookies)
         if (isinstance(code, str) and code.strip()) or not token or not trusted.TOKEN.fullmatch(token):
             return None
         body["code"] = trusted.PREFIX + token
@@ -450,13 +450,11 @@ class SetupPage:
 
     @staticmethod
     def _set_trust(resp: Response, token: str) -> None:
-        resp.set_cookie(
-            trusted.COOKIE, token, max_age=trusted.LIFETIME, path="/setup", secure=True, httponly=True, samesite="strict",
-        )
+        trusted.set_cookie(resp, token)
 
     @staticmethod
     def _clear_trust(resp: Response) -> None:
-        resp.delete_cookie(trusted.COOKIE, path="/setup", secure=True, httponly=True, samesite="strict")
+        trusted.clear_cookie(resp)
 
     @staticmethod
     def _verify_session(sid: str) -> dict | None:
@@ -541,7 +539,7 @@ class SetupPage:
         is_state_read: bool,
         is_enterprise_get: bool,
     ) -> JSONResponse | None:
-        _ENTERPRISE_SESSION.set(request.cookies.get(sessions.SESSION_COOKIE, "") or "")
+        _ENTERPRISE_SESSION.set((sessions.session_token(request.cookies) or "") or "")
         restrictions = principal.restrictions if principal is not None else tuple(user.get("restrictions") or ())
         if restrictions and not is_state_read:
             from ..enterprise.auth import restrictions as ent_restrictions
@@ -621,7 +619,7 @@ class SetupPage:
         user = None
         principal = None
         if multiuser:
-            sid = request.cookies.get(sessions.SESSION_COOKIE)
+            sid = sessions.session_token(request.cookies)
             if sid:
                 user = await anyio.to_thread.run_sync(self._verify_session, sid)
             request.state.enterprise_user = user
@@ -641,7 +639,7 @@ class SetupPage:
             or (multiuser and not is_state_get)
             or is_enterprise_get
             or request.headers.get("x-setup-code", "").strip()
-            or request.cookies.get(trusted.COOKIE)
+            or trusted.cookie_token(request.cookies)
         ):
             denied = await check_admin_allowlist(self, request)
             if denied is not None:
@@ -721,7 +719,7 @@ class SetupPage:
                     from .. import event_sink
                     actor = {"type": "user", "id": user.get("username") or "", "name": user.get("display_name") or user.get("username") or ""}
                     from ..events.sink import spool_caller
-                    with event_sink.acting(actor), spool_caller(request.cookies.get(sessions.SESSION_COOKIE), user.get("user_id")):
+                    with event_sink.acting(actor), spool_caller(sessions.session_token(request.cookies), user.get("user_id")):
                         res = await fn(request, body)
                 else:
                     res = await fn(request, body)

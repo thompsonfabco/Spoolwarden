@@ -99,7 +99,7 @@ from pathlib import Path
 from typing import Any
 from defusedxml import ElementTree as SafeET
 
-from .. import config, demo, event_sink
+from .. import config, demo, event_sink, newnames
 from ..pairing import _write_atomic, give_to_state_owner, make_state_dir, open_lock
 from ..profiles import statexml
 from ..spoolman import SpoolmanError
@@ -129,7 +129,7 @@ ACTIVE = {'RUNNING', 'PAUSE', 'PREPARE', 'SLICING'}
 TERMINAL = {'FINISH', 'FAILED'}
 DIRS = ('/', '/cache')
 CALIB_PREFIX = 'fk-calib-'      # our calibration job (calib3mf): not a print, its file is deleted afterwards
-CALIB_PREFIXES = (CALIB_PREFIX, 'sw-calib-')     # the same job under the new name is skipped too
+CALIB_PREFIXES = (CALIB_PREFIX, newnames.CALIB_PREFIX)     # the same job under the new name is skipped too
 MAX_SLICE_INFO = 4 * 1024 * 1024
 MAX_3MF = 128 * 1024 * 1024        # a sliced job is tens of MB; more is not read into memory (1 GB Pi safe)
 MAX_USED_G = 5000.0        # more than this on one plate is a damaged or hostile file, not a print

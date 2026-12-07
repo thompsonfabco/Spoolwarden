@@ -13,7 +13,9 @@ from __future__ import annotations
 
 import os
 
-ENV = "FK_STEPS_OWNER"
+from .envnames import env_for_old
+
+ENV = "FK_STEPS_OWNER"     # the name this process writes for its children; read under its SPOOLWARDEN_ name first
 
 
 _made_here = False        # a Steps already counts this process's job: a second one stays quiet (one N per log)
@@ -25,7 +27,7 @@ class Steps:
         if count < 1:
             raise ValueError("a job counts at least one step")
         self.count, self.index, self._out = count, 0, out
-        owner = os.environ.get(ENV)
+        owner = env_for_old(ENV)
         self.quiet = (owner is not None and owner != str(os.getpid())) or _made_here
         if owner is None:
             os.environ[ENV] = str(os.getpid())

@@ -298,9 +298,9 @@ class IntakeRoutesMixin:
     async def _hub_get_as_user(self, request: Request, path: str):
         tok = None
         if getattr(request.state, "user", None) is not None:
-            from ...enterprise.sessions import SESSION_COOKIE
+            from ...enterprise.sessions import session_token
 
-            tok = request.cookies.get(SESSION_COOKIE) or None
+            tok = session_token(request.cookies) or None
         if tok is None:
             return await self._hub_get(path)
         try:

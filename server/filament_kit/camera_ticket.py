@@ -19,11 +19,14 @@ import threading
 import time
 from urllib.parse import quote
 
+from . import newnames
+
 TTL = 60                 # seconds a ticket waits for its first use
 SESSION_TTL = 600        # seconds of idle a session lives in the Hub's memory (its cookie has no Max-Age)
 MAX_LIVE = 256           # tickets
 MAX_SESSIONS = 8
-COOKIE_NAME = "fk_setup_camera"
+COOKIE_NAME = newnames.CAMERA_COOKIE   # the camera session cookie, set under this name only
+LEGACY_COOKIE_NAME = "fk_setup_camera"   # the name before the rename: read when the new one is missing, cleared with it
 TOO_MANY = "Too many camera views are open. Close one first."
 
 _lock = threading.Lock()
@@ -121,6 +124,12 @@ def drop_printer(printer_id: str) -> int:
             _tickets.pop(t, None)
             _sessions.pop(t, None)
         return len(gone)
+
+
+def session_id_from(cookies) -> str | None:
+    """The camera session id from a request's cookies: the new name's value, else the old name's, else None.
+    The one place that reads either name."""
+    return cookies.get(COOKIE_NAME) or cookies.get(LEGACY_COOKIE_NAME) or None
 
 
 def session_cookie(printer_id: str, session_id: str) -> dict:

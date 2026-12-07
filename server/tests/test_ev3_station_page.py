@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from filament_kit import newnames
 from filament_kit import __version__
 from filament_kit.station import http as station_http
 from filament_kit.station import guard, page, settings
@@ -195,7 +196,7 @@ def test_a_ticket_opens_one_session_with_a_cookie_of_its_own(hub_ok, elsewhere):
     status, d, r = hub_ok.json("POST", "/session", {"ticket": t})
     cookie = r.getheader("Set-Cookie")
     assert status == 200 and d == {"ok": True}
-    assert cookie.startswith(f"{page.COOKIE}=") and page.COOKIE == "fk_station_session"
+    assert cookie.startswith(f"{page.COOKIE}=") and page.COOKIE == newnames.STATION_COOKIE
     for flag in ("HttpOnly", "Secure", "SameSite=Strict", "Path=/", "Max-Age=3600"):
         assert flag in cookie
     assert t not in cookie

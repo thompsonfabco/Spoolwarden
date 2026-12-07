@@ -10,7 +10,6 @@ from ... import demo
 from ...enterprise import rbac, sessions
 from .context import (
     EnterpriseRouteCtx,
-    SESSION_COOKIE,
     _effective_candidate_perms,
     _int_field,
     _rbac_schema,
@@ -116,7 +115,7 @@ async def sessions_list(ctx: EnterpriseRouteCtx, request: Request, body: dict):
         return {"sessions": []}
     # the code's grant transaction (service role under the setup-code context), or for a signed-in caller the
     # service role under its own session (RLS): never the helper's role
-    tok = request.cookies.get(SESSION_COOKIE) or ""
+    tok = sessions.session_token(request.cookies) or ""
     try:
         sess_list = await ctx.page.code_tx(
             request, lambda tx: sessions.list_sessions(tx=tx, session_token=tok), write=False
@@ -137,7 +136,7 @@ async def sessions_revoke(ctx: EnterpriseRouteCtx, request: Request, body: dict)
     sid = _valid_id(request.path_params.get("session_id", ""), "session_id")
     caller = getattr(request.state, "enterprise_user", None)
     if caller is not None:
-        tok = request.cookies.get(SESSION_COOKIE) or ""
+        tok = sessions.session_token(request.cookies) or ""
         all_sess = await anyio.to_thread.run_sync(lambda: sessions.list_sessions(session_token=tok))
         target_sess = next((s for s in all_sess if s.get("id") == sid), None)
         if target_sess is not None and target_sess.get("user_id"):
@@ -218,7 +217,7 @@ async def service_accounts_revoke(ctx: EnterpriseRouteCtx, request: Request, bod
     caller = getattr(request.state, "enterprise_user", None)
     if caller is not None:
         from ...enterprise import service_accounts
-        tok = request.cookies.get(SESSION_COOKIE) or ""
+        tok = sessions.session_token(request.cookies) or ""
         all_sa = await anyio.to_thread.run_sync(lambda: service_accounts.list_service_accounts(session_token=tok))
         target_sa = next((s for s in all_sa if s.get("id") == sa_id), None)
         # not visible to this session (RLS; an owner-less key): the helper's subset rule decides

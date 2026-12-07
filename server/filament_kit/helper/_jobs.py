@@ -18,6 +18,7 @@ except ImportError:  # Windows dev PCs: tests only
 
 from filament_kit import config, demo, setup_code
 
+from ..envnames import env_for_old, new_name
 from .protocol import Refused
 from .tx import _incomplete
 
@@ -79,7 +80,7 @@ HEADER_WORDS = ("spoolwarden", "filament-kit")
 
 
 def run_dir() -> Path:
-    return Path(os.environ.get("FK_SETUP_RUN", "/run/filament-kit-setup"))
+    return Path(env_for_old("FK_SETUP_RUN", "/run/filament-kit-setup"))
 
 
 def job_log() -> Path:
@@ -100,7 +101,7 @@ def job_name_of(first_line: str) -> str | None:
 
 
 def _no_systemd() -> bool:
-    return os.environ.get("FK_NO_SYSTEMD") == "1"
+    return (env_for_old("FK_NO_SYSTEMD") or os.environ.get("FK_NO_SYSTEMD")) == "1"
 
 
 class CannotTell(subprocess.SubprocessError):
@@ -236,7 +237,8 @@ def _exec_job_cmd(name: str, cmd: list[str], fh) -> int:
     try:
         job_env = {**os.environ, "PYTHONUNBUFFERED": "1"}
         if name in ("backup", "restore", "update", "rollback"):
-            job_env["FILAMENT_KIT_ACTOR"] = "page"
+            job_env["FILAMENT_KIT_ACTOR"] = "page"      # the old name: an older program run as the job reads it
+            job_env[new_name("FILAMENT_KIT_ACTOR")] = "page"
         r = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=fh, stderr=subprocess.STDOUT, check=False, env=job_env)
         return r.returncode
     except OSError as e:

@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Any, Iterator
 
+from ....envnames import env_for_old
 from .. import registry
 from ..types import AuthenticatorProvider, CredentialMeta
 
@@ -79,7 +80,7 @@ def in_helper_context(hint: dict[str, Any] | None = None) -> bool:
     explicit = _IN_HELPER_CTX.get()
     if explicit is not None:
         return explicit
-    if os.environ.get("FK_PROCESS") == "helper" or os.environ.get("SPOOLWARDEN_PROCESS") == "helper":
+    if "helper" in (env_for_old("FK_PROCESS"), os.environ.get("FK_PROCESS")):     # either name says helper
         return True
     return _called_from_setup_helper()
 

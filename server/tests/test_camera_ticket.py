@@ -3,6 +3,7 @@ import threading
 
 import pytest
 
+from filament_kit import newnames
 from filament_kit import camera_ticket as ct
 
 
@@ -137,13 +138,13 @@ def test_a_restart_is_a_new_module_state():
 
 def test_the_cookie_is_a_session_cookie_as_ruled():
     c = ct.session_cookie("P 1/x", "abc")
-    assert c == {"name": "fk_setup_camera", "value": "abc", "path": "/setup/api/printers/P%201%2Fx/camera",
+    assert c == {"name": newnames.CAMERA_COOKIE, "value": "abc", "path": "/setup/api/printers/P%201%2Fx/camera",
                  "http_only": True, "secure": True, "same_site": "Strict"}
     h = ct.set_cookie_header("P1", "abc")
-    assert h == "fk_setup_camera=abc; Path=/setup/api/printers/P1/camera; HttpOnly; Secure; SameSite=Strict"
+    assert h == f"{newnames.CAMERA_COOKIE}=abc; Path=/setup/api/printers/P1/camera; HttpOnly; Secure; SameSite=Strict"
     assert "max-age" not in h.lower() and "expires" not in h.lower() and "max_age" not in c and "expires" not in c
     assert ct.set_cookie_header("P1", "abc", closing=True) == (
-        "fk_setup_camera=; Path=/setup/api/printers/P1/camera; Max-Age=0; HttpOnly; Secure; SameSite=Strict")
+        f"{newnames.CAMERA_COOKIE}=; Path=/setup/api/printers/P1/camera; Max-Age=0; HttpOnly; Secure; SameSite=Strict")
 
 
 def test_a_view_kept_alive_for_25_minutes_is_still_valid_and_ends_10_idle_minutes_after_the_last_request():

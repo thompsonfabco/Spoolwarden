@@ -7,10 +7,9 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
 from ... import config, demo, http_body, modules
-from ...enterprise import policy, rbac, users
+from ...enterprise import policy, rbac, sessions, users
 from .context import (
     EnterpriseRouteCtx,
-    SESSION_COOKIE,
     _bool_field,
     _int_field,
     _str_field,
@@ -24,7 +23,7 @@ async def _check_target_user_subset(ctx: EnterpriseRouteCtx, request: Request, u
     if caller is None:
         return
     # the kit server reads the target through the caller's own session (RLS), never the helper's role
-    tok = request.cookies.get(SESSION_COOKIE) or ""
+    tok = sessions.session_token(request.cookies) or ""
     target = await anyio.to_thread.run_sync(lambda: users.get_user(uid, session_token=tok))
     if target is None:
         # not visible to this session (RLS: an AAL-1 administrator sees only itself): the helper decides, with
@@ -156,7 +155,7 @@ async def users_reset_mfa(ctx: EnterpriseRouteCtx, request: Request, body: dict)
     await ctx.page.code_grant(request)              # checked before the helper changes anything
     # one helper op, one transaction: the factors cleared, the account unlocked, its sessions revoked, one event
     r = await ctx.page._helper({"op": "enterprise_mfa_reset", "code": body.get("code", ""), "user_id": uid})
-    tok = request.cookies.get(SESSION_COOKIE) or ""
+    tok = sessions.session_token(request.cookies) or ""
     pub_user = r.get("user") or await ctx.page.code_tx(
         request, lambda tx: users.get_user(uid, tx=tx, session_token=tok), write=False
     )

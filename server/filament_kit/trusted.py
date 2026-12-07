@@ -25,7 +25,7 @@ from xml.sax.saxutils import quoteattr
 import defusedxml.ElementTree as DET
 from defusedxml import DefusedXmlException
 
-from . import config, setup_code
+from . import config, newnames, setup_code
 
 try:
     import fcntl
@@ -36,7 +36,8 @@ log = logging.getLogger(__name__)
 
 FILE = "setup_trusted.xml"
 PREFIX = "trusted:"             # what stands in for the code in a request to the helper; a code is digits
-COOKIE = "fk_setup_trusted"
+COOKIE = newnames.TRUSTED_COOKIE   # the trusted-computer cookie's new name, set beside the old one
+LEGACY_COOKIE = "fk_setup_trusted"   # the name before the rename: still set beside the new one, and read first
 LIFETIME = 90 * 24 * 3600
 SEEN_GAP = 3600                 # a computer in steady use rewrites the file at most this often, or when its address changes
 MAX_DEVICES = 50
@@ -46,6 +47,28 @@ MAX_NAME = 64
 _BROWSERS = (("Edg/", "Edge"), ("OPR/", "Opera"), ("Firefox/", "Firefox"), ("Chrome/", "Chrome"), ("Safari/", "Safari"))
 _SYSTEMS = (("Windows", "Windows"), ("Android", "Android"), ("iPhone", "iPhone"), ("iPad", "iPad"), ("Mac OS X", "Mac"),
             ("Linux", "Linux"))
+
+
+def cookie_token(cookies) -> str | None:
+    """The trusted-computer token from a request's cookies, read old name first: the old name's value if it has the
+    token's form, else the new name's value, else whatever the old name held (a caller checks the form), else None.
+    The one place that reads either name."""
+    old = cookies.get(LEGACY_COOKIE)
+    if old and TOKEN.fullmatch(old):
+        return old
+    return cookies.get(COOKIE) or old or None
+
+
+def set_cookie(resp, token: str) -> None:
+    """Set the token under both names, the same way: the release before the rename reads the old one."""
+    for name in (LEGACY_COOKIE, COOKIE):
+        resp.set_cookie(name, token, max_age=LIFETIME, path="/setup", secure=True, httponly=True, samesite="strict")
+
+
+def clear_cookie(resp) -> None:
+    """Clear the token under both names."""
+    for name in (LEGACY_COOKIE, COOKIE):
+        resp.delete_cookie(name, path="/setup", secure=True, httponly=True, samesite="strict")
 
 
 def _path() -> Path:
