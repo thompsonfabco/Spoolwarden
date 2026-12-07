@@ -41,6 +41,29 @@ bad_addr() { case "$1" in "" | */* | *"*"* | *" "*) return 0 ;; esac; return 1; 
 from_old_name() { [ -e "$1/filament-kit" ] && [ ! -e "$1/spoolwarden" ]; }
 renamed_note() { printf '\nfilament-kit is now called Spoolwarden. The command is spoolwarden; filament-kit still works for now.\n'; }
 
+# The program's pip steps (the venv exists; WHEEL and STUB_WHEEL are set). A two-wheel release (STUB_WHEEL set) installs
+# both wheels with ONE pip command: pip resolves and downloads everything before it removes anything, upgrades the
+# old `filament-kit` dist in place, and puts a requirement's old files back if that requirement fails to install, so a
+# pip or network failure leaves the old program. No separate `pip uninstall`. The stub dist owns BOTH console
+# scripts: the old dist's RECORD lists their paths and pip deletes them when it replaces that dist, and the
+# replacing dist (the stub) writes them in the same step. Last, both scripts must exist: a missing one fails the
+# install loudly (the updater runs `filament-kit` after every install).
+install_program() {
+    local py="$VENV/bin/python" script
+    if [ -n "$STUB_WHEEL" ]; then
+        # [station,web]: any module can be switched on later without the tarball
+        "$py" -m pip install -q --upgrade "${WHEEL}[station,web]" "$STUB_WHEEL"
+        # Same version number on a rebuild: make sure the new code is in place.
+        "$py" -m pip install -q --force-reinstall --no-deps "$WHEEL" "$STUB_WHEEL"
+    else
+        "$py" -m pip install -q --upgrade "${WHEEL}[station,web]"
+        "$py" -m pip install -q --force-reinstall --no-deps "$WHEEL"
+    fi
+    for script in filament-kit spoolwarden; do
+        [ -x "$VENV/bin/$script" ] || die "the install finished without $VENV/bin/$script; run the install command again: $AGAIN"
+    done
+}
+
 # --set KEY=VALUE: a setting a chosen module needs, the ones the module menu asks for (repeatable)
 add_set() {
     case "$1" in
@@ -159,16 +182,27 @@ if [ -d "$HERE/install/systemd" ]; then
 else
     RES="$HERE"
 fi
-WHEEL=""
-for w in "$HERE"/filament_kit-*.whl; do
+WHEEL=""                   # the program wheel: spoolwarden-*.whl in a two-wheel release, else filament_kit-*.whl
+STUB_WHEEL=""              # the stub dist's filament_kit-*.whl (two-wheel release only; it owns both console scripts)
+for w in "$HERE"/spoolwarden-*.whl; do
     if [ -f "$w" ]; then
         WHEEL="$w"
+    fi
+done
+TWO_WHEELS=0
+[ -z "$WHEEL" ] || TWO_WHEELS=1
+for w in "$HERE"/filament_kit-*.whl; do
+    if [ -f "$w" ]; then
+        if [ "$TWO_WHEELS" -eq 1 ]; then STUB_WHEEL="$w"; else WHEEL="$w"; fi
     fi
 done
 
 # ---------- 0. checks ----------
 [ "$(id -u)" -eq 0 ] || die "run as root: sudo ./install.sh"
-[ -n "$WHEEL" ] || die "no filament_kit-*.whl found next to install.sh"
+[ -n "$WHEEL" ] || die "no spoolwarden-*.whl or filament_kit-*.whl found next to install.sh"
+case "${WHEEL##*/}" in
+    spoolwarden-*) [ -n "$STUB_WHEEL" ] || die "spoolwarden-*.whl needs the stub filament_kit-*.whl next to install.sh" ;;
+esac
 [ -r /etc/os-release ] || die "cannot read /etc/os-release"
 # shellcheck disable=SC1091
 . /etc/os-release
@@ -298,10 +332,7 @@ fi
 rm -f "$FK_MARKER"
 [ -x "$VENV/bin/python" ] || python3 -m venv "$VENV"
 "$VENV/bin/python" -m pip install -q --upgrade pip
-# [station,web]: any module can be switched on later without the tarball
-"$VENV/bin/python" -m pip install -q --upgrade "${WHEEL}[station,web]"
-# Same version number on a rebuild: make sure the new code is in place.
-"$VENV/bin/python" -m pip install -q --force-reinstall --no-deps "$WHEEL"
+install_program
 "$VENV/bin/python" -m compileall -q "$VENV/lib" >/dev/null || true
 if [ -n "$LEGACY_LIB" ]; then
     runuser -u "$SERVICE_USER" -- "$VENV/bin/filament-kit" library adopt "$LEGACY_LIB"         || echo "warning: could not keep the earlier library; run: sudo spoolwarden library update"
