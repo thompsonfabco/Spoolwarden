@@ -1463,3 +1463,15 @@ def test_job_name_of_reads_the_old_and_the_new_header():
         assert setup_helper.job_name_of("==> filament-kit " + " ".join(argv)) == name   # a log from before the rename
     assert setup_helper.header("update").startswith("==> spoolwarden ")
     assert setup_helper.job_name_of("==> something else") is None
+
+
+def test_managed_inventory_migration_uses_guarded_background_job(app, monkeypatch):
+    events = []
+    monkeypatch.setattr(helper_jobs, "_start_job", lambda name, **kw: events.append(name))
+    c = client(app)
+    stale = post(c, "job", {"code": CODE, "name": "inventory_migrate"})
+    assert stale.status_code == 400
+    assert not events
+    started = post(c, "job", {"code": CODE, "name": "inventory_migrate", "confirm": "migrate"})
+    assert started.status_code == 200, started.text
+    assert events == ["inventory_migrate"]

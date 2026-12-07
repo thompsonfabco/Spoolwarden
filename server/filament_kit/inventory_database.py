@@ -182,6 +182,32 @@ class NativeInventory:
     def list_vendors(self):
         return self._list("vendor")
 
+    def nfc_identity(self, uid):
+        from . import tags
+
+        def canonical(raw):
+            if not isinstance(raw, str) or len(raw) > 64:
+                return None
+            try:
+                value = tags.stored({"extra": {"nfc_id": raw}})
+                return tags.normalize_uid(value) if value else None
+            except ValueError:
+                return None
+
+        self.db.create_function("normalized_tag_uid", 1, canonical, deterministic=True)
+        rows = self.db.execute(
+            "SELECT id, filament_id FROM spool "
+            "WHERE COALESCE(json_extract(payload, '$.archived'), 0) = 0 "
+            "AND normalized_tag_uid(json_extract(payload, '$.extra.nfc_id')) = ? LIMIT 2",
+            (uid,),
+        ).fetchall()
+        if not rows:
+            raise SpoolmanError("no active spool linked to that tag", status=404)
+        if len(rows) != 1:
+            raise SpoolmanError("tag is linked to more than one active spool", status=409)
+        spool, filament = rows[0]
+        return {"id": spool, "filament": {"id": filament}}
+
     def get_spool(self, spool_id):
         return self._get("spool", spool_id)
 

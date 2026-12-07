@@ -17,8 +17,8 @@ from test_hub_page_audit import _run, hub_app, hub_change  # noqa: F401
 from test_hub_presets_ui import _drive, T, hub  # noqa: F401
 from test_setup_page import STATIC
 
-GROUPS = ["appearance", "general", "storage", "alerts", "label-reader", "backups", "network", "security", "catalog", "voice"]
-NAMES = ["Appearance", "General", "Storage locations", "Alerts", "Label Reader", "Backups and restore", "Network and addresses",
+GROUPS = ["appearance", "general", "storage", "inventory", "alerts", "label-reader", "backups", "network", "security", "catalog", "voice"]
+NAMES = ["Appearance", "General", "Storage locations", "Inventory", "Alerts", "Label Reader", "Backups and restore", "Network and addresses",
          "Security", "Filament Catalog", "Weigh Station voice"]
 
 # Shared browser helpers wait for Hub controls and report the visible page and URL on timeout.
@@ -27,7 +27,7 @@ async function until(look, what) { for (let i = 0; i < 300; i++) { const v = loo
 const $ = (s, root = document) => root.querySelector(s);
 const text = (el) => (el ? el.textContent.trim().replace(/\\s+/g, " ") : null);
 const shown = (el) => !!el && el.getClientRects().length > 0;
-const loaded = () => until(() => !$(".chip--lock .skeleton__line") && document.querySelectorAll(".settings__group").length === 10 && !$('main [aria-busy="true"]:not(button)') && $("#set-catalog"), "the groups to load");
+const loaded = () => until(() => !$(".chip--lock .skeleton__line") && document.querySelectorAll(".settings__group").length === """ + str(len(GROUPS)) + """ && !$('main [aria-busy="true"]:not(button)') && $("#set-catalog"), "the groups to load");
 const type = (form, name, value) => { const c = form.elements[name]; c.value = value; c.dispatchEvent(new Event("input", { bubbles: true })); };
 // Unlocking makes the Backups group read its list with the code; a save sent at the same moment would write the lock's
 // file at the same time as that read does, which a Windows file system refuses, so the test waits for the list first, and
@@ -212,7 +212,7 @@ def test_the_audit_passes_on_every_group_at_320_and_1280_px_in_light_and_dark(hu
 WAIT_GROUPS = """const waitGroups = async () => {
   location.hash = "#settings";
   const until = async (f) => { for (let i = 0; i < 300 && !f(); i++) await new Promise((r) => setTimeout(r, 100)); };
-  await until(() => document.querySelectorAll(".settings__group").length === 10 && !document.querySelector('main [aria-busy="true"]:not(button)')
+  await until(() => document.querySelectorAll(".settings__group").length === """ + str(len(GROUPS)) + """ && !document.querySelector('main [aria-busy="true"]:not(button)')
     && document.querySelector('.settings__group[data-id="voice"] .group'));
 };
 """

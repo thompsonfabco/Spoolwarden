@@ -1,0 +1,114 @@
+diff --git a/lib/spoolman_client.py b/lib/spoolman_client.py
+index 2b08641..6a28527 100644
+--- a/lib/spoolman_client.py
++++ b/lib/spoolman_client.py
+@@ -5,12 +5,58 @@
+ 
+ import json
+ import logging
++from urllib.parse import quote, urlsplit
+ from typing import Any, Dict, List, Optional
+ import requests
+ 
+ logger: logging.Logger = logging.getLogger(__name__)
+ 
+ 
++class NativeTagLookup:
++    """Look up only the scanned tag, optionally using a TLS client certificate."""
++
++    def __init__(self, settings: Dict[str, Any]) -> None:
++        url = settings["nfc-lookup-url"]
++        parsed = urlsplit(url)
++        if (parsed.scheme not in ("http", "https") or not parsed.hostname
++                or parsed.username is not None or parsed.path not in ("", "/")
++                or parsed.query or parsed.fragment):
++            raise ValueError("nfc-lookup-url must be a bare Spoolwarden HTTP(S) origin")
++        ca = settings.get("nfc-lookup-ca")
++        cert = settings.get("nfc-lookup-cert")
++        key = settings.get("nfc-lookup-key")
++        if (bool(cert) != bool(key) or any(v is not None and (not isinstance(v, str) or not v.strip())
++                                         for v in (ca, cert, key))
++                or ((ca or cert or key) and parsed.scheme != "https")):
++            raise ValueError("NFC TLS needs HTTPS and a complete client certificate/key pair")
++        self.url = url.rstrip("/")
++        self.session = requests.Session()
++        self.session.trust_env = False  # no proxies or ambient authentication for this device call
++        self.session.verify = ca or True
++        if cert and key:
++            self.session.cert = (cert, key)
++
++    def get_spool_from_nfc_id(self, nfc_id: str) -> Optional[Dict[str, Any]]:
++        if not nfc_id or len(nfc_id) > 59:
++            return None
++        url = self.url + "/api/v1/nfc/" + quote(nfc_id, safe="")
++        try:
++            response = self.session.get(url, timeout=4, allow_redirects=False)
++            if response.status_code == 200:
++                value = response.json()
++                if isinstance(value, dict):
++                    filament = value.get("filament")
++                    if (type(value.get("id")) is int and value["id"] > 0 and isinstance(filament, dict)
++                            and type(filament.get("id")) is int and filament["id"] > 0):
++                        return value
++            if response.status_code != 404:
++                logger.warning("Spoolwarden NFC lookup did not return a usable spool (HTTP %s)",
++                               response.status_code)
++        except (requests.RequestException, ValueError):
++            logger.warning("Spoolwarden NFC lookup failed; check the connection and TLS settings")
++        return None
++
++
+ # pylint: disable=R0903
+ class SpoolmanClient:
+     """Spoolman Web Client"""
+diff --git a/nfc2klipper_backend.py b/nfc2klipper_backend.py
+index b5cee36..8d75dd5 100755
+--- a/nfc2klipper_backend.py
++++ b/nfc2klipper_backend.py
+@@ -27,7 +27,7 @@ from lib.moonraker_web_client import MoonrakerWebClient
+ from lib.nfc_handler import NfcHandler
+ from lib.nfc_parsers import NdefTextParser, TagIdentifierParser
+ from lib.opentag3d_parser import OpenTag3DParser
+-from lib.spoolman_client import SpoolmanClient
++from lib.spoolman_client import NativeTagLookup, SpoolmanClient
+ 
+ Nfc2KlipperConfig.configure_logging()
+ logger: logging.Logger = logging.getLogger(__name__)
+@@ -131,21 +131,13 @@ opentag3d_spool_mapping: Dict[str, str] = (
+ logger.info("OpenTag3D filament field mapping: %s", opentag3d_filament_mapping)
+ logger.info("OpenTag3D spool field mapping: %s", opentag3d_spool_mapping)
+ 
+-# Create parsers for different tag formats
+-# List of parsers to try in order:
+-# 1. NDEF text parser for simple SPOOL:X FILAMENT:Y format
+-# 2. Tag ID lookup in Spoolman's nfc_id extra field
+-# 3. OpenTag3D parser - only called if tag not found via nfc_id
+-parsers: List[Any] = [
+-    NdefTextParser(),
+-    TagIdentifierParser(spoolman),
+-    OpenTag3DParser(
+-        spoolman,
+-        opentag3d_filament_template,
+-        opentag3d_filament_mapping,
+-        opentag3d_spool_mapping,
+-    ),
+-]
++# An explicit native origin never falls back to downloading or writing an inventory.
++spoolman_settings = args["spoolman"]
++native_lookup = (NativeTagLookup(spoolman_settings) if spoolman_settings.get("nfc-lookup-url") else None)
++parsers: List[Any] = [NdefTextParser(), TagIdentifierParser(native_lookup or spoolman)]
++if native_lookup is None:
++    parsers.append(OpenTag3DParser(spoolman, opentag3d_filament_template,
++                                  opentag3d_filament_mapping, opentag3d_spool_mapping))
+ 
+ 
+ def should_always_send() -> bool:
+@@ -257,6 +249,8 @@ def handle_write_tag(spool: int, filament: int) -> Dict[str, Any]:
+ def handle_set_nfc_id(spool: int) -> Dict[str, Any]:
+     """Handle set_nfc_id command"""
+     global last_nfc_id  # pylint: disable=W0602,W0603
++    if native_lookup is not None:
++        return {"status": "error", "message": "Link new tags in Spoolwarden"}
+     logger.info("Set nfc_id=%s to spool=%s in Spoolman", last_nfc_id, spool)
+ 
+     if last_nfc_id is None:

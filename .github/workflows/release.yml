@@ -171,6 +171,7 @@ jobs:
             dist/bambu_hardware.xml
             dist/klipper_hardware.xml
             dist/fk-printer-pack.tar.gz
+            dist/spoolwarden-printer-pack.zip
           if-no-files-found: error
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
@@ -326,7 +327,7 @@ jobs:
             exit 1
           fi
           cp get.sh dist/get.sh
-          assets="spoolwarden-$VERSION.tar.gz spoolwarden.apk spoolwarden-sync-setup-$VERSION.exe spoolwarden-sync-linux-x86_64-$VERSION.tar.gz get.sh bambu_hardware.xml klipper_hardware.xml fk-printer-pack.tar.gz library.tar.gz"
+          assets="spoolwarden-$VERSION.tar.gz spoolwarden.apk spoolwarden-sync-setup-$VERSION.exe spoolwarden-sync-linux-x86_64-$VERSION.tar.gz get.sh bambu_hardware.xml klipper_hardware.xml fk-printer-pack.tar.gz spoolwarden-printer-pack.zip library.tar.gz"
           (cd dist && sha256sum $assets > SHA256SUMS)
           # refuses (and writes no signature) when the key does not match PUBKEY in release.py
           python tools/sign_release.py sign dist/SHA256SUMS
