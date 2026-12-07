@@ -21,7 +21,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 EXCEPTIONS = ROOT / "tests" / "absent_references_exceptions.txt"
-ITSELF = {"tests/test_no_absent_references.py", "tests/absent_references_exceptions.txt"}
+ITSELF = {"tests/test_no_absent_references.py", "tests/absent_references_exceptions.txt", "tests/old_names.txt"}  # files the scan skips: this test and the two data files that hold the cited ids
 
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".pytest_cache", "pytest-tmp", "_vendor", ".gradle", ".venv", "venv"}
 SKIP_FILES = {"LICENSE", "THIRD-PARTY.md"}

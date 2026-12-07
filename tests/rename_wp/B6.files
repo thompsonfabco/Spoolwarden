@@ -1,0 +1,7 @@
+STATE | open
+android/app/src/main/res/values/strings.xml
+server/filament_kit/shared_static/strings.js
+strings/de.json
+strings/en.json
+strings/ru.json
+strings/strings.js

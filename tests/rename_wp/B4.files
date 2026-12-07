@@ -1,0 +1,11 @@
+STATE | open
+server/filament_kit/updates.py
+server/filament_kit/update_preflight.py
+server/filament_kit/release.py
+install/install.sh
+install/spoolwarden-cli.sh
+tools/make_release.sh
+server/filament_kit/apply/station_sync.py
+# after A1 merges, add: get.sh
+tools/make_stub_dist.py
+install/uninstall.sh

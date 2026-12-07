@@ -1,0 +1,234 @@
+# Old-name guard data (tools/check_old_names.py, tests/test_old_names.py). The format and the hit model are in the
+# tool's docstring. A KEEP/BRIDGE line separates its fields with ' | ' (space, bar, space); the regex may hold a bare '|'.
+# Regexes are tried on the text of a line and on the repository path of a matching file.
+
+# Row ids of the rename plan that KEEP/BRIDGE lines cite (K12, K19's other homes and R1-R8, R11-R17 have no line here:
+# their names are not in this repository's files today, or are still to be renamed).
+ROW | K1
+ROW | K2
+ROW | K3
+ROW | K4
+ROW | K5
+ROW | K6
+ROW | K7
+ROW | K8
+ROW | K9
+ROW | K10
+ROW | K11
+ROW | K12
+ROW | K13
+ROW | K14
+ROW | K15
+ROW | K16
+ROW | K17
+ROW | K18
+ROW | K19
+ROW | K20
+ROW | H1
+ROW | R1
+ROW | R2
+ROW | R3
+ROW | R4
+ROW | R5
+ROW | R6
+ROW | R7
+ROW | R8
+ROW | R9
+ROW | R10
+ROW | R11
+ROW | R12
+ROW | R13
+ROW | R14
+ROW | R15
+ROW | R16
+ROW | R17
+
+PATHS | off
+
+# KEEP: names that stay forever.
+KEEP | android/app/build.gradle.kts | applicationId = "com\.thompsonfabco\.filamentkit" | 1 | K1 | app identity
+KEEP | tools/android_keystore.ps1 | filament-kit|FKKS[12] | 4 | K2 | release signing alias, keystore folder, backup magic
+KEEP | android/app/build.gradle.kts | keyAlias = "filament-kit" | 1 | K2 | release signing alias
+KEEP | tools/make_release.sh | filament-kit.release\.jks | 1 | K2 | keystore folder
+KEEP | android/app/src/main/java/com/thompsonfabco/filamentkit/data/Settings.kt | filament_kit_server_config | 1 | K3 | stored pairing key alias
+KEEP | server/filament_kit/enterprise/service_accounts.py | \bfk(?:a|s|cam)_|"fk_" | 0 | K4 | issued token prefixes
+KEEP | server/filament_kit/enterprise/sessions.py | \bfk(?:a|s|cam)_|"fk_" | 0 | K4 | issued token prefixes
+KEEP | server/filament_kit/api/middleware.py | \bfk(?:a|s|cam)_|"fk_" | 0 | K4 | issued token prefixes
+KEEP | server/filament_kit/plugins/print_management/gateway/media_relay.py | \bfk(?:a|s|cam)_|"fk_" | 0 | K4 | issued token prefixes
+KEEP | server/filament_kit/station_requests.py | filament-kit station pairing | 2 | K5 | pairing domain strings, hashed on both ends
+KEEP | server/filament_kit/backup_crypt.py | FKENC1 | 0 | K6 | encrypted backup magic
+KEEP | server/filament_kit/backup/archive.py | filament-kit-backup|(?:etc|var/lib)/filament-kit | 6 | K6 | old backup names and roots restore forever
+KEEP | server/filament_kit/backup/policy.py | filament-kit-backup|(?:etc|var/lib)/filament-kit | 18 | K6 | old backup names and roots restore forever
+KEEP | server/filament_kit/backup/verifier.py | filament-kit-backup|etc/filament-kit | 4 | K6 | old backup names and roots restore forever
+KEEP | reader/lib/reader_core/src/ota_digest.h | fk-reader-ota | 2 | K7 | installed readers: OTA signing domain
+KEEP | reader/src/ota_updater.cpp | fk-reader-ota | 1 | K7 | installed readers: OTA signing domain
+KEEP | reader/tools/ota_publish.py | fk-reader-ota | 1 | K7 | installed readers: OTA signing domain
+KEEP | reader/src/nvs_store.cpp | fk-r?cfg | 6 | K7 | installed readers: NVS namespaces
+KEEP | pc-sync/fksync/store.py | ENTROPY = b"filament-kit-sync" | 1 | K8 | stored tokens: DPAPI entropy
+KEEP | pc-sync/fksync/submit_store.py | SUBMIT_ENTROPY = b"filament-kit-submit" | 1 | K8 | stored tokens: DPAPI entropy
+KEEP | pc-sync/installer/filament-kit-sync.iss | AppId= | 0 | K8 | installer upgrades: fixed AppId
+KEEP | get.sh | PUBKEY|filament-kit-(?:\{(?:version|target)\}|<version>) | 5 | K9 | installed updaters: public key, old tarball and folder names
+KEEP | server/filament_kit/release.py | PUBKEY|filament-kit-(?:\{(?:version|target)\}|<version>) | 5 | K9 | installed updaters: public key, old tarball and folder names
+KEEP | server/filament_kit/updates.py | filament-kit-\{target\} | 1 | K9 | installed updaters: old top folder
+KEEP | server/filament_kit/update_preflight.py | "spoolwarden","filament-kit" | 1 | K9 | installed updaters: old top folder
+KEEP | .github/workflows/release.yml | assets="spoolwarden- | 1 | K10 | old per-release get.sh and uninstall.sh assets are immutable
+KEEP | server/filament_kit/remote.py | filament-kit-acme-hook | 1 | K11 | path stored in certbot renewal configs
+KEEP | install/remote/acme-hooks.sh | filament-kit-acme-hook | 1 | K11 | path stored in certbot renewal configs
+KEEP | server/filament_kit/helper/tx.py | "filament_kit\.helper" | 1 | K13 | stored audit event ids
+KEEP | server/filament_kit/helper/server.py | "filament_kit\.helper" | 1 | K13 | stored audit event ids
+KEEP | server/filament_kit/bridge/klipper/lanes.py | "filament-kit" | 1 | K14 | lane source recognition: data on printers
+KEEP | server/filament_kit/bridge/usage.py | CALIB_PREFIX | 1 | K14 | calibration prefix match: data from older runs
+KEEP | server/filament_kit/local_intake_install.py | filament-kit-vision | 5 | K15 | vision legacy cleanup
+KEEP | install/uninstall.sh | filament-kit-vision|written by filament-kit mcp-route | 5 | K15 | uninstall handles both name sets
+KEEP | install/remote/mcp-route | written by filament-kit mcp-route | 1 | K15 | nginx marker recognition
+KEEP | server/filament_kit/remote.py | written by filament-kit mcp-route | 1 | K15 | nginx marker recognition
+KEEP | android/app/src/main/java/com/thompsonfabco/filamentkit/update/GitHubUpdateSource.kt | filament-kit\.apk | 2 | K16 | old release asset fallback
+KEEP | server/filament_kit/enterprise/users/passwords.py | "filamentkit1 | 2 | K17 | password blocklist
+KEEP | server/tests/data/v0.3.0/* | . | 10 | K18 | frozen data
+KEEP | release-notes/v0.[4-7].* | . | 139 | K18 | release notes of past versions
+KEEP | server/tests/test_readme.py | thompsonfabco/filament-kit | 3 | K19 | no new repository under the old name
+KEEP | server/pyproject.toml | ^filament-kit =  | 1 | K20 | console script every updater runs after an install
+KEEP | install/spoolwarden-cli.sh | venv/bin/filament-kit | 1 | K20 | console script every updater runs after an install
+KEEP | install/systemd/filament-kit* | filament-kit | 70 | H1 | Hub host layout names stay in Part 1
+KEEP | install/avahi/filament-kit.service | filament-kit | 0 | H1 | Hub host layout names stay in Part 1
+KEEP | install/filament-kit-wrapper.sh | filament-kit | 2 | H1 | Hub host layout names stay in Part 1
+
+# BRIDGE: old names kept next to the new ones.
+BRIDGE | printer-pack/cfg/fk_*.cfg | ^printer-pack/cfg/fk_ | 0 | R9 | never
+BRIDGE | printer-pack/scripts/fk_* | ^printer-pack/scripts/fk_ | 0 | R9 | never
+BRIDGE | printer-pack/fk-printer-pack.sh | ^printer-pack/fk-printer-pack\.sh$ | 0 | R10 | never
+BRIDGE | server/filament_kit/klipper_cli.py | fk-printer-pack/fk-printer-pack\.sh | 1 | R10 | never
+
+# Work-package ownership of raising a COUNT (the gate reads these from the merge base).
+OWNS | B0 | N1 | server/
+OWNS | B0 | N1 | server/tests/
+OWNS | B0 | N1 | tests/allowlists/
+OWNS | B0 | N4 | server/
+OWNS | B0 | N4 | server/tests/
+OWNS | B0 | N4 | tests/allowlists/
+OWNS | B1 | N1 | android/
+OWNS | B1 | N1 | tests/allowlists/
+OWNS | B1 | N2 | android/
+OWNS | B1 | N2 | tests/allowlists/
+OWNS | B2 | N2 | pc-sync/
+OWNS | B2 | N2 | tests/allowlists/
+OWNS | B2 | N3 | pc-sync/
+OWNS | B2 | N4 | pc-sync/
+OWNS | B2 | N4 | tests/allowlists/
+OWNS | B3 | N1 | server/
+OWNS | B3 | N1 | server/tests/
+OWNS | B3 | N1 | tests/allowlists/
+OWNS | B3 | N4 | server/
+OWNS | B3 | N4 | server/filament_kit/bridge/klipper/
+OWNS | B3 | N4 | server/tests/
+OWNS | B3 | N4 | tests/allowlists/
+OWNS | B4 | N1 | get.sh
+OWNS | B4 | N1 | install/
+OWNS | B4 | N1 | server/
+OWNS | B4 | N1 | server/tests/
+OWNS | B4 | N1 | tools/make_release.sh
+OWNS | B4 | N1 | tests/allowlists/
+OWNS | B4 | N4 | get.sh
+OWNS | B4 | N4 | install/
+OWNS | B4 | N4 | server/
+OWNS | B4 | N4 | server/tests/
+OWNS | B4 | N4 | tools/make_release.sh
+OWNS | B4 | N4 | tests/allowlists/
+OWNS | B5 | N1 | server/
+OWNS | B5 | N1 | server/tests/
+OWNS | B5 | N1 | tests/allowlists/
+OWNS | B5 | N4 | server/
+OWNS | B5 | N4 | server/tests/
+OWNS | B5 | N4 | tests/allowlists/
+OWNS | C6 | N1 | pc-sync/
+OWNS | C6 | N1 | server/tests/
+OWNS | C6 | N1 | tests/allowlists/
+OWNS | C6 | N3 | pc-sync/
+OWNS | C6 | N3 | server/tests/
+OWNS | C6 | N3 | tests/allowlists/
+OWNS | C7 | N4 | .github/
+OWNS | C7 | N4 | android/
+OWNS | C7 | N4 | server/tests/
+OWNS | C7 | N4 | station/
+OWNS | C7 | N4 | tools/
+OWNS | C7 | N4 | tests/allowlists/
+OWNS | D3 | N3 | printer-pack/
+OWNS | D3 | N3 | server/filament_kit/bridge/klipper/
+OWNS | D3 | N3 | tests/allowlists/
+OWNS | D3 | N4 | printer-pack/
+OWNS | D3 | N4 | server/filament_kit/bridge/klipper/
+OWNS | D3 | N4 | tests/allowlists/
+OWNS | E1 | N2 | server/
+OWNS | E1 | N2 | tests/allowlists/
+OWNS | W | N1 |
+OWNS | W | N2 |
+OWNS | W | N3 |
+OWNS | W | N4 |
+OWNS | W | N5 |
+OWNS | W | N6 |
+
+# COUNT lines: generated by `tools/check_old_names.py --baseline`, lowered by `--tighten`
+COUNT | N1 |  | 50
+COUNT | N3 |  | 1
+COUNT | N4 |  | 9
+COUNT | N6 |  | 15
+COUNT | N1 | .github/ | 19
+COUNT | N3 | .github/ | 4
+COUNT | N4 | .github/ | 34
+COUNT | N1 | android/ | 3461
+COUNT | N2 | android/ | 24
+COUNT | N4 | android/ | 26
+COUNT | N5 | android/ | 21
+COUNT | N6 | android/ | 3
+COUNT | N1 | docs/ | 271
+COUNT | N2 | docs/ | 1
+COUNT | N3 | docs/ | 4
+COUNT | N4 | docs/ | 16
+COUNT | N5 | docs/ | 3
+COUNT | N6 | docs/ | 3
+COUNT | N1 | get.sh | 7
+COUNT | N4 | get.sh | 46
+COUNT | N1 | install/ | 101
+COUNT | N4 | install/ | 39
+COUNT | N6 | install/ | 43
+COUNT | N1 | pc-sync/ | 142
+COUNT | N2 | pc-sync/ | 19
+COUNT | N3 | pc-sync/ | 141
+COUNT | N4 | pc-sync/ | 20
+COUNT | N6 | pc-sync/ | 15
+COUNT | N1 | printer-pack/ | 30
+COUNT | N3 | printer-pack/ | 56
+COUNT | N4 | printer-pack/ | 170
+COUNT | N6 | printer-pack/ | 17
+COUNT | N1 | release-notes/ | 11
+COUNT | N4 | release-notes/ | 1
+COUNT | N1 | server/ | 6
+COUNT | N4 | server/ | 1
+COUNT | N1 | server/filament_kit/ | 632
+COUNT | N2 | server/filament_kit/ | 5
+COUNT | N3 | server/filament_kit/ | 2
+COUNT | N4 | server/filament_kit/ | 104
+COUNT | N5 | server/filament_kit/ | 29
+COUNT | N6 | server/filament_kit/ | 406
+COUNT | N1 | server/filament_kit/bridge/klipper/ | 7
+COUNT | N4 | server/filament_kit/bridge/klipper/ | 8
+COUNT | N6 | server/filament_kit/bridge/klipper/ | 30
+COUNT | N1 | server/tests/ | 4403
+COUNT | N2 | server/tests/ | 32
+COUNT | N3 | server/tests/ | 19
+COUNT | N4 | server/tests/ | 1016
+COUNT | N5 | server/tests/ | 42
+COUNT | N6 | server/tests/ | 299
+COUNT | N1 | station/ | 12
+COUNT | N4 | station/ | 7
+COUNT | N6 | station/ | 6
+COUNT | N1 | tests/ | 92
+COUNT | N4 | tests/ | 1
+COUNT | N6 | tests/ | 2
+COUNT | N1 | tests/allowlists/ | 1434
+COUNT | N2 | tests/allowlists/ | 1
+COUNT | N1 | tools/ | 139
+COUNT | N4 | tools/ | 169
+COUNT | N6 | tools/ | 46
+COUNT | N1 | tools/make_release.sh | 13
+COUNT | N4 | tools/make_release.sh | 30
