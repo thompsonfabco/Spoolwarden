@@ -489,7 +489,8 @@ PLUGIN = HubPlugin(
                     _lazy_executor("print_management.recompute_schedule", _recompute_schedule_executor)),
     alert_types=(AlertType("extension.print_management.maintenance_due",
                            "Print management maintenance due",
-                           ("extension.print_management.service_status",)),),
+                           ("extension.print_management.service_status",),
+                           hub_only=True),),
     report_contributors=(("print_management", _report_contributor),),
     trusted=True,
 )

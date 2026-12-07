@@ -315,7 +315,15 @@ _COMMAND_TABLE = [('`status`', 'Checks everything and prints one row per check',
   '(none)'),
  ('`enterprise policy set admins_local_only <on or off> [-y]`',
   'Require Enterprise administrators to be local accounts, or allow federated administrator accounts (root)',
-  '(none)')]
+  '(none)'),
+ ('`print-management status`', 'Show print management availability', '(none)'),
+ ('`print-management drain`', 'Stop new print management admissions (root)', '(none)'),
+ ('`print-management review-material --file FILE`', 'Record a reviewed physical material load plan (root)', '(none)'),
+ ('`print-management inventory-authority [options]`', 'Review selected inventory authority (root)', '(none)'),
+ ('`print-management scope-policy [--file FILE] [--expected-revision N]`', 'Show or replace production scope policy (root)', '(none)'),
+ ('`print-management admission-anchor [options]`', 'Prepare the local admission epoch (root)', '(none)'),
+ ('`print-management gateway-client [args...]`', 'Manage print-management gateway client credentials (root)', '(none)'),
+ ('`print-management gateway-qualification [args...]`', 'Manage print-management gateway qualification records (root)', '(none)')]
 
 _ALIASES = [('pair --pc', 'pair --slicer-sync'),
  ('pair --station', 'pair --weigh-station'),

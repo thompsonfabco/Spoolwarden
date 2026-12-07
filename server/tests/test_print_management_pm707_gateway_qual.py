@@ -65,7 +65,10 @@ async def _hold_sse(app, url: str, token: str, ready: asyncio.Event, release: as
         "server": ("testserver", 80),
         "root_path": "",
     }
-    await asyncio.wait_for(app(scope, receive, send), timeout=15)
+    try:
+        await asyncio.wait_for(app(scope, receive, send), timeout=30)
+    finally:
+        ready.set()
 
 
 async def _watch_until_close(app, url: str, token: str, on_snapshot=None) -> tuple[list[bytes], float]:
@@ -238,15 +241,21 @@ def test_at043_gateway_fanout_caps_revocation_and_disabled_routes(pg_store, pg_r
         async def _check_per_user_cap():
             release = asyncio.Event()
             tasks = []
-            for _ in range(20):
-                ready = asyncio.Event()
-                tasks.append((ready, asyncio.create_task(_hold_sse(app, f"{route}/{ep0}/events", tok0, ready, release))))
-            await asyncio.gather(*(r.wait() for r, _ in tasks))
-            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as ac:
-                capped = await ac.get(f"{route}/{ep0}/events", headers={"Authorization": "Bearer " + tok0})
-                assert capped.status_code == 429 and capped.json()["error"] == "subscription_limit"
-            release.set()
-            await asyncio.gather(*(t for _, t in tasks))
+            try:
+                for _ in range(20):
+                    ready = asyncio.Event()
+                    tasks.append((ready, asyncio.create_task(_hold_sse(app, f"{route}/{ep0}/events", tok0, ready, release))))
+                await asyncio.wait_for(asyncio.gather(*(r.wait() for r, _ in tasks)), timeout=30)
+                for _, t in tasks:
+                    if t.done():
+                        t.result()
+                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as ac:
+                    capped = await ac.get(f"{route}/{ep0}/events", headers={"Authorization": "Bearer " + tok0})
+                    assert capped.status_code == 429 and capped.json()["error"] == "subscription_limit"
+            finally:
+                release.set()
+                if tasks:
+                    await asyncio.gather(*(t for _, t in tasks))
 
         asyncio.run(_check_per_user_cap())
         assert broker._subscribers.get(uid0, 0) == 0
@@ -257,20 +266,29 @@ def test_at043_gateway_fanout_caps_revocation_and_disabled_routes(pg_store, pg_r
         async def _check_hub_cap():
             release = asyncio.Event()
             tasks = []
-            for u_idx in range(5):
-                _, tok, _d_idx = users[u_idx]
-                ep = user_endpoints[u_idx]
-                for _ in range(20):
-                    ready = asyncio.Event()
-                    tasks.append((ready, asyncio.create_task(_hold_sse(app, f"{route}/{ep}/events", tok, ready, release))))
-            await asyncio.gather(*(r.wait() for r, _ in tasks))
-            _, tok5, _d5 = users[5]
-            ep5 = user_endpoints[5]
-            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as ac:
-                hub_capped = await ac.get(f"{route}/{ep5}/events", headers={"Authorization": "Bearer " + tok5})
-                assert hub_capped.status_code == 429 and hub_capped.json()["error"] == "subscription_limit"
-            release.set()
-            await asyncio.gather(*(t for _, t in tasks))
+            try:
+                for u_idx in range(5):
+                    _, tok, _d_idx = users[u_idx]
+                    ep = user_endpoints[u_idx]
+                    batch = []
+                    for _ in range(20):
+                        ready = asyncio.Event()
+                        item = (ready, asyncio.create_task(_hold_sse(app, f"{route}/{ep}/events", tok, ready, release)))
+                        batch.append(item)
+                        tasks.append(item)
+                    await asyncio.wait_for(asyncio.gather(*(r.wait() for r, _ in batch)), timeout=30)
+                    for _, t in batch:
+                        if t.done():
+                            t.result()
+                _, tok5, _d5 = users[5]
+                ep5 = user_endpoints[5]
+                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as ac:
+                    hub_capped = await ac.get(f"{route}/{ep5}/events", headers={"Authorization": "Bearer " + tok5})
+                    assert hub_capped.status_code == 429 and hub_capped.json()["error"] == "subscription_limit"
+            finally:
+                release.set()
+                if tasks:
+                    await asyncio.gather(*(t for _, t in tasks))
 
         asyncio.run(_check_hub_cap())
         assert sum(broker._subscribers.values()) == 0

@@ -95,7 +95,7 @@ function stamp(value) {
     : SW.t("common_unknown");
 }
 
-function status(value) {
+function statusBadge(value) {
   return SW.status(value === "online" ? "connected" : value === "offline" ? "offline" : "note",
     { text: SW.t("prod_" + value) });
 }
@@ -108,7 +108,7 @@ function pager(args, offset, more) {
 
 function detail(data, offset, filter) {
   const facts = [[SW.t("prod_owner"), data.owner_id], [SW.t("prod_family"), data.family],
-    [SW.t("prod_state"), status(data.connectivity)], [SW.t("prod_execution"), SW.t("prod_" + data.execution)],
+    [SW.t("prod_state"), statusBadge(data.connectivity)], [SW.t("prod_execution"), SW.t("prod_" + data.execution)],
     [SW.t("prod_readiness"), SW.t("prod_unconfirmed")], [SW.t("prod_reported"), stamp(data.reported_at)],
     [SW.t("prod_sampled"), stamp(data.sampled_at)]];
   if (data.pool_id) facts.push([SW.t("prod_pool"), data.pool_id]);
@@ -216,7 +216,7 @@ export function productionTab() {
     else {
       const rows = data.printers.map(age).filter(p => !filter || p.connectivity === filter)
         .map(p => h("li", {}, h("a", { href: link({ id: p.id, status: filter }) }, p.id), " ",
-          status(p.connectivity), " · ", stamp(p.reported_at)));
+          statusBadge(p.connectivity), " · ", stamp(p.reported_at)));
       replace(rows.length ? h("ul", {}, rows) : h("p", {}, SW.t("prod_empty")), pager({ status: filter }, offset, data.more));
     }
     if (Number.isFinite(remaining)) expiryTimer = setTimeout(() => {

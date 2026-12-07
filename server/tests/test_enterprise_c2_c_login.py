@@ -259,6 +259,8 @@ NOT_CREDENTIALS = {
     "setup_console/kiosk.py:mint": "five-minute single-use display pairing code, bound to the issuer and inventory generation",
     "setup_console/kiosk.py:exchange": "one-hour display-only credential; its issuer and current grant are checked by kiosk status",
     "webhooks.py:configure": "outbound webhook signing key and subscription identifier; neither is accepted for Hub login",
+    "plugins/print_management/webhooks.py:_seal_secret": "AES-GCM nonce sealing outbound webhook signing secret at rest (never a Hub login credential)",
+    "plugins/print_management/webhooks.py:create_subscription": "outbound webhook signing secret and subscription id; never accepted for Hub or Enterprise login",
     "backup/restore_flow.py:_put_spoolman_db": "a temporary file name",
     "backup_io.py:write_atomic": "a temporary file name",
     "bridge/calib3mf.py:run_name": "a print job name",

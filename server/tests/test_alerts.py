@@ -22,12 +22,12 @@ def test_defaults_are_the_ruled_ones():
     assert s["types"] == {"runout": True, "paused": True, "failed": True, "printer_error": True, "finished": False,
                           "storage": True, "running_low": True, "device_down": False, "humidity": True,
                           "setup_code": True, "admin_login_lost": True, "extension.environment_monitoring.battery_low": False,
-                          "extension.presets.export_failed": False}
+                          "extension.presets.export_failed": False, "extension.print_management.maintenance_due": False}
     assert (s["running_low_g"], s["last_spool_only"]) == (150, False)
     assert (s["storage_warn_percent"], s["storage_bad_percent"]) == (85, 95)
     assert list(s["types"]) == ["runout", "paused", "failed", "printer_error", "finished", "storage", "running_low",
                                 "device_down", "humidity", "setup_code", "admin_login_lost", "extension.environment_monitoring.battery_low",
-                                "extension.presets.export_failed"]
+                                "extension.presets.export_failed", "extension.print_management.maintenance_due"]
     assert alerts.problem() is None
 
 

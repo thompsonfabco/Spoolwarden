@@ -402,7 +402,7 @@ def test_save_changes_the_file_and_returns_the_view(env):
      "The storage warning must be lower than 95 % used, where storage counts as full."),
     ({"types": {"nope": True}}, "types", "nope is not an alert type. The types are: runout, paused, failed, "
                                           "printer_error, finished, storage, running_low, device_down, humidity, setup_code, admin_login_lost, "
-                                          "extension.environment_monitoring.battery_low, extension.presets.export_failed."),
+                                          "extension.environment_monitoring.battery_low, extension.presets.export_failed, extension.print_management.maintenance_due."),
     ({"types": {"runout": "yes"}}, "types", "runout must be on or off."),
     ({"last_spool_only": 1}, "last_spool_only", "last_spool_only must be on or off."),
     ({"surprise": 1}, "surprise", "surprise is not an alert setting."),
