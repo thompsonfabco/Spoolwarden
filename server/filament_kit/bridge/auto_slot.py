@@ -37,7 +37,9 @@ BAMBU_WATCHABLE_KINDS = frozenset({"ams", "ams_2pro", "ams_ht", "ams_lite"})
 KLIPPER_WATCHABLE_ADAPTERS = frozenset({"afc", "happyhare"})
 MAX_VERIFIED_HT_ID = layout.HT_BASE + 1     # HT-A (128) and HT-B (129); >= 130 are unverified in bambu_hardware.xml
 ONLINE = ("connected", "needs_developer_mode", "unknown_model")
-FINAL = (loading.NoPreset, loading.NotFound, loading.SlotWriteFailed, UnknownPrinter, family.ModuleOff)
+from ..plugins.print_management import control_gate
+
+FINAL = (loading.NoPreset, loading.NotFound, loading.SlotWriteFailed, UnknownPrinter, family.ModuleOff, control_gate.ControlBlocked)  # Permanent failures that must stop background retries.
 
 
 @functools.lru_cache(maxsize=1)

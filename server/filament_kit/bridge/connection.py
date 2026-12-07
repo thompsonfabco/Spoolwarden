@@ -149,6 +149,9 @@ class PrinterConnection:
         self._changed = threading.Condition(self._lock)   # notified on every report and every state change
         self._report: dict = {}
         self.updated: float | None = None
+        self.pm_session = None  # Opaque identity of this connected reporting session.
+        self.job_percent = None  # Progress reported in the current job and MQTT session.
+        self.job_state_at: float | None = None  # Last explicit state delta in this MQTT session.
         self._state = 'offline'
         self._developer_mode_needed = False
         self._developer_mode_at = 0.0
@@ -251,8 +254,12 @@ class PrinterConnection:
         if _rc_ok(rc):
             from .. import work_admission
             work_admission.observe(self.serial, "bambu", None)
-            self._tag_report = None
-            self._fresh = True
+            with self._changed:
+                self._tag_report = None
+                self.job_percent = None
+                self.job_state_at = None
+                self.pm_session = secrets.token_hex(16)
+                self._fresh = True
             self._unit_ids = None
             self._set_state('connected')
             client.subscribe(f"device/{self.serial}/report", qos=0)
@@ -298,6 +305,11 @@ class PrinterConnection:
         ask = False
         if isinstance(pr, dict):
             with self._changed:
+                if "mc_percent" in pr:
+                    self.job_percent = pr["mc_percent"]
+                elif ("gcode_state" in pr and status._s(self._report.get("gcode_state")) not in status.ACTIVE
+                      and status._s(pr["gcode_state"]) in status.ACTIVE):
+                    self.job_percent = None
                 self._report = status.merge_report(self._report, pr)
                 ids = _unit_ids(self._report)
                 if ids is not None and self._unit_ids is not None and ids != self._unit_ids:
@@ -316,6 +328,7 @@ class PrinterConnection:
                 if 'gcode_state' in pr:
                     from .. import work_admission
                     work_admission.observe(self.serial, "bambu", pr["gcode_state"])
+                    self.job_state_at = self.updated
                     self._fresh = False
                 self._changed.notify_all()
             if ask:
@@ -422,79 +435,85 @@ class PrinterConnection:
         (top, body), = payload.items()
         if not isinstance(body, dict):
             raise ValueError("payload body must be an object")
-        if self._state != 'connected' or self.client is None:
-            raise PrinterOffline(self.serial)
-        body = dict(body)
-        sid = str(body.get('sequence_id') or next(self._seq))
-        body['sequence_id'] = sid
-        w = _Waiter()
-        self._pending[sid] = w
-        try:
-            self.client.publish(f"device/{self.serial}/request", json.dumps({top: body}), qos=1)
-            w.event.wait(timeout)
-        finally:
-            self._pending.pop(sid, None)
-        if not self._stopping:
-            t = threading.Timer(PUSHALL_AFTER_COMMAND, self.request_pushall)
-            t.daemon = True
-            t.start()
-        reply = w.reply
-        if reply is None:
-            if self._state != 'connected' or self._stopping:
+        from ..plugins.print_management import control_gate
+
+        with control_gate.acquire_printer(self.serial, str(body.get('command') or top)):
+            if self._state != 'connected' or self.client is None:
                 raise PrinterOffline(self.serial)
-            return None
-        if _developer_mode_refusal(reply):
-            if not self._developer_mode_needed:
-                log.warning("printer %s: %s refused (%s); Developer Mode needed",
-                            self.serial, body.get('command'), reply.get('reason'))
-            self._developer_mode_refused()
-        elif str(reply.get('result', '')).lower() == 'success':
-            self._developer_mode_needed = False
-        return reply
+            body = dict(body)
+            sid = str(body.get('sequence_id') or next(self._seq))
+            body['sequence_id'] = sid
+            w = _Waiter()
+            self._pending[sid] = w
+            try:
+                self.client.publish(f"device/{self.serial}/request", json.dumps({top: body}), qos=1)
+                w.event.wait(timeout)
+            finally:
+                self._pending.pop(sid, None)
+            if not self._stopping:
+                t = threading.Timer(PUSHALL_AFTER_COMMAND, self.request_pushall)
+                t.daemon = True
+                t.start()
+            reply = w.reply
+            if reply is None:
+                if self._state != 'connected' or self._stopping:
+                    raise PrinterOffline(self.serial)
+                return None
+            if _developer_mode_refusal(reply):
+                if not self._developer_mode_needed:
+                    log.warning("printer %s: %s refused (%s); Developer Mode needed",
+                                self.serial, body.get('command'), reply.get('reason'))
+                self._developer_mode_refused()
+            elif str(reply.get('result', '')).lower() == 'success':
+                self._developer_mode_needed = False
+            return reply
 
     def command(self, action: str, timeout: float) -> dict:
         if action not in ACTIONS:
             raise ValueError(f"unknown action {action!r}")
-        if self._state != 'connected' or self.client is None:
-            raise PrinterOffline(self.serial)
-        waiters: list[tuple[str, _Waiter]] = []
-        try:
-            for top, body in self._messages(action):
-                sid = str(next(self._seq))
-                w = _Waiter()
-                self._pending[sid] = w
-                waiters.append((sid, w))
-                self.client.publish(f"device/{self.serial}/request",
-                                    json.dumps({top: dict(body, sequence_id=sid)}), qos=1)
-            deadline = time.monotonic() + timeout
-            for _, w in waiters:
-                w.event.wait(max(0.0, deadline - time.monotonic()))
-        finally:
-            for sid, _ in waiters:
-                self._pending.pop(sid, None)
-        if not self._stopping:
-            t = threading.Timer(PUSHALL_AFTER_COMMAND, self.request_pushall)
-            t.daemon = True
-            t.start()
-        replies = [w.reply for _, w in waiters]      # ok only if every node's reply succeeded
-        reply = replies[0]
-        if any(r is None for r in replies):
-            if self._state != 'connected' or self._stopping:
+        from ..plugins.print_management import control_gate
+
+        with control_gate.acquire_printer(self.serial, action):
+            if self._state != 'connected' or self.client is None:
                 raise PrinterOffline(self.serial)
-            raise NoReply(self.serial)
-        ok = all(str(r.get('result', '')).lower() == 'success' for r in replies)
-        refused = [r for r in replies if _developer_mode_refusal(r)]
-        if refused:
-            if not self._developer_mode_needed:
-                log.warning("printer %s: command refused (%s); Developer Mode needed",
-                            self.serial, refused[0].get('reason'))
-            self._developer_mode_refused()
-            reply = refused[0]
-        elif ok:
-            self._developer_mode_needed = False
-        else:
-            reply = next(r for r in replies if str(r.get('result', '')).lower() != 'success')
-        return {'ok': ok, 'reply': reply}
+            waiters: list[tuple[str, _Waiter]] = []
+            try:
+                for top, body in self._messages(action):
+                    sid = str(next(self._seq))
+                    w = _Waiter()
+                    self._pending[sid] = w
+                    waiters.append((sid, w))
+                    self.client.publish(f"device/{self.serial}/request",
+                                        json.dumps({top: dict(body, sequence_id=sid)}), qos=1)
+                deadline = time.monotonic() + timeout
+                for _, w in waiters:
+                    w.event.wait(max(0.0, deadline - time.monotonic()))
+            finally:
+                for sid, _ in waiters:
+                    self._pending.pop(sid, None)
+            if not self._stopping:
+                t = threading.Timer(PUSHALL_AFTER_COMMAND, self.request_pushall)
+                t.daemon = True
+                t.start()
+            replies = [w.reply for _, w in waiters]      # ok only if every node's reply succeeded
+            reply = replies[0]
+            if any(r is None for r in replies):
+                if self._state != 'connected' or self._stopping:
+                    raise PrinterOffline(self.serial)
+                raise NoReply(self.serial)
+            ok = all(str(r.get('result', '')).lower() == 'success' for r in replies)
+            refused = [r for r in replies if _developer_mode_refusal(r)]
+            if refused:
+                if not self._developer_mode_needed:
+                    log.warning("printer %s: command refused (%s); Developer Mode needed",
+                                self.serial, refused[0].get('reason'))
+                self._developer_mode_refused()
+                reply = refused[0]
+            elif ok:
+                self._developer_mode_needed = False
+            else:
+                reply = next(r for r in replies if str(r.get('result', '')).lower() != 'success')
+            return {'ok': ok, 'reply': reply}
 
 
 def slot_setting(ams_id: int, tray_id: int, setting: dict, kind: str | None = None,
@@ -673,6 +692,20 @@ class Manager:
                 for unit in layout.build(raw, conn.model).units for slot in unit.slots
                 if slot.present is True and slot.reading is not True and slot.raw.get("tag_uid")]
 
+    def production_status(self, serial: str) -> dict | None:
+        """Read existing MQTT evidence without inventory lookups or a pushall request."""
+        conn = self._conn(serial)
+        if conn is None:
+            return None
+        with conn._lock:
+            if conn.state != "connected" or conn.job_state_at is None:
+                return None
+            state, observed, percent = conn.report().get("gcode_state"), conn.job_state_at, conn.job_percent
+            slots, session = conn._tag_report, conn.pm_session
+        units = layout.build(slots[1], conn.model).units if slots is not None else ()
+        return {"gcode_state": state, "updated": observed, "percent": percent, "session": session,
+                "ams": [{"slots": [{"present": slot.present} for slot in unit.slots]} for unit in units]}
+
     def status(self, serial: str) -> dict | None:
         conn = self._conn(serial)
         if conn is None:
@@ -702,6 +735,21 @@ class Manager:
                 raise PrinterOffline(serial)
             raise UnknownPrinter(serial)
         return conn
+
+    def _dispatch_connection(self, serial: str) -> tuple[PrinterConnection, registry.Printer]:
+        conn = self._live(serial)
+        printer = getattr(conn, "_printer", None) or self._printers.get(serial)
+        if printer is None:
+            raise UnknownPrinter(serial)
+        return conn, printer
+
+    def production_dispatch_port(self, serial: str):
+        """Return a BambuDispatchPort when `serial` is a known Bambu printer, else None."""
+        if self._conn(serial) is None and serial not in self._printers and serial not in registry.load():
+            return None
+        from ..plugins.print_management.dispatch_ports import BambuDispatchPort
+
+        return BambuDispatchPort(self, serial)
 
     def command(self, serial: str, action: str) -> dict:
         return self._live(serial).command(action, COMMAND_TIMEOUT)

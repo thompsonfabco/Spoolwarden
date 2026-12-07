@@ -61,7 +61,7 @@ AUDIT_KEEP_RAISED_NOTICE = "retention raised to 365 days by the Enterprise modul
 PHISHING_RESISTANT_TOGGLES = ("require_phishing_resistant_admins", "require_phishing_resistant_all_local")
 
 # A per-function step-up key in section `step_up`: a function, alone or with the level it applies to.
-_STEP_UP_FN_RE = re.compile(r"([a-z]+\.[a-z_]+)(?::R[WO])?")
+_STEP_UP_FN_RE = re.compile(r"([a-z]+\.[a-z_]+(?:\.[a-z_]+)?)(?::R[WO])?")
 MAX_STEP_UP_FUNCTIONS = 64
 
 _ID_ATTRIBUTE_RE = re.compile(r"[A-Za-z][A-Za-z0-9-]{0,63}")

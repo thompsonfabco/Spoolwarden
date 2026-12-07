@@ -62,6 +62,14 @@ def _extension_method(printers, serial: str, operation: str):
     method = getattr(provider, operation, None)
     if not callable(method):
         raise family.NotSupported(f"this printer family does not support {operation}")
+    if operation in ("load", "unload", "clear"):
+        from ..plugins.print_management import control_gate
+
+        def guarded(*args, **kwargs):
+            with control_gate.acquire_printer(serial, f"extension_{operation}"):
+                return method(*args, **kwargs)
+
+        return guarded
     return method
 
 
@@ -273,20 +281,23 @@ async def slot_load(request: Request):
     dry = _opt(body, "dry_run", bool, True)
 
     def run() -> dict:
-        extension = _extension_method(ctx.printers, serial, "load")
-        if extension is not None:
-            return extension(ctx.sm, serial, label, spool_id, dry, sealed_location=_sealed())
-        kf = _klipper_of(ctx.printers, serial)
-        if kf is not None:
-            r = auto_slot.load_named_klipper(kf, ctx.sm, serial, label, spool_id, dry, sealed_location=_sealed())
-            return {**r, "confirmed": r.get("confirmed") if dry else bool(r.get("confirmed"))}
-        _not_cert_changed(ctx.printers, serial)
-        _not_mapping(ctx.mapper, serial)
-        try:
-            r = pending.load_or_wait(ctx.printers, ctx.sm, serial, label, spool_id, dry, sealed_location=_sealed())
-        except loading.SlotWriteFailed as e:
-            raise _refuse_slot_write(ctx.printers, serial, e) from e
-        return {**r, "confirmed": bool(r.get("confirmed"))}
+        from ..plugins.print_management import control_gate
+
+        with control_gate.acquire_printer(serial, "load"):
+            extension = _extension_method(ctx.printers, serial, "load")
+            if extension is not None:
+                return extension(ctx.sm, serial, label, spool_id, dry, sealed_location=_sealed())
+            kf = _klipper_of(ctx.printers, serial)
+            if kf is not None:
+                r = auto_slot.load_named_klipper(kf, ctx.sm, serial, label, spool_id, dry, sealed_location=_sealed())
+                return {**r, "confirmed": r.get("confirmed") if dry else bool(r.get("confirmed"))}
+            _not_cert_changed(ctx.printers, serial)
+            _not_mapping(ctx.mapper, serial)
+            try:
+                r = pending.load_or_wait(ctx.printers, ctx.sm, serial, label, spool_id, dry, sealed_location=_sealed())
+            except loading.SlotWriteFailed as e:
+                raise _refuse_slot_write(ctx.printers, serial, e) from e
+            return {**r, "confirmed": bool(r.get("confirmed"))}
 
     try:
         r = await run_in_threadpool(
@@ -305,17 +316,20 @@ async def slot_unload(request: Request):
     dry = _opt(await _json(request), "dry_run", bool, True)
 
     def run() -> dict:
-        extension = _extension_method(ctx.printers, serial, "unload")
-        if extension is not None:
-            return extension(ctx.sm, serial, label, dry, sealed_location=_sealed())
-        kf = _klipper_of(ctx.printers, serial)
-        if kf is not None:
-            r = {**kf.unload(ctx.sm, serial, label, dry, sealed_location=_sealed()), "waiting_ended": False}
-        else:
-            _not_mapping(ctx.mapper, serial)
-            r = pending.unload(ctx.printers, ctx.sm, serial, label, dry, sealed_location=_sealed())
-        first = next((m for m in r["moved_back"] if m["id"] == r["spool"].get("id")), None)
-        return {**r, "location": first["location"] if first else r["spool"].get("location")}
+        from ..plugins.print_management import control_gate
+
+        with control_gate.acquire_printer(serial, "unload"):
+            extension = _extension_method(ctx.printers, serial, "unload")
+            if extension is not None:
+                return extension(ctx.sm, serial, label, dry, sealed_location=_sealed())
+            kf = _klipper_of(ctx.printers, serial)
+            if kf is not None:
+                r = {**kf.unload(ctx.sm, serial, label, dry, sealed_location=_sealed()), "waiting_ended": False}
+            else:
+                _not_mapping(ctx.mapper, serial)
+                r = pending.unload(ctx.printers, ctx.sm, serial, label, dry, sealed_location=_sealed())
+            first = next((m for m in r["moved_back"] if m["id"] == r["spool"].get("id")), None)
+            return {**r, "location": first["location"] if first else r["spool"].get("location")}
 
     return JSONResponse(
         await run_in_threadpool(_audited, "slot unload", request.state.device, run, serial=serial, slot=label, dry_run=dry)
@@ -330,14 +344,17 @@ async def slot_clear(request: Request):
     dry = _opt(await _json(request), "dry_run", bool, True)
 
     def run() -> dict:
-        extension = _extension_method(ctx.printers, serial, "clear")
-        if extension is not None:
-            return extension(ctx.sm, serial, label, dry, sealed_location=_sealed())
-        kf = _klipper_of(ctx.printers, serial)
-        if kf is not None:
-            return kf.clear(ctx.sm, serial, label, dry, sealed_location=_sealed())
-        _not_mapping(ctx.mapper, serial)
-        return pending.clear_slot(ctx.printers, ctx.sm, serial, label, dry, sealed_location=_sealed())
+        from ..plugins.print_management import control_gate
+
+        with control_gate.acquire_printer(serial, "clear"):
+            extension = _extension_method(ctx.printers, serial, "clear")
+            if extension is not None:
+                return extension(ctx.sm, serial, label, dry, sealed_location=_sealed())
+            kf = _klipper_of(ctx.printers, serial)
+            if kf is not None:
+                return kf.clear(ctx.sm, serial, label, dry, sealed_location=_sealed())
+            _not_mapping(ctx.mapper, serial)
+            return pending.clear_slot(ctx.printers, ctx.sm, serial, label, dry, sealed_location=_sealed())
 
     return JSONResponse(
         await run_in_threadpool(_audited, "slot clear", request.state.device, run, serial=serial, slot=label, dry_run=dry)

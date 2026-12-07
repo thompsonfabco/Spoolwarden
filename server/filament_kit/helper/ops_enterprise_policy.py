@@ -448,7 +448,7 @@ def _role_update(req: dict, role_id: str, rbac) -> dict:
                 raise rbac.RoleError(f"Unknown section: {sec!r}")
             merged_sec[sec] = rbac._coerce_level(lvl)
     merged_fn = rbac._normalize_functions(functions) if functions is not None else dict(existing.functions or {})
-    cand_perms = {fn: merged_fn.get(fn, merged_sec.get(sec, rbac.NA)) for sec, fns in rbac.SECTIONS.items() for fn in fns}
+    cand_perms = rbac.permission_levels(merged_sec, merged_fn)
     if admins_local and rbac.is_admin_permissions(cand_perms):
         non_local = sorted(u.username for u in all_users if u.source != "local" and u.role_id == role_id)
         if non_local:

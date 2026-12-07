@@ -1,0 +1,266 @@
+"""Inspect quarantined bytes in a resource-limited, filesystem- and network-denied worker."""
+from __future__ import annotations
+
+import codecs
+from contextlib import contextmanager
+import io
+import ctypes
+import errno
+import os
+import re
+import stat
+import subprocess
+import sys
+import tempfile
+import zipfile
+from pathlib import Path
+from xml.parsers import expat
+
+
+_MAX_INPUT = 512 * 1024 * 1024  # Hard cap on uploaded bytes inspected in one process.
+_MAX_EXPANDED = 128 * 1024 * 1024  # Aggregate uncompressed byte budget.
+_MAX_MEMBER = 32 * 1024 * 1024  # Individual archive member byte budget.
+_MAX_ENTRIES = 256  # Bound central directory work and duplicate tracking.
+_MAX_RATIO = 100  # Cap compression amplification independently of absolute size.
+_MAX_LINE = 8192  # Bound individual G-code records.
+_CHUNK = 64 * 1024  # Working buffer for copying and streaming.
+_TEXT_LINE = re.compile(rb"[\t\r\n -~]*\Z")  # Reject binary and control characters in a bounded record.
+_COMPONENT = re.compile(r"[A-Za-z0-9_.\[\]-][A-Za-z0-9_.\[\] -]{0,127}\Z")  # Portable package paths.
+_ARCHIVE_XML = {"[content_types].xml", "_rels/.rels", "3d/3dmodel.model"}  # Basic 3MF package members.
+
+
+def _sandbox():
+    # This runs in a newly exec'd isolated interpreter, before any artifact bytes are read.
+    import resource
+
+    for kind, maximum in ((resource.RLIMIT_CPU, 4), (resource.RLIMIT_AS, 256 * 1024 * 1024),
+                          (resource.RLIMIT_FSIZE, 4096), (resource.RLIMIT_CORE, 0)):
+        resource.setrlimit(kind, (maximum, maximum))
+    if os.geteuid() == 0:
+        # Root-operated deployments still parse under the unprivileged numeric nobody identity.
+        os.setgroups([])
+        os.setgid(65534)
+        os.setuid(65534)
+    for encoding in ("utf-8", "ascii", "cp437"):
+        codecs.lookup(encoding)
+    # Warm trusted XML and ZIP paths that initialize codecs/modules before closing filesystem access.
+    expat.ParserCreate().Parse(b"<model/>", True)
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(38, 1, 0, 0, 0) != 0:  # PR_SET_NO_NEW_PRIVS.
+        raise ValueError("sandbox unavailable")
+    lib = ctypes.CDLL("libseccomp.so.2")
+    lib.seccomp_init.restype = ctypes.c_void_p
+    lib.seccomp_init.argtypes = [ctypes.c_uint32]
+    lib.seccomp_rule_add.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int, ctypes.c_uint]
+    lib.seccomp_syscall_resolve_name.argtypes = [ctypes.c_char_p]
+    lib.seccomp_load.argtypes = [ctypes.c_void_p]
+    lib.seccomp_release.argtypes = [ctypes.c_void_p]
+    context = lib.seccomp_init(0x00050000 | errno.EPERM)  # SCMP_ACT_ERRNO on every unspecified syscall.
+    if not context:
+        raise ValueError("sandbox unavailable")
+    try:
+        for name in ("read", "write", "close", "fstat", "lseek", "brk", "mmap", "mmap2", "munmap",
+                     "mremap", "mprotect", "madvise", "futex", "futex_time64", "clock_gettime",
+                     "clock_gettime64", "rt_sigreturn", "exit", "exit_group"):
+            number = lib.seccomp_syscall_resolve_name(name.encode("ascii"))
+            if number >= 0 and lib.seccomp_rule_add(context, 0x7FFF0000, number, 0) != 0:
+                raise ValueError("sandbox unavailable")
+        if lib.seccomp_load(context) != 0:
+            raise ValueError("sandbox unavailable")
+    finally:
+        lib.seccomp_release(context)
+
+
+def _gcode(source):
+    any_record = False
+    executable = False
+    while line := source.readline(_MAX_LINE + 1):
+        if len(line) > _MAX_LINE or not _TEXT_LINE.fullmatch(line):
+            raise ValueError("invalid G-code")
+        # CR is only a line terminator. Reject multiple records hidden inside a comment line.
+        line = line.removesuffix(b"\n").removesuffix(b"\r")
+        if b"\r" in line:
+            raise ValueError("invalid G-code")
+        line = line.strip()
+        if line:
+            any_record = True
+            executable |= not line.startswith(b";")
+    if not any_record:
+        raise ValueError("empty G-code")
+    return executable
+
+
+def _xml(source):
+    depth = 0
+    elements = 0
+
+    def reject(*_):
+        raise ValueError("unsafe XML")
+
+    def start(name, attrs):
+        nonlocal depth, elements
+        depth += 1
+        elements += 1
+        if depth > 64 or elements > 100000 or len(attrs) > 128:
+            reject()
+        if name.rsplit("}", 1)[-1] == "Relationship" and attrs.get("TargetMode", "").lower() == "external":
+            reject()
+
+    def end(_name):
+        nonlocal depth
+        depth -= 1
+
+    parser = expat.ParserCreate(namespace_separator="}")
+    parser.StartElementHandler = start
+    parser.EndElementHandler = end
+    parser.StartDoctypeDeclHandler = reject
+    parser.EntityDeclHandler = reject
+    parser.ExternalEntityRefHandler = reject
+    parser.ProcessingInstructionHandler = reject
+    while data := source.read(_CHUNK):
+        parser.Parse(data, False)
+    parser.Parse(b"", True)
+
+
+def _archive(source):
+    seen = set()
+    expanded = 0
+    with zipfile.ZipFile(source) as archive:
+        entries = archive.infolist()
+        if not entries or len(entries) > _MAX_ENTRIES:
+            raise ValueError("archive entry limit")
+        for entry in entries:
+            raw = entry.orig_filename
+            parts = raw.removesuffix("/").split("/")
+            if (len(raw) > 256 or len(parts) > 16 or any(not _COMPONENT.fullmatch(p)
+                    or p in (".", "..") or p.endswith((".", " ")) for p in parts)):
+                raise ValueError("invalid archive path")
+            key = "/".join(parts).lower()
+            kind = stat.S_IFMT(entry.external_attr >> 16)
+            if key in seen or kind not in (0, stat.S_IFREG, stat.S_IFDIR) or entry.flag_bits & 1:
+                raise ValueError("invalid archive entry")
+            if kind and (kind == stat.S_IFDIR) != entry.is_dir():
+                raise ValueError("invalid archive entry")
+            seen.add(key)
+            expanded += entry.file_size
+            if (entry.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
+                    or entry.file_size > _MAX_MEMBER or expanded > _MAX_EXPANDED
+                    or entry.file_size > _MAX_RATIO * max(1, entry.compress_size)):
+                raise ValueError("archive expansion limit")
+            if entry.is_dir():
+                if entry.file_size or key not in ("_rels", "3d", "metadata"):
+                    raise ValueError("unexpected archive directory")
+                continue
+            with archive.open(entry) as member:
+                if key in _ARCHIVE_XML:
+                    _xml(member)
+                elif re.fullmatch(r"metadata/plate_[1-9][0-9]{0,2}\.gcode", key):
+                    _gcode(member)
+                else:
+                    raise ValueError("unexpected archive content")
+    if "3d/3dmodel.model" not in seen or "[content_types].xml" not in seen:
+        raise ValueError("incomplete 3MF")
+
+
+class ParserUnavailable(RuntimeError):
+    """The host could not establish the isolation required to inspect an upload."""
+
+
+@contextmanager
+def _source(stream):
+    import fcntl
+
+    try:
+        fd = stream.fileno()
+    except (AttributeError, io.UnsupportedOperation):
+        fd = None
+    if fd is not None:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > _MAX_INPUT:
+            raise ValueError("artifact input limit")
+        if fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_ACCMODE == os.O_RDONLY:
+            stream.seek(0)
+            try:
+                yield stream
+            finally:
+                stream.seek(0)
+            return
+    # In-memory callers lack a read-only OS descriptor. The normal quarantine path never copies the upload.
+    with tempfile.NamedTemporaryFile() as fallback:
+        size = 0
+        while chunk := stream.read(_CHUNK):
+            size += len(chunk)
+            if size > _MAX_INPUT:
+                raise ValueError("artifact input limit")
+            fallback.write(chunk)
+        fallback.flush()
+        with open(fallback.name, "rb") as source:
+            yield source
+
+
+def _worker(kind):
+    try:
+        _sandbox()
+    except Exception as exc:
+        raise ParserUnavailable("sandbox unavailable") from exc
+    source = sys.stdin.buffer
+    if kind == "gcode":
+        held = _gcode(source)
+        verdict = b"held" if held else b"inert"
+    else:
+        _archive(source)
+        verdict = b"attachment"
+    sys.stdout.buffer.write(verdict)
+    sys.stdout.buffer.flush()
+
+
+def inspect_file(stream, filename):
+    """Inspect the original byte stream. A validated inert reference confers no execution approval."""
+    ext = Path(filename).suffix.lower() if isinstance(filename, str) else ""
+    if sys.platform != "linux":
+        raise ParserUnavailable("sandbox unavailable")
+    if ext not in (".gcode", ".3mf"):
+        raise ValueError("unsupported artifact format")
+    kind = ext[1:]
+    # Supply only the runtime's own library directory for bundled Python installations.
+    env = {"LD_LIBRARY_PATH": str(Path(sys.base_prefix, "lib")), "LC_ALL": "C"}
+    try:
+        with _source(stream) as source, tempfile.TemporaryFile() as result:
+            proc = subprocess.run([sys.executable, "-I", "-S", "-B", str(Path(__file__).resolve()), kind],
+                                  stdin=source, stdout=result, stderr=subprocess.DEVNULL, env=env,
+                                  close_fds=True, cwd="/", timeout=8, check=False)
+            if proc.returncode == 1:
+                raise ValueError("artifact rejected")
+            if proc.returncode:
+                raise ParserUnavailable("artifact worker unavailable")
+            result.seek(0)
+            verdict = result.read(32)
+            # Treat parser output as untrusted. Only fixed tokens may cross into stored policy evidence.
+            if kind == "3mf" and verdict == b"attachment":
+                reason = "printer_specific_bundle_unqualified"
+            elif kind == "gcode" and verdict == b"held":
+                reason = "executable_policy_unqualified"
+            elif kind == "gcode" and verdict == b"inert":
+                reason = "inert_comment_reference"
+            else:
+                raise ParserUnavailable("invalid worker result")
+            return {"format": kind, "policy": "inert-reference", "policy_revision": 1,
+                    "parser_revision": "quarantine/1", "disposition": "validated" if verdict == b"inert" else "held",
+                    "reason": reason}
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ParserUnavailable("artifact inspection unavailable") from exc
+
+
+if __name__ == "__main__":
+    try:
+        if sys.argv[1:] not in (["gcode"], ["3mf"]):
+            raise ValueError("unsupported format")
+        _worker(sys.argv[1])
+    except (ParserUnavailable, OSError):
+        sys.exit(2)
+    except Exception:
+        # Do not expose untrusted names, XML, commands or process details in logs/errors.
+        sys.exit(1)
+
+
+

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <store-manifest version="1">
-  <!-- 13 schemas (public dropped; restore_state never dropped during restore step 2) -->
+  <!-- 14 schemas (public dropped; restore_state never dropped during restore step 2) -->
   <schema name="restore_state" backup="none" usage="sw_owner sw_service_r sw_service_w sw_web_r sw_helper_r sw_helper_w sw_backup"/>
   <schema name="ops"           backup="data" usage="sw_owner sw_views sw_ctx sw_mint sw_api sw_service_r sw_service_w sw_web_r sw_helper_r sw_helper_w sw_backup"/>
   <schema name="policy"        backup="data" usage="sw_owner sw_views sw_ctx sw_mint sw_api sw_helper_r sw_helper_w sw_backup"/>
@@ -14,6 +14,422 @@
   <schema name="v_manager"     backup="none" usage="sw_owner sw_views sw_service_r"/>
   <schema name="v_auditor"     backup="none" usage="sw_owner sw_views sw_service_r"/>
   <schema name="v_admin"       backup="none" usage="sw_owner sw_views sw_service_r"/>
+
+  <schema name="production" backup="data" usage="sw_owner sw_views sw_ctx sw_backup"/>
+  <table schema="production" name="artifact_blob_hold" template="ops" backup="data">
+    <definer role="sw_ctx" ops="select"/>
+  </table>
+  <table schema="production" name="material_load_review" template="ops" backup="data">
+    <definer role="sw_ctx" ops="select"/>
+  </table>
+  <table schema="production" name="inventory_epoch_review" template="ops" backup="data"/>
+  <table schema="production" name="inventory_authority" template="ops" backup="data">
+    <definer role="sw_ctx" ops="select"/>
+  </table>
+  <table schema="production" name="usage_source" template="ops" backup="data">
+    <definer role="sw_ctx" ops="select"/>
+    <policy name="production_scope_usage_source" mode="restrictive" roles="sw_views sw_owner sw_ctx"
+            using="ctx.production_scope_match(owner_id,project_key,pool_id) AND ctx.production_scope_printer(owner_id,printer_id)"/>
+  </table>
+  <table schema="production" name="usage_link" template="ops" backup="data">
+    <definer role="sw_ctx" ops="select"/>
+    <policy name="production_scope_usage_link" mode="restrictive" roles="sw_views sw_owner sw_ctx"
+            using="ctx.production_scope_match(owner_id,project_key,NULL) AND ctx.production_scope_related('attempt',attempt_id)"/>
+  </table>
+  <table schema="production" name="scope_context_resolution" template="ops" backup="data"/>
+  <table schema="production" name="scope_domain" template="ops" backup="data">
+    <definer role="sw_ctx" ops="select"/>
+  </table>
+  <table schema="production" name="scope_project_map" template="ops" backup="data">
+    <definer role="sw_api" ops="select"/>
+    <policy name="scope_aggregate_scope_project_map" command="select" roles="sw_api" using="true"/>
+    <definer role="sw_ctx" ops="select"/>
+  </table>
+  <table schema="production" name="scope_pool_map" template="ops" backup="data">
+    <definer role="sw_ctx" ops="select"/>
+  </table>
+  <table schema="production" name="scope_membership" template="ops" backup="data">
+    <definer role="sw_ctx" ops="select"/>
+  </table>
+  <table schema="production" name="scope_deployment" template="ops" backup="data">
+    <definer role="sw_ctx" ops="select"/>
+  </table>
+  <table schema="production" name="lifecycle_edge" template="ops" backup="schema-only"/>
+  <table schema="production" name="lifecycle_fact" template="ops" backup="data">
+    <definer role="sw_ctx" ops="select"/>
+    <policy name="scope_lifecycle_fact" mode="restrictive" roles="sw_views sw_owner sw_ctx"
+            using="ctx.production_scope_related(machine,subject_id)"/>
+  </table>
+  <table schema="production" name="job_review" template="ops" backup="data">
+    <definer role="sw_ctx" ops="select"/>
+    <policy name="scope_job_review" mode="restrictive" roles="sw_views sw_owner sw_ctx"
+            using="ctx.production_scope_related('job',job_id)"/>
+  </table>
+  <table schema="production" name="submission_archive" template="ops" backup="data">
+    <definer role="sw_ctx" ops="select"/>
+    <policy name="scope_submission_archive" mode="restrictive" roles="sw_views sw_owner sw_ctx"
+            using="ctx.production_scope_match(owner_id,project_key,NULL) AND ctx.production_scope_related('job',job_id) AND ctx.production_scope_related('context',context_id)"/>
+  </table>
+  <table schema="production" name="submission_question" template="ops" backup="data">
+    <definer role="sw_ctx" ops="select"/>
+    <policy name="scope_submission_question" mode="restrictive" roles="sw_views sw_owner sw_ctx"
+            using="ctx.production_scope_match(owner_id,project_key,NULL) AND production.scope_context_access(NULL,owner_id,project_key,submission_key)"/>
+  </table>
+  <table schema="production" name="submission_review" template="ops" backup="data">
+    <definer role="sw_ctx" ops="select"/>
+    <policy name="scope_submission_review" mode="restrictive" roles="sw_views sw_owner sw_ctx"
+            using="(context_id IS NOT NULL AND ctx.production_scope_related('context',context_id)) OR (question_id IS NOT NULL AND ctx.production_scope_related('question',question_id))"/>
+  </table>
+  <table schema="production" name="run_inspection" template="ops" view-name="production_inspection" backup="data">
+    <column name="reason" class="internal"/>
+    <read role="service_r web_r" access="views" levels="self" consistency="fresh"/>
+    <policy name="production_inspection_scope" mode="restrictive" command="select" roles="sw_views"
+            using="EXISTS (SELECT 1 FROM production.plate p WHERE p.plate_id=run_inspection.plate_id AND ctx.production_visible(p.owner_id) AND ctx.has('production.jobs.view',1::smallint))"/>
+    <policy name="scope_run_inspection" mode="restrictive" roles="sw_views sw_owner sw_ctx"
+            using="ctx.production_scope_related('attempt',attempt_id)"/>
+  </table>
+  <table schema="production" name="run_observation" template="ops" backup="data">
+    <definer role="sw_ctx" ops="select"/>
+    <policy name="scope_run_observation" mode="restrictive" roles="sw_views sw_owner sw_ctx"
+            using="ctx.production_scope_related('attempt',attempt_id)"/>
+  </table>
+  <table schema="production" name="upload_session" template="ops" backup="schema-only">
+    <definer role="sw_api" ops="select"/>
+    <policy name="scope_aggregate_upload_session" command="select" roles="sw_api" using="true"/>
+    <policy name="scope_upload_session" mode="restrictive" roles="sw_views sw_owner sw_ctx"
+            using="ctx.production_scope_match(owner_id,project_key,NULL)"/>
+  </table>
+  <table schema="production" name="artifact_reference" template="ops" view-name="production_artifact_reference" backup="data">
+    <definer role="sw_ctx" ops="select"/>
+    <read role="service_r web_r" access="views" levels="self" consistency="fresh"/>
+    <policy name="production_artifact_reference_scope" mode="restrictive" command="select" roles="sw_views"
+            using="ctx.production_visible(owner_id) AND (SELECT ctx.has('production.jobs.view',1::smallint))"/>
+    <policy name="scope_artifact_reference" mode="restrictive" roles="sw_views sw_owner sw_ctx"
+            using="ctx.production_scope_match(owner_id,project_key,NULL)"/>
+  </table>
+  <table schema="production" name="artifact_approval" template="ops" view-name="production_artifact_approval" backup="data">
+    <definer role="sw_ctx" ops="select"/>
+    <read role="service_r web_r" access="views" levels="self" consistency="fresh"/>
+    <policy name="production_artifact_approval_scope" mode="restrictive" command="select" roles="sw_views"
+            using="ctx.production_visible(owner_id) AND (SELECT ctx.has('production.jobs.view',1::smallint))"/>
+    <policy name="scope_artifact_approval" mode="restrictive" roles="sw_views sw_owner sw_ctx"
+            using="ctx.production_scope_match(owner_id,project_key,NULL)"/>
+  </table>
+  <table schema="production" name="profile_qualification" template="ops" backup="data">
+    <definer role="sw_ctx" ops="select"/>
+    <policy name="scope_profile_qualification" mode="restrictive" roles="sw_views sw_owner sw_ctx"
+            using="ctx.production_scope_printer(NULL,printer_id)"/>
+  </table>
+  <table schema="production" name="plate" template="ops" view-name="production_plate" backup="data">
+    <read role="service_r web_r" access="views" levels="self" consistency="fresh"/>
+    <policy name="production_plate_scope" mode="restrictive" command="select" roles="sw_views"
+            using="ctx.production_visible(owner_id) AND (SELECT ctx.has('production.jobs.view',1::smallint))"/>
+    <definer role="sw_api" ops="select"/>
+    <policy name="scope_aggregate_plate" command="select" roles="sw_api" using="true"/>
+    <definer role="sw_ctx" ops="select"/>
+    <policy name="scope_plate" mode="restrictive" roles="sw_views sw_owner sw_ctx"
+            using="ctx.production_scope_match(owner_id,project_key,NULL) AND ctx.production_scope_related('job',job_id)"/>
+  </table>
+  <table schema="production" name="circuit_profile" template="ops" backup="data">
+    <definer role="sw_ctx" ops="select"/>
+  </table>
+  <table schema="production" name="circuit_guard" template="ops" backup="data">
+    <definer role="sw_ctx" ops="select"/>
+  </table>
+  <table schema="production" name="circuit_binding" template="ops" backup="data">
+    <definer role="sw_ctx" ops="select"/>
+  </table>
+  <table schema="production" name="printer_guard" template="ops" backup="data">
+    <definer role="sw_ctx" ops="select"/>
+  </table>
+  <table schema="production" name="spool_guard" template="ops" backup="data">
+    <definer role="sw_ctx" ops="select"/>
+  </table>
+  <table schema="production" name="cost_basis_snapshot" template="ops" view-name="production_cost_basis_snapshot" backup="data">
+    <read role="service_r web_r" access="views" levels="self" consistency="fresh"/>
+    <policy name="production_cost_basis_snapshot_scope" mode="restrictive" command="select" roles="sw_views"
+            using="ctx.production_visible(owner_id) AND (SELECT ctx.has('production.analytics.view',1::smallint))"/>
+    <policy name="scope_cost_basis_snapshot" mode="restrictive" roles="sw_views sw_owner sw_ctx"
+            using="ctx.production_scope_match(owner_id,project_key,NULL) AND ctx.production_scope_related('plate',plate_id)"/>
+  </table>
+  <table schema="production" name="attempt" template="ops" view-name="production_attempt" backup="data">
+    <definer role="sw_api" ops="select"/>
+    <policy name="scope_aggregate_attempt" command="select" roles="sw_api" using="true"/>
+    <definer role="sw_ctx" ops="select"/>
+    <column name="configuration_digest" class="internal"/>
+    <read role="service_r web_r" access="views" levels="self" consistency="fresh"/>
+    <policy name="production_attempt_scope" mode="restrictive" command="select" roles="sw_views"
+            using="ctx.production_visible(owner_id) AND (SELECT ctx.has('production.jobs.view',1::smallint))"/>
+    <policy name="scope_attempt" mode="restrictive" roles="sw_views sw_owner sw_ctx"
+            using="ctx.production_scope_match(owner_id,project_key,NULL) AND ctx.production_scope_related('plate',plate_id) AND ctx.production_scope_printer(owner_id,printer_id)"/>
+  </table>
+  <table schema="production" name="readiness" template="ops" view-name="production_readiness" backup="data">
+    <column name="snapshot" class="internal"/>
+    <column name="checklist" class="internal"/>
+    <read role="service_r web_r" access="views" levels="self" consistency="fresh"/>
+    <policy name="production_readiness_scope" mode="restrictive" command="select" roles="sw_views"
+            using="ctx.production_visible(owner_id) AND (SELECT ctx.has('production.fleet.view',1::smallint))"/>
+    <policy name="scope_readiness" mode="restrictive" roles="sw_views sw_owner sw_ctx"
+            using="ctx.production_scope_match(owner_id,project_key,NULL) AND ctx.production_scope_related('plate',plate_id) AND ctx.production_scope_printer(owner_id,printer_id)"/>
+  </table>
+  <table schema="production" name="execution_claim" template="ops" backup="data">
+    <definer role="sw_ctx" ops="select"/>
+    <policy name="scope_execution_claim" mode="restrictive" roles="sw_views sw_owner sw_ctx"
+            using="ctx.production_scope_related('attempt',attempt_id)"/>
+  </table>
+  <table schema="production" name="material_reservation" template="ops" view-name="production_material_reservation" backup="data">
+    <column name="review_id" class="internal"/>
+    <column name="source_basis" class="internal"/>
+    <column name="circuit_id" class="internal"/>
+    <column name="circuit_revision" class="internal"/>
+    <definer role="sw_ctx" ops="select"/>
+    <read role="service_r web_r" access="views" levels="self" consistency="fresh"/>
+    <policy name="production_material_reservation_scope" mode="restrictive" command="select" roles="sw_views"
+            using="ctx.production_visible(owner_id) AND (SELECT ctx.has('production.reservations.view',1::smallint))"/>
+    <policy name="scope_material_reservation" mode="restrictive" roles="sw_views sw_owner sw_ctx"
+            using="ctx.production_scope_match(owner_id,project_key,NULL) AND ctx.production_scope_related('attempt',attempt_id)"/>
+  </table>
+  <table schema="production" name="command_intent" template="ops" view-name="production_command_intent" backup="data">
+    <definer role="sw_ctx" ops="select"/>
+    <column name="operation_key" class="internal"/>
+    <column name="claim_id" class="internal"/>
+    <read role="service_r web_r" access="views" levels="self" consistency="fresh"/>
+    <policy name="production_command_intent_scope" mode="restrictive" command="select" roles="sw_views"
+            using="ctx.production_visible(owner_id) AND (SELECT ctx.has('production.jobs.view',1::smallint))"/>
+    <policy name="scope_command_intent" mode="restrictive" roles="sw_views sw_owner sw_ctx"
+            using="ctx.production_scope_match(owner_id,project_key,NULL) AND ctx.production_scope_related('attempt',attempt_id)"/>
+  </table>
+  <table schema="production" name="command_outbox" template="ops" backup="data">
+    <definer role="sw_ctx" ops="select"/>
+    <policy name="scope_command_outbox" mode="restrictive" roles="sw_views sw_owner sw_ctx"
+            using="ctx.production_scope_related('command',command_id)"/>
+  </table>
+  <table schema="production" name="admission_context" template="ops" backup="data">
+    <definer role="sw_ctx" ops="select"/>
+    <policy name="scope_admission_context" mode="restrictive" roles="sw_views sw_owner sw_ctx"
+            using="ctx.production_scope_destination(owner_id,project_key,destination) AND production.scope_context_access(context_id,owner_id,project_key,submission_key)"/>
+  </table>
+  <table schema="production" name="idempotency_receipt" template="ops" backup="data">
+    <definer role="sw_ctx" ops="select"/>
+    <policy name="scope_idempotency_receipt" mode="restrictive" roles="sw_views sw_owner sw_ctx"
+            using="ctx.production_scope_match(owner_id,project_key,NULL) AND ctx.production_scope_related('job',job_id) AND ctx.production_scope_related('context',context_id)"/>
+  </table>
+  <table schema="production" name="receipt_tombstone" template="ops" backup="data">
+    <definer role="sw_ctx" ops="select"/>
+    <policy name="scope_receipt_tombstone" mode="restrictive" roles="sw_views sw_owner sw_ctx"
+            using="ctx.production_scope_match(owner_id,project_key,NULL) AND ctx.production_scope_related('receipt',receipt_id)"/>
+  </table>
+  <table schema="production" name="usage_input" template="ops" view-name="production_usage_input" backup="data">
+    <read role="service_r web_r" access="views" levels="self" consistency="fresh"/>
+    <policy name="production_usage_input_scope" mode="restrictive" command="select" roles="sw_views"
+            using="ctx.production_visible(owner_id) AND (SELECT ctx.has('production.analytics.view',1::smallint))"/>
+    <policy name="scope_usage_input" mode="restrictive" roles="sw_views sw_owner sw_ctx"
+            using="ctx.production_scope_match(owner_id,project_key,NULL) AND ctx.production_scope_related('attempt',attempt_id)"/>
+  </table>
+  <table schema="production" name="control" template="ops" backup="schema-only">
+    <definer role="sw_ctx" ops="select"/>
+  </table>
+  <table schema="production" name="work_guard" template="ops" backup="data">
+    <definer role="sw_ctx" ops="select"/>
+  </table>
+  <table schema="production" name="printer_profile" template="owned" owner-column="owner_id" view-name="production_profile" backup="data">
+    <definer role="sw_api" ops="select"/>
+    <policy name="scope_aggregate_printer_profile" command="select" roles="sw_api" using="true"/>
+    <column name="configuration_floor" class="internal"/>
+    <column name="configuration_changed_at" class="internal"/>
+    <definer role="sw_ctx" ops="select"/>
+    <read role="service_r web_r" access="views" levels="self" consistency="fresh"/>
+    <policy name="production_profile_scope" mode="restrictive" command="select" roles="sw_views"
+            using="owner_id=(SELECT ctx.user_id()) AND (SELECT ctx.has('production.fleet.view',1::smallint))"/>
+    <policy name="scope_printer_profile" mode="restrictive" roles="sw_views sw_owner sw_ctx"
+            using="ctx.production_scope_match(owner_id,project_id,pool_id)"/>
+  </table>
+  <table schema="production" name="endpoint_binding" template="owned" owner-column="owner_id" view-name="production_endpoint" backup="data">
+    <definer role="sw_ctx" ops="select"/>
+    <read role="service_r web_r" access="views" levels="self" consistency="fresh"/>
+    <policy name="production_endpoint_scope" mode="restrictive" command="select" roles="sw_views"
+            using="owner_id=(SELECT ctx.user_id()) AND (SELECT ctx.has('production.fleet.view',1::smallint)) AND (SELECT ctx.has('production.gateway.status',1::smallint)) AND (SELECT ctx.has('printers.manage',1::smallint))"/>
+    <policy name="scope_endpoint_binding" mode="restrictive" roles="sw_views sw_owner sw_ctx"
+            using="ctx.production_scope_printer(owner_id,printer_id)"/>
+  </table>
+  <table schema="production" name="external_run" template="owned" owner-column="owner_id" view-name="production_run" backup="data">
+    <column name="owner_id" class="internal"/>
+    <column name="project_id" class="internal"/>
+    <column name="pool_id" class="internal"/>
+    <column name="source_family" class="internal"/>
+    <read role="service_r" access="views" levels="self" consistency="fresh"/>
+    <policy name="production_run_scope" mode="restrictive" command="select" roles="sw_views"
+            using="owner_id=(SELECT ctx.user_id()) AND (SELECT ctx.has('production.fleet.view',1::smallint)) AND (SELECT ctx.has('production.jobs.view',1::smallint)) AND started_at>=ctx.production_fleet_since(printer_id) AND EXISTS (SELECT 1 FROM production.printer_profile p WHERE p.printer_id=external_run.printer_id AND p.owner_id=external_run.owner_id AND p.registry_generation=external_run.registry_generation)"/>
+    <policy name="scope_external_run" mode="restrictive" roles="sw_views sw_owner sw_ctx"
+            using="ctx.production_scope_match(owner_id,project_id,pool_id) AND ctx.production_scope_printer(owner_id,printer_id)"/>
+  </table>
+  <table schema="production" name="observation_checkpoint" template="owned" owner-column="owner_id" view-name="production_observation" backup="data">
+    <column name="owner_id" class="internal"/>
+    <column name="event_epoch" class="internal"/>
+    <column name="producer_session" class="internal"/>
+    <column name="first_seen" class="internal"/>
+    <column name="current_run" class="internal"/>
+    <read role="service_r" access="views" levels="self" consistency="fresh"/>
+    <policy name="production_observation_scope" mode="restrictive" command="select" roles="sw_views"
+            using="owner_id=(SELECT ctx.user_id()) AND (SELECT ctx.has('production.fleet.view',1::smallint)) AND event_epoch=(SELECT ctx.production_observation_epoch()) AND sampled_at>=ctx.production_fleet_since(printer_id) AND (last_report IS NULL OR last_report>=ctx.production_fleet_since(printer_id)) AND EXISTS (SELECT 1 FROM production.printer_profile p WHERE p.printer_id=observation_checkpoint.printer_id AND p.owner_id=observation_checkpoint.owner_id AND p.registry_generation=observation_checkpoint.registry_generation)"/>
+    <policy name="scope_observation_checkpoint" mode="restrictive" roles="sw_views sw_owner sw_ctx"
+            using="ctx.production_scope_printer(owner_id,printer_id)"/>
+  </table>
+  <table schema="production" name="usage_receipt" template="ops" backup="data">
+    <policy name="scope_usage_receipt" mode="restrictive" roles="sw_views sw_owner sw_ctx"
+            using="ctx.production_scope_printer(owner_id,printer_id)"/>
+  </table>
+  <table schema="production" name="endpoint_target_revision" template="ops" backup="schema-only">
+    <definer role="sw_ctx" ops="select"/>
+  </table>
+  <table schema="production" name="gateway_endpoint" template="owned" owner-column="owner_id" view-name="production_gateway_endpoint" backup="data">
+    <definer role="sw_ctx" ops="select"/>
+    <column name="owner_id" class="internal"/>
+    <column name="physical_binding_id" class="internal"/>
+    <column name="pool_id" class="internal"/>
+    <column name="binding_digest" class="internal"/>
+    <column name="enabled" class="internal"/>
+    <read role="service_r web_r" access="views" levels="self" consistency="fresh"/>
+    <policy name="production_gateway_endpoint_scope" mode="restrictive" command="select" roles="sw_views"
+            using="owner_id=(SELECT ctx.user_id()) AND (SELECT ctx.has('production.gateway.status',1::smallint)) AND (SELECT ctx.has('production.fleet.view',1::smallint)) AND (SELECT ctx.has('printers.manage',1::smallint))"/>
+    <policy name="scope_gateway_endpoint" mode="restrictive" roles="sw_views sw_owner sw_ctx"
+            using="ctx.production_scope_endpoint(owner_id,kind,physical_binding_id,pool_id)"/>
+  </table>
+  <table schema="production" name="private_event" template="ops" view-name="production_event" backup="data">
+    <column name="scope_project_key" class="internal"/>
+    <column name="scope_pool_key" class="internal"/>
+    <column name="source" class="internal"/>
+    <column name="source_key" class="internal"/>
+    <read role="service_r web_r" access="views" levels="self" consistency="fresh"/>
+    <policy name="production_event_scope" mode="restrictive" command="select" roles="sw_views"
+            using="ctx.production_visible(owner_id) AND event_epoch=(SELECT ctx.production_event_epoch())"/>
+    <policy name="scope_private_event" mode="restrictive" roles="sw_views sw_owner sw_ctx"
+            using="ctx.production_scope_event(owner_id,project_id,pool_id,printer_id,source,payload)"/>
+  </table>
+  <table schema="production" name="artifact" template="ops" view-name="production_artifact" backup="data">
+    <definer role="sw_api" ops="select"/>
+    <policy name="scope_aggregate_artifact" command="select" roles="sw_api" using="true"/>
+    <definer role="sw_ctx" ops="select"/>
+    <column name="digest" class="internal"/>
+    <read role="service_r web_r" access="views" levels="self"/>
+    <policy name="production_artifact_scope" mode="restrictive" command="select" roles="sw_views"
+            using="ctx.production_visible(owner_id) AND (SELECT ctx.has('production.jobs.view',1::smallint))"/>
+    <policy name="scope_artifact" mode="restrictive" roles="sw_views sw_owner sw_ctx"
+            using="ctx.production_scope_match(owner_id,project_key,NULL)"/>
+  </table>
+  <table schema="production" name="job" template="ops" view-name="production_job" backup="data">
+    <read role="service_r web_r" access="views" levels="self"/>
+    <policy name="production_job_scope" mode="restrictive" command="select" roles="sw_views"
+            using="ctx.production_visible(owner_id) AND (SELECT ctx.has('production.jobs.view',1::smallint))"/>
+    <definer role="sw_ctx" ops="select"/>
+    <policy name="scope_job" mode="restrictive" roles="sw_views sw_owner sw_ctx"
+            using="ctx.production_scope_destination(owner_id,project_key,destination) AND api.production_job_complete(job_id,owner_id,project_key)"/>
+  </table>
+  <table schema="production" name="artifact_access" template="ops" backup="data">
+    <policy name="scope_artifact_access" mode="restrictive" roles="sw_views sw_owner sw_ctx"
+            using="ctx.production_scope_related('artifact',artifact_id)"/>
+  </table>
+  <table schema="production" name="private_outbox" template="ops" backup="data"/>
+  <table schema="production" name="health_projection" template="ops" backup="data"/>
+  <!-- 0027 Stage 3: Gateway & companion -->
+  <table schema="production" name="gateway_client_binding" template="ops" backup="data">
+    <definer role="sw_ctx" ops="select"/>
+  </table>
+  <table schema="production" name="gateway_protocol_profile" template="ops" backup="data">
+    <definer role="sw_ctx" ops="select"/>
+  </table>
+  <table schema="production" name="gateway_endpoint_profile" template="ops" backup="data">
+    <definer role="sw_ctx" ops="select"/>
+  </table>
+  <table schema="production" name="gateway_virtual_file" template="ops" backup="data">
+    <definer role="sw_ctx" ops="select"/>
+  </table>
+  <table schema="production" name="gateway_media_ticket" template="ops" backup="schema-only">
+    <definer role="sw_ctx" ops="select"/>
+  </table>
+  <!-- 0028 Stage 4: Assignment & pooling -->
+  <table schema="production" name="assignment_rule_set" template="ops" backup="data">
+    <definer role="sw_ctx" ops="select"/>
+    <policy name="scope_assignment_rule_set" mode="restrictive" roles="sw_views sw_owner sw_ctx"
+            using="ctx.production_scope_match(owner_id,project_key,pool_id)"/>
+  </table>
+  <table schema="production" name="assignment_decision" template="ops" backup="data">
+    <definer role="sw_ctx" ops="select"/>
+    <policy name="scope_assignment_decision" mode="restrictive" roles="sw_views sw_owner sw_ctx"
+            using="ctx.production_scope_match(owner_id,project_key,pool_id)"/>
+  </table>
+  <table schema="production" name="provisional_load_plan" template="ops" backup="data">
+    <definer role="sw_ctx" ops="select"/>
+    <policy name="scope_provisional_load_plan" mode="restrictive" roles="sw_views sw_owner sw_ctx"
+            using="ctx.production_scope_match(owner_id,project_key,NULL) AND ctx.production_scope_printer(owner_id, printer_id)"/>
+  </table>
+  <table schema="production" name="reservation_reconciliation_event" template="ops" backup="data">
+    <definer role="sw_ctx" ops="select"/>
+    <policy name="scope_reservation_reconciliation_event" mode="restrictive" roles="sw_views sw_owner sw_ctx"
+            using="ctx.production_scope_match(owner_id,project_key,NULL) AND ctx.production_scope_related('attempt', attempt_id)"/>
+  </table>
+  <table schema="production" name="assignment_outbox_cursor" template="ops" backup="schema-only">
+    <definer role="sw_ctx" ops="select"/>
+  </table>
+  <!-- 0029 Stage 5: Automation & work orders -->
+  <table schema="production" name="external_exclusion_qualification" template="ops" backup="data">
+    <definer role="sw_ctx" ops="select"/>
+  </table>
+  <table schema="production" name="automation_grant" template="ops" backup="data">
+    <definer role="sw_ctx" ops="select"/>
+  </table>
+  <table schema="production" name="automation_latch" template="ops" backup="data">
+    <definer role="sw_ctx" ops="select"/>
+  </table>
+  <table schema="production" name="work_order" template="ops" backup="data">
+    <definer role="sw_ctx" ops="select"/>
+  </table>
+  <table schema="production" name="operator_task" template="ops" backup="data">
+    <definer role="sw_ctx" ops="select"/>
+  </table>
+  <table schema="production" name="shift_handoff" template="ops" backup="data">
+    <definer role="sw_ctx" ops="select"/>
+  </table>
+  <!-- 0030 Stage 6: Analytics, metering & maintenance -->
+  <table schema="production" name="meter_source" template="ops" backup="data">
+    <definer role="sw_ctx" ops="select"/>
+  </table>
+  <table schema="production" name="meter_binding" template="ops" backup="data">
+    <definer role="sw_ctx" ops="select"/>
+  </table>
+  <table schema="production" name="telemetry_sample" template="ops" backup="data">
+    <definer role="sw_ctx" ops="select"/>
+  </table>
+  <table schema="production" name="telemetry_ingest_loss" template="ops" backup="data">
+    <definer role="sw_ctx" ops="select"/>
+  </table>
+  <table schema="production" name="tariff_version" template="ops" backup="data">
+    <definer role="sw_ctx" ops="select"/>
+  </table>
+  <table schema="production" name="energy_interval" template="ops" backup="data">
+    <definer role="sw_ctx" ops="select"/>
+  </table>
+  <table schema="production" name="energy_allocation" template="ops" backup="data">
+    <definer role="sw_ctx" ops="select"/>
+  </table>
+  <table schema="production" name="maintenance_schedule" template="ops" backup="data">
+    <definer role="sw_ctx" ops="select"/>
+  </table>
+  <table schema="production" name="maintenance_counter" template="ops" backup="data">
+    <definer role="sw_ctx" ops="select"/>
+  </table>
+  <table schema="production" name="maintenance_due" template="ops" backup="data">
+    <definer role="sw_ctx" ops="select"/>
+  </table>
+  <table schema="production" name="maintenance_service_log" template="ops" backup="data">
+    <definer role="sw_ctx" ops="select"/>
+  </table>
+  <table schema="production" name="report_rollup" template="ops" backup="data">
+    <definer role="sw_ctx" ops="select"/>
+  </table>
+  <table schema="production" name="export_job" template="ops" backup="data">
+    <definer role="sw_ctx" ops="select"/>
+  </table>
 
   <!-- ================================================================ restore_state (1 table) -->
   <table schema="restore_state" name="restore_pending" template="ops" backup="none">
@@ -578,6 +994,260 @@
 
   <!-- ================================================================ functions (CONTRACT.md §5.4) -->
   <functions>
+    <function schema="production" name="check_circuit_revision" args="" owner="sw_owner" execute=""/>
+    <function schema="production" name="keep_manual_evidence" args="" owner="sw_owner" execute=""/>
+    <function schema="production" name="lock_manual_guards" args="uuid[],text[],uuid,uuid,jsonb,uuid" owner="sw_owner" execute=""/>
+    <function schema="api" name="production_job_complete" args="uuid,text,text" owner="sw_api" execute="sw_views sw_owner sw_ctx"/>
+    <function schema="ctx" name="production_scope_event" args="text,text,text,text,text,jsonb" owner="sw_ctx" execute="sw_views sw_owner"/>
+    <function schema="api" name="production_pool_complete" args="text,text,text" owner="sw_api" execute="sw_ctx"/>
+    <function schema="api" name="production_upload_capacity" args="text,text,bigint,bigint" owner="sw_api" execute="sw_owner"/>
+    <function schema="v_self" name="read_production_inspection" args="" owner="sw_views" execute="sw_service_r sw_web_r"/>
+    <function schema="v_self" name="read_production_artifact_reference" args="" owner="sw_views" execute="sw_service_r sw_web_r"/>
+    <function schema="v_self" name="read_production_artifact_approval" args="" owner="sw_views" execute="sw_service_r sw_web_r"/>
+    <function schema="v_self" name="read_production_plate" args="" owner="sw_views" execute="sw_service_r sw_web_r"/>
+    <function schema="v_self" name="read_production_cost_basis_snapshot" args="" owner="sw_views" execute="sw_service_r sw_web_r"/>
+    <function schema="v_self" name="read_production_attempt" args="" owner="sw_views" execute="sw_service_r sw_web_r"/>
+    <function schema="v_self" name="read_production_readiness" args="" owner="sw_views" execute="sw_service_r sw_web_r"/>
+    <function schema="v_self" name="read_production_material_reservation" args="" owner="sw_views" execute="sw_service_r sw_web_r"/>
+    <function schema="v_self" name="read_production_command_intent" args="" owner="sw_views" execute="sw_service_r sw_web_r"/>
+    <function schema="v_self" name="read_production_usage_input" args="" owner="sw_views" execute="sw_service_r sw_web_r"/>
+    <function schema="v_self" name="read_production_profile" args="" owner="sw_views" execute="sw_service_r sw_web_r"/>
+    <function schema="v_self" name="read_production_endpoint" args="" owner="sw_views" execute="sw_service_r sw_web_r"/>
+    <function schema="v_self" name="read_production_run" args="" owner="sw_views" execute="sw_service_r"/>
+    <function schema="ctx" name="production_printer_control_state" args="text" owner="sw_ctx" execute="sw_service_r"/>
+    <function schema="ctx" name="production_execution_actor" args="text,text" owner="sw_ctx" execute="sw_owner"/>
+    <function schema="ctx" name="production_actor_authorized_for_dispatch" args="text,text,text,text,text,text" owner="sw_ctx" execute="sw_owner"/>
+    <function schema="ctx" name="production_command_get" args="uuid" owner="sw_ctx" execute="sw_service_r"/>
+    <function schema="production" name="artifact_blob_held" args="uuid" owner="sw_owner" execute="sw_ctx"/>
+    <function schema="ctx" name="production_artifact_blob_status" args="uuid" owner="sw_ctx" execute="sw_service_r"/>
+    <function schema="ctx" name="production_job_hold_reason" args="uuid" owner="sw_ctx" execute="sw_service_r sw_service_w"/>
+    <function schema="ctx" name="production_jobs_queue" args="text,integer,integer" owner="sw_ctx" execute="sw_service_r"/>
+    <function schema="ctx" name="production_job_commands" args="uuid" owner="sw_ctx" execute="sw_service_r"/>
+    <function schema="ctx" name="production_drain_summary" args="" owner="sw_ctx" execute="sw_service_r"/>
+    <function schema="api" name="production_maintenance_clear" args="text,text,bigint,uuid" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="production" name="dispatch_fact" args="text,uuid,text,text,bigint,text,text[],jsonb" owner="sw_owner" execute=""/>
+    <function schema="api" name="production_enqueue_command" args="uuid,text,bigint,uuid,uuid,uuid,uuid,boolean,uuid,bigint,bigint" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="api" name="production_claim_command" args="uuid,text,uuid,integer" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="api" name="production_release_command_lease" args="uuid,bigint,text" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="api" name="production_admit_command_send" args="uuid,bigint,text,uuid,text,uuid,bigint" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="api" name="production_record_command_outcome" args="uuid,bigint,text,text,jsonb" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="api" name="production_reconcile_attempt" args="uuid,bigint,text,text,text,uuid,text" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="api" name="production_reap_stale_commands" args="uuid,integer" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="v_self" name="read_production_observation" args="" owner="sw_views" execute="sw_service_r"/>
+    <function schema="v_self" name="read_production_gateway_endpoint" args="" owner="sw_views" execute="sw_service_r sw_web_r"/>
+    <function schema="ctx" name="production_event_cursor" args="text,text,bigint,boolean" owner="sw_ctx" execute="sw_views"/>
+    <function schema="ctx" name="production_event_tip" args="" owner="sw_ctx" execute="sw_views"/>
+    <function schema="ctx" name="production_scope_event_slices" args="" owner="sw_ctx" execute="sw_views"/>
+    <function schema="v_self" name="production_event_page" args="text,integer,uuid" owner="sw_views" execute="sw_service_r sw_web_r"/>
+    <function schema="v_self" name="read_production_event" args="" owner="sw_views" execute="sw_service_r sw_web_r"/>
+    <function schema="v_self" name="read_production_artifact" args="" owner="sw_views" execute="sw_service_r sw_web_r"/>
+    <function schema="v_self" name="read_production_job" args="" owner="sw_views" execute="sw_service_r sw_web_r"/>
+    <function schema="production" name="note_scope_submission" args="" owner="sw_owner" execute=""/>
+    <function schema="production" name="scope_context_access" args="uuid,text,text,uuid" owner="sw_owner" execute="sw_ctx"/>
+    <function schema="production" name="advance_scope_revision" args="" owner="sw_owner" execute=""/>
+    <function schema="ctx" name="production_scope_mode" args="" owner="sw_ctx" execute="sw_api sw_views sw_owner"/>
+    <function schema="ctx" name="production_assignment_actor" args="text" owner="sw_ctx" execute="sw_owner"/>
+    <function schema="ctx" name="production_reservations" args="uuid,integer" owner="sw_ctx" execute="sw_service_r"/>
+    <function schema="production" name="track_reserved_mass" args="" owner="sw_owner" execute=""/>
+    <function schema="production" name="static_circuit" args="text,uuid,bigint" owner="sw_owner" execute="sw_ctx"/>
+    <function schema="api" name="production_observe_stock" args="text,bigint,text,text,timestamptz,text,jsonb" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="api" name="production_assignment_plan" args="uuid,text,uuid,uuid,uuid,bigint" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="production" name="assignment_fact" args="text,uuid,text,text,bigint,text,text[],jsonb" owner="sw_owner" execute=""/>
+    <function schema="api" name="production_assign_plate" args="uuid,text,uuid,uuid,uuid,bigint,uuid,uuid,bigint,uuid,jsonb" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="api" name="production_unassign_plate" args="uuid,uuid,bigint,text" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="ctx" name="production_usage_actor" args="boolean,text" owner="sw_ctx" execute="sw_owner"/>
+    <function schema="production" name="link_usage" args="uuid,uuid,text,text" owner="sw_owner" execute=""/>
+    <function schema="api" name="production_import_usage" args="text,bigint,uuid,bigint,text,jsonb" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="api" name="production_usage_authority" args="" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="ctx" name="production_usage_page" args="uuid,integer" owner="sw_ctx" execute="sw_service_r"/>
+    <function schema="api" name="production_review_usage" args="uuid,uuid,text" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="ctx" name="production_scope_match" args="text,text,text" owner="sw_ctx" execute="sw_api sw_views sw_owner"/>
+    <function schema="ctx" name="production_scope_printer" args="text,text" owner="sw_ctx" execute="sw_views sw_owner"/>
+    <function schema="ctx" name="production_scope_destination" args="text,text,text" owner="sw_ctx" execute="sw_views sw_owner"/>
+    <function schema="ctx" name="production_scope_related" args="text,uuid" owner="sw_ctx" execute="sw_views sw_owner"/>
+    <function schema="ctx" name="production_scope_endpoint" args="text,text,uuid,text" owner="sw_ctx" execute="sw_views sw_owner"/>
+    <function schema="ctx" name="production_circuit_admin_actor" args="" owner="sw_ctx" execute="sw_owner"/>
+    <function schema="ctx" name="production_circuit_visible" args="uuid" owner="sw_ctx" execute="sw_owner"/>
+    <function schema="ctx" name="production_circuit_list" args="" owner="sw_ctx" execute="sw_service_r"/>
+    <function schema="production" name="publish_circuit" args="uuid,bigint,integer,integer,jsonb,text,text" owner="sw_owner" execute=""/>
+    <function schema="api" name="production_review_circuit" args="uuid,bigint,integer,integer,jsonb,uuid,bigint,text" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="ctx" name="production_circuit_eligible" args="text,bigint" owner="sw_ctx" execute="sw_service_r sw_web_r sw_owner"/>
+    <function schema="ctx" name="production_submission_status" args="uuid,uuid,text,text,uuid,text" owner="sw_ctx" execute="sw_service_w sw_owner"/>
+    <function schema="ctx" name="production_destination_generation" args="text,text" owner="sw_ctx" execute="sw_owner"/>
+    <function schema="ctx" name="production_admission_actor" args="uuid" owner="sw_ctx" execute="sw_owner"/>
+    <function schema="api" name="production_dispatch_configuration" args="text,uuid,text" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="production" name="check_qualification_floor" args="" owner="sw_owner" execute=""/>
+    <function schema="production" name="fence_managed_recovery" args="" owner="sw_owner" execute=""/>
+    <function schema="production" name="edge_matches" args="text,text,text,text[]" owner="sw_owner" execute=""/>
+    <function schema="production" name="edge_source_valid" args="text,uuid,text,text,bigint,text,text[],jsonb" owner="sw_owner" execute=""/>
+    <function schema="production" name="withdraw_allocated" args="uuid,text,bigint,jsonb" owner="sw_owner" execute=""/>
+    <function schema="production" name="quality_disputed" args="uuid" owner="sw_owner" execute=""/>
+    <function schema="production" name="job_effects_settled" args="uuid" owner="sw_owner" execute=""/>
+    <function schema="production" name="keep_work_identity" args="" owner="sw_owner" execute=""/>
+    <function schema="production" name="receipt_resolved" args="uuid,uuid" owner="sw_owner" execute=""/>
+    <function schema="production" name="protect_receipt_history" args="" owner="sw_owner" execute=""/>
+    <function schema="api" name="production_receipt_retention" args="uuid,boolean" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="api" name="production_observe_attempt" args="uuid,uuid,text,bigint,text,text,text,uuid,uuid,timestamptz,text,uuid,bigint" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="production" name="attempt_phase" args="text,boolean" owner="sw_owner" execute=""/>
+    <function schema="production" name="protect_lifecycle" args="" owner="sw_owner" execute=""/>
+    <function schema="production" name="canonical_attempt_event" args="" owner="sw_owner" execute=""/>
+    <function schema="production" name="check_attempt_allocation" args="" owner="sw_owner" execute=""/>
+    <function schema="api" name="production_new_job_context" args="uuid,text,text,uuid,jsonb" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="api" name="production_submit_job" args="uuid,uuid,uuid,text,text,uuid,jsonb" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="api" name="production_change_job" args="uuid,text,bigint,text" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="api" name="production_review_submission" args="uuid,text,text" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="api" name="production_inspect_attempt" args="uuid,bigint,integer,integer,text,uuid" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="api" name="production_manual_control_eligible" args="text,uuid,bigint,uuid,boolean,uuid" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="production" name="consume_start_readiness" args="uuid,uuid,uuid" owner="sw_owner" execute=""/>
+    <function schema="ctx" name="production_readiness_actor" args="text,text" owner="sw_ctx" execute="sw_owner"/>
+    <function schema="api" name="production_reviewed_stations" args="text[]" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="api" name="production_readiness_observe" args="text,bigint,uuid,bigint,text,timestamptz,jsonb,jsonb" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="api" name="production_readiness_review" args="text,uuid" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="api" name="production_confirm_readiness" args="text,uuid,bigint,uuid,bigint,jsonb,uuid,bigint,jsonb" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="production" name="fence_station_configuration" args="" owner="sw_owner" execute=""/>
+    <function schema="production" name="track_station_claim" args="" owner="sw_owner" execute=""/>
+    <function schema="api" name="production_maintenance" args="text,boolean,text,bigint" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="ctx" name="production_job_actor" args="text,text" owner="sw_ctx" execute="sw_owner"/>
+    <function schema="ctx" name="production_reconciliation" args="uuid,text" owner="sw_ctx" execute="sw_service_r sw_service_w"/>
+    <function schema="production" name="record_edge" args="text,uuid,text,text,bigint,text,text[],jsonb" owner="sw_owner" execute=""/>
+    <function schema="production" name="move_plate" args="uuid,text,text,text[],jsonb" owner="sw_owner" execute=""/>
+    <function schema="production" name="job_fingerprint" args="jsonb,text,text" owner="sw_owner" execute=""/>
+    <function schema="production" name="submission_question_id" args="text,text,uuid" owner="sw_owner" execute=""/>
+    <function schema="production" name="job_preflight" args="uuid" owner="sw_owner" execute="sw_ctx"/>
+    <function schema="api" name="production_upload_guard" args="text,uuid" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="api" name="production_upload_create" args="bigint,text,text,text,bigint" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="api" name="production_upload_lock" args="uuid" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="api" name="production_upload_advance" args="uuid,bigint,integer" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="api" name="production_upload_cancel" args="uuid" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="api" name="production_upload_verify" args="uuid,text,jsonb,text" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="api" name="production_upload_commit" args="uuid" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="ctx" name="production_submit_actor" args="" owner="sw_ctx" execute="sw_owner"/>
+    <function schema="api" name="production_upload_expired" args="" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="api" name="production_upload_reap" args="uuid,boolean" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="api" name="production_issue_context" args="uuid,text,text,uuid,text" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="api" name="production_prepare_attempt" args="uuid,uuid,uuid,uuid,jsonb" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="production" name="stamp_endpoint_enrollment" args="" owner="sw_owner" execute=""/>
+    <function schema="api" name="production_gateway_enrollments" args="text[]" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="ctx" name="production_gateway_binding" args="uuid" owner="sw_ctx" execute="sw_service_r"/>
+    <function schema="ctx" name="production_observation_epoch" args="" owner="sw_ctx" execute="sw_service_r sw_views"/>
+    <function schema="ctx" name="production_fleet_since" args="text" owner="sw_ctx" execute="sw_service_r sw_views"/>
+    <function schema="api" name="production_ingest_targets" args="text,integer" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="api" name="production_ingest_observation" args="text,bigint,uuid,text,timestamptz,timestamptz,text,text,jsonb,bigint,text" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="api" name="production_publish_health" args="text,text" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="production" name="invalidate_endpoint_reviews" args="" owner="sw_owner" execute=""/>
+    <function schema="ctx" name="_production_endpoint_digest" args="text,text,text" owner="sw_ctx" execute=""/>
+    <function schema="ctx" name="production_endpoint_state" args="uuid" owner="sw_ctx" execute="sw_service_r sw_web_r sw_views"/>
+    <function schema="ctx" name="production_endpoint_review" args="text,text" owner="sw_ctx" execute="sw_owner sw_service_r"/>
+    <function schema="ctx" name="production_endpoint_admin_actor" args="" owner="sw_ctx" execute="sw_owner"/>
+    <function schema="api" name="production_configure_endpoint" args="uuid,bigint,text,text,text,text,text" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="api" name="production_open_artifact" args="uuid" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="ctx" name="production_page_tag" args="bigint" owner="sw_ctx" execute="sw_views sw_web_r sw_service_r"/>
+    <function schema="ctx" name="production_may_download" args="uuid" owner="sw_ctx" execute="sw_service_r"/>
+    <function schema="ctx" name="production_download_actor" args="text" owner="sw_ctx" execute="sw_owner"/>
+    <function schema="ctx" name="production_visible" args="text" owner="sw_ctx" execute="sw_views sw_owner sw_service_r sw_web_r"/>
+    <function schema="ctx" name="production_manage_all" args="" owner="sw_ctx" execute=""/>
+    <function schema="ctx" name="production_event_epoch" args="" owner="sw_ctx" execute="sw_views sw_web_r sw_service_r"/>
+    <function schema="ctx" name="production_drain_clear" args="" owner="sw_ctx" execute="sw_service_r"/>
+    <!-- 0027 Stage 3: Gateway & companion -->
+    <function schema="production" name="invalidate_protocol_profile_drift" args="" owner="sw_owner" execute=""/>
+    <function schema="production" name="disable_native_on_profile_invalidation" args="" owner="sw_owner" execute=""/>
+    <function schema="production" name="invalidate_native_on_printer_drift" args="" owner="sw_owner" execute=""/>
+    <function schema="ctx" name="production_gateway_scope_match" args="text,text,text" owner="sw_ctx" execute="sw_owner"/>
+    <function schema="ctx" name="production_gateway_scope_destination" args="text,text,text" owner="sw_ctx" execute="sw_owner"/>
+    <function schema="ctx" name="production_gateway_scope_endpoint" args="text,text,text,text" owner="sw_ctx" execute=""/>
+    <function schema="ctx" name="production_effective_actor" args="text,smallint,uuid,text,text,text" owner="sw_ctx" execute="sw_owner sw_service_r sw_service_w sw_web_r"/>
+    <function schema="ctx" name="production_gateway_qualification_list" args="" owner="sw_ctx" execute="sw_service_r sw_service_w sw_web_r sw_helper_r"/>
+    <function schema="ctx" name="production_list_virtual_files" args="uuid" owner="sw_ctx" execute="sw_service_r sw_service_w sw_web_r"/>
+    <function schema="ctx" name="production_verify_media_ticket" args="bytea,uuid" owner="sw_ctx" execute="sw_service_r sw_service_w sw_web_r"/>
+    <function schema="ctx" name="production_gateway_client_binding_list" args="" owner="sw_ctx" execute="sw_service_r sw_service_w sw_web_r sw_helper_r"/>
+    <function schema="ctx" name="production_gateway_native_endpoint_context" args="uuid,text" owner="sw_ctx" execute="sw_service_r sw_helper_r"/>
+    <function schema="ctx" name="production_gateway_endpoint_target" args="uuid" owner="sw_ctx" execute="sw_owner sw_service_r sw_service_w sw_web_r"/>
+    <function schema="ctx" name="production_companion_job_get" args="uuid" owner="sw_ctx" execute="sw_service_r sw_service_w sw_web_r"/>
+    <function schema="ctx" name="production_companion_reconciliation" args="text,integer" owner="sw_ctx" execute="sw_service_r sw_service_w sw_web_r"/>
+    <function schema="ctx" name="production_camera_actor" args="uuid" owner="sw_ctx" execute="sw_service_r sw_service_w sw_web_r"/>
+    <function schema="api" name="production_upsert_gateway_client_binding" args="text,text,text,uuid[],text[],text[],text[],boolean,integer" owner="sw_owner" execute="sw_service_w sw_helper_w"/>
+    <function schema="api" name="production_revoke_gateway_client_binding" args="text" owner="sw_owner" execute="sw_service_w sw_helper_w"/>
+    <function schema="api" name="production_record_slicer_qualification" args="text,bigint,text,text,text,text,text,text,text,text,text,text,text,text,text,text,boolean,text,text,jsonb,jsonb" owner="sw_owner" execute="sw_service_w sw_helper_w"/>
+    <function schema="api" name="production_invalidate_slicer_qualification" args="text,bigint,text" owner="sw_owner" execute="sw_service_w sw_helper_w"/>
+    <function schema="api" name="production_bind_endpoint_profile" args="uuid,text,bigint,boolean,boolean,boolean,boolean,boolean" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="api" name="production_configure_endpoint_native" args="uuid,bigint,boolean,text" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="api" name="production_register_virtual_file" args="text,uuid,text,uuid,uuid,uuid,uuid,boolean,uuid,uuid,uuid,text,timestamptz" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="api" name="production_issue_media_ticket" args="bytea,uuid,integer" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="api" name="production_revoke_media_tickets" args="uuid,text" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="api" name="production_companion_context" args="uuid,text,text,uuid,jsonb" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="api" name="production_companion_submit" args="uuid,uuid,uuid,text,text,uuid,jsonb" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="api" name="production_gateway_enqueue_command" args="uuid,uuid,text,bigint,uuid,uuid,uuid,uuid,bigint,bigint" owner="sw_owner" execute="sw_service_w"/>
+    <!-- 0028 Stage 4: Assignment & pooling -->
+    <function schema="production" name="guard_assignment_rule_set" args="" owner="sw_owner" execute=""/>
+    <function schema="ctx" name="production_rules_actor" args="text,text" owner="sw_ctx" execute="sw_owner"/>
+    <function schema="ctx" name="production_rules_list" args="text,uuid,integer" owner="sw_ctx" execute="sw_service_r sw_service_w sw_web_r"/>
+    <function schema="ctx" name="production_rule_get" args="uuid,text" owner="sw_ctx" execute="sw_service_r sw_service_w sw_web_r"/>
+    <function schema="ctx" name="production_recompute_policy_snapshot" args="text" owner="sw_ctx" execute="sw_service_w"/>
+    <function schema="ctx" name="production_active_held_reservations" args="" owner="sw_ctx" execute="sw_service_w"/>
+    <function schema="ctx" name="production_latest_writer_confirmed_link" args="uuid,text" owner="sw_ctx" execute="sw_service_w"/>
+    <function schema="ctx" name="production_assignment_candidates_snapshot" args="uuid" owner="sw_ctx" execute="sw_service_r sw_service_w sw_web_r"/>
+    <function schema="ctx" name="production_pool_status" args="uuid" owner="sw_ctx" execute="sw_service_r sw_service_w sw_web_r"/>
+    <function schema="ctx" name="production_assignment_decisions_list" args="uuid,integer" owner="sw_ctx" execute="sw_service_r sw_service_w sw_web_r"/>
+    <function schema="api" name="production_rule_create_draft" args="uuid,text,text,text,text,text,jsonb,text" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="api" name="production_rule_publish" args="uuid,bigint" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="api" name="production_record_assignment_decision" args="uuid,uuid,bigint,text,uuid,bigint,text,numeric,jsonb,text[],numeric,jsonb,text,text,text" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="api" name="production_provisional_load_plan_upsert" args="uuid,text,text,bigint,jsonb,timestamptz" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="api" name="production_assign_plate_multi" args="uuid,text,uuid,uuid,uuid,bigint,uuid,uuid,bigint,uuid,jsonb,jsonb" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="api" name="production_expire_prestart_reservations" args="timestamptz" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="api" name="production_reconcile_live_deduction" args="uuid,text,bigint,text,text,numeric,numeric,text" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="api" name="production_reconcile_terminal_usage" args="uuid,text,bigint,text,text" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="api" name="production_reconcile_reservation_resolve" args="uuid,text,text" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="api" name="production_assignment_outbox_advance" args="text,uuid,bigint,text,uuid" owner="sw_owner" execute="sw_service_w"/>
+    <!-- 0029 Stage 5: Automation & work orders -->
+    <function schema="production" name="keep_exclusion_history" args="" owner="sw_owner" execute=""/>
+    <function schema="production" name="keep_automation_grant_history" args="" owner="sw_owner" execute=""/>
+    <function schema="production" name="keep_shift_handoff_history" args="" owner="sw_owner" execute=""/>
+    <function schema="ctx" name="production_automation_actor" args="text,text,text,text,text" owner="sw_ctx" execute="sw_owner"/>
+    <function schema="ctx" name="production_operator_scope_match" args="text,text,text" owner="sw_ctx" execute="sw_owner"/>
+    <function schema="ctx" name="_op_scope_mac" args="" owner="sw_ctx" execute=""/>
+    <function schema="ctx" name="production_set_operator_scope" args="boolean" owner="sw_ctx" execute="sw_owner"/>
+    <function schema="ctx" name="production_automation_latch_status" args="text,text" owner="sw_ctx" execute="sw_service_r sw_service_w sw_web_r"/>
+    <function schema="ctx" name="production_work_order_summary" args="uuid" owner="sw_ctx" execute="sw_service_r sw_service_w sw_web_r"/>
+    <function schema="ctx" name="production_work_order_list" args="text,integer,integer" owner="sw_ctx" execute="sw_service_r sw_service_w sw_web_r"/>
+    <function schema="ctx" name="production_operator_tasks" args="text,text,text,integer,integer" owner="sw_ctx" execute="sw_service_r sw_service_w sw_web_r"/>
+    <function schema="ctx" name="production_shift_handoffs" args="text,integer,integer" owner="sw_ctx" execute="sw_service_r sw_service_w sw_web_r"/>
+    <function schema="ctx" name="production_exclusion_qualifications" args="text" owner="sw_ctx" execute="sw_service_r sw_service_w sw_web_r"/>
+    <function schema="api" name="production_exclusion_qualify" args="text,uuid,text,boolean,boolean,boolean,jsonb,text,text" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="api" name="production_automation_arm" args="text,text,text[],timestamptz,timestamptz,bigint,uuid,uuid,text" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="api" name="production_automation_disarm" args="text,text,text" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="api" name="production_enqueue_automated_command" args="uuid,text,bigint,uuid,uuid,uuid,uuid,bigint,bigint,uuid,bigint" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="api" name="production_work_order_create" args="text,text,integer,integer,timestamptz,integer,text,text" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="api" name="production_work_order_update" args="uuid,bigint,text,integer,timestamptz,integer,text,text" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="api" name="production_plate_rework" args="uuid,bigint,text" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="api" name="production_inspect_attempt_v2" args="uuid,bigint,integer,integer,integer,text,uuid,text,uuid,text[],jsonb" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="api" name="production_operator_task_create" args="text,text,uuid,uuid,uuid,timestamptz,jsonb" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="api" name="production_operator_task_complete" args="uuid,bigint,jsonb" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="api" name="production_operator_task_escalate" args="uuid,bigint,text" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="api" name="production_shift_handoff_create" args="text,text,text" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="api" name="production_shift_handoff_ack" args="uuid" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="api" name="production_record_schedule_recompute_audit" args="text,text,text" owner="sw_owner" execute="sw_service_w"/>
+    <!-- 0030 Stage 6: Analytics, metering & maintenance -->
+    <function schema="production" name="check_meter_binding_overlap" args="" owner="sw_owner" execute=""/>
+    <function schema="production" name="check_energy_interval_overlap" args="" owner="sw_owner" execute=""/>
+    <function schema="ctx" name="production_meters_list" args="text" owner="sw_ctx" execute="sw_service_r sw_service_w sw_web_r"/>
+    <function schema="ctx" name="production_telemetry_query" args="text,timestamptz,timestamptz,integer,integer" owner="sw_ctx" execute="sw_service_r sw_service_w sw_web_r"/>
+    <function schema="ctx" name="production_energy_intervals_query" args="uuid,timestamptz,timestamptz,integer,integer" owner="sw_ctx" execute="sw_service_r sw_service_w sw_web_r"/>
+    <function schema="ctx" name="production_maintenance_list" args="text" owner="sw_ctx" execute="sw_service_r sw_service_w sw_web_r"/>
+    <function schema="ctx" name="production_report_query" args="text,timestamptz,timestamptz,integer,integer" owner="sw_ctx" execute="sw_service_r sw_service_w sw_web_r"/>
+    <function schema="ctx" name="production_export_get" args="uuid" owner="sw_ctx" execute="sw_service_r sw_service_w sw_web_r"/>
+    <function schema="api" name="production_ingest_samples" args="jsonb" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="api" name="production_prune_telemetry_samples" args="timestamptz,integer" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="api" name="production_register_meter" args="text,text,text,uuid,text,text,text,text,smallint,text,numeric,boolean,boolean" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="api" name="production_bind_meter" args="uuid,text,text,timestamptz,timestamptz,text" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="api" name="production_tariff_create" args="text,text,text,text,text,timestamptz,timestamptz,jsonb" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="api" name="production_commit_energy_intervals" args="jsonb,jsonb" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="api" name="production_maintenance_schedule_upsert" args="text,text,text,numeric,jsonb,boolean,boolean" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="api" name="production_maintenance_counter_advance" args="text,text,numeric,text,timestamptz" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="api" name="production_maintenance_evaluate" args="timestamptz,boolean" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="api" name="production_maintenance_complete" args="uuid,jsonb,text" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="api" name="production_maintenance_override" args="uuid,text,timestamptz" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="api" name="production_report_publish" args="text,text,text,text,timestamptz,timestamptz,text,text,text,uuid,text,jsonb,jsonb,boolean,jsonb,timestamptz,text,text" owner="sw_owner" execute="sw_service_w"/>
+    <function schema="api" name="production_export_create" args="text,text,text,text,jsonb,integer,bigint,text,integer" owner="sw_owner" execute="sw_service_w"/>
     <!-- Owned by sw_owner -->
     <function schema="ops"   name="new_id"           args="text"              owner="sw_owner" execute="sw_owner sw_mint sw_api sw_helper_w"/>
     <function schema="audit" name="values_ok"        args="text[], text[]"    owner="sw_owner" execute="sw_owner sw_api sw_helper_w"/>
@@ -599,7 +1269,7 @@
     <function schema="ctx"  name="role_id"               args=""                                                        owner="sw_ctx" execute="sw_views sw_api sw_service_r sw_service_w sw_web_r sw_helper_r sw_helper_w"/>
     <function schema="ctx"  name="aal"                   args=""                                                        owner="sw_ctx" execute="sw_views sw_api sw_service_r sw_service_w sw_web_r sw_helper_r sw_helper_w"/>
     <function schema="ctx"  name="session_id"            args=""                                                        owner="sw_ctx" execute="sw_views sw_api sw_service_r sw_service_w sw_web_r sw_helper_r sw_helper_w"/>
-    <function schema="ctx"  name="task"                  args=""                                                        owner="sw_ctx" execute="sw_views sw_api sw_service_r sw_service_w sw_web_r sw_helper_r sw_helper_w"/>
+    <function schema="ctx"  name="task"                  args=""                                                        owner="sw_ctx" execute="sw_owner sw_views sw_api sw_service_r sw_service_w sw_web_r sw_helper_r sw_helper_w"/>
     <function schema="ctx"  name="is_root_task"          args=""                                                        owner="sw_ctx" execute="sw_views sw_api sw_service_r sw_service_w sw_web_r sw_helper_r sw_helper_w"/>
     <function schema="ctx"  name="restricted"            args=""                                                        owner="sw_ctx" execute="sw_views sw_api sw_service_r sw_service_w sw_web_r sw_helper_r sw_helper_w"/>
     <function schema="ctx"  name="has"                   args="text, smallint"                                          owner="sw_ctx" execute="sw_views sw_api sw_service_r sw_service_w sw_web_r sw_helper_r sw_helper_w"/>
@@ -678,7 +1348,7 @@
     <function schema="audit"  name="_f"                     args="text"                                                                                                          owner="sw_api" execute="sw_api sw_owner"/>
     <function schema="audit"  name="payload_v2"             args="bigint, timestamptz, text, text, text[], text[], text[], bigint, text[], text[]"                               owner="sw_api" execute="sw_api sw_owner"/>
     <function schema="api"    name="kind_security"          args="text[]"                                                                                                        owner="sw_api" execute="sw_service_w sw_helper_w" context="any"/>
-    <function schema="api"    name="event_append"           args="timestamptz, text, text, text[], text[], text[], bigint, text[], text[], uuid"                                 owner="sw_api" execute="sw_service_w sw_helper_w" context="any"/>
+    <function schema="api"    name="event_append"           args="timestamptz, text, text, text[], text[], text[], bigint, text[], text[], uuid"                                 owner="sw_api" execute="sw_service_w sw_helper_w sw_owner" context="any"/>
     <function schema="api"    name="siem_target_update"     args="text, bigint, integer, integer, timestamptz, bigint, timestamptz, bigint, integer, text, bigint"               owner="sw_api" execute="sw_service_w" context="task:siem|task:maintenance"/>
   </functions>
 </store-manifest>

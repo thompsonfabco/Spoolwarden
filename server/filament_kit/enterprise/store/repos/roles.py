@@ -27,13 +27,22 @@ def _load_grants(tx: Tx, *, role_id: str | None = None) -> dict[str, tuple[dict[
     parts.append(sql.SQL(" ORDER BY role_id ASC, scope ASC, name ASC"))
     tx.cur.execute(sql.Composed(parts), tuple(params))
 
+    rows = tx.cur.fetchall()
+    canonical = {}
+    if any(scope == "function" and name.startswith("production.") for _, scope, name, _ in rows):
+        relation = _resolve_read_rel(tx, "policy", "function", levels=("self",))
+        if relation is not None:
+            tx.cur.execute(sql.Composed([sql.SQL("SELECT name,canonical_key FROM "), sql.Identifier(relation[0], relation[1]), sql.SQL(" WHERE canonical_key IS NOT NULL")]))
+            canonical = dict(tx.cur.fetchall())
     out: dict[str, tuple[dict[str, int], dict[str, int]]] = {}
-    for rid, scope, name, level in tx.cur.fetchall():
+    for rid, scope, name, level in rows:
         sections, functions = out.setdefault(str(rid), ({}, {}))
         if scope == "section":
             sections[str(name)] = int(level)
         elif scope == "function":
-            functions[str(name)] = int(level)
+            public_name = canonical.get(name) if name.startswith("production.") else name
+            if public_name is not None:
+                functions[public_name] = int(level)
     return out
 
 
@@ -94,6 +103,20 @@ def get_role(tx: Tx, role_id: str) -> RoleRecord | None:
     return _row_to_role(row, grants)
 
 
+def _write_function_grants(tx: Tx, role_id: str, functions: dict[str, int]) -> None:
+    for name, level in sorted(functions.items()):
+        if name.startswith("production."):
+            tx.cur.execute("SELECT name FROM policy.function WHERE canonical_key=%s", (name,))
+            row = tx.cur.fetchone()
+            if row is None:
+                raise ValueError("unknown production permission")
+            name = row[0]
+        tx.cur.execute(
+            "INSERT INTO policy.role_grant (role_id, scope, name, level) "
+            "VALUES (%s, 'function', %s, %s)", (role_id, name, int(level)),
+        )
+
+
 def create_role(
     tx: Tx,
     *,
@@ -113,12 +136,7 @@ def create_role(
             "VALUES (%s, 'section', %s, %s)",
             (role_id, sec_name, int(level)),
         )
-    for fn_name, level in sorted(functions.items()):
-        tx.cur.execute(
-            "INSERT INTO policy.role_grant (role_id, scope, name, level) "
-            "VALUES (%s, 'function', %s, %s)",
-            (role_id, fn_name, int(level)),
-        )
+    _write_function_grants(tx, role_id, functions)
     tx.cur.execute(
         "SELECT id, name, builtin, device, admin_class, created_at, updated_at "
         "FROM policy.role WHERE id = %s",
@@ -170,12 +188,7 @@ def update_role(
             "DELETE FROM policy.role_grant WHERE role_id = %s AND scope = 'function'",
             (role_id,),
         )
-        for fn_name, level in sorted(functions.items()):
-            tx.cur.execute(
-                "INSERT INTO policy.role_grant (role_id, scope, name, level) "
-                "VALUES (%s, 'function', %s, %s)",
-                (role_id, fn_name, int(level)),
-            )
+        _write_function_grants(tx, role_id, functions)
 
     tx.cur.execute(
         "SELECT id, name, builtin, device, admin_class, created_at, updated_at "

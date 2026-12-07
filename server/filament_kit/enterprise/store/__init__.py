@@ -78,6 +78,13 @@ def get(process: ProcessName = "service") -> Store:
         return store
 
 
+def jsonb(value: object) -> object:
+    """Wrap a JSON-serializable Python value in psycopg.types.json.Jsonb lazily."""
+    from psycopg.types.json import Jsonb
+
+    return Jsonb(value)
+
+
 def reset_for_tests() -> None:
     """Close and discard all cached process stores (for test teardown)."""
     with _LOCK:
@@ -98,6 +105,7 @@ __all__ = [
     "tx",
     "types",
     "get",
+    "jsonb",
     "reset_for_tests",
     "open_store",
     "Store",

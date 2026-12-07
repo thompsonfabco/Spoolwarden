@@ -105,14 +105,24 @@ def inspect_retained(name, drill=False):
                 bio.write_file(sidecar, manifest.enterprise_db_xml)
                 enterprise_status = bio.enterprise_archive_status(sidecar, manifest.enterprise_db.sha256)
             copied = None
+            production_blobs = None
             with bio.open_zip(path) as zf:
                 cfg = _archive_config(zf)
                 coverage = _coverage(zf, manifest, cfg)
                 generation = _generation(zf, cfg, manifest)
                 if drill:
-                    copied = _drill(zf, manifest, scratch / "isolated", coverage)
+                    isolated = scratch / "isolated"
+                    copied = _drill(zf, manifest, isolated, coverage)
+                    if manifest.enterprise_db_xml:
+                        production_blobs = bio.verify_isolated_production_blobs(
+                            manifest.enterprise_db_xml,
+                            isolated / "var/lib/filament-kit/production/artifacts",
+                        )
         except (ValueError, bio.SqliteError, backup_crypt.WrongPasswordOrDamaged) as exc:
             raise BackupError("the archived data could not be verified") from exc
-        return {"integrity": "verified", "drill": "isolated" if drill else "unchecked",
-                "inventory": coverage, "enterprise": enterprise_status, "files": len(manifest.files), "restored_files": copied,
-                "created": manifest.created, "generation": generation, "source": manifest.source}
+        result = {"integrity": "verified", "drill": "isolated" if drill else "unchecked",
+                  "inventory": coverage, "enterprise": enterprise_status, "files": len(manifest.files), "restored_files": copied,
+                  "created": manifest.created, "generation": generation, "source": manifest.source}
+        if production_blobs is not None:
+            result["production_blobs"] = production_blobs
+        return result

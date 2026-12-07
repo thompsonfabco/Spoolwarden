@@ -179,7 +179,7 @@ def _effective_candidate_perms(sections: dict, functions: dict | None) -> dict[s
     """Expand role section + function permissions into a flat `{fn_key: level}` map."""
     perms: dict[str, int] = {fn: rbac.NA for fn in rbac.ALL_FUNCTIONS}
     for sec, fns in rbac.SECTIONS.items():
-        if sec in sections:
+        if sec in sections and sec != "production":
             raw = sections[sec]
             lvl = rbac.NAME_LEVELS[raw.upper()] if isinstance(raw, str) else int(raw)
             for fn in fns:

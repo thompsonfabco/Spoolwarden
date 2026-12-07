@@ -263,6 +263,7 @@ NOT_CREDENTIALS = {
     "backup_io.py:write_atomic": "a temporary file name",
     "bridge/calib3mf.py:run_name": "a print job name",
     "bridge/connection.py:start": "a printer job id",
+    "bridge/connection.py:_on_connect": "an opaque printer reporting session identifier (no Hub or Enterprise right)",
     "bridge/klipper/manual.py:start": "a printer job id",
     "bridge/manual.py:start": "a printer job id",
     "demo/__init__.py:start": "a temporary file name",
@@ -331,6 +332,10 @@ NOT_CREDENTIALS = {
     "camera_ticket.py:issue": "camera ticket: 60 s, issued to a request that already passed the page's checks, "
                               "for one printer's camera only",
     "camera_ticket.py:use_ticket": "camera session: 10 min idle, one printer's camera only",
+    "plugins/print_management/dispatch_ports.py:_upload": "a multipart form-data boundary for staging a file",
+    "plugins/print_management/gateway/media_relay.py:issue_ticket_for_endpoint": "short-lived opaque camera relay ticket bound to endpoint and user session (not a credential)",
+    "plugins/print_management/gateway/protocols/base.py:generate_virtual_alias": "opaque virtual file alias for staged print payloads (not a credential)",
+    "plugins/print_management/gateway_status.py:__init__": "an in-memory HMAC key for status stream sequence tags (not a credential)",
 }
 
 # kind -> {change: "refused" | "downgraded" | "n/a: why it is not a stronger state for it}; "*" is the reason for
@@ -1260,7 +1265,11 @@ def test_e14_calls_for_a_reader_are_held_to_the_reader_role(api_app):
     assert _reader_call(api_app, "POST", "/api/printers/p1/slots/A1/load", json={"spool": 1}).status_code != 403
     # the web unit's own calls (no reader named) keep the web unit's role
     assert _reader_call(api_app, "GET", "/api/spools/low", reader="").status_code != 403
-    assert rbac.get_role("device-reader")["functions"] == {"printers.manage": rbac.RO, "printers.slots": rbac.RW}
+    assert rbac.get_role("device-reader")["functions"] == {
+        "printers.manage": rbac.RO,
+        "printers.slots": rbac.RW,
+        **{fn: rbac.NA for fn in rbac.SECTIONS["production"]},
+    }
 
 
 def test_e14_the_reader_api_names_its_reader_on_every_kit_call(monkeypatch):

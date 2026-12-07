@@ -121,13 +121,8 @@ def _pg_list_roles() -> list:
 
 def _role_effective_perms(role_rec) -> dict[str, int]:
     from filament_kit.enterprise import rbac
-    sec = dict(role_rec.sections or {})
-    fns = dict(role_rec.functions or {})
-    return {
-        fn: int(fns.get(fn, sec.get(section, rbac.NA)))
-        for section, fn_list in rbac.SECTIONS.items()
-        for fn in fn_list
-    }
+    return rbac.permission_levels(role_rec.sections or {}, role_rec.functions or {})
+
 
 
 def _pg_role_allows(role_id: str, fn_key: str, need_level: int) -> bool:

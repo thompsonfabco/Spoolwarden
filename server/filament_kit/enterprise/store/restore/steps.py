@@ -321,6 +321,14 @@ def _reset_builtin_roles(
 def _refuse_schema_only_rows(cur: Any) -> None:
     """Step 4 refuses a load that left rows in a table whose data no dump carries (sessions, seals, codes...)."""
     _psycopg_mod, sql, _ts = _psycopg()
+    cur.execute("SELECT to_regclass('production.lifecycle_edge')")
+    if cur.fetchone()[0] is not None:
+        # The restore trusts only the pinned local transition guards, never the rows or expressions of a dump.
+        cur.execute("SELECT encode(sha256(convert_to(string_agg(concat_ws('|',machine,from_state,to_state,guard),"
+                    "chr(10) ORDER BY machine COLLATE \"C\",from_state COLLATE \"C\",to_state COLLATE \"C\"),'UTF8')),'hex') "
+                    "FROM production.lifecycle_edge")
+        if cur.fetchone()[0] != "7139667744d1eed8851789472965bfc78d9b981aa1011848e422659d173c4989":
+            raise StoreError("the restored production lifecycle guard catalogue differs from the installed contract")
     for sch, tbl in _schema_only_tables():
         cur.execute("SELECT to_regclass(%s)", (f"{sch}.{tbl}",))
         if cur.fetchone()[0] is None:
@@ -566,10 +574,12 @@ def _execute_steps_2_to_5(
     allow_wider: bool,
     target_conninfo: str,
     owner_role: str,
+    serving_host: bool,
     result_mode_override: str | None = None,
     disaster: bool = False,
     keep_admin: bool = False,
     resumed: bool = False,
+    artifacts_dir: Path | None = None,
 ) -> RestoreResult:
     """Steps 2 to 5 of the 6-step crash-safe restore."""
     _psycopg_mod, sql, _ts = _psycopg()
@@ -646,7 +656,34 @@ def _execute_steps_2_to_5(
             builtin_seed = _read_builtin_roles(cur)
             _delete_migration_seeded_rows(cur, toc_tables)
 
+        # COPY preserves original private cursors and delivery receipts. Replaying the insert
+        # triggers here would renumber history and enqueue effects already recorded by the dump.
+        if ("production", "private_event") in toc_tables:
+            with conn.cursor() as cur:
+                cur.execute("ALTER TABLE production.private_event DISABLE TRIGGER production_event_sequence")
+                cur.execute("ALTER TABLE production.private_event DISABLE TRIGGER production_event_outbox")
+        # Profile COPY restores historical rows. Only subsequent live edits should advance
+        # this installation's endpoint review generations. Older dumps lack the trigger.
+        restore_gateway_profiles = dump_ver >= 13 and ("production", "printer_profile") in toc_tables
+        if restore_gateway_profiles:
+            with conn.cursor() as cur:
+                cur.execute("ALTER TABLE production.printer_profile DISABLE TRIGGER invalidate_endpoint_reviews")
+        # Validate live allocations on admission. A fenced historical restore can contain terminal or paused attempts.
+        restore_attempts = dump_ver >= 18 and ("production", "attempt") in toc_tables
+        if restore_attempts:
+            with conn.cursor() as cur:
+                cur.execute("ALTER TABLE production.attempt DISABLE TRIGGER attempt_allocation_guard")
         _load_restore_data(conn, pg_restore_bin, dump_file, list_path, toc_tables)
+        if restore_attempts:
+            with conn.cursor() as cur:
+                cur.execute("ALTER TABLE production.attempt ENABLE TRIGGER attempt_allocation_guard")
+        if restore_gateway_profiles:
+            with conn.cursor() as cur:
+                cur.execute("ALTER TABLE production.printer_profile ENABLE TRIGGER invalidate_endpoint_reviews")
+        if ("production", "private_event") in toc_tables:
+            with conn.cursor() as cur:
+                cur.execute("ALTER TABLE production.private_event ENABLE TRIGGER production_event_sequence")
+                cur.execute("ALTER TABLE production.private_event ENABLE TRIGGER production_event_outbox")
         with conn.cursor() as cur:
             cur.execute("UPDATE restore_state.restore_pending SET step = 'loaded' WHERE singleton")
         committing = True
@@ -713,6 +750,66 @@ def _execute_steps_2_to_5(
 
             _refuse_schema_only_rows(cur)
             migrate.run_migrations(conn, to_version=None, render=False, pre_dump=False)
+            # Restored guards cannot account for work admitted after the snapshot. Keep
+            # drain clearance closed until a trusted reconciliation of the live installation.
+            from ....plugins.print_management import admission_anchor
+            # Rebuild derived spool totals from the restored commitments before classifying uncertain work.
+            cur.execute("UPDATE production.spool_guard g SET (outstanding_g,uncertain_count)=(SELECT "
+                        "coalesce(sum(r.reserved_g-r.reconciled_g),0),count(*) FILTER(WHERE r.state='uncertain') "
+                        "FROM production.material_reservation r WHERE r.state IN ('held','uncertain') AND "
+                        "(r.authority_id,r.spool_id,r.registration_marker)=(g.authority_id,g.spool_id,g.registration_marker))")
+            admission_anchor.restored(cur, serving_host=serving_host)
+            if live_mode == "same_host":
+                live_floors = live.get("production_printer_floors") or {}
+                if live_floors:
+                    cur.execute(
+                        "SELECT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid='production.printer_profile'::regclass "
+                        "AND attname='configuration_floor' AND NOT attisdropped)"
+                    )
+                    if cur.fetchone()[0]:
+                        for printer_id, live_floor in live_floors.items():
+                            cur.execute(
+                                "UPDATE production.printer_profile "
+                                "SET configuration_floor = greatest(configuration_floor, %s) "
+                                "WHERE printer_id = %s AND configuration_floor < %s",
+                                (int(live_floor), printer_id, int(live_floor)),
+                            )
+            from ....plugins.print_management import artifact_snapshot
+            target_artifacts_dir = (
+                Path(artifacts_dir)
+                if artifacts_dir is not None
+                else (config.paths().state / "production" / "artifacts")
+            )
+            held_artifact_blobs = tuple(artifact_snapshot.reconcile_restored_blobs(cur, target_artifacts_dir))
+            # A dump cannot authorize membership. Previously scoped sites, unknown live states
+            # and backups with a scoped deployment need a new explicit local policy decision.
+            inventory = live.get("production_inventory")
+            if inventory:
+                cur.execute("INSERT INTO production.inventory_authority(authority_id,backend,generation,snapshot_digest,verified) "
+                            "VALUES(%s,%s,%s,%s,false) ON CONFLICT(singleton) DO UPDATE SET verified=false,"
+                            "generation=greatest(production.inventory_authority.generation+1,excluded.generation)",
+                            (inventory["authority"],inventory["backend"],int(inventory["generation"])+1,inventory["digest"]))
+            else:
+                cur.execute("UPDATE production.inventory_authority SET verified=false,generation=generation+1")
+            live_revision = live.get("production_scope_revision", -1)
+            cur.execute("SELECT revision FROM production.scope_deployment WHERE singleton")
+            scoped = cur.fetchone()
+            if scoped or live_revision != 0:
+                cur.execute("INSERT INTO production.scope_deployment (enabled,revision) VALUES (false,%s) "
+                            "ON CONFLICT (singleton) DO UPDATE SET enabled=false,revision=excluded.revision",
+                            (max(0, live_revision, scoped[0] if scoped else 0) + 1,))
+
+            # A binding review describes the installation before the backup. Require a fresh review here.
+            cur.execute("SELECT to_regclass('production.gateway_endpoint') IS NOT NULL")
+            if cur.fetchone()[0]:
+                cur.execute(
+                    "WITH cleared AS (UPDATE production.gateway_endpoint "
+                    "SET enabled=false, binding_digest=NULL, revision=revision+1 "
+                    "WHERE enabled OR binding_digest IS NOT NULL RETURNING endpoint_id, revision) "
+                    "UPDATE production.endpoint_binding b SET enabled=false, revision=c.revision "
+                    "FROM cleared c WHERE b.endpoint_id=c.endpoint_id"
+                )
+                cur.execute("UPDATE production.endpoint_binding SET enabled=false, revision=revision+1 WHERE enabled")
             _sync_identity_sequences(cur)
 
             if live_mode == "same_host":
@@ -772,6 +869,7 @@ def _execute_steps_2_to_5(
                     "removed_accounts": ",".join(removed_accounts),
                     "role_changes": ",".join(role_changes),
                     "kept_live_keys": ",".join(kept_live_keys),
+                    "held_artifact_blobs": ",".join(f"{d}:{r}" for d, r in held_artifact_blobs),
                     **_restored_chain_values(dump_last_id, dump_chain_id, dump_chain_hash, live.get("chain_head")),
                 },
             )
@@ -805,6 +903,7 @@ def _execute_steps_2_to_5(
         role_changes=tuple(role_changes),
         kept_live_keys=tuple(kept_live_keys),
         policy_carried=policy_carried,
+        held_artifact_blobs=held_artifact_blobs,
         details=f"restored ({final_mode})",
     )
 
@@ -822,6 +921,7 @@ def run(
     work_dir: Path | None = None,
     live_state_xml: Path | None = None,
     expect_sha256: str | None = None,
+    artifacts_dir: Path | None = None,
 ) -> RestoreResult:
     """Execute the 6-step crash-safe in-place Enterprise PostgreSQL restore (§11.5)."""
     if resume and abandon:
@@ -841,6 +941,14 @@ def run(
 
     l_conninfo = live_conninfo if live_conninfo is not None else t_conninfo
     from_config = target_conninfo is None and live_conninfo is None
+
+    # Only the configured serving target owns this host's epoch. Explicit targets,
+    # including drills, remain closed until activated on their own host.
+    serving_host = False
+    if target_conninfo is None:
+        flags = config.load().get("modules")
+        serving_host = (os.path.lexists(config.paths().etc / config.PRINT_ADMISSION_ANCHOR)
+                        or (isinstance(flags, dict) and flags.get("print_management") is True))
 
     # ---------------- --abandon
     if abandon:
@@ -880,8 +988,10 @@ def run(
                 allow_wider=False,
                 target_conninfo=t_conninfo,
                 owner_role=owner_role,
+                serving_host=serving_host,
                 result_mode_override="abandoned",
                 disaster=state["disaster"],
+                artifacts_dir=artifacts_dir,
             )
 
         # Security invariant: --abandon in disaster mode removes only restore-pending.xml, keeping
@@ -995,9 +1105,11 @@ def run(
             allow_wider=allow_wider,
             target_conninfo=t_conninfo,
             owner_role=owner_role,
+            serving_host=serving_host,
             disaster=was_disaster,
             keep_admin=l_conninfo == t_conninfo,
             resumed=True,
+            artifacts_dir=artifacts_dir,
         )
 
     # ---------------- Fresh restore (steps 0 -> 5)
@@ -1112,6 +1224,8 @@ def run(
         allow_wider=allow_wider,
         target_conninfo=t_conninfo,
         owner_role=owner_role,
+        serving_host=serving_host,
         disaster=disaster,
         keep_admin=l_conninfo == t_conninfo,
+        artifacts_dir=artifacts_dir,
     )

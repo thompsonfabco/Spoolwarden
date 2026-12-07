@@ -493,7 +493,7 @@ def create(
 
 
 def _capture_inventory_and_state(w, scratch, step):
-    with bio.inventory_snapshot():
+    with bio.inventory_snapshot(), bio.production_artifact_snapshot(config.paths().state):
         step("Copying the Spoolman database")
         _spoolman_copy(w, scratch)
         _enterprise_dump(w, scratch)

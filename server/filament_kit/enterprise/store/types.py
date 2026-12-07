@@ -336,6 +336,7 @@ class DumpManifest:
     row_counts: dict[str, int]
     chain_head: ChainHeadRecord
     partition_ranges: dict[str, tuple[str | None, str | None]]
+    artifact_blobs: tuple[tuple[str, int], ...] = ()  # Distinct (digest, byte_length) pairs from production.artifact.
 
 
 @dataclass(frozen=True)
@@ -347,6 +348,7 @@ class RestoreResult:
     role_changes: tuple[str, ...] = ()
     kept_live_keys: tuple[str, ...] = ()
     policy_carried: bool = False
+    held_artifact_blobs: tuple[tuple[str, str], ...] = ()  # (digest, reason) pairs placed on hold during restore.
     details: str = ""
 
 

@@ -289,8 +289,10 @@ class LoadsMixin:
         if dry:
             moved, final = self._move(pid, label, spool["id"], dry=True)
             return {**result, "spool": final, "confirmed": None, "moved_back": moved, "command": {"gcode": gcode}}
+        from ...plugins.print_management import control_gate
+
         confirmed = False
-        with self._slot_lock(pid, label):
+        with control_gate.acquire_printer(pid, "klipper_load"), self._slot_lock(pid, label):
             try:
                 c.client.gcode(gcode)
                 confirmed = self._wait_shows(pid, plabel, spool["id"])
@@ -350,7 +352,11 @@ class LoadsMixin:
                 gcode = None
             except UnknownSlot as e:        # as load does: a message, not a server error
                 raise loading.NotFound(f"{label}: {e}") from e
-        with self._slot_lock(pid, label):
+        from contextlib import nullcontext
+        from ...plugins.print_management import control_gate
+
+        gate = control_gate.acquire_printer(pid, "klipper_unload") if not dry else nullcontext()
+        with gate, self._slot_lock(pid, label):
             here = loading.occupants(sm, loc)
             if not here:
                 raise loading.NotFound(f"no spool is in {registry.display_name(p)} slot {label}")
@@ -392,8 +398,12 @@ class LoadsMixin:
                 gcode = None
             except UnknownSlot as e:
                 raise loading.NotFound(f"{label}: {e}") from e
+        from contextlib import nullcontext
+        from ...plugins.print_management import control_gate
+
         cleared = False
-        with self._slot_lock(pid, label):
+        gate = control_gate.acquire_printer(pid, "klipper_clear") if not dry else nullcontext()
+        with gate, self._slot_lock(pid, label):
             here = loading.occupants(sm, loc)
             if gcode and not dry:
                 try:
@@ -437,13 +447,18 @@ class LoadsMixin:
             c = self._conn(pid)
             told = False
             if c is not None and c.state in ("connected", "unknown_model"):
+                from ...plugins.print_management import control_gate
+
                 try:
-                    c, model, system, adapter, st, plabel = self._target(pid, label)
-                    if (st.get("print_stats") or {}).get("state") != "printing":
-                        gcode = adapter.clear_gcode(plabel, model, system, self.hw(), st)
-                        if gcode:
-                            c.client.gcode(gcode)
-                        told = True
+                    with control_gate.acquire_printer(pid, "klipper_return"):
+                        c, model, system, adapter, st, plabel = self._target(pid, label)
+                        if (st.get("print_stats") or {}).get("state") != "printing":
+                            gcode = adapter.clear_gcode(plabel, model, system, self.hw(), st)
+                            if gcode:
+                                c.client.gcode(gcode)
+                            told = True
+                except control_gate.ControlBlocked:
+                    told = False
                 except (NotSupported, UnknownSlot, loading.NotFound):
                     told = True
                 except (MoonrakerError, PrinterOffline) as e:

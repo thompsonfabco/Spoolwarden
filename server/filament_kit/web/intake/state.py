@@ -305,13 +305,8 @@ class IntakeStateMixin:
         role = rbac.BUILTIN_ROLES.get(role_id)
         if role is None:
             return None
-        sec_levels = role.get("sections", {})
-        fn_overrides = role.get("functions", {})
-        return {
-            fn: int(fn_overrides.get(fn, sec_levels.get(sec, rbac.NA)))
-            for sec, fns in rbac.SECTIONS.items()
-            for fn in fns
-        }
+        return rbac.permission_levels(role["sections"], role["functions"])
+
 
     def _session_user(self, request: Request) -> dict | None:
         from ...enterprise import store

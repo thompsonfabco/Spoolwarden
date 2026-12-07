@@ -17,7 +17,9 @@ BASE_SQL_PATH = STORE_DIR / "migrations" / "0001_base.sql"
 BOOTSTRAP_SQL_PATH = STORE_DIR / "bootstrap.sql"
 MANIFEST_XML_PATH = STORE_DIR / "manifest.xml"
 
+# Schema inventory after all owner migrations.
 EXPECTED_SCHEMAS = (
+    "production",
     "restore_state",
     "ops",
     "policy",
@@ -33,7 +35,8 @@ EXPECTED_SCHEMAS = (
     "v_admin",
 )
 
-EXPECTED_DATA_SCHEMAS = frozenset({"ops", "policy", "identity", "auth", "federation", "audit"})
+# Schemas whose durable tables participate in logical backups.
+EXPECTED_DATA_SCHEMAS = frozenset({"production", "ops", "policy", "identity", "auth", "federation", "audit"})
 EXPECTED_NONE_SCHEMAS = frozenset({"restore_state", "ctx", "api", "v_self", "v_manager", "v_auditor", "v_admin"})
 
 EXPECTED_ROLES: dict[str, bool] = {
@@ -124,8 +127,51 @@ WORKSHOP_WRITES = {
     "workshop_handoff_care": {"insert"}, "workshop_ack": {"insert"}, "workshop_fact": set(),
 }
 
-# Full set of tables expected after the base, context key, WebAuthn and workshop migrations.
+# Baseline and subsequently migrated durable tables.
 EXPECTED_TABLES_ALL: frozenset[tuple[str, str]] = EXPECTED_TABLES_0001 | {
+    ("production", "control"), ("production", "printer_profile"), ("production", "endpoint_binding"),
+    ("production", "work_guard"), ("production", "private_event"), ("production", "private_outbox"),
+    ("production", "health_projection"), ("production", "job"), ("production", "artifact"),
+    ("production", "artifact_reference"),
+    ("production", "artifact_approval"),
+    ("production", "profile_qualification"),
+    ("production", "plate"),
+    ("production", "circuit_profile"),
+    ("production", "circuit_guard"),
+    ("production", "circuit_binding"),
+    ("production", "printer_guard"),
+    ("production", "spool_guard"),
+    ("production", "cost_basis_snapshot"),
+    ("production", "attempt"),
+    ("production", "readiness"),
+    ("production", "execution_claim"),
+    ("production", "material_reservation"),
+    ("production", "command_intent"),
+    ("production", "command_outbox"),
+    ("production", "admission_context"),
+    ("production", "idempotency_receipt"),
+    ("production", "receipt_tombstone"),
+    ("production", "usage_input"), ("production", "upload_session"),
+    ("production", "lifecycle_edge"), ("production", "lifecycle_fact"), ("production", "job_review"),
+    ("production", "submission_question"), ("production", "submission_review"),
+    ("production", "run_inspection"), ("production", "run_observation"), ("production", "submission_archive"),
+    ("production", "scope_deployment"), ("production", "scope_domain"), ("production", "scope_membership"),
+    ("production", "scope_project_map"), ("production", "scope_pool_map"),
+    ("production", "inventory_epoch_review"), ("production", "scope_context_resolution"),
+    ("production", "material_load_review"),
+    ("production", "inventory_authority"), ("production", "usage_source"), ("production", "usage_link"),
+    ("production", "artifact_access"), ("production", "artifact_blob_hold"), ("production", "gateway_endpoint"), ("production", "endpoint_target_revision"),
+    ("production", "external_run"), ("production", "observation_checkpoint"), ("production", "usage_receipt"),
+    ("production", "gateway_client_binding"), ("production", "gateway_protocol_profile"), ("production", "gateway_endpoint_profile"),
+    ("production", "gateway_virtual_file"), ("production", "gateway_media_ticket"),
+    ("production", "assignment_rule_set"), ("production", "assignment_decision"), ("production", "provisional_load_plan"),
+    ("production", "reservation_reconciliation_event"), ("production", "assignment_outbox_cursor"),
+    ("production", "external_exclusion_qualification"), ("production", "automation_grant"), ("production", "automation_latch"),
+    ("production", "work_order"), ("production", "operator_task"), ("production", "shift_handoff"),
+    ("production", "meter_source"), ("production", "meter_binding"), ("production", "telemetry_sample"), ("production", "telemetry_ingest_loss"),
+    ("production", "tariff_version"), ("production", "energy_interval"), ("production", "energy_allocation"),
+    ("production", "maintenance_schedule"), ("production", "maintenance_counter"), ("production", "maintenance_due"), ("production", "maintenance_service_log"),
+    ("production", "report_rollup"), ("production", "export_job"),
     ("ctx", "key"),
     ("identity", "credential_webauthn"),
     ("auth", "challenge"),
@@ -263,7 +309,7 @@ def test_0001_base_sql_ddl_lint_and_structure():
     created_schemas = set(
         re.findall(r"CREATE\s+SCHEMA\s+(?:IF\s+NOT\s+EXISTS\s+)?([a-z_]+)\s+AUTHORIZATION\s+sw_owner", code)
     )
-    assert created_schemas == set(EXPECTED_SCHEMAS)
+    assert created_schemas == set(EXPECTED_SCHEMAS) - {"production"}
 
     # Exact 53 tables created in 0001_base.sql (ctx.key is created in 0002_ctx_rls.sql)
     created_tables = set(
@@ -325,7 +371,7 @@ def test_0001_base_sql_seeds_match_codebase_and_contract():
     fn_block = re.search(r"INSERT\s+INTO\s+policy\.function\s*\(name,\s*section\)\s*VALUES(.*?);", code, re.S)
     assert fn_block is not None
     seeded_fns = dict(re.findall(r"\('([a-z._]+)'\s*,\s*'([a-z]+)'\)", fn_block.group(1)))
-    expected_fns = {fn: sec for sec, fns in rbac.SECTIONS.items() for fn in fns}
+    expected_fns = {fn: sec for sec, fns in rbac.SECTIONS.items() if sec != "production" for fn in fns}
     assert seeded_fns == expected_fns
 
     # policy.role: exact 4 BUILTIN_ROLES + 7 DEVICE_ROLES
@@ -367,7 +413,7 @@ def test_manifest_xml_completeness_and_security_invariants():
     assert root.tag == "store-manifest"
     assert root.attrib.get("version") == "1"
 
-    # 13 schemas
+    # Complete current schema inventory.
     schemas = {el.attrib["name"]: el for el in root.findall("schema")}
     assert set(schemas) == set(EXPECTED_SCHEMAS)
     assert schemas["restore_state"].attrib["backup"] == "none"
@@ -379,8 +425,18 @@ def test_manifest_xml_completeness_and_security_invariants():
     assert LOGIN_ROLES <= set(schemas["restore_state"].attrib["usage"].split())
 
     tables = {(el.attrib["schema"], el.attrib["name"]): el for el in root.findall("table")}
-    assert len(tables) == 64
+    assert len(tables) == 149
     assert set(tables) == EXPECTED_TABLES_ALL
+    for name in ("scope_deployment", "scope_domain", "scope_membership", "scope_project_map", "scope_pool_map"):
+        table = tables[("production", name)]
+        assert table.get("backup") == "data"
+        assert not table.findall("read") and not table.findall("write")
+        readers = {"sw_ctx", "sw_api"} if name == "scope_project_map" else {"sw_ctx"}
+        assert {(d.get("role"), d.get("ops")) for d in table.findall("definer")} == {(r, "select") for r in readers}
+    for name in ("artifact", "job", "printer_profile"):
+        policy = tables[("production", name)].find(f"policy[@name='scope_{name}']")
+        assert policy is not None and policy.get("mode") == "restrictive"
+        assert set(policy.attrib["roles"].split()) == {"sw_owner", "sw_ctx", "sw_views"}
     for name, writes in WORKSHOP_WRITES.items():
         table = tables[("ops", name)]
         assert table.attrib["backup"] == "data"
@@ -657,9 +713,16 @@ def test_pg_seeds_audit_kind_task_grant_roles_and_new_id(pg_db, pg_role_conn):
                 assert kinds[k] is True
 
             cur.execute("SELECT process, task FROM ops.task_grant")
-            assert set(cur.fetchall()) == EXPECTED_TASK_GRANTS
+            assert set(cur.fetchall()) == EXPECTED_TASK_GRANTS | {
+                ("service_r", "production_gateway"),
+                ("service_w", "production_ingest"), ("service_w", "production_cost_capture"),
+                ("service_w", "production_artifact_seal"), ("service_w", "production_run_observe"),
+                ("service_w", "production_receipt_retention"), ("service_w", "production_dispatch"),
+                ("service_w", "production_automation"), ("service_w", "production_telemetry_ingest"),
+                ("service_w", "production_maintenance_tick"), ("service_w", "production_analytics_rollup"),
+            }
 
-            cur.execute("SELECT name, section FROM policy.function")
+            cur.execute("SELECT coalesce(canonical_key,name), section FROM policy.function")
             assert dict(cur.fetchall()) == {fn: sec for sec, fns in rbac.SECTIONS.items() for fn in fns}
 
             cur.execute("SELECT id, builtin, device, admin_class FROM policy.role")
@@ -1049,3 +1112,18 @@ def test_pg_append_only_and_monotonic_triggers(pg_db, pg_role_conn):
                 "UPDATE auth.session_revocation SET at = %s WHERE subject = '*'",
                 (t1 + timedelta(seconds=10),),
             )
+
+
+def test_production_restore_orders_profile_dependents(tmp_path):
+    from filament_kit.enterprise.store.restore.pg_dump_restore import _select_restore_toc
+
+    tables = ("gateway_endpoint", "external_run", "endpoint_binding", "usage_receipt",
+              "observation_checkpoint", "printer_profile")
+    entries = [f"{i}; 0 {i} TABLE DATA production {table} sw_owner" for i, table in enumerate(tables, 1)]
+    listing = tmp_path / "restore.list"
+    selected = _select_restore_toc(entries, listing)
+    assert selected == {("production", table) for table in tables}
+    restored = [line.split()[-2] for line in listing.read_text().splitlines()]
+    assert restored.index("printer_profile") < restored.index("endpoint_binding")
+    assert restored[-1] == "gateway_endpoint"
+    assert sorted(restored) == sorted(tables)

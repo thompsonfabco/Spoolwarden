@@ -243,6 +243,28 @@ def _select_restore_toc(toc_lines: list[str], list_path: Path) -> set[tuple[str,
     allowed = restore_data_tables()
     seeded = set(_SEEDED_TABLES)
     keep: list[str] = []
+    # Physical bindings reference printer profiles, and gateway metadata references physical bindings.
+    physical_bindings: list[str] = []
+    gateway_endpoints: list[str] = []
+    manual_order = (
+        'artifact_reference', 'artifact_approval', 'artifact_blob_hold', 'profile_qualification', 'plate',
+        'external_exclusion_qualification', 'automation_grant', 'automation_latch',
+        'circuit_profile', 'circuit_binding', 'circuit_guard', 'printer_guard',
+        'spool_guard', 'cost_basis_snapshot', 'attempt', 'readiness',
+        'execution_claim', 'material_load_review', 'material_reservation', 'command_intent',
+        'run_observation', 'command_outbox',
+        'admission_context', 'idempotency_receipt', 'receipt_tombstone', 'usage_input',
+        'submission_archive', 'submission_question', 'job_review', 'submission_review', 'run_inspection', 'lifecycle_fact',
+        'inventory_authority', 'inventory_epoch_review', 'usage_source', 'usage_link',
+        'gateway_client_binding', 'gateway_protocol_profile', 'gateway_endpoint_profile', 'gateway_virtual_file',
+        'assignment_rule_set', 'assignment_decision', 'provisional_load_plan', 'reservation_reconciliation_event',
+        'operator_task', 'shift_handoff',
+        'meter_source', 'meter_binding', 'telemetry_sample', 'telemetry_ingest_loss', 'tariff_version',
+        'energy_interval', 'energy_allocation',
+        'maintenance_schedule', 'maintenance_counter', 'maintenance_due', 'maintenance_service_log',
+        'report_rollup', 'export_job',
+    )
+    manual_tables: dict[str, str] = {}
     tables: set[tuple[str, str]] = set()
     for line in toc_lines:
         s = line.strip()
@@ -257,6 +279,8 @@ def _select_restore_toc(toc_lines: list[str], list_path: Path) -> set[tuple[str,
         if not rest.startswith("TABLE DATA "):
             raise StoreError(f"the dump holds an entry a restore never loads: {s[:200]!r}")
         parts = rest[len("TABLE DATA "):].split(" ")
+        if parts[:2] == ["production", "lifecycle_edge"]:
+            raise StoreError("a dump cannot supply the production lifecycle guard catalogue")
         if len(parts) == 3 and (parts[0], parts[1]) in seeded and not _load_table_allowed(parts[0], parts[1], allowed):
             continue        # a catalog the migrations seed (task grants, credential types...): never from a dump
         if len(parts) != 3 or not _load_table_allowed(parts[0], parts[1], allowed):
@@ -264,7 +288,23 @@ def _select_restore_toc(toc_lines: list[str], list_path: Path) -> set[tuple[str,
         if (parts[0], parts[1]) in tables:
             raise StoreError(f"the dump holds two data entries for {parts[0]}.{parts[1]}")
         tables.add((parts[0], parts[1]))
-        keep.append(s)
+        if parts[0] == "production" and parts[1] in manual_order:
+            manual_tables[parts[1]] = s
+        elif parts[:2] == ["production", "health_projection"]:
+            # Shared health rows validate their opaque projection receipt during COPY.
+            keep.insert(0, s)
+        elif parts[:2] == ["production", "work_order"]:
+            # production.job (in keep) and production.operator_task (in manual_order) reference work_order.
+            keep.insert(0, s)
+        elif parts[:2] == ["production", "gateway_endpoint"]:
+            gateway_endpoints.append(s)
+        elif parts[:2] == ["production", "endpoint_binding"]:
+            physical_bindings.append(s)
+        else:
+            keep.append(s)
+    keep.extend(physical_bindings)
+    keep.extend(gateway_endpoints)
+    keep.extend(manual_tables[t] for t in manual_order if t in manual_tables)
     _atomic_write_bytes(list_path, ("\n".join(keep) + "\n").encode("utf-8"), 0o600)
     return tables
 
@@ -479,6 +519,8 @@ def dump_to_file(out_path: Path, *, conn: Any | None = None) -> DumpManifest:
             pg_major, schema_version, compatible_from, row_counts, chain_head, partition_ranges = (
                 _query_dump_metadata(cur, spec)
             )
+            from ....plugins.print_management import artifact_snapshot
+            artifact_blobs = tuple(artifact_snapshot.query_db_artifacts(cur))
 
             pg_dump_bin = find_pg_binary("pg_dump", preferred_major=pg_major)
             pg_restore_bin = find_pg_binary("pg_restore", preferred_major=pg_major)
@@ -534,6 +576,7 @@ def dump_to_file(out_path: Path, *, conn: Any | None = None) -> DumpManifest:
             row_counts=row_counts,
             chain_head=chain_head,
             partition_ranges=partition_ranges,
+            artifact_blobs=artifact_blobs,
         )
         write_dump_manifest(manifest_sidecar_path(out_path), manifest)
         return manifest

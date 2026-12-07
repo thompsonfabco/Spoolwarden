@@ -570,6 +570,8 @@ BANNED_NAMES = {"open", "getattr", "setattr", "delattr", "__import__", "eval", "
 # config.os, events._open, release.keep, sys.modules, logging.FileHandler, socket.socket, ...) fails until it is
 # reasoned and added here; an attribute that is itself a module (M.os, M.shutil, ...) fails whatever this says.
 ATTRIBUTES = {
+    "admin_ops": {"open_owner_connection"},
+    "admission_anchor": {"prepare", "rotate"},
     "apply": {"_unit_files"},
     "backup_crypt": {"WRONG_MESSAGE", "WrongPasswordOrDamaged", "encrypt_stream"},
     # backup_io: the wrapper; each is a descriptor-anchored call, a stream helper or a re-exported class or constant
@@ -581,6 +583,7 @@ ATTRIBUTES = {
             # Fixed Hub locks, archive member mapping, restored epoch rotation, and isolated dump sidecar check.
             "inventory_snapshot", "telemetry_snapshot", "inventory_epoch_member", "rotate_restored_inventory",
             "enterprise_archive_status", "disarm_restored_webhooks", "disarm_webhook_copy",
+            "production_artifact_snapshot", "verify_isolated_production_blobs",
             "close", "copy_in", "copy_stream", "create_excl", "decrypt_file", "dup_rewound", "encrypt_file",
             "enterprise_dump", "enterprise_dump_manifest_bytes", "enterprise_dump_manifest_element",
             "enterprise_restore", "enterprise_restore_next_step", "enterprise_restore_unfinished", "env", "exists", "extract_member", "fchmod", "fchown", "fdopen", "fds_on",
@@ -593,7 +596,7 @@ ATTRIBUTES = {
             "sha256_file", "spooled", "sqlite_ro", "sqlite_scratch", "take_note", "tar_writer", "temp_file",
             "tostring", "unit_enabled", "unlink", "unlink_at", "write_all", "write_atomic", "write_file",
             "xattrs_fd", "zip_writer"},
-    "config": {"GET_COMMAND", "load", "paths"},
+    "config": {"GET_COMMAND", "PRINT_ADMISSION_ANCHOR", "PRINT_MANAGEMENT_MARKER", "load", "paths"},
     "conninfo": {"database_xml_path"},
     "demo": {"NOT_IN_DEMO", "is_on"},
     "event_sink": {"current_actor", "emit_stored"},
@@ -607,7 +610,7 @@ ATTRIBUTES = {
     "nofollow": {"lstat_at", "open_node", "skipped"},
     "output": {"CANCELLED"},
     "pwd": {"getpwnam"},
-    "re": {"compile", "fullmatch", "sub"},
+    "re": {"compile", "escape", "fullmatch", "sub"},
     "release": {"ReleaseError", "parse_version"},
     "safe_fs": {"Refused", "open_dir", "open_dir_at", "open_dir_of", "open_node", "owners", "reopen_dir",
                 "supported"},
@@ -632,9 +635,10 @@ def _real(alias: str):
 
     from filament_kit.backup import __main__ as b_main, archive, policy, restore_flow, retention, verifier as verify_mod
     from filament_kit.enterprise import sessions, siem
-    from filament_kit.enterprise.store import conninfo
-    inner = {"apply": apply, "conninfo": conninfo, "json": json, "sessions": sessions, "siem": siem,
-             "socket": socket}
+    from filament_kit.enterprise.store import admin_ops, conninfo
+    from filament_kit.plugins.print_management import admission_anchor
+    inner = {"admin_ops": admin_ops, "admission_anchor": admission_anchor, "apply": apply, "conninfo": conninfo,
+             "json": json, "sessions": sessions, "siem": siem, "socket": socket}
     if not WINDOWS:
         import grp
         import pwd
@@ -704,6 +708,9 @@ def _violations(source: str) -> list[str]:
                         ("inventory_database", "verify_snapshot", "verify_snapshot"),  # checks an open connection
                         ("inventory_backends", "NATIVE_UNIT", "NATIVE_UNIT"),          # fixed unit name
                         ("rule_journal", "FILE", "RULE_JOURNAL"),                      # fixed state file name
+                        ("plugins.print_management", "admission_anchor", "admission_anchor"),  # rotates admission epoch
+                        ("enterprise.store", "StoreError", "StoreError"),              # catches store errors on recovery
+                        ("enterprise.store", "admin_ops", "admin_ops"),                # opens owner conn for recovery
                     }:
                         continue
                     if a.name not in PROJECT_IMPORTS or (a.asname and not (a.name == "backup_io" and name == "bio")):

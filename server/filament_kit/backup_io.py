@@ -998,6 +998,37 @@ def telemetry_snapshot():
         yield
 
 
+@contextlib.contextmanager
+def production_artifact_snapshot(state_dir=None):
+    """Hold the production artifact snapshot lock while capturing DB and state tree."""
+    from . import config
+    from .plugins.print_management.artifact_snapshot import snapshot_lock
+
+    state = config.paths().state if state_dir is None else Path(state_dir)
+    if exists(state):
+        with snapshot_lock(state):
+            yield
+    else:
+        yield
+
+
+def verify_isolated_production_blobs(manifest_xml_bytes: bytes, artifacts_dir: Path) -> dict:
+    """Verify extracted production artifact blobs against the Enterprise dump manifest."""
+    from .enterprise.store.restore.models import parse_dump_manifest
+    from .plugins.print_management.artifact_snapshot import inspect_blob_dir
+
+    el = parse_xml(manifest_xml_bytes)
+    manifest = parse_dump_manifest(el)
+    statuses = inspect_blob_dir(Path(artifacts_dir), manifest.artifact_blobs)
+    held = [
+        {"digest": digest, "reason": reason}
+        for digest, reason in sorted(statuses.items())
+        if reason != "ok"
+    ]
+    verified = sum(1 for reason in statuses.values() if reason == "ok")
+    return {"verified": verified, "held": held}
+
+
 def inventory_epoch_member(cfg):
     """Map archived configuration to its generation member without touching the live generation."""
     from .inventory_identity import selection_key

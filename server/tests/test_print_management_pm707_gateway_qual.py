@@ -1,0 +1,399 @@
+"""AT-043 scope, StatusBroker fan-out, subscription caps, revocation, disabled media/native routes, and restore."""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import os
+import time
+from uuid import uuid4
+
+import httpx
+import pytest
+from starlette.testclient import TestClient
+
+from filament_kit import backup, config, demo
+from filament_kit.api import create_app
+from filament_kit.bridge import registry
+from filament_kit.bridge.family import Printers
+from filament_kit.enterprise import policy
+from filament_kit.plugins.print_management import service
+from filament_kit.plugins.print_management.external_runs import ExternalRuns
+from test_enterprise_pg_restore_scope import _release
+from test_print_management_load_at027 import _FleetReports
+from test_print_management_ownership import _login
+from test_print_management_recovery_pm211 import _setup_backup_env
+
+
+_CONFIG_DIGEST = "b" * 64  # Deterministic 64-hex printer configuration digest for AT-043 gateway fixtures.
+_DISABLED_NATIVE_MEDIA_ROUTES = (
+    ("GET", "gateway/endpoints/{}/camera"),
+    ("POST", "gateway/endpoints/{}/submit"),
+    ("POST", "gateway/endpoints/{}/commands"),
+    ("GET", "gateway/qualification"),
+)  # Disabled native/media routes that must return 404 even when DB enabled=true.
+
+
+async def _hold_sse(app, url: str, token: str, ready: asyncio.Event, release: asyncio.Event):
+    """Open an SSE stream, signal ready on 200 + first chunk, and hold until release."""
+    first = True
+
+    async def receive():
+        nonlocal first
+        if first:
+            first = False
+            return {"type": "http.request", "body": b"", "more_body": False}
+        await release.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        if message["type"] == "http.response.start":
+            assert message["status"] == 200, message["status"]
+        elif message.get("body"):
+            ready.set()
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0", "spec_version": "2.3"},
+        "http_version": "1.1",
+        "method": "GET",
+        "scheme": "http",
+        "path": url,
+        "raw_path": url.encode(),
+        "query_string": b"",
+        "headers": [(b"authorization", ("Bearer " + token).encode())],
+        "client": ("127.0.0.1", 3456),
+        "server": ("testserver", 80),
+        "root_path": "",
+    }
+    await asyncio.wait_for(app(scope, receive, send), timeout=15)
+
+
+async def _watch_until_close(app, url: str, token: str, on_snapshot=None) -> tuple[list[bytes], float]:
+    """Stream SSE until server closes or timeout, returning received chunks and elapsed seconds."""
+    first = True
+    closed = asyncio.Event()
+    chunks = []
+    started = time.perf_counter()
+
+    async def receive():
+        nonlocal first
+        if first:
+            first = False
+            return {"type": "http.request", "body": b"", "more_body": False}
+        await closed.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        if message["type"] == "http.response.start":
+            assert message["status"] == 200, message["status"]
+        elif message.get("body"):
+            chunks.append(message["body"])
+            if len(chunks) == 1 and on_snapshot is not None:
+                await on_snapshot(message["body"])
+        elif message["type"] == "http.response.body" and not message.get("more_body", False):
+            closed.set()
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0", "spec_version": "2.3"},
+        "http_version": "1.1",
+        "method": "GET",
+        "scheme": "http",
+        "path": url,
+        "raw_path": url.encode(),
+        "query_string": b"",
+        "headers": [(b"authorization", ("Bearer " + token).encode())],
+        "client": ("127.0.0.1", 4567),
+        "server": ("testserver", 80),
+        "root_path": "",
+    }
+    await asyncio.wait_for(app(scope, receive, send), timeout=5.0)
+    return chunks, time.perf_counter() - started
+
+
+def _seed_at043_fleet(db, tmp_path, monkeypatch):
+    """Seed 100 printers across 4 departments/pools and 6 scoped users."""
+    db.execute("INSERT INTO production.scope_deployment(enabled) VALUES(true) ON CONFLICT DO NOTHING")
+    for dept_idx in range(4):
+        db.execute(
+            "INSERT INTO production.scope_domain(department_key,site_key,project_scope) VALUES(%s,%s,%s)",
+            (f"dept-{dept_idx}", f"site-{dept_idx}", f"scope-{dept_idx}"),
+        )
+
+    users = []
+    with db.transaction(), db.cursor() as cur:
+        for u_idx in range(6):
+            uid, tok = _login(cur, f"at043-user-{u_idx}", "administrator")
+            users.append((uid, tok, u_idx % 4))
+
+    for uid, _, dept_idx in users:
+        project = f"proj-{dept_idx}"
+        pool = f"pool-{dept_idx}"
+        db.execute(
+            "INSERT INTO production.scope_project_map(owner_id,project_key,department_key,site_key,project_scope) "
+            "VALUES(%s,%s,%s,%s,%s)",
+            (uid, project, f"dept-{dept_idx}", f"site-{dept_idx}", f"scope-{dept_idx}"),
+        )
+        db.execute(
+            "INSERT INTO production.scope_pool_map(owner_id,project_key,pool_id,pool_scope) VALUES(%s,%s,%s,%s)",
+            (uid, project, pool, f"pool-scope-{dept_idx}"),
+        )
+        for pool_scope in ("", f"pool-scope-{dept_idx}"):
+            db.execute(
+                "INSERT INTO production.scope_membership(user_id,department_key,site_key,project_scope,pool_scope) "
+                "VALUES(%s,%s,%s,%s,%s)",
+                (uid, f"dept-{dept_idx}", f"site-{dept_idx}", f"scope-{dept_idx}", pool_scope),
+            )
+
+    printer_ids = [f"pm707-printer-{idx:03d}" for idx in range(100)]
+    reg_records = {}
+    for idx, pid in enumerate(printer_ids):
+        dept_idx = idx % 4
+        owner_id = users[idx][0] if idx < len(users) else users[dept_idx][0]
+        reg_records[pid] = registry.Printer(serial=pid, family="bambu", configured=True)
+        db.execute(
+            "INSERT INTO production.printer_profile(printer_id,owner_id,project_id,pool_id,"
+            "registry_generation,revision,config_digest) VALUES(%s,%s,%s,%s,1,1,%s)",
+            (pid, owner_id, f"proj-{dept_idx}", f"pool-{dept_idx}", _CONFIG_DIGEST),
+        )
+    monkeypatch.setattr(registry, "load", lambda: reg_records)
+    reports = _FleetReports(printer_ids)
+    return users, printer_ids, reports
+
+
+def test_at043_gateway_fanout_caps_revocation_and_disabled_routes(pg_store, pg_role_conn, tmp_path, monkeypatch):
+    """AT-043: 100-printer fan-out, 20/user & 100/Hub caps, revocation <= 5s, reset, cursor forgery, and 404s."""
+    with pg_store["helper"].write.helper() as tx:
+        policy.save_policy(policy.load_policy(tx=tx, apply_break_glass=False), tx=tx)
+
+    db = pg_role_conn("sw_owner", autocommit=True)
+    monkeypatch.setenv("FK_STATE", str(tmp_path / "state"))
+    monkeypatch.setattr(demo, "is_on", lambda: False)
+    cfg = {
+        **config.DEFAULTS,
+        "modules": {
+            **config.DEFAULTS.get("modules", {}),
+            "server": True,
+            "enterprise": True,
+            "printers": True,
+            "klipper": True,
+            "print_management": True,
+        },
+        "print_management": {"profile": "manual_core", "draining": False},
+    }
+    config.save(cfg)
+    (config.paths().etc / config.PRINT_MANAGEMENT_MARKER).write_bytes(service.policy_record(cfg))
+
+    users, printer_ids, reports = _seed_at043_fleet(db, tmp_path, monkeypatch)
+    printers = Printers(bambu=reports)
+    producer = ExternalRuns(printers.production_fleet)
+    broker = printers.production_fleet.gateway
+
+    # Sweep all 100 printers into StatusBroker (32 per tick -> 4 ticks).
+    for _ in range(4):
+        producer.tick()
+    assert len(broker._sources) == 100
+
+    app = create_app(sm=object(), printers=printers)
+    route = "/api/production/v1/gateway/endpoints"
+    user_endpoints = {}
+    with TestClient(app) as client:
+        for u_idx, (_, tok, _dept_idx) in enumerate(users):
+            hdr = {"Authorization": "Bearer " + tok}
+            pid = printer_ids[u_idx]
+            rev = client.post(route, headers=hdr, json={"review": True, "printer_id": pid})
+            assert rev.status_code == 200, rev.text
+            created = client.post(
+                route,
+                headers=hdr,
+                json={
+                    "slug": f"pm707-gw-{u_idx}",
+                    "display_name": f"PM707 {u_idx}",
+                    "printer_id": pid,
+                    "binding_digest": rev.json()["binding_digest"],
+                },
+            )
+            assert created.status_code == 201, created.text
+            user_endpoints[u_idx] = created.json()["id"]
+        dept_endpoints = {d: user_endpoints[d] for d in range(4)}
+
+        # 1. Cross-department fan-out: own endpoint -> 200, other depts -> 404.
+        async def _fanout():
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as ac:
+                for u_idx, (_, tok, dept_idx) in enumerate(users):
+                    hdr = {"Authorization": "Bearer " + tok}
+                    own_ep = user_endpoints[u_idx]
+                    r_own = await ac.get(f"{route}/{own_ep}/status", headers=hdr)
+                    assert r_own.status_code == 200
+                    for other_idx, other_ep in dept_endpoints.items():
+                        if other_idx != dept_idx:
+                            assert (await ac.get(f"{route}/{other_ep}/status", headers=hdr)).status_code == 404
+
+        asyncio.run(_fanout())
+
+        # 2. 20/user cap (429 subscription_limit) + clean disconnect release + double-release guard.
+        uid0, tok0, d0 = users[0]
+        ep0 = dept_endpoints[d0]
+
+        async def _check_per_user_cap():
+            release = asyncio.Event()
+            tasks = []
+            for _ in range(20):
+                ready = asyncio.Event()
+                tasks.append((ready, asyncio.create_task(_hold_sse(app, f"{route}/{ep0}/events", tok0, ready, release))))
+            await asyncio.gather(*(r.wait() for r, _ in tasks))
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as ac:
+                capped = await ac.get(f"{route}/{ep0}/events", headers={"Authorization": "Bearer " + tok0})
+                assert capped.status_code == 429 and capped.json()["error"] == "subscription_limit"
+            release.set()
+            await asyncio.gather(*(t for _, t in tasks))
+
+        asyncio.run(_check_per_user_cap())
+        assert broker._subscribers.get(uid0, 0) == 0
+        broker.release(uid0)
+        broker.release("missing-user-id")
+
+        # 3. 100/Hub cap across 5 users (20 each = 100) -> 6th user gets 429; disconnect frees capacity.
+        async def _check_hub_cap():
+            release = asyncio.Event()
+            tasks = []
+            for u_idx in range(5):
+                _, tok, _d_idx = users[u_idx]
+                ep = user_endpoints[u_idx]
+                for _ in range(20):
+                    ready = asyncio.Event()
+                    tasks.append((ready, asyncio.create_task(_hold_sse(app, f"{route}/{ep}/events", tok, ready, release))))
+            await asyncio.gather(*(r.wait() for r, _ in tasks))
+            _, tok5, _d5 = users[5]
+            ep5 = user_endpoints[5]
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as ac:
+                hub_capped = await ac.get(f"{route}/{ep5}/events", headers={"Authorization": "Bearer " + tok5})
+                assert hub_capped.status_code == 429 and hub_capped.json()["error"] == "subscription_limit"
+            release.set()
+            await asyncio.gather(*(t for _, t in tasks))
+
+        asyncio.run(_check_hub_cap())
+        assert sum(broker._subscribers.values()) == 0
+
+        # 4. Cross-scope cursor forgery denial & tampered cursor denial.
+        cursor_0 = client.get(f"{route}/{ep0}/status", headers={"Authorization": "Bearer " + tok0}).json()["cursor"]
+        _, tok1, d1 = users[1]
+        ep1 = dept_endpoints[d1]
+        assert client.get(f"{route}/{ep0}/events", headers={"Authorization": "Bearer " + tok1}, params={"cursor": cursor_0}).status_code == 404
+        forged = client.get(f"{route}/{ep1}/events", headers={"Authorization": "Bearer " + tok1}, params={"cursor": cursor_0})
+        assert forged.status_code == 409 and forged.json()["error"] == "snapshot_required"
+        tampered = client.get(f"{route}/{ep0}/events", headers={"Authorization": "Bearer " + tok0}, params={"cursor": cursor_0[:-1] + ("0" if cursor_0[-1] != "0" else "1")})
+        assert tampered.status_code == 409 and tampered.json()["error"] == "snapshot_required"
+
+        # 5. Endpoint revision bump emits event: reset (snapshot_required) and invalidates old cursor.
+        async def _bump_revision(_chunk):
+            res = await asyncio.to_thread(
+                client.patch,
+                f"{route}/{ep0}",
+                headers={"Authorization": "Bearer " + tok0},
+                json={"revision": 1, "display_name": "PM707-Revised"},
+            )
+            assert res.status_code == 200, res.text
+
+        rev_chunks, rev_elapsed = asyncio.run(_watch_until_close(app, f"{route}/{ep0}/events", tok0, _bump_revision))
+        assert rev_elapsed <= 5.0
+        assert any(b"event: reset" in c and b"snapshot_required" in c for c in rev_chunks)
+        assert client.get(f"{route}/{ep0}/events", headers={"Authorization": "Bearer " + tok0}, params={"cursor": cursor_0}).status_code == 409
+
+        # 6. Disabled native/media routes return 404 even if DB enabled=true.
+        db.execute("UPDATE production.endpoint_binding SET enabled=true WHERE endpoint_id=%s", (ep0,))
+        db.execute("UPDATE production.gateway_endpoint SET enabled=true WHERE endpoint_id=%s", (ep0,))
+        for method, template in _DISABLED_NATIVE_MEDIA_ROUTES:
+            res = client.request(method, "/api/production/v1/" + template.format(ep0), headers={"Authorization": "Bearer " + tok0})
+            assert (res.status_code, res.json()["error"]) == (404, "not_found"), (method, template, res.text)
+
+        # 7. Live scope revocation & live session revocation close SSE <= 5 s.
+        uid4, tok4, _d4 = users[4]
+        ep4 = user_endpoints[4]
+
+        async def _revoke_scope(_chunk):
+            await asyncio.to_thread(db.execute, "DELETE FROM production.scope_membership WHERE user_id=%s", (uid4,))
+
+        scope_chunks, scope_elapsed = asyncio.run(_watch_until_close(app, f"{route}/{ep4}/events", tok4, _revoke_scope))
+        assert scope_elapsed <= 5.0 and len(scope_chunks) == 1 and b"event: snapshot" in scope_chunks[0]
+
+        uid5, tok5, _d5 = users[5]
+        ep5 = user_endpoints[5]
+
+        async def _revoke_session(_chunk):
+            await asyncio.to_thread(db.execute, "DELETE FROM auth.session WHERE user_id=%s", (uid5,))
+
+        sess_chunks, sess_elapsed = asyncio.run(_watch_until_close(app, f"{route}/{ep5}/events", tok5, _revoke_session))
+        assert sess_elapsed <= 5.0 and len(sess_chunks) == 1 and b"event: snapshot" in sess_chunks[0]
+        assert sum(broker._subscribers.values()) == 0
+
+
+def test_at043_post_restore_disables_endpoints_and_invalidates_cursors(pg_store, pg_role_conn, tmp_path, monkeypatch):
+    """AT-043: Backup/restore disables gateway endpoints and invalidates prior sessions and cursors."""
+    if os.name != "posix":
+        pytest.skip("POSIX admission anchor rotation requires Unix permissions")
+    with pg_store["helper"].write.helper() as tx:
+        policy.save_policy(policy.load_policy(tx=tx, apply_break_glass=False), tx=tx)
+
+    owner = pg_role_conn("sw_owner", autocommit=True)
+    _setup_backup_env(tmp_path, monkeypatch, pg_store)
+    with owner.transaction(), owner.cursor() as cur:
+        uid, token = _login(cur, "pm707-restore-admin", "administrator")
+
+    device = "pm707-restore-printer"
+    monkeypatch.setattr(registry, "load", lambda: {device: registry.Printer(serial=device, family="bambu", configured=True)})
+    owner.execute(
+        "INSERT INTO production.printer_profile(printer_id,owner_id,registry_generation,revision,config_digest) "
+        "VALUES(%s,%s,1,1,%s)",
+        (device, uid, _CONFIG_DIGEST),
+    )
+
+    printers = Printers(bambu=_FleetReports([device]))
+    route = "/api/production/v1/gateway/endpoints"
+    hdr = {"Authorization": "Bearer " + token}
+    with TestClient(create_app(sm=object(), printers=printers)) as client:
+        rev = client.post(route, headers=hdr, json={"review": True, "printer_id": device})
+        assert rev.status_code == 200, rev.text
+        created = client.post(
+            route,
+            headers=hdr,
+            json={"slug": "pm707-restore", "display_name": "Restore GW", "printer_id": device, "binding_digest": rev.json()["binding_digest"]},
+        )
+        assert created.status_code == 201, created.text
+        ep_id = created.json()["id"]
+        pre_cursor = client.get(f"{route}/{ep_id}/status", headers=hdr).json()["cursor"]
+
+    archive = backup.create()
+    _release(owner)
+    assert backup.restore(archive, yes=True, run=lambda cmd: 0) == 0
+    (tmp_path / "etc" / config.PRINT_MANAGEMENT_MARKER).write_bytes(service.policy_record(config.load()))
+
+    owner = pg_role_conn("sw_owner", autocommit=True)
+    assert owner.execute("SELECT enabled FROM production.gateway_endpoint WHERE endpoint_id=%s", (ep_id,)).fetchone() == (False,)
+    assert owner.execute("SELECT enabled FROM production.endpoint_binding WHERE endpoint_id=%s", (ep_id,)).fetchone() == (False,)
+
+    with owner.transaction(), owner.cursor() as cur:
+        fresh_token = "fks_" + uuid4().hex
+        digest = hashlib.sha256(fresh_token.encode()).digest()
+        cur.execute(
+            "INSERT INTO auth.session(token_hash,user_id,kind,client_type,auth_method,amr,aal,phishing_resistant,"
+            "auth_time,expires_at,abs_expires_at,idle_s,sliding_s) "
+            "VALUES (sha256(%s),%s,'browser','web','local',ARRAY['pwd'],1,false,now(),"
+            "now()+interval '1 hour',now()+interval '8 hours',1800,0)",
+            (digest, uid),
+        )
+
+    with TestClient(create_app(sm=object(), printers=printers)) as client:
+        # Old session token is invalidated after restore.
+        assert client.get(f"{route}/{ep_id}/status", headers=hdr).status_code == 401
+        assert client.get(f"{route}/{ep_id}/events", headers=hdr, params={"cursor": pre_cursor}).status_code == 401
+
+        # Fresh session sees disabled endpoint as review_required and rejects pre-restore cursor with 409.
+        fresh_hdr = {"Authorization": "Bearer " + fresh_token}
+        post_status = client.get(f"{route}/{ep_id}/status", headers=fresh_hdr)
+        assert post_status.status_code == 200
+        body = post_status.json()
+        assert body["connection_state"] == "unknown"
+        assert body["null_reasons"]["progress_percent"] == "review_required"
+        stale_ev = client.get(f"{route}/{ep_id}/events", headers=fresh_hdr, params={"cursor": pre_cursor})
+        assert stale_ev.status_code == 409 and stale_ev.json()["error"] == "snapshot_required"
