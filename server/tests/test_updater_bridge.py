@@ -148,3 +148,49 @@ def test_the_station_voice_step_reads_the_tts_choice_by_either_name(monkeypatch,
     monkeypatch.setattr(station_sync, "_tts_requirements", boom)
     station_sync._station_voice(None, "en_US-test")
     assert "the panel speaks with espeak-ng (no Piper voice)" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("env, expect", [
+    ({"SPOOLWARDEN_GITHUB_TOKEN": "new"}, "new"),
+    ({"FK_GITHUB_TOKEN": "old"}, "old"),
+    ({"SPOOLWARDEN_GITHUB_TOKEN": "new", "FK_GITHUB_TOKEN": "old"}, "new"),
+    ({"SPOOLWARDEN_GITHUB_TOKEN": "", "FK_GITHUB_TOKEN": "old"}, None),      # set but empty still wins
+    ({}, None),
+])
+def test_release_reads_the_token_by_either_name(monkeypatch, env, expect):
+    from filament_kit import release
+    for name in ("SPOOLWARDEN_GITHUB_TOKEN", "FK_GITHUB_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    assert release.read_token(None) == expect
+
+
+def test_release_finds_the_demo_marker_under_either_state_name(tmp_path, monkeypatch):
+    from filament_kit import release
+    new, old = tmp_path / "new", tmp_path / "old"
+    for root in (new, old):
+        (root / "demo").mkdir(parents=True)
+    (old / "demo" / "demo.xml").write_text("<demo/>", encoding="utf-8")
+    monkeypatch.delenv("SPOOLWARDEN_STATE", raising=False)
+    monkeypatch.setenv("FK_STATE", str(old))
+    assert release._demo_on() is True
+    monkeypatch.setenv("SPOOLWARDEN_STATE", str(new))          # the new name wins: its folder has no marker
+    assert release._demo_on() is False
+
+
+def test_get_sh_reads_the_new_names_first_and_carries_release_py():
+    import shutil
+    import subprocess
+    root = Path(__file__).resolve().parents[2]
+    text = (root / "get.sh").read_text(encoding="utf-8")
+    assert 'local state="${SPOOLWARDEN_STATE-${FK_STATE:-/var/lib/filament-kit}}"' in text
+    assert "SPOOLWARDEN_GITHUB_TOKEN" in text and text.count("_env_first(") == 3    # the definition and its two uses
+    sh = shutil.which("sh")
+    if sh:
+        expr = "${SPOOLWARDEN_STATE-${FK_STATE:-/var/lib/filament-kit}}"
+        for env, want in (({}, "/var/lib/filament-kit"), ({"FK_STATE": "/o"}, "/o"),
+                          ({"SPOOLWARDEN_STATE": "/n", "FK_STATE": "/o"}, "/n"), ({"SPOOLWARDEN_STATE": ""}, "")):
+            r = subprocess.run([sh, "-c", f'printf %s "{expr}"'], env={"PATH": "/usr/bin:/bin", **env},
+                               capture_output=True, text=True)
+            assert r.stdout == want, (env, r.stdout)

@@ -12,7 +12,7 @@
 #   --mode M, --modules a,b, --server NAME-OR-IP, --set KEY=VALUE (repeatable, with --modules)
 #                      passed to install.sh (no questions asked when given); --set gives a chosen module a setting
 #                      it needs, e.g. --set web.public_url=https://kit.example.net/filament for web
-#   --token-file FILE  a GitHub token for a private repo (or set FK_GITHUB_TOKEN; with sudo use `sudo -E` or
+#   --token-file FILE  a GitHub token for a private repo (or set SPOOLWARDEN_GITHUB_TOKEN or FK_GITHUB_TOKEN; with sudo use `sudo -E` or
 #                      the file). The token is never printed and goes only to api.github.com and
 #                      objects.githubusercontent.com over https.
 #   --repo OWNER/NAME, --api URL   another repo, or a mirror of the GitHub API (testing: tools/e2e/run.sh
@@ -116,7 +116,7 @@ fk_outer_tty() {
 # (updates.printers_idle). Every printer's mapping.lock is held (exclusive, not waiting) until this script ends,
 # so neither can start while install.sh stops and replaces the services. A fresh install has no printers yet.
 fk_hold_printers() {
-    local state="${FK_STATE:-/var/lib/filament-kit}" lock fd name
+    local state="${SPOOLWARDEN_STATE-${FK_STATE:-/var/lib/filament-kit}}" lock fd name
     [ -d "$state/printers" ] || return 0
     for lock in "$state"/printers/*/mapping.lock; do
         [ -e "$lock" ] || continue
@@ -182,7 +182,7 @@ read), `SHA256SUMS` (sha256sum lines for every asset) and `SHA256SUMS.sig` (base
 SHA256SUMS, made by release CI with the secret FK_RELEASE_KEY). The signature is checked with PUBKEY below before the tarball is downloaded, then the tarball's
 hash against the signed list; anything that does not match is deleted and nothing is unpacked.
 
-A GitHub token (private repos; `--token-file` or FK_GITHUB_TOKEN) is sent only over https to TOKEN_HOSTS and
+A GitHub token (private repos; `--token-file`, SPOOLWARDEN_GITHUB_TOKEN or FK_GITHUB_TOKEN) is sent only over https to TOKEN_HOSTS and
 never on a redirect; it is never printed.
 """
 from __future__ import annotations
@@ -203,22 +203,22 @@ import urllib.parse
 import urllib.request
 from pathlib import Path, PurePosixPath
 
-REPO = "thompsonfabco/Spoolwarden"
-API = "https://api.github.com"
+REPO = "thompsonfabco/Spoolwarden"  # the GitHub repository releases are read from
+API = "https://api.github.com"  # the GitHub API the release lookup talks to
 # The release public key: ed25519, the raw 32 bytes in base64. Empty until the owner runs
 # `tools/sign_release.py keygen` then `tools/sign_release.py set-pubkey <key>`; nothing verifies without it.
 PUBKEY = "CUwA4XV86H/Orv8A1f7ghiTarDdsPdrpZjQsTvJpJCA="
-TOKEN_HOSTS = frozenset({"api.github.com", "objects.githubusercontent.com"})
-SUMS = "SHA256SUMS"
-SIG = "SHA256SUMS.sig"
-LIMIT_JSON = 4 << 20
-LIMIT_SUMS = 64 << 10
-LIMIT_SIG = 1 << 10
-LIMIT_TARBALL = 1 << 30
+TOKEN_HOSTS = frozenset({"api.github.com", "objects.githubusercontent.com"})  # the only hosts a token is ever sent to
+SUMS = "SHA256SUMS"  # the release asset that lists every asset's hash
+SIG = "SHA256SUMS.sig"  # the release asset holding the signature of SUMS
+LIMIT_JSON = 4 << 20  # most bytes read from an API answer
+LIMIT_SUMS = 64 << 10  # most bytes read from the hash list
+LIMIT_SIG = 1 << 10  # most bytes read from the signature
+LIMIT_TARBALL = 1 << 30  # most bytes downloaded for the release tarball
 # MAJOR.MINOR.PATCH as release.yml allows it (no pre-release tags)
 VERSION_RE = re.compile(r"(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]?)\.(0|[1-9][0-9]?)")
-_SUM_LINE = re.compile(r"([0-9a-f]{64}) [ *]([A-Za-z0-9][A-Za-z0-9._+-]*)")
-_CHUNK = 1 << 16
+_SUM_LINE = re.compile(r"([0-9a-f]{64}) [ *]([A-Za-z0-9][A-Za-z0-9._+-]*)")  # one line of the hash list: hash, then file name
+_CHUNK = 1 << 16  # bytes read per step when hashing or downloading
 
 
 class ReleaseError(Exception):
@@ -228,9 +228,17 @@ class ReleaseError(Exception):
 NOT_IN_DEMO = "Not in the demo."      # the same sentence as filament_kit.demo.NOT_IN_DEMO (this file imports no package)
 
 
+def _env_first(new: str, old: str, default: str = "") -> str:
+    """The value of `new` if it is set (even empty), else of `old`, else `default` (the same rule as filament_kit.envnames,
+    which this file cannot import)."""
+    if new in os.environ:
+        return os.environ[new]
+    return os.environ.get(old, default)
+
+
 def _demo_on() -> bool:
     """The Hub's demo is on while <state>/demo/demo.xml is a file (not a link): the demo downloads nothing."""
-    marker = Path(os.environ.get("FK_STATE", "/var/lib/filament-kit")) / "demo" / "demo.xml"
+    marker = Path(_env_first("SPOOLWARDEN_STATE", "FK_STATE", "/var/lib/filament-kit")) / "demo" / "demo.xml"
     try:
         return marker.is_file() and not marker.is_symlink()
     except OSError:
@@ -240,10 +248,10 @@ def _demo_on() -> bool:
 # ---------------------------------------------------------------- ed25519 verification (RFC 8032, section 5.1.7)
 # Verification only: every input is public, so plain integer arithmetic is fine (no constant-time concerns).
 
-_P = 2 ** 255 - 19
-_L = 2 ** 252 + 27742317777372353535851937790883648493
-_D = -121665 * pow(121666, _P - 2, _P) % _P
-_SQRT_M1 = pow(2, (_P - 1) // 4, _P)
+_P = 2 ** 255 - 19  # the prime of the curve's field
+_L = 2 ** 252 + 27742317777372353535851937790883648493  # the order of the base point
+_D = -121665 * pow(121666, _P - 2, _P) % _P  # the curve constant d
+_SQRT_M1 = pow(2, (_P - 1) // 4, _P)  # a square root of -1 in the field
 
 
 def _add(a, b):
@@ -299,8 +307,8 @@ def _decompress(s: bytes):
     return (x, y, 1, x * y % _P)
 
 
-_GY = 4 * pow(5, _P - 2, _P) % _P
-_G = (_recover_x(_GY, 0), _GY, 1, _recover_x(_GY, 0) * _GY % _P)
+_GY = 4 * pow(5, _P - 2, _P) % _P  # y of the base point
+_G = (_recover_x(_GY, 0), _GY, 1, _recover_x(_GY, 0) * _GY % _P)  # the base point, in extended coordinates
 
 
 def ed25519_verify(public: bytes, message: bytes, signature: bytes) -> bool:
@@ -359,7 +367,7 @@ def parse_sums(data: bytes) -> dict[str, str]:
     return out
 
 
-_IDENTITY = (0, 1, 1, 0)
+_IDENTITY = (0, 1, 1, 0)  # the neutral point, in extended coordinates
 
 
 def small_order(point) -> bool:
@@ -609,7 +617,7 @@ def extract(tarball: Path, version: str, dest: Path) -> Path:
 # ---------------------------------------------------------------- command line (get.sh)
 
 def read_token(token_file: str | None) -> str | None:
-    """FK_GITHUB_TOKEN, else the first line of `token_file`. Never printed."""
+    """SPOOLWARDEN_GITHUB_TOKEN or FK_GITHUB_TOKEN, else the first line of `token_file`. Never printed."""
     if token_file:
         try:
             with open(token_file, encoding="utf-8") as fh:
@@ -619,7 +627,7 @@ def read_token(token_file: str | None) -> str | None:
         if not tok:
             raise ReleaseError(f"the token file {token_file} is empty")
         return tok
-    return os.environ.get("FK_GITHUB_TOKEN", "").strip() or None
+    return _env_first("SPOOLWARDEN_GITHUB_TOKEN", "FK_GITHUB_TOKEN").strip() or None
 
 
 def keep(version: str, src: Path, store: Path) -> Path:
