@@ -13,18 +13,24 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.resume
 
 /** A Spoolwarden server announced on this network. [host] is a resolved address. */
 data class DiscoveredServer(val name: String, val host: String, val port: Int)
 
-/** Finds servers advertising `_filamentkit._tcp` with NsdManager. Collecting [servers] runs the browse; cancelling stops it. */
+/**
+ * Finds servers advertising `_spoolwarden._tcp` or `_filamentkit._tcp` with NsdManager (a Hub announces both; older
+ * Hubs only the second). One server found under both types is listed once. Collecting [servers] runs the browse;
+ * cancelling stops it.
+ */
 class Discovery(context: Context) {
     private val nsd = context.applicationContext.getSystemService(Context.NSD_SERVICE) as NsdManager
 
     /** Live list of resolved servers, re-emitted whenever one appears or disappears. */
     fun servers(): Flow<List<DiscoveredServer>> = callbackFlow {
-        val found = LinkedHashMap<String, DiscoveredServer>()
+        val found = LinkedHashMap<Pair<String, String>, DiscoveredServer>()      // by (service type, service name)
+        fun list() = uniqueServers(found.values)
         val events = Channel<Event>(Channel.UNLIMITED)
 
         // One consumer owns `found`; older Android allows one resolve at a time, so resolve sequentially.
@@ -34,41 +40,54 @@ class Discovery(context: Context) {
                     is Event.Found -> {
                         val resolved = withTimeoutOrNull(RESOLVE_TIMEOUT_MS) { resolve(event.info) } ?: continue
                         val host = resolved.addresses().firstOrNull() ?: continue
-                        found[resolved.serviceName] = DiscoveredServer(resolved.serviceName, host, resolved.port)
-                        trySend(found.values.toList())
+                        found[event.type to resolved.serviceName] = DiscoveredServer(resolved.serviceName, host, resolved.port)
+                        trySend(list())
                     }
-                    is Event.Lost -> if (found.remove(event.name) != null) trySend(found.values.toList())
+                    is Event.Lost -> if (found.remove(event.type to event.name) != null) trySend(list())
                 }
             }
         }
 
-        val listener = object : NsdManager.DiscoveryListener {
-            override fun onServiceFound(serviceInfo: NsdServiceInfo) { events.trySend(Event.Found(serviceInfo)) }
-            override fun onServiceLost(serviceInfo: NsdServiceInfo) { events.trySend(Event.Lost(serviceInfo.serviceName)) }
+        val failed = AtomicInteger(0)                   // browses that could not start; all of them failing ends the flow
+        fun listener(type: String) = object : NsdManager.DiscoveryListener {
+            override fun onServiceFound(serviceInfo: NsdServiceInfo) { events.trySend(Event.Found(type, serviceInfo)) }
+            override fun onServiceLost(serviceInfo: NsdServiceInfo) { events.trySend(Event.Lost(type, serviceInfo.serviceName)) }
             override fun onDiscoveryStarted(serviceType: String) = Unit
             override fun onDiscoveryStopped(serviceType: String) = Unit
-            override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) { close() }
+            override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
+                if (failed.incrementAndGet() == SERVICE_TYPES.size) close()
+            }
             override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) = Unit
         }
+        val listeners = SERVICE_TYPES.map { it to listener(it) }
         trySend(emptyList())
         // Without the API 37 local network permission browsing would open the system device picker: stay empty.
         if (LocalNetwork.missing()) {
             awaitClose { events.close() }
             return@callbackFlow
         }
-        try {
-            nsd.discoverServices(SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, listener)
-        } catch (_: RuntimeException) { // NSD refused to start: no servers, not a crash
+        val started = listeners.filter { (type, listener) ->
+            try {
+                nsd.discoverServices(type, NsdManager.PROTOCOL_DNS_SD, listener)
+                true
+            } catch (_: RuntimeException) { // NSD refused to start this browse: no servers from it, not a crash
+                failed.incrementAndGet()
+                false
+            }
+        }
+        if (started.isEmpty()) {
             close()
             awaitClose { events.close() }
             return@callbackFlow
         }
         awaitClose {
             events.close()
-            try {
-                nsd.stopServiceDiscovery(listener)
-            } catch (_: IllegalArgumentException) {
-                // discovery never started
+            started.forEach { (_, listener) ->
+                try {
+                    nsd.stopServiceDiscovery(listener)
+                } catch (_: IllegalArgumentException) {
+                    // discovery never started
+                }
             }
         }
     }.conflate()
@@ -90,8 +109,14 @@ class Discovery(context: Context) {
     }
 
     private sealed interface Event {
-        class Found(val info: NsdServiceInfo) : Event
-        class Lost(val name: String) : Event
+        class Found(
+            val type: String,                // the mDNS type it was found under
+            val info: NsdServiceInfo,        // the unresolved service to resolve
+        ) : Event
+        class Lost(
+            val type: String,                // the mDNS type it was lost under
+            val name: String,                // its service name
+        ) : Event
     }
 
     @Suppress("DEPRECATION")
@@ -118,8 +143,13 @@ class Discovery(context: Context) {
         return all.mapNotNull { it.hostAddress }.sortedBy { ':' in it } // IPv4 first
     }
 
-    private companion object {
-        const val SERVICE_TYPE = "_filamentkit._tcp"
+    internal companion object {
+        /** The mDNS types a Hub announces: the new name first, then the old one, which Hubs keep announcing. */
+        val SERVICE_TYPES = listOf("_spoolwarden._tcp", "_filamentkit._tcp")
+
+        /** One entry per server: a Hub found under both types (same service name) is listed once, in first-found order. */
+        fun uniqueServers(found: Collection<DiscoveredServer>): List<DiscoveredServer> = found.distinctBy { it.name }
+
         const val HOSTS_WAIT_MS = 3_000L
         const val RESOLVE_TIMEOUT_MS = 5_000L
     }

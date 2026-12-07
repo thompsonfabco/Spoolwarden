@@ -72,4 +72,32 @@ class AlertNotifierTest {
         assertNull(AlertNotifier.targetOf(Intent()))
         assertNull(AlertNotifier.targetOf(null))
     }
+
+    @Test fun aTapPostedBeforeTheUpdateWithTheOldExtrasStillOpensItsPlace() {
+        val old = Intent().putExtra("filamentkit.alert", true).putExtra("filamentkit.alert.place", "printer")
+            .putExtra("filamentkit.alert.place_id", "p-3")
+        assertEquals(AlertTarget.Printer("p-3"), AlertNotifier.targetOf(old))
+        assertEquals(AlertTarget.RunningLow, AlertNotifier.targetOf(Intent().putExtra("filamentkit.alert", true)
+            .putExtra("filamentkit.alert.place", "running_low")))
+        // a new tap carries the new names only
+        assertEquals("spoolwarden.alert", AlertNotifier.EXTRA_ALERT)
+        assertEquals("spoolwarden.alert.place", AlertNotifier.EXTRA_PLACE)
+        assertEquals("spoolwarden.alert.place_id", AlertNotifier.EXTRA_PLACE_ID)
+    }
+
+    @Test fun aPostedAlertCarriesTheNewExtrasAndOpensItsPlace() {
+        notifier.act(listOf(NotifyAction.Show("alert:event:1", event(1))))
+        val tap = shadowOf(shown().single().contentIntent).savedIntent
+        assertTrue(tap.getBooleanExtra("spoolwarden.alert", false))
+        assertFalse(tap.hasExtra("filamentkit.alert"))
+        assertEquals(AlertTarget.Printer("p-3"), AlertNotifier.targetOf(tap))
+    }
+
+    @Test fun theNewExtrasWinOverTheOldOnesWhenBothAreThere() {
+        val both = Intent().putExtra(AlertNotifier.EXTRA_ALERT, true).putExtra(AlertNotifier.EXTRA_PLACE, "printer")
+            .putExtra(AlertNotifier.EXTRA_PLACE_ID, "p-new")
+            .putExtra("filamentkit.alert", true).putExtra("filamentkit.alert.place", "printer")
+            .putExtra("filamentkit.alert.place_id", "p-old")
+        assertEquals(AlertTarget.Printer("p-new"), AlertNotifier.targetOf(both))
+    }
 }
