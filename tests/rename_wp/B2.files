@@ -3,3 +3,4 @@ pc-sync/fksync/client.py
 pc-sync/fksync/__main__.py
 pc-sync/tests/test_client.py
 pc-sync/tests/test_cli.py
+pc-sync/fksync/config_gui.py
