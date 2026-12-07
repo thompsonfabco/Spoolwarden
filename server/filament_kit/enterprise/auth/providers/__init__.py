@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Any, Iterator
 
-from ...envnames import env_for_old
+from ....envnames import env_for_old
 from .. import registry
 from ..types import AuthenticatorProvider, CredentialMeta
 

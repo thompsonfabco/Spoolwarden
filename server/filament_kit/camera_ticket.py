@@ -19,6 +19,8 @@ import threading
 import time
 from urllib.parse import quote
 
+from . import newnames
+
 TTL = 60                 # seconds a ticket waits for its first use
 SESSION_TTL = 600        # seconds of idle a session lives in the Hub's memory (its cookie has no Max-Age)
 MAX_LIVE = 256           # tickets
