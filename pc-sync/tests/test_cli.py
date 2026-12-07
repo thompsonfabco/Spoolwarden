@@ -398,3 +398,39 @@ def test_status_while_a_run_holds_the_lock_still_answers(paths, capsys):
     with store.single_instance(dirs):
         assert _main(paths, "status") == 0
     assert "127.0.0.1" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("scheme", ["fkit", "spoolwarden"])
+def test_the_settings_window_pairs_from_either_link_scheme(monkeypatch, scheme):
+    """The Pair button in the settings window takes a spoolwarden:// link like an fkit: one."""
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from fksync import config_gui
+    link = client.parse_link(f"{scheme}://pair?h=hub.local&p=8710&fp={'ab' * 32}&t={LINK_TOKEN}")
+    finished = []
+    monkeypatch.setattr(store, "single_instance", lambda dirs: nullcontext())
+    monkeypatch.setattr(store, "recover_interrupted_pair", lambda dirs: None)
+    monkeypatch.setattr(cli, "_finish_pair", lambda dirs, cfg, token, appdata, layout: finished.append((cfg, token)) or 0)
+    done = []
+    window = SimpleNamespace(
+        controller=SimpleNamespace(dirs=SimpleNamespace(ensure=lambda: None), appdata=None, layout=None),
+        root=SimpleNamespace(after=lambda delay, fn: fn()),
+        _on_pair_done=lambda rc, err: done.append((rc, err)),
+    )
+    config_gui.ConfigWindow._pair_bg(window, f"{scheme}://pair?h=hub.local&p=8710&fp={'ab' * 32}&t={LINK_TOKEN}")
+    assert done == [(0, "")]
+    assert finished == [({"host": link.host, "port": link.port, "fp": link.fp, "ips": list(link.ips)}, LINK_TOKEN)]
+
+
+def test_the_settings_window_refuses_an_address_as_a_link(monkeypatch):
+    """A Hub called spoolwarden, given as spoolwarden:8710, is not a pairing link, so nothing is paired."""
+    from types import SimpleNamespace
+
+    from fksync import config_gui
+    monkeypatch.setattr(cli, "_finish_pair", lambda *a: pytest.fail("must not pair"))
+    done = []
+    window = SimpleNamespace(controller=None, root=SimpleNamespace(after=lambda delay, fn: fn()),
+                             _on_pair_done=lambda rc, err: done.append((rc, err)))
+    config_gui.ConfigWindow._pair_bg(window, "spoolwarden:8710")
+    assert done and done[0][0] == 1 and done[0][1]
