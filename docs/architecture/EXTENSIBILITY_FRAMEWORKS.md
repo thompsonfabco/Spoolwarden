@@ -193,6 +193,58 @@ Set the local PC Sync environment variable `SPOOLWARDEN_SUPERSLICER_DATADIR` to 
 
 On Windows, the released PrusaSlicer 2.9.7 and SuperSlicer 2.5.59.13 executables each loaded the INI from the corresponding Hub export archive into a fresh profile and saved it again. The corresponding Linux checks used SuperSlicer 2.5.59.13 and the official PrusaSlicer 2.8.1 AppImage executable with its required runtime libraries supplied in an isolated directory. All four combinations preserved the six exported settings. The opt-in regression in `server/tests/test_native_slicer_roundtrip.py` can repeat the check with an absolute executable path in `FK_TEST_PRUSASLICER` or `FK_TEST_SUPERSLICER`. [PrusaSlicer 2.9.7](https://github.com/prusa3d/PrusaSlicer/releases/tag/version_2.9.7) and [SuperSlicer 2.5.59.13](https://github.com/supermerill/SuperSlicer/releases/tag/2.5.59.13).
 
+## Guided inventory migration
+
+For the Hub-managed Spoolman service using its standard local SQLite file and loopback API
+origin, open **Settings → Inventory → Migrate to native inventory**. Finish active prints and
+pause other tools that write straight to Spoolman before confirming. The Hub cannot identify
+every independent client. Enterprise requires a backup password and fresh proof from the
+built-in administrator.
+
+The job reserves the old SQLite database against writes, backs up the Hub, captures active
+and archived inventory records, and verifies each imported record and relationship. It won't
+replace a native database or migrate a remote or independently managed Spoolman instance.
+The original SQLite file stays intact; Spoolman-specific settings and custom field definitions
+remain in its backup.
+
+### Stock Moonraker on the old Spoolman address
+
+For registered Klipper printers already using the Hub's direct HTTP Spoolman origin, the
+guided cutover keeps their **existing `[spoolman]` URL**. No printer-side changes or restart
+are required. Before cutting over, the Hub checks each printer's settings and connection,
+pins its one stable private IPv4 address within the previous Spoolman allowlist, and checks
+that the printers are idle. Use DHCP reservations. Routed or separate trusted printer
+networks are supported if those source addresses are visible to the Hub. A TLS proxy,
+port override or loopback tunnel isn't a supported automatic takeover; the job refuses
+rather than changing printers to a different URL.
+
+After verifying native inventory on loopback port 7913, the job stops Spoolman and stages
+the replacement listener on the old bind and port 7912. It verifies readiness and saves the
+selected backend before enabling the listener's writes. A pre-commit failure stops the
+replacement before restoring Spoolman. After commit, reconcile any new writes before
+reverting. A successful cutover allows stock Moonraker to reconnect on its own.
+
+The old port is **not** a general Spoolman API: it offers the spool WebSocket, existence
+checks and bounded extrusion reports, plus individual NFC lookup for explicitly opted-in readers. It doesn't expose inventory editing, listing,
+exports, or the web UI. Mainsail and Fluidd use the list for their spool pickers, so a
+reconnected printer with an already active spool does not prove users can choose the next
+spool. Verify spool selection through the intended workflow and confirm that a short print
+deducts from the newly selected spool. Also verify pending use drains after a normal
+reconnect. Some Klipper add-on features need broader inventory reads. On sites without registered Klipper printers the
+guided cutover leaves the compatibility listener off. The firewall and listener both
+restrict access to admitted peers. IP allowlisting is not strong identity on a shared
+network; don't forward port 7912 or use this endpoint on an untrusted printer network.
+The optional certificate-authenticated listener is separate. Keep the full native API local.
+
+The root CLI equivalent is `sudo spoolwarden inventory-migrate --yes`. After any failure or
+interruption, keep printers paused, inspect the job log and configured `inventory_backend`,
+and keep the other writer stopped. When Spoolman is still selected, preserve any staged
+native database and journal files before retrying. When native is selected, keep Spoolman
+stopped and use `sudo spoolwarden features apply` to restore the configured listeners. Verify
+a check and actual usage deduction before returning the printer to normal service. The
+compatibility listener logs accepted reports by source compatibility peer and spool ID to its
+service journal; this is not a replacement for Enterprise user audit records.
+
 ## Offline inventory migration
 
 Run `python tools/import-inventory.py snapshot.json inventory.db` against a consistent offline snapshot. The input is an object with three arrays named `vendors`, `filaments`, and `spools`. Include archived spools. Foreign keys may be supplied as nested records or explicit IDs. Matching numeric IDs, quantities, custom fields and archive flags survive import. Missing references, duplicate IDs or conflicting references roll back the entire transaction. An occupied destination database is refused. Before cutover, run `python tools/import-inventory.py --verify snapshot.json inventory.db` against the same offline snapshot. Verification opens the staged database read-only, checks SQLite integrity, and compares every ID, relationship and stored field across all three tables. A difference returns a nonzero exit status. Keep independent writers stopped until verification and cutover are complete.

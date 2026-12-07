@@ -396,7 +396,11 @@ def test_fresh_nfc_install_commands(data, moon, tmp_path, monkeypatch):
     p = fkpack.Pack(str(data), moon.url, home=str(home), ask=lambda q: True, out=lambda s: None, run=fake_run)
     p.install(["nfc"], nfc_device="tty:USB0:pn532", spoolman="http://kit.example.com:7912")
     assert ["git", "-C", str(home / "nfc2klipper"), "checkout", "-q", p.pin()] in runs
-    assert sum(1 for c in runs if c[:3] == ["git", "-C", str(home / "nfc2klipper")] and c[3] == "apply") == 2
+    assert [Path(c[4]).name for c in runs
+            if c[:3] == ["git", "-C", str(home / "nfc2klipper")] and c[3] == "apply"] == [
+                "0001-ipc-read-to-eof.patch", "0002-backend-unknown-tag-and-read-at.patch",
+                "0003-native-nfc-lookup.patch",
+            ]
     assert any(c[:3] == ["sudo", "systemctl", "enable"] and c[-1] == "nfc2klipper_backend" for c in runs)
     assert not any(c[-1] == "nfc2klipper_api" for c in runs if c[:2] == ["sudo", "systemctl"])   # web off
     cfg = (home / ".config" / "nfc2klipper" / "nfc2klipper.cfg").read_text()
