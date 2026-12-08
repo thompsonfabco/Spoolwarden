@@ -5,7 +5,9 @@ Applies to [v0.7.2](../release-notes/v0.7.2.md). Some hardware and compatibility
 ## Confirmed limitations
 
 - **Demo mode:** The current [demo implementation](../server/spoolwarden/demo/__init__.py) has `MOUNTABLE = False` pending completion of isolation checks.
-- **Klipper usage reversal:** Moonraker deducts filament directly; the Hub records usage but cannot undo those entries. Correct the spool in Spoolman. See [Klipper](klipper.md) and the [usage implementation](../server/spoolwarden/bridge/klipper/usage.py).
+- **Klipper usage reversal:** Moonraker deducts filament directly; the Hub records usage but cannot undo those entries. Correct the spool in the inventory. See [Klipper](klipper.md) and the [usage implementation](../server/spoolwarden/bridge/klipper/usage.py).
+- **No undo of the move from Spoolman (0.8.x):** after a Hub has been moved from Spoolman to the built-in inventory, the way back to Spoolman is manual and costs everything changed since the pre-update backup. See [Going back to Spoolman after a migration](going-back-to-spoolman.md).
+- **Other Spoolman tools:** port 7912 serves what stock Moonraker and the Mainsail and Fluidd spool picker read, not the whole Spoolman API. Other Spoolman tools work only for what is served, and only if you list them as clients. See [Klipper](klipper.md).
 - **Translations:** English, German and Russian packs are present; German and Russian are marked as not human-reviewed in the [language manifest](../strings/languages.xml).
 - **Printer support:** Consult the [printer support documentation](../README.md#supported-printers) for model-specific verification and planned support rather than assuming every supported model has been bench-tested.
 

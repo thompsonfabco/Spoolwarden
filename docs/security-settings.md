@@ -25,8 +25,8 @@ and the **Web passphrase** group are now here; an old link to the Web passphrase
   computer you are using is refused, and the list cannot be empty or allow everyone.
 - **Names for this page.** Other names under which the Hub page may be opened. The Hub's own names and addresses always
   work.
-- **Spoolman allowed ranges.** Spoolman has no sign-in, so only these addresses can reach it. Empty means your local
-  ranges.
+- **Inventory port may be reached from.** This is port 7912 is the Klipper and Spoolman-compatible API port. It has no sign-in, so it
+  answers only the Klipper printers you registered and the clients you list.
 
 ### Paired devices
 

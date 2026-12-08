@@ -1,4 +1,4 @@
-// PN532 UID formatting matching nfc2klipper / Spoolman extra.nfc_id.
+// PN532 UID formatting matching nfc2klipper extra.nfc_id.
 #include "nfc_uid.h"
 
 String formatUid(const uint8_t* uid, uint8_t len) {

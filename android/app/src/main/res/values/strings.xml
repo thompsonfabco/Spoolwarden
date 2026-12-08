@@ -250,7 +250,7 @@
     <string name="backup_assurance_unverified">Unverified. The decryption key is unavailable.</string>
     <string name="backup_assurance_isolated">Files restored in temporary storage and removed.</string>
     <string name="backup_coverage_native">Native inventory included.</string>
-    <string name="backup_coverage_spoolman">Local Spoolman database included.</string>
+    <string name="backup_coverage_spoolman">Local inventory database included.</string>
     <string name="backup_coverage_external">External inventory requires its own backup.</string>
     <string name="backup_coverage_missing">Selected inventory database is missing.</string>
     <string name="backup_coverage_unknown">Inventory coverage is unknown.</string>
@@ -574,7 +574,7 @@
     <string name="common_hub_answer_unknown">The Hub sent an answer this app does not understand. Update the app or the Hub, then try again.</string>
     <!-- 1=feature -->
     <string name="common_feature_off">%1$s is switched off on this Hub. Switch it on in Features on the Hub page.</string>
-    <string name="common_spoolman_unreachable">The Hub can\'t reach Spoolman right now. Try again in a minute.</string>
+    <string name="common_spoolman_unreachable">The Hub can\'t reach the inventory right now. Try again in a minute.</string>
     <string name="common_still_waiting">Still waiting for the Hub…</string>
     <!-- 1=time -->
     <string name="common_offline_notice">Offline. Showing what was loaded %1$s. Spoolwarden keeps trying.</string>
@@ -1392,7 +1392,7 @@
     <string name="features_line_printers">Finds Bambu Lab printers, follows use, maps slots, shows the camera.</string>
     <string name="features_line_remote">Gets a certificate for the public address (nginx, certbot).</string>
     <string name="features_line_server">Pairing, the inventory, the API and this page.</string>
-    <string name="features_line_spoolman">Runs the Spoolman filament database on this machine.</string>
+    <string name="features_line_spoolman">Runs the spool inventory on this machine.</string>
     <string name="features_line_station">USB scale and tag reader on this machine.</string>
     <string name="features_line_updates">Checks daily for a new signed release, installs it and keeps the one before.</string>
     <string name="features_line_web">The web app and Claude\'s connector at a public https address.</string>
@@ -1408,7 +1408,7 @@
     <string name="features_name_printers">Bambu Lab printers</string>
     <string name="features_name_remote">Remote access</string>
     <string name="features_name_server">Hub service</string>
-    <string name="features_name_spoolman">Spoolman</string>
+    <string name="features_name_spoolman">Inventory</string>
     <string name="features_name_station">Weigh Station</string>
     <string name="features_name_updates">Automatic updates</string>
     <string name="features_name_web">Web access</string>
@@ -1670,7 +1670,7 @@
     <string name="presets_lines_error">Could not read the product lines. %1$s</string>
     <!-- 1=vendor 2=line -->
     <string name="presets_line_title">%1$s %2$s</string>
-    <string name="presets_lines_none">No product lines yet. They are made from the filaments in Spoolman at the next build or when spools are added.</string>
+    <string name="presets_lines_none">No product lines yet. They are made from the filaments in the inventory at the next build or when spools are added.</string>
     <string name="presets_pane_empty">Choose a line to see its details.</string>
     <string name="presets_lines_title">Product lines</string>
     <!-- 1=stamp 2=count -->
@@ -2154,16 +2154,16 @@
     <string name="settings_catalog_update">Update now</string>
     <string name="settings_certificate_body">Port 80 on your router must reach this Hub while it runs. Spoolwarden never changes your firewall or router.</string>
     <string name="settings_certificate_title">Get the certificate now?</string>
-    <string name="settings_general_desc">The Hub\'s name and its Spoolman database.</string>
+    <string name="settings_general_desc">The Hub\'s name and its inventory database.</string>
     <string name="settings_general_name">Display name</string>
     <string name="settings_general_name_required">Enter a name for the Hub.</string>
     <string name="settings_general_save">Save general</string>
     <string name="settings_general_spoolman">Spoolman address</string>
-    <string name="settings_general_spoolman_checking">Checking that Spoolman answers…</string>
-    <string name="settings_general_spoolman_hint">A new address must answer as Spoolman before it is saved. Spoolwarden then uses that database for everything.</string>
-    <string name="settings_general_spoolman_placeholder">http://spoolman.example:7912</string>
+    <string name="settings_general_spoolman_checking">Checking that the inventory answers…</string>
+    <string name="settings_general_spoolman_hint">A new address must answer as an inventory before it is saved. Spoolwarden then uses that database for everything.</string>
+    <string name="settings_general_spoolman_placeholder">http://inventory.example:7912</string>
     <!-- 1=why -->
-    <string name="settings_general_spoolman_refused">Nothing was changed: no Spoolman answered at that address (%1$s).</string>
+    <string name="settings_general_spoolman_refused">Nothing was changed: no inventory answered at that address (%1$s).</string>
     <string name="settings_group_appearance">Appearance</string>
     <string name="settings_group_backups">Backups and restore</string>
     <string name="settings_group_catalog">Filament Catalog</string>
@@ -2213,8 +2213,8 @@
     <string name="settings_security_public_changes_label">Allow printer changes from the public address</string>
     <string name="settings_security_reach">Who can reach the Hub</string>
     <string name="settings_security_save">Save security settings</string>
-    <string name="settings_security_spoolman_allow_explain">Spoolman has no sign-in, so only these ranges may reach it, separated by spaces. Empty: the home network ranges above.</string>
-    <string name="settings_security_spoolman_allow_label">Spoolman may be reached from</string>
+    <string name="settings_security_spoolman_allow_explain">The inventory port has no sign-in, so only these ranges may reach it, separated by spaces. Empty: the home network ranges above.</string>
+    <string name="settings_security_spoolman_allow_label">Inventory port may be reached from</string>
     <string name="settings_security_state_trusted_off">Trusted computers off</string>
     <string name="settings_security_state_trusted_on">Trusted computers on</string>
     <string name="settings_security_trusted_explain">A trusted browser needs no setup code for 90 days after its last use. Off: every trusted computer is forgotten, and each change asks for the code.</string>
@@ -2242,8 +2242,8 @@
     <string name="settings_network_lan">Local network ranges</string>
     <string name="settings_network_lan_hint">CIDR ranges treated as local home access, separated by spaces.</string>
     <string name="settings_network_lan_placeholder">192.168.0.0/16 10.0.0.0/8</string>
-    <string name="settings_network_spoolman_allow">Spoolman allowed ranges</string>
-    <string name="settings_network_spoolman_allow_hint">CIDR ranges allowed to reach Spoolman, separated by spaces. Leave empty for local ranges only.</string>
+    <string name="settings_network_spoolman_allow">Inventory allowed ranges</string>
+    <string name="settings_network_spoolman_allow_hint">CIDR ranges allowed to reach the inventory, separated by spaces. Leave empty for local ranges only.</string>
     <string name="settings_network_spoolman_allow_placeholder">192.168.1.0/24</string>
     <string name="settings_network_public">Public address</string>
     <string name="settings_network_public_hint">The https address of the web app and Claude\'s connector.</string>
@@ -2964,7 +2964,7 @@
     <string name="signin_outside">Sign-in is only available from the home network.</string>
     <string name="signin_passphrase">Passphrase</string>
     <string name="signin_show">Show passphrase</string>
-    <string name="signin_text">It will be able to read and change your Spoolman inventory and slicer presets.</string>
+    <string name="signin_text">It will be able to read and change your spool inventory and slicer presets.</string>
     <string name="signin_title">Spoolwarden sign-in</string>
     <string name="signin_too_many">Too many wrong passphrases. Wait 10 minutes.</string>
     <string name="signin_wrong">Wrong passphrase.</string>
@@ -3236,13 +3236,13 @@
     </plurals>
     <string name="add_preview_adding">Adding to Spoolman…</string>
     <!-- 1=note -->
-    <string name="add_preview_again_body">%1$s Adding again can create duplicate spools. Check Spoolman first and only continue if they are missing.</string>
+    <string name="add_preview_again_body">%1$s Adding again can create duplicate spools. Check the inventory first and only continue if they are missing.</string>
     <string name="add_preview_again_confirm">Add again</string>
     <string name="add_preview_again_title">Add these spools again?</string>
     <string name="add_preview_checking">Checking with the Hub…</string>
     <string name="add_preview_hub_does">What the Hub will do</string>
     <string name="add_preview_nothing_saved">Nothing is saved yet.</string>
-    <string name="add_preview_reply_lost">The connection to the Hub was lost while adding, so the spools may have been added. Check Spoolman before trying again; Try again first runs a new preview.</string>
+    <string name="add_preview_reply_lost">The connection to the Hub was lost while adding, so the spools may have been added. Check the inventory before trying again; Try again first runs a new preview.</string>
     <string name="add_preview_title">Preview</string>
     <string name="add_read_busy">The Label Reader is busy. Wait a minute, then try again.</string>
     <string name="add_read_cloud">The Hub can\'t reach the Label Reader\'s cloud service. Try again in a minute.</string>
@@ -3662,7 +3662,7 @@
     <string name="printer_usage_reason_no_slice_info">the print file has no filament amounts</string>
     <string name="printer_usage_reason_plate_not_found">the printed plate was not in the print file</string>
     <string name="printer_usage_reason_printer_unreachable">the printer could not be reached</string>
-    <string name="printer_usage_reason_spoolman_failed">Spoolman refused the change</string>
+    <string name="printer_usage_reason_spoolman_failed">The inventory refused the change</string>
     <string name="printer_usage_reason_spoolman_unreachable">Spoolman could not be reached</string>
     <string name="printer_usage_reason_unmapped_slot">that slot isn\'t in the slot map: run Map slots</string>
     <string name="printer_usage_title">Filament used (last 7 days)</string>
@@ -4104,7 +4104,7 @@
     <string name="cli_err_revise_label_reader_off">the Label Reader is off on this Hub, so only edits by hand work.</string>
     <!-- 1=reason -->
     <string name="cli_err_save_failed">nothing was saved: %1$s. Your changes are still here.</string>
-    <string name="cli_err_spoolman_unchanged">nothing was changed: no Spoolman answered at that address.</string>
+    <string name="cli_err_spoolman_unchanged">nothing was changed: no inventory answered at that address.</string>
     <!-- 1=input -->
     <string name="cli_err_unknown_input">\"%1$s\" is not a number or letter on this screen.</string>
     <!-- 1=list -->
@@ -4587,10 +4587,10 @@
     <!-- 1=setup 2=features -->
     <string name="cli_setup_line_features">Setup: %1$s (%2$s).</string>
     <!-- 1=url -->
-    <string name="cli_spoolman_address_saved">Saved. Spoolwarden now uses the Spoolman at %1$s.</string>
+    <string name="cli_spoolman_address_saved">Saved. Spoolwarden now uses the inventory at %1$s.</string>
     <!-- 1=names -->
-    <string name="cli_spoolman_fields_added">Spoolman: added Spoolwarden\'s extra fields: %1$s.</string>
-    <string name="cli_spoolman_fields_present">Spoolman: Spoolwarden\'s extra fields are in place.</string>
+    <string name="cli_spoolman_fields_added">Inventory: added Spoolwarden\'s extra fields: %1$s.</string>
+    <string name="cli_spoolman_fields_present">Inventory: Spoolwarden\'s extra fields are in place.</string>
     <!-- 1=url -->
     <string name="cli_spoolman_in_use">Spoolman in use: %1$s.</string>
     <string name="cli_state_certificate_changed">certificate changed</string>
@@ -4632,7 +4632,7 @@
     <string name="cli_status_group_off">Switched off in Features.</string>
     <string name="cli_status_group_presets">Slicer presets</string>
     <string name="cli_status_group_printers">Printers</string>
-    <string name="cli_status_group_spoolman">Spoolman</string>
+    <string name="cli_status_group_spoolman">Inventory</string>
     <string name="cli_status_group_weigh_station">Weigh Station</string>
     <!-- 1=version 2=name 3=setup -->
     <string name="cli_status_header">Spoolwarden %1$s · %2$s · %3$s</string>

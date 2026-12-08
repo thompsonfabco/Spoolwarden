@@ -1,0 +1,1 @@
+android/app/src/main/java/com/thompsonfabco/spoolwarden/net/InventoryModels.kt | "server" | 1 | the Hub's JSON key (pending printer), not shown

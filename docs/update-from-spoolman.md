@@ -1,0 +1,112 @@
+# Update a Hub that still runs Spoolman (0.8.0)
+
+From 0.8.0 the Hub keeps your spools in its own built-in inventory. A Hub that still runs on Spoolman (any 0.7.x
+Hub that was never moved) is moved by an update that **you start yourself**, with the `--migrate` line below. The
+daily timer and a plain `sudo spoolwarden update` never move it: they stop at the first step with a message that
+repeats the line, and the Hub keeps running its old version on Spoolman. A Hub that already runs the built-in
+inventory updates by the timer as always; this page is not for it.
+
+What the update does to your data: it reads your Spoolman once (a running one, or its database file) and writes a
+new inventory from it. Spoolman's own database is never changed or deleted. Spools, filaments and vendors keep their numbers: the new
+inventory continues after the highest number Spoolman used. Klipper printers that already report to this Hub's port 7912 keep working without a change on
+the printer. The Spoolman program Spoolwarden installed is removed, its data stays under `/var/lib/spoolman`.
+
+## Before you start
+
+The Hub has to run **0.7.7** first. Older versions are refused with "update to 0.7.7 first". `sudo spoolwarden update`
+always goes to the newest release, so do not use it for this: reach 0.7.7 with
+
+```bash
+curl -fsSL https://github.com/thompsonfabco/Spoolwarden/releases/download/v0.7.7/get.sh | sudo bash -s -- --version 0.7.7
+```
+
+then come back here.
+
+## The four steps
+
+1. **Turn off automatic updates** on a Hub that is still on Spoolman, before 0.8.0 is published or before you
+   start: `sudo spoolwarden features off updates`. With the timer on, the Hub would reach 0.8.0 on its own, be
+   refused, reinstall its old version and mark 0.8.0 failed. Nothing is lost, but it costs one reinstall's downtime.
+   Turn them on again after the move: `sudo spoolwarden features on updates`.
+
+2. **Rehearse on a disposable copy.** Restore the Hub's latest backup on a spare computer or a virtual machine
+   running 0.7.7 (see [Backups and restore](user-guide.md#backups-and-restore-v050)).
+   **The copy must never touch your printers.** The restored copy holds your real printers' registry, and the update's
+   printer checks would reach them and could rewrite a printer's `[spoolman]` setting. So, before running step 3 on the
+   copy, remove every Klipper and Bambu printer from the copy (`sudo spoolwarden printer forget <printer>`), or keep
+   the copy off the printers' network. **Never add `--repoint-printers` on a copy.** With no printers registered, the
+   printer checks have nothing to test and pass; a copy that still holds printers, or one whose printers report to the
+   real Hub, is refused by those checks, and that refusal is the right outcome on a copy: remove the printers, do not
+   override it. The rehearsal passes when the update ends with its report and the checks below are right: the report's
+   counts against your spool list, a few spools opened, the Hub page's Checks. A load into a printer slot is checked
+   only on the real Hub, after step 3 there. Update the real Hub only after its copy passed. A source on another computer that you do not
+   run (a Spoolman someone else keeps) keeps running and is not changed, so the copy will diverge from it.
+
+3. **Run the update** on the Hub, at its terminal, while no printer is printing:
+
+   ```bash
+   curl -fsSL https://github.com/thompsonfabco/Spoolwarden/releases/download/v0.8.0/get.sh | sudo bash -s -- --version 0.8.0 --migrate
+   ```
+
+   The line names the 0.8.0 release on purpose: never use `releases/latest/download/get.sh` for this. The work runs
+   in its own service (`spoolwarden-migrate`), so it goes on if your SSH session ends. Follow it with
+   `journalctl -fu spoolwarden-migrate`. Its log is `/var/log/spoolwarden-migrate.log`, and the **last line of the log
+   is always the outcome and the command to run next, if there is one**.
+
+   In order, the update:
+   - checks before changing anything (the Hub is on 0.7.7; Spoolman answers and its version is supported; nothing
+     is writing to it; the certificate is valid; Enterprise has a backup password; Klipper printers are idle and none
+     points at a separate Spoolman; there is disk space for two copies of the inventory and a backup), and refuses
+     with one plain message per failed check, with nothing changed;
+   - makes a backup with the installed 0.7.7 (the way back below restores it);
+   - installs 0.8.0, copies your spools into the new inventory, switches over and starts the new Hub;
+   - removes the Spoolman program and service Spoolwarden installed, and keeps `/var/lib/spoolman`;
+   - prints a report: counts, fields, anything unusual, and for a Spoolman on another computer that it keeps
+     running and will drift from the Hub.
+
+   Three refusals have an answer you may add to the line (after `--migrate`), each only when it is true:
+   - `--repoint-printers`: a Klipper printer reports to a separate Spoolman (another computer's). Use it when you want
+     those printers pointed at this Hub; without it the update refuses and changes no printer.
+   - `--import-anyway`: your Spoolman is not the one Spoolwarden installed (on another computer, or a separate one on this computer) and the two reads of it differed, so something was writing
+     to it during the copy. Use it only when you accept that the new inventory may miss those last changes; otherwise
+     stop the writer and run the line again.
+   - `--trust-cert <sha256>`: the Spoolman's https certificate is not valid (self-signed, for instance). Use it only with
+     that certificate's SHA-256 fingerprint, which you checked yourself.
+
+   If another program on this computer holds port 7912 and Klipper printers report to it, the update refuses and says
+   so: free the port first (move the other program to another port and point the Hub at its new address), then run
+   the line again.
+
+4. **The only way back is `get.sh --version 0.7.7`.**
+
+   ```bash
+   curl -fsSL https://github.com/thompsonfabco/Spoolwarden/releases/download/v0.7.7/get.sh | sudo bash -s -- --version 0.7.7
+   ```
+
+   Do **not** use `sudo spoolwarden update --rollback` after the move: it does not know the Hub came from 0.7.7 and
+   would not go back to it. The `get.sh` line needs no kept copy of 0.7.7. What it gives you is a Hub on 0.7.7 with the
+   **built-in inventory**; to be on Spoolman again, follow
+   [Going back to Spoolman after a migration](going-back-to-spoolman.md).
+
+## If it stops half way
+
+The log's last line says what to do. The cases:
+
+| It stopped | The Hub is | Do |
+|---|---|---|
+| Before the install started (a refused check, or a power cut) | 0.7.7 on Spoolman, unchanged | Fix what the message says and run the step 3 line again |
+| While installing the program | A half installed program | Run the step 4 line, then the step 3 line again |
+| After the install, before the switch | 0.8.0 program, Spoolman switched off | Run the step 4 line (it starts Spoolman again), then the step 3 line again |
+| After the switch | 0.8.0 on the built-in inventory | `sudo spoolwarden modules apply` |
+
+At no time are Spoolman and the new inventory both running.
+
+## After the update
+
+- Read the report. Open the Hub page: **Overview** and **Checks** should be OK, and the spool list should show your spools.
+- Printers keep reporting usage to port 7912. If one was set up to a separate Spoolman, the check before the update
+  said so and stopped.
+- Keep the pre-update backup: it is what the way back needs, and it is pruned after the days set with
+  `sudo spoolwarden backup keep <days>`.
+- Port 7912 serves the Spoolman protocol for Moonraker and the printers' web pages. It is not
+  a web page and not Spoolman: see [Klipper](klipper.md) for what is served.
