@@ -53,15 +53,15 @@ jobs:
         if: runner.os == 'Windows'
         run: |
           pip install --require-hashes --only-binary :all: -r tools/release-sync-requirements.txt
-          pyinstaller --noconfirm pc-sync/fksync.spec
+          pyinstaller --noconfirm pc-sync/sw_sync.spec
 
       - name: Smoke test
         if: runner.os == 'Windows'
         run: |
-          ./dist/filament-kit-sync/filament-kit-sync.exe --help
+          ./dist/spoolwarden-sync/spoolwarden-sync.exe --help
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if (-not (Test-Path -LiteralPath dist/filament-kit-sync/filament-kit-sync-task.exe)) {
-            Write-Output "::error::filament-kit-sync-task.exe is missing"
+          if (-not (Test-Path -LiteralPath dist/spoolwarden-sync/spoolwarden-sync-task.exe)) {
+            Write-Output "::error::spoolwarden-sync-task.exe is missing"
             exit 1
           }
 
@@ -78,11 +78,11 @@ jobs:
       - name: Smoke test (Linux)
         if: runner.os == 'Linux'
         run: |
-          ./dist/filament-kit-sync/filament-kit-sync --help
-          ./dist/filament-kit-sync/filament-kit-sync --help | grep -F install-timer > /dev/null
-          version=$(sed -n 's/^__version__ = "\(.*\)"\r\{0,1\}$/\1/p' pc-sync/fksync/__init__.py)
+          ./dist/spoolwarden-sync/spoolwarden-sync --help
+          ./dist/spoolwarden-sync/spoolwarden-sync --help | grep -F install-timer > /dev/null
+          version=$(sed -n 's/^__version__ = "\(.*\)"\r\{0,1\}$/\1/p' pc-sync/sw_sync/__init__.py)
           tar -tzf "dist/spoolwarden-sync-linux-x86_64-$version.tar.gz" > "$RUNNER_TEMP/list"
-          for f in install.sh uninstall.sh filament-kit-sync/filament-kit-sync; do
+          for f in install.sh uninstall.sh spoolwarden-sync/spoolwarden-sync; do
             if ! grep -qxF "spoolwarden-sync-linux-x86_64-$version/$f" "$RUNNER_TEMP/list"; then
               echo "::error::$f is not in the tarball"
               exit 1
