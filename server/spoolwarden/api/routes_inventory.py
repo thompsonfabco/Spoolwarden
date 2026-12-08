@@ -108,7 +108,11 @@ async def api_clients_get(request: Request):
     """The tools allowed to use the compatible inventory API, read-only: the apps change nothing here (D17). Names and
     roles only: the addresses are the access control and show in the console behind the setup code."""
     from .. import inventory_api_clients as clients
-    got = await run_in_threadpool(lambda: _safe("the API client list", clients.read, clients.EMPTY))
+    try:
+        got = await run_in_threadpool(clients.load)
+    except (OSError, clients.ClientsError) as e:      # said, never shown as "no clients"; not 404/405, which the apps read as "no such route"
+        log.debug("inventory state: cannot read the API client list", exc_info=True)
+        return _err(500, "api_clients_unreadable", f"{clients.UNREADABLE} ({type(e).__name__}).")
     shown = [{"name": c.name, "role": c.role} for c in got.clients]
     return JSONResponse({"clients": shown, "count": len(shown), "console_path": API_CLIENTS_CONSOLE})
 

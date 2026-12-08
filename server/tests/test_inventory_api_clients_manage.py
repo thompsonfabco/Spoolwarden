@@ -190,6 +190,18 @@ def test_the_op_schema_refuses_unknown_fields_and_wrong_types():
     assert protocol.normalise({"op": "inventory_api_clients", "change": "list", "code": "x"})["change"] == "list"
 
 
+def test_the_list_op_refuses_a_broken_or_unreadable_file_instead_of_answering_empty(root_env, monkeypatch):
+    clients.path().parent.mkdir(parents=True, exist_ok=True)
+    clients.path().write_bytes(b"<not the list")
+    with pytest.raises(Refused) as broken:
+        ops_system._inventory_api_clients({"change": "list"})
+    assert broken.value.status == 500 and clients.UNREADABLE in broken.value.message
+    monkeypatch.setattr(clients, "load", lambda file=None: (_ for _ in ()).throw(PermissionError("denied")))
+    with pytest.raises(Refused) as unreadable:
+        ops_system._inventory_api_clients({"change": "list"})
+    assert unreadable.value.status == 500 and "denied" in unreadable.value.message
+
+
 def test_a_listener_that_cannot_follow_is_answered_with_the_saved_list(root_env, monkeypatch):
     def fail(cfg, lst):
         raise moonraker_takeover.TakeoverError("run: sudo spoolwarden modules apply")
@@ -271,9 +283,19 @@ def test_the_hub_route_answers_the_contract_shape(hub):
     assert "address" not in r.text and "192.168" not in r.text          # the list is the access control: no address leaves here
 
 
-def test_the_hub_route_has_no_write_twin_and_never_raises_on_a_broken_file(hub):
+def test_the_hub_route_has_no_write_twin(hub):
     auth = {"Authorization": "Bearer " + pairing.redeem_code(pairing.issue().code)}
     for method in ("POST", "PUT", "PATCH", "DELETE"):
         assert hub.request(method, "/api/inventory/api-clients", headers=auth).status_code in (404, 405)
+
+
+def test_the_hub_route_says_a_broken_or_unreadable_list_is_one_not_empty(hub, monkeypatch):
+    auth = {"Authorization": "Bearer " + pairing.redeem_code(pairing.issue().code)}
     clients.path().write_bytes(b"<not xml")
-    assert hub.get("/api/inventory/api-clients", headers=auth).json()["clients"] == []
+    r = hub.get("/api/inventory/api-clients", headers=auth)
+    assert r.status_code == 500 and r.json()["error"] == "api_clients_unreadable" and "clients" not in r.json()     # not 404/405: the apps read those as "no such route"
+    assert clients.UNREADABLE in r.json()["message"]
+    clients.path().unlink()
+    monkeypatch.setattr(clients, "load", lambda file=None: (_ for _ in ()).throw(PermissionError("denied")))
+    r = hub.get("/api/inventory/api-clients", headers=auth)
+    assert r.status_code == 500 and "clients" not in r.json() and "PermissionError" in r.json()["message"]

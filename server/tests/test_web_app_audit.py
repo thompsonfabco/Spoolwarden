@@ -2688,6 +2688,7 @@ def test_web_app_proxy_502_and_30s_timeout_mark_offline_and_use_common_timeout(s
     let e502 = null;
     try { await api("vendors"); } catch (e) { e502 = e; }
     await poll(() => document.querySelector(".offline-banner"), "502 offline banner");
+    const banner502 = !!document.querySelector(".offline-banner");   // read right after the poll: a later answer from the Hub removes the banner
     const msg502 = says(e502);
     mode = "timeout";
     window.setTimeout = (fn, ms, ...a) => (ms === 30000 ? realST(fn, 1, ...a) : realST(fn, ms, ...a));
@@ -2695,7 +2696,7 @@ def test_web_app_proxy_502_and_30s_timeout_mark_offline_and_use_common_timeout(s
     try { await api("vendors"); } catch (e) { eTo = e; }
     const msgTo = says(eTo);
     return {
-      e502: { unreachable: !!e502?.unreachable, status: e502?.status, msg: msg502, banner: !!document.querySelector(".offline-banner") },
+      e502: { unreachable: !!e502?.unreachable, status: e502?.status, msg: msg502, banner: banner502 },
       eTo: { timeout: !!eTo?.timeout, unreachable: !!eTo?.unreachable, msg: msgTo },
     };
     """

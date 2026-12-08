@@ -212,6 +212,9 @@ def load(file: Path | None = None) -> ClientList:
     return parse(raw)
 
 
+UNREADABLE = "The client list could not be read"   # said by the console op and the apps' route when `load` fails
+
+
 def read(file: Path | None = None) -> ClientList:
     """The listener's reader: like `load`, but a file that cannot be read or is broken admits nobody. Never raises."""
     try:
