@@ -424,6 +424,97 @@ def test_a_failure_halfway_puts_everything_back(kit, monkeypatch, capsys, error)
     assert not list(kit.glob("*" + backup.OLD))
 
 
+# ---------------------------------------------------------------- the test-only fault `restore_after_swap`
+
+def _fault_file(kit, text="restore_after_swap\n", mode=0o600):
+    path = kit / "etc" / backup.restore_flow.FAULT_FILE
+    path.write_text(text)
+    path.chmod(mode)
+    return path
+
+
+@pytest.fixture
+def fault_owner(monkeypatch):
+    """The test user stands in for root as the owner the arming file must have."""
+    monkeypatch.setattr(backup.restore_flow, "_FAULT_OWNER", os.getuid() if hasattr(os, "getuid") else 0)
+
+
+def test_the_fault_is_off_without_the_variable_or_the_file(kit, monkeypatch):
+    monkeypatch.delenv("SPOOLWARDEN_TEST_FAULT", raising=False)
+    assert backup.restore_flow.test_fault() is None
+
+
+def test_the_fault_is_armed_by_the_environment(kit, monkeypatch):
+    monkeypatch.setenv("SPOOLWARDEN_TEST_FAULT", "restore_after_swap")
+    assert backup.restore_flow.test_fault() == "restore_after_swap"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX modes and owners")
+def test_the_fault_is_armed_by_a_root_owned_file(kit, monkeypatch, fault_owner):
+    monkeypatch.delenv("SPOOLWARDEN_TEST_FAULT", raising=False)
+    _fault_file(kit)
+    assert backup.restore_flow.test_fault() == "restore_after_swap"
+    _fault_file(kit, mode=0o644)                       # readable by others is fine, writable is not
+    assert backup.restore_flow.test_fault() == "restore_after_swap"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX modes and owners")
+@pytest.mark.parametrize("mode", [0o620, 0o602, 0o666])
+def test_a_fault_file_that_others_can_write_is_ignored(kit, monkeypatch, fault_owner, caplog, mode):
+    monkeypatch.delenv("SPOOLWARDEN_TEST_FAULT", raising=False)
+    _fault_file(kit, mode=mode)
+    assert backup.restore_flow.test_fault() is None
+    assert "ignored" in caplog.text
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX modes and owners")
+def test_a_fault_file_with_another_owner_is_ignored(kit, monkeypatch, caplog):
+    monkeypatch.delenv("SPOOLWARDEN_TEST_FAULT", raising=False)
+    monkeypatch.setattr(backup.restore_flow, "_FAULT_OWNER", os.getuid() + 1)      # not the file's owner
+    _fault_file(kit)
+    assert backup.restore_flow.test_fault() is None
+    assert "ignored" in caplog.text
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX modes and owners")
+def test_any_other_fault_value_is_ignored(kit, monkeypatch, fault_owner):
+    for value in ("restore_before_swap", "1", "", "restore_after_swap_and_more"):
+        monkeypatch.setenv("SPOOLWARDEN_TEST_FAULT", value)
+        assert backup.restore_flow.test_fault() is None
+    monkeypatch.delenv("SPOOLWARDEN_TEST_FAULT")
+    _fault_file(kit, text="something else\n")
+    assert backup.restore_flow.test_fault() is None
+
+
+@pytest.mark.parametrize("how", ["env", "file"])
+def test_an_armed_fault_fails_the_restore_after_the_swap_and_the_swap_back_keeps_the_old_data(
+        kit, monkeypatch, capsys, how, fault_owner):
+    if how == "file" and sys.platform == "win32":
+        pytest.skip("POSIX modes and owners")
+    z = backup.create()
+    _wipe_and_change(kit)
+    if how == "env":
+        monkeypatch.setenv("SPOOLWARDEN_TEST_FAULT", "restore_after_swap")
+    else:
+        monkeypatch.delenv("SPOOLWARDEN_TEST_FAULT", raising=False)
+        _fault_file(kit)
+    assert backup.restore(z, yes=True, run=Runner()) == 1
+    out = capsys.readouterr().out
+    assert out.count("restore_after_swap is armed") == 1 and "injected test fault: restore_after_swap" in out
+    assert out.index("is armed") < out.index("injected test fault")                  # the warning comes first
+    assert (kit / "state" / "devices.json").read_text() == "[]\n"                    # swapped back: the old data stays
+    assert _spools(kit) == []
+    assert not list(kit.glob("*" + backup.OLD)) and "running again" in out
+
+
+def test_an_unarmed_restore_is_not_touched_by_the_fault_code(kit, monkeypatch, capsys):
+    monkeypatch.delenv("SPOOLWARDEN_TEST_FAULT", raising=False)
+    z = backup.create()
+    _wipe_and_change(kit)
+    assert backup.restore(z, yes=True, run=Runner()) == 0
+    assert "armed" not in capsys.readouterr().out
+
+
 def test_a_failed_apply_keeps_the_data_and_says_how_to_finish(kit, capsys):
     z = backup.create()
     _wipe_and_change(kit)

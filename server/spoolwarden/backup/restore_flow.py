@@ -7,6 +7,7 @@ import hmac
 import logging
 import re
 import secrets
+import stat
 import time
 from contextlib import closing
 from pathlib import Path
@@ -71,6 +72,10 @@ from .policy import (
 from .verifier import Item, Manifest, refusal, verify
 
 log = logging.getLogger(__name__)
+FAULT_POINT = "restore_after_swap"  # the one test-only fault point: fails the restore right after the folder swap
+FAULT_ENV = "SPOOLWARDEN_TEST_FAULT"  # environment variable that arms it for foreground runs
+FAULT_FILE = "test-fault"  # file in the settings folder that arms it for helper jobs (root-owned, not group/world-writable)
+_FAULT_OWNER = 0  # the user id that must own the arming file (tests change it)
 _copy_in = bio.copy_in
 _sha256 = bio.sha256_file
 
@@ -116,6 +121,26 @@ def _stop_kit(run: Callable[[list[str]], int]) -> None:
     from .. import apply
     units = sorted({f for m in modules.MODULES.values() for u in m.units for f in apply._unit_files(u) if "@" not in f})
     run(["systemctl", "stop", *units])
+
+
+def test_fault() -> str | None:
+    """The armed test-only fault point (`restore_after_swap`) or None. Armed by the environment variable, or by the file
+    `test-fault` in the settings folder when it is owned by root and not group- or world-writable; anything else is
+    ignored (a file with the wrong owner or mode with one log line)."""
+    if bio.env(FAULT_ENV) == FAULT_POINT:
+        return FAULT_POINT
+    path = config.paths().etc / FAULT_FILE
+    st = bio.lstat(path)
+    if st is None:
+        return None
+    if not stat.S_ISREG(st.st_mode) or st.st_uid != _FAULT_OWNER or st.st_mode & 0o022:
+        log.warning("restore: %s ignored (it must be a plain file owned by root and not writable by group or others)", path)
+        return None
+    try:
+        text = bio.read_bytes(path, 256).decode("utf-8", "replace")
+    except OSError:
+        return None
+    return FAULT_POINT if text.strip() == FAULT_POINT else None
 
 
 def restore_steps() -> int:
@@ -601,6 +626,8 @@ def _swap_in_archive(
                 else:
                     swapped.append((target, None))
                 bio.replace_folder(new, target)
+            if test_fault() == FAULT_POINT:
+                raise BackupError(f"injected test fault: {FAULT_POINT}")
             try:
                 selected_native = config.load().get("inventory_backend") == "native"
             except (ValueError, AttributeError, TypeError) as exc:
@@ -746,6 +773,8 @@ def restore(
                 out("Could not stop the native inventory service. Restore was cancelled.")
                 return 1
         _stop_kit(run)
+        if test_fault() == FAULT_POINT:
+            out(f"warning: the test fault {FAULT_POINT} is armed: this restore will fail right after the folder swap.")
         step("Putting the backup in place")
         # The settings directory will be replaced. Preserve only the fact that
         # this host used an admission anchor; a restored value can never authorize work.
