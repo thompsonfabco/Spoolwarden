@@ -63,6 +63,7 @@ docs/print-management-multisite-adr.md
 docs/print-management-release-runbook.md
 docs/print-management-webhooks.md
 docs/security-settings.md
+docs/update-from-spoolman.md
 docs/user-guide.md
 docs/workshop-operations.md
 integrations/orca-spool-sync/README.md

@@ -8033,6 +8033,8 @@
     <string name="inv_import_url_placeholder">http://</string>
     <string name="inv_import_file">Import from a file</string>
     <string name="inv_import_file_button">Upload and import the file</string>
+    <string name="inv_import_url_label">Address of the Spoolman</string>
+    <string name="inv_import_file_label">Spoolman database file</string>
     <string name="inv_import_confirm">Import the inventory? This Hub\'s inventory must be empty. The source is not changed.</string>
     <string name="inv_import_anyway">Import even if the source changed while it was read</string>
     <!-- 1=fingerprint -->
@@ -8073,13 +8075,13 @@
     <string name="inv_fields_add">Add or save</string>
     <string name="inv_currency_title">Currency</string>
     <string name="inv_currency_label">Currency code</string>
-    <string name="inv_vendors_title">Vendors and filaments</string>
+    <string name="inv_vendors_title">Vendors</string>
     <string name="inv_vendors_save">Save vendor</string>
     <string name="inv_vendors_delete">Delete</string>
     <!-- 1=count -->
     <string name="inv_vendors_in_use">Still used by %1$d filaments</string>
     <string name="inv_vendors_deleted">Deleted.</string>
-    <string name="inv_none">None</string>
+    <string name="inv_none">None.</string>
     <!-- 1=vendors 2=filaments 3=spools -->
     <string name="inv_restore_import_preview">This backup is imported into the built-in inventory: %1$s vendors, %2$s filaments and %3$s spools.</string>
     <string name="overview_finish_update">Finish the update</string>
@@ -8109,20 +8111,6 @@
     <string name="inv_save">Save</string>
     <string name="inv_unused_filaments_title">Filaments without spools</string>
     <string name="inv_group_title">Inventory</string>
-    <string name="inv_sample_not_empty">The Hub already has spools or printers, so the sample data cannot start.</string>
-    <string name="inv_sample_unavailable">Sample data is not available in this version.</string>
-    <string name="inv_currency_bad">Use a three-letter code such as EUR or USD.</string>
-    <string name="inv_field_bad">That field cannot be changed that way.</string>
-    <string name="inv_field_name">Name</string>
-    <string name="inv_field_order">Order</string>
-    <string name="inv_field_entity">Applies to</string>
-    <string name="inv_field_key">Key</string>
-    <string name="inv_field_type">Type</string>
-    <string name="inv_field_add">Add a field</string>
-    <!-- 1=count -->
-    <string name="inv_delete_in_use">Still used by %1$d: it cannot be deleted.</string>
-    <string name="inv_deleted">Deleted.</string>
-    <string name="inv_delete">Delete</string>
     <string name="inventory_title">Inventory</string>
     <string name="inventory_unavailable">This Hub does not have these screens yet. Update the Hub to 0.8.0 to use them.</string>
     <string name="inventory_first_title">Your inventory is empty</string>

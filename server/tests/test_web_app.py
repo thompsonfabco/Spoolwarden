@@ -580,7 +580,7 @@ def test_web_read_failed_refund_never_hides_the_spoolman_error(sm, store, lockou
     with _client(app) as c:
         r = c.post("/intake/api/read", files=[("photos", ("a.jpg", JPEG, "image/jpeg"))],
                    headers={"Origin": ORIGIN})
-    assert r.status_code == 400 and "inventory" in r.text.lower(), r.text
+    assert r.status_code == 400 and "the inventory is not reachable" in r.text.lower(), r.text
     # the cap is taken only just before a cloud read, after the catalog fetch: Spoolman down uses no read at all
     from spoolwarden import intake
     assert intake.reads_today(config.paths().state / "reads.json") == 0
