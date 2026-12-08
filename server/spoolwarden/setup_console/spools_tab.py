@@ -78,9 +78,10 @@ def _words(spool: dict, v: dict) -> str:
 
 def _spoolman_url(request) -> str | None:
     """Spoolman's own page: on this Hub, the name the caller used for the Hub with Spoolman's port; elsewhere, the
-    address that is set."""
-    url = str(config.load().get("spoolman_url") or "").strip()
-    if not url:
+    address that is set. A Hub on its own inventory (`native`) has no outside page to open."""
+    cfg = config.load()
+    url = str(cfg.get("spoolman_url") or "").strip()
+    if not url or cfg.get("inventory_backend") == "native":
         return None
     parsed = urlparse(url if "//" in url else "//" + url)
     if (parsed.hostname or "") in LOOPBACK:
