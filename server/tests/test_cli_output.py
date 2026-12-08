@@ -14,7 +14,8 @@ from spoolwarden.cli import cmd_backup, context
 from spoolwarden import cli, config, modules
 from spoolwarden.bridge import registry
 
-DEAD = "http://192.0.2.77:9"
+from spoolwarden.inventory_backends import NATIVE_UNIT, NATIVE_URL
+
 ESC, CR = "\x1b", "\r"
 
 
@@ -24,7 +25,7 @@ def cfg(monkeypatch):
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
     c = config.load()
     c["server_name"] = "Workshop hub"
-    c["spoolman_url"] = DEAD
+    c["spoolman_url"], c["inventory_backend"] = NATIVE_URL, "native"      # the built-in inventory: a config naming the old backend fails closed
     c["modules"] = {n: n in {"server", "library", "ai_intake"} for n in modules.MODULES}
     config.save(c)
 
@@ -51,13 +52,16 @@ def lines_of(text: str) -> list[str]:
     return text.split("\n")
 
 
+RECOVERY_COMMAND = re.compile(r"curl -fsSL \S+/get\.sh \| sudo bash -s -- --version \S+")   # the one row the width rule lets through: a copy-pasteable recovery command
+
+
 def check_width(*texts):
     """No line over 79 columns, but one word that is longer than that (the test machine's long temporary path) stays
     whole on its own line: a path or address cut in two cannot be used."""
     for text in texts:
         assert "`" not in text and chr(2) not in text and chr(3) not in text, text     # no mark is ever printed
         for line in lines_of(text):
-            assert len(line) <= 79 or " " not in line.strip(), line
+            assert len(line) <= 79 or " " not in line.strip() or RECOVERY_COMMAND.search(line), line
 
 
 # ---------- AUT-9: status ----------
@@ -70,13 +74,26 @@ def test_status_has_no_line_over_79_columns(cfg, capsys):
     assert err == ""
 
 
+def test_the_recovery_command_stays_on_one_line_and_is_the_only_long_row(cfg, capsys, monkeypatch):
+    from types import SimpleNamespace
+    from spoolwarden import inventory_backends
+    line = ("Go back to 0.7.7 with: curl -fsSL https://github.com/example/releases/download/v0.7.7/get.sh | sudo bash -s -- "
+            "--version 0.7.7 ; then run the update again with --migrate.")
+    monkeypatch.setattr(inventory_backends, "fail_closed", lambda c: SimpleNamespace(case="spoolman_config", text="The update did not finish.", fix=line), raising=False)
+    rc, out, err = run(capsys, "status")
+    assert rc == 1 and sum(1 for x in lines_of(out) if "get.sh" in x) == 1
+    assert max(len(x) for x in lines_of(out) if "get.sh" in x) > 79
+    check_width(out, err)                                        # only that row is over the width
+    assert not any(len(x) > 79 and "get.sh" not in x and " " in x.strip() for x in lines_of(out))
+
+
 def test_status_is_grouped_as_the_overview_with_a_header_and_a_summary(cfg, capsys):
     rc, out, _ = run(capsys, "status")
     lines = lines_of(out)
     assert re.fullmatch(r"Spoolwarden \S+ - Workshop hub - \S+", lines[0])
     assert lines[1] == ""
     headings = [x for x in lines if x and not x.startswith(" ") and x != lines[0]]
-    assert headings[:-1] == ["Hub", "Spoolman", "Label Reader", "Devices", "Filament Catalog"]
+    assert headings[:-1] == ["Hub", "Label Reader", "Devices", "Filament Catalog"]
     assert re.fullmatch(r"\d+ needs? a look - \d+ OK - \d+ notes?", headings[-1])
     assert headings[-1] == "2 need a look - 2 OK - 5 notes"      # the Storage row is the second OK
     assert lines[-3:] == ["", headings[-1], ""]
@@ -85,13 +102,13 @@ def test_status_is_grouped_as_the_overview_with_a_header_and_a_summary(cfg, caps
 def test_a_row_is_glyph_word_text_and_a_fix_line_is_under_the_text(cfg, capsys):
     rc, out, _ = run(capsys, "status")
     lines = lines_of(out)
-    row = next(i for i, x in enumerate(lines) if "Spoolman not reachable" in x)
-    assert lines[row].startswith("  ! needs a look  Spoolman not reachable at " + DEAD)
+    row = next(i for i, x in enumerate(lines) if "inventory service not answering" in x)
+    assert lines[row].startswith("  ! needs a look  inventory service not answering: ")
     cont = row + 1
     while lines[cont].startswith(" " * 18) and "Fix:" not in lines[cont]:
         cont += 1                       # the wrapped rest of the text lines up with the text
     fix = lines[cont:cont + 2]          # the Fix line lines up with the text too, and wraps under its own words
-    assert fix == [" " * 18 + "Fix: check that the remote Spoolman is running and", " " * 23 + "spoolman_url is right"]
+    assert fix[0] == " " * 18 + f"Fix: sudo systemctl start {NATIVE_UNIT}"
     assert any(x.startswith("  + OK            certificate present, fingerprint ab12 ab12 ab12") for x in lines)
     assert any(x.startswith("  * note          display name: Workshop hub") for x in lines)
 
@@ -149,7 +166,7 @@ def test_plain_is_ascii_without_glyphs_escapes_or_carriage_returns(cfg, capsys, 
     assert out.isascii() and err.isascii()
     check_width(out, err)
     lines = lines_of(out)
-    assert any(x.startswith("needs a look  Spoolman not reachable") for x in lines)
+    assert any(x.startswith("needs a look  inventory service not answering") for x in lines)
     assert any(x.startswith("OK  certificate present") for x in lines)
     assert not any(re.match(r"\s*[+!*o]\s", x) for x in lines)          # no glyph, only the word (CLI-2)
 
@@ -158,7 +175,7 @@ def test_the_glyph_set_follows_the_locale_and_the_override(cfg, capsys, monkeypa
     monkeypatch.delenv("SPOOLWARDEN_GLYPHS")
     monkeypatch.setenv("LANG", "en_US.UTF-8")
     out = run(capsys, "status")[1]
-    assert "  ▲ needs a look  Spoolman" in out and "  ● OK  " in out and "  ◆ note  " in out
+    assert "  ▲ needs a look  inventory service" in out and "  ● OK  " in out and "  ◆ note  " in out
     assert " · " in out                                               # the summary's separator
     monkeypatch.setenv("LC_ALL", "C")                                 # LC_ALL first: not UTF-8
     out = run(capsys, "status")[1]

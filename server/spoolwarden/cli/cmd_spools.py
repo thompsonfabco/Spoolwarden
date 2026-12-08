@@ -3,10 +3,7 @@ from __future__ import annotations
 
 from spoolwarden.inventory_backends import configured_client
 
-import copy
-import shlex
-
-from .. import config, hubport, library, modules, output, pairing, spools_cli
+from .. import config, hubport, library, output, pairing, spools_cli
 from ..spoolman import Spoolman, SpoolmanError
 from . import context
 from .cmd_catalog_presets import (
@@ -23,9 +20,7 @@ from .cmd_catalog_presets import (
     cmd_profiles_status,
     cmd_profiles_updates,
 )
-from .common import GroupMissing, _Sentence, _cli_text, _err_line
-from .config_items import _ITEMS
-from .config_menu import _ConfigMenu
+from .common import _cli_text, _err_line
 from .registry import ArgSpec, CommandSpec
 
 
@@ -56,7 +51,7 @@ def cmd_ensure_fields() -> int:
     """Ensure Spoolwarden's extra fields exist in Spoolman."""
     try:
         created = configured_client(config.load(), default=Spoolman).ensure_fields()
-    except SpoolmanError as e:
+    except (SpoolmanError, ValueError) as e:     # ValueError: a config that still names the old backend
         _err_line(f"Spoolman: {e}")
         return 1
     output.emit({"ok": True, "made": list(created)})
@@ -69,44 +64,14 @@ def cmd_ensure_fields() -> int:
 
 
 def cmd_spoolman_address(url: str | None) -> int:
-    """Show or update the Spoolman URL in use."""
-    cfg = config.load()
+    """The inventory has no address to show or set: it is built into the Hub (the old command kept so scripts get an answer)."""
     if url is None:
-        output.emit({"url": cfg.get("spoolman_url")})
-        output.out(f"Spoolman in use: {cfg.get('spoolman_url')}.")
+        output.emit({"url": config.load().get("spoolman_url"), "built_in": True})
+        output.out("The inventory is built into the Hub; it has no address to set.")
         return 0
-    on = modules.enabled(cfg)
-    if "server" not in on or "spoolman" in on:
-        output.error(
-            "this machine runs its own Spoolman, so its address is not set.",
-            "turn the Spoolman Feature off first:",
-            cmd="sudo spoolwarden features off spoolman",
-        )
-        return output.FAILED
-    if not context._no_systemd() and not context._is_root():
-        return output.need_sudo(context._sudo_command("sudo spoolwarden spoolman address " + shlex.quote(url)))
-    menu = _ConfigMenu(copy.deepcopy(cfg), None)
-    try:
-        value = menu.check(_ITEMS["spoolman"], url)
-    except _Sentence as e:
-        output.error(str(e))
-        return output.USAGE
-    with output.wait(f"Checking {value}…"):
-        menu.staged["spoolman"] = value
-        new = copy.deepcopy(cfg)
-        err = menu.build(new)
-    if err:
-        output.error(f"nothing was changed: {err.rstrip('.')}.")
-        return output.FAILED
-    try:
-        config.save(new)
-    except (GroupMissing, ValueError, library.LibraryError, OSError) as e:
-        output.error(f"nothing was changed: {str(e).rstrip('.')}.")
-        return output.FAILED
-    context._hub_audit("Spoolman address changed")
-    output.emit({"ok": True, "url": value})
-    output.result(f"Saved. The kit now uses the Spoolman at {value}.")
-    return context._run_apply(pairing=False)
+    output.error("the inventory is built into the Hub, so its address is not set.",
+                 "to bring in the inventory of another machine, run: sudo spoolwarden inventory import --from-url URL --yes")
+    return output.FAILED
 
 
 def _handle_catalog_add(args, **_kw) -> int:
@@ -162,11 +127,11 @@ def _presets_specs(name: str, *, alias: bool) -> tuple[CommandSpec, ...]:
 COMMANDS: tuple[CommandSpec, ...] = (
     CommandSpec(path=("add",), help="where spools are added", handler=lambda _a, **_kw: cmd_add()),
     CommandSpec(path=("ensure-fields",), help="the old spelling of spoolman fields", handler=lambda _a, **_kw: cmd_ensure_fields()),
-    CommandSpec(path=("spoolman",), help="Spoolman: its address and Spoolwarden's extra fields"),
+    CommandSpec(path=("spoolman",), help="the inventory: its extra fields (it has no address to set)"),
     CommandSpec(path=("spoolman", "fields"), help="make Spoolwarden's extra fields in Spoolman", handler=lambda _a, **_kw: cmd_ensure_fields()),
     CommandSpec(
         path=("spoolman", "address"),
-        help="show the Spoolman in use, or check an address and use it (root)",
+        help="say that the inventory is built into the Hub (it has no address to set)",
         args=(ArgSpec(("url",), {"nargs": "?", "help": "the new address, e.g. http://spoolman.example:7912"}),),
         handler=lambda a, **_kw: cmd_spoolman_address(a.url),
     ),

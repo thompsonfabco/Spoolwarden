@@ -129,11 +129,12 @@ def test_spools_tab_reorder_route(tmp_path, monkeypatch):
     monkeypatch.setenv("FK_ETC", str(tmp_path / "etc"))
     monkeypatch.setenv("FK_STATE", str(tmp_path / "state"))
 
+    from spoolwarden.inventory_backends import NATIVE_URL
     from starlette.applications import Starlette
     from starlette.responses import JSONResponse
     from starlette.routing import Route
 
-    monkeypatch.setattr(spools_tab.config, "load", lambda: {"spoolman_url": "http://spoolman.test:7912"})
+    monkeypatch.setattr(spools_tab.config, "load", lambda: {"spoolman_url": NATIVE_URL, "inventory_backend": "native"})
     monkeypatch.setattr(alerts, "load", lambda: {"running_low_g": 200})
 
     class FakeSm:
@@ -278,7 +279,7 @@ def test_shopping_hub_edit_export_and_cutover(tmp_path, monkeypatch):
     from spoolwarden.setup_page import Refused
 
     monkeypatch.setenv("FK_STATE", str(tmp_path))
-    cfg = {"spoolman_url": "http://shop.test:7912"}
+    cfg = {"spoolman_url": NATIVE_URL, "inventory_backend": "native"}
     monkeypatch.setattr(spools_tab.config, "load", lambda: cfg.copy())
     monkeypatch.setattr(alerts, "load", lambda: {"running_low_g": 200})
     monkeypatch.setattr(reorder, "_collect_usage", lambda days: [])
@@ -335,7 +336,8 @@ def test_shopping_hub_edit_export_and_cutover(tmp_path, monkeypatch):
         assert http.post(f"/spools/reorder/{empty_sku['filament_id']}", json=policy).is_success
         updated = http.get("/spools/reorder").json()["shopping"]
         assert next(r for r in updated if r["filament_id"] == 81)["quantity"] == 4
-        cfg.update(inventory_backend="native", spoolman_url=NATIVE_URL)
+        from spoolwarden.inventory_identity import rotate
+        rotate(cfg)       # the database at the same address was replaced: the old revision no longer applies
         assert http.post(endpoint, json={**policy, "revision": 1}).status_code == 409
         assert http.get("/spools/reorder").json()["shopping"][0]["quantity"] == 1
     assert audit == ["shopping list updated for filament 10", "shopping list CSV downloaded", "shopping list updated for filament 81"]

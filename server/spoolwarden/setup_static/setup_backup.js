@@ -1,4 +1,5 @@
 // The Settings section's Backups and restore group.
+import { openScreen } from "./setup_inventory_screens.js";
 import { h, api, S, hubError, needCode, coded, theCode, codeRead, say, working, secret, boxFor, hubText } from "./setup_core.js";
 import { destroy } from "./setup_form_kit.js";
 import { fmtDate, followApply } from "./setup_tabs.js";
@@ -205,6 +206,18 @@ function unlockRestore(opener) {
     } });
 }
 
+// A backup of the old Spoolman kind is imported into the built-in inventory; its report is shown before the confirm
+function showImportPreview(into) {
+  api("inventory/restore-preview").then((r) => {
+    const rep = r && r.report;
+    if (!rep) return;
+    const c = rep.counts || {};
+    const words = SW.t("inv_restore_import_preview", { vendors: c.vendors ?? 0, filaments: c.filaments ?? 0, spools: c.spools ?? 0 });
+    into.append(h("p", { "data-import-preview": "", textContent: words === "inv_restore_import_preview"
+      ? `This backup is imported into the built-in inventory: ${c.vendors ?? 0} vendors, ${c.filaments ?? 0} filaments and ${c.spools ?? 0} spools.` : words }));
+  }).catch(() => {});
+}
+
 // the typed-word confirm: the summary in short, what a restore does, and for a backup from another machine and for an
 // encrypted one the sentence each needs
 function restoreAsk(s, opener) {
@@ -304,6 +317,7 @@ function restoreSteps() {
       line("settings_restore_summary_code"),
       h("p", { class: "mono", textContent: SW.t("settings_restore_summary_sha", { hash: s.sha256 }) }),
       s.encrypted && line("settings_restore_summary_encrypted_line")].filter(Boolean));
+    if (s.spoolman) showImportPreview(sum);
     actions.replaceChildren(
       s.needs_password
         ? SW.btn(SW.t("common_check"), { cls: "btn--primary", action: "unlock-backup", run: async (e) => {
@@ -368,6 +382,7 @@ export function backupsGroup() {
   body.append(warn,
     h("div", { class: "actions" }, now), box,
     heading("settings_backups_list"), codeRead("common_list_locked", list, show),
-    heading("settings_restore_heading"), restoreSteps());
+    h("div", { "data-screen": "restore" }, heading("settings_restore_heading"), restoreSteps()));
+  queueMicrotask(() => openScreen(el));       // #backup/restore (an app's hand-off) lands here
   return el;
 }

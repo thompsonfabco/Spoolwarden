@@ -51,7 +51,7 @@ def test_locator_ignores_offline_reader_unbound_movements_and_previous_authority
     assert loc["home"] == "Shelf" and loc["at"].startswith("2026-11-06") and loc["source"] == "checkout"
 
 
-@pytest.mark.parametrize("name,url", [("spoolman", "http://inventory.test"), ("native", NATIVE_URL)])
+@pytest.mark.parametrize("name,url", [("native", NATIVE_URL)])      # the old backend is refused now
 def test_observed_port_preserves_transport_shape_and_uses_selected_authority(name, url, monkeypatch):
     cfg = {"spoolman_url": url, "inventory_backend": name}
     payload = {"id": 7, "registered": "2026-10-05T00:00:00Z", "location": "Shelf"}
@@ -103,7 +103,7 @@ def test_passport_enterprise_reads_caller_scoped_operational_events_only(monkeyp
         spool_passport.read({"id": 7}, "inventory-a", decision, enterprise=True)
 
 
-@pytest.mark.parametrize("name,url", [("spoolman", "http://inventory.test"), ("native", NATIVE_URL)])
+@pytest.mark.parametrize("name,url", [("native", NATIVE_URL)])      # the old backend is refused now
 def test_replaced_authority_refuses_undo_even_with_matching_after_values(name, url, tmp_path, monkeypatch):
     from datetime import datetime, timezone
     from spoolwarden import events, undo

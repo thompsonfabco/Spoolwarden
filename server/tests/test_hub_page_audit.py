@@ -492,13 +492,13 @@ OVERVIEW_UNLOCKED = "(async () => {" + OVERVIEW_PRELUDE + """
   await until("the hidden-values line stayed", () => !document.querySelector("main .banner--info"));
 })()""" % CODE
 
-# a failing check: the row that needs a look comes first, with Make the fields as the one primary button
+# a failing check: the row that needs a look comes first, with Finish the update as the one primary button
 OVERVIEW_FAILING = "(async () => {" + OVERVIEW_PRELUDE + """
   const first = document.querySelector(".coll--checks .coll__item:not(.coll__group)");
   if (!first.textContent.includes("Needs a look")) throw new Error("Overview: the problem is not first: " + first.textContent);
   if (!document.querySelector(".overview__head .status--warn")) throw new Error("Overview: no needs-a-look badge");
   const primary = [...document.querySelectorAll("main .btn--primary")];
-  if (primary.length !== 1 || primary[0].textContent !== "Make the fields") throw new Error("Overview: the one primary button is not Make the fields");
+  if (primary.length !== 1 || primary[0].textContent !== "Finish the update") throw new Error("Overview: the one primary button is not Finish the update");
   if (document.querySelector(".overview__ok").open) throw new Error("Overview: the OK checks are open while a check needs a look");
   if (!document.querySelector(".banner .actions .btn")) throw new Error("Overview: no Unlock to show while Locked");
 })()"""
@@ -511,7 +511,11 @@ def test_overview_passes_the_audit_unlocked(hub_change):
 
 def test_overview_passes_the_audit_locked_with_a_failing_check(hub, monkeypatch):
     """Locked (the all-sections test above also runs it, with no Overview line in the allow-list), with a check that needs a look."""
-    monkeypatch.setattr(cli.Spoolman, "missing_fields", lambda self: ["spoolwarden_example"])
+    from types import SimpleNamespace
+
+    from spoolwarden import inventory_backends
+    monkeypatch.setattr(inventory_backends, "fail_closed", lambda cfg: SimpleNamespace(
+        case="native_off", text="The built-in inventory is not running.", fix="sudo spoolwarden modules apply"), raising=False)
     run = _run("--url", hub, "--views", "#overview", "--ready", OVERVIEW_FAILING)
     assert run.returncode == 0, run.stdout + run.stderr
 

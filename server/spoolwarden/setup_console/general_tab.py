@@ -1,13 +1,12 @@
 """The Settings tab's general settings and the remote module's certificate.
 
-    GET  settings/general                the values of the helper's whitelist (GENERAL), and Spoolman's address redacted
+    GET  settings/general                the values of the helper's whitelist (GENERAL), 
     POST settings/general {code, key, value}   one of them; the helper checks it against its table and saves it
     POST settings/general {code, values: {key: value, ...}}   several of one group: every key checked first, then all
                                          saved or none; one restarts / applies answer; a refusal's `errors` names each bad key.
                                          `label_reader.share_corrections` changing starts the job local_intake_share (answer:
                                          `jobs`); turning it on without the reader installed here is a field error; turning
                                          it off with {delete_waiting: true} first deletes the corrections waiting (`deleted`)
-    POST settings/spoolman {code, url}  an external Spoolman: only after this server has reached it and it answered as one
     POST settings/port {code, port}      change the Hub's web port: checked here before starting the `port_change` job
     POST remote/firewall {code}          the rules the owner sets up by hand: printed only, and it names their networks
     GET  settings/local-intake           the local label reader's health (local_reader.test): a read, no code
@@ -22,9 +21,7 @@ from __future__ import annotations
 
 import anyio
 
-from .. import config, demo, getting_started, helper, hubport, local_intake_install, local_reader, logging_cfg, modules, redact, remote, share_corrections
-from ..spoolman import Spoolman, SpoolmanError
-from ..inventory_backends import configured_client
+from .. import config, demo, getting_started, helper, hubport, local_intake_install, local_reader, logging_cfg, modules, moonraker_takeover, redact, remote, share_corrections
 from ..inventory_migration import eligible as migration_eligible
 from . import voice_tab
 from .texts import say
@@ -50,10 +47,10 @@ def _history_use() -> dict:
 def _view() -> dict:
     cfg = config.load()
     on = modules.enabled(cfg)
-    known = redact.known_values()
     values = {k: helper.general_value(cfg, k) for k in helper.GENERAL}
     values["appearance.theme"] = config.look(cfg)       # an unknown stored value reads as Console, as the shells do
     values[share_corrections.KEY] = share_corrections.saved(cfg)       # off until it is set
+    values["inventory_printer_edits"] = moonraker_takeover.printer_edits(cfg)       # as the policy reads it: absent is on, false or not a bool is off
     return {"values": values, "station_on": "station" in on or bool(voice_tab.station_url(cfg)), "remote_on": "remote" in on, "web_on": "web" in on,
             "ai_intake_on": "ai_intake" in on, "local_intake_on": "local_intake" in on,
             "local_intake_installed": local_intake_install.installed(),
@@ -61,9 +58,7 @@ def _view() -> dict:
             "port": int(cfg.get("port") or hubport.FALLBACK_PORT),
             "native_inventory": cfg.get("inventory_backend") == "native",
             "inventory_migration_available": migration_eligible(cfg) and not demo.is_on(),
-            "spoolman_external": "server" in on and "spoolman" not in on,
-            "intake_history": _history_use(),
-            "spoolman_url": redact.text(str(cfg.get("spoolman_url") or ""), known)}
+            "intake_history": _history_use()}
 
 
 def _deleted(n: int | None) -> dict:
@@ -128,30 +123,6 @@ def routes(page) -> list[tuple]:
         page.audit(request, f"setting {r['key']} changed")
         return {"ok": True, "restarts": r["restarts"], "applies": r["applies"],
                 **({"jobs": r["jobs"]} if r.get("jobs") else {}), **_deleted(deleted)}
-
-    async def spoolman(request, body):
-        url = body.get("url")
-        if not isinstance(url, str) or not url.strip():
-            raise Refused(400, "give the address of the Spoolman to use", field="url")
-        url = url.strip().rstrip("/")
-        err = modules.check_setting("spoolman_url", url)
-        if err:
-            raise Refused(400, err, field="url")
-
-        def answers() -> str | None:
-            try:
-                cfg = {**config.load(), "spoolman_url": url}
-                configured_client(cfg, timeout=5, default=Spoolman).ping()
-                return None
-            except (SpoolmanError, OSError, ValueError) as e:
-                return str(e)
-        why = await anyio.to_thread.run_sync(answers)
-        if why:
-            raise Refused(400, f"nothing was changed: no Spoolman answered at that address ({why})",
-                          field="url")
-        await page._helper({"op": "spoolman_url", "code": body.get("code", ""), "url": url})
-        page.audit(request, "Spoolman address changed")
-        return {"ok": True}
 
     async def firewall(request, body):
         def text() -> str:
@@ -237,5 +208,4 @@ def routes(page) -> list[tuple]:
             ("/settings/local-intake/plan", page.guard(reader_plan), "GET"),
             ("/settings/general", page.guard(write, write="helper"), "POST"),
             ("/settings/port", page.guard(port_change, write="helper"), "POST"),
-            ("/settings/spoolman", page.guard(spoolman, write=True), "POST"),
             ("/remote/firewall", page.guard(firewall, write=True), "POST")]

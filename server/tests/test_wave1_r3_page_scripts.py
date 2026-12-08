@@ -143,14 +143,6 @@ def test_still_to_do_keeps_its_setup_code_row_while_getting_started_shows():
     assert "todoCard(true)" in start and "todo.replaceChildren(todoCard(ovStartShown)" in start
 
 
-def test_make_the_fields_is_not_filled_while_getting_started_shows():
-    src = js("setup_overview.js")
-    fix = between(src, 'if (r.action === "ensure_fields") {', "\n  }")
-    assert 'cls: fieldsCls(), action: "make-fields"' in fix and '"btn--primary", run' not in fix
-    assert 'const fieldsCls = () => (ovStartShown ? "" : "btn--primary");' in src
-    assert 'b.classList.toggle("btn--primary", !ovStartShown)' in src
-
-
 def test_getting_started_keeps_the_focus_and_announces_after_hide_show_and_keep():
     src = js("setup_start.js")
     post = between(src, "async function post(", "\n    }\n")

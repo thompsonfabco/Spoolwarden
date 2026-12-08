@@ -16,7 +16,7 @@ from .registry import ArgSpec, CommandSpec
 
 
 def cmd_status(client_factory, station_pairing: str | None = None) -> int:
-    """Check services, Spoolman, key, certificate, and hardware."""
+    """Check services, inventory, key, certificate, and hardware."""
     with output.wait("Checking…", programs=True):
         rows = list(status_rows.rows(client_factory=client_factory, station_pairing=station_pairing))
     hub = "server" in modules.enabled(config.load())
@@ -34,6 +34,9 @@ def cmd_status(client_factory, station_pairing: str | None = None) -> int:
         output.out()
         if started:
             block = address_cli.started_lines(started)
+            first = started.get("first_run")
+            if block and first:       # an empty inventory: the three ways to start, inside the Getting started block (plan 5.1(5))
+                block = block + ["  " + o["line"] + ": " + output.fill(o["command"], command=address_cli.COMMAND) for o in first["options"]]
             if block:
                 output.out_lines(block + [""])
     extra = {**status_rows.numbers(), "getting_started": started} if output.json_mode() and hub else None

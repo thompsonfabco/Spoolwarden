@@ -1,7 +1,7 @@
 """What `spoolwarden status` and `web status` check, as data: rows the CLI prints and the setup console's Overview
 shows. `rows()` yields as it goes, so the terminal shows each line when its check ends; `collect()` is the list.
 
-A row's text may hold addresses (Spoolman's URL, the station's, the public URL). The console's Overview answers without
+A row's text may hold addresses (the station's, the public URL). The console's Overview answers without
 the setup code, so it shows them through `redact.text` unless the code was given.
 """
 from __future__ import annotations
@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Iterable, Iterator
 
 from . import address_texts, config, demo, hostlayout, modules, output, pairing, remote
+from .station.page import catalogue_text
 
 OK, FAIL, INFO, DETAIL = "ok", "fail", "info", "detail"
 _MARKS = {"OK": OK, "--": INFO}
@@ -40,7 +41,7 @@ def _in(group: str, source: Iterable[Row]) -> Iterator[Row]:
 
 
 # The headings of the Hub page's Overview, in its order; a row's group is one of these
-GROUPS = ("Hub", "Spoolman", "Label Reader", "Weigh Station", "Devices", "Printers", "Slicer presets", "Filament Catalog")
+GROUPS = ("Hub", "Label Reader", "Weigh Station", "Devices", "Printers", "Slicer presets", "Filament Catalog")   # the Overview headings, in order
 _WORDS = {OK: "OK", FAIL: "needs a look", INFO: "note"}      # the design, command line: the code's values as the words people read
 
 
@@ -422,17 +423,8 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
             yield Row(OK if ok else FAIL, f"Spoolwarden API {'answering' if ok else 'not answering'} at {url}",
                       f"sudo journalctl -u {hostlayout.HUB_UNIT.removesuffix('.service')} -n 50", group="Hub", key="hub.api")
 
-    if "server" in on or "spoolman" in on:
-        try:
-            version = configured_client(cfg, default=cli.Spoolman).ping()
-            yield Row(OK, f"Spoolman reachable at {cfg['spoolman_url']} (v{version})", group="Spoolman", key="spoolman.reachable")
-        except cli.SpoolmanError as e:
-            yield Row(FAIL, f"Spoolman not reachable at {cfg['spoolman_url']}: {e}",
-                      "sudo systemctl start spoolman" if "spoolman" in on
-                      else "check that the remote Spoolman is running and spoolman_url is right",
-                      group="Spoolman", key="spoolman.reachable")
-    if "enterprise" in on and "spoolman" in on:
-        yield from _spoolman_open_rows(cfg)
+    if "server" in on:
+        yield from inventory_rows(cfg, on)
     if "enterprise" in on and "server" in on:
         yield from _forwarded_loopback_rows()
 
@@ -480,14 +472,59 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
         yield from _library_safe()
 
 
-def _spoolman_open_rows(cfg: dict) -> Iterator[Row]:
-    """With the Enterprise module on: a row while this machine's Spoolman listens beyond localhost, as its unit stands
-    (apply.spoolman_open: the drop-in apply wrote, not the setting), since its port has no sign-in, role or audit. The
-    same row reaches `spoolwarden status`, the Overview, the apps' checks and the health history (they all use rows())."""
-    from . import apply
-    if apply.spoolman_open():
-        yield Row(FAIL, address_texts.say("check_spoolman_open"), address_texts.say("check_spoolman_open_fix", path=f"{hostlayout.ETC_DIR}/config.json"),
-                  group="Spoolman", key="spoolman.open")
+def inventory_rows(cfg: dict, on: frozenset | set) -> Iterator[Row]:
+    """The built-in inventory's rows, filed under Hub and Printers: the service answers; an unfinished update (2.5/2.7,
+    the recovery or repair line); the Klipper compatibility port (3.1) and, with Enterprise on, how many printers it is
+    open to (5.4); the printers still on an old address; the old data kept aside (5.3); usage the Hub could not write
+    (F48). Each part is read through `setup_console.inventory_state`, which never raises: a part it cannot read is no row."""
+    from . import cli
+    from .setup_console import inventory_state as inv
+    refused = ""     # the text of a ValueError the client raised for a refused configuration
+    try:
+        version = configured_client(cfg, default=cli.Spoolman).ping()
+        yield Row(OK, f"inventory service answering (v{version})", group="Hub", key="hub.inventory")
+    except cli.SpoolmanError as e:
+        from .inventory_backends import NATIVE_UNIT
+        yield Row(FAIL, f"inventory service not answering: {e}", f"sudo systemctl start {NATIVE_UNIT}",
+                  group="Hub", key="hub.inventory")
+    except ValueError as e:     # a config that still names the old backend: the client refuses; the unfinished-update row says why
+        refused = str(e)
+    closed = inv.fail_closed(cfg)
+    if refused and not closed:
+        yield Row(FAIL, f"inventory service not reachable: {refused}", f"check the inventory settings: {address_texts.COMMAND} config",
+                  group="Hub", key="hub.inventory")
+    if closed:
+        yield Row(FAIL, closed["text"], closed["fix"], action=closed["action"], group="Hub", key="hub.inventory-unfinished")
+    state = inv.listener(cfg)
+    if state is not None and state["on"]:
+        n = len(state["clients"])
+        if "enterprise" in on:
+            yield Row(FAIL, catalogue_text("check_klipper_port_open", "Klipper compatibility port open to {count} printers", count=str(n)),
+                      catalogue_text("check_klipper_port_open_fix", "turn it off in the Hub console (#inventory/klipper), which leaves the request; then run: sudo spoolwarden klipper-compat --pending"),
+                      group="Printers", key="printers.klipper-port-open")
+        elif not state["armed"] and not closed:
+            yield Row(FAIL, catalogue_text("check_klipper_port_unarmed", "Klipper compatibility port is on but not armed"),
+                      f"sudo {address_texts.COMMAND} modules apply", action="apply", group="Printers", key="printers.klipper-port")
+        else:
+            yield Row(INFO, catalogue_text("check_klipper_port_on", "Klipper compatibility port open to {count} printers", count=str(n)),
+                      group="Printers", key="printers.klipper-port")
+    pending = inv.printers_pending()
+    if pending:
+        yield Row(FAIL, catalogue_text("check_klipper_pending", "{count} Klipper printers still report to another address", count=str(len(pending))),
+                  f"sudo {address_texts.COMMAND} klipper-compat --pending", group="Printers", key="printers.klipper-pending")
+    aside = inv.old_data()
+    if aside:
+        yield Row(INFO, catalogue_text("check_old_data", "{count} old inventory data items are kept on this machine", count=str(len(aside))),
+                  group="Hub", key="hub.old-data")     # a note, not a failure: nothing is wrong until the owner decides (plan 5.3)
+        yield Row(DETAIL, f"to list them: {address_texts.COMMAND} inventory old-data; to remove them: sudo {address_texts.COMMAND} inventory old-data remove",
+                  group="Hub", key="hub.old-data.detail")
+    failed = inv.failed_usage()
+    if failed:
+        yield Row(FAIL, catalogue_text("check_failed_usage", "{count} usage reports could not be written to the inventory", count=str(len(failed))),
+                  "add the grams by hand in the web app or the console", group="Hub", key="hub.failed-usage")
+        for i, f in enumerate(failed[:5]):
+            grams = "" if f["grams"] is None else f" {f['grams']:g} g"
+            yield Row(DETAIL, f"{f['printer']}{grams} at {f['at']}", group="Hub", key=f"hub.failed-usage.{i}")
 
 
 def _forwarded_loopback_rows() -> Iterator[Row]:
@@ -746,32 +783,16 @@ def web_rows(cfg: dict | None = None) -> Iterator[Row]:
               key="web.slots")
 
 
-def _fields_rows(cfg: dict) -> Iterator[Row]:
-    """The console's own check: Spoolman has the kit's extra fields (the fix is `ensure-fields`, a button there)."""
-    from . import cli
-    try:
-        missing = configured_client(cfg, default=cli.Spoolman).missing_fields()
-    except cli.SpoolmanError:
-        return              # the row above already says Spoolman does not answer
-    if missing:
-        yield Row(FAIL, "Spoolman is missing Spoolwarden's extra fields: " + ", ".join(missing),
-                  "sudo spoolwarden spoolman fields", action="ensure_fields", group="Spoolman",
-                  key="spoolman.fields")
-
-
 def hub_web_rows(cfg: dict | None = None) -> list[Row]:
     """`web_rows` as the Overview files them: under Hub, without "Web access is on" (design gap: no group for it)."""
     return [r for r in _in("Hub", web_rows(cfg)) if r.text != "Web access is on"]
 
 
 def collect(cfg: dict | None = None, client_factory=None, station_pairing: str | None = None) -> list[Row]:
-    """The console's Overview: `status` without spending an Anthropic call, the Spoolman fields, and `web status` when
-    the web module is on."""
+    """The console's Overview: `status` without spending an Anthropic call, and `web status` when the web module is on."""
     cfg = cfg if cfg is not None else config.load()
     on = modules.enabled(cfg)
     out = list(rows(cfg, client_factory, live_key=False, station_pairing=station_pairing))
-    if "server" in on or "spoolman" in on:
-        out += list(_fields_rows(cfg))
     if "web" in on:
         out += hub_web_rows(cfg)
     from .core.maintenance import health_rows

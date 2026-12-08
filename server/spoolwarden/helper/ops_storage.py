@@ -154,7 +154,27 @@ GENERAL = {
     "local_intake.tier": (_reader_tier, None),
     "label_reader.share_corrections": (_bool, None),
     "log_level": (_log_level, None),
+    "inventory_printer_edits": (_bool, None),    # D7: spool edits from printer web pages (the listener reads it from its policy file)
 }
+
+
+PRINTER_EDITS_KEY = "inventory_printer_edits"     # the D7 switch: its saved value reaches the listener through the policy file
+
+
+def _rewrite_listener_policy(cfg: dict, before, now: bool) -> None:
+    """After the D7 switch changes, run (as root) the action that rewrites the listener's policy file; nothing when the
+    effective value did not change or the native listener is not set up."""
+    from spoolwarden import apply, moonraker_takeover as takeover
+    was = takeover.printer_edits({} if before is None else {PRINTER_EDITS_KEY: before})
+    if was == takeover.printer_edits({PRINTER_EDITS_KEY: now}):
+        return
+    action = takeover.printer_edits_action(cfg)
+    if action is None:
+        return
+    try:
+        apply.execute([action])
+    except Exception as e:      # noqa: BLE001 - the setting is saved; say that the listener did not take it
+        raise Refused(500, f"the setting was saved, but the listener's policy was not rewritten: {e}") from None
 
 
 def general_value(cfg: dict, key: str):
@@ -240,6 +260,8 @@ def _general(req: dict) -> dict:
         _jobs._start_apply(checked=True)
     elif then == "restart":
         _restart_kit()
+    if key == PRINTER_EDITS_KEY:
+        _rewrite_listener_policy(cfg, before, value)
     out = {"key": key, "restarts": then == "restart", "applies": then == "apply"}
     if key == SHARE_KEY and (before is True) != value:
         _jobs._start_job("local_intake_share", checked=True)
@@ -282,6 +304,8 @@ def _general_group(req: dict) -> dict:
         return {"keys": list(checked), "dry_run": True}
     config.save(cfg)
     _emit_settings_changed(group="general", names=",".join(sorted(checked)), **setting_changes(before, checked))
+    if PRINTER_EDITS_KEY in checked:
+        _rewrite_listener_policy(cfg, before[PRINTER_EDITS_KEY], checked[PRINTER_EDITS_KEY])
     if applies:
         _jobs._start_apply(checked=True)
     if restarts:

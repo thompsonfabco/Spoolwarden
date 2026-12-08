@@ -86,7 +86,6 @@ function tile(name, to, value, line, off) {
 }
 // whether the Getting started panel shows: its Next step then has Overview's one filled button
 let ovStartShown = false;
-const fieldsCls = () => (ovStartShown ? "" : "btn--primary");
 function overviewStart() {
   const checklist = h("div"), todo = h("div", {}, todoCard(true));
   gettingStartedCard(checklist, {
@@ -94,7 +93,7 @@ function overviewStart() {
     onChange: (r) => {
       ovStartShown = Boolean(r?.show);
       todo.replaceChildren(todoCard(ovStartShown) || "");
-      for (const b of document.querySelectorAll('[data-action="make-fields"]')) b.classList.toggle("btn--primary", !ovStartShown);
+      for (const b of document.querySelectorAll('[data-action="finish-update"]')) b.classList.toggle("btn--primary", !ovStartShown);   // one filled button at a time
     },
     api: async (body) => {
       if (body === undefined) return api("start");
@@ -300,14 +299,16 @@ function checkItems(rows) {
   return out;
 }
 // the fix column: the row's action button, else its fix (a command as a code block)
+// a catalogue text, or its English words while NI-9 has not added the key (wave 1)
+const textOr = (key, words) => { const v = SW.t(key); return v === key ? words : v; };
 function fixCell(r) {
+  if (r.action === "apply") {      // the unfinished update (2.7): the repair is `modules apply`; the button runs the same
+    const box = boxFor("check:" + r.action), m = FIX_COMMAND.exec(r.fix || "");
+    return h("div", {}, m ? ovCode(m[1]) : null, h("div", { class: "actions" }, SW.btn(textOr("overview_finish_update", "Finish the update"),
+      { cls: "btn--primary", action: "finish-update", run: () => change(box, "apply", {}, () => say(box, textOr("features_applying_again", "Applying again"), "info")) })));
+  }
   if (r.action === "storage_use") return ovStorageFix();      // the Storage row's panel, whatever its state (setup_overview_alerts.js)
   if (r.state === "ok") return null;
-  if (r.action === "ensure_fields") {
-    const box = boxFor("check:" + r.action);
-    return h("div", { class: "actions" }, SW.btn(SW.t("overview_make_fields"), { cls: fieldsCls(), action: "make-fields", run: () => change(box, "fields", {}, (d) => say(box,
-      d.made.length ? SW.t("overview_made_fields", { made: d.made.join(", ") }) : SW.t("overview_fields_present"), true)) }));
-  }
   if (!r.fix) return null;
   const m = FIX_COMMAND.exec(r.fix);
   if (!m) return h("p", { textContent: hubText(r.fix) });

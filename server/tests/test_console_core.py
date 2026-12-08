@@ -618,7 +618,7 @@ def test_overview_shows_the_status_rows_without_addresses(app, owned):
     r = client(app).get("/setup/api/overview").json()
     assert r["redacted"] is True and r["version"] and r["update"]["installed"] == r["version"]
     texts = [x["text"] for x in r["rows"]]
-    assert f"Spoolman reachable at {redact.HIDDEN} (v1.2.3)" in texts
+    assert "inventory service answering (v1.2.3)" in texts
     assert f"Weigh Station not answering at {redact.HIDDEN}" in texts
     assert f"public URL {redact.HIDDEN}" in texts
     bad = next(x for x in r["rows"] if x["text"].startswith("Weigh Station not"))
@@ -629,7 +629,7 @@ def test_overview_with_the_code_is_whole_and_a_wrong_code_counts(app, owned, hel
     c = client(app)
     r = post(c, "overview", {}).json()
     assert r["redacted"] is False
-    assert f"Spoolman reachable at {SPOOLMAN} (v1.2.3)" in [x["text"] for x in r["rows"]]
+    assert "inventory service answering (v1.2.3)" in [x["text"] for x in r["rows"]]
     assert helper.calls == ["station_pairing"]     # the helper checks the code in that request
     assert post(c, "overview", {}, code="00000000").status_code == 403
     assert post(c, "overview", {}, code=None).status_code == 403
@@ -659,18 +659,11 @@ def test_overview_is_remembered_briefly(app, owned, monkeypatch):
     assert len(n) == 1
 
 
-def test_missing_fields_offer_the_fix_and_the_fix_needs_the_code(app, owned, monkeypatch, caplog):
-    from spoolwarden import cli
-    monkeypatch.setattr(cli.Spoolman, "missing_fields", lambda self: ["nfc_id"])
-    made = []
-    monkeypatch.setattr(cli.Spoolman, "ensure_fields", lambda self: made.append(1) or ["nfc_id"])
-    caplog.set_level("INFO", logger="spoolwarden")
+def test_the_overview_has_no_fields_fix_any_more(app, owned):
+    """The built-in inventory has its own fields from the start: no row offers `fields`, and the route is gone."""
     c = client(app)
-    row = next(x for x in c.get("/setup/api/overview").json()["rows"] if x["action"])
-    assert row["action"] == "ensure_fields" and "nfc_id" in row["text"]
-    assert post(c, "fields", {}, code=None).status_code == 403 and not made
-    assert post(c, "fields", {}).json() == {"ok": True, "made": ["nfc_id"]} and made == [1]
-    assert "setup: Spoolman fields made from 192.0.2.20" in caplog.text
+    assert not any(x["action"] == "ensure_fields" for x in c.get("/setup/api/overview").json()["rows"])
+    assert post(c, "fields", {}).status_code in (404, 405)
 
 
 def test_a_whole_overview_asks_the_helper_for_the_stations_pairing(app, owned, helper, monkeypatch):
@@ -755,7 +748,13 @@ def test_a_mode_needs_the_code_and_applies_like_modules_set(app, env):  # noqa: 
 
 
 def test_a_mode_as_it_is_changes_nothing(app, env):  # noqa: F811
-    r = post(client(app), "modules/mode", {"mode": "server"}).json()
+    cfg = config.load()
+    from spoolwarden.inventory_backends import NATIVE_URL
+    cfg["inventory_backend"], cfg["spoolman_url"] = "native", NATIVE_URL      # a mode now also chooses the built-in inventory: a Hub that has chosen it is as it is
+    config.save(cfg)
+    resp = post(client(app), "modules/mode", {"mode": "server"})
+    r = resp.json()
+    assert "changed" in r, resp.text
     assert r["changed"] is False and not env
 
 
@@ -1058,8 +1057,9 @@ def test_helper_ops_are_the_closed_list():
                                      "cert_info", "cert_renew_self", "cert_csr", "cert_upload", "cert_ca_bundle",
                                      "cert_acme_renew", "session_unseal", "session_seals_drop",
                                      "session_seals_forget", "acme_csr",
-                                     "acme_install"}
+                                     "acme_install", "inventory_file_upload", "inventory_source_probe"}
     assert set(setup_helper.JOBS) == {"apply", "update", "rollback", "check", "station_pair", "library_update",
                                       "library_rollback", "remote_issue",
-                                      "backup", "restore", "restore_host_files", "report", "local_intake_plan", "local_intake_install", "local_intake_remove", "local_intake_share", "corrections_send", "reader_setup", "port_change", "inventory_migrate"}
+                                      "backup", "restore", "restore_host_files", "report", "local_intake_plan", "local_intake_install", "local_intake_remove", "local_intake_share", "corrections_send", "reader_setup", "port_change", "inventory_migrate",
+                                      "inventory_import_url", "inventory_import_file", "inventory_old_data_remove", "klipper_compat"}
     assert set(setup_helper.BUSY) == set(setup_helper.JOBS)

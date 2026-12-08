@@ -40,7 +40,7 @@ def test_rank_uses_only_net_known_stock_and_requires_an_explicit_manual_swap():
     assert result["combined_g"] == 300 and [r["usable_g"] for r in result["manual_swap"]] == [150, 150]
 
 
-@pytest.mark.parametrize("backend", ["spoolman", "native"])
+@pytest.mark.parametrize("backend", ["native"])      # the old backend is refused now: its twin case is the recovery-line test of NI-4
 def test_selected_authority_equivalence_and_cutover(tmp_path, monkeypatch, backend):
     from contextlib import ExitStack
     cfg = {"inventory_backend": backend, "spoolman_url": NATIVE_URL if backend == "native" else "http://stock.test"}

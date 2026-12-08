@@ -508,7 +508,7 @@ def test_the_page_refuses_in_its_own_shape(monkeypatch):
     assert r.status_code == 400 and r.json()["error"] == "The size must be 62x29, 50x30, a4-63x34, a4-70x37 or letter-66x25."
     assert c.get("/labels").status_code == 400
 
-@pytest.mark.parametrize("backend", ["spoolman", "native"])
+@pytest.mark.parametrize("backend", ["native"])      # the old backend is refused now
 def test_signed_in_label_lookup_refuses_replaced_or_deleted_stock_and_tracks_storage_rename(backend, monkeypatch):
     from spoolwarden import storage
     from spoolwarden.inventory_backends import NATIVE_URL
