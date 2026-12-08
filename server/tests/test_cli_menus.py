@@ -8,7 +8,7 @@ import sys
 
 import pytest
 
-from spoolwarden.cli import cmd_config, common as cli_common, config_save, context, modules_menu
+from spoolwarden.cli import cmd_config, common as cli_common, context, modules_menu
 from spoolwarden import cli, config, menu_ui, modules, output, secret_input, storage
 from spoolwarden.cli import printer_map, printer_menu
 from spoolwarden.bridge import registry
@@ -331,29 +331,6 @@ def test_backups_keep_days_is_checked_from_1_to_365(capsys, monkeypatch):
     assert stored()["backup"]["keep_days"] == 30
 
 
-def test_an_external_spoolman_address_is_only_shown_without_a_local_one_and_must_answer(capsys, monkeypatch):
-    assert "Spoolman address" not in say(_after(monkeypatch, capsys, "2\nq\nq\n"))
-    cfg = config.load()
-    cfg["modules"] = {n: n == "server" for n in modules.MODULES}
-    cfg["spoolman_url"] = "http://spoolman.example:7912"
-    config.save(cfg)
-    answers = []
-
-    class Down:
-        def __init__(self, url, timeout=5):
-            answers.append(url)
-
-        def ping(self):
-            raise cli.SpoolmanError("connection refused")
-    monkeypatch.setattr(config_save, "Spoolman", Down)
-    monkeypatch.setattr(cli.context, "_plan_error", lambda cfg: None)
-    assert run(monkeypatch, "2\n2\nhttp://other.example:7912\nq\ns\nq\nn\nq\ny\n") == 5
-    cap = capsys.readouterr()
-    assert say(cap.err).startswith("Error: nothing was saved: no Spoolman answered at that address (connection refused). "
-                                   "Your changes are still here.")
-    assert answers == ["http://other.example:7912"] and stored()["spoolman_url"] == "http://spoolman.example:7912"
-
-
 # ---------- secrets (CLI-8) ----------
 
 @pytest.fixture
@@ -645,17 +622,16 @@ def test_adding_a_klipper_printer_asks_address_port_name_and_an_optional_key(sec
 def test_the_checklist_lists_every_feature_with_its_needs_before_anything_is_switched(capsys, monkeypatch):
     assert run(monkeypatch, "12\nq\nq\n") == 0
     out = say(capsys.readouterr().out)
-    assert "Features - Hub" in out and "1 [x] Spoolman" in out and "3 [x] Label Reader: Cloud (Claude)" in out
-    assert "14 [ ] Label Reader: On this Hub" in out and "needs: Hub service, the local reader service" in out
+    assert "Features - Hub" in out and "1 [x] Hub service" in out and "2 [x] Label Reader: Cloud (Claude)" in out
+    assert "13 [ ] Label Reader: On this Hub" in out and "needs: Hub service, the local reader service" in out
     assert "Changes: none" in out and "Type numbers to switch (several: 2 5 7); h, w, b choose a setup; s applies; q leaves" in out
 
 
 def test_the_footer_names_what_a_row_needs_and_what_switching_it_off_also_turns_off():
     on = frozenset(modules.MODES["server"] | {"ai_intake"})
     assert modules_menu._feature_note("ai_intake", on).startswith("Needs Hub service and an Anthropic API key.")
-    assert modules_menu._feature_note("server", on).startswith("Needs Spoolman (this machine or a remote one).")
+    assert modules_menu._feature_note("server", on).startswith("Needs nothing else.")
     assert "Off also turns off: Label Reader: Cloud (Claude)" in modules_menu._feature_note("server", on)
-    assert modules_menu._feature_note("spoolman", on).endswith("Off also turns off: nothing else.")
 
 
 def test_the_plan_line_says_what_turns_on_and_off_and_what_a_switch_pulls_in():
@@ -674,8 +650,8 @@ def test_the_plan_line_says_what_turns_on_and_off_and_what_a_switch_pulls_in():
 def test_leaving_the_checklist_with_switched_rows_asks_and_a_yes_prints_nothing_applied(capsys, monkeypatch):
     applied = []
     monkeypatch.setattr(cli.context, "_run_apply", lambda pairing=True: applied.append(1) or 0)
-    # 3 Cloud off, 14 On this Hub on; Enter on nothing; q asks; n stays; q asks; y leaves
-    assert run(monkeypatch, "3 14\nq\nn\nq\ny\n", command=("modules", "menu")) == 5
+    # 2 Cloud off, 13 On this Hub on; Enter on nothing; q asks; n stays; q asks; y leaves
+    assert run(monkeypatch, "2 13\nq\nn\nq\ny\n", command=("modules", "menu")) == 5
     out = say(capsys.readouterr().out)
     assert out.count("Leave without applying 2 changes (Label Reader: On this Hub on, Label Reader: Cloud (Claude) off)? "
                      "[y/N]") == 2
@@ -747,26 +723,6 @@ def test_features_without_root_is_not_applied(monkeypatch, capsys):
 
 
 # ---------- apply Spoolman, piped secrets, honest save, Features fresh, add questions ----------
-
-def test_a_saved_spoolman_address_is_applied_like_the_hubs(monkeypatch):
-    cfg = config.load()
-    cfg["modules"] = {n: n == "server" for n in modules.MODULES}
-    cfg["spoolman_url"] = "http://spoolman.example:7912"
-    config.save(cfg)
-
-    class Up:
-        def __init__(self, url, timeout=5):
-            pass
-
-        def ping(self):
-            return {}
-    applied = []
-    monkeypatch.setattr(config_save, "Spoolman", Up)
-    monkeypatch.setattr(cli.context, "_plan_error", lambda cfg: None)
-    monkeypatch.setattr(cli.context, "_run_apply", lambda pairing=True: applied.append(pairing) or 0)
-    assert run(monkeypatch, "2\n2\nhttp://other.example:7912\nq\ns\nq\n") == 0
-    assert stored()["spoolman_url"] == "http://other.example:7912" and applied == [False]
-
 
 def test_a_secret_prompt_reads_the_next_piped_line_and_never_calls_getpass(monkeypatch, capsys):
     monkeypatch.setattr("getpass.getpass", lambda prompt="": pytest.fail("getpass reads the terminal, not the pipe"))

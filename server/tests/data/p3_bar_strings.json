@@ -633,6 +633,12 @@
    "(?:[01]\\d|2[0-3]):[0-5]\\d\\Z"
   ]
  },
+ "inventory_backends.py::<module>": {
+  "reason": "a shell pipeline in the recovery command shown to the owner (curl ... | sudo bash), not an external id",
+  "values": [
+   "/releases/download/v0.7.7/get.sh | sudo bash -s -- --version 0.7.7 ; then run the update again with --migrate."
+  ]
+ },
  "inventory/advice.py::_compatibility": {
   "reason": "composite filament suffix recognition",
   "values": [
