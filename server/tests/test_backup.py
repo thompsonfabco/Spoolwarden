@@ -56,7 +56,7 @@ def kit(tmp_path, monkeypatch):
     for mod in (backup, backup.archive, backup.policy, backup.restore_flow):
         monkeypatch.setattr(mod, "host", lambda: "kitbox")
     cfg = config.load()
-    cfg["modules"] = {"spoolman": True, "server": True, "printers": True}
+    cfg["modules"] = {"server": True, "printers": True}
     config.save(cfg)
     etc, state = tmp_path / "etc", tmp_path / "state"
     (etc / "cert.pem").write_text("CERT\n")
@@ -124,7 +124,7 @@ def test_the_zip_is_named_and_holds_what_a_restore_needs(kit):
     for left_out in ("profiles/live/system/huge.json", "profiles/builds/b1.tmp", "library/versions/v3.tar.gz"):
         assert f"files/var/lib/filament-kit/{left_out}" not in names
     m = backup.verify(z)
-    assert m.kit == __version__ and m.host == "kitbox" and m.modules == ["printers", "server", "spoolman"]
+    assert m.kit == __version__ and m.host == "kitbox" and m.modules == ["printers", "server"]
     assert m.inventory is not None and m.summary()["files"] == len(m.files)
 
 
@@ -267,7 +267,7 @@ def _wipe_and_change(kit) -> None:
     (kit / "state").mkdir()
     (kit / "state" / "devices.json").write_text("[]\n")
     shutil.rmtree(kit / "state-web")
-    (kit / "etc" / "config.json").write_text('{"modules": {"server": true, "spoolman": true}}\n')
+    (kit / "etc" / "config.json").write_text('{"modules": {"server": true}}\n')
     db = sqlite3.connect(kit / "native" / "inventory.db")
     db.execute("delete from spool")
     db.commit()
@@ -419,7 +419,7 @@ def test_a_failure_halfway_puts_everything_back(kit, monkeypatch, capsys, error)
     assert backup.restore(z, yes=True, run=Runner()) == 1
     assert (kit / "state" / "devices.json").read_text() == "[]\n"                  # swapped back
     assert "running again" in capsys.readouterr().out                               # and the kit started again
-    assert json.loads((kit / "etc" / "config.json").read_text())["modules"] == {"server": True, "spoolman": True}
+    assert json.loads((kit / "etc" / "config.json").read_text())["modules"] == {"server": True}
     assert _spools(kit) == []
     assert not list(kit.glob("*" + backup.OLD))
 
@@ -512,7 +512,7 @@ def test_an_unarmed_restore_is_not_touched_by_the_fault_code(kit, monkeypatch, c
     z = backup.create()
     _wipe_and_change(kit)
     assert backup.restore(z, yes=True, run=Runner()) == 0
-    assert "armed" not in capsys.readouterr().out
+    assert "test fault" not in capsys.readouterr().out
 
 
 def test_a_failed_apply_keeps_the_data_and_says_how_to_finish(kit, capsys):
@@ -647,7 +647,7 @@ def test_a_nightly_backup_becomes_the_same_zip(kit, tmp_path):
     with open(out, "wb") as fh:
         backup.from_daily(tgz, fh)
     m = backup.verify(out)
-    assert m.spoolman is not None and m.modules == ["printers", "server", "spoolman"] and "daily" in m.source
+    assert m.spoolman is not None and m.modules == ["printers", "server"] and "daily" in m.source
     with zipfile.ZipFile(out) as zf:
         assert "files/var/lib/filament-kit/profiles/live/system/huge.json" not in zf.namelist()
 

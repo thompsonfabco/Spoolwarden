@@ -486,7 +486,7 @@ def _write_everything(kit) -> None:
     # Write a base-install event while Enterprise is off so state/events/* is exercised too
     events.write("print.paused", {"type": "printer", "id": "p-1"}, {"type": "cli"})
     cfg = config.load()
-    cfg["modules"] = {"spoolman": True, "server": True, "enterprise": True}
+    cfg["modules"] = {"server": True, "enterprise": True}
     config.save(cfg)
     admin = users.create_user("boss", "administrator", password="Tq7-zebra-lantern-91")
     users.set_secret("ldap_bind_pw", "s3cret-value")
@@ -679,6 +679,7 @@ NOT_WRITTEN = {
     "etc/filament-kit-station": "the weigh station's own folder beside the settings folder (root:station 0750)",
     "etc/enterprise/session_seals.xml": "unlinked only by backup_io.remove_legacy_enterprise_sessions, never written",
     "state/enterprise/sessions.xml": "unlinked only by backup_io.remove_legacy_enterprise_sessions, never written",
+    "etc/test-fault": "read only (a test-only arming file); the program never creates it",
 }
 
 
@@ -845,7 +846,7 @@ def _root_env(kit, monkeypatch):
     (kit / "web").mkdir(exist_ok=True)
     pairing.make_cert("fkhost", [], kit / "etc")
     events.write("print.paused", {"type": "printer", "id": "p-1"}, {"type": "cli"})
-    config.save({"modules": {"enterprise": True, "server": True, "spoolman": True}})
+    config.save({"modules": {"enterprise": True, "server": True}})
     setup_code.write("13572468")
     try:
         users.create_user("boss", "administrator", password="Tq7-zebra-lantern-91")
@@ -1277,6 +1278,8 @@ TOOL = 'release and build tooling, run by a developer or CI on their own checkou
 READ = 'a read only (O_NOFOLLOW where it matters), nothing is changed'
 
 MODULE_REASON: dict[str, str] = {      # why each package module is safe from root, by path under the package
+    "inventory_database.py": "the native store: opened as its service user; files made by link, never through a link",
+    "inventory_meta.py": "the native meta file: opened as its service user, never through a link",
     'backup/archive.py': GROUP_F,
     'backup/policy.py': GROUP_F,
     'backup/restore_flow.py': GROUP_F,

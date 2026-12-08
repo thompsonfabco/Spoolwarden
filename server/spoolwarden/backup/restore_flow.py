@@ -599,7 +599,7 @@ def _confirm_restore_prompt(
 
 def _swap_in_archive(
     work_zip: Path, m: Manifest, dec_dir: Path, here: dict[str, Path], folders: dict,
-    run: Callable[[list[str]], int], out,
+    run: Callable[[list[str]], int], out, fault: str | None = None,
 ) -> tuple[list[tuple[Path, Path | None]], Path, list[Path], Path | None] | None:
     swapped: list[tuple[Path, Path | None]] = []
     db_target, db_old = (native_db() if m.native_inventory else spoolman_db()), None
@@ -626,7 +626,7 @@ def _swap_in_archive(
                 else:
                     swapped.append((target, None))
                 bio.replace_folder(new, target)
-            if test_fault() == FAULT_POINT:
+            if fault == FAULT_POINT:
                 raise BackupError(f"injected test fault: {FAULT_POINT}")
             try:
                 selected_native = config.load().get("inventory_backend") == "native"
@@ -773,7 +773,8 @@ def restore(
                 out("Could not stop the native inventory service. Restore was cancelled.")
                 return 1
         _stop_kit(run)
-        if test_fault() == FAULT_POINT:
+        fault = test_fault()      # read before the swap: the arming file is in the folder the swap replaces
+        if fault == FAULT_POINT:
             out(f"warning: the test fault {FAULT_POINT} is armed: this restore will fail right after the folder swap.")
         step("Putting the backup in place")
         # The settings directory will be replaced. Preserve only the fact that
@@ -801,7 +802,7 @@ def restore(
                 folders[name] = bio.folder_owner_mode(target)
             except OSError:
                 folders[name] = None
-        swapped_res = _swap_in_archive(work_zip, m, dec_dir, here, folders, run, out)
+        swapped_res = _swap_in_archive(work_zip, m, dec_dir, here, folders, run, out, fault)
         if swapped_res is None:
             return 1
         swapped, db_target, db_olds, ent_dump = swapped_res

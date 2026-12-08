@@ -320,7 +320,8 @@ def eligible(cfg: dict) -> bool:
     return (
         cfg.get("inventory_backend", "spoolman") == "spoolman"
         and cfg.get("spoolman_url") == SOURCE_URL
-        and {"server", "spoolman"}.issubset(modules.enabled(cfg))
+        and "server" in modules.enabled(cfg)
+        and bool((cfg.get("modules") or {}).get("spoolman"))  # the name is no longer a module of this program
     )
 
 

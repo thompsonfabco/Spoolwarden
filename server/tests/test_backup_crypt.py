@@ -29,7 +29,7 @@ def kit(tmp_path, monkeypatch):
     for mod in (backup, backup.archive, backup.policy, backup.restore_flow):
         monkeypatch.setattr(mod, "host", lambda: "kitbox")
     cfg = config.load()
-    cfg["modules"] = {"spoolman": True, "server": True, "printers": True}
+    cfg["modules"] = {"server": True, "printers": True}
     cfg.update(spoolman_url=NATIVE_URL, inventory_backend="native")
     config.save(cfg)
     (tmp_path / "etc" / "cert.pem").write_text("CERT\n")

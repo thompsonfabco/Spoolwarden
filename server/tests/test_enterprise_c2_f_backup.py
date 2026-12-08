@@ -207,7 +207,6 @@ def test_f052_every_unit_that_runs_the_kit_is_classified_for_the_credential():
         "filament-kit-station.service": "the station PC: no enterprise module",
         "filament-kit-update.service": "update (root): an apply it runs decrypts the credential with systemd-creds",
         "filament-kit-web.service": "the web unit: no enterprise secret (it reaches them through the kit API)",
-        "spoolman.service": "Spoolman",
     }
     shipped = {p.name for p in (ROOT / "install" / "systemd").glob("*.service")}
     assert shipped == set(apply_systemd_units.ENTERPRISE_KEY_UNITS) | set(no_secrets), shipped ^ (set(apply_systemd_units.ENTERPRISE_KEY_UNITS)

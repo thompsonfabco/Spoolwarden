@@ -49,7 +49,7 @@ def kit(tmp_path, monkeypatch, pg_store):
     enterprise_seal.fast_scrypt(monkeypatch)
     helper_client.set_transport(setup_helper.handle)
     cfg = config.load()
-    cfg["modules"] = {"spoolman": True, "server": True, "enterprise": True}
+    cfg["modules"] = {"server": True, "enterprise": True}
     config.save(cfg)
     backup.write_password(PASSWORD)
     (tmp_path / "state" / "devices.json").write_text('[{"id": "d1"}]\n')

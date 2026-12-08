@@ -642,7 +642,7 @@ def test_at012_backup_during_unresolved_send_and_missing_blob_restores_isolated_
         assert rec_c["outcome"] == "ok", rec_c
 
 
-@pytest.mark.parametrize("backend", ["spoolman", "native"])
+@pytest.mark.parametrize("backend", ["native"])      # a Spoolman backend cannot be selected by this program any more
 def test_at073_native_and_spoolman_restore_fences_rule_journal_and_production_commands(
     pg_cluster, pg_db, pg_store, pg_role_conn, tmp_path, monkeypatch, backend
 ):

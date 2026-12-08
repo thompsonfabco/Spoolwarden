@@ -518,7 +518,7 @@ def kit_env(tmp_path, monkeypatch):
     native_inventory(tmp_path, monkeypatch)
 
     cfg = config.load()
-    cfg["modules"] = {"spoolman": True, "server": True, "enterprise": False}
+    cfg["modules"] = {"server": True, "enterprise": False}
     config.save(cfg)
     (tmp_path / "state" / "devices.json").write_text('[{"id": "d1"}]\n', encoding="utf-8")
     return tmp_path
@@ -526,7 +526,7 @@ def kit_env(tmp_path, monkeypatch):
 
 def test_backup_password_required_when_enterprise_on(kit_env, tmp_path):
     cfg = config.load()
-    cfg["modules"] = {"spoolman": True, "server": True, "enterprise": True}
+    cfg["modules"] = {"server": True, "enterprise": True}
     config.save(cfg)
 
     assert not backup.password_set()
@@ -608,7 +608,7 @@ def test_b07_from_daily_reads_config_xml_only_host(kit_env, tmp_path):
     with zipfile.ZipFile(zip_buf) as zf:
         root = ET.fromstring(zf.read("manifest.xml"))
     mods = sorted(el.get("name") for el in root.iterfind("modules/module"))
-    assert "web" in mods and "server" in mods and "spoolman" in mods
+    assert mods == ["server", "web"]                      # the old Spoolman module name is dropped
 
 
 def test_backup_sh_retention_covers_spoolwarden_backup_prefix():

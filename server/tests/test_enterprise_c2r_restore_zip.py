@@ -43,7 +43,7 @@ def kit(tmp_path, monkeypatch, pg_store):
         monkeypatch.setattr(mod, "host", lambda: "kitbox")
     enterprise_seal.fast_scrypt(monkeypatch)
     cfg = config.load()
-    cfg["modules"] = {"spoolman": True, "server": True, "enterprise": True}
+    cfg["modules"] = {"server": True, "enterprise": True}
     config.save(cfg)
     backup.write_password(PASSWORD)
     (tmp_path / "state" / "devices.json").write_text('[{"id": "d1"}]\n')

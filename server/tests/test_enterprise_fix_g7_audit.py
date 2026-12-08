@@ -730,7 +730,7 @@ def test_f007_r2_a_restore_that_stops_forwarding_tells_the_siem_set_before(colle
         monkeypatch.setattr(mod, "host", lambda: "kitbox")
     native_inventory(tmp_path, monkeypatch)
     cfg = config.load()
-    cfg["modules"] = {"spoolman": True, "server": True, "enterprise": True}
+    cfg["modules"] = {"server": True, "enterprise": True}
     config.save(cfg)
     _forwarding(False)
     backup.write_password("restore-pw-1234")       # with Enterprise on a backup needs its password (storage design 11.3)
@@ -761,7 +761,7 @@ def test_f007_a_database_restore_that_stops_forwarding_is_noticed_from_the_resto
         monkeypatch.setattr(mod, "host", lambda: "kitbox")
     native_inventory(tmp_path, monkeypatch)
     cfg = config.load()
-    cfg["modules"] = {"spoolman": True, "server": True, "enterprise": True}
+    cfg["modules"] = {"server": True, "enterprise": True}
     config.save(cfg)
     _forwarding(True)
     backup.write_password("restore-pw-1234")

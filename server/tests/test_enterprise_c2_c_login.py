@@ -263,6 +263,7 @@ NOT_CREDENTIALS = {
     "plugins/print_management/webhooks.py:create_subscription": "outbound webhook signing secret and subscription id; never accepted for Hub or Enterprise login",
     "backup/restore_flow.py:_put_spoolman_db": "a temporary file name",
     "backup/restore_flow.py:_put_meta": "a temporary file name",
+    "inventory_database.py:link_new_file": "a temporary file name for a new store (linked in, never a login credential)",
     "inventory_migration.py:_capture_file": "a private scratch folder name for reading an import file",
     "inventory_migration.py:check_file": "a private scratch folder name for reading an import file",
     "inventory_migration.py:check_archive": "a private scratch folder name for reading a backup (never linked to the live store)",
