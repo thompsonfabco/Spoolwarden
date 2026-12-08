@@ -1,4 +1,4 @@
-STATE | open
+STATE | merged
 # NI-6: plan 6.2 and the Wave 1 brief; generated test lists expanded at 567194edd
 server/spoolwarden/address_texts.py
 server/spoolwarden/cli/__init__.py
