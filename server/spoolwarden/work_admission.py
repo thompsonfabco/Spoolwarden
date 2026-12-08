@@ -10,7 +10,8 @@ from contextlib import contextmanager
 from . import config, demo, operational_state, pairing
 
 FRESH_SECONDS = 120  # Maximum age of an actual provider state observation for maintenance admission.
-
+WATCHER_GRACE = 3.0  # Seconds a running watcher gets to answer a maintenance request before the printers are asked directly.
+DIRECT_TIMEOUT = 4.0  # Seconds one direct Moonraker job-state query may take.
 
 _SOURCE = {}  # Actual printer job-state field receipts for this running Hub.
 _SOURCE_LOCK = threading.Lock()  # Protect source receipt samples across printer listener threads.
@@ -130,15 +131,42 @@ def refresh(printers):
         raise WorkBusy("The configured printer provider has no verified live job-state source")
     started = time.time()
     operational_state.write(request_path(), started)
-    until = time.monotonic() + 18
+    begun = time.monotonic()
+    until = begun + 18
+    asked = False
     while time.monotonic() < until:
         state = operational_state.read(_live_path(), {})
         rows = state.get("printers", {})
         if state.get("sampled", 0) >= started and all(rows.get(pid, {}).get("observed", 0) >= started
                                                       for pid, p in printers.items() if p.configured):
             return
+        if not asked and time.monotonic() - begun >= WATCHER_GRACE:
+            # No watcher answered (it is stopped during an update): ask each Klipper printer itself.
+            asked = True
+            _ask_klipper(printers, started)
+            continue
         time.sleep(.25)
     raise WorkBusy("A printer did not confirm its current job state during update preflight")
+
+
+def _ask_klipper(printers, started):
+    """Read print_stats.state straight from each configured Klipper printer that no watcher has confirmed,
+    and publish the receipts the way the watcher would. A printer that does not answer is left unconfirmed
+    as a state-less receipt, which `check_idle` refuses."""
+    from .bridge.klipper.moonraker import Moonraker, MoonrakerError
+    rows = dict(operational_state.read(_live_path(), {}).get("printers", {}))
+    for pid, p in printers.items():
+        if not p.configured or p.family != "klipper" or rows.get(pid, {}).get("observed", 0) >= started:
+            continue
+        online = True
+        try:
+            report = Moonraker(p.host, p.port, api_key=p.api_key, timeout=DIRECT_TIMEOUT).query({"print_stats": ["state"]})
+            observe(pid, "klipper", (report.get("print_stats") or {}).get("state"))
+        except (MoonrakerError, OSError, ValueError, TypeError, AttributeError):
+            online = False
+            observe(pid, "klipper", None)
+        rows[pid] = {**source(pid), "online": online}
+    publish(rows, time.time())
 
 
 def _live_path():
