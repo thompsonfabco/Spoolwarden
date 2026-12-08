@@ -135,3 +135,254 @@ def test_remote_moonraker_requires_client_tls_and_only_accepts_extrusion(tmp_pat
             assert local.get("/api/v1/spool/3").json()["remaining_weight"] == 97.017
     finally:
         listener.stop()
+
+
+def _stocked_store(tmp_path):
+    path = tmp_path / "inventory.db"
+    with closing(sqlite3.connect(path)) as db:
+        import_inventory(db, vendors=[{"id": 1, "name": "Beta"}, {"id": 2, "name": "alpha"}],
+                         filaments=[{"id": 1, "vendor_id": 1, "name": "PLA", "diameter": 1.75, "density": 1.24},
+                                    {"id": 2, "vendor_id": 2, "name": "ABS"}],
+                         spools=[{"id": 1, "filament_id": 1, "initial_weight": 1000, "remaining_weight": 300},
+                                 {"id": 2, "filament_id": 2, "initial_weight": 1000, "remaining_weight": 900},
+                                 {"id": 3, "filament_id": 2, "initial_weight": 1000, "archived": True}])
+    return path
+
+
+def test_kit_field_definitions_equal_the_built_in_list():
+    from spoolwarden import inventory_meta
+    from spoolwarden.spoolman import EXTRA_FIELDS
+
+    assert list(inventory_meta.KIT_FIELDS) == EXTRA_FIELDS
+
+
+def test_internal_routes_page_sort_and_count_lists(tmp_path):
+    with TestClient(create_app(_stocked_store(tmp_path)), base_url="http://localhost") as client:
+        reply = client.get("/api/v1/spool")
+        assert [s["id"] for s in reply.json()] == [1, 2] and reply.headers["x-total-count"] == "2"
+        reply = client.get("/api/v1/spool?allow_archived=true&limit=1&offset=1&sort=id:desc")
+        assert [s["id"] for s in reply.json()] == [2] and reply.headers["x-total-count"] == "3"
+        assert client.get("/api/v1/spool/1").json()["filament"]["vendor"]["name"] == "Beta"
+        reply = client.get("/api/v1/vendor?sort=name:asc")
+        assert [v["name"] for v in reply.json()] == ["alpha", "Beta"] and reply.headers["x-total-count"] == "2"
+        assert client.get("/api/v1/filament?limit=1").headers["x-total-count"] == "2"
+        for query in ("sort=payload:asc", "limit=x", "offset=-1", "limit=-3"):
+            assert client.get("/api/v1/spool?" + query).status_code == 422
+        assert client.get("/api/v1/health").json() == {"status": "healthy"}
+
+
+def test_internal_routes_update_vendor_delete_unused_and_archive_spools(tmp_path):
+    with TestClient(create_app(_stocked_store(tmp_path)), base_url="http://localhost") as client:
+        assert client.patch("/api/v1/vendor/1", json={"name": "Renamed"}).json()["name"] == "Renamed"
+        assert client.patch("/api/v1/vendor/99", json={"name": "x"}).status_code == 404
+        reply = client.delete("/api/v1/filament/2")
+        assert reply.status_code == 409 and reply.json()["used_by"] == 2 and "message" in reply.json()
+        assert client.delete("/api/v1/vendor/2").json()["used_by"] == 1
+        assert client.delete("/api/v1/spool/1").json()["archived"] is True
+        assert [s["id"] for s in client.get("/api/v1/spool").json()] == [2]
+        assert client.get("/api/v1/spool/1").json()["archived"] is True       # archived, never deleted
+        spare = client.post("/api/v1/filament", json={"name": "Spare"}).json()["id"]
+        assert client.delete(f"/api/v1/filament/{spare}").status_code == 204
+        assert client.get(f"/api/v1/filament/{spare}").status_code == 404
+        lonely = client.post("/api/v1/vendor", json={"name": "Lonely"}).json()["id"]
+        assert client.delete(f"/api/v1/vendor/{lonely}").status_code == 204
+        assert client.delete("/api/v1/vendor/" + str(lonely)).status_code == 404
+
+
+def test_internal_field_and_setting_routes_use_the_meta_file(tmp_path):
+    from spoolwarden import inventory_meta
+
+    path = _stocked_store(tmp_path)
+    with TestClient(create_app(path), base_url="http://localhost") as client:
+        # No meta file yet (a store made before it existed): the built-in fields and the default currency answer.
+        assert {f["key"] for f in client.get("/api/v1/field/spool").json()} >= {"nfc_id", "box_humidity"}
+        assert client.get("/api/v1/setting/currency").json()["is_set"] is False
+        assert client.post("/api/v1/field/spool/shelf", json={"field_type": "text"}).status_code == 503
+    inventory_meta.create(tmp_path / "inventory-meta.db")
+    with TestClient(create_app(path), base_url="http://localhost") as client:
+        made = client.post("/api/v1/field/spool/shelf", json={"field_type": "text", "name": "Shelf", "order": 2})
+        assert made.status_code == 200 and made.json()["name"] == "Shelf"
+        assert "shelf" in [f["key"] for f in client.get("/api/v1/field/spool").json()]
+        assert client.post("/api/v1/field/spool/shelf", json={"field_type": "float"}).status_code == 422
+        assert client.get("/api/v1/field/printer").status_code == 404
+        assert client.delete("/api/v1/field/spool/shelf").status_code == 405
+        assert client.post("/api/v1/setting/currency", json={"value": "USD"}).json()["value"] == '"USD"'
+        assert client.post("/api/v1/setting/currency", json={"value": '"GBP"'}).json()["value"] == '"GBP"'
+        assert client.post("/api/v1/setting/currency", json={"value": "dollars"}).status_code == 422
+        assert client.get("/api/v1/setting/currency").json() == {"value": '"GBP"', "is_set": True, "type": "string"}
+        assert client.post("/api/v1/setting/round_prices", json={"value": "true"}).status_code == 405
+        assert client.get("/api/v1/setting/round_prices").status_code == 404
+    (tmp_path / "inventory-meta.db").write_bytes(b"not a meta file" * 50)
+    with TestClient(create_app(path), base_url="http://localhost") as client:
+        assert client.get("/api/v1/field/spool").status_code == 422
+
+
+def test_init_empty_creates_missing_files_and_checks_existing_ones(tmp_path, monkeypatch, capsys):
+    import sys
+    from spoolwarden import inventory_meta, native_inventory_service
+    from spoolwarden.inventory_database import is_empty
+
+    store, meta = tmp_path / "inventory.db", tmp_path / "inventory-meta.db"
+
+    def run(*extra):
+        monkeypatch.setattr(sys, "argv", ["native-inventory", "--init-empty", "--db", str(store), *extra])
+        native_inventory_service.main()
+
+    run()
+    with closing(sqlite3.connect(store)) as db:
+        assert is_empty(db)
+    inventory_meta.open_meta(meta).close()
+    before = (store.read_bytes(), meta.read_bytes())
+    run("--meta", str(meta))                                # nothing missing: no change, exit 0
+    assert (store.read_bytes(), meta.read_bytes()) == before
+    meta.unlink()
+    run()                                                   # only the missing file is made
+    assert store.read_bytes() == before[0] and meta.exists()
+    store.write_bytes(b"garbage" * 100)
+    with pytest.raises(SystemExit) as stop:
+        run()
+    assert stop.value.code == 1
+    error = capsys.readouterr().err
+    assert len(error.strip().splitlines()) == 1 and "inventory" in error
+    store.unlink()
+    (tmp_path / "inventory.db-wal").write_bytes(b"")
+    with pytest.raises(SystemExit):
+        run()
+    assert not store.exists()
+
+
+PRINTER = "192.168.50.18"       # a registered printer's address in the listener tests
+PRINTER_HOST = "http://print-hub.home.arpa:7912"        # what a printer sends as its host
+EDIT = "/api/v1/spool/1"            # the spool a printer edits in the switch test
+
+
+def _listener(tmp_path, *, edits=False, armed=True):
+    path = _stocked_store(tmp_path)
+    policy = tmp_path / "policy.json"
+    policy.write_text(json.dumps({"bind": "0.0.0.0", "clients": [PRINTER], "armed": armed}), encoding="utf-8")
+    flag = {"on": edits}
+    app = create_app(path, legacy_policy=policy, printer_edits=lambda: flag["on"])
+    return path, app, flag
+
+
+def test_listener_serves_the_nested_spool_and_the_picker_reads(tmp_path):
+    _, app, _ = _listener(tmp_path)
+    with TestClient(app, base_url=PRINTER_HOST, client=(PRINTER, 4000)) as printer:
+        spool = printer.get("/api/v1/spool/1").json()
+        assert spool["filament"]["vendor"]["name"] == "Beta" and spool["remaining_weight"] == 300
+        assert printer.get("/api/v1/spool/99").status_code == 404
+        reply = printer.get("/api/v1/spool?limit=1&sort=remaining_weight:desc&allow_archived=true")
+        assert [s["id"] for s in reply.json()] == [2] and reply.headers["x-total-count"] == "3"
+        assert printer.get("/api/v1/filament").headers["x-total-count"] == "2"
+        assert printer.get("/api/v1/vendor").json()[0]["name"] == "Beta"
+        assert printer.get("/api/v1/info").json()["name"] == "Spoolwarden inventory"
+        assert "store" not in printer.get("/api/v1/info?writer_authority=true").json()
+        assert printer.get("/api/v1/health").json() == {"status": "healthy"}
+        assert printer.get("/api/v1/field/spool").status_code == 200
+        assert printer.get("/api/v1/setting/currency").json()["type"] == "string"
+        assert printer.head("/api/v1/spool/1").status_code == 200
+        for path in ("/api/v1/export/spools", "/api/v1/filament/1", "/api/v1/spool/x", "/api/v1/nothing"):
+            assert printer.get(path).status_code in (404, 405)
+        assert printer.get("/admin").status_code == 404
+        assert printer.get("/api/v1/spool", headers={"Origin": PRINTER_HOST}).status_code == 403
+
+
+def test_listener_edits_only_with_the_switch_and_writes_nothing_else(tmp_path):
+    path, app, flag = _listener(tmp_path)
+    with TestClient(app, base_url=PRINTER_HOST, client=(PRINTER, 4000)) as printer:
+        assert printer.put("/api/v1/spool/1/use", json={"use_length": 1000}).json() == {"id": 1}
+        assert printer.patch("/api/v1/spool/1", json={"location": "Shelf"}).status_code == 403
+        flag["on"] = True
+        edited = printer.patch("/api/v1/spool/1", json={"location": "Shelf"})
+        assert edited.status_code == 200 and edited.json()["location"] == "Shelf" and edited.json()["filament"]["id"] == 1
+        assert printer.patch("/api/v1/spool/1", json={"id": 5}).status_code == 422
+        assert printer.patch("/api/v1/spool/1", json={"filament_id": 99}).status_code == 404
+        assert printer.patch("/api/v1/spool/1", content=b"{" + b" " * 20000 + b"}",
+                             headers={"content-type": "application/json"}).status_code == 413
+        for method, target, body in (
+            ("PATCH", "/api/v1/filament/1", {"name": "x"}), ("PATCH", "/api/v1/vendor/1", {"name": "x"}),
+            ("POST", "/api/v1/spool", {"filament_id": 1}), ("POST", "/api/v1/vendor", {"name": "x"}),
+            ("POST", "/api/v1/field/spool/shelf", {"field_type": "text"}), ("POST", "/api/v1/setting/currency", {"value": "USD"}),
+            ("DELETE", "/api/v1/spool/1", None), ("DELETE", "/api/v1/filament/1", None), ("DELETE", "/api/v1/vendor/1", None),
+            ("PUT", "/api/v1/spool/1", {"remaining_weight": 1}), ("PUT", "/api/v1/vendor/1/use", {"use_length": 1}),
+        ):
+            assert printer.request(method, target, json=body).status_code == 403, (method, target)
+        flag["on"] = False
+        assert printer.patch("/api/v1/spool/1", json={"location": "Other"}).status_code == 403
+    with closing(sqlite3.connect(path)) as db:
+        from spoolwarden.inventory_database import NativeInventory
+        spool = NativeInventory(db).get_spool(1)
+        assert spool["location"] == "Shelf" and spool["remaining_weight"] < 300
+        assert [v["name"] for v in NativeInventory(db).list_vendors()] == ["Beta", "alpha"]
+
+
+def test_listener_still_refuses_unlisted_peers_and_closed_policy(tmp_path):
+    _, app, _ = _listener(tmp_path, edits=True, armed=False)
+    with TestClient(app, base_url=PRINTER_HOST, client=(PRINTER, 4000)) as printer:
+        assert printer.get("/api/v1/spool/1").status_code == 503
+        assert printer.patch("/api/v1/spool/1", json={"location": "x"}).status_code == 503
+    (tmp_path / "again").mkdir()
+    _, app, _ = _listener(tmp_path / "again", edits=True)
+    with TestClient(app, base_url=PRINTER_HOST, client=("192.168.50.90", 4000)) as other:
+        assert other.get("/api/v1/spool/1").status_code == 403
+        assert other.patch("/api/v1/spool/1", json={"location": "x"},
+                           headers={"X-Forwarded-For": PRINTER}).status_code == 403
+
+
+def test_printer_edits_switch_reads_the_policy_file_and_fails_closed(tmp_path, monkeypatch):
+    from spoolwarden import native_inventory_service as service
+
+    policy = tmp_path / "policy.json"
+    monkeypatch.setattr(service, "SWITCH_TTL", 0.0)
+    read = service.printer_edits_from_policy(policy)
+    assert read() is False                                  # a missing file means off
+    policy.write_text(json.dumps({"armed": True, "printer_edits": True}), encoding="utf-8")
+    assert read() is True
+    policy.write_text(json.dumps({"armed": True}), encoding="utf-8")
+    assert read() is False                                  # absent means off
+    policy.write_text(json.dumps({"armed": True, "printer_edits": "yes"}), encoding="utf-8")
+    assert read() is False                                  # only a real true turns it on
+    policy.write_text("{not json", encoding="utf-8")
+    assert read() is False                                  # an invalid file fails closed
+    policy.write_text("[true]", encoding="utf-8")
+    assert read() is False
+    policy.write_text(json.dumps({"printer_edits": True, "pad": "x" * service.POLICY_READ_CAP}), encoding="utf-8")
+    assert read() is False                                  # an oversized file fails closed
+
+
+def test_listener_edits_follow_the_policy_file_switch(tmp_path, monkeypatch):
+    from spoolwarden import native_inventory_service as service
+    from spoolwarden import moonraker_takeover as takeover
+
+    real_read = takeover.read_policy
+
+    def read_policy(path):
+        # NI-2's read_policy takes the optional printer_edits key; this branch's does not, so strip it here.
+        info = json.loads(path.read_bytes())
+        info.pop("printer_edits", None)
+        scratch = path.with_name("admission.json")
+        scratch.write_text(json.dumps(info), encoding="utf-8")
+        return real_read(scratch)
+
+    monkeypatch.setattr(takeover, "read_policy", read_policy)
+    monkeypatch.setattr(service, "SWITCH_TTL", 0.0)
+    path = _stocked_store(tmp_path)
+    policy = tmp_path / "policy.json"
+    base = {"bind": "0.0.0.0", "clients": [PRINTER], "armed": True}
+
+    def write(**extra):
+        policy.write_text(json.dumps({**base, **extra}), encoding="utf-8")
+
+    write(printer_edits=True)
+    app = create_app(path, legacy_policy=policy, printer_edits=service.printer_edits_from_policy(policy))
+    with TestClient(app, base_url=PRINTER_HOST, client=(PRINTER, 4000)) as printer:
+        assert printer.patch(EDIT, json={"location": "Shelf"}).status_code == 200
+        write()
+        assert printer.patch(EDIT, json={"location": "Other"}).status_code == 403     # switch off
+        write(printer_edits="yes")
+        assert printer.patch(EDIT, json={"location": "Other"}).status_code == 403     # not a real true
+        write(printer_edits=True)
+        assert printer.patch(EDIT, json={"location": "Other"}).status_code == 200
+    # A policy file that is missing or invalid: the reader says off, so the switch never allows an edit.
+    policy.unlink()
+    assert service.printer_edits_from_policy(policy)() is False

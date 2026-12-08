@@ -15,6 +15,7 @@ import math
 import time
 from pathlib import Path
 import sqlite3
+import sys
 
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
@@ -23,9 +24,15 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route, WebSocketRoute
 
-from .inventory_database import NativeInventory
-from . import http_body, moonraker_takeover as takeover, tags
+from .inventory_database import InventoryInUse, NativeInventory, create_empty, verify_snapshot
+from . import http_body, inventory_meta, moonraker_takeover as takeover, tags
 from .spoolman import EXTRA_FIELDS, SpoolmanError
+
+DEFAULT_DATABASE = Path("/var/lib/spoolwarden-inventory/inventory.db")    # where --init-empty puts the store
+LIST_KINDS = ("spool", "filament", "vendor")    # the record kinds that have list routes
+PRINTER_PATCH_CAP = 16384    # largest body a printer address may PATCH (usage reports stay at 1024)
+SWITCH_TTL = 5.0    # seconds the printer-edits switch read from the policy file is reused
+POLICY_READ_CAP = 65536    # largest policy file the switch reader accepts
 
 
 def _export_csv(inventory, kind):
@@ -81,8 +88,44 @@ def _writer_proof(database):
     return {"store":store,"writer_cas":sorted(active)}
 
 
+def _is_id(text):
+    return text.isascii() and text.isdigit()
+
+
+def printer_edits_from_policy(path: Path):
+    """A reader of the D7 switch: `"printer_edits": true` in the policy file; false when it is missing or invalid."""
+    seen = [-SWITCH_TTL, False]     # [when it was read, what it said]
+
+    def read():
+        now = time.monotonic()
+        if now - seen[0] >= SWITCH_TTL:
+            try:
+                with path.open("rb") as file:
+                    data = file.read(POLICY_READ_CAP + 1)
+                info = json.loads(data) if len(data) <= POLICY_READ_CAP else None
+                value = isinstance(info, dict) and info.get("printer_edits") is True
+            except (OSError, ValueError):
+                value = False
+            seen[:] = [now, value]
+        return seen[1]
+
+    return read
+
+
+def printer_allows(method, operation, edits_on):
+    """What a printer address may do on the 7912 listener: reads, Moonraker's usage report, and (switch) spool edits."""
+    if method == "GET":
+        return ((len(operation) == 1 and operation[0] in (*LIST_KINDS, "info", "health"))
+                or (len(operation) == 2 and (operation[0] in ("field", "setting")
+                                             or (operation[0] == "spool" and _is_id(operation[1])))))
+    spool = len(operation) >= 2 and operation[0] == "spool" and _is_id(operation[1])
+    if method == "PUT":
+        return spool and len(operation) == 3 and operation[2] == "use"
+    return method == "PATCH" and spool and len(operation) == 2 and edits_on()
+
+
 def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | None = None,
-               nfc_read_only=False, writer_ca=None):
+               nfc_read_only=False, writer_ca=None, meta: Path | None = None, printer_edits=False):
     if nfc_read_only and (moonraker_only or legacy_policy is not None):
         raise ValueError("NFC-only TLS service cannot share stock Moonraker routes")
     if legacy_policy is not None:
@@ -97,6 +140,10 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
             path = database.with_name(f".writer-{_store_identity(database)}-{writer_ca}.admission-lock")
             with work_admission.lease(path):
                 yield
+
+    meta_path = meta if meta is not None else database.with_name(inventory_meta.PATH.name)
+    legacy = legacy_policy is not None
+    edits_on = printer_edits if callable(printer_edits) else (lambda: bool(printer_edits))
 
     path_uri = database.resolve().as_uri()
     uri = path_uri + "?mode=rw"
@@ -172,8 +219,67 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
             return JSONResponse({"message": "not ready"}, status_code=503)
         return JSONResponse({"name": takeover.NAME})
 
+    def meta_call(use, *, write=False, fallback=None):
+        """Run `use(db)` on the meta file; `fallback()` answers a read when the file is absent (an older store)."""
+        if not meta_path.exists():
+            if write or fallback is None:
+                raise SpoolmanError("inventory meta file is missing", 503)
+            return fallback()
+        try:
+            with closing(inventory_meta.open_meta(meta_path, write=write)) as db:
+                return use(db)
+        except ValueError as exc:
+            raise SpoolmanError(str(exc), 422) from None
+        except sqlite3.Error:
+            raise SpoolmanError("inventory meta file unavailable", 503) from None
+
+    def static_fields(entity):
+        return [{"key": key, "name": key, "field_type": typ} for ent, key, typ in EXTRA_FIELDS if ent == entity]
+
+    def field_entity(name):
+        if name not in inventory_meta.ENTITIES:
+            raise SpoolmanError("unknown field entity", 404)
+        return name
+
+    def meta_operation(operation, method, body):
+        """The field and setting routes."""
+        if operation[0] == "field":
+            entity = field_entity(operation[1])
+            if len(operation) == 2 and method == "GET":
+                return meta_call(lambda db: inventory_meta.list_fields(db, entity),
+                                 fallback=lambda: static_fields(entity))
+            if len(operation) == 3 and method == "POST":
+                return meta_call(lambda db: inventory_meta.set_field(db, entity, operation[2], body), write=True)
+        elif len(operation) == 2 and method == "GET":
+            found = meta_call(lambda db: inventory_meta.get_setting(db, operation[1]),
+                              fallback=lambda: ({"value": json.dumps(inventory_meta.DEFAULT_CURRENCY),
+                                                 "is_set": False, "type": "string"}
+                                                if operation[1] == "currency" else None))
+            if found is None:
+                raise SpoolmanError("unknown setting", 404)
+            return found
+        elif operation == ["setting", "currency"] and method == "POST":
+            value = body.get("value")
+            if isinstance(value, str) and value.startswith('"'):
+                try:
+                    value = json.loads(value)
+                except ValueError:
+                    pass
+            return meta_call(lambda db: inventory_meta.set_currency(db, value), write=True)
+        raise SpoolmanError("unsupported inventory operation", 405)
+
+    def list_query(request):
+        params = request.query_params
+        try:
+            limit = params.get("limit")
+            return dict(allow_archived=params.get("allow_archived", "false").lower() == "true",
+                        limit=None if limit is None else int(limit), offset=int(params.get("offset", "0")),
+                        sort=params.get("sort", "id:asc"))
+        except ValueError:
+            raise SpoolmanError("limit and offset must be whole numbers", 422) from None
+
     def dispatch(request, body):
-        if moonraker_only:
+        if moonraker_only and not legacy:
             operation = ["spool", str(request.path_params["spool_id"])]
             if request.method == "PUT":
                 operation.append("use")
@@ -190,15 +296,16 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
                 if request.query_params.get("fmt", "csv") != "csv":
                     raise SpoolmanError("unsupported inventory export format", 422)
                 return _export_csv(inventory, operation[1])
+            if operation == ["health"] and method == "GET":
+                return {"status": "healthy"}
+            if operation[0] in ("field", "setting") and len(operation) > 1:
+                return meta_operation(operation, method, body)
             if operation == ["info"] and method == "GET":
                 db.execute("SELECT s.payload, f.payload, v.payload FROM spool s "
                            "JOIN filament f ON f.id=s.filament_id LEFT JOIN vendor v ON v.id=f.vendor_id LIMIT 0")
-                if request.query_params.get("writer_authority") == "true":
+                if request.query_params.get("writer_authority") == "true" and not legacy:
                     return _writer_proof(database)
                 return {"version": "1.0", "name": "Spoolwarden inventory"}
-            if len(operation) == 2 and operation[0] == "field" and method == "GET":
-                return [{"key": key, "name": key, "field_type": typ} for entity, key, typ in EXTRA_FIELDS
-                        if entity == operation[1]]
             kind = operation[0]
             if kind not in ("vendor", "filament", "spool"):
                 raise SpoolmanError("unknown inventory operation", 404)
@@ -206,17 +313,26 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
                 if method == "POST":
                     return getattr(inventory, "create_" + kind)(body)
                 if method == "GET":
-                    if kind == "spool":
-                        archived = request.query_params.get("allow_archived", "false").lower() == "true"
-                        return inventory.list_spools(archived=archived)
-                    return inventory.list_vendors() if kind == "vendor" else inventory.list_filaments()
-            elif len(operation) in (2, 3) and operation[1].isascii() and operation[1].isdigit():
+                    try:
+                        found, total = inventory.page(kind, **list_query(request))
+                    except ValueError as exc:
+                        raise SpoolmanError(str(exc), 422) from None
+                    return JSONResponse(found, headers={"X-Total-Count": str(total)})
+            elif len(operation) in (2, 3) and _is_id(operation[1]):
                 key = int(operation[1])
                 if len(operation) == 2 and kind in ("filament", "spool"):
                     if method == "GET":
                         return getattr(inventory, "get_" + kind)(key)
-                    if method == "PATCH":
-                        return getattr(inventory, "update_" + kind)(key, body)
+                if len(operation) == 2 and method == "PATCH":
+                    return getattr(inventory, "update_" + kind)(key, body)
+                if len(operation) == 2 and method == "DELETE":
+                    if kind == "spool":
+                        return inventory.archive_spool(key)
+                    try:
+                        getattr(inventory, "delete_" + kind)(key)
+                    except InventoryInUse as exc:
+                        return JSONResponse({"message": str(exc), "used_by": exc.used_by}, status_code=409)
+                    return Response(status_code=204)
                 if kind == "spool" and operation[2:] == ["use"] and method == "PUT":
                     if set(body) == {"use_length"}:
                         length = body["use_length"]
@@ -243,18 +359,28 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
         status = admission(request)
         if status != 200:
             return JSONResponse({"message": "printer not allowed or inventory not ready"}, status_code=status)
-        if legacy_policy is not None and request.method == "PUT" and not rate_ok(request.client.host):
-            return JSONResponse({"message": "printer usage rate exceeded"}, status_code=429)
+        if legacy:
+            # A printer address reads, reports usage and, with the switch, edits a spool: nothing else (3.1(3)).
+            method = "GET" if request.method == "HEAD" else request.method
+            operation = request.path_params["operation"].strip("/").split("/")
+            if not printer_allows(method, operation, edits_on):
+                if method == "GET":
+                    return JSONResponse({"message": "unknown inventory operation"}, status_code=404)
+                return JSONResponse({"message": "not allowed from a printer address"}, status_code=403)
+            if request.method in ("PUT", "PATCH") and not rate_ok(request.client.host):
+                return JSONResponse({"message": "printer usage rate exceeded"}, status_code=429)
         try:
             body = {}
             if request.method in ("POST", "PUT", "PATCH"):
                 if request.headers.get("origin") or request.headers.get("content-type", "").split(";")[0] != "application/json":
                     return JSONResponse({"message": "expected a local JSON client"}, status_code=415)
-                body = await http_body.read_json_object(request, cap=1024 if legacy_policy else 1 << 20)
+                cap = (PRINTER_PATCH_CAP if request.method == "PATCH" else 1024) if legacy else 1 << 20
+                body = await http_body.read_json_object(request, cap=cap)
             result = await run_in_threadpool(dispatch_admitted, request, body)
-            if moonraker_only:
-                if legacy_policy is not None and request.method == "PUT":
-                    log.info("Moonraker inventory usage accepted: peer=%s spool=%s", request.client.host, result["id"])
+            if legacy and request.method == "PUT":
+                log.info("Moonraker inventory usage accepted: peer=%s spool=%s", request.client.host, result["id"])
+                return JSONResponse({"id": result["id"]})
+            if moonraker_only and not legacy:
                 return JSONResponse({"id": result["id"]})
             return result if isinstance(result, Response) else JSONResponse(result)
         except SpoolmanError as exc:
@@ -281,16 +407,18 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
         # main() serves this application only on a listener that requires a client certificate.
         return _legacy_app([nfc_route], lifespan=lifespan)
     routes = [WebSocketRoute("/api/v1/spool", spool_socket)]
+    if legacy:
+        # Legacy Moonraker may address the Hub by an existing DNS name. Drop proxy headers and enforce the peer
+        # allowlist on HTTP and WebSocket. nfc and readiness first; the catch-all answers (and refuses) the rest.
+        routes.extend([nfc_route, Route(takeover.READY, readiness, methods=["GET"]),
+                       Route("/api/v1/{operation:path}", endpoint,
+                             methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"])])
+        return _legacy_app(routes, lifespan=lifespan)
     if moonraker_only:
         routes.extend([Route("/api/v1/spool/{spool_id:int}", endpoint, methods=["GET"]),
                        Route("/api/v1/spool/{spool_id:int}/use", endpoint, methods=["PUT"])])
     else:
-        routes.append(Route("/api/v1/{operation:path}", endpoint, methods=["GET", "POST", "PATCH", "PUT"]))
-    if legacy_policy is not None:
-        # Legacy Moonraker may address the Hub by an existing DNS name. Drop
-        # proxy headers and enforce the peer allowlist on HTTP and WebSocket.
-        routes.extend([nfc_route, Route(takeover.READY, readiness, methods=["GET"])])
-        return _legacy_app(routes, lifespan=lifespan)
+        routes.append(Route("/api/v1/{operation:path}", endpoint, methods=["GET", "POST", "PATCH", "PUT", "DELETE"]))
     return Starlette(routes=routes, lifespan=lifespan, middleware=[
         Middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])])
 
@@ -300,11 +428,37 @@ def _legacy_app(routes, lifespan=None):
     app.router.redirect_slashes = False
     return app
 
+def init_empty(database: Path, meta: Path) -> None:
+    """Create whichever of the empty store and the meta file is missing; check the one that exists.
+    ValueError, OSError or sqlite3.Error when a file is there but is not a valid one."""
+    for path, create, check in ((database, create_empty, _check_store), (meta, inventory_meta.create, _check_meta)):
+        if path.exists():
+            check(path)
+        else:
+            create(path)
+
+
+def _check_store(path):
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=2)) as db:
+        try:
+            verify_snapshot(db)
+        except sqlite3.DatabaseError as exc:
+            raise ValueError(f"{path} is not a valid inventory store: {exc}") from None
+
+
+def _check_meta(path):
+    inventory_meta.open_meta(path).close()
+
+
 def main():
     import uvicorn
 
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("database", type=Path)
+    parser.add_argument("database", type=Path, nargs="?")
+    parser.add_argument("--init-empty", action="store_true",
+                        help="create the empty store and meta file that are missing, then exit")
+    parser.add_argument("--db", type=Path, default=DEFAULT_DATABASE, help="the store for --init-empty")
+    parser.add_argument("--meta", type=Path, help="the meta file (default: beside the store)")
     parser.add_argument("--port", type=int, default=7913)
     parser.add_argument("--moonraker-bind", type=ipaddress.IPv4Address,
                         help="serve only remote Moonraker spool checks and extrusion over mutual TLS")
@@ -314,6 +468,16 @@ def main():
     parser.add_argument("--server-key", type=Path)
     parser.add_argument("--client-ca", type=Path, help="dedicated CA for authorized Moonraker clients")
     args = parser.parse_args()
+    if args.init_empty:
+        try:
+            init_empty(args.db, args.meta or args.db.with_name(inventory_meta.PATH.name))
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            print(f"cannot initialize the inventory: {str(exc).splitlines()[0] if str(exc) else type(exc).__name__}",
+                  file=sys.stderr)
+            sys.exit(1)
+        return
+    if args.database is None:
+        parser.error("the database path is required")
     credentials = (args.server_cert, args.server_key, args.client_ca)
     if args.nfc_read_only and (args.moonraker_bind is None or args.legacy_policy is not None):
         parser.error("NFC-only authentication requires a separate TLS bind and all three TLS files")
@@ -321,7 +485,8 @@ def main():
         if args.moonraker_bind is not None or any(credentials):
             parser.error("legacy takeovers and mutual TLS listeners are separate services")
         policy, _ = takeover.read_policy(args.legacy_policy)
-        uvicorn.run(create_app(args.database, legacy_policy=args.legacy_policy), host=policy.bind,
+        uvicorn.run(create_app(args.database, legacy_policy=args.legacy_policy, meta=args.meta,
+                               printer_edits=printer_edits_from_policy(args.legacy_policy)), host=policy.bind,
                     port=takeover.PORT, proxy_headers=False, access_log=False, limit_concurrency=128,
                     ws_max_size=4096)
         return
@@ -344,7 +509,7 @@ def main():
             if pem.count(b"-----BEGIN CERTIFICATE-----") == 1:
                 fingerprint = hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem.decode("ascii"))).hexdigest()
             uvicorn.run(
-                create_app(args.database, moonraker_only=True, writer_ca=fingerprint),
+                create_app(args.database, moonraker_only=True, writer_ca=fingerprint, meta=args.meta),
                 host=str(args.moonraker_bind), port=args.port, limit_concurrency=64,
                 ssl_certfile=str(args.server_cert), ssl_keyfile=str(args.server_key),
                 ssl_ca_certs=str(frozen_ca), ssl_cert_reqs=ssl.CERT_REQUIRED,
@@ -352,7 +517,7 @@ def main():
         return
     if any(credentials):
         parser.error("TLS files require --moonraker-bind")
-    uvicorn.run(create_app(args.database), host="127.0.0.1", port=args.port,
+    uvicorn.run(create_app(args.database, meta=args.meta), host="127.0.0.1", port=args.port,
                 proxy_headers=False, access_log=False)
 
 

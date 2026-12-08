@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 import json
+import os
+import secrets
 import sqlite3
 import math
+from pathlib import Path
 from itertools import zip_longest
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -26,6 +29,74 @@ def verify_snapshot(db):
             raise ValueError("unexpected inventory columns")
     if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)] or db.execute("PRAGMA foreign_key_check").fetchone():
         raise ValueError("inventory database failed integrity checks")
+
+
+# SQLite sidecar suffixes that must not exist beside a store about to be created.
+SIDECARS = ("-wal", "-shm", "-journal")
+# The v1 table definitions, in the order 0.7.7's verify_snapshot expects them.
+_SCHEMA = (
+    "CREATE TABLE vendor(id INTEGER PRIMARY KEY AUTOINCREMENT, payload TEXT NOT NULL)",
+    "CREATE TABLE filament(id INTEGER PRIMARY KEY AUTOINCREMENT, vendor_id INTEGER "
+    "REFERENCES vendor(id), payload TEXT NOT NULL)",
+    "CREATE TABLE spool(id INTEGER PRIMARY KEY AUTOINCREMENT, filament_id INTEGER NOT NULL "
+    "REFERENCES filament(id), payload TEXT NOT NULL)",
+)
+
+
+def _create_tables(db):
+    for statement in _SCHEMA:
+        db.execute(statement)
+    db.execute("PRAGMA user_version=1")
+
+
+def link_new_file(write, path):
+    """Write a file by temp file, fsync and hard link; never replaces `path`. `write(tmp)` fills the temp file."""
+    path = Path(path)
+    tmp = path.with_name(f".{path.name}.new-{os.getpid()}-{secrets.token_hex(4)}")
+    try:
+        write(tmp)
+        fd = os.open(tmp, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.link(tmp, path)
+    finally:
+        for leftover in (tmp, *(tmp.with_name(tmp.name + suffix) for suffix in SIDECARS)):
+            leftover.unlink(missing_ok=True)
+    try:
+        fd = os.open(path.parent, os.O_RDONLY)
+    except OSError:     # no directory handles on this platform: the file itself is already synced
+        return
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def create_empty(path: Path) -> None:
+    """Write an empty v1 store at `path` (temp file, fsync, link). Never opens or replaces an existing file."""
+    path = Path(path)
+    for name in (path.name, *(path.name + suffix for suffix in SIDECARS)):
+        if path.with_name(name).exists():
+            raise FileExistsError(f"{path.with_name(name)} exists")
+
+    def write(tmp):
+        db = sqlite3.connect(tmp)
+        try:
+            _create_tables(db)
+            db.commit()
+        finally:
+            db.close()
+        os.chmod(tmp, 0o600)
+
+    link_new_file(write, path)
+
+
+def is_empty(db: sqlite3.Connection) -> bool:
+    """True when a v1 store holds no vendor, filament or spool. ValueError when the schema is not v1."""
+    verify_snapshot(db)
+    return not any(db.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone() for table in ("vendor", "filament", "spool"))
 
 
 def _id(value):
@@ -68,17 +139,20 @@ def import_inventory(db: sqlite3.Connection, *, vendors, filaments, spools):
     db.execute("BEGIN IMMEDIATE")
     try:
         if db.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone():
-            raise ValueError("inventory import requires an empty database")
-        db.execute("CREATE TABLE vendor(id INTEGER PRIMARY KEY AUTOINCREMENT, payload TEXT NOT NULL)")
-        db.execute("CREATE TABLE filament(id INTEGER PRIMARY KEY AUTOINCREMENT, vendor_id INTEGER "
-                   "REFERENCES vendor(id), payload TEXT NOT NULL)")
-        db.execute("CREATE TABLE spool(id INTEGER PRIMARY KEY AUTOINCREMENT, filament_id INTEGER NOT NULL "
-                   "REFERENCES filament(id), payload TEXT NOT NULL)")
+            try:
+                initialized_empty = is_empty(db)    # a v1 store with no records is accepted
+            except ValueError:
+                initialized_empty = False
+            if not initialized_empty:
+                raise ValueError("inventory import requires an empty database")
+        else:
+            for statement in _SCHEMA:
+                db.execute(statement)
         db.executemany("INSERT INTO vendor VALUES (?, ?)", (_record(row) for row in vendors))
         db.executemany("INSERT INTO filament VALUES (?, ?, ?)", (_record(row, "vendor") for row in filaments))
         db.executemany("INSERT INTO spool VALUES (?, ?, ?)",
                        (_record(row, "filament", required=True) for row in spools))
-        db.execute("PRAGMA user_version=1")
+        db.execute("PRAGMA user_version=1")     # unchanged on an initialized store
         db.commit()
     except BaseException:
         db.rollback()
@@ -110,13 +184,13 @@ def verify_import(db: sqlite3.Connection, *, vendors, filaments, spools):
         db.rollback()
 
 
-_VENDOR = "SELECT id, json_set(payload, '$.id', id) AS doc FROM vendor"
+_VENDOR = "SELECT id, json_set(payload, '$.id', id) AS doc FROM vendor"   # a vendor row as one document
 _FILAMENT = f"""SELECT f.id, json_set(f.payload, '$.id', f.id, '$.vendor', json(v.doc)) AS doc
-                FROM filament f LEFT JOIN ({_VENDOR}) v ON v.id=f.vendor_id"""
+                FROM filament f LEFT JOIN ({_VENDOR}) v ON v.id=f.vendor_id"""   # a filament row with its vendor nested
 _SPOOL = f"""SELECT s.id, json_set(s.payload, '$.id', s.id, '$.filament', json(f.doc)) AS doc
-             FROM spool s JOIN ({_FILAMENT}) f ON f.id=s.filament_id"""
-_QUERIES = {"vendor": _VENDOR, "filament": _FILAMENT, "spool": _SPOOL}
-_PARENT = {"spool": "filament", "filament": "vendor"}
+             FROM spool s JOIN ({_FILAMENT}) f ON f.id=s.filament_id"""   # a spool row with its filament (and vendor) nested
+_QUERIES = {"vendor": _VENDOR, "filament": _FILAMENT, "spool": _SPOOL}   # the document query of each kind
+_PARENT = {"spool": "filament", "filament": "vendor"}   # the parent kind of each kind
 
 
 def _grams_per_mm(filament):
@@ -145,6 +219,43 @@ def _document(kind, raw):
                 if math.isfinite(length):
                     doc[length_key] = length
     return doc
+
+
+# Fields a list may be sorted by, with the JSON path each reads from a document of a kind.
+_SORT_FIELDS = {"id": None, "registered": "$.registered", "name": "$.name", "remaining_weight": "$.remaining_weight",
+                "last_used": "$.last_used"}
+# A spool has no name of its own: it sorts by its filament's.
+_SPOOL_NAME = "$.filament.name"
+
+
+class InventoryInUse(ValueError):
+    """A delete was refused because other records still point at the record."""
+
+    def __init__(self, kind: str, key: int, used_by: int):
+        super().__init__(f"{kind} {key} is used by {used_by} {_REFERENCED_BY[kind]} record(s)")
+        self.kind = kind    # the kind that could not be deleted
+        self.id = key       # its id
+        self.used_by = used_by  # how many records reference it
+
+
+# The kind that references each deletable kind.
+_REFERENCED_BY = {"filament": "spool", "vendor": "filament"}
+
+
+def _order(kind, sort):
+    """The ORDER BY text for `field:asc|desc[,field:...]`; the fields are a whitelist, never user text."""
+    parts = []
+    for item in sort.split(","):
+        field, _, direction = item.strip().partition(":")
+        direction = (direction or "asc").lower()
+        if field not in _SORT_FIELDS or direction not in ("asc", "desc"):
+            raise ValueError(f"cannot sort by {item.strip()!r}")
+        path = _SPOOL_NAME if kind == "spool" and field == "name" else _SORT_FIELDS[field]
+        column = "id" if path is None else f"json_extract(doc, '{path}')"
+        if field == "name":
+            column += " COLLATE NOCASE"
+        parts.append(f"{column} {direction.upper()}")
+    return ", ".join(parts + ["id ASC"])
 
 
 class NativeInventory:
@@ -181,6 +292,28 @@ class NativeInventory:
 
     def list_vendors(self):
         return self._list("vendor")
+
+    def page(self, kind, *, allow_archived=False, limit=None, offset=0, sort="id:asc"):
+        """One page of documents and the total before paging (spools nested as get_spool)."""
+        if kind not in _QUERIES:
+            raise ValueError(f"unknown inventory kind {kind!r}")
+        if (limit is not None and (type(limit) is not int or limit < 0)) or type(offset) is not int or offset < 0:
+            raise ValueError("limit and offset must be whole numbers, not below 0")
+        order = _order(kind, sort)
+        condition = ""
+        if kind == "spool" and not allow_archived:
+            condition = "WHERE COALESCE(json_extract(doc,'$.archived'),0)=0"
+        owned = not self.db.in_transaction
+        if owned:
+            self.db.execute("BEGIN")    # one read snapshot for the total and the page
+        try:
+            total = self.db.execute(f"SELECT COUNT(*) FROM ({_QUERIES[kind]}) {condition}").fetchone()[0]
+            rows = self.db.execute(f"SELECT doc FROM ({_QUERIES[kind]}) {condition} ORDER BY {order} LIMIT ? OFFSET ?",
+                                   (-1 if limit is None else limit, offset)).fetchall()
+        finally:
+            if owned:
+                self.db.rollback()
+        return [_document(kind, row[0]) for row in rows], total
 
     def nfc_identity(self, uid):
         from . import tags
@@ -292,6 +425,32 @@ class NativeInventory:
     def update_filament(self, filament_id, body):
         with self._write():
             return self._save("filament", body, filament_id)
+
+    def update_vendor(self, vendor_id, body):
+        with self._write():
+            return self._save("vendor", body, vendor_id)
+
+    def _delete_unused(self, kind, key):
+        child = _REFERENCED_BY[kind]
+        with self._write():
+            self._get(kind, key)
+            used = self.db.execute(f"SELECT COUNT(*) FROM {child} WHERE {kind}_id=?", (key,)).fetchone()[0]
+            if used:
+                raise InventoryInUse(kind, key, used)
+            self.db.execute(f"DELETE FROM {kind} WHERE id=?", (key,))
+
+    def delete_filament(self, filament_id):
+        """Delete a filament no spool (archived included) references."""
+        self._delete_unused("filament", filament_id)
+
+    def delete_vendor(self, vendor_id):
+        """Delete a vendor no filament references."""
+        self._delete_unused("vendor", vendor_id)
+
+    def archive_spool(self, spool_id):
+        """Spools are never deleted (D11): this marks the spool archived."""
+        with self._write():
+            return self._save("spool", {"archived": True}, spool_id)
 
     def record_usage(self, spool_id, grams=None, *, length_mm=None):
         if (grams is None) == (length_mm is None):
