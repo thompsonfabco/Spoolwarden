@@ -9,7 +9,7 @@ model starts with the minimal 3MF, the file the H2D accepts. The job-file ladder
 refuses the file (not the mapping) or ends the job FAILED with no error code and no mapping, the same numbers go once in
 the other file (a model with a `<slicer-project>` has both); the file a printer answered is kept in its slot map and
 starts its next mapping. 2026-11-11: the X2D answered the project file; the P2S ended it FAILED with no mapping.
-`run(manager, serial, slotmap)` uploads it over FTPS to `/cache/fk-calib-<serial>.gcode.3mf`,
+`run(manager, serial, slotmap)` uploads it over FTPS to `/cache/sw-calib-<serial>.gcode.3mf`,
 starts it with `ams_mapping` = filament i -> the slot's legacy number (unit*4+tray, an HT unit its id: the command
 Bambu Studio sends and the scanner verified on the owner's H2D) plus
 `ams_mapping2` (`[{ams_id, slot_id}]`) when the model lists it, waits (at most `JOB_TIMEOUT` s) for the job to
@@ -35,7 +35,7 @@ sends `stop`. After the job, a `tray_now` other than the snapshot's is the probl
 loaded in the toolhead" and `restored` is false.
 
 Never act on a print that is not ours: each run sends its own `subtask_name`, `run_name(serial)` =
-`fk-calib-<serial>-<nonce>` (the file keeps the fixed `job_name(serial)`), and `stop` (watchdog, timeout, never
+`sw-calib-<serial>-<nonce>` (the file keeps the fixed `job_name(serial)`), and `stop` (watchdog, timeout, never
 started, should_stop, Ctrl-C) is sent only while the latest report's `subtask_name` is this run's name. A report
 still naming an earlier run (or anything else) is never ours. Another print that starts while we watch (someone at
 the touchscreen or in Bambu Studio) ends the watch with "the printer started another job; calibration abandoned":
@@ -51,10 +51,10 @@ The print command, modelled on what Bambu Studio sends in LAN mode (to be confir
     {"print": {
         "command": "project_file",
         "param": "Metadata/plate_1.gcode",
-        "url": "ftp:///cache/fk-calib-<serial>.gcode.3mf",
+        "url": "ftp:///cache/sw-calib-<serial>.gcode.3mf",
         "file": "",
         "md5": "",
-        "subtask_name": "fk-calib-<serial>-<nonce>",
+        "subtask_name": "sw-calib-<serial>-<nonce>",
         "project_id": "0", "profile_id": "0", "task_id": "0", "subtask_id": "0",
         "bed_type": "auto",
         "use_ams": true,
@@ -87,6 +87,7 @@ import zipfile
 from dataclasses import dataclass, field
 from xml.sax.saxutils import quoteattr
 
+from .. import newnames
 from . import ftps, hardware, layout, registry, snapshot, tlspin
 from .ams import SlotMap
 from .status import _d, _int, _l, _s, packed
@@ -110,21 +111,32 @@ GCODE = "Metadata/plate_1.gcode"
 _ZIP_TIME = (2026, 1, 1, 0, 0, 0)
 
 
+LEGACY_CALIB_PREFIX = "fk-calib-"   # the job/file prefix releases before the rename wrote; still deleted and redacted
+CALIB_PREFIXES = (newnames.CALIB_PREFIX, LEGACY_CALIB_PREFIX)   # every prefix a calibration job of ours may carry
+
+
 def job_name(serial: str) -> str:
-    return f"fk-calib-{serial}"
+    """The fixed job and file name of a calibration on `serial`, under the new prefix."""
+    return f"{newnames.CALIB_PREFIX}{serial}"
+
+
+def job_names(serial: str) -> tuple[str, ...]:
+    """Every name a calibration job of ours on `serial` may carry: the new one first, then the one older releases wrote."""
+    return tuple(f"{p}{serial}" for p in CALIB_PREFIXES)
 
 
 def run_name(serial: str) -> str:
     """This run's `subtask_name`: unique per run, so a report naming an earlier run is never taken for ours. It
-    keeps the `fk-calib-` prefix that usage skips (`usage.CALIB_PREFIX`)."""
+    keeps the `sw-calib-` prefix that usage skips (`usage.CALIB_PREFIXES`)."""
     return f"{job_name(serial)}-{secrets.token_hex(3)}"
 
 
-def remote_path(serial: str) -> str:
-    return f"/cache/{job_name(serial)}.gcode.3mf"
+def remote_path(serial: str, name: str | None = None) -> str:
+    """The job file's path on the printer: `name` (one of `job_names`), by default the new `job_name`."""
+    return f"/cache/{name or job_name(serial)}.gcode.3mf"
 
 
-_CALIB_PATH_RE = re.compile(r"/cache/fk-calib-[^\s:;,)]+")
+_CALIB_PATH_RE = re.compile(r"/cache/(" + "|".join(re.escape(p) for p in CALIB_PREFIXES) + r")[^\s:;,)]+")  # a job file, either prefix
 _RUNNING_OTHER_RE = re.compile(r"running (?:r?'(?:[^'\\]|\\.)*'|r?\"(?:[^\"\\]|\\.)*\")")
 
 
@@ -133,7 +145,7 @@ def scrub_problems(serial: str, problems: list[str]) -> list[str]:
     label = registry.log_label(serial) if serial else "unknown printer"
     out: list[str] = []
     for p in problems:
-        s = _CALIB_PATH_RE.sub("/cache/fk-calib-<redacted>", p)
+        s = _CALIB_PATH_RE.sub(r"/cache/\1<redacted>", p)
         s = _RUNNING_OTHER_RE.sub("running <redacted>", s)
         if serial:
             s = s.replace(serial, label)
@@ -728,7 +740,7 @@ def _attempt(manager, serial: str, slotmap: SlotMap, printer, should_stop, hw: h
         return res
     snap = copy.deepcopy(snap)
     if "mapping" not in last_print:
-        ours = _s(snap.get('subtask_name')).startswith(job_name(serial))
+        ours = _s(snap.get('subtask_name')).startswith(job_names(serial))
         last_print["mapping"] = None if ours else snap.get('mapping')
     if _s(snap.get('gcode_state')).upper() in BUSY:
         res.problems.append(SAY["printer_busy"])
@@ -1178,21 +1190,25 @@ def _job(manager, serial: str, res: CalibResult, labels: list[str], sent: list[i
 
 
 def delete_leftover(serial: str, printer: registry.Printer | None = None) -> list[str]:
-    """Best effort: delete the job file a killed calibration left on the printer (`remote_path`). Returns the
-    problems (none when it is gone, or was never there); never raises."""
+    """Best effort: delete the job file a killed calibration left on the printer, under either name (`job_names`:
+    the run may have been started by a release before the rename). Returns the problems (none when both are gone,
+    or were never there); never raises."""
     path = remote_path(serial)
     try:
         if printer is None:
             printer = registry.load().get(serial)
         if printer is None or not printer.configured or not printer.access_code:
             return [SAY["not_configured"]]
+        problems = []
         with ftps.Client(printer) as c:
-            try:
-                c.delete(path)
-            except ftps.FtpsError as e:
-                if "550" not in str(e):          # 550: no such file, nothing left to delete
-                    return [f"could not delete {path}: {e}"]
-        return []
+            for name in job_names(serial):
+                path = remote_path(serial, name)
+                try:
+                    c.delete(path)
+                except ftps.FtpsError as e:
+                    if "550" not in str(e):      # 550: no such file, nothing left to delete
+                        problems.append(f"could not delete {path}: {e}")
+        return problems
     except tlspin.CertChanged:
         return [f"could not delete {path}: cert_changed"]
     except Exception as e:

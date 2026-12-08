@@ -501,7 +501,8 @@ def check_ready(manager, serial: str) -> None:
 
 def _delete_leftover_job(serial: str) -> None:
     """A pending calibration snapshot means a calibration was killed mid-job: its file may still be on the
-    printer (`/cache/fk-calib-<serial>.gcode.3mf`). Delete it, best effort (logged, never fatal); read before the
+    printer (`/cache/sw-calib-<serial>.gcode.3mf`, or the old `fk-calib-` name of a release before the rename).
+    `calib3mf.delete_leftover` deletes both names. Delete it, best effort (logged, never fatal); read before the
     restore, which deletes the snapshot."""
     snap = snapshot.load(serial)
     if snap is None or snap.get("kind") != "calibration":
