@@ -1301,27 +1301,34 @@ def cleanup_at_start(cfg: dict) -> list[str]:
 
 
 def sweep_import_scratch(min_age: float = SCRATCH_MIN_AGE) -> int:
-    """Remove the import's own leftovers in the backups folder (a read folder `.import-read-*`, the pin and request temp
-    files, the CLI's `.part`) that are older than `min_age` seconds, because a killed helper or job never runs its
-    `finally`. Names only: a backup, the pinned file and the pending request are never touched. The number removed."""
-    folder = config.paths().backups
-    names = tuple(SCRATCH_FILES)
+    """Remove the import's own leftovers (a read folder `.import-read-*` in the backups folder or beside the Hub's data, the
+    pin and request temp files and the CLI's `.part` in the backups folder) that are older than `min_age` seconds, because a
+    killed helper or job never runs its `finally`. Names only: a backup, the pinned file and the pending request are never
+    touched. The number removed."""
+    backups = config.paths().backups
+    places = [(backups, tuple(SCRATCH_FILES))]
     try:
-        listed = [(e.name, e.is_dir(follow_symlinks=False), e.stat(follow_symlinks=False).st_mtime)
-                  for e in os.scandir(folder)]
-    except OSError:
-        return 0
+        if _scratch_root() != backups:
+            places.append((_scratch_root(), ()))        # the root CLI's file check reads its copy here (`_capture_file`)
+    except (OSError, ValueError):
+        pass
     gone = 0
-    for name, is_dir, mtime in listed:
-        if time.time() - mtime < min_age:
+    for folder, names in places:
+        try:
+            listed = [(e.name, e.is_dir(follow_symlinks=False), e.stat(follow_symlinks=False).st_mtime)
+                      for e in os.scandir(folder)]
+        except OSError:
             continue
-        if is_dir and name.startswith(SCRATCH_PREFIX):
-            bio.rmtree(folder / name)
-        elif name in names:
-            bio.unlink(folder / name)
-        else:
-            continue
-        gone += 1
+        for name, is_dir, mtime in listed:
+            if time.time() - mtime < min_age:
+                continue
+            if is_dir and name.startswith(SCRATCH_PREFIX):
+                bio.rmtree(folder / name)
+            elif name in names:
+                bio.unlink(folder / name)
+            else:
+                continue
+            gone += 1
     return gone
 
 

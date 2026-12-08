@@ -1593,6 +1593,19 @@ def test_the_sweep_removes_only_the_imports_own_old_scratch_from_the_backups_fol
     assert (folder / ".preview-x" / "inside").exists() and (folder / ".pin-dec-x" / "inside").exists()
 
 
+def test_the_sweep_also_removes_an_old_read_folder_a_stopped_cli_check_left_beside_the_hubs_data(native):
+    """A-N9: the root CLI's file check reads a full copy of the source in `.import-read-<hex>` beside the Hub's data."""
+    root = mig._scratch_root()
+    old, new, other = root / ".import-read-cc", root / ".import-read-dd", root / "not-ours"
+    for d in (old, new, other):
+        d.mkdir(exist_ok=True)
+        (d / "copy.db").write_bytes(b"x")
+    for d in (old, other):
+        _aged(d, 3600)
+    assert mig.sweep_import_scratch() >= 1
+    assert not old.exists() and new.exists() and (other / "copy.db").exists()       # fresh and foreign folders stay
+
+
 def test_the_helper_sweeps_at_each_upload_and_import_start(jobs, tmp_path, monkeypatch):
     for name in ("inventory-file.db.tmp", "inventory-import-request.xml.tmp"):
         f = config.paths().backups / name
