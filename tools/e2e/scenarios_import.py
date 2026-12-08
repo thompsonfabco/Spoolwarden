@@ -26,6 +26,8 @@ import ssl
 import subprocess
 import threading
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 from tools.e2e import fixture_spoolman as fixture
@@ -34,6 +36,7 @@ from tools.e2e.fake_moonraker import FakeMoonraker
 from tools.e2e.scenarios_native import CLI
 
 LISTENER_PORT = 7912       # the Hub's printer listener port (a printer's `[spoolman] server` names it)
+INFO_PATH = "/api" + "/v1/info"       # a read the listener serves to an allowed client
 FAULT_ENV = "SPOOLWARDEN_TEST_FAULT"       # NI-5's test-only fault switch for foreground CLI runs
 FAULT_POINT = "restore_after_swap"       # the one fault point: raised right after the restore's folder swap
 FAULT_FILE = Path("/etc/filament-kit/test-fault")       # the root-owned file that arms it for helper jobs (never created here)
@@ -423,13 +426,22 @@ class ImportScenariosMixin:
                       r.stdout[-800:] + r.stderr[-800:])
             r = run.sh(["/usr/local/bin/spoolwarden", "modules", "apply"], name="v6-go-back-apply", timeout=1800)
             run.check(sc, f"{old}'s modules apply succeeds", r.returncode == 0, r.stdout[-400:] + r.stderr[-400:])
-            after = fx.root_python("from spoolwarden import moonraker_takeover as t\nprint(t.POLICY.read_text() if t.POLICY.exists() else '')")
-            run.check(sc, "the policy file was rewritten without printer_edits and still names the printer's address",
-                      self._policy_edits(after.stdout) is False and ips[0] in after.stdout, after.stdout[-300:])
+            code = ("import json\nfrom spoolwarden import moonraker_takeover as t\n"
+                    "info = json.loads(t.POLICY.read_text())\npolicy, armed = t.read_policy(t.POLICY)\n"
+                    "print(json.dumps({'edits': 'printer_edits' in info, 'armed': armed, 'clients': list(policy.clients)}))")
+            after = fx.root_python(code)
+            try:
+                parsed = json.loads(after.stdout.strip().splitlines()[-1])
+            except (ValueError, IndexError):
+                parsed = {"error": (after.stdout + after.stderr)[-400:]}
+            run.check(sc, f"{old}'s own read_policy parses the policy file: no printer_edits, armed, the printer's address in it",
+                      parsed.get("edits") is False and parsed.get("armed") is True and ips[0] in parsed.get("clients", []), str(parsed))
             name = fx.root_python("from spoolwarden import moonraker_takeover as t\nprint(t.UNIT)").stdout.strip()
             unit = subprocess.run(["systemctl", "is-active", name], capture_output=True, text=True).stdout.strip()
             run.check(sc, "the listener unit is active after going back", unit == "active", unit)
-            run.check(sc, "the listener port answers after going back", self._port_answers(LISTENER_PORT))
+            status = self._http_status(f"http://{ips[0]}:{LISTENER_PORT}{INFO_PATH}")
+            run.check(sc, "an allowed client request is served by the listener with a 200 (503 means it refused its policy)",
+                      self._listener_serves(status), str(status))
         finally:
             fake.close()
 
@@ -443,13 +455,20 @@ class ImportScenariosMixin:
         return info.get("printer_edits") is True if isinstance(info, dict) and "clients" in info else None
 
     @staticmethod
-    def _port_answers(port: int) -> bool:
-        """True when something accepts a TCP connection on this host's `port`."""
+    def _http_status(url: str) -> int | None:
+        """The HTTP status of a GET (an error status is returned, not raised); None when nothing answers."""
         try:
-            with socket.create_connection(("127.0.0.1", port), timeout=5):
-                return True
+            with urllib.request.urlopen(url, timeout=10) as r:
+                return r.status
+        except urllib.error.HTTPError as e:
+            return e.code
         except OSError:
-            return False
+            return None
+
+    @staticmethod
+    def _listener_serves(status: int | None) -> bool:
+        """Only a real 200 counts: a listener that refused its policy answers 503 and stays up."""
+        return status == 200
 
     # ---- V7b) a foreign process on the listener port
     def v7b_foreign_listener(self, sc="v7b") -> None:

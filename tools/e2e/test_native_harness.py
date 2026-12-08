@@ -273,7 +273,7 @@ def test_the_fake_moonraker_satisfies_the_hubs_write_printer_and_its_included_fi
             fake.close()
 
 
-def test_the_going_back_leg_reads_printer_edits_from_a_policy_file_and_probes_a_port():
+def test_the_going_back_leg_needs_a_200_and_a_policy_the_old_release_parses():
     import socket
     imp = _load("tools.e2e.scenarios_import")
     mixin = imp.ImportScenariosMixin
@@ -281,12 +281,33 @@ def test_the_going_back_leg_reads_printer_edits_from_a_policy_file_and_probes_a_
     off = json.dumps({"armed": True, "bind": "0.0.0.0", "clients": ["192.0.2.4"]})
     assert mixin._policy_edits(on) is True and mixin._policy_edits(off) is False
     assert mixin._policy_edits("") is None and mixin._policy_edits(None) is None and mixin._policy_edits("{}") is None
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        s.listen(1)
-        port = s.getsockname()[1]
-        assert mixin._port_answers(port) is True
-    assert mixin._port_answers(port) is False
+    # a listener that refused its policy answers 503 and stays up: that must fail the leg; only a real 200 passes
+    import http.server
+    answers = {"code": 503}       # what the stand-in listener answers
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(answers["code"])
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *_a):
+            pass
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{srv.server_address[1]}/x"
+    try:
+        assert mixin._http_status(url) == 503 and mixin._listener_serves(mixin._http_status(url)) is False
+        answers["code"] = 200
+        assert mixin._http_status(url) == 200 and mixin._listener_serves(mixin._http_status(url)) is True
+    finally:
+        srv.shutdown()
+        srv.server_close()
+    assert mixin._http_status(url) is None and mixin._listener_serves(None) is False
+    # the leg asks the reinstalled release's own read_policy and an allowed client's request, not just a port
+    leg = (E2E / "scenarios_import.py").read_text(encoding="utf-8").split("def _v6_going_back", 1)[1].split("def _policy_edits", 1)[0]
+    assert "t.read_policy(t.POLICY)" in leg and "_listener_serves(status)" in leg and "_port_answers" not in leg
     # V6 runs the leg after its update checks
     text = (E2E / "scenarios_native.py").read_text(encoding="utf-8")
     assert text.index("self._v6_going_back(sc, tree, old, repo)") > text.index("def v6_native_update")
