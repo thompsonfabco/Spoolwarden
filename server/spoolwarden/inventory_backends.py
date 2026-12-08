@@ -71,11 +71,14 @@ def _explicit_spoolman(cfg: dict) -> bool:
     return bool(isinstance(mods, dict) and mods.get("spoolman")) or cfg.get("inventory_backend") == "spoolman"
 
 
-def names_spoolman(cfg: dict) -> bool:
+def names_spoolman(cfg: dict, *, remote_counts: bool = True) -> bool:
     """The settings still name Spoolman: explicitly, or by being a 0.7.x file with no backend that holds the address
-    of a Spoolman on another machine. A new install always writes `native` (`modules.set_mode`)."""
+    of a Spoolman on another machine (only when `remote_counts`: a Weigh Station never reads that address). A new
+    install always writes `native` (`modules.set_mode`)."""
     if _explicit_spoolman(cfg):
         return True
+    if not remote_counts:
+        return False
     host = urlparse(str(cfg.get("spoolman_url") or "")).hostname or ""
     return cfg.get("inventory_backend") is None and host not in ("", "127.0.0.1", "localhost", "::1")
 
@@ -92,9 +95,9 @@ def _registry(cfg: dict) -> ContributionRegistry[InventoryBackend]:
     return build_registry(tuple(specs))
 
 
-def validate_selection(cfg: dict) -> None:
+def validate_selection(cfg: dict, *, remote_counts: bool = True) -> None:
     """Validate configuration without constructing a transport or connecting."""
-    if names_spoolman(cfg):
+    if names_spoolman(cfg, remote_counts=remote_counts):
         raise ValueError(RECOVERY_LINE)
     name = _selected(cfg)
     if name == "native":

@@ -261,7 +261,9 @@ def validate(cfg: dict) -> None:
     """Raise ModuleError naming the first problem."""
     from .inventory_backends import RECOVERY_LINE, names_spoolman
 
-    if names_spoolman(cfg):
+    # a remote spoolman_url alone matters only where the Hub runs (a Weigh Station never reads it); an explicit Spoolman always refuses
+    hub = "server" in enabled(cfg)  # whether the remote-address rule applies
+    if names_spoolman(cfg, remote_counts=hub):
         raise ModuleError(RECOVERY_LINE)    # first: the 0.8 program cannot run Spoolman (plan 2.7), whatever else is set
     mods = cfg.get("modules")
     if mods:
@@ -312,7 +314,7 @@ def validate(cfg: dict) -> None:
     from .inventory_backends import validate_selection
 
     try:
-        validate_selection(cfg)
+        validate_selection(cfg, remote_counts="server" in on)
         if cfg.get("inventory_backend") == "native" and "server" not in on:
             raise ValueError("native inventory requires the server feature on")
     except ValueError as exc:

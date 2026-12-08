@@ -147,9 +147,9 @@ def _native_init(ex: _Exec, db: str, *, meta: bool = False) -> None:
         _under(ex.root, folder).mkdir(parents=True, exist_ok=True)
     ex.cmd(["chown", f"{NATIVE_USER}:{NATIVE_USER}", folder])
     ex.cmd(["chmod", "0700", folder])
-    which = "--meta" if meta else "--db"
+    store, meta_file = (f"{folder}/inventory.db", db) if meta else (db, f"{folder}/inventory-meta.db")  # both, always
     ex.cmd(["runuser", "-u", NATIVE_USER, "--", NATIVE_PYTHON, "-I", "-m", "spoolwarden.native_inventory_service",
-            "--init-empty", which, db])
+            "--init-empty", "--db", store, "--meta", meta_file])
 
 
 def _retire_spoolman(ex: _Exec) -> None:

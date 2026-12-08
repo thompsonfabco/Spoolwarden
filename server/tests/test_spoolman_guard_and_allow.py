@@ -51,8 +51,9 @@ echo "kit=$KIT_SPOOLMAN"
 @pytest.mark.parametrize("kw,want", [({"opt": False}, "kit=1"), ({"marker": True}, "kit=1"), ({}, "kit=0"),
                                      ({"unit": "Description=Spoolman\n"}, "kit=0"),
                                      ({"opt": False, "unit": "Description=Spoolman\n"}, "kit=0"),
-                                     ({"opt": False, "unit": "Description=Spoolman filament inventory (v0.27.0)\n"}, "kit=1"),
-                                     ({"unit": "Description=Spoolman filament inventory (v0.27.0)\n"}, "kit=1")])
+                                     ({"opt": False, "unit": "Description=Spoolman filament inventory (v0.27.0)\n"}, "kit=0"),
+                                     ({"unit": "Description=Spoolman filament inventory (v0.27.0)\n"}, "kit=0"),
+                                     ({"marker": True, "unit": "Description=Spoolman\n"}, "kit=1")])
 def test_uninstall_tells_the_same_way_whose_spoolman_it_is(tmp_path, kw, want):
     assert _uninstall_says(tmp_path, **kw) == want
 
@@ -107,9 +108,15 @@ def test_the_retired_actions_and_their_helpers_are_gone(tmp_path):
             apply.execute([apply.Action(kind, "x")], run=lambda cmd: None, resources=ROOT / "install", root=tmp_path)
 
 
-def test_the_plan_never_names_spoolman_whatever_the_settings_hold():
-    native = {"inventory_backend": "native", "spoolman_url": "http://127.0.0.1:7913",
-              "modules": {n: n in {"server"} for n in modules.MODULES}}
+@pytest.mark.parametrize("on,stale", [({"server"}, False), ({"station"}, False), ({"server"}, True)])  # Hub, Weigh Station alone, Hub with a stale off entry
+def test_the_plan_never_names_spoolman_whatever_the_settings_hold(on, stale):
+    native = {"spoolman_url": "http://127.0.0.1:7913", "modules": {n: n in on for n in modules.MODULES}}
+    if "server" in on:
+        native["inventory_backend"] = "native"
+    else:
+        native["station"] = {"allow": ["192.168.1.5"]}  # a Weigh Station alone has no inventory of its own, and names its Hub
+    if stale:
+        native["modules"]["spoolman"] = False  # an old settings file names it as off
     kinds = {a.kind for a in apply.plan(native)}
     assert not kinds & {"spoolman_fetch", "spoolman_allow"}
     assert all("spoolman.service" not in str(a.arg) or a.kind == "retire_spoolman" for a in apply.plan(native))
@@ -195,7 +202,7 @@ def test_native_init_makes_a_missing_store_as_the_service_user_and_takes_no_leas
     apply.execute([apply.Action("native_init", store), apply.Action("native_meta_init", meta)], run=run,
                   resources=ROOT / "install", root=tmp_path)
     inits = [c for c in run.cmds if "--init-empty" in c]
-    assert [c[-2:] for c in inits] == [["--db", store], ["--meta", meta]]
+    assert [c[-4:] for c in inits] == [["--db", store, "--meta", meta]] * 2     # both paths every time
     assert all(c[:4] == ["runuser", "-u", "spoolwarden-inventory", "--"] for c in inits)
     assert not any("flock" in " ".join(c) or "lock" in " ".join(c) for c in run.cmds)    # no inventory lease
 

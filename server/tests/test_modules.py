@@ -62,6 +62,29 @@ def test_validate_refuses_a_config_that_names_spoolman_with_the_recovery_line():
         assert str(err.value) == RECOVERY_LINE
 
 
+REMOTE_URL = "http://spoolman.example.lan:7912"  # a Spoolman on another machine, as a 0.7.x file names it
+
+
+def test_a_weigh_station_config_with_a_remote_spoolman_url_validates():
+    validate({"modules": {"station": True, "server": False}, "station": {"allow": ["192.168.1.5"]},
+              "spoolman_url": REMOTE_URL})
+
+
+def test_a_hub_config_with_a_remote_spoolman_url_refuses_with_the_recovery_line():
+    from spoolwarden.inventory_backends import RECOVERY_LINE
+    with pytest.raises(ModuleError) as err:
+        validate({"modules": {"server": True, "station": False}, "spoolman_url": REMOTE_URL})
+    assert str(err.value) == RECOVERY_LINE
+
+
+@pytest.mark.parametrize("on", [{"server": True}, {"station": True, "server": False}])
+def test_an_explicit_spoolman_backend_refuses_whatever_the_features_are(on):
+    from spoolwarden.inventory_backends import RECOVERY_LINE
+    with pytest.raises(ModuleError) as err:
+        validate({"inventory_backend": "spoolman", "modules": on, "spoolman_url": "http://127.0.0.1:7912"})
+    assert str(err.value) == RECOVERY_LINE
+
+
 def test_validate_accepts_an_old_native_config_that_names_spoolman_as_off():
     validate({"inventory_backend": "native", "spoolman_url": "http://127.0.0.1:7913",
               "modules": {"server": True, "spoolman": False}})
