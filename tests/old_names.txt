@@ -137,6 +137,9 @@ BRIDGE | server/spoolwarden/update_migration.py | (?i)spoolman|7912|/api/v1/ | 2
 BRIDGE | server/spoolwarden/cli/cmd_update_migrate.py | (?i)spoolman|7912|/api/v1/ | 2 | S10 | 0.9.0
 BRIDGE | tests/test_update_migration.py | (?i)spoolman|7912|/api/v1/ | 62 | S10 | 0.9.0
 KEEP | release-notes/* | (?i)spoolman|7912|/api/v1/ | 23 | S6 | release notes are history
+KEEP | tools/e2e/fixture_spoolman.py | (?i)spoolman|7912|/api/v1/ | 16 | S9 | pinned fixture Spoolman v0.27.0, import source for e2e only, removed after each run
+KEEP | tools/e2e/scenarios_native.py | (?i)spoolman|7912|/api/v1/ | 25 | S9 | e2e scenarios that import from the fixture Spoolman and check no Spoolman is left
+KEEP | tools/e2e/test_native_harness.py | (?i)spoolman|7912|/api/v1/ | 17 | S9 | tests of the fixture Spoolman harness
 
 # Work-package ownership of raising a COUNT (the gate reads these from the merge base).
 OWNS | B0 | N1 | server/
