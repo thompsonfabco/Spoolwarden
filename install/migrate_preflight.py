@@ -10,6 +10,7 @@ here imports the Hub's own code.
   check   --etc --state --opt --lib the preflight: one plain message per failed check, exit 1 if any failed, nothing changed
                                     (--after-install: the step 5 rerun, once the 0.8 program is in, without the version check)
   version --etc --opt               only the version check (install.sh --migrate runs it before starting the unit)
+  unpack  --tarball FILE --lib DIR  only the space the unpacked copy of the kept release needs (before it is unpacked)
   outcome --etc --phase N --rc N [--failing UNITS]
                                     the last line of the run's log, read from the settings on disk (the failure rule);
                                     exit 0 when the run finished, 1 when it did not
@@ -20,12 +21,16 @@ import argparse
 import hashlib
 import ipaddress
 import json
+import os
 import re
 import shutil
 import socket
 import sqlite3
 import ssl
+import stat
+import subprocess
 import sys
+import tarfile
 import time
 import urllib.error
 import urllib.request
@@ -64,7 +69,40 @@ MAX_ROWS = 100_000  # most rows read per record kind
 MAX_BODY = 8 * 1024 * 1024  # most bytes read from one answer
 TIMEOUT = 8.0  # seconds a request may take
 IDLE_STATES = frozenset({"standby", "complete", "cancelled", "error"})  # print_stats states that mean not printing
-DISK_MARGIN = 64 * 1024 * 1024  # bytes kept free besides the copies
+DISK_MARGIN = 64 * 1024 * 1024  # bytes kept free besides everything the update measures it needs
+MIB = 2**20  # one mebibyte
+UNKNOWN_PACKAGE_MIB = 128  # MiB budgeted for a package the table below does not know
+NATIVE_URL = "http://127.0.0.1:7913"  # where the built-in inventory answers (a Hub that already moved)
+MAX_PAGE_BYTES = 4 * MIB  # the largest page the capture reads (inventory_migration.MAX_PAGE_BYTES; a test compares them)
+MAX_CAPTURE_BYTES = 128 * MIB  # the most one capture reads (inventory_migration.MAX_CAPTURE_BYTES)
+SOURCE_UNIT = "spoolman.service"  # the managed Spoolman's unit: the capture needs it enabled
+# Free space the whole update needs (F-06b-4), by what the run does in order. Everything is measured on this host or taken
+# from the release artefacts; the factors are generous on purpose, a refusal costs a free-up and a run out of space costs a
+# stopped Hub:
+#   data     staging builds the new store and checks it (2 x the source database), the pre-update backup holds the Hub's
+#            data folder and the source database (1 x each);
+#   program  pip unpacks every wheel of the release three times (cache, build, installed) and keeps the old packages
+#            beside the new ones while it upgrades in place (2 x the installed venv, which also covers the dependencies
+#            it fetches);
+#   packages the apt index is refreshed beside the old one (1 x the lists now), and each package that is not installed
+#            yet needs its APT_PACKAGE_MIB (download, unpacked files and what it pulls in);
+# and DISK_MARGIN on top. Data and packages are charged to the --lib folder, the program to the --opt folder; two folders
+# on one filesystem add up.
+APT_PACKAGE_MIB = {  # apt package -> MiB budgeted when it is not installed (a test lists them against the module registry)
+    "python3-venv": 64, "curl": 16,                                          # install.sh, always
+    "avahi-daemon": 32, "libnss-mdns": 8,                                    # server
+    "nginx": 64, "certbot": 160,                                             # remote access
+    "postgresql-common": 16, "postgresql-16": 512, "postgresql-client-16": 64, "libpq5": 8,   # enterprise
+    "ffmpeg": 512,                                                           # printers (cameras), station
+    "alsa-utils": 32, "espeak-ng": 64,                                       # station
+}
+BASE_PACKAGES = ("python3-venv", "curl")  # what install.sh installs on every run
+MODULE_PACKAGES = {  # module -> the apt packages `modules apply` installs for it (a test compares this with the registry)
+    "server": ("avahi-daemon", "libnss-mdns"), "remote": ("nginx", "certbot"),
+    "enterprise": ("postgresql-common", "postgresql-16", "postgresql-client-16", "libpq5"),
+    "printers": ("ffmpeg",), "station": ("alsa-utils", "libnss-mdns", "espeak-ng", "ffmpeg"),
+}
+PROGRAM_DISTS = ("spoolwarden", "filament_kit")  # dist-info names of the program: 0.7.6 and older were built as filament-kit
 LOOPBACK_NAMES = frozenset({"", "127.0.0.1", "localhost", "::1"})  # hosts that mean this computer
 
 
@@ -147,13 +185,15 @@ def parse_version(text: str) -> tuple[int, int, int] | None:
 
 
 def installed_version(opt: Path) -> str | None:
-    """The program version in the Hub's venv, from the dist-info folders (no import: this runs without the venv)."""
+    """The program version in the Hub's venv, from the dist-info folders (no import: this runs without the venv).
+    Both program names count, so a 0.7.6 or older Hub is named by its number (F-06b-1)."""
     best: tuple[int, int, int] | None = None
-    for d in Path(opt).glob("venv/lib/python*/site-packages/spoolwarden-*.dist-info"):
-        m = re.fullmatch(r"spoolwarden-(\d+\.\d+\.\d+)\.dist-info", d.name)
-        v = parse_version(m[1]) if m else None
-        if v and (best is None or v > best):
-            best = v
+    for name in PROGRAM_DISTS:
+        for d in Path(opt).glob(f"venv/lib/python*/site-packages/{name}-*.dist-info"):
+            m = re.fullmatch(name + r"-(\d+\.\d+\.\d+)\.dist-info", d.name)
+            v = parse_version(m[1]) if m else None
+            if v and (best is None or v > best):
+                best = v
     return ".".join(map(str, best)) if best else None
 
 
@@ -223,8 +263,8 @@ class Source:
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), *(
             [urllib.request.HTTPSHandler(context=self.ctx)] if self.ctx is not None else []))
         with opener.open(req, timeout=TIMEOUT) as resp:
-            body = resp.read(MAX_BODY + 1)
-            if len(body) > MAX_BODY:
+            body = resp.read(MAX_PAGE_BYTES + 1)
+            if len(body) > MAX_PAGE_BYTES:
                 raise ValueError("answer too large")
             return json.loads(body), resp.headers
 
@@ -264,6 +304,9 @@ def probe(src: Source) -> tuple[dict | None, list[Refusal]]:
         else:
             return None, [Refusal("source", f"Spoolman at {src.url} is not answering. Start it, then run the line again.")]
     version = str(info.get("version", "")) if isinstance(info, dict) else ""
+    if isinstance(info, dict) and str(info.get("name", "")).startswith("Spoolwarden"):  # the capture refuses it too
+        return None, [Refusal("source", f"{src.url} is this Hub's own inventory, not a Spoolman. Set the address of the "
+                              "Spoolman, then run the line again.")]
     if version not in SUPPORTED_SOURCE_VERSIONS:
         return None, [Refusal("version-source", f"Spoolman at {src.url} is version {version or 'unknown'}; the update reads "
                               f"only {', '.join(SUPPORTED_SOURCE_VERSIONS)}. Nothing was changed.")]
@@ -271,24 +314,38 @@ def probe(src: Source) -> tuple[dict | None, list[Refusal]]:
 
 
 def read_all(src: Source) -> dict:
-    """Every vendor, filament and spool (archived included) as the source lists them: {kind: [rows]}. A cut-off or
-    over-long listing raises ValueError."""
+    """Every vendor, filament and spool (archived included) as the source lists them: {kind: [rows]}. A cut-off,
+    over-long or unreliable listing raises ValueError: the checks of the capture (a record count on every page, whole
+    integer ids that only grow, the row and byte limits) are made here too, so a source the capture would stop on is
+    refused before anything changes."""
     out: dict[str, list] = {}
+    size = 0
     for kind in ("vendor", "filament", "spool"):
         rows: list = []
         offset = 0
+        previous = 0
         while True:
-            q = f"/api/v1/{kind}?limit={PAGE}&offset={offset}" + ("&allow_archived=true" if kind == "spool" else "")
+            q = f"/api/v1/{kind}?sort=id:asc&limit={PAGE}&offset={offset}" + ("&allow_archived=true" if kind == "spool" else "")
             page, headers = src.get(q)
             if not isinstance(page, list):
                 raise ValueError(f"{kind} listing is not a list")
+            total = headers.get("X-Total-Count")
+            if not (total and total.isdigit()) or int(total) > MAX_ROWS:
+                raise ValueError(f"{kind} listing has no reliable record count or is over {MAX_ROWS} rows")
+            size += len(json.dumps(page, separators=(",", ":")))
+            if size > MAX_CAPTURE_BYTES:
+                raise ValueError("the inventory is over the size the update reads")
+            for row in page:
+                key = row.get("id") if isinstance(row, dict) else None
+                if type(key) is not int or key <= previous:
+                    raise ValueError(f"{kind} ids are duplicated or out of order")
+                previous = key
             rows.extend(page)
             offset += len(page)
-            total = headers.get("X-Total-Count")
-            if len(page) < PAGE or (total and total.isdigit() and offset >= int(total)):
+            if offset >= int(total) or not page:
+                if offset < int(total):
+                    raise ValueError(f"{kind} listing is cut off")
                 break
-            if offset > MAX_ROWS:
-                raise ValueError(f"more than {MAX_ROWS} {kind} rows")
         out[kind] = rows
     return out
 
@@ -465,24 +522,132 @@ def has_marker(folder: Path) -> bool:
         return False
 
 
+@dataclass(frozen=True)
+class SourceChoice:
+    """Which Spoolman the update reads, decided once from the saved settings."""
+
+    kind: str  # managed (the Hub's own, read under the writer freeze), url (read through its API) or none
+    url: str  # the address to read ('' for none)
+    why: str  # for none: the sentence that says what is wrong
+
+
+def choose_source(url: str, modules: dict, has_modules: bool, marker: bool) -> SourceChoice:
+    """The one decision on which Spoolman is read and whether it can be: this preflight and `update-migrate run` both take
+    it (inventory_migration.choose_source is its copy for the program, which does not exist yet while this runs; one table
+    of cases in tests/test_update_migration.py runs both). The Hub's own Spoolman is managed when it sits at the default
+    local address, the Hub installed it (marker), its module is on (a file from before modules always ran it) and the Hub
+    service is on. Any other address, a foreign Spoolman on this computer included, is read through its API."""
+    text = (url or "").strip() or SOURCE_URL  # a file without the key means the default address
+    norm = text.rstrip("/")
+    parts = urlsplit(norm)
+    try:
+        parts.port  # a bad port raises
+        bad = False
+    except ValueError:
+        bad = True
+    if (bad or parts.scheme not in ("http", "https") or not parts.hostname or parts.query or parts.fragment
+            or parts.username is not None or parts.password is not None):
+        return SourceChoice("none", "", f"The Spoolman address {text!r} is not an http or https address of the form "
+                            "http://host:port. Correct it in the Hub's settings, then run the line again.")
+    if norm == NATIVE_URL:
+        return SourceChoice("none", "", "The settings point at the built-in inventory's own address, so there is no Spoolman to "
+                            "read. Set the address of the Spoolman, then run the line again.")
+    on = (lambda name: not has_modules or bool(modules.get(name)))  # a pre-modules file has both on
+    if norm == SOURCE_URL and marker and on("spoolman") and on("server"):
+        return SourceChoice("managed", SOURCE_URL, "")
+    return SourceChoice("url", norm, "")
+
+
 def classify(st: Settings, marker_dir: Path) -> str:
-    """A (the Hub's own managed Spoolman), B (another Spoolman on this computer) or C (one reached by address)."""
-    host = urlsplit(st.url if "://" in st.url else "http://" + st.url).hostname or ""
-    if host in LOOPBACK_NAMES:
-        managed = not st.has_modules or "spoolman" in st.enabled()  # a pre-modules file always ran the Hub's own Spoolman
-        return "A" if st.url.rstrip("/") == SOURCE_URL and managed and has_marker(marker_dir) else "B"
-    return "C"
+    """A (the Hub's own managed Spoolman), B (another Spoolman on this computer), C (one reached by address) or '' (no
+    Spoolman can be read)."""
+    choice = choose_source(st.url, st.modules, st.has_modules, has_marker(marker_dir))
+    if choice.kind == "none":
+        return ""
+    if choice.kind == "managed":
+        return "A"
+    return "B" if (urlsplit(choice.url).hostname or "") in LOOPBACK_NAMES else "C"
 
 
-def disk_check(lib: Path, state: Path, db_bytes: int) -> list[Refusal]:
-    """Space under /var/lib for two copies of the inventory plus a backup (the Hub's own data folder)."""
-    state_bytes = sum(f.stat().st_size for f in Path(state).rglob("*") if f.is_file()) if Path(state).is_dir() else 0
-    need = 2 * db_bytes + state_bytes + DISK_MARGIN
-    free = shutil.disk_usage(lib).free
-    if free < need:
-        return [Refusal("disk", f"There is not enough free space under {lib}: {free // 2**20} MiB free, about {need // 2**20} MiB "
-                        "needed for two copies of the inventory and a backup. Free some space, then run the line again.")]
-    return []
+def tree_bytes(path: Path) -> int:
+    """Bytes of every file under `path` (0 when it is not a folder)."""
+    try:
+        return sum(f.stat().st_size for f in Path(path).rglob("*") if f.is_file()) if Path(path).is_dir() else 0
+    except OSError:
+        return 0
+
+
+def wheel_bytes(release_dir: Path | None) -> int:
+    """Bytes of the program wheels of the unpacked release (0 without one)."""
+    try:
+        return sum(f.stat().st_size for f in Path(release_dir).rglob("*.whl")) if release_dir and Path(release_dir).is_dir() else 0
+    except OSError:
+        return 0
+
+
+def unit_is_enabled(unit: str) -> bool:
+    """True when systemd says `unit` is enabled (a host without systemctl says no)."""
+    try:
+        return subprocess.run(["systemctl", "is-enabled", "--quiet", unit], stdin=subprocess.DEVNULL,
+                              timeout=30).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def pkg_installed(name: str) -> bool:
+    """True when dpkg says the package is installed (a host without dpkg says no, so it is budgeted)."""
+    try:
+        out = subprocess.run(["dpkg-query", "-W", "-f=${Status}", name], stdin=subprocess.DEVNULL, capture_output=True,
+                             text=True, timeout=30).stdout
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return out.strip().endswith("installed") and "not-installed" not in out and "deinstall" not in out
+
+
+def missing_packages(enabled: set[str], installed=None) -> list[str]:
+    """The apt packages the update's `install.sh` and `modules apply` would install that are not installed now."""
+    installed = installed or pkg_installed
+    wanted = list(BASE_PACKAGES)
+    for module in sorted(enabled - {"spoolman"}):
+        wanted += MODULE_PACKAGES.get(module, ())
+    return [n for n in dict.fromkeys(wanted) if not installed(n)]
+
+
+def disk_needs(*, lib: Path, opt: Path, state: Path, db_bytes: int, release_dir: Path | None, packages: list[str],
+               program: bool) -> list[tuple[str, Path, int]]:
+    """(what, the folder whose filesystem holds it, bytes) for everything the whole update writes; the basis is the
+    comment beside APT_PACKAGE_MIB. `program` False leaves out the program and the packages (they are in already)."""
+    needs = [("the new inventory and the backup", Path(lib), 3 * db_bytes + tree_bytes(state))]
+    if program:
+        needs.append(("the program install", Path(opt), 3 * wheel_bytes(release_dir) + 2 * tree_bytes(Path(opt) / "venv")))
+        needs.append(("the packages", Path(lib), tree_bytes(Path(lib) / "apt" / "lists")
+                      + sum(APT_PACKAGE_MIB.get(n, UNKNOWN_PACKAGE_MIB) for n in packages) * MIB))
+    return needs
+
+
+def _filesystem(path: Path) -> tuple[int, Path]:
+    """(device id, the nearest folder that exists) of `path`."""
+    p = Path(path)
+    while not p.exists() and p != p.parent:
+        p = p.parent
+    return os.stat(p).st_dev, p
+
+
+def disk_check(needs: list[tuple[str, Path, int]]) -> list[Refusal]:
+    """One refusal per filesystem that cannot hold what the update writes there, plus DISK_MARGIN."""
+    groups: dict[int, tuple[Path, list[str], int]] = {}
+    for what, path, size in needs:
+        dev, near = _filesystem(path)
+        _, names, total = groups.get(dev, (near, [], 0))
+        groups[dev] = (near, names + [what], total + size)
+    out = []
+    for near, names, total in groups.values():
+        need = total + DISK_MARGIN
+        free = shutil.disk_usage(near).free
+        if free < need:
+            out.append(Refusal("disk", f"There is not enough free space under {near}: {free // MIB} MiB free, about "
+                               f"{-(-need // MIB)} MiB needed for {' and '.join(names)}. Free some space, then run the line again."))
+    return out
 
 
 def preflight(args, *, get=moonraker, sleep=time.sleep) -> list[Refusal]:
@@ -494,6 +659,7 @@ def preflight(args, *, get=moonraker, sleep=time.sleep) -> list[Refusal]:
         return refusals
     if st is None or not st.names_spoolman():
         return [Refusal("settings", "This Hub's settings do not name Spoolman, so there is nothing to move. Run a normal update.")]
+    choice = choose_source(st.url, st.modules, st.has_modules, has_marker(Path(args.source_marker_dir)))
     case = classify(st, Path(args.source_marker_dir))
     if "enterprise" in st.enabled():
         pw = Path(etc) / "backup_password"
@@ -504,9 +670,11 @@ def preflight(args, *, get=moonraker, sleep=time.sleep) -> list[Refusal]:
         if not ok:
             refusals.append(Refusal("enterprise", "Enterprise needs a backup password before the update: set one in the Hub's "
                                     "settings (sudo spoolwarden backup password), then run the line again."))
-    src = Source(SOURCE_URL if case == "A" else st.url, args.trust_cert or "")
+    src = Source(choice.url, args.trust_cert or "")
     db_bytes = 0
-    if case == "B" and not _held_by_other(HUB_LISTENER_PORT):
+    if choice.kind == "none":
+        refusals.append(Refusal("source", choice.why))
+    elif case == "B" and urlsplit(choice.url).port == HUB_LISTENER_PORT and not _held_by_other(HUB_LISTENER_PORT):
         refusals.append(Refusal("source", f"No Spoolman answers on this computer's port {HUB_LISTENER_PORT} and the settings point "
                                 "there. Start it, then run the line again."))
     else:
@@ -514,8 +682,14 @@ def preflight(args, *, get=moonraker, sleep=time.sleep) -> list[Refusal]:
         refusals += bad
         if info is not None and case == "A":
             db = Path(args.source_db)
+            if not unit_is_enabled(SOURCE_UNIT):  # the capture needs it enabled, for the recovery that restarts it
+                refusals.append(Refusal("freeze", f"The managed Spoolman service ({SOURCE_UNIT}) is not enabled, which the update "
+                                        "needs for its recovery. Enable it (sudo systemctl enable spoolman), then run the line again."))
             try:
-                db_bytes = db.stat().st_size
+                info_db = db.stat()
+                if not stat.S_ISREG(info_db.st_mode):
+                    raise OSError("not a regular file")
+                db_bytes = info_db.st_size
                 with closing(sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5)) as con:
                     con.execute("SELECT count(*) FROM sqlite_master").fetchone()
             except (OSError, sqlite3.Error):
@@ -524,10 +698,25 @@ def preflight(args, *, get=moonraker, sleep=time.sleep) -> list[Refusal]:
         elif info is not None:
             db_bytes, bad = compare_reads(src, anyway=bool(args.import_anyway), sleep=sleep)
             refusals += bad
-    refusals += printer_checks(read_printers(state), case=case, repoint=bool(args.repoint_printers), get=get)
+    holds = case == "B" and urlsplit(choice.url).port == HUB_LISTENER_PORT  # a foreign Spoolman on the Hub's own 7912
+    refusals += printer_checks(read_printers(state), case="B" if holds else case, repoint=bool(args.repoint_printers), get=get)
     if Path(lib).is_dir():
-        refusals += disk_check(lib, state, db_bytes)
+        program = not args.after_install
+        release_dir = getattr(args, "release_dir", None)
+        packages = missing_packages(st.enabled()) if program else []
+        refusals += disk_check(disk_needs(lib=lib, opt=opt, state=state, db_bytes=db_bytes, release_dir=release_dir,
+                                          packages=packages, program=program))
     return refusals
+
+
+def unpack_check(tarball: Path, lib: Path) -> list[Refusal]:
+    """The space the run's own unpacked copy of the kept release needs under `lib` (before it is unpacked)."""
+    try:
+        with tarfile.open(tarball) as tf:
+            size = sum(m.size for m in tf)
+    except (OSError, tarfile.TarError):
+        return [Refusal("release", f"The kept copy of this release ({tarball}) cannot be read; run the update line again.")]
+    return disk_check([("unpacking the release", Path(lib), size)])
 
 
 def _held_by_other(port: int) -> bool:
@@ -563,6 +752,9 @@ def outcome(st: Settings | None, phase: int, rc: int, failing: str = "") -> tupl
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="migrate_preflight")
     sub = ap.add_subparsers(dest="cmd", required=True)
+    up = sub.add_parser("unpack")
+    up.add_argument("--tarball", required=True)  # the kept release
+    up.add_argument("--lib", required=True)  # the folder whose free space is checked
     for name in ("refuse", "check", "version", "outcome"):
         p = sub.add_parser(name)
         p.add_argument("--etc", required=True)  # the settings folder
@@ -576,12 +768,18 @@ def main(argv: list[str] | None = None) -> int:
             p.add_argument("--import-anyway", action="store_true")
             p.add_argument("--repoint-printers", action="store_true")
             p.add_argument("--trust-cert", default="")
+            p.add_argument("--release-dir", default=None)  # the unpacked release (its wheels size the program install)
             p.add_argument("--after-install", action="store_true")  # the 0.8 program is in: skip the version check
         if name == "outcome":
             p.add_argument("--phase", type=int, required=True)  # the last step the run started
             p.add_argument("--rc", type=int, required=True)  # the exit status of the run's steps
             p.add_argument("--failing", default="")  # the units that did not start, `unit (state)` comma separated
     args = ap.parse_args(argv)
+    if args.cmd == "unpack":
+        found = unpack_check(Path(args.tarball), Path(args.lib))
+        for r in found:
+            print(f"error: {r.message}", file=sys.stderr)
+        return 1 if found else 0
     st = read_settings(Path(args.etc))
     if args.cmd == "refuse":
         if st is not None and st.names_spoolman():

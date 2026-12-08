@@ -281,7 +281,7 @@ class OffHub:
     printer_id: str     # the registry key of the printer
     name: str           # what the owner calls it
     server: str | None  # host:port the printer reports to, None when it has none
-    reason: str         # elsewhere, none (no section) or unreachable
+    reason: str         # elsewhere, none (no section), unreachable, or listener_off (reports to this Hub's port, nothing serves it)
 
 
 def _klipper_printers(printers: Mapping) -> dict:
@@ -559,9 +559,18 @@ def _api_clients():
     return inventory_api_clients.read()
 
 
+def _listener_is_on(cfg: dict) -> bool:
+    """True when the listener runs (or when that cannot be told: a printer is then not named wrongly)."""
+    try:
+        return state(cfg).on
+    except Exception:  # noqa: BLE001 - an unreadable state never lists a printer
+        return True
+
+
 def printers_off_hub(cfg: dict, *, timeout: float = 4) -> list[OffHub]:
     """The registered Klipper printers whose Moonraker does not report to this Hub's port, in registry order.
-    A printer that cannot be asked is listed as unreachable; one printer never stops the others."""
+    A printer that cannot be asked is listed as unreachable; one printer never stops the others. A printer that reports to
+    this Hub's port while the listener is off is listed too (`listener_off`): its usage goes nowhere (F-06b-3)."""
     from .bridge import registry
     from .bridge.klipper.moonraker import Moonraker
     from .bridge.klipper.usage import compare_spoolman, spoolman_address
@@ -571,6 +580,7 @@ def printers_off_hub(cfg: dict, *, timeout: float = 4) -> list[OffHub]:
     except (OSError, ValueError, registry.RegistryError):
         return []
     off = []
+    listener_on: bool | None = None  # asked once, and only when a printer points at this Hub
     for pid, printer in known.items():
         name = _name(pid, printer)
         try:
@@ -581,6 +591,11 @@ def printers_off_hub(cfg: dict, *, timeout: float = 4) -> list[OffHub]:
                 off.append(OffHub(pid, name, None, "none"))
             elif compare_spoolman(value, URL, printer.host or printer.ip) != "same":
                 off.append(OffHub(pid, name, spoolman_address(value), "elsewhere"))
+            else:
+                if listener_on is None:
+                    listener_on = _listener_is_on(cfg)
+                if not listener_on:
+                    off.append(OffHub(pid, name, spoolman_address(value), "listener_off"))
         except Exception:  # noqa: BLE001 - one printer that fails in any way is listed, never raised
             off.append(OffHub(pid, name, None, "unreachable"))
     return off

@@ -322,7 +322,43 @@ def eligible(cfg: dict) -> bool:
     """The settings name Spoolman (the one rule) and its address is the Hub's own managed one on this machine."""
     from .inventory_backends import names_spoolman
 
-    return names_spoolman(cfg) and cfg.get("spoolman_url") == SOURCE_URL and "server" in modules.enabled(cfg)
+    return (names_spoolman(cfg) and str(cfg.get("spoolman_url") or "").rstrip("/") == SOURCE_URL
+            and "server" in modules.enabled(cfg))
+
+
+@dataclass(frozen=True)
+class SourceChoice:
+    kind: str  # managed | url | none
+    url: str  # the address to read ('' for none)
+    why: str  # for none: the sentence that says what is wrong
+
+
+def choose_source(url: str | None, saved_modules: dict, has_modules: bool, marker: bool) -> SourceChoice:
+    """The update's one decision on which Spoolman is read and whether it can be. `install/migrate_preflight.py` runs
+    before this program exists and holds the same function (`choose_source`); tests/test_update_migration.py runs one table
+    of cases through both, so whatever the preflight accepts the capture reads. The Hub's own Spoolman is managed when it
+    sits at the default local address, the Hub installed it (`marker`), its module is on (a file from before modules always
+    ran it) and the Hub service is on; any other address, a foreign Spoolman on this computer included, is read through
+    its API."""
+    text = (url or "").strip() or SOURCE_URL  # a file without the key means the default address
+    norm = text.rstrip("/")
+    parts = urlsplit(norm)
+    try:
+        parts.port  # a bad port raises
+        bad = False
+    except ValueError:
+        bad = True
+    if (bad or parts.scheme not in ("http", "https") or not parts.hostname or parts.query or parts.fragment
+            or parts.username is not None or parts.password is not None):
+        return SourceChoice("none", "", f"The Spoolman address {text!r} is not an http or https address of the form "
+                            "http://host:port. Correct it in the Hub's settings, then run the line again.")
+    if norm == NATIVE_URL:
+        return SourceChoice("none", "", "The settings point at the built-in inventory's own address, so there is no Spoolman to "
+                            "read. Set the address of the Spoolman, then run the line again.")
+    on = (lambda name: not has_modules or bool(saved_modules.get(name)))  # a pre-modules file has both on
+    if norm == SOURCE_URL and marker and on("spoolman") and on("server"):
+        return SourceChoice("managed", SOURCE_URL, "")
+    return SourceChoice("url", norm, "")
 
 
 def sources(cfg: dict) -> list[Source]:
@@ -1447,6 +1483,20 @@ def _flag(req: dict, key: str) -> bool:
 # ---------------------------------------------------------------- the pending jobs
 
 
+LISTENER_SWITCH = ("Switch the listener on from the Hub console (Klipper page), then run: "
+                   "sudo spoolwarden klipper-compat --pending")  # the one way to start it for the printers that report here
+
+
+def listener_off_lines(pending) -> list[str]:
+    """The lines after an import for the Klipper printers that report to this Hub's port 7912 while nothing serves it
+    (reason `listener_off`): who they are, that their usage is lost, and the way to switch the listener on (F-06b-3)."""
+    names = [p.name for p in pending if getattr(p, "reason", "") == "listener_off"]
+    if not names:
+        return []
+    return [f"{', '.join(names)} report{'s' if len(names) == 1 else ''} to this Hub's port 7912, which nothing serves now "
+            "(the Klipper listener is off), so the filament they use is not recorded.", LISTENER_SWITCH]
+
+
 def _printers_pending(cfg: dict) -> tuple:
     try:
         return tuple(takeover.printers_off_hub(cfg))
@@ -1670,6 +1720,8 @@ def _run_import(req: dict) -> int:
     if report.printers_pending:
         print(f"{len(report.printers_pending)} Klipper printers do not report to this Hub yet; see the report.",
               flush=True)
+        for line in listener_off_lines(report.printers_pending):
+            print(line, flush=True)
     return 0
 
 

@@ -87,6 +87,9 @@ class FakeSource:
     def __init__(self, host: str = "127.0.0.1", version: str = "0.27.0"):
         self.version = version  # what /info reports
         self.writer = False  # True: the spool list grows after the first full read
+        self.name = ""  # the `name` /info reports ('' leaves it out; a Hub's own inventory says Spoolwarden...)
+        self.no_total = False  # True: the listings carry no X-Total-Count header
+        self.shuffle = False  # True: the vendor listing is not in id order
         self.full_reads = 0  # completed first-page reads of the vendor list
         self.data = {"vendor": [{"id": 1, "name": "A"}], "filament": [{"id": 1, "name": "PLA"}], "spool": [{"id": 1, "used": 0}]}
         outer = self
@@ -98,11 +101,13 @@ class FakeSource:
             def do_GET(self):
                 path = self.path.split("?")[0]
                 if path == "/api/v1/info":
-                    body = {"version": outer.version}
+                    body = {"version": outer.version, **({"name": outer.name} if outer.name else {})}
                     rows = None
                 else:
                     kind = path.rsplit("/", 1)[-1]
                     rows = outer.data.get(kind)
+                    if kind == "vendor" and outer.shuffle and rows is not None:
+                        rows = [{"id": 2, "name": "B"}, {"id": 1, "name": "A"}]
                     body = rows
                     if kind == "vendor" and "offset=0" in self.path:
                         outer.full_reads += 1
@@ -115,7 +120,8 @@ class FakeSource:
                 raw = json.dumps(body).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
-                self.send_header("X-Total-Count", str(len(rows)) if rows is not None else "0")
+                if not outer.no_total:
+                    self.send_header("X-Total-Count", str(len(rows)) if rows is not None else "0")
                 self.send_header("Content-Length", str(len(raw)))
                 self.end_headers()
                 self.wfile.write(raw)
@@ -160,6 +166,13 @@ def hub(tmp_path):
     install_program(h.opt, "0.7.7")
     write_settings(h.etc, modules={"server": True, "spoolman": False, "enterprise": False}, url="http://127.0.0.2:1")
     return h
+
+
+@pytest.fixture(autouse=True)
+def _host_facts(monkeypatch):
+    """The preflight asks systemd and dpkg: here the managed Spoolman is enabled and every package is installed."""
+    monkeypatch.setattr(pf, "unit_is_enabled", lambda unit: True)
+    monkeypatch.setattr(pf, "pkg_installed", lambda name: True)
 
 
 def point_at(hub, url: str, **kw) -> None:
@@ -955,6 +968,7 @@ def test_steps_before_the_install_run_in_order_and_stop_at_the_first_refusal(box
     assert p.returncode == 0, p.stderr
     log = calls(box)
     assert log[0].startswith("python3 -I ") and " check --etc " in log[0] and f"--lib {box.lib}" in log[0]
+    assert f"--release-dir {box.mroot}/0.8.0" in log[0]      # F-06b-4: the space check sizes the program install from the release
     assert log[1] == "cli backup create"
     assert log[2:] == ["systemctl stop t.timer", "systemctl stop hub.service web.service"]       # spoolman.service stays up
     assert (box.mroot / "0.8.0" / ".phase").read_text().strip() == "4"
@@ -1006,6 +1020,26 @@ def server_env(tmp_path, monkeypatch):
     monkeypatch.setenv("SPOOLWARDEN_NO_SYSTEMD", "1")
     (tmp_path / "opt" / "releases").mkdir()
     env = argparse.Namespace(um=um, config=config, im=inventory_migration, updates=updates, calls=[], tmp=tmp_path)
+    marker = tmp_path / "spoolman-marker"  # the file the Hub wrote when it installed its own Spoolman
+    marker.write_text("")
+    monkeypatch.setattr(inventory_migration, "SOURCE_MARKER", marker)
+    env.marker = marker
+
+    class LegacyConfig:
+        """config.py as the update sees it: the saved 0.7.7 file also holds `modules.spoolman` (this program refuses to
+        save it, so it is added on read)."""
+
+        def __getattr__(self, name):
+            return getattr(config, name)
+
+        def load_raw(self):
+            raw = config.load_raw()
+            mods = raw.get("modules")
+            legacy = isinstance(mods, dict) and env.legacy_spoolman and raw.get("inventory_backend") == "spoolman"
+            return {**raw, "modules": {**mods, "spoolman": True}} if legacy else raw
+
+    env.legacy_spoolman = True  # False: the saved file has the Spoolman module off
+    monkeypatch.setattr(um, "config", LegacyConfig())
 
     class Source:
         def __init__(self, kind, label="x", url=None):
@@ -1021,6 +1055,7 @@ def server_env(tmp_path, monkeypatch):
             return env.results.get(name, name + "-result")
         return inner
 
+    env.real_sources = inventory_migration.sources  # the console's list of sources, before the fakes
     env.results = {"cleanup_at_start": ["set a store aside"], "sources": [Source("managed", url="http://127.0.0.1:7912")]}
     for name in ("capture", "stage", "cutover", "cleanup_at_start", "sources", "read_report", "prepare_native_folder"):
         monkeypatch.setattr(inventory_migration, name, fake(name), raising=False)
@@ -1057,7 +1092,7 @@ def test_run_cleans_reads_stages_and_cuts_over_in_order_under_both_leases(server
     save_settings(e)
     e.um.run(e.um.Flags(import_anyway=True, trust_cert="ab" * 32), out=lambda t: e.calls.append(("out", t, None)))
     kinds = [c[0] for c in e.calls if c[0] not in ("step", "out")]
-    assert kinds == ["lease", "prepare_native_folder", "lease", "cleanup_at_start", "sources", "capture", "stage", "cutover", "release", "release"]
+    assert kinds == ["lease", "prepare_native_folder", "lease", "cleanup_at_start", "capture", "stage", "cutover", "release", "release"]
     leases = [c for c in e.calls if c[0] == "lease"]
     assert leases[0][1:] == ("printer-work.lock", True) and leases[1][1].endswith(".admission-lock") and leases[1][2] is True
     assert ("out", "set a store aside", None) in e.calls
@@ -1373,3 +1408,296 @@ def test_the_cli_command_prints_the_one_way_back_line_last_when_the_run_fails(se
     assert run.handler(args) == 1
     captured = capsys.readouterr()
     assert "The source changed." in captured.err and captured.out.strip().splitlines()[-1] == OLD_LINE
+
+
+# ---------------------------------------------------------------- F-06b-1..4: the update preflight
+
+def test_an_installed_0_7_6_is_named_by_its_version_and_sent_to_0_7_7(hub, source, capsys):
+    """F-06b-1: 0.7.6 was built as `filament-kit`; its dist-info is not spoolwarden-*, and the refusal said 'unknown'."""
+    point_at(hub, source.url)
+    shutil.rmtree(hub.opt / "venv")
+    (hub.opt / "venv" / "lib" / "python3.12" / "site-packages" / "filament_kit-0.7.6.dist-info").mkdir(parents=True)
+    assert pf.installed_version(hub.opt) == "0.7.6"
+    found = run_pf(hub)
+    assert names(found) == ["version"] and "unknown" not in found[0].message
+    assert found[0].message.startswith("This Hub runs Spoolwarden 0.7.6. Update to 0.7.7 first with: ") and pf.BACK_LINE in found[0].message
+    assert pf.main(["version", "--etc", str(hub.etc), "--opt", str(hub.opt)]) == 1
+    assert "runs Spoolwarden 0.7.6." in capsys.readouterr().err
+    (hub.opt / "venv" / "lib" / "python3.12" / "site-packages" / "spoolwarden-0.7.7.dist-info").mkdir()
+    assert pf.installed_version(hub.opt) == "0.7.7"        # both names: the highest counts
+
+
+SOURCE_CASES = [  # id, saved address (None: no key), saved modules (None: a file from before modules), Hub marker, kind, address read
+    ("managed", MANAGED_URL, {"server": True, "spoolman": True}, True, "managed", MANAGED_URL),
+    ("managed-trailing-slash", MANAGED_URL + "/", {"server": True, "spoolman": True}, True, "managed", MANAGED_URL),
+    ("pre-modules", MANAGED_URL, None, True, "managed", MANAGED_URL),
+    ("pre-modules-no-key", None, None, True, "managed", MANAGED_URL),
+    ("pre-modules-no-marker", MANAGED_URL, None, False, "url", MANAGED_URL),
+    ("foreign-local", MANAGED_URL, {"server": True, "spoolman": False}, False, "url", MANAGED_URL),
+    ("foreign-local-module-off-marker", MANAGED_URL, {"server": True, "spoolman": False}, True, "url", MANAGED_URL),
+    ("foreign-local-other-port", "http://127.0.0.1:8000", {"server": True, "spoolman": True}, True, "url", "http://127.0.0.1:8000"),
+    ("hub-service-off", MANAGED_URL, {"server": False, "spoolman": True}, True, "url", MANAGED_URL),
+    ("remote", SEPARATE_URL, {"server": True, "spoolman": False}, False, "url", SEPARATE_URL),
+    ("remote-https", "https://spool.example.net/", {"server": True}, False, "url", "https://spool.example.net"),
+    ("native-address", "http://127.0.0.1:7913", {"server": True, "spoolman": True}, True, "none", ""),
+    ("not-an-address", "spoolman.local:7912", {"server": True}, False, "none", ""),
+    ("bad-port", "http://host:99999x", {"server": True}, False, "none", ""),
+]
+
+
+@pytest.mark.parametrize("case", SOURCE_CASES, ids=[c[0] for c in SOURCE_CASES])
+def test_the_preflight_and_the_capture_make_one_source_decision(case, server_env, monkeypatch):
+    """F-06b-2: one table of cases, run through the preflight's function and the program's: whatever the preflight accepts,
+    `update-migrate run` reads (the managed one, a foreign Spoolman on this computer, a remote one), and what it cannot read
+    is refused with the same sentence by both."""
+    _, url, mods, marker, kind, address = case
+    e = server_env
+    monkeypatch.setattr(e.im, "SOURCE_MARKER", e.marker if marker else e.tmp / "no-marker")
+    pre = pf.choose_source(url, mods or {}, mods is not None, marker)
+    prog = e.im.choose_source(url, mods or {}, mods is not None, marker)
+    assert (pre.kind, pre.url, pre.why) == (prog.kind, prog.url, prog.why)
+    assert (pre.kind, pre.url) == (kind, address)
+    raw = {**({} if url is None else {"spoolman_url": url}), **({} if mods is None else {"modules": mods})}
+    if kind == "none":
+        assert pre.why
+        with pytest.raises(e.um.UpdateMigrationError) as exc:
+            e.um.pick_source(raw)
+        assert str(exc.value) == pre.why
+        return
+    picked = e.um.pick_source(raw)
+    assert (picked.kind, picked.url) == (kind, address)
+    if kind == "managed":       # what the capture then demands of a managed source holds too
+        assert e.im.eligible({"inventory_backend": "spoolman", "spoolman_url": url or MANAGED_URL,
+                              **({} if mods is None else {"modules": mods})})
+
+
+def test_a_foreign_spoolman_on_this_computer_is_read_by_the_update(server_env, monkeypatch):
+    """F-06b-2: local address, module off, no marker: step 5 stopped with 'No Spoolman to read was found'."""
+    e = server_env
+    e.legacy_spoolman = False
+    monkeypatch.setattr(e.im, "SOURCE_MARKER", e.tmp / "no-marker")
+    monkeypatch.setattr(e.im, "sources", e.real_sources)      # the real list of the console, which leaves out the default address
+    save_settings(e, url=MANAGED_URL, modules={n: n == "server" for n in e.um.modules.MODULES})
+    e.um.run(e.um.Flags(), out=lambda t: None)
+    source = next(c for c in e.calls if c[0] == "capture")[1][0]
+    assert (source.kind, source.url) == ("url", MANAGED_URL)
+    assert next(c for c in e.calls if c[0] == "cutover")[2]["policy"] is None
+
+
+def test_the_preflight_accepts_a_foreign_spoolman_on_this_computer(hub, local_source):
+    """F-06b-2: and its checks (the version, the two compared reads) run against that address."""
+    point_at(hub, local_source.url, modules={"server": True, "spoolman": False})
+    assert pf.classify(pf.read_settings(hub.etc), Path(hub.source_marker_dir)) == "B"
+    assert run_pf(hub) == []
+    local_source.version = "0.20.0"
+    assert names(run_pf(hub)) == ["version-source"]
+
+
+def test_an_address_the_capture_cannot_read_is_refused_by_the_preflight(hub):
+    write_settings(hub.etc, modules={"server": True, "spoolman": True}, url="http://127.0.0.1:7913")
+    found = run_pf(hub)
+    assert names(found) == ["source"] and found[0].message == pf.choose_source("http://127.0.0.1:7913", {}, True, False).why
+
+
+def test_the_preflight_makes_the_checks_the_capture_repeats(hub, source, local_source, monkeypatch):
+    """F-06b-2: a refused case changes nothing, so the capture's own stops are met here first."""
+    point_at(hub, source.url)
+    source.no_total = True                      # a listing without a record count
+    assert names(run_pf(hub)) == ["read"]
+    source.no_total, source.shuffle = False, True      # ids out of order
+    assert names(run_pf(hub)) == ["read"]
+    source.shuffle, source.name = False, "Spoolwarden inventory"      # this Hub's own inventory
+    found = run_pf(hub)
+    assert names(found) == ["source"] and "own inventory" in found[0].message
+    source.name = ""
+    assert run_pf(hub) == []
+    point_at(hub, local_source.url, modules={"server": True, "spoolman": True})        # the managed Spoolman, its unit not enabled
+    (Path(hub.source_marker_dir) / ".x-installed").write_text("")
+    import sqlite3
+    sqlite3.connect(hub.source_db).close()
+    monkeypatch.setattr(pf, "SOURCE_URL", local_source.url)
+    assert run_pf(hub) == []
+    monkeypatch.setattr(pf, "unit_is_enabled", lambda unit: False)
+    found = run_pf(hub)
+    assert names(found) == ["freeze"] and "not enabled" in found[0].message
+
+
+def test_the_preflight_limits_are_the_captures(server_env):
+    im = server_env.im
+    assert (pf.MAX_ROWS, pf.MAX_PAGE_BYTES, pf.MAX_CAPTURE_BYTES, pf.PAGE) == (im.MAX_ROWS, im.MAX_PAGE_BYTES, im.MAX_CAPTURE_BYTES, im.PAGE)
+    assert (pf.SOURCE_URL, pf.NATIVE_URL, pf.SOURCE_UNIT, pf.SUPPORTED_SOURCE_VERSIONS) == (
+        im.SOURCE_URL, im.NATIVE_URL, im.SOURCE_UNIT, im.SUPPORTED_VERSIONS)
+
+
+def _klipper_on_this_hub(monkeypatch, *, server, listener_on):
+    """A registered Klipper printer on this host whose Moonraker (a fake) reports to `server`; the listener is on or off."""
+    from types import SimpleNamespace
+    from spoolwarden import moonraker_takeover as takeover
+    from spoolwarden.bridge import registry
+    import spoolwarden.bridge.klipper.moonraker as mr
+    printers = {"v1": registry.Printer(serial="v1", name="Voron", family="klipper", host="127.0.0.1", configured=True)}
+    monkeypatch.setattr(registry, "load", lambda: printers)
+
+    class FakeMoonraker:
+        def __init__(self, host, port, key, timeout=4):
+            pass
+
+        def server_config(self):
+            return {"spoolman": {"server": server}}
+
+    asked = []
+    monkeypatch.setattr(mr, "Moonraker", FakeMoonraker)
+    monkeypatch.setattr(takeover, "state", lambda cfg: asked.append(1) or SimpleNamespace(on=listener_on))
+    return takeover, asked
+
+
+def test_a_printer_on_this_hubs_7912_with_the_listener_off_is_listed(server_env, monkeypatch):
+    """F-06b-3: nothing serves 7912 after a case B import, and the printer's usage goes nowhere."""
+    takeover, asked = _klipper_on_this_hub(monkeypatch, server="http://127.0.0.1:7912", listener_on=False)
+    off = takeover.printers_off_hub({})
+    assert [(o.printer_id, o.name, o.reason) for o in off] == [("v1", "Voron", "listener_off")]
+    assert [(o.printer_id, o.reason) for o in server_env.im._printers_pending({})] == [("v1", "listener_off")]    # what the report holds
+
+
+def test_a_printer_on_this_hubs_7912_with_the_listener_on_is_not_listed(server_env, monkeypatch):
+    takeover, asked = _klipper_on_this_hub(monkeypatch, server="http://127.0.0.1:7912", listener_on=True)
+    assert takeover.printers_off_hub({}) == []
+
+
+def test_a_printer_on_another_spoolman_is_elsewhere_whatever_the_listener_does(server_env, monkeypatch):
+    takeover, asked = _klipper_on_this_hub(monkeypatch, server="http://192.0.2.9:7912", listener_on=False)
+    assert [o.reason for o in takeover.printers_off_hub({})] == ["elsewhere"] and asked == []
+
+
+def test_the_update_output_names_the_printers_and_the_one_way_to_switch_the_listener_on(server_env):
+    from types import SimpleNamespace
+    e = server_env
+    off = e.im.takeover.OffHub("v1", "Voron", "127.0.0.1:7912", "listener_off")
+    elsewhere = e.im.takeover.OffHub("v2", "Prusa", "192.0.2.9:7912", "elsewhere")
+    report = SimpleNamespace(counts=SimpleNamespace(vendors=1, filaments=2, spools=3),
+                             fields=SimpleNamespace(added=(), merged=(), conflicts=()),
+                             anomalies=SimpleNamespace(null_initial_weight=(), used_over_initial=(), shared_nfc=()),
+                             difference=None, identity=SimpleNamespace(kind="url"), printers_pending=(off, elsewhere))
+    lines = e.um.report_lines(report)
+    text = "\n".join(lines)
+    assert "Voron reports to this Hub's port 7912, which nothing serves now" in text and "Prusa" not in text.split("Switch")[0]
+    assert e.im.LISTENER_SWITCH in lines and "sudo spoolwarden klipper-compat --pending" in e.im.LISTENER_SWITCH
+    assert "1 printers still need their Spoolman address set to this Hub." in lines          # the other printer keeps its line
+    report.printers_pending = ()
+    assert not any("listener" in l for l in e.um.report_lines(report))
+
+
+def _tree(path: Path, size: int) -> None:
+    """A sparse file of `size` bytes at `path`."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "wb") as fh:
+        fh.truncate(size)
+
+
+def test_the_disk_need_is_measured_from_the_data_the_release_the_program_and_the_packages(tmp_path):
+    """F-06b-4: the basis written beside APT_PACKAGE_MIB, in numbers."""
+    M = pf.MIB
+    lib, opt, state, rel = tmp_path / "lib", tmp_path / "opt", tmp_path / "state", tmp_path / "rel"
+    _tree(lib / "apt" / "lists" / "a", 5 * M)
+    _tree(opt / "venv" / "f", 7 * M)
+    _tree(state / "x", 2 * M)
+    _tree(rel / "w" / "spoolwarden-0.8.0-py3-none-any.whl", 11 * M)
+    needs = pf.disk_needs(lib=lib, opt=opt, state=state, db_bytes=3 * M, release_dir=rel, packages=["curl", "ffmpeg"], program=True)
+    assert {w: n for w, _, n in needs} == {"the new inventory and the backup": (3 * 3 + 2) * M,
+                                           "the program install": (3 * 11 + 2 * 7) * M,
+                                           "the packages": (5 + pf.APT_PACKAGE_MIB["curl"] + pf.APT_PACKAGE_MIB["ffmpeg"]) * M}
+    after = pf.disk_needs(lib=lib, opt=opt, state=state, db_bytes=3 * M, release_dir=rel, packages=[], program=False)
+    assert [w for w, _, _ in after] == ["the new inventory and the backup"]            # after the install only the data is left
+    assert pf.missing_packages({"server"}, installed=lambda n: n == "curl") == ["python3-venv", "avahi-daemon", "libnss-mdns"]
+    assert "postgresql-16" in pf.missing_packages({"server", "enterprise"}, installed=lambda n: False)
+    assert "ffmpeg" not in pf.missing_packages({"server", "spoolman"}, installed=lambda n: False)
+
+
+def test_the_package_budgets_cover_every_apt_package_of_the_release(server_env):
+    """F-06b-4: the table of budgeted packages fails here when a module's packages change or a new one is added."""
+    modules = server_env.um.modules
+    found = {}
+    for name, m in modules.MODULES.items():
+        pkgs = tuple(dict.fromkeys((*m.apt, *m.apt_lean)))
+        if pkgs:
+            found[name] = pkgs
+    assert {k: set(v) for k, v in found.items()} == {k: set(v) for k, v in pf.MODULE_PACKAGES.items()}
+    every = {n for v in pf.MODULE_PACKAGES.values() for n in v} | set(pf.BASE_PACKAGES)
+    assert every == set(pf.APT_PACKAGE_MIB)
+    base = re.search(r"apt-get [^\n]*install -y ([^<\n]*?) </dev/null", INSTALL_SH.read_text(encoding="utf-8"))
+    assert tuple(base[1].split()) == pf.BASE_PACKAGES
+
+
+def test_the_disk_check_refuses_at_the_boundary_and_adds_up_what_shares_a_filesystem(tmp_path, monkeypatch):
+    usage = namedtuple("usage", "total used free")
+    free = {}
+    monkeypatch.setattr(pf.shutil, "disk_usage", lambda path: usage(10, 9, free["now"]))
+    needs = [("the first", tmp_path, 100), ("the second", tmp_path / "x", 200)]
+    free["now"] = 300 + pf.DISK_MARGIN
+    assert pf.disk_check(needs) == []
+    free["now"] -= 1
+    found = pf.disk_check(needs)
+    assert names(found) == ["disk"] and "the first and the second" in found[0].message and "MiB" in found[0].message
+    other = {str(tmp_path): 1, str(tmp_path / "x"): 2}      # two filesystems: each is checked alone
+    monkeypatch.setattr(pf, "_filesystem", lambda path: (other[str(path)], Path(path)))
+    free["now"] = 200 + pf.DISK_MARGIN
+    assert pf.disk_check(needs) == []
+    free["now"] -= 1
+    assert len(pf.disk_check(needs)) == 1 and "the second" in pf.disk_check(needs)[0].message
+
+
+def test_the_program_install_is_counted_in_the_free_space_before_anything_stops(hub, source, monkeypatch):
+    """F-06b-4: at 64 MiB beyond the data (the old need) the check passed and apt then ran out of space after the stop."""
+    M = pf.MIB
+    point_at(hub, source.url)
+    hub.release_dir = hub.lib.parent / "release"
+    _tree(hub.release_dir / "spoolwarden-0.8.0-py3-none-any.whl", 200 * M)
+    db_bytes = pf.digest(pf.read_all(pf.Source(source.url)))["bytes"]
+    old_need = 2 * db_bytes + pf.DISK_MARGIN
+    usage = namedtuple("usage", "total used free")
+    monkeypatch.setattr(pf.shutil, "disk_usage", lambda path: usage(10, 9, old_need + M))
+    found = run_pf(hub)
+    assert names(found) == ["disk"] and "the program install" in found[0].message
+    monkeypatch.setattr(pf.shutil, "disk_usage", lambda path: usage(10, 9, 3 * db_bytes + 3 * 200 * M + pf.DISK_MARGIN))
+    assert run_pf(hub) == []
+    hub.after_install = True                                                    # the program is in: only the data is left
+    monkeypatch.setattr(pf.shutil, "disk_usage", lambda path: usage(10, 9, old_need + 3 * db_bytes))
+    assert run_pf(hub) == []
+
+
+def test_the_unpack_check_refuses_before_the_copy_is_unpacked(tmp_path, monkeypatch, capsys):
+    tb = tmp_path / "r.tar.gz"
+    big = tmp_path / "big"
+    big.write_bytes(b"\0" * (3 * 2**20))
+    with tarfile.open(tb, "w:gz") as tf:
+        tf.add(big, arcname="r/big")
+    usage = namedtuple("usage", "total used free")
+    monkeypatch.setattr(pf.shutil, "disk_usage", lambda path: usage(10, 9, 3 * 2**20 + pf.DISK_MARGIN))
+    assert pf.main(["unpack", "--tarball", str(tb), "--lib", str(tmp_path)]) == 0
+    monkeypatch.setattr(pf.shutil, "disk_usage", lambda path: usage(10, 9, 3 * 2**20 + pf.DISK_MARGIN - 1))
+    assert pf.main(["unpack", "--tarball", str(tb), "--lib", str(tmp_path)]) == 1
+    assert "not enough free space" in capsys.readouterr().err
+    assert pf.main(["unpack", "--tarball", str(tmp_path / "missing.tar.gz"), "--lib", str(tmp_path)]) == 1
+
+
+@unix
+def test_migrate_leaves_no_folder_behind_when_the_unpack_fails(box):
+    """F-06b-4: a full disk stops tar half way; /var/lib/spoolwarden-migrate must not stay."""
+    stub = box.bin / "tar"
+    stub.write_text("#!/bin/bash\necho 'tar: No space left on device' >&2\nexit 2\n")
+    stub.chmod(0o755)
+    rc, out, err = sh(box, "--migrate")
+    assert rc == 1 and "could not be unpacked" in err and not box.mroot.exists()
+    assert not any(c.startswith("systemd-run") for c in calls(box))
+
+
+@unix
+def test_migrate_checks_the_space_before_it_unpacks(box, monkeypatch):
+    """F-06b-4: a refused unpack check starts nothing and creates no folder (the check asks about the kept tarball)."""
+    (box.bin / "python3").write_text("#!/bin/bash\necho \"python3 $*\" >> \"$BOX_LOG\"\n"
+                                     "[ \"$3\" = unpack ] && { echo 'error: not enough free space' >&2; exit 1; }\nexit 0\n")
+    (box.bin / "python3").chmod(0o755)
+    rc, out, err = sh(box, "--migrate")
+    assert rc == 1 and "not enough free space" in err and not box.mroot.exists()
+    assert any(" unpack --tarball " in c and f"--lib {box.lib}" in c for c in calls(box))
+    assert not any(c.startswith("systemd-run") for c in calls(box))

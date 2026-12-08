@@ -152,10 +152,14 @@ migrate_start() {
         die "an update is already running in the background; follow it with: journalctl -fu $MIGRATE_UNIT"
     fi
     rm -rf "$MIGRATE_ROOT"                                  # left by a run that was cut off
+    python3 -I "$MIGRATE_PREFLIGHT" unpack --tarball "$kept/spoolwarden-$ver.tar.gz" --lib "$LIB_DIR" || exit 1   # F-06b-4: space for the copy
     dest="$MIGRATE_ROOT/$ver"
-    install -d -m 700 -o root -g root "$dest"
-    tar -xzf "$kept/spoolwarden-$ver.tar.gz" -C "$dest" --strip-components=1 --no-same-owner
-    [ -f "$dest/install.sh" ] || die "the kept copy of this release has no install.sh"
+    # a failed unpack leaves nothing behind: the folder is removed (F-06b-4)
+    if ! { install -d -m 700 -o root -g root "$dest" && tar -xzf "$kept/spoolwarden-$ver.tar.gz" -C "$dest" --strip-components=1 --no-same-owner; }; then
+        rm -rf "$MIGRATE_ROOT"
+        die "the kept copy of this release could not be unpacked (is the disk full?); nothing was changed"
+    fi
+    [ -f "$dest/install.sh" ] || { rm -rf "$MIGRATE_ROOT"; die "the kept copy of this release has no install.sh"; }
     before=$({ wc -l < "$MIGRATE_LOG"; } 2>/dev/null || echo 0)
     start=$(date '+%Y-%m-%d %H:%M:%S')
     systemd-run --unit="$MIGRATE_UNIT" --collect --quiet -p KillMode=mixed /bin/bash "$dest/install.sh" --migrate-run ${MIGRATE_FLAGS[@]+"${MIGRATE_FLAGS[@]}"} \
@@ -238,7 +242,7 @@ migrate_before_install() {
     local units
     migrate_phase 1
     say "Checking that the update can succeed"
-    pf_check || die "the update was refused; nothing was changed"
+    pf_check --release-dir "$SELF_DIR" || die "the update was refused; nothing was changed"
     migrate_phase 2
     say "Making a backup with the installed program"
     "$HUB_CLI" backup create || die "the backup failed; nothing was changed"
