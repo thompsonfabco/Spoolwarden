@@ -51,7 +51,7 @@ const WORDS = {
   inv_fields_add: "Add or save",
   inv_currency_title: "Currency",
   inv_currency_label: "Currency code",
-  inv_vendors_title: "Vendors and filaments",
+  inv_vendors_screen_title: "Vendors and filaments",
   inv_vendors_save: "Save vendor",
   inv_vendors_delete: "Delete",
   inv_vendors_in_use: "Still used by {count} filaments",
@@ -226,7 +226,7 @@ function vendorsScreen() {
   };
   const load = () => api("inventory/vendors").then(paint).catch((e) => say(box, hubText(e.message), false));
   load();
-  return block("vendors", T("inv_vendors_title"), list, box);
+  return block("vendors", T("inv_vendors_screen_title"), list, box);
 }
 
 // The screens, in the order of the group; `state` is the reply of GET inventory/state.
