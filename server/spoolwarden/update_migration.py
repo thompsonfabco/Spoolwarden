@@ -49,14 +49,8 @@ def failure_line(raw: dict) -> str:
     it), Spoolman named means this program cannot run it (go back to 0.7.7)."""
     if not names_spoolman(raw):
         return REPAIR_LINE
-    try:
-        from .inventory_backends import RECOVERY_LINE
-    except ImportError:                 # the modules package of this build does not carry it: the same sentence, built here
-        from .release import REPO
+    from .inventory_backends import RECOVERY_LINE
 
-        return ("This Hub has the 0.8 program, but its settings still name Spoolman. Go back to 0.7.7 with: curl -fsSL "
-                f"https://github.com/{REPO}/releases/download/v0.7.7/get.sh | sudo bash -s -- --version 0.7.7 ; "
-                "then run the update again with --migrate.")
     return RECOVERY_LINE
 
 

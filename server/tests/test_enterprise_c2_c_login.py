@@ -254,6 +254,7 @@ CHANGES = ("first_enrolment", "mfa_reset", "role_change", "password_change", "ac
 # Classify each audited mint outside the PostgreSQL account credential subsystem.
 NOT_CREDENTIALS = {
     "inventory/recalls.py:update": "a local notice identifier; edits require a separate guarded request",
+    "inventory_database.py:link_new_file": "a temporary file name for a new store (linked in, never a login credential)",
     "inventory_identity.py:_new_epoch": "an inventory generation identifier; resource permissions are checked separately",
     "setup_console/inventory_preferences_tab.py:answer": "anonymous browser preferences profile only; cannot authorize inventory access",
     "setup_console/kiosk.py:mint": "five-minute single-use display pairing code, bound to the issuer and inventory generation",

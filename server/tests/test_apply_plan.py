@@ -300,8 +300,8 @@ def test_dropin_clamps_the_speaker_volume(monkeypatch, value, expected):
     assert f"STATION_SPEAKER_VOLUME={expected}" in tokens
 
 
-@pytest.mark.parametrize("over,written", [({"inventory_printer_edits": True}, True), ({"inventory_printer_edits": False}, False), ({}, False)])
-def test_the_policy_files_carry_printer_edits_only_when_the_switch_is_on(over, written):
+@pytest.mark.parametrize("over,written", [({"inventory_printer_edits": True}, True), ({"inventory_printer_edits": False}, False), ({}, True)])
+def test_the_policy_files_carry_printer_edits_unless_the_switch_is_off(over, written):
     import json
     from spoolwarden import moonraker_takeover as takeover
     cfg = _cfg(inventory_backend="native", spoolman_url="http://127.0.0.1:7913", modules={"server": True},

@@ -114,8 +114,11 @@ def read_printer_edits(path: Path = POLICY) -> bool:
 
 
 def printer_edits(cfg: dict) -> bool:
-    """The D7 switch in the settings (`inventory_printer_edits`); the one place that reads the key."""
-    return cfg.get("inventory_printer_edits") is True
+    """The D7 switch in the settings (`inventory_printer_edits`); the one place that reads the key. On when the key is
+    absent (allowed for your printers, with an off switch); a bool is its value; any other value is off. The listener's
+    own readers (`read_printer_edits`, the service's policy reader) stay fail-closed: no key in the policy file is off."""
+    value = cfg.get("inventory_printer_edits", True)
+    return value if isinstance(value, bool) else False
 
 
 def printer_edits_action(cfg: dict):

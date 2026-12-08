@@ -272,9 +272,8 @@ def test_recovery_line_is_the_one_ni4_publishes():
     release = pytest.importorskip("spoolwarden.release")
     assert release.REPO == pf.REPO
     inventory_backends = pytest.importorskip("spoolwarden.inventory_backends")
-    if hasattr(inventory_backends, "RECOVERY_LINE"):    # NI-4's constant lands with its branch
-        assert inventory_backends.RECOVERY_LINE == pf.RECOVERY_LINE
-        assert inventory_backends.REPAIR_LINE == pf.REPAIR_LINE
+    assert inventory_backends.RECOVERY_LINE == pf.RECOVERY_LINE
+    assert inventory_backends.REPAIR_LINE == pf.REPAIR_LINE
 
 
 # ---------------------------------------------------------------- the failure rule (read from the settings on disk)
@@ -1102,7 +1101,7 @@ def test_run_refuses_settings_that_do_not_name_spoolman(server_env):
 
 def test_failure_line_is_read_from_the_settings_on_disk(server_env, monkeypatch):
     e = server_env
-    monkeypatch.setattr("spoolwarden.inventory_backends.RECOVERY_LINE", OLD_LINE, raising=False)
+    monkeypatch.setattr("spoolwarden.inventory_backends.RECOVERY_LINE", OLD_LINE)
     assert e.um.failure_line({"inventory_backend": "spoolman", "modules": {"server": True}}) == OLD_LINE
     assert e.um.failure_line({"inventory_backend": "native", "modules": {"server": True}}) == "sudo spoolwarden modules apply"
 
@@ -1163,7 +1162,7 @@ def test_recover_sets_a_stray_store_aside_only_while_the_settings_name_spoolman(
 def test_the_cli_command_prints_the_one_way_back_line_last_when_the_run_fails(server_env, monkeypatch, capsys):
     e = server_env
     save_settings(e)
-    monkeypatch.setattr("spoolwarden.inventory_backends.RECOVERY_LINE", OLD_LINE, raising=False)
+    monkeypatch.setattr("spoolwarden.inventory_backends.RECOVERY_LINE", OLD_LINE)
     from spoolwarden.cli import cmd_update_migrate as cmd
     paths = {c.path for c in cmd.COMMANDS}
     assert {("update-migrate",), ("update-migrate", "run"), ("update-migrate", "finish"), ("update-migrate", "recover")} <= paths
