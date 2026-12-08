@@ -27,6 +27,12 @@ param(
     [string]$AuditWorkers = $(if ($env:SPOOLWARDEN_TESTENV_AUDIT_WORKERS) { $env:SPOOLWARDEN_TESTENV_AUDIT_WORKERS } else { "8" }),
     [string[]]$PytestArgs = @()
 )
+# The harness's settings were renamed; a runner or runbook that still sets an old name would get the defaults silently.
+$OldPrefix = 'FK'                           # the prefix the harness settings had before the rename
+Get-ChildItem Env: | Where-Object { $_.Name -match "^$($OldPrefix)_(TESTENV_|TEST_RAMDIR$|TEST_VENV$|SUITE_TIMEOUT$|PG_CLONE_|E2E_)" } | ForEach-Object {
+    Write-Warning "$($_.Name) is an old name and is ignored; set SPOOLWARDEN_$($_.Name.Substring($OldPrefix.Length + 1)) instead"
+}
+
 $ErrorActionPreference = "Stop"
 # powershell -File hands "pc-sync,server" over as one string
 $Only = @($Only | ForEach-Object { $_ -split "," })

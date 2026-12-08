@@ -120,6 +120,14 @@ fi
 
 # Self-hosted CI can place both its dependency cache and its run folders on the test volume.
 CACHE=${SPOOLWARDEN_TESTENV_CACHE:-$HOME/.cache/filament-kit}
+# The harness's settings were renamed; a runner or runbook that still sets an old name would get the defaults silently.
+OLD_PREFIX=FK                               # the prefix the harness settings had before the rename
+while IFS= read -r name; do
+    case $name in
+        "${OLD_PREFIX}_TESTENV_"* | "${OLD_PREFIX}_TEST_RAMDIR" | "${OLD_PREFIX}_TEST_VENV" | "${OLD_PREFIX}_SUITE_TIMEOUT" |         "${OLD_PREFIX}_PG_CLONE_"* | "${OLD_PREFIX}_E2E_"*)
+            echo "warning: $name is an old name and is ignored; set SPOOLWARDEN_${name#"${OLD_PREFIX}"_} instead" >&2 ;;
+    esac
+done < <(compgen -e)
 (umask 077 && mkdir -p "$CACHE") || exit 2
 
 # Only expire the recipe's own old run folders, as before. A lease protects
@@ -159,7 +167,7 @@ while IFS= read -r -d '' stale; do
     else
         rm -rf -- "$stale"
     fi
-done < <(find "${TMPDIR:-/tmp}" -mindepth 1 -maxdepth 1 -type d -name 'sw-run.*' -mtime +$((STALE_TMP_DAYS - 1)) -print0 2>/dev/null)
+done < <(find "$(python3 -c 'import tempfile; print(tempfile.gettempdir())')" -mindepth 1 -maxdepth 1 -type d -name 'sw-run.*' -mtime +$((STALE_TMP_DAYS - 1)) -print0 2>/dev/null)
 
 # An explicit reserve on CI prevents misleading pytest errors on a full
 # filesystem. Also check inodes: ENOSPC can mean either resource is exhausted.
@@ -205,14 +213,25 @@ VENV=${SPOOLWARDEN_TEST_VENV:-$CACHE/venv-$key}   # SPOOLWARDEN_TEST_VENV: the r
 export PIP_CACHE_DIR=$CACHE/pip
 (
     flock 9                                 # two runs at once: one builds, the other waits and reuses it
-    # Each interpreter has a venv of its own; drop the recipe's venvs no run has used for VENV_KEEP_DAYS (a venv's .used
-    # is touched by every run that uses it, under this lock, so a run between its check and its use is never cut short).
+    # Each interpreter has a venv of its own; drop the recipe's venvs no run has used for VENV_KEEP_DAYS. A venv in use is
+    # never dropped, however old its stamp: every user (this recipe, tools on the test boxes that run from this cache)
+    # touches its .used and holds a shared lock on its .done for as long as it runs, and a process running its python
+    # also keeps it.
     while IFS= read -r -d '' old; do
         [[ "$(basename "$old")" =~ ^venv-[0-9a-f]{16}$ ]] && [ "$old" != "$VENV" ] && [ -O "$old" ] && [ ! -L "$old" ] || continue
         stamp=$old/.used; [ -e "$stamp" ] || stamp=$old/.done
         [ -n "$(find "$stamp" -maxdepth 0 -mtime +$((VENV_KEEP_DAYS - 1)) 2>/dev/null)" ] || [ ! -e "$stamp" ] || continue
-        echo "==> removing the test venv $old (unused for $VENV_KEEP_DAYS days)"
-        rm -rf -- "$old"
+        if pgrep -f -- "$old/bin/" >/dev/null 2>&1; then continue; fi
+        if [ -f "$old/.done" ]; then
+            (
+                flock -n -x 5 || exit 0             # held shared by a run using it: keep it
+                echo "==> removing the test venv $old (unused for $VENV_KEEP_DAYS days)"
+                rm -rf -- "$old"
+            ) 5<"$old/.done"
+        else
+            echo "==> removing the unfinished test venv $old"
+            rm -rf -- "$old"
+        fi
     done < <(find "$CACHE" -mindepth 1 -maxdepth 1 -type d -name 'venv-*' -print0)
     if [ ! -f "$VENV/.done" ]; then
         echo "==> building the test venv ($VENV)"
@@ -231,6 +250,8 @@ export PIP_CACHE_DIR=$CACHE/pip
     if [ -f "$VENV/.done" ]; then touch "$VENV/.used"; fi
 ) 9>"$CACHE/venv.lock"
 [ -f "$VENV/.done" ] || { echo "error: could not build the test venv" >&2; exit 2; }
+exec 6<"$VENV/.done"                        # held shared for the whole run: the venv prune above leaves this venv alone
+flock -s 6 || exit 2
 
 # In the home folder: /tmp can be a small tmpfs shared with everything else on the machine.
 KEEP=$(mktemp -d "$CACHE/run.XXXXXX") || exit 2

@@ -229,7 +229,40 @@ def test_a_venv_no_run_used_for_two_weeks_is_pruned(recipe, tmp_path):
     assert used.exists() and odd.exists()
 
 
+def test_an_old_venv_in_use_is_never_pruned(recipe, tmp_path):
+    import fcntl                                   # POSIX only, like the recipe
+    cache = tmp_path / "cache"
+    locked, running = cache / ("venv-" + "c" * 16), cache / ("venv-" + "d" * 16)
+    for v in (locked, running):
+        (v / "bin").mkdir(parents=True)
+        (v / ".done").touch()
+        _age(v / ".done", 20)
+    # a tool on the box running from it without the recipe: a process whose command line names its python
+    proc = subprocess.Popen(["bash", "-c", f'exec -a "{running}/bin/python" sleep 60'])
+    try:
+        with open(locked / ".done") as held:       # another run holds it shared for its whole run
+            fcntl.flock(held, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            r = recipe({"test_a.py": GOOD})
+    finally:
+        proc.kill()
+        proc.wait()
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert locked.exists() and running.exists()
+
+
+def test_an_old_harness_setting_is_named_not_silently_ignored(recipe):
+    r = recipe({"test_a.py": GOOD}, extra_env={"FK_TESTENV_OTHER_WORKERS": "3", "FK_PG_BIN": "/nowhere"})
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "warning: FK_TESTENV_OTHER_WORKERS is an old name and is ignored; set SPOOLWARDEN_TESTENV_OTHER_WORKERS" in r.stderr
+    assert "FK_PG_BIN is an old name" not in r.stderr   # still read, after the new name
+
+
 def test_the_cleanup_trap_is_set_before_the_runs_temp_folder_is_made():
     text = (REPO / "tools/testenv.sh").read_text(encoding="utf-8")
     assert text.index("trap cleanup EXIT") < text.index("mktemp -d -t sw-run.XXXXXX")
     assert text.index('exec 7>"$RUN_TMP/.lease"') < text.index("export TMPDIR=$RUN_TMP")
+
+
+def test_the_windows_recipe_names_old_settings_too():
+    text = (REPO / "tools/testenv.ps1").read_text(encoding="utf-8")
+    assert "is an old name and is ignored; set SPOOLWARDEN_" in text
