@@ -138,7 +138,7 @@ def remote_path(serial: str, name: str | None = None) -> str:
     return f"/cache/{name or job_name(serial)}.gcode.3mf"
 
 
-_CALIB_PATH_RE = re.compile(r"/cache/(" + "|".join(re.escape(p) for p in CALIB_PREFIXES) + r")[^\s:;,)]+")  # a job file, either prefix
+_CALIB_PATH_RES = tuple(re.compile(r"/cache/(" + re.escape(p) + r")[^\s:;,)]+") for p in CALIB_PREFIXES)  # a job file, one per prefix
 _RUNNING_OTHER_RE = re.compile(r"running (?:r?'(?:[^'\\]|\\.)*'|r?\"(?:[^\"\\]|\\.)*\")")
 
 
@@ -147,7 +147,9 @@ def scrub_problems(serial: str, problems: list[str]) -> list[str]:
     label = registry.log_label(serial) if serial else "unknown printer"
     out: list[str] = []
     for p in problems:
-        s = _CALIB_PATH_RE.sub(r"/cache/\1<redacted>", p)
+        s = p
+        for calib_path in _CALIB_PATH_RES:
+            s = calib_path.sub(r"/cache/\1<redacted>", s)
         s = _RUNNING_OTHER_RE.sub("running <redacted>", s)
         if serial:
             s = s.replace(serial, label)
