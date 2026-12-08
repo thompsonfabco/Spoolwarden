@@ -1,4 +1,4 @@
-STATE | open
+STATE | merged
 # NI-9: plan 6.2 and the Wave 1 brief; generated test lists expanded at 567194edd
 README.md
 android/app/src/main/res/values/strings.xml
