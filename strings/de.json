@@ -6473,6 +6473,7 @@
   "inv_import_anyway": "Auch importieren, wenn sich die Quelle beim Lesen geändert hat",
   "inv_import_cert": "Die Adresse verwendet ein Zertifikat, das dieser Hub nicht kennt. Sein Fingerabdruck ist {fingerprint}. Vertrauen Sie ihm nur, wenn Sie wissen, dass er stimmt.",
   "inv_import_cert_button": "Diesem Zertifikat vertrauen und importieren",
+  "inv_import_outside": "Diese Seite erreicht nur Adressen in diesem Netzwerk. Um von dieser Adresse zu importieren, führen Sie dies am Hub aus: `sudo {command} inventory import --from-url {url} --yes`.",
   "inv_import_started": "Der Import läuft.",
   "inv_import_uploading": "Datei wird hochgeladen...",
   "inv_report_title": "Importbericht",

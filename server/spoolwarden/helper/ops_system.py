@@ -293,6 +293,7 @@ def _inventory_job(name: str, req: dict) -> None:
     if req.get("confirm") != "import":
         raise Refused(400, "confirm the import")
     _inventory_import_refusals(cfg)
+    mig.sweep_import_scratch()
     if name == "inventory_import_url":
         url = req.get("url")
         if not isinstance(url, str) or not url.strip():
@@ -369,6 +370,7 @@ def _inventory_file_upload(req: dict) -> dict:
     import hashlib
     import stat
     from spoolwarden import backup_io as bio, inventory_migration as mig, safe_fs
+    mig.sweep_import_scratch()      # what a killed earlier check left in the backups folder (only the import's own names)
     src = config.paths().state / "inventory-upload" / "import.bin"  # where the console stages the upload
     try:
         fd = bio.open_read(src)

@@ -65,6 +65,9 @@ REQUEST_NAME = "inventory-import-request.xml"  # the pending job request in the 
 REPORT_NAME = "inventory-import-report.xml"  # the import report in the state folder
 MAX_IMPORT_FILE_BYTES = 256 * 2**20  # the largest uploaded old-inventory file the pin step copies
 PENDING_FILE = "inventory-file.db"  # the pinned uploaded Spoolman file in the root-only backups folder
+SCRATCH_PREFIX = ".import-read-"  # the name start of the folder the file check reads in, in the backups folder
+SCRATCH_FILES = (PENDING_FILE + ".tmp", PENDING_FILE + ".part", REQUEST_NAME + ".tmp")  # temp files of the pin and request
+SCRATCH_MIN_AGE = 300  # seconds before a leftover is swept (longer than the helper's 120 s limit, so a live check is safe)
 FAILED_CODES = ("spoolman_unreachable", "spoolman_error")  # usage entry errors that mean "nothing was written"
 SPOOLMAN_DATA = Path("/var/lib/spoolman")  # the old Spoolman data kept after a migration (D16)
 OLD_DATA_FOLDER = "old-data"  # folder in the backups folder holding the final archive of D16
@@ -79,6 +82,10 @@ _log = logging.getLogger(__name__)  # the module logger
 
 class MigrationError(RuntimeError):
     pass
+
+
+class OutsideNetwork(MigrationError):
+    """The address is one the kernel's IP filter of the process refuses (a public, CGNAT or link-local address)."""
 
 
 # ---------------------------------------------------------------- data shapes
@@ -602,6 +609,8 @@ class _Origin:
             raise MigrationError(
                 "The source's certificate is not trusted; confirm its fingerprint first (SHA-256): "
                 f"{seen}") from None
+        except PermissionError:
+            raise OutsideNetwork("The Spoolman address is outside the networks this process may reach.") from None
         except (OSError, ValueError, http.client.HTTPException) as exc:
             raise MigrationError(f"The Spoolman address could not be read ({type(exc).__name__}).") from None
 
@@ -732,6 +741,8 @@ def probe_source(url: str, *, timeout: float = 10) -> SourceProbe:
                     continue
             fingerprint = hashlib.sha256(der).hexdigest()
             subject, not_after = _cert_details(der)
+    except PermissionError:
+        raise OutsideNetwork("The Spoolman address is outside the networks this process may reach.") from None
     except (OSError, ssl.SSLError, UnboundLocalError) as exc:
         raise MigrationError(f"The Spoolman address could not be reached ({type(exc).__name__}).") from None
     version = None
@@ -741,6 +752,8 @@ def probe_source(url: str, *, timeout: float = 10) -> SourceProbe:
         origin.url, origin.trust, origin.cert = norm, (fingerprint if not trusted else None), None
         info, _, _ = origin.get("/api/v1/info")
         version = info.get("version") if isinstance(info, dict) and isinstance(info.get("version"), str) else None
+    except OutsideNetwork:
+        raise
     except MigrationError:
         version = None
     if not tls and version is None:
@@ -932,7 +945,7 @@ def check_file(path: Path) -> str:
     """The SHA-256 of a Spoolman v0.27.0 database file, MigrationError when it is not one."""
     root = config.paths().backups   # the page helper's one writable place beside /etc: its sandbox makes /var/lib read-only
     bio.make_dirs(root, 0o700)
-    folder = root / (".import-read-" + secrets.token_hex(6))
+    folder = root / (SCRATCH_PREFIX + secrets.token_hex(6))
     folder.mkdir(mode=0o700)
     try:
         return read_database_file(path, folder, rows=False)[1]
@@ -941,7 +954,7 @@ def check_file(path: Path) -> str:
 
 
 def _capture_file(path: Path) -> Snapshot:
-    folder = Path(_scratch_root()) / (".import-read-" + secrets.token_hex(6))
+    folder = Path(_scratch_root()) / (SCRATCH_PREFIX + secrets.token_hex(6))
     folder.mkdir(mode=0o700)
     try:
         rows, sha = read_database_file(path, folder)
@@ -1165,6 +1178,38 @@ def cleanup_at_start(cfg: dict) -> list[str]:
                 and _unit_says("is-active", NATIVE_UNIT) not in ("active", "activating")):
             notes += _set_aside(target)
     return notes
+
+
+def sweep_import_scratch(min_age: float = SCRATCH_MIN_AGE) -> int:
+    """Remove the import's own leftovers in the backups folder (a read folder `.import-read-*`, the pin and request temp
+    files, the CLI's `.part`) that are older than `min_age` seconds, because a killed helper or job never runs its
+    `finally`. Names only: a backup, the pinned file and the pending request are never touched. The number removed."""
+    folder = config.paths().backups
+    names = tuple(SCRATCH_FILES)
+    try:
+        listed = [(e.name, e.is_dir(follow_symlinks=False), e.stat(follow_symlinks=False).st_mtime)
+                  for e in os.scandir(folder)]
+    except OSError:
+        return 0
+    gone = 0
+    for name, is_dir, mtime in listed:
+        if time.time() - mtime < min_age:
+            continue
+        if is_dir and name.startswith(SCRATCH_PREFIX):
+            bio.rmtree(folder / name)
+        elif name in names:
+            bio.unlink(folder / name)
+        else:
+            continue
+        gone += 1
+    return gone
+
+
+def remove_old_import_leftovers() -> None:
+    """Delete the pinned file and request an earlier build left in the state folder (they now live in the backups
+    folder; the page helper cannot write the state folder, so root removes them here, in the job or the command)."""
+    for name in (PENDING_FILE, REQUEST_NAME):
+        bio.unlink(config.paths().state / name)
 
 
 def aside_stores() -> list[AsideStore]:
@@ -1616,6 +1661,8 @@ def _run_import(req: dict) -> int:
     else:
         source = Source("url", "", req.get("url"))
     answers = Answers(import_anyway=_flag(req, "import_anyway"), trust_cert=req.get("trust_cert") or None)
+    sweep_import_scratch()
+    remove_old_import_leftovers()
     step = steps.Steps(4).next
     step("Checking the inventory")
     with leases(cfg):

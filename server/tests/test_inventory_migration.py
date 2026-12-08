@@ -1219,3 +1219,89 @@ def test_managed_capture_is_refused_for_a_klipper_printer_that_does_not_answer(m
     with pytest.raises(mig.work_admission.WorkBusy, match="active or has unknown job status"):
         mig._capture_managed()
     assert not mig._FREEZE
+
+
+# ---------------------------------------------------------------- scratch, leftovers, reach, run time (review C-A1..C-A7)
+
+
+def _aged(path: Path, seconds: float) -> Path:
+    """`path` with its modification time `seconds` in the past."""
+    import time
+    then = time.time() - seconds
+    os.utime(path, (then, then))
+    return path
+
+
+def test_the_sweep_removes_only_the_imports_own_old_scratch_from_the_backups_folder(native):
+    folder = config.paths().backups
+    old_read, new_read = folder / ".import-read-aa", folder / ".import-read-bb"
+    for d in (old_read, new_read, folder / ".preview-x", folder / ".pin-dec-x"):
+        d.mkdir()
+        (d / "inside").write_bytes(b"x")
+    keep = [folder / "2026-12-01.tar.gz", folder / "inventory-file.db", folder / "inventory-import-request.xml",
+            folder / "backup-pending.zip"]
+    scratch = [folder / "inventory-file.db.tmp", folder / "inventory-file.db.part", folder / "inventory-import-request.xml.tmp"]
+    for f in [*keep, *scratch]:
+        f.write_bytes(b"x")
+    for p in [old_read, *keep, *scratch, folder / ".preview-x", folder / ".pin-dec-x"]:
+        _aged(p, 3600)
+    assert mig.sweep_import_scratch() == 4          # the old read folder and the three old temp files
+    assert not old_read.exists() and new_read.exists()      # a fresh one may belong to a check that is running
+    assert all(not f.exists() for f in scratch) and all(f.exists() for f in keep)
+    assert (folder / ".preview-x" / "inside").exists() and (folder / ".pin-dec-x" / "inside").exists()
+
+
+def test_the_helper_sweeps_at_each_upload_and_import_start(jobs, tmp_path, monkeypatch):
+    for name in ("inventory-file.db.tmp", "inventory-import-request.xml.tmp"):
+        f = config.paths().backups / name
+        f.write_bytes(b"left by a killed helper")
+        _aged(f, 3600)
+    ops_system._job({"name": "inventory_import_url", "confirm": "import", "url": "http://192.0.2.7:7000"})
+    assert not (config.paths().backups / "inventory-file.db.tmp").exists()
+    assert not (config.paths().backups / "inventory-import-request.xml.tmp").exists()
+    folder = config.paths().backups / ".import-read-zz"
+    folder.mkdir()
+    _aged(folder, 3600)
+    monkeypatch.setattr(config, "uid_of", lambda user: os.getuid())
+    with pytest.raises(ops_system.Refused):            # nothing staged: refused, but the sweep ran first
+        ops_system._inventory_file_upload({})
+    assert not folder.exists()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX ownership")
+def test_an_import_removes_the_pin_and_request_an_earlier_build_left_in_the_state_folder(native, tmp_path, monkeypatch):
+    _cli_env(native, monkeypatch)
+    old = [config.paths().state / "inventory-file.db", config.paths().state / "inventory-import-request.xml"]
+    for f in old:
+        f.write_bytes(b"left by 0.8.0 before the sandbox fix")
+    assert mig.run_cli_import(path=str(_spoolman_db(tmp_path / "given.db")), yes=True) == 0
+    assert not any(f.exists() for f in old)
+
+
+@pytest.mark.parametrize("scheme", ["http", "https"])
+def test_an_address_the_ip_filter_refuses_is_named_outside_the_network_not_unreachable(native, monkeypatch, scheme):
+    import socket
+
+    def refused(*a, **kw):
+        raise PermissionError(1, "Operation not permitted")
+
+    monkeypatch.setattr(socket, "create_connection", refused)
+    with pytest.raises(mig.OutsideNetwork):
+        mig.probe_source(f"{scheme}://100.64.0.9:7000")
+    monkeypatch.setattr(socket, "create_connection", lambda *a, **kw: (_ for _ in ()).throw(ConnectionRefusedError()))
+    with pytest.raises(mig.MigrationError) as e:
+        mig.probe_source(f"{scheme}://192.0.2.9:7000")
+    assert not isinstance(e.value, mig.OutsideNetwork)          # an ordinary refusal keeps its own message
+
+
+def test_the_import_jobs_run_in_the_job_unit_which_has_no_run_time_limit_of_the_helper():
+    """The page helper is killed after RuntimeMaxSec=120; the import runs in a job unit started over the bus."""
+    units = Path(__file__).resolve().parents[2] / "install" / "systemd"
+    helper = next(units.glob("*-setup@.service")).read_text(encoding="utf-8")
+    job = next(units.glob("*-setup-job@.service")).read_text(encoding="utf-8")
+    assert "RuntimeMaxSec=120" in helper and "RuntimeMaxSec" not in job
+    assert "TimeoutStartSec=60min" in job
+    for name in ("inventory_import_file", "inventory_import_url"):
+        assert name in helper_jobs.JOBS             # started as a job unit, never run inside the helper's own process
+    helper_text = (Path(ops_system.__file__)).read_text(encoding="utf-8")
+    assert "run_pending" not in helper_text and "_run_import" not in helper_text

@@ -248,6 +248,21 @@ def test_the_source_probe_goes_through_the_helper_and_returns_the_fingerprint(ap
     assert not [q for q in rec.reqs if q["op"] == "job"]            # a probe starts nothing
 
 
+def test_an_address_outside_the_reachable_networks_gets_the_command_to_run_instead(app, rec, monkeypatch):
+    from spoolwarden import inventory_migration as mig
+
+    def refused(url, **kw):
+        raise mig.OutsideNetwork("outside")
+
+    monkeypatch.setattr(mig, "probe_source", refused)
+    r = post(client(app), "inventory/probe", {"url": "https://100.64.0.9:7912/it's"})
+    assert r.status_code == 409 and r.json()["code"] == "outside_network" and r.json()["field"] == "url"
+    assert "only addresses on this network" in r.json()["error"]
+    assert "sudo spoolwarden inventory import --from-url 'https://100.64.0.9:7912/it'\"'\"'s' --yes" in r.json()["error"]
+    js = (STATIC / "setup_inventory_screens.js").read_text(encoding="utf-8")
+    assert 'code === "outside_network"' in js and "inv_import_outside" in js     # the screen shows its own words and the line
+
+
 # ---------- Klipper switch ----------
 
 def test_the_klipper_screen_lists_the_printers_and_the_ones_off_the_hub(app, monkeypatch, tmp_path):

@@ -200,6 +200,13 @@ There is no guided migration job, and the `inventory-migrate` command only point
 migrate from. To bring in an old Spoolman inventory, use the
 import screen under **Settings → Inventory** or
 `sudo spoolwarden inventory import --from-url URL --yes` (or `--from-file PATH`).
+The page reads the source's certificate through the Hub's own network filter, which allows this network only (private,
+link-local and localhost addresses). For any other address (a public one, or a VPN overlay such as 100.64.0.0/10) the page
+says so and shows the command above; the command has no such filter. Who may reach it: the probe needs the setup code or a
+trusted session, returns only the certificate's fingerprint, subject and end date and the source's version, and names an
+unreachable port only by its error class; the import job itself (root, no IP filter) reads only `/api/v1/` from the address
+it was given, so a hand-made job request is limited to the same reads. The page helper keeps no network and writes only its
+settings folder and the root-only backups folder.
 The rest of this section describes what the Hub serves on the old Spoolman address afterwards.
 
 ### Stock Moonraker on the old Spoolman address

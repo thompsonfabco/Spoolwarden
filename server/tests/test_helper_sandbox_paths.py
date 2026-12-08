@@ -40,12 +40,9 @@ def sandbox():
                 open_folders.append(folders["etc"])
             elif path.startswith("/var/backups"):
                 open_folders.append(folders["backups"])
-            elif path == "/var/lib":
-                open_folders.append(store.parent)
-            elif path.startswith("/var/lib/"):
-                open_folders.append(store if "inventory" in path else folders["state"])
-            else:
-                pytest.fail(f"the unit lists a path this test does not map: {path}")
+            else:       # a path under /var/lib would let the root helper write a folder the Hub user owns: a ruling first
+                pytest.fail(f"the helper unit lists a new writable path: {path}")
+        assert len(open_folders) == 2, "the helper may write exactly its settings folder and the root-only backups folder"
         for fake in open_folders:
             fake.mkdir(parents=True, exist_ok=True)
         for fake in [*folders.values(), store.parent]:

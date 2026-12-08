@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 
 import anyio
 
@@ -135,6 +136,12 @@ def routes(page) -> list[tuple]:
             got = await anyio.to_thread.run_sync(inventory_migration.probe_source, r.get("url") or url.strip())
         except ValueError as e:
             raise Refused(400, str(e), field="url") from None
+        except inventory_migration.OutsideNetwork:
+            # the Hub's kernel IP filter refuses this address (public, CGNAT, link-local): the page says so and the
+            # screen shows the command to run on the Hub instead (the command has no such filter)
+            raise Refused(409, "this page can reach only addresses on this network; to import from this address run on "
+                          f"the Hub: sudo spoolwarden inventory import --from-url {shlex.quote(url.strip())} --yes",
+                          code="outside_network", field="url") from None
         except inventory_migration.MigrationError as e:
             raise Refused(409 if "own inventory" in str(e) else 502, str(e)) from None
         return {"url": got.url, "tls": got.tls, "cert_sha256": got.cert_sha256, "trusted": got.trusted,
