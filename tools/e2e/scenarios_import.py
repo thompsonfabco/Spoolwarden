@@ -36,7 +36,6 @@ from tools.e2e.fake_moonraker import FakeMoonraker
 from tools.e2e.scenarios_native import CLI
 
 LISTENER_PORT = 7912       # the Hub's printer listener port (a printer's `[spoolman] server` names it)
-INFO_PATH = "/api" + "/v1/info"       # a read the listener serves to an allowed client
 FAULT_ENV = "SPOOLWARDEN_TEST_FAULT"       # NI-5's test-only fault switch for foreground CLI runs
 FAULT_POINT = "restore_after_swap"       # the one fault point: raised right after the restore's folder swap
 FAULT_FILE = Path("/etc/filament-kit/test-fault")       # the root-owned file that arms it for helper jobs (never created here)
@@ -141,8 +140,8 @@ class ImportScenariosMixin:
             left = fixture.remove()
             run.check(sc, "the fixture's program, unit, data and user are removed", not left, ", ".join(left))
 
-    def _fresh_native(self, sc: str, name: str) -> None:
-        r = self._fresh_install(sc, name, "--modules", fx.NATIVE_MODULES, "--set", f"web.public_url={fx.PUBLIC_URL}")
+    def _fresh_native(self, sc: str, name: str, modules: str = fx.NATIVE_MODULES) -> None:
+        r = self._fresh_install(sc, name, "--modules", modules, "--set", f"web.public_url={fx.PUBLIC_URL}")
         if r.returncode:
             raise fx.Fail("install failed: " + r.stderr[-400:])
         self.installed = True
@@ -244,10 +243,10 @@ class ImportScenariosMixin:
         after = self._hub_snapshot()
         diff = fixture.differences(before, after)
         run.check(sc, "records, ids, archived spools, extra values, fields and currency match the fixture", not diff, str(diff[:12]))
-        run.check(sc, "the archived spool is archived, the over-used spool keeps its used weight, the currency is EUR",
+        run.check(sc, "the archived spool is archived, the over-used spool keeps its used weight, the currency is the fixture's",
                   any(s["archived"] for s in after["spools"].values())
                   and after["spools"][ids["spools"][2]]["used_weight"] == fixture.DATASET["spools"][2]["used_weight"]
-                  and after["currency"] == "EUR")
+                  and after["currency"] == fixture.DATASET["currency"])
         rep = self._report()
         anomalies = ((rep or {}).get("report") or {}).get("anomalies") or {}
         run.check(sc, "the report lists the three F26 anomalies the fixture holds",
@@ -269,7 +268,7 @@ class ImportScenariosMixin:
         hub = f"http://{ips[0]}:{LISTENER_PORT}"
         fake = self._fake_printer(ips[0], "E2E Printer A", hub)
         try:
-            self._fresh_native(sc, "v5-printer-install")
+            self._fresh_native(sc, "v5-printer-install", fx.NATIVE_KLIPPER_MODULES)
             self._add_printer(sc, "E2E Printer A", ips[0], fake.port)
             before = fixture.snapshot(fixture.caller(base))
             r = self._import("v5-printer-import", "--from-url", fixture.URL)
@@ -351,7 +350,7 @@ class ImportScenariosMixin:
             return
         fake = self._fake_printer(ips[0], "E2E Printer R", remote)
         try:
-            self._fresh_native(sc, "v7-printer-install")
+            self._fresh_native(sc, "v7-printer-install", fx.NATIVE_KLIPPER_MODULES)
             self._add_printer(sc, "E2E Printer R", ips[0], fake.port)
             r = self._import("v7-printer-import", "--from-url", remote)
             run.check(sc, "with a printer pointed at the remote source the import exits 0", r.returncode == 0,
@@ -436,14 +435,30 @@ class ImportScenariosMixin:
                 parsed = {"error": (after.stdout + after.stderr)[-400:]}
             run.check(sc, f"{old}'s own read_policy parses the policy file: no printer_edits, armed, the printer's address in it",
                       parsed.get("edits") is False and parsed.get("armed") is True and ips[0] in parsed.get("clients", []), str(parsed))
-            name = fx.root_python("from spoolwarden import moonraker_takeover as t\nprint(t.UNIT)").stdout.strip()
+            # the previous release's listener serves only its readiness path (and the tag lookup): the old inventory's /info is
+            # not routed there (404), so the readiness path, which reads the policy file, is what answers a 200 here
+            names = fx.root_python("from spoolwarden import moonraker_takeover as t; print(t.UNIT, t.READY)").stdout.split()
+            name, ready = names[0], names[1]
             unit = subprocess.run(["systemctl", "is-active", name], capture_output=True, text=True).stdout.strip()
             run.check(sc, "the listener unit is active after going back", unit == "active", unit)
-            status = self._http_status(f"http://{ips[0]}:{LISTENER_PORT}{INFO_PATH}")
-            run.check(sc, "an allowed client request is served by the listener with a 200 (503 means it refused its policy)",
-                      self._listener_serves(status), str(status))
+            status = self._http_status(f"http://127.0.0.1:{LISTENER_PORT}{ready}")
+            run.check(sc, "the listener answers its readiness path with a 200 (503 means it refused its policy)",
+                      self._listener_serves(status), f"{status} {self._listener_diag('127.0.0.1', ready)}")
         finally:
             fake.close()
+
+    @staticmethod
+    def _listener_diag(ip: str, path: str) -> str:
+        """What answers on the listener port: the answer's body and the processes holding the port (for a failed check)."""
+        try:
+            with urllib.request.urlopen(f"http://{ip}:{LISTENER_PORT}{path}", timeout=10) as r:
+                body = r.read(300)
+        except urllib.error.HTTPError as e:
+            body = e.read(300)
+        except OSError as e:
+            body = str(e).encode()
+        holders = subprocess.run(["ss", "-Hltnp", f"sport = :{LISTENER_PORT}"], capture_output=True, text=True).stdout.strip()
+        return f"body={body!r} holders={holders!r}"
 
     @staticmethod
     def _policy_edits(text: str) -> bool | None:
@@ -485,7 +500,7 @@ class ImportScenariosMixin:
         holder = socket.socket()
 
         def body(ids, base):
-            self._fresh_native(sc, "v7b-install")
+            self._fresh_native(sc, "v7b-install", fx.NATIVE_KLIPPER_MODULES)
             self._add_printer(sc, "E2E Printer L", ips[0], fake.port)
             res_before = self._takeover("state")
             holder.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -608,7 +623,7 @@ class ImportScenariosMixin:
         rel.publish(old, repo=repo, dist=dist)
         if rel.server is None:
             rel.serve()
-        r = run.sh(["bash", str(tree / "get.sh"), "--api", rel.api, "--repo", repo, "--modules", fx.PREVIOUS_MODULES,
+        r = run.sh(["bash", str(tree / "get.sh"), "--api", rel.api, "--repo", repo, "--modules", fx.PREVIOUS_KLIPPER_MODULES,
                     "--set", f"web.public_url={fx.PUBLIC_URL}"], name="v8-get-previous", timeout=3600)
         run.check(sc, f"{old} installs (the source Hub of the archive)", r.returncode == 0, r.stderr[-600:])
         if r.returncode:

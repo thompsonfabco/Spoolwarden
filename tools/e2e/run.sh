@@ -17,7 +17,7 @@
 # pinned fixture Spoolman (v0.27.0, tools/e2e/fixture_spoolman.py: its own /opt/fk-e2e-spoolman, /var/lib/fk-e2e-spoolman,
 # unit and user, port 7915 on 127.0.0.1); the scenarios remove it, and the EXIT trap removes it again on every exit path.
 # SPOOLWARDEN_E2E_REVERT_CMD, when set, is run last (after the host comparison) to revert the VM snapshot from outside.
-# Needs: root, internet (apt, PyPI, the fixture Spoolman release on GitHub when v5, v7 or v8 run), python3 with python3-cryptography, a host
+# Needs: root, internet (apt, PyPI, the fixture Spoolman release on GitHub when v5, v7 or v8 run), python3 with python3-cryptography and python3-venv, unzip, a host
 # with no Spoolwarden on it (it refuses otherwise) and ports 443, 7912, 7915, 8101, 8710, 8883 free. The run holds
 # 443 itself (another web server) so every Hub installs on 8710; scenario i lets it go to see the installer take 443.
 #
@@ -52,6 +52,8 @@ die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 [ "${ID:-}" = ubuntu ] || die "Ubuntu only (found ${PRETTY_NAME:-unknown})"
 command -v python3 >/dev/null || die "python3 is missing"
 python3 -c 'import cryptography' 2>/dev/null || die "python3-cryptography is missing: sudo apt-get install python3-cryptography"
+python3 -c 'import ensurepip, venv' 2>/dev/null || die "python3-venv is missing: sudo apt-get install python3-venv"
+command -v unzip >/dev/null || die "unzip is missing: sudo apt-get install unzip"
 for p in /etc/filament-kit /opt/filament-kit /var/lib/filament-kit /var/lib/spoolman /opt/spoolman \
          /opt/fk-e2e-spoolman /var/lib/fk-e2e-spoolman /usr/local/bin/filament-kit /usr/local/bin/spoolwarden; do
     [ ! -e "$p" ] || die "$p exists: this host already has Spoolwarden (data) on it; the e2e run needs a clean host"
@@ -97,6 +99,9 @@ snapshot() {
     } > "$1"
 }
 
+# Pending package updates are applied first, so the comparison below sees only what the run changed (a library the image
+# had out of date would otherwise show as a difference after the run's own apt step upgraded it).
+apt-get update -qq >/dev/null && DEBIAN_FRONTEND=noninteractive apt-get -y -qq upgrade >/dev/null || die "apt-get upgrade failed"
 snapshot "$KEEP/before.txt"
 dpkg-query -W -f '${Package}\n' | sort > "$KEEP/packages-before.txt"
 MASKED_BEFORE=""

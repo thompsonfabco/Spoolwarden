@@ -20,6 +20,10 @@ CLI = "/usr/local/bin/spoolwarden"           # the Hub's command
 GUIDED_ANSWERS = (
     (r"Guided Setup\)\? \[[Yy]/[Nn]\] $", "n"),       # "Finish setting up in your browser?": no, ask here
     (r"Install mode: .*\[1\] $", "1"),                # the install mode menu: server
+    (r"Port for the Hub \[\d+\]: $", ""),             # the run holds 443, so the installer asks which port: the offered one
+    (r"phone app \(any text\) \[.*\]: $", ""),        # the Hub's display name: the host name offered
+    (r"default storage locations\? \[Y/n\]: $", ""),   # first-time setup: the default storage
+    (r"\(or s to skip\) $", "s"),                      # the Android app install step: skipped
     (r"\[y/N\] $", "n"),                              # any other optional question: its default
     (r"\[Y/n\] $", "y"),
 )       # prompt tail (regex) and reply, tried in this order, for a guided install on a terminal
@@ -65,6 +69,24 @@ def run_in_pty(cmd: list[str], answers=GUIDED_ANSWERS, timeout: float = 1800, en
             break
     _, status = os.waitpid(pid, 0)
     return os.waitstatus_to_exitcode(status), out
+
+
+FINAL_EXEC = "\nexec /usr/local/bin/spoolwarden modules apply"     # install.sh's last command: it replaces the shell, so nothing after it runs
+
+
+def break_install(copy: Path) -> None:
+    """Make the install.sh of the release tree `copy` fail after the program install: the failure goes in before its final
+    exec (a line appended after the exec would never run)."""
+    path = copy / "install" / "install.sh"
+    head, tail = path.read_text(encoding="utf-8").rsplit(FINAL_EXEC, 1)
+    path.write_text(head + '\necho "e2e: forced failure after the program install" >&2\nexit 1' + FINAL_EXEC + tail,
+                    encoding="utf-8", newline="\n")
+
+
+def guided_args(api: str, version: str) -> list[str]:
+    """The get.sh arguments of V1's main leg: no --modules and no --set (either one makes install.sh skip its questions), so
+    the installer asks and GUIDED_ANSWERS answers: the browser question, the install mode, the port, name, storage, app step."""
+    return ["--api", api, "--repo", fx.OWNER_REPO, "--version", version]
 
 
 class NativeScenariosMixin:
@@ -121,8 +143,7 @@ class NativeScenariosMixin:
             fx.uninstall(run, self.rel, "v1-uninstall")
         self.foreign_install = False
         env = dict(run.env, PATH=os.environ.get("PATH", "/usr/bin:/bin"))
-        code, text = run_in_pty(["bash", str(self.rel.tree / "get.sh"), "--api", self.rel.api, "--repo", fx.OWNER_REPO,
-                                 "--version", self.v1, "--set", f"web.public_url={fx.PUBLIC_URL}"], env=env, timeout=3600)
+        code, text = run_in_pty(["bash", str(self.rel.tree / "get.sh"), *guided_args(self.rel.api, self.v1)], env=env, timeout=3600)
         (run.logs / "v1-guided-install.log").write_text(text, encoding="utf-8")
         run.check(sc, "the guided install on a terminal finishes", code == 0, text[-1500:])
         run.check(sc, "the guided install's transcript never names the old inventory",
@@ -201,7 +222,7 @@ class NativeScenariosMixin:
         rel.publish(old, repo=repo, dist=dist)
         if rel.server is None:
             rel.serve()
-        r = run.sh(["bash", str(tree / "get.sh"), "--api", rel.api, "--repo", repo, "--modules", fx.PREVIOUS_MODULES,
+        r = run.sh(["bash", str(tree / "get.sh"), "--api", rel.api, "--repo", repo, "--modules", fx.PREVIOUS_KLIPPER_MODULES,
                     "--set", f"web.public_url={fx.PUBLIC_URL}"], name="v6-get-previous", timeout=3600)
         run.check(sc, f"{old} installs", r.returncode == 0 and fx.installed_version() == old, r.stderr[-800:])
         if r.returncode:
@@ -246,9 +267,6 @@ class NativeScenariosMixin:
         major, minor, patch = (int(x) for x in self.v2.split("."))
         bad = f"{major}.{minor}.{patch + 1}"          # a release newer than v2, built with an install.sh that fails at its end
 
-        def break_install(copy: Path) -> None:
-            with open(copy / "install" / "install.sh", "a", encoding="utf-8", newline="\n") as f:
-                f.write('\necho "e2e: forced failure after the program install" >&2\nexit 1\n')
         rel.build(bad, mutate=break_install)
         repo = "e2e/native-update-fails"
         rel.publish(old, repo=repo, dist=dist)

@@ -163,6 +163,7 @@ class EnterpriseScenariosMixin:
         modules_before = cfg.get("modules")
         rel.publish(self.v2, repo=repo)
         fk = "/usr/local/bin/filament-kit"
+        self._retained_backup(sc, "backup-before-cross-tag-update")        # the update refuses without a verified backup
         r = self._update(name="cross-tag-update", timeout=3600)
         run.check(sc, f"{old}'s own updater installs {self.v2}", r.returncode == 0 and fx.installed_version() == self.v2,
                   r.stdout[-1500:] + r.stderr[-800:])
@@ -377,6 +378,7 @@ class EnterpriseScenariosMixin:
                        r.stdout[-800:] + r.stderr[-800:])
         if r.returncode:
             raise fx.Fail("the previous release could not be made native; see the log")
+        self._wait_kit()        # the migration restarts the Hub: the next request must not meet it down
 
     def _wait_kit(self) -> None:
         fx.wait_for(lambda: fx.jhttp("GET", f"{fx.KIT}/api/info")[0] == 200 or None, 90, 2, "the kit API")
