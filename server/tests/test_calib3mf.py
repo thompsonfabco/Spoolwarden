@@ -695,6 +695,8 @@ def test_new_job_name_and_both_prefixes():
     assert calib3mf.job_names(SERIAL) == (newnames.CALIB_PREFIX + SERIAL, calib3mf.LEGACY_CALIB_PREFIX + SERIAL)
     assert calib3mf.remote_path(SERIAL) == f"/cache/{FILE}"
     assert set(calib3mf.CALIB_PREFIXES) <= set(usage.CALIB_PREFIXES)   # usage skips every job we may start
+    # one value, two names: calib3mf cannot import usage (usage -> mapping -> calib3mf), so the test ties them
+    assert calib3mf.LEGACY_CALIB_PREFIX == usage.CALIB_PREFIX
 
 
 @pytest.mark.parametrize("name", [FILE, OLD_FILE])

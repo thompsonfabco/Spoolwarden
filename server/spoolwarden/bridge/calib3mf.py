@@ -111,7 +111,9 @@ GCODE = "Metadata/plate_1.gcode"
 _ZIP_TIME = (2026, 1, 1, 0, 0, 0)
 
 
-LEGACY_CALIB_PREFIX = "fk-calib-"   # the job/file prefix releases before the rename wrote; still deleted and redacted
+# the job/file prefix releases before the rename wrote; still deleted and redacted. The same value as usage.CALIB_PREFIX,
+# which this module cannot import (usage imports mapping, which imports this); test_calib3mf ties the two.
+LEGACY_CALIB_PREFIX = "fk-calib-"
 CALIB_PREFIXES = (newnames.CALIB_PREFIX, LEGACY_CALIB_PREFIX)   # every prefix a calibration job of ours may carry
 
 
