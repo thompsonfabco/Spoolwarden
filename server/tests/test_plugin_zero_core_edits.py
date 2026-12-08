@@ -45,7 +45,7 @@ from spoolwarden.setup_page.manifest import (
     discover_hub_tabs,
     plugin_asset_urls,
 )
-from spoolwarden.spoolman import Spoolman
+from spoolwarden.inventory_client import InventoryClient
 
 CODE = "12345678"
 HOSTNAME = "kit.local"
@@ -254,7 +254,7 @@ def test_builtin_plugin_contributes_routes_manifest_assets_cli_and_meta_without_
 
     enabled = frozenset((*modules.MODES["server"], "zero_core_plugin"))
     app = api.create_app(
-        Spoolman("http://127.0.0.1:9"),
+        InventoryClient("http://127.0.0.1:9"),
         printers=object(),
         camera_hub=object(),
         mapper=object(),
@@ -514,7 +514,7 @@ def test_external_entry_point_plugin_rejected_from_ports_manifest_and_urls_and_s
         assert _plugin_asset_url("ext_untrusted", bad_asset) is None
 
     app = api.create_app(
-        Spoolman("http://127.0.0.1:9"),
+        InventoryClient("http://127.0.0.1:9"),
         printers=object(),
         camera_hub=object(),
         mapper=object(),
@@ -608,7 +608,7 @@ def test_opt_in_plugin_api_routes_gated_when_disabled(isolated_hub_env: Path, mo
 
     # Excluded from enabled_modules -> 409 module_off (with paired auth)
     app_off = api.create_app(
-        Spoolman("http://127.0.0.1:9"),
+        InventoryClient("http://127.0.0.1:9"),
         printers=object(),
         camera_hub=object(),
         mapper=object(),
@@ -625,7 +625,7 @@ def test_opt_in_plugin_api_routes_gated_when_disabled(isolated_hub_env: Path, mo
 
     # Included in enabled_modules -> 200
     app_on = api.create_app(
-        Spoolman("http://127.0.0.1:9"),
+        InventoryClient("http://127.0.0.1:9"),
         printers=object(),
         camera_hub=object(),
         mapper=object(),

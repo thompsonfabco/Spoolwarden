@@ -21,7 +21,7 @@ from spoolwarden.enterprise.auth import helper_client
 from spoolwarden.enterprise.store import audit_spool, health, render, restore
 from spoolwarden.enterprise.store import errors as store_errors
 from spoolwarden.enterprise.store.repos import events as events_repo
-from spoolwarden.spoolman import Spoolman
+from spoolwarden.inventory_client import InventoryClient
 from spoolwarden.web.slots import CLI_DEVICE
 
 CODE = "24681357"
@@ -95,7 +95,7 @@ def _month_name(dt: datetime) -> str:
 
 @pytest.fixture
 def sm(spoolman_url):
-    s = Spoolman(spoolman_url)
+    s = InventoryClient(spoolman_url)
     s.ensure_fields()
     v = s.post("vendor", {"name": "SUNLU"})
     f = s.post("filament", {"name": "PLA+ Grey", "vendor_id": v["id"], "material": "PLA", "color_hex": "8a8c8e"})

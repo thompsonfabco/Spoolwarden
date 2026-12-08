@@ -12,7 +12,7 @@ from spoolwarden import config, pairing, helper as setup_helper, setup_page
 from spoolwarden.api import create_app
 from spoolwarden.enterprise import policy, rbac, service_accounts, users
 from spoolwarden.enterprise.auth import helper_client
-from spoolwarden.spoolman import Spoolman
+from spoolwarden.inventory_client import InventoryClient
 
 
 @pytest.fixture(autouse=True)
@@ -33,7 +33,7 @@ def enterprise_env(tmp_path, monkeypatch, pg_store):
 
 @pytest.fixture
 def sm(spoolman_url):
-    s = Spoolman(spoolman_url)
+    s = InventoryClient(spoolman_url)
     s.ensure_fields()
     return s
 

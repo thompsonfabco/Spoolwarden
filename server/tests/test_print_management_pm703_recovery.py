@@ -252,14 +252,13 @@ def test_pm703_interrupted_restore_resume_and_abandon_leave_store_closed_and_dis
         store.get("service").read.public_policy()
 
 
-@pytest.mark.parametrize("backend", ["spoolman", "native"])
 def test_pm703_inventory_backends_quiesce_preserve_snapshots_and_at084_retry(
-    pg_cluster, pg_db, pg_store, pg_role_conn, tmp_path, monkeypatch, backend
+    pg_cluster, pg_db, pg_store, pg_role_conn, tmp_path, monkeypatch
 ):
-    """AT-028/AT-080/AT-084: Spoolman & Native quiesce/restore without writer re-enable or duplicate debits; snapshots intact."""
+    """AT-028/AT-080/AT-084: the native inventory quiesces and restores without writer re-enable or duplicate debits; snapshots intact."""
     if os.name != "posix":
         pytest.skip("root-owned admission authority is POSIX-only")
-    cfg = _setup_backup_env(tmp_path, monkeypatch, pg_store, backend=backend)
+    cfg = _setup_backup_env(tmp_path, monkeypatch, pg_store, backend="native")
     selected = cfg["inventory_backend"]
     from spoolwarden import inventory_identity
 
@@ -267,15 +266,15 @@ def test_pm703_inventory_backends_quiesce_preserve_snapshots_and_at084_retry(
     owner = pg_role_conn("sw_owner", autocommit=True)
     with owner.transaction(), owner.cursor() as cur:
         _seed_valid_policy(cur)
-        uid, operator = _login(cur, f"pm703-{backend}", "administrator")
+        uid, operator = _login(cur, "pm703-native", "administrator")
         assert usage_cutover.activate(
             cur,
             0,
             selected,
             authority,
             "a" * 64,
-            "d" * 64 if backend == "native" else None,
-            "pm703 custody" if backend == "native" else None,
+            "d" * 64,
+            "pm703 custody",
         ) == 1
         admission_anchor.prepare(cur)
         admission_anchor.open_intake(cur)
@@ -301,7 +300,7 @@ def test_pm703_inventory_backends_quiesce_preserve_snapshots_and_at084_retry(
 
     # Admit K after Backup B.
     with TestClient(create_app(sm=object(), printers=SimpleNamespace(state=lambda *a, **k: {}), camera_hub=object())) as client:
-        k_payload = _admit_job(client, operator, f"pm703-{backend}")
+        k_payload = _admit_job(client, operator, "pm703-native")
 
     _release(owner)
     assert backup.restore(backup_b, yes=True, run=lambda cmd: 0) == 0

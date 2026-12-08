@@ -45,7 +45,7 @@ from spoolwarden.enterprise import (
     sessions,
     users,
 )
-from spoolwarden.spoolman import Spoolman
+from spoolwarden.inventory_client import InventoryClient
 from spoolwarden.web import app as web_app
 from spoolwarden.web import intake
 
@@ -136,7 +136,7 @@ def _setup_client(ip: str = "127.0.0.1", helper=None) -> TestClient:
 
 @pytest.fixture
 def api_app(spoolman_url):
-    sm = Spoolman(spoolman_url)
+    sm = InventoryClient(spoolman_url)
     sm.ensure_fields()
     return api.create_app(sm=sm)
 

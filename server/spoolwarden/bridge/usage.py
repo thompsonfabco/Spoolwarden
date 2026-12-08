@@ -102,7 +102,7 @@ from defusedxml import ElementTree as SafeET
 from .. import config, demo, event_sink, newnames
 from ..pairing import _write_atomic, give_to_state_owner, make_state_dir, open_lock
 from ..profiles import statexml
-from ..spoolman import SpoolmanError
+from ..inventory_client import InventoryError
 from . import ams, ftps, hardware, layout, mapping, registry, status, tlspin
 
 try:
@@ -179,14 +179,14 @@ def _registered(spool) -> float | None:
     return None if when is None else when.timestamp()
 
 
-def _same_spool(spoolman, rec: dict, at: float, *, pinned=False) -> None:
+def _same_spool(sm, rec: dict, at: float, *, pinned=False) -> None:
     """Spoolman's spool ids are reused: delete the newest spool, add one, and it has the old id. An Undo then would take
     grams off a spool that never fed that print. So the spool must have been there when the print ended. When that can't be
     shown, nothing is written: the guard exists to stop a wrong write."""
     entry = rec['id']
     try:
-        spool = inventory_provider(spoolman).get_spool(int(rec['spool_id']))
-    except SpoolmanError as e:
+        spool = inventory_provider(sm).get_spool(int(rec['spool_id']))
+    except InventoryError as e:
         if e.status == 404:
             raise SpoolChanged(f"usage entry {entry}: its spool is gone from Spoolman; nothing was changed") from None
         raise
@@ -826,15 +826,15 @@ def _written(rec: dict) -> bool:
             and isinstance(g, (int, float)) and g > 0)
 
 
-def undo(entry_id: str, spoolman, *, require_origin=False) -> dict:
+def undo(entry_id: str, sm, *, require_origin=False) -> dict:
     from .. import inventory
 
     # Share the selection/rotation lock through the final credit and local confirmation.
     with inventory._LOCK:
-        return _undo(entry_id, spoolman, require_origin)
+        return _undo(entry_id, sm, require_origin)
 
 
-def _pinned_credit(serial, rec, at, spoolman):
+def _pinned_credit(serial, rec, at, sm):
     from .. import operational_state
 
     entry = rec["id"]
@@ -844,11 +844,11 @@ def _pinned_credit(serial, rec, at, spoolman):
     if prior and (prior.get("identity") != evidence or prior.get("state") == "pending"):
         raise SpoolChanged("The previous credit needs reconciliation. No additional credit was sent.")
     if not prior or prior.get("state") != "confirmed":
-        _same_spool(spoolman, rec, at, pinned=True)
+        _same_spool(sm, rec, at, pinned=True)
         operational_state.write(intent, {"identity": evidence, "state": "pending"})
         try:
-            inventory_provider(spoolman).record_usage(rec["spool_id"], -float(rec["grams"]))
-        except SpoolmanError as exc:
+            inventory_provider(sm).record_usage(rec["spool_id"], -float(rec["grams"]))
+        except InventoryError as exc:
             if exc.status in (400, 401, 403, 404, 405, 409, 422):
                 operational_state.write(intent, {"identity": evidence, "state": "refused"})
             raise
@@ -856,7 +856,7 @@ def _pinned_credit(serial, rec, at, spoolman):
     _write_line(serial, {"undo": entry, "at": _iso(_now())})
 
 
-def _undo(entry_id: str, spoolman, require_origin: bool) -> dict:
+def _undo(entry_id: str, sm, require_origin: bool) -> dict:
     """Give an entry's grams back to its spool (`use_weight` negative) once, within 7 days; returns the entry.
     The undo line is written before the spool is credited, so a failed write credits nothing and a second Undo
     cannot credit twice; a failed credit takes the line back. Spoolman is called outside the module lock, and
@@ -887,13 +887,13 @@ def _undo(entry_id: str, spoolman, require_origin: bool) -> dict:
         raise UsageNotFound(f"no usage entry {entry_id}")
     serial, rec, at, undone = found
     try:
-        if require_origin or rec.get("inventory_authority") or isinstance(getattr(spoolman, "inventory_backend_key", None), str):
-            _pinned_credit(serial, rec, at, spoolman)
+        if require_origin or rec.get("inventory_authority") or isinstance(getattr(sm, "inventory_backend_key", None), str):
+            _pinned_credit(serial, rec, at, sm)
         else:
-            _same_spool(spoolman, rec, at)
+            _same_spool(sm, rec, at)
             _write_line(serial, {'undo': entry_id, 'at': _iso(_now())})
             try:
-                inventory_provider(spoolman).record_usage(int(rec['spool_id']), -float(rec['grams']))
+                inventory_provider(sm).record_usage(int(rec['spool_id']), -float(rec['grams']))
             except BaseException:
                 try:
                     _write_line(serial, {'undo_failed': entry_id, 'at': _iso(_now())})
@@ -1138,8 +1138,8 @@ class _Watch:
 class Tracker:
     """Watches every printer of `manager` and settles each print it saw end (see the module docstring)."""
 
-    def __init__(self, manager, spoolman):
-        self._spoolman = spoolman
+    def __init__(self, manager, sm):
+        self._sm = sm
         self._lock = threading.Lock()
         self._watch: dict[str, _Watch] = {}
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='usage')
@@ -1200,7 +1200,7 @@ class Tracker:
 
     def _settle(self, serial: str, job: dict, pct: float) -> None:
         try:
-            settle(serial, job, pct, self._spoolman)
+            settle(serial, job, pct, self._sm)
         except Exception:
             log.exception("usage: printer %s: settling %s failed", serial, job.get('subtask'))
 
@@ -1255,7 +1255,7 @@ def _plan_settlement(
 def _apply_settlement_plan(
     serial: str, p, name: str, outcome: str, plan: list[tuple],
     smap, spools: dict[str, list[dict]], spool_error: str | None,
-    spoolman, observe: bool,
+    sm, observe: bool,
 ) -> tuple[list[dict], bool]:
     pname = registry.display_name(p)
     from .. import usage_cost
@@ -1290,8 +1290,8 @@ def _apply_settlement_plan(
             entry['error'] = 'ambiguous_spool'
         elif not observe and spool:
             try:
-                inventory_provider(spoolman).record_usage(spool['id'], grams)
-            except SpoolmanError as e:
+                inventory_provider(sm).record_usage(spool['id'], grams)
+            except InventoryError as e:
                 log.warning("usage: printer %s: cannot deduct %s g from spool %s: %s", serial, grams, spool['id'], e)
                 entry['error'] = 'spoolman_failed'
         log.info("usage: printer %s: %s %s g filament %s (mapping %s, %s) -> %s spool %s%s", serial,
@@ -1315,7 +1315,7 @@ def _apply_settlement_plan(
     return out, deducted
 
 
-def settle(serial: str, job: dict, pct: float, spoolman) -> list[dict]:
+def settle(serial: str, job: dict, pct: float, sm) -> list[dict]:
     """Settle one ended job (`{subtask, plate, mapping}`) at `pct` %: deduct and log; returns the new entries."""
     name = job.get('subtask') or ''
     p = registry.load().get(serial)
@@ -1354,9 +1354,9 @@ def settle(serial: str, job: dict, pct: float, spoolman) -> list[dict]:
     spools: dict[str, list[dict]] = {}
     spool_error = None
     try:
-        for s in inventory_provider(spoolman).list_spools() or []:
+        for s in inventory_provider(sm).list_spools() or []:
             spools.setdefault(str(s.get('location') or ''), []).append(s)
-    except SpoolmanError as e:
+    except InventoryError as e:
         log.warning("usage: printer %s: cannot list spools: %s", serial, e)
         spool_error = 'spoolman_unreachable'
     mapping_ = job.get('mapping') if isinstance(job.get('mapping'), list) else []
@@ -1367,10 +1367,10 @@ def settle(serial: str, job: dict, pct: float, spoolman) -> list[dict]:
             mapping.request_remap(serial)
     observe = not smap.calibrated or smap.observe
     out, deducted = _apply_settlement_plan(
-        serial, p, name, outcome, plan, smap, spools, spool_error, spoolman, observe,
+        serial, p, name, outcome, plan, smap, spools, spool_error, sm, observe,
     )
     log.info("usage: printer %s: job %r settled from %s (%d entries%s)", serial, name, path, len(out),
              ', observe mode' if observe else '')
     if deducted:
-        event_sink.weight_changed(spoolman)
+        event_sink.weight_changed(sm)
     return out

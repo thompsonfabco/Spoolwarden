@@ -9,7 +9,7 @@ from spoolwarden import inventory, profiles, storage
 from spoolwarden.bridge import ams, connection, loading, registry, slottest
 from spoolwarden.bridge.connection import Manager, PrinterOffline, UnknownPrinter
 from spoolwarden.bridge.registry import Printer
-from spoolwarden.spoolman import Spoolman
+from spoolwarden.inventory_client import InventoryClient
 from spoolwarden.inventory import mutations as inv_mutations
 from fakes.fake_paho import FakeClient, FakePrinter
 
@@ -71,7 +71,7 @@ def rig(report):
 
 @pytest.fixture
 def sm(spoolman_url):
-    s = Spoolman(spoolman_url)
+    s = InventoryClient(spoolman_url)
     s.ensure_fields()
     return s
 
@@ -115,7 +115,7 @@ def prev(s):
     return None if v is None else inventory.prev_entry(s)[0]
 
 
-def test_load_writes_the_slot_then_spoolman(rig, sm, fil):
+def test_load_writes_the_slot_then_inventory(rig, sm, fil):
     m, printer, client = rig
     printer.push({"nozzle_diameter": "0.6",            # not in the real capture: added here; a top-level value
                   "device": {"nozzle": {"info": [{"id": 0, "diameter": 0.2}]}}})   # wins over the per-nozzle list
@@ -439,7 +439,7 @@ def test_unconfirmed_write_is_reported_not_raised(rig, sm, fil):
     assert sm.get(f"spool/{s['id']}")["location"] == LOC_A2
 
 
-def test_refused_write_leaves_spoolman_untouched(rig, sm, fil, spoolman_fake_store):
+def test_refused_write_leaves_inventory_untouched(rig, sm, fil, spoolman_fake_store):
     m, printer, client = rig
     printer.refuse[(0, 1)] = {"result": "fail", "reason": "nope"}
     s = spool(sm, fil, "Rack 1")

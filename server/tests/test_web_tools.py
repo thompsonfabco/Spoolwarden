@@ -13,7 +13,7 @@ from fakes import readers_fake  # noqa: E402
 
 from spoolwarden import config, inventory, modules, pairing, tags, tagsources  # noqa: E402
 from spoolwarden.profiles import bbl, builds, lines as lines_mod  # noqa: E402
-from spoolwarden.spoolman import Spoolman  # noqa: E402
+from spoolwarden.inventory_client import InventoryClient  # noqa: E402
 from spoolwarden.web import mcp_tools, slots  # noqa: E402
 from spoolwarden.web.mcp_tools import Problem  # noqa: E402
 
@@ -60,7 +60,7 @@ def env(tmp_path, monkeypatch, readers):
 
 @pytest.fixture
 def sm(spoolman_url, env):
-    s = Spoolman(spoolman_url)
+    s = InventoryClient(spoolman_url)
     s.ensure_fields()
     return s
 
@@ -253,8 +253,8 @@ def test_preset_tools_need_the_presets_module(tools):
             call()
 
 
-def test_add_filaments_to_line_rolls_back_extra_line_on_spoolman_error(tools, sm, spoolman_fake_store, monkeypatch):
-    from spoolwarden.spoolman import SpoolmanError
+def test_add_filaments_to_line_rolls_back_extra_line_on_inventory_error(tools, sm, spoolman_fake_store, monkeypatch):
+    from spoolwarden.inventory_client import InventoryError
 
     (a, b, c) = add(
         sm,
@@ -272,12 +272,12 @@ def test_add_filaments_to_line_rolls_back_extra_line_on_spoolman_error(tools, sm
     def flaky_patch(path, data):
         calls.append((path, data))
         if path == f"filament/{fids[2]}":
-            raise SpoolmanError("boom", status=500)
+            raise InventoryError("boom", status=500)
         return orig_patch(path, data)
 
     monkeypatch.setattr(sm, "patch", flaky_patch)
 
-    with pytest.raises(SpoolmanError, match="boom"):
+    with pytest.raises(InventoryError, match="boom"):
         tools.add_filaments_to_line("SUNLU PLA+", fids)
 
     # First filament had extra.line="OldLine" -> restored to "OldLine"

@@ -9,7 +9,7 @@ from ...inventory_identity import authority_id
 from ...inventory_port import inventory_provider
 from ...inventory_visibility import public_row
 from ...setup_page import Refused
-from ...spoolman import SpoolmanError
+from ...inventory_client import InventoryError
 from . import battery, manual, observations, policies
 
 
@@ -25,7 +25,7 @@ def _scope(request):
 def _allowed_spools(cfg, authority):
     try:
         stock = inventory_provider(configured_client(cfg)).list_spools()
-    except SpoolmanError as exc:
+    except InventoryError as exc:
         raise Refused(502, "Inventory unavailable") from exc
     if authority_id(config.load()) != authority:
         raise Refused(409, "Inventory authority changed")
@@ -70,7 +70,7 @@ def routes(page):
             raise Refused(400, str(exc)) from None
         except KeyError:
             raise Refused(404, "Drying session unavailable") from None
-        except SpoolmanError as exc:
+        except InventoryError as exc:
             raise Refused(404 if exc.status == 404 else 502, "Inventory spool unavailable") from None
 
     async def listing(request, body):

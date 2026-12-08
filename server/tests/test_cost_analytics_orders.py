@@ -8,10 +8,10 @@ import pytest
 
 from spoolwarden import analytics, config, orders_import
 from spoolwarden.bridge import registry, usage as busage
-from spoolwarden.spoolman import SpoolmanError
+from spoolwarden.inventory_client import InventoryError
 
 
-class FakeSpoolman:
+class FakeInventory:
     def __init__(self, spools=None):
         self.spools = {s["id"]: dict(s) for s in (spools or [])}
 
@@ -21,9 +21,9 @@ class FakeSpoolman:
         if path.startswith("spool/"):
             sid = int(path.split("/", 1)[1])
             if sid not in self.spools:
-                raise SpoolmanError(f"spool {sid} not found", status=404)
+                raise InventoryError(f"spool {sid} not found", status=404)
             return self.spools[sid]
-        raise SpoolmanError(f"unknown path {path}", status=404)
+        raise InventoryError(f"unknown path {path}", status=404)
 
 
 @pytest.fixture(autouse=True)
@@ -60,7 +60,7 @@ def test_analytics_cost_and_waste_totals(monkeypatch):
     busage.append(serial, {"job": "nov_free", "grams": 50.0, "spool_id": 3, "slot": "A3",
                            "observe": False, "material": "ABS", "outcome": "cancelled"})
 
-    sm = FakeSpoolman([
+    sm = FakeInventory([
         {"id": 1, "price": 25.0, "initial_weight": 1000.0, "filament": {"material": "PLA"}},
         {"id": 2, "filament": {"material": "PETG", "price": 40.0, "weight": 1000.0}},
         {"id": 3, "filament": {"material": "ABS"}},

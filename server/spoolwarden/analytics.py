@@ -19,7 +19,7 @@ from . import config, demo, events, usage_cost
 from .alerts_api import say
 from .bridge import registry, usage as busage
 from .bridge.klipper import usage as kusage
-from .spoolman import Spoolman, SpoolmanError
+from .inventory_client import InventoryClient, InventoryError
 
 REMOVED_PRINTER_ID = "_removed"
 REMOVED_PRINTER_NAME = say("analytics_removed_printer")
@@ -63,11 +63,11 @@ def _is_logged_only(e: dict) -> bool:
     return bool(e.get("observe")) or e.get("spool_id") is None or bool(e.get("error"))
 
 
-def _default_spoolman() -> Spoolman | None:
+def _default_inventory() -> InventoryClient | None:
     try:
         cfg = config.load()
         url = (cfg.get("spoolman_url") or "").strip()
-        return configured_client(cfg, default=Spoolman) if url else None
+        return configured_client(cfg, default=InventoryClient) if url else None
     except Exception:  # noqa: BLE001 - unconfigured or unreadable config must not break analytics
         return None
 
@@ -80,7 +80,7 @@ def _money_view(groups):
             "unfinished_cost": single.get("unfinished_cost", None if parts else 0.0)}
 
 
-def _spool_info(spool_id: Any, sm: Spoolman | None, cache: dict[int, dict[str, Any]],
+def _spool_info(spool_id: Any, sm: InventoryClient | None, cache: dict[int, dict[str, Any]],
                 state: dict) -> dict[str, Any] | None:
     if not isinstance(spool_id, int) or isinstance(spool_id, bool):
         return None
@@ -103,7 +103,7 @@ def _spool_info(spool_id: Any, sm: Spoolman | None, cache: dict[int, dict[str, A
             ppg = float(raw_price) / float(raw_weight)
         info = {"material": mat, "price_per_g": ppg, "currency": usage_cost.snapshot(spool).get("price_currency"),
                 "authority": getattr(spool, "authority", None), "registered": spool.get("registered")}
-    except SpoolmanError as e:
+    except InventoryError as e:
         if e.status != 404:
             state["down"] = True
         info = {"material": None, "price_per_g": None}
@@ -114,7 +114,7 @@ def _spool_info(spool_id: Any, sm: Spoolman | None, cache: dict[int, dict[str, A
     return info
 
 
-def _spool_material(spool_id: Any, sm: Spoolman | None, cache: dict[int, Any], state: dict) -> str | None:
+def _spool_material(spool_id: Any, sm: InventoryClient | None, cache: dict[int, Any], state: dict) -> str | None:
     info = _spool_info(spool_id, sm, cache, state)
     return info["material"] if info else None
 
@@ -203,7 +203,7 @@ def _spools_finished_in_month(month: str) -> int:
         return 0
 
 
-def view(months: int = 12, printer: str | None = None, *, sm: Spoolman | None = None,
+def view(months: int = 12, printer: str | None = None, *, sm: InventoryClient | None = None,
          now: float | None = None) -> dict:
     """Return `{months, insights, notes}` for the last `months` (1..13) months, optionally filtered to one printer."""
     if isinstance(months, bool) or not isinstance(months, int) or not 1 <= months <= 13:
@@ -216,7 +216,7 @@ def view(months: int = 12, printer: str | None = None, *, sm: Spoolman | None = 
     days = max(1.0, (ts - oldest_ts) / 86400.0 + 1.0)
 
     raw_entries = _collect_entries(days, printer_filter)
-    spool_client = sm if sm is not None else _default_spoolman()
+    spool_client = sm if sm is not None else _default_inventory()
     spool_cache: dict[int, dict[str, Any]] = {}
     sm_state: dict = {}
 

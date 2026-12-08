@@ -19,9 +19,9 @@ sys.meta_path.insert(0, Block())
 sys.path.insert(0, sys.argv[1])
 from spoolwarden import config
 from spoolwarden.api import routes_intake as api
-from spoolwarden.spoolman import Spoolman
+from spoolwarden.inventory_client import InventoryClient
 cfg = config.load()
-routes = api._intake_web_app(cfg, Spoolman(cfg["spoolman_url"]), None)
+routes = api._intake_web_app(cfg, InventoryClient(cfg["spoolman_url"]), None)
 paths = {r.path for r in routes}
 assert "/reader/healthz" in paths and "/reader/scan" in paths and "/reader/printers" in paths, sorted(paths)
 assert not [m for m in sys.modules if m == "mcp" or m.startswith("mcp.")], "mcp was imported"

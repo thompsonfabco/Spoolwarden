@@ -27,7 +27,7 @@ from spoolwarden.enterprise.auth.types import Assurance, ClientContext, Principa
 from spoolwarden.enterprise.store import get as get_store
 from spoolwarden.enterprise.store.errors import PermissionDenied
 from spoolwarden.enterprise.store.repos import lockout as lockout_repo, signin as signin_repo
-from spoolwarden.spoolman import Spoolman
+from spoolwarden.inventory_client import InventoryClient
 
 ADMIN_PW = "Tq7-zebra-lantern-91"
 DN = "uid=alice,ou=people,dc=example,dc=test"
@@ -54,7 +54,7 @@ def enterprise_env(tmp_path, monkeypatch, pg_store):
 
 @pytest.fixture
 def api_app(spoolman_url):
-    sm = Spoolman(spoolman_url)
+    sm = InventoryClient(spoolman_url)
     sm.ensure_fields()
     return api.create_app(sm=sm)
 

@@ -17,7 +17,7 @@ import os
 from spoolwarden.cli import cmd_intake, intake_corrections
 from spoolwarden import helper as setup_helper, share_queue
 from spoolwarden.helper import _jobs as helper_jobs
-from spoolwarden.spoolman import Spoolman
+from spoolwarden.inventory_client import InventoryClient
 
 JPEG = b"\xff\xd8\xff\xe0" + b"x" * 100
 B = "/setup/api/label-reader/corrections"
@@ -287,7 +287,7 @@ FORBIDDEN_OK = all(w in local_reader.FORBIDDEN_FIELDS for w in ("endpoint", "fee
 def phone(hub, env):  # noqa: F811
     c, data, _ = hub
     pairing.make_cert("fkhost", [], config.paths().etc)
-    app = api.create_app(Spoolman("http://127.0.0.1:9"), printers=object(), camera_hub=object(), mapper=object(),
+    app = api.create_app(InventoryClient("http://127.0.0.1:9"), printers=object(), camera_hub=object(), mapper=object(),
                          enabled_modules=modules.enabled(config.load()) - {"printers", "klipper"},
                          setup={"helper": Helper(), "hosts": lambda: {HOSTNAME}})
     pc = TestClient(app, base_url=BASE, client=("192.0.2.20", 50000))

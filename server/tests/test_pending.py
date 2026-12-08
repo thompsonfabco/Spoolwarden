@@ -8,7 +8,7 @@ from spoolwarden import profiles
 from spoolwarden.bridge import connection, loading, pending, registry, status
 from spoolwarden.bridge.connection import Manager
 from spoolwarden.bridge.registry import Printer
-from spoolwarden.spoolman import Spoolman
+from spoolwarden.inventory_client import InventoryClient
 from fakes.fake_paho import FakeClient, FakePrinter
 
 SERIAL, NAME = "S1", "Office H2D"
@@ -63,7 +63,7 @@ def rig():
 
 @pytest.fixture
 def sm(spoolman_url):
-    s = Spoolman(spoolman_url)
+    s = InventoryClient(spoolman_url)
     s.ensure_fields()
     v = s.post("vendor", {"name": "SUNLU"})
     f = s.post("filament", {"name": "PLA+ Grey", "vendor_id": v["id"], "material": "PLA", "color_hex": "8a8c8e"})

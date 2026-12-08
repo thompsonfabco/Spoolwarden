@@ -13,7 +13,7 @@ from fakes.claude_fake import FakeClaude
 from spoolwarden import config, inventory, pairing, tags
 from spoolwarden.api import create_app
 from spoolwarden.inventory import mutations as inventory_mutations
-from spoolwarden.spoolman import Spoolman
+from spoolwarden.inventory_client import InventoryClient
 from spoolwarden.station import camera, flow, nfc, panel, server_api, speech
 from spoolwarden.station import scale as station_scale
 from spoolwarden.station import state as st
@@ -49,7 +49,7 @@ def fk_env(tmp_path, monkeypatch):
 
 @pytest.fixture
 def kit(spoolman_url, tmp_path):
-    sm = Spoolman(spoolman_url)
+    sm = InventoryClient(spoolman_url)
     sm.ensure_fields()
     from fakes import serving
     etc = tmp_path / "etc"
@@ -92,7 +92,7 @@ def wait_step(want, secs=20):
     return flow.flow["step"]
 
 
-def test_new_spool_from_tag_to_spoolman(kit, station):
+def test_new_spool_from_tag_to_inventory(kit, station):
     sm = kit
     seen = panel.Shown()
 

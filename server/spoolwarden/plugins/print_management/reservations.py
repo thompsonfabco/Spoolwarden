@@ -12,7 +12,7 @@ from ...enterprise import store
 from ...enterprise.store.repos import production_manual, production_reservations as repo
 from ...inventory_backends import configured_client
 from ...inventory_port import inventory_provider
-from ...spoolman import SpoolmanError
+from ...inventory_client import InventoryError
 from . import admission_anchor, service
 
 
@@ -67,7 +67,7 @@ def refresh(discovery,cfg,writer,allocations=None):
         if inventory_identity.authority_id(config.load())!=origin or not isinstance(rows,list):
             raise ValueError
         sealed=storage.current().sealed_location().name
-    except (ValueError,SpoolmanError,OSError,KeyError):
+    except (ValueError,InventoryError,OSError,KeyError):
         rows=[]
         sealed=None
     locations=Counter(row.get("location") for row in rows if isinstance(row,dict) and not row.get("archived"))

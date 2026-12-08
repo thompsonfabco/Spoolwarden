@@ -88,7 +88,9 @@ def test_zero_sql_and_zero_psycopg_in_setup_helper():
                 mod = node.module or ""
                 assert not mod.startswith("psycopg"), f"direct psycopg import in {src_path}"
             elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-                assert node.func.attr != "execute", f"direct SQL execute() call in {src_path}:{node.lineno}"
+                # `apply.execute([action])` runs the apply module's actions (the D7 switch rewrite): not a database cursor
+                is_apply = isinstance(node.func.value, ast.Name) and node.func.value.id == "apply"
+                assert node.func.attr != "execute" or is_apply, f"direct SQL execute() call in {src_path}:{node.lineno}"
         assert "psycopg" not in src
 
 

@@ -78,7 +78,7 @@ def test_the_admin_only_actions_are_hand_offs_from_the_start(tmp_path):
         assert call not in js, call
 
 
-def test_the_removed_spoolman_links_are_gone_from_the_web_app():
+def test_the_removed_inventory_links_are_gone_from_the_web_app():
     for name in ("app.js", "app-hub.js", "app-spools.js"):
         src = (STATIC / name).read_text(encoding="utf-8")
         assert "spoolman_url" not in src and "open-spoolman" not in src and "hub_open_spoolman" not in src, name

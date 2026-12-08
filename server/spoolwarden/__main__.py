@@ -16,7 +16,7 @@ from .bridge.connection import Manager
 from .bridge.klipper import discovery as klipper_discovery
 from .bridge.klipper.manager import KlipperFamily
 from .demo import printers as demo_printers
-from .spoolman import Spoolman
+from .inventory_client import InventoryClient
 from .inventory_backends import configured_client
 
 log = logging.getLogger(__name__)
@@ -175,7 +175,7 @@ def event_parts(sm, manager=None, klipper=None, mapper=None, *, ctx=None):
     """The event store as the sink in force, the printer watcher (listening to both families) and the 5-minute loop.
     A spool's weight changed by the Hub is checked for running low at once."""
     event_sink.set_sink(event_sink.StoreSink())
-    event_sink.set_weight_hook(lambda spoolman: watch.check_low(spoolman))
+    event_sink.set_weight_hook(lambda inventory: watch.check_low(inventory))
     busy = (lambda pid: bool(mapper.running(pid))) if hasattr(mapper, "running") else None
     dispatcher = ctx.printers if ctx is not None and isinstance(ctx.printers, family.Printers) else None
     watcher = watch.Watcher(mapping_busy=busy).attach(bambu=manager, klipper=klipper, providers=dispatcher)
@@ -183,7 +183,7 @@ def event_parts(sm, manager=None, klipper=None, mapper=None, *, ctx=None):
     def check_rows():
         from . import status
         return status.collect()
-    loop = watch.Loop(spoolman=sm, watcher=watcher, rows=check_rows)
+    loop = watch.Loop(inventory=sm, watcher=watcher, rows=check_rows)
     if ctx is not None:
         from .core.maintenance import MaintenanceLoop
 
@@ -223,7 +223,7 @@ def main() -> None:
     logging_cfg.configure(cfg)
     etc = config.paths().etc
     on = modules.enabled(cfg)
-    sm = configured_client(cfg, default=Spoolman)
+    sm = configured_client(cfg, default=InventoryClient)
     klipper = KlipperFamily(sm, browser_factory=_browser) if "klipper" in on else None
     if klipper is not None:           # the real family while the demo is off, the pretend one while it is on
         klipper = demo_printers.Switch(klipper, demo_printers.Family("klipper", sm))

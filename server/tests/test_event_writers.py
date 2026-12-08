@@ -4,7 +4,7 @@ import pytest
 from spoolwarden import event_sink, inventory, storage
 from spoolwarden.event_sink import NullSink, StoreSink
 from spoolwarden.events import EventStore
-from spoolwarden.spoolman import Spoolman
+from spoolwarden.inventory_client import InventoryClient
 
 RULES = {"pla_location": "Rack 1", "box_prefix": "Storage box ", "box_count": 2,
          "overflow": "Overflow", "sealed_location": "Sealed stock"}
@@ -29,7 +29,7 @@ def store(tmp_path):
 
 @pytest.fixture
 def sm(spoolman_url):
-    s = Spoolman(spoolman_url)
+    s = InventoryClient(spoolman_url)
     s.ensure_fields()
     return s
 
@@ -104,7 +104,7 @@ def test_a_dry_edit_and_an_edit_that_changes_nothing_write_nothing(sm, store):
     assert len(evs(store)) == n
 
 
-def test_a_weight_change_checks_running_low_right_away_with_spoolman(sm, store):
+def test_a_weight_change_checks_running_low_right_away_with_inventory(sm, store):
     seen = []
     event_sink.set_weight_hook(lambda s: seen.append(s))
     sid = new_spool(sm, gross=713)

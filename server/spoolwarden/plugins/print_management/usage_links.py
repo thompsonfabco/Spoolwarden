@@ -7,7 +7,7 @@ import json
 from ... import inventory_identity
 from ...inventory_backends import configured_client
 from ...inventory_port import inventory_provider
-from ...spoolman import SpoolmanError
+from ...inventory_client import InventoryError
 from ...enterprise.store.repos import production_usage
 
 
@@ -64,7 +64,7 @@ def import_batch(writer, cfg, pid, generation, epoch, enrollment, family, rows):
             try:
                 current = port.get_spool(spool)
                 observed[spool] = inventory_identity.observation(current) if current.get("id") == spool else {}
-            except (SpoolmanError, ValueError, OSError):
+            except (InventoryError, ValueError, OSError):
                 observed[spool] = None
         facts.append(evidence(row, family, selected, observed.get(spool) if type(spool) is int else None, approved[1]))
     with writer.task("production_ingest") as tx:

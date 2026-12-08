@@ -12,7 +12,7 @@ from spoolwarden import config, intake_history, inventory, pairing
 from spoolwarden.api import create_app
 from spoolwarden.intake import read_labels
 from spoolwarden.profiles import statexml
-from spoolwarden.spoolman import Spoolman
+from spoolwarden.inventory_client import InventoryClient
 
 JPEG = b"\xff\xd8\xff\xe0" + b"x" * 100
 JPEG2 = b"\xff\xd8\xff\xe0" + b"y" * 120
@@ -37,7 +37,7 @@ def fk_env(tmp_path, monkeypatch):
 
 @pytest.fixture
 def sm(spoolman_url):
-    s = Spoolman(spoolman_url)
+    s = InventoryClient(spoolman_url)
     s.ensure_fields()
     return s
 

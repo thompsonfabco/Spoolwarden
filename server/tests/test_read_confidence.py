@@ -10,7 +10,7 @@ from fakes import local_reader_fake as lrf
 from fakes.claude_fake import FakeClaude
 
 from spoolwarden import config, intake, intake_history, inventory, local_reader, pairing, read_confidence
-from spoolwarden.spoolman import Spoolman
+from spoolwarden.inventory_client import InventoryClient
 from test_intake_history import ITEM, JPEG, READ, RULES
 
 BOTH = {"spoolman": True, "server": True, "ai_intake": True, "local_intake": True}
@@ -29,7 +29,7 @@ def fk_env(tmp_path, monkeypatch):
 
 @pytest.fixture
 def sm(spoolman_url):
-    s = Spoolman(spoolman_url)
+    s = InventoryClient(spoolman_url)
     s.ensure_fields()
     return s
 

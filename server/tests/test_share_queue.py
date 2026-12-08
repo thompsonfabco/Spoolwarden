@@ -7,7 +7,7 @@ from fakes import local_reader_fake as lrf
 
 from spoolwarden import config, intake_history, inventory, local_intake_install as lii, local_reader, pairing
 from spoolwarden import share_queue
-from spoolwarden.spoolman import Spoolman
+from spoolwarden.inventory_client import InventoryClient
 
 JPEG = b"\xff\xd8\xff\xe0" + b"x" * 100
 RULES = {"pla_location": "Rack 1", "box_prefix": "Storage box ", "box_count": 2,
@@ -30,7 +30,7 @@ def fk_env(tmp_path, monkeypatch):
 
 @pytest.fixture
 def sm(spoolman_url):
-    s = Spoolman(spoolman_url)
+    s = InventoryClient(spoolman_url)
     s.ensure_fields()
     return s
 

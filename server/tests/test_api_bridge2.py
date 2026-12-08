@@ -14,7 +14,7 @@ from spoolwarden.bridge import ams, calib3mf, loading, mapping, registry, slotte
 from spoolwarden.bridge.calib3mf import CalibResult
 from spoolwarden.bridge.connection import PrinterOffline
 from spoolwarden.bridge.slottest import PrinterBusy, SlotTestResult
-from spoolwarden.spoolman import SpoolmanError
+from spoolwarden.inventory_client import InventoryError
 
 CODE = "86429753"
 SERIAL = "0948AD111111111"
@@ -96,7 +96,7 @@ class FakeSM:
             return [copy.deepcopy(s) for s in self.spools.values()]
         sid = int(path.split("/")[1])
         if sid not in self.spools:
-            raise SpoolmanError("not found", 404)
+            raise InventoryError("not found", 404)
         return copy.deepcopy(self.spools[sid])
 
     def patch(self, path, body):
@@ -487,11 +487,11 @@ def test_undo_errors(client, monkeypatch):
     err(client.post(f"/api/usage/{old['id']}/undo"), 409, "too_old")
 
 
-def test_undo_spoolman_down(client, sm):
+def test_undo_inventory_down(client, sm):
     e = entry()
 
     def down(spool_id, grams):
-        raise SpoolmanError("connection refused")
+        raise InventoryError("connection refused")
     sm.use = down
     err(client.post(f"/api/usage/{e['id']}/undo"), 503, "spoolman_unreachable")
     sm.use = lambda spool_id, grams: None

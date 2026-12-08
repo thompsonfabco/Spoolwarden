@@ -25,7 +25,7 @@ import shutil
 from spoolwarden.helper import _jobs as helper_jobs, access as helper_access, ops_storage, ops_system, protocol as helper_protocol
 from spoolwarden.bridge import registry
 from spoolwarden.setup_page import CSS_SECTIONS, SHELL_SCRIPTS
-from spoolwarden.spoolman import Spoolman
+from spoolwarden.inventory_client import InventoryClient
 from spoolwarden.apply import executor as apply_executor
 from test_shared_files import SETUP_CSP, check_files, check_sprite_first
 
@@ -102,7 +102,7 @@ def make(env, helper, manager=None, client_factory=None, add=frozenset(), drop=f
     on = (modules.enabled(config.load()) | add) - drop
     if manager is None:
         on = on - {"printers", "klipper"}
-    return api.create_app(Spoolman("http://127.0.0.1:9"), printers=manager or object(), camera_hub=object(),
+    return api.create_app(InventoryClient("http://127.0.0.1:9"), printers=manager or object(), camera_hub=object(),
                           mapper=object(), enabled_modules=on,
                           setup={"helper": helper, "hosts": lambda: {HOSTNAME}, "client_factory": client_factory})
 

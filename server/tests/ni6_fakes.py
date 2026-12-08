@@ -2,7 +2,7 @@
 parts of builder 1's interfaces the screens read."""
 from __future__ import annotations
 
-from spoolwarden.spoolman import Spoolman as Client, SpoolmanError as ClientError
+from spoolwarden.inventory_client import InventoryClient as Client, InventoryError as ClientError
 
 CASE_OLD_CONFIG = "spoolman_config"     # the fail-closed case whose fix is the recovery line
 

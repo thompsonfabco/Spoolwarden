@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 
 from . import alerts, alerts_api, demo, events, iso_time, output
 from .alerts_api import say
-from .spoolman import SpoolmanError
+from .inventory_client import InventoryError
 
 SET_WORDS = ("running-low", "storage-warning")
 
@@ -287,8 +287,8 @@ def run_spools(args, sm_factory=None) -> int:
     try:
         sm = (sm_factory or cli._default_spoolman)()
         view = alerts_api.low_view(sm)
-    except SpoolmanError as e:
-        output.error(f"Spoolman did not answer: {e}", "start Spoolman, then run it again.")
+    except InventoryError as e:
+        output.error(f"The inventory did not answer: {e}", "check that the Hub is running, then run it again.")
         return output.FAILED
     output.emit(view)
     rows, grams = view["spools"], view["threshold_g"]

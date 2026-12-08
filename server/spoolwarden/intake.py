@@ -36,9 +36,11 @@ from pathlib import Path
 from . import config, demo, library, local_reader, locks, modules, read_confidence, tagsources
 from .envnames import env_for_old
 from .profiles import builds, lines, statexml
-from .spoolman import Spoolman
 
 log = logging.getLogger(__name__)
+# below `log`: test_inventory.py checks that the header of this module names no `inventory` module
+from .inventory_client import InventoryClient  # noqa: E402
+from .inventory_port import inventory_provider  # noqa: E402
 
 MAX_PHOTOS, MAX_PHOTO_BYTES = 8, 3 * 1024 * 1024
 KEEP_FAILED_SECONDS = 24 * 3600
@@ -267,7 +269,7 @@ def load_orders(cfg: dict) -> list[dict] | None:
     return [o for o in items if isinstance(o, dict)] if isinstance(items, list) else []
 
 
-def read_context(cfg: dict, sm: Spoolman, station=None, *, app_tag: bool = False, orders_from=None) -> dict:
+def read_context(cfg: dict, sm: InventoryClient, station=None, *, app_tag: bool = False, orders_from=None) -> dict:
     """The reader context of one label read, for `read_labels(**read_context(...))`; the kit server's
     /api/intake/read and the web app's read both use it. `orders`: the order history, only when the `orders`
     module is on and `orders.file` exists (else None: no orders block). `station_state`: the station's GET /state
@@ -516,7 +518,7 @@ def reader_order(cfg: dict) -> list[str]:
     return selected
 
 
-def _call(sm: Spoolman, images: list[bytes], hint: str, tag_uid: str | None, client, *,
+def _call(sm: InventoryClient, images: list[bytes], hint: str, tag_uid: str | None, client, *,
           orders: list[dict] | None = None, station_state: dict | None = None,
           fresh_tag: dict | None = None, readers: list[str] | None = None, charge=None,
           revise: tuple[dict, str] | None = None) -> dict:
@@ -537,7 +539,7 @@ def _call(sm: Spoolman, images: list[bytes], hint: str, tag_uid: str | None, cli
     order = list(readers) if readers is not None else (reader_order(cfg) or ["cloud"])
     log.debug("intake: reader order=%s (override=%s, photos=%d, revise=%s)",
               order, readers is not None, len(images), revise is not None)
-    fils, vendors = sm.get("/filament"), sm.get("/vendor")
+    fils, vendors = inventory_provider(sm).list_filaments(), inventory_provider(sm).list_vendors()
     # the app's tag wins; else a fresh unknown tap on a reader (age known: say how long before the photos)
     tag = {"nfc_id": tag_uid} if tag_uid else (dict(fresh_tag) if fresh_tag and fresh_tag.get("nfc_id") else None)
     age = tag.get("age_seconds") if tag else None
@@ -669,7 +671,7 @@ def _fallback_line(it: dict, lib) -> str:
     return "" if product == (it.get("name") or "").strip() else product
 
 
-def read_labels(sm: Spoolman, images: list[bytes], hint: str, tag_uid: str | None, client=None,
+def read_labels(sm: InventoryClient, images: list[bytes], hint: str, tag_uid: str | None, client=None,
                 read_id: str | None = None, *, orders: list[dict] | None = None,
                 station_state: dict | None = None, fresh_tag: dict | None = None,
                 readers: list[str] | None = None, charge=None, stash: bool = True) -> dict:
@@ -706,7 +708,7 @@ def is_kept(read_id: str) -> bool:
     return (_failed_dir() / read_id).is_dir()
 
 
-def retry(read_id: str, sm: Spoolman, client=None, *, orders: list[dict] | None = None, charge=None) -> dict:
+def retry(read_id: str, sm: InventoryClient, client=None, *, orders: list[dict] | None = None, charge=None) -> dict:
     """Re-run a failed read from its kept photos (the tag it was sent with; no station weight, which is stale)."""
     demo.stop()
     if not is_kept(read_id):

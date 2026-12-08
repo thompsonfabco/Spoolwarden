@@ -11,7 +11,7 @@ from starlette.testclient import TestClient
 
 from spoolwarden import config, intake, modules, pairing, tagsources
 from spoolwarden.api import create_app
-from spoolwarden.spoolman import Spoolman
+from spoolwarden.inventory_client import InventoryClient
 from spoolwarden.station_client import StationClient
 
 JPEG = b"\xff\xd8\xff\xe0" + b"x" * 100
@@ -36,7 +36,7 @@ def fk_env(tmp_path, monkeypatch):
 
 @pytest.fixture
 def sm(spoolman_url):
-    s = Spoolman(spoolman_url)
+    s = InventoryClient(spoolman_url)
     s.ensure_fields()
     return s
 

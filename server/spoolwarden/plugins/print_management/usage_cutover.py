@@ -13,7 +13,7 @@ from ...enterprise.store import StoreError, admin_ops
 from ...inventory_backends import configured_client
 from ...inventory_database import NativeInventory, verify_import
 from ...inventory_port import inventory_provider
-from ...spoolman import SpoolmanError
+from ...inventory_client import InventoryError
 from . import service
 
 
@@ -131,7 +131,7 @@ def command(args):
             backend, origin, digest = verify(cfg,args.snapshot,fingerprint)
             with admin_ops.open_owner_connection() as conn, conn.transaction(), conn.cursor() as cur:
                 generation = activate(cur,args.expected_generation,backend,origin,digest,fingerprint,custody)
-    except (OSError, ValueError, KeyError, sqlite3.Error, StoreError, SpoolmanError, work_admission.WorkBusy) as exc:
+    except (OSError, ValueError, KeyError, sqlite3.Error, StoreError, InventoryError, work_admission.WorkBusy) as exc:
         output.error(str(exc) if isinstance(exc, ValueError) else "Inventory authority could not be verified.")
         return 1
     print(json.dumps({"backend":backend,"generation":generation,"verified":True}))

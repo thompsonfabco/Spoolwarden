@@ -8,7 +8,7 @@ from starlette.testclient import TestClient
 from spoolwarden import api, cli, config, modules, pairing
 from spoolwarden.cli import cmd_devices
 from spoolwarden.bridge import registry
-from spoolwarden.spoolman import Spoolman
+from spoolwarden.inventory_client import InventoryClient
 from test_setup_page import CODE, SERIAL, FakeManager, app, client, env, helper, make, manager, post  # noqa: F401
 
 
@@ -46,7 +46,7 @@ def test_ha_control_routes_and_authed_enforcement(env, manager):
     pr_view = pairing.issue(device_hint="home-assistant", role=pairing.VIEWER_ROLE)
 
     on = modules.enabled(config.load()) | {"printers"}
-    app = api.create_app(Spoolman("http://127.0.0.1:9"), printers=manager, camera_hub=object(),
+    app = api.create_app(InventoryClient("http://127.0.0.1:9"), printers=manager, camera_hub=object(),
                          mapper=object(), enabled_modules=on)
     c = TestClient(app)
     h_ctrl = {"Authorization": f"Bearer {pr_ctrl.token}"}

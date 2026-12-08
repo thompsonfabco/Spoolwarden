@@ -7,7 +7,7 @@ import pytest
 from spoolwarden import alerts, config, event_sink, inventory, station_client, watch
 from spoolwarden.event_sink import StoreSink
 from spoolwarden.events import EventStore
-from spoolwarden.spoolman import SpoolmanError
+from spoolwarden.inventory_client import InventoryError
 from spoolwarden.status import Row
 
 Usage = namedtuple("Usage", "total used free")
@@ -108,19 +108,19 @@ def test_the_limits_come_from_alerts_xml(sink, store, monkeypatch):
 
 # ---------------------------------------------------------------- low spools
 
-class FakeSpoolman:
+class FakeInventory:
     def __init__(self, spools):
         self.spools = {s["id"]: s for s in spools}
         self.down = False
 
     def get(self, path):
         if self.down:
-            raise SpoolmanError("down")
+            raise InventoryError("down")
         if path == "spool":
             return [s for s in self.spools.values() if not s.get("archived")]
         sid = int(path.split("/")[1])
         if sid not in self.spools:
-            raise SpoolmanError("no such spool", 404)
+            raise InventoryError("no such spool", 404)
         return self.spools[sid]
 
 
@@ -131,7 +131,7 @@ def spool(i, left, fid=1, **kw):
 
 
 def test_a_spool_falling_to_the_threshold_writes_spool_low_once(sink, store):
-    sm = FakeSpoolman([spool(1, 400), spool(2, 900, comment=inventory.SEALED_COMMENT)])
+    sm = FakeInventory([spool(1, 400), spool(2, 900, comment=inventory.SEALED_COMMENT)])
     watch.check_low(sm, sink)
     assert kinds(store) == []
     sm.spools[1]["remaining_weight"] = 150
@@ -145,7 +145,7 @@ def test_a_spool_falling_to_the_threshold_writes_spool_low_once(sink, store):
 
 
 def test_the_spool_above_the_threshold_again_or_emptied_or_removed(sink, store):
-    sm = FakeSpoolman([spool(1, 100), spool(2, 90, fid=2), spool(3, 80, fid=3)])
+    sm = FakeInventory([spool(1, 100), spool(2, 90, fid=2), spool(3, 80, fid=3)])
     watch.check_low(sm, sink)
     assert kinds(store) == ["spool.low"] * 3
     sm.spools[1]["remaining_weight"] = 700                           # refilled / weighed
@@ -160,8 +160,8 @@ def test_the_spool_above_the_threshold_again_or_emptied_or_removed(sink, store):
     assert store.conditions() == []
 
 
-def test_spoolman_down_writes_nothing_and_keeps_the_conditions(sink, store):
-    sm = FakeSpoolman([spool(1, 100)])
+def test_inventory_down_writes_nothing_and_keeps_the_conditions(sink, store):
+    sm = FakeInventory([spool(1, 100)])
     watch.check_low(sm, sink)
     sm.down = True
     watch.check_low(sm, sink)
@@ -170,12 +170,12 @@ def test_spoolman_down_writes_nothing_and_keeps_the_conditions(sink, store):
 
 def test_the_event_is_written_whatever_the_switch_says(sink, store):
     alerts.save({"types": {"running_low": False}})
-    watch.check_low(FakeSpoolman([spool(1, 100)]), sink)
+    watch.check_low(FakeInventory([spool(1, 100)]), sink)
     assert kinds(store) == ["spool.low"] and not alerts.is_alert(last(store))
 
 
 def test_the_last_spool_is_in_the_event_for_the_only_last_switch(sink, store):
-    watch.check_low(FakeSpoolman([spool(1, 100)]), sink)
+    watch.check_low(FakeInventory([spool(1, 100)]), sink)
     assert last(store)["data"]["in_stock"] == "0"
     alerts.save({"last_spool_only": True})
     assert alerts.is_alert(last(store))
@@ -264,8 +264,8 @@ def test_a_row_with_its_own_key_uses_it(sink, store):
 
 def test_a_round_runs_every_step_and_one_failure_stops_none(sink, store, monkeypatch, caplog):
     disk(monkeypatch, 4)
-    sm = FakeSpoolman([spool(1, 100)])
-    loop = watch.Loop(sink, spoolman=sm, rows=lambda: [Row("fail", "Backup is old", group="Hub")],
+    sm = FakeInventory([spool(1, 100)])
+    loop = watch.Loop(sink, inventory=sm, rows=lambda: [Row("fail", "Backup is old", group="Hub")],
                       devices=lambda: [])
 
     def boom(*a, **k):

@@ -7,7 +7,7 @@ from starlette.testclient import TestClient
 from spoolwarden import config, inventory, pairing
 from spoolwarden.profiles import statexml
 from spoolwarden.api import create_app
-from spoolwarden.spoolman import Spoolman
+from spoolwarden.inventory_client import InventoryClient
 from spoolwarden.inventory import mutations as inv_mutations, spoolman_client as inv_client
 
 JPEG = b"\xff\xd8\xff\xe0" + b"x" * 100
@@ -32,7 +32,7 @@ def fk_env(tmp_path, monkeypatch):
 
 @pytest.fixture
 def sm(spoolman_url):
-    s = Spoolman(spoolman_url)
+    s = InventoryClient(spoolman_url)
     s.ensure_fields()
     return s
 
@@ -275,8 +275,8 @@ def test_missing_spool_404(sm):
     assert r.status_code == 404 and r.json()["error"] == "not_found" and r.json()["message"]
 
 
-def test_spoolman_down_503(dead_port):
-    dead = Spoolman(f"http://127.0.0.1:{dead_port}", timeout=2)
+def test_inventory_down_503(dead_port):
+    dead = InventoryClient(f"http://127.0.0.1:{dead_port}", timeout=2)
     c = client(dead)
     r = c.get("/api/spools", headers=auth(token()))
     assert r.status_code == 503
@@ -345,14 +345,14 @@ def test_read_oversized_hint_400(sm, caplog):
 
 
 def test_add_failed_502_partial(sm, monkeypatch):
-    from spoolwarden.spoolman import SpoolmanError
+    from spoolwarden.inventory_client import InventoryError
     real_post, spools = sm.post, []
 
     def post(path, body):
         if path == "spool":
             spools.append(1)
             if len(spools) == 2:
-                raise SpoolmanError("spoolman POST spool -> 500: boom", status=500)
+                raise InventoryError("spoolman POST spool -> 500: boom", status=500)
         return real_post(path, body)
     monkeypatch.setattr(sm, "post", post)
     it = {"vendor": "SUNLU", "name": "PETG Grey", "material": "PETG", "net": 1000, "tare": 213, "density": 1.27,
@@ -398,7 +398,7 @@ def test_add_and_link_tag_not_landing_502_partial(sm, monkeypatch):
     assert "tag did not land" in body["message"]
 
 
-def test_read_spoolman_down_503_refunds_cap(sm, dead_port):
+def test_read_inventory_down_503_refunds_cap(sm, dead_port):
     import anthropic
     import httpx
     fake = FakeClaude(READ)
@@ -407,7 +407,7 @@ def test_read_spoolman_down_503_refunds_cap(sm, dead_port):
     assert read(c, tok, [("a.jpg", JPEG)]).status_code == 200
     reads = config.paths().state / "reads.json"
     assert len(statexml.read_list(reads)) == 1
-    dead = Spoolman(f"http://127.0.0.1:{dead_port}", timeout=2)
+    dead = InventoryClient(f"http://127.0.0.1:{dead_port}", timeout=2)
     c_dead = client(dead, fake)
     r = read(c_dead, tok, [("a.jpg", JPEG)])
     assert r.status_code == 503 and r.json()["error"] == "spoolman_unreachable"

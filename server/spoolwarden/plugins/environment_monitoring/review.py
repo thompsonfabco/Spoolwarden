@@ -10,7 +10,7 @@ from ...inventory_port import inventory_provider
 from ...inventory_visibility import public_row
 from ...iso_time import parse_utc
 from ...setup_page import Refused
-from ...spoolman import SpoolmanError
+from ...inventory_client import InventoryError
 from ...telemetry import configured_registry
 from ...telemetry_history import TelemetryHistory
 from . import manual, observations, policies, projection
@@ -69,7 +69,7 @@ def report(scope, params, decision, enterprise_on, can_read_spools=True):
             raise Refused(400, "Invalid spool number") from None
         try:
             spool = inventory_provider(configured_client(cfg)).get_spool(spool_id)
-        except SpoolmanError as exc:
+        except InventoryError as exc:
             raise Refused(404 if exc.status == 404 else 502, "Inventory spool unavailable") from None
         if getattr(spool, "authority", None) != authority or not public_row(spool) or spool.get("id") != spool_id:
             raise Refused(404, "Inventory spool unavailable")

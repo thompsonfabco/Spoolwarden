@@ -1,6 +1,5 @@
 """Per-row bulk preview, checked writes and readback over each supported inventory authority."""
 from contextlib import ExitStack, closing
-import copy
 import sqlite3
 
 import pytest
@@ -8,49 +7,44 @@ from starlette.testclient import TestClient
 
 from spoolwarden import tags, tagsources
 from spoolwarden.inventory import bulk
-from spoolwarden.inventory_backends import NATIVE_URL
+from spoolwarden.inventory_backends import NATIVE_URL, RECOVERY_LINE, validate_selection
 from spoolwarden.inventory_database import import_inventory
 from spoolwarden.inventory_identity import authority_id, rotate
 from spoolwarden.native_inventory_service import create_app
 from spoolwarden.setup_page import Refused
-from spoolwarden.spoolman import Spoolman
+from spoolwarden.inventory_client import InventoryClient
 
 
-@pytest.mark.parametrize("backend", ["spoolman", "native"])
-def test_reviewed_changes_check_each_record_and_reconcile_replay(tmp_path, monkeypatch, backend):
-    cfg = {"inventory_backend": backend, "spoolman_url": NATIVE_URL if backend == "native" else "http://stock.test"}
+def test_a_spoolman_backend_is_refused_with_the_recovery_line():
+    """0.8 runs only its own inventory: a settings file that still names a Spoolman backend is refused up front."""
+    with pytest.raises(ValueError) as refused:
+        validate_selection({"inventory_backend": "spoolman", "spoolman_url": "http://stock.test"})
+    assert str(refused.value) == RECOVERY_LINE
+
+
+def test_reviewed_changes_check_each_record_and_reconcile_replay(tmp_path, monkeypatch):
+    cfg = {"inventory_backend": "native", "spoolman_url": NATIVE_URL}
     filament = {"id": 1, "name": "PLA", "material": "PLA", "weight": 400}
     rows = [{"id": i, "filament": filament, "initial_weight": 400, "used_weight": 20, "location": "Box",
              "registered": "2026-01-01T00:00:00Z", "extra": {}, **({"project_id": "private"} if i == 2 else {})}
             for i in (1, 2, 3, 4)]
     writes = []
     with ExitStack() as stack:
-        if backend == "native":
-            path = tmp_path / "stock.sqlite"
-            with closing(sqlite3.connect(path)) as db:
-                import_inventory(db, vendors=[], filaments=[filament], spools=rows)
-            http = stack.enter_context(TestClient(create_app(path), base_url="http://localhost"))
-            def get(sm, route):
-                reply = http.get("/api/v1/" + route)
-                reply.raise_for_status()
-                return reply.json()
-            def patch(sm, route, body):
-                writes.append(route)
-                reply = http.patch("/api/v1/" + route, json=body)
-                reply.raise_for_status()
-                return reply.json()
-        else:
-            def get(sm, route):
-                if route.startswith("spool?") or route == "spool":
-                    return copy.deepcopy(rows)
-                return copy.deepcopy(next(s for s in rows if s["id"] == int(route.split("/")[1])))
-            def patch(sm, route, body):
-                writes.append(route)
-                row = next(s for s in rows if s["id"] == int(route.split("/")[1]))
-                row.update(body)
-                return copy.deepcopy(row)
-        monkeypatch.setattr(Spoolman, "get", get)
-        monkeypatch.setattr(Spoolman, "patch", patch)
+        path = tmp_path / "stock.sqlite"
+        with closing(sqlite3.connect(path)) as db:
+            import_inventory(db, vendors=[], filaments=[filament], spools=rows)
+        http = stack.enter_context(TestClient(create_app(path), base_url="http://localhost"))
+        def get(sm, route):
+            reply = http.get("/api/v1/" + route)
+            reply.raise_for_status()
+            return reply.json()
+        def patch(sm, route, body):
+            writes.append(route)
+            reply = http.patch("/api/v1/" + route, json=body)
+            reply.raise_for_status()
+            return reply.json()
+        monkeypatch.setattr(InventoryClient, "get", get)
+        monkeypatch.setattr(InventoryClient, "patch", patch)
         authority = authority_id(cfg)
         def run(operation, items, apply=False):
             return bulk.perform({"operation": operation, "authority": authority, "items": items}, apply, cfg)["items"]

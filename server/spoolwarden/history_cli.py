@@ -250,11 +250,11 @@ def cmd_undo(api, sm_factory, *, event_id: int | None = None, yes: bool = False)
     if rc is not None:
         return rc
     from . import event_sink, undo
-    from .spoolman import SpoolmanError
+    from .inventory_client import InventoryError
     try:
         with event_sink.acting({"type": "cli"}):
             res = undo.undo_event(event_id, sm_factory(), actor={"type": "cli"})
-    except (undo.EventNotFound, undo.UndoError, SpoolmanError) as e:
+    except (undo.EventNotFound, undo.UndoError, InventoryError) as e:
         output.emit({"ok": False, "error": type(e).__name__, "text": str(e)})
         output.error(str(e))
         return output.FAILED
@@ -369,7 +369,7 @@ def cmd_import(sm_factory, *, kind: str, file: str, yes: bool = False) -> int:
     if rc is not None:
         return rc
     from . import csv_io
-    from .spoolman import SpoolmanError
+    from .inventory_client import InventoryError
     try:
         raw_bytes = pathlib.Path(file).read_bytes()
     except OSError as e:
@@ -382,7 +382,7 @@ def cmd_import(sm_factory, *, kind: str, file: str, yes: bool = False) -> int:
         return output.FAILED
     try:
         dry = _import_call(sm_factory, kind, csv_text, True)
-    except (csv_io.CsvError, ValueError, SpoolmanError) as e:
+    except (csv_io.CsvError, ValueError, InventoryError) as e:
         output.error(getattr(e, "message", None) or str(e))
         return output.FAILED
     rows = dry.get("rows") or []
@@ -405,7 +405,7 @@ def cmd_import(sm_factory, *, kind: str, file: str, yes: bool = False) -> int:
         return rc
     try:
         res = _import_call(sm_factory, kind, csv_text, False)
-    except (csv_io.CsvError, ValueError, SpoolmanError) as e:
+    except (csv_io.CsvError, ValueError, InventoryError) as e:
         output.error(getattr(e, "message", None) or str(e))
         return output.FAILED
     output.emit(res)

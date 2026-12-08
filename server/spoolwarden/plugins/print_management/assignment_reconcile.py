@@ -9,7 +9,7 @@ from ...enterprise import store
 from ...enterprise.store.repos import production_assignment
 from ...inventory_backends import configured_client
 from ...inventory_port import inventory_provider
-from ...spoolman import SpoolmanError
+from ...inventory_client import InventoryError
 from . import assignment_engine, control_gate, service
 
 _MASS_QUANT = Decimal("0.001")  # Mass precision (0.001 g) for spool allocation and deduction.
@@ -179,7 +179,7 @@ def _fetch_inventory_snapshot(cfg: dict) -> tuple[str | None, dict[str, dict]]:
         authority = inventory_identity.authority_id(cfg)
         port = inventory_provider(configured_client(cfg, timeout=5))
         rows = port.list_spools(archived=True)
-    except (ValueError, SpoolmanError, OSError, KeyError):
+    except (ValueError, InventoryError, OSError, KeyError):
         return None, {}
     by_id: dict[str, dict] = {}
     if isinstance(rows, list):

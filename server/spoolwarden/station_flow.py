@@ -23,6 +23,7 @@ import textwrap
 import unicodedata
 
 from . import intake, inventory, spoken, tags
+from .inventory_port import inventory_provider
 from .station.page import catalogue_text as _t
 
 log = logging.getLogger(__name__)
@@ -247,7 +248,7 @@ def save(sm, rules: dict, body: dict, returner=None) -> dict:
             if not isinstance(sid, int) or isinstance(sid, bool):
                 raise FlowError(400, "bad_request", "spool_id must be a whole number", lines("Bad request"))
             try:
-                target = sm.get(f"spool/{sid}")
+                target = inventory_provider(sm).get_spool(sid)
                 sealed_now = inventory.SEALED_COMMENT in (target.get("comment") or "")
                 inventory.link_tag(sm, sid, uid, force=False, dry=dry, keep_sealed=sealed_now)  # opened: first_used
             except inventory.TagConflict as e:
@@ -260,7 +261,7 @@ def save(sm, rules: dict, body: dict, returner=None) -> dict:
             # only checked here (dry); the return writes it under its own lock, after its checked-out check and before its
             # event, so the return's Undo stays possible and a spool that stopped being checked out between the check above
             # and the lock is refused with nothing written
-            s = sm.get(f"spool/{sid}") if sealed_now else inventory.update_spool(sm, sid, gross=gross, dry=dry or bool(back))
+            s = inventory_provider(sm).get_spool(sid) if sealed_now else inventory.update_spool(sm, sid, gross=gross, dry=dry or bool(back))
         except ValueError as e:
             raise FlowError(422, "weight_out_of_range", str(e), lines("Weight too low", "check the scale")) from e
         v = _spool_view(s)
@@ -309,7 +310,7 @@ def save(sm, rules: dict, body: dict, returner=None) -> dict:
     from . import intake_history
     intake_history.record_save(r.saved, source="station", device="intake station", read_id=item.get("read_id"),
                                tag=uid, weight=gross)
-    v = _spool_view(sm.get(f"spool/{r.spool_ids[0]}"))
+    v = _spool_view(inventory_provider(sm).get_spool(r.spool_ids[0]))
     return {"spool_id": v["id"], "created": True, "dry": False, "sealed": sealed, "remaining_g": v["remaining_g"],
             "location": v["location"], "speak": spoken.speak("Saved", v["name"], mat=v["material"]),
             "display": lines("Saved", v["name"] or "",

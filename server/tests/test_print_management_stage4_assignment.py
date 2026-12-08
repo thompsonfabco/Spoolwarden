@@ -1113,7 +1113,7 @@ def test_pg_s4_b1_cross_owner_ro_and_unprivileged_denied(pg_store, pg_role_conn,
 def test_pg_s4_b3_two_spool_single_channel_and_secondary_supersession(pg_store, pg_role_conn, tmp_path, monkeypatch):
     from datetime import timedelta
     from spoolwarden.plugins.print_management import reservations
-    from spoolwarden.spoolman import Spoolman
+    from spoolwarden.inventory_client import InventoryClient
     from test_enterprise_pg_reservations import _ready_assignment
 
     owner, uid, tok, _app = _setup_pg_app(pg_role_conn, tmp_path, monkeypatch)
@@ -1145,7 +1145,7 @@ def test_pg_s4_b3_two_spool_single_channel_and_secondary_supersession(pg_store, 
         },
     ]
     monkeypatch.setattr(
-        Spoolman,
+        InventoryClient,
         "_request",
         lambda _client, _method, _path, _body=None: [dict(s) for s in spools_payload],
     )

@@ -8,7 +8,7 @@ from starlette.testclient import TestClient
 from spoolwarden import alerts_api, api, config, modules, pairing, setup_code, helper as setup_helper
 from spoolwarden.helper import ops_storage
 from spoolwarden.bridge import registry
-from spoolwarden.spoolman import Spoolman
+from spoolwarden.inventory_client import InventoryClient
 from spoolwarden.web import intake, mcp_tools
 from test_setup_page import BASE, CODE, H, HOME, SERIAL, FakeManager, Helper, client, env, helper, make, manager, post  # noqa: F401
 from test_setup_trusted import _trust
@@ -131,7 +131,7 @@ def test_api_alerts_patch_saves_and_maps_refusals(env):
     pairing.make_cert("kit", ["192.0.2.5"], config.paths().etc)
     pr = pairing.issue(device_hint="phone")
     tok = pr.token
-    app = api.create_app(Spoolman("http://127.0.0.1:9"), enabled_modules=modules.enabled(config.load()))
+    app = api.create_app(InventoryClient("http://127.0.0.1:9"), enabled_modules=modules.enabled(config.load()))
     c = TestClient(app)
     hdr = {"Authorization": f"Bearer {tok}"}
 
@@ -151,7 +151,7 @@ def test_home_web_routes_allows_alerts_patch_and_viewer_stays_get_only(env):
 
     pairing.make_cert("kit", ["192.0.2.5"], config.paths().etc)
     pr_viewer = pairing.issue(device_hint="home-assistant", role=pairing.VIEWER_ROLE)
-    app = api.create_app(Spoolman("http://127.0.0.1:9"), enabled_modules=modules.enabled(config.load()))
+    app = api.create_app(InventoryClient("http://127.0.0.1:9"), enabled_modules=modules.enabled(config.load()))
     c = TestClient(app)
     r = c.patch("/api/alerts", json={"low_spool_g": 100}, headers={"Authorization": f"Bearer {pr_viewer.token}"})
     assert r.status_code == 403
@@ -167,7 +167,7 @@ def test_intake_app_alerts_patch_home_only_and_forwards():
             return {"ok": True, **body}
 
     kit = FakeKit()
-    tools = mcp_tools.Tools(Spoolman("http://127.0.0.1:9"), kit_api=kit, kit_writes=True)
+    tools = mcp_tools.Tools(InventoryClient("http://127.0.0.1:9"), kit_api=kit, kit_writes=True)
     home_app = Starlette(routes=intake.IntakeApp(
         tools, public_url=None, lan_cidrs=["192.0.2.0/24"], push=False,
         host_ok=lambda r: True, kit_api=kit,

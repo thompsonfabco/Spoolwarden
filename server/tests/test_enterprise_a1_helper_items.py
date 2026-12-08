@@ -20,7 +20,7 @@ from spoolwarden.enterprise import policy, rbac, service_accounts, sessions, use
 from spoolwarden.enterprise.auth import helper_client
 from spoolwarden.enterprise.store import restore
 from spoolwarden.enterprise.store.errors import PermissionDenied, StoreError
-from spoolwarden.spoolman import Spoolman
+from spoolwarden.inventory_client import InventoryClient
 
 CODE = "13572468"
 ADMIN_PW = "Tq7-zebra-lantern-91"
@@ -127,7 +127,7 @@ def test_a1_12_a_database_refusal_of_a_key_short_of_a_floor_is_step_up_unavailab
     """Before: a key's database refusal (42501) was answered 401 `session_expired` whatever the floors, as if a
     session had ended. Now, with `step_up.service_accounts_exempt` off and a floor above 1, 403
     `step_up_unavailable`; the request is refused either way."""
-    sm = Spoolman(spoolman_url)
+    sm = InventoryClient(spoolman_url)
     sm.ensure_fields()
     client = TestClient(api.create_app(sm=sm), client=("127.0.0.1", 1234), base_url="https://workshop-hub:8710")
     key, _ = service_accounts.create_service_account("reader", "viewer", expires_in_days=30)
@@ -230,7 +230,7 @@ def test_a1_17_the_kit_route_never_passes_an_assurance_level(env, spoolman_url):
     users.create_user("boss", "administrator", password=ADMIN_PW)
     pairer = _pairer()
     _policy(sessions_={"admin_min_aal": 2})
-    sm = Spoolman(spoolman_url)
+    sm = InventoryClient(spoolman_url)
     sm.ensure_fields()
     client = TestClient(api.create_app(sm=sm), client=("127.0.0.1", 1234), base_url="https://workshop-hub:8710")
     web = pairing.redeem_code(pairing.issue("web (MCP)", role=pairing.WEB_ROLE).code)

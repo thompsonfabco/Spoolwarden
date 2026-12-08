@@ -31,7 +31,7 @@ from spoolwarden import (
     setup_page,
 )
 from spoolwarden.enterprise import mfa, policy, root_mfa, service_accounts, sessions, users
-from spoolwarden.spoolman import Spoolman
+from spoolwarden.inventory_client import InventoryClient
 
 ORIGIN = {"Origin": "https://workshop-hub:8710"}
 USR_ID_RE = re.compile(r"^usr_[0-9a-f]{16}$")
@@ -82,7 +82,7 @@ def enterprise_store_env(request, tmp_path, monkeypatch):
 
 @pytest.fixture
 def api_app(spoolman_url):
-    sm = Spoolman(spoolman_url)
+    sm = InventoryClient(spoolman_url)
     sm.ensure_fields()
     return api.create_app(sm=sm)
 

@@ -8,7 +8,7 @@ from starlette.testclient import TestClient
 from spoolwarden import config, inventory, pairing, station_flow, tags
 from spoolwarden.api import create_app
 from spoolwarden.inventory import mutations as inventory_mutations
-from spoolwarden.spoolman import Spoolman
+from spoolwarden.inventory_client import InventoryClient
 
 JPEG = b"\xff\xd8\xff\xe0" + b"x" * 100
 UID = "a:b:c:d:e:f:1"
@@ -39,7 +39,7 @@ def no_lines(monkeypatch):  # recording product lines needs the library and a bu
 
 @pytest.fixture
 def sm(spoolman_url):
-    s = Spoolman(spoolman_url)
+    s = InventoryClient(spoolman_url)
     s.ensure_fields()
     return s
 
@@ -401,7 +401,7 @@ def test_the_retry_takes_only_a_whole_number_spool_id(sm, sid):
     assert r.status_code == 400 and r.json()["error"] == "bad_request"
 
 
-def test_spoolman_failing_before_any_spool_exists_is_a_502_without_a_spool_id(sm, monkeypatch):
+def test_inventory_failing_before_any_spool_exists_is_a_502_without_a_spool_id(sm, monkeypatch):
     def fail(*a, **kw):
         raise inventory.AddFailed("spoolman said no", inventory.AddResult())
     monkeypatch.setattr(inventory, "add_and_link", fail)

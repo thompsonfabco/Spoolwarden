@@ -15,7 +15,7 @@ from spoolwarden import config, inventory, pairing, station_flow, storage, web_a
 from spoolwarden.api import create_app
 from spoolwarden.api import middleware as api
 from spoolwarden.bridge import family
-from spoolwarden.spoolman import Spoolman
+from spoolwarden.inventory_client import InventoryClient
 from spoolwarden.web import mcp_tools
 from spoolwarden.web.intake import IntakeApp
 from spoolwarden.web.slots import INTAKE_DEVICE, SlotError
@@ -49,7 +49,7 @@ def no_sink_left_behind():
 
 @pytest.fixture
 def sm(spoolman_url):
-    s = Spoolman(spoolman_url)
+    s = InventoryClient(spoolman_url)
     s.ensure_fields()
     return s
 

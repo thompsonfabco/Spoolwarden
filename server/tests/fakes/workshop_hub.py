@@ -10,7 +10,7 @@ import pytest
 from spoolwarden import api, config, intake_history, library, modules, pairing, reader_tokens, setup_code
 from spoolwarden.bridge import registry
 from spoolwarden.helper import _jobs as helper_jobs
-from spoolwarden.spoolman import Spoolman
+from spoolwarden.inventory_client import InventoryClient
 
 import test_builds as TB
 import test_generate as TG
@@ -42,7 +42,7 @@ def hub_app(tmp_path, monkeypatch, spoolman_url):
     cfg["spoolman_url"] = spoolman_url
     config.save(cfg)
     setup_code.write(CODE)
-    sm = Spoolman(spoolman_url)
+    sm = InventoryClient(spoolman_url)
     sm.ensure_fields()
     with httpx.Client() as c:
         vendor = c.post(spoolman_url + "/api/v1/vendor", json={"name": "Polymaker"}).json()["id"]
@@ -72,6 +72,6 @@ def hub_app(tmp_path, monkeypatch, spoolman_url):
     _rebuild(fake, 1.31, TG.NOW + 1)
 
     port = [0]
-    yield (api.create_app(Spoolman(spoolman_url), printers=FakeManager(), camera_hub=object(), mapper=object(),
+    yield (api.create_app(InventoryClient(spoolman_url), printers=FakeManager(), camera_hub=object(), mapper=object(),
                           enabled_modules=modules.enabled(config.load()),
                           setup={"helper": Helper(), "hosts": lambda: {"127.0.0.1", f"127.0.0.1:{port[0]}"}}), port)

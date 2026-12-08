@@ -17,7 +17,7 @@ import time
 from collections import Counter
 
 from . import config, inventory, menu_ui, output, storage, storage_api
-from .spoolman import Spoolman, SpoolmanError
+from .inventory_client import InventoryClient, InventoryError
 from .storage import ANY, BULK, CONTAINERS, MATERIALS, NONE, Location
 
 FOOTER = "The places fill in this order. Change them: sudo spoolwarden locations -h"
@@ -108,8 +108,8 @@ def reason(e: Exception) -> str:
     """The sentence of a failure of the save (a refusal, the storage's own Error text, Spoolman)."""
     if isinstance(e, storage_api.StorageRefused) and e.errors:
         return e.errors[0]["error"]
-    if isinstance(e, SpoolmanError):
-        return f"Spoolman did not answer: {e}"
+    if isinstance(e, InventoryError):
+        return f"The inventory did not answer: {e}"
     return error_text(str(e))[0]
 
 
@@ -125,9 +125,9 @@ def refused(e: "storage_api.StorageRefused") -> int:
 
 # ---------- the command ----------
 
-def default_spoolman() -> Spoolman:
+def default_spoolman() -> InventoryClient:
     """The Spoolman of this Hub for a screen of `config` or `config show`, which must not wait long for it."""
-    return configured_client(config.load(), timeout=5, default=Spoolman)
+    return configured_client(config.load(), timeout=5, default=InventoryClient)
 
 
 def _sm(sm_factory):
@@ -150,8 +150,8 @@ def cmd_list(sm_factory) -> int:
     """`locations`: the list in fill order; `--json` is the answer of GET api/storage."""
     try:
         view = _view(_sm(sm_factory))
-    except SpoolmanError as e:
-        output.error(f"Spoolman did not answer: {e}", "start Spoolman, then run it again.")
+    except InventoryError as e:
+        output.error(f"The inventory did not answer: {e}", "check that the Hub is running, then run it again.")
         return output.FAILED
     except storage.StorageError as e:
         output.error(*error_text(str(e)))
@@ -205,8 +205,8 @@ class _Plan:
 def _open_plan(sm_factory) -> "_Plan | int":
     try:
         return _Plan(_sm(sm_factory))
-    except SpoolmanError as e:
-        output.error(f"Spoolman did not answer: {e}", "start Spoolman, then run it again.")
+    except InventoryError as e:
+        output.error(f"The inventory did not answer: {e}", "check that the Hub is running, then run it again.")
         return output.FAILED
 
 
@@ -255,8 +255,8 @@ def _save(sm, rows: list[dict], result: str, *, json_extra: dict | None = None, 
     except ValueError as e:                  # inventory.RenamePending and the like: Error and Fix lines in the text
         output.error(*error_text(str(e)))
         return output.FAILED
-    except SpoolmanError as e:
-        output.error(f"Spoolman did not answer: {e}. Nothing more was changed.",
+    except InventoryError as e:
+        output.error(f"The inventory did not answer: {e}. Nothing more was changed.",
                      "run the same command again; it finishes where it stopped.")
         return output.FAILED
     from . import cli
@@ -487,7 +487,7 @@ class NoSpools:
         return []
 
     def patch(self, path, body):
-        raise SpoolmanError("no Spoolman yet", 0)
+        raise InventoryError("no Spoolman yet", 0)
 
 
 def _blank_row() -> dict:
@@ -524,7 +524,7 @@ class StorageEditor:
                 try:
                     self._spools = (self.sm_factory or default_spoolman)()
                     self._taken = inventory._used_locations(self._spools)
-                except (SpoolmanError, OSError, KeyError) as e:
+                except (InventoryError, OSError, KeyError) as e:
                     self._spools, self._taken, self.offline = False, Counter(), str(e)
         return self._spools or None
 
@@ -585,7 +585,7 @@ class StorageEditor:
         for n in storage_api.notices(storage_of(self.rows, self.before)):
             after.append(f"Note: {n['text']}")
         if self.offline:
-            after.append(f"Note: Spoolman did not answer ({self.offline}), so how full the places are is not shown.")
+            after.append(f"Note: the inventory did not answer ({self.offline}), so how full the places are is not shown.")
         return menu_ui.Screen("storage", "Settings > Storage locations", screen_rows,
                               actions=(("a", "add"), ("m", "move"), ("r", "remove")),
                               save="" if self.owner.embedded else "save", leave="back",
@@ -889,7 +889,7 @@ class StorageEditor:
         refusal / Spoolman error for the owner to word."""
         sm = self.spools()
         if sm is None:
-            raise SpoolmanError(self.offline or "no answer", 0)
+            raise InventoryError(self.offline or "no answer", 0)
         out = storage_api.save(sm, {"locations": rows})
         if not out.get("saved"):
             with self.owner.ui.suspended():          # only the rename job shows progress on the terminal; a plain save stays in the menu

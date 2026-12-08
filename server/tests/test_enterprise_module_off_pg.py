@@ -212,7 +212,7 @@ def test_module_off_apply_plan_has_zero_pg_actions_packages_or_units(tmp_path, m
         d.mkdir(exist_ok=True)
         monkeypatch.setenv(f"FK_{name.upper()}", str(d))
     monkeypatch.setenv("SPOOLWARDEN_NO_SYSTEMD", "1")
-    config.save({"placement": {"box_count": 2}, "modules": {"server": True, "spoolman": True}})
+    config.save({"placement": {"box_count": 2}, "modules": {"server": True}})
 
     actions = apply.plan(config.load())
     kinds = {a.kind for a in actions}
@@ -236,7 +236,7 @@ def test_module_off_explicit_false_key_plans_one_off_step_that_carries_nothing_l
         d.mkdir(exist_ok=True)
         monkeypatch.setenv(f"FK_{name.upper()}", str(d))
     monkeypatch.setenv("SPOOLWARDEN_NO_SYSTEMD", "1")
-    config.save({"placement": {"box_count": 2}, "modules": {"server": True, "spoolman": True, "enterprise": False}})
+    config.save({"placement": {"box_count": 2}, "modules": {"server": True, "enterprise": False}})
     (tmp_path / "etc" / "enterprise").mkdir()
     (tmp_path / "etc" / "enterprise" / "database.xml").write_text('<enterprise-database version="1"/>\n',
                                                                     encoding="utf-8")

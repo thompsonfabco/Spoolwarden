@@ -21,7 +21,7 @@ from spoolwarden.enterprise.auth.types import ClientContext
 from spoolwarden.enterprise.store import get as get_store
 from spoolwarden.enterprise.store.repos import credentials as cred_repos
 from spoolwarden.enterprise.users import AuthError, UserError
-from spoolwarden.spoolman import Spoolman
+from spoolwarden.inventory_client import InventoryClient
 
 
 @pytest.fixture(autouse=True)
@@ -44,7 +44,7 @@ def enterprise_env(tmp_path, monkeypatch, pg_store):
 
 @pytest.fixture
 def sm(spoolman_url):
-    s = Spoolman(spoolman_url)
+    s = InventoryClient(spoolman_url)
     s.ensure_fields()
     return s
 

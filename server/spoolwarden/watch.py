@@ -489,12 +489,12 @@ def check_low(sm, sink=None, settings: dict | None = None) -> None:
     """spool.low for each opened spool that is at or under the threshold and not raised yet; spool.ok (or
     condition.cleared when the spool is gone) for each raised one that is not low any more. Nothing when Spoolman
     cannot be read."""
-    from .spoolman import SpoolmanError
+    from .inventory_client import InventoryError
     sink = sink if sink is not None else event_sink.sink()
     s = settings or alerts.load()
     try:
         spools = inventory_provider(sm).list_spools() or []
-    except SpoolmanError as e:
+    except InventoryError as e:
         log.info("spools are not checked for running low: %s", e)
         return
     low = {r["id"]: r for r in alerts.running_low(spools, s)["spools"]}
@@ -514,7 +514,7 @@ def check_low(sm, sink=None, settings: dict | None = None) -> None:
             continue
         try:
             inventory_provider(sm).get_spool(key)
-        except SpoolmanError as e:
+        except InventoryError as e:
             if e.status == 404:
                 sink.write("condition.cleared", subject, HUB, {"key": f"spool-low:{key}", "reason": "subject_removed"})
             continue
@@ -655,10 +655,10 @@ class Loop:
     against the present state, and once a day the deletion of old month files. A step that fails is logged and the
     others still run. `rows()` gives the Checks rows (status.collect in the Hub), `devices()` the paired devices."""
 
-    def __init__(self, sink=None, *, spoolman=None, watcher: Watcher | None = None, rows=None, devices=None,
+    def __init__(self, sink=None, *, inventory=None, watcher: Watcher | None = None, rows=None, devices=None,
                  bambu=None, every: float = EVERY, first: float = FIRST_AFTER, clock=time.monotonic):
         self._sink = sink
-        self.sm, self.watcher, self._rows, self._devices, self._bambu = spoolman, watcher, rows, devices, bambu
+        self.sm, self.watcher, self._rows, self._devices, self._bambu = inventory, watcher, rows, devices, bambu
         self.every, self.first, self._clock = every, first, clock
         self._last_prune: float | None = None
         self.telemetry = None  # optional Hub-owned durable history

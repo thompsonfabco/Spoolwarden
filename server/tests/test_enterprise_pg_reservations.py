@@ -9,7 +9,7 @@ from psycopg.types.json import Jsonb
 from spoolwarden import config, inventory_identity
 from spoolwarden.enterprise.store.repos import production_reservations as repo
 from spoolwarden.plugins.print_management import admission_anchor, reservations
-from spoolwarden.spoolman import Spoolman
+from spoolwarden.inventory_client import InventoryClient
 from test_enterprise_pg_job_lifecycle import _session
 from test_enterprise_pg_manual_storage import _plan
 
@@ -26,7 +26,7 @@ def _ready_assignment(owner, pg_store, uid, monkeypatch, *, remaining=160, power
     def fetch(client,method,path,body=None):
         assert method=="GET" and path=="spool?allow_archived=true", (method,path)
         return [dict(stock)]
-    monkeypatch.setattr(Spoolman,"_request",fetch)
+    monkeypatch.setattr(InventoryClient,"_request",fetch)
     owner.execute("INSERT INTO production.inventory_authority(authority_id,backend,generation,snapshot_digest) "
                   "VALUES(%s,'spoolman',1,%s) ON CONFLICT DO NOTHING",(authority,"f"*64))
     plate,approval,qualification,printer = _plan(owner,uid)
@@ -172,10 +172,10 @@ def test_at071_marker_change_marks_uncertain_and_blocks(uploads, pg_store, monke
     def moved_marker(client,method,path,body=None):
         return [{"id":7,"registered":"re-tagged","location":"A1","remaining_weight":400,"initial_weight":1000,
                  "used_weight":600,"archived":False,"last_used":"","filament":{"material":"PETG","color_hex":"000000"}}]
-    monkeypatch.setattr(Spoolman,"_request",moved_marker)
+    monkeypatch.setattr(InventoryClient,"_request",moved_marker)
     plate4,body4,_ = _ready_assignment(owner,pg_store,uid,monkeypatch,remaining=400)
     # Restore moved_marker since _ready_assignment overwrites Spoolman._request.
-    monkeypatch.setattr(Spoolman,"_request",moved_marker)
+    monkeypatch.setattr(InventoryClient,"_request",moved_marker)
     held_marker = _plan_and_assign(writer,token,uid,plate4,body4)
     assert held_marker=={"outcome":"held","reason_code":"material_unavailable"}
     assert owner.execute("SELECT state FROM production.material_reservation WHERE attempt_id=%s",
@@ -216,7 +216,7 @@ def test_at071_writer_confirmed_settlement_with_source_update_settles_consumed(u
         return [{"id":7,"registered":"birth","location":"A1","remaining_weight":165,"initial_weight":1000,
                  "used_weight":835,"archived":False,"last_used":"2026-12-06T00:05:00Z",
                  "filament":{"material":"PETG","color_hex":"000000"}}]
-    monkeypatch.setattr(Spoolman,"_request",settled_stock)
+    monkeypatch.setattr(InventoryClient,"_request",settled_stock)
     args = (plate,body["printer_id"],body["qualification_id"],body["approval_id"],body["attempt_id"],1)
     # Refresh stock via repo.sample directly as the inventory capture task.
     revision = "c"*64
@@ -262,7 +262,7 @@ def test_at071_sealed_duplicate_location_and_review_cli_invalidation(uploads, pg
     def sealed_fetch(client,method,path,req_body=None):
         return [{"id":7,"registered":"birth","location":sealed_name,"remaining_weight":300,"initial_weight":1000,
                  "used_weight":700,"archived":False,"filament":{"material":"PETG","color_hex":"000000"}}]
-    monkeypatch.setattr(Spoolman,"_request",sealed_fetch)
+    monkeypatch.setattr(InventoryClient,"_request",sealed_fetch)
     # Insert revision 2 pointing to sealed_name so entry["location"] matches, yet _stock still rejects sealed location.
     with owner.transaction(), owner.cursor() as cur:
         reservations.review(cur, _review_doc(1, sealed_name))
@@ -274,7 +274,7 @@ def test_at071_sealed_duplicate_location_and_review_cli_invalidation(uploads, pg
                  "used_weight":700,"archived":False,"filament":{"material":"PETG","color_hex":"000000"}},
                 {"id":8,"registered":"other","location":"A1","remaining_weight":300,"initial_weight":1000,
                  "used_weight":700,"archived":False,"filament":{"material":"PETG","color_hex":"000000"}}]
-    monkeypatch.setattr(Spoolman,"_request",dup_fetch)
+    monkeypatch.setattr(InventoryClient,"_request",dup_fetch)
     with owner.transaction(), owner.cursor() as cur:
         reservations.review(cur, _review_doc(2, "A1"))
     assert _plan_and_assign(writer,token,uid,plate,body)=={"outcome":"held","reason_code":"material_unavailable"}
@@ -283,7 +283,7 @@ def test_at071_sealed_duplicate_location_and_review_cli_invalidation(uploads, pg
     def ok_fetch(client,method,path,req_body=None):
         return [{"id":7,"registered":"birth","location":"A1","remaining_weight":300,"initial_weight":1000,
                  "used_weight":700,"archived":False,"filament":{"material":"PETG","color_hex":"000000"}}]
-    monkeypatch.setattr(Spoolman,"_request",ok_fetch)
+    monkeypatch.setattr(InventoryClient,"_request",ok_fetch)
     assert _plan_and_assign(writer,token,uid,plate,body)["outcome"]=="ok"
 
     # Re-review via review-material CLI (revision 4) normalizes color_hex and marks prior held reservation uncertain.

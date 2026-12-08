@@ -20,7 +20,7 @@ from fakes import local_reader_fake as lrf
 from spoolwarden import cli, config, intake, intake_history, local_intake_install, local_reader, reader_corrections, helper as setup_helper, share_corrections, share_queue
 from spoolwarden.cli import intake_corrections
 from spoolwarden.helper import _jobs as helper_jobs
-from spoolwarden.spoolman import Spoolman
+from spoolwarden.inventory_client import InventoryClient
 
 from test_hub_page_audit import ALLOW, _run, hub_app, hub_change, ITEM  # noqa: F401
 from test_hub_presets_ui import _drive, T, hub  # noqa: F401
@@ -69,7 +69,7 @@ def _record(spoolman_url, *, photos=1):
             "vendor": "Polymaker", "name": "PolyTerra PLA Charcoal Black", "color_hex": "2B2B2E"}
     read = {"item": {"confidence_levels": {k: "high" for k in item if k not in ("count", "sealed")}, "confidence": 0.9},
             "engine": {"reader": "local", "model": "label-reader", "tier": "full"}, "confidence_rated": True} if photos else None
-    return _seed(Spoolman(spoolman_url), item, source="phone", photos=photos, read=read)[0]
+    return _seed(InventoryClient(spoolman_url), item, source="phone", photos=photos, read=read)[0]
 
 
 def _jobs(monkeypatch, data):

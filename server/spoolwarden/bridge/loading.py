@@ -53,7 +53,7 @@ Errors (the API maps them):
   connection.UnknownPrinter    -> 404 not_found (printer not in the registry)
   NotFound                     -> 404 not_found (unknown slot, unknown or archived spool, empty slot on unload)
   SlotWriteFailed              -> the printer refused the write (e.g. Developer Mode needed); nothing in Spoolman
-  spoolman.SpoolmanError       -> Spoolman failed (after a confirmed printer write: the slot is already set)"""
+  inventory_client.InventoryError -> the inventory failed (after a confirmed printer write: the slot is already set)"""
 from __future__ import annotations
 
 from spoolwarden.inventory_port import inventory_provider
@@ -64,7 +64,7 @@ import threading
 import time
 
 from .. import event_sink, inventory, profiles
-from ..spoolman import SpoolmanError
+from ..inventory_client import InventoryError
 from . import ams, hardware, layout, mapping, registry, slottest, snapshot, status
 from .connection import PrinterOffline, UnknownPrinter
 
@@ -230,7 +230,7 @@ def _spool(sm, spool_id) -> dict:
         s = inventory_provider(sm).get_spool(int(spool_id))
     except (TypeError, ValueError) as e:
         raise NotFound(f"spool {spool_id!r} not found") from e
-    except SpoolmanError as e:
+    except InventoryError as e:
         if e.status == 404:
             raise NotFound(f"spool {spool_id} not found") from e
         raise
