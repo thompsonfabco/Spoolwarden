@@ -6,7 +6,7 @@ currency, vendors. The screens sit at the hashes of INTERFACES-wave1-builder2.md
     GET  inventory/restore-preview       the import report of the pending backup upload (restore with import), or null
     GET  inventory/klipper               the Klipper printers and the ones still on another address (each is asked)
     POST inventory/printer-edits {code, on}      the D7 switch `inventory_printer_edits` (the helper saves the setting)
-    POST inventory/probe {code, url}     the certificate of the other inventory (helper op inventory_source_probe), nothing stored
+    POST inventory/probe {code, url}     the certificate of the other inventory (helper op inventory_source_probe checks, this server reads), nothing stored
     POST inventory/upload  (the file as the body; X-Setup-Code)   the file to import, written to the state folder, then
                                          pinned by the helper (inventory_file_upload)
     GET  inventory/fields/{entity}       the field definitions of spool, filament or vendor
@@ -38,7 +38,7 @@ CURRENCY = "setting/currency"       # the native service's route for the currenc
 
 def upload_path():
     """Where the uploaded body waits for the helper's `inventory_file_upload` op, which reads it, pins it to
-    `inventory_file_path()` (root's file, never written or removed here) and checks it."""
+    `inventory_file_path()` (root's file, never written or removed here) and checks it. This console removes its own copy."""
     return config.paths().state / UPLOAD_DIR / UPLOAD_NAME
 
 
@@ -125,12 +125,20 @@ def routes(page) -> list[tuple]:
         return {"ok": True, "on": body["on"]}
 
     async def probe(request, body):
-        """The source's address and certificate, read by the helper before the job starts (NI-5 `inventory_source_probe`)."""
+        """The source's address and certificate: the helper checks the code and the address (NI-5 `inventory_source_probe`), this
+        server reads the certificate (the helper has no network)."""
         url = body.get("url")
         if not isinstance(url, str) or not url.strip():
             raise Refused(400, "give the address of the other inventory", field="url")
         r = await page._helper({"op": "inventory_source_probe", "code": body.get("code", ""), "url": url.strip()})
-        return {k: r.get(k) for k in ("url", "tls", "cert_sha256", "trusted", "subject", "not_after", "version")}
+        try:
+            got = await anyio.to_thread.run_sync(inventory_migration.probe_source, r.get("url") or url.strip())
+        except ValueError as e:
+            raise Refused(400, str(e), field="url") from None
+        except inventory_migration.MigrationError as e:
+            raise Refused(409 if "own inventory" in str(e) else 502, str(e)) from None
+        return {"url": got.url, "tls": got.tls, "cert_sha256": got.cert_sha256, "trusted": got.trusted,
+                "subject": got.subject, "not_after": got.not_after, "version": got.version}
 
     async def upload(request, body):
         if demo.is_on():

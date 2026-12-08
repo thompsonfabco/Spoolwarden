@@ -301,9 +301,9 @@ def _inventory_job(name: str, req: dict) -> None:
         if trust and not HEX64.fullmatch(trust):
             raise Refused(400, "the certificate fingerprint is 64 hexadecimal characters", field="trust_cert")
         try:
-            mig.check_trust(url.strip(), trust)
-        except mig.MigrationError as e:
-            raise Refused(409, str(e)) from None
+            mig.split_source(url)       # the address only: the certificate rule (`check_trust`) runs in the job, which has a network
+        except ValueError as e:
+            raise Refused(400, str(e), field="url") from None
         mig.write_request(name, url=url.strip(), trust_cert=(trust or "").lower(),
                           import_anyway=req.get("import_anyway") is True)
         return
@@ -318,18 +318,14 @@ def _inventory_job(name: str, req: dict) -> None:
 
 
 def _inventory_source_probe(req: dict) -> dict:
-    """Read a source's address and certificate for the owner to confirm; stores nothing."""
+    """Check the source's address and the page's code; the address and certificate are read by the page's own server
+    (`setup_console.inventory_tab.probe`): this helper has no network (PrivateNetwork, AF_UNIX only)."""
     from spoolwarden import inventory_migration as mig
     try:
-        probe = mig.probe_source(req.get("url") or "")
+        norm = mig.split_source(req.get("url") or "")[4]
     except ValueError as e:
         raise Refused(400, str(e), field="url") from None
-    except mig.MigrationError as e:
-        if "own inventory" in str(e):
-            raise Refused(409, str(e)) from None
-        raise Refused(502, str(e)) from None
-    return {"url": probe.url, "tls": probe.tls, "cert_sha256": probe.cert_sha256, "trusted": probe.trusted,
-            "subject": probe.subject, "not_after": probe.not_after, "version": probe.version}
+    return {"url": norm}
 
 
 def _inventory_api_clients(req: dict) -> dict:
@@ -407,8 +403,7 @@ def _inventory_file_upload(req: dict) -> dict:
         finally:
             bio.unlink(tmp)
     finally:
-        bio.close(fd)
-        bio.unlink(src)
+        bio.close(fd)       # the staged copy is not removed here (its folder is the Hub user's, read-only to this helper): the console drops it
     try:
         mig.check_file(dest)
     except mig.MigrationError as e:

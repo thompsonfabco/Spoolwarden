@@ -173,7 +173,7 @@ def test_file_import_copies_the_sidecars_too(tmp_path):
     assert snap.spools[0]["used_weight"] == 11.0
 
 
-def test_a_file_that_is_not_a_spoolman_is_refused(tmp_path):
+def test_a_file_that_is_not_a_spoolman_is_refused(native, tmp_path):
     other = tmp_path / "other.db"
     with closing(sqlite3.connect(other)) as db:
         db.execute("CREATE TABLE spool (id integer)")
@@ -194,6 +194,7 @@ def native(tmp_path, monkeypatch):
         (tmp_path / name).mkdir(exist_ok=True)
         monkeypatch.setenv(f"FK_{name.upper()}", str(tmp_path / name))
     monkeypatch.setenv("FK_BACKUPS", str(tmp_path / "backups"))
+    (tmp_path / "backups").mkdir(mode=0o700, exist_ok=True)       # the installer makes root's backups folder (where a pinned file and a request wait)
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
     target = tmp_path / "var" / "native" / "inventory.db"
     monkeypatch.setenv("FK_NATIVE_INVENTORY_DB", str(target))
@@ -821,18 +822,26 @@ def test_the_import_jobs_refuse_a_store_with_records(jobs, native):
 
 
 @pytest.mark.skipif(os.name != "posix", reason="the job reads a request root wrote: root owner and mode checks are POSIX")
-def test_a_self_signed_source_needs_the_confirmed_fingerprint_and_a_mismatch_stops_everything(jobs, monkeypatch):
+def test_a_self_signed_source_needs_the_confirmed_fingerprint_in_the_job_not_in_the_helper(jobs, monkeypatch, capsys):
     seen = "ab" * 32
-    monkeypatch.setattr(mig, "probe_source", lambda url, **kw: mig.SourceProbe(url, True, seen, False, None, None, "0.27.0"))
     job = {"name": "inventory_import_url", "confirm": "import", "url": "https://192.0.2.7:7912"}
-    with pytest.raises(ops_system.Refused, match="not trusted; confirm its fingerprint first") as e:
-        ops_system._job(job)
-    assert e.value.status == 409 and seen in e.value.message
-    with pytest.raises(ops_system.Refused, match="changed since you confirmed it"):
-        ops_system._job({**job, "trust_cert": "cd" * 32})
-    assert not jobs
-    ops_system._job({**job, "trust_cert": seen.upper()})
-    assert jobs == ["inventory_import_url"] and mig.read_request()["trust_cert"] == seen
+
+    def no_network(url, **kw):
+        raise AssertionError("the page helper has no network: it must not probe the source")
+
+    monkeypatch.setattr(mig, "probe_source", no_network)
+    ops_system._job(job)                                  # the helper only checks the address and writes the request
+    assert jobs == ["inventory_import_url"] and mig.read_request()["url"] == "https://192.0.2.7:7912"
+    with pytest.raises(ops_system.Refused, match="hexadecimal"):
+        ops_system._job({**job, "trust_cert": "zz"})
+    with pytest.raises(ops_system.Refused) as bad:
+        ops_system._job({**job, "url": "ftp://192.0.2.7"})
+    assert bad.value.status == 400
+    monkeypatch.setattr(mig, "probe_source", lambda url, **kw: mig.SourceProbe(url, True, seen, False, None, None, "0.27.0"))
+    mig.write_request("inventory_import_url", url=job["url"], trust_cert="")          # the job (which has a network) refuses
+    assert mig.run_pending() == 1 and f"(SHA-256): {seen}" in capsys.readouterr().out
+    mig.write_request("inventory_import_url", url=job["url"], trust_cert="cd" * 32)
+    assert mig.run_pending() == 1 and "changed since you confirmed it" in capsys.readouterr().out
 
 
 def test_a_trusted_certificate_is_still_compared_when_a_fingerprint_is_given(monkeypatch):
@@ -843,19 +852,15 @@ def test_a_trusted_certificate_is_still_compared_when_a_fingerprint_is_given(mon
         mig.check_trust("https://x.example:443", "cd" * 32)
 
 
-def test_the_probe_op_reports_what_the_source_shows_and_refuses_what_it_cannot_read(native, monkeypatch):
-    ok = mig.SourceProbe("https://s:7912", True, "ab" * 32, False, "CN=s", "2030-01-01T00:00:00Z", "0.27.0")
-    monkeypatch.setattr(mig, "probe_source", lambda url, **kw: ok)
-    assert ops_system._inventory_source_probe({"url": "https://s:7912"}) == {
-        "url": "https://s:7912", "tls": True, "cert_sha256": "ab" * 32, "trusted": False, "subject": "CN=s",
-        "not_after": "2030-01-01T00:00:00Z", "version": "0.27.0"}
-    monkeypatch.undo()
+def test_the_probe_op_only_checks_the_address_because_the_helper_has_no_network(native, monkeypatch):
+    def no_network(url, **kw):
+        raise AssertionError("the page helper has no network: it must not probe the source")
+
+    monkeypatch.setattr(mig, "probe_source", no_network)
+    assert ops_system._inventory_source_probe({"url": " https://s:7912/ "}) == {"url": "https://s:7912"}
     with pytest.raises(ops_system.Refused) as bad:
         ops_system._inventory_source_probe({"url": "ftp://s"})
     assert bad.value.status == 400
-    with pytest.raises(ops_system.Refused) as down:
-        ops_system._inventory_source_probe({"url": "http://127.0.0.1:9"})
-    assert down.value.status == 502
 
 
 @pytest.mark.skipif(os.name != "posix", reason="the job reads a request root wrote: root owner and mode checks are POSIX")
@@ -883,14 +888,15 @@ def staged(native, monkeypatch, tmp_path):
     return folder, (tmp_path / "good.db").read_bytes()
 
 
-def test_the_upload_op_pins_the_staged_file_and_removes_the_staged_copy(staged):
+def test_the_upload_op_pins_the_staged_file_in_the_backups_folder(staged):
     import hashlib
     folder, good = staged
     (folder / "import.bin").write_bytes(good)
     assert ops_system._inventory_file_upload({}) == {"sha256": hashlib.sha256(good).hexdigest(), "size": len(good)}
     dest = mig.inventory_file_path()
     assert dest.read_bytes() == good and dest.stat().st_mode & 0o777 == 0o600
-    assert not (folder / "import.bin").exists() and not dest.with_name(dest.name + ".tmp").exists()
+    assert dest.parent == config.paths().backups and not dest.with_name(dest.name + ".tmp").exists()
+    assert (folder / "import.bin").exists()     # the staged copy is the Hub user's, in a folder the helper cannot write: the console removes it
 
 
 @pytest.mark.parametrize("what", ["missing", "link", "folder_link", "other_owner", "fifo", "too_large", "not_spoolman"])
