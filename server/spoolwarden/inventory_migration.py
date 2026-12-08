@@ -1419,8 +1419,7 @@ def queue_follow(pid: str, change: str) -> None:
             old = fh.read(FOLLOW_QUEUE_MAX)
     except FileNotFoundError:
         old = b""
-    if old.count(b"
-") >= FOLLOW_QUEUE_LINES or len(pid) > 128:
+    if old.count(bytes([10])) >= FOLLOW_QUEUE_LINES or len(pid) > 128:
         raise MigrationError("The Klipper compatibility listener has many changes waiting. Try again in a minute.")
     bio.write_file(follow_queue_path(), old + (change + " " + pid + chr(10)).encode("utf-8"), 0o600, owner_root=True)
 
