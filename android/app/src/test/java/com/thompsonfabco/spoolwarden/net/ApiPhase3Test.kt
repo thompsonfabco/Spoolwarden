@@ -117,8 +117,22 @@ class ApiPhase3Test {
         assertTrue(h.devices[0].thisOne)
         assertTrue(h.devices[1].outOfDate)
         assertEquals(41L, h.recordsKept)
-        assertEquals("http://hub.local:7912", h.spoolmanUrl)
+        // a 0.7.7 Hub also sends `spoolman_url`: ignored; it names no console screens
+        assertEquals(ConsoleScreens.NONE, h.console)
         assertEquals("https://hub.local:8710/setup", h.hubPage)
+    }
+
+    @Test fun hub080NamesTheConsoleScreensAndSendsNoSpoolmanUrl() = runBlocking {
+        hub.handler = { _ ->
+            200 to """{"name": "H", "version": "0.8.0", "update_available": false, "checks": [],
+                "hub_page": "https://hub.local:8710/setup/",
+                "console": {"screens": {"import": "#inventory/import", "restore": "#backup/restore", "bad": 3}}}"""
+        }
+        val h = api.hub()!!
+        assertEquals("#inventory/import", h.console.hash(ConsoleScreens.IMPORT))
+        assertEquals("#backup/restore", h.console.hash(ConsoleScreens.RESTORE))
+        assertNull(h.console.hash(ConsoleScreens.KLIPPER))
+        assertNull(h.console.hash("bad"))
     }
 
     @Test fun hubWithOptionalPartsMissingIsStillRead() = runBlocking {
@@ -133,8 +147,8 @@ class ApiPhase3Test {
         assertNull(h.backup)
         assertNull(h.reader)
         assertNull(h.recordsKept)
-        assertNull(h.spoolmanUrl)
         assertNull(h.hubPage)
+        assertEquals(ConsoleScreens.NONE, h.console)
         assertTrue(h.features.isEmpty())
         assertTrue(h.devices.isEmpty())
         assertEquals(HubCheckState.Note, h.checks.single().state)
@@ -254,7 +268,7 @@ class ApiPhase3Test {
         assertEquals(404, e.status)
     }
 
-    @Test fun spoolsAsksWithFilterAndReadsLoadedLowAndSpoolmanUrl() = runBlocking {
+    @Test fun spoolsAsksWithFilterAndReadsLoadedAndLowWhateverTheOldUrlSays() = runBlocking {
         hub.handler = { _ ->
             200 to """{"spoolman_url": "http://hub.local:7912", "spools": [
                 {"id": 1, "view": {"id": 1, "loaded": {"printer_id": "p-3", "printer": "Workshop", "slot": "A1"}, "low": true}},
@@ -264,7 +278,6 @@ class ApiPhase3Test {
         val a = api.spools(" pla ", SpoolFilter.LOADED)
         assertEquals("pla", hub.query(0, "q"))
         assertEquals("loaded", hub.query(0, "filter"))
-        assertEquals("http://hub.local:7912", a.spoolmanUrl)
         assertEquals(SpoolLoaded("p-3", "Workshop", "A1"), KitWire.spoolLoaded(a.spools[0]))
         assertTrue(KitWire.spoolLow(a.spools[0]))
         assertNull(KitWire.spoolLoaded(a.spools[1]))
@@ -278,7 +291,6 @@ class ApiPhase3Test {
         val a = api.spools("", null)
         assertNull(hub.query(0, "q"))
         assertNull(hub.query(0, "filter"))
-        assertNull(a.spoolmanUrl)
         assertNotNull(a.spools)
     }
 

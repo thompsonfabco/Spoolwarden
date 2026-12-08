@@ -30,7 +30,7 @@ class SearchCsvTest {
 
     @Test fun downloadAsCsvHandsTheFileToTheScreen() {
         val vm = vm()
-        val file = File("spoolman-spools.csv")
+        val file = File("inventory-spools.csv")
         vm.downloadCsv(file)
         assertEquals(listOf(file), files)
         assertEquals(file, vm.state.value.csvFile)

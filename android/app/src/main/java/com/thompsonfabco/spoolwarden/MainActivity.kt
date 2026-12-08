@@ -193,7 +193,7 @@ internal fun enterpriseLoginVmKey(hubKey: String): String = "enterprise-login:$h
 internal fun presetUpdatesVmKey(api: Api): String = "preset-updates-${System.identityHashCode(api)}"
 internal fun spoolVmKey(id: Int): String = "spool-${id}"
 
-internal const val EXPORT_SPOOLS_SET = "spoolman-spools"
+internal const val EXPORT_SPOOLS_SET = "inventory-spools" // CSV set of every spool; Api.exportCsv falls back to the 0.7.x name on an older Hub
 internal const val CATALOG_PREFILL = "catalog_prefill"
 internal const val PRESETS_BUILD_REQUESTED_NOTE = "A build was asked for. It finishes in a minute or two."
 internal const val PRESETS_BUILD_FAILED_NOTE = "Could not ask the Hub for a build."

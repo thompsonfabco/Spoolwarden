@@ -150,6 +150,8 @@ internal fun HomeScreen(
     /** "Getting started on the Hub: 4 of 8 done", a quiet line that opens the Hub screen; null shows nothing. */
     gettingStarted: String? = null,
     onOpenHub: () -> Unit = {},
+    /** The first-run card of an empty inventory (empty when there is nothing to show). */
+    firstRun: @Composable () -> Unit = {},
     extra: @Composable () -> Unit = {},
 ) {
     val space = SpoolwardenTheme.space
@@ -207,6 +209,7 @@ internal fun HomeScreen(
             SwButton(pluralStringResource(R.plurals.running_low_home, lowCount, lowCount), onOpenLow, Modifier.fillMaxWidth(), icon = R.drawable.sw_ic_warning)
         }
         if (gettingStarted != null) GettingStartedLine(gettingStarted, onOpenHub)
+        firstRun()
         if (SpoolwardenTheme.window == WindowClass.Phone) {
             left()
             right()

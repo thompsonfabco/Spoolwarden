@@ -140,7 +140,7 @@ data class HubBackupFacts(val lastAt: String?, val nightly: Boolean)
 /** The Label Reader: its engine, and whether a key is set (the key itself is never sent). */
 data class HubReaderFacts(val engine: String, val keySet: Boolean)
 
-/** `GET /api/hub`. The optional groups are null when the Hub left them out; [hubPage] and [spoolmanUrl] when unreachable. */
+/** `GET /api/hub`. The optional groups are null when the Hub left them out; [hubPage] when unreachable. */
 data class HubAnswer(
     val name: String,
     val version: String,
@@ -154,8 +154,9 @@ data class HubAnswer(
     val reader: HubReaderFacts?,
     val devices: List<HubDevice>,
     val recordsKept: Long?,
-    val spoolmanUrl: String?,
     val hubPage: String?,
+    /** The console's deep links (`console.screens`); empty on a 0.7.7 Hub. */
+    val console: ConsoleScreens = ConsoleScreens.NONE,
     /** The Hub runs in demo (05-android-app 3.7). */
     val demo: Boolean = false,
     /** The Hub's own language code, or null when it sent none. */
@@ -211,8 +212,8 @@ object KitWire {
                 )
             },
             recordsKept = o.long("records_kept"),
-            spoolmanUrl = o.str("spoolman_url")?.takeIf { it.isNotBlank() },
             hubPage = o.str("hub_page")?.takeIf { it.isNotBlank() },
+            console = InventoryWire.console(o["console"]),
             demo = o.bool("demo") ?: false,
             language = o.str("language")?.takeIf { it.isNotBlank() },
         )
@@ -248,7 +249,6 @@ object KitWire {
         val o = root as? JsonObject ?: JsonObject(emptyMap())
         return SpoolsAnswer(
             spools = (o["spools"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject },
-            spoolmanUrl = o.str("spoolman_url")?.takeIf { it.isNotBlank() },
             filters = (o["filters"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull },
             total = (o["total"] as? JsonPrimitive)?.intOrNull,
         )

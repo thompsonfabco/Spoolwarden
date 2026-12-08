@@ -63,6 +63,8 @@ internal fun HubScreen(
     health: HealthUi? = null,
     onHealthDays: (Int) -> Unit = {},
     onHealthTryAgain: () -> Unit = {},
+    /** Opens the inventory screen; offered only when the Hub names console screens (0.8.0), never on a 0.7.7 Hub. */
+    onOpenInventory: (() -> Unit)? = null,
 ) {
     val space = SpoolwardenTheme.space
     val links = LocalUriHandler.current
@@ -105,6 +107,9 @@ internal fun HubScreen(
                                     )
                                 }
                                 if (section.group == HubGroup.Status && health != null) HealthPanel(health, onHealthDays, onHealthTryAgain)
+                            }
+                            if (onOpenInventory != null && hub.console.hashes.isNotEmpty()) {
+                                SwButton(stringResource(R.string.inventory_title), onOpenInventory, Modifier.fillMaxWidth())
                             }
                             hub.hubPage?.let { page ->
                                 SwButton(stringResource(R.string.common_open_hub_page), {

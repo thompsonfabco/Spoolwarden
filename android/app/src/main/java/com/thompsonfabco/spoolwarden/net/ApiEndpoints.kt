@@ -56,6 +56,8 @@ internal object ApiEndpoints {
     fun undoEvent(id: Long) = listOf("api", "events", id.toString(), "undo")
     val HEALTH = listOf("api", "health")
     fun exportCsv(set: String) = listOf("api", "export", "$set.csv")
+    const val SPOOLS_CSV = "inventory-spools" // the CSV set of every spool (0.8.0 Hub)
+    const val SPOOLS_CSV_LEGACY = "spoolman-spools" // the same set under the name a 0.7.x Hub knows
 
     // ---- Printers, slots, mapping & usage ----
     val PRINTERS = listOf("api", "printers")
@@ -100,4 +102,13 @@ internal object ApiEndpoints {
     fun libraryLocal(id: String) = listOf("api", "library", "local", id)
     val HUB = listOf("api", "hub")
     val DEMO_LEAVE = listOf("api", "demo", "leave")
+
+    // ---- Built-in inventory: first run, report, fields, currency, tidy-up (0.8.0 Hub) ----
+    val DEMO_START = listOf("api", "demo", "start")
+    val INVENTORY_STATE = listOf("api", "inventory", "state") // first run, report, old data and update card
+    val INVENTORY_CURRENCY = listOf("api", "inventory", "currency") // the inventory currency
+    fun inventoryFields(entity: String) = listOf("api", "inventory", "fields", entity)
+    fun inventoryField(entity: String, key: String) = listOf("api", "inventory", "fields", entity, key)
+    fun vendor(id: Int) = listOf("api", "vendors", id.toString())
+    fun filament(id: Int) = listOf("api", "filaments", id.toString())
 }
