@@ -3,7 +3,7 @@ from pathlib import Path
 
 from spoolwarden.profiles import inapp
 
-PC_SYNC_INAPP = Path(__file__).resolve().parents[2] / "pc-sync" / "sw_sync" / "inapp.py"
+PC_SYNC_INAPP = Path(__file__).resolve().parents[2] / "pc-sync" / "sw_sync" / "inapp.py"  # the sync's in-app copy of the module
 
 
 def pc_sync_inapp():

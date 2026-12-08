@@ -6,7 +6,7 @@ directive"), which only release.yml ever runs. Keep such characters at the end o
 import re
 from pathlib import Path
 
-ISS = Path(__file__).resolve().parents[1] / "installer" / "spoolwarden-sync.iss"
+ISS = Path(__file__).resolve().parents[1] / "installer" / "spoolwarden-sync.iss"  # the Windows installer script
 DIRECTIVES = {"define", "undef", "ifdef", "ifndef", "if", "else", "elif", "endif", "error", "include",
               "pragma", "emit", "insert", "sub", "endsub", "for", "endfor", "preproc", "expr"}
 
