@@ -112,6 +112,31 @@ def test_unit_states_are_not_read_when_service_checks_are_switched_off(monkeypat
     assert backends.fail_closed({**NATIVE, "native_moonraker": POLICY}) is None
 
 
+@pytest.mark.parametrize("native, listener, case", [
+    ("disabled", "enabled", "native_off"), ("enabled", "disabled", "listener_off"), ("masked", "enabled", "native_off"),
+    ("enabled", "enabled", None), ("static", "enabled-runtime", None),
+])
+def test_on_a_real_hub_a_unit_that_is_off_still_fails_closed(monkeypatch, native, listener, case):
+    from spoolwarden.apply import systemd_units
+    from spoolwarden.moonraker_takeover import UNIT as LISTENER
+
+    monkeypatch.setattr(systemd_units, "_no_systemd", lambda: False)       # the switch is unset, as on a real Hub
+    real_isdir = backends.os.path.isdir
+    monkeypatch.setattr(backends.os.path, "isdir", lambda p: p == "/run/systemd/system" or real_isdir(p))
+    answers = {backends.NATIVE_UNIT: native, LISTENER: listener}
+    asked = []
+
+    def systemctl(cmd, **kw):
+        assert cmd[:2] == ["systemctl", "is-enabled"]
+        asked.append(cmd[2])
+        return SimpleNamespace(stdout=answers[cmd[2]] + "\n", returncode=0 if answers[cmd[2]] != "disabled" else 1)
+
+    monkeypatch.setattr(backends.subprocess, "run", systemctl)
+    found = backends.fail_closed({**NATIVE, "native_moonraker": POLICY})
+    assert (found.case if found else None) == case
+    assert asked[0] == backends.NATIVE_UNIT
+
+
 def test_the_recovery_line_is_exactly_the_documented_text():
     assert backends.RECOVERY_LINE == (
         "This Hub has the 0.8 program, but its settings still name Spoolman. Go back to 0.7.7 with: "
