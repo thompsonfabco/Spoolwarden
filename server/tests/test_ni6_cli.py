@@ -232,3 +232,42 @@ def test_import_from_a_url_or_a_file_calls_the_foreground_import(capsys, monkeyp
     assert [(c["url"], c["path"], c["trust_cert"], c["import_anyway"], c["yes"]) for c in calls] == [
         ("http://old.example:7000", None, "ab" * 32, True, True), (None, "/tmp/x.db", None, False, True)]
     assert run(capsys, ["inventory", "import"])[0] == 2                      # nothing to import is a usage error
+
+
+# ---------- the D7 switch in the settings command ----------
+
+def _d7(monkeypatch):
+    """NI-2's reading of the key as the interface states it (absent: on; a bool: itself; anything else: off), and a listener
+    that records the policy rewrites the save asks for."""
+    from spoolwarden import apply, moonraker_takeover
+    rewrites = []
+    monkeypatch.setattr(moonraker_takeover, "printer_edits",
+                        lambda cfg: cfg.get("inventory_printer_edits", True) is True, raising=False)
+    monkeypatch.setattr(moonraker_takeover, "printer_edits_action", lambda cfg: ("policy", moonraker_takeover.printer_edits(cfg)), raising=False)
+    monkeypatch.setattr(apply, "execute", lambda actions, **k: rewrites.extend(actions))
+    return rewrites
+
+
+@pytest.mark.parametrize("stored,shown", [("absent", "on"), (False, "off"), ("yes", "off"), (True, "on")])
+def test_config_shows_the_printer_edit_switch_as_the_policy_reads_it(capsys, monkeypatch, stored, shown):
+    _d7(monkeypatch)
+    cfg = config.load()
+    cfg.pop("inventory_printer_edits", None)
+    if stored != "absent":
+        cfg["inventory_printer_edits"] = stored
+    config.save(cfg)
+    rc, out, _ = run(capsys, ["config", "show", "--json"])
+    items = [i for g in json.loads(out)["groups"] for i in g["items"] if i["key"] == "inventory_printer_edits"]
+    assert rc == 0 and [i["value"] for i in items] == [shown == "on"]
+
+
+def test_config_set_saves_the_printer_edit_switch_and_rewrites_the_policy_on_a_change(capsys, monkeypatch):
+    rewrites = _d7(monkeypatch)
+    cfg = config.load()
+    cfg.pop("inventory_printer_edits", None)
+    config.save(cfg)
+    assert run(capsys, ["config", "set", "inventory_printer_edits", "on"])[1].startswith("Unchanged")     # absent is already on
+    assert rewrites == []
+    assert run(capsys, ["config", "set", "inventory_printer_edits", "off"])[0] == 0
+    assert config.load()["inventory_printer_edits"] is False and rewrites == [("policy", False)]
+    assert run(capsys, ["config", "set", "inventory_printer_edits", "off"])[1].startswith("Unchanged") and len(rewrites) == 1

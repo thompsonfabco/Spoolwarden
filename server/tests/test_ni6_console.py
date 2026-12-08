@@ -446,3 +446,43 @@ def test_a_link_in_place_of_the_staging_folder_is_refused(app, rec, env):  # noq
     folder.symlink_to(elsewhere, target_is_directory=True)
     r = client(app).post("/setup/api/inventory/upload", content=b"abc", headers={**H, "X-Setup-Code": CODE})
     assert r.status_code == 500 and not list(elsewhere.iterdir()) and rec.modes is None
+
+
+def _registry_of_klipper_printers(monkeypatch):
+    """Two Klipper printers whose registry keys are their serials (and one of another family)."""
+    from spoolwarden.bridge import registry
+    monkeypatch.setattr(registry, "load", lambda: {
+        "VORON01": SimpleNamespace(name="192.0.2.50", configured=True, family="klipper", serial="VORON01", ip="192.0.2.50", host=""),
+        "p2": SimpleNamespace(name="Trident", configured=True, family="klipper", serial="p2", ip="192.0.2.51", host=""),
+        "b1": SimpleNamespace(name="Bambu", configured=True, family="bambu", serial="b1", ip="192.0.2.52", host="")})
+    return registry
+
+
+def test_the_klipper_reply_keeps_the_registry_ids_and_names_and_redacts_only_the_old_address(app, monkeypatch, tmp_path):
+    from spoolwarden import moonraker_takeover, redact
+    registry = _registry_of_klipper_printers(monkeypatch)
+    migrated(monkeypatch, tmp_path, listener=ON)
+    monkeypatch.setattr(redact, "known_values", lambda cfg=None: ["VORON01", "192.0.2.50", "p2", "192.0.2.51", "old.example"])
+    monkeypatch.setattr(moonraker_takeover, "printers_off_hub", lambda cfg, timeout=4: [
+        SimpleNamespace(printer_id="VORON01", name="192.0.2.50", server="http://old.example:7000", reason="elsewhere")], raising=False)
+    k = client(app).get("/setup/api/inventory/klipper").json()
+    klipper_keys = [sid for sid, p in registry.load().items() if p.family == "klipper"]
+    assert [p["printer_id"] for p in k["printers"]] == klipper_keys == ["VORON01", "p2"]       # ids as the registry has them
+    assert [p["name"] for p in k["printers"]] == ["192.0.2.50", "Trident"]                       # a name that is an address is kept
+    off = [o["printer_id"] for o in k["off_hub"]]
+    assert off == ["VORON01"] and set(off) <= set(klipper_keys)                                  # the off-hub mark compares real ids
+    assert "old.example" not in k["off_hub"][0]["server"]                                         # the old address is taken out
+
+
+@pytest.mark.parametrize("stored,shown", [("absent", True), (False, False), ("yes", False), (True, True)])
+def test_the_klipper_screen_shows_the_switch_as_the_policy_reads_it(app, monkeypatch, tmp_path, stored, shown):
+    from spoolwarden import moonraker_takeover
+    _registry_of_klipper_printers(monkeypatch)
+    migrated(monkeypatch, tmp_path, listener=ON)       # the listener fake says off: the key decides
+    monkeypatch.setattr(moonraker_takeover, "printer_edits", lambda cfg: cfg.get("inventory_printer_edits", True) is True, raising=False)
+    cfg = config.load()
+    cfg.pop("inventory_printer_edits", None)
+    if stored != "absent":
+        cfg["inventory_printer_edits"] = stored
+    config.save(cfg)
+    assert client(app).get("/setup/api/inventory/klipper").json()["listener"]["printer_edits"] is shown

@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 
 import anyio
 
@@ -30,7 +29,7 @@ from .. import config, demo, redact, safe_fs
 from . import inventory_state as state
 from .texts import say  # noqa: F401 - the page's own sentences, as the other tabs
 
-MAX_UPLOAD = 2 * 2**30      # largest file the page takes, as for a restore
+MAX_UPLOAD = 256 * 2**20    # largest file the page takes: NI-5's `inventory_migration.MAX_IMPORT_FILE_BYTES` (INTERFACES-wave1.md:167); import it once NI-5 is merged
 UPLOAD_DIR = "inventory-upload"     # folder in the state folder where the upload waits for the helper (as restore-upload)
 UPLOAD_NAME = "import.bin"          # the uploaded file's name inside it: the helper pins it to NI-5's inventory_file_path
 CURRENCY = "setting/currency"       # the native service's route for the currency
@@ -40,6 +39,12 @@ def upload_path():
     """Where the uploaded body waits for the helper's `inventory_file_upload` op, which reads it, pins it to
     `inventory_file_path()` (root's file, never written or removed here) and checks it."""
     return config.paths().state / UPLOAD_DIR / UPLOAD_NAME
+
+
+def _delete(client, path: str):
+    """The client's public `delete(path)` (NI-8's inventory client); the private request until that client is on this branch."""
+    fn = getattr(client, "delete", None)
+    return fn(path) if fn else client._request("DELETE", path)
 
 
 def _clean(value, known):
@@ -111,7 +116,12 @@ def routes(page) -> list[tuple]:
             printers = [{"printer_id": sid, "name": p.name} for sid, p in registry.load().items()
                         if p.configured and p.family == "klipper"]
             return {"printers": printers, "off_hub": state.printers_off_hub(cfg), "listener": state.listener(cfg)}
-        return _clean(await anyio.to_thread.run_sync(read), redact.known_values())
+        got = await anyio.to_thread.run_sync(read)
+        known = redact.known_values()
+        # the printer ids and names go through as the registry has them (the screen sends the ids back); only addresses are taken out
+        got["off_hub"] = [{**o, "server": _clean(o.get("server"), known)} for o in got["off_hub"]]
+        got["listener"] = _clean(got["listener"], known)
+        return got
 
     async def printer_edits(request, body):
         if not isinstance(body.get("on"), bool):
@@ -141,7 +151,7 @@ def routes(page) -> list[tuple]:
 
         declared = request.headers.get("content-length")
         if declared and declared.isdigit() and int(declared) > MAX_UPLOAD:
-            raise Refused(413, "the file is larger than the page takes; copy it to the Hub and use the command line")
+            raise Refused(413, "the file is larger than 256 MiB, which the page takes; copy it to the Hub and use: sudo spoolwarden inventory import --from-file PATH --yes")
 
         def stage_folder():
             """The staging folder: 0700, the hub user's, and a real folder (a link in its place is refused)."""
@@ -161,7 +171,7 @@ def routes(page) -> list[tuple]:
                 async for chunk in request.stream():
                     n += len(chunk)
                     if n > MAX_UPLOAD:
-                        raise Refused(413, "the file is larger than the page takes; copy it to the Hub and use the command line")
+                        raise Refused(413, "the file is larger than 256 MiB, which the page takes; copy it to the Hub and use: sudo spoolwarden inventory import --from-file PATH --yes")
                     await anyio.to_thread.run_sync(fh.write, chunk)
             await anyio.to_thread.run_sync(lambda: safe_fs.rename(part, dest))
             r = await page._helper({"op": "inventory_file_upload", "code": body.get("code", "")})
@@ -235,7 +245,7 @@ def routes(page) -> list[tuple]:
     def deleter(kind: str):
         async def handler(request, body):
             rid = request.path_params["id"]
-            await anyio.to_thread.run_sync(run, lambda: _client()._request("DELETE", f"{kind}/{rid}"))
+            await anyio.to_thread.run_sync(run, lambda: _delete(_client(), f"{kind}/{rid}"))
             page.audit(request, f"{kind} {rid} deleted")
             return {"ok": True}
         return handler

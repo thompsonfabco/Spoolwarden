@@ -44,6 +44,8 @@ const WORDS = {
   inv_fields_name: "Name",
   inv_fields_order: "Order",
   inv_fields_type: "Type",
+  inv_currency_save: "Save",
+  inv_size_unknown: "size unknown",
   inv_fields_type_keep: "Type (needed for a new field)",
   inv_fields_add: "Add or save",
   inv_currency_title: "Currency",
@@ -152,7 +154,7 @@ function reportScreen(state) {
 
 function oldDataScreen(state) {
   const box = sbox(), items = state.old_data || [];
-  const size = (n) => (n >= 1e6 ? (n / 1e6).toFixed(1) + " MB" : n >= 1e3 ? (n / 1e3).toFixed(1) + " kB" : n + " B");
+  const size = (n) => (typeof n !== "number" ? T("inv_size_unknown") : n >= 1e6 ? (n / 1e6).toFixed(1) + " MB" : n >= 1e3 ? (n / 1e3).toFixed(1) + " kB" : n + " B");
   const kids = items.length ? [h("ul", {}, ...items.map((i) => h("li", { textContent: `${i.name}, ${i.date}, ${size(i.size)}` })))] : [line(T("inv_old_none"))];
   if (items.length) kids.push(h("div", { class: "actions" }, SW.btn(T("inv_old_remove"), { cls: "btn--danger", action: "remove-old-data", run: (e) => startJob(box, "inventory_old_data_remove",
     { confirm: "remove" }, { word: "remove", title: T("inv_old_remove"), confirm: T("inv_old_remove"), text: T("inv_old_text"), started: T("inv_old_started") }, e.currentTarget) })));
@@ -205,7 +207,7 @@ function fieldsScreen() {
 function currencyScreen() {
   const box = sbox(), code = SW.field({ label: T("inv_currency_label"), name: "currency", attrs: { maxlength: "3" } });
   api("inventory/currency").then((r) => { if (r.currency) code._control.value = r.currency; }).catch((e) => say(box, hubText(e.message), false));
-  return block("currency", T("inv_currency_title"), code, h("div", { class: "actions" }, SW.btn(SW.t("common_save"), { cls: "btn--primary", action: "save-currency",
+  return block("currency", T("inv_currency_title"), code, h("div", { class: "actions" }, SW.btn(T("inv_currency_save"), { cls: "btn--primary", action: "save-currency",
     run: () => settingAct(box, "inventory/currency", { currency: code._control.value.trim() }, (r) => { code._control.value = r.currency; say(box, SW.t("common_saved"), true); }) })), box);
 }
 

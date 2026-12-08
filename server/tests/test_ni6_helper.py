@@ -1,0 +1,50 @@
+"""NI-6: the root helper saves the D7 switch (`inventory_printer_edits`) and rewrites the listener's policy file only when
+the switch's effective value changes (an absent key means on)."""
+from __future__ import annotations
+
+import pytest
+from test_setup_page import env  # noqa: F401
+
+from spoolwarden import apply, config, moonraker_takeover
+from spoolwarden.helper import _jobs, ops_storage
+
+KEY = "inventory_printer_edits"     # the setting under test
+
+
+@pytest.fixture
+def seen(env, monkeypatch):  # noqa: F811
+    """What the helper ran: the policy actions it executed. The apply job and the plan check are stubbed out."""
+    ran = []
+    monkeypatch.setattr(_jobs, "_not_applying", lambda: None)
+    monkeypatch.setattr(_jobs, "_start_apply", lambda checked=False: None)
+    monkeypatch.setattr(ops_storage, "_plan_error", lambda cfg: None)
+    monkeypatch.setattr(moonraker_takeover, "printer_edits", lambda cfg: cfg.get(KEY, True) is True, raising=False)   # the interface's rule: absent is on
+    monkeypatch.setattr(moonraker_takeover, "printer_edits_action", lambda cfg: ("policy", moonraker_takeover.printer_edits(cfg)))
+    monkeypatch.setattr(apply, "execute", lambda actions, **k: ran.extend(actions))
+    return ran
+
+
+def test_the_key_is_a_general_setting_that_applies():
+    assert ops_storage.GENERAL[KEY][1] == "apply"
+
+
+def test_a_change_saves_the_key_and_rewrites_the_policy_once(seen):
+    cfg = config.load()
+    cfg.pop(KEY, None)
+    config.save(cfg)
+    ops_storage._general({"key": KEY, "value": True})              # absent already means on: nothing changed
+    assert config.load()[KEY] is True and seen == []
+    ops_storage._general({"key": KEY, "value": False})
+    assert config.load()[KEY] is False and seen == [("policy", False)]
+    ops_storage._general({"key": KEY, "value": False})             # the same again: no second rewrite
+    assert seen == [("policy", False)]
+    ops_storage._general({"key": KEY, "value": True})
+    assert seen == [("policy", False), ("policy", True)]
+
+
+def test_no_listener_means_no_action_and_a_bad_value_is_refused(seen, monkeypatch):
+    monkeypatch.setattr(moonraker_takeover, "printer_edits_action", lambda cfg: None)
+    ops_storage._general({"key": KEY, "value": False})
+    assert config.load()[KEY] is False and seen == []
+    with pytest.raises(Exception):
+        ops_storage._general({"key": KEY, "value": "yes"})

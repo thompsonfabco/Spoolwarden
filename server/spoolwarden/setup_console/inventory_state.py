@@ -14,7 +14,7 @@ from pathlib import Path
 
 from .. import config, demo, safe_fs
 
-log = logging.getLogger("spoolwarden.inventory_state")
+log = logging.getLogger("spoolwarden.inventory_state")   # this module's log: a part that cannot be read is logged, never raised
 
 OLD_DATA_DIR = Path("/var/lib/spoolman")    # the managed Spoolman's data folder, kept by the update until "Remove old Spoolman data"
 SCREENS = {                                 # deep-link key -> console hash (INTERFACES-wave1-builder2.md section 1)
@@ -112,18 +112,25 @@ def _iso(unix: float) -> str:
     return dt.datetime.fromtimestamp(unix, dt.timezone.utc).astimezone().isoformat(timespec="seconds")
 
 
-def _tree_size(root: Path) -> int:
-    """The bytes under `root` (links counted as themselves, never followed), read through safe_fs."""
+def _tree_size(root: Path) -> int | None:
+    """The bytes under `root` (links counted as themselves, never followed), read through safe_fs; None when the folder cannot
+    be read (the Hub's user usually cannot list the old service's folder)."""
     total = 0
     try:
         names = safe_fs.listdir(root)
     except OSError:
-        return 0
+        return None
     for name in names:
         st = safe_fs.lstat(root / name)
         if st is None:
             continue
-        total += _tree_size(root / name) if stat.S_ISDIR(st.st_mode) else st.st_size
+        if stat.S_ISDIR(st.st_mode):
+            sub = _tree_size(root / name)
+            if sub is None:
+                return None
+            total += sub
+        else:
+            total += st.st_size
     return total
 
 
@@ -139,9 +146,10 @@ def old_data() -> list[dict]:
         except Exception as e:      # noqa: BLE001 - names and sizes are a convenience
             log.warning("set-aside stores not read: %s", e)
     try:
-        if OLD_DATA_DIR.is_dir():
-            out.append({"name": OLD_DATA_DIR.name, "kind": "folder", "date": _iso(OLD_DATA_DIR.stat().st_mtime),
-                        "size": _tree_size(OLD_DATA_DIR)})
+        st = safe_fs.lstat(OLD_DATA_DIR)
+        if st is not None and stat.S_ISDIR(st.st_mode):
+            out.append({"name": OLD_DATA_DIR.name, "kind": "folder", "date": _iso(st.st_mtime),
+                        "size": _tree_size(OLD_DATA_DIR)})       # None: size unknown
     except OSError as e:
         log.warning("old data folder not read: %s", e)
     return out
@@ -174,8 +182,9 @@ def listener(cfg: dict) -> dict | None:
         s = fn(cfg)
         if s is None:
             return None
+        edits = _attr("moonraker_takeover", "printer_edits")      # the one reading of the key: absent is on, false or not a bool is off
         return {"on": bool(s.on), "armed": bool(s.armed), "port_holder": str(s.port_holder),
-                "printer_edits": bool(s.printer_edits), "clients": list(getattr(s, "clients", ()) or ())}
+                "printer_edits": bool(edits(cfg)) if edits else bool(s.printer_edits), "clients": list(getattr(s, "clients", ()) or ())}
     except Exception as e:      # noqa: BLE001 - one row less, not an error
         log.warning("listener state not read: %s", e)
         return None

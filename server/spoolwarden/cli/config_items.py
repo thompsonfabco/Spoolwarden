@@ -55,6 +55,7 @@ _ITEMS = {
         _Item("theme", "Theme for new devices", "choice", "appearance.theme", choices=_THEMES),
         _Item("name", "Display name", "text", "server_name"),
         _Item("spoolman", "Spoolman address", "text", "spoolman_url"),
+        _Item("printer_edits", "Spool edits from printer web pages", "bool", "inventory_printer_edits"),
         _Item("storage", "Storage locations", "storage", None),
         *[_Item("alert_" + k, alerts_api.say("alerts_type_" + k), "bool", None, alert="type:" + k) for k in alerts.KEYS],
         _Item("alert_last", "Only when it is the last spool of that filament", "bool", None, alert="last_spool_only"),
@@ -140,7 +141,7 @@ _GROUPS = (
 )
 _GROUP_ITEMS = {
     "appearance": ("theme",),
-    "general": ("name", "spoolman"),
+    "general": ("name", "spoolman", "printer_edits"),
     "storage": ("storage",),
     "alerts": tuple("alert_" + k for k in alerts.KEYS) + ("alert_last", "alert_low", "alert_warn"),
     "reader": ("engine", "apikey", "model", "reads", "address", "tier", "keep", "share_corrections"),
@@ -158,6 +159,9 @@ def _general_value(cfg: dict, key: str):
     if key == "backup.keep_days":
         from .. import backup
         return backup.keep_days(cfg)
+    if key == "inventory_printer_edits":
+        from .. import moonraker_takeover
+        return moonraker_takeover.printer_edits(cfg)      # absent: on; false or anything that is not a bool: off (D7)
     return helper.general_value(cfg, key)
 
 

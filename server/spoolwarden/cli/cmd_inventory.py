@@ -70,7 +70,9 @@ def cmd_klipper_compat(args) -> int:
     return _run_pending("klipper-compat", args.yes)
 
 
-def _size(n: int) -> str:
+def _size(n: int | None) -> str:
+    if n is None:
+        return "size unknown"
     return f"{n / 1e6:.1f} MB" if n >= 1e6 else f"{n / 1e3:.1f} kB" if n >= 1e3 else f"{n} B"
 
 
@@ -212,7 +214,9 @@ def cmd_delete(kind: str, record_id: int, yes: bool) -> int:
                              rerun=f"spoolwarden inventory delete {kind} {record_id} --yes")) is not None:
         return rc
     try:
-        _client()._request("DELETE", f"{kind}/{record_id}")
+        client = _client()
+        # the client's public `delete(path)` (NI-8's inventory client); the private request until that client is on this branch
+        (getattr(client, "delete", None) or (lambda p: client._request("DELETE", p)))(f"{kind}/{record_id}")
     except SpoolmanError as e:
         if e.status == 409:
             output.error(f"{kind} {record_id} is still used by other records, so it was not deleted.")

@@ -144,6 +144,8 @@ def cmd_config_show(sm_factory=None) -> int:
                 doc["secrets"][it.key] = {"set": is_set}
                 shown = "set" if is_set else "not set"
             else:
+                if it.id == "printer_edits":
+                    doc["values"][it.key] = menu.stored(it)       # as the policy reads it: absent is on
                 value = doc["values"].setdefault(it.key, menu.stored(it))
                 text = value
                 if it.id == "keep" and value is None:
@@ -259,6 +261,14 @@ def _commit_config_set(session: _ConfigMenu, item: _Item, value, sentence: str, 
         output.error(f"nothing was saved: {str(e).rstrip('.')}.")
         return 1
     context._hub_audit(f"setting {item.key} changed")
+    if item.key == "inventory_printer_edits":
+        from ..helper import ops_storage
+        from ..helper.protocol import Refused
+        try:
+            ops_storage._rewrite_listener_policy(new, session.cfg.get(item.key), bool(value))
+        except Refused as e:
+            output.error(str(e))
+            return output.FAILED
     if refresh_station and not _refresh_station_policy(new):
         return output.FAILED
     output.result(f"Saved: {sentence}")

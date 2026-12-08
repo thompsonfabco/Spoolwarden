@@ -1466,7 +1466,7 @@ SP_INVENTORY = {   # the audit states for the inventory screens of the web app (
   need('no first-run card when the inventory has spools', !$('.inventory [data-action="demo-start"]'));
 """,
 }
-SP_READY = {
+SP_READY = {   # the Spools page states that run once the page has drawn (each is a script and the audit pass it gets)
     **SP_INVENTORY,
     "running_low": r"""
   await waitPage();

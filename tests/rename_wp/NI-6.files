@@ -30,6 +30,7 @@ server/spoolwarden/cli/printer_ops.py
 server/spoolwarden/cli/reader_usb.py
 server/spoolwarden/cli/registry.py
 server/spoolwarden/getting_started.py
+server/spoolwarden/helper/ops_storage.py
 server/spoolwarden/security_table.xml
 server/spoolwarden/setup_console/__init__.py
 server/spoolwarden/setup_console/alerts_tab.py
@@ -228,6 +229,7 @@ server/tests/test_inventory_advice.py
 server/tests/test_inventory_personal_preferences.py
 server/tests/test_inventory_reports.py
 server/tests/test_labels.py
+server/tests/test_ni6_helper.py
 server/tests/test_overview_layout.py
 server/tests/test_print_management_stage4_6_ui.py
 server/tests/test_printer_report.py
