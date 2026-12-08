@@ -1617,28 +1617,42 @@ def queue_follow(pid: str, change: str) -> None:
     bio.write_file(follow_queue_path(), old + (change + " " + pid + chr(10)).encode("utf-8"), 0o600, owner_root=True)
 
 
+def follow_work_path() -> Path:
+    """The batch the follow job is applying: the queue file, renamed. It stays until the change is applied."""
+    return follow_queue_path().with_suffix(".work")
+
+
 def take_follow_queue() -> list[tuple[str, bool]]:
-    """The queued changes as (printer id, added), taken out of the queue (the file is renamed first, so a change queued
-    while this one is read stays for the next drain). A file that is not root's is dropped unread."""
-    path, work = follow_queue_path(), follow_queue_path().with_suffix(".work")
-    try:
-        os.replace(path, work)
-    except FileNotFoundError:
-        return []
+    """The queued changes as (printer id, added): the batch a failed or killed job left (`follow_work_path`), else the queue
+    file, renamed first so a change queued while this one is applied stays for the next drain. The batch file stays until
+    `drop_follow_batch` is called after the change was applied. A file that is not root's is dropped unread."""
+    path, work = follow_queue_path(), follow_work_path()
+    if not work.exists():
+        try:
+            os.replace(path, work)
+        except FileNotFoundError:
+            return []
     try:
         fd = _open_root_file(work, "queue")
         with os.fdopen(fd, "rb") as fh:
             data = fh.read(FOLLOW_QUEUE_MAX)
     except (OSError, MigrationError):
-        return []
-    finally:
         bio.unlink(work)
+        return []
     out = []
     for line in data.decode("utf-8", "replace").splitlines():
         change, _, pid = line.partition(" ")
         if change in ("add", "remove") and pid:
             out.append((pid, change == "add"))
+    if not out:     # nothing in it to apply: it must not block the next queue
+        bio.unlink(work)
+        return take_follow_queue() if path.exists() else []
     return out
+
+
+def drop_follow_batch() -> None:
+    """The batch `take_follow_queue` returned was applied: remove it. A job that fails or is killed first leaves it for the next run."""
+    bio.unlink(follow_work_path())
 
 
 def _run_follow_queue() -> int:
@@ -1650,6 +1664,7 @@ def _run_follow_queue() -> int:
         for note in takeover.follow_printers(config.load(), changes):
             print(note, flush=True)
             printed += 1
+        drop_follow_batch()     # only now: an error or a kill above leaves the batch for the next job
     if not printed:
         print("The Klipper compatibility listener needed no change.", flush=True)
     return 0
@@ -1953,13 +1968,16 @@ def _run_klipper(req: dict) -> int:
 def run_pending() -> int:
     """Run the pending import or Klipper request the helper wrote; print the steps; the exit status."""
     try:
-        if not request_path().exists() and follow_queue_path().exists():
+        if not request_path().exists() and (follow_queue_path().exists() or follow_work_path().exists()):
             return _run_follow_queue()
         req = read_request()
         if req.get("job") in ("inventory_import_url", "inventory_import_file"):
             return _run_import(req)
         if req.get("job") == "klipper_compat":
-            return _run_klipper(req)
+            code = _run_klipper(req)
+            if code == 0 and (follow_queue_path().exists() or follow_work_path().exists()):
+                code = _run_follow_queue()      # a change queued while this job ran: this job is the one that is running, so it drains it
+            return code
         raise MigrationError("The request is not one this command runs.")
     except (MigrationError, backup.BackupError, apply.ApplyError, OSError, ValueError, sqlite3.Error,
             subprocess.SubprocessError, http.client.HTTPException, work_admission.WorkBusy) as exc:
