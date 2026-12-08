@@ -272,6 +272,57 @@ def test_config_set_saves_the_printer_edit_switch_and_rewrites_the_policy_on_a_c
     assert run(capsys, ["config", "set", "inventory_printer_edits", "off"])[1].startswith("Unchanged") and len(rewrites) == 1
 
 
+class _MenuUi:
+    """The menu's screen: keeps what it is told and never asks anything."""
+    def __init__(self):
+        self.said = []      # every line said or reported as an error
+
+    def say(self, msg):
+        self.said.append(msg)
+
+    def error(self, msg):
+        self.said.append(msg)
+
+    def yesno(self, q):
+        return True
+
+    def suspended(self):
+        import contextlib
+        return contextlib.nullcontext()
+
+
+def test_the_menu_save_rewrites_the_listener_policy_like_config_set(monkeypatch):
+    """B-S1: the menu's Save of the printer-edit switch reaches the listener, as `config set` and the console do."""
+    from spoolwarden.cli import config_menu
+    rewrites = _d7(monkeypatch)
+    cfg = config.load()
+    cfg.pop("inventory_printer_edits", None)
+    config.save(cfg)
+    menu = config_menu._ConfigMenu(config.load(), _MenuUi())
+    menu.staged["printer_edits"] = True                      # absent is already on: the effective value does not change
+    menu.save()
+    assert rewrites == []
+    menu = config_menu._ConfigMenu(config.load(), _MenuUi())
+    menu.staged["printer_edits"] = False
+    menu.save()
+    assert config.load()["inventory_printer_edits"] is False and rewrites == [("policy", False)]
+
+
+def test_the_menu_save_says_when_the_listener_did_not_take_the_switch(monkeypatch):
+    from spoolwarden import apply
+    from spoolwarden.cli import config_menu
+    _d7(monkeypatch)
+
+    def broken(actions, **k):
+        raise RuntimeError("no policy file")
+    monkeypatch.setattr(apply, "execute", broken)
+    ui = _MenuUi()
+    menu = config_menu._ConfigMenu(config.load(), ui)
+    menu.staged["printer_edits"] = False
+    menu.save()
+    assert any("listener's policy was not rewritten" in m for m in ui.said) and menu.rc != 0
+
+
 # ---------- no inventory address on a native Hub ----------
 
 def test_a_native_hub_has_no_spoolman_address_row_and_the_key_is_refused(capsys, monkeypatch):
