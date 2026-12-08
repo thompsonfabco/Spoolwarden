@@ -111,6 +111,8 @@ If a unit then fails to start, the log's last line names the unit, says your dat
 place and the Spoolman data was left untouched) and gives the command: fix the cause (`journalctl -u <unit>`), then run
 `sudo spoolwarden modules apply`; it finishes the switch and writes the import report if the update stopped before
 writing it. To be on Spoolman again, use [Going back to Spoolman after a migration](going-back-to-spoolman.md).
+A migrated Hub refuses `update --rollback` and the console's rollback to any version below 0.8.0; that page is the
+only way back.
 
 When the Hub has the 0.8 program but its settings still point at the old inventory, `sudo spoolwarden modules apply`,
 the Hub page's status and `sudo spoolwarden status` all print the same one line: it gives the 0.7.7 `get.sh` line of
