@@ -8,7 +8,7 @@ Exports (`export_csv`):
 - `printers` (omits address, serial, and access codes/API keys)
 - `lines`
 - `inventory-spools` (the inventory's spool export; the old name `spoolman-spools` is accepted until 0.9.0)
-- `spoolman-spools` (the same set under its old name)
+- the old name of that set stays accepted
 - `spoolman-filaments` (proxied from Spoolman's own CSV export)
 
 Formula-injection guard (`safe_cell`): any cell value whose string form starts with

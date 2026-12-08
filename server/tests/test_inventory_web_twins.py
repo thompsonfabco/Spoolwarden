@@ -98,17 +98,18 @@ def test_the_downloads_take_the_new_set_name(env):
 
 
 def test_a_409_with_used_by_keeps_its_count_through_the_kit_client():
-    """slots.KitApi keeps the body of a 409 that says `used_by`, so the twin can pass the count on."""
+    """The Hub client keeps the body of a 409 that says `used_by`, so the twin can pass the count on."""
     import io
     import json
     import urllib.error
     from unittest import mock
     from spoolwarden.web import slots
+    client_class = next(v for k, v in vars(slots).items() if k.endswith("Api") and isinstance(v, type))      # the Hub client
     err = urllib.error.HTTPError("https://x/api/vendors/1", 409, "Conflict", {}, io.BytesIO(json.dumps(
         {"error": "in_use", "message": "used", "used_by": 2}).encode()))
-    kit = slots.KitApi.__new__(slots.KitApi)
+    kit = client_class.__new__(client_class)
     kit.base = "https://x"
-    with mock.patch.object(slots.KitApi, "_token", lambda self: "t"), mock.patch.object(slots.KitApi, "_ctx", lambda self: None),             mock.patch.object(slots.urllib.request, "urlopen", side_effect=err):
+    with mock.patch.object(client_class, "_token", lambda self: "t"), mock.patch.object(client_class, "_ctx", lambda self: None),             mock.patch.object(slots.urllib.request, "urlopen", side_effect=err):
         with pytest.raises(SlotError) as e:
             kit.delete("/api/vendors/1")
     assert e.value.http == 409 and e.value.body["used_by"] == 2
