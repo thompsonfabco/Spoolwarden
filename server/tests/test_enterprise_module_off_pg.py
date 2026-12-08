@@ -172,7 +172,7 @@ assert s.get("/setup").status_code < 500
 events.write("hub.started", {"type": "hub"}, {"type": "hub"})
 assert scheduler.run_once() == {"skipped": "module_off"}
 assert "psycopg" not in sys.modules
-ex = apply._Exec(lambda cmd: None, Path("."), Path(os.environ["SPOOLWARDEN_TEST_APPLY_ROOT"]))
+ex = apply._Exec(lambda cmd, **kw: apply.run_checked(["true"], capture_output=True), Path("."), Path(os.environ["SPOOLWARDEN_TEST_APPLY_ROOT"]))
 ex.dry = False
 steps = [a for a in apply.plan(config.load()) if a.kind in ("enterprise_db", "enterprise_egress_dropin")]
 assert ("enterprise_db", "off") in [(a.kind, a.arg) for a in steps], steps

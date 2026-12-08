@@ -294,6 +294,59 @@ def test_execute_enterprise_db_off_carries_events_stops_cluster_and_removes_drop
     assert not any(c[0] == "pg_dropcluster" for c in runner.calls)
 
 
+def _subprocess_run_of(runner):
+    """A stand-in for subprocess.run that accepts only what the real one does and answers from `runner`."""
+    def fake_run(cmd, *, check=False, capture_output=False, text=False, input=None, stdin=None, env=None, **kw):
+        assert not kw, kw
+        return runner(cmd, check=check, capture_output=capture_output, text=text)
+    return fake_run
+
+
+def test_execute_enterprise_db_on_with_the_real_runner_sees_the_cluster_it_creates(tmp_path, monkeypatch):
+    """F-17: apply's own run_checked took only the command, so every pg_lsclusters answer was empty, the cluster was
+    never found after pg_createcluster and the step failed with `did not appear in pg_lsclusters`. Here apply.execute
+    runs with its default runner and only subprocess.run is replaced."""
+    monkeypatch.delenv("FK_NO_SYSTEMD", raising=False)
+    root = tmp_path / "root"
+    runner = FakeRunner()
+    monkeypatch.setattr(subprocess, "run", _subprocess_run_of(runner))
+    monkeypatch.setattr(cluster, "distro_default_major", lambda **kw: 16)
+    monkeypatch.setattr(cluster, "run_bootstrap", lambda port, **kw: None)
+    monkeypatch.setattr(cluster, "migrate_and_import_events", lambda **kw: (4, 12))
+    apply.execute([Action("enterprise_db_prep"), Action("enterprise_db", "on")], resources=INSTALL, root=root)
+    assert sum(c[0] == "pg_createcluster" for c in runner.calls) == 1
+    assert "mode=\"local\"" in (config.paths().etc / "enterprise" / "database.xml").read_text(encoding="utf-8")
+    before = len(runner.calls)
+    apply.execute([Action("enterprise_db", "on")], resources=INSTALL, root=root)           # the cluster is seen now
+    assert not any(c[0] == "pg_createcluster" for c in runner.calls[before:])
+
+
+def test_execute_enterprise_db_off_with_the_real_runner_finds_the_cluster(tmp_path, monkeypatch):
+    monkeypatch.delenv("FK_NO_SYSTEMD", raising=False)
+    root = tmp_path / "root"
+    runner = FakeRunner(lsclusters=["16 spoolwarden 5433 online postgres /var/lib/postgresql/16/spoolwarden /var/log/pg.log"])
+    monkeypatch.setattr(subprocess, "run", _subprocess_run_of(runner))
+    monkeypatch.setattr(cluster, "carry_events_to_files", lambda **kw: 1)
+    apply.execute([Action("enterprise_db", "off")], resources=INSTALL, root=root)
+    assert ["systemctl", "disable", "--now", "postgresql@16-spoolwarden.service"] in runner.calls
+
+
+def test_run_checked_captures_output_and_feeds_input():
+    done = apply.run_checked([sys.executable, "-c", "import sys; print(sys.stdin.read().upper())"],
+                             capture_output=True, input="abc")
+    assert done.stdout.strip() == "ABC" and done.returncode == 0
+
+
+def test_a_runner_that_cannot_capture_output_fails_loudly():
+    """F-17: the silent `run(cmd)` fallback turned a runner without the keywords into `no cluster` and no SQL."""
+    def plain(cmd):
+        return None
+    with pytest.raises(TypeError):
+        cluster.list_clusters(run=plain)
+    with pytest.raises(TypeError):
+        cluster._call_run(plain, ["true"], check=False, capture=True)
+
+
 # ---------------------------------------------------------------- cluster.py unit tests
 
 

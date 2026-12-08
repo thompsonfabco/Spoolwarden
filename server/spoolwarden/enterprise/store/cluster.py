@@ -180,15 +180,11 @@ def _call_run(
 ) -> subprocess.CompletedProcess[str] | Any:
     if run is None:
         return _default_run(cmd, check=check, capture=capture, input_text=input_text)
-    try:
-        if input_text is not None:
-            return run(cmd, check=check, capture_output=capture, text=True, input=input_text)
-        return run(cmd, check=check, capture_output=capture, text=True)
-    except TypeError:
-        res = run(cmd)
-        if isinstance(res, subprocess.CompletedProcess):
-            return res
-        return subprocess.CompletedProcess(cmd, 0, stdout=res if isinstance(res, str) else "", stderr="")
+    # No fallback to `run(cmd)`: a runner that cannot capture output or take input would answer "no cluster" and send
+    # no SQL without a word, so its TypeError is the error (apply's run_checked takes these keywords).
+    if input_text is not None:
+        return run(cmd, check=check, capture_output=capture, text=True, input=input_text)
+    return run(cmd, check=check, capture_output=capture, text=True)
 
 
 def render_cluster_conf(socket_dir: Path | str = SOCKET_DIR, *, major: int | None = None) -> str:
