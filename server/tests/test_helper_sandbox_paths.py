@@ -40,7 +40,7 @@ def sandbox():
                 open_folders.append(folders["etc"])
             elif path.startswith("/var/backups"):
                 open_folders.append(folders["backups"])
-            else:       # a path under /var/lib would let the root helper write a folder the Hub user owns: a ruling first
+            else:       # a path under /var/lib would let the root helper write a folder the Hub user owns: do not add one
                 pytest.fail(f"the helper unit lists a new writable path: {path}")
         assert len(open_folders) == 2, "the helper may write exactly its settings folder and the root-only backups folder"
         for fake in open_folders:
