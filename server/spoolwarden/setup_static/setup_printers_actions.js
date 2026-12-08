@@ -186,7 +186,8 @@ export function usePrinter(p, box) {
   const key = SW.field({ type: "secret", label: SW.t("common_moonraker_key"), optional: true, name: "api_key", mono: true, hint: SW.t("printers_key_hint") });
   return asking(box, printerPath(p, "connect"), { kind: "entry", title: SW.t("printers_use_title", { name: p.name }),
     text: SW.t("printers_use_body", { host: p.host, port: p.port }), confirm: SW.t("printers_use"), fields: [key] },
-  ([k]) => ({ api_key: k.trim() }));
+  ([k]) => ({ api_key: k.trim() }),
+  (r) => say(box, r && r.listener ? SW.t("printers_listener_note", { note: hubText(r.listener) }) : "Saved.", true));
 }
 
 const reporting = new Set();

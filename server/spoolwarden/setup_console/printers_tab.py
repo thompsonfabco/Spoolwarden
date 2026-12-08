@@ -374,16 +374,19 @@ def routes(page) -> list[tuple]:
 
     async def connect(request, body):
         serial, key = page._serial(request), api_key(body)
+        proof = page._helper_proof(body)
 
-        def run() -> None:
+        def run() -> str:
             klipper_entry(serial)
-            registry.configure_klipper(serial, "")
+            with moonraker_takeover.registering(proof):     # the listener follows once, when the printer is in use
+                registry.configure_klipper(serial, "")
             if key:
                 registry.set_api_key(serial, key)
             page.printers.sync()
-        await anyio.to_thread.run_sync(run)
+            return " ".join(moonraker_takeover.take_notes())     # what the Klipper listener did about it, or the offer
+        listener = await anyio.to_thread.run_sync(run)
         page.audit(request, f"klipper printer {serial} put into use")
-        return {"ok": True}
+        return {"ok": True, **({"listener": listener} if listener else {})}
 
     async def set_key(request, body):
         serial, key = page._serial(request), api_key(body)
