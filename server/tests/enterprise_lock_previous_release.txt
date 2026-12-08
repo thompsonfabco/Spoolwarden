@@ -1,0 +1,17 @@
+# Pins of the previous release's Enterprise lock (v0.7.7: git show v0.7.7:server/spoolwarden/enterprise-requirements.txt),
+# names and versions only. Refresh at each release to the lock of the release before it; the test
+# test_the_new_lock_never_lowers_a_pin_of_the_previous_release reads it.
+certifi==2026.11.20
+cffi==2.1.1
+cryptography==50.0.2
+fido2==2.2.1
+ldap3==2.9.1
+lxml==6.2.0
+psycopg==3.3.9
+psycopg-pool==3.3.3
+pyasn1==0.6.5
+pycparser==3.12
+pyjwt==2.15.1
+signxml==5.3.1
+typing-extensions==4.16.0
+tzdata==2026.6

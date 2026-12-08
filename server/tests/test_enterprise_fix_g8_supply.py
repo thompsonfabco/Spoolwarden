@@ -513,35 +513,70 @@ def test_every_enterprise_requirement_is_pinned_with_hashes():
 
 def test_the_pins_the_base_install_is_held_to_satisfy_the_base_requirements():
     """install.sh installs `[station,web]` with the lock's pins as constraints; a pin outside a range anywhere in that
-    tree (the program's own, or an installed dependency's Requires-Dist, followed to any depth) would make that install
-    fail in every mode, so each pin is checked against every range that names it. Offline: the test venv's metadata."""
+    tree (the program's own, or an installed dependency's Requires-Dist, followed to any depth and through the extras a
+    requirement asks for, as mcp -> pyjwt[crypto] -> cryptography) would make that install fail in every mode, so each
+    pin is checked against every range that names it. Offline: the test venv's metadata. The test venv has no
+    `[station]` extra; nothing else may be missing, so the station packages are the only subtrees not followed (the
+    release checklist's network `pip install --dry-run -c <pins>` covers them)."""
     import importlib.metadata as md
     from packaging.requirements import Requirement
     from packaging.utils import canonicalize_name
     pins = {canonicalize_name(n): v for n, (v, _) in _requirements().items()}   # PEP 503 names: `_` and `-` match
     project = tomllib.loads((ROOT / "server/pyproject.toml").read_text(encoding="utf-8"))["project"]
     extras = project["optional-dependencies"]
-    todo = [(Requirement(r), "") for r in project["dependencies"]]
-    todo += [(Requirement(r), "") for e in ("station", "web") for r in extras[e]]
+    station = {canonicalize_name(Requirement(r).name) for r in extras["station"]}   # not installed in the test venv
+    todo = [Requirement(r) for r in project["dependencies"]]
+    todo += [Requirement(r) for e in ("station", "web") for r in extras[e]]
     installed = {canonicalize_name(d.metadata["Name"]): d for d in md.distributions()}   # the venv's distributions
-    seen: set[str] = set()                                                      # distributions already followed
+    followed: set[tuple[str, frozenset]] = set()                                # (distribution, extras) already followed
     checked: set[str] = set()                                                   # pinned names some range was tested on
+    absent: set[str] = set()                                                    # required here but not installed
     while todo:
-        req, _ = todo.pop()
+        req = todo.pop()
         name = canonicalize_name(req.name)
         if req.marker is not None and not req.marker.evaluate({"extra": ""}):
             continue
         if name in pins:
             assert req.specifier.contains(pins[name], prereleases=True), f"{req}: the lock pins {name}=={pins[name]}"
             checked.add(name)
-        if name in seen:
+        key = (name, frozenset(canonicalize_name(x) for x in req.extras))
+        if key in followed:
             continue
-        seen.add(name)
+        followed.add(key)
         dist = installed.get(name)
         if dist is None:
-            continue                                                            # not in this venv (a platform extra)
-        todo += [(Requirement(r), name) for r in dist.requires or []]
-    assert {"cryptography", "certifi"} <= checked, checked                      # certifi is reached through httpx only
+            absent.add(name)
+            continue
+        for line in dist.requires or []:
+            dep = Requirement(line)
+            wanted = ["", *req.extras]                                          # the extras this requirement asks for
+            if dep.marker is None or any(dep.marker.evaluate({"extra": x}) for x in wanted):
+                dep.marker = None                                               # its own markers are settled above
+                todo.append(dep)
+    assert absent <= station, f"required but not installed, and not a station package: {sorted(absent - station)}"
+    assert {"cryptography", "certifi", "pyjwt"} <= checked, checked            # certifi: httpx; pyjwt[crypto]: mcp
+
+
+PREVIOUS_LOCK = Path(__file__).resolve().parent / "enterprise_lock_previous_release.txt"   # the last release's pins
+
+
+def test_the_new_lock_never_lowers_a_pin_of_the_previous_release():
+    """B-EP6: `modules apply` refuses a lock whose pin is below what a Hub already has, so a release whose lock lowers
+    a pin stops apply on every Enterprise Hub that took the earlier lock. The previous lock is a committed copy (names
+    and versions, from the v0.7.7 tag), not `git show`: the test boxes stage the tree without .git. Refresh the copy
+    at each release; an empty or missing copy fails, it never passes vacuously."""
+    from packaging.utils import canonicalize_name
+    from packaging.version import Version
+    assert PREVIOUS_LOCK.is_file(), f"{PREVIOUS_LOCK.name} is missing: commit the previous release's pins"
+    previous = {}
+    for line in PREVIOUS_LOCK.read_text(encoding="utf-8").splitlines():
+        if line.strip() and not line.startswith("#"):
+            name, _, version = line.strip().partition("==")
+            previous[canonicalize_name(name)] = version
+    assert len(previous) >= 10, f"the previous lock copy holds {len(previous)} pins; expected the whole lock"
+    current = {canonicalize_name(n): v for n, (v, _) in _requirements().items()}
+    lowered = {n: (v, current[n]) for n, v in previous.items() if n in current and Version(current[n]) < Version(v)}
+    assert not lowered, f"the lock lowers pins of the previous release (previous, now): {lowered}"
 
 
 def test_the_requirements_file_is_package_data_so_the_signed_release_carries_it():
