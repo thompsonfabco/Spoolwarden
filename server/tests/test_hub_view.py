@@ -169,7 +169,8 @@ def test_console_screens_are_always_given_with_their_hashes():
     assert hub_view.CONSOLE_SCREENS == {
         "import": "#inventory/import", "report": "#inventory/report", "old_data": "#inventory/old-data",
         "restore": "#backup/restore", "klipper": "#inventory/klipper", "fields": "#inventory/fields",
-        "currency": "#inventory/currency", "vendors": "#inventory/vendors"}
+        "currency": "#inventory/currency", "vendors": "#inventory/vendors",
+        "api_clients": "#inventory/api-clients"}
     for host in ("hub.local", None):                                        # on the home network and off it
         assert hub_view.build(host=host, paired=[], readers=[])["console"] == {"screens": hub_view.CONSOLE_SCREENS}
     hub_view.build(host=None, paired=[], readers=[])["console"]["screens"]["import"] = "x"

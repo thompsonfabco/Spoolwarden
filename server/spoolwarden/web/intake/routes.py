@@ -92,6 +92,7 @@ class IntakeRoutesMixin:
             ("/intake/api/inventory/report", self.inventory_report, ["GET"]),
             ("/intake/api/inventory/fields/{entity}", self.inventory_fields, ["GET"]),
             ("/intake/api/inventory/currency", self.inventory_currency, ["GET"]),
+            ("/intake/api/inventory/api-clients", self.inventory_api_clients, ["GET"]),
             ("/intake/api/vendors/{id:int}", self.vendor_edit, ["PATCH"]),
             ("/intake/api/library/local", self.library_list, ["GET"]),
             ("/intake/api/library/local", self.library_add, ["POST"]),
@@ -247,6 +248,9 @@ class IntakeRoutesMixin:
 
     async def inventory_currency(self, request: Request):
         return await self._hub_get("/api/inventory/currency")
+
+    async def inventory_api_clients(self, request: Request):
+        return await self._hub_get("/api/inventory/api-clients")
 
     async def vendor_edit(self, request: Request):
         ident, b = request.path_params["id"], await self._body(request)

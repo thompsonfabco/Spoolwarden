@@ -353,6 +353,7 @@ WEB_ROUTES = (
     ("GET", "/api/spools/{id:int}/label.svg"),
     ("POST", "/api/spools/{id}/return"),
     ("GET", "/api/inventory/state"),
+    ("GET", "/api/inventory/api-clients"),
     ("GET", "/api/inventory/report"),
     ("GET", "/api/inventory/fields/{entity}"),
     ("GET", "/api/inventory/currency"),

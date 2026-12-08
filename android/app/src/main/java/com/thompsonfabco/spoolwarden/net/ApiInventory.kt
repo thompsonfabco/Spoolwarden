@@ -5,6 +5,7 @@
  * What lives here:
  * - [Api.inventoryState], [Api.inventoryFields], [Api.saveInventoryField], [Api.inventoryCurrency],
  *   [Api.setInventoryCurrency], [Api.editVendor], [Api.deleteFilament], [Api.deleteVendor], [Api.startDemo].
+ * - [apiClients]: the read-only list of tools let in without a password; the console changes it.
  *
  * A Hub older than 0.8.0 has none of these routes: a read answers null, a write answers [InventoryResult.Missing], and
  * the screen is hidden; nothing here throws for a missing route. No call reaches the root helper (D17): the root
@@ -77,6 +78,14 @@ private suspend fun write(adminOnly: Boolean = false, block: suspend () -> Unit)
 /** `GET api/inventory/state`; null on a Hub without it. */
 internal suspend fun inventoryState(api: Api): InventoryState? = with(api) {
     optionalRead { InventoryWire.state(call(request(ApiEndpoints.INVENTORY_STATE).get())) }
+}
+
+/** The route of the read-only client list (a Hub older than the list has none). */
+private val API_CLIENTS_PATH = listOf("api", "inventory", "api-clients")
+
+/** `GET api/inventory/api-clients`; null on a Hub without it. */
+internal suspend fun apiClients(api: Api): ApiClientList? = with(api) {
+    optionalRead { InventoryWire.apiClients(call(request(API_CLIENTS_PATH).get())) }
 }
 
 /** `GET api/inventory/fields/{entity}`; null on a Hub without it. 400 `bad_entity` is the Hub's. */

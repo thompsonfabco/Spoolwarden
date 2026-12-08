@@ -1439,12 +1439,14 @@ const FRESH = () => localStorage.removeItem('spoolwarden.sealedOnly');
 
 # the stubs every inventory audit state starts with (the Hub inventory routes, as the Hub answers them)
 INV_STATE = r"""
+const CLIENTS = { clients: [{ name: 'Print farm tool', role: 'read' }, { name: 'Slicer helper', role: 'read-write' }, { name: '', role: 'read' }, { name: 'Odd', role: 'admin' }], count: 4, console_path: '#inventory/api-clients' };
 const INV = { empty: __EMPTY__, demo: false, report: { counts: { vendors: 2, filaments: 3, spools: 4 }, notes: [] }, printers_pending: [], old_data: [], listener: { on: false }, fail_closed: null,
   console: { screens: { import: '#inventory/import', restore: '#backup/restore', report: '#inventory/report', old_data: '#inventory/old-data', klipper: '#inventory/klipper',
   fields: '#inventory/fields', currency: '#inventory/currency', vendors: '#inventory/vendors' } } };
 stub(/^inventory\/state$/, () => reply(INV));
 stub(/^inventory\/fields\//, () => reply([{ key: 'colour_note', name: 'Colour note', field_type: 'text', order: 1 }]));
 stub(/^inventory\/currency$/, () => reply({ currency: 'EUR' }));
+stub(/^inventory\/api-clients$/, () => reply(CLIENTS));
 stub(/^vendors$/, () => reply({ vendors: [{ id: 1, name: 'Acme' }] }));
 stub(/^filaments\?/, () => reply({ filaments: [{ id: 5, vendor: 'Acme', name: 'Unused', spools: 0 }] }));
 """
@@ -1467,6 +1469,32 @@ SP_INVENTORY = {   # the audit states for the inventory screens of the web app (
   need('no first-run card when the inventory has spools', !$('.inventory .inventory__first'));
   for (const a of ['field-save', 'field-add', 'currency-save', 'vendor-delete', 'filament-delete', 'demo-start'])     // admin-only: hand-offs, never in the web app
     need('the Inventory group has no ' + a, !$('.inventory [data-action="' + a + '"]'));
+""",
+    "inventory_api_clients": INV_STATE.replace("__EMPTY__", "false") + r"""
+  await waitPage();
+  const src = [...document.querySelectorAll('script[type=module]')].map((x) => x.src).find((u) => /app\.js/.test(u));
+  const mod = await import(new URL('app-inventory.js', src).href);
+  $('main').append(mod.inventoryGroup());
+  await until('the API clients list', () => $('.inventory__api-clients li'));
+  const rows = $$('.inventory__api-clients li').map((r) => r.textContent);
+  need('each client shows name and role, an empty name shows a dash, an unknown role is dropped', rows.length === 3 && rows[0] === 'Print farm tool · Read only' && rows[1] === 'Slicer helper · Read and write' && rows[2] === '— · Read only');
+  need('no address is rendered', !/\d+\.\d+\.\d+\.\d+/.test($('.inventory__api-clients-body').textContent));
+  need('the heading shows the count', $('.inventory__api-clients h2').textContent === 'API clients (4)');
+  need('the printer rule is shown', $('.inventory__api-clients').textContent.includes('A network entry never lets a registered printer write; a printer writes only through a read-write entry for its exact address.'));
+  need('the no-password sentence is shown', $('.inventory__api-clients').textContent.includes('These tools send no password, so this list is what lets them in.'));
+  const open = $('.inventory__api-clients [data-action="handoff-api_clients"]');
+  need('the hand-off opens the console screen the Hub names', !!open && open.getAttribute('href').endsWith('#inventory/api-clients'));
+  need('no add, remove or role control (the list is changed in the console)', !$('.inventory__api-clients input, .inventory__api-clients select, .inventory__api-clients button'));
+""",
+    "inventory_api_clients_empty": INV_STATE.replace("__EMPTY__", "false") + r"""
+  await waitPage();
+  stub(/^inventory\/api-clients$/, () => reply({ clients: [], console_path: '#inventory/api-clients' }));
+  const src = [...document.querySelectorAll('script[type=module]')].map((x) => x.src).find((u) => /app\.js/.test(u));
+  const mod = await import(new URL('app-inventory.js', src).href);
+  $('main').append(mod.inventoryGroup());
+  await until('the empty line', () => $('.inventory__api-clients [data-empty="api-clients"]'));
+  need('an empty list says so and that the console changes it', $('.inventory__api-clients [data-empty]').textContent === 'No other tools are listed. The list is changed in the Hub console.' && !$('.inventory__api-clients li'));
+  need('the hand-off is still there', !!$('.inventory__api-clients [data-action="handoff-api_clients"]'));
 """,
 }
 SP_READY = {   # the Spools page states that run once the page has drawn (each is a script and the audit pass it gets)

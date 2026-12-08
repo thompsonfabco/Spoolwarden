@@ -49,7 +49,8 @@ class InventoryKit(FakeKit):
 def test_reads_pass_on_to_their_hub_routes(env):
     kit = InventoryKit()
     c = signed(make_app(env, kit))
-    for twin, hub in (("state", "state"), ("report", "report"), ("fields/spool", "fields/spool"), ("currency", "currency")):
+    for twin, hub in (("state", "state"), ("report", "report"), ("fields/spool", "fields/spool"), ("currency", "currency"),
+                      ("api-clients", "api-clients")):
         assert c.get(f"/intake/api/inventory/{twin}").status_code == 200
         assert ("GET", f"/api/inventory/{hub}") in kit.calls
 

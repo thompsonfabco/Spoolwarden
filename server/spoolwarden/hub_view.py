@@ -34,6 +34,7 @@ CONSOLE_SCREENS: dict[str, str] = {            # hand-off key -> the setup conso
     "fields": "#inventory/fields",             # field definitions
     "currency": "#inventory/currency",         # currency
     "vendors": "#inventory/vendors",           # vendor edit, delete unused filament/vendor
+    "api_clients": "#inventory/api-clients",   # the compatible API client list (D12, NI-14)
 }
 CHECK_STATES = {"ok": "ok", "fail": "look", "info": "note"}     # status.Row.state -> the contract's; detail rows go
 KINDS = ("phone", "pc", "station", "web", "reader", "home-assistant", "builtin")

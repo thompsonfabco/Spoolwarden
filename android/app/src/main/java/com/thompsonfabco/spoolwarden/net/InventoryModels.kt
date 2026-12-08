@@ -60,7 +60,24 @@ data class ConsoleScreens(val hashes: Map<String, String>) {
         const val FIELDS = "fields" // field definitions
         const val CURRENCY = "currency" // the currency
         const val VENDORS = "vendors" // vendor edit and delete
+        const val API_CLIENTS = "api_clients" // the list of tools let in without a password
     }
+}
+
+/** One tool the Hub lets in without a password: the [name] the owner gave it and its [role]. The Hub sends no address. */
+data class ApiClient(
+    val name: String, // the owner's name for it (may be empty in older entries)
+    val role: String, // "read" or "read-write"
+)
+
+/** `GET api/inventory/api-clients`: the read-only client list and the console screen that changes it. */
+data class ApiClientList(
+    val clients: List<ApiClient>, // the tools the Hub lets in
+    val consolePath: String?, // the console hash of the screen that edits the list (null: the Hub named none)
+    val count: Int = clients.size, // how many tools the Hub says it lets in
+) {
+    /** The console deep links of this answer, so the usual hand-off cell can open its screen. */
+    fun console(): ConsoleScreens = consolePath?.takeIf { it.isNotBlank() }?.let { ConsoleScreens(mapOf(ConsoleScreens.API_CLIENTS to it)) } ?: ConsoleScreens.NONE
 }
 
 /** `GET api/inventory/state`. Null parts: the Hub could not read them (or is a 0.7.7 Hub, which has no such call at all). */
@@ -179,6 +196,20 @@ object InventoryWire {
                 multiChoice = f.bool("multi_choice") ?: false,
             )
         }.sortedBy { it.order }
+
+    /** `{clients: [{name, role}], count, console_path}`; an entry with an unknown or missing role is dropped, anything else reads as empty. */
+    fun apiClients(root: JsonElement): ApiClientList {
+        val o = root as? JsonObject ?: JsonObject(emptyMap())
+        val clients = o.objects("clients").mapNotNull { c ->
+            val role = c.str("role")?.takeIf { it == "read" || it == "read-write" } ?: return@mapNotNull null
+            ApiClient(c.str("name").orEmpty(), role)
+        }
+        return ApiClientList(
+            clients = clients,
+            consolePath = o.str("console_path")?.takeIf { it.isNotBlank() },
+            count = o.long("count")?.toInt() ?: clients.size,
+        )
+    }
 
     /** `{currency: "EUR"}`; null when the answer has no currency. */
     fun currency(root: JsonElement): String? = (root as? JsonObject)?.str("currency")?.trim()?.takeIf { it.isNotEmpty() }

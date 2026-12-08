@@ -3,6 +3,7 @@
 import { h, api, say, theCode, needCode, hubText } from "./setup_core.js";
 import { followApply } from "./setup_tabs.js";
 import { confirmed, sbox, settingAct } from "./setup_settings_ui.js";
+import { apiClientsScreen } from "./setup_inventory_api_clients.js";
 
 const SW = globalThis.SW;
 
@@ -231,7 +232,7 @@ function vendorsScreen() {
 
 // The screens, in the order of the group; `state` is the reply of GET inventory/state.
 export function inventoryScreens(state) {
-  return [importScreen(state), reportScreen(state), oldDataScreen(state), klipperScreen(state), fieldsScreen(), currencyScreen(), vendorsScreen()];
+  return [importScreen(state), reportScreen(state), oldDataScreen(state), klipperScreen(state), fieldsScreen(), currencyScreen(), vendorsScreen(), apiClientsScreen()];
 }
 
 // The screen a hash like #inventory/import named, scrolled to once the group is drawn
