@@ -2,13 +2,13 @@
 offered the listener when it is off, and a removed printer leaves the policy."""
 import os
 import socket
-import subprocess
 import types
+from pathlib import Path
 
 import pytest
 from test_setup_page import CODE, env  # noqa: F401
 
-from spoolwarden import apply, config, helper as setup_helper, moonraker_takeover as takeover
+from spoolwarden import apply, config, inventory_migration as mig, helper as setup_helper, moonraker_takeover as takeover
 from spoolwarden.bridge import registry
 from spoolwarden.bridge.registry import Printer
 from spoolwarden.enterprise import rbac
@@ -24,35 +24,8 @@ def _klipper(pid, host):
     return Printer(pid, name=pid, family="klipper", host=host, configured=True)
 
 
-class FakeSystemd:
-    """systemd as the listener's restart sees it: a transient timer by name (one at a time) and an immediate restart."""
-
-    def __init__(self):
-        self.scheduled = []     # the units whose restart a timer was made for
-        self.restarted = 0      # immediate restarts
-        self.pending = False    # a timer waits
-        self.running = False    # the timer's own restart is running: no timer, no waiting one
-        self.after_s = None     # the wait asked for
-
-    def run(self, cmd, **kw):
-        out = ""
-        if cmd[0] == "systemd-run":
-            if self.pending or self.running:
-                return subprocess.CompletedProcess(cmd, 1, "", "already exists")
-            self.pending = True
-            self.scheduled.append(cmd[-1])
-            self.after_s = int(next(c for c in cmd if c.startswith("--on-active=")).split("=")[1].rstrip("s"))
-        elif cmd[:2] == ["systemctl", "is-active"]:
-            out = "active
-" if self.pending else "inactive
-"
-        elif cmd[:2] == ["systemctl", "restart"]:
-            self.restarted += 1
-        return subprocess.CompletedProcess(cmd, 0, out, "")
-
-
 @pytest.fixture
-def hub(monkeypatch):
+def hub(monkeypatch, tmp_path):
     """A Hub with nothing real behind it: the applied actions, the saved settings, the registry and a root user."""
     seen = types.SimpleNamespace(actions=[], saved=[], raw=dict(ON_CFG), printers={}, names={})
     monkeypatch.setattr(apply, "execute", lambda actions: seen.actions.extend(actions))
@@ -64,8 +37,14 @@ def hub(monkeypatch):
     monkeypatch.setattr(takeover, "_hub_url", lambda ip: f"http://192.168.50.2:{takeover.PORT}")
     monkeypatch.setattr(takeover, "_api_clients", lambda: types.SimpleNamespace(clients=(), bind=None, allow_entries=lambda: ()))
     monkeypatch.setattr(os, "geteuid", lambda: 0, raising=False)
-    seen.systemd = FakeSystemd()
-    monkeypatch.setattr(takeover, "subprocess", types.SimpleNamespace(**{**vars(subprocess), "run": seen.systemd.run}))
+    seen.started = []       # the job starts the op asked for (the job unit is not run here: `_job` runs its work)
+    monkeypatch.setattr(ops_printers._jobs, "_no_systemd", lambda: True)
+    monkeypatch.setattr(ops_printers._jobs, "_start_job", lambda name, why="", checked=False: seen.started.append(name))
+    monkeypatch.setattr(ops_printers._jobs, "_kick_later", lambda name: None)
+    monkeypatch.setattr(mig, "follow_queue_path", lambda: tmp_path / "queue")       # the helper's queue, as its own user here
+    monkeypatch.setattr(mig, "ROOT_UID", os.getuid() if hasattr(os, "getuid") else 0)
+    monkeypatch.setattr(mig, "FOLLOW_SETTLE_S", 0)
+    monkeypatch.setattr(mig.bio, "write_file", lambda path, data, mode=0o600, *, owner_root=False: Path(path).write_bytes(data))
     real = socket.getaddrinfo
 
     def lookup(host, port, *args, **kw):
@@ -76,6 +55,18 @@ def hub(monkeypatch):
     monkeypatch.setattr(socket, "getaddrinfo", lookup)
     takeover.take_notes()
     return seen
+
+
+def _job(capsys=None):
+    """What the `klipper_compat` job unit does when the helper has started it: drain the queue, as root with the network."""
+    return mig.run_pending()
+
+
+def _op(req):
+    """The op as the helper runs it, and then the job it started."""
+    reply = ops_printers._klipper_listener({"op": "klipper_listener", **req})
+    _job()
+    return reply
 
 
 def _admitted(hub):
@@ -91,7 +82,7 @@ def test_a_new_printer_is_admitted_when_the_listener_is_on(hub):
     kinds = [(a.kind, a.arg) for a in hub.actions]
     dropin = next(a[1] for k, a in kinds if k == "install_file" and a[0] == takeover.DROPIN)
     assert "IPAddressAllow=192.168.50.18/32 192.168.50.19/32" in dropin
-    assert ("install_unit", takeover.UNIT) in kinds and hub.systemd.scheduled == [takeover.UNIT]       # the restart is held, not run here
+    assert ("enable", takeover.UNIT) in kinds
     notes = takeover.take_notes()
     assert any("admits this printer" in n for n in notes) and any("set: [" in n for n in notes)
 
@@ -161,7 +152,9 @@ def _through_the_helper(monkeypatch):
     def transport(req):
         sent.append(req)
         try:
-            return {"ok": True, "status": 200, **ops_printers._klipper_listener(protocol.normalise(req))}
+            reply = {"ok": True, "status": 200, **ops_printers._klipper_listener(protocol.normalise(req))}
+            _job()
+            return reply
         except protocol.Refused as e:
             return {"ok": False, "status": e.status, "error": e.message}
 
@@ -186,7 +179,7 @@ def test_without_root_the_hub_asks_the_helper_for_that_printer_only(hub, monkeyp
     with takeover.registering(PROOF):
         takeover.follow_registration(added=True, printer_id="b")
     assert sent == [{"op": "klipper_listener", "id": "b", "change": "add", "code": CODE, "client": "192.168.50.5"}]
-    assert _admitted(hub) == ["192.168.50.18", "192.168.50.19"] and any("admits this printer" in n for n in takeover.take_notes())
+    assert _admitted(hub) == ["192.168.50.18", "192.168.50.19"] and takeover.FOLLOWING_NOTE in takeover.take_notes()
     hub.printers = {"a": hub.printers["a"]}
     with takeover.registering(PROOF):
         takeover.follow_registration(added=False, printer_id="b")
@@ -241,7 +234,7 @@ def test_the_op_refuses_an_unknown_id_a_printer_that_is_not_klipper_and_a_bad_ch
 
 def test_the_op_reads_the_address_from_the_registry_not_from_the_caller(hub):
     _one_printer(hub)
-    ops_printers._klipper_listener({"op": "klipper_listener", "id": "a", "change": "add"})
+    _op({"id": "a", "change": "add"})
     assert _admitted(hub) == ["192.168.50.18"]
 
 
@@ -276,7 +269,10 @@ def test_the_follow_command_admits_every_registered_printer_that_qualifies(hub, 
 
 def _ask(**proof):
     """The op as a request to the helper, with whatever proof the caller holds."""
-    return setup_helper.handle({"op": "klipper_listener", "id": "a", "change": "add", "client": "192.168.50.5", **proof})
+    reply = setup_helper.handle({"op": "klipper_listener", "id": "a", "change": "add", "client": "192.168.50.5", **proof})
+    if reply["ok"]:
+        _job()
+    return reply
 
 
 def _one_printer(hub, host="192.168.50.18"):
@@ -357,36 +353,81 @@ def test_moving_a_printer_with_the_listener_off_offers_nothing_but_adding_one_do
     assert takeover.FOLLOW_COMMAND in " ".join(takeover.take_notes())
 
 
-def test_a_burst_of_changes_admits_every_printer_and_schedules_one_restart(hub):
-    """The policy is written every time; only the restart is coalesced: the second change finds the first one's timer."""
+def test_a_burst_of_changes_admits_every_printer_with_one_policy_write_and_one_restart(hub):
+    """No refusal: every change is queued, and the job that the first one started drains them together."""
     hub.raw = dict(LAN_CFG, native_moonraker={"bind": "0.0.0.0", "clients": ["192.168.50.99"]})
     hub.names = {"a.test": ["192.168.50.18"], "b.test": ["192.168.50.19"]}
     hub.printers = {"a": _klipper("a", "a.test"), "b": _klipper("b", "b.test")}
     first = ops_printers._klipper_listener({"op": "klipper_listener", "id": "a", "change": "add"})
     second = ops_printers._klipper_listener({"op": "klipper_listener", "id": "b", "change": "add"})
-    assert first["notes"] and second["notes"] and len(hub.saved) == 2       # no refusal: both are written
-    assert _admitted(hub) == ["192.168.50.18", "192.168.50.19"]
+    assert first["notes"] == second["notes"] == [takeover.FOLLOWING_NOTE] and hub.saved == []       # the helper only queued
+    assert hub.started == ["klipper_compat", "klipper_compat"]
+    _job()
+    assert len(hub.saved) == 1 and _admitted(hub) == ["192.168.50.18", "192.168.50.19"]
+    kinds = [(a.kind, a.arg) for a in hub.actions]
+    assert kinds.count(("enable", takeover.UNIT)) == 1       # the one restart of the unit
     dropin = [a.arg[1] for a in hub.actions if a.kind == "install_file" and a.arg[0] == takeover.DROPIN]
-    assert "IPAddressAllow=192.168.50.18/32 192.168.50.19/32" in dropin[-1]
-    assert hub.systemd.scheduled == [takeover.UNIT] and hub.systemd.restarted == 0       # one restart, held by systemd, 3 s out
-    assert hub.systemd.after_s == takeover.RESTART_DELAY_S == 3
-    assert not [n for n in first["notes"] + second["notes"] if "did not follow" in n or "try again" in n]
+    assert len(dropin) == 1 and "IPAddressAllow=192.168.50.18/32 192.168.50.19/32" in dropin[0]
+    assert mig.take_follow_queue() == []
 
 
-def test_a_single_change_schedules_one_restart_and_a_pending_restart_outlives_the_helper(hub):
+def test_a_single_change_is_one_restart_and_a_change_queued_before_the_helper_exits_is_not_lost(hub):
     _one_printer(hub)
     ops_printers._klipper_listener({"op": "klipper_listener", "id": "a", "change": "add"})
-    # the helper process ends here: the timer is systemd's, not the helper's
-    assert hub.systemd.scheduled == [takeover.UNIT] and hub.systemd.pending and hub.systemd.restarted == 0
-    assert any(a.kind == "install_file" and a.arg[0] == str(takeover.POLICY) and '"armed": true' in a.arg[1] for a in hub.actions)
+    # the helper process ends here: the change is on disk for the job, not in this process
+    assert (mig.follow_queue_path()).read_text(encoding="utf-8") == "add a\n" and hub.saved == []
+    _job()
+    assert [(a.kind, a.arg) for a in hub.actions].count(("enable", takeover.UNIT)) == 1 and _admitted(hub) == ["192.168.50.18"]
+    assert not mig.follow_queue_path().exists()
 
 
-def test_a_change_while_the_restart_is_running_restarts_again_at_once(hub):
-    """The timer is gone and its restart may have read the older policy: this change restarts the listener itself."""
+def test_a_change_queued_while_the_job_works_is_picked_up_by_its_next_read(hub, monkeypatch):
     _one_printer(hub)
-    hub.systemd.running = True
+    hub.names["b.test"] = ["192.168.50.19"]
+    hub.printers["b"] = _klipper("b", "b.test")
+    mig.queue_follow("a", "add")
+    real = takeover.follow_printers
+    rounds = []     # the changes each pass of the job applied
+
+    def pass_(cfg, changes, **kw):
+        rounds.append(list(changes))
+        if len(rounds) == 1:
+            mig.queue_follow("b", "add")        # the second registration arrives during the first pass
+        return real(cfg, changes, **kw)
+
+    monkeypatch.setattr(takeover, "follow_printers", pass_)
+    _job()
+    assert rounds == [[("a", True)], [("b", True)]] and _admitted(hub) == ["192.168.50.18", "192.168.50.19"]
+
+
+def test_a_printer_registered_by_a_name_is_admitted_though_the_helper_cannot_look_names_up(hub, monkeypatch):
+    """The helper has no network: it never resolves; the job does, from the registry."""
+    _one_printer(hub)
+    looked = []     # the names looked up while the helper's op ran
+
+    def helper_lookup(host, *a, **k):
+        looked.append(host)
+        raise socket.gaierror("no network here")
+
+    job_lookup = socket.getaddrinfo
+    monkeypatch.setattr(socket, "getaddrinfo", helper_lookup)
     ops_printers._klipper_listener({"op": "klipper_listener", "id": "a", "change": "add"})
-    assert hub.systemd.scheduled == [] and hub.systemd.restarted == 1
+    assert looked == [] and hub.saved == []
+    monkeypatch.setattr(socket, "getaddrinfo", job_lookup)
+    _job()
+    assert _admitted(hub) == ["192.168.50.18"]
+
+
+def test_a_legacy_nfc_reader_address_stays_when_a_printer_is_added_removed_or_moved(hub):
+    hub.raw = dict(LAN_CFG, native_moonraker={"bind": "0.0.0.0", "clients": ["192.168.50.18", "192.168.50.77"], "nfc_readers": ["192.168.50.77"]})
+    hub.names = {"a.test": ["192.168.50.18"], "b.test": ["192.168.50.19"]}
+    hub.printers = {"a": _klipper("a", "a.test"), "b": _klipper("b", "b.test")}
+    _op({"id": "b", "change": "add"})
+    assert _admitted(hub) == ["192.168.50.18", "192.168.50.19", "192.168.50.77"]
+    assert hub.saved[-1]["native_moonraker"]["nfc_readers"] == ["192.168.50.77"]
+    hub.printers = {"a": hub.printers["a"]}
+    _op({"id": "b", "change": "remove"})
+    assert _admitted(hub) == ["192.168.50.18", "192.168.50.77"]
 
 
 def test_changing_a_printers_address_swaps_the_old_address_for_the_new_one_in_one_write(hub):

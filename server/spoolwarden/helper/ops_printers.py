@@ -121,21 +121,32 @@ def _reader_usb(req: dict) -> dict:
 def _klipper_listener(req: dict) -> dict:
     """Admit (`add`: also a moved or scanned-in printer) or follow the removal of (`remove`) ONE registered Klipper printer in
     the Klipper compatibility listener. The caller has passed `_access` (the setup code, a trusted computer or an Enterprise
-    session with printers.manage). It takes the printer's id only: the address comes from the registry. A printer that
-    cannot be admitted is a note, not an error. The policy is written at once; the listener's restart is coalesced
-    (`moonraker_takeover.restart_soon`), so a burst of changes is all admitted and restarts the listener once."""
+    session with printers.manage). It takes the printer's id only: the address is never the caller's. This process has no
+    network and no write to the system folders, so it only queues the change and starts the existing `klipper_compat`
+    job unit, which looks the printer's name up, applies the private-network rule and writes the policy; changes queued
+    within its settle time are one policy write and one restart. A printer that cannot be admitted is a note in the job's
+    log, not an error."""
+    from spoolwarden import inventory_migration as mig
     from spoolwarden import moonraker_takeover as takeover
+    from spoolwarden.bridge import registry
 
     change, pid = req.get("change"), req.get("id")
     if change not in ("add", "remove"):
         raise Refused(400, "the change is add or remove", field="change")
     if not isinstance(pid, str) or not pid:
         raise Refused(400, "give the id of the printer", field="id")
-    try:
-        notes = takeover.follow_printer(config.load(), pid, added=change == "add")
-    except takeover.TakeoverError as e:
-        raise Refused(404, str(e), field="id") from None
-    return {"notes": notes}
+    cfg = config.load()
+    if cfg.get("inventory_backend") != "native":
+        return {"notes": []}
+    if cfg.get("native_moonraker") is None:        # the listener is off: nothing to change, a new printer gets the offer
+        return {"notes": takeover.follow_printer(cfg, pid, added=change == "add")}
+    if change == "add" and not any(k == pid and p.family == "klipper" for k, p in registry.peek().items()):
+        raise Refused(404, "That is not a registered Klipper printer.", field="id")
+    _jobs._not_applying_but("klipper_compat")
+    mig.queue_follow(pid, change)
+    _jobs._start_job("klipper_compat", checked=True)
+    _jobs._kick_later("klipper_compat")     # the job may be ending: it reads the queue once more when started again
+    return {"notes": [takeover.FOLLOWING_NOTE if change == "add" else takeover.UNFOLLOWING_NOTE]}
 
 
 _STN_RULE = AccessRule(min_role="devices.stations", allow_local_setup=True, step_up=True, allow_setup_code=True)

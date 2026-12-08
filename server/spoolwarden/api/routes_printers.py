@@ -240,6 +240,8 @@ def _proof(request: Request) -> dict | None:
     """What the root helper's access check takes from this caller for the Klipper listener: an Enterprise user session.
     A paired device (the base Hub) has none, so the listener is left as it is and the answer hands over to the console."""
     token = getattr(request.state, "token", "") or ""
+    if not str(getattr(request.state, "device", "")).startswith("user:"):       # a service account's token is not a helper session
+        return None
     return {"enterprise_session": token, "client": getattr(request.client, "host", "") or ""} if token else None
 
 

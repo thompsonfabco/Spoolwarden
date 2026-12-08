@@ -149,12 +149,14 @@ def test_only_an_enterprise_user_session_is_a_proof_for_the_listener():
 
     from spoolwarden.api import routes_printers
 
-    def request(token):
-        return types.SimpleNamespace(state=types.SimpleNamespace(**({"token": token} if token else {})),
-                                     client=types.SimpleNamespace(host="192.0.2.5"))
+    def request(token, device="user:7"):
+        state = {"device": device, **({"token": token} if token else {})}
+        return types.SimpleNamespace(state=types.SimpleNamespace(**state), client=types.SimpleNamespace(host="192.0.2.5"))
 
     assert routes_printers._proof(request("")) is None
     assert routes_printers._proof(request("a-session")) == {"enterprise_session": "a-session", "client": "192.0.2.5"}
+    assert routes_printers._proof(request("a-service-token", device="service:3")) is None       # not a helper session
+    assert routes_printers._proof(request("a-device-token", device="phone")) is None
 
 
 @pytest.mark.parametrize("body", [{"family": "klipper"}, {"family": "klipper", "host": "a b"},

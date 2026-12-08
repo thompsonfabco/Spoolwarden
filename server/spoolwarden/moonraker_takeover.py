@@ -33,6 +33,9 @@ REASON_TEXT = {     # why a printer is not admitted, as the owner reads it
     "outside_lan": "its address is outside the Hub's local network (web.lan)",
 }
 FOLLOW_COMMAND = "sudo spoolwarden klipper-compat --follow"    # the root command that makes the listener follow the registry
+FOLLOWING_NOTE = ("The Klipper compatibility listener is being changed to admit this printer; it takes a few seconds. "
+                  f"To see what to set on the printer, run: {FOLLOW_COMMAND}")        # the answer when the root job does the work
+UNFOLLOWING_NOTE = "The Klipper compatibility listener is being changed to stop admitting this printer; it takes a few seconds."
 LOCAL = ipaddress.IPv4Address("127.0.0.1")
 _NOTES = threading.local()      # the sentences follow_registration left for the interface that is registering or removing
 # This legacy HTTP ingress is not an internet-facing authentication mechanism.
@@ -513,33 +516,9 @@ def enable(cfg: dict, printer_ids: Sequence[str], *, write_printer_config: bool)
     return EnableResult(policy, skipped, written, instructions)
 
 
-RESTART_UNIT = "spoolwarden-listener-restart"      # the transient timer that holds a pending listener restart
-RESTART_DELAY_S = 3        # seconds a restart waits, so a burst of registrations restarts the listener once
-
-
-def restart_soon() -> None:
-    """Restart the listener once, shortly: a restart already waiting (the timer unit exists) covers this call, because
-    it will start the listener on the policy file as written by then. The wait is held by systemd, so it survives the
-    helper process ending. When the timer cannot be made and none waits (its restart is running now: it may have
-    read the older policy) the listener is restarted at once. Raises TakeoverError when systemd cannot do either."""
-    def run(*cmd: str) -> subprocess.CompletedProcess:
-        try:
-            return subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
-        except (OSError, subprocess.SubprocessError):
-            return subprocess.CompletedProcess(cmd, 1, "", "")
-
-    made = run("systemd-run", f"--unit={RESTART_UNIT}", f"--on-active={RESTART_DELAY_S}s", "--timer-property=AccuracySec=100ms",
-               "systemctl", "restart", UNIT)
-    if made.returncode == 0 or run("systemctl", "is-active", f"{RESTART_UNIT}.timer").stdout.strip() == "active":
-        return
-    if run("systemctl", "restart", UNIT).returncode != 0:
-        raise TakeoverError("The listener did not restart. Check the Hub system log, then try again.")
-
-
-def _apply_policy(cfg: dict, policy: Policy, *, coalesce: bool = False) -> Policy:
+def _apply_policy(cfg: dict, policy: Policy) -> Policy:
     """Write `policy` into the settings and bring the listener up on it (root): the NFC readers that are still admitted are
-    kept, the old settings come back when the listener does not start. With `coalesce` (a change to a listener that is
-    already on) the files are written, armed, at once and the restart is `restart_soon`. Returns the policy as written."""
+    kept, the old settings come back when the listener does not start. Returns the policy as written."""
     from . import apply, config
 
     keep = [r for r in (cfg.get("native_moonraker") or {}).get("nfc_readers", []) if r in policy.clients]
@@ -548,16 +527,10 @@ def _apply_policy(cfg: dict, policy: Policy, *, coalesce: bool = False) -> Polic
     before = config.load_raw()
     config.save({**before, "native_moonraker": policy.config()})
     try:
-        if coalesce:
-            apply.execute([apply.Action("install_unit", UNIT),
-                           apply.Action("install_file", (DROPIN, dropin_text(policy, _api_clients()), "0644", "root:root")),
-                           policy.policy_action(armed=True, printer_edits=printer_edits(cfg)), apply.Action("daemon_reload")])
-            restart_soon()
-            return policy
         apply.execute([*policy.install_actions(printer_edits=printer_edits(cfg), api_clients=_api_clients()),
                        apply.Action("daemon_reload"), apply.Action("enable", UNIT),
                        apply.Action("wait_http", URL + READY), policy.policy_action(armed=True, printer_edits=printer_edits(cfg))])
-    except (apply.ApplyError, TakeoverError):
+    except apply.ApplyError:
         config.save(before)
         raise TakeoverError("The listener did not start. Check the Hub system log, then try again.") from None
     return policy
@@ -636,44 +609,55 @@ def _resolved(known: Mapping) -> dict:
 
 
 def follow_printer(cfg: dict, pid: str, *, added: bool, offer: bool = True) -> list[str]:
-    """What the listener does when ONE Klipper printer was registered, moved or scanned in (`added`) or removed (root):
-    the sentences for the owner. With the listener off, a new printer gets the one-line offer and nothing changes. The
-    new policy is the current one, minus every address no registered printer has any more (a removed printer, the old
-    address of a moved one), plus this printer's address when it qualifies: one policy write, one restart, none when it
-    does not change. `offer` False (a printer that only moved) leaves the offer out. When a registered printer has no single
-    address to compare, nothing is dropped. The address is read
-    from the registry, never from the caller. Raises TakeoverError for an id that is not a registered Klipper printer."""
+    """`follow_printers` for one change."""
+    return follow_printers(cfg, [(pid, added)], offer=offer)
+
+
+def follow_printers(cfg: dict, changes: Sequence[tuple[str, bool]], *, offer: bool = True) -> list[str]:
+    """What the listener does when Klipper printers were registered, moved or scanned in (`(id, True)`) or removed
+    (`(id, False)`) (root, with the network: the names are looked up here): the sentences for the owner. With the listener
+    off, a new printer gets the one-line offer and nothing changes. The new policy is the current one, minus every address
+    no registered printer has any more (a removed printer, the old address of a moved one), plus the addresses of the
+    printers that came: ONE policy write and one restart for all the changes, none when it does not change. The addresses
+    on the policy that are NFC readers stay. `offer` False (a printer that only moved) leaves the offer out. When a
+    registered printer has no single address to compare, nothing is dropped. The addresses are read from the registry,
+    never from the caller. Raises TakeoverError for an id that is not a registered Klipper printer."""
     from .bridge import registry
 
     if cfg.get("inventory_backend") != "native":
         return []
+    came = [pid for pid, added in changes if added]
     if cfg.get("native_moonraker") is None:
-        return [f"This printer can report its filament use to this Hub. To switch that on, run: {FOLLOW_COMMAND}"] if added and offer else []
+        return [f"This printer can report its filament use to this Hub. To switch that on, run: {FOLLOW_COMMAND}"] if came and offer else []
     known = _klipper_printers(registry.load())
-    if added and pid not in known:
+    if any(pid not in known for pid in came):
         raise TakeoverError("That is not a registered Klipper printer.")
     current = tuple((cfg.get("native_moonraker") or {}).get("clients", ()))
+    readers = set((cfg.get("native_moonraker") or {}).get("nfc_readers", ()))
     seen = _resolved(known)
     notes: list[str] = []
     if any(ip is None for ip in seen.values()):
         kept = list(current)        # an address that cannot be compared drops nothing; the stale one waits for --follow
     else:
-        kept = [c for c in current if c in set(seen.values())]
-    if added:
+        kept = [c for c in current if c in set(seen.values()) or c in readers]
+    admitted = []       # the printers whose address the policy now holds
+    for pid in dict.fromkeys(came):
         policy, skipped = for_printers(cfg, {pid: known[pid]})
         notes += [f"{skip.name} is not admitted to the Klipper compatibility listener: {REASON_TEXT[skip.reason]}." for skip in skipped]
         if policy is not None:
             kept += [c for c in policy.clients if c not in kept]
+            admitted.append(pid)
     if tuple(kept) == current:
         return notes
     if not kept:
         disable(cfg)
         return notes + ["The last Klipper printer is gone, so the Klipper compatibility listener keeps no printer."]
-    policy = _apply_policy(cfg, Policy.parse({"bind": "0.0.0.0", "clients": kept}), coalesce=True)
-    if added and pid in known and seen.get(pid) in policy.clients:
-        notes.append("The Klipper compatibility listener admits this printer now.")
-        notes += [f"On {line.name}, set: {line.line}" for line in point_at_hub({pid: known[pid]}, policy, write=False)[1]]
-    else:
+    policy = _apply_policy(cfg, Policy.parse({"bind": "0.0.0.0", "clients": kept}))
+    for pid in admitted:
+        if seen.get(pid) in policy.clients:
+            notes.append("The Klipper compatibility listener admits this printer now.")
+            notes += [f"On {line.name}, set: {line.line}" for line in point_at_hub({pid: known[pid]}, policy, write=False)[1]]
+    if not admitted:
         notes.append("The Klipper compatibility listener no longer admits an address that is not a printer's now.")
     return notes
 

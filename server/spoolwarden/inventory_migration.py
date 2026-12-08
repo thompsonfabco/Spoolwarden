@@ -1400,6 +1400,65 @@ def read_request() -> dict:
     return out
 
 
+FOLLOW_QUEUE_MAX = 64 * 1024        # bytes of the follow queue that are read; a longer one is cut (the next drain gets the rest)
+FOLLOW_SETTLE_S = 3         # seconds the follow job waits before it reads the queue, so a burst of changes is one restart
+
+
+def follow_queue_path() -> Path:
+    return config.paths().state / "klipper-follow-queue"
+
+
+def queue_follow(pid: str, change: str) -> None:
+    """Add one change (`add` or `remove`, and the printer's id: never an address) to the queue the follow job drains
+    (root 0600, written by the helper). Running it twice for one change does no harm: the job reads the registry."""
+    try:
+        fd = _open_root_file(follow_queue_path(), "queue")
+        with os.fdopen(fd, "rb") as fh:
+            old = fh.read(FOLLOW_QUEUE_MAX)
+    except FileNotFoundError:
+        old = b""
+    bio.write_file(follow_queue_path(), old + f"{change} {pid}
+".encode("utf-8"), 0o600, owner_root=True)
+
+
+def take_follow_queue() -> list[tuple[str, bool]]:
+    """The queued changes as (printer id, added), taken out of the queue (the file is renamed first, so a change queued
+    while this one is read stays for the next drain). A file that is not root's is dropped unread."""
+    path, work = follow_queue_path(), follow_queue_path().with_suffix(".work")
+    try:
+        os.replace(path, work)
+    except FileNotFoundError:
+        return []
+    try:
+        fd = _open_root_file(work, "queue")
+        with os.fdopen(fd, "rb") as fh:
+            data = fh.read(FOLLOW_QUEUE_MAX)
+    except (OSError, MigrationError):
+        return []
+    finally:
+        bio.unlink(work)
+    out = []
+    for line in data.decode("utf-8", "replace").splitlines():
+        change, _, pid = line.partition(" ")
+        if change in ("add", "remove") and pid:
+            out.append((pid, change == "add"))
+    return out
+
+
+def _run_follow_queue() -> int:
+    """The follow job: wait out `FOLLOW_SETTLE_S`, then apply every queued change in one policy write and one restart,
+    and read the queue again until it stays empty. The job runs with the network, so a printer's name is looked up here."""
+    printed = 0     # sentences said
+    time.sleep(FOLLOW_SETTLE_S)
+    while changes := take_follow_queue():
+        for note in takeover.follow_printers(config.load(), changes):
+            print(note, flush=True)
+            printed += 1
+    if not printed:
+        print("The Klipper compatibility listener needed no change.", flush=True)
+    return 0
+
+
 def _flag(req: dict, key: str) -> bool:
     return req.get(key) == "true"
 
@@ -1652,6 +1711,8 @@ def _run_klipper(req: dict) -> int:
 def run_pending() -> int:
     """Run the pending import or Klipper request the helper wrote; print the steps; the exit status."""
     try:
+        if not request_path().exists() and follow_queue_path().exists():
+            return _run_follow_queue()
         req = read_request()
         if req.get("job") in ("inventory_import_url", "inventory_import_file"):
             return _run_import(req)
