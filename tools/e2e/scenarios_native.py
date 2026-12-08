@@ -122,7 +122,8 @@ class NativeScenariosMixin:
         self.foreign_install = False
         env = dict(run.env, PATH=os.environ.get("PATH", "/usr/bin:/bin"))
         code, text = run_in_pty(["bash", str(self.rel.tree / "get.sh"), "--api", self.rel.api, "--repo", fx.OWNER_REPO,
-                                 "--version", self.v1, "--set", f"web.public_url={fx.PUBLIC_URL}"], env=env, timeout=3600)
+                                 "--version", self.v1, "--modules", fx.NATIVE_MODULES, "--set", f"web.public_url={fx.PUBLIC_URL}"],
+                                env=env, timeout=3600)
         (run.logs / "v1-guided-install.log").write_text(text, encoding="utf-8")
         run.check(sc, "the guided install on a terminal finishes", code == 0, text[-1500:])
         run.check(sc, "the guided install's transcript never names the old inventory",
