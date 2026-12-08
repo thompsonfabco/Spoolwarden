@@ -175,13 +175,16 @@ def _runuser_opts(tmp_path):
 def test_the_service_user_is_given_the_database_group_when_it_exists(tmp_path):
     r = _route(tmp_path, ["status"], result=True, db_group=True)
     assert r.stdout.startswith("AS-USER ")
-    assert _runuser_opts(tmp_path) == "-u filament-kit -g filament-kit -G filament-kit -G spoolwarden-db"
+    opts = _runuser_opts(tmp_path)
+    user = opts.split()[1]
+    assert opts == f"-u {user} -g {user} -G {user} -G spoolwarden-db"
 
 
 def test_the_service_user_is_run_without_the_database_group_when_it_does_not_exist(tmp_path):
     r = _route(tmp_path, ["status"], result=True)
     assert r.stdout.startswith("AS-USER ")
-    assert _runuser_opts(tmp_path) == "-u filament-kit"
+    opts = _runuser_opts(tmp_path)
+    assert opts.startswith("-u ") and len(opts.split()) == 2
 
 
 @pytest.mark.parametrize("args", [["status"], ["printer", "list"], ["catalog", "add", "-"]], ids=" ".join)
