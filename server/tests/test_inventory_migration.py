@@ -1169,7 +1169,7 @@ def managed(tmp_path, monkeypatch):
     monkeypatch.setattr(mig, "_download", lambda port, path: fake(None, path))
     monkeypatch.setattr(mig, "_source_pid", lambda: 1)
     monkeypatch.setattr(mig, "_owns_source", lambda pid, stat: None)
-    monkeypatch.setattr(work_admission, "WATCHER_GRACE", 0.2)
+    monkeypatch.setattr(work_admission, "WATCHER_GRACE", 0.2, raising=False)
     made = []  # fake printers started by the test
 
     def printer(state, port=None):
