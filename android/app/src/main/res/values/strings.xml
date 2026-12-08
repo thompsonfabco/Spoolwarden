@@ -2158,7 +2158,7 @@
     <string name="settings_general_name">Display name</string>
     <string name="settings_general_name_required">Enter a name for the Hub.</string>
     <string name="settings_general_save">Save general</string>
-    <string name="settings_general_spoolman">Inventory address</string>
+    <string name="settings_general_spoolman">Spoolman address</string>
     <string name="settings_general_spoolman_checking">Checking that the inventory answers…</string>
     <string name="settings_general_spoolman_hint">A new address must answer as an inventory before it is saved. Spoolwarden then uses that database for everything.</string>
     <string name="settings_general_spoolman_placeholder">http://inventory.example:7912</string>
@@ -3007,7 +3007,7 @@
         <item quantity="one">%1$d spool</item>
         <item quantity="other">%1$d spools</item>
     </plurals>
-    <string name="spools_open_spoolman">Open inventory</string>
+    <string name="spools_open_spoolman">Open Spoolman</string>
     <string name="spools_search">Find a spool</string>
     <string name="spools_search_hint">Brand, name, material, place, number or tag.</string>
     <string name="spools_filters">Show only</string>
@@ -3087,8 +3087,8 @@
     <string name="spools_events_error">Could not read the events.</string>
     <string name="spools_event_undone">undone</string>
     <string name="spools_download_csv">Download as CSV</string>
-    <string name="spools_csv_spools">Spools (inventory file)</string>
-    <string name="spools_csv_filaments">Filaments (inventory file)</string>
+    <string name="spools_csv_spools">Spools (Spoolman\'s file)</string>
+    <string name="spools_csv_filaments">Filaments (Spoolman\'s file)</string>
     <!-- 1=reason -->
     <string name="spools_csv_failed">Could not download the file: %1$s</string>
     <string name="spools_more_actions">More actions for spools</string>
@@ -3234,7 +3234,7 @@
         <item quantity="one">Add %1$d spool</item>
         <item quantity="other">Add %1$d spools</item>
     </plurals>
-    <string name="add_preview_adding">Adding to the inventory…</string>
+    <string name="add_preview_adding">Adding to Spoolman…</string>
     <!-- 1=note -->
     <string name="add_preview_again_body">%1$s Adding again can create duplicate spools. Check the inventory first and only continue if they are missing.</string>
     <string name="add_preview_again_confirm">Add again</string>
@@ -3256,13 +3256,13 @@
     <string name="add_read_unreadable">The Label Reader could not read the labels this time. Take a sharper photo, or add by hand.</string>
     <string name="add_read_without_tag">Add without the tag</string>
     <!-- 1=note -->
-    <string name="add_review_added_before">These spools may have been added already: %1$s. Check the inventory before adding them again.</string>
+    <string name="add_review_added_before">These spools may have been added already: %1$s. Check Spoolman before adding them again.</string>
     <!-- 1=spools -->
     <plurals name="add_review_added_before_ids">
-        <item quantity="one">This spool may have been added already: %1$s. Check the inventory before adding it again.</item>
-        <item quantity="other">These spools may have been added already: %1$s. Check the inventory before adding them again.</item>
+        <item quantity="one">This spool may have been added already: %1$s. Check Spoolman before adding it again.</item>
+        <item quantity="other">These spools may have been added already: %1$s. Check Spoolman before adding them again.</item>
     </plurals>
-    <string name="add_review_added_before_lost">These spools may have been added already: the connection was lost before the Hub answered. Check the inventory before adding them again.</string>
+    <string name="add_review_added_before_lost">These spools may have been added already: the connection was lost before the Hub answered. Check Spoolman before adding them again.</string>
     <string name="add_review_blocked_count">Enter a spool count for every spool.</string>
     <!-- 1=id 2=fields -->
     <string name="add_review_blocked_fields">Spool %1$s still needs: %2$s.</string>
@@ -3470,7 +3470,7 @@
     <string name="presets_line_parent_none">Bambu Studio parent: none</string>
     <string name="presets_parent_none">No parent</string>
     <string name="presets_line_saved">Saved. A preset build was asked for.</string>
-    <string name="presets_lines_empty">No lines yet. They are made from the filaments in the inventory at the next build or when a spool is added.</string>
+    <string name="presets_lines_empty">No lines yet. They are made from the filaments in Spoolman at the next build or when a spool is added.</string>
     <string name="presets_lines_more">Show more</string>
     <string name="presets_parent_loading">Loading…</string>
     <string name="presets_parent_no_match">No parent matches.</string>
@@ -3663,7 +3663,7 @@
     <string name="printer_usage_reason_plate_not_found">the printed plate was not in the print file</string>
     <string name="printer_usage_reason_printer_unreachable">the printer could not be reached</string>
     <string name="printer_usage_reason_spoolman_failed">The inventory refused the change</string>
-    <string name="printer_usage_reason_spoolman_unreachable">The inventory could not be reached</string>
+    <string name="printer_usage_reason_spoolman_unreachable">Spoolman could not be reached</string>
     <string name="printer_usage_reason_unmapped_slot">that slot isn\'t in the slot map: run Map slots</string>
     <string name="printer_usage_title">Filament used (last 7 days)</string>
     <!-- 1=grams 2=job 3=slot 4=time -->
@@ -4200,7 +4200,7 @@
     <string name="cli_help_remote">Remote access: certificate and firewall rules</string>
     <string name="cli_help_restore">Restore this Hub from a backup</string>
     <string name="cli_help_setup_code">The Hub page\'s address and setup code</string>
-    <string name="cli_help_spoolman">inventory: its address and Spoolwarden\'s extra fields</string>
+    <string name="cli_help_spoolman">Spoolman: its address and Spoolwarden\'s extra fields</string>
     <string name="cli_help_status">What works and what needs a look</string>
     <string name="cli_help_tag_reader">Tag Readers: tokens, flash one over USB</string>
     <string name="cli_help_uninstall">Remove Spoolwarden from this machine</string>
@@ -4321,7 +4321,7 @@
     </plurals>
     <!-- 1=count -->
     <string name="cli_presets_lines">Lines: %1$d.</string>
-    <string name="cli_presets_lines_empty">No lines yet. They are made from the inventory filaments at the next build or addition.</string>
+    <string name="cli_presets_lines_empty">No lines yet. They are made from the Spoolman filaments at the next build or addition.</string>
     <!-- 1=list -->
     <string name="cli_presets_lines_filaments">filaments: %1$s</string>
     <string name="cli_presets_lines_filaments_none">filaments: none</string>
@@ -4548,8 +4548,8 @@
     <string name="cli_restore_summary_1">Backup of %1$s made %2$s by Spoolwarden %3$s:</string>
     <!-- 1=count 2=features -->
     <plurals name="cli_restore_summary_2">
-        <item quantity="one">%1$d file and the inventory database. Features: %2$s</item>
-        <item quantity="other">%1$d files and the inventory database. Features: %2$s</item>
+        <item quantity="one">%1$d file and the Spoolman database. Features: %2$s</item>
+        <item quantity="other">%1$d files and the Spoolman database. Features: %2$s</item>
     </plurals>
     <string name="cli_restore_summary_3">This replaces the spools, settings, printers and pairings on this Hub.</string>
     <string name="cli_restore_summary_4">What is here now is saved as a backup first.</string>
@@ -4566,10 +4566,10 @@
     <string name="cli_setting_orders_line">Order history needs its file.</string>
     <string name="cli_setting_orders_prompt">"Path of the order history file: "</string>
     <!-- 1=example -->
-    <string name="cli_setting_spoolman_error">give the address of an inventory on another machine, e.g. %1$s.</string>
-    <string name="cli_setting_spoolman_line">The Hub service needs an inventory: none runs on this machine.</string>
+    <string name="cli_setting_spoolman_error">give the address of a Spoolman on another machine, e.g. %1$s.</string>
+    <string name="cli_setting_spoolman_line">The Hub service needs a Spoolman: none runs on this machine.</string>
     <!-- 1=example -->
-    <string name="cli_setting_spoolman_prompt">"Address of your inventory (e.g. %1$s): "</string>
+    <string name="cli_setting_spoolman_prompt">"Address of your Spoolman (e.g. %1$s): "</string>
     <string name="cli_setting_station_error">enter one address or name, not a range or wildcard.</string>
     <string name="cli_setting_station_error_self">give the address of the machine the Hub runs on.</string>
     <string name="cli_setting_station_line">Weigh Station only needs the Hub\'s address.</string>
@@ -4592,7 +4592,7 @@
     <string name="cli_spoolman_fields_added">Inventory: added Spoolwarden\'s extra fields: %1$s.</string>
     <string name="cli_spoolman_fields_present">Inventory: Spoolwarden\'s extra fields are in place.</string>
     <!-- 1=url -->
-    <string name="cli_spoolman_in_use">Inventory in use: %1$s.</string>
+    <string name="cli_spoolman_in_use">Spoolman in use: %1$s.</string>
     <string name="cli_state_certificate_changed">certificate changed</string>
     <string name="cli_state_confirmed">confirmed</string>
     <string name="cli_state_connected">connected</string>
@@ -4804,7 +4804,7 @@
     <string name="storage_fix_rename_unfinished">Save the storage locations again; the Hub finishes the rename first.</string>
     <!-- 1=reason -->
     <string name="storage_error_resume_failed">The unfinished rename of storage locations could not be finished (%1$s).</string>
-    <string name="storage_fix_resume_failed">Check that the inventory is running, then save again. Nothing else was saved.</string>
+    <string name="storage_fix_resume_failed">Check that Spoolman is running, then save again. Nothing else was saved.</string>
     <string name="storage_error_busy">Another change to the storage locations is still running. Try again when it is done.</string>
     <string name="storage_nothing_more_saved">Nothing more was saved.</string>
     <string name="storage_error_list_shape">Send the whole list as locations.</string>
@@ -4829,7 +4829,7 @@
     <!-- 1=name -->
     <string name="storage_fix_remove_sealed">Mark another Bulk storage location for sealed spools, then remove %1$s.</string>
     <string name="storage_nothing_saved">Nothing was saved.</string>
-    <string name="storage_error_spoolman_unreachable">The inventory is not reachable</string>
+    <string name="storage_error_spoolman_unreachable">Spoolman is not reachable</string>
     <!-- 1=count 2=limit -->
     <plurals name="cli_storage_summary">
         <item quantity="one">%1$d location · %2$s with a limit</item>
@@ -5269,9 +5269,9 @@
     <string name="start_line_passphrase_open">Not set.</string>
     <string name="start_line_pc_done">A PC is paired.</string>
     <string name="start_line_pc_open">No PC is paired yet.</string>
-    <string name="start_line_spool_done">The inventory has spools.</string>
-    <string name="start_line_spool_open">The inventory has no spools yet.</string>
-    <string name="start_line_spool_unknown">The inventory did not answer.</string>
+    <string name="start_line_spool_done">Spoolman has spools.</string>
+    <string name="start_line_spool_open">Spoolman has no spools yet.</string>
+    <string name="start_line_spool_unknown">Spoolman did not answer.</string>
     <string name="start_line_backup_done">A backup exists.</string>
     <string name="start_line_backup_open">No backup yet.</string>
     <string name="start_line_marked_done">Marked done</string>
@@ -5353,9 +5353,9 @@
     <!-- 1=address -->
     <string name="check_reader_cert_changed">The Label Reader at %1$s presents a different certificate than the one the Hub trusts.</string>
     <string name="check_reader_cert_fix">Press Test in Settings > Label Reader to trust the new certificate.</string>
-    <string name="check_spoolman_open">The inventory answers on port 7912 from other machines, with no sign-in, while Enterprise is on.</string>
+    <string name="check_spoolman_open">Spoolman answers on port 7912 from other machines, with no sign-in, while Enterprise is on.</string>
     <!-- 1=path -->
-    <string name="check_spoolman_open_fix">To keep it to this machine, set spoolman.host to 127.0.0.1 in %1$s, then: sudo spoolwarden modules apply (printers and other machines then can\'t reach the inventory directly).</string>
+    <string name="check_spoolman_open_fix">To keep it to this machine, set spoolman.host to 127.0.0.1 in %1$s, then: sudo spoolwarden modules apply (printers and other machines then can\'t reach Spoolman directly).</string>
     <string name="check_proxy_untrusted">Requests from this machine reach the Hub carrying X-Forwarded-For, but 127.0.0.1 is not a trusted proxy: every client behind that proxy counts as the home network.</string>
     <string name="check_proxy_untrusted_fix">If a reverse proxy on this machine forwards to the Hub, add 127.0.0.1/32 (and ::1/128) to Trusted proxies in Enterprise > Network Posture on the Hub page. If none should, find the program on this machine that sends X-Forwarded-For.</string>
     <string name="devices_kind_phone">Phone</string>
@@ -5813,7 +5813,7 @@
     <string name="hub_number_minimum">%1$s must be %2$s or more</string>
     <string name="hub_newest_with_since">newest cannot be combined with since</string>
     <string name="hub_no_such_event">no such event</string>
-    <string name="hub_undo_spoolman_down">The inventory cannot be reached for this undo</string>
+    <string name="hub_undo_spoolman_down">Spoolman cannot be reached for this undo</string>
     <string name="hub_health_days">days must be 7 or 30</string>
     <!-- 1=name -->
     <string name="hub_unknown_export">unknown export set: %1$s</string>
@@ -5953,7 +5953,7 @@
         <item quantity="other">%1$d prints have no weight.</item>
     </plurals>
     <string name="health_row_storage">Storage on the Hub</string>
-    <string name="csv_export_unavailable">The inventory\'s own export is not available.</string>
+    <string name="csv_export_unavailable">Spoolman\'s own export is not available in this Spoolman version.</string>
     <!-- 1=selector -->
     <string name="csv_ambiguous_printer">More than one printer starts with %1$s.</string>
     <!-- 1=selector -->
@@ -6181,7 +6181,7 @@
     <!-- 1=n 2=name 3=before 4=after -->
     <string name="cli_spool_weigh_preview">Spool %1$s, %2$s: %3$s left, would be %4$s left.</string>
     <!-- 1=url -->
-    <string name="cli_spoolman_line">Inventory: %1$s</string>
+    <string name="cli_spoolman_line">Spoolman: %1$s</string>
     <!-- 1=n -->
     <string name="cli_spools_count">%1$s spools.</string>
     <string name="cli_spools_count_one">1 spool.</string>
@@ -6866,7 +6866,7 @@
     <string name="health_state_look">needs a look</string>
     <string name="health_state_bad">failing</string>
     <string name="downloads_title">Downloads</string>
-    <string name="download_spoolman_spools">Spools (inventory file)</string>
+    <string name="download_spoolman_spools">Spools (Spoolman\'s file)</string>
     <string name="download_recent">Recently added</string>
     <string name="download_usage">Filament used</string>
     <!-- 1=count -->
@@ -6943,7 +6943,7 @@
     <string name="hub_group_recent">Recently added</string>
     <!-- 1=count -->
     <string name="hub_records_kept">Records kept: %1$d</string>
-    <string name="hub_open_spoolman">Open inventory</string>
+    <string name="hub_open_spoolman">Open Spoolman</string>
     <string name="catalog_form_title">Your own filament entries</string>
     <string name="catalog_form_intro">Add a filament the catalog does not have. Slicer presets are rebuilt in a minute.</string>
     <string name="catalog_brand">Brand</string>
