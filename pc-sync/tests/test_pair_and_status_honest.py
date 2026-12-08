@@ -9,8 +9,8 @@ import sys
 import pytest
 from test_cli import LINK_TOKEN, _dirs, _link, _main, _respond, _studio_closed, paths, srv  # noqa: F401
 
-from fksync import statexml
-from fksync import client, store, studio, sync, sync_io
+from sw_sync import statexml
+from sw_sync import client, store, studio, sync, sync_io
 from tls_helper import TlsServer, make_cert
 
 NEW_TOKEN = "NewToken-Secret-aaaaaaaaaaaaaaaa"
@@ -175,7 +175,7 @@ def test_a_4xx_restores_and_a_5xx_waits(srv, paths, other, capsys, status, back)
 
 
 def test_a_full_disk_does_not_turn_a_failure_into_a_traceback(srv, paths, monkeypatch, capsys):  # noqa: F811
-    from fksync import __main__ as cli
+    from sw_sync import __main__ as cli
     dirs, _tok, _cfg = paired(srv, paths)
 
     def full(*a, **k):
@@ -390,11 +390,11 @@ def test_a_heartbeat_that_fails_changes_nothing(srv, paths, monkeypatch):  # noq
 
 
 def test_status_says_when_the_scheduled_task_is_missing(paths, monkeypatch, capsys):  # noqa: F811
-    from fksync import __main__ as cli
+    from sw_sync import __main__ as cli
     monkeypatch.setattr(cli, "_task_registered", lambda: False)
     assert _main(paths, "status") == 0
     out = capsys.readouterr().out
-    assert "Scheduled task:  'filament-kit sync' is not registered" in out
+    assert "Scheduled task:  'Spoolwarden sync' is not registered" in out
     assert "-ExecutionPolicy Bypass" in out and "-ExePath" in out
     for known in (True, None):
         monkeypatch.setattr(cli, "_task_registered", lambda known=known: known)
@@ -405,7 +405,7 @@ def test_status_says_when_the_scheduled_task_is_missing(paths, monkeypatch, caps
 def test_task_registered_reads_the_schtasks_exit_code(monkeypatch):
     import subprocess
 
-    from fksync import __main__ as cli
+    from sw_sync import __main__ as cli
     monkeypatch.setattr(cli.sys, "platform", "win32")
     for code, want in ((0, True), (1, False)):
         monkeypatch.setattr(cli.subprocess, "run",

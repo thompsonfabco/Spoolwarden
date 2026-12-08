@@ -659,13 +659,13 @@ def test_restore_lists_the_presets_it_brought_back(tmp_path):
 # ---------- final review minors ----------
 
 def _pc_sync_zips():
-    """pc-sync's fksync.zips (as test_pcsync_e2e imports fksync)."""
+    """pc-sync's sw_sync.zips (as test_pcsync_e2e imports sw_sync)."""
     import importlib
     import sys
     pc_sync = str(Path(__file__).resolve().parents[2] / "pc-sync")
     if pc_sync not in sys.path:
         sys.path.insert(0, pc_sync)
-    return importlib.import_module("fksync.zips")
+    return importlib.import_module("sw_sync.zips")
 
 
 @pytest.mark.parametrize("name", ["SUNLU PLA+ 2.0 @Bambu Lab H2D 0.4 nozzle", ".Acme PLA @X 0.4 nozzle",

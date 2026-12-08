@@ -107,7 +107,7 @@ class SubmitClient:
         if self.tls_mode in ("pinned", "strict_ca_pinned") and not self.fp:
             raise ValueError("certificate fingerprint 'fp' is required for pinned TLS mode")
         if not token or not client._TOKEN.match(token):
-            raise ValueError("invalid submit token; run 'filament-kit-sync submit-enroll'")
+            raise ValueError("invalid submit token; run 'spoolwarden-sync submit-enroll'")
         self._token = token
         self.timeout = timeout
         self._log = log

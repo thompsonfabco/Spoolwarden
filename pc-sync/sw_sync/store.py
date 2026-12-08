@@ -1,15 +1,21 @@
 """The PC sync's own files: config, encrypted token, log, lock and state paths.
 
-The token is encrypted with Windows DPAPI (CurrentUser scope, entropy b"filament-kit-sync"),
+The token is encrypted with Windows DPAPI (CurrentUser scope, entropy b"filament-kit-sync", kept from before the rename),
 so only this Windows user on this PC can read it. Off Windows (Linux, tests, CI) it is a 0600 plain
-file in a 0700 folder ($XDG_DATA_HOME or ~/.local/share, then filament-kit-sync on Linux), so only
-this user (and root) can read it. The token is never logged or printed by this module.
+file in a 0700 folder ($XDG_DATA_HOME or ~/.local/share on Linux), so only this user (and root) can read it. The token
+is never logged or printed by this module.
+
+The data folder keeps its name from before the rename, OLD_DATA_NAME, as the source of truth until the old names are
+retired: it is read first and always written. The folder under the new name, DATA_NAME, is a mirror of it (data_dirs,
+mirror), read only when the old one is missing, so an older release put back over this one finds its own folder
+current, and this one, installed again, reads the old folder first.
 """
 import base64
 import contextlib
 import datetime
 import json
 import os
+import shutil
 import sys
 import tempfile
 from pathlib import Path
@@ -21,6 +27,9 @@ ENTROPY = b"filament-kit-sync"
 LOG_MAX = 1024 * 1024
 _CRYPTPROTECT_UI_FORBIDDEN = 0x1
 VALID_ROLES = ("auto", "primary", "secondary")
+OLD_DATA_NAME = "filament-kit-sync"  # the data folder's name before the rename: read first and always written
+DATA_NAME = "spoolwarden-sync"  # the data folder under the new name: a mirror of the old one
+_MIRROR_SKIP = ("sync.lock",)  # files never mirrored: the run lock belongs to the folder it is held in
 
 
 class AlreadyRunning(Exception):
@@ -28,8 +37,9 @@ class AlreadyRunning(Exception):
 
 
 class AppDirs:
-    def __init__(self, base: Path):
+    def __init__(self, base: Path, mirror: Path | None = None):
         self.base = Path(base)
+        self.mirror = Path(mirror) if mirror is not None else None  # the folder under the new name, kept a copy of base
         self.config = self.base / "config.json"
         self.token = self.base / "token.bin"
         self.user_session = self.base / "user_session.bin"
@@ -51,15 +61,71 @@ class AppDirs:
 
 
 def linux_data_dir(env: Mapping[str, str]) -> Path:
-    """The sync's own folder on Linux: $XDG_DATA_HOME/filament-kit-sync, else ~/.local/share/filament-kit-sync."""
+    """Where the sync's data folders live on Linux: $XDG_DATA_HOME, else ~/.local/share."""
     data = env.get("XDG_DATA_HOME")
-    return (Path(data) if data else Path(env.get("HOME") or Path.home()) / ".local" / "share") / "filament-kit-sync"
+    return Path(data) if data else Path(env.get("HOME") or Path.home()) / ".local" / "share"
 
 
 def mac_data_dir(env: Mapping[str, str]) -> Path:
-    """The sync's own folder on macOS: ~/Library/Application Support/filament-kit-sync."""
-    home = Path(env.get("HOME") or Path.home())
-    return home / "Library" / "Application Support" / "filament-kit-sync"
+    """Where the sync's data folders live on macOS: ~/Library/Application Support."""
+    return Path(env.get("HOME") or Path.home()) / "Library" / "Application Support"
+
+
+def data_dirs(parent: Path) -> AppDirs:
+    """The sync's folders in `parent`: the old-named folder as base, the new-named one as its mirror.
+
+    When the old folder is missing but the new one is there (the old one was deleted by hand), the new one is copied
+    to the old name first, so the old folder is always the one written."""
+    old, new = Path(parent) / OLD_DATA_NAME, Path(parent) / DATA_NAME
+    if not old.exists() and new.is_dir():
+        shutil.copytree(new, old, symlinks=True, ignore=shutil.ignore_patterns(*_MIRROR_SKIP))
+    return AppDirs(old, mirror=new)
+
+
+def mirror(dirs: AppDirs) -> None:
+    """Make dirs.mirror a copy of dirs.base: copy what is new or changed, remove what base no longer has.
+
+    Runs under the run lock; when another run holds it, that run mirrors at its end. Never raises: the mirror is a
+    second copy, and failing to refresh it must not fail the command that just worked."""
+    if dirs.mirror is None or not dirs.base.is_dir():
+        return
+    try:
+        with single_instance(dirs):
+            _mirror_tree(dirs.base, dirs.mirror)
+    except (AlreadyRunning, OSError) as e:
+        with contextlib.suppress(OSError):
+            log(dirs, f"mirror to {dirs.mirror} skipped: {e}")
+
+
+def _mirror_tree(src: Path, dst: Path) -> None:
+    """Copy src over dst (files whose size or time differ), then delete what dst has and src does not."""
+    dst.mkdir(parents=True, exist_ok=True)
+    if sys.platform != "win32":
+        os.chmod(dst, src.stat().st_mode & 0o777)
+    names = {p.name for p in src.iterdir() if p.name not in _MIRROR_SKIP}
+    for name in names:
+        s, d = src / name, dst / name
+        if s.is_dir() and not s.is_symlink():
+            if d.exists() and not d.is_dir():
+                d.unlink()
+            _mirror_tree(s, d)
+            continue
+        if d.is_dir() and not d.is_symlink():
+            shutil.rmtree(d)
+        st = s.lstat()
+        try:
+            dt = d.lstat()
+            if dt.st_size == st.st_size and int(dt.st_mtime) == int(st.st_mtime):
+                continue
+        except FileNotFoundError:
+            pass
+        shutil.copy2(s, d, follow_symlinks=False)
+    for p in dst.iterdir():
+        if p.name not in names and p.name not in _MIRROR_SKIP:
+            if p.is_dir() and not p.is_symlink():
+                shutil.rmtree(p)
+            else:
+                p.unlink()
 
 
 def _write_atomic(path: Path, data: bytes, mode: int = 0o600) -> None:
@@ -108,7 +174,7 @@ def _dpapi(data: bytes, entropy: bytes, protect: bool) -> bytes:
     blob_ent = DATA_BLOB(len(entropy), ctypes.cast(ent_buf, ctypes.POINTER(ctypes.c_char)))
     blob_out = DATA_BLOB()
     if protect:
-        ok = crypt32.CryptProtectData(ctypes.byref(blob_in), "filament-kit-sync", ctypes.byref(blob_ent),
+        ok = crypt32.CryptProtectData(ctypes.byref(blob_in), "spoolwarden-sync", ctypes.byref(blob_ent),
                                       None, None, _CRYPTPROTECT_UI_FORBIDDEN, ctypes.byref(blob_out))
     else:
         ok = crypt32.CryptUnprotectData(ctypes.byref(blob_in), None, ctypes.byref(blob_ent),
@@ -341,7 +407,7 @@ def single_instance(dirs: AppDirs):
             try:
                 msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
             except OSError:
-                raise AlreadyRunning("another filament-kit-sync run is in progress") from None
+                raise AlreadyRunning("another spoolwarden-sync run is in progress") from None
             try:
                 yield
             finally:
@@ -353,7 +419,7 @@ def single_instance(dirs: AppDirs):
             try:
                 fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
             except OSError:
-                raise AlreadyRunning("another filament-kit-sync run is in progress") from None
+                raise AlreadyRunning("another spoolwarden-sync run is in progress") from None
             try:
                 yield
             finally:

@@ -44,9 +44,6 @@ ROW | R16
 ROW | R17
 
 PATHS | on
-PENDING | pc-sync/fksync/** | C6
-PENDING | pc-sync/fksync.spec | C6
-PENDING | pc-sync/installer/filament-kit-sync.iss | C6
 PENDING | tools/testenv_plugin/fk_*.py | C7
 PENDING | printer-pack/fkpack.py | D3
 PENDING | printer-pack/tests/test_fkpack* | D3
@@ -70,9 +67,9 @@ KEEP | reader/lib/reader_core/src/ota_digest.h | fk-reader-ota | 2 | K7 | instal
 KEEP | reader/src/ota_updater.cpp | fk-reader-ota | 1 | K7 | installed readers: OTA signing domain
 KEEP | reader/tools/ota_publish.py | fk-reader-ota | 1 | K7 | installed readers: OTA signing domain
 KEEP | reader/src/nvs_store.cpp | fk-r?cfg | 6 | K7 | installed readers: NVS namespaces
-KEEP | pc-sync/fksync/store.py | ENTROPY = b"filament-kit-sync" | 1 | K8 | stored tokens: DPAPI entropy
-KEEP | pc-sync/fksync/submit_store.py | SUBMIT_ENTROPY = b"filament-kit-submit" | 1 | K8 | stored tokens: DPAPI entropy
-KEEP | pc-sync/installer/filament-kit-sync.iss | AppId= | 0 | K8 | installer upgrades: fixed AppId
+KEEP | pc-sync/sw_sync/store.py | ENTROPY = b"filament-kit-sync" | 1 | K8 | stored tokens: DPAPI entropy
+KEEP | pc-sync/sw_sync/submit_store.py | SUBMIT_ENTROPY = b"filament-kit-submit" | 1 | K8 | stored tokens: DPAPI entropy
+KEEP | pc-sync/installer/spoolwarden-sync.iss | AppId= | 0 | K8 | installer upgrades: fixed AppId
 KEEP | get.sh | PUBKEY|filament-kit-(?:\{(?:version|target)\}|<version>) | 5 | K9 | installed updaters: public key, old tarball and folder names
 KEEP | server/spoolwarden/release.py | PUBKEY|filament-kit-(?:\{(?:version|target)\}|<version>) | 5 | K9 | installed updaters: public key, old tarball and folder names
 KEEP | server/spoolwarden/updates.py | filament-kit-\{target\} | 1 | K9 | installed updaters: old top folder

@@ -6,7 +6,7 @@ directive"), which only release.yml ever runs. Keep such characters at the end o
 import re
 from pathlib import Path
 
-ISS = Path(__file__).resolve().parents[1] / "installer" / "filament-kit-sync.iss"
+ISS = Path(__file__).resolve().parents[1] / "installer" / "spoolwarden-sync.iss"
 DIRECTIVES = {"define", "undef", "ifdef", "ifndef", "if", "else", "elif", "endif", "error", "include",
               "pragma", "emit", "insert", "sub", "endsub", "for", "endfor", "preproc", "expr"}
 
@@ -22,7 +22,7 @@ def test_no_line_starts_with_a_hash_that_is_not_a_preprocessor_directive():
 
 def test_iss_has_custom_wizard_and_shortcuts():
     text = ISS.read_text(encoding="utf-8")
-    assert "filament-kit-sync-config.exe" in text
+    assert "spoolwarden-sync-config.exe" in text
 
     icons_match = re.search(r"(?ms)^\[Icons\]\s*(.*?)(?=^\[|\Z)", text)
     assert icons_match, "[Icons] section not found"

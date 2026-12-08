@@ -1,4 +1,4 @@
-"""Safe state, marker, backup, partial-build, and folder-record I/O for fksync."""
+"""Safe state, marker, backup, partial-build, and folder-record I/O for sw_sync."""
 
 import os
 import shutil

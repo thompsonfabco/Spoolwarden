@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Removes the Spoolwarden PC sync of this user: the timer, the program and its symlink.
-# The pairing token, config, log and backups in ~/.local/share/filament-kit-sync stay, so a reinstall is still
+# The pairing token, config, log and backups in ~/.local/share/filament-kit-sync (and its copy in
+# ~/.local/share/spoolwarden-sync) stay, so a reinstall is still
 # paired; --purge deletes them too (then also run 'sudo spoolwarden unpair <id>' on the server).
 # The slicers' own folders and the presets installed there are never touched.
 set -euo pipefail
@@ -18,37 +19,45 @@ esac
 [ "$(id -u)" -ne 0 ] || die "run this as your own user, not as root"
 [ -d "${HOME:-}" ] || die "HOME is not set to your home folder"
 
-opt="$HOME/.local/opt/filament-kit-sync"
-link="$HOME/.local/bin/filament-kit-sync"
-data="${XDG_DATA_HOME:-$HOME/.local/share}/filament-kit-sync"     # where pair wrote the token (this shell's XDG)
+opt="$HOME/.local/opt/spoolwarden-sync"
+link="$HOME/.local/bin/spoolwarden-sync"
+old_link="$HOME/.local/bin/filament-kit-sync"   # the old command, kept as a symlink to this program
+share="${XDG_DATA_HOME:-$HOME/.local/share}"     # where pair wrote the token (this shell's XDG)
+data="$share/filament-kit-sync"                 # the data folder: its name from before the rename
+mirror="$share/spoolwarden-sync"                # its copy under the new name
 
 # the timer first, in shell, so this works even when the program is already gone
 if command -v systemctl >/dev/null 2>&1; then
-    systemctl --user disable --now filament-kit-sync.timer >/dev/null 2>&1 || true
-    systemctl --user stop filament-kit-sync.service >/dev/null 2>&1 || true
+    for name in spoolwarden-sync filament-kit-sync; do       # filament-kit-sync: units of a release before the rename
+        systemctl --user disable --now "$name.timer" >/dev/null 2>&1 || true
+        systemctl --user stop "$name.service" >/dev/null 2>&1 || true
+    done
 fi
 # the user manager may not see this shell's XDG_* values: look in both its places and the default ones
 for units in "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user" "$HOME/.config/systemd/user"; do
-    rm -f "$units/filament-kit-sync.timer" "$units/filament-kit-sync.service"
+    rm -f "$units/spoolwarden-sync.timer" "$units/spoolwarden-sync.service" \n          "$units/filament-kit-sync.timer" "$units/filament-kit-sync.service"
 done
 for state in "${XDG_DATA_HOME:-$HOME/.local/share}" "$HOME/.local/share"; do
-    rm -f "$state/systemd/timers/stamp-filament-kit-sync.timer"  # Persistent=true keeps the last run time there
+    # Persistent=true keeps the last run time there
+    rm -f "$state/systemd/timers/stamp-spoolwarden-sync.timer" "$state/systemd/timers/stamp-filament-kit-sync.timer"
 done
 if command -v systemctl >/dev/null 2>&1; then
     systemctl --user daemon-reload >/dev/null 2>&1 || true
 fi
 
-if [ -L "$link" ]; then
-    case "$(readlink "$link")" in
-        "$opt"/*) rm -f "$link" ;;
-    esac
-fi
+for l in "$link" "$old_link"; do
+    if [ -L "$l" ]; then
+        case "$(readlink "$l")" in
+            "$opt"/*) rm -f "$l" ;;
+        esac
+    fi
+done
 rm -rf "$opt" "$opt.old" "$opt".new.*                          # .new.*: a copy an install left behind
 echo "Removed the Spoolwarden PC sync (timer, $opt, $link)."
 
 if [ "$PURGE" -eq 1 ]; then
-    rm -rf "$data"
-    echo "Deleted $data (token, settings, log, backups)."
+    rm -rf "$data" "$mirror"
+    echo "Deleted $data and $mirror (token, settings, log, backups)."
     echo "On the Hub, run 'sudo spoolwarden unpair <id>' so another PC can become the sync PC."
 else
     echo "Kept $data (the pairing token and settings); run with --purge to delete it."

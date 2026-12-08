@@ -32,7 +32,7 @@ def _fake_appdata(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "home" / ".local" / "share"))
     # Linux: the Orca install search (/var/lib/flatpak, /usr/share, /usr/local/share, /opt) only sees tmp_path
     # unless a test passes its own folders
-    from fksync import studio
+    from sw_sync import studio
     real_from_env = studio.LinuxLayout.from_env.__func__
 
     def from_env(cls, env, **kw):

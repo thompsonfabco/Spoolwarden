@@ -1,16 +1,16 @@
 # -*- mode: python ; coding: utf-8 -*-
 # PyInstaller 6.11.1, onedir: two executables that share one folder (one COLLECT).
-#   filament-kit-sync.exe       console: pair / status / run / unpair
-#   filament-kit-sync-task.exe  windowed: `run --quiet`, started by Task Scheduler (no console window)
-# On Linux only the first is built (filament-kit-sync; the systemd user timer runs `run --quiet` itself);
+#   spoolwarden-sync.exe       console: pair / status / run / unpair
+#   spoolwarden-sync-task.exe  windowed: `run --quiet`, started by Task Scheduler (no console window)
+# On Linux only the first is built (spoolwarden-sync; the systemd user timer runs `run --quiet` itself);
 # pc-sync/linux/build.sh packs it with install.sh / uninstall.sh.
-# Build:  pyinstaller --noconfirm pc-sync/fksync.spec   ->  dist/filament-kit-sync/
+# Build:  pyinstaller --noconfirm pc-sync/sw_sync.spec   ->  dist/spoolwarden-sync/
 # pc-sync runtime is stdlib only; UPX is off (packed exes trip antivirus heuristics).
 import os
 import sys
 
 HERE = SPECPATH  # noqa: F821 - defined by PyInstaller
-PKG = os.path.join(HERE, "fksync")
+PKG = os.path.join(HERE, "sw_sync")
 EXCLUDES = ["tkinter", "unittest", "pydoc", "test", "pytest", "cryptography"]
 
 
@@ -52,14 +52,14 @@ def _exe(a, name, console):
 
 
 cli = _analysis("__main__.py")
-cli_exe = _exe(cli, "filament-kit-sync", console=True)
+cli_exe = _exe(cli, "spoolwarden-sync", console=True)
 parts = [cli_exe, cli.binaries, cli.datas]
 if sys.platform == "win32":
     task = _analysis("task_entry.py")
-    task_exe = _exe(task, "filament-kit-sync-task", console=False)
+    task_exe = _exe(task, "spoolwarden-sync-task", console=False)
     parts += [task_exe, task.binaries, task.datas]
     config = _analysis("config_gui.py", allow_tk=True)
-    config_exe = _exe(config, "filament-kit-sync-config", console=False)
+    config_exe = _exe(config, "spoolwarden-sync-config", console=False)
     parts += [config_exe, config.binaries, config.datas]
 
 coll = COLLECT(  # noqa: F821
@@ -67,5 +67,5 @@ coll = COLLECT(  # noqa: F821
     strip=False,
     upx=False,
     upx_exclude=[],
-    name="filament-kit-sync",
+    name="spoolwarden-sync",
 )

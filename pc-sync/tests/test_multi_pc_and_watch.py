@@ -8,8 +8,8 @@ import pytest
 
 import orca_fixture
 import studio_fixture
-from fksync import __main__ as cli
-from fksync import installer, statexml, store, studio, sync, sync_io
+from sw_sync import __main__ as cli
+from sw_sync import installer, statexml, store, studio, sync, sync_io
 from tls_helper import TlsServer, make_cert
 
 STAMP1 = "20261120-010203"

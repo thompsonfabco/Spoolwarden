@@ -8,7 +8,7 @@ import pytest
 
 import orca_fixture
 import studio_fixture
-from fksync import studio
+from sw_sync import studio
 
 
 def _age(path: Path, seconds_ago: float) -> None:

@@ -3,7 +3,7 @@ import socket
 
 import pytest
 
-from fksync import client
+from sw_sync import client
 from tls_helper import TlsServer, make_cert
 
 FP = "ab" * 32
@@ -255,7 +255,7 @@ def test_find_hub_names_both_ports_when_none_answers(certs):
 
 
 def test_a_typed_address_without_a_port_is_left_open_for_the_search():
-    from fksync.__main__ import _parse_address
+    from sw_sync.__main__ import _parse_address
     assert _parse_address("hub.local", bare=None) == ("hub.local", None)
     assert _parse_address("https://hub.local/", bare=None) == ("hub.local", None)
     assert _parse_address("hub.local:8710", bare=None) == ("hub.local", 8710)
@@ -265,7 +265,7 @@ def test_a_typed_address_without_a_port_is_left_open_for_the_search():
 
 def test_every_call_names_this_program_and_its_version(certs):
     """The Hub's Devices list shows the kind and version from this header."""
-    from fksync import __version__
+    from sw_sync import __version__
     (cert, key, fp), _ = certs
     with TlsServer(cert, key, respond=HUB) as srv:
         c = client.Client(_cfg(srv, fp), "a" * 32, timeout=5)
@@ -279,5 +279,5 @@ def test_every_call_names_this_program_and_its_version(certs):
 @pytest.mark.parametrize("host,port,text", [("hub.local", 443, "hub.local"), ("hub.local", 8710, "hub.local:8710"),
                                             ("10.0.0.5", 443, "10.0.0.5"), ("fe80::1", 8710, "[fe80::1]:8710"), ("fe80::1", 443, "[fe80::1]")])
 def test_an_address_on_443_is_written_without_the_port(host, port, text):
-    from fksync.__main__ import _at
+    from sw_sync.__main__ import _at
     assert _at(host, port) == text

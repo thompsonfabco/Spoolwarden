@@ -226,5 +226,5 @@ def test_the_set_aside_code_is_the_same_in_both_copies():
         return t[t.index("KEEP_UNREADABLE = "):t.index("# ---- end of the shared block")]
 
     hub = part(REPO / "server" / "spoolwarden" / "profiles" / "statexml.py")
-    sync = part(REPO / "pc-sync" / "fksync" / "statexml.py")
+    sync = part(REPO / "pc-sync" / "sw_sync" / "statexml.py")
     assert hub.split("# ---- shared block")[0] == sync.split("# ---- shared block")[0] and "def quarantine" in hub

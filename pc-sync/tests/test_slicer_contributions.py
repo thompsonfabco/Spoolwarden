@@ -2,7 +2,7 @@ from dataclasses import replace
 
 import pytest
 
-from fksync.sync_slicers import build_adapter_registry, get_adapter
+from sw_sync.sync_slicers import build_adapter_registry, get_adapter
 
 
 def extra():
@@ -32,8 +32,8 @@ def test_conflicting_or_unsafe_adapter_rejected(changes):
 
 def test_registered_native_adapter_handles_install_and_offline_recovery(tmp_path, monkeypatch):
     from types import SimpleNamespace
-    from fksync import __main__ as cli, store, sync_slicers
-    from fksync.export_install import NativeAdapter
+    from sw_sync import __main__ as cli, store, sync_slicers
+    from sw_sync.export_install import NativeAdapter
 
     live = tmp_path / "live"
     live.mkdir()
@@ -65,7 +65,7 @@ def test_registered_native_adapter_handles_install_and_offline_recovery(tmp_path
 
 
 def test_superslicer_requires_local_data_dir_and_validates_filament(monkeypatch, tmp_path):
-    from fksync.export_install import install
+    from sw_sync.export_install import install
 
     adapter = get_adapter("superslicer").native
     monkeypatch.delenv("SPOOLWARDEN_SUPERSLICER_DATADIR", raising=False)

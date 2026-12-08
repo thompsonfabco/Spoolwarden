@@ -6,7 +6,7 @@ import sys
 
 import pytest
 
-from fksync import statexml
+from sw_sync import statexml
 
 
 def _mode(p):

@@ -8,9 +8,9 @@ import pytest
 
 import orca_fixture
 import studio_fixture
-from fksync import statexml
-from fksync import __main__ as cli
-from fksync import client, store, studio
+from sw_sync import statexml
+from sw_sync import __main__ as cli
+from sw_sync import client, store, studio
 from tls_helper import TlsServer, make_cert
 
 LINK_TOKEN = "LinkToken-Secret-0123456789abcdef"
@@ -72,7 +72,7 @@ def _main(paths, *args, stdin=""):
 
 
 def _dirs(paths):
-    return store.AppDirs(paths[1] / "filament-kit-sync")
+    return store.data_dirs(paths[1])
 
 
 def _link(srv, scheme="fkit"):
@@ -424,7 +424,7 @@ def test_the_settings_window_pairs_from_either_link_scheme(monkeypatch, scheme):
     from contextlib import nullcontext
     from types import SimpleNamespace
 
-    from fksync import config_gui
+    from sw_sync import config_gui
     link = client.parse_link(f"{scheme}://pair?h=hub.local&p=8710&fp={'ab' * 32}&t={LINK_TOKEN}")
     finished = []
     monkeypatch.setattr(store, "single_instance", lambda dirs: nullcontext())
@@ -445,7 +445,7 @@ def test_the_settings_window_refuses_an_address_as_a_link(monkeypatch):
     """A Hub called spoolwarden, given as spoolwarden:8710, is not a pairing link, so nothing is paired."""
     from types import SimpleNamespace
 
-    from fksync import config_gui
+    from sw_sync import config_gui
     monkeypatch.setattr(cli, "_finish_pair", lambda *a: pytest.fail("must not pair"))
     done = []
     window = SimpleNamespace(controller=None, root=SimpleNamespace(after=lambda delay, fn: fn()),

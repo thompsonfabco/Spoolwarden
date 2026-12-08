@@ -13,7 +13,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 CATALOGUE = json.loads((ROOT / "strings" / "en.json").read_text(encoding="utf-8"))
-SOURCES = sorted([*(ROOT / "server" / "spoolwarden").rglob("*.py"), *(ROOT / "pc-sync" / "fksync").rglob("*.py")])
+SOURCES = sorted([*(ROOT / "server" / "spoolwarden").rglob("*.py"), *(ROOT / "pc-sync" / "sw_sync").rglob("*.py")])
 CALLS = ("catalogue_text", "_catalogue_text", "_t")
 
 # (path relative to the repository, line text of the call) -> why its key or fallback is not a literal

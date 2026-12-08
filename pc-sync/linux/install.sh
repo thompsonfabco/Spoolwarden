@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 # Installs the Spoolwarden PC sync for this user, no root:
-#   ~/.local/opt/filament-kit-sync/     the program (replaced as a whole on an update)
-#   ~/.local/bin/filament-kit-sync      a symlink to it
-#   filament-kit-sync.timer             a systemd user timer: `filament-kit-sync run --quiet` every 10 minutes
-# The pairing token, config and log stay in ~/.local/share/filament-kit-sync ($XDG_DATA_HOME) across updates.
-# Then: filament-kit-sync pair
+#   ~/.local/opt/spoolwarden-sync/     the program (replaced as a whole on an update)
+#   ~/.local/bin/spoolwarden-sync      a symlink to it; ~/.local/bin/filament-kit-sync, the old name, too
+#   spoolwarden-sync.timer             a systemd user timer: `spoolwarden-sync run --quiet` every 10 minutes
+# The pairing token, config and log stay in ~/.local/share/filament-kit-sync ($XDG_DATA_HOME) across updates, the
+# folder's name from before the rename; ~/.local/share/spoolwarden-sync is kept a copy of it.
+# A release from before the rename (~/.local/opt/filament-kit-sync and its units) is replaced: its program folder
+# goes and install-timer swaps its units for the new ones.
+# Then: spoolwarden-sync pair
 set -euo pipefail
 
 die() { echo "error: $*" >&2; exit 1; }
@@ -13,10 +16,11 @@ die() { echo "error: $*" >&2; exit 1; }
 [ -d "${HOME:-}" ] || die "HOME is not set to your home folder"
 
 here=$(cd "$(dirname "$0")" && pwd)
-src="$here/filament-kit-sync"
-[ -x "$src/filament-kit-sync" ] || die "no filament-kit-sync program next to this script (unpack the whole tarball)"
+src="$here/spoolwarden-sync"
+[ -x "$src/spoolwarden-sync" ] || die "no spoolwarden-sync program next to this script (unpack the whole tarball)"
 
-opt="$HOME/.local/opt/filament-kit-sync"
+opt="$HOME/.local/opt/spoolwarden-sync"
+old_opt="$HOME/.local/opt/filament-kit-sync"   # the program folder of a release from before the rename
 bin="$HOME/.local/bin"
 mkdir -p "$HOME/.local/opt" "$bin"
 
@@ -29,6 +33,7 @@ chmod 755 "$new"
 rm -rf "$opt.old"
 # stop a sync run in progress before its program is swapped (a preset install it stops part-way is picked up
 # again by the next run)
+systemctl --user stop spoolwarden-sync.service >/dev/null 2>&1 || true
 systemctl --user stop filament-kit-sync.service >/dev/null 2>&1 || true
 if [ -e "$opt" ]; then
     mv "$opt" "$opt.old"
@@ -36,16 +41,18 @@ fi
 mv "$new" "$opt"
 trap - ERR
 rm -rf "$opt.old"
-ln -sfn "$opt/filament-kit-sync" "$bin/filament-kit-sync"
-echo "Installed $("$opt/filament-kit-sync" --version) in $opt"
+rm -rf "$old_opt"          # while it is there the new program stands aside (it was put back by a rollback)
+ln -sfn "$opt/spoolwarden-sync" "$bin/spoolwarden-sync"
+ln -sfn "$opt/spoolwarden-sync" "$bin/filament-kit-sync"   # the old command keeps working for one release line
+echo "Installed $("$opt/spoolwarden-sync" --version) in $opt"
 
-if ! "$opt/filament-kit-sync" install-timer; then
-    echo "warning: the timer is not on yet; run 'filament-kit-sync install-timer' from your desktop session" >&2
+if ! "$opt/spoolwarden-sync" install-timer; then
+    echo "warning: the timer is not on yet; run 'spoolwarden-sync install-timer' from your desktop session" >&2
 fi
 
 case ":$PATH:" in
     *":$bin:"*) ;;
-    *) echo "Note: $bin is not on your PATH; log out and in again, or run $bin/filament-kit-sync" ;;
+    *) echo "Note: $bin is not on your PATH; log out and in again, or run $bin/spoolwarden-sync" ;;
 esac
-echo "Next: filament-kit-sync pair   (paste the link from 'sudo spoolwarden pair --pc' on the Hub)"
+echo "Next: spoolwarden-sync pair   (paste the link from 'sudo spoolwarden pair --pc' on the Hub)"
 echo "To remove it: $opt/uninstall.sh   (add --purge to delete the token and settings too)"

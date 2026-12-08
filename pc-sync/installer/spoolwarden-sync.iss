@@ -1,23 +1,23 @@
 ; Inno Setup 6 script: per-user installer for the Spoolwarden Slicer Sync (no admin rights needed).
-; Build (from the repo root, after `pyinstaller --noconfirm pc-sync/fksync.spec`):
-;   ISCC /DAppVersion=0.2.0 pc-sync\installer\filament-kit-sync.iss
+; Build (from the repo root, after `pyinstaller --noconfirm pc-sync/sw_sync.spec`):
+;   ISCC /DAppVersion=0.2.0 pc-sync\installer\spoolwarden-sync.iss
 ; Output: dist\spoolwarden-sync-setup-<AppVersion>.exe
 ; Relative paths below are relative to this file's folder.
 
 #ifndef AppVersion
-  #error Pass the version: ISCC /DAppVersion=<x.y.z> filament-kit-sync.iss
+  #error Pass the version: ISCC /DAppVersion=<x.y.z> spoolwarden-sync.iss
 #endif
 #ifndef DistDir
-  #define DistDir "..\..\dist\filament-kit-sync"
+  #define DistDir "..\..\dist\spoolwarden-sync"
 #endif
 #ifndef OutDir
   #define OutDir "..\..\dist"
 #endif
 
 #define AppName "Spoolwarden Slicer Sync"
-#define ExeName "filament-kit-sync.exe"
-#define TaskExeName "filament-kit-sync-task.exe"
-#define ConfigExeName "filament-kit-sync-config.exe"
+#define ExeName "spoolwarden-sync.exe"
+#define TaskExeName "spoolwarden-sync-task.exe"
+#define ConfigExeName "spoolwarden-sync-config.exe"
 
 [Setup]
 ; Fixed AppId: every version upgrades the same install. Never change it.
@@ -28,7 +28,7 @@ AppVerName={#AppName} {#AppVersion}
 AppPublisher=Spoolwarden
 VersionInfoVersion={#AppVersion}
 PrivilegesRequired=lowest
-DefaultDirName={localappdata}\Programs\filament-kit-sync
+DefaultDirName={localappdata}\Programs\spoolwarden-sync
 DisableDirPage=yes
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
@@ -45,7 +45,7 @@ UninstallDisplayIcon={app}\{#ExeName}
 ; The task exe may be mid-run during an upgrade: close it rather than fail on a locked file.
 CloseApplications=yes
 RestartApplications=no
-; {app} is added to the per-user PATH (so `filament-kit-sync status` works in a new terminal):
+; {app} is added to the per-user PATH (so `spoolwarden-sync status` works in a new terminal):
 ; tell Explorer to reload the environment after install and uninstall.
 ChangesEnvironment=yes
 
@@ -59,6 +59,11 @@ Source: "..\..\THIRD-PARTY.md"; DestDir: "{app}"; Flags: ignoreversion
 [InstallDelete]
 ; Files of an older build that this build no longer has.
 Type: filesandordirs; Name: "{app}\_internal"
+; The exes of a release from before the rename: while one is there, this build stands aside (it was put back by a
+; rollback), so an upgrade removes them.
+Type: files; Name: "{app}\filament-kit-sync.exe"
+Type: files; Name: "{app}\filament-kit-sync-task.exe"
+Type: files; Name: "{app}\filament-kit-sync-config.exe"
 
 [Registry]
 ; Per-user PATH: append {app} once (NeedsAddPath); the uninstaller removes just that entry (RemovePath in [Code]).
@@ -93,11 +98,20 @@ var
   EntryCustom: array of Boolean;
   SlicerPathsChanged: Boolean;
 
+// The sync's data folder: %LOCALAPPDATA%\filament-kit-sync, its name from before the rename, which the program reads
+// first and always writes; %LOCALAPPDATA%\spoolwarden-sync, its copy under the new name, only when the old one is gone.
+function DataDir: string;
+begin
+  Result := ExpandConstant('{localappdata}\filament-kit-sync');
+  if (not DirExists(Result)) and DirExists(ExpandConstant('{localappdata}\spoolwarden-sync')) then
+    Result := ExpandConstant('{localappdata}\spoolwarden-sync');
+end;
+
 function IsAlreadyPaired: Boolean;
 var
   Data: string;
 begin
-  Data := ExpandConstant('{localappdata}\filament-kit-sync');
+  Data := DataDir;
   Result := FileExists(Data + '\token') and
             (FileExists(Data + '\config.xml') or FileExists(Data + '\config.json'));
 end;
@@ -230,7 +244,7 @@ var
   P, Q: Integer;
 begin
   Result := False;
-  CfgFile := ExpandConstant('{localappdata}\filament-kit-sync\config.xml');
+  CfgFile := DataDir + '\config.xml';
   if (not FileExists(CfgFile)) or (not LoadStringFromFile(CfgFile, Raw)) then
     exit;
   S := ExtractXmlTag(String(Raw), 'slicer_paths');
@@ -697,7 +711,7 @@ var
 begin
   if CurStep = ssPostInstall then
   begin
-    Data := ExpandConstant('{localappdata}\filament-kit-sync');
+    Data := DataDir;
     HasConfig := FileExists(Data + '\config.xml') or FileExists(Data + '\config.json');
     if SlicerPathsChanged or ((not WizardSilent) and (not HasConfig)) then
       SaveSlicerPaths;
@@ -782,14 +796,14 @@ begin
 end;
 
 // Asks whether to delete the sync's data (pairing token, settings, log, preset backups) in
-// %LOCALAPPDATA%\filament-kit-sync, as `uninstall.sh --purge` does on Linux. The default is to keep it (a reinstall
+// %LOCALAPPDATA%\filament-kit-sync and its copy %LOCALAPPDATA%\spoolwarden-sync, as `uninstall.sh --purge` does on Linux. The default is to keep it (a reinstall
 // pairs again without a new link); a silent uninstall keeps it. When a device id is present, the unpair hint is shown.
 procedure AskDeleteData;
 var
   Data, DeviceId: string;
   Wipe: Boolean;
 begin
-  Data := ExpandConstant('{localappdata}\filament-kit-sync');
+  Data := DataDir;
   if not DirExists(Data) then
     exit;
   DeviceId := ReadDeviceId(Data);
@@ -798,7 +812,10 @@ begin
     'Choose No to keep it; installing again then needs no new pairing.', mbConfirmation, MB_YESNO or MB_DEFBUTTON2,
     IDNO) = IDYES;
   if Wipe then
-    DelTree(Data, True, True, True);
+  begin
+    DelTree(ExpandConstant('{localappdata}\filament-kit-sync'), True, True, True);
+    DelTree(ExpandConstant('{localappdata}\spoolwarden-sync'), True, True, True);
+  end;
   if DeviceId <> '' then
     SuppressibleMsgBox('This PC is still paired with the Hub. To free its place for another PC, run on the Hub:' + #13#10 +
       'sudo spoolwarden unpair ' + DeviceId, mbInformation, MB_OK, IDOK);

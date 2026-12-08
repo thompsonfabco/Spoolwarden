@@ -1,4 +1,4 @@
-"""High-level sync orchestration for fksync."""
+"""High-level sync orchestration for sw_sync."""
 
 import shutil
 import tempfile

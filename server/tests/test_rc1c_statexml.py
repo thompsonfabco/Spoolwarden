@@ -125,7 +125,7 @@ def test_json_that_is_not_an_object_is_nothing(tmp_path):
 def test_both_codecs_write_the_same_bytes():
     sys.path.insert(0, str(REPO / "pc-sync"))
     try:
-        from fksync import statexml as sync_side
+        from sw_sync import statexml as sync_side
     finally:
         sys.path.remove(str(REPO / "pc-sync"))
     rnd = random.Random(11)

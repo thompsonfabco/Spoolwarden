@@ -5,10 +5,10 @@ from pathlib import Path
 import pytest
 
 import studio_fixture
-from fksync import statexml
-from fksync import inapp, installer
-from fksync.store import AppDirs
-from fksync.treehash import tree_hash
+from sw_sync import statexml
+from sw_sync import inapp, installer
+from sw_sync.store import AppDirs, data_dirs
+from sw_sync.treehash import tree_hash
 
 SYS_GCODE = ["M106 P3 S0\n; system start"]
 
@@ -48,7 +48,7 @@ class Env:
         self.tmp = tmp_path
         self.folders = studio_fixture.make(tmp_path / "appdata", base=live or {})
         self.live = self.folders.user_filament / "base"
-        self.dirs = AppDirs(tmp_path / "local" / "filament-kit-sync")
+        self.dirs = data_dirs(tmp_path / "local")
         self.dirs.ensure()
         self.n = 0
 

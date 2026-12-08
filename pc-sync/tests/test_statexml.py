@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from fksync import client, installer, statexml, store, sync, sync_io, zips
+from sw_sync import client, installer, statexml, store, sync, sync_io, zips
 
 REPO = Path(__file__).resolve().parents[2]
 

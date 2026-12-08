@@ -1,12 +1,12 @@
-"""Entry of filament-kit-sync-task.exe: the windowed build that Task Scheduler starts every 10 minutes.
+"""Entry of spoolwarden-sync-task.exe: the windowed build that Task Scheduler starts every 10 minutes.
 
-It runs `filament-kit-sync run --quiet`: no console window, no output (the log gets every line). Any
+It runs `spoolwarden-sync run --quiet`: no console window, no output (the log gets every line). Any
 error that escapes is swallowed and turned into exit code 1, so the windowed exe never shows an error
 dialog that would sit there and block the next scheduled runs (the task ignores new instances).
 """
 import sys
 
-from fksync.__main__ import main
+from sw_sync.__main__ import main
 
 
 def run() -> int:

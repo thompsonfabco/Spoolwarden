@@ -1,7 +1,7 @@
-"""Linux: the systemd *user* timer that runs `filament-kit-sync run --quiet` every 10 minutes (Windows: the
+"""Linux: the systemd *user* timer that runs `spoolwarden-sync run --quiet` every 10 minutes (Windows: the
 scheduled task the installer registers).
 
-filament-kit-sync.timer starts filament-kit-sync.service 2 minutes after boot (at once when the user's session
+spoolwarden-sync.timer starts spoolwarden-sync.service 2 minutes after boot (at once when the user's session
 starts later than that) and then 10 minutes after each run; Persistent=true. The service is Type=oneshot. Both
 units live in $XDG_CONFIG_HOME/systemd/user (else ~/.config/systemd/user) and are handled with `systemctl --user`,
 so no root is needed; Persistent=true makes systemd keep a stamp file in $XDG_DATA_HOME/systemd/timers, which
@@ -12,9 +12,11 @@ import subprocess
 from pathlib import Path
 from typing import Callable, Mapping
 
-NAME = "filament-kit-sync"
-SERVICE = f"{NAME}.service"
-TIMER = f"{NAME}.timer"
+NAME = "spoolwarden-sync"  # the units' name
+SERVICE = f"{NAME}.service"  # the oneshot unit that runs one sync
+TIMER = f"{NAME}.timer"  # the timer that starts SERVICE every 10 minutes
+OLD_NAME = "filament-kit-sync"  # the units' name before the rename: removed when the new ones go in
+OLD_UNITS = (f"{OLD_NAME}.timer", f"{OLD_NAME}.service")  # the old timer first, so it stops before its service goes
 LINGER_NOTE = ("The sync runs while you are logged in. To have it run while you are logged out too, run "
                "'loginctl enable-linger' once (not turned on by this install).")
 
@@ -24,11 +26,23 @@ def units_dir(env: Mapping[str, str]) -> Path:
     return (Path(xdg) if xdg else Path(env.get("HOME") or Path.home()) / ".config") / "systemd" / "user"
 
 
-def stamp_file(env: Mapping[str, str]) -> Path:
-    """Where systemd keeps the Persistent=true stamp of the user timer."""
+def stamp_file(env: Mapping[str, str], timer: str = TIMER) -> Path:
+    """Where systemd keeps the Persistent=true stamp of a user timer (this one unless `timer` names another)."""
     data = env.get("XDG_DATA_HOME")
     base = Path(data) if data else Path(env.get("HOME") or Path.home()) / ".local" / "share"
-    return base / "systemd" / "timers" / f"stamp-{TIMER}"
+    return base / "systemd" / "timers" / f"stamp-{timer}"
+
+
+def _remove_old_units(units: Path, systemctl: Callable[..., tuple[int, str]], stamp: Path | None = None) -> None:
+    """Stop, disable and delete the units of a release from before the rename, if they are there."""
+    if not any((units / unit).exists() for unit in OLD_UNITS):
+        return
+    systemctl("disable", "--now", OLD_UNITS[0])
+    systemctl("stop", OLD_UNITS[1])
+    for unit in OLD_UNITS:
+        (units / unit).unlink(missing_ok=True)
+    if stamp is not None:
+        stamp.unlink(missing_ok=True)
 
 
 def _escape(s: str) -> str:
@@ -96,6 +110,7 @@ def install(units: Path, exe: Path, *, env: Mapping[str, str] | None = None,
     """Write both units and enable + start the timer. The units stay written when systemctl fails.
     `env`: the installing shell's environment (its XDG folders go into the service)."""
     units.mkdir(parents=True, exist_ok=True)
+    _remove_old_units(units, systemctl, stamp_file(env, OLD_UNITS[0]) if env is not None else None)
     (units / SERVICE).write_text(service_text(exe, env), encoding="utf-8", newline="\n")
     (units / TIMER).write_text(timer_text(), encoding="utf-8", newline="\n")
     for args in (("daemon-reload",), ("enable", "--now", TIMER)):
@@ -119,6 +134,7 @@ def uninstall(units: Path, *, stamp: Path | None = None, systemctl: Callable[...
         (units / unit).unlink(missing_ok=True)
     if stamp is not None:
         stamp.unlink(missing_ok=True)
+    _remove_old_units(units, systemctl, stamp.with_name(f"stamp-{OLD_UNITS[0]}") if stamp is not None else None)
     systemctl("daemon-reload")
     echo(f"The sync timer is off and its units are removed from {units}.")
     return 0

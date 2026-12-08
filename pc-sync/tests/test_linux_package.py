@@ -26,22 +26,31 @@ def test_scripts_are_strict_bash():
 
 def test_install_is_per_user_with_the_timer():
     text = (LINUX / "install.sh").read_text(encoding="utf-8")
-    assert 'opt="$HOME/.local/opt/filament-kit-sync"' in text
-    assert 'ln -sfn "$opt/filament-kit-sync" "$bin/filament-kit-sync"' in text
-    assert '"$opt/filament-kit-sync" install-timer' in text
+    assert 'opt="$HOME/.local/opt/spoolwarden-sync"' in text
+    assert 'ln -sfn "$opt/spoolwarden-sync" "$bin/spoolwarden-sync"' in text
+    assert '"$opt/spoolwarden-sync" install-timer' in text
+    # a release from before the rename is replaced: its program goes (the new one stands aside while it is there)
+    # and its command name points at the new program
+    assert 'old_opt="$HOME/.local/opt/filament-kit-sync"' in text
+    assert 'rm -rf "$old_opt"' in text
+    assert 'ln -sfn "$opt/spoolwarden-sync" "$bin/filament-kit-sync"' in text
+    assert "systemctl --user stop filament-kit-sync.service" in text
     assert "sudo " not in text.replace("'sudo spoolwarden pair --pc'", "")
     assert 'die "run this as your own user, not as root' in text
 
 
 def test_uninstall_keeps_the_token_unless_purge():
     text = (LINUX / "uninstall.sh").read_text(encoding="utf-8")
-    assert "systemctl --user disable --now filament-kit-sync.timer" in text
-    assert 'data="${XDG_DATA_HOME:-$HOME/.local/share}/filament-kit-sync"' in text
+    assert "systemctl --user disable --now \"$name.timer\"" in text
+    assert "for name in spoolwarden-sync filament-kit-sync; do" in text
+    assert 'share="${XDG_DATA_HOME:-$HOME/.local/share}"' in text
+    assert 'data="$share/filament-kit-sync"' in text and 'mirror="$share/spoolwarden-sync"' in text
     purge = text[text.index('if [ "$PURGE" -eq 1 ]; then'):]
-    assert 'rm -rf "$data"' in purge
+    assert 'rm -rf "$data" "$mirror"' in purge
     assert text.count('rm -rf "$data"') == 1             # only with --purge
     assert 'rm -rf "$opt" "$opt.old"' in text
-    assert '"$state/systemd/timers/stamp-filament-kit-sync.timer"' in text      # Persistent=true's stamp
+    assert '"$state/systemd/timers/stamp-spoolwarden-sync.timer"' in text      # Persistent=true's stamp
+    assert '"$state/systemd/timers/stamp-filament-kit-sync.timer"' in text
 
 
 def _bash_runs() -> bool:
@@ -67,32 +76,40 @@ def test_uninstall_run_keeps_the_data_unless_purge(tmp_path):
     home = tmp_path / "home"
     env["HOME"] = str(home)
     data = home / ".local" / "share" / "filament-kit-sync"
-    opt = home / ".local" / "opt" / "filament-kit-sync"
+    mirror = home / ".local" / "share" / "spoolwarden-sync"
+    opt = home / ".local" / "opt" / "spoolwarden-sync"
+    old_link = home / ".local" / "bin" / "filament-kit-sync"
 
     def run(*args):
-        data.mkdir(parents=True, exist_ok=True)
-        (data / "token").write_text("secret", encoding="utf-8")
+        for folder in (data, mirror):
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / "token").write_text("secret", encoding="utf-8")
         opt.mkdir(parents=True, exist_ok=True)
+        old_link.parent.mkdir(parents=True, exist_ok=True)
+        if not old_link.is_symlink():
+            old_link.symlink_to(opt / "spoolwarden-sync")
         return subprocess.run([shutil.which("bash"), str(LINUX / "uninstall.sh"), *args], env=env, capture_output=True,
                               text=True, timeout=60)
 
     kept = run()
     assert kept.returncode == 0, kept.stderr
     assert (data / "token").read_text(encoding="utf-8") == "secret" and not opt.exists()
+    assert (mirror / "token").read_text(encoding="utf-8") == "secret"
+    assert not old_link.is_symlink()                     # the old command's link goes with the program
     purged = run("--purge")
     assert purged.returncode == 0, purged.stderr
-    assert not data.exists() and not opt.exists()
+    assert not data.exists() and not mirror.exists() and not opt.exists()
 
 
 def test_build_names_the_tarball():
     text = (LINUX / "build.sh").read_text(encoding="utf-8")
     assert 'name="spoolwarden-sync-linux-x86_64-$version"' in text
     assert 'tar -C "$stage" --owner=0 --group=0 --numeric-owner -czf "dist/$name.tar.gz" "$name"' in text
-    assert "pyinstaller --noconfirm pc-sync/fksync.spec" in text
+    assert "pyinstaller --noconfirm pc-sync/sw_sync.spec" in text
 
 
 def test_spec_builds_the_task_exe_on_windows_only():
-    text = _read("pc-sync/fksync.spec")
+    text = _read("pc-sync/sw_sync.spec")
     assert 'if sys.platform == "win32":\n    task = _analysis("task_entry.py")' in text
 
 
@@ -124,7 +141,7 @@ def test_install_cleans_a_failed_copy_and_stops_a_running_sync():
     assert "trap 'rm -rf \"$new\"' ERR" in text
     i_new, i_swap = text.index('new=$(mktemp -d "$opt.new.XXXXXX")'), text.index('mv "$new" "$opt"')
     assert i_new < text.index("trap 'rm -rf \"$new\"' ERR") < i_swap
-    stop = "systemctl --user stop filament-kit-sync.service"
+    stop = "systemctl --user stop spoolwarden-sync.service"
     assert stop in text and text.index(stop) < text.index('mv "$opt" "$opt.old"')
     assert "trap - ERR" in text[i_swap:]
 

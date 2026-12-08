@@ -1,4 +1,4 @@
-"""Tkinter configuration GUI and controller for fksync slicer paths."""
+"""Tkinter configuration GUI and controller for sw_sync slicer paths."""
 
 import argparse
 import json
@@ -10,7 +10,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from fksync import paths_config, store, studio, sync_io
+from sw_sync import paths_config, store, studio, sync_io
 
 _KIND_LABELS = {
     "bambu": "Bambu Studio",
@@ -47,7 +47,7 @@ _AUTH_FORM_FIELDS: tuple[FormFieldSpec, ...] = (
 
 def _format_auth_error(exc: Exception) -> str:
     """Format an authentication exception into a user-facing error message."""
-    from fksync import client
+    from sw_sync import client
 
     if isinstance(exc, client.ApiError):
         if exc.is_db_unavailable:
@@ -445,7 +445,7 @@ class ConfigWindow:
 
     def _probe_task_bg(self) -> None:
         """Probe scheduled task registration off the UI thread."""
-        from fksync import __main__ as cli_main
+        from sw_sync import __main__ as cli_main
 
         reg = cli_main._task_registered()
         if reg is True:
@@ -463,7 +463,7 @@ class ConfigWindow:
         self.set_busy(True, "Syncing with Spoolwarden...")
 
         def _work() -> None:
-            from fksync import __main__ as cli_main
+            from sw_sync import __main__ as cli_main
 
             rc = cli_main.cmd_run(self.controller.dirs, self.controller.appdata, quiet=True, layout=self.controller.layout)
             self.root.after(0, lambda: self._on_sync_done(rc))
@@ -486,7 +486,7 @@ class ConfigWindow:
                 parent=self.root,
             ):
                 return
-            from fksync import __main__ as cli_main
+            from sw_sync import __main__ as cli_main
 
             rc = cli_main.cmd_unpair(self.controller.dirs, yes=True)
             self.refresh_status_banner(check_task=False)
@@ -506,7 +506,7 @@ class ConfigWindow:
 
     def _pair_bg(self, raw: str) -> None:
         """Execute pairing in a background thread and report back to the UI thread."""
-        from fksync import __main__ as cli_main, client
+        from sw_sync import __main__ as cli_main, client
 
         err_msg = ""
         rc = 1
@@ -563,7 +563,7 @@ class ConfigWindow:
             except ValueError:
                 cfg = {}
             if cfg.get("host") and cfg.get("fp"):
-                from fksync import client
+                from sw_sync import client
 
                 try:
                     client.Client(cfg, tok, timeout=5).logout()
@@ -636,7 +636,7 @@ class ConfigWindow:
 
     def _login_password_bg(self, cfg: dict, uname: str, pw: str, on_ok, err_var) -> None:
         """Perform password login in a background thread."""
-        from fksync import client
+        from sw_sync import client
 
         try:
             res = client.Client(cfg, None).login_password(uname, pw)
@@ -646,7 +646,7 @@ class ConfigWindow:
 
     def _login_browser_bg(self, cfg: dict, on_ok, err_var) -> None:
         """Perform loopback browser login in a background thread."""
-        from fksync import __main__ as cli_main, client
+        from sw_sync import __main__ as cli_main, client
 
         try:
             res = cli_main._loopback_browser_login(cfg, client.Client(cfg, None))
@@ -903,18 +903,18 @@ def _resolve_env(appdata_arg: str | None, localappdata_arg: str | None):
     """Resolve `(appdata, dirs, layout)` for Windows, Linux, or macOS."""
     if sys.platform.startswith("linux") and not appdata_arg and not localappdata_arg:
         layout = studio.LinuxLayout.from_env(os.environ)
-        return None, store.AppDirs(store.linux_data_dir(os.environ)), layout
+        return None, store.data_dirs(store.linux_data_dir(os.environ)), layout
     if sys.platform == "darwin" and not appdata_arg and not localappdata_arg:
         layout = studio.MacLayout.from_env(os.environ)
-        return None, store.AppDirs(store.mac_data_dir(os.environ)), layout
+        return None, store.data_dirs(store.mac_data_dir(os.environ)), layout
     appdata = Path(appdata_arg or os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming")
     local = Path(localappdata_arg or os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
-    return appdata, store.AppDirs(local / "filament-kit-sync"), None
+    return appdata, store.data_dirs(local), None
 
 
 def main(argv: list[str] | None = None) -> int:
-    """CLI entry point for `filament-kit-sync-config`."""
-    parser = argparse.ArgumentParser(prog="filament-kit-sync-config", description="Configure Spoolwarden Slicer Sync paths.")
+    """CLI entry point for `spoolwarden-sync-config`."""
+    parser = argparse.ArgumentParser(prog="spoolwarden-sync-config", description="Configure Spoolwarden Slicer Sync paths.")
     parser.add_argument("--appdata", help=argparse.SUPPRESS)
     parser.add_argument("--localappdata", help=argparse.SUPPRESS)
     parser.add_argument("--apply-paths", help="Apply slicer path entries from a JSON file and save config")
@@ -923,6 +923,14 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     appdata, dirs, layout = _resolve_env(args.appdata, args.localappdata)
+    try:
+        return _run(args, appdata, dirs, layout)
+    finally:
+        store.mirror(dirs)
+
+
+def _run(args: argparse.Namespace, appdata: Path | None, dirs: store.AppDirs, layout) -> int:
+    """Do what the parsed `args` ask: apply or list slicer paths, detect them, or open the window."""
 
     if args.apply_paths:
         raw = json.loads(Path(args.apply_paths).read_text(encoding="utf-8-sig"))

@@ -26,18 +26,24 @@ def test_release_workflow_triggers_on_version_tags():
     assert re.search(r"^on:\s*\n\s+push:\s*\n\s+tags:\s*\n\s+-\s*['\"]v\*['\"]", text, re.M)
 
 
+def _ci_name(kind: str, rest: str) -> str:
+    """A regex for a CI secret or variable read: `kind.FK_<rest>`, or the new name first, `kind.SPOOLWARDEN_<rest> ||
+    kind.FK_<rest>`, while the owner has not yet entered the values under the new names (decision 6)."""
+    return rf"{kind}\.(?:SPOOLWARDEN_{rest} \|\| {kind}\.)?FK_{rest}"
+
+
 def test_release_workflow_uses_both_signing_secrets():
     text = _read(".github/workflows/release.yml")
-    assert "${{ secrets.FK_KEYSTORE_B64 }}" in text
-    assert "${{ secrets.FK_KEYSTORE_PASSWORD }}" in text
+    assert re.search(r"\$\{\{ " + _ci_name("secrets", "KEYSTORE_B64") + r" \}\}", text)
+    assert re.search(r"\$\{\{ " + _ci_name("secrets", "KEYSTORE_PASSWORD") + r" \}\}", text)
     # secrets only ever reach a step through env, never a run line
     # (the one exception: actions/checkout's `token` input for the private filament-library, )
+    rest = r"(KEYSTORE(_B64|_PASSWORD)|RELEASE_KEY|LIBRARY_TOKEN)"
     for line in text.splitlines():
         if "secrets." in line:
-            assert (re.match(r"\s+(FK_KEYSTORE(_B64|_PASSWORD)|FK_RELEASE_KEY|FK_LIBRARY_TOKEN): "
-                             r"\$\{\{ secrets\.(FK_KEYSTORE(_B64|_PASSWORD)|FK_RELEASE_KEY|FK_LIBRARY_TOKEN) \}\}$",
-                             line)
-                    or re.match(r"\s+token: \$\{\{ secrets\.FK_LIBRARY_TOKEN( \|\| github\.token)? \}\}$", line)), line
+            assert (re.match(rf"\s+(FK|SPOOLWARDEN)_{rest}: \$\{{\{{ {_ci_name('secrets', rest)} \}}\}}$", line)
+                    or re.match(rf"\s+token: \$\{{\{{ {_ci_name('secrets', 'LIBRARY_TOKEN')}( \|\| github\.token)? \}}\}}$",
+                                line)), line
 
 
 def test_release_workflow_builds_sync_on_windows_with_pinned_pyinstaller():
@@ -93,13 +99,13 @@ def test_server_workflow_runs_pc_sync_tests():
 
 
 def test_installer_is_per_user():
-    text = _read("pc-sync/installer/filament-kit-sync.iss")
+    text = _read("pc-sync/installer/spoolwarden-sync.iss")
     assert re.search(r"^PrivilegesRequired=lowest\s*$", text, re.M)
-    assert r"DefaultDirName={localappdata}\Programs\filament-kit-sync" in text
+    assert r"DefaultDirName={localappdata}\Programs\spoolwarden-sync" in text
 
 
 def test_installer_adds_app_to_user_path_once_and_removes_it():
-    text = _read("pc-sync/installer/filament-kit-sync.iss")
+    text = _read("pc-sync/installer/spoolwarden-sync.iss")
     assert re.search(r"^ChangesEnvironment=yes\s*$", text, re.M)
     reg = [ln for ln in text.splitlines() if ln.startswith("Root: HKCU;")]
     assert len(reg) == 1, reg
@@ -168,11 +174,11 @@ def test_task_runs_every_ten_minutes():
 
 
 def test_server_and_pc_sync_versions_match():
-    assert _version("server/spoolwarden/__init__.py") == _version("pc-sync/fksync/__init__.py") == "0.7.6"
+    assert _version("server/spoolwarden/__init__.py") == _version("pc-sync/sw_sync/__init__.py") == "0.7.6"
     # both wheels read __version__: one number, typed once
     pc_sync = _read("pc-sync/pyproject.toml")
     assert not re.search(r'^version = ', pc_sync.split("[project.optional-dependencies]")[0], re.M)
-    assert 'dynamic = ["version"]' in pc_sync and 'version = {attr = "fksync.__version__"}' in pc_sync
+    assert 'dynamic = ["version"]' in pc_sync and 'version = {attr = "sw_sync.__version__"}' in pc_sync
     server = _read("server/pyproject.toml")
     assert not re.search(r'^version = ', server.split("[project.optional-dependencies]")[0], re.M)
     assert 'dynamic = ["version"]' in server and 'version = {attr = "spoolwarden.__version__"}' in server
@@ -1110,7 +1116,7 @@ def test_release_workflow_builds_the_library_from_the_public_repo():
     i = text.index("repository: thompsonfabco/filament-library")
     co = text[text.rindex("- uses: actions/checkout@", 0, i):i + 600]
     assert "if:" not in co
-    assert "token: ${{ secrets.FK_LIBRARY_TOKEN || github.token }}" in co
+    assert re.search(r"token: \$\{\{ " + _ci_name("secrets", "LIBRARY_TOKEN") + r" \|\| github\.token \}\}", co)
     assert "persist-credentials: false" in co
     assert "path: filament-library" in co
     build = _step(text, "Build the tarball and the signed APK")
@@ -1166,7 +1172,7 @@ def test_release_workflow_sums_step_runs(tmp_path, with_library):
     assert "spoolwarden-sync-linux-x86_64-1.2.3.tar.gz" in listed     # the Linux PC sync is signed too
     assert "filament-kit-1.2.3.tar.gz" not in listed + files            # the tarball under the new name only
     assert "spoolwarden.apk" in listed and "filament-kit.apk" not in listed + files     # the APK too
-    assert "filament-kit-sync-" not in listed + files                    # and both PC sync downloads
+    assert "spoolwarden-sync-" not in listed + files                    # and both PC sync downloads
 
 
 # --- final review M12: get.sh on an existing install waits for no printer job, as the updater does ---------------
@@ -1231,7 +1237,7 @@ def test_releases_ship_license_and_third_party_notices():
     assert (ROOT / "THIRD-PARTY.md").is_file() and (ROOT / "LICENSE").is_file()
     assert re.search(r'^cp LICENSE THIRD-PARTY\.md "\$stage/"', _read("tools/make_release.sh"), re.M)
     assert re.search(r'^install -m 644 LICENSE THIRD-PARTY\.md "\$stage/\$name/"', _read("pc-sync/linux/build.sh"), re.M)
-    iss = _read("pc-sync/installer/filament-kit-sync.iss")
+    iss = _read("pc-sync/installer/spoolwarden-sync.iss")
     assert r'Source: "..\..\LICENSE"; DestDir: "{app}"' in iss
     assert r'Source: "..\..\THIRD-PARTY.md"; DestDir: "{app}"' in iss
 
@@ -1290,7 +1296,7 @@ def test_release_version_job_refuses_a_tag_off_main_unless_switched_off():
     version_job = text.split("\n  version:\n", 1)[1].split("\n  server:", 1)[0] if "\n  server:" in text else text
     assert "fetch-depth: 0" in version_job
     assert 'git merge-base --is-ancestor "$GITHUB_SHA" origin/main' in version_job
-    assert "${{ vars.FK_RELEASE_ANY_BRANCH }}" in version_job
+    assert re.search(r"\$\{\{ " + _ci_name("vars", "RELEASE_ANY_BRANCH") + r" \}\}", version_job)
 
 
 def test_get_e2e_final_read_has_a_timeout_when_a_descendant_holds_the_pipe():

@@ -945,7 +945,7 @@ def test_f080_the_app_link_never_names_an_app():
 
 def test_f080_the_real_clients_send_their_known_type():
     root = PKG.parents[1]
-    assert '"client_type": "pc-sync"' in (root / "pc-sync" / "fksync" / "__main__.py").read_text(encoding="utf-8")
+    assert '"client_type": "pc-sync"' in (root / "pc-sync" / "sw_sync" / "__main__.py").read_text(encoding="utf-8")
     kt = root / "android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/auth/EnterpriseLoginViewModel.kt"
     assert '.appendQueryParameter("client_type", "android")' in kt.read_text(encoding="utf-8")
 

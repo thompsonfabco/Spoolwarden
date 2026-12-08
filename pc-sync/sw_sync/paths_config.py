@@ -1,4 +1,4 @@
-"""Slicer path configuration, auto-detection, and entry resolution for fksync."""
+"""Slicer path configuration, auto-detection, and entry resolution for sw_sync."""
 
 import os
 import sys

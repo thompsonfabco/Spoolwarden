@@ -3,11 +3,11 @@ from pathlib import Path
 
 from spoolwarden.profiles import inapp
 
-PC_SYNC_INAPP = Path(__file__).resolve().parents[2] / "pc-sync" / "fksync" / "inapp.py"
+PC_SYNC_INAPP = Path(__file__).resolve().parents[2] / "pc-sync" / "sw_sync" / "inapp.py"
 
 
 def pc_sync_inapp():
-    spec = importlib.util.spec_from_file_location("pc_sync_fksync_inapp", PC_SYNC_INAPP)
+    spec = importlib.util.spec_from_file_location("pc_sync_sw_sync_inapp", PC_SYNC_INAPP)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
