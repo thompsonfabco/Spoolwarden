@@ -12,7 +12,8 @@ permissions:
   contents: read
 
 env:
-  SPOOLWARDEN_TESTENV_CACHE: /srv/fk-ramdisk/sw-ci
+  # Cache dependencies and retain reports on the runner's SSD; keep per-job scratch in RAM.
+  SPOOLWARDEN_TEST_RAMDIR: /srv/fk-ramdisk/sw-ci-work
   # Each test worker can start a PostgreSQL cluster on the shared runner disk.
   SPOOLWARDEN_TESTENV_WORKERS: "4"
   SPOOLWARDEN_TESTENV_AUDIT_WORKERS: "3"

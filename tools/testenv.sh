@@ -169,6 +169,20 @@ while IFS= read -r -d '' stale; do
     fi
 done < <(find "$(python3 -c 'import tempfile; print(tempfile.gettempdir())')" -mindepth 1 -maxdepth 1 -type d -name 'sw-run.*' -mtime +$((STALE_TMP_DAYS - 1)) -print0 2>/dev/null)
 
+# RAM-backed run directories hold scratch only; result files live in CACHE.
+# Reclaim scratch left by cancelled runs without touching jobs that still hold a lease.
+if [ -n "${SPOOLWARDEN_TEST_RAMDIR:-}" ] && [ -d "$SPOOLWARDEN_TEST_RAMDIR" ]; then
+    while IFS= read -r -d '' stale; do
+        [[ "$(basename "$stale")" =~ ^run\.[A-Za-z0-9]{6}$ ]] || continue
+        [ -O "$stale" ] && [ ! -L "$stale" ] || continue
+        [ -f "$stale/.lease" ] && [ ! -L "$stale/.lease" ] || continue
+        (
+            flock -n 7 || exit 0
+            rm -rf -- "$stale"
+        ) 7<"$stale/.lease"
+    done < <(find "$SPOOLWARDEN_TEST_RAMDIR" -mindepth 1 -maxdepth 1 -type d -name 'run.*' -mmin +120 -print0)
+fi
+
 # An explicit reserve on CI prevents misleading pytest errors on a full
 # filesystem. Also check inodes: ENOSPC can mean either resource is exhausted.
 # The guard is advisory, not a reservation against concurrent jobs.
@@ -280,6 +294,8 @@ trap 'exit 143' TERM
 if [ -n "${SPOOLWARDEN_TEST_RAMDIR:-}" ]; then
     if [ -d "$SPOOLWARDEN_TEST_RAMDIR" ] && [ -w "$SPOOLWARDEN_TEST_RAMDIR" ]; then
         RUN=$(mktemp -d "$SPOOLWARDEN_TEST_RAMDIR/run.XXXXXX") || exit 2
+        exec 7>"$RUN/.lease" || exit 2
+        flock -n 7 || exit 2
         mkdir -p "$RUN/temp" || exit 2
         export TMPDIR=$RUN/temp
     else
@@ -438,7 +454,15 @@ if [ "$WITH_ROOT" -eq 1 ]; then
         "tests/test_enterprise_c2_a_rootfs.py::test_p1_modules_apply_steps_and_pairing_touch_service_folders_only_through_the_wrappers[real-root]"
         tests/test_enterprise_pg_root_install.py
     )
-    run root "$ROOT/server" "${SUDO[@]}" "${PYTEST[@]}" -p sw_pg --junitxml="$RESULTS/root.xml" --basetemp="$RUN/t-root" "${ROOT_TESTS[@]}"
+    # Runner registrations can share one host. The root tests provision and remove the same system
+    # PostgreSQL cluster and service accounts, so lock across checkouts, not under RUNNER_TEMP.
+    # Don't let a service started by pytest inherit the lock. Leave the lock file in place.
+    run root "$ROOT/server" "${SUDO[@]}" flock --close --verbose --timeout 120 --conflict-exit-code 75 \
+        /run/spoolwarden-testenv-root.lock "${PYTEST[@]}" -p sw_pg \
+        --junitxml="$RESULTS/root.xml" --basetemp="$RUN/t-root" "${ROOT_TESTS[@]}"
+    if [ "$LAST_RC" -eq 75 ]; then
+        echo "error: another root test suite held the host lock for more than 120s" >&2
+    fi
 fi
 if [ "$WITH_KLIPPER" -eq 1 ]; then
     run klipper "$ROOT" bash tools/e2e/klipper.sh
