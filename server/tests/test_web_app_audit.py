@@ -1439,7 +1439,7 @@ const FRESH = () => localStorage.removeItem('spoolwarden.sealedOnly');
 
 # the stubs every inventory audit state starts with (the Hub inventory routes, as the Hub answers them)
 INV_STATE = r"""
-const CLIENTS = { clients: [{ address: '192.168.1.40', name: 'Print farm tool', role: 'read' }, { address: '192.168.1.41', name: 'Slicer helper', role: 'read-write' }], console_path: '#inventory/api-clients' };
+const CLIENTS = { clients: [{ name: 'Print farm tool', role: 'read' }, { name: 'Slicer helper', role: 'read-write' }, { name: '', role: 'read' }, { name: 'Odd', role: 'admin' }], count: 4, console_path: '#inventory/api-clients' };
 const INV = { empty: __EMPTY__, demo: false, report: { counts: { vendors: 2, filaments: 3, spools: 4 }, notes: [] }, printers_pending: [], old_data: [], listener: { on: false }, fail_closed: null,
   console: { screens: { import: '#inventory/import', restore: '#backup/restore', report: '#inventory/report', old_data: '#inventory/old-data', klipper: '#inventory/klipper',
   fields: '#inventory/fields', currency: '#inventory/currency', vendors: '#inventory/vendors' } } };
@@ -1477,7 +1477,10 @@ SP_INVENTORY = {   # the audit states for the inventory screens of the web app (
   $('main').append(mod.inventoryGroup());
   await until('the API clients list', () => $('.inventory__api-clients li'));
   const rows = $$('.inventory__api-clients li').map((r) => r.textContent);
-  need('each client shows name, address and role', rows.length === 2 && rows[0] === 'Print farm tool · 192.168.1.40 · Read only' && rows[1] === 'Slicer helper · 192.168.1.41 · Read and write');
+  need('each client shows name and role, an empty name shows a dash, an unknown role is dropped', rows.length === 3 && rows[0] === 'Print farm tool · Read only' && rows[1] === 'Slicer helper · Read and write' && rows[2] === '— · Read only');
+  need('no address is rendered', !/\d+\.\d+\.\d+\.\d+/.test($('.inventory__api-clients-body').textContent));
+  need('the heading shows the count', $('.inventory__api-clients h2').textContent === 'API clients (4)');
+  need('the printer rule is shown', $('.inventory__api-clients').textContent.includes('A network entry never lets a registered printer write; a printer writes only through a read-write entry for its exact address.'));
   need('the no-password sentence is shown', $('.inventory__api-clients').textContent.includes('These tools send no password, so this list is what lets them in.'));
   const open = $('.inventory__api-clients [data-action="handoff-api_clients"]');
   need('the hand-off opens the console screen the Hub names', !!open && open.getAttribute('href').endsWith('#inventory/api-clients'));

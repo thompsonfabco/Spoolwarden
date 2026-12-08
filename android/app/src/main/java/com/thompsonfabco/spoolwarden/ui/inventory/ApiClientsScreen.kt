@@ -119,8 +119,9 @@ internal fun ApiClientsScreen(ui: ApiClientsUi, online: Boolean, hub: HubAnswer?
             ) {
                 val list = ui.list ?: return@ScreenState
                 SettingsPanel {
-                    GroupTitle(stringResource(R.string.inventory_api_clients_title))
+                    GroupTitle(stringResource(R.string.inventory_api_clients_title) + " (" + list.count + ")")
                     Text(stringResource(R.string.inventory_api_clients_text), style = MaterialTheme.typography.bodyMedium)
+                    Text(stringResource(R.string.inventory_api_clients_printers), style = MaterialTheme.typography.bodyMedium)
                     if (list.clients.isEmpty()) {
                         Text(stringResource(R.string.inventory_api_clients_empty), style = MaterialTheme.typography.bodyMedium, color = SpoolwardenTheme.colors.muted)
                     }
@@ -135,7 +136,7 @@ internal fun ApiClientsScreen(ui: ApiClientsUi, online: Boolean, hub: HubAnswer?
 @Composable
 private fun ClientRow(client: ApiClient) {
     val role = apiRoleText(client.role)?.let { stringResource(it) } ?: client.role
-    FieldRow(client.name.ifBlank { client.address }, listOfNotNull(client.address.takeIf { client.name.isNotBlank() }, role.takeIf { it.isNotBlank() }).joinToString(" · "))
+    FieldRow(client.name.ifBlank { "—" }, role)
 }
 
 /** The hand-off cell: a wrapping button to the console page, or the off-home sentence; nothing when the Hub names no screen. */

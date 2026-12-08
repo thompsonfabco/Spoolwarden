@@ -9,22 +9,29 @@ import org.junit.Test
 class ApiClientsWireTest {
     private fun read(text: String) = InventoryWire.apiClients(Json.parseToJsonElement(text))
 
-    @Test fun theListReadsNameAddressAndRoleAndTheConsoleScreen() {
+    @Test fun theListReadsNameAndRoleAndTheCountAndTheConsoleScreen() {
         val list = read(
-            """{"clients":[{"address":"192.168.1.40","name":"Farm tool","role":"read"},
-               {"address":"192.168.1.41","name":"","role":"read-write"}],"console_path":"#inventory/api-clients"}""",
+            """{"clients":[{"name":"Farm tool","role":"read"},{"name":"","role":"read-write"}],"count":2,"console_path":"#inventory/api-clients"}""",
         )
-        assertEquals(
-            listOf(ApiClient("192.168.1.40", "Farm tool", "read"), ApiClient("192.168.1.41", "", "read-write")),
-            list.clients,
-        )
+        assertEquals(listOf(ApiClient("Farm tool", "read"), ApiClient("", "read-write")), list.clients)
+        assertEquals(2, list.count)
         assertEquals("#inventory/api-clients", list.consolePath)
         assertEquals("#inventory/api-clients", list.console().hash(ConsoleScreens.API_CLIENTS))
     }
 
-    @Test fun anEntryWithoutAnAddressIsDropped() {
-        val list = read("""{"clients":[{"name":"x","role":"read"},{"address":" ","role":"read"},{"address":"10.0.0.2","role":"read"}]}""")
-        assertEquals(listOf(ApiClient("10.0.0.2", "", "read")), list.clients)
+    @Test fun anAddressInAnEntryIsNotKept() {
+        val list = read("""{"clients":[{"address":"192.168.1.40","name":"x","role":"read"}],"count":1}""")
+        assertEquals(listOf(ApiClient("x", "read")), list.clients)
+    }
+
+    @Test fun anEntryWithAnUnknownOrMissingRoleIsDropped() {
+        val list = read("""{"clients":[{"name":"a","role":"admin"},{"name":"b"},{"name":"c","role":"read"}],"count":3}""")
+        assertEquals(listOf(ApiClient("c", "read")), list.clients)
+        assertEquals(3, list.count)
+    }
+
+    @Test fun theCountFallsBackToTheEntriesWhenTheHubSendsNone() {
+        assertEquals(1, read("""{"clients":[{"name":"a","role":"read"}]}""").count)
     }
 
     @Test fun anEmptyOrOddAnswerReadsAsAnEmptyListWithNoConsoleScreen() {

@@ -64,17 +64,17 @@ data class ConsoleScreens(val hashes: Map<String, String>) {
     }
 }
 
-/** One tool the Hub lets in without a password: its [address], the [name] the owner gave it and its [role]. */
+/** One tool the Hub lets in without a password: the [name] the owner gave it and its [role]. The Hub sends no address. */
 data class ApiClient(
-    val address: String, // the address the tool calls from
-    val name: String, // the owner's name for it (may be empty)
-    val role: String, // "read" or "read-write"; any other word is shown as given
+    val name: String, // the owner's name for it (may be empty in older entries)
+    val role: String, // "read" or "read-write"
 )
 
 /** `GET api/inventory/api-clients`: the read-only client list and the console screen that changes it. */
 data class ApiClientList(
     val clients: List<ApiClient>, // the tools the Hub lets in
     val consolePath: String?, // the console hash of the screen that edits the list (null: the Hub named none)
+    val count: Int = clients.size, // how many tools the Hub says it lets in
 ) {
     /** The console deep links of this answer, so the usual hand-off cell can open its screen. */
     fun console(): ConsoleScreens = consolePath?.takeIf { it.isNotBlank() }?.let { ConsoleScreens(mapOf(ConsoleScreens.API_CLIENTS to it)) } ?: ConsoleScreens.NONE
@@ -197,15 +197,17 @@ object InventoryWire {
             )
         }.sortedBy { it.order }
 
-    /** `{clients: [{address, name, role}], console_path}`; an entry without an address is dropped, anything else reads as empty. */
+    /** `{clients: [{name, role}], count, console_path}`; an entry with an unknown or missing role is dropped, anything else reads as empty. */
     fun apiClients(root: JsonElement): ApiClientList {
         val o = root as? JsonObject ?: JsonObject(emptyMap())
+        val clients = o.objects("clients").mapNotNull { c ->
+            val role = c.str("role")?.takeIf { it == "read" || it == "read-write" } ?: return@mapNotNull null
+            ApiClient(c.str("name").orEmpty(), role)
+        }
         return ApiClientList(
-            clients = o.objects("clients").mapNotNull { c ->
-                val address = c.str("address")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-                ApiClient(address, c.str("name").orEmpty(), c.str("role").orEmpty())
-            },
+            clients = clients,
             consolePath = o.str("console_path")?.takeIf { it.isNotBlank() },
+            count = o.long("count")?.toInt() ?: clients.size,
         )
     }
 

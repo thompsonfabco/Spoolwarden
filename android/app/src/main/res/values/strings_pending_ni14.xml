@@ -4,6 +4,7 @@
     <string name="inventory_api_clients_title">API clients</string>
     <string name="inventory_api_clients_open">API clients</string>
     <string name="inventory_api_clients_text">These tools send no password, so this list is what lets them in.</string>
+    <string name="inventory_api_clients_printers">A network entry never lets a registered printer write; a printer writes only through a read-write entry for its exact address.</string>
     <string name="inventory_api_clients_empty">No other tools are listed. The list is changed in the Hub console.</string>
     <string name="inventory_api_role_read">Read only</string>
     <string name="inventory_api_role_read_write">Read and write</string>

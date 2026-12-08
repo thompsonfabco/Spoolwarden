@@ -25,7 +25,7 @@ class ApiClientsModelTest {
     @Before fun setUp() = Dispatchers.setMain(UnconfinedTestDispatcher())
     @After fun tearDown() = Dispatchers.resetMain()
 
-    private val list = ApiClientList(listOf(ApiClient("192.168.1.40", "Farm tool", "read")), "#inventory/api-clients") // a Hub with one client
+    private val list = ApiClientList(listOf(ApiClient("Farm tool", "read")), "#inventory/api-clients") // a Hub with one client
 
     private fun hubOf(page: String?) = HubAnswer(
         name = "Workshop", version = "0.8.0", newest = null, updateAvailable = false, checks = emptyList(), gettingStarted = null,
