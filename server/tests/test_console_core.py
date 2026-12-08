@@ -748,7 +748,13 @@ def test_a_mode_needs_the_code_and_applies_like_modules_set(app, env):  # noqa: 
 
 
 def test_a_mode_as_it_is_changes_nothing(app, env):  # noqa: F811
-    r = post(client(app), "modules/mode", {"mode": "server"}).json()
+    cfg = config.load()
+    from spoolwarden.inventory_backends import NATIVE_URL
+    cfg["inventory_backend"], cfg["spoolman_url"] = "native", NATIVE_URL      # a mode now also chooses the built-in inventory: a Hub that has chosen it is as it is
+    config.save(cfg)
+    resp = post(client(app), "modules/mode", {"mode": "server"})
+    r = resp.json()
+    assert "changed" in r, resp.text
     assert r["changed"] is False and not env
 
 

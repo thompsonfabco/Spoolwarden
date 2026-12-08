@@ -44,11 +44,8 @@ def journal(env, monkeypatch):  # noqa: F811
 
 def test_the_units_are_the_services_of_the_modules_that_are_on(app):
     units = client(app).get("/setup/api/logs/units").json()["units"]
-    assert "filament-kit.service" in units and "spoolman.service" in units
+    assert "filament-kit.service" in units and "spoolman.service" not in units       # the inventory runs inside the Hub's own service now
     assert all(u.endswith(".service") and "@" not in u for u in units)
-    cfg = config.load()
-    cfg["modules"]["spoolman"] = False
-    config.save(cfg)
     assert "spoolman.service" not in setup_helper.journal_units(config.load())
 
 
