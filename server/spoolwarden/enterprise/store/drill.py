@@ -91,7 +91,7 @@ def _make_socket_dir(drill_dir: Path) -> Path:
     """Create the drill's private socket folder and return it.
 
     That is ``<drill_dir>/sock`` unless its socket file path would be longer than a Unix socket allows (a long
-    FK_DRILL_TMP): postgres then cannot listen at all, so the folder is a fresh private ``swd-*`` folder below a
+    SPOOLWARDEN_DRILL_TMP): postgres then cannot listen at all, so the folder is a fresh private ``swd-*`` folder below a
     short root instead, which the drill removes by its exact path afterwards. Windows uses no socket folder.
     """
     own = drill_dir / "sock"
@@ -108,7 +108,7 @@ def _make_socket_dir(drill_dir: Path) -> Path:
     roots = ", ".join(str(r) for r in _SHORT_SOCKET_ROOTS)
     raise StoreError(
         f"drill socket path below {own} is longer than the {_SOCKET_PATH_MAX}-byte Unix socket limit, and no "
-        f"short folder ({roots}) could take it; set FK_DRILL_TMP to a shorter folder"
+        f"short folder ({roots}) could take it; set SPOOLWARDEN_DRILL_TMP to a shorter folder"
     )
 
 

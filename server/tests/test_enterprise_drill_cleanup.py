@@ -216,7 +216,7 @@ def _long_drill_base(base: Path) -> Path:
 
 @pytest.mark.skipif(sys.platform.startswith("win"), reason="Windows drills listen on 127.0.0.1, not a socket folder")
 def test_a_drill_below_a_long_folder_starts_and_leaves_no_socket_folder(drill_env, monkeypatch):
-    """A long FK_DRILL_TMP: the cluster still starts (its socket goes to a short private folder) and the drill
+    """A long SPOOLWARDEN_DRILL_TMP: the cluster still starts (its socket goes to a short private folder) and the drill
     removes that folder as well as its own."""
     base, dump = drill_env
     long_base = _long_drill_base(base)
