@@ -284,8 +284,9 @@ def test_the_going_back_leg_reads_printer_edits_from_a_policy_file_and_probes_a_
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         s.listen(1)
-        assert mixin._port_answers(s.getsockname()[1]) is True
-    assert mixin._port_answers(s.getsockname()[1]) is False
+        port = s.getsockname()[1]
+        assert mixin._port_answers(port) is True
+    assert mixin._port_answers(port) is False
     # V6 runs the leg after its update checks
     text = (E2E / "scenarios_native.py").read_text(encoding="utf-8")
     assert text.index("self._v6_going_back(sc, tree, old, repo)") > text.index("def v6_native_update")
