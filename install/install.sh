@@ -291,7 +291,8 @@ for u in timers:
     # the settings are saved, and `update-migrate finish` clears it again
     "$VENV/bin/python" -I -c 'from spoolwarden import updates; updates._write_state(previous=updates.current_version())' \
         || die "the installed version could not be recorded; the Hub's services are started again"
-    migrate_phase 4
+    # phase 4 is written later, just before the first step that replaces program files (the venv rebuild below): a failure
+    # in the package install (dpkg lock, network) ends as "nothing was changed" and starts the stopped units again
 }
 
 # `--migrate-steps` after the program install (steps 5 to 7): checks again, capture, stage, cutover, apply, report.
@@ -577,6 +578,7 @@ if [ ! -f "$STATE/library/current.xml" ] && [ ! -f "$STATE/library/current.json"
         fi
     done
 fi
+[ "$MIGRATE" -ne 3 ] || migrate_phase 4                    # the program is replaced from here; the failure rule reads this
 if [ ! -f "$FK_MARKER" ] || ! grep -qxF "$PYVER" "$FK_MARKER"; then
     rm -rf "$VENV"
 fi
