@@ -2,7 +2,7 @@
 
 Every part is read through the interface its package publishes (INTERFACES-wave1.md: the import report and the set-aside
 stores of inventory_migration, the listener state of moonraker_takeover, the fail-closed state of inventory_backends).
-A part that cannot be read (the interface is not there, a file is missing or malformed) is None or empty: this module
+A part that cannot be read (a file is missing or malformed, a service does not answer) is None or empty: this module
 never raises, as the Hub's GET inventory/state never fails for one part.
 """
 from __future__ import annotations
@@ -12,7 +12,7 @@ import stat
 import logging
 from pathlib import Path
 
-from .. import config, demo, safe_fs
+from .. import config, demo, inventory_backends, inventory_migration, moonraker_takeover, safe_fs
 
 log = logging.getLogger("spoolwarden.inventory_state")   # this module's log: a part that cannot be read is logged, never raised
 
@@ -23,29 +23,6 @@ SCREENS = {                                 # deep-link key -> console hash (INT
     "currency": "#inventory/currency", "vendors": "#inventory/vendors",
 }
 ENTITIES = ("spool", "filament", "vendor")  # the field-definition owners
-
-
-def _part(module: str):
-    """The module `spoolwarden.<module>` of builder 1's interfaces, or None when it cannot be loaded (a part that cannot be
-    loaded is a part that is not shown). Each is a plain import, named here."""
-    try:
-        if module == "inventory_migration":
-            from .. import inventory_migration as m
-        elif module == "moonraker_takeover":
-            from .. import moonraker_takeover as m
-        elif module == "inventory_backends":
-            from .. import inventory_backends as m
-        else:
-            return None
-        return m
-    except Exception as e:      # noqa: BLE001
-        log.warning("%s not available: %s", module, e)
-        return None
-
-
-def _attr(module: str, name: str):
-    """`spoolwarden.<module>.<name>`, or None when the module or the name is not there (builder 1's code may not be)."""
-    return getattr(_part(module), name, None)
 
 
 def _plain(value):
@@ -64,11 +41,8 @@ def _plain(value):
 
 def report():
     """The newest import report (`ImportReport`), or None when there is none or it cannot be read."""
-    read = _attr("inventory_migration", "read_report")
-    if read is None:
-        return None
     try:
-        return read()
+        return inventory_migration.read_report()
     except (ValueError, OSError) as e:
         log.warning("import report not read: %s", e)
         return None
@@ -98,11 +72,9 @@ def printers_pending(rep=None) -> list[dict]:
 def printers_off_hub(cfg: dict) -> list[dict]:
     """Live check of the Klipper printers' own settings (NI-2 `printers_off_hub`; each printer is asked): same shape as
     `printers_pending`. Empty when the interface is not there or nothing can be read."""
-    fn = _attr("moonraker_takeover", "printers_off_hub")
-    if fn is None:
-        return []
     try:
-        return [{"printer_id": o.printer_id, "name": o.name, "server": o.server, "reason": o.reason} for o in fn(cfg)]
+        return [{"printer_id": o.printer_id, "name": o.name, "server": o.server, "reason": o.reason}
+                for o in moonraker_takeover.printers_off_hub(cfg)]
     except Exception as e:      # noqa: BLE001 - one printer that does not answer must not hide the rest
         log.warning("printers off the Hub not read: %s", e)
         return []
@@ -138,13 +110,11 @@ def old_data() -> list[dict]:
     """The old inventory data kept on this machine, by name only (never a path): the set-aside stores of a restore or an
     import (`aside_stores()`), and the managed Spoolman's data folder while it is there. `{name, kind, date, size}`."""
     out: list[dict] = []
-    fn = _attr("inventory_migration", "aside_stores")
-    if fn is not None:
-        try:
-            for a in fn():
-                out.append({"name": Path(str(a.path)).name, "kind": a.kind, "date": a.date, "size": int(a.size)})
-        except Exception as e:      # noqa: BLE001 - names and sizes are a convenience
-            log.warning("set-aside stores not read: %s", e)
+    try:
+        for a in inventory_migration.aside_stores():
+            out.append({"name": Path(str(a.path)).name, "kind": a.kind, "date": a.date, "size": int(a.size)})
+    except Exception as e:      # noqa: BLE001 - names and sizes are a convenience
+        log.warning("set-aside stores not read: %s", e)
     try:
         st = safe_fs.lstat(OLD_DATA_DIR)
         if st is not None and stat.S_ISDIR(st.st_mode):
@@ -158,11 +128,8 @@ def old_data() -> list[dict]:
 def fail_closed(cfg: dict) -> dict | None:
     """`{case, text, fix, action}` while the inventory is in a state that 2.5/2.7 fail closed in; None otherwise. `action`
     is the console's own button for it (`apply` for the two cases a repair fixes), or "" (the recovery line is typed)."""
-    fn = _attr("inventory_backends", "fail_closed")
-    if fn is None:
-        return None
     try:
-        f = fn(cfg)
+        f = inventory_backends.fail_closed(cfg)
     except Exception as e:      # noqa: BLE001 - the state is read from config and units only
         log.warning("fail-closed state not read: %s", e)
         return None
@@ -175,16 +142,13 @@ def fail_closed(cfg: dict) -> dict | None:
 
 def listener(cfg: dict) -> dict | None:
     """The 7912 listener as the config and the unit say (NI-2 `state`; no printer is asked), or None."""
-    fn = _attr("moonraker_takeover", "state")
-    if fn is None:
-        return None
     try:
-        s = fn(cfg)
+        s = moonraker_takeover.state(cfg)
         if s is None:
             return None
-        edits = _attr("moonraker_takeover", "printer_edits")      # the one reading of the key: absent is on, false or not a bool is off
         return {"on": bool(s.on), "armed": bool(s.armed), "port_holder": str(s.port_holder),
-                "printer_edits": bool(edits(cfg)) if edits else bool(s.printer_edits), "clients": list(getattr(s, "clients", ()) or ())}
+                "printer_edits": bool(moonraker_takeover.printer_edits(cfg)),      # the one reading of the key
+                "clients": list(s.clients)}
     except Exception as e:      # noqa: BLE001 - one row less, not an error
         log.warning("listener state not read: %s", e)
         return None
@@ -192,11 +156,8 @@ def listener(cfg: dict) -> dict | None:
 
 def failed_usage(limit: int = 20) -> list[dict]:
     """Usage entries the Hub could not write (F48), newest first: `{job, printer, grams, at}`."""
-    fn = _attr("inventory_migration", "failed_usage")
-    if fn is None:
-        return []
     try:
-        return [{"job": f.job, "printer": f.printer, "grams": f.grams, "at": f.at} for f in list(fn())[:limit]]
+        return [{"job": f.job, "printer": f.printer, "grams": f.grams, "at": f.at} for f in list(inventory_migration.failed_usage())[:limit]]
     except Exception as e:      # noqa: BLE001 - a list beside the rows
         log.warning("failed usage not read: %s", e)
         return []
@@ -204,11 +165,8 @@ def failed_usage(limit: int = 20) -> list[dict]:
 
 def sources(cfg: dict) -> list[dict]:
     """What the import offers, by kind and label (no address: the import form asks for one)."""
-    fn = _attr("inventory_migration", "sources")
-    if fn is None:
-        return [{"kind": "url", "label": "a URL"}, {"kind": "file", "label": "a file"}]
     try:
-        return [{"kind": s.kind, "label": s.label} for s in fn(cfg)]
+        return [{"kind": s.kind, "label": s.label} for s in inventory_migration.sources(cfg)]
     except Exception as e:      # noqa: BLE001 - the form still works with the two plain ones
         log.warning("import sources not read: %s", e)
         return [{"kind": "url", "label": "a URL"}, {"kind": "file", "label": "a file"}]

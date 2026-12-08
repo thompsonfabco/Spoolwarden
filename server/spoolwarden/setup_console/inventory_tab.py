@@ -25,11 +25,12 @@ import os
 
 import anyio
 
-from .. import config, demo, redact, safe_fs
+from .. import config, demo, inventory_migration, redact, safe_fs
+from ..backup import restore_flow
 from . import inventory_state as state
 from .texts import say  # noqa: F401 - the page's own sentences, as the other tabs
 
-MAX_UPLOAD = 256 * 2**20    # largest file the page takes: NI-5's `inventory_migration.MAX_IMPORT_FILE_BYTES` (INTERFACES-wave1.md:167); import it once NI-5 is merged
+MAX_UPLOAD = inventory_migration.MAX_IMPORT_FILE_BYTES    # largest file the page takes
 UPLOAD_DIR = "inventory-upload"     # folder in the state folder where the upload waits for the helper (as restore-upload)
 UPLOAD_NAME = "import.bin"          # the uploaded file's name inside it: the helper pins it to NI-5's inventory_file_path
 CURRENCY = "setting/currency"       # the native service's route for the currency
@@ -39,12 +40,6 @@ def upload_path():
     """Where the uploaded body waits for the helper's `inventory_file_upload` op, which reads it, pins it to
     `inventory_file_path()` (root's file, never written or removed here) and checks it."""
     return config.paths().state / UPLOAD_DIR / UPLOAD_NAME
-
-
-def _delete(client, path: str):
-    """The client's public `delete(path)` (NI-8's inventory client); the private request until that client is on this branch."""
-    fn = getattr(client, "delete", None)
-    return fn(path) if fn else client._request("DELETE", path)
 
 
 def _clean(value, known):
@@ -98,9 +93,7 @@ def routes(page) -> list[tuple]:
 
     async def restore_preview(request, body):
         def read():
-            from ..backup import restore_flow
-            fn = getattr(restore_flow, "import_preview", None)
-            rep = fn() if fn else None
+            rep = restore_flow.import_preview()
             return state._plain(rep.to_dict()) if rep is not None else None
         try:
             rep = await anyio.to_thread.run_sync(read)
@@ -245,7 +238,7 @@ def routes(page) -> list[tuple]:
     def deleter(kind: str):
         async def handler(request, body):
             rid = request.path_params["id"]
-            await anyio.to_thread.run_sync(run, lambda: _delete(_client(), f"{kind}/{rid}"))
+            await anyio.to_thread.run_sync(run, lambda: _client().delete(f"{kind}/{rid}"))
             page.audit(request, f"{kind} {rid} deleted")
             return {"ok": True}
         return handler

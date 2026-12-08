@@ -11,7 +11,7 @@ import json
 
 from spoolwarden.inventory_backends import configured_client
 
-from .. import config, demo, output
+from .. import config, demo, inventory_migration, output
 from ..spoolman import Spoolman, SpoolmanError
 from . import context
 from .registry import ArgSpec, CommandSpec
@@ -24,24 +24,14 @@ def _client():
     return configured_client(config.load(), default=Spoolman)
 
 
-def _migration(name: str):
-    """`inventory_migration.<name>`, or None while NI-5's code is not in this program."""
-    from .. import inventory_migration
-    return getattr(inventory_migration, name, None)
-
-
 def _run_pending(word: str, yes: bool) -> int:
     """Run the pending import or Klipper request the console or `get.sh` left (root)."""
     if not context._require_root():
         return output.NEEDS_SUDO
-    run = _migration("run_pending")
-    if run is None:
-        output.error("this program has no pending inventory request to run.")
-        return output.FAILED
     if (rc := output.confirm(f"Run the pending {word} now?", yes=yes, doing=f"the pending {word}",
                              rerun=f"sudo spoolwarden {word} --pending --yes")) is not None:
         return rc
-    return int(run())
+    return int(inventory_migration.run_pending())
 
 
 def cmd_import(args) -> int:
@@ -49,13 +39,9 @@ def cmd_import(args) -> int:
     the console left."""
     url, path = getattr(args, "from_url", None), getattr(args, "from_file", None)
     if url or path:
-        from .. import inventory_migration
-        run = getattr(inventory_migration, "run_cli_import", None)
-        if run is None:
-            output.error("this program cannot run an import from the command line.")
-            return output.FAILED
-        return int(run(url=url, path=path, trust_cert=getattr(args, "trust_cert", None),
-                       import_anyway=bool(getattr(args, "import_anyway", False)), yes=bool(args.yes), out=output.out))
+        return int(inventory_migration.run_cli_import(url=url, path=path, trust_cert=getattr(args, "trust_cert", None),
+                                                     import_anyway=bool(getattr(args, "import_anyway", False)),
+                                                     yes=bool(args.yes), out=output.out))
     if not args.pending:
         output.error("say what to import: --from-url, --from-file, or --pending (runs the request the console left).",
                      "run: sudo spoolwarden inventory import --from-url URL --yes")
@@ -93,15 +79,11 @@ def cmd_old_data_remove(yes: bool) -> int:
     """D16: archive the old data, verify the archive, then delete it (root)."""
     if not context._require_root():
         return output.NEEDS_SUDO
-    remove = _migration("remove_old_data")
-    if remove is None:
-        output.error("this program cannot remove old data.")
-        return output.FAILED
     if (rc := output.confirm("Remove the old Spoolman data? A final archive is made first. Type remove to go on:", yes=yes,
                              doing="removing the old data", rerun="sudo spoolwarden inventory old-data remove --yes",
                              word="remove")) is not None:
         return rc
-    return int(remove())
+    return int(inventory_migration.remove_old_data())
 
 
 def cmd_report() -> int:
@@ -215,8 +197,7 @@ def cmd_delete(kind: str, record_id: int, yes: bool) -> int:
         return rc
     try:
         client = _client()
-        # the client's public `delete(path)` (NI-8's inventory client); the private request until that client is on this branch
-        (getattr(client, "delete", None) or (lambda p: client._request("DELETE", p)))(f"{kind}/{record_id}")
+        client.delete(f"{kind}/{record_id}")
     except SpoolmanError as e:
         if e.status == 409:
             output.error(f"{kind} {record_id} is still used by other records, so it was not deleted.")

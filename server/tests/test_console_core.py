@@ -1057,8 +1057,9 @@ def test_helper_ops_are_the_closed_list():
                                      "cert_info", "cert_renew_self", "cert_csr", "cert_upload", "cert_ca_bundle",
                                      "cert_acme_renew", "session_unseal", "session_seals_drop",
                                      "session_seals_forget", "acme_csr",
-                                     "acme_install"}
+                                     "acme_install", "inventory_file_upload", "inventory_source_probe"}
     assert set(setup_helper.JOBS) == {"apply", "update", "rollback", "check", "station_pair", "library_update",
                                       "library_rollback", "remote_issue",
-                                      "backup", "restore", "restore_host_files", "report", "local_intake_plan", "local_intake_install", "local_intake_remove", "local_intake_share", "corrections_send", "reader_setup", "port_change", "inventory_migrate"}
+                                      "backup", "restore", "restore_host_files", "report", "local_intake_plan", "local_intake_install", "local_intake_remove", "local_intake_share", "corrections_send", "reader_setup", "port_change", "inventory_migrate",
+                                      "inventory_import_url", "inventory_import_file", "inventory_old_data_remove", "klipper_compat"}
     assert set(setup_helper.BUSY) == set(setup_helper.JOBS)

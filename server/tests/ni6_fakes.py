@@ -64,7 +64,7 @@ class Inv:
         self._go("PATCH", path, body)
         return {"id": 1, **body}
 
-    def _request(self, method, path, body=None):
+    def delete(self, path):
         if self.used:
-            self.error = refusal(method, path, 409, f'{{"used_by": {self.used}}}')
-        self._go(method, path)
+            self.error = refusal("DELETE", path, 409, f'{{"used_by": {self.used}}}')
+        self._go("DELETE", path)
