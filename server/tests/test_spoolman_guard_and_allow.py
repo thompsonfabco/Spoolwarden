@@ -209,25 +209,61 @@ def test_native_init_never_touches_an_existing_file(tmp_path, kind, name):
     assert run.cmds == [] and present.read_bytes() == b"whatever is there"
 
 
-def test_native_init_hands_a_root_owned_admission_lock_to_the_service_user(tmp_path, monkeypatch):
-    """F-06: a Hub migrated by an affected build has the lock root's; `modules apply` repairs it, and only that file."""
-    store = _native_file(tmp_path, "inventory.db")
-    store.write_bytes(b"the store")
-    lock = _native_file(tmp_path, "inventory.db.admission-lock")
+@pytest.fixture
+def lock_folder(tmp_path, monkeypatch):
+    """The service's state folder with real files (a lock, a symbolic link, a hard link) and the owner checks aimed at the
+    test user: `ROOT_UID` is the user running the test, `fchown` is recorded by inode (a real change of owner needs root)."""
+    import os
+
+    folder = _native_file(tmp_path, "inventory.db").parent
+    seen: list[int] = []  # inode of every file handed over
+    real = os.fchown
+    monkeypatch.setattr(apply_executor, "ROOT_UID", os.getuid())
+    monkeypatch.setattr(apply_executor, "_native_ids", lambda: (os.getuid(), os.getgid()))
+    monkeypatch.setattr(apply_executor.os, "fchown", lambda fd, uid, gid: (seen.append(os.fstat(fd).st_ino), real(fd, uid, gid))[1])
+    return folder, seen
+
+
+def _repair(tmp_path):
+    run = _Cmds()
+    apply.execute([apply.Action("native_init", "/var/lib/spoolwarden-inventory/inventory.db")], run=run,
+                  resources=ROOT / "install", root=tmp_path)
+    return run
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX links and ownership")
+def test_native_init_hands_a_root_owned_admission_lock_to_the_service_user_by_descriptor(tmp_path, lock_folder):
+    """F-06: a Hub migrated by an affected build has the lock root's; `modules apply` repairs it."""
+    folder, seen = lock_folder
+    (folder / "inventory.db").write_bytes(b"the store")
+    lock = folder / "inventory.db.admission-lock"
     lock.write_bytes(b"")
-    other = _native_file(tmp_path, "inventory.db.not-a-lock")
+    other = folder / "inventory.db.not-a-lock"
     other.write_bytes(b"")
-    monkeypatch.setattr(apply_executor, "_root_owned", lambda p: True)
-    run = _Cmds()
-    apply.execute([apply.Action("native_init", "/var/lib/spoolwarden-inventory/inventory.db")], run=run,
-                  resources=ROOT / "install", root=tmp_path)
-    assert run.cmds == [["chown", "spoolwarden-inventory:spoolwarden-inventory",
-                         "/var/lib/spoolwarden-inventory/inventory.db.admission-lock"]]
-    monkeypatch.setattr(apply_executor, "_root_owned", lambda p: False)
-    run = _Cmds()
-    apply.execute([apply.Action("native_init", "/var/lib/spoolwarden-inventory/inventory.db")], run=run,
-                  resources=ROOT / "install", root=tmp_path)
-    assert run.cmds == []                                                    # one the service owns is left alone
+    run = _repair(tmp_path)
+    assert seen == [lock.stat().st_ino] and run.cmds == []        # that file only, with no command run by path
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX links and ownership")
+def test_the_repair_never_follows_a_symbolic_link_or_takes_a_hard_link(tmp_path, lock_folder):
+    """U-A2: the service user owns the folder and may swap a lock for a link to a file of root's."""
+    folder, seen = lock_folder
+    (folder / "inventory.db").write_bytes(b"the store")
+    victim = tmp_path / "victim"
+    victim.write_bytes(b"root's file")
+    (folder / "a.admission-lock").symlink_to(victim)
+    (tmp_path / "second-name").write_bytes(b"")
+    (folder / "b.admission-lock").hardlink_to(tmp_path / "second-name")
+    (folder / "c.admission-lock").mkdir()
+    _repair(tmp_path)
+    assert seen == []
+
+
+def test_the_repair_shows_in_a_dry_run_plan(tmp_path, capsys):
+    ex = apply_systemd_units._Exec(_Cmds(), ROOT / "install", tmp_path)
+    ex.dry = True
+    apply_executor._repair_locks(ex, "/var/lib/spoolwarden-inventory")
+    assert "would give a root-owned admission lock in /var/lib/spoolwarden-inventory to spoolwarden-inventory" in capsys.readouterr().out
 
 
 def _kit_spoolman(tmp_path, *, marker=True, data=True):

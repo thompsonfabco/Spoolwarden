@@ -1038,7 +1038,7 @@ def test_run_cleans_reads_stages_and_cuts_over_in_order_under_both_leases(server
     save_settings(e)
     e.um.run(e.um.Flags(import_anyway=True, trust_cert="ab" * 32), out=lambda t: e.calls.append(("out", t, None)))
     kinds = [c[0] for c in e.calls if c[0] not in ("step", "out")]
-    assert kinds == ["prepare_native_folder", "lease", "lease", "cleanup_at_start", "sources", "capture", "stage", "cutover", "release", "release"]
+    assert kinds == ["lease", "prepare_native_folder", "lease", "cleanup_at_start", "sources", "capture", "stage", "cutover", "release", "release"]
     leases = [c for c in e.calls if c[0] == "lease"]
     assert leases[0][1:] == ("printer-work.lock", True) and leases[1][1].endswith(".admission-lock") and leases[1][2] is True
     assert ("out", "set a store aside", None) in e.calls
@@ -1049,6 +1049,27 @@ def test_run_cleans_reads_stages_and_cuts_over_in_order_under_both_leases(server
     assert next(c for c in e.calls if c[0] == "stage")[1] == ("capture-result",)
     cut = next(c for c in e.calls if c[0] == "cutover")
     assert cut[1][0] == "stage-result" and cut[2]["units"] == [e.im.HUB] and cut[2]["policy"] is None and callable(cut[2]["step"])
+
+
+def test_a_run_refused_for_a_busy_printer_makes_no_user_and_no_folder(server_env, monkeypatch):
+    e = server_env
+
+    def busy(path, exclusive=False):
+        raise work_admission.WorkBusy("a print is running")
+
+    monkeypatch.setattr(work_admission, "lease", busy)
+    save_settings(e)
+    with pytest.raises(Exception):
+        e.um.run(e.um.Flags(), out=lambda t: None)
+    assert not [c for c in e.calls if c[0] == "prepare_native_folder"]
+
+
+def test_recover_makes_no_user_and_no_folder_and_skips_the_inventory_lock_without_one(server_env):
+    e = server_env
+    save_settings(e)
+    e.um.recover(out=lambda t: None)
+    assert not [c for c in e.calls if c[0] == "prepare_native_folder"]
+    assert [c[1] for c in e.calls if c[0] == "lease"] == ["printer-work.lock"]
 
 
 def test_run_builds_the_native_candidate_with_both_url_keys_and_no_spoolman_module(server_env):

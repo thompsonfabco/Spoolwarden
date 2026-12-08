@@ -217,34 +217,44 @@ def test_stage_builds_beside_the_target_and_links_nothing(native, tmp_path):
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX ownership")
-def test_stage_needs_no_service_user_that_apply_creates_later(tmp_path, monkeypatch):
-    """F-03: a Hub still on the old inventory has no service user while the new store is staged (the cutover makes it)."""
-    import pwd
-
-    target = tmp_path / "var" / "native" / "inventory.db"
-    target.parent.parent.mkdir(parents=True)
-    monkeypatch.setattr(mig, "native_db", lambda: target)
-
-    def no_such_user(name):
-        raise KeyError(f"getpwnam(): name not found: {name!r}")
-
-    monkeypatch.setattr(pwd, "getpwnam", no_such_user)
-    staged = mig.stage(_snapshot(tmp_path))
-    assert staged.store.is_file() and staged.meta.is_file()
+def test_stage_gives_both_files_to_the_service_user(native, tmp_path, monkeypatch):
+    """U-A1: the console import renames what `stage` built into the store's folder with no chown of its own."""
+    given: dict[str, tuple[int, int]] = {}  # file name -> the owner it was handed
+    monkeypatch.setattr(mig, "_service_ids", lambda: (4242, 4343))
+    monkeypatch.setattr(mig.os, "chown", lambda path, uid, gid: given.__setitem__(Path(path).name, (uid, gid)))
+    mig.stage(_snapshot(tmp_path))
+    assert given == {"inventory.db": (4242, 4343), mig.META_NAME: (4242, 4343)}
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX ownership")
-def test_cutover_hands_both_staged_files_to_the_service_user_before_they_move(cut, native, monkeypatch):
-    """F-03: the files are root's while staged; the cutover gives them to the user it has just made, then renames."""
-    staged, state, events = cut
+def test_the_console_import_leaves_the_store_and_meta_to_the_service_user(native, tmp_path, into, api, monkeypatch):
+    _store(native)
+    cfg = config.load()
+    cfg.update(inventory_backend="native", spoolman_url=NATIVE_URL)
+    config.save(cfg)
+    given: dict[str, tuple[int, int]] = {}  # file name -> the owner it was handed
     monkeypatch.setattr(mig, "_service_ids", lambda: (4242, 4343))
-    monkeypatch.setattr(mig.os, "chown", lambda path, uid, gid: events.append(("chown", Path(path).name, uid, gid)))
-    raw = dict(state["cfg"])
-    mig.cutover(staged, raw, {**raw, "inventory_backend": "native"}, units=["hub.service"], policy=None, step=lambda s: None)
-    given = [e for e in events if isinstance(e, tuple) and e[0] == "chown"]
-    assert {(n, u, g) for _, n, u, g in given if n != native.parent.name} >= {(mig.META_NAME, 4242, 4343), (native.name, 4242, 4343)}
-    first_rename = min(i for i, e in enumerate(events) if isinstance(e, tuple) and e[0] == "rename")
-    assert all(events.index(e) < first_rename for e in given if e[1] in (mig.META_NAME, native.name))
+    monkeypatch.setattr(mig.os, "chown", lambda path, uid, gid: given.__setitem__(Path(path).name, (uid, gid)))
+    mig.write_request("inventory_import_url", url=OTHER_URL)
+    assert mig.run_pending() == 0
+    assert given.get("inventory.db") == (4242, 4343) and given.get(mig.META_NAME) == (4242, 4343)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX ownership")
+def test_the_service_user_is_made_before_its_ids_are_read(native, tmp_path, monkeypatch):
+    """F-03: a Hub on the old inventory has no such user until the migration makes it."""
+    made: list = []  # the actions the migration asked for
+
+    def ids():
+        if not made:
+            raise KeyError("getpwnam(): name not found: 'the service user'")
+        return os.getuid(), os.getgid()
+
+    monkeypatch.setattr(mig, "_service_ids", ids)
+    monkeypatch.setattr(mig.apply, "execute", lambda actions: made.extend((a.kind, a.arg) for a in actions))
+    mig.prepare_native_folder()
+    assert made == [("user", mig.USER)] and native.parent.is_dir()
+    mig.stage(_snapshot(tmp_path))  # staging reads the ids only now
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX ownership")
@@ -399,12 +409,13 @@ def test_the_lock_is_taken_in_a_folder_the_service_user_already_owns(native, own
 
 
 @pytest.mark.skipif(os.name != "posix" or not os.path.isdir("/proc/self/fd"), reason="POSIX ownership")
-def test_no_file_in_the_native_folder_is_root_s_after_the_migration_steps(cut, native, owners):
+def test_no_file_in_the_native_folder_is_root_s_after_the_migration_steps(cut, native, owners, tmp_path):
     from spoolwarden import update_migration as um
 
-    staged, state, events = cut
+    _, state, events = cut
     raw = dict(state["cfg"])
     with um.leases():
+        staged = mig.stage(_snapshot(tmp_path))
         mig.cutover(staged, raw, {**raw, "inventory_backend": "native"}, units=["hub.service"], policy=None, step=lambda s: None)
     names = sorted(p.name for p in native.parent.iterdir())
     assert names == sorted([native.name, mig.META_NAME, native.name + ".admission-lock"])

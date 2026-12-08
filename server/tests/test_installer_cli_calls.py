@@ -13,8 +13,10 @@ from spoolwarden import cli
 from test_cli_wrapper_routing import BASH, _route
 
 ROOT = Path(__file__).resolve().parents[2]
-SCRIPTS = (ROOT / "install" / "install.sh", ROOT / "get.sh")  # the scripts that call the installed CLI
-CALL = re.compile(r'(?:"\$HUB_CLI"|"\$VENV/bin/(?!python)[a-z-]+"|/usr/local/bin/spoolwarden)"?[ \t]+((?:[a-z][a-z-]*[ \t]*)+)')  # one CLI call: the words after the program
+SCRIPTS = tuple(sorted((ROOT / "install").glob("*.sh"))) + (ROOT / "get.sh",)  # every installer script that may call the CLI
+SWITCH = r'(?:(?:--plain|--no-progress|--json|--quiet|-q|--color=\S+)[ 	]+)*'  # the switches every command takes, before the command
+PROGRAM = r'(?:"\$HUB_CLI"|"\$[A-Z_]+/bin/(?!python|pip)[a-z-]+"|/usr/local/bin/[a-z-]+)'  # the installed CLI, however a script names it
+CALL = re.compile(PROGRAM + r'"?[ 	]+' + SWITCH + r'((?:[a-z][a-z-]*[ 	]*)+)')  # one CLI call: the words after the program and its switches
 # Root commands the wrapper lets the service user start on purpose: the command takes root itself where it needs it.
 USER_BY_DESIGN: dict[tuple[str, ...], str] = {}  # command path -> why the wrapper runs it as the user
 
@@ -37,7 +39,11 @@ def _calls() -> list[tuple[str, tuple[str, ...]]]:
 
 
 def test_the_scripts_call_the_cli_at_all():
-    assert any(words[:1] == ("update-migrate",) for _, words in _calls())  # the pattern still finds the migration calls
+    """A pattern that matches nothing would let every call through: each script known to call the CLI must show calls."""
+    seen = {where.split(":")[0] for where, _ in _calls()}
+    assert {"install.sh", "uninstall.sh"} <= seen
+    assert any(words[:1] == ("update-migrate",) for _, words in _calls())
+    assert CALL.search('"$HUB_CLI" --plain update-migrate run') and CALL.search('"$X_VENV/bin/tool" modules units')
 
 
 @pytest.mark.parametrize("where,words", _calls(), ids=lambda v: v if isinstance(v, str) else None)

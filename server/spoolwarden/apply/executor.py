@@ -134,21 +134,47 @@ def _user(ex: _Exec, arg) -> None:
 
 NATIVE_PYTHON = "/opt/filament-kit/venv/bin/python"  # the program the inventory unit runs
 NATIVE_USER = "spoolwarden-inventory"  # the inventory service's user
+ROOT_UID = 0  # the owner a lock made by a root-run migration has
 
 
-def _root_owned(path: Path) -> bool:
-    """True when `path` belongs to root (an admission lock a root-run migration made before the folder had its owner)."""
-    return path.stat().st_uid == 0
+def _native_ids() -> tuple[int, int]:
+    """The inventory service user's uid and gid."""
+    import grp
+    import pwd
+
+    return pwd.getpwnam(NATIVE_USER).pw_uid, grp.getgrnam(NATIVE_USER).gr_gid
 
 
 def _repair_locks(ex: _Exec, folder: str) -> None:
-    """Give the service user any admission lock in its state folder that root owns, so the service can take it (F-06)."""
-    here = _under(ex.root, folder)
-    if ex.dry or not here.is_dir():
+    """Give the service user any admission lock in its state folder that root owns, so the service can take it (F-06).
+    The folder is the service's, so each lock is opened without following a link and only as a regular file with one
+    name (safe_fs), checked on the descriptor, and handed over by that descriptor: a swapped-in link or a hard link to
+    a file of root's is refused, never chowned."""
+    from .. import safe_fs
+
+    if ex.dry:
+        print(f"would give a root-owned admission lock in {folder} to {NATIVE_USER}")
         return
-    for lock in sorted(here.glob("*.admission-lock")):
-        if lock.is_file() and not lock.is_symlink() and _root_owned(lock):
-            ex.cmd(["chown", f"{NATIVE_USER}:{NATIVE_USER}", f"{folder}/{lock.name}"])
+    here = _under(ex.root, folder)
+    if not here.is_dir() or not safe_fs.supported():
+        return
+    ids = _native_ids()
+    dfd = safe_fs.open_dir_of(here)
+    try:
+        for name in sorted(os.listdir(dfd)):
+            if not name.endswith(".admission-lock"):
+                continue
+            try:
+                fd = safe_fs.open_file(dfd, name, os.O_RDONLY, where=here / name)
+            except (OSError, safe_fs.Refused):
+                continue  # a link, a device or a file with a second name is not a lock of ours: left as it is
+            try:
+                if os.fstat(fd).st_uid == ROOT_UID:
+                    os.fchown(fd, *ids)
+            finally:
+                os.close(fd)
+    finally:
+        os.close(dfd)
 
 
 def _native_init(ex: _Exec, db: str, *, meta: bool = False) -> None:

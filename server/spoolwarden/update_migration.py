@@ -131,15 +131,20 @@ def repoint_printers(policy, *, out=print) -> None:
         out(f"On {line.name}, set: {line.line}")
 
 
-def leases():
-    """The printer and inventory leases the run holds from the cleanup to the end of the cutover."""
+def leases(*, prepare: bool = True):
+    """The printer and inventory leases the run holds from the cleanup to the end of the cutover. With `prepare` the
+    service user and its data folder are made after the printer lease and before the inventory lock (the lock takes its
+    owner from the folder); without it the inventory lock is skipped while the folder is not there, so a recovery on a
+    Hub that goes back leaves nothing new behind."""
     from .backup.policy import native_db
 
-    _migration().prepare_native_folder()  # the inventory lock below takes its owner from this folder
     stack = ExitStack()
     try:
         stack.enter_context(work_admission.lease(work_admission.printer_lock(), exclusive=True))
-        stack.enter_context(work_admission.lease(work_admission.inventory_lock(native_db()), exclusive=True))
+        if prepare:
+            _migration().prepare_native_folder()
+        if prepare or native_db().parent.is_dir():
+            stack.enter_context(work_admission.lease(work_admission.inventory_lock(native_db()), exclusive=True))
     except BaseException:
         stack.close()
         raise
@@ -220,7 +225,7 @@ def recover(*, out=print) -> None:
     if not names_spoolman(config.load_raw()):
         return
     try:
-        with leases():
+        with leases(prepare=False):
             for note in _migration().cleanup_at_start(cfg):
                 out(note)
     except _errors() as exc:

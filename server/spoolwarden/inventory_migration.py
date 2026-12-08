@@ -1106,7 +1106,7 @@ def stage(snapshot: Snapshot) -> Staged:
         if os.stat(folder).st_dev != os.stat(parent).st_dev:
             raise MigrationError("The staging folder and the native data folder are on different file systems. "
                                  "Nothing was changed.")
-        return build(snapshot, folder)  # root's; cutover hands both files over once the service user exists
+        return build(snapshot, folder, own=True)
     except BaseException:
         shutil.rmtree(folder, ignore_errors=True)
         raise
@@ -1276,8 +1276,6 @@ def cutover(staged: Staged, raw: dict, candidate: dict, *, units: list[str], pol
         uid, gid = _service_ids()
         os.chown(parent_ok, uid, gid)
         os.chmod(parent_ok, 0o700)
-        for staged_file in (staged.store, staged.meta):
-            os.chown(staged_file, uid, gid)
         _check_free(target)
         _rename_in(staged, target, moved)
         saved = True  # config.save can change JSON before failing to write XML.
