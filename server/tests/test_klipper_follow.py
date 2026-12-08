@@ -492,6 +492,9 @@ def test_the_second_start_is_collected_so_a_failed_unit_never_blocks_the_next_ki
     argv = _kick_argv(monkeypatch, tmp_path)
     assert argv[0] == "systemd-run" and "--collect" in argv and f"--on-active={ops_printers._jobs.KICK_AFTER_S}s" in argv
     assert argv[-2:] == [str(tmp_path / "queue"), ops_printers._jobs.job_unit("klipper_compat")]
+    again = _kick_argv(monkeypatch, tmp_path)
+    unit = next(a for a in argv if a.startswith("--unit=spoolwarden-follow-kick"))
+    assert unit != next(a for a in again if a.startswith("--unit="))        # a name of its own: never refused as already loaded
 
 
 @pytest.mark.skipif(not os.path.exists("/bin/sh"), reason="needs a POSIX shell")

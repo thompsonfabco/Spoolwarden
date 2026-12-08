@@ -10,6 +10,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import time
 
 try:
     import fcntl
@@ -210,11 +211,12 @@ def _kick_later(name: str, queue: Path) -> None:
     """Start the job `name` once more in a few seconds, held by systemd (it outlives this process), but only if the file
     `queue` is still there then. A job that was already ending when it was started a moment ago would otherwise leave a
     change queued after its last read; when the first run took the queue, nothing starts and the unit ends with exit 0
-    (`--collect` frees its name, so the next kick is never refused as already loaded)."""
+    (`--collect` frees the unit; each kick has its own name, because a timer that has run can stay loaded a moment and
+    refuse the same name again: seen with a real systemd-run, kicks 3 s apart)."""
     if _no_systemd():
         return
     try:
-        r = subprocess.run(["systemd-run", "--collect", f"--on-active={KICK_AFTER_S}s", "--unit=spoolwarden-follow-kick", "/bin/sh",
+        r = subprocess.run(["systemd-run", "--collect", f"--on-active={KICK_AFTER_S}s", f"--unit=spoolwarden-follow-kick-{time.time_ns()}", "/bin/sh",
                             "-c", '[ ! -e "$1" ] || exec systemctl start --no-block "$2"', "sh", str(queue), job_unit(name)],
                            capture_output=True, text=True, timeout=60, check=False)
         if r.returncode != 0:
