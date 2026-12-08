@@ -195,8 +195,9 @@ On Windows, the released PrusaSlicer 2.9.7 and SuperSlicer 2.5.59.13 executables
 
 ## Guided inventory migration
 
-There is no guided migration job and no `inventory-migrate` command: this version has no
-Hub-managed Spoolman service to migrate from. To bring in an old Spoolman inventory, use the
+There is no guided migration job, and the `inventory-migrate` command only points to the import
+(it prints the import line and exits 2): this version has no Hub-managed Spoolman service to
+migrate from. To bring in an old Spoolman inventory, use the
 import screen under **Settings → Inventory** or
 `sudo spoolwarden inventory import --from-url URL --yes` (or `--from-file PATH`).
 The rest of this section describes what the Hub serves on the old Spoolman address afterwards.
@@ -226,8 +227,9 @@ certificate-authenticated listener is separate. Keep the full native API local.
 
 ### Recovery
 
-After a cutover that enables this listener, the Hub blocks software rollback to 0.7.6 and
-earlier, because those releases cannot serve the old port. Software rollback is not an undo
+After a cutover that enables this listener for a printer (the block is keyed on `native_moonraker`,
+a printer policy), the Hub blocks software rollback to 0.7.6 and earlier, because those releases
+cannot serve the old port. A Hub whose listener serves only API clients is not blocked. Software rollback is not an undo
 of the inventory import. Spoolman's own database is never changed by the import. After an
 interruption, run `sudo spoolwarden features apply` to restore the configured listeners.
 

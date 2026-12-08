@@ -80,6 +80,8 @@ def test_zero_sql_and_zero_psycopg_in_setup_helper():
     for src_path in sorted(Path(setup_helper.__file__).parent.glob("*.py")):
         src = src_path.read_text(encoding="utf-8")
         tree = ast.parse(src)
+        imports_apply = any(isinstance(n, ast.ImportFrom) and n.module == "spoolwarden"
+                            and any(a.name == "apply" for a in n.names) for n in ast.walk(tree))  # `apply` is spoolwarden.apply
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 for alias in node.names:
@@ -89,7 +91,7 @@ def test_zero_sql_and_zero_psycopg_in_setup_helper():
                 assert not mod.startswith("psycopg"), f"direct psycopg import in {src_path}"
             elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
                 # `apply.execute([action])` runs the apply module's actions (the D7 switch rewrite): not a database cursor
-                is_apply = isinstance(node.func.value, ast.Name) and node.func.value.id == "apply"
+                is_apply = isinstance(node.func.value, ast.Name) and node.func.value.id == "apply" and imports_apply
                 assert node.func.attr != "execute" or is_apply, f"direct SQL execute() call in {src_path}:{node.lineno}"
         assert "psycopg" not in src
 

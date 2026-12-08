@@ -17,7 +17,7 @@ from test_inventory_backends import NATIVE, OLD
 from test_print_management_uploads import uploads
 
 
-@pytest.mark.parametrize("family,backend", [("klipper","native")])
+@pytest.mark.parametrize("family,backend", [("bambu","native"),("klipper","native")])
 def test_repeat_authoritative_source_and_cutover(pg_store, pg_role_conn, tmp_path, monkeypatch, family, backend):
     from contextlib import closing
     import sqlite3
@@ -280,6 +280,7 @@ def test_cli_capture_import_verify_switch_and_authenticated_remote_writer(pg_sto
             NativeInventory(db).record_usage(7,30)
         wrong_projection=True
         refused(["1","--writers-quiesced"]+proof, "selected inventory differs from the quiesced capture")
+        assert owner.execute("SELECT state FROM production.material_reservation WHERE attempt_id=%s",(attempt,)).fetchone()==("held",)
         assert owner.execute("SELECT generation FROM production.inventory_authority").fetchone()==(1,)
         wrong_projection=False
         assert cli.main(cmd+["1","--writers-quiesced"]+proof)==0
