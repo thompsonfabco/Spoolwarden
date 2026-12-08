@@ -8,6 +8,7 @@ from starlette.applications import Starlette
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 from starlette.testclient import TestClient
+from fakes.hub_settings import NATIVE
 from test_qr import decode  # the reader of a QR symbol, written from ISO 18004 and not from the encoder
 
 from spoolwarden import config, labels, pairing, qr
@@ -45,7 +46,7 @@ class FakeSm:
 @pytest.fixture(autouse=True)
 def hub(monkeypatch):
     monkeypatch.setattr(pairing, "short_hostname", lambda: "spoolwarden")
-    monkeypatch.setattr(config, "load", lambda: {"port": 8710, "spoolman_url": "http://127.0.0.1:7912"})
+    monkeypatch.setattr(config, "load", lambda: {"port": 8710, **NATIVE})
 
 
 def parse(doc: str):
@@ -398,9 +399,9 @@ def test_a_sheet_prints_on_its_stated_paper_with_the_stocks_margins_and_pitch(si
 
 
 def test_print_page_for_names_unknown_numbers_and_reports_spoolman_down():
-    doc, status = labels.print_page_for(FakeSm(spool(214)), [214, 999], "50x30", {"port": 8710})
+    doc, status = labels.print_page_for(FakeSm(spool(214)), [214, 999], "50x30", {"port": 8710, **NATIVE})
     assert status == 200 and doc.count("<svg") == 1 and "Spool 999 was not found." in doc and "size=50x30" in doc
-    doc, status = labels.print_page_for(FakeSm(down=True), [214], "62x29", {"port": 8710})
+    doc, status = labels.print_page_for(FakeSm(down=True), [214], "62x29", {"port": 8710, **NATIVE})
     assert status == 502 and "Could not draw the labels. The inventory is not reachable." in doc and "<svg" not in doc
 
 

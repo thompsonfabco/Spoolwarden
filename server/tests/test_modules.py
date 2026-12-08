@@ -363,7 +363,7 @@ def test_config_without_modules_keeps_ai_intake():
 
 
 def test_set_mode_keeps_ai_intake_that_was_on():
-    legacy = {"server_name": "fk"}                      # an existing install's config, no modules key
+    legacy = {"server_name": "fk", **NATIVE}            # an existing 0.8.0 install's config, no modules key
     assert "ai_intake" in enabled(set_mode(legacy, "all-in-one", say=None))
     cfg = set_mode({}, "server", say=None)
     cfg["modules"]["ai_intake"] = True
@@ -371,6 +371,10 @@ def test_set_mode_keeps_ai_intake_that_was_on():
     cfg["modules"]["ai_intake"] = False
     assert "ai_intake" not in enabled(set_mode(cfg, "server", say=None))
     assert "ai_intake" not in enabled(set_mode(legacy, "station", say=None))  # station has no server
+    from spoolwarden.inventory_backends import RECOVERY_LINE
+    with pytest.raises(ModuleError) as err:             # a 0.7.x file (settings, no modules key, no backend) is refused
+        set_mode({"server_name": "fk"}, "all-in-one", say=None)
+    assert str(err.value) == RECOVERY_LINE
 
 
 def test_klipper_module_is_opt_in_and_survives_enabled():

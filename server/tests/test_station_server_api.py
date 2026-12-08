@@ -219,7 +219,7 @@ def _allow_line(text: str) -> str:
 
 def test_station_mode_dropin_allows_the_paired_servers_addresses():
     from spoolwarden import apply, modules
-    cfg = modules.set_mode(config._merge(config.DEFAULTS, {}), "station")
+    cfg = modules.set_mode(config._merge(config.DEFAULTS, NATIVE), "station")
     cfg["station"]["allow"] = ["192.0.2.10"]
     cfg["station"]["page_from"] = "allowed"
     assert _allow_line(apply.station_dropin(cfg, ["192.0.2.10"])) == "IPAddressAllow=localhost 192.0.2.10"
@@ -231,7 +231,7 @@ def test_station_mode_dropin_allows_the_paired_servers_addresses():
 
 def test_all_in_one_dropin_allows_the_paired_lan_address():
     from spoolwarden import apply, modules
-    cfg = modules.set_mode(config._merge(config.DEFAULTS, {}), "all-in-one")
+    cfg = modules.set_mode(config._merge(config.DEFAULTS, NATIVE), "all-in-one")
     cfg["station"]["page_from"] = "allowed"
     _paired(["127.0.0.1", "192.0.2.5"])  # the server's LAN address from its link, loopback first
     assert _allow_line(apply.station_dropin(cfg, ["127.0.0.1"])) == "IPAddressAllow=localhost 127.0.0.1 192.0.2.5"
@@ -239,7 +239,7 @@ def test_all_in_one_dropin_allows_the_paired_lan_address():
 
 def test_a_broken_pairing_file_does_not_stop_the_dropin():
     from spoolwarden import apply, modules
-    cfg = modules.set_mode(config._merge(config.DEFAULTS, {}), "all-in-one")
+    cfg = modules.set_mode(config._merge(config.DEFAULTS, NATIVE), "all-in-one")
     cfg["station"]["page_from"] = "allowed"
     server_api.pairing_dir().mkdir(parents=True, exist_ok=True)
     server_api.server_file().write_text("<station-server", encoding="utf-8")
@@ -307,7 +307,7 @@ def test_a_damaged_server_xml_is_not_paired_and_is_not_replaced_by_the_old_form(
 def test_refresh_station_rewrites_the_dropin_and_restarts(tmp_path, monkeypatch):
     from spoolwarden import apply, modules
     monkeypatch.delenv("FK_NO_SYSTEMD", raising=False)
-    cfg = modules.set_mode(config._merge(config.DEFAULTS, {}), "all-in-one")
+    cfg = modules.set_mode(config._merge(config.DEFAULTS, NATIVE), "all-in-one")
     _paired(["127.0.0.1", "192.0.2.5"])
     ran = []
     assert apply.refresh_station(cfg, run=ran.append, root=tmp_path / "root") == "restarted"
@@ -320,7 +320,7 @@ def test_refresh_station_leaves_the_station_alone_when_the_dropin_is_the_same(tm
     """A restart costs the reader about 6 s and resets the panel; the running flow picks up new pairing files itself."""
     from spoolwarden import apply, modules
     monkeypatch.delenv("FK_NO_SYSTEMD", raising=False)
-    cfg = modules.set_mode(config._merge(config.DEFAULTS, {}), "all-in-one")
+    cfg = modules.set_mode(config._merge(config.DEFAULTS, NATIVE), "all-in-one")
     _paired(["127.0.0.1", "192.0.2.5"])
     root = tmp_path / "root"
     apply.refresh_station(cfg, run=lambda cmd: None, root=root)
@@ -341,7 +341,7 @@ def test_refresh_station_starts_a_stopped_station_when_the_dropin_is_the_same(tm
     """Pairing a station someone stopped still leaves it running: started, not restarted, and no reload."""
     from spoolwarden import apply, modules
     monkeypatch.delenv("FK_NO_SYSTEMD", raising=False)
-    cfg = modules.set_mode(config._merge(config.DEFAULTS, {}), "all-in-one")
+    cfg = modules.set_mode(config._merge(config.DEFAULTS, NATIVE), "all-in-one")
     _paired(["127.0.0.1", "192.0.2.5"])
     root = tmp_path / "root"
     apply.refresh_station(cfg, run=lambda cmd: None, root=root)
@@ -777,7 +777,7 @@ def test_the_idle_screen_says_not_paired_without_a_pairing():
 
 def _station_plan():
     from spoolwarden import apply, modules
-    cfg = modules.set_mode(config._merge(config.DEFAULTS, {}), "all-in-one", say=None)
+    cfg = modules.set_mode(config._merge(config.DEFAULTS, NATIVE), "all-in-one", say=None)
     return apply.plan(cfg, resolve=lambda h: [h])
 
 
