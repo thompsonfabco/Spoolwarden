@@ -261,10 +261,10 @@ def _asking(data, moon, answers):
     return p
 
 
-def test_interactive_asks_for_the_spoolman_url(data, moon):
+def test_interactive_asks_for_the_inventory_address(data, moon):
     p = _asking(data, moon, [KIT])
     p.install(["moonraker"])
-    assert len(p.asked) == 1 and "Spoolman" in p.asked[0]
+    assert len(p.asked) == 1 and "inventory" in p.asked[0]
     assert f"server: {KIT}" in (data / "config" / "moonraker.conf").read_text()
 
 
@@ -311,7 +311,7 @@ def test_a_bad_answer_is_asked_again_then_left(data, moon, bad):
 @pytest.mark.parametrize("bad", ["not a url", "http://a b", "http://kit.example.com\n[evil]"])
 def test_a_bad_spoolman_option_is_refused(data, moon, bad):
     (data / "config" / "moonraker.conf").write_text(MOONRAKER_CONF, encoding="utf-8")
-    with pytest.raises(sw_pack.PackError, match="Spoolman URL"):
+    with pytest.raises(sw_pack.PackError, match="inventory address"):
         pack(data, moon).install(["moonraker"], spoolman=bad)
     assert (data / "config" / "moonraker.conf").read_text() == MOONRAKER_CONF
 
@@ -449,6 +449,21 @@ def test_load_temp_rules():
     assert lt.temp_for({"settings_extruder_temp": 245}) == 245
     assert lt.temp_for({"material": "PETG-CF"}) == 235
     assert lt.temp_for({"material": "PA12"}) == 0
+
+
+def test_load_temp_reads_the_nested_spool_and_posts_unknown_as_zero(monkeypatch):
+    sys.path.insert(0, str(PACK / "scripts"))
+    import fk_load_temp as lt
+    posted = []
+    monkeypatch.setattr(lt, "inventory_url", lambda: "http://hub:7912")
+    monkeypatch.setattr(lt, "post_gcode", posted.append)
+    spools = {5: {"filament": {"material": "PETG", "vendor": {"name": "SUNLU"}, "settings_extruder_temp": 240}},
+              6: {"filament": None}, 7: {}, 8: {"filament": {"vendor": {"name": "SUNLU"}}}}
+    monkeypatch.setattr(lt, "get_json", lambda url, timeout=0: spools[int(url.rsplit("/", 1)[1])])
+    for sid in (5, 6, 7, 8):
+        assert lt.main([str(sid)]) == 0
+    assert posted == ["_SW_SPOOL_TEMP ID=5 TEMP=240", "_SW_SPOOL_TEMP ID=6 TEMP=0", "_SW_SPOOL_TEMP ID=7 TEMP=0",
+                      "_SW_SPOOL_TEMP ID=8 TEMP=0"]
 
 
 PY39_FILES = ["sw_pack.py", "scripts/fk_spool_check.py", "scripts/fk_load_temp.py", "lasttag/lasttag.py"]  # runs on the printer
@@ -659,7 +674,7 @@ def test_a_reader_with_no_url_says_its_config_keeps_the_example(data, moon, tmp_
     p = _reader_pack(data, moon, tmp_path, monkeypatch, answer="")
     monkeypatch.setattr(p, "nfc_status", lambda: (False, []))
     p.install(["nfc"])
-    line = [s for s in p.said if "no Spoolman URL" in s]
+    line = [s for s in p.said if "no inventory address" in s]
     assert len(line) == 1 and str(p.reader_cfg) in line[0] and "spoolman-url" in line[0]
 
 
@@ -667,7 +682,7 @@ def test_a_reader_with_a_url_says_nothing_about_it(data, moon, tmp_path, monkeyp
     p = _reader_pack(data, moon, tmp_path, monkeypatch)
     monkeypatch.setattr(p, "nfc_status", lambda: (False, []))
     p.install(["nfc"])
-    assert not any("no Spoolman URL" in s for s in p.said)
+    assert not any("no inventory address" in s for s in p.said)
 
 
 def test_finishing_a_started_install_asks_for_the_url(data, moon, tmp_path, monkeypatch):
@@ -827,3 +842,30 @@ def test_set_key_appends_missing_section():
     cfg = "[nfc]\nnfc-device = \"tty:USB0:pn532\"\n"
     out = sw_pack._set_key(cfg, "moonraker", "always-send", "true")
     assert out == cfg + "[moonraker]\nalways-send = true\n"
+
+
+@pytest.mark.parametrize("flag", ["--inventory", "--spoolman"])
+def test_inventory_flag_and_its_earlier_name_give_the_same_url(tmp_path, monkeypatch, flag):
+    got = []
+    monkeypatch.setattr(sw_pack.Pack, "install", lambda self, parts, ok, unknown, dev, url, *a, **kw: got.append(url) or 0)
+    monkeypatch.setattr(sw_pack.os, "geteuid", lambda: 1000, raising=False)
+    assert sw_pack.main(["install", "--data", str(tmp_path), "--parts", "nfc", "--yes",
+                         flag, "http://hub.example:7912"]) == 0
+    assert got == ["http://hub.example:7912"]
+
+
+def test_load_temp_macro_says_unknown_when_no_temperature_is_known():
+    """Render _SW_SPOOL_TEMP's gcode with Klipper's Jinja delimiters, for TEMP=0 and TEMP>0."""
+    import jinja2     # a printer-pack test requirement (tests/requirements.txt), so this never skips
+    text = next((PACK / "cfg").glob("*load_temp.cfg")).read_text()
+    section = text.split("[gcode_macro _SW_SPOOL_TEMP]")[1].split("\n\n\n")[0]
+    body = "\n".join(line[2:] for line in section.split("gcode:\n", 1)[1].splitlines())
+    ctx = {"printer": {"gcode_macro _SW_LOAD_LOOKUP": {"pending": 5}}}
+    for temp, expect in (("0", "Spool 5: load temperature unknown"), ("230", "Spool 5: loads at 230")):
+        out = jinja2.Environment("{%", "%}", "{", "}").from_string(body).render(params={"ID": "5", "TEMP": temp}, **ctx)
+        assert 'RESPOND MSG="{}'.format(expect) in out
+        assert ("unknown" in out) is (temp == "0")
+
+
+def test_load_temp_cfg_has_the_unknown_branch():
+    assert "load temperature unknown" in next((PACK / "cfg").glob("*load_temp.cfg")).read_text()

@@ -12,7 +12,7 @@ Parts (install asks for each; --parts picks them without asking which):
   nfc        nfc2klipper (bofh69) at the pinned commit + the kit's patches; an existing ~/nfc2klipper is ADOPTED
              (compared, never changed)
   lasttag    the read-only :5002 last-tag service the kit's tag sources read (needs nfc)
-  moonraker  moonraker.conf: [spoolman] server -> the kit's Spoolman, [zeroconf] on (each its own question)
+  moonraker  moonraker.conf: [spoolman] server -> the Hub's inventory address, [zeroconf] on (each its own question)
 
 Macro names: the pack's macros start with SW_ / _SW_; each name of an earlier pack (FK_ / _FK_) stays as a thin
 alias, and the tool spools and the spool-check setting are kept under both names (macro variables and save_variables),
@@ -565,8 +565,8 @@ class Pack:
         with open(target, "w", encoding="utf-8") as f:
             f.write(nfc_config(upstream, device, spoolman, self.moonraker, web))
         if not spoolman:
-            self.out("  no Spoolman URL given, so {} keeps the example's spoolman-url and tag lookups won't reach the "
-                     "kit; set it there (--spoolman sets it on an install)".format(target))
+            self.out("  no inventory address given, so {} keeps the example's spoolman-url and tag lookups won't reach the "
+                     "kit; set it there (--inventory sets it on an install)".format(target))
         self.install_services(m, d, services)
         m["nfc"]["state"] = "done"
 
@@ -718,13 +718,13 @@ class Pack:
             text = f.read()
         if spoolman:
             new = set_section(text, "spoolman", {"server": spoolman})
-            if self.edit(path, new, "moonraker.conf: report filament usage to the kit's Spoolman"):
+            if self.edit(path, new, "moonraker.conf: report filament usage to the Hub's inventory"):
                 self._add(m["moonraker"], "[spoolman] server: " + spoolman)
                 self.moonraker_changed = True
                 text = new
         else:
-            self.out("  no Spoolman URL given, so [spoolman] is left as it is; usage only reaches the kit if it already "
-                     "points there (--spoolman sets it)")
+            self.out("  no inventory address given, so [spoolman] is left as it is; usage only reaches the kit if it already "
+                     "points there (--inventory sets it)")
         if not has_section(text, "zeroconf"):
             new = text.rstrip("\n") + "\n\n[zeroconf]\n"
             if self.edit(path, new, "moonraker.conf: announce Moonraker on the LAN so Spoolwarden finds it"):
@@ -732,10 +732,10 @@ class Pack:
                 self.moonraker_changed = True
 
     def ask_spoolman(self):
-        """The kit's Spoolman URL from the person installing, "" to leave it (--yes answers nothing: also ""). A wrong
+        """The Hub's inventory address from the person installing, "" to leave it (--yes answers nothing: also ""). A wrong
         answer is asked again, not written into a config file."""
         for _ in range(3):
-            url = self.prompt("The kit's Spoolman URL as this printer reaches it, e.g. "
+            url = self.prompt("The Hub's inventory address as this printer reaches it, e.g. "
                               "http://filament.home.arpa:7912 (empty: leave it)").strip()
             if not url or SPOOLMAN_URL.fullmatch(url):
                 return url
@@ -746,7 +746,7 @@ class Pack:
     def install(self, parts, scan_ok="", scan_unknown="", nfc_device="tty:USB0:pn532", spoolman="", web=False,
                 allow=(), managed_updates=False):
         if spoolman and not SPOOLMAN_URL.fullmatch(spoolman):
-            raise PackError("the Spoolman URL must be one http:// or https:// address")
+            raise PackError("the inventory address must be one http:// or https:// address")
         for a in allow:
             try:
                 ipaddress.ip_address(a)
@@ -1005,7 +1005,7 @@ def _set_key(text, section, key, value):
 
 
 def nfc_config(upstream, device, spoolman, moonraker, web):
-    """nfc2klipper.cfg from the upstream example: the reader, Spoolman, Moonraker and the kit's gcode."""
+    """nfc2klipper.cfg from the upstream example: the reader, the inventory address, Moonraker and the kit's gcode."""
     t = upstream
     t = _set_key(t, "webserver", "disable_web_server", "false" if web else "true")
     t = _set_key(t, "nfc", "nfc-device", json.dumps(device))
@@ -1032,7 +1032,8 @@ def main(argv=None):
     ap.add_argument("--scan-ok", default="", help="gcode for a known tag (e.g. your LED macro, {params.ID} = spool)")
     ap.add_argument("--scan-unknown", default="", help="gcode for an unknown tag")
     ap.add_argument("--nfc-device", default="tty:USB0:pn532", help="nfcpy device of the reader")
-    ap.add_argument("--spoolman", default="", help="the kit's Spoolman URL, e.g. http://filament.home.arpa:7912")
+    ap.add_argument("--inventory", "--spoolman", dest="inventory", default="",
+                    help="the Hub's inventory URL, e.g. http://filament.home.arpa:7912 (--spoolman is the earlier name)")
     ap.add_argument("--web", action="store_true", help="turn on nfc2klipper's web page (port 5001, no password)")
     ap.add_argument("--allow", default="", help="lasttag: comma list of IP addresses that may read it (the kit server)")
     ap.add_argument("--managed-updates", action="store_true", help="register verified release assets with Moonraker")
@@ -1059,7 +1060,7 @@ def main(argv=None):
             parts = [p for p in PARTS if pack.ask("Install part '{}'?".format(p))]
         managed = a.managed_updates or (release_metadata(HERE) and pack.ask(
             "Manage the printer pack through Moonraker's software updates?"))
-        return pack.install(parts, a.scan_ok, a.scan_unknown, a.nfc_device, a.spoolman, a.web,
+        return pack.install(parts, a.scan_ok, a.scan_unknown, a.nfc_device, a.inventory, a.web,
                             [x.strip() for x in a.allow.split(",") if x.strip()], managed_updates=managed)
     except PackError as e:
         print("error: {}".format(e), file=sys.stderr)

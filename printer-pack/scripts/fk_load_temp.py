@@ -3,7 +3,7 @@
 
 Started in the background by fk_load_temp.sh (RUN_SHELL_COMMAND CMD=fk_load_temp from _SW_LOAD_LOOKUP), so Klipper
 never waits on the network. The temperature is, in order: the filament's Spoolwarden `nozzle_range` extra field (its
-middle), Spoolman's `settings_extruder_temp`, a material default (PLA 220, PETG/PCTG/TPU 235, ABS/ASA 250), else 0
+middle), the inventory's `settings_extruder_temp`, a material default (PLA 220, PETG/PCTG/TPU 235, ABS/ASA 250), else 0
 (unknown: the load macro asks). Python 3.9+, standard library only.
 
 usage: fk_load_temp.py SPOOL_ID
@@ -29,7 +29,7 @@ def get_json(url, timeout=HTTP_TIMEOUT_S):
         return json.load(resp)
 
 
-def spoolman_url():
+def inventory_url():
     cfg = get_json(MOONRAKER + "/server/config", CONFIG_TIMEOUT_S)["result"]["config"]
     return cfg["spoolman"]["server"].rstrip("/")
 
@@ -66,9 +66,9 @@ def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     spool_id = int(argv[0])
     try:
-        filament = get_json("{}/api/v1/spool/{}".format(spoolman_url(), spool_id)).get("filament") or {}
+        filament = get_json("{}/api/v1/spool/{}".format(inventory_url(), spool_id)).get("filament") or {}
         temp = temp_for(filament)
-    except Exception:  # Spoolman down: unknown, the load macro asks
+    except Exception:  # inventory down: unknown, the load macro asks
         temp = 0
     post_gcode("_SW_SPOOL_TEMP ID={} TEMP={}".format(spool_id, temp))
     return 0

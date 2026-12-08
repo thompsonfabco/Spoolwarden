@@ -9,7 +9,7 @@ The part of Spoolwarden that runs on a Klipper printer. The Spoolwarden Hub talk
 - an optional spool check at print start and the active spool's load temperature (both need `gcode_shell_command`);
 - optional nfc2klipper (a PN532 tag reader) at a pinned commit with the kit's patches, and the read-only `lasttag`
   service;
-- optional Moonraker settings: report usage to the kit's Spoolman, announce Moonraker on the LAN.
+- optional Moonraker settings: report usage to the Hub's inventory, announce Moonraker on the LAN.
 
 Macro names start with `SW_` or `_SW_`. Each name an earlier pack used (`FK_` or `_FK_`) stays as a thin alias for
 good, and the tool spools and the spool-check setting are kept under both names, so your own macros, slicer start
@@ -54,4 +54,4 @@ without removing your `[spoolman]` settings or unrelated updaters. The payload s
 on disk in case a service you kept still uses it.
 
 Options: `--data <printer_data>`, `--klipper <klipper folder>`, `--moonraker <url>`,
-`--parts`, `--spoolman <url>`, `--allow <IP addresses>` (lasttag), `--yes`.
+`--parts`, `--inventory <url>` (`--spoolman` still works), `--allow <IP addresses>` (lasttag), `--yes`.
