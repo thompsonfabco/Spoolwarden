@@ -608,7 +608,7 @@ class ImportScenariosMixin:
         rel.publish(old, repo=repo, dist=dist)
         if rel.server is None:
             rel.serve()
-        r = run.sh(["bash", str(tree / "get.sh"), "--api", rel.api, "--repo", repo, "--modules", fx.PREVIOUS_MODULES,
+        r = run.sh(["bash", str(tree / "get.sh"), "--api", rel.api, "--repo", repo, "--modules", fx.PREVIOUS_KLIPPER_MODULES,
                     "--set", f"web.public_url={fx.PUBLIC_URL}"], name="v8-get-previous", timeout=3600)
         run.check(sc, f"{old} installs (the source Hub of the archive)", r.returncode == 0, r.stderr[-600:])
         if r.returncode:

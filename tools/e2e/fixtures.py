@@ -42,6 +42,7 @@ NATIVE_MODULES = "server,printers,web"      # the modules every e2e install name
 NATIVE_KLIPPER_MODULES = NATIVE_MODULES + ",klipper"      # the same with the opt-in klipper module, which a Klipper printer needs
 NATIVE_SINCE = (0, 7, 7)      # the first release that can turn its inventory native (its own migration): older tags are skipped
 PREVIOUS_MODULES = "spoolman,server,printers,web"      # what an older release installs first: a fresh 0.7.7 is Spoolman-backed
+PREVIOUS_KLIPPER_MODULES = PREVIOUS_MODULES + ",klipper"      # the older release's install with the opt-in klipper module
 OLD_NAME = "spoolman"      # the old inventory's name as it must never appear in a native Hub's output
 INVENTORY_UNIT = "filament-kit-inventory.service"       # the native inventory service's unit
 HUB_UNITS = (INVENTORY_UNIT, "filament-kit.service", "filament-kit-web.service")      # what a running e2e Hub has active

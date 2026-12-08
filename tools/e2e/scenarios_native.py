@@ -206,7 +206,7 @@ class NativeScenariosMixin:
         rel.publish(old, repo=repo, dist=dist)
         if rel.server is None:
             rel.serve()
-        r = run.sh(["bash", str(tree / "get.sh"), "--api", rel.api, "--repo", repo, "--modules", fx.PREVIOUS_MODULES,
+        r = run.sh(["bash", str(tree / "get.sh"), "--api", rel.api, "--repo", repo, "--modules", fx.PREVIOUS_KLIPPER_MODULES,
                     "--set", f"web.public_url={fx.PUBLIC_URL}"], name="v6-get-previous", timeout=3600)
         run.check(sc, f"{old} installs", r.returncode == 0 and fx.installed_version() == old, r.stderr[-800:])
         if r.returncode:

@@ -334,6 +334,9 @@ def test_the_guided_install_names_its_modules_with_its_settings():
 def test_the_scenarios_that_add_a_klipper_printer_install_with_the_klipper_module():
     fx = _load("tools.e2e.fixtures")
     assert fx.NATIVE_KLIPPER_MODULES.split(",") == fx.NATIVE_MODULES.split(",") + ["klipper"]
+    assert fx.PREVIOUS_KLIPPER_MODULES.split(",")[-1] == "klipper"
+    for f, call in (("scenarios_import.py", 'name="v8-get-previous"'), ("scenarios_native.py", 'name="v6-get-previous"')):
+        assert "fx.PREVIOUS_KLIPPER_MODULES" in (E2E / f).read_text(encoding="utf-8").split(call, 1)[0].rsplit("get.sh", 1)[1], f
     text = (E2E / "scenarios_import.py").read_text(encoding="utf-8")
     for name in ("v5-printer-install", "v7-printer-install", "v7b-install"):
         assert f'self._fresh_native(sc, "{name}", fx.NATIVE_KLIPPER_MODULES)' in text, name
