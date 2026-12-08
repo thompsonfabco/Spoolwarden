@@ -30,9 +30,16 @@ then come back here.
    Turn them on again after the move: `sudo spoolwarden features on updates`.
 
 2. **Rehearse on a disposable copy.** Restore the Hub's latest backup on a spare computer or a virtual machine
-   running 0.7.7 (see [Backups and restore](user-guide.md#backups-and-restore-v050)), run step 3 there, and check
-   the result: the report's counts against your spool list, a few spools opened, a load into a printer slot, the
-   Hub page's Checks. Update the real Hub only after its copy passed. A source on another computer that you do not
+   running 0.7.7 (see [Backups and restore](user-guide.md#backups-and-restore-v050)).
+   **The copy must never touch your printers.** The restored copy holds your real printers' registry, and the update's
+   printer checks would reach them and could rewrite a printer's `[spoolman]` setting. So, before running step 3 on the
+   copy, remove every Klipper and Bambu printer from the copy (`sudo spoolwarden printer forget <printer>`), or keep
+   the copy off the printers' network. **Never add `--repoint-printers` on a copy.** With no printers registered, the
+   printer checks have nothing to test and pass; a copy that still holds printers, or one whose printers report to the
+   real Hub, is refused by those checks, and that refusal is the right outcome on a copy: remove the printers, do not
+   override it. The rehearsal passes when the update ends with its report and the checks below are right: the report's
+   counts against your spool list, a few spools opened, the Hub page's Checks. A load into a printer slot is checked
+   only on the real Hub, after step 3 there. Update the real Hub only after its copy passed. A source on another computer that you do not
    run (a Spoolman someone else keeps) keeps running and is not changed, so the copy will diverge from it.
 
 3. **Run the update** on the Hub, at its terminal, while no printer is printing:

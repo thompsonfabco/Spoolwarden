@@ -114,7 +114,7 @@ The Hub talks to Moonraker without installing anything on the printer. The Klipp
 - a Tag Reader on the printer (nfc2klipper with a PN532) and the read-only `lasttag` service the Hub reads taps
   from;
 - Moonraker settings: report usage to the Hub's inventory, announce Moonraker on the network. It asks for the
-  Hub's URL as the printer reaches it, or takes it with `--spoolman`; don't use `127.0.0.1` here unless the Hub
+  Hub's URL as the printer reaches it, or takes it with `--inventory` (`--spoolman` still works); don't use `127.0.0.1` here unless the Hub
   runs on the printer.
 
 `sudo spoolwarden klipper add-on` prints the commands to run on the printer (as its normal user, not root). They

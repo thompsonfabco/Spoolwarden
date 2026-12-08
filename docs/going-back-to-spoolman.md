@@ -57,5 +57,7 @@ Then run `sudo spoolwarden status` and check that the Hub is on Spoolman and eve
 
 ## If the Hub failed in the middle of the update
 
-The update's own log (`/var/log/spoolwarden-migrate.log`) ends with the one command to run. It is this page's step 1
-whenever the Hub must return to Spoolman. See [Update a Hub that still runs Spoolman](update-from-spoolman.md).
+The update's own log (`/var/log/spoolwarden-migrate.log`) ends with the one command to run. When it says to go back,
+run only this page's step 1 (the 0.7.7 `get.sh` line), then run the `--migrate` line again. Do not continue with steps
+2 to 6: they are for a Hub that was moved and has run on the built-in inventory. The cases are in the table
+[If it stops half way](update-from-spoolman.md#if-it-stops-half-way).
