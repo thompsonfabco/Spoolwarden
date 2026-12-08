@@ -513,9 +513,33 @@ def enable(cfg: dict, printer_ids: Sequence[str], *, write_printer_config: bool)
     return EnableResult(policy, skipped, written, instructions)
 
 
-def _apply_policy(cfg: dict, policy: Policy) -> Policy:
+RESTART_UNIT = "spoolwarden-listener-restart"      # the transient timer that holds a pending listener restart
+RESTART_DELAY_S = 3        # seconds a restart waits, so a burst of registrations restarts the listener once
+
+
+def restart_soon() -> None:
+    """Restart the listener once, shortly: a restart already waiting (the timer unit exists) covers this call, because
+    it will start the listener on the policy file as written by then. The wait is held by systemd, so it survives the
+    helper process ending. When the timer cannot be made and none waits (its restart is running now: it may have
+    read the older policy) the listener is restarted at once. Raises TakeoverError when systemd cannot do either."""
+    def run(*cmd: str) -> subprocess.CompletedProcess:
+        try:
+            return subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+        except (OSError, subprocess.SubprocessError):
+            return subprocess.CompletedProcess(cmd, 1, "", "")
+
+    made = run("systemd-run", f"--unit={RESTART_UNIT}", f"--on-active={RESTART_DELAY_S}s", "--timer-property=AccuracySec=100ms",
+               "systemctl", "restart", UNIT)
+    if made.returncode == 0 or run("systemctl", "is-active", f"{RESTART_UNIT}.timer").stdout.strip() == "active":
+        return
+    if run("systemctl", "restart", UNIT).returncode != 0:
+        raise TakeoverError("The listener did not restart. Check the Hub system log, then try again.")
+
+
+def _apply_policy(cfg: dict, policy: Policy, *, coalesce: bool = False) -> Policy:
     """Write `policy` into the settings and bring the listener up on it (root): the NFC readers that are still admitted are
-    kept, the old settings come back when the listener does not start. Returns the policy as written."""
+    kept, the old settings come back when the listener does not start. With `coalesce` (a change to a listener that is
+    already on) the files are written, armed, at once and the restart is `restart_soon`. Returns the policy as written."""
     from . import apply, config
 
     keep = [r for r in (cfg.get("native_moonraker") or {}).get("nfc_readers", []) if r in policy.clients]
@@ -524,10 +548,16 @@ def _apply_policy(cfg: dict, policy: Policy) -> Policy:
     before = config.load_raw()
     config.save({**before, "native_moonraker": policy.config()})
     try:
+        if coalesce:
+            apply.execute([apply.Action("install_unit", UNIT),
+                           apply.Action("install_file", (DROPIN, dropin_text(policy, _api_clients()), "0644", "root:root")),
+                           policy.policy_action(armed=True, printer_edits=printer_edits(cfg)), apply.Action("daemon_reload")])
+            restart_soon()
+            return policy
         apply.execute([*policy.install_actions(printer_edits=printer_edits(cfg), api_clients=_api_clients()),
                        apply.Action("daemon_reload"), apply.Action("enable", UNIT),
                        apply.Action("wait_http", URL + READY), policy.policy_action(armed=True, printer_edits=printer_edits(cfg))])
-    except apply.ApplyError:
+    except (apply.ApplyError, TakeoverError):
         config.save(before)
         raise TakeoverError("The listener did not start. Check the Hub system log, then try again.") from None
     return policy
@@ -639,7 +669,7 @@ def follow_printer(cfg: dict, pid: str, *, added: bool, offer: bool = True) -> l
     if not kept:
         disable(cfg)
         return notes + ["The last Klipper printer is gone, so the Klipper compatibility listener keeps no printer."]
-    policy = _apply_policy(cfg, Policy.parse({"bind": "0.0.0.0", "clients": kept}))
+    policy = _apply_policy(cfg, Policy.parse({"bind": "0.0.0.0", "clients": kept}), coalesce=True)
     if added and pid in known and seen.get(pid) in policy.clients:
         notes.append("The Klipper compatibility listener admits this printer now.")
         notes += [f"On {line.name}, set: {line.line}" for line in point_at_hub({pid: known[pid]}, policy, write=False)[1]]

@@ -118,17 +118,12 @@ def _reader_usb(req: dict) -> dict:
     return {"name": "reader_setup"}
 
 
-_LISTENER_MIN_INTERVAL = 3.0       # seconds between two listener changes; each one restarts the listener under the job lock
-_LISTENER_STAMP = "klipper-listener.last"       # the file in the helper's run folder whose time is the last listener change
-
-
 def _klipper_listener(req: dict) -> dict:
     """Admit (`add`: also a moved or scanned-in printer) or follow the removal of (`remove`) ONE registered Klipper printer in
     the Klipper compatibility listener. The caller has passed `_access` (the setup code, a trusted computer or an Enterprise
     session with printers.manage). It takes the printer's id only: the address comes from the registry. A printer that
-    cannot be admitted is a note, not an error. A second change within `_LISTENER_MIN_INTERVAL` is refused (429)."""
-    import time
-
+    cannot be admitted is a note, not an error. The policy is written at once; the listener's restart is coalesced
+    (`moonraker_takeover.restart_soon`), so a burst of changes is all admitted and restarts the listener once."""
     from spoolwarden import moonraker_takeover as takeover
 
     change, pid = req.get("change"), req.get("id")
@@ -136,23 +131,10 @@ def _klipper_listener(req: dict) -> dict:
         raise Refused(400, "the change is add or remove", field="change")
     if not isinstance(pid, str) or not pid:
         raise Refused(400, "give the id of the printer", field="id")
-    stamp = _jobs.run_dir() / _LISTENER_STAMP       # each request is its own helper process: the time lives in a file
-    try:
-        recent = time.time() - stamp.stat().st_mtime < _LISTENER_MIN_INTERVAL
-    except OSError:
-        recent = False
-    if recent:
-        raise Refused(429, "the Klipper compatibility listener was changed a moment ago: try again in a few seconds")
     try:
         notes = takeover.follow_printer(config.load(), pid, added=change == "add")
     except takeover.TakeoverError as e:
         raise Refused(404, str(e), field="id") from None
-    if notes:
-        try:
-            stamp.parent.mkdir(parents=True, exist_ok=True)
-            stamp.write_text("", encoding="utf-8")
-        except OSError:
-            pass            # no stamp: the next change is not throttled, the change itself stands
     return {"notes": notes}
 
 
