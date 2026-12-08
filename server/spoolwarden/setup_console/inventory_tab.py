@@ -141,6 +141,7 @@ def routes(page) -> list[tuple]:
                     await anyio.to_thread.run_sync(fh.write, chunk)
             await anyio.to_thread.run_sync(lambda: os.replace(part, dest))
             r = await page._helper({"op": "inventory_file_upload", "code": body.get("code", "")})
+            await anyio.to_thread.run_sync(lambda: shutil.rmtree(dest.parent, ignore_errors=True))     # pinned by root: this copy is of no further use
         except BaseException:
             with anyio.CancelScope(shield=True):
                 await anyio.to_thread.run_sync(lambda: shutil.rmtree(dest.parent, ignore_errors=True))

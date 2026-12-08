@@ -209,6 +209,6 @@ def test_status_of_a_fresh_hub_prints_the_ways_to_start(capsys, monkeypatch):
 def test_status_of_a_migrated_hub_prints_the_recovery_line(capsys, monkeypatch):
     line = "This Hub has the 0.8 program, but its settings still name the old backend. Go back to 0.7.7 with: get.sh --version 0.7.7"
     out = _status(capsys, monkeypatch, has_spools=True, fail=SimpleNamespace(case=ni6_fakes.CASE_OLD_CONFIG, text="The update did not finish.", fix=line))
-    assert "Add your first spool" not in out and "The update did not finish." in out and "Go back to 0.7.7" in out
+    assert "Try with sample data" not in out and "The update did not finish." in out and "Go back to 0.7.7" in out
     out = _status(capsys, monkeypatch, has_spools=True, fail=SimpleNamespace(case="native_off", text="Not running.", fix="sudo spoolwarden modules apply"))
     assert "sudo spoolwarden modules apply" in out
