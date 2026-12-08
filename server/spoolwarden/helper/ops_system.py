@@ -332,6 +332,32 @@ def _inventory_source_probe(req: dict) -> dict:
             "subject": probe.subject, "not_after": probe.not_after, "version": probe.version}
 
 
+def _inventory_api_clients(req: dict) -> dict:
+    """List, add, remove or change the role of a client of the compatible inventory API (the root write is
+    `inventory_api_clients.change`; `list` writes nothing and gives the console the addresses behind the setup code). The list is saved before the listener follows: a listener that could not follow is
+    answered as `listener_error` (the list is saved), a refused change as 400 with nothing written."""
+    from spoolwarden import inventory_api_clients as clients, moonraker_takeover
+    op = req.get("change")
+    if op not in ("list", "add", "remove", "role"):
+        raise Refused(400, "the change is list, add, remove or role", field="change")
+    if op == "list":
+        return clients.read().as_json()
+    address, name, role = req.get("address") or "", req.get("name") or "", req.get("role") or clients.READ
+    if not address:
+        raise Refused(400, "give the address of the tool", field="address")
+    if role not in clients.ROLES:
+        raise Refused(400, "the role is read or read-write", field="role")
+    out = {}
+    try:
+        after = clients.change(op, address, name=name, role=role)
+    except clients.ClientsError as e:
+        raise Refused(400, str(e)) from None
+    except moonraker_takeover.TakeoverError as e:
+        out["listener_error"] = str(e)
+        after = clients.read()
+    return {**after.as_json(), **out}
+
+
 def _inventory_file_upload(req: dict) -> dict:
     """Pin the file the console staged (as the Hub user) to inventory_file_path() and check it is an old inventory
     file. Root reads what the Hub user wrote, so: no link in the folder or the file, a plain file owned by the Hub
@@ -556,6 +582,8 @@ OP_SPECS: tuple[OpSpec, ...] = (
                    "printers": _n_list(_n_text(64), 128), "write_printer_config": _n_flag}, _FEAT_RULE, _job),
     OpSpec("inventory_file_upload", {}, _ADMIN_RULE, _inventory_file_upload),
     OpSpec("inventory_source_probe", {"url": _n_text(2048)}, _ADMIN_RULE, _inventory_source_probe),
+    OpSpec("inventory_api_clients", {"change": _n_text(16), "address": _n_text(64), "name": _n_raw(200), "role": _n_text(16)},
+           _ADMIN_RULE, _inventory_api_clients),
     OpSpec("journal", {"unit": _n_text(200), "lines": _n_int}, _LOG_RULE, _journal),
     OpSpec("report_open", {}, _LOG_RULE, _report_open),
     OpSpec("port_change", {"port": _n_port}, _SET_RULE, _port_change, "settings.changed"),

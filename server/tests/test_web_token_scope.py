@@ -136,7 +136,7 @@ def test_every_listed_route_is_one_the_web_unit_writes():
 # hand-over, the push sender, the web twins) comes after. The next test makes EA4 delete each line here once its code
 # calls the route, so this list cannot outlive the gap. The events and alert reads (EA4, EA7) now call all of them but
 # the alerts test, which only the push twin of the web app sends.
-LISTED_BEFORE_THE_WEB_UNIT_CALLS_THEM = {("POST", "/api/alerts/test")}
+LISTED_BEFORE_THE_WEB_UNIT_CALLS_THEM = {("POST", "/api/alerts/test"), ("GET", "/api/inventory/api-clients")}
 
 
 def test_a_route_listed_ahead_of_the_web_unit_is_not_yet_called_by_it():
