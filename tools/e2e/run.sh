@@ -12,8 +12,13 @@
 # --storage-previous adds scenario h, once per tag: that tag with its old storage settings set, updated to this
 # checkout; the same fixed spool list must go to the same places (SPOOLWARDEN_E2E_GIT_DIR names the .git to read tags from
 # when this checkout is a git worktree).
-# Needs: root, internet (apt, PyPI, the Spoolman release on GitHub), python3 with python3-cryptography, a host
-# with no Spoolwarden on it (it refuses otherwise) and ports 443, 7912, 8101, 8710, 8883 free. The run holds
+# The native scenarios v1, v2, v3, v5, v6, v7 and v8 are chosen the same way (--only v1,v5).
+# Every install is native: no Spoolman module, program, unit, user or download. Scenarios v5, v7 and v8 import from a
+# pinned fixture Spoolman (v0.27.0, tools/e2e/fixture_spoolman.py: its own /opt/fk-e2e-spoolman, /var/lib/fk-e2e-spoolman,
+# unit and user, port 7915 on 127.0.0.1); the scenarios remove it, and the EXIT trap removes it again on every exit path.
+# SPOOLWARDEN_E2E_REVERT_CMD, when set, is run last (after the host comparison) to revert the VM snapshot from outside.
+# Needs: root, internet (apt, PyPI, the fixture Spoolman release on GitHub when v5, v7 or v8 run), python3 with python3-cryptography, a host
+# with no Spoolwarden on it (it refuses otherwise) and ports 443, 7912, 7915, 8101, 8710, 8883 free. The run holds
 # 443 itself (another web server) so every Hub installs on 8710; scenario i lets it go to see the installer take 443.
 #
 # Afterwards the host is put back as it was: the kit is uninstalled with --purge, the station's system changes
@@ -48,12 +53,13 @@ die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 command -v python3 >/dev/null || die "python3 is missing"
 python3 -c 'import cryptography' 2>/dev/null || die "python3-cryptography is missing: sudo apt-get install python3-cryptography"
 for p in /etc/filament-kit /opt/filament-kit /var/lib/filament-kit /var/lib/spoolman /opt/spoolman \
-         /usr/local/bin/filament-kit /usr/local/bin/spoolwarden; do
+         /opt/fk-e2e-spoolman /var/lib/fk-e2e-spoolman /usr/local/bin/filament-kit /usr/local/bin/spoolwarden; do
     [ ! -e "$p" ] || die "$p exists: this host already has Spoolwarden (data) on it; the e2e run needs a clean host"
 done
 for port in 443 7912 8101 8710 8883; do
     if ss -Hltn "sport = :$port" | grep -q .; then die "port $port is in use"; fi
 done
+ss -Hltn "sport = :7915" | grep -q . && die "port 7915 (the fixture Spoolman) is in use"
 
 # 0700: only root uses it (the run is root; the service user never reads it). It holds the throwaway release key.
 WORK=$(mktemp -d /tmp/fk-e2e.XXXXXX)
@@ -74,12 +80,12 @@ snapshot() {
         echo "## /etc/systemd/system"
         find /etc/systemd/system -printf '%P %y %l\n' | sort
         echo "## kit units loaded"
-        systemctl list-units --all --no-legend --no-pager 'filament-kit*' 'spoolman*' | awk '{print $1}'
+        systemctl list-units --all --no-legend --no-pager 'filament-kit*' 'spoolman*' 'fk-e2e-spoolman*' | awk '{print $1}'
         echo "## users and groups"
         sha256sum /etc/passwd /etc/group
         echo "## paths"
-        for p in /etc/filament-kit /opt/filament-kit /var/lib/filament-kit /var/lib/spoolman /opt/spoolman \
-                 /opt/spoolman.new /opt/spoolman.old /var/backups/filament-kit /usr/local/bin/filament-kit /usr/local/bin/spoolwarden \
+        for p in /etc/filament-kit /opt/filament-kit /var/lib/filament-kit /var/lib/spoolman /opt/spoolman /opt/fk-e2e-spoolman /var/lib/fk-e2e-spoolman \
+                 /etc/systemd/system/fk-e2e-spoolman.service /opt/spoolman.new /opt/spoolman.old /var/backups/filament-kit /usr/local/bin/filament-kit /usr/local/bin/spoolwarden \
                  /etc/avahi/services/filament-kit.service /etc/udev/rules.d/99-zz-filament-kit-station.rules \
                  "$ALSA_STATE"; do
             if [ -e "$p" ]; then echo "$p present"; else echo "$p absent"; fi
@@ -99,9 +105,24 @@ for t in $SLEEP_TARGETS; do
 done
 [ ! -f "$ALSA_STATE" ] || cp -p "$ALSA_STATE" "$KEEP/asound.state"
 
+# The fixture Spoolman, taken away by name (never by image): its unit, program, data and user. Safe to run twice.
+remove_fixture_spoolman() {
+    systemctl stop fk-e2e-spoolman.service 2>/dev/null
+    systemctl disable fk-e2e-spoolman.service 2>/dev/null
+    rm -f /etc/systemd/system/fk-e2e-spoolman.service
+    rm -rf /opt/fk-e2e-spoolman /opt/fk-e2e-spoolman.new /var/lib/fk-e2e-spoolman
+    userdel fk-e2e-spoolman 2>/dev/null
+    sed -i '/ e2e-gone.test$/d' /etc/hosts 2>/dev/null      # the V8 scenario's unresolvable printer name
+    groupdel fk-e2e-spoolman 2>/dev/null
+    systemctl daemon-reload 2>/dev/null
+    systemctl reset-failed fk-e2e-spoolman.service 2>/dev/null
+    return 0
+}
+
 cleanup() {
     local rc=$?
     set +e
+    remove_fixture_spoolman
     echo
     echo "==> cleaning up"
     pkill -f "http.server .*--directory $WORK/www" 2>/dev/null
@@ -141,7 +162,7 @@ cleanup() {
             || echo "warning: could not reinstall: $gone"
     fi
     systemctl daemon-reload
-    systemctl reset-failed 'filament-kit*' 'spoolman*' >/dev/null 2>&1
+    systemctl reset-failed 'filament-kit*' 'spoolman*' 'fk-e2e-spoolman*' >/dev/null 2>&1
     rm -rf /tmp/filament-kit-get.*
     snapshot "$KEEP/after.txt"
     if [ "$KEEP_WORK" -eq 1 ]; then
@@ -157,6 +178,13 @@ cleanup() {
         rc=1
     fi
     rm -rf "$KEEP"
+    # the VM snapshot is reverted from outside; the caller's command does it when given
+    if [ -n "${SPOOLWARDEN_E2E_REVERT_CMD:-}" ]; then
+        echo "==> reverting the VM snapshot: $SPOOLWARDEN_E2E_REVERT_CMD"
+        bash -c "$SPOOLWARDEN_E2E_REVERT_CMD" || { echo "FAIL the snapshot revert command failed"; rc=1; }
+    else
+        echo "note: revert the VM snapshot now (set SPOOLWARDEN_E2E_REVERT_CMD to do it from here)"
+    fi
     exit "$rc"
 }
 trap cleanup EXIT

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The end-to-end scenarios of tools/e2e/run.sh. Run by run.sh as root; not on its own.
 
-  python3 -I tools/e2e/e2e.py --work DIR [--only a,d,c,b,e,f,g,h,i] [--previous vX.Y.Z] [--storage-previous vX.Y.Z,...]
+  python3 -I tools/e2e/e2e.py --work DIR [--only a,d,c,b,e,f,g,h,i; v1,v2,v3,v5,v6,v7,v8 too] [--previous vX.Y.Z] [--storage-previous vX.Y.Z,...]
 
 Thin CLI entrypoint over the tools.e2e package.
 """

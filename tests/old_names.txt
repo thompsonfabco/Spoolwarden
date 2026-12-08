@@ -146,6 +146,9 @@ KEEP | server/spoolwarden/setup_static/setup_inventory_screens.js | (?i)spoolman
 KEEP | server/spoolwarden/setup_console/inventory_state.py | (?i)spoolman|7912|/api/v1/ | 4 | S4 | importer screens: the managed Spoolman's data folder, Import from Spoolman
 KEEP | server/spoolwarden/setup_console/inventory_tab.py | (?i)spoolman|7912|/api/v1/ | 5 | S4 | importer screens: the import upload, Remove old Spoolman data job
 KEEP | server/spoolwarden/cli/cmd_inventory.py | (?i)spoolman|7912|/api/v1/ | 8 | S4 | importer commands: import --pending, old-data remove, the client's error class
+KEEP | tools/e2e/fixture_spoolman.py | (?i)spoolman|7912|/api/v1/ | 16 | S9 | pinned fixture Spoolman v0.27.0, import source for e2e only, removed after each run
+KEEP | tools/e2e/scenarios_import.py | (?i)spoolman|7912|/api/v1/ | 15 | S9 | e2e scenarios V5, V7, V8: imports from the fixture Spoolman
+KEEP | tools/e2e/test_fixture_spoolman.py | (?i)spoolman|7912|/api/v1/ | 13 | S9 | tests of the fixture Spoolman and of the import scenarios' refusal rule
 
 # Work-package ownership of raising a COUNT (the gate reads these from the merge base).
 OWNS | B0 | N1 | server/

@@ -38,7 +38,14 @@ ETC, STATE, OPT = Path("/etc/filament-kit"), Path("/var/lib/filament-kit"), Path
 VENV_PY = OPT / "venv" / "bin" / "python"
 KIT = "https://127.0.0.1:8710"
 WEB = "http://127.0.0.1:8101"
-SPOOLMAN = "http://127.0.0.1:7912/api/v1"
+NATIVE_MODULES = "server,printers,web"      # the modules every e2e install names: native inventory only, no Spoolman module
+NATIVE_SINCE = (0, 7, 7)      # the first release that can turn its inventory native (its own migration): older tags are skipped
+PREVIOUS_MODULES = "spoolman,server,printers,web"      # what an older release installs first: a fresh 0.7.7 is Spoolman-backed
+OLD_NAME = "spoolman"      # the old inventory's name as it must never appear in a native Hub's output
+INVENTORY_UNIT = "filament-kit-inventory.service"       # the native inventory service's unit
+HUB_UNITS = (INVENTORY_UNIT, "filament-kit.service", "filament-kit-web.service")      # what a running e2e Hub has active
+# Where Spoolman used to live on a Hub: none of these may exist after any native install (V1-V3, V13).
+OLD_SPOOLMAN_PATHS = (Path("/opt/spoolman"), Path("/var/lib/spoolman"), Path("/etc/systemd/system/spoolman.service"))
 TREE_PARTS = (
     "get.sh",
     "install",
@@ -81,6 +88,11 @@ class Fail(Exception):
 
 class Run:
     """Command runner and check recorder for an e2e invocation."""
+
+    def skip(self, scenario: str, what: str, reason: str) -> None:
+        """Record a leg that was not run: shown as SKIP, kept in results.json as skipped (never as a pass), counted in the summary."""
+        print(f"  SKIP {what}: {reason}", flush=True)
+        self.results.append({"scenario": scenario, "check": what, "ok": True, "skipped": True, "reason": reason})
 
     def __init__(self, work: Path):
         self.work = work
@@ -242,6 +254,80 @@ def _user_name(uid: int) -> str | None:
         return None
 
 
+_INVENTORY_CALL = """
+import json, sys
+from spoolwarden import config
+from spoolwarden.spoolman import Spoolman, SpoolmanError
+try:
+    from spoolwarden.inventory_backends import configured_client
+except ImportError:                      # an older release: the plain client on the configured address
+    configured_client = None
+method, path, body = json.loads(sys.argv[1])
+cfg = config.load()
+client = configured_client(cfg, default=Spoolman) if configured_client else Spoolman(cfg["spoolman_url"])
+try:
+    call = {"GET": lambda: client.get(path), "POST": lambda: client.post(path, body), "PATCH": lambda: client.patch(path, body),
+            "PUT": lambda: client.put(path, body)}[method]       # the client's public methods only
+    print(json.dumps([200, call()]))
+except SpoolmanError as e:
+    print(json.dumps([e.status or 0, str(e)]))
+"""        # runs in the Hub's venv as the service user: the inventory is reached as the Hub reaches it, never by a raw port
+
+
+def inventory(method: str, path: str, body=None) -> tuple[int, object]:
+    """One GET, POST, PATCH or PUT to the Hub's inventory as the Hub makes it (path under /api/v1, e.g. "/spool/3"):
+    (status, answer). There is no delete: a spool is archived with a PATCH."""
+    r = subprocess.run(
+        ["runuser", "-u", "filament-kit", "--", str(VENV_PY), "-I", "-c", _INVENTORY_CALL, json.dumps([method, path, body])],
+        capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL,
+        env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LANG": "C.UTF-8"},
+    )
+    try:
+        code, answer = json.loads(r.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        return 0, (r.stdout + r.stderr)[-600:]
+    return code, answer
+
+
+def names_old_inventory(text: str) -> bool:
+    """True when `text` mentions the old inventory by name (any case)."""
+    return OLD_NAME in text.lower()
+
+
+def make_previous_native(run: "Run") -> subprocess.CompletedProcess:
+    """Turn an older release's own Spoolman-backed install native with that release's own migration (root)."""
+    return run.sh(["/usr/local/bin/spoolwarden", "inventory-migrate", "--yes"], name="previous-native-migrate", timeout=1800)
+
+
+def primary_ip() -> str | None:
+    """This host's own non-loopback IPv4 address (the one a default route would use), or None; sends no packet."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        try:
+            s.connect(("192.0.2.1", 9))          # TEST-NET-1: a route lookup only
+            ip = s.getsockname()[0]
+        except OSError:
+            return None
+    return None if ip.startswith("127.") else ip
+
+
+def old_program_leftovers(paths: tuple[Path, ...] = (OLD_SPOOLMAN_PATHS[0], OLD_SPOOLMAN_PATHS[2])) -> list[str]:
+    """The old inventory's program and unit file that still exist. Its data folder and user are not listed: they stay
+    after an update until the owner removes the old data (D16)."""
+    return [str(p) for p in paths if p.exists()]
+
+
+def old_inventory_leftovers() -> list[str]:
+    """What of the old Spoolman is on this host: its program, data, unit file and system user (empty on a native Hub)."""
+    import pwd
+    left = [str(p) for p in OLD_SPOOLMAN_PATHS if p.exists()]
+    try:
+        pwd.getpwnam("spoolman")
+        left.append("user spoolman")
+    except KeyError:
+        pass
+    return left
+
+
 def units_active(*units: str) -> dict[str, str]:
     out = {}
     for u in units:
@@ -383,8 +469,9 @@ class Releases:
         m = re.search(r'^__version__ = "([^"]+)"', (SRC / "server/spoolwarden/__init__.py").read_text(), re.M)
         return m[1]
 
-    def build(self, version: str) -> Path:
-        """dist/ of a release built from a copy of this checkout carrying the throwaway key and `version`."""
+    def build(self, version: str, mutate=None) -> Path:
+        """dist/ of a release built from a copy of this checkout carrying the throwaway key and `version`; `mutate(tree)`, when
+        given, changes the copy before it is built (V6b makes an install.sh that fails)."""
         tree = self.copy_tree(self.work / f"tree-{version}")
         sign_release.set_pubkey(tree, self.pub)
         # server/pyproject.toml takes its version from __version__ (dynamic), so only this file carries it
@@ -395,6 +482,8 @@ class Releases:
             if not re.search(pat.replace('[^"]+', re.escape(version)), new, re.M):
                 raise Fail(f"cannot set version {version} in {rel}")
             f.write_text(new, encoding="utf-8")
+        if mutate is not None:
+            mutate(tree)
         dist = self.work / f"dist-{version}"
         env = dict(self.build_env(), FK_DIST=str(dist), FK_NO_APP="1", FK_LIBRARY_SRC=str(self.work / "no-library"))
         r = self.run.sh(
