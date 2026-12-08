@@ -59,7 +59,8 @@ then come back here.
 
    In order, the update:
    - checks before changing anything (the Hub is on 0.7.7; Spoolman answers and its version is supported; nothing
-     is writing to it; the certificate is valid; Enterprise has a backup password; Klipper printers are idle and none
+     is writing to it; the certificate is valid; Enterprise has a backup password; Klipper printers answer and are
+     idle (one that is switched off is refused: switch it on, or remove it from the Hub's printers) and none
      points at a separate Spoolman; there is disk space for two copies of the inventory and a backup), and refuses
      with one plain message per failed check, with nothing changed;
    - makes a backup with the installed 0.7.7 (the way back below restores it);
@@ -113,8 +114,10 @@ At no time are Spoolman and the new inventory both running.
 
 - Read the report. Open the Hub page: **Overview** and **Checks** should be OK, and the spool list should show your spools.
 - Printers keep reporting usage to port 7912. If one was set up to a separate Spoolman, the check before the update
-  said so and stopped.
+  said so and stopped, unless you added `--repoint-printers`: then the update set it to report to this Hub after the
+  switch, and named any printer it could not set, with the line to set on it by hand.
 - Keep the pre-update backup: it is what the way back needs, and it is pruned after the days set with
   `sudo spoolwarden backup keep <days>`.
-- Port 7912 serves the Spoolman protocol for Moonraker and the printers' web pages. It is not
-  a web page and not Spoolman: see [Klipper](klipper.md) for what is served.
+- Port 7912 answers Moonraker, the printers' web pages and the tools you list under **Settings → Inventory → API
+  clients**. It is not a web page and not Spoolman: see [Klipper](klipper.md) and [Spoolman-compatible API](compatible-inventory-api.md).
+- Turn automatic updates on again if you turned them off in step 1: `sudo spoolwarden features on updates`.

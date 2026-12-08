@@ -41,7 +41,8 @@ Note the date of the pre-update backup (`sudo spoolwarden backup list`; the one 
 
 3. **Clear the active spool on each Klipper printer.** Run the printer pack's `CLEAR_ACTIVE_SPOOL` macro from the
    printer's console, and clear the saved tool spools (the `sw_t0`, `sw_t1` ... lines and the earlier `fk_t0` ... lines
-   in the file named under `[save_variables]` in the printer's configuration).
+   in the file named under `[save_variables]` in the printer's configuration). If the update set printers to report to
+   this Hub (`--repoint-printers`), point each one back at the server it reported to before.
 
 4. **Labels.** A label's QR code is the spool's number. Remove or reprint every label printed after the backup's date:
    each label shows its number and the date the spool was added.

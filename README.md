@@ -77,7 +77,8 @@ Klipper and Spoolman-compatible API port, which has no sign-in and answers only 
 clients you list, never the rest of the network. If something doesn't work, `sudo spoolwarden status` on the Hub checks everything and says
 what to do about a failing line.
 
-A Hub that still runs Spoolman is moved to the built-in inventory by an update you start yourself:
+A Hub that still runs Spoolman is moved to the built-in inventory by an update you start yourself; turn its automatic
+updates off first (`sudo spoolwarden features off updates`):
 [Update a Hub that still runs Spoolman](docs/update-from-spoolman.md), and [Going back to Spoolman after a migration](docs/going-back-to-spoolman.md).
 
 Everything else (every command, printers and slot mapping, Slicer presets, the Weigh Station, the Claude connector, remote

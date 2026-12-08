@@ -398,6 +398,9 @@ Label Reader: Cloud (Claude).
 | `sudo spoolwarden config` | Settings: display name, storage, API key, backups, addresses. |
 | `sudo spoolwarden update` | Installs the newest release and keeps your data (`--check` only looks, `--rollback` goes back). |
 
+A Hub not yet moved to the built-in inventory does not reach 0.8.0 with `sudo spoolwarden update`. Turn automatic updates off on it first
+(`sudo spoolwarden features off updates`), then follow [Update a Hub that still runs Spoolman](update-from-spoolman.md).
+
 Every command is in the [user guide](user-guide.md#everyday-commands).
 
 <a id="running-the-server-in-wsl"></a>
