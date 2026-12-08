@@ -51,7 +51,7 @@ A Klipper printer's slots are its tools or lanes:
 | Filament system | Slots | How the Hub sets a slot's spool |
 |---|---|---|
 | One extruder | `T0` | `SET_ACTIVE_SPOOL ID=<spool>` |
-| Toolchanger / IDEX (needs the Klipper add-on) | one per tool, e.g. `L`, `C1` … `C6` | `FK_SET_TOOL_SPOOL TOOL=<n> ID=<spool>` |
+| Toolchanger / IDEX (needs the Klipper add-on) | one per tool, e.g. `L`, `C1` … `C6` | `SW_SET_TOOL_SPOOL TOOL=<n> ID=<spool>` |
 | AFC (Box Turtle …) | one per lane | `SET_SPOOL_ID LANE=<lane> SPOOL_ID=<spool>` |
 | Happy Hare | `G0`, `G1` … | `MMU_GATE_MAP GATE=<n> SPOOLID=<spool>` |
 
@@ -85,7 +85,7 @@ support). The Hub only records each finished job in the printer's usage log; tho
 Hub (correct the spool in Spoolman instead). The printer status warns when Moonraker reports usage to another
 Spoolman, or to none.
 
-On a multi-tool printer Moonraker charges only one spool at a time, so the active spool must follow the tool: the Klipper add-on's `_FK_TOOL_CHANGED T=<n>` does that; add it to the end of your tool-change macro. A tag read by the Tag Reader the add-on installs goes in the active tool. AFC and Happy Hare do
+On a multi-tool printer Moonraker charges only one spool at a time, so the active spool must follow the tool: the Klipper add-on's `_SW_TOOL_CHANGED T=<n>` does that; add it to the end of your tool-change macro (one set up for an earlier add-on keeps working: the add-on's earlier macro names stay as aliases). A tag read by the Tag Reader the add-on installs goes in the active tool. AFC and Happy Hare do
 this themselves.
 
 ## Slicer presets

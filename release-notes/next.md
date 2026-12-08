@@ -148,3 +148,7 @@ The files on the Releases page now carry the Spoolwarden name, and only that nam
 - **The Claude connector.** The Hub's MCP server now calls itself `spoolwarden`. A client that keeps its permissions
   by server name may ask for them once more.
 - **Web Push.** The extra to install is now `spoolwarden[push]`.
+- **Klipper add-on macros.** The add-on's macros now start with `SW_` or `_SW_` (for example `SW_SET_TOOL_SPOOL`,
+  `_SW_TOOL_CHANGED`, `SW_SPOOL_CHECK`). The earlier names stay as aliases for good, and the tool spools and the
+  spool-check setting are kept under both, so your tool-change macro, your slicer's start gcode and going back to
+  an earlier add-on all keep working. Run the add-on installer again (or let Moonraker update it) to get them.
