@@ -270,8 +270,7 @@ def test_the_repair_shows_in_a_dry_run_plan_only_when_a_lock_needs_it(tmp_path, 
     (folder / "inventory.db.admission-lock").write_bytes(b"")
     apply_executor._repair_locks(ex, "/var/lib/spoolwarden-inventory")
     assert capsys.readouterr().out == ("would give the root-owned admission lock "
-                                       "/var/lib/spoolwarden-inventory/inventory.db.admission-lock to spoolwarden-inventory
-")
+                                       "/var/lib/spoolwarden-inventory/inventory.db.admission-lock to spoolwarden-inventory\n")
     assert seen == []                                                       # a dry run changes nothing
 
 
