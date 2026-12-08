@@ -20,6 +20,7 @@ CLI = "/usr/local/bin/spoolwarden"           # the Hub's command
 GUIDED_ANSWERS = (
     (r"Guided Setup\)\? \[[Yy]/[Nn]\] $", "n"),       # "Finish setting up in your browser?": no, ask here
     (r"Install mode: .*\[1\] $", "1"),                # the install mode menu: server
+    (r"Port for the Hub \[\d+\]: $", ""),             # the run holds 443, so the installer asks which port: the offered one
     (r"\[y/N\] $", "n"),                              # any other optional question: its default
     (r"\[Y/n\] $", "y"),
 )       # prompt tail (regex) and reply, tried in this order, for a guided install on a terminal

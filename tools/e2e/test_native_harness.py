@@ -394,3 +394,10 @@ def test_the_built_in_field_list_equals_the_hubs():
     fx = _fixture_module()
     meta = _load("spoolwarden.inventory_meta")
     assert fx.HUB_BUILTIN_FIELDS == {(ent, key) for ent, key, _type in meta.KIT_FIELDS}
+
+
+def test_the_guided_answers_take_the_offered_port_when_the_run_holds_443():
+    scen = _load("tools.e2e.scenarios_native")
+    prompt = "Port for the Hub [8710]: "
+    first = next(reply for pattern, reply in scen.GUIDED_ANSWERS if re.search(pattern, prompt, re.S))
+    assert first == ""          # an empty answer takes the offered port
