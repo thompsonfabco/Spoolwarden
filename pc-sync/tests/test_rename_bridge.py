@@ -122,11 +122,12 @@ def test_a_frozen_build_stands_aside_after_a_rollback(tmp_path, monkeypatch, cap
     monkeypatch.setattr(cli.sys, "executable", str(tmp_path / "spoolwarden-sync.exe"))
     (tmp_path / "filament-kit-sync.exe").write_bytes(b"MZ")
     monkeypatch.setattr(cli, "_dispatch", lambda *a: pytest.fail("a stood-aside build must not run a command"))
-    assert cli.main(["--localappdata", str(tmp_path / "local"), "run"]) == 0
+    local = tmp_path / "standing-aside"                           # not the conftest's LOCALAPPDATA, which exists
+    assert cli.main(["--localappdata", str(local), "run"]) == 0
     assert "this one does nothing" in capsys.readouterr().out
-    assert cli.main(["--localappdata", str(tmp_path / "local"), "run", "--quiet"]) == 0
+    assert cli.main(["--localappdata", str(local), "run", "--quiet"]) == 0
     assert capsys.readouterr().out == ""
-    assert not (tmp_path / "local").exists()                     # neither data folder is touched
+    assert not local.exists()                                    # neither data folder is touched
 
 
 # --- the old timer units -------------------------------------------------------------------------

@@ -28,7 +28,7 @@ def test_release_workflow_triggers_on_version_tags():
 
 def _ci_name(kind: str, rest: str) -> str:
     """A regex for a CI secret or variable read: `kind.FK_<rest>`, or the new name first, `kind.SPOOLWARDEN_<rest> ||
-    kind.FK_<rest>`, while the owner has not yet entered the values under the new names (decision 6)."""
+    kind.FK_<rest>`, while the owner has not yet entered the values under the new names."""
     return rf"{kind}\.(?:SPOOLWARDEN_{rest} \|\| {kind}\.)?FK_{rest}"
 
 
@@ -1172,7 +1172,7 @@ def test_release_workflow_sums_step_runs(tmp_path, with_library):
     assert "spoolwarden-sync-linux-x86_64-1.2.3.tar.gz" in listed     # the Linux PC sync is signed too
     assert "filament-kit-1.2.3.tar.gz" not in listed + files            # the tarball under the new name only
     assert "spoolwarden.apk" in listed and "filament-kit.apk" not in listed + files     # the APK too
-    assert "spoolwarden-sync-" not in listed + files                    # and both PC sync downloads
+    assert "filament-kit-sync-" not in listed + files                    # and both PC sync downloads
 
 
 # --- final review M12: get.sh on an existing install waits for no printer job, as the updater does ---------------
