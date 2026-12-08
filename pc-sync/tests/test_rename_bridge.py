@@ -1,4 +1,4 @@
-"""The rename bridge (R13): the old data folder stays the one in use and the new-named one is kept a copy of it; a
+"""The rename bridge: the old data folder stays the one in use and the new-named one is kept a copy of it; a
 build from after the rename stands aside while a release from before it is installed (a rollback); the old units,
 scheduled task and exes are removed when this release is installed again."""
 import contextlib
