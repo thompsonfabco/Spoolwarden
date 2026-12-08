@@ -19,6 +19,7 @@ const WORDS = {
   inv_import_anyway: "Import even if the source changed while it was read",
   inv_import_cert: "The address uses a certificate this Hub does not know. Its fingerprint is {fingerprint}. Trust it only if you know it is right.",
   inv_import_cert_button: "Trust this certificate and import",
+  inv_import_outside: "This page can reach only addresses on this network. To import from this address, run this on the Hub: `sudo spoolwarden inventory import --from-url {url} --yes`.",
   inv_import_started: "The import is running.",
   inv_import_uploading: "Uploading the file...",
   inv_import_file_wal: "If Spoolman was running when this file was copied, its newest changes may be missing. Stop Spoolman and copy the file again, or use its backup.",
@@ -69,6 +70,7 @@ const T = (key, vars) => {
 };
 const block = (screen, title, ...kids) => h("section", { class: "settings__block", "data-screen": screen, id: "inv-" + screen },
   h("h3", { class: "settings__subtitle", tabindex: "-1", textContent: title }), ...kids);
+const shellQuote = (v) => "'" + String(v).replace(/'/g, "'\\''") + "'";   // one word for a shell
 const mono = (text) => h("code", { class: "mono", textContent: text });
 const line = (text) => h("p", { textContent: text });
 
@@ -109,7 +111,11 @@ function importScreen(state) {
     certBox.replaceChildren();
     needCode(async () => {
       let r;
-      try { r = await api("inventory/probe", { url: url._control.value.trim(), code: theCode() }); } catch (x) { say(box, hubText(x.message), false); return; }
+      try { r = await api("inventory/probe", { url: url._control.value.trim(), code: theCode() }); } catch (x) {
+        // an address outside the networks the Hub's page may reach: say so, and show the command that has no such limit
+        say(box, x.data && x.data.code === "outside_network" ? T("inv_import_outside", { url: shellQuote(url._control.value.trim()) }) : hubText(x.message), false);
+        return;
+      }
       if (r.tls && !r.trusted && r.cert_sha256) {
         certBox.replaceChildren(line(T("inv_import_cert", { fingerprint: r.cert_sha256 })),
           SW.btn(T("inv_import_cert_button"), { cls: "btn--ghost", action: "trust-cert", run: start(r.cert_sha256) }));

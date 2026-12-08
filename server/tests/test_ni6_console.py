@@ -47,9 +47,9 @@ class Rec:
             if inventory_tab.upload_path().exists():
                 self.modes = {"file": stat.S_IMODE(inventory_tab.upload_path().stat().st_mode), "folder": stat.S_IMODE(inventory_tab.upload_path().parent.stat().st_mode)}
             self.at_upload = inventory_tab.upload_path().name if inventory_tab.upload_path().exists() else None
-            self.pinned_at_upload = (config.paths().state / "inventory-file.db").read_bytes() if (config.paths().state / "inventory-file.db").exists() else None
+            self.pinned_at_upload = (config.paths().backups / "inventory-file.db").read_bytes() if (config.paths().backups / "inventory-file.db").exists() else None
         if req.get("op") == "inventory_source_probe":
-            return {"ok": True, "url": req["url"], "tls": True, "cert_sha256": "cd" * 32, "trusted": False, "subject": "CN=old", "not_after": "2030-01-01", "version": "0.27.0", "extra": 1}
+            return {"ok": True, "url": req["url"], "extra": 1}      # the helper has no network: it checks the code and the address
         return {"ok": True, "size": 5, "sha256": "ab" * 32}
 
     def open_file(self, req):
@@ -224,9 +224,10 @@ def test_a_job_sends_the_code_on_to_the_helper_which_checks_it(app, rec, monkeyp
     assert rec.reqs[-1]["code"] == CODE
 
 
-def test_the_upload_is_written_pinned_and_removed(app, rec, env):  # noqa: F811
+def test_the_upload_is_written_pinned_and_removed(app, rec, env, tmp_path, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("SPOOLWARDEN_BACKUPS", str(tmp_path / "backups"))     # root's folder, where the helper pins the file
     c = client(app)
-    pinned = config.paths().state / "inventory-file.db"       # NI-5's inventory_file_path(): root's file
+    pinned = config.paths().backups / "inventory-file.db"       # NI-5's inventory_file_path(): root's file
     pinned.parent.mkdir(parents=True, exist_ok=True)
     pinned.write_bytes(b"root's copy")
     r = c.post("/setup/api/inventory/upload", content=b"abc", headers={**H, "X-Setup-Code": CODE})
@@ -237,14 +238,34 @@ def test_the_upload_is_written_pinned_and_removed(app, rec, env):  # noqa: F811
     assert pinned.read_bytes() == b"root's copy" and rec.pinned_at_upload == b"root's copy"   # the console never wrote or removed the pinned file
 
 
-def test_the_source_probe_goes_through_the_helper_and_returns_the_fingerprint(app, rec):
+def test_the_source_probe_goes_through_the_helper_and_returns_the_fingerprint(app, rec, monkeypatch):
+    from spoolwarden import inventory_migration as mig
+    seen = []
+    monkeypatch.setattr(mig, "probe_source", lambda url, **kw: seen.append(url) or mig.SourceProbe(
+        url, True, "cd" * 32, False, "CN=old", "2030-01-01", "0.27.0"))     # this server reads the certificate
     r = post(client(app), "inventory/probe", {"url": " https://old.example:7000 "})
     assert r.status_code == 200, r.text
     assert r.json()["cert_sha256"] == "cd" * 32 and r.json()["trusted"] is False and "extra" not in r.json()
+    assert seen == ["https://old.example:7000"]
     sent = rec.reqs[-1]
     assert (sent["op"], sent["code"], sent["url"]) == ("inventory_source_probe", CODE, "https://old.example:7000")
     assert post(client(app), "inventory/probe", {"url": ""}).status_code == 400
     assert not [q for q in rec.reqs if q["op"] == "job"]            # a probe starts nothing
+
+
+def test_an_address_outside_the_reachable_networks_gets_the_command_to_run_instead(app, rec, monkeypatch):
+    from spoolwarden import inventory_migration as mig
+
+    def refused(url, **kw):
+        raise mig.OutsideNetwork("outside")
+
+    monkeypatch.setattr(mig, "probe_source", refused)
+    r = post(client(app), "inventory/probe", {"url": "https://100.64.0.9:7912/it's"})
+    assert r.status_code == 409 and r.json()["code"] == "outside_network" and r.json()["field"] == "url"
+    assert "only addresses on this network" in r.json()["error"]
+    assert "sudo spoolwarden inventory import --from-url 'https://100.64.0.9:7912/it'\"'\"'s' --yes" in r.json()["error"]
+    js = (STATIC / "setup_inventory_screens.js").read_text(encoding="utf-8")
+    assert 'code === "outside_network"' in js and "inv_import_outside" in js     # the screen shows its own words and the line
 
 
 # ---------- Klipper switch ----------

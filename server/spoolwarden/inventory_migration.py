@@ -61,11 +61,14 @@ STAGE_PREFIX = ".native-import-"  # a staging folder beside the native folder: `
 META_NAME = "inventory-meta.db"  # the meta file beside the store (field definitions and settings)
 ASIDE = ".aside-"  # a set-aside store: `<name>.aside-<date>`
 DIFF_WAIT = 10  # seconds between the two reads of the D4 compare
-REQUEST_NAME = "inventory-import-request.xml"  # the pending job request in the state folder
+REQUEST_NAME = "inventory-import-request.xml"  # the pending job request in the root-only backups folder
 REPORT_NAME = "inventory-import-report.xml"  # the import report in the state folder
 PENDING_REPORT = "report.pending.xml"  # the report kept in the staging folder until the real one is written (root, 0600)
 MAX_IMPORT_FILE_BYTES = 256 * 2**20  # the largest uploaded old-inventory file the pin step copies
-PENDING_FILE = "inventory-file.db"  # the pinned uploaded Spoolman file in the state folder
+PENDING_FILE = "inventory-file.db"  # the pinned uploaded Spoolman file in the root-only backups folder
+SCRATCH_PREFIX = ".import-read-"  # the name start of the folder the file check reads in, in the backups folder
+SCRATCH_FILES = (PENDING_FILE + ".tmp", PENDING_FILE + ".part", REQUEST_NAME + ".tmp")  # temp files of the pin and request
+SCRATCH_MIN_AGE = 300  # seconds before a leftover is swept (longer than the helper's 120 s limit, so a live check is safe)
 FAILED_CODES = ("spoolman_unreachable", "spoolman_error")  # usage entry errors that mean "nothing was written"
 SPOOLMAN_DATA = Path("/var/lib/spoolman")  # the old Spoolman data kept after a migration (D16)
 OLD_DATA_FOLDER = "old-data"  # folder in the backups folder holding the final archive of D16
@@ -80,6 +83,10 @@ _log = logging.getLogger(__name__)  # the module logger
 
 class MigrationError(RuntimeError):
     pass
+
+
+class OutsideNetwork(MigrationError):
+    """The address is one the kernel's IP filter of the process refuses (a public, CGNAT or link-local address)."""
 
 
 # ---------------------------------------------------------------- data shapes
@@ -639,6 +646,8 @@ class _Origin:
             raise MigrationError(
                 "The source's certificate is not trusted; confirm its fingerprint first (SHA-256): "
                 f"{seen}") from None
+        except PermissionError:
+            raise OutsideNetwork("The Spoolman address is outside the networks this process may reach.") from None
         except (OSError, ValueError, http.client.HTTPException) as exc:
             raise MigrationError(f"The Spoolman address could not be read ({type(exc).__name__}).") from None
 
@@ -736,9 +745,9 @@ def _is_own_host(host: str) -> bool:
     return bool(wanted & own) or any(a.is_loopback for a in wanted)
 
 
-def probe_source(url: str, *, timeout: float = 10) -> SourceProbe:
-    """Read a source's address and certificate and change nothing. ValueError for a malformed address or a scheme
-    other than http and https; MigrationError when it is this Hub's own listener or cannot be reached."""
+def split_source(url: str) -> tuple:
+    """`(parts, tls, port, base, normalized address)` of a source address; ValueError for a malformed address or a
+    scheme other than http and https. Reads no network, so the page helper (no network of its own) can check it."""
     if not isinstance(url, str):
         raise ValueError("Give the Spoolman address as http://host:port or https://host:port.")
     parts = urlsplit(url.strip())
@@ -752,7 +761,13 @@ def probe_source(url: str, *, timeout: float = 10) -> SourceProbe:
     tls = parts.scheme == "https"
     port = port or (443 if tls else 80)
     base = parts.path.rstrip("/")
-    norm = f"{parts.scheme}://{parts.netloc}{base}"
+    return parts, tls, port, base, f"{parts.scheme}://{parts.netloc}{base}"
+
+
+def probe_source(url: str, *, timeout: float = 10) -> SourceProbe:
+    """Read a source's address and certificate and change nothing. ValueError for a malformed address or a scheme
+    other than http and https; MigrationError when it is this Hub's own listener or cannot be reached."""
+    parts, tls, port, base, norm = split_source(url)
     if port == 7912 and _is_own_host(parts.hostname) and config.load().get("inventory_backend") == "native":
         raise MigrationError("That address is this Hub's own inventory listener, not a source.")
     fingerprint = subject = not_after = None
@@ -770,6 +785,8 @@ def probe_source(url: str, *, timeout: float = 10) -> SourceProbe:
                     continue
             fingerprint = hashlib.sha256(der).hexdigest()
             subject, not_after = _cert_details(der)
+    except PermissionError:
+        raise OutsideNetwork("The Spoolman address is outside the networks this process may reach.") from None
     except (OSError, ssl.SSLError, UnboundLocalError) as exc:
         raise MigrationError(f"The Spoolman address could not be reached ({type(exc).__name__}).") from None
     version = None
@@ -779,6 +796,8 @@ def probe_source(url: str, *, timeout: float = 10) -> SourceProbe:
         origin.url, origin.trust, origin.cert = norm, (fingerprint if not trusted else None), None
         info, _, _ = origin.get("/api/v1/info")
         version = info.get("version") if isinstance(info, dict) and isinstance(info.get("version"), str) else None
+    except OutsideNetwork:
+        raise
     except MigrationError:
         version = None
     if not tls and version is None:
@@ -1025,7 +1044,9 @@ def read_database_file(path: Path, scratch: Path, *, rows: bool = True, into: Pa
 def check_file(path: Path, into: Path | None = None) -> str:
     """The SHA-256 of a Spoolman v0.27.0 database file, MigrationError when it is not one. With `into`, the checked
     content (the -wal merged in) is also written there as one self-contained file."""
-    folder = _scratch_root() / (".import-read-" + secrets.token_hex(6))
+    root = config.paths().backups   # the page helper's one writable place beside /etc: its sandbox makes /var/lib read-only
+    bio.make_dirs(root, 0o700)
+    folder = root / (SCRATCH_PREFIX + secrets.token_hex(6))
     folder.mkdir(mode=0o700)
     try:
         return read_database_file(path, folder, rows=False, into=into)[1]
@@ -1035,7 +1056,7 @@ def check_file(path: Path, into: Path | None = None) -> str:
 
 def _capture_file(path: Path) -> Snapshot:
     pinned = Path(path).name == PENDING_FILE  # the pin lies where the Hub user can write: its neighbours are ignored
-    folder = Path(_scratch_root()) / (".import-read-" + secrets.token_hex(6))
+    folder = Path(_scratch_root()) / (SCRATCH_PREFIX + secrets.token_hex(6))
     folder.mkdir(mode=0o700)
     try:
         rows, sha = read_database_file(path, folder, sidecars=not pinned)
@@ -1270,6 +1291,38 @@ def cleanup_at_start(cfg: dict) -> list[str]:
     return notes
 
 
+def sweep_import_scratch(min_age: float = SCRATCH_MIN_AGE) -> int:
+    """Remove the import's own leftovers in the backups folder (a read folder `.import-read-*`, the pin and request temp
+    files, the CLI's `.part`) that are older than `min_age` seconds, because a killed helper or job never runs its
+    `finally`. Names only: a backup, the pinned file and the pending request are never touched. The number removed."""
+    folder = config.paths().backups
+    names = tuple(SCRATCH_FILES)
+    try:
+        listed = [(e.name, e.is_dir(follow_symlinks=False), e.stat(follow_symlinks=False).st_mtime)
+                  for e in os.scandir(folder)]
+    except OSError:
+        return 0
+    gone = 0
+    for name, is_dir, mtime in listed:
+        if time.time() - mtime < min_age:
+            continue
+        if is_dir and name.startswith(SCRATCH_PREFIX):
+            bio.rmtree(folder / name)
+        elif name in names:
+            bio.unlink(folder / name)
+        else:
+            continue
+        gone += 1
+    return gone
+
+
+def remove_old_import_leftovers() -> None:
+    """Delete the pinned file and request an earlier build left in the state folder (they now live in the backups
+    folder; the page helper cannot write the state folder, so root removes them here, in the job or the command)."""
+    for name in (PENDING_FILE, REQUEST_NAME):
+        bio.unlink(config.paths().state / name)
+
+
 def aside_stores() -> list[AsideStore]:
     """Set-aside stores and meta files, oldest first (names and sizes only)."""
     out = []
@@ -1462,7 +1515,9 @@ def finish(raw: dict, units: list[str], policy: takeover.Policy | None, step, *,
 
 
 def request_path() -> Path:
-    return config.paths().state / "inventory-import-request.xml"
+    """The pending job request (root 0600), in the root-only backups folder: the page helper may write only there and
+    in the settings folder, and the job unit that reads it can reach both."""
+    return config.paths().backups / REQUEST_NAME
 
 
 def report_path() -> Path:
@@ -1470,8 +1525,8 @@ def report_path() -> Path:
 
 
 def inventory_file_path() -> Path:
-    """Where the uploaded Spoolman file waits (root-owned)."""
-    return config.paths().state / PENDING_FILE
+    """Where the uploaded Spoolman file waits (root-owned, in the root-only backups folder like a restore's upload)."""
+    return config.paths().backups / PENDING_FILE
 
 
 def _write_report(report: ImportReport) -> None:
@@ -1769,6 +1824,8 @@ def _run_import(req: dict) -> int:
         source = Source("url", "", req.get("url"))
     notes_in = (WAL_ALONE_NOTE,) if _flag(req, "wal_alone") else ()  # decided from the given file at check time
     answers = Answers(import_anyway=_flag(req, "import_anyway"), trust_cert=req.get("trust_cert") or None)
+    sweep_import_scratch()
+    remove_old_import_leftovers()
     step = steps.Steps(4).next
     step("Checking the inventory")
     with leases(cfg):

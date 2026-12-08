@@ -221,7 +221,7 @@ def test_a_staged_file_import_keeps_a_null_initial_weight_and_a_used_up_spool(na
     assert staged.report.counts == mig.Counts(1, 1, 2)
 
 
-def test_a_file_that_is_not_a_spoolman_is_refused(tmp_path):
+def test_a_file_that_is_not_a_spoolman_is_refused(native, tmp_path):
     other = tmp_path / "other.db"
     with closing(sqlite3.connect(other)) as db:
         db.execute("CREATE TABLE spool (id integer)")
@@ -242,6 +242,7 @@ def native(tmp_path, monkeypatch):
         (tmp_path / name).mkdir(exist_ok=True)
         monkeypatch.setenv(f"FK_{name.upper()}", str(tmp_path / name))
     monkeypatch.setenv("FK_BACKUPS", str(tmp_path / "backups"))
+    (tmp_path / "backups").mkdir(mode=0o700, exist_ok=True)       # the installer makes root's backups folder (where a pinned file and a request wait)
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
     target = tmp_path / "var" / "native" / "inventory.db"
     monkeypatch.setenv("FK_NATIVE_INVENTORY_DB", str(target))
@@ -1149,18 +1150,26 @@ def test_the_import_jobs_refuse_a_store_with_records(jobs, native):
 
 
 @pytest.mark.skipif(os.name != "posix", reason="the job reads a request root wrote: root owner and mode checks are POSIX")
-def test_a_self_signed_source_needs_the_confirmed_fingerprint_and_a_mismatch_stops_everything(jobs, monkeypatch):
+def test_a_self_signed_source_needs_the_confirmed_fingerprint_in_the_job_not_in_the_helper(jobs, monkeypatch, capsys):
     seen = "ab" * 32
-    monkeypatch.setattr(mig, "probe_source", lambda url, **kw: mig.SourceProbe(url, True, seen, False, None, None, "0.27.0"))
     job = {"name": "inventory_import_url", "confirm": "import", "url": "https://192.0.2.7:7912"}
-    with pytest.raises(ops_system.Refused, match="not trusted; confirm its fingerprint first") as e:
-        ops_system._job(job)
-    assert e.value.status == 409 and seen in e.value.message
-    with pytest.raises(ops_system.Refused, match="changed since you confirmed it"):
-        ops_system._job({**job, "trust_cert": "cd" * 32})
-    assert not jobs
-    ops_system._job({**job, "trust_cert": seen.upper()})
-    assert jobs == ["inventory_import_url"] and mig.read_request()["trust_cert"] == seen
+
+    def no_network(url, **kw):
+        raise AssertionError("the page helper has no network: it must not probe the source")
+
+    monkeypatch.setattr(mig, "probe_source", no_network)
+    ops_system._job(job)                                  # the helper only checks the address and writes the request
+    assert jobs == ["inventory_import_url"] and mig.read_request()["url"] == "https://192.0.2.7:7912"
+    with pytest.raises(ops_system.Refused, match="hexadecimal"):
+        ops_system._job({**job, "trust_cert": "zz"})
+    with pytest.raises(ops_system.Refused) as bad:
+        ops_system._job({**job, "url": "ftp://192.0.2.7"})
+    assert bad.value.status == 400
+    monkeypatch.setattr(mig, "probe_source", lambda url, **kw: mig.SourceProbe(url, True, seen, False, None, None, "0.27.0"))
+    mig.write_request("inventory_import_url", url=job["url"], trust_cert="")          # the job (which has a network) refuses
+    assert mig.run_pending() == 1 and f"(SHA-256): {seen}" in capsys.readouterr().out
+    mig.write_request("inventory_import_url", url=job["url"], trust_cert="cd" * 32)
+    assert mig.run_pending() == 1 and "changed since you confirmed it" in capsys.readouterr().out
 
 
 def test_a_trusted_certificate_is_still_compared_when_a_fingerprint_is_given(monkeypatch):
@@ -1171,19 +1180,15 @@ def test_a_trusted_certificate_is_still_compared_when_a_fingerprint_is_given(mon
         mig.check_trust("https://x.example:443", "cd" * 32)
 
 
-def test_the_probe_op_reports_what_the_source_shows_and_refuses_what_it_cannot_read(native, monkeypatch):
-    ok = mig.SourceProbe("https://s:7912", True, "ab" * 32, False, "CN=s", "2030-01-01T00:00:00Z", "0.27.0")
-    monkeypatch.setattr(mig, "probe_source", lambda url, **kw: ok)
-    assert ops_system._inventory_source_probe({"url": "https://s:7912"}) == {
-        "url": "https://s:7912", "tls": True, "cert_sha256": "ab" * 32, "trusted": False, "subject": "CN=s",
-        "not_after": "2030-01-01T00:00:00Z", "version": "0.27.0"}
-    monkeypatch.undo()
+def test_the_probe_op_only_checks_the_address_because_the_helper_has_no_network(native, monkeypatch):
+    def no_network(url, **kw):
+        raise AssertionError("the page helper has no network: it must not probe the source")
+
+    monkeypatch.setattr(mig, "probe_source", no_network)
+    assert ops_system._inventory_source_probe({"url": " https://s:7912/ "}) == {"url": "https://s:7912"}
     with pytest.raises(ops_system.Refused) as bad:
         ops_system._inventory_source_probe({"url": "ftp://s"})
     assert bad.value.status == 400
-    with pytest.raises(ops_system.Refused) as down:
-        ops_system._inventory_source_probe({"url": "http://127.0.0.1:9"})
-    assert down.value.status == 502
 
 
 @pytest.mark.skipif(os.name != "posix", reason="the job reads a request root wrote: root owner and mode checks are POSIX")
@@ -1211,14 +1216,15 @@ def staged(native, monkeypatch, tmp_path):
     return folder, (tmp_path / "good.db").read_bytes()
 
 
-def test_the_upload_op_pins_the_staged_file_and_removes_the_staged_copy(staged):
+def test_the_upload_op_pins_the_staged_file_in_the_backups_folder(staged):
     import hashlib
     folder, good = staged
     (folder / "import.bin").write_bytes(good)
     assert ops_system._inventory_file_upload({}) == {"sha256": hashlib.sha256(good).hexdigest(), "size": len(good)}
     dest = mig.inventory_file_path()
     assert dest.read_bytes() == good and dest.stat().st_mode & 0o777 == 0o600
-    assert not (folder / "import.bin").exists() and not dest.with_name(dest.name + ".tmp").exists()
+    assert dest.parent == config.paths().backups and not dest.with_name(dest.name + ".tmp").exists()
+    assert (folder / "import.bin").exists()     # the staged copy is the Hub user's, in a folder the helper cannot write: the console removes it
 
 
 @pytest.mark.parametrize("what", ["missing", "link", "folder_link", "other_owner", "fifo", "too_large", "not_spoolman"])
@@ -1541,3 +1547,89 @@ def test_managed_capture_is_refused_for_a_klipper_printer_that_does_not_answer(m
     with pytest.raises(mig.work_admission.WorkBusy, match="active or has unknown job status"):
         mig._capture_managed()
     assert not mig._FREEZE
+
+
+# ---------------------------------------------------------------- scratch, leftovers, reach, run time (review C-A1..C-A7)
+
+
+def _aged(path: Path, seconds: float) -> Path:
+    """`path` with its modification time `seconds` in the past."""
+    import time
+    then = time.time() - seconds
+    os.utime(path, (then, then))
+    return path
+
+
+def test_the_sweep_removes_only_the_imports_own_old_scratch_from_the_backups_folder(native):
+    folder = config.paths().backups
+    old_read, new_read = folder / ".import-read-aa", folder / ".import-read-bb"
+    for d in (old_read, new_read, folder / ".preview-x", folder / ".pin-dec-x"):
+        d.mkdir()
+        (d / "inside").write_bytes(b"x")
+    keep = [folder / "2026-12-01.tar.gz", folder / "inventory-file.db", folder / "inventory-import-request.xml",
+            folder / "backup-pending.zip"]
+    scratch = [folder / "inventory-file.db.tmp", folder / "inventory-file.db.part", folder / "inventory-import-request.xml.tmp"]
+    for f in [*keep, *scratch]:
+        f.write_bytes(b"x")
+    for p in [old_read, *keep, *scratch, folder / ".preview-x", folder / ".pin-dec-x"]:
+        _aged(p, 3600)
+    assert mig.sweep_import_scratch() == 4          # the old read folder and the three old temp files
+    assert not old_read.exists() and new_read.exists()      # a fresh one may belong to a check that is running
+    assert all(not f.exists() for f in scratch) and all(f.exists() for f in keep)
+    assert (folder / ".preview-x" / "inside").exists() and (folder / ".pin-dec-x" / "inside").exists()
+
+
+def test_the_helper_sweeps_at_each_upload_and_import_start(jobs, tmp_path, monkeypatch):
+    for name in ("inventory-file.db.tmp", "inventory-import-request.xml.tmp"):
+        f = config.paths().backups / name
+        f.write_bytes(b"left by a killed helper")
+        _aged(f, 3600)
+    ops_system._job({"name": "inventory_import_url", "confirm": "import", "url": "http://192.0.2.7:7000"})
+    assert not (config.paths().backups / "inventory-file.db.tmp").exists()
+    assert not (config.paths().backups / "inventory-import-request.xml.tmp").exists()
+    folder = config.paths().backups / ".import-read-zz"
+    folder.mkdir()
+    _aged(folder, 3600)
+    monkeypatch.setattr(config, "uid_of", lambda user: os.getuid())
+    with pytest.raises(ops_system.Refused):            # nothing staged: refused, but the sweep ran first
+        ops_system._inventory_file_upload({})
+    assert not folder.exists()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX ownership")
+def test_an_import_removes_the_pin_and_request_an_earlier_build_left_in_the_state_folder(native, tmp_path, monkeypatch):
+    _cli_env(native, monkeypatch)
+    old = [config.paths().state / "inventory-file.db", config.paths().state / "inventory-import-request.xml"]
+    for f in old:
+        f.write_bytes(b"left by 0.8.0 before the sandbox fix")
+    assert mig.run_cli_import(path=str(_spoolman_db(tmp_path / "given.db")), yes=True) == 0
+    assert not any(f.exists() for f in old)
+
+
+@pytest.mark.parametrize("scheme", ["http", "https"])
+def test_an_address_the_ip_filter_refuses_is_named_outside_the_network_not_unreachable(native, monkeypatch, scheme):
+    import socket
+
+    def refused(*a, **kw):
+        raise PermissionError(1, "Operation not permitted")
+
+    monkeypatch.setattr(socket, "create_connection", refused)
+    with pytest.raises(mig.OutsideNetwork):
+        mig.probe_source(f"{scheme}://100.64.0.9:7000")
+    monkeypatch.setattr(socket, "create_connection", lambda *a, **kw: (_ for _ in ()).throw(ConnectionRefusedError()))
+    with pytest.raises(mig.MigrationError) as e:
+        mig.probe_source(f"{scheme}://192.0.2.9:7000")
+    assert not isinstance(e.value, mig.OutsideNetwork)          # an ordinary refusal keeps its own message
+
+
+def test_the_import_jobs_run_in_the_job_unit_which_has_no_run_time_limit_of_the_helper():
+    """The page helper is killed after RuntimeMaxSec=120; the import runs in a job unit started over the bus."""
+    units = Path(__file__).resolve().parents[2] / "install" / "systemd"
+    helper = next(units.glob("*-setup@.service")).read_text(encoding="utf-8")
+    job = next(units.glob("*-setup-job@.service")).read_text(encoding="utf-8")
+    assert "RuntimeMaxSec=120" in helper and "RuntimeMaxSec" not in job
+    assert "TimeoutStartSec=60min" in job
+    for name in ("inventory_import_file", "inventory_import_url"):
+        assert name in helper_jobs.JOBS             # started as a job unit, never run inside the helper's own process
+    helper_text = (Path(ops_system.__file__)).read_text(encoding="utf-8")
+    assert "run_pending" not in helper_text and "_run_import" not in helper_text

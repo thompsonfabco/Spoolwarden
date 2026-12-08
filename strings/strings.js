@@ -6041,6 +6041,7 @@ window.SW_TEXT = Object.freeze({
   "inv_import_anyway": "Import even if the source changed while it was read",
   "inv_import_cert": "The address uses a certificate this Hub does not know. Its fingerprint is {fingerprint}. Trust it only if you know it is right.",
   "inv_import_cert_button": "Trust this certificate and import",
+  "inv_import_outside": "This page can reach only addresses on this network. To import from this address, run this on the Hub: `sudo spoolwarden inventory import --from-url {url} --yes`.",
   "inv_import_started": "The import is running.",
   "inv_import_uploading": "Uploading the file...",
   "inv_import_file_wal": "If Spoolman was running when this file was copied, its newest changes may be missing. Stop Spoolman and copy the file again, or use its backup.",
