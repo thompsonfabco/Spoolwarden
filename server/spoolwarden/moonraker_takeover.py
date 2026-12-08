@@ -72,15 +72,37 @@ class Policy:
         payload = json.dumps({"armed": armed, **extra, **self.config()}, sort_keys=True) + "\n"
         return Action("install_file", (str(POLICY), payload, "0644", "root:root"))
 
-    def install_actions(self, *, printer_edits: bool = False):
+    def install_actions(self, *, printer_edits: bool = False, api_clients=None):
+        """The unit, its drop-in (this policy's printers joined with the D12 client list, 3.3) and the policy file,
+        closed."""
         from .apply import Action
 
-        allowed = " ".join(address + "/32" for address in self.clients if address != str(LOCAL))
-        dropin = "[Service]\nIPAddressAllow=localhost\n"
-        if allowed:
-            dropin += f"IPAddressAllow={allowed}\n"
+        dropin = dropin_text(self, api_clients)
         return [Action("install_unit", UNIT), Action("install_file", (DROPIN, dropin, "0644", "root:root")),
                 self.policy_action(armed=False, printer_edits=printer_edits)]
+
+
+def dropin_text(policy: Policy | None, api_clients=None) -> str:
+    """The listener's systemd IPAddressAllow drop-in: localhost, the policy's printers (/32) and the client list's
+    addresses and networks (plan 3.3: written from both lists)."""
+    allowed = [address + "/32" for address in (policy.clients if policy else ()) if address != str(LOCAL)]
+    for entry in (api_clients.allow_entries() if api_clients is not None else ()):
+        if entry not in allowed:
+            allowed.append(entry)
+    dropin = "[Service]\nIPAddressAllow=localhost\n"
+    if allowed:
+        dropin += f"IPAddressAllow={' '.join(allowed)}\n"
+    return dropin
+
+
+def clients_policy_action(*, armed: bool):
+    """The policy file of a Hub with D12 clients but no Klipper printer: no printer admitted, bind from the client
+    file. `Policy.parse` would refuse it (it needs a printer); `read_admission` reads it. 0.7.7 never reads it: with
+    no `native_moonraker` in the settings its apply disables the unit (plan 3.3, V9)."""
+    from .apply import Action
+
+    payload = json.dumps({"armed": armed, "bind": "0.0.0.0", "clients": []}, sort_keys=True) + "\n"
+    return Action("install_file", (str(POLICY), payload, "0644", "root:root"))
 
 
 def read_policy(path: Path) -> tuple[Policy, bool]:
@@ -97,6 +119,70 @@ def read_policy(path: Path) -> tuple[Policy, bool]:
     if type(info.pop("printer_edits", False)) is not bool:
         raise ValueError("invalid Moonraker printer-edits switch")
     return Policy.parse(info), armed
+
+
+def read_admission(path: Path = POLICY) -> tuple[Policy | None, bool]:
+    """The listener's reader of its policy file: (printer policy, armed). The policy is None for a clients-only Hub's
+    file (`clients_policy_action`); anything else reads as `read_policy` does. Raises OSError or ValueError."""
+    with path.open("rb") as file:
+        data = file.read(MAX_POLICY_BYTES + 1)
+    if len(data) > MAX_POLICY_BYTES:
+        raise ValueError("Moonraker policy too large")
+    info = json.loads(data)
+    if isinstance(info, dict) and info.get("clients") == [] and set(info) == {"armed", "bind", "clients"}:
+        if type(info["armed"]) is not bool or info["bind"] != "0.0.0.0":
+            raise ValueError("invalid listener policy")
+        return None, info["armed"]
+    return read_policy(path)
+
+
+def listener_bind(policy: Policy | None, api_clients) -> str | None:
+    """The address the listener binds: the network when the client list has entries, else the policy's own bind;
+    None when neither list has entries."""
+    if api_clients is not None and api_clients.clients:
+        return api_clients.bind or "0.0.0.0"
+    return policy.bind if policy is not None else None
+
+
+def listener_actions(cfg: dict, api_clients) -> tuple[list, list]:
+    """(install actions, start actions) for the listener, or ([], []) when neither list has entries. The listener is
+    on when the printer policy or the D12 client list has entries (plan 3.3, B R7-2); a clients-only Hub's policy
+    file admits no printer."""
+    from .apply import Action
+
+    bridge = for_config(cfg)
+    clients = api_clients if api_clients is not None and api_clients.clients else None
+    ready = [Action("enable", UNIT), Action("wait_http", f"http://127.0.0.1:{PORT}{READY}")]
+    if bridge is not None:
+        edits = printer_edits(cfg)
+        return (bridge.install_actions(printer_edits=edits, api_clients=clients),
+                [*ready, bridge.policy_action(armed=True, printer_edits=edits)])
+    if clients is not None and cfg.get("inventory_backend") == "native":
+        dropin = dropin_text(None, clients)
+        return ([Action("install_unit", UNIT), Action("install_file", (DROPIN, dropin, "0644", "root:root")),
+                 clients_policy_action(armed=False)],
+                [*ready, clients_policy_action(armed=True)])
+    return [], []
+
+
+def sync_clients(cfg: dict, api_clients) -> None:
+    """Bring the listener in line after the client list changed (root): rewrite the drop-in and restart the listener
+    when either list has entries, else switch it off (only when no printer policy is set). Raises TakeoverError."""
+    from . import apply
+
+    install, start = listener_actions(cfg, api_clients)
+    if not install:
+        if cfg.get("native_moonraker") is None:
+            apply.execute([apply.Action("disable", UNIT), apply.Action("remove_file", str(POLICY)),
+                           apply.Action("remove_file", DROPIN), apply.Action("daemon_reload")])
+        return
+    if _port_holder() == "other":
+        raise TakeoverError(f"Another program is using port {PORT}. Stop it before switching the listener on.")
+    try:
+        apply.execute([*install, apply.Action("daemon_reload"), *start])
+    except apply.ApplyError:
+        raise TakeoverError("The listener did not start. Check the Hub system log, then run: "
+                            "sudo spoolwarden modules apply") from None
 
 
 def read_printer_edits(path: Path = POLICY) -> bool:
@@ -460,7 +546,8 @@ def enable(cfg: dict, printer_ids: Sequence[str], *, write_printer_config: bool)
     before = config.load_raw()
     config.save({**before, "native_moonraker": policy.config()})
     try:
-        apply.execute([*policy.install_actions(printer_edits=printer_edits(cfg)), apply.Action("daemon_reload"), apply.Action("enable", UNIT),
+        apply.execute([*policy.install_actions(printer_edits=printer_edits(cfg), api_clients=_api_clients()),
+                       apply.Action("daemon_reload"), apply.Action("enable", UNIT),
                        apply.Action("wait_http", URL + READY), policy.policy_action(armed=True, printer_edits=printer_edits(cfg))])
     except apply.ApplyError:
         config.save(before)
@@ -491,8 +578,19 @@ def disable(cfg: dict) -> None:
     raw = config.load_raw()
     if "native_moonraker" in raw:
         config.save({k: v for k, v in raw.items() if k != "native_moonraker"})
+    clients = _api_clients()
+    if clients.clients:     # the D12 clients keep the listener: it stays up for them alone (plan 3.3)
+        sync_clients({k: v for k, v in config.load().items() if k != "native_moonraker"}, clients)
+        return
     apply.execute([apply.Action("disable", UNIT), apply.Action("remove_file", str(POLICY)),
                    apply.Action("remove_file", DROPIN), apply.Action("daemon_reload")])
+
+
+def _api_clients():
+    """The D12 client list as the listener sees it (a broken file admits nobody)."""
+    from . import inventory_api_clients
+
+    return inventory_api_clients.read()
 
 
 def printers_off_hub(cfg: dict, *, timeout: float = 4) -> list[OffHub]:

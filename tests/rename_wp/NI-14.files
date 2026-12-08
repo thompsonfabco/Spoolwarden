@@ -1,0 +1,26 @@
+STATE | open
+# NI-14: plan 3.3 and BUILD-BRIEF-wave2-builder1.md; written at the start commit on 5e7e51580
+server/spoolwarden/native_inventory_service.py
+server/spoolwarden/moonraker_takeover.py
+server/spoolwarden/apply/plan.py
+server/spoolwarden/inventory_api_clients.py
+server/spoolwarden/inventory_database.py
+server/spoolwarden/cli/cmd_inventory_api_clients.py
+server/spoolwarden/cli/__init__.py
+server/spoolwarden/setup_console/inventory_api_clients_tab.py
+server/spoolwarden/setup_console/__init__.py
+server/spoolwarden/setup_static/setup_inventory_api_clients.js
+server/spoolwarden/helper/ops_system.py
+server/spoolwarden/api/routes_inventory.py
+server/spoolwarden/web/static/app-inventory-api-clients.js
+android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/inventory/ApiClientsScreen.kt
+android/app/src/main/res/values/strings_pending_ni14.xml
+server/tests/test_spoolman_api_compat.py
+server/tests/data/spoolman_v027_contract.json
+server/tests/test_inventory_api_clients.py
+server/tests/test_inventory_api_clients_manage.py
+server/tests/test_native_inventory_service.py
+server/tests/test_inventory_database.py
+server/tests/test_inventory_meta.py
+server/tests/test_moonraker_takeover.py
+server/tests/test_apply_plan.py
