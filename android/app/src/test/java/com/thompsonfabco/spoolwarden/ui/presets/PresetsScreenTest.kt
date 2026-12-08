@@ -410,7 +410,7 @@ class PresetsScreenTest {
     @Test fun anEmptyListAndNoFilamentsWithoutALine() {
         val empty = FakePresets().also { it.lines = emptyList(); it.uncoveredList = emptyList() }
         show(empty)
-        rule.onNodeWithText("No lines yet. They are made from the filaments in Spoolman at the next build or when a spool is added.").assertExists()
+        rule.onNodeWithText("No lines yet. They are made from the filaments in the inventory at the next build or when a spool is added.").assertExists()
         rule.onNodeWithText("Every filament has a preset line.").assertExists()
         auditAllFour("Build presets now")
     }

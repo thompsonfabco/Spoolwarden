@@ -429,7 +429,7 @@ class Reader:
             except Problem as e:
                 return reply(409, "error", str(e))
             except SpoolmanError as e:
-                return reply(502, "error", "Spoolman is not reachable" if e.status is None else str(e))
+                return reply(502, "error", "The inventory is not reachable" if e.status is None else str(e))
         return wrapper
 
     def _kit(self, request_or_tid):

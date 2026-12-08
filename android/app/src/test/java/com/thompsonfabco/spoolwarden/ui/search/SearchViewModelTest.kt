@@ -113,7 +113,7 @@ class SearchViewModelTest {
         error = ApiError(502, "internal", "The Hub returned an error (502)", noHubMessage = true)
         vm.search()
         assertEquals(HubFailure.Unexpected, vm.state.value.failure)
-        error = ApiError(503, "spoolman_unreachable", "Spoolman is not reachable")
+        error = ApiError(503, "spoolman_unreachable", "The inventory is not reachable")
         vm.search()
         assertEquals(HubFailure.SpoolmanDown, vm.state.value.failure)
         error = FingerprintMismatch("aa", "bb")

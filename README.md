@@ -78,8 +78,7 @@ clients you list, never the rest of the network. If something doesn't work, `sud
 what to do about a failing line.
 
 A Hub that still runs Spoolman is moved to the built-in inventory by an update you start yourself:
-[Update a Hub that still runs Spoolman](docs/update-from-spoolman.md), and
-[Going back to Spoolman after a migration](docs/going-back-to-spoolman.md).
+[Update a Hub that still runs Spoolman](docs/update-from-spoolman.md), and [Going back to Spoolman after a migration](docs/going-back-to-spoolman.md).
 
 Everything else (every command, printers and slot mapping, Slicer presets, the Weigh Station, the Claude connector, remote
 access) is in the **[user guide](docs/user-guide.md)**.
@@ -216,6 +215,7 @@ with `sudo spoolwarden catalog update`, or turn on the `library` Feature to also
 - [Hub manual](docs/hub-manual.md): browser-based Hub operation and administration.
 - [Workshop operations guide](docs/workshop-operations.md) covers spool history, stock planning, reports, maintenance, storage monitoring, alert delivery, backups and update checks.
 - [Known limitations](docs/known-gaps.md): limitations and outstanding validation.
+- [The Filament Catalog](#the-filament-catalog): the Hub's own library is the catalogue; SpoolmanDB is not used.
 
 Spoolwarden is GPL-3.0 (see [LICENSE](LICENSE)). What else a release contains or installs, and under what
 terms: [THIRD-PARTY.md](THIRD-PARTY.md).

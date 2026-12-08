@@ -176,7 +176,7 @@ def test_lines_is_a_table_with_the_parents_and_filaments_under_each_row(env, cap
 
 def test_lines_with_none_yet_says_where_they_come_from(capsys):
     rc, out, _ = run(capsys, "presets", "lines")
-    assert rc == 0 and " ".join(out.split()) == ("No lines yet. They are made from the Spoolman filaments at the next "
+    assert rc == 0 and " ".join(out.split()) == ("No lines yet. They are made from the inventory filaments at the next "
                                                  "build or addition.")
 
 

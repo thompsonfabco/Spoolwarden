@@ -95,7 +95,7 @@ def test_the_hub_pages_new_refusals_are_catalogue_texts(app):
     for name in ("backup_tab.py", "general_tab.py", "history_tab.py", "library_tab.py", "printer_live_tab.py",
                  "printers_tab.py", "start_tab.py"):
         source = (here / name).read_text(encoding="utf-8")
-        for sentence in ("give the port number", "no such event", "Spoolman cannot be reached for this undo",
+        for sentence in ("give the port number", "no such event", "The inventory cannot be reached for this undo",
                          "days must be 7 or 30", "the CSV file", "check the highlighted fields", "missing entry id",
                          "no such custom catalog entry", "is reserved for Automatic", "No spool is waiting",
                          "slot must be a", "Moonraker wants a valid API key", "give either hide or keep",

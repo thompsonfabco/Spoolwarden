@@ -54,7 +54,7 @@ _ITEMS = {
     for i in (
         _Item("theme", "Theme for new devices", "choice", "appearance.theme", choices=_THEMES),
         _Item("name", "Display name", "text", "server_name"),
-        _Item("spoolman", "Spoolman address", "text", "spoolman_url"),
+        _Item("spoolman", "Inventory address", "text", "spoolman_url"),
         _Item("printer_edits", "Spool edits from printer web pages", "bool", "inventory_printer_edits"),
         _Item("storage", "Storage locations", "storage", None),
         *[_Item("alert_" + k, alerts_api.say("alerts_type_" + k), "bool", None, alert="type:" + k) for k in alerts.KEYS],

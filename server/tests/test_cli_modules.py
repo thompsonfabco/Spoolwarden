@@ -458,7 +458,7 @@ def test_modules_menu_raw_server_off_asks_for_no_inventory_address(monkeypatch, 
     _stdin(monkeypatch, "1\ns\n")
     assert cli.main(["modules", "menu", "--raw", "--numbered"]) == 0
     cap = capsys.readouterr()
-    assert "Address of your Spoolman" not in cap.err and "Not applied" not in cap.err
+    assert "Address of your inventory" not in cap.err and "Not applied" not in cap.err
     assert "server" not in cap.out.split(",")
 
 

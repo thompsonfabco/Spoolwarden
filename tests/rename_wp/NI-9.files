@@ -331,7 +331,7 @@ tests/test_design_tokens.py
 tests/test_no_absent_references.py
 tests/test_rename_move.py
 tests/test_security_table.py
-# Wave 2 pass A: the files that mirror reworded catalogue texts (ruling D-B2-13, OWNERSHIP-wave1.md); only the mirrored lines change
+# Wave 2 pass A: the files that mirror reworded catalogue texts; only the mirrored lines change
 android/app/src/main/res/values/strings_pending_ni7.xml
 server/spoolwarden/address_texts.py
 server/spoolwarden/alerts_api.py
@@ -351,6 +351,8 @@ server/tests/test_hub_spools.py
 server/tests/test_hub_undo_history.py
 server/tests/test_intake_history_pages.py
 server/tests/test_setup_history_rework.py
+server/tests/test_spools_cli.py
+server/tests/test_web_app.py
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/add/AddFlows.kt
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/add/PreviewScreen.kt
 android/app/src/test/java/com/thompsonfabco/spoolwarden/ui/ScreenSemanticsTest.kt

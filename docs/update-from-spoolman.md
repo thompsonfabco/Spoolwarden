@@ -27,7 +27,9 @@ then come back here.
 1. **Turn off automatic updates** on a Hub that is still on Spoolman, before 0.8.0 is published or before you
    start: `sudo spoolwarden features off updates`. With the timer on, the Hub would reach 0.8.0 on its own, be
    refused, reinstall its old version and mark 0.8.0 failed. Nothing is lost, but it costs one reinstall's downtime.
-   Turn them on again after the move: `sudo spoolwarden features on updates`.
+   Turn them on again after the move: `sudo spoolwarden features on updates`. If you miss this, the 0.7.x timer
+   or `sudo spoolwarden update` is refused before any change with the line to run by hand; the old updater
+   reinstalls its kept copy, and the timer then waits for 0.8.1.
 
 2. **Rehearse on a disposable copy.** Restore the Hub's latest backup on a spare computer or a virtual machine
    running 0.7.7 (see [Backups and restore](user-guide.md#backups-and-restore-v050)).
@@ -51,7 +53,9 @@ then come back here.
    The line names the 0.8.0 release on purpose: never use `releases/latest/download/get.sh` for this. The work runs
    in its own service (`spoolwarden-migrate`), so it goes on if your SSH session ends. Follow it with
    `journalctl -fu spoolwarden-migrate`. Its log is `/var/log/spoolwarden-migrate.log`, and the **last line of the log
-   is always the outcome and the command to run next, if there is one**.
+   is always the outcome and the command to run next, if there is one**: it starts with "Migration finished" (the
+   Hub runs the built-in inventory, the old data was left in place, nothing to run next) or "Migration failed"
+   (followed by the command to run).
 
    In order, the update:
    - checks before changing anything (the Hub is on 0.7.7; Spoolman answers and its version is supported; nothing
@@ -83,8 +87,8 @@ then come back here.
    curl -fsSL https://github.com/thompsonfabco/Spoolwarden/releases/download/v0.7.7/get.sh | sudo bash -s -- --version 0.7.7
    ```
 
-   Do **not** use `sudo spoolwarden update --rollback` after the move: it does not know the Hub came from 0.7.7 and
-   would not go back to it. The `get.sh` line needs no kept copy of 0.7.7. What it gives you is a Hub on 0.7.7 with the
+   Do **not** use `sudo spoolwarden update --rollback` after the move: the move clears what it would roll back to, so
+   it says there is nothing to roll back to. The `get.sh` line needs no kept copy of 0.7.7. What it gives you is a Hub on 0.7.7 with the
    **built-in inventory**; to be on Spoolman again, follow
    [Going back to Spoolman after a migration](going-back-to-spoolman.md).
 
@@ -98,6 +102,10 @@ The log's last line says what to do. The cases:
 | While installing the program | A half installed program | Run the step 4 line, then the step 3 line again |
 | After the install, before the switch | 0.8.0 program, Spoolman switched off | Run the step 4 line (it starts Spoolman again), then the step 3 line again |
 | After the switch | 0.8.0 on the built-in inventory | `sudo spoolwarden modules apply` |
+
+When the Hub has the 0.8 program but its settings still point at the old inventory, `sudo spoolwarden modules apply`,
+the Hub page's status and `sudo spoolwarden status` all print the same one line: it gives the 0.7.7 `get.sh` line of
+step 4 and says to run the update again with `--migrate` afterwards.
 
 At no time are Spoolman and the new inventory both running.
 

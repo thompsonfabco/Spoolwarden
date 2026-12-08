@@ -390,7 +390,7 @@ class SpoolViewModelTest {
         advanceTimeBy(500)
         runCurrent()
         assertTrue(vm.state.value.weight!!.canSave)
-        backend.failure = "update" to ApiError(503, "spoolman_unreachable", "Spoolman is not reachable")
+        backend.failure = "update" to ApiError(503, "spoolman_unreachable", "The inventory is not reachable")
         vm.saveWeight()
         advanceUntilIdle()
         assertTrue(vm.state.value.weight!!.failedSave)

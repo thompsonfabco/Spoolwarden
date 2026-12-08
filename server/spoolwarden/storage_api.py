@@ -65,11 +65,11 @@ MESSAGES = {
     "storage_error_rename_unfinished": "A rename of storage locations is not finished.",
     "storage_fix_rename_unfinished": "Save the storage locations again; the Hub finishes the rename first.",
     "storage_error_resume_failed": "The unfinished rename of storage locations could not be finished ({reason}).",
-    "storage_fix_resume_failed": "Check that Spoolman is running, then save again. Nothing else was saved.",
+    "storage_fix_resume_failed": "Check that the inventory is running, then save again. Nothing else was saved.",
     "storage_error_busy": "Another change to the storage locations is still running. Try again when it is done.",
     "storage_nothing_saved": "Nothing was saved.",
     "storage_nothing_more_saved": "Nothing more was saved.",
-    "storage_error_spoolman_unreachable": "Spoolman is not reachable",
+    "storage_error_spoolman_unreachable": "The inventory is not reachable",
 }
 
 
