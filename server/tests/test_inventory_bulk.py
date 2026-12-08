@@ -22,6 +22,32 @@ def test_a_spoolman_backend_is_refused_with_the_recovery_line():
     assert str(refused.value) == RECOVERY_LINE
 
 
+def test_a_settings_file_with_no_backend_key_is_taken_as_the_old_inventory_and_refused_with_the_recovery_line():
+    """A 0.7.x Hub without the key was on the old inventory: `_selected` says so, and a remote address is refused."""
+    from spoolwarden import modules
+    from spoolwarden.inventory_backends import _selected
+
+    cfg = modules.set_mode({}, "server", say=None)
+    del cfg["inventory_backend"]
+    cfg["spoolman_url"] = "http://stock.test:7912"
+    assert _selected(cfg) == "spoolman"
+    with pytest.raises(ValueError) as refused:
+        validate_selection(cfg)
+    assert str(refused.value) == RECOVERY_LINE
+
+
+def test_a_fresh_install_writes_native_settings_that_are_never_refused():
+    """The first settings of a new Hub (install.sh calls `modules.set_mode` on an empty file) name the built-in inventory."""
+    from spoolwarden import modules
+    from spoolwarden.inventory_backends import _selected
+
+    for mode in ("server", "all-in-one"):
+        cfg = modules.set_mode({}, mode, say=None)
+        assert cfg["inventory_backend"] == "native" and cfg["inventory_url"] == NATIVE_URL
+        assert _selected(cfg) == "native"
+        validate_selection(cfg)
+
+
 def test_reviewed_changes_check_each_record_and_reconcile_replay(tmp_path, monkeypatch):
     cfg = {"inventory_backend": "native", "spoolman_url": NATIVE_URL}
     filament = {"id": 1, "name": "PLA", "material": "PLA", "weight": 400}
