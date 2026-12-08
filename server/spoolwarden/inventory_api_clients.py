@@ -26,6 +26,7 @@ FILE_NAME = "inventory-api-clients.xml"    # the file's name in the Hub's settin
 ROLES = ("read", "read-write")             # what a client may do; the first is the default for a new entry (N3)
 READ, READ_WRITE = ROLES                   # the two roles by name
 BIND = "0.0.0.0"                           # the only bind a client list asks for: clients are on the home network
+CREDENTIAL = "inventory-api-clients"       # the systemd credential name the listener's drop-in hands the file over by
 MAX_CLIENTS = 64                           # most entries the file may hold
 MAX_NAME = 64                              # longest client name, in characters
 MAX_BYTES = 32768                          # largest file the readers accept
@@ -89,6 +90,14 @@ def path() -> Path:
     from . import config
 
     return config.paths().etc / FILE_NAME
+
+
+def listener_path() -> Path | None:
+    """Where the listener reads the file. Its own user cannot enter the settings folder, so systemd hands it a copy as
+    a credential (`LoadCredential=`, which the drop-in carries while the list has entries). None when the unit was
+    started without one: then no client is admitted."""
+    folder = os.environ.get("CREDENTIALS_DIRECTORY")
+    return Path(folder) / CREDENTIAL if folder else None
 
 
 def normal_address(text: str) -> str:

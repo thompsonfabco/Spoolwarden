@@ -92,6 +92,12 @@ def dropin_text(policy: Policy | None, api_clients=None) -> str:
     dropin = "[Service]\nIPAddressAllow=localhost\n"
     if allowed:
         dropin += f"IPAddressAllow={' '.join(allowed)}\n"
+    if api_clients is not None and api_clients.clients:
+        # The listener's user cannot enter the settings folder (root:group 2750): systemd hands it the root-owned
+        # file at start. A change restarts the unit (sync_clients), so it always reads the current list.
+        from . import inventory_api_clients
+
+        dropin += f"LoadCredential={inventory_api_clients.CREDENTIAL}:{inventory_api_clients.path()}\n"
     return dropin
 
 

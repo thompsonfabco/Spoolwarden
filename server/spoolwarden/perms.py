@@ -59,6 +59,7 @@ TABLE: tuple[tuple[str, Perm], ...] = (
     ("etc/cert.pem.bak", Perm(ROOT, KIT, 0o644)),
     ("etc/bambu_hardware.xml*", Perm(ROOT, ROOT, 0o644)),
     ("etc/klipper_hardware.xml*", Perm(ROOT, ROOT, 0o644)),
+    ("etc/inventory-api-clients.xml", Perm(ROOT, ROOT, 0o644)),  # the compatible API client list (inventory_api_clients.py)
     ("etc/setup_code", _ROOT_ONLY),
     ("etc/setup_code.plain", _ROOT_ONLY),
     ("etc/setup_lockout.xml", _ROOT_ONLY),
