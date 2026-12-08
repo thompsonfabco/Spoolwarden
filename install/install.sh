@@ -156,7 +156,7 @@ migrate_start() {
     install -d -m 700 -o root -g root "$dest"
     tar -xzf "$kept/spoolwarden-$ver.tar.gz" -C "$dest" --strip-components=1 --no-same-owner
     [ -f "$dest/install.sh" ] || die "the kept copy of this release has no install.sh"
-    before=$(wc -l < "$MIGRATE_LOG" 2>/dev/null || echo 0)
+    before=$({ wc -l < "$MIGRATE_LOG"; } 2>/dev/null || echo 0)
     start=$(date '+%Y-%m-%d %H:%M:%S')
     systemd-run --unit="$MIGRATE_UNIT" --collect --quiet -p KillMode=mixed /bin/bash "$dest/install.sh" --migrate-run ${MIGRATE_FLAGS[@]+"${MIGRATE_FLAGS[@]}"} \
         || die "could not start the update in the background"
