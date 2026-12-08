@@ -86,7 +86,6 @@ The **Spools** page provides a searchable, filterable view of your entire spool 
 
 - **Find a spool**: Instant search box matching brand, filament name, material, storage place, spool number, or NFC/RFID tag ID.
 - **Filters**: One-click filters for `Sealed`, `Opened`, `In a printer`, `Checked out (0)`, `Running low`, and `Reorder`.
-- **Open inventory**: Top-right link that opens the inventory's web page on port 7912 directly when you need bulk edits.
 - Spool table:
   - Columns: selection checkbox, expand toggle (`>`), color swatch, `Number` (`#1`, `#2`, ...), `Spool`, `Material`, `Left` (remaining grams), `Where` (storage location), and `State` (`Opened`, `Running low`, and tag status such as `No tag`).
   - Expanding a row reveals full spool metadata, tag association, weight history, and quick actions.

@@ -74,7 +74,7 @@ in `slot-map.xml` in the printer's folder under the Hub's state; delete it to go
 When a Hub is moved from Spoolman to the built-in inventory, a registered printer already using
 the Hub's direct HTTP address in its `[spoolman]` section keeps that address and reconnects on its own. Stock Moonraker
 does not need a pack, tunnel, client certificate, config edit or restart for this compatibility
-path. Port 7912 accepts spool checks and extrusion only, not the full Spoolman-compatible API.
+path. Port 7912 serves the spool checks, extrusion reports and spool-picker reads Moonraker and its web pages need, not the whole Spoolman API.
 See [guided inventory migration](architecture/EXTENSIBILITY_FRAMEWORKS.md#guided-inventory-migration)
 for access controls and compatibility limits. After a cutover that enables this listener, the
 Hub blocks software rollback to 0.7.6 and earlier: those releases cannot serve the old port.

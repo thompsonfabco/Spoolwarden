@@ -7,15 +7,20 @@ repeats the line, and the Hub keeps running its old version on Spoolman. A Hub t
 inventory updates by the timer as always; this page is not for it.
 
 What the update does to your data: it reads your Spoolman once (a running one, or its database file) and writes a
-new inventory from it. Spoolman's own database is never changed or deleted. Printers keep their numbers: the new
-inventory continues after the highest number Spoolman used. Moonraker keeps working on port 7912 without a change on
+new inventory from it. Spoolman's own database is never changed or deleted. Spools, filaments and vendors keep their numbers: the new
+inventory continues after the highest number Spoolman used. Klipper printers that already report to this Hub's port 7912 keep working without a change on
 the printer. The Spoolman program Spoolwarden installed is removed, its data stays under `/var/lib/spoolman`.
 
 ## Before you start
 
-The Hub has to run **0.7.7** first. Older versions are refused with "update to 0.7.7 first": run
-`sudo spoolwarden update` until `sudo spoolwarden update --check` says there is nothing newer within 0.7.x, then
-come back here.
+The Hub has to run **0.7.7** first. Older versions are refused with "update to 0.7.7 first". `sudo spoolwarden update`
+always goes to the newest release, so do not use it for this: reach 0.7.7 with
+
+```bash
+curl -fsSL https://github.com/thompsonfabco/Spoolwarden/releases/download/v0.7.7/get.sh | sudo bash -s -- --version 0.7.7
+```
+
+then come back here.
 
 ## The four steps
 
@@ -52,6 +57,15 @@ come back here.
    - prints a report: counts, fields, anything unusual, and for a Spoolman on another computer that it keeps
      running and will drift from the Hub.
 
+   Three refusals have an answer you may add to the line (after `--migrate`), each only when it is true:
+   - `--repoint-printers`: a Klipper printer reports to a separate Spoolman (another computer's). Use it when you want
+     those printers pointed at this Hub; without it the update refuses and changes no printer.
+   - `--import-anyway`: your Spoolman is on another computer and the two reads of it differed, so something was writing
+     to it during the copy. Use it only when you accept that the new inventory may miss those last changes; otherwise
+     stop the writer and run the line again.
+   - `--trust-cert <sha256>`: the Spoolman's https certificate is not valid (self-signed, for instance). Use it only with
+     that certificate's SHA-256 fingerprint, which you checked yourself.
+
    If another program on this computer holds port 7912 and Klipper printers report to it, the update refuses and says
    so: free the port first (move the other program to another port and point the Hub at its new address), then run
    the line again.
@@ -87,5 +101,5 @@ At no time are Spoolman and the new inventory both running.
   said so and stopped.
 - Keep the pre-update backup: it is what the way back needs, and it is pruned after the days set with
   `sudo spoolwarden backup keep <days>`.
-- The new inventory serves the Spoolman protocol for Moonraker and tools such as Mainsail's usage reports. It is not
-  Spoolman: see [Klipper](klipper.md) for what is served.
+- Port 7912 serves the Spoolman protocol for Moonraker and the printers' web pages. It is not
+  a web page and not Spoolman: see [Klipper](klipper.md) for what is served.

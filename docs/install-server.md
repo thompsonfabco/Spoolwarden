@@ -224,7 +224,7 @@ Certificate fingerprint (the phone asks for two groups of it):
 Pairing code: 123456
 Expires at 10:07:30 (in 9 min)
 
-Done.   Inventory: http://my-server.local:7912   Pair another phone: sudo spoolwarden pair
+Done.   Pair another phone: sudo spoolwarden pair
 
 Open https://my-server.local/setup  (setup code: 1234-5678)
 ```
@@ -241,8 +241,8 @@ shorter: `Done.`, then `Open https://my-server.local/  (setup code: 1234-5678)`,
   or with `sudo spoolwarden pair`, which gives new ones. Without a terminal (a script) the app link is printed as text and
   nothing waits; pair later with `sudo spoolwarden pair`.
 - Typing a secret (the Access Code, the Anthropic key, the web passphrase) shows a `*` for each character.
-- **The inventory**, where your spool list lives, opens in any web browser at home at the address on the `Done` line
-  (`http://<computer name>.local:7912`).
+- **The Hub page and the web app**, where your spool list lives, open in any web browser at home at the address on the
+  `Done` line. Port 7912 is not a web page: it is the Klipper and Spoolman-compatible API port.
 
 You can run the installer again at any time. It never deletes your spools or settings.
 
@@ -417,7 +417,7 @@ can't connect to it either. Two networking options:
 
   Then, in PowerShell, `wsl --shutdown`, and start Ubuntu again. The Linux side now shares the PC's network
   address: printers are discovered, and phones reach the Hub at the PC's name or IP address. If Windows
-  Firewall is on, allow Spoolwarden's ports through it (443 for the app, or 8710 on a Hub that kept it, 7912 for the inventory page, 5353 for
+  Firewall is on, allow Spoolwarden's ports through it (443 for the app, or 8710 on a Hub that kept it, 7912 for Klipper printers on another computer, 5353 for
   `.local` names).
 - **Stay in NAT mode and add printers by hand**: `sudo spoolwarden printer add`.
   Phones still can't reach a NAT-mode Hub, so this only suits testing on the PC itself.
@@ -447,7 +447,7 @@ Either way, the PC must stay on and awake for the Hub to answer.
 - **The phone can't find the Hub**: the phone and the computer must be on the same Wi-Fi network. Type
   `hostname -I` on the computer to see its address. If you
   turned on Ubuntu's firewall (`ufw`), allow the app's port and name lookups:
-  `sudo ufw allow 443/tcp` (the Hub's port: 8710 on a Hub that kept it) and `sudo ufw allow 5353/udp`. For the inventory in a browser, also `sudo ufw allow 7912/tcp`.
+  `sudo ufw allow 443/tcp` (the Hub's port: 8710 on a Hub that kept it) and `sudo ufw allow 5353/udp`. Klipper printers on other computers also need `sudo ufw allow 7912/tcp`.
 - **`sudo spoolwarden update` says a printer is mapping or loading**: it does nothing then. Try again when the
   mapping or loading is done.
 - **Printers don't show up**: the computer must be on the same network as the printers, and a firewall must allow

@@ -72,11 +72,9 @@ Optional afterwards: Slicer Sync for Slicer presets in Bambu Studio ([Pair your 
 a scale and a tag reader ([Weigh Station](docs/user-guide.md#intake-station)), and a
 [Tag Reader](#tag-reader).
 
-Your spool list is also in any web browser at home, at `http://<computer name>.local:7912` (the installer prints
-the address). That port has no sign-in, so it answers only this computer and your home network (by default
-`localhost`, `192.168.0.0/16` and `10.0.0.0/8`): anyone on those can open and edit your spools. The list is
-`spoolman.allow` in `/etc/filament-kit/config.json` (a list of networks; empty means this computer only). If you use
-Tailscale or Docker, you may need to add that network, then run `sudo spoolwarden features apply`. If something doesn't work, `sudo spoolwarden status` on the Hub checks everything and says
+Your spools are managed in the app, the web app and the Hub page. Port 7912 is not a web page: it is the
+Klipper and Spoolman-compatible API port, which has no sign-in and answers only the Klipper printers you register and the
+clients you list, never the rest of the network. If something doesn't work, `sudo spoolwarden status` on the Hub checks everything and says
 what to do about a failing line.
 
 A Hub that still runs Spoolman is moved to the built-in inventory by an update you start yourself:

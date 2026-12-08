@@ -520,9 +520,9 @@ Run these in a Terminal on the Ubuntu computer, after `spoolwarden` (for example
 - **`weigh-station pairing-state`** prints one line: `paired with <address>:<port>`, `not paired`, or `not checked yet`
   (when you are not root, so it can't read the pairing).
 
-Your spool inventory is also in a web browser on any computer at home:
-`http://<computer name>.local:7912`, where `<computer name>` is the Ubuntu computer's own name (type
-`hostname` in a Terminal to see it). The installer prints this address at the end.
+Your spool inventory is in the Hub page, the web app and the apps. Port 7912 of the Hub (`http://<computer name>.local:7912`,
+where `<computer name>` is the Ubuntu computer's own name; type `hostname` in a Terminal to see it) is not a web page: it
+is the Klipper and Spoolman-compatible API port, which answers only the Klipper printers you registered and the clients you list.
 
 ## Storage locations
 
@@ -1811,8 +1811,8 @@ Use `--dry-run` first to see what would be written. New Slicer presets still arr
 By hand: download the newer `spoolwarden-<version>.tar.gz`, unpack it and run `sudo ./install.sh` again.
 
 **Going back from v0.4.1 to v0.4.0.** `sudo spoolwarden update --rollback` goes back to the release it replaced. The
-inventory allow-list (`/etc/systemd/system/spoolman.service.d/kit.conf`) stays in place after the rollback, and v0.4.0
-cannot change it: edit it by hand if a range needs adding, then restart the inventory service.
+Spoolman allow-list (`/etc/systemd/system/spoolman.service.d/kit.conf`) stays in place after the rollback, and v0.4.0
+cannot change it: edit it by hand if a range needs adding, then restart `spoolman.service`. (This note is about Hubs on 0.4.x, which still ran Spoolman.)
 
 **Going back from v0.4.0 to v0.3.0.** `sudo spoolwarden update --rollback` goes back to the release it replaced.
 
