@@ -1669,7 +1669,7 @@ def test_the_api_doc_says_info_answers_with_the_api_version_it_implements_not_th
     """`GET /info` returns COMPAT_INFO, the API version the Hub implements."""
     service = pytest.importorskip("spoolwarden.native_inventory_service", reason="the server dependencies are not installed here")
     doc = (REPO_ROOT / "docs" / "compatible-inventory-api.md").read_text(encoding="utf-8")
-    line = next(ln for ln in doc.splitlines() if "GET /info" in ln)
+    line = next(ln for ln in doc.splitlines() if ln.startswith("- `GET /info`"))
     assert service.COMPAT_INFO["version"] in line and "own name" in line
     assert "own name and version" not in line
 
