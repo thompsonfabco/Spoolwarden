@@ -551,3 +551,83 @@ def test_a_full_queue_refuses_the_next_change_and_cuts_no_line(hub, monkeypatch)
     with pytest.raises(protocol.Refused) as refused:
         ops_printers._klipper_listener({"op": "klipper_listener", "id": "a", "change": "remove"})
     assert refused.value.status == 409 and "many changes waiting" in refused.value.message
+
+
+def test_a_removal_while_another_printer_cannot_be_found_says_the_address_was_kept_and_names_the_command(hub, capsys):
+    """the job keeps the list when it cannot compare every address; it must never report "needed no change"."""
+    hub.raw = {**LAN_CFG, "native_moonraker": {"bind": "0.0.0.0", "clients": ["192.168.50.18", "192.168.50.19"]}}
+    hub.names = {"b.test": ["192.168.50.19"]}       # "c" is switched off with a name that does not resolve now
+    hub.printers = {"b": _klipper("b", "b.test"), "c": _klipper("c", "c.local")}       # "a" (192.168.50.18) was removed
+    reply = _op({"id": "a", "change": "remove"})
+    said = capsys.readouterr().out
+    assert hub.saved == []                          # nothing could be dropped safely
+    assert "needed no change" not in said
+    assert takeover.KEPT_NOTE in said and takeover.FOLLOW_COMMAND in said
+    assert takeover.FOLLOW_COMMAND in reply["notes"][0]     # the helper's first answer does not promise more than the job does
+
+
+def test_a_removal_with_every_address_known_still_drops_the_address_and_keeps_quiet_about_it(hub, capsys):
+    hub.raw = {**LAN_CFG, "native_moonraker": {"bind": "0.0.0.0", "clients": ["192.168.50.18", "192.168.50.19"]}}
+    hub.names = {"b.test": ["192.168.50.19"]}
+    hub.printers = {"b": _klipper("b", "b.test")}
+    _op({"id": "a", "change": "remove"})
+    assert _admitted(hub) == ["192.168.50.19"] and takeover.KEPT_NOTE not in capsys.readouterr().out
+
+
+def test_a_batch_a_failed_job_did_not_apply_stays_for_the_next_job(hub, monkeypatch, capsys):
+    """the work file goes only after the change was applied."""
+    _one_printer(hub)
+    ops_printers._klipper_listener({"op": "klipper_listener", "id": "a", "change": "add"})
+    real = takeover.follow_printers
+
+    def refused(cfg, changes, **kw):
+        raise takeover.TakeoverError("The listener did not start. Check the Hub system log, then try again.")
+
+    monkeypatch.setattr(takeover, "follow_printers", refused)
+    assert _job() == 1
+    assert hub.saved == [] and mig.follow_work_path().read_text(encoding="utf-8") == "add a\n"      # kept, not lost
+    monkeypatch.setattr(takeover, "follow_printers", real)
+    assert _job() == 0                                  # the next job (a kick, or the next change) picks it up
+    assert _admitted(hub) == ["192.168.50.18"] and not mig.follow_work_path().exists() and not mig.follow_queue_path().exists()
+
+
+def test_a_killed_job_leaves_its_batch_and_a_later_change_is_applied_with_it(hub, monkeypatch):
+    _one_printer(hub)
+    hub.names["b.test"] = ["192.168.50.19"]
+    hub.printers["b"] = _klipper("b", "b.test")
+    mig.queue_follow("a", "add")
+    real = takeover.follow_printers
+
+    def killed(cfg, changes, **kw):
+        raise KeyboardInterrupt        # SIGTERM or a cut: nothing after the apply call runs
+
+    monkeypatch.setattr(takeover, "follow_printers", killed)
+    with pytest.raises(KeyboardInterrupt):
+        _job()
+    monkeypatch.setattr(takeover, "follow_printers", real)
+    mig.queue_follow("b", "add")        # queued after the job died
+    assert _job() == 0
+    assert _admitted(hub) == ["192.168.50.18", "192.168.50.19"]
+    assert not mig.follow_work_path().exists() and not mig.follow_queue_path().exists()
+
+
+def test_a_console_klipper_job_that_is_running_drains_a_change_queued_while_it_ran(hub, monkeypatch, tmp_path):
+    """the queue op's start of `klipper_compat` is a no-op while that unit runs; the running job drains the queue."""
+    _one_printer(hub)
+    request = tmp_path / "request"
+    request.write_text("x", encoding="utf-8")
+    monkeypatch.setattr(mig, "request_path", lambda: request)
+    monkeypatch.setattr(mig, "read_request", lambda: request.unlink() or {"job": "klipper_compat"})
+
+    def console_job(req):
+        ops_printers._klipper_listener({"op": "klipper_listener", "id": "a", "change": "add"})      # arrives while the job runs
+        return 0
+
+    monkeypatch.setattr(mig, "_run_klipper", console_job)
+    assert mig.run_pending() == 0
+    assert _admitted(hub) == ["192.168.50.18"] and not mig.follow_queue_path().exists()
+
+
+def test_the_second_start_also_looks_for_the_batch_a_failed_job_left(monkeypatch, tmp_path):
+    argv = _kick_argv(monkeypatch, tmp_path)
+    assert '"$1.work"' in argv[argv.index("-c") + 1]

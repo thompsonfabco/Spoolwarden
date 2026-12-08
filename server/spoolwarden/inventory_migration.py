@@ -86,7 +86,9 @@ class MigrationError(RuntimeError):
 
 
 class OutsideNetwork(MigrationError):
-    """The address is one the kernel's IP filter of the process refuses (a public, CGNAT or link-local address)."""
+    """The address is one the kernel's IP filter of the process refuses: anything but localhost, 10.0.0.0/8, 172.16.0.0/12,
+    192.168.0.0/16, fe80::/10, fc00::/7, 160.79.104.0/21 and 2607:6bc0::/48 (so IPv4 link-local 169.254.0.0/16, 100.64.0.0/10
+    and the rest of the public addresses)."""
 
 
 # ---------------------------------------------------------------- data shapes
@@ -570,6 +572,9 @@ def _anomalies(spools: list) -> Anomalies:
 # ---------------------------------------------------------------- the API source (cases B-D)
 
 
+CGNAT = ipaddress.ip_network("100.64.0.0/10")  # the shared address range VPN overlays such as Tailscale use; plain http is accepted there as on a private network
+
+
 def _private_host(host: str) -> bool:
     try:
         addrs = {ipaddress.ip_address(host)}
@@ -578,7 +583,13 @@ def _private_host(host: str) -> bool:
             addrs = {ipaddress.ip_address(a[4][0]) for a in socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)}
         except OSError:
             return False
-    return bool(addrs) and all(a.is_private or a.is_loopback or a.is_link_local for a in addrs)
+    return bool(addrs) and all(a.is_private or a.is_loopback or a.is_link_local or a in CGNAT for a in addrs)
+
+
+def plain_http_allowed(url: str) -> bool:
+    """True when `url` may be read over plain http (a private, loopback, link-local or overlay address) or is https."""
+    parts = split_source(url)[0]
+    return parts.scheme == "https" or _private_host(parts.hostname)
 
 
 class _Origin:
@@ -1292,27 +1303,34 @@ def cleanup_at_start(cfg: dict) -> list[str]:
 
 
 def sweep_import_scratch(min_age: float = SCRATCH_MIN_AGE) -> int:
-    """Remove the import's own leftovers in the backups folder (a read folder `.import-read-*`, the pin and request temp
-    files, the CLI's `.part`) that are older than `min_age` seconds, because a killed helper or job never runs its
-    `finally`. Names only: a backup, the pinned file and the pending request are never touched. The number removed."""
-    folder = config.paths().backups
-    names = tuple(SCRATCH_FILES)
+    """Remove the import's own leftovers (a read folder `.import-read-*` in the backups folder or beside the Hub's data, the
+    pin and request temp files and the CLI's `.part` in the backups folder) that are older than `min_age` seconds, because a
+    killed helper or job never runs its `finally`. Names only: a backup, the pinned file and the pending request are never
+    touched. The number removed."""
+    backups = config.paths().backups
+    places = [(backups, tuple(SCRATCH_FILES))]
     try:
-        listed = [(e.name, e.is_dir(follow_symlinks=False), e.stat(follow_symlinks=False).st_mtime)
-                  for e in os.scandir(folder)]
-    except OSError:
-        return 0
+        if _scratch_root() != backups:
+            places.append((_scratch_root(), ()))        # the root CLI's file check reads its copy here (`_capture_file`)
+    except (OSError, ValueError):
+        pass
     gone = 0
-    for name, is_dir, mtime in listed:
-        if time.time() - mtime < min_age:
+    for folder, names in places:
+        try:
+            listed = [(e.name, e.is_dir(follow_symlinks=False), e.stat(follow_symlinks=False).st_mtime)
+                      for e in os.scandir(folder)]
+        except OSError:
             continue
-        if is_dir and name.startswith(SCRATCH_PREFIX):
-            bio.rmtree(folder / name)
-        elif name in names:
-            bio.unlink(folder / name)
-        else:
-            continue
-        gone += 1
+        for name, is_dir, mtime in listed:
+            if time.time() - mtime < min_age:
+                continue
+            if is_dir and name.startswith(SCRATCH_PREFIX):
+                bio.rmtree(folder / name)
+            elif name in names:
+                bio.unlink(folder / name)
+            else:
+                continue
+            gone += 1
     return gone
 
 
@@ -1617,28 +1635,42 @@ def queue_follow(pid: str, change: str) -> None:
     bio.write_file(follow_queue_path(), old + (change + " " + pid + chr(10)).encode("utf-8"), 0o600, owner_root=True)
 
 
+def follow_work_path() -> Path:
+    """The batch the follow job is applying: the queue file, renamed. It stays until the change is applied."""
+    return follow_queue_path().with_suffix(".work")
+
+
 def take_follow_queue() -> list[tuple[str, bool]]:
-    """The queued changes as (printer id, added), taken out of the queue (the file is renamed first, so a change queued
-    while this one is read stays for the next drain). A file that is not root's is dropped unread."""
-    path, work = follow_queue_path(), follow_queue_path().with_suffix(".work")
-    try:
-        os.replace(path, work)
-    except FileNotFoundError:
-        return []
+    """The queued changes as (printer id, added): the batch a failed or killed job left (`follow_work_path`), else the queue
+    file, renamed first so a change queued while this one is applied stays for the next drain. The batch file stays until
+    `drop_follow_batch` is called after the change was applied. A file that is not root's is dropped unread."""
+    path, work = follow_queue_path(), follow_work_path()
+    if not work.exists():
+        try:
+            os.replace(path, work)
+        except FileNotFoundError:
+            return []
     try:
         fd = _open_root_file(work, "queue")
         with os.fdopen(fd, "rb") as fh:
             data = fh.read(FOLLOW_QUEUE_MAX)
     except (OSError, MigrationError):
-        return []
-    finally:
         bio.unlink(work)
+        return []
     out = []
     for line in data.decode("utf-8", "replace").splitlines():
         change, _, pid = line.partition(" ")
         if change in ("add", "remove") and pid:
             out.append((pid, change == "add"))
+    if not out:     # nothing in it to apply: it must not block the next queue
+        bio.unlink(work)
+        return take_follow_queue() if path.exists() else []
     return out
+
+
+def drop_follow_batch() -> None:
+    """The batch `take_follow_queue` returned was applied: remove it. A job that fails or is killed first leaves it for the next run."""
+    bio.unlink(follow_work_path())
 
 
 def _run_follow_queue() -> int:
@@ -1650,6 +1682,7 @@ def _run_follow_queue() -> int:
         for note in takeover.follow_printers(config.load(), changes):
             print(note, flush=True)
             printed += 1
+        drop_follow_batch()     # only now: an error or a kill above leaves the batch for the next job
     if not printed:
         print("The Klipper compatibility listener needed no change.", flush=True)
     return 0
@@ -1681,6 +1714,20 @@ def _printers_pending(cfg: dict) -> tuple:
         return tuple(takeover.printers_off_hub(cfg))
     except (AttributeError, OSError, ValueError):
         return ()
+
+
+def pending_now(pending) -> tuple:
+    """`pending` (the printers the report recorded at the cutover) as it stands now: a `listener_off` entry is dropped once the
+    listener runs, because `modules apply` starts it after the cutover and a report must not warn about a listener that is on."""
+    pending = tuple(pending or ())
+    if any(getattr(p, "reason", "") == "listener_off" for p in pending):
+        try:
+            on = takeover._listener_is_on(config.load())
+        except (OSError, ValueError):
+            on = False  # the settings cannot be read: the report's own list stands
+        if on:
+            return tuple(p for p in pending if getattr(p, "reason", "") != "listener_off")
+    return pending
 
 
 def add_report_notes(notes) -> None:
@@ -1939,13 +1986,16 @@ def _run_klipper(req: dict) -> int:
 def run_pending() -> int:
     """Run the pending import or Klipper request the helper wrote; print the steps; the exit status."""
     try:
-        if not request_path().exists() and follow_queue_path().exists():
+        if not request_path().exists() and (follow_queue_path().exists() or follow_work_path().exists()):
             return _run_follow_queue()
         req = read_request()
         if req.get("job") in ("inventory_import_url", "inventory_import_file"):
             return _run_import(req)
         if req.get("job") == "klipper_compat":
-            return _run_klipper(req)
+            code = _run_klipper(req)
+            if code == 0 and (follow_queue_path().exists() or follow_work_path().exists()):
+                code = _run_follow_queue()      # a change queued while this job ran: this job is the one that is running, so it drains it
+            return code
         raise MigrationError("The request is not one this command runs.")
     except (MigrationError, backup.BackupError, apply.ApplyError, OSError, ValueError, sqlite3.Error,
             subprocess.SubprocessError, http.client.HTTPException, work_admission.WorkBusy) as exc:

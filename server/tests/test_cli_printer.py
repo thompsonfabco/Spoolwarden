@@ -633,6 +633,18 @@ def test_use_puts_a_found_klipper_printer_into_use(capsys):
     assert registry.load()["mainsailos"].configured is True
 
 
+def test_use_says_what_the_klipper_listener_did(capsys, monkeypatch):
+    """the note of the listener (or its offer) is printed after the printer is put into use."""
+    import os
+    from spoolwarden import moonraker_takeover as takeover
+    seed()
+    config.save({**config.load(), "inventory_backend": "native"})
+    monkeypatch.setattr(os, "geteuid", lambda: 0, raising=False)
+    monkeypatch.setattr(takeover, "follow_printer", lambda cfg, pid, *, added, offer=True: ["The listener note for this printer."])
+    rc, out, err = run(capsys, "printer", "use", "mainsail")
+    assert rc == 0 and "The listener note for this printer." in out + err
+
+
 def test_use_keeps_the_api_key_from_standard_input(capsys, monkeypatch):
     seed()
     stdin(monkeypatch, "s3cretkey\n")

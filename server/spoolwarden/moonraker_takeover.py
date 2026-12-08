@@ -35,7 +35,11 @@ REASON_TEXT = {     # why a printer is not admitted, as the owner reads it
 FOLLOW_COMMAND = "sudo spoolwarden klipper-compat --follow"    # the root command that makes the listener follow the registry
 FOLLOWING_NOTE = ("The Klipper compatibility listener is being changed to admit this printer; it takes a few seconds. "
                   f"To see what to set on the printer, run: {FOLLOW_COMMAND}")        # the answer when the root job does the work
-UNFOLLOWING_NOTE = "The Klipper compatibility listener is being changed to stop admitting this printer; it takes a few seconds."   # the answer when the root job stops admitting the printer
+UNFOLLOWING_NOTE = ("The Klipper compatibility listener is being changed to stop admitting this printer; it takes a few seconds. "
+                    f"If another printer cannot be found just then, the address stays admitted until you run: {FOLLOW_COMMAND}")   # the answer when the root job stops admitting the printer
+KEPT_NOTE = ("The Klipper compatibility listener kept every address it had: a registered printer could not be found just now, so the "
+             "Hub cannot tell which addresses are stale. The address of a printer you removed or moved is still admitted. "
+             f"When every printer answers, run: {FOLLOW_COMMAND}")   # what the follow job says when it dropped nothing for that reason
 LOCAL = ipaddress.IPv4Address("127.0.0.1")
 _NOTES = threading.local()      # the sentences follow_registration left for the interface that is registering or removing
 # This legacy HTTP ingress is not an internet-facing authentication mechanism.
@@ -672,8 +676,10 @@ def follow_printers(cfg: dict, changes: Sequence[tuple[str, bool]], *, offer: bo
     current = tuple((cfg.get("native_moonraker") or {}).get("clients", ()))
     readers = set((cfg.get("native_moonraker") or {}).get("nfc_readers", ()))
     seen = _resolved(known)
-    if any(ip is None for ip in seen.values()):
+    unknown = any(ip is None for ip in seen.values())
+    if unknown:
         kept = list(current)        # an address that cannot be compared drops nothing; the stale one waits for --follow
+        notes.append(KEPT_NOTE)     # never "no change": the removed or moved printer's own address may still be admitted
     else:
         kept = [c for c in current if c in set(seen.values()) or c in readers]
     admitted = []       # the printers whose address the policy now holds

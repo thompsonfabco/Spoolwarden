@@ -467,6 +467,11 @@ def _run_apply(*, pairing: bool = True) -> int:
         # only the update's cutover leaves a pending report (one caller, pinned by a test), so this mark is the update's
         if inventory_migration.write_missing_report():  # a cut between the update's save and its report write (F-07-2):
             updates._write_state(**{updates.MIGRATED: update_migration.FROM_VERSION})  # `finish` did not run either
+        # a repair of a switch that was saved but not finished (the line the failed update prints): the updater's record of
+        # the failed install is stale now that the version it names runs on the built-in inventory, and `finish` did not run
+        done = updates._read_state()
+        if done.get("failed") and done.get("failed") == updates.current_version() and cfg.get("inventory_backend") == "native":
+            updates._write_state(previous=None, failed=None, **{updates.MIGRATED: update_migration.FROM_VERSION})
     except (OSError, ValueError, ImportError):
         pass
     return 0

@@ -46,6 +46,7 @@ MIGRATE_VERSION = "0.8.0"  # the release whose update moves the Hub to the built
 FROM_VERSION = "0.7.7"  # the only version the migration starts from, and the way back
 OK_PREFIX = "Migration finished"  # the last log line of a run that worked; install.sh --migrate exits 0 on it
 FAIL_PREFIX = "Migration failed"  # the last log line of a run that did not
+MIGRATE_UNIT = "spoolwarden-migrate"  # the transient unit that runs the update (install.sh MIGRATE_UNIT); its journal holds the failed step's output
 REPAIR_LINE = "sudo spoolwarden modules apply"  # what finishes a switch that was committed but not completed
 # the line the 0.7.x updater cannot run for the owner: the 0.8.0 tag URL, never releases/latest (plan 2.7, F58)
 MIGRATE_LINE = (f"curl -fsSL https://github.com/{REPO}/releases/download/v{MIGRATE_VERSION}/get.sh"
@@ -226,15 +227,18 @@ def check_version(st: Settings | None, opt: Path) -> list[Refusal]:
 
 # ---------------------------------------------------------------- the source (Spoolman) and its checks
 
+CGNAT = ipaddress.ip_network("100.64.0.0/10")  # the shared range VPN overlays use; plain http is accepted there as on a private network (inventory_migration.CGNAT)
+
+
 def _private(host: str) -> bool:
-    """True when `host` resolves only to private or loopback addresses (plain http is allowed there)."""
+    """True when `host` resolves only to private, loopback or overlay (100.64.0.0/10) addresses (plain http is allowed there)."""
     if host in LOOPBACK_NAMES:
         return True
     try:
         infos = socket.getaddrinfo(host, None)
     except OSError:
         return False
-    return bool(infos) and all(ipaddress.ip_address(i[4][0].split("%")[0]).is_private for i in infos)
+    return bool(infos) and all((a := ipaddress.ip_address(i[4][0].split("%")[0])).is_private or a in CGNAT for i in infos)
 
 
 def fingerprint(host: str, port: int) -> str | None:
@@ -900,10 +904,13 @@ def outcome(st: Settings | None, phase: int, rc: int, failing: str = "") -> tupl
         return True, f"{OK_PREFIX}. The Hub runs the built-in inventory now; the old Spoolman data was left in place. Nothing to run next."
     if st is not None and not st.names_spoolman():
         which = f" {failing} did not start." if failing else ""
+        # a unit the run stopped and never started again says nothing in its own journal: only one that was tried is named
+        tried = next((u.split(" ")[0] for u in failing.split(", ") if u and not u.endswith("(inactive)")), "")
+        where = f"journalctl -u {tried}" if tried else (f"journalctl -u {MIGRATE_UNIT}" if failing else "journalctl -xe")
         # after the settings were saved there is no way back (owner decision): the data is whole, the switch is finished
         return False, (f"{FAIL_PREFIX}: the Hub's settings already use the built-in inventory, but the switch did not finish.{which} "
                        "Your data is intact and is not reverted; the old Spoolman data was left in place. "
-                       f"Fix the cause ({'journalctl -u ' + failing.split(' ')[0] if failing else 'journalctl -xe'}), then run: {REPAIR_LINE}")
+                       f"Fix the cause ({where}), then run: {REPAIR_LINE}")
     if phase >= 4:
         return False, f"{FAIL_PREFIX}. {RECOVERY_LINE}"
     return False, (f"{FAIL_PREFIX}: nothing was changed; the Hub is on {FROM_VERSION} with Spoolman and its services were started "

@@ -878,6 +878,34 @@ def test_forgetting_a_klipper_printer_in_the_console_removes_it_from_the_listene
     assert near.serial in registry.load()
 
 
+def test_putting_a_scanned_klipper_printer_into_use_in_the_console_admits_it_when_the_listener_is_on(both, names, monkeypatch):
+    """`connect` goes through the same registration as `add` and `address`: the helper is asked with the code."""
+    from spoolwarden import config
+    from spoolwarden import moonraker_takeover as takeover
+    from spoolwarden.enterprise.auth import helper_client
+    c = client(both)
+    found = registry.detected_klipper(NAME, 7125, "Near")       # a scan found it; it is not in use yet
+    applied = _listener_on(monkeypatch, {NAME: "192.168.50.18"})
+    asked, inner = [], helper_client._TRANSPORT       # what the console's route sent the helper
+    helper_client.set_transport(lambda req: asked.append(req) or inner(req))
+    try:
+        r = post(c, f"printers/{found.serial}/connect", {})
+    finally:
+        helper_client.set_transport(None)
+    assert len(asked) == 1 and asked[0]["op"] == "klipper_listener" and asked[0]["code"] == CODE and asked[0]["change"] == "add"
+    assert r.status_code == 200 and r.json()["listener"] == takeover.FOLLOWING_NOTE
+    assert config.load()["native_moonraker"]["clients"] == ["192.168.50.18"]       # the written policy
+    assert any(a.kind == "install_file" and "IPAddressAllow=192.168.50.18/32" in str(a.arg) for a in applied)
+
+
+def test_putting_a_scanned_klipper_printer_into_use_with_the_listener_off_offers_the_switch(both, names):
+    from spoolwarden import config
+    config.save({**config.load_raw(), "inventory_backend": "native"})
+    found = registry.detected_klipper(NAME, 7125, "Near")
+    r = post(client(both), f"printers/{found.serial}/connect", {})
+    assert r.status_code == 200 and "klipper-compat --follow" in r.json()["listener"]
+
+
 def test_a_listener_that_is_off_offers_itself_on_the_console_add(both, names):
     from spoolwarden import config
     config.save({**config.load_raw(), "inventory_backend": "native"})

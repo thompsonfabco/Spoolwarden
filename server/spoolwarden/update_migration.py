@@ -270,7 +270,7 @@ def report_lines(report) -> list[str]:
         lines.append(f"The source changed while it was read; imported anyway: {report.difference}")
     if getattr(report.identity, "kind", "") != "managed":
         lines.append("The source Spoolman was left running and untouched; it keeps its own data and will diverge from this Hub.")
-    pending = getattr(report, "printers_pending", ())
+    pending = _migration().pending_now(getattr(report, "printers_pending", ()))   # the listener as it is now, not at the cutover
     lines.extend(_migration().listener_off_lines(pending))  # printers on this Hub's 7912 with the listener off (F-06b-3)
     other = [p for p in pending if getattr(p, "reason", "") != "listener_off"]
     if other:

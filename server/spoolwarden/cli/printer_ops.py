@@ -234,11 +234,13 @@ def cmd_printer_use(arg: str, api_key: str | None = None) -> int:
     if key is None or not _api_key_ok(key):
         return output.USAGE
     hub = context._hub()
-    _, rc = hub.call(hub.route("/printers/{serial}/connect"), row["serial"], {"api_key": key})
+    r, rc = hub.call(hub.route("/printers/{serial}/connect"), row["serial"], {"api_key": key})
     if rc is not None:
         return rc
     output.emit({"ok": True, "serial": row["serial"], "name": row["name"], "host": row["host"], "port": row["port"]})
     output.result(f"Added {row['name']} ({_address_of(row)}).")
+    if r and r.get("listener"):
+        output.note(r["listener"])
     return 0
 
 

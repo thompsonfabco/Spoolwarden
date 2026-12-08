@@ -246,6 +246,24 @@ def test_run_apply_writes_the_import_report_a_cut_update_left_unwritten(monkeypa
     assert context._run_apply(pairing=False) == 0       # a courtesy: a failure to write it never fails the apply
 
 
+def test_a_repair_through_modules_apply_clears_the_updaters_record_of_the_failed_install(monkeypatch):
+    """after `update-migrate finish` did not run, the 0.7.7 updater's `failed=0.8.0` must not outlive the repair."""
+    from spoolwarden import updates
+
+    monkeypatch.setattr(cli.context, "_require_root", lambda: True)
+    monkeypatch.setattr(apply, "plan", lambda cfg, **kw: [])
+    monkeypatch.setattr(apply, "execute", lambda actions, **kw: None)
+    monkeypatch.setattr(apply, "finish", lambda cfg, **kw: None)
+    config.save({**config.load_raw(), "inventory_backend": "native"})
+    updates._write_state(previous="0.7.7", failed=updates.current_version())
+    assert context._run_apply(pairing=False) == 0
+    st = updates._read_state()
+    assert not st.get("failed") and not st.get("previous") and st.get(updates.MIGRATED) == "0.7.7"
+    updates._write_state(failed="9.9.9", previous="0.7.6")        # another version's failure is not this repair's to clear
+    assert context._run_apply(pairing=False) == 0
+    assert updates._read_state().get("failed") == "9.9.9" and updates._read_state().get("previous") == "0.7.6"
+
+
 def test_units_prints_one_service_file_per_line_under_both_names(capsys):
     rc, out, _ = run(capsys, "features", "units")
     assert rc == 0 and out.splitlines() and all(" " not in ln for ln in out.splitlines())

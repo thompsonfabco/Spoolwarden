@@ -268,6 +268,22 @@ def test_an_address_outside_the_reachable_networks_gets_the_command_to_run_inste
     assert 'code === "outside_network"' in js and "inv_import_outside" in js     # the screen shows its own words and the line
 
 
+def test_a_public_address_over_plain_http_is_told_to_use_tls_instead_of_a_command_that_refuses(app, rec, monkeypatch):
+    """the command refuses plain http for a public address, so the page does not give it; a VPN overlay address is given it."""
+    from spoolwarden import inventory_migration as mig
+
+    def refused(url, **kw):
+        raise mig.OutsideNetwork("outside")
+
+    monkeypatch.setattr(mig, "probe_source", refused)
+    r = post(client(app), "inventory/probe", {"url": "http://8.8.8.8:7000"})
+    assert r.status_code == 409 and r.json()["code"] == "outside_network_tls" and "https" in r.json()["error"]
+    assert "--from-url http://8.8.8.8" not in r.json()["error"]
+    r = post(client(app), "inventory/probe", {"url": "http://100.64.0.9:7000"})
+    assert r.status_code == 409 and r.json()["code"] == "outside_network"
+    assert "--from-url http://100.64.0.9:7000 --yes" in r.json()["error"]
+
+
 # ---------- Klipper switch ----------
 
 def test_the_klipper_screen_lists_the_printers_and_the_ones_off_the_hub(app, monkeypatch, tmp_path):
