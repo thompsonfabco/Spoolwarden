@@ -14,7 +14,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
-import fk_pg
+import sw_pg
 import pytest
 
 from spoolwarden.enterprise.store import remote, render
@@ -493,35 +493,35 @@ def test_a_context_captured_in_one_transaction_yields_no_rows_in_a_later_one(pg_
 
 def _throwaway_pg(pg_cluster, slug: str, conf_lines: list[str], *, data_dir: Path | None = None,
                   dirs: list[Path] | None = None):
-    """Start a throwaway cluster with pg_cluster's binaries, like fk_pg's own (TCP on Windows, a socket elsewhere, as
+    """Start a throwaway cluster with pg_cluster's binaries, like sw_pg's own (TCP on Windows, a socket elsewhere, as
     postgres when root). Runs initdb unless `data_dir` is given (a base backup). Returns (PgCluster, dirs to remove)."""
     is_windows = sys.platform.startswith("win")
-    data_root = fk_pg.pg_data_root(slug, Path(tempfile.gettempdir())) if is_windows else \
+    data_root = sw_pg.pg_data_root(slug, Path(tempfile.gettempdir())) if is_windows else \
         Path(tempfile.mkdtemp(prefix=f"fkpg-{slug}-"))
     sock = data_root if is_windows else Path(tempfile.mkdtemp(prefix=f"fkpg-{slug}s-"))
     dirs = [*(dirs or []), data_root, sock]
     if pg_cluster.run_as:
         for d in (data_root, sock):
-            fk_pg._chown_postgres(d)
+            sw_pg._chown_postgres(d)
     if data_dir is None:
         data_dir = data_root / "pgdata"
-        fk_pg._run_pg_cmd(
-            [str(fk_pg._exe(pg_cluster.bin_dir, "initdb")), "-D", str(data_dir), "-U", "postgres", "--auth=trust",
+        sw_pg._run_pg_cmd(
+            [str(sw_pg._exe(pg_cluster.bin_dir, "initdb")), "-D", str(data_dir), "-U", "postgres", "--auth=trust",
              "--no-sync", "-E", "UTF8", "--locale=C"],
             run_as=pg_cluster.run_as, timeout=60, check=True,
         )
     conf = data_dir / "postgresql.conf"
-    port = fk_pg._free_port()
+    port = sw_pg._free_port()
     listen = "'127.0.0.1'" if is_windows else "''"
     sockets = "''" if is_windows else f"'{sock.as_posix()}'"
     with conf.open("a", encoding="utf-8") as fh:
         fh.write(chr(10).join(["", f"port = {port}", f"listen_addresses = {listen}",
                                f"unix_socket_directories = {sockets}", "fsync = off", *conf_lines, ""]))
-    cl = fk_pg.PgCluster(socket_dir=sock, port=port, bin_dir=pg_cluster.bin_dir, major=pg_cluster.major,
+    cl = sw_pg.PgCluster(socket_dir=sock, port=port, bin_dir=pg_cluster.bin_dir, major=pg_cluster.major,
                          log_path=data_root / f"{slug}.log", data_dir=data_dir,
                          host="127.0.0.1" if is_windows else "", run_as=pg_cluster.run_as)
     try:
-        return fk_pg._start_on_a_free_port(cl, conf), dirs
+        return sw_pg._start_on_a_free_port(cl, conf), dirs
     except BaseException:
         for d in dirs:
             shutil.rmtree(d, ignore_errors=True)
@@ -548,8 +548,8 @@ def test_a_context_opens_and_verifies_on_a_hot_standby_and_never_replays(pg_clus
     standby = None
     sdirs: list[Path] = []
     try:
-        fk_pg._run_pg_cmd(
-            [str(fk_pg._exe(pg_cluster.bin_dir, "psql")), "-X", "-v", "ON_ERROR_STOP=1", "-h", primary.connect_host,
+        sw_pg._run_pg_cmd(
+            [str(sw_pg._exe(pg_cluster.bin_dir, "psql")), "-X", "-v", "ON_ERROR_STOP=1", "-h", primary.connect_host,
              "-p", str(primary.port), "-U", "postgres", "-d", "postgres", "-f",
              str(Path(remote.__file__).with_name("bootstrap.sql"))],
             run_as=pg_cluster.run_as, timeout=120, check=True,
@@ -570,14 +570,14 @@ def test_a_context_opens_and_verifies_on_a_hot_standby_and_never_replays(pg_clus
             )
             conn.commit()
 
-        backup_root = fk_pg.pg_data_root("stby", Path(tempfile.gettempdir())) \
+        backup_root = sw_pg.pg_data_root("stby", Path(tempfile.gettempdir())) \
             if sys.platform.startswith("win") else Path(tempfile.mkdtemp(prefix="fkpg-stbyd-"))
         sdirs.append(backup_root)
         if pg_cluster.run_as:
-            fk_pg._chown_postgres(backup_root)
+            sw_pg._chown_postgres(backup_root)
         sdata = backup_root / "pgdata"
-        fk_pg._run_pg_cmd(
-            [str(fk_pg._exe(pg_cluster.bin_dir, "pg_basebackup")), "-D", str(sdata), "-h", primary.connect_host,
+        sw_pg._run_pg_cmd(
+            [str(sw_pg._exe(pg_cluster.bin_dir, "pg_basebackup")), "-D", str(sdata), "-h", primary.connect_host,
              "-p", str(primary.port), "-U", "postgres", "-X", "stream", "-R", "--no-sync", "-c", "fast"],
             run_as=pg_cluster.run_as, timeout=120, check=True,
         )

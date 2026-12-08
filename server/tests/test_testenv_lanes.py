@@ -1,4 +1,4 @@
-"""The browser lane (tools/testenv_plugin/fk_lanes.py): every file that drives a browser is in it, and its tests carry the
+"""The browser lane (tools/testenv_plugin/sw_lanes.py): every file that drives a browser is in it, and its tests carry the
 browser_audit mark, so the recipes never run one in the big non-browser run."""
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ import pytest
 
 TESTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TESTS.parents[1] / "tools" / "testenv_plugin"))
-import fk_lanes  # noqa: E402
+import sw_lanes  # noqa: E402
 
 # the files of the browser tests that timed out inside the Windows -n 32 non-browser run, and passed on the browser workers
 TIMED_OUT_IN_THE_BIG_RUN = (
@@ -50,18 +50,18 @@ def _drives_a_browser() -> set[str]:
 def test_every_file_that_drives_a_browser_is_in_the_browser_lane():
     drivers = _drives_a_browser()
     assert len(drivers) > 30, "the scan found almost nothing: is this server/tests?"
-    assert sorted(f for f in drivers if not fk_lanes.is_browser_file(f)) == []
+    assert sorted(f for f in drivers if not sw_lanes.is_browser_file(f)) == []
 
 
 def test_the_files_that_timed_out_in_the_big_run_are_in_the_browser_lane():
     for name in TIMED_OUT_IN_THE_BIG_RUN:
         assert (TESTS / name).is_file(), name
-        assert fk_lanes.is_browser_file(name), name
+        assert sw_lanes.is_browser_file(name), name
 
 
 def test_the_lane_names_no_file_that_is_gone():
     files = [p.name for p in TESTS.glob("test_*.py")]
-    for pattern in fk_lanes.BROWSER_LANE:
+    for pattern in sw_lanes.BROWSER_LANE:
         assert any(fnmatch(f, pattern) for f in files), pattern
 
 

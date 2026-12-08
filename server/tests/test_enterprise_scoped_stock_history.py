@@ -62,7 +62,7 @@ def test_verified_usage_is_visible_only_to_checkout_owner_and_administrator(ente
 def test_delayed_usage_follows_original_checkout_and_survives_scoped_restore(
         enterprise_env, pg_cluster, pg_db, pg_role_conn, tmp_path, monkeypatch):
     from spoolwarden.events import sink as event_backend
-    from fk_pg import write_database_xml
+    from sw_pg import write_database_xml
     from test_enterprise_pg_restore_scope import _dump, _run
 
     write_database_xml(tmp_path / "etc", pg_cluster, pg_db)

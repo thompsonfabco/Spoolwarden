@@ -73,3 +73,15 @@ tests/hub_drive.mjs
 tests/page_drive.mjs
 tests/printers_flow_run.mjs
 tests/rename_wp/C7.files
+server/tests/test_enterprise_a1_alarm_state.py
+server/tests/test_enterprise_extensibility.py
+server/tests/test_enterprise_fix_g7_audit.py
+server/tests/test_enterprise_no_helper_role_in_service.py
+server/tests/test_enterprise_pg_ctx_catalog_grants.py
+server/tests/test_enterprise_pg_drill.py
+server/tests/test_enterprise_pg_remote.py
+server/tests/test_enterprise_pg_schema.py
+server/tests/test_enterprise_scoped_stock_history.py
+server/tests/test_enterprise_store_core.py
+server/tests/test_testenv_lanes.py
+server/tests/test_testenv_shards.py
