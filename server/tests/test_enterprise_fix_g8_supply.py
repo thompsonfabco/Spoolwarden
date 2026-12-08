@@ -523,6 +523,7 @@ def test_the_pins_the_base_install_is_held_to_satisfy_the_base_requirements():
     extras = project["optional-dependencies"]
     todo = [(Requirement(r), "") for r in project["dependencies"]]
     todo += [(Requirement(r), "") for e in ("station", "web") for r in extras[e]]
+    installed = {canonicalize_name(d.metadata["Name"]): d for d in md.distributions()}   # the venv's distributions
     seen: set[str] = set()                                                      # distributions already followed
     checked: set[str] = set()                                                   # pinned names some range was tested on
     while todo:
@@ -536,11 +537,10 @@ def test_the_pins_the_base_install_is_held_to_satisfy_the_base_requirements():
         if name in seen:
             continue
         seen.add(name)
-        try:
-            deps = md.requires(name) or []
-        except md.PackageNotFoundError:
+        dist = installed.get(name)
+        if dist is None:
             continue                                                            # not in this venv (a platform extra)
-        todo += [(Requirement(r), name) for r in deps]
+        todo += [(Requirement(r), name) for r in dist.requires or []]
     assert {"cryptography", "certifi"} <= checked, checked                      # certifi is reached through httpx only
 
 

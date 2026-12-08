@@ -1328,9 +1328,25 @@ def test_apply_refuses_to_install_a_lock_that_would_downgrade(tmp_path, monkeypa
     monkeypatch.setattr(ex, "dry", False)
     monkeypatch.setattr(apply, "enterprise_downgrades", lambda *a, **k: [("cryptography", "51.0.0", "50.0.2")],
                         raising=False)
-    apply_egress._enterprise_deps(ex)
-    out = capsys.readouterr().out
-    assert ran == [] and "error" in out and "cryptography 51.0.0 (pinned 50.0.2)" in out, (ran, out)
+    with pytest.raises(apply.ApplyError) as e:        # the step stops apply: Enterprise cannot work without the pins
+        apply_egress._enterprise_deps(ex)
+    assert ran == [] and "cryptography 51.0.0 (pinned 50.0.2)" in str(e.value), (ran, str(e.value))
+
+
+def test_apply_stops_with_the_error_and_installs_nothing_when_the_base_took_newer_than_the_pins(tmp_path, monkeypatch,
+                                                                                                capsys):
+    """Brief 22: Enterprise on (saved config or the menu, both reach this action) but the base install could not read
+    the lock's pins and took the newest: `modules apply` stops at the dependency step, with the reason, before any pip
+    or database command. Before, the step printed an error and apply went on to the database."""
+    ran: list[list[str]] = []
+    monkeypatch.setattr(apply, "enterprise_downgrades", lambda *a, **k: [("cryptography", "51.0.1", "50.0.2")],
+                        raising=False)
+    acts = [apply.Action("enterprise_deps", ""), apply.Action("enterprise_db", "on")]
+    with pytest.raises(apply.ApplyError) as e:
+        apply.execute(acts, run=ran.append, root=tmp_path, resources=tmp_path)
+    assert ran == [], ran
+    assert "enterprise_deps" in str(e.value) and "cryptography 51.0.1 (pinned 50.0.2)" in str(e.value)
+    assert "FAIL enterprise_deps" in capsys.readouterr().out
 
 
 # ---------------------------------------------------------------- F-119: the release needs the server tests

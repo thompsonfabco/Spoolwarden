@@ -577,6 +577,8 @@ def _step(ex: _Exec, a: Action) -> None:
     elif k == "enterprise_deps":
         try:
             _enterprise_deps(ex)
+        except ApplyError:
+            raise                  # the pins cannot be met: Enterprise cannot work, so apply stops here
         except Exception as e:  # noqa: BLE001
             print(f"warning: the Enterprise dependency step failed ({type(e).__name__}: {e})")
     elif k == "enterprise_egress_dropin":
