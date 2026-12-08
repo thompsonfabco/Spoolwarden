@@ -136,7 +136,8 @@ The files on the Releases page now carry the Spoolwarden name, and only that nam
   because it looks for `filament-kit.apk`; it updates the next time it reaches your Hub. From this version on the app
   finds `spoolwarden.apk` on GitHub. To install by hand, download `spoolwarden.apk`.
 - **Slicer Sync** does not update itself: download the file with the new name and run it as before. It installs over
-  the earlier version; the programs, their folder, the scheduled task and the saved pairing keep their names.
+  the earlier version and keeps the saved pairing; the programs and the scheduled task take the new name (see
+  "Slicer Sync on the PC" below).
 - **Saved links** to a download by its old name (`releases/latest/download/filament-kit.apk` and the like) stop
   working; use the new name.
 
@@ -155,13 +156,8 @@ The files on the Releases page now carry the Spoolwarden name, and only that nam
   Run the add-on installer again (or let Moonraker update it) to get them.
 - **Slicer Sync on the PC.** The program is now `spoolwarden-sync`: on Windows `spoolwarden-sync.exe` and the
   "Spoolwarden sync" task, on Linux `~/.local/opt/spoolwarden-sync` with `spoolwarden-sync.timer`. Installing this
-  release removes the old program and its task or timer; on Linux the old command name keeps working for this release
-  line. Your pairing, settings and log stay in the data folder, which keeps its earlier name, with a copy beside it
-  under the new one. Going back to an earlier release works: while its program is installed, this one stands aside,
-  and installing this release again removes it. The diagnostic setting is now `SPOOLWARDEN_SYNC_SHOW_LINK=1`; the old
-  name still works.
-- **For maintainers.** The release workflow reads the secrets `SPOOLWARDEN_KEYSTORE_B64`,
-  `SPOOLWARDEN_KEYSTORE_PASSWORD`, `SPOOLWARDEN_RELEASE_KEY` and `SPOOLWARDEN_LIBRARY_TOKEN` and the variable
-  `SPOOLWARDEN_RELEASE_ANY_BRANCH`, each before its earlier name, which keeps working. The Android build reads
-  `SPOOLWARDEN_VERSION_CODE`, `SPOOLWARDEN_KEYSTORE` and `SPOOLWARDEN_KEYSTORE_PASSWORD` first. The opt-in slicer
-  round-trip test reads `SPOOLWARDEN_TEST_PRUSASLICER` and `SPOOLWARDEN_TEST_SUPERSLICER`.
+  release removes the old program and its task or timer; on Windows an update stays in the program folder it was
+  installed in. On both Windows and Linux the old command name keeps working for this release line. Your pairing,
+  settings and log stay in the data folder, which keeps its earlier name, with a copy beside it under the new one.
+  Going back to an earlier release works: while its program is installed, this one stands aside, and installing this
+  release again removes it. The diagnostic setting is now `SPOOLWARDEN_SYNC_SHOW_LINK=1`; the old name still works.
