@@ -32,7 +32,9 @@ OLD_DATA_NAME = "filament-kit-sync"  # the data folder's name before the rename:
 DATA_NAME = "spoolwarden-sync"  # the data folder under the new name: a mirror of the old one
 ROLLED_BACK = ".rolled-back"  # in the new-named folder: a build from after the rename stood aside for an older release
 _STALE_RESTORE_S = 24 * 3600  # a copy-back folder older than this was left by a killed run (data_dirs)
-_MIRROR_SKIP = ("sync.lock",)  # files never mirrored: the run lock belongs to the folder it is held in
+# files never mirrored: the run lock belongs to the folder it is held in; ROLLED_BACK exists only in the new-named
+# folder, and refreshing the copy must not delete it (only an install or install-timer clears it)
+_MIRROR_SKIP = ("sync.lock", ROLLED_BACK)
 
 
 class AlreadyRunning(Exception):

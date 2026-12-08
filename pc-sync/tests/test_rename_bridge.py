@@ -480,3 +480,39 @@ def test_a_copy_back_left_by_a_killed_run_is_removed_later(tmp_path):
     os.utime(stale, (day_ago, day_ago))
     store.data_dirs(parent)
     assert not stale.exists() and young.exists()                 # a young one may be another run's copy in progress
+
+
+def test_refreshing_the_copy_keeps_the_stand_aside_mark(tmp_path):
+    """The mark is only in the new-named folder; a mirror run must not delete it as a file the old folder lacks."""
+    d = store.data_dirs(tmp_path / "local-data")
+    d.ensure()
+    store.save_token(d, TOKEN)
+    store.mirror(d)
+    (d.mirror / ".rolled-back").write_bytes(b"")
+    store.mirror(d)
+    assert (d.mirror / ".rolled-back").exists()
+    assert not (d.base / ".rolled-back").exists()
+
+
+def test_the_settings_window_stands_aside_after_a_rollback(tmp_path, monkeypatch):
+    """Opening spoolwarden-sync-config during a rollback must not touch the data folders (it would mirror the mark
+    away, and the data the owner deletes with the old release could come back)."""
+    from sw_sync import config_gui
+    monkeypatch.setattr(cli.sys, "platform", "win32")
+    monkeypatch.setattr(config_gui.sys, "frozen", True, raising=False)
+    app = tmp_path / "app"
+    app.mkdir()
+    (app / "filament-kit-sync.exe").write_bytes(b"MZ")
+    monkeypatch.setattr(config_gui.sys, "executable", str(app / "spoolwarden-sync-config.exe"))
+    local = tmp_path / "local"
+    for folder in ("filament-kit-sync", "spoolwarden-sync"):
+        (local / folder).mkdir(parents=True)
+    (local / "spoolwarden-sync" / ".rolled-back").write_bytes(b"")
+    monkeypatch.setattr(config_gui, "_run", lambda *a: pytest.fail("the window must stand aside"))
+    monkeypatch.setattr(config_gui.store, "mirror", lambda dirs: pytest.fail("no mirror run while standing aside"))
+    told = []
+    monkeypatch.setattr(config_gui, "_tell_standing_aside", lambda: told.append(True))
+    assert config_gui.main(["--localappdata", str(local), "--list-json"]) == 0
+    assert config_gui.main(["--localappdata", str(local)]) == 0
+    assert told == [True]                                        # the window says so; --list-json stays silent
+    assert (local / "spoolwarden-sync" / ".rolled-back").exists()

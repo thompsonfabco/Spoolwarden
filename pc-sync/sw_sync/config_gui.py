@@ -899,6 +899,15 @@ def run_gui(controller: ConfigController) -> int:
     return ConfigWindow(controller).run()
 
 
+def _data_parent(appdata_arg: str | None, localappdata_arg: str | None) -> Path:
+    """The folder that holds the sync's data folders, as _resolve_env picks it."""
+    if sys.platform.startswith("linux") and not appdata_arg and not localappdata_arg:
+        return store.linux_data_dir(os.environ)
+    if sys.platform == "darwin" and not appdata_arg and not localappdata_arg:
+        return store.mac_data_dir(os.environ)
+    return Path(localappdata_arg or os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
+
+
 def _resolve_env(appdata_arg: str | None, localappdata_arg: str | None):
     """Resolve `(appdata, dirs, layout)` for Windows, Linux, or macOS."""
     if sys.platform.startswith("linux") and not appdata_arg and not localappdata_arg:
@@ -912,6 +921,20 @@ def _resolve_env(appdata_arg: str | None, localappdata_arg: str | None):
     return appdata, store.data_dirs(local), None
 
 
+def _tell_standing_aside() -> None:
+    """The window's one message while an older Slicer Sync is the one installed and in use."""
+    try:
+        import tkinter
+        from tkinter import messagebox
+        root = tkinter.Tk()
+        root.withdraw()
+        messagebox.showinfo("Spoolwarden Slicer Sync", "An older Slicer Sync is installed and is the one in use. "
+                            "Use its own settings, or install this release again.")
+        root.destroy()
+    except Exception:  # noqa: BLE001 - no display: there is nobody to tell
+        pass
+
+
 def main(argv: list[str] | None = None) -> int:
     """CLI entry point for `spoolwarden-sync-config`."""
     parser = argparse.ArgumentParser(prog="spoolwarden-sync-config", description="Configure Spoolwarden Slicer Sync paths.")
@@ -922,6 +945,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--list-json", action="store_true", help="Print saved slicer paths as JSON")
     args = parser.parse_args(argv)
 
+    # a release from before the rename was installed over this build (a rollback): it is the one in use, and this
+    # window must not touch the data folders either (the copy holds the stand-aside mark)
+    from sw_sync import __main__ as cli
+    exe_dir = Path(sys.executable).parent if getattr(sys, "frozen", False) else None
+    if cli._stands_aside(exe_dir, _data_parent(args.appdata, args.localappdata), quiet=True):
+        if not (args.apply_paths or args.detect_json or args.list_json):
+            _tell_standing_aside()
+        return 0
     appdata, dirs, layout = _resolve_env(args.appdata, args.localappdata)
     try:
         return _run(args, appdata, dirs, layout)
