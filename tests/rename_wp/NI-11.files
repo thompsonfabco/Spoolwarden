@@ -1,4 +1,4 @@
-STATE | open
+STATE | merged
 # NI-11: BUILD-BRIEF-sweep.md; frozen at 75ecc9a83 minus NI-1..10, 13, 14, NI-9 (native/NI-9 list) and S-row KEEP/BRIDGE globs, plus the added test files
 android/app/src/main/res/values/strings.xml
 docs/architecture/EXTENSIBILITY_FRAMEWORKS.md
