@@ -82,3 +82,4 @@ tests/printers_flow_run.mjs | // Printers flow runner (S3.11 review fixes): driv
 tests/test_design_components.py | "aria-busy", "role=status", "cell", "07 9.1", "44 x 44", "horizontal page scroll", "zoom"): | 1 | a text the test compares
 tests/test_design_lints.py | assert not found, "a field with an empty label (07 AUT-4):\n" + "\n".join(f"{f}:{ln}: {w}" for (f, w), lns in found.items() for ln in lns) | 1 | a message in a test assertion
 tools/rename/move_package.py | ALIAS_ROW = "R15"  # the guard row that owns the activity-alias line | 1 | the guard row id the script writes the alias line under
+services/vision/data/catalog/filament_catalog.xml | <product line="Nylon AF80 Aramid" material="PA" density="0.99" diameter="1.75" nozzle-range="235-255" bed-range="90-110" bambu-parent="Generic PA"> | 1 | manufacturer filament name, not a development reference
