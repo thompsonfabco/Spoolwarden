@@ -15,10 +15,13 @@ from spoolwarden.setup_page import Refused
 from spoolwarden.inventory_client import InventoryClient
 
 
+OLD_INVENTORY = {"inventory_backend": "spoolman", "spoolman_url": "http://stock.test"}    # the settings of a 0.7.x Hub on the old inventory, at a remote address
+
+
 def test_a_spoolman_backend_is_refused_with_the_recovery_line():
     """0.8 runs only its own inventory: a settings file that still names a Spoolman backend is refused up front."""
     with pytest.raises(ValueError) as refused:
-        validate_selection({"inventory_backend": "spoolman", "spoolman_url": "http://stock.test"})
+        validate_selection(dict(OLD_INVENTORY))
     assert str(refused.value) == RECOVERY_LINE
 
 
@@ -29,8 +32,8 @@ def test_a_settings_file_with_no_backend_key_is_taken_as_the_old_inventory_and_r
 
     cfg = modules.set_mode({}, "server", say=None)
     del cfg["inventory_backend"]
-    cfg["spoolman_url"] = "http://stock.test:7912"
-    assert _selected(cfg) == "spoolman"
+    cfg.update({k: v for k, v in OLD_INVENTORY.items() if k != "inventory_backend"})
+    assert _selected(cfg) == OLD_INVENTORY["inventory_backend"]
     with pytest.raises(ValueError) as refused:
         validate_selection(cfg)
     assert str(refused.value) == RECOVERY_LINE
