@@ -145,7 +145,7 @@ def _klipper_listener(req: dict) -> dict:
     _jobs._not_applying_but("klipper_compat")
     mig.queue_follow(pid, change)
     _jobs._start_job("klipper_compat", checked=True)
-    _jobs._kick_later("klipper_compat")     # the job may be ending: it reads the queue once more when started again
+    _jobs._kick_later("klipper_compat", mig.follow_queue_path())     # the job may be ending: started again if the queue is still there
     return {"notes": [takeover.FOLLOWING_NOTE if change == "add" else takeover.UNFOLLOWING_NOTE]}
 
 

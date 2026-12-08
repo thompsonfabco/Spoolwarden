@@ -41,7 +41,7 @@ def hub(monkeypatch, tmp_path):
     seen.started = []       # the job starts the op asked for (the job unit is not run here: `_job` runs its work)
     monkeypatch.setattr(ops_printers._jobs, "_no_systemd", lambda: True)
     monkeypatch.setattr(ops_printers._jobs, "_start_job", lambda name, why="", checked=False: seen.started.append(name))
-    monkeypatch.setattr(ops_printers._jobs, "_kick_later", lambda name: None)
+    monkeypatch.setattr(ops_printers._jobs, "_kick_later", lambda name, queue: None)
     monkeypatch.setattr(mig, "follow_queue_path", lambda: tmp_path / "queue")       # the helper's queue, as its own user here
     monkeypatch.setattr(mig, "ROOT_UID", os.getuid() if hasattr(os, "getuid") else 0)
     monkeypatch.setattr(mig, "FOLLOW_SETTLE_S", 0)
@@ -476,3 +476,14 @@ def test_the_follow_queue_lives_where_the_page_helper_can_write(tmp_path, monkey
     # the helper's unit may write only the settings folder and the backups folder: a queue in the state folder is refused
     monkeypatch.setattr(config, "paths", lambda: types.SimpleNamespace(backups=tmp_path / "bk", state=tmp_path / "st"))
     assert mig.follow_queue_path() == tmp_path / "bk" / "klipper-follow-queue"
+
+
+def test_the_second_start_is_held_by_systemd_and_runs_only_while_the_queue_file_is_there(monkeypatch, tmp_path):
+    ran = []        # the argv of every command the helper ran
+    monkeypatch.setattr(ops_printers._jobs, "_no_systemd", lambda: False)
+    monkeypatch.setattr(ops_printers._jobs.subprocess, "run", lambda argv, **kw: ran.append(argv))
+    ops_printers._jobs._kick_later("klipper_compat", tmp_path / "queue")
+    argv = ran[0]
+    assert argv[0] == "systemd-run" and f"--on-active={ops_printers._jobs.KICK_AFTER_S}s" in argv
+    assert argv[argv.index("-c") + 1].startswith('[ -e "$1" ] && exec systemctl start')
+    assert argv[-2:] == [str(tmp_path / "queue"), ops_printers._jobs.job_unit("klipper_compat")]
