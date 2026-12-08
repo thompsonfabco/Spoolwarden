@@ -39,7 +39,7 @@ _spec.loader.exec_module(studio_fixture)
 BBL = Path(__file__).parent / "data" / "bbl" / "filament"
 H2D = "Bambu Lab H2D"
 P_ID = re.compile(r"^P[0-9a-f]{7}$")
-IDS_LINE = "Inventory filament ids: 3, 17"
+IDS_LINE = "Inventory filament ids: 3, 17"      # the notes line a generated preset carries for the spools it claims
 LID = "sunlu--pla-plus-2-0"
 
 

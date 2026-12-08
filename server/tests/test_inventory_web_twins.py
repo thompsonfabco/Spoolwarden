@@ -54,38 +54,33 @@ def test_reads_pass_on_to_their_hub_routes(env):
         assert ("GET", f"/api/inventory/{hub}") in kit.calls
 
 
-def test_writes_pass_on_with_their_methods_and_a_delete_stays_204(env):
+def test_the_vendor_edit_passes_on_and_the_admin_only_writes_have_no_twin(env):
     kit = InventoryKit()
     c = signed(make_app(env, kit))
-    assert c.post("/intake/api/inventory/fields/spool/box", headers=H, json={"name": "Box"}).json() == [{"key": "k"}]
-    assert c.put("/intake/api/inventory/currency", headers=H, json={"currency": "USD"}).json() == {"currency": "USD"}
     assert c.patch("/intake/api/vendors/4", headers=H, json={"name": "A"}).json()["name"] == "A"
-    for path in ("/intake/api/filaments/5", "/intake/api/vendors/6"):
-        r = c.delete(path, headers=H)
-        assert r.status_code == 204 and r.content == b""
-    assert c.post("/intake/api/demo/start", headers=H, json={}).json() == {"demo": True}
-    assert ("POST", "/api/inventory/fields/spool/box", {"name": "Box"}) in kit.calls
-    assert ("PUT", "/api/inventory/currency", {"currency": "USD"}) in kit.calls
-    assert ("DELETE", "/api/filaments/5") in kit.calls and ("DELETE", "/api/vendors/6") in kit.calls
-    assert ("POST", "/api/demo/start", {}) in kit.calls
+    assert ("PATCH", "/api/vendors/4", {"name": "A"}) in kit.calls
+    for method, path in (("POST", "/intake/api/inventory/fields/spool/box"), ("PUT", "/intake/api/inventory/currency"),
+                         ("DELETE", "/intake/api/filaments/5"), ("DELETE", "/intake/api/vendors/6"),
+                         ("POST", "/intake/api/demo/start")):
+        assert c.request(method, path, headers=H, json={}).status_code in (404, 405), path       # nothing can reach them
+    assert not [x for x in kit.calls if x[0] != "PATCH"]
 
 
 def test_the_hubs_refusal_is_kept_with_its_code(env):
     kit = InventoryKit()
     kit.refuse = SlotError("still used", code="in_use", http=409, body={"error": "in_use", "used_by": 3})
     c = signed(make_app(env, kit))
-    r = c.delete("/intake/api/filaments/5", headers=H)
+    r = c.patch("/intake/api/vendors/5", headers=H, json={"name": "A"})
     assert r.status_code == 409 and r.json()["error"] == "in_use" and r.json()["used_by"] == 3
-    kit.refuse = SlotError("no", code="not_empty", http=409)
-    assert c.post("/intake/api/demo/start", headers=H, json={}).json()["error"] == "not_empty"
+    kit.refuse = SlotError("no admin", code="forbidden", http=403)
+    assert c.patch("/intake/api/vendors/5", headers=H, json={"name": "A"}).status_code == 403
 
 
-def test_a_delete_and_a_put_need_the_apps_origin(env):
+def test_a_vendor_edit_needs_the_apps_origin(env):
     kit = InventoryKit()
     c = signed(make_app(env, kit))
-    assert c.delete("/intake/api/vendors/6").status_code == 403
-    assert c.put("/intake/api/inventory/currency", json={"currency": "USD"}).status_code == 403
-    assert not [x for x in kit.calls if x[0] in ("DELETE", "PUT")]
+    assert c.patch("/intake/api/vendors/6", json={"name": "A"}).status_code == 403
+    assert not [x for x in kit.calls if x[0] == "PATCH"]
 
 
 def test_the_downloads_take_the_new_set_name(env):

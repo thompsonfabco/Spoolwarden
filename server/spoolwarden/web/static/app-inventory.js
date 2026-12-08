@@ -9,31 +9,32 @@ export function ft(key, fallback, vars) {
 }
 
 export const inventoryState = () => api("inventory/state");
-const errorCode = (e) => (e instanceof SW.HubError ? (e.data && e.data.error) || e.error : null);
 const group = (title, ...kids) => h("section", { class: "settings__group inventory__group" }, h("h2", { class: "settings__title" }, title), ...kids.filter(Boolean));
 
-// A hand-off: the console screen `key` when the Hub's page is reachable, else the off-home sentence.
+// A hand-off: the console screen `key` (null: the console's start page, where the sample data starts) when the Hub's
+// page is reachable, else the off-home sentence.
 export function handoff(state, key, label) {
-  const hash = state && state.console && state.console.screens && state.console.screens[key];
-  if (!hash) return null;
-  if (HUB_PAGE) return h("a", { class: "btn", href: HUB_PAGE + hash, "data-action": "handoff-" + key }, label);
-  return h("p", { class: "muted", "data-handoff": key }, ft("handoff_off_home", "This is done in the Hub console on your home network: {address}", { address: HUB }));
+  const hash = key == null ? "" : state && state.console && state.console.screens && state.console.screens[key];
+  if (hash == null || hash === false || (key != null && !hash)) return null;
+  if (key == null && !state) return null;
+  if (HUB_PAGE) return h("a", { class: "btn", href: HUB_PAGE + hash, "data-action": "handoff-" + (key || "start") }, label);
+  return h("p", { class: "muted", "data-handoff": key || "start" }, ft("handoff_off_home", "This is done in the Hub console on your home network: {address}", { address: HUB }));
+}
+
+// The admin-only actions (field definitions, currency, deleting a vendor or filament, starting the sample data) need
+// the administrator's right, which the web app's own role does not hold: they are hand-offs from the start.
+export function adminHandoffs(state) {
+  return {
+    fields: handoff(state, "fields", ft("inv_open_fields", "Edit field definitions in the Hub console")),
+    currency: handoff(state, "currency", ft("inv_open_currency", "Change the currency in the Hub console")),
+    vendors: handoff(state, "vendors", ft("inv_open_vendors", "Delete vendors and filaments in the Hub console")),
+    sample: handoff(state, null, ft("inv_try_sample", "Try with sample data")),
+  };
 }
 
 export function firstRun(state, again) {
   if (!state || !state.empty || state.demo) return null;
-  const line = resultLine();
-  const sample = SW.btn(ft("inv_try_sample", "Try with sample data"), { cls: "btn--ghost", action: "demo-start", run: (e) => act(line, SW.t("common_working"), async () => {
-    try { await api("demo/start", { body: {} }); } catch (x) {
-      const code = errorCode(x);
-      if (code === "not_empty") return { kind: "bad", text: ft("inv_sample_not_empty", "The Hub already has spools or printers, so the sample data cannot start.") };
-      if (code === "not_mountable") return { kind: "bad", text: ft("inv_sample_unavailable", "Sample data is not available in this version.") };
-      throw x;
-    }
-    if (again) again();
-    location.reload();
-    return null;
-  }, { button: e.currentTarget }) });
+  const line = resultLine(), sample = adminHandoffs(state).sample;
   return h("section", { class: "inventory__first" }, h("h2", { class: "settings__title" }, ft("inv_first_run_title", "Your inventory is empty")),
     h("p", { class: "muted" }, ft("inv_first_run_text", "Add your first spool, try the sample data, or bring your inventory over from Spoolman.")),
     h("p", { class: "inventory__actions" }, h("a", { class: "btn btn--primary", href: "#add", "data-action": "add-first-spool" }, ft("inv_add_first_spool", "Add your first spool")), " ", sample,
@@ -86,58 +87,31 @@ function klipperBlock(state) {
     h("p", {}, handoff(state, "klipper", ft("inv_open_console", "Open in the Hub console"))));
 }
 
-function currencyBlock(refresh) {
-  const line = resultLine(), f = SW.field({ label: ft("inv_currency_label", "Currency code"), value: "", attrs: { maxlength: "3", "data-inventory": "currency" } });
-  api("inventory/currency").then((r) => { f._control.value = r.currency || ""; }).catch(() => {});
-  const save = SW.btn(ft("inv_save", "Save"), { action: "currency-save", run: (e) => act(line, SW.t("common_working"), async () => {
-    try { const r = await api("inventory/currency", { method: "PUT", body: { currency: f._control.value.trim() } }); f._control.value = r.currency; return SW.t("common_saved"); }
-    catch (x) { if (errorCode(x) === "bad_currency") return { kind: "bad", text: ft("inv_currency_bad", "Use a three-letter code such as EUR or USD.") }; throw x; }
-  }, { button: e.currentTarget }) });
-  return group(ft("inv_currency_title", "Currency"), f, h("p", {}, save), line);
+function currencyBlock(state) {
+  const shown = h("p", {}, "");
+  api("inventory/currency").then((r) => { shown.textContent = (r && r.currency) || ""; }).catch(() => {});
+  return group(ft("inv_currency_title", "Currency"), h("p", { class: "muted" }, ft("inv_currency_label", "Currency code")), shown, h("p", {}, adminHandoffs(state).currency));
 }
 
 const ENTITIES = ["spool", "filament", "vendor"]; // the entities that carry field definitions
-const TYPES = ["text", "integer", "float", "boolean", "datetime", "choice"]; // the field types a new field may have
 
-function fieldsBlock() {
-  const out = h("div", { class: "inventory__fields" }), line = resultLine();
-  const post = (entity, key, body, button) => act(line, SW.t("common_working"), async () => {
-    try { await api(`inventory/fields/${encodeURIComponent(entity)}/${encodeURIComponent(key)}`, { body }); }
-    catch (x) { if (errorCode(x) === "bad_field") return { kind: "bad", text: ft("inv_field_bad", "That field cannot be changed that way.") }; throw x; }
-    await repaint();
-    return SW.t("common_saved");
-  }, { button });
+// The field definitions are read here; adding, renaming and ordering them is the administrator's, in the console.
+function fieldsBlock(state) {
+  const out = h("div", { class: "inventory__fields" });
   async function build() {
     const lists = await Promise.all(ENTITIES.map((e) => api("inventory/fields/" + e)));
-    const kids = ENTITIES.map((entity, i) => h("div", { class: "inventory__entity" }, h("h3", {}, entity),
-      list(lists[i].map((f) => {
-        const name = SW.field({ label: f.key + " (" + f.field_type + ") " + ft("inv_field_name", "Name"), value: f.name || "", attrs: { "data-field": f.key } });
-        const order = SW.field({ type: "number", label: f.key + " " + ft("inv_field_order", "Order"), value: String(f.order ?? 0), short: true });
-        return h("span", { class: "inventory__row" }, name, order,
-          SW.btn(ft("inv_save", "Save"), { cls: "btn--ghost", action: "field-save", run: (e) => post(entity, f.key, { name: name._control.value.trim(), order: Number(order._control.value) || 0 }, e.currentTarget) }));
-      }))));
-    return kids;
+    return ENTITIES.map((entity, i) => h("div", { class: "inventory__entity" }, h("h3", {}, entity),
+      list(lists[i].map((f) => `${f.key} (${f.field_type}): ${f.name || ""}`))));
   }
-  const repaint = async () => out.replaceChildren(...await build());
-  const entity = SW.field({ type: "select", label: ft("inv_field_entity", "Applies to"), options: ENTITIES.map((e) => ({ value: e, label: e })) });
-  const key = SW.field({ label: ft("inv_field_key", "Key"), value: "" }), name = SW.field({ label: ft("inv_field_name", "Name"), value: "" });
-  const type = SW.field({ type: "select", label: ft("inv_field_type", "Type"), options: TYPES.map((t) => ({ value: t, label: t })) });
-  const add = SW.btn(ft("inv_field_add", "Add a field"), { action: "field-add", run: (e) => post(entity._control.value, key._control.value.trim(), { name: name._control.value.trim(), field_type: type._control.value }, e.currentTarget) });
-  const el = group(ft("inv_fields_title", "Field definitions"), out, h("div", { class: "inventory__add" }, entity, key, name, type, add), line);
+  const el = group(ft("inv_fields_title", "Field definitions"), out, h("p", {}, adminHandoffs(state).fields));
   fill(out, ft("inv_fields_title", "Field definitions"), build).catch(() => {});
   return el;
 }
 
-function vendorsBlock() {
+// A vendor's name stays an edit here (the inventory right); a 403 from it is the console's job. Deleting is the administrator's.
+function vendorsBlock(state) {
   const out = h("div"), line = resultLine();
-  const gone = (path) => async (e) => act(line, SW.t("common_working"), async () => {
-    try { await api(path, { method: "DELETE" }); } catch (x) {
-      if (errorCode(x) === "in_use") return { kind: "bad", text: ft("inv_delete_in_use", "Still used by {count}: it cannot be deleted.", { count: (x.data && x.data.used_by) ?? 0 }) };
-      throw x;
-    }
-    await repaint();
-    return ft("inv_deleted", "Deleted.");
-  }, { button: e.currentTarget });
+  const refused = (x) => (x instanceof SW.HubError && x.status === 403 ? { kind: "bad", text: ft("inv_admin_only", "Only an administrator can do this: use the Hub console.") } : null);
   async function build() {
     const [v, f] = await Promise.all([api("vendors"), api("filaments?limit=200")]);
     const unused = (f.filaments || []).filter((x) => !x.spools);
@@ -145,16 +119,14 @@ function vendorsBlock() {
       const name = SW.field({ label: ft("inv_vendor_name", "Vendor name"), value: x.name, attrs: { "data-vendor": String(x.id) } });
       return h("span", { class: "inventory__row" }, name,
         SW.btn(ft("inv_save", "Save"), { cls: "btn--ghost", action: "vendor-save", run: (e) => act(line, SW.t("common_working"), async () => {
-          await api(`vendors/${x.id}`, { method: "PATCH", body: { name: name._control.value.trim() } }); await repaint(); return SW.t("common_saved"); }, { button: e.currentTarget }) }),
-        SW.btn(ft("inv_delete", "Delete"), { cls: "btn--ghost", action: "vendor-delete", run: gone(`vendors/${x.id}`) }));
+          try { await api(`vendors/${x.id}`, { method: "PATCH", body: { name: name._control.value.trim() } }); } catch (y) { const r = refused(y); if (r) return r; throw y; }
+          await repaint(); return SW.t("common_saved"); }, { button: e.currentTarget }) }));
     });
     return [h("h3", {}, ft("inv_vendors_title", "Vendors")), list(vendors), h("h3", {}, ft("inv_unused_filaments_title", "Filaments without spools")),
-      unused.length ? list(unused.map((x) => h("span", { class: "inventory__row" }, [x.vendor, x.name].filter(Boolean).join(" ") + " ",
-        SW.btn(ft("inv_delete", "Delete"), { cls: "btn--ghost", action: "filament-delete", run: gone(`filaments/${x.id}`) }))))
-        : h("p", { class: "muted" }, ft("inv_none", "None."))];
+      unused.length ? list(unused.map((x) => [x.vendor, x.name].filter(Boolean).join(" "))) : h("p", { class: "muted" }, ft("inv_none", "None."))];
   }
   const repaint = async () => out.replaceChildren(...await build());
-  const el = group(ft("inv_vendors_title", "Vendors"), out, line);
+  const el = group(ft("inv_vendors_title", "Vendors"), out, h("p", {}, adminHandoffs(state).vendors), line);
   fill(out, ft("inv_vendors_title", "Vendors"), build).catch(() => {});
   return el;
 }
@@ -165,7 +137,7 @@ export function inventoryGroup() {
   const paint = () => fill(region, ft("inv_group_title", "Inventory"), async () => {
     let state;
     try { state = await inventoryState(); } catch (e) { if (e instanceof SW.HubError && e.status === 404) return null; throw e; }   // a Hub without the routes: nothing to show
-    return [firstRun(state, paint), unfinishedBlock(state), bringInBlock(state), reportBlock(state), oldDataBlock(state), klipperBlock(state), fieldsBlock(), currencyBlock(), vendorsBlock()].filter(Boolean);
+    return [firstRun(state, paint), unfinishedBlock(state), bringInBlock(state), reportBlock(state), oldDataBlock(state), klipperBlock(state), fieldsBlock(state), currencyBlock(state), vendorsBlock(state)].filter(Boolean);
   });
   paint();
   return h("section", { class: "settings__group" }, h("h2", { class: "settings__title" }, ft("inv_group_title", "Inventory")), region);

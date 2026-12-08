@@ -88,16 +88,11 @@ class IntakeRoutesMixin:
             ("/intake/api/strings/{name}", self.strings_twin, ["GET"]),
             ("/intake/api/spools/{id:int}/label.svg", self.label_twin, ["GET"]),
             ("/intake/api/demo/leave", self.demo_leave, ["POST"]),
-            ("/intake/api/demo/start", self.demo_start, ["POST"]),
             ("/intake/api/inventory/state", self.inventory_state, ["GET"]),
             ("/intake/api/inventory/report", self.inventory_report, ["GET"]),
             ("/intake/api/inventory/fields/{entity}", self.inventory_fields, ["GET"]),
-            ("/intake/api/inventory/fields/{entity}/{key}", self.inventory_field_set, ["POST"]),
             ("/intake/api/inventory/currency", self.inventory_currency, ["GET"]),
-            ("/intake/api/inventory/currency", self.inventory_currency_set, ["PUT"]),
             ("/intake/api/vendors/{id:int}", self.vendor_edit, ["PATCH"]),
-            ("/intake/api/filaments/{id:int}", self.filament_delete, ["DELETE"]),
-            ("/intake/api/vendors/{id:int}", self.vendor_delete, ["DELETE"]),
             ("/intake/api/library/local", self.library_list, ["GET"]),
             ("/intake/api/library/local", self.library_add, ["POST"]),
             ("/intake/api/library/local/{id}/remove", self.library_remove, ["POST"]),
@@ -240,14 +235,6 @@ class IntakeRoutesMixin:
             return self._kit_refusal(e)
         return Response(status_code=204) if res is None else res
 
-    async def demo_start(self, request: Request):
-        await self._body(request)
-        self._kit_cache.pop("hub", None)
-        try:
-            return await self._kit_send(self.kit.post, "/api/demo/start", {})
-        finally:
-            self._kit_cache.pop("hub", None)
-
     async def inventory_state(self, request: Request):
         return await self._hub_get("/api/inventory/state")
 
@@ -258,27 +245,12 @@ class IntakeRoutesMixin:
         entity = quote(request.path_params["entity"], safe="")
         return await self._hub_get(f"/api/inventory/fields/{entity}")
 
-    async def inventory_field_set(self, request: Request):
-        entity, key = (quote(request.path_params[n], safe="") for n in ("entity", "key"))
-        return await self._kit_send(self.kit.post, f"/api/inventory/fields/{entity}/{key}", await self._body(request))
-
     async def inventory_currency(self, request: Request):
         return await self._hub_get("/api/inventory/currency")
-
-    async def inventory_currency_set(self, request: Request):
-        return await self._kit_send(self.kit.put, "/api/inventory/currency", await self._body(request))
 
     async def vendor_edit(self, request: Request):
         ident, b = request.path_params["id"], await self._body(request)
         return await self._kit_send(self.kit.patch, f"/api/vendors/{ident}", b)
-
-    async def filament_delete(self, request: Request):
-        ident = request.path_params["id"]
-        return await self._kit_send(self.kit.delete, f"/api/filaments/{ident}")
-
-    async def vendor_delete(self, request: Request):
-        ident = request.path_params["id"]
-        return await self._kit_send(self.kit.delete, f"/api/vendors/{ident}")
 
     async def asset(self, request: Request):
         name = request.url.path.rsplit("/", 1)[-1]

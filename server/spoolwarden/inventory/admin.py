@@ -63,18 +63,25 @@ def set_field(sm, name: str, key: str, body: dict) -> list[dict]:
         sm.post(f"field/{name}/{key}", send)
     except InventoryError as e:
         if e.status in REFUSED:
-            raise Refused("bad_field", str(e.body.get("message") or "the field cannot be changed that way")) from None
+            raise Refused("bad_field", str(_body(e).get("message") or "the field cannot be changed that way")) from None
         raise
     return sm.get(f"field/{name}")
+
+
+def _body(e: InventoryError) -> dict:
+    """The refusal's JSON object; empty when the service sent something else (a non-JSON 409)."""
+    return e.body if isinstance(e.body, dict) else {}
 
 
 def currency(sm) -> str:
     """The inventory's currency code; `DEFAULT_CURRENCY` when none is set."""
     try:
         value = json.loads((sm.get("setting/currency") or {}).get("value"))
-    except (InventoryError, TypeError, ValueError) as e:
-        if isinstance(e, InventoryError) and e.status is None:
-            raise
+    except InventoryError as e:
+        if e.status == 404:             # no setting yet: the default; any other refusal is an error, not "EUR"
+            return DEFAULT_CURRENCY
+        raise
+    except (TypeError, ValueError):
         return DEFAULT_CURRENCY
     return value if isinstance(value, str) and _CURRENCY.fullmatch(value) else DEFAULT_CURRENCY
 
@@ -88,7 +95,7 @@ def set_currency(sm, code) -> str:
         sm.post("setting/currency", {"value": json.dumps(code)})
     except InventoryError as e:
         if e.status in REFUSED:
-            raise Refused("bad_currency", str(e.body.get("message") or "that currency is not accepted")) from None
+            raise Refused("bad_currency", str(_body(e).get("message") or "that currency is not accepted")) from None
         raise
     return code
 
@@ -116,7 +123,7 @@ def delete(sm, kind: str, record_id: int) -> None:
         if e.status == 404:
             raise NotFound(f"no {kind} {record_id}") from None
         if e.status == 409:
-            used = e.body.get("used_by")
-            raise InUse(str(e.body.get("message") or f"this {kind} is still used"),
+            used = _body(e).get("used_by")
+            raise InUse(str(_body(e).get("message") or f"this {kind} is still used"),
                         used if isinstance(used, int) and not isinstance(used, bool) else 0) from None
         raise

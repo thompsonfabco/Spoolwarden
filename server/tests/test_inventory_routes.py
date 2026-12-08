@@ -334,3 +334,31 @@ def test_a_device_token_reaches_the_edits_but_not_the_admin_only_routes_or_the_d
                  ("DELETE", "/api/vendors/{id:int}"), ("DELETE", "/api/filaments/{id:int}"),
                  ("POST", "/api/demo/start")):
         assert gone not in WEB_ROUTES, gone
+
+
+# ---------------------------------------------------------------- the service's odd answers (n1, n2)
+
+class _Odd:
+    """A client whose every call raises the given InventoryError."""
+    def __init__(self, status, body):
+        self.err = InventoryError("odd", status, body)      # what every call raises
+
+    def _raise(self, *a, **k):
+        raise self.err
+    get = post = patch = delete = _raise      # every verb of the client fails the same way
+
+
+def test_the_currency_is_the_default_only_when_none_is_set_not_on_a_service_error():
+    assert admin.currency(_Odd(404, {"message": "none"})) == admin.DEFAULT_CURRENCY
+    with pytest.raises(InventoryError):
+        admin.currency(_Odd(500, {"message": "broken"}))
+
+
+def test_a_non_json_refusal_body_is_still_a_refusal_not_an_attribute_error():
+    with pytest.raises(admin.InUse):
+        admin.delete(_Odd(409, "plain text"), "vendor", 1)
+    for call in (lambda sm: admin.set_currency(sm, "usd"), lambda sm: admin.set_field(sm, "spool", "box", {"name": "Box", "field_type": "text"})):
+        sm = _Odd(400, None)
+        sm.get = lambda *a, **k: []
+        with pytest.raises(admin.Refused):
+            call(sm)
