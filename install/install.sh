@@ -156,7 +156,7 @@ migrate_start() {
     install -d -m 700 -o root -g root "$dest"
     tar -xzf "$kept/spoolwarden-$ver.tar.gz" -C "$dest" --strip-components=1 --no-same-owner
     [ -f "$dest/install.sh" ] || die "the kept copy of this release has no install.sh"
-    before=$(wc -l < "$MIGRATE_LOG" 2>/dev/null || echo 0)
+    before=$({ wc -l < "$MIGRATE_LOG"; } 2>/dev/null || echo 0)
     start=$(date '+%Y-%m-%d %H:%M:%S')
     systemd-run --unit="$MIGRATE_UNIT" --collect --quiet -p KillMode=mixed /bin/bash "$dest/install.sh" --migrate-run ${MIGRATE_FLAGS[@]+"${MIGRATE_FLAGS[@]}"} \
         || die "could not start the update in the background"
@@ -193,7 +193,7 @@ migrate_kill_tree() {
 # The unit is started with KillMode=mixed, so a stop, a shutdown or a hang-up sends SIGTERM to this script alone: the trap
 # ends the steps, and the failure rule below then restarts the units or runs `recover`, and writes the outcome line.
 migrate_run() {
-    local rc phase final finished u child="" teepid fifo
+    local rc phase final finished u child="" teepid fifo failing
     case "$SELF_DIR/" in "$MIGRATE_ROOT"/*) ;; *) die "this is started by: install.sh --migrate" ;; esac
     install -d -m 755 "$(dirname "$MIGRATE_LOG")" 2>/dev/null || true
     fifo="$SELF_DIR/.output"
@@ -222,7 +222,9 @@ migrate_run() {
         "$HUB_CLI" update-migrate recover 2>&1 | tee -a "$MIGRATE_LOG" || true
     fi
     set +e
-    final=$(python3 -I "$MIGRATE_PREFLIGHT" outcome --etc "$SAVED_ETC" --phase "$phase" --rc "$rc")
+    failing=""
+    [ "$rc" -eq 0 ] || [ "$phase" -lt 4 ] || failing=$("$HUB_CLI" update-migrate failing 2>/dev/null) || failing=""   # the units that did not start
+    final=$(python3 -I "$MIGRATE_PREFLIGHT" outcome --etc "$SAVED_ETC" --phase "$phase" --rc "$rc" --failing "$failing")
     finished=$?
     set -e
     printf '%s\n' "$final" | tee -a "$MIGRATE_LOG"    # the log's last line: the outcome and the next command, if any
@@ -257,6 +259,11 @@ for u in timers:
     systemctl stop $(cat "$SELF_DIR/.stopped-timers") 2>/dev/null || true
     # shellcheck disable=SC2046
     systemctl stop $(cat "$SELF_DIR/.stopped-services") || die "the Hub's services could not be stopped; they are started again"
+    # the installed version is the way back, written before the program install so a cut in it prints the repair line
+    # with `--version <it>` (the wrapper and `updates.half_install` read `previous`); `update-migrate run` clears it before
+    # the settings are saved, and `update-migrate finish` clears it again
+    "$VENV/bin/python" -I -c 'from spoolwarden import updates; updates._write_state(previous=updates.current_version())' \
+        || die "the installed version could not be recorded; the Hub's services are started again"
     migrate_phase 4
 }
 

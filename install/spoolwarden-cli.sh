@@ -109,10 +109,10 @@ if [ "${1:-}" = reader ] && { [ "${2:-}" = token ] || [ "${2:-}" = revoke ] || [
     run_as_root "$@"
 fi
 # `local-intake install` / `remove` install or remove the local reader's service, `token` writes its root-owned token
-# file and `plan` saves what an install needs in the root-owned store for the setup page; `status` and `test` only
-# read and run as the user below.
+# file, `update` upgrades the reader's program and `plan` saves what an install needs in the root-owned store for the
+# setup page; `status` and `test` only read and run as the user below.
 if [ "${1:-}" = local-intake ] && { [ "${2:-}" = install ] || [ "${2:-}" = remove ] || [ "${2:-}" = token ] \
-        || [ "${2:-}" = plan ] || [ "${2:-}" = share-corrections ]; }; then
+        || [ "${2:-}" = plan ] || [ "${2:-}" = share-corrections ] || [ "${2:-}" = update ]; }; then
     run_as_root "$@"
 fi
 # `locations add`, `edit`, `move`, `remove`, `default-overflow` and `sealed` write the list (storage.xml in the
@@ -121,6 +121,34 @@ if [ "${1:-}" = locations ]; then
     case "${2:-}" in
         add | edit | move | remove | default-overflow | sealed) run_as_root "$@" ;;
     esac
+fi
+# `update-migrate` (run by install.sh) and `klipper-compat` (the console's pending request) are root's.
+case "${1:-}" in
+    update-migrate | klipper-compat) run_as_root "$@" ;;
+esac
+# `inventory import` and `old-data remove` write the root-owned request and the old data's archive, and `api-clients
+# add`, `remove` and `role` write the root-owned client list; the other `inventory` commands read as the user below.
+if [ "${1:-}" = inventory ]; then
+    case "${2:-}" in
+        import) run_as_root "$@" ;;
+        old-data) [ "${3:-}" = remove ] && run_as_root "$@" ;;
+        api-clients)
+            case "${3:-}" in
+                add | remove | role) run_as_root "$@" ;;
+            esac
+            ;;
+    esac
+fi
+# `demo start` fills an empty Hub; `print-management` keeps `status` for the user and runs its other commands as root;
+# `tag-reader new-token` and `revoke` are the old names of `reader token` and `revoke`.
+if [ "${1:-}" = demo ] && [ "${2:-}" = start ]; then
+    run_as_root "$@"
+fi
+if [ "${1:-}" = print-management ] && [ -n "${2:-}" ] && [ "${2:-}" != status ]; then
+    run_as_root "$@"
+fi
+if [ "${1:-}" = tag-reader ] && { [ "${2:-}" = new-token ] || [ "${2:-}" = revoke ]; }; then
+    run_as_root "$@"
 fi
 # `label-reader corrections` (list, remove, retry, package, send) uses the reader's root-owned token; `status` and
 # `test` read as the user below.

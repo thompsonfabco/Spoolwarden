@@ -4,7 +4,7 @@ install.sh --migrate runs them from its own release folder; they are not for use
 """
 from __future__ import annotations
 
-from .. import config
+from .. import config, demo
 from .common import _err_line
 from .registry import ArgSpec, CommandSpec
 
@@ -16,6 +16,7 @@ _ANSWERS = (  # the owner's answers, the same flags get.sh forwards
 
 
 def _handle_run(args, **_kw) -> int:
+    demo.stop()  # the update changes the host, never the demo's folder
     from .. import update_migration as um
 
     flags = um.Flags(import_anyway=args.import_anyway, trust_cert=args.trust_cert, repoint_printers=args.repoint_printers)
@@ -29,6 +30,7 @@ def _handle_run(args, **_kw) -> int:
 
 
 def _handle_finish(args, **_kw) -> int:
+    demo.stop()  # the update changes the host, never the demo's folder
     from .. import update_migration as um
 
     try:
@@ -40,6 +42,7 @@ def _handle_finish(args, **_kw) -> int:
 
 
 def _handle_recover(args, **_kw) -> int:
+    demo.stop()  # the update changes the host, never the demo's folder
     from .. import update_migration as um
 
     try:
@@ -47,6 +50,14 @@ def _handle_recover(args, **_kw) -> int:
     except um.UpdateMigrationError as exc:
         _err_line(f"the leftovers of the update could not be cleared: {exc}")
         return 1
+    return 0
+
+
+def _handle_failing(args, **_kw) -> int:
+    demo.stop()  # the update changes the host, never the demo's folder
+    from .. import update_migration as um
+
+    print(um.failing_units())
     return 0
 
 
@@ -58,4 +69,6 @@ COMMANDS: tuple[CommandSpec, ...] = (  # the `update-migrate` commands this modu
                 requires_root=True, handler=_handle_finish),
     CommandSpec(path=("update-migrate", "recover"), help="after a failed run: clear its staging and set a stray store aside",
                 requires_root=True, handler=_handle_recover),
+    CommandSpec(path=("update-migrate", "failing"), help="the Hub units that are enabled but not running (root; run by install.sh)",
+                requires_root=True, handler=_handle_failing),
 )

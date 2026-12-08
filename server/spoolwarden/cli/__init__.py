@@ -52,6 +52,7 @@ from . import (
     cmd_reader,
     cmd_spools,
     cmd_station,
+    cmd_update_migrate,
     context,
     help_text,
     registry,
@@ -269,6 +270,7 @@ def _all_specs() -> tuple[CommandSpec, ...]:
         *cmd_intake.COMMANDS,
         *cmd_inventory.COMMANDS,
         *cmd_inventory_api_clients.COMMANDS,
+        *cmd_update_migrate.COMMANDS,
         CommandSpec(
             path=("help",),
             help="help for a command; help aliases lists the old spellings; help --markdown the command table",

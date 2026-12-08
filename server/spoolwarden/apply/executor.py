@@ -134,15 +134,62 @@ def _user(ex: _Exec, arg) -> None:
 
 NATIVE_PYTHON = "/opt/filament-kit/venv/bin/python"  # the program the inventory unit runs
 NATIVE_USER = "spoolwarden-inventory"  # the inventory service's user
+ROOT_UID = 0  # the owner a lock made by a root-run migration has
+
+
+def _native_ids() -> tuple[int, int]:
+    """The inventory service user's uid and gid."""
+    import grp
+    import pwd
+
+    return pwd.getpwnam(NATIVE_USER).pw_uid, grp.getgrnam(NATIVE_USER).gr_gid
+
+
+def _repair_locks(ex: _Exec, folder: str) -> None:
+    """Give the service user any admission lock in its state folder that root owns, so the service can take it (F-06).
+    The folder is the service's, so each lock is opened without following a link and only as a regular file with one
+    name (safe_fs), checked on the descriptor, and handed over by that descriptor: a swapped-in link or a hard link to
+    a file of root's is refused, never chowned, and said in one line. A dry run only names the locks it would hand over."""
+    from .. import safe_fs
+
+    here = _under(ex.root, folder)
+    if not here.is_dir() or not safe_fs.supported():
+        return
+    dfd = safe_fs.open_dir_of(here)
+    try:
+        for name in sorted(os.listdir(here)):
+            if not name.endswith(".admission-lock"):
+                continue
+            try:
+                fd = safe_fs.open_file(dfd, name, os.O_RDONLY, where=here / name)
+            except FileNotFoundError:
+                continue  # gone since the listing
+            except (OSError, safe_fs.Refused):
+                print(f"{folder}/{name} was left as it is: it is a link, an extra name or not a plain file. "
+                      f"Fix: remove it, then run sudo spoolwarden modules apply again.")
+                continue
+            try:
+                if os.fstat(fd).st_uid != ROOT_UID:
+                    continue
+                if ex.dry:
+                    print(f"would give the root-owned admission lock {folder}/{name} to {NATIVE_USER}")
+                else:
+                    os.fchown(fd, *_native_ids())
+            finally:
+                os.close(fd)
+    finally:
+        os.close(dfd)
 
 
 def _native_init(ex: _Exec, db: str, *, meta: bool = False) -> None:
     """Make the empty store (or, with `meta`, the empty meta file) when the file is not there yet, as the service user.
     Idempotent: an existing file is never opened or changed, and no inventory lease is taken (the 0.7.x updater holds
     it during the install, plan 2.3)."""
+    folder = str(PurePosixPath(db).parent)  # the service's state folder (its unit's StateDirectory)
+    if not meta:
+        _repair_locks(ex, folder)
     if _under(ex.root, db).exists():
         return
-    folder = str(PurePosixPath(db).parent)  # the service's state folder (its unit's StateDirectory)
     if not ex.dry:
         _under(ex.root, folder).mkdir(parents=True, exist_ok=True)
     ex.cmd(["chown", f"{NATIVE_USER}:{NATIVE_USER}", folder])

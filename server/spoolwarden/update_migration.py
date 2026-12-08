@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from . import config, modules, steps, work_admission
 
 REPAIR_LINE = "sudo spoolwarden modules apply"  # finishes a switch the settings already name (NI-4 holds the same text)
+FROM_VERSION = "0.7.7"  # the only version the update to 0.8.0 starts from, recorded as the updater's `migrated_from`
 STEP_COUNT = 5  # steps counted on the progress lines of one `update-migrate run`
 HAND_NOTE = "Set by hand: "  # how a report note that names a printer --repoint-printers could not set begins
 WHY_NOT_SET = {  # why --repoint-printers left a printer to the owner, by moonraker_takeover's reason
@@ -171,14 +172,20 @@ def repoint_printers(policy, *, out=print) -> None:
             out("The report could not be written; the lines above are the ones to set.")
 
 
-def leases():
-    """The printer and inventory leases the run holds from the cleanup to the end of the cutover."""
+def leases(*, prepare: bool = True):
+    """The printer and inventory leases the run holds from the cleanup to the end of the cutover. With `prepare` the
+    service user and its data folder are made after the printer lease and before the inventory lock (the lock takes its
+    owner from the folder); without it the inventory lock is skipped while the folder is not there, so a recovery on a
+    Hub that goes back leaves nothing new behind."""
     from .backup.policy import native_db
 
     stack = ExitStack()
     try:
         stack.enter_context(work_admission.lease(work_admission.printer_lock(), exclusive=True))
-        stack.enter_context(work_admission.lease(work_admission.inventory_lock(native_db()), exclusive=True))
+        if prepare:
+            _migration().prepare_native_folder()
+        if prepare or native_db().parent.is_dir():
+            stack.enter_context(work_admission.lease(work_admission.inventory_lock(native_db()), exclusive=True))
     except BaseException:
         stack.close()
         raise
@@ -187,6 +194,8 @@ def leases():
 
 def run(flags: Flags, *, out=print) -> None:
     """Step 5: capture, stage, cutover. Raises UpdateMigrationError with one sentence when the run stops."""
+    from . import updates
+
     im = _migration()
     try:
         raw, cfg = config.load_raw(), config.load()
@@ -206,8 +215,15 @@ def run(flags: Flags, *, out=print) -> None:
             staged = im.stage(snapshot)
             policy = listener_policy(cfg, source, flags)
             units = [im.HUB] + ([im.WEB] if "web" in modules.enabled(cfg) else [])
+            # the 0.7.7 the installer recorded for a half install is needed only until here: cleared BEFORE the settings are
+            # saved, so no stop leaves a native Hub with a rollback target that cannot read its data
+            updates._write_state(previous=None)
             step("Switching the Hub to the new inventory")
             im.cutover(staged, raw, candidate(raw, cfg, policy), units=units, policy=policy, step=step)
+            try:
+                updates._write_state(**{updates.MIGRATED: FROM_VERSION})   # the update's own record, for the rollback check
+            except OSError:
+                pass  # `finish` writes it again; nothing here may fail a committed switch
         if flags.repoint_printers:
             repoint_printers(policy, out=out)
     except UpdateMigrationError:
@@ -222,7 +238,11 @@ def finish(*, out=print) -> None:
     is nothing to roll back to, plan 2.4(1)) and print the report (step 7)."""
     from . import updates
 
-    updates._write_state(previous=None, failed=None)
+    updates._write_state(previous=None, failed=None, **{updates.MIGRATED: FROM_VERSION})
+    try:
+        _migration().write_missing_report()  # a cut between the save and the report write left no report (F-07-2)
+    except _errors():
+        pass
     report = _migration().read_report()
     for line in report_lines(report):
         out(line)
@@ -253,6 +273,17 @@ def report_lines(report) -> list[str]:
     return lines
 
 
+def failing_units() -> str:
+    """The Hub units the switch enables that are not running, as `unit (state)` joined by commas, "" when none: what the
+    failed update's last line names (F-07-3). Only reads systemd."""
+    im = _migration()
+    found = []
+    for unit in (im.NATIVE_UNIT, im.HUB, im.WEB):
+        if im._unit_says("is-enabled", unit) == "enabled" and (state := im._unit_says("is-active", unit)) != "active":
+            found.append(f"{unit} ({state})")
+    return ", ".join(found)
+
+
 def recover(*, out=print) -> None:
     """After a failed run whose settings still name Spoolman: 2.5 rule 2 (a renamed store is moved aside, staging folders
     removed) so the retry after going back to 0.7.7 is accepted. Starts and enables nothing."""
@@ -260,7 +291,7 @@ def recover(*, out=print) -> None:
     if not names_spoolman(config.load_raw()):
         return
     try:
-        with leases():
+        with leases(prepare=False):
             for note in _migration().cleanup_at_start(cfg):
                 out(note)
     except _errors() as exc:

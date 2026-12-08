@@ -217,6 +217,43 @@ def test_stage_builds_beside_the_target_and_links_nothing(native, tmp_path):
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX ownership")
+def test_stage_gives_both_files_to_the_service_user(native, tmp_path, monkeypatch):
+    """U-A1: the console import renames what `stage` built into the store's folder with no chown of its own."""
+    given: dict[str, tuple[int, int]] = {}  # file name -> the owner it was handed
+    monkeypatch.setattr(mig, "_service_ids", lambda: (4242, 4343))
+    monkeypatch.setattr(mig.os, "chown", lambda path, uid, gid: given.__setitem__(Path(path).name, (uid, gid)))
+    mig.stage(_snapshot(tmp_path))
+    assert given == {"inventory.db": (4242, 4343), mig.META_NAME: (4242, 4343)}
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX ownership")
+def test_the_console_import_leaves_the_store_and_meta_to_the_service_user(jobs, native, tmp_path, into, api, monkeypatch):
+    given: dict[str, tuple[int, int]] = {}  # file name -> the owner it was handed
+    monkeypatch.setattr(mig, "_service_ids", lambda: (4242, 4343))
+    monkeypatch.setattr(mig.os, "chown", lambda path, uid, gid: given.__setitem__(Path(path).name, (uid, gid)))
+    mig.write_request("inventory_import_url", url=OTHER_URL)
+    assert mig.run_pending() == 0
+    assert given.get("inventory.db") == (4242, 4343) and given.get(mig.META_NAME) == (4242, 4343)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX ownership")
+def test_the_service_user_is_made_before_its_ids_are_read(native, tmp_path, monkeypatch):
+    """F-03: a Hub on the old inventory has no such user until the migration makes it."""
+    made: list = []  # the actions the migration asked for
+
+    def ids():
+        if not made:
+            raise KeyError("getpwnam(): name not found: 'the service user'")
+        return os.getuid(), os.getgid()
+
+    monkeypatch.setattr(mig, "_service_ids", ids)
+    monkeypatch.setattr(mig.apply, "execute", lambda actions: made.extend((a.kind, a.arg) for a in actions))
+    mig.prepare_native_folder()
+    assert made == [("user", mig.USER)] and native.parent.is_dir()
+    mig.stage(_snapshot(tmp_path))  # staging reads the ids only now
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX ownership")
 def test_stage_refuses_a_staging_folder_on_another_filesystem(native, tmp_path, monkeypatch):
     snap = _snapshot(tmp_path)
     real = os.stat
@@ -337,6 +374,102 @@ def test_cutover_order_ends_with_the_config_save(cut, native):
     assert native.exists() and mig.meta_path().exists() and not staged.folder.exists()
     assert mig.read_report() is not None and mig.read_report().counts == mig.Counts(1, 1, 1)   # written after the save
     assert not any(isinstance(e, tuple) and e[:1] == ("start",) for e in events)   # `finish` starts the units
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX ownership")
+def test_a_cut_between_the_save_and_the_report_is_finished_by_write_missing_report(cut, native, monkeypatch):
+    """F-07-2: the process dies right after `config.save`; the staging folder keeps the pending report and the next
+    `modules apply` / `update-migrate finish` writes the report the cutover would have written, then removes the folder."""
+    staged, state, events = cut
+    raw = dict(state["cfg"])
+    done = {**raw, "inventory_backend": "native"}
+    real_write = mig._write_report
+
+    def cut_here(report):
+        raise SystemExit("cut")
+
+    monkeypatch.setattr(mig, "_write_report", cut_here)
+    with pytest.raises(SystemExit):
+        mig.cutover(staged, raw, done, units=["hub.service"], policy=None, step=lambda s: None)
+    assert events[-1] == ("save", "native") and mig.read_report() is None and staged.folder.exists()
+    monkeypatch.setattr(mig, "_write_report", real_write)   # the cut is over: a new process, the real report writer
+    monkeypatch.setattr(mig.config, "load", lambda: dict(state["cfg"]))
+    assert mig.write_missing_report() is True
+    report = mig.read_report()
+    assert report is not None and report.counts == staged.report.counts == mig.Counts(1, 1, 1)
+    assert report.finished and not staged.folder.exists()
+    assert mig.write_missing_report() is False            # nothing left to do
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX ownership")
+def test_a_pending_report_newer_than_the_existing_report_replaces_it(cut, native, monkeypatch):
+    """R-A3: a Hub that migrated, went back and migrated again keeps the counts of the latest run."""
+    staged, state, events = cut
+    old = mig.ImportReport.from_xml(staged.report.to_xml())
+    mig._write_report(old)
+    os.utime(mig.report_path(), (1, 1))                                            # the first migration's report, long ago
+    mig.bio.write_file(staged.folder / mig.PENDING_REPORT, staged.report.to_xml(), 0o600, owner_root=True)
+    state["cfg"] = {"inventory_backend": "native", "modules": {"server": True}}
+    monkeypatch.setattr(mig.config, "load", lambda: dict(state["cfg"]))
+    assert mig.write_missing_report() is True and mig.report_path().stat().st_mtime > 1000
+    assert not staged.folder.exists()
+
+
+def test_write_missing_report_does_nothing_while_the_settings_name_the_old_inventory_or_a_report_exists(cut, native, monkeypatch):
+    staged, state, events = cut
+    (staged.folder / mig.PENDING_REPORT).write_bytes(staged.report.to_xml())
+    monkeypatch.setattr(mig.config, "load", lambda: dict(state["cfg"]))
+    assert mig.write_missing_report() is False and staged.folder.exists()      # the settings still name the old one
+    state["cfg"] = {"inventory_backend": "native", "modules": {"server": True}}
+    mig._write_report(staged.report)                                           # a report is already there
+    assert mig.write_missing_report() is False and not staged.folder.exists()  # its folder is only removed
+
+
+@pytest.fixture
+def owners(native, monkeypatch):
+    """Who owns what, modelled: every chown is recorded, a path nobody chowned is root's, and an admission lock made
+    as root is handed to its folder's modelled owner (what the real code reads with fstat)."""
+    from spoolwarden import work_admission
+
+    seen: dict[str, tuple[int, int]] = {}  # path -> the (uid, gid) it was last given; absent = root's
+    monkeypatch.setattr(mig, "_service_ids", lambda: (4242, 4343))
+    monkeypatch.setattr(mig.apply, "execute", lambda actions: None)
+    monkeypatch.setattr(mig.os, "chown", lambda path, uid, gid: seen.__setitem__(str(path), (uid, gid)))
+    monkeypatch.setattr(work_admission.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(work_admission.os, "fchown", lambda fd, uid, gid: seen.__setitem__(
+        os.readlink(f"/proc/self/fd/{fd}"), seen.get(str(native.parent), (0, 0))))
+    return seen
+
+
+@pytest.mark.skipif(os.name != "posix" or not os.path.isdir("/proc/self/fd"), reason="POSIX ownership")
+def test_the_lock_is_taken_in_a_folder_the_service_user_already_owns(native, owners):
+    """F-06: with the folder absent the lock took root's ownership from the folder root made."""
+    from spoolwarden import update_migration as um
+
+    assert not native.parent.exists()
+    with um.leases():
+        lock = native.with_name(native.name + ".admission-lock")
+        assert owners[str(native.parent)] == (4242, 4343) and lock.exists()
+        assert owners[str(lock)] == (4242, 4343)
+
+
+@pytest.mark.skipif(os.name != "posix" or not os.path.isdir("/proc/self/fd"), reason="POSIX ownership")
+def test_no_file_in_the_native_folder_is_root_s_after_the_migration_steps(cut, native, owners, tmp_path):
+    from spoolwarden import update_migration as um
+
+    _, state, events = cut
+    raw = dict(state["cfg"])
+    with um.leases():
+        (tmp_path / "again").mkdir()
+        staged = mig.stage(_snapshot(tmp_path / "again"))
+        mig.cutover(staged, raw, {**raw, "inventory_backend": "native"}, units=["hub.service"], policy=None, step=lambda s: None)
+    names = sorted(p.name for p in native.parent.iterdir())
+    assert names == sorted([native.name, mig.META_NAME, native.name + ".admission-lock"])
+    lock = native.with_name(native.name + ".admission-lock")
+    # the renamed files were given away at their staged paths, before the rename
+    given = {native.parent.name: owners.get(str(native.parent)), lock.name: owners.get(str(lock)),
+             native.name: owners.get(str(staged.store)), mig.META_NAME: owners.get(str(staged.meta))}
+    assert given == {n: (4242, 4343) for n in (native.parent.name, *names)}
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX ownership")

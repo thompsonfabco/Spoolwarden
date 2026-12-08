@@ -63,6 +63,7 @@ ASIDE = ".aside-"  # a set-aside store: `<name>.aside-<date>`
 DIFF_WAIT = 10  # seconds between the two reads of the D4 compare
 REQUEST_NAME = "inventory-import-request.xml"  # the pending job request in the state folder
 REPORT_NAME = "inventory-import-report.xml"  # the import report in the state folder
+PENDING_REPORT = "report.pending.xml"  # the report kept in the staging folder until the real one is written (root, 0600)
 MAX_IMPORT_FILE_BYTES = 256 * 2**20  # the largest uploaded old-inventory file the pin step copies
 PENDING_FILE = "inventory-file.db"  # the pinned uploaded Spoolman file in the state folder
 FAILED_CODES = ("spoolman_unreachable", "spoolman_error")  # usage entry errors that mean "nothing was written"
@@ -1033,6 +1034,18 @@ def _service_ids() -> tuple[int, int]:
     return pwd.getpwnam(USER).pw_uid, grp.getgrnam(USER).gr_gid
 
 
+def prepare_native_folder() -> None:
+    """Make the service user and its data folder (the user's, mode 0700) before the admission lock is taken in it: a
+    lock made while the folder is absent or root's is root's, and the service could not take it (F-06). Idempotent."""
+    apply.execute([apply.Action("user", USER)])
+    folder = native_db().parent
+    if folder.is_symlink():
+        raise MigrationError("The native data directory is a symbolic link.")
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chown(folder, *_service_ids())
+    os.chmod(folder, 0o700)
+
+
 def meta_path() -> Path:
     """The meta file beside the native store."""
     return native_db().with_name(META_NAME)
@@ -1265,6 +1278,8 @@ def cutover(staged: Staged, raw: dict, candidate: dict, *, units: list[str], pol
         os.chown(parent_ok, uid, gid)
         os.chmod(parent_ok, 0o700)
         _check_free(target)
+        # kept in the staging folder until the report is written: a cut after the save still finds it (`write_missing_report`)
+        bio.write_file(staged.folder / PENDING_REPORT, staged.report.to_xml(), 0o600, owner_root=True)
         _rename_in(staged, target, moved)
         saved = True  # config.save can change JSON before failing to write XML.
         config.save(candidate)
@@ -1280,11 +1295,36 @@ def cutover(staged: Staged, raw: dict, candidate: dict, *, units: list[str], pol
         if isinstance(exc, MigrationError):
             raise
         raise MigrationError(f"The cutover did not finish ({type(exc).__name__}); nothing was changed.") from exc
-    shutil.rmtree(staged.folder, ignore_errors=True)
     try:
         _write_report(dataclasses.replace(staged.report, finished=_now_iso(), printers_pending=_printers_pending(candidate)))
     except (OSError, ValueError):
-        pass  # the report is a courtesy after the commit; the callers print the counts from `staged.report`
+        return  # a courtesy after the commit: the staging folder stays with the pending report, `write_missing_report` finishes it
+    shutil.rmtree(staged.folder, ignore_errors=True)
+
+
+def write_missing_report() -> bool:
+    """After the commit: when the settings are native and a cut left the staging folder of the cutover with its pending
+    report, write the import report (unless one exists) and remove the folder. True when a report was written. A cut
+    between the save and the report write is the only way here; nothing else is changed."""
+    from .inventory_backends import names_spoolman
+
+    if names_spoolman(config.load_raw()):
+        return False
+    wrote = False
+    for folder in sorted(native_db().parent.parent.glob(STAGE_PREFIX + "*")):
+        pending = folder / PENDING_REPORT
+        if folder.is_symlink() or not pending.exists():
+            continue
+        try:
+            if not report_path().exists() or pending.stat().st_mtime > report_path().stat().st_mtime:  # a newer run's report wins
+                with os.fdopen(_open_root_file(pending, "pending import report"), "rb") as fh:
+                    report = ImportReport.from_xml(fh.read())
+                _write_report(dataclasses.replace(report, finished=_now_iso(), printers_pending=_printers_pending(config.load())))
+                wrote = True
+        except (OSError, ValueError, MigrationError):
+            continue  # the folder stays; the next apply or finish tries again
+        shutil.rmtree(folder, ignore_errors=True)
+    return wrote
 
 
 def finish(raw: dict, units: list[str], policy: takeover.Policy | None, step, *, reenable_source: bool = False) -> None:

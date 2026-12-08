@@ -297,12 +297,22 @@ def test_config_still_names_spoolman_before_the_program_install_says_nothing_cha
 def test_config_names_native_is_never_reverted_and_prints_modules_apply(tmp_path, phase):
     write_settings(tmp_path, backend="native", modules={"server": True})
     finished, line = pf.outcome(pf.read_settings(tmp_path), phase, 1)
-    assert not finished and line.endswith("Run: sudo spoolwarden modules apply")
+    assert not finished and line.endswith("sudo spoolwarden modules apply")
     assert "0.7.7" not in line
 
 
 def test_an_unreadable_config_after_the_program_install_prints_the_way_back(tmp_path):
     assert pf.outcome(None, 5, 1) == (False, f"Migration failed. {OLD_LINE}")
+
+
+def test_a_unit_that_does_not_start_after_the_save_is_named_with_data_intact_and_the_command(tmp_path):
+    write_settings(tmp_path, backend="native", modules={"server": True})
+    finished, line = pf.outcome(pf.read_settings(tmp_path), 6, 1, "inventory.service (activating)")
+    assert not finished and "\n" not in line
+    assert "inventory.service (activating) did not start" in line
+    assert "data is intact" in line and "not reverted" in line
+    assert "journalctl -u inventory.service" in line and line.endswith("then run: sudo spoolwarden modules apply")
+    assert pf.main(["outcome", "--etc", str(tmp_path), "--phase", "6", "--rc", "1", "--failing", "x.service (failed)"]) == 1
 
 
 def test_success_line_starts_with_the_prefix_install_sh_reads(tmp_path):
@@ -859,8 +869,9 @@ def test_wrapper_failure_after_the_program_install_with_spoolman_in_the_settings
 def test_wrapper_failure_with_native_in_the_settings_is_never_reverted(box, harness):
     write_settings(box.etc, backend="native", modules={"server": True})
     p, log = _wrapper(box, harness, phase=6, rc=1)
-    assert p.returncode == 1 and log[-1].endswith("Run: sudo spoolwarden modules apply") and "0.7.7" not in log[-1]
-    assert not any(c.startswith("systemctl") for c in calls(box))
+    assert p.returncode == 1 and log[-1].endswith("sudo spoolwarden modules apply") and "0.7.7" not in log[-1]
+    assert "journalctl -xe" in log[-1]                      # R-A5: the stub program has no `update-migrate failing`: no unit is named
+    assert not any(c.startswith(("systemctl start", "systemctl stop", "systemctl enable", "systemctl disable")) for c in calls(box))
 
 
 @unix
@@ -931,7 +942,11 @@ def test_steps_before_the_install_run_in_order_and_stop_at_the_first_refusal(box
     pkg.mkdir(parents=True)
     (pkg / "__init__.py").write_text("")
     (pkg / "config.py").write_text("def load():\n    return {}\n")
-    (pkg / "updates.py").write_text("def _units(cfg):\n    return ['hub.service', 'spoolman.service', 'web.service'], ['t.timer']\n")
+    (pkg / "updates.py").write_text(
+        "def _units(cfg):\n    return ['hub.service', 'spoolman.service', 'web.service'], ['t.timer']\n"
+        "def current_version():\n    return '0.7.7'\n"
+        "def _write_state(**changes):\n"
+        f"    open({str(box.root / 'state-written')!r}, 'a').write(repr(changes) + chr(10))\n")
     py = box.root / "venv" / "bin" / "python"
     py.write_text(f'#!/bin/bash\nPYTHONPATH="{box.root}/fakepkg" exec {sys.executable} -c "$3"\n')
     py.chmod(0o755)
@@ -944,11 +959,16 @@ def test_steps_before_the_install_run_in_order_and_stop_at_the_first_refusal(box
     assert log[1] == "cli backup create"
     assert log[2:] == ["systemctl stop t.timer", "systemctl stop hub.service web.service"]       # spoolman.service stays up
     assert (box.mroot / "0.8.0" / ".phase").read_text().strip() == "4"
+    # F-07-1: the installed version is recorded as `previous` before the program install (phase 4), so a cut in it prints
+    # the `get.sh --version 0.7.7` line; the same state the wrapper and `updates.half_install` read
+    assert (box.root / "state-written").read_text().splitlines() == ["{'previous': '0.7.7'}"]
     box.log.unlink()
+    (box.root / "state-written").unlink()
     p = subprocess.run([BASH, str(f)], capture_output=True, text=True, timeout=60, env={**box.env, "BOX_CHECK_RC": "1"})
     assert p.returncode == 1 and "refused" in p.stderr
     assert [c for c in calls(box) if c.startswith("cli") or c.startswith("systemctl")] == []     # no backup, nothing stopped
     assert (box.mroot / "0.8.0" / ".phase").read_text().strip() == "1"
+    assert not (box.root / "state-written").exists()                                              # a refused run records nothing
 
 
 @unix
@@ -1004,7 +1024,7 @@ def server_env(tmp_path, monkeypatch):
 
     env.results = {"cleanup_at_start": ["set a store aside"], "sources": [Source("managed", url="http://127.0.0.1:7912")]}
     for name in ("capture", "stage", "cutover", "cleanup_at_start", "sources", "read_report", "refresh_printers_pending",
-                 "add_report_notes"):
+                 "add_report_notes", "prepare_native_folder"):
         monkeypatch.setattr(inventory_migration, name, fake(name), raising=False)
     monkeypatch.setattr(inventory_migration, "Source", Source, raising=False)
     monkeypatch.setattr(inventory_migration, "Answers", Answers, raising=False)
@@ -1039,7 +1059,7 @@ def test_run_cleans_reads_stages_and_cuts_over_in_order_under_both_leases(server
     save_settings(e)
     e.um.run(e.um.Flags(import_anyway=True, trust_cert="ab" * 32), out=lambda t: e.calls.append(("out", t, None)))
     kinds = [c[0] for c in e.calls if c[0] not in ("step", "out")]
-    assert kinds == ["lease", "lease", "cleanup_at_start", "sources", "capture", "stage", "cutover", "release", "release"]
+    assert kinds == ["lease", "prepare_native_folder", "lease", "cleanup_at_start", "sources", "capture", "stage", "cutover", "release", "release"]
     leases = [c for c in e.calls if c[0] == "lease"]
     assert leases[0][1:] == ("printer-work.lock", True) and leases[1][1].endswith(".admission-lock") and leases[1][2] is True
     assert ("out", "set a store aside", None) in e.calls
@@ -1050,6 +1070,29 @@ def test_run_cleans_reads_stages_and_cuts_over_in_order_under_both_leases(server
     assert next(c for c in e.calls if c[0] == "stage")[1] == ("capture-result",)
     cut = next(c for c in e.calls if c[0] == "cutover")
     assert cut[1][0] == "stage-result" and cut[2]["units"] == [e.im.HUB] and cut[2]["policy"] is None and callable(cut[2]["step"])
+
+
+def test_a_run_refused_for_a_busy_printer_makes_no_user_and_no_folder(server_env, monkeypatch):
+    from spoolwarden import work_admission
+
+    e = server_env
+
+    def busy(path, exclusive=False):
+        raise work_admission.WorkBusy("a print is running")
+
+    monkeypatch.setattr(work_admission, "lease", busy)
+    save_settings(e)
+    with pytest.raises(Exception):
+        e.um.run(e.um.Flags(), out=lambda t: None)
+    assert not [c for c in e.calls if c[0] == "prepare_native_folder"]
+
+
+def test_recover_makes_no_user_and_no_folder_and_skips_the_inventory_lock_without_one(server_env):
+    e = server_env
+    save_settings(e)
+    e.um.recover(out=lambda t: None)
+    assert not [c for c in e.calls if c[0] == "prepare_native_folder"]
+    assert [c[1] for c in e.calls if c[0] == "lease"] == ["printer-work.lock"]
 
 
 def test_run_builds_the_native_candidate_with_both_url_keys_and_no_spoolman_module(server_env):
@@ -1378,6 +1421,66 @@ def test_finish_clears_previous_and_failed_but_nothing_else(server_env, monkeypa
     assert out == ["The migration report was not written; the Hub's inventory page shows what was moved."]
 
 
+def test_the_half_install_line_names_0_7_7_once_the_migration_recorded_it_and_finish_clears_it(server_env):
+    e = server_env
+    (e.tmp / "opt" / "venv").mkdir()                                       # a program folder without its install marker: half installed
+    assert e.updates.half_install() == e.updates.config.GET_COMMAND         # nothing recorded: the generic line (F-07-1)
+    e.updates._write_state(previous="0.7.7")                               # what install.sh records before step 4
+    assert e.updates.half_install() == f"{e.updates.config.GET_COMMAND} --version 0.7.7"
+    e.results["read_report"] = None
+    e.um.finish(out=lambda line: None)
+    assert e.updates.half_install() == e.updates.config.GET_COMMAND         # success clears it (plan 2.4(1))
+    assert e.updates._read_state().get(e.updates.MIGRATED) == "0.7.7"       # and leaves the record the rollback check reads
+
+
+def test_failing_units_names_the_enabled_units_that_are_not_active(server_env, monkeypatch):
+    e = server_env
+    im = e.im
+    answers = {("is-enabled", im.NATIVE_UNIT): "enabled", ("is-active", im.NATIVE_UNIT): "activating",
+               ("is-enabled", im.HUB): "enabled", ("is-active", im.HUB): "active",
+               ("is-enabled", im.WEB): "disabled", ("is-active", im.WEB): "inactive"}
+    monkeypatch.setattr(im, "_unit_says", lambda verb, unit: answers[(verb, unit)], raising=False)
+    assert e.um.failing_units() == f"{im.NATIVE_UNIT} (activating)"
+    answers[("is-active", im.NATIVE_UNIT)] = "active"
+    assert e.um.failing_units() == ""
+
+
+def test_run_clears_previous_before_the_cutover_saves_the_settings(server_env, monkeypatch):
+    """R-A1: no stop between the settings save and a later step may leave a native Hub with a pre-0.8 rollback target."""
+    e = server_env
+    save_settings(e)
+    e.updates._write_state(previous="0.7.7", failed="0.8.1")
+    seen = []
+    monkeypatch.setattr(e.im, "cutover", lambda *a, **kw: seen.append(e.updates._read_state()), raising=False)
+    e.um.run(e.um.Flags(), out=lambda t: None)
+    assert seen and seen[0].get("previous") is None and seen[0].get("failed") == "0.8.1"      # `failed` is not this run's to clear
+    assert e.updates._read_state().get(e.updates.MIGRATED) == "0.7.7"                         # the record, set once the switch is saved
+    assert seen[0].get(e.updates.MIGRATED) is None                                            # and not before it
+
+
+def test_a_failed_capture_keeps_previous_for_the_half_install_line(server_env, monkeypatch):
+    e = server_env
+    save_settings(e)
+    e.updates._write_state(previous="0.7.7")
+
+    def boom(*a, **kw):
+        raise e.im.MigrationError("The source changed.")
+
+    monkeypatch.setattr(e.im, "capture", boom)
+    with pytest.raises(e.um.UpdateMigrationError):
+        e.um.run(e.um.Flags(), out=lambda t: None)
+    assert e.updates._read_state().get("previous") == "0.7.7"
+
+
+def test_finish_writes_the_report_a_cut_left_unwritten_before_it_reads_it(server_env, monkeypatch):
+    e = server_env
+    order = []
+    monkeypatch.setattr(e.im, "write_missing_report", lambda: order.append("write") or True, raising=False)
+    monkeypatch.setattr(e.im, "read_report", lambda *a: order.append("read"))
+    e.um.finish(out=lambda line: None)
+    assert order == ["write", "read"]
+
+
 def test_the_report_lines_name_counts_anomalies_and_a_source_left_running(server_env):
     ns = argparse.Namespace
     report = ns(counts=ns(vendors=2, filaments=5, spools=9), fields=ns(added=("a",), merged=("b", "c"), conflicts=()),
@@ -1405,13 +1508,27 @@ def test_recover_sets_a_stray_store_aside_only_while_the_settings_name_spoolman(
     assert not any(c[0] == "cleanup_at_start" for c in e.calls)
 
 
+def test_every_update_migrate_command_stops_the_demo_first_and_the_help_row_names_each(server_env):
+    import inspect
+    from spoolwarden.cli import cmd_update_migrate as cmd, help_text
+
+    handlers = [c for c in cmd.COMMANDS if c.handler is not None]
+    assert {c.path[-1] for c in handlers} == {"run", "finish", "recover", "failing"}
+    for c in handlers:
+        body = inspect.getsource(c.handler).split(chr(10))
+        first = next(i for i, ln in enumerate(body) if ln.startswith("    ") and not ln.strip().startswith(('"""', "#")) and "def " not in ln)
+        assert body[first].strip().startswith("demo.stop()"), c.path
+    row = next(r for r in help_text._COMMAND_TABLE if "update-migrate" in r[0])
+    assert all(f"`update-migrate {n}`" in row[0] for n in ("run", "finish", "recover", "failing")) and "|" not in row[0]
+
+
 def test_the_cli_command_prints_the_one_way_back_line_last_when_the_run_fails(server_env, monkeypatch, capsys):
     e = server_env
     save_settings(e)
     monkeypatch.setattr("spoolwarden.inventory_backends.RECOVERY_LINE", OLD_LINE)
     from spoolwarden.cli import cmd_update_migrate as cmd
     paths = {c.path for c in cmd.COMMANDS}
-    assert {("update-migrate",), ("update-migrate", "run"), ("update-migrate", "finish"), ("update-migrate", "recover")} <= paths
+    assert {("update-migrate",), ("update-migrate", "run"), ("update-migrate", "finish"), ("update-migrate", "recover"), ("update-migrate", "failing")} <= paths
     run = next(c for c in cmd.COMMANDS if c.path == ("update-migrate", "run"))
     assert run.requires_root and {a.flags[0] for a in run.args} == {"--import-anyway", "--trust-cert", "--repoint-printers"}
 

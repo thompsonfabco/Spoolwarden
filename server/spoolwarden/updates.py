@@ -493,6 +493,9 @@ def idle_problem() -> str | None:
         return None
 
 
+MIGRATED = "migrated_from"  # the updater's state key the update to 0.8.0 sets: the version it moved this Hub from
+
+
 def job_refusal(name: str, *, verified: str | None = None) -> str | None:
     """Why the setup console's job `name` (update, rollback) would be refused now, or None; the job checks again, and
     the commands' own guards are the ones that hold. `verified`: the rollback target, already checked by `_kept` (the
