@@ -113,26 +113,46 @@ def test_plan_stages_closed_listener_before_retiring_source_and_arms_after_healt
     assert takeover.reporting_url(cfg, "http://external.test:7912") == "http://external.test:7912"
 
 
-def test_migration_disables_compat_before_restoring_old_spoolman(monkeypatch, tmp_path):
+def _finish_recorder(monkeypatch):
     seen = []
     monkeypatch.setattr(migration.apply, "execute", lambda actions: seen.extend(actions))
-    monkeypatch.setattr(migration, "_stage", lambda *a: None)
-    monkeypatch.setattr(migration, "_wait_native", lambda: None)
-    monkeypatch.setattr(migration.config, "load_raw", dict)
     monkeypatch.setattr(migration.config, "save", lambda cfg: seen.append("saved"))
     monkeypatch.setattr(migration, "_systemctl", lambda *args: seen.append(args))
+    monkeypatch.setattr(migration, "_set_aside", lambda target: seen.append("aside"))
+    monkeypatch.setattr(migration, "_store_files", lambda target: [target])
+    return seen
+
+
+def test_a_listener_that_fails_after_native_answers_never_restores_the_old_source(monkeypatch):
+    seen = _finish_recorder(monkeypatch)
+    monkeypatch.setattr(migration, "_wait_native", lambda: None)
 
     def bind_failed():
         raise migration.MigrationError("same-port readiness failed")
 
     monkeypatch.setattr(migration, "_wait_takeover", bind_failed)
-    with pytest.raises(migration.MigrationError, match="same-port readiness failed"):
-        migration._cutover({}, {}, tmp_path / "native.db", {}, [migration.HUB], lambda _: None, lambda: None,
-                           takeover.Policy.parse(SPEC))
-    assert "saved" not in seen
-    assert ("disable", "--now", NATIVE_UNIT) in seen
-    assert seen.index(("disable", "--now", migration.SOURCE_UNIT)) < seen.index(("start", takeover.UNIT))
-    assert seen.index(("disable", "--now", takeover.UNIT)) < seen.index(("start", migration.SOURCE_UNIT, migration.HUB))
+    with pytest.raises(migration.MigrationError, match="modules apply"):
+        migration.finish({}, [migration.HUB], takeover.Policy.parse(SPEC), lambda _: None, reenable_source=True)
+    # Native answered, so the cutover stands: no config revert, no store aside, the old source stays off.
+    assert "saved" not in seen and "aside" not in seen
+    assert not [a for a in seen if isinstance(a, tuple) and migration.SOURCE_UNIT in a]
+    assert ("disable", "--now", NATIVE_UNIT) not in seen
+    assert seen.index(("start", takeover.UNIT)) < seen.index(("start", migration.HUB))
+
+
+def test_a_native_health_failure_restores_the_old_source_with_the_listener_never_started(monkeypatch):
+    seen = _finish_recorder(monkeypatch)
+
+    def unhealthy():
+        raise migration.MigrationError("native did not answer")
+
+    monkeypatch.setattr(migration, "_wait_native", unhealthy)
+    monkeypatch.setattr(migration, "_wait_takeover", lambda: seen.append("takeover-checked"))
+    with pytest.raises(migration.MigrationError, match="health check"):
+        migration.finish({}, [migration.HUB], takeover.Policy.parse(SPEC), lambda _: None, reenable_source=True)
+    assert not [a for a in seen if isinstance(a, tuple) and takeover.UNIT in a] and "takeover-checked" not in seen
+    assert seen.index(("disable", "--now", NATIVE_UNIT)) < seen.index(("start", migration.SOURCE_UNIT))
+    assert "saved" in seen and "aside" in seen
 
 
 def test_preflight_pins_registered_printer_and_verifies_existing_endpoint(monkeypatch):

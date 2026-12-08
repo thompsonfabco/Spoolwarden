@@ -105,6 +105,13 @@ def _units(monkeypatch, **state):
     monkeypatch.setattr(backends, "_unit_enabled", lambda unit: state.get(unit, True))
 
 
+def test_unit_states_are_not_read_when_service_checks_are_switched_off(monkeypatch):
+    monkeypatch.setenv("SPOOLWARDEN_NO_SYSTEMD", "1")
+    monkeypatch.setattr(backends.subprocess, "run", lambda *a, **k: pytest.fail("systemctl was asked"))
+    assert backends._unit_enabled(backends.NATIVE_UNIT) is None
+    assert backends.fail_closed({**NATIVE, "native_moonraker": POLICY}) is None
+
+
 def test_the_recovery_line_is_exactly_the_documented_text():
     assert backends.RECOVERY_LINE == (
         "This Hub has the 0.8 program, but its settings still name Spoolman. Go back to 0.7.7 with: "
