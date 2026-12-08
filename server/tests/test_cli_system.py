@@ -471,7 +471,7 @@ class _Spoolman:
 def test_spoolman_fields_says_which_fields_it_added(capsys, monkeypatch):
     monkeypatch.setattr(cmd_spools, "Spoolman", _Spoolman)
     rc, out, _ = run(capsys, ["spoolman", "fields"])
-    assert (rc, out) == (0, "Spoolman: added the kit's extra fields: nfc_id, tag_uid.\n")
+    assert (rc, out) == (0, "Inventory: added the kit's extra fields: nfc_id, tag_uid.\n")
     assert run(capsys, ["ensure-fields"])[:2] == (0, out)                # the old spelling
 
 

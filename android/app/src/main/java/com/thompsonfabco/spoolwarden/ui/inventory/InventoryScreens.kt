@@ -102,13 +102,12 @@ private fun Page(content: @Composable () -> Unit) {
 /** The console hand-off of a 403 note: the screen's key (null: the console's start page) to the cell to show. */
 internal typealias HandOffFor = (String?) -> HandOff
 
-/** The first-run card: Add your first spool, Try with sample data, and the Spoolman import hand-off. */
+/** The first-run card: Add your first spool and Try with sample data. */
 @Composable
 internal fun FirstRunCard(
     ui: InventoryUi,
     onAdd: () -> Unit,
     onSample: () -> Unit,
-    lan: String?,
     modifier: Modifier = Modifier,
     /** Where the card's own notes (a refused sample start) are shown; empty: nowhere (the screen shows them itself). */
     note: @Composable () -> Unit = {},
@@ -120,7 +119,6 @@ internal fun FirstRunCard(
         Text(stringResource(R.string.inventory_first_text), style = MaterialTheme.typography.bodyMedium)
         SwButton(stringResource(R.string.inventory_first_add), onAdd, Modifier.fillMaxWidth(), kind = SwButtonKind.Main)
         SwButton(stringResource(R.string.inventory_sample), onSample, Modifier.fillMaxWidth(), enabled = !ui.busy, busy = ui.busy)
-        HandOffButton(HandOffRow.ImportUrl, ui, lan)
         note()
     }
 }
@@ -174,7 +172,7 @@ internal fun InventoryScreen(
             onTryAgain = onTryAgain, offline = !online,
         ) {
             val state = ui.state ?: return@ScreenState
-            FirstRunCard(ui, onAddSpool, onSample, lan)
+            FirstRunCard(ui, onAddSpool, onSample)
             state.failClosed?.let { f ->
                 SettingsPanel {
                     GroupTitle(stringResource(R.string.inventory_update_title))

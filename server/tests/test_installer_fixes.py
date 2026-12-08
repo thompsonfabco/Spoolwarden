@@ -161,7 +161,8 @@ def test_ensure_fields_says_what_it_checked(capsys, spoolman_url):
     assert cli.main(["ensure-fields"]) == 0
     out = capsys.readouterr().out
     assert "fields already present" not in out
-    assert "Spoolman: added the kit's extra fields" in out and "Spoolman: the kit's extra fields are in place" in out
+    assert "Inventory: added the kit's extra fields" in out and "Inventory: the kit's extra fields are in place" in out
+    assert "spoolman" not in out.lower()          # a fresh install mentions the old backend nowhere
 
 
 # ---------- B6: spoolwarden uninstall ----------

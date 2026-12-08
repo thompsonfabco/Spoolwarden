@@ -428,7 +428,7 @@ def test_quiet_drops_a_commands_other_result_lines(capsys, monkeypatch, tmp_path
     monkeypatch.setattr(test_backup, "NATIVE_URL", fake_inventory)      # the fake answers as the built-in inventory
     test_backup.native_inventory(tmp_path, monkeypatch)                # a 0.8.0 Hub has a store of its own to back up
     rc, out, err = run(capsys, ["ensure-fields"])
-    assert out.startswith("Spoolman:") and "Backup written" in run(capsys, ["backup", "create"])[1]
+    assert out.startswith("Inventory:") and "Backup written" in run(capsys, ["backup", "create"])[1]
     assert run(capsys, ["backup", "create", "--quiet"])[1:] == ("", "")
     assert run(capsys, ["profiles", "restore-deleted", "-q"])[1:] == ("", "")
 

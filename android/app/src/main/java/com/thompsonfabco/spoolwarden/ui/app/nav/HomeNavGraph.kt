@@ -168,7 +168,7 @@ private fun HomeRouteContent(env: NavGraphEnv) {
         firstRun = {
             FirstRunCard(
                 inventory, onAdd = { env.nav.openAddOnce { AddPhotosRoute(env.app.addFlows.start(manual = false)) } },
-                onSample = { inventoryVm.startSample { env.hubVm.refresh() } }, lan = lanConsoleAddress(env.config),
+                onSample = { inventoryVm.startSample { env.hubVm.refresh() } },
                 note = {
                     NoteView(inventory.note, inventoryVm::noteShown) { key -> consoleHandOff(key, env.hubUi.hub, lanConsoleAddress(env.config)) }
                 },

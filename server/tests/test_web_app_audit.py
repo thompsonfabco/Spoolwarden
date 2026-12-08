@@ -1456,7 +1456,7 @@ SP_INVENTORY = {   # the audit states for the inventory screens of the web app (
   await waitPage();
   tabs.spools.enter();
   await until('the first-run box', () => $('.spools__firstrun') && !$('.spools__firstrun').hidden && $('.spools__firstrun [data-action="handoff-start"]'));
-  need('the first-run box offers adding a spool and the hand-offs (the sample data and import are in the console)', !!$('.spools__firstrun [data-action="add-first-spool"]') && !!$('.spools__firstrun [data-action="handoff-import"]'));
+  need('the first-run box offers adding a spool and the sample data, and no import (that is in the console)', !!$('.spools__firstrun [data-action="add-first-spool"]') && !$('.spools__firstrun [data-action="handoff-import"]'));
 """,
     "inventory_settings": INV_STATE.replace("__EMPTY__", "false") + r"""
   await waitPage();
