@@ -4,7 +4,7 @@ install.sh --migrate runs them from its own release folder; they are not for use
 """
 from __future__ import annotations
 
-from .. import config
+from .. import config, demo
 from .common import _err_line
 from .registry import ArgSpec, CommandSpec
 
@@ -16,6 +16,7 @@ _ANSWERS = (  # the owner's answers, the same flags get.sh forwards
 
 
 def _handle_run(args, **_kw) -> int:
+    demo.stop()  # the update changes the host, never the demo's folder
     from .. import update_migration as um
 
     flags = um.Flags(import_anyway=args.import_anyway, trust_cert=args.trust_cert, repoint_printers=args.repoint_printers)
@@ -29,6 +30,7 @@ def _handle_run(args, **_kw) -> int:
 
 
 def _handle_finish(args, **_kw) -> int:
+    demo.stop()  # the update changes the host, never the demo's folder
     from .. import update_migration as um
 
     try:
@@ -40,6 +42,7 @@ def _handle_finish(args, **_kw) -> int:
 
 
 def _handle_recover(args, **_kw) -> int:
+    demo.stop()  # the update changes the host, never the demo's folder
     from .. import update_migration as um
 
     try:
