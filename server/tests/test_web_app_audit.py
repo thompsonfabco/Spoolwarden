@@ -560,13 +560,11 @@ READY = {
     getting_started: { done: 4, total: 8, hidden: false, finished: false }, features: [{ id: 'web', name: 'Web app', on: true }, { id: 'printers', name: 'Printers', on: false }],
     catalog: { version: '2026.11', checked_at: 1700000000 }, backup: { last_at: 1700000000, nightly: true }, reader: { engine: 'cloud', key_set: true },
     devices: [{ name: 'Sam phone', kind: 'phone', version: '0.6.2', last_seen: 1700000000, out_of_date: false, this: true }, { name: 'Shop PC', kind: 'slicer-sync', out_of_date: true, this: false }],
-    records_kept: 12, spoolman_url: 'http://hub.local:7912', hub_page: 'https://hub.local/setup' };
+    records_kept: 12, hub_page: 'https://hub.local/setup' };
   let asked = 0; stub('hub', () => { asked++; return reply(hub); });
   hubCache = null; moreBtn.click();
   const rows = () => $$('dialog[open] .more__row').filter((r) => !r.hidden);
   await until('the Getting started line', () => rows().some((r) => r.textContent.includes('Getting started on the Hub: 4 of 8 done')));
-  const sp = rows().find((r) => r.textContent.includes('Open Spoolman'));
-  need('Open Spoolman opens Spoolman in a new tab', !!sp && sp.getAttribute('href') === 'http://hub.local:7912' && sp.target === '_blank');
   need('the Hub is asked once for the sheet', asked === 1);
   rows().find((r) => r.querySelector('.more__name').textContent === 'Hub').click();
   await until('the Hub screen', () => $('dialog[open] .hubglance') && $('dialog[open] .hubglance').textContent.includes('Records kept: 12'));
@@ -576,23 +574,23 @@ READY = {
     need('the Hub screen shows: ' + want, t.includes(want));
   need('each group says where to change it', $$('dialog[open] .hubglance__change').length === 9 && t.includes('Change this on the Hub page.'));
   need('no address or key of the Hub is listed but the links', !t.includes('192.168') && !/sk-/.test(t));
-  need('Open the Hub page and Open Spoolman are at the end', $$('dialog[open] .hubglance__links a').length === 2 && $('dialog[open] .hubglance__links a').getAttribute('href') === HUB_PAGE);
+  need('Open the Hub page is at the end', $$('dialog[open] .hubglance__links a').length === 1 && $('dialog[open] .hubglance__links a').getAttribute('href') === HUB_PAGE);
 """,
     "hub_glance_old_hub": r"""
   await waitPage();
   stub('hub', () => reply({ error: 'not found' }, 404));
   hubCache = null; moreBtn.click();
   await sleep(400);
-  need('a Hub without the overview route shows no Getting started line and no Open Spoolman', $$('dialog[open] .more__row').filter((r) => !r.hidden).every((r) => !r.textContent.includes('Getting started') && !r.textContent.includes('Spoolman')));
+  need('a Hub without the overview route shows no Getting started line', $$('dialog[open] .more__row').filter((r) => !r.hidden).every((r) => !r.textContent.includes('Getting started') && !r.textContent.includes('Spoolman')));
   $$('dialog[open] .more__row').find((r) => r.querySelector('.more__name').textContent === 'Hub').click();
   await until('the Hub screen says so', () => $('dialog[open] .hubglance') && text('dialog[open] .hubglance').includes('does not show its overview'));
 """,
     "hub_glance_finished": r"""
   await waitPage();
-  stub('hub', () => reply({ name: 'Workshop hub', version: '0.6.2', checks: [], features: [], devices: [], getting_started: { done: 8, total: 8, hidden: false, finished: true }, spoolman_url: null }));
+  stub('hub', () => reply({ name: 'Workshop hub', version: '0.6.2', checks: [], features: [], devices: [], getting_started: { done: 8, total: 8, hidden: false, finished: true } }));
   hubCache = null; moreBtn.click();
   await sleep(400);
-  need('a finished or hidden Getting started shows no line, and no Spoolman address shows no link', $$('dialog[open] .more__row').filter((r) => !r.hidden).every((r) => !r.textContent.includes('Getting started') && !r.textContent.includes('Spoolman')));
+  need('a finished or hidden Getting started shows no line', $$('dialog[open] .more__row').filter((r) => !r.hidden).every((r) => !r.textContent.includes('Getting started') && !r.textContent.includes('Spoolman')));
 """,
     "catalog_form": r"""
   await waitPage();
@@ -1439,15 +1437,34 @@ const out = (s) => $$('.spools__sheet .result').find((r) => r.textContent.includ
 const FRESH = () => localStorage.removeItem('spoolwarden.sealedOnly');
 """
 
-SP_READY = {
-    "open_spoolman": r"""
+INV_STATE = r"""
+const INV = { empty: __EMPTY__, demo: false, report: { counts: { vendors: 2, filaments: 3, spools: 4 }, notes: [] }, printers_pending: [], old_data: [], listener: { on: false }, fail_closed: null,
+  console: { screens: { import: '#inventory/import', restore: '#backup/restore', report: '#inventory/report', old_data: '#inventory/old-data', klipper: '#inventory/klipper' } } };
+stub(/^inventory\/state$/, () => reply(INV));
+stub(/^inventory\/fields\//, () => reply([{ key: 'colour_note', name: 'Colour note', field_type: 'text', order: 1 }]));
+stub(/^inventory\/currency$/, () => reply({ currency: 'EUR' }));
+stub(/^vendors$/, () => reply({ vendors: [{ id: 1, name: 'Acme' }] }));
+stub(/^filaments\?/, () => reply({ filaments: [{ id: 5, vendor: 'Acme', name: 'Unused', spools: 0 }] }));
+"""
+
+SP_INVENTORY = {
+    "inventory_first_run": INV_STATE.replace("__EMPTY__", "true") + r"""
   await waitPage();
-  need('no link while the Hub has not told the address', $('.spools__spoolman').hidden);
-  stub(/^hub$/, () => reply({ name: 'Workshop hub', version: '0.6.2', spoolman_url: 'http://hub.local:7912', getting_started: { done: 8, total: 8, hidden: false, finished: true } }));
-  hubCache = null; tabs.spools.enter();
-  const a = await until('the link', () => $('.spools__spoolman a'));
-  need('Open Spoolman opens Spoolman in a new tab', a.textContent === 'Open Spoolman' && a.getAttribute('href') === 'http://hub.local:7912' && a.target === '_blank' && !$('.spools__spoolman').hidden);
+  tabs.spools.enter();
+  await until('the first-run box', () => $('.spools__firstrun') && !$('.spools__firstrun').hidden && $('.spools__firstrun [data-action="demo-start"]'));
+  need('the first-run box offers the sample data, adding a spool and the hand-offs', !!$('.spools__firstrun [data-action="add-first-spool"]') && !!$('.spools__firstrun [data-action="handoff-import"]'));
 """,
+    "inventory_settings": INV_STATE.replace("__EMPTY__", "false") + r"""
+  await waitPage();
+  location.hash = '#settings';
+  await until('the Inventory group', () => $('.inventory [data-action="currency-save"]') && $('.inventory [data-action="field-save"]') && $('.inventory [data-action="vendor-save"]'));
+  for (const a of ['field-add', 'vendor-delete', 'filament-delete', 'handoff-import', 'handoff-report'])
+    need('the Inventory group has ' + a, !!$('.inventory [data-action="' + a + '"]'));
+  need('no first-run card when the inventory has spools', !$('.inventory [data-action="demo-start"]'));
+""",
+}
+SP_READY = {
+    **SP_INVENTORY,
     "running_low": r"""
   await waitPage();
   need('no chip while the Hub has no list', !$$('.spools__low:not([data-action="checked-out"])').some((b) => !b.classList.contains('hidden')));

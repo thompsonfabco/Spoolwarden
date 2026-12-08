@@ -231,7 +231,9 @@ def test_the_klipper_screen_lists_the_printers_and_the_ones_off_the_hub(app, mon
 def test_the_printer_edit_switch_goes_through_the_helper(app, rec):
     r = post(client(app), "inventory/printer-edits", {"on": True})
     assert r.status_code == 200 and r.json() == {"ok": True, "on": True}
-    assert rec.reqs[-1]["op"] == "general" and rec.reqs[-1]["key"] == "inventory_printer_edits" and rec.reqs[-1]["value"] is True
+    saved = [q for q in rec.reqs if q.get("op") == "general"][-1]
+    assert saved["key"] == "inventory_printer_edits" and saved["value"] is True
+    assert rec.reqs[-1]["op"] == "inventory_policy_refresh" and rec.reqs[-1]["printer_edits"] is True   # the policy file is rewritten after the save
     assert post(client(app), "inventory/printer-edits", {"on": "yes"}).status_code == 400
 
 

@@ -111,11 +111,20 @@ def routes(page) -> list[tuple]:
             return {"printers": printers, "off_hub": state.printers_off_hub(cfg), "listener": state.listener(cfg)}
         return _clean(await anyio.to_thread.run_sync(read), redact.known_values())
 
+    async def _rewrite_policy(on):
+        """The listener reads the D7 flag from the root-written policy file, so a save of the key must rewrite it. The exact call
+        is Builder 1's (INTERFACES-wave1.md, not yet listed): this one function is the only place that names it."""
+        fn = getattr(page, "_helper", None)
+        if fn is None:
+            return
+        await fn({"op": "inventory_policy_refresh", "printer_edits": on})
+
     async def printer_edits(request, body):
         if not isinstance(body.get("on"), bool):
             raise Refused(400, "on must be true or false", field="on")
         await page._helper({"op": "general", "code": body.get("code", ""), "key": "inventory_printer_edits",
                             "value": body["on"]})
+        await _rewrite_policy(body["on"])
         page.audit(request, "spool edits from printer pages " + ("on" if body["on"] else "off"))
         return {"ok": True, "on": body["on"]}
 
