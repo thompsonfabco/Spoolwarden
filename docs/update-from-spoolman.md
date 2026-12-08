@@ -60,7 +60,7 @@ then come back here.
    Three refusals have an answer you may add to the line (after `--migrate`), each only when it is true:
    - `--repoint-printers`: a Klipper printer reports to a separate Spoolman (another computer's). Use it when you want
      those printers pointed at this Hub; without it the update refuses and changes no printer.
-   - `--import-anyway`: your Spoolman is on another computer and the two reads of it differed, so something was writing
+   - `--import-anyway`: your Spoolman is not the one Spoolwarden installed (on another computer, or a separate one on this computer) and the two reads of it differed, so something was writing
      to it during the copy. Use it only when you accept that the new inventory may miss those last changes; otherwise
      stop the writer and run the line again.
    - `--trust-cert <sha256>`: the Spoolman's https certificate is not valid (self-signed, for instance). Use it only with

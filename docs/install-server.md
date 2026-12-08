@@ -203,7 +203,7 @@ The installer finishes with a status list, a QR code to download the app (Androi
 ==> Status
 OK   service filament-kit active
 OK   Spoolwarden API answering at https://127.0.0.1:443/api/info
-OK   inventory answering at http://127.0.0.1:7912
+OK   inventory answering at http://127.0.0.1:7913
 OK   certificate present, fingerprint 7616...2eb8
 --   display name: my-server
 --   paired devices: 0
