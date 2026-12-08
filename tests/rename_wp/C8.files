@@ -6,3 +6,6 @@ reader/README.md
 release-notes/next.md
 server/spoolwarden/web/push.py
 server/tests/test_web_printers.py
+docs/architecture/EXTENSIBILITY_FRAMEWORKS.md
+docs/print-management-release-runbook.md
+THIRD-PARTY.md

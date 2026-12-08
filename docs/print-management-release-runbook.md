@@ -58,8 +58,8 @@ pytest server/tests/test_print_management_pm706_release.py
 ## 4. Release Packaging & Ed25519 Signing (`tools/make_release.sh`, `tools/sign_release.py`, `.github/workflows/release.yml`)
 
 1. **Pre-tag checks (`.github/workflows/release.yml`):**
-   - Tag `v<MAJOR>.<MINOR>.<PATCH>` must be an ancestor of `origin/main` (unless `FK_RELEASE_ANY_BRANCH=1`).
-   - Tag version must match `__version__` in both `server/spoolwarden/__init__.py` and `pc-sync/fksync/__init__.py`.
+   - Tag `v<MAJOR>.<MINOR>.<PATCH>` must be an ancestor of `origin/main` (unless the repository variable `SPOOLWARDEN_RELEASE_ANY_BRANCH` is `1`).
+   - Tag version must match `__version__` in both `server/spoolwarden/__init__.py` and `pc-sync/sw_sync/__init__.py`.
    - `release-notes/v<version>.md` must exist and be non-empty.
    - All `server.yml` test jobs must pass on the tagged commit before build/signing begins.
 

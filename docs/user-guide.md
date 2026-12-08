@@ -184,7 +184,7 @@ builds are made from them. The other folders receive every build too.
 
 - **The primary is sticky.** The first sync picks it: the folder you pinned in the sync's `config.json`, otherwise
   the one whose `BambuStudio.conf` is newest. After that it stays that folder, whichever Bambu Studio you open
-  last. `filament-kit-sync status` shows the `Primary:` line.
+  last. `spoolwarden-sync status` shows the `Primary:` line.
 - **Changing the primary.** Set `"variant"` (and `"user_id"`) in the sync's `config.json` to the other folder, or
   remove the primary's folder. The change is logged, and the new primary starts like a first sync: its Slicer presets are
   uploaded as they are, the Hub lists the ones that differ as updates, and nothing in it is replaced. The Hub
@@ -197,11 +197,11 @@ builds are made from them. The other folders receive every build too.
 - In the **primary**, the updates you accept with `sudo spoolwarden presets accept-updates` are written.
 - In the **other folders**, an accepted update is written only over a preset Spoolwarden itself put there and that you have
   not changed. Your own Slicer presets there are never replaced. Same-name Slicer presets that differ from the build are kept and
-  listed: one line per folder in the log, and `Kept, differ:` lines in `filament-kit-sync status`.
+  listed: one line per folder in the log, and `Kept, differ:` lines in `spoolwarden-sync status`.
 - To take the build's copy in one of the other folders yourself, on the PC, with Bambu Studio closed:
 
   ```
-  filament-kit-sync apply-updates --folder BambuStudioBeta-1234567890 --all
+  spoolwarden-sync apply-updates --folder BambuStudioBeta-1234567890 --all
   ```
 
   Use `--name "<preset>"` (repeat it for more Slicer presets) instead of `--all` to pick Slicer presets, and `--dry-run` first to
@@ -214,7 +214,7 @@ builds are made from them. The other folders receive every build too.
 **A folder that fails.** If installing into one folder fails, Slicer Sync tries that folder again after 6 hours, or at
 once when a new build arrives. `status` shows the error. The other folders are not held up.
 
-`filament-kit-sync status` also shows, for each other folder, `Also installs: <folder>, user <id>: build <stamp>` (or
+`spoolwarden-sync status` also shows, for each other folder, `Also installs: <folder>, user <id>: build <stamp>` (or
 "nothing installed yet", or "last try failed: ...").
 
 **Caution: two cloud copies.** The Slicer presets that Slicer Sync writes into the second Bambu Studio are **local** Slicer presets of that app
@@ -227,7 +227,7 @@ Slicer Sync never changes Slicer presets while Bambu Studio or Orca Slicer is op
 Any running `bambu-studio.exe` blocks **all** folders, because the program's path does not say whether it is stable or
 Beta. Close Bambu Studio to let new Slicer presets in.
 
-You can see the wait: `filament-kit-sync status` shows `Waiting: for Bambu Studio to close since <date> (<n> runs
+You can see the wait: `spoolwarden-sync status` shows `Waiting: for Bambu Studio to close since <date> (<n> runs
 skipped)`. After 24 hours the log line becomes a warning saying how long it has waited. The Hub is told too (at
 most once an hour): `sudo spoolwarden status` and `sudo spoolwarden presets status` show "Slicer Sync waiting for
 Bambu Studio to close since <date>", and so does the preset status in the app and Claude's connector. It is
@@ -242,10 +242,10 @@ Linux they are under `~/.local/share/filament-kit-sync`. To go back, close Bambu
 backup folder over the ones in the slicer's filament folder, and start Bambu Studio again.
 
 **Warning.** Slicer Sync runs exactly when Bambu Studio is closed, so it can run again between your closing Studio and
-your copy. Copy the files back quickly, or stop the sync first (Task Scheduler on Windows, `systemctl --user stop filament-kit-sync.timer` on Linux). The Hub still holds the newer build, so the restored Slicer presets show as
+your copy. Copy the files back quickly, or stop the sync first (Task Scheduler on Windows, `systemctl --user stop spoolwarden-sync.timer` on Linux). The Hub still holds the newer build, so the restored Slicer presets show as
 "differing" there; they are not reverted on the Hub.
 
-**Unpair this PC.** `filament-kit-sync unpair` deletes the PC's token and settings and prints the PC's id. It does not
+**Unpair this PC.** `spoolwarden-sync unpair` deletes the PC's token and settings and prints the PC's id. It does not
 turn off the scheduled sync, which keeps running every 10 minutes and logging that the PC is not paired. The Hub still
 counts this PC as the Slicer Sync PC, so also run `sudo spoolwarden devices forget <device>` on the Ubuntu computer. Until you do, another
 PC's sync is refused with "Other PC".
@@ -253,7 +253,7 @@ PC's sync is refused with "Other PC".
 **Remove the program on Windows.** **Uninstall Spoolwarden Slicer Sync** (Start menu, or Windows Settings, Apps) removes the
 scheduled sync and the program's entry on your PATH. It keeps the sync's data (pairing token, settings, backups,
 log) in `%LOCALAPPDATA%\filament-kit-sync`, so a later install is still paired. Slicer presets already in the slicers stay. To
-leave the Hub for good, run `filament-kit-sync unpair` first and then `sudo spoolwarden devices forget <device>`, as above.
+leave the Hub for good, run `spoolwarden-sync unpair` first and then `sudo spoolwarden devices forget <device>`, as above.
 
 <a id="pc-sync-on-linux"></a>
 ### Slicer Sync on Linux
@@ -270,22 +270,23 @@ tar -xzf spoolwarden-sync-linux-x86_64-<version>.tar.gz
 bash spoolwarden-sync-linux-x86_64-<version>/install.sh
 ```
 
-This puts the program in `~/.local/opt/filament-kit-sync`, links `~/.local/bin/filament-kit-sync`, and turns on a
-systemd user timer (`filament-kit-sync.timer`) that runs Slicer Sync a couple of minutes after you log in and every 10
+This puts the program in `~/.local/opt/spoolwarden-sync`, links `~/.local/bin/spoolwarden-sync`, and turns on a
+systemd user timer (`spoolwarden-sync.timer`) that runs Slicer Sync a couple of minutes after you log in and every 10
 minutes after that. If `~/.local/bin` is not on your PATH yet, log out and in again. Run the same `install.sh` again
-to update.
+to update. Installing over a release from before the rename removes the old program and its timer; the data folder
+keeps its earlier name, with a copy beside it under the new one.
 
-**Pair.** On the Hub run `sudo spoolwarden pair --slicer-sync`. On the PC run `filament-kit-sync pair` and paste the link
+**Pair.** On the Hub run `sudo spoolwarden pair --slicer-sync`. On the PC run `spoolwarden-sync pair` and paste the link
 (or type the Hub address and the 6-digit code), as on Windows.
 
-**Status.** `filament-kit-sync status` shows the Hub, the Bambu Studio and Orca Slicer folders it found, the last run
-(what stopped it, if it failed) and the installed build. `systemctl --user list-timers filament-kit-sync.timer` shows the next run. The log is
-`~/.local/share/filament-kit-sync/sync.log`. `filament-kit-sync run` runs one sync now.
+**Status.** `spoolwarden-sync status` shows the Hub, the Bambu Studio and Orca Slicer folders it found, the last run
+(what stopped it, if it failed) and the installed build. `systemctl --user list-timers spoolwarden-sync.timer` shows the next run. The log is
+`~/.local/share/filament-kit-sync/sync.log`. `spoolwarden-sync run` runs one sync now.
 
 **While logged out.** The timer runs only while you are logged in. To run it while you are logged out too, run
 `loginctl enable-linger` once (the install does not do this).
 
-**Uninstall.** `~/.local/opt/filament-kit-sync/uninstall.sh` turns the timer off and removes the program. Your pairing
+**Uninstall.** `~/.local/opt/spoolwarden-sync/uninstall.sh` turns the timer off and removes the program. Your pairing
 token and settings stay in `~/.local/share/filament-kit-sync`, so a reinstall is still paired. Add `--purge` to delete
 them too, then run `sudo spoolwarden devices forget <device>` on the Hub. Slicer presets already installed in the slicers stay.
 
@@ -1165,7 +1166,7 @@ Then run `sudo spoolwarden presets build` (or wait for the next sync).
   the Orca Slicer presets to the Hub along with the Bambu Studio ones and installs the Orca Slicer presets the Hub builds. It waits
   while Orca Slicer is open, just like for Bambu Studio. A PC without Orca Slicer only gets the Bambu Studio
   ones. While the Hub makes no Orca Slicer presets (no Orca printers set up as above), Slicer Sync leaves Orca
-  Slicer alone: it does not wait for it and sends nothing from it. `filament-kit-sync status` on the PC shows the
+  Slicer alone: it does not wait for it and sends nothing from it. `spoolwarden-sync status` on the PC shows the
   Orca folder it uses.
 - The same rules as for Bambu Studio apply: your edits in Orca Slicer are kept, and Slicer presets are deleted in Orca
   Slicer, never on disk.
@@ -1757,7 +1758,7 @@ order list through the Hub: phones, Slicer Sync and the Weigh Station are refuse
 - Run `sudo spoolwarden status` on the Ubuntu computer. No line should start with `FAIL`; a failing line
   shows a `fix:` line.
 - Slicer presets don't appear in Bambu Studio: close Bambu Studio (Slicer Sync waits while it is open), then wait up to
-  10 minutes. On the PC, run `filament-kit-sync status` to see the Hub, the Bambu Studio folder in use and
+  10 minutes. On the PC, run `spoolwarden-sync status` to see the Hub, the Bambu Studio folder in use and
   the last run. If it shows `Waiting: for Bambu Studio to close`, that is why. Also check you are looking at the right
   Bambu Studio: stable and Beta each have their own folder, and the other folder only gets new Slicer presets and the updates
   described under [Stable and Beta Bambu Studio](#stable-and-beta-bambu-studio-v040).
@@ -1788,7 +1789,7 @@ token in a file only root can read and set `"updates": {"token_file": "/etc/fila
 3. Close Bambu Studio, so Slicer Sync can run.
 4. On the Hub, see what the updates would change: `sudo spoolwarden presets updates --all`, then
    accept the ones you want: `sudo spoolwarden presets accept-updates --all`. These go to the primary Bambu Studio folder;
-   for the other folders use `filament-kit-sync apply-updates --folder ...` on the PC (see
+   for the other folders use `spoolwarden-sync apply-updates --folder ...` on the PC (see
    [Stable and Beta Bambu Studio](#stable-and-beta-bambu-studio-v040)).
 
 The Hub must be updated first: a Slicer Sync that is newer than its Hub logs a warning.
@@ -1798,7 +1799,7 @@ other folder is its own. So after the upgrade, that folder's accepted updates ar
 written on their own. To take them, with Bambu Studio closed, run on the PC (use the folder name `status` shows):
 
 ```
-filament-kit-sync apply-updates --folder BambuStudioBeta-1234567890 --all
+spoolwarden-sync apply-updates --folder BambuStudioBeta-1234567890 --all
 ```
 
 Use `--dry-run` first to see what would be written. New Slicer presets still arrive in that folder by themselves.

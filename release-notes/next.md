@@ -153,3 +153,15 @@ The files on the Releases page now carry the Spoolwarden name, and only that nam
   spool-check setting are kept under both, so your tool-change macro, your slicer's start gcode and going back to
   an earlier add-on all keep working. Nothing to change in your own macros: keep the names the installer prints.
   Run the add-on installer again (or let Moonraker update it) to get them.
+- **Slicer Sync on the PC.** The program is now `spoolwarden-sync`: on Windows `spoolwarden-sync.exe` and the
+  "Spoolwarden sync" task, on Linux `~/.local/opt/spoolwarden-sync` with `spoolwarden-sync.timer`. Installing this
+  release removes the old program and its task or timer; on Linux the old command name keeps working for this release
+  line. Your pairing, settings and log stay in the data folder, which keeps its earlier name, with a copy beside it
+  under the new one. Going back to an earlier release works: while its program is installed, this one stands aside,
+  and installing this release again removes it. The diagnostic setting is now `SPOOLWARDEN_SYNC_SHOW_LINK=1`; the old
+  name still works.
+- **For maintainers.** The release workflow reads the secrets `SPOOLWARDEN_KEYSTORE_B64`,
+  `SPOOLWARDEN_KEYSTORE_PASSWORD`, `SPOOLWARDEN_RELEASE_KEY` and `SPOOLWARDEN_LIBRARY_TOKEN` and the variable
+  `SPOOLWARDEN_RELEASE_ANY_BRANCH`, each before its earlier name, which keeps working. The Android build reads
+  `SPOOLWARDEN_VERSION_CODE`, `SPOOLWARDEN_KEYSTORE` and `SPOOLWARDEN_KEYSTORE_PASSWORD` first. The opt-in slicer
+  round-trip test reads `SPOOLWARDEN_TEST_PRUSASLICER` and `SPOOLWARDEN_TEST_SUPERSLICER`.
