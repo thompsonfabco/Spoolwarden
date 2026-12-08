@@ -34,7 +34,11 @@ _DISABLED_NATIVE_MEDIA_ROUTES = (
     ("GET", "gateway/qualification"),
 )  # Disabled native/media routes that must return 404 even when DB enabled=true.
 _PHASE_TIMEOUT_S = 120  # Overall limit for one cap phase (open, hold, probe, release); a hang fails the test instead.
-_PROBE_TIMEOUT_S = 5  # Limit for one cap probe request, and for the held streams to end after release.
+# Hang guard for one cap probe, and for the held streams to end after release. Not a product limit: with 100 held
+# streams each re-authorizing once a second through the shared thread pool (40 threads), a probe's own authorization
+# queues behind them, and on a loaded test host that wait passed 5 s. The AT-043 revocation limit (5 s) is checked
+# separately in _watch_until_close.
+_PROBE_TIMEOUT_S = 30  # Hang guard for one cap probe and for held streams to end after release (see above).
 
 
 def _sse_scope(url: str, token: str, port: int, query: dict | None = None) -> dict:
