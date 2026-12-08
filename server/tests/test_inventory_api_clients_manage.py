@@ -15,7 +15,7 @@ from spoolwarden import helper as setup_helper
 from spoolwarden.api import create_app
 from spoolwarden.helper import access, dispatch, ops_system, protocol
 from spoolwarden.helper.protocol import Refused
-from spoolwarden.spoolman import Spoolman
+from spoolwarden.inventory_client import InventoryClient
 
 STATIC = Path(clients.__file__).parent / "setup_static"      # the console scripts
 HOME_ADDR = "192.168.1.40"      # a client address used throughout
@@ -34,7 +34,7 @@ def root_env(tmp_path, monkeypatch):
     for k, d in (("ETC", "etc"), ("STATE", "state"), ("OPT", "opt")):
         monkeypatch.setenv(f"FK_{k}", str(tmp_path / d))
         (tmp_path / d).mkdir()
-    monkeypatch.setenv("FK_NO_SYSTEMD", "1")
+    monkeypatch.setenv("SPOOLWARDEN_NO_SYSTEMD", "1")
     monkeypatch.setenv("COLUMNS", "120")
     monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     monkeypatch.setattr(pairing, "local_ips", lambda: ["192.0.2.10"])
@@ -193,13 +193,13 @@ def test_the_screen_is_loaded_and_says_the_two_sentences():
 # ---------- Hub route ----------
 
 @pytest.fixture
-def hub(tmp_path, monkeypatch, spoolman_url):
+def hub(tmp_path, monkeypatch):
     for name in ("etc", "state", "opt"):
         (tmp_path / name).mkdir(exist_ok=True)
         monkeypatch.setenv(f"FK_{name.upper()}", str(tmp_path / name))
     pairing.make_cert("fkhost", [], tmp_path / "etc")
     config.save({"placement": {"box_count": 2}})
-    return TestClient(create_app(sm=Spoolman(spoolman_url)))
+    return TestClient(create_app(sm=InventoryClient("http://127.0.0.1:9")))     # the route never asks the inventory
 
 
 def test_the_hub_route_needs_a_paired_device_like_the_state_route(hub):

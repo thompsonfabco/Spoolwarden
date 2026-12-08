@@ -12,14 +12,14 @@ from starlette.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from spoolwarden import inventory_api_clients as api_clients, inventory_meta
-from spoolwarden import native_inventory_service as service
+from spoolwarden import moonraker_takeover as takeover, native_inventory_service as service
 from spoolwarden.inventory_database import import_inventory
 from spoolwarden.native_inventory_service import create_app
 
 API = "/api/v1"    # the route prefix of the listener
-CONTRACT = json.loads((Path(__file__).parent / "data" / "spoolman_v027_contract.json").read_text(encoding="utf-8"))   # the recorded answers
+CONTRACT = json.loads((Path(__file__).parent / "data" / "compat_api_v027_contract.json").read_text(encoding="utf-8"))   # the recorded answers
 STEPS = CONTRACT["steps"]    # the recorded requests, in the order they were made
-HOST = "http://print-hub.home.arpa:7912"    # what a client sends as its host
+HOST = f"http://print-hub.home.arpa:{takeover.PORT}"    # what a client sends as its host
 PRINTER, PRINTER_RW, PRINTER_RO = "192.168.50.18", "192.168.50.19", "192.168.50.20"    # registered printers; the last two are also listed clients
 WRITER, READER, OUTSIDER = "192.168.50.21", "192.168.50.22", "192.168.50.90"    # a read-write client, a read client, an unlisted address
 LIST = api_clients.ClientList("0.0.0.0", (    # the client list of the tests
@@ -261,7 +261,7 @@ def test_a_hub_with_clients_and_no_printer_serves_its_clients(tmp_path):
         assert client.post(API + "/vendor", json={"name": "Home"}).status_code == 403
     with TestClient(app, base_url=HOST, client=(PRINTER, 4000)) as client:
         assert client.get(API + "/spool").status_code == 403         # not listed anywhere
-    with TestClient(app, base_url="http://localhost:7912", client=("127.0.0.1", 4000)) as local:
+    with TestClient(app, base_url=f"http://localhost:{takeover.PORT}", client=("127.0.0.1", 4000)) as local:
         assert local.get("/_spoolwarden_ready").status_code == 200   # the readiness probe reads the same file
 
 
