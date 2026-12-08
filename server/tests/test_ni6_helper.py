@@ -18,7 +18,7 @@ def seen(env, monkeypatch):  # noqa: F811
     monkeypatch.setattr(_jobs, "_not_applying", lambda: None)
     monkeypatch.setattr(_jobs, "_start_apply", lambda checked=False: ran.append("full apply"))
     monkeypatch.setattr(ops_storage, "_plan_error", lambda cfg: None)
-    monkeypatch.setattr(moonraker_takeover, "printer_edits", lambda cfg: cfg.get(KEY, True) is True, raising=False)   # the interface's rule: absent is on
+    # the real printer_edits reads the key; only the policy action is stubbed, so no real policy file is written
     monkeypatch.setattr(moonraker_takeover, "printer_edits_action", lambda cfg: ("policy", moonraker_takeover.printer_edits(cfg)))
     monkeypatch.setattr(apply, "execute", lambda actions, **k: ran.extend(actions))
     return ran
@@ -43,6 +43,7 @@ def test_a_change_saves_the_key_and_rewrites_the_policy_once(seen):
 
 
 def test_no_listener_means_no_action_and_a_bad_value_is_refused(seen, monkeypatch):
+    # the real action answers None when no native listener is set up; the stub fixes that case without a policy file
     monkeypatch.setattr(moonraker_takeover, "printer_edits_action", lambda cfg: None)
     ops_storage._general({"key": KEY, "value": False})
     assert config.load()[KEY] is False and seen == []

@@ -241,9 +241,8 @@ def _d7(monkeypatch):
     that records the policy rewrites the save asks for."""
     from spoolwarden import apply, moonraker_takeover
     rewrites = []
-    monkeypatch.setattr(moonraker_takeover, "printer_edits",
-                        lambda cfg: cfg.get("inventory_printer_edits", True) is True, raising=False)
-    monkeypatch.setattr(moonraker_takeover, "printer_edits_action", lambda cfg: ("policy", moonraker_takeover.printer_edits(cfg)), raising=False)
+    # the real printer_edits reads the key; only the policy action is stubbed, so no real policy file is written
+    monkeypatch.setattr(moonraker_takeover, "printer_edits_action", lambda cfg: ("policy", moonraker_takeover.printer_edits(cfg)))
     monkeypatch.setattr(apply, "execute", lambda actions, **k: rewrites.extend(actions))
     return rewrites
 
