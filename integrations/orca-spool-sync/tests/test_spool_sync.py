@@ -252,3 +252,11 @@ def test_a_sync_matches_the_preset_by_either_notes_spelling(plugin, monkeypatch,
     ok, text = plugin.run_sync()
     assert ok, text
     assert plugin.orca_stub.selected == [(1, "Odd Name")] and "filament id in preset notes" in text
+
+
+def test_the_new_spelling_wins_over_an_old_line_and_a_list_ends_at_the_line_end(plugin):
+    both = "Spoolman filament ids: 5\nInventory filament ids: 9"
+    assert plugin.inventory_ids(both) == {9}
+    assert plugin.inventory_ids("Inventory filament ids: 9\nSpoolman filament ids: 5") == {9}
+    assert plugin.inventory_ids("Spoolman filament ids: 1, 13\n240 C") == {1, 13}
+    assert plugin.inventory_ids("Inventory filament ids: 1\nInventory filament ids: 2") == {2}

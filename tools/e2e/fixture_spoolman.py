@@ -2,7 +2,7 @@
 
 It is the same release as the one the old installer fetched (v0.27.0, the same URL and SHA-256), built under its own
 names so it can never be mistaken for, or collide with, anything the Hub installs: program /opt/fk-e2e-spoolman, data
-/var/lib/fk-e2e-spoolman, unit fk-e2e-spoolman.service, user fk-e2e-spoolman, port 7915 on 127.0.0.1 only.
+/var/lib/fk-e2e-spoolman, unit fk-e2e-spoolman.service, user fk-e2e-spoolman, port 7915 on 127.0.0.1 (or, for a remote-address import, this host's own address) only.
 `remove()` takes all of it away again and is safe to run twice; run.sh's EXIT trap does the same on every exit path.
 """
 from __future__ import annotations
@@ -24,32 +24,45 @@ OPT = Path("/opt") / NAME          # the program (venv included), owned by root
 DATA = Path("/var/lib") / NAME     # the data folder, owned by the fixture user
 UNIT = Path("/etc/systemd/system") / f"{NAME}.service"       # the unit file
 PORT = 7915                        # loopback port of the fixture's API (7912 stays the Hub's)
-URL = f"http://127.0.0.1:{PORT}"   # the fixture's address: what an import is pointed at
+LOOPBACK = "127.0.0.1"             # the default address it listens on
+URL = f"http://{LOOPBACK}:{PORT}"  # its loopback address
 API = f"{URL}/api/v1"              # its REST root
 
-UNIT_TEXT = f"""[Unit]
-Description=Spoolwarden e2e fixture (Spoolman {FIXTURE_VERSION}, import source only)
+
+def url_for(host: str) -> str:
+    """The fixture's address when it listens on `host`."""
+    return f"http://{host}:{PORT}"
+
+
+UNIT_TEMPLATE = """[Unit]
+Description=Spoolwarden e2e fixture (Spoolman @VERSION@, import source only)
 After=network.target
 
 [Service]
 Type=simple
-User={NAME}
-Group={NAME}
-WorkingDirectory={OPT}
-Environment=PATH={OPT}/venv/bin:/usr/local/bin:/usr/bin:/bin
-Environment=SPOOLMAN_DIR_DATA={DATA}
-Environment=SPOOLMAN_DIR_BACKUPS={DATA}/backups
-Environment=SPOOLMAN_DIR_LOGS={DATA}
-Environment=SPOOLMAN_HOST=127.0.0.1
-Environment=SPOOLMAN_PORT={PORT}
-ExecStart={OPT}/venv/bin/python -m uvicorn spoolman.main:app --host 127.0.0.1 --port {PORT}
+User=@NAME@
+Group=@NAME@
+WorkingDirectory=@OPT@
+Environment=PATH=@OPT@/venv/bin:/usr/local/bin:/usr/bin:/bin
+Environment=SPOOLMAN_DIR_DATA=@DATA@
+Environment=SPOOLMAN_DIR_BACKUPS=@DATA@/backups
+Environment=SPOOLMAN_DIR_LOGS=@DATA@
+Environment=SPOOLMAN_HOST=@BIND@
+Environment=SPOOLMAN_PORT=@PORT@
+ExecStart=@OPT@/venv/bin/python -m uvicorn spoolman.main:app --host @BIND@ --port @PORT@
 Restart=no
 ProtectSystem=strict
-ReadWritePaths={DATA}
+ReadWritePaths=@DATA@
 ProtectHome=yes
 NoNewPrivileges=yes
 PrivateTmp=yes
-"""     # the fixture's unit: loopback only, no restart, confined to its own data folder
+"""     # the fixture's unit with @-markers filled by unit_text(): one address only, no restart, confined to its own data folder
+
+
+def unit_text(bind: str = LOOPBACK) -> str:
+    """The unit file for a fixture listening on `bind` only."""
+    return (UNIT_TEMPLATE.replace("@NAME@", NAME).replace("@VERSION@", FIXTURE_VERSION).replace("@OPT@", str(OPT))
+            .replace("@DATA@", str(DATA)).replace("@PORT@", str(PORT)).replace("@BIND@", bind))
 
 # What the fixture holds before an import (the same list every time): vendors, filaments, spools, an extra field, the
 # currency. Includes what the import report must list: a spool with no initial weight, one used past its initial
@@ -116,7 +129,7 @@ def remove() -> list[str]:
     return leftovers()
 
 
-def install(work: Path) -> None:
+def install(work: Path, bind: str = LOOPBACK) -> None:
     """Download the pinned release into `work`, check its SHA-256, build it under /opt/fk-e2e-spoolman and start it."""
     if leftovers():
         raise RuntimeError(f"the fixture is already (partly) there: {leftovers()}")
@@ -132,8 +145,8 @@ def install(work: Path) -> None:
         ["useradd", "--system", "--no-create-home", "--shell", "/usr/sbin/nologin", NAME],
         ["unzip", "-q", str(zip_path), "-d", str(new)],
         ["python3", "-m", "venv", str(new / "venv")],
-        [str(new / "venv/bin/python"), "-m", "pip", "install", "-q", "--upgrade", "pip"],
-        [str(new / "venv/bin/python"), "-m", "pip", "install", "-q", "-r", str(new / "requirements.txt")],
+        [str(new / "venv/bin/python"), "-m", "pip", "install", "-q", "--no-cache-dir", "--upgrade", "pip"],
+        [str(new / "venv/bin/python"), "-m", "pip", "install", "-q", "--no-cache-dir", "-r", str(new / "requirements.txt")],
     ]
     try:
         for cmd in steps:
@@ -147,7 +160,7 @@ def install(work: Path) -> None:
         _sh(["bash", "-c", f'grep -rlIZ -- "{new}" "{OPT}/venv/bin" | xargs -0 -r sed -i "s|{new}|{OPT}|g"'])
         DATA.mkdir(mode=0o750)
         shutil.chown(DATA, NAME, NAME)
-        UNIT.write_text(UNIT_TEXT, encoding="utf-8")
+        UNIT.write_text(unit_text(bind), encoding="utf-8")
         _sh(["systemctl", "daemon-reload"])
         r = _sh(["systemctl", "start", f"{NAME}.service"])
         if r.returncode:
@@ -157,12 +170,12 @@ def install(work: Path) -> None:
         raise
 
 
-def wait_ready(timeout: float = 120) -> bool:
-    """True once the fixture answers /info."""
+def wait_ready(timeout: float = 120, base: str = API) -> bool:
+    """True once the fixture answers /info at `base`."""
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         try:
-            if _call("GET", "/info")[0] == 200:
+            if _call("GET", "/info", base=base)[0] == 200:
                 return True
         except OSError:
             pass
@@ -170,36 +183,41 @@ def wait_ready(timeout: float = 120) -> bool:
     return False
 
 
-def fill(dataset: dict = DATASET) -> dict[str, list[int]]:
-    """Fill the running fixture with `dataset` through its API; the ids it gave (vendors, filaments, spools)."""
+def fill(dataset: dict = DATASET, base: str = API) -> dict[str, list[int]]:
+    """Fill the running fixture (its REST root `base`) with `dataset`; the ids it gave (vendors, filaments, spools)."""
     ids: dict[str, list[int]] = {"vendors": [], "filaments": [], "spools": []}
     for v in dataset["vendors"]:
-        code, got = _call("POST", "/vendor", v)
+        code, got = _call("POST", "/vendor", v, base=base)
         if code != 200:
             raise RuntimeError(f"POST /vendor {v}: {code} {got}")
         ids["vendors"].append(got["id"])
     for ent, key, body in dataset["fields"]:
-        code, got = _call("POST", f"/field/{ent}/{key}", body)
+        code, got = _call("POST", f"/field/{ent}/{key}", body, base=base)
         if code != 200:
             raise RuntimeError(f"POST /field/{ent}/{key}: {code} {got}")
     for f in dataset["filaments"]:
         body = {k: v for k, v in f.items() if k != "vendor"}
         body["vendor_id"] = ids["vendors"][f["vendor"]]
-        code, got = _call("POST", "/filament", body)
+        code, got = _call("POST", "/filament", body, base=base)
         if code != 200:
             raise RuntimeError(f"POST /filament {f['name']}: {code} {got}")
         ids["filaments"].append(got["id"])
     for s in dataset["spools"]:
         body = {k: v for k, v in s.items() if k != "filament"}
         body["filament_id"] = ids["filaments"][s["filament"]]
-        code, got = _call("POST", "/spool", body)
+        code, got = _call("POST", "/spool", body, base=base)
         if code != 200:
             raise RuntimeError(f"POST /spool: {code} {got}")
         ids["spools"].append(got["id"])
-    code, got = _call("POST", "/setting/currency", {"value": json.dumps(dataset["currency"])})
+    code, got = _call("POST", "/setting/currency", {"value": json.dumps(dataset["currency"])}, base=base)
     if code != 200:
         raise RuntimeError(f"POST /setting/currency: {code} {got}")
     return ids
+
+
+def caller(base: str = API):
+    """`_call` bound to the REST root `base`, in the shape snapshot() takes."""
+    return lambda method, path, body=None: _call(method, path, body, base)
 
 
 def snapshot(call=_call) -> dict:

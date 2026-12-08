@@ -111,18 +111,19 @@ class EnterpriseScenariosMixin:
         if fx.version_tuple(old) >= fx.version_tuple(self.v2):
             raise fx.Fail(f"{self.previous} is {old}, not older than this checkout's {self.v2}")
         if fx.version_tuple(old) < fx.NATIVE_SINCE:
-            raise fx.Skip(f"{self.previous} is {old}: before the native inventory ({'.'.join(map(str, fx.NATIVE_SINCE))}); "
-                          "this run installs no Spoolman")
+            raise fx.Skip(f"{self.previous} is {old}: older than the first release with a native inventory "
+                          f"({'.'.join(map(str, fx.NATIVE_SINCE))}); this harness has no native baseline for it")
         repo = "e2e/cross-tag"
         rel.publish(old, repo=repo, dist=dist)
         if rel.server is None:
             rel.serve()
-        r = run.sh(["bash", str(tree / "get.sh"), "--api", rel.api, "--repo", repo, "--modules", fx.NATIVE_MODULES,
+        r = run.sh(["bash", str(tree / "get.sh"), "--api", rel.api, "--repo", repo, "--modules", fx.PREVIOUS_MODULES,
                     "--set", f"web.public_url={fx.PUBLIC_URL}"], name="get-previous", timeout=3600)
         run.check(sc, f"{self.previous}'s own get.sh installs {old}", r.returncode == 0 and fx.installed_version() == old,
                   r.stdout[-1500:] + r.stderr[-800:])
         if r.returncode:
             raise fx.Fail("install of the previous release failed; see the log")
+        self._previous_native(sc, old)
         old_descs = self._installed_unit_descriptions()
         r = fx.kit_python("from spoolwarden import pairing; print(pairing.issue('e2e').code)")
         code, body = fx.jhttp("POST", f"{fx.KIT}/api/pair", body={"code": r.stdout.strip()})
@@ -367,6 +368,16 @@ class EnterpriseScenariosMixin:
     def _storage_view(self, auth: dict) -> tuple[int, object]:
         return fx.jhttp("GET", f"{fx.KIT}/api/storage", headers=auth)
 
+    def _previous_native(self, sc: str, old: str) -> None:
+        """An older release installs with its own inventory program (0.7.7 defaults to it); its own migration then makes the
+        inventory native, so the update under test starts from a native Hub. The migration needs the Hub up first."""
+        fx.wait_for(lambda: fx.jhttp("GET", f"{fx.KIT}/api/info")[0] == 200 or None, 120, 2, "the Hub API")
+        r = fx.make_previous_native(self.run)
+        self.run.check(sc, f"{old}: its own migration makes the inventory native", r.returncode == 0,
+                       r.stdout[-800:] + r.stderr[-800:])
+        if r.returncode:
+            raise fx.Fail("the previous release could not be made native; see the log")
+
     def _wait_kit(self) -> None:
         fx.wait_for(lambda: fx.jhttp("GET", f"{fx.KIT}/api/info")[0] == 200 or None, 90, 2, "the kit API")
 
@@ -437,19 +448,20 @@ class EnterpriseScenariosMixin:
         if fx.version_tuple(old) >= fx.version_tuple(self.v2):
             raise fx.Fail(f"{tag} is {old}, not older than this checkout's {self.v2}")
         if fx.version_tuple(old) < fx.NATIVE_SINCE:
-            raise fx.Skip(f"{tag} is {old}: before the native inventory ({'.'.join(map(str, fx.NATIVE_SINCE))}); "
-                          "this run installs no Spoolman")
+            raise fx.Skip(f"{tag} is {old}: older than the first release with a native inventory "
+                          f"({'.'.join(map(str, fx.NATIVE_SINCE))}); this harness has no native baseline for it")
         repo = f"e2e/storage-{tag}"
         rel.publish(old, repo=repo, dist=dist)
         if rel.server is None:
             rel.serve()
         r = run.sh(["bash", str(tree / "get.sh"), "--api", rel.api, "--repo", repo, "--modules",
-                    fx.NATIVE_MODULES, "--set", f"web.public_url={fx.PUBLIC_URL}"],
+                    fx.PREVIOUS_MODULES, "--set", f"web.public_url={fx.PUBLIC_URL}"],
                    name=f"get-storage-{tag}", timeout=3600)
         run.check(sc, f"{tag}'s own get.sh installs {old}", r.returncode == 0 and fx.installed_version() == old,
                   r.stdout[-1500:] + r.stderr[-800:])
         if r.returncode:
             raise fx.Fail("install of the old release failed; see the log")
+        self._previous_native(sc, old)
         fx.wait_for(lambda: fx.jhttp("GET", f"{fx.KIT}/api/info")[0] == 200 or None, 90, 2, "the kit API")
         r = fx.kit_python("from spoolwarden import pairing; print(pairing.issue('e2e').code)")
         code, body = fx.jhttp("POST", f"{fx.KIT}/api/pair", body={"code": r.stdout.strip()})

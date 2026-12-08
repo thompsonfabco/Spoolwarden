@@ -54,8 +54,8 @@ class CoreScenariosMixin:
             "the inventory",
         ) or (0, b"")
         run.check(sc, "the native inventory answers", code == 200)
-        left = fx.spoolman_leftovers()
-        run.check(sc, "no Spoolman user, program, data or unit is on the host", not left, ", ".join(left))
+        left = fx.old_inventory_leftovers()
+        run.check(sc, "no old-inventory user, program, data or unit is on the host", not left, ", ".join(left))
         # active isn't listening yet: the web unit takes a moment to bind its port
         code, body = fx.wait_for(
             lambda: (lambda c: c if c[0] == 200 else None)(fx.http("GET", f"{fx.WEB}/health")),

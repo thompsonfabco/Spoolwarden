@@ -39,7 +39,9 @@ VENV_PY = OPT / "venv" / "bin" / "python"
 KIT = "https://127.0.0.1:8710"
 WEB = "http://127.0.0.1:8101"
 NATIVE_MODULES = "server,printers,web"      # the modules every e2e install names: native inventory only, no Spoolman module
-NATIVE_SINCE = (0, 7, 7)      # the first release whose fresh install is native: an older tag would install Spoolman
+NATIVE_SINCE = (0, 7, 7)      # the first release that can turn its inventory native (its own migration): older tags are skipped
+PREVIOUS_MODULES = "spoolman,server,printers,web"      # what an older release installs first: a fresh 0.7.7 is Spoolman-backed
+OLD_NAME = "spoolman"      # the old inventory's name as it must never appear in a native Hub's output
 INVENTORY_UNIT = "filament-kit-inventory.service"       # the native inventory service's unit
 HUB_UNITS = (INVENTORY_UNIT, "filament-kit.service", "filament-kit-web.service")      # what a running e2e Hub has active
 # Where Spoolman used to live on a Hub: none of these may exist after any native install (V1-V3, V13).
@@ -279,7 +281,28 @@ def inventory(method: str, path: str, body=None) -> tuple[int, object]:
     return code, answer
 
 
-def spoolman_leftovers() -> list[str]:
+def names_old_inventory(text: str) -> bool:
+    """True when `text` mentions the old inventory by name (any case)."""
+    return OLD_NAME in text.lower()
+
+
+def make_previous_native(run: "Run") -> subprocess.CompletedProcess:
+    """Turn an older release's own Spoolman-backed install native with that release's own migration (root)."""
+    return run.sh(["/usr/local/bin/spoolwarden", "inventory-migrate", "--yes"], name="previous-native-migrate", timeout=1800)
+
+
+def primary_ip() -> str | None:
+    """This host's own non-loopback IPv4 address (the one a default route would use), or None; sends no packet."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        try:
+            s.connect(("192.0.2.1", 9))          # TEST-NET-1: a route lookup only
+            ip = s.getsockname()[0]
+        except OSError:
+            return None
+    return None if ip.startswith("127.") else ip
+
+
+def old_inventory_leftovers() -> list[str]:
     """What of the old Spoolman is on this host: its program, data, unit file and system user (empty on a native Hub)."""
     import pwd
     left = [str(p) for p in OLD_SPOOLMAN_PATHS if p.exists()]

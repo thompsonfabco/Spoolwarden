@@ -19,7 +19,10 @@ recording step can see which requests Moonraker, Mainsail/Fluidd and other clien
 --listener-port (the port the Hub's listener uses: see `spoolwarden status`) for --listener-seconds (default 600) and writes one JSON line per request (time, client,
 method, path, query, headers without secret-named ones, the first 4 KB of the body), scrubbed like the capture unless
 --keep-addresses. It answers 404 {"detail": "Not Found"} to everything, or passes each request on to
---listener-forward URL (a real server to record against) and returns its answer. Needs no --host.
+--listener-forward URL (a real server to record against), with the client's headers and the answer's headers
+(X-Total-Count and the rest) passed through. A forwarded request reaches that server from the address of the machine
+running this tool, not the printer's, so a server that checks the peer address answers as it would to this machine; do
+not use forwarding to learn what an allowed printer gets. The log itself shows each client's own address. Needs no --host.
 """
 from __future__ import annotations
 
@@ -89,6 +92,8 @@ def scrub(v, host: str | None = None, addresses: bool = True, key: str = ""):
     return v
 
 
+HOP_BY_HOP = {"connection", "keep-alive", "transfer-encoding", "te", "trailer", "upgrade", "proxy-authorization",
+               "proxy-authenticate", "host", "content-length"}       # headers never copied between client and upstream
 BODY_LIMIT = 4096          # bytes of a request body kept in the listener log
 
 
@@ -100,6 +105,8 @@ def listener_entry(method: str, target: str, client: str, headers: dict, body: b
              "path": parts.path, "query": parts.query, "headers": dict(headers),
              "body": body[:BODY_LIMIT].decode("utf-8", "replace")}
     entry["headers"] = {k: v for k, v in entry["headers"].items() if not HEADER_SECRET.search(k)}
+    entry["query"] = urllib.parse.urlencode([(k, v) for k, v in urllib.parse.parse_qsl(parts.query, keep_blank_values=True)
+                                             if not SECRET.search(k)])      # secret-named query parameters dropped
     return scrub(entry, host, addresses) if addresses else entry
 
 
@@ -117,22 +124,25 @@ def serve_listener(log_path: Path, port: int, bind: str = "127.0.0.1", forward: 
             with open(log_path, "a", encoding="utf-8") as f:
                 f.write(json.dumps(entry, sort_keys=True) + "\n")
             count[0] += 1
-            status, data = 404, b'{"detail": "Not Found"}'
+            status, data, out_headers = 404, b'{"detail": "Not Found"}', [("Content-Type", "application/json")]
             if forward:
-                req = urllib.request.Request(forward.rstrip("/") + self.path, data=body or None, method=self.command,
-                                             headers={"Content-Type": self.headers.get("Content-Type", "application/json")})
+                up = {k: v for k, v in self.headers.items() if k.lower() not in HOP_BY_HOP}
+                req = urllib.request.Request(forward.rstrip("/") + self.path, data=body or None, method=self.command, headers=up)
                 try:
                     with OPENER.open(req, timeout=10) as r:
-                        status, data = r.status, r.read()
+                        status, data, out_headers = r.status, r.read(), list(r.headers.items())
                 except urllib.error.HTTPError as e:
-                    status, data = e.code, e.read()
+                    status, data, out_headers = e.code, e.read(), list(e.headers.items())
                 except (urllib.error.URLError, OSError):
-                    status, data = 502, b'{"detail": "upstream unreachable"}'
+                    status, data, out_headers = 502, b'{"detail": "upstream unreachable"}', [("Content-Type", "application/json")]
             self.send_response(status)
-            self.send_header("Content-Type", "application/json")
+            for k, v in out_headers:
+                if k.lower() not in HOP_BY_HOP:
+                    self.send_header(k, v)
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
-            self.wfile.write(data)
+            if self.command != "HEAD":
+                self.wfile.write(data)
 
         do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = do_HEAD = _handle
 

@@ -12,10 +12,11 @@ from tools.e2e import fixtures as fx
 from tools.e2e.registry import NEEDS, SCENARIOS
 from tools.e2e.scenarios_core import CoreScenariosMixin
 from tools.e2e.scenarios_enterprise import EnterpriseScenariosMixin
+from tools.e2e.scenarios_import import ImportScenariosMixin
 from tools.e2e.scenarios_native import NativeScenariosMixin
 
 
-class E2E(CoreScenariosMixin, EnterpriseScenariosMixin, NativeScenariosMixin):
+class E2E(CoreScenariosMixin, EnterpriseScenariosMixin, NativeScenariosMixin, ImportScenariosMixin):
     """End-to-end scenario runner coordinating host state and scenario execution."""
 
     def __init__(self, run: fx.Run, rel: fx.Releases, previous: str | None = None,
@@ -86,10 +87,10 @@ class E2E(CoreScenariosMixin, EnterpriseScenariosMixin, NativeScenariosMixin):
         if self.foreign_install or fx.installed_version() != self.v1:
             return False
         try:
-            mods = fx.read_cfg().get("modules") or {}
+            cfg = fx.read_cfg()
         except (OSError, ValueError):
             return False
-        return bool(mods.get("server"))
+        return bool((cfg.get("modules") or {}).get("server")) and cfg.get("inventory_backend") != fx.OLD_NAME
 
     def _token_works(self) -> bool:
         if self.token is None or self.spool is None:

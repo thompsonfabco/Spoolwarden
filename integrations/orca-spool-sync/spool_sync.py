@@ -178,9 +178,14 @@ def candidates(bundle):
 
 def inventory_ids(notes):
     """Filament ids a preset claims in its notes, in either spelling: 'Inventory filament ids: 1, 13' (written now)
-    or 'Spoolman filament ids: 1, 13' (older presets, read forever) -> {1, 13}."""
-    found = re.search(r"(?:Inventory|Spoolman) filament ids?:\s*([\d,\s]+)", str(notes or ""))
-    return {int(n) for n in re.findall(r"\d+", found.group(1))} if found else set()
+    or 'Spoolman filament ids: 1, 13' (older presets, read forever) -> {1, 13}. The new spelling wins when both are
+    present, and the last line of a spelling wins; the list ends at the line end."""
+    text = str(notes or "")
+    for label in ("Inventory", "Spoolman"):
+        found = re.findall(label + r" filament ids?:[ ]*([\d, ]+)", text)
+        if found:
+            return {int(n) for n in re.findall(r"\d+", found[-1])}
+    return set()
 
 
 def score(preset, spool):
