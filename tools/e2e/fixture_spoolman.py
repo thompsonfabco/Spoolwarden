@@ -88,6 +88,12 @@ DATASET = {
 }       # the fixed content the fixture is filled with
 
 
+# The fields a native Hub holds without being told (server/spoolwarden/inventory_meta.py KIT_FIELDS, kept equal by a test).
+HUB_BUILTIN_FIELDS = frozenset({("spool", "nfc_id"), ("spool", "prev_location"), ("spool", "prev_since"), ("spool", "box_humidity"),
+                                ("spool", "humidity_checked"), ("filament", "nozzle_range"), ("filament", "bed_range"),
+                                ("filament", "line")})
+
+
 def _sh(cmd: list[str], timeout: float = 600) -> subprocess.CompletedProcess:
     return subprocess.run(cmd, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=timeout)
 
@@ -209,7 +215,13 @@ def fill(dataset: dict = DATASET, base: str = API) -> dict[str, list[int]]:
         if code != 200:
             raise RuntimeError(f"POST /spool: {code} {got}")
         ids["spools"].append(got["id"])
-    code, got = _call("POST", "/setting/currency", {"value": json.dumps(dataset["currency"])}, base=base)
+        if s.get("initial_weight") is None:
+            # v0.27.0 fills a missing initial weight from the filament on create; the anomaly needs it empty
+            code, got = _call("PATCH", f"/spool/{ids['spools'][-1]}", {"initial_weight": None}, base=base)
+            if code != 200 or got.get("initial_weight") is not None:
+                raise RuntimeError(f"PATCH /spool/{ids['spools'][-1]} initial_weight null: {code} {got}")
+    # the setting's body is one JSON string holding the JSON text of the value
+    code, got = _call("POST", "/setting/currency", json.dumps(dataset["currency"]), base=base)
     if code != 200:
         raise RuntimeError(f"POST /setting/currency: {code} {got}")
     return ids
@@ -253,6 +265,19 @@ def snapshot(call=_call) -> dict:
             "currency": json.loads(cur["value"]) if code == 200 and isinstance(cur, dict) and cur.get("value") else None}
 
 
+def _fields_differ(expected: dict, actual: dict) -> bool:
+    """True when `actual` lacks one of the `expected` fields, holds it with another name, type, default or choices, or holds
+    an extra field that is not one of the Hub's built-in ones (a native Hub always adds those)."""
+    for ent in sorted(set(expected) | set(actual)):
+        want, got = expected.get(ent, []), actual.get(ent, [])
+        own = {r["key"] for r in want}
+        if any(r["key"] not in own and (ent, r["key"]) not in HUB_BUILTIN_FIELDS for r in got):
+            return True
+        if [r for r in got if r["key"] in own] != want:
+            return True
+    return False
+
+
 def differences(a: dict, b: dict) -> list[tuple[str, object, str]]:
     """What differs between two snapshots, as (kind, id, field), sorted: a record missing on one side shows as field '*'."""
     out: list[tuple[str, object, str]] = []
@@ -263,7 +288,7 @@ def differences(a: dict, b: dict) -> list[tuple[str, object, str]]:
                 out.append((kind, rid, "*"))
                 continue
             out.extend((kind, rid, k) for k in sorted(x) if x[k] != y.get(k))
-    if a["fields"] != b["fields"]:
+    if _fields_differ(a["fields"], b["fields"]):
         out.append(("fields", "", "*"))
     if a["currency"] != b["currency"]:
         out.append(("currency", "", "*"))
