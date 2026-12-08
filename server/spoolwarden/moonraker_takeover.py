@@ -65,13 +65,14 @@ class Policy:
             result["nfc_readers"] = list(self.nfc_readers)
         return result
 
-    def policy_action(self, *, armed: bool):
+    def policy_action(self, *, armed: bool, printer_edits: bool = False):
         from .apply import Action
 
-        payload = json.dumps({"armed": armed, **self.config()}, sort_keys=True) + "\n"
+        extra = {"printer_edits": True} if printer_edits else {}    # written only when on: off is 0.7.7's bytes
+        payload = json.dumps({"armed": armed, **extra, **self.config()}, sort_keys=True) + "\n"
         return Action("install_file", (str(POLICY), payload, "0644", "root:root"))
 
-    def install_actions(self):
+    def install_actions(self, *, printer_edits: bool = False):
         from .apply import Action
 
         allowed = " ".join(address + "/32" for address in self.clients if address != str(LOCAL))
@@ -79,7 +80,7 @@ class Policy:
         if allowed:
             dropin += f"IPAddressAllow={allowed}\n"
         return [Action("install_unit", UNIT), Action("install_file", (DROPIN, dropin, "0644", "root:root")),
-                self.policy_action(armed=False)]
+                self.policy_action(armed=False, printer_edits=printer_edits)]
 
 
 def read_policy(path: Path) -> tuple[Policy, bool]:
@@ -93,7 +94,41 @@ def read_policy(path: Path) -> tuple[Policy, bool]:
     armed = info.pop("armed", None)
     if type(armed) is not bool:
         raise ValueError("invalid Moonraker admission state")
+    if type(info.pop("printer_edits", False)) is not bool:
+        raise ValueError("invalid Moonraker printer-edits switch")
     return Policy.parse(info), armed
+
+
+def read_printer_edits(path: Path = POLICY) -> bool:
+    """The D7 switch as the listener sees it: true only for a readable, valid policy file with it on. Never raises."""
+    try:
+        with path.open("rb") as file:
+            data = file.read(MAX_POLICY_BYTES + 1)
+        info = json.loads(data) if len(data) <= MAX_POLICY_BYTES else None
+        if not isinstance(info, dict) or info.get("printer_edits") is not True:
+            return False
+        read_policy(path)
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def printer_edits(cfg: dict) -> bool:
+    """The D7 switch in the settings (`inventory_printer_edits`); the one place that reads the key."""
+    return cfg.get("inventory_printer_edits") is True
+
+
+def printer_edits_action(cfg: dict):
+    """Rewrite the policy file with its current armed state and the settings' switch (run as root), or None when the
+    native listener is not set up."""
+    policy = for_config(cfg)
+    if policy is None:
+        return None
+    try:
+        armed = read_policy(POLICY)[1]
+    except (OSError, ValueError):
+        return None
+    return policy.policy_action(armed=armed, printer_edits=printer_edits(cfg))
 
 
 def for_config(cfg: dict) -> Policy | None:
@@ -335,7 +370,7 @@ def state(cfg: dict) -> ListenerState:
     except (OSError, ValueError):
         armed = False
     return ListenerState(policy is not None and _unit_enabled(), armed, policy.bind if policy else None,
-                         policy.clients if policy else (), _port_holder(), cfg.get("inventory_printer_edits") is True)
+                         policy.clients if policy else (), _port_holder(), read_printer_edits(POLICY))
 
 
 def _hub_url(ip: ipaddress.IPv4Address) -> str:
@@ -422,8 +457,8 @@ def enable(cfg: dict, printer_ids: Sequence[str], *, write_printer_config: bool)
     before = config.load_raw()
     config.save({**before, "native_moonraker": policy.config()})
     try:
-        apply.execute([*policy.install_actions(), apply.Action("daemon_reload"), apply.Action("enable", UNIT),
-                       apply.Action("wait_http", URL + READY), policy.policy_action(armed=True)])
+        apply.execute([*policy.install_actions(printer_edits=printer_edits(cfg)), apply.Action("daemon_reload"), apply.Action("enable", UNIT),
+                       apply.Action("wait_http", URL + READY), policy.policy_action(armed=True, printer_edits=printer_edits(cfg))])
     except apply.ApplyError:
         config.save(before)
         raise TakeoverError("The listener did not start. Check the Hub system log, then try again.") from None

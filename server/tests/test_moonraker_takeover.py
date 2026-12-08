@@ -574,7 +574,9 @@ def test_state_reads_settings_policy_file_and_unit_and_never_asks_a_printer(monk
     monkeypatch.setattr(takeover, "_unit_enabled", lambda: True)
     monkeypatch.setattr(takeover, "_port_holder", lambda: "listener")
     assert takeover.state({"native_moonraker": SPEC, "inventory_printer_edits": True}) == takeover.ListenerState(
-        True, True, "0.0.0.0", (PRINTER,), "listener", True)
+        True, True, "0.0.0.0", (PRINTER,), "listener", False)      # the config key alone does not show on
+    policy_file.write_text(json.dumps({"armed": True, "printer_edits": True, **SPEC}), encoding="utf-8")
+    assert takeover.state({"native_moonraker": SPEC}).printer_edits is True        # the policy file decides
     monkeypatch.setattr(takeover, "POLICY", tmp_path / "missing.json")
     monkeypatch.setattr(takeover, "_port_holder", lambda: "free")
     assert takeover.state({}) == takeover.ListenerState(False, False, None, (), "free", False)
@@ -631,3 +633,87 @@ def test_with_server_replaces_inserts_and_appends_without_touching_other_section
         "[spoolman]  # note\nserver: http://h:7912\nsync_rate: 5\n[other]\nserver: keep\n")
     assert takeover._with_server("[server]\nport: 7125", "http://h:7912") == (
         "[server]\nport: 7125\n\n[spoolman]\nserver: http://h:7912\n")
+
+
+def test_policy_action_writes_printer_edits_only_when_on():
+    policy = takeover.Policy.parse(SPEC)
+    off = policy.policy_action(armed=True)
+    assert off.arg[1] == json.dumps({"armed": True, **policy.config()}, sort_keys=True) + "\n"     # 0.7.7's bytes
+    assert off.arg[1] == policy.policy_action(armed=True, printer_edits=False).arg[1]
+    assert "printer_edits" not in off.arg[1]
+    on = json.loads(policy.policy_action(armed=False, printer_edits=True).arg[1])
+    assert on == {"armed": False, "printer_edits": True, **policy.config()}
+    assert all("printer_edits" not in a.arg[1] for a in policy.install_actions() if a.kind == "install_file")
+    last = policy.install_actions(printer_edits=True)[-1]
+    assert json.loads(last.arg[1])["printer_edits"] is True and json.loads(last.arg[1])["armed"] is False
+
+
+def test_read_policy_accepts_an_optional_bool_printer_edits(tmp_path):
+    path = tmp_path / "policy.json"
+    path.write_text(json.dumps({"armed": True, "printer_edits": True, **SPEC}), encoding="utf-8")
+    policy, armed = takeover.read_policy(path)
+    assert armed is True and policy == takeover.Policy.parse(SPEC)
+    path.write_text(json.dumps({"armed": True, **SPEC}), encoding="utf-8")
+    assert takeover.read_policy(path)[0] == policy              # the 0.7.7 format still reads
+    for bad in ("yes", 1, None, [True]):
+        path.write_text(json.dumps({"armed": True, "printer_edits": bad, **SPEC}), encoding="utf-8")
+        with pytest.raises(ValueError):
+            takeover.read_policy(path)
+
+
+def test_read_printer_edits_is_true_only_for_a_valid_file_with_the_switch_on_and_never_raises(tmp_path):
+    path = tmp_path / "policy.json"
+    assert takeover.read_printer_edits(path) is False           # missing
+    path.write_text(json.dumps({"armed": True, "printer_edits": True, **SPEC}), encoding="utf-8")
+    assert takeover.read_printer_edits(path) is True
+    path.write_text(json.dumps({"armed": False, "printer_edits": True, **SPEC}), encoding="utf-8")
+    assert takeover.read_printer_edits(path) is True
+    path.write_text(json.dumps({"armed": True, **SPEC}), encoding="utf-8")
+    assert takeover.read_printer_edits(path) is False           # off
+    path.write_text(json.dumps({"armed": True, "printer_edits": "yes", **SPEC}), encoding="utf-8")
+    assert takeover.read_printer_edits(path) is False
+    path.write_text(json.dumps({"printer_edits": True, **SPEC}), encoding="utf-8")
+    assert takeover.read_printer_edits(path) is False           # no armed state: invalid
+    path.write_text("{not json", encoding="utf-8")
+    assert takeover.read_printer_edits(path) is False
+    path.write_bytes(b"\xff\xfe")
+    assert takeover.read_printer_edits(path) is False
+    path.write_text(json.dumps({"armed": True, "printer_edits": True, "pad": "x" * 9000, **SPEC}), encoding="utf-8")
+    assert takeover.read_printer_edits(path) is False           # oversized
+    assert takeover.read_printer_edits(tmp_path) is False       # a directory
+
+
+def test_printer_edits_reads_the_config_key_as_a_real_true_only():
+    assert takeover.printer_edits({"inventory_printer_edits": True}) is True
+    for cfg in ({}, {"inventory_printer_edits": False}, {"inventory_printer_edits": "yes"}, {"inventory_printer_edits": 1}):
+        assert takeover.printer_edits(cfg) is False
+
+
+def test_printer_edits_action_keeps_armed_and_follows_the_config_key(tmp_path, monkeypatch):
+    path = tmp_path / "policy.json"
+    monkeypatch.setattr(takeover, "POLICY", path)
+    cfg = {"inventory_backend": "native", "native_moonraker": SPEC, "inventory_printer_edits": True}
+    assert takeover.printer_edits_action(cfg) is None           # no policy file yet
+    path.write_text(json.dumps({"armed": True, **SPEC}), encoding="utf-8")
+    action = takeover.printer_edits_action(cfg)
+    assert (action.kind, action.arg[0], action.arg[2], action.arg[3]) == ("install_file", str(path), "0644", "root:root")
+    assert json.loads(action.arg[1]) == {"armed": True, "printer_edits": True, **SPEC}
+    path.write_text(json.dumps({"armed": False, "printer_edits": True, **SPEC}), encoding="utf-8")
+    off = takeover.printer_edits_action({**cfg, "inventory_printer_edits": False})
+    assert off.arg[1] == takeover.Policy.parse(SPEC).policy_action(armed=False).arg[1]      # key dropped, closed stays
+    assert takeover.printer_edits_action({**cfg, "native_moonraker": None}) is None
+    assert takeover.printer_edits_action({**cfg, "inventory_backend": "other"}) is None
+    path.write_text("{not json", encoding="utf-8")
+    assert takeover.printer_edits_action(cfg) is None           # unreadable policy file
+
+
+def test_enable_writes_the_policy_with_the_printer_edits_switch(listener, monkeypatch):
+    _resolver(monkeypatch, {"a.test": ["192.168.50.18"]})
+    listener.printers = {"a": _klipper("a", "a.test", name="Voron")}
+    for on in (True, False):
+        listener.actions.clear()
+        takeover.enable({**LAN_CFG, "inventory_printer_edits": on}, ["a"], write_printer_config=False)
+        written = [json.loads(a.arg[1]) for a in listener.actions
+                   if a.kind == "install_file" and a.arg[0] == str(takeover.POLICY)]
+        assert len(written) == 2 and all(("printer_edits" in w) is on for w in written)
+        assert [w["armed"] for w in written] == [False, True]
