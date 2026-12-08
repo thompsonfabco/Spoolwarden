@@ -9,7 +9,7 @@ import sys
 import pytest
 
 from spoolwarden.cli import cmd_config, common as cli_common, context, modules_menu
-from spoolwarden import cli, config, menu_ui, modules, output, secret_input, storage
+from spoolwarden import cli, config, inventory_backends, menu_ui, modules, output, secret_input, storage
 from spoolwarden.cli import printer_map, printer_menu
 from spoolwarden.bridge import registry
 
@@ -329,6 +329,17 @@ def test_backups_keep_days_is_checked_from_1_to_365(capsys, monkeypatch):
     assert run(monkeypatch, "6\n1\n0\n400\n30\nq\ns\nq\n") == 0
     assert capsys.readouterr().err.count("Error: the keep nightly backups for is a whole number, 1 to 365.") == 2
     assert stored()["backup"]["keep_days"] == 30
+
+
+def test_the_general_screen_never_offers_a_spoolman_address(capsys, monkeypatch):
+    """0.8.0: the inventory is built into the Hub, so no menu path edits `spoolman_url` (NI-6 removes the row)."""
+    assert "Spoolman address" not in say(_after(monkeypatch, capsys, "2\nq\nq\n"))
+    cfg = config.load()
+    cfg["modules"] = {n: n == "server" for n in modules.MODULES}
+    cfg.update(inventory_backend="native", spoolman_url=inventory_backends.NATIVE_URL)
+    config.save(cfg)
+    assert "Spoolman address" not in say(_after(monkeypatch, capsys, "2\nq\nq\n"))
+    assert stored()["spoolman_url"] == inventory_backends.NATIVE_URL
 
 
 # ---------- secrets (CLI-8) ----------
