@@ -89,7 +89,7 @@ data class FieldDef(
 
 /** What a field write sends: [name] and [order] always (null order: leave it), [fieldType] and [choices] only for a new key. */
 data class FieldChange(
-    val name: String,
+    val name: String, // the field's shown name
     val order: Int? = null, // the place in the list; the app renumbers the whole list to move a field
     val fieldType: String? = null, // required by the Hub for a new key, never sent for an existing one
     val choices: List<String> = emptyList(), // the options of a choice field
