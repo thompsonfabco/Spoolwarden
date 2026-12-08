@@ -570,6 +570,9 @@ def _anomalies(spools: list) -> Anomalies:
 # ---------------------------------------------------------------- the API source (cases B-D)
 
 
+CGNAT = ipaddress.ip_network("100.64.0.0/10")  # the shared address range VPN overlays such as Tailscale use; plain http is accepted there as on a private network
+
+
 def _private_host(host: str) -> bool:
     try:
         addrs = {ipaddress.ip_address(host)}
@@ -578,7 +581,13 @@ def _private_host(host: str) -> bool:
             addrs = {ipaddress.ip_address(a[4][0]) for a in socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)}
         except OSError:
             return False
-    return bool(addrs) and all(a.is_private or a.is_loopback or a.is_link_local for a in addrs)
+    return bool(addrs) and all(a.is_private or a.is_loopback or a.is_link_local or a in CGNAT for a in addrs)
+
+
+def plain_http_allowed(url: str) -> bool:
+    """True when `url` may be read over plain http (a private, loopback, link-local or overlay address) or is https."""
+    parts = split_source(url)[0]
+    return parts.scheme == "https" or _private_host(parts.hostname)
 
 
 class _Origin:

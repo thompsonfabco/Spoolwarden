@@ -226,15 +226,18 @@ def check_version(st: Settings | None, opt: Path) -> list[Refusal]:
 
 # ---------------------------------------------------------------- the source (Spoolman) and its checks
 
+CGNAT = ipaddress.ip_network("100.64.0.0/10")  # the shared range VPN overlays use; plain http is accepted there as on a private network (inventory_migration.CGNAT)
+
+
 def _private(host: str) -> bool:
-    """True when `host` resolves only to private or loopback addresses (plain http is allowed there)."""
+    """True when `host` resolves only to private, loopback or overlay (100.64.0.0/10) addresses (plain http is allowed there)."""
     if host in LOOPBACK_NAMES:
         return True
     try:
         infos = socket.getaddrinfo(host, None)
     except OSError:
         return False
-    return bool(infos) and all(ipaddress.ip_address(i[4][0].split("%")[0]).is_private for i in infos)
+    return bool(infos) and all((a := ipaddress.ip_address(i[4][0].split("%")[0])).is_private or a in CGNAT for i in infos)
 
 
 def fingerprint(host: str, port: int) -> str | None:

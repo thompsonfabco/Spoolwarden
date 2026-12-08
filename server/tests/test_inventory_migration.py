@@ -140,6 +140,16 @@ def test_plain_http_is_for_private_addresses_only(api):
     assert not api.calls
 
 
+def test_plain_http_is_accepted_on_a_vpn_overlay_address_as_on_a_private_one(api):
+    """A-RC6: 100.64.0.0/10 (Tailscale and other overlays) is neither private nor loopback to Python's `ipaddress`; the owner
+    types the command himself, so the command takes it."""
+    snap = mig.capture(mig.Source("url", "", "http://100.101.102.103:7912"), mig.Answers())
+    assert snap.spools
+    assert mig.plain_http_allowed("http://100.101.102.103:7912") and mig.plain_http_allowed("http://192.168.1.5:7912")
+    assert mig.plain_http_allowed("https://8.8.8.8:7912") and not mig.plain_http_allowed("http://8.8.8.8:7912")
+    assert not mig.plain_http_allowed("http://100.128.0.1:7912")        # just above the range
+
+
 def test_a_spoolwarden_inventory_is_not_a_source(monkeypatch):
     monkeypatch.setattr(mig._Origin, "get", lambda self, path: ({"version": "0.27.0", "name": "Spoolwarden inventory"}, None, 5))
     with pytest.raises(mig.MigrationError, match="own inventory"):

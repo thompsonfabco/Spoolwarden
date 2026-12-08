@@ -427,6 +427,17 @@ def test_plain_http_to_a_public_address_is_refused(hub):
     assert names(found) == ["source"] and "https" in found[0].message
 
 
+def test_plain_http_is_accepted_for_a_vpn_overlay_address_as_the_command_accepts_it():
+    """A-RC6: the preflight and the capture make the one decision (inventory_migration._private_host)."""
+    assert pf._private("100.101.102.103") and pf._private("192.168.1.5") and pf._private("127.0.0.1")
+    assert not pf._private("100.128.0.1") and not pf._private("8.8.8.8")
+    pytest.importorskip("spoolwarden.inventory_migration")
+    from spoolwarden import inventory_migration as im
+    assert str(im.CGNAT) == str(pf.CGNAT)
+    for host in ("100.101.102.103", "100.63.255.255", "100.128.0.1", "10.1.2.3", "169.254.1.1", "8.8.8.8"):
+        assert pf._private(host) == im._private_host(host), host
+
+
 def test_a_writer_active_on_a_remote_source_is_refused_and_import_anyway_lets_it_through(hub, source):
     source.writer = True
     point_at(hub, source.url)
