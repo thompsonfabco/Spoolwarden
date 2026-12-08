@@ -14,9 +14,10 @@ from spoolwarden.inventory_port import SpoolmanInventory
 from spoolwarden.plugins.print_management import artifact_store, dispatch_ports as ports, service
 from test_enterprise_pg_manual_storage import _Inventory
 from test_print_management_dispatch_ports import Client
-from test_print_management_uploads import declaration, uploads
+from test_print_management_uploads import _LINUX_INTAKE, declaration, uploads
 
 
+@_LINUX_INTAKE
 def test_observed_drift_survives_reversion_and_new_provider(uploads, pg_store, monkeypatch):
     call, db, alice, bob, _ = uploads
     cfg = config.load()
