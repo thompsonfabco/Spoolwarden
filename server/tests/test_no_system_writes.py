@@ -33,9 +33,10 @@ def test_apply_defaults_to_a_temp_root(tmp_path):
     assert apply.execute.__kwdefaults__["root"] != Path("/")
     assert apply.refresh_station.__kwdefaults__["root"] != Path("/")
     text = "[Service]\nIPAddressAllow=localhost 10.0.0.0/8\n"
-    apply.execute([apply.Action("spoolman_allow", text)], run=lambda cmd: None)
+    dropin = "/etc/systemd/system/filament-kit-station.service.d/kit.conf"
+    apply.execute([apply.Action("install_file", (dropin, text, "0644", "root:root"))], run=lambda cmd: None)
     root = apply.execute.__kwdefaults__["root"]
-    assert (root / "etc/systemd/system/spoolman.service.d/kit.conf").read_text() == text
+    assert (root / dropin.lstrip("/")).read_text() == text
 
 
 ROOT = hasattr(os, "geteuid") and os.geteuid() == 0

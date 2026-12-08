@@ -16,7 +16,6 @@ HUB_GROUP = "filament-kit"                   # group of the Hub's files; also ow
 WEB_USER = "filament-kit-web"                # the web unit's own user and group
 STATION_USER = "filament-kit-station"        # the station's user and group
 INVENTORY_USER = "spoolwarden-inventory"     # the inventory services' user and group
-SPOOLMAN_USER = "spoolman"                   # Spoolman's user and group
 
 # ---- systemd units (file names under install/systemd/) ----
 UNIT_PREFIX = "filament-kit"                     # every unit the Hub ships starts with this (updates.py unit scan)
@@ -44,12 +43,11 @@ UPDATE_TIMER = "filament-kit-update.timer"       # starts the update unit
 SETUP_SOCKET_UNIT = "filament-kit-setup.socket"  # the setup helper's socket
 SETUP_TEMPLATE_UNIT = "filament-kit-setup@.service"          # the setup helper, one instance per connection
 SETUP_JOB_TEMPLATE_UNIT = "filament-kit-setup-job@.service"  # a setup job, one instance per job name
-SPOOLMAN_UNIT = "spoolman.service"               # Spoolman, installed beside the Hub
 UNIT_FILES = (                                   # every unit file the install ships, in install/systemd/
     HUB_UNIT, WEB_UNIT, STATION_UNIT, STATION_PAIR_UNIT, STATION_PAIR_PATH, INVENTORY_UNIT, MOONRAKER_INVENTORY_UNIT,
     BACKUP_UNIT, BACKUP_TIMER, BUILD_UNIT, BUILD_PATH, DB_MAINT_UNIT, DB_MAINT_TIMER, EGRESS_UNIT, EGRESS_TIMER,
     LDAP_SYNC_UNIT, LDAP_SYNC_TIMER, LIBRARY_UNIT, LIBRARY_TIMER, UPDATE_UNIT, UPDATE_TIMER, SETUP_SOCKET_UNIT,
-    SETUP_TEMPLATE_UNIT, SETUP_JOB_TEMPLATE_UNIT, SPOOLMAN_UNIT,
+    SETUP_TEMPLATE_UNIT, SETUP_JOB_TEMPLATE_UNIT,
 )
 OLD_SETUP_APPLY_UNIT = "filament-kit-setup-apply.service"    # a retired unit that install.sh still removes
 
@@ -78,7 +76,6 @@ ACME_HOOK_PATH = "/usr/local/sbin/filament-kit-acme-hook"    # the certbot hook;
 # ---- drop-ins and files outside the product folders ----
 SETUP_TMPFILES = "/etc/tmpfiles.d/filament-kit-setup.conf"   # creates the setup run folder at boot
 STATION_DROPIN = "/etc/systemd/system/filament-kit-station.service.d/kit.conf"   # the station's network allow-list
-SPOOLMAN_DROPIN = "/etc/systemd/system/spoolman.service.d/kit.conf"      # Spoolman's listen address
 HUB_EGRESS_DROPIN = "/etc/systemd/system/filament-kit.service.d/20-enterprise-egress.conf"   # Hub egress allow-list
 LDAP_SYNC_EGRESS_DROPIN = "/etc/systemd/system/filament-kit-ldap-sync.service.d/20-enterprise-egress.conf"   # sync egress
 UNIT_DROPIN_TEMPLATE = "/etc/systemd/system/{unit}.d/{name}"     # a drop-in of any unit, by unit and file name

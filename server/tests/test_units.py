@@ -168,8 +168,8 @@ def test_readme_final_review_points():
     assert '"schedule": "off"' in lib and "rollback" in lib and "next" in lib
 
 
-def test_server_unit_does_not_pull_in_spoolman():
-    # final review: with the spoolman module off, a local Spoolman must stay stopped; order only
+def test_server_unit_does_not_name_spoolman():
+    # the built-in inventory is the only backend: the Hub unit neither pulls in nor orders itself after spoolman.service
     unit = _unit("filament-kit.service")["Unit"]
-    assert "spoolman.service" not in unit["Wants"].split()
-    assert "spoolman.service" in unit["After"].split()
+    assert "spoolman.service" not in unit.get("Wants", "").split()
+    assert "spoolman.service" not in unit.get("After", "").split()

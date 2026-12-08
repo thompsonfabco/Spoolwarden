@@ -77,7 +77,7 @@ def srv(key):
     s.close()
 
 
-def _cfg(env, on=("spoolman", "server", "updates"), **extra):
+def _cfg(env, on=("server", "updates"), **extra):
     cfg = config.load()
     cfg["modules"] = {n: n in on for n in modules.MODULES}
     cfg.update(extra)
@@ -210,16 +210,16 @@ def test_update_stops_the_services_when_systemd(env, srv, key, monkeypatch):
     monkeypatch.delenv("FK_NO_SYSTEMD")
     monkeypatch.setattr(updates, "_require_root", lambda: True)
     run = Runner()
-    assert updates.update(_cfg(env, on=("spoolman", "server", "web", "updates")), fetcher=srv.fetcher(),
+    assert updates.update(_cfg(env, on=("server", "web", "updates")), fetcher=srv.fetcher(),
                           run=run) == 0
     # timers and the setup page's helper socket first (M6: nothing starts an apply mid-update)
     assert run.cmds[0] == ["systemctl", "stop", "filament-kit-setup.socket", "filament-kit-update.timer"]
-    assert run.cmds[1] == ["systemctl", "stop", "spoolman.service", "filament-kit.service",
+    assert run.cmds[1] == ["systemctl", "stop", "filament-kit.service",
                            "filament-kit-web.service"]
     assert run.cmds[2][0] == "bash" and len(run.cmds) == 3   # install.sh's modules apply starts them again
 
 
-START = [["systemctl", "start", "spoolman.service", "filament-kit.service"],
+START = [["systemctl", "start", "filament-kit.service"],  # what a failed install starts again, in order
          ["systemctl", "start", "filament-kit-setup.socket", "filament-kit-build.path",
           "filament-kit-update.timer"]]
 
@@ -231,7 +231,7 @@ def systemd(monkeypatch):
 
 
 def _on():
-    return ("spoolman", "server", "presets", "updates")
+    return ("server", "presets", "updates")
 
 
 def test_failed_install_without_a_kept_copy_starts_the_units_again(env, srv, key, systemd, capsys):
@@ -457,7 +457,7 @@ def test_no_rollback_copy_still_updates_with_a_warning(env, srv, key, capsys):
 def test_scheduled_needs_the_module_and_a_due_check(env, srv, key, capsys):
     srv.add("1.1.0")
     run = Runner()
-    assert updates.update(_cfg(env, on=("spoolman", "server")), scheduled=True, fetcher=srv.fetcher(),
+    assert updates.update(_cfg(env, on=("server",)), scheduled=True, fetcher=srv.fetcher(),
                           run=run) == 0
     assert "module is off" in capsys.readouterr().out and run.cmds == []
     updates._write_state(last_ok_at=1000.0)

@@ -15,7 +15,7 @@ NAMES = {"hub": "server", "weigh-station": "station", "hub-with-weigh-station": 
 
 # Expected public Hub feature titles for the built-in module registry.
 TITLES = {
-    "spoolman": "Spoolman", "server": "Hub service", "ai_intake": "Label Reader: Cloud (Claude)",
+    "server": "Hub service", "ai_intake": "Label Reader: Cloud (Claude)",
     "local_intake": "Label Reader: On this Hub", "printers": "Bambu Lab printers", "klipper": "Klipper printers",
     "presets": "Slicer presets", "library": "Filament Catalog", "backup": "Nightly backup",
     "station": "Weigh Station", "web": "Web access", "remote": "Remote access", "orders": "Order history",

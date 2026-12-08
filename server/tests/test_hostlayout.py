@@ -43,7 +43,6 @@ SOURCES = [
     ("ACME_HOOK_PATH", PKG + "remote.py", ""),
     ("SETUP_TMPFILES", PKG + "apply/systemd_units.py", ""),
     ("STATION_DROPIN", PKG + "apply/systemd_units.py", ""),
-    ("SPOOLMAN_DROPIN", PKG + "apply/systemd_units.py", ""),
     ("HUB_EGRESS_DROPIN", PKG + "apply/systemd_units.py", ""),
     ("LDAP_SYNC_EGRESS_DROPIN", PKG + "apply/systemd_units.py", ""),
     ("UDEV_RULE", PKG + "apply/systemd_units.py", ""),
@@ -65,8 +64,6 @@ SOURCES = [
     ("STATION_USER", "install/systemd/filament-kit-station.service", "Group=filament-kit-station\n"),
     ("INVENTORY_USER", "install/systemd/filament-kit-inventory.service", "User=spoolwarden-inventory\n"),
     ("INVENTORY_USER", "install/systemd/filament-kit-inventory.service", "Group=spoolwarden-inventory\n"),
-    ("SPOOLMAN_USER", "install/systemd/spoolman.service", "User=spoolman\n"),
-    ("SPOOLMAN_USER", "install/systemd/spoolman.service", "Group=spoolman\n"),
     ("UNIT_PREFIX", PKG + "updates.py", 'u.startswith("filament-kit")'),
 ]
 
@@ -98,13 +95,15 @@ def test_unit_files_are_exactly_the_install_folder():
     assert len(set(hl.UNIT_FILES)) == len(hl.UNIT_FILES)
 
 
-def test_unit_files_all_start_with_the_prefix_except_spoolman():
-    assert [u for u in hl.UNIT_FILES if not u.startswith(hl.UNIT_PREFIX)] == [hl.SPOOLMAN_UNIT]
+def test_unit_files_all_start_with_the_prefix_and_none_is_spoolman():
+    assert [u for u in hl.UNIT_FILES if not u.startswith(hl.UNIT_PREFIX)] == []
+    assert not any("spoolman" in u for u in hl.UNIT_FILES)
+    assert not (UNIT_DIR / "spoolman.service").exists()
 
 
 def test_unit_constants_are_in_the_list():
     units = {k: v for k, v in vars(hl).items() if k.endswith(("_UNIT", "_TIMER", "_PATH")) and k != "UNIT_PREFIX" and not k.startswith("OLD_")
-             and isinstance(v, str) and v.startswith(("filament-kit", "spoolman")) and "." in v}
+             and isinstance(v, str) and v.startswith("filament-kit") and "." in v}
     assert units and set(units.values()) <= set(hl.UNIT_FILES)
 
 
@@ -145,7 +144,6 @@ def test_dropin_paths_match_the_code():
     assert hl.unit_dropin(hl.HUB_UNIT, "20-enterprise-egress.conf") == hl.HUB_EGRESS_DROPIN
     assert hl.unit_dropin(hl.LDAP_SYNC_UNIT, "20-enterprise-egress.conf") == hl.LDAP_SYNC_EGRESS_DROPIN
     assert hl.unit_dropin(hl.STATION_UNIT, "kit.conf") == hl.STATION_DROPIN
-    assert hl.unit_dropin(hl.SPOOLMAN_UNIT, "kit.conf") == hl.SPOOLMAN_DROPIN
     assert hl.unit_dropin(hl.BACKUP_UNIT, hl.KEY_DROPIN_NAME) in _text("install/install.sh").replace(
         "$SYSTEMD_DIR", hl.SYSTEMD_DIR)
 
