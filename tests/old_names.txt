@@ -141,10 +141,10 @@ KEEP | server/tests/test_inventory_migration.py | (?i)spoolman|7912|/api/v1/ | 9
 KEEP | tests/old_inventory_cases.json | (?i)spoolman|7912|/api/v1/ | 23 | S4 | the shared old-inventory rule cases (install preflight and server), retire 0.9.0
 BRIDGE | get.sh | move a Hub that still runs on Spoolman | 1 | S10 | 0.9.0
 BRIDGE | install/install.sh | moves a Hub off Spoolman|Spoolman keeps running for the copy|u != "spoolman\.service" | 3 | S10 | 0.9.0
-BRIDGE | install/migrate_preflight.py | (?i)spoolman|7912|/api/v1/ | 77 | S10 | 0.9.0
+BRIDGE | install/migrate_preflight.py | (?i)spoolman|7912|/api/v1/ | 78 | S10 | 0.9.0
 BRIDGE | server/spoolwarden/update_migration.py | (?i)spoolman|7912|/api/v1/ | 26 | S10 | 0.9.0
 BRIDGE | server/spoolwarden/cli/cmd_update_migrate.py | (?i)spoolman|7912|/api/v1/ | 2 | S10 | 0.9.0
-BRIDGE | tests/test_update_migration.py | (?i)spoolman|7912|/api/v1/ | 126 | S10 | 0.9.0
+BRIDGE | tests/test_update_migration.py | (?i)spoolman|7912|/api/v1/ | 131 | S10 | 0.9.0
 KEEP | release-notes/* | (?i)spoolman|7912|/api/v1/ | 29 | S6 | release notes are history
 KEEP | docs/compatible-inventory-api.md | (?i)spoolman|7912|/api/v1/ | 8 | S6 | the page that names the Spoolman API the Hub serves
 KEEP | server/spoolwarden/setup_static/setup_inventory_screens.js | (?i)spoolman|7912|/api/v1/ | 5 | S4 | importer screens: Import from Spoolman, Remove old Spoolman data, port 7912

@@ -678,9 +678,11 @@ def owns_file(pid: int, info: os.stat_result) -> bool:
 
 def managed_checks(db: Path) -> tuple[int, list[Refusal]]:
     """Everything `_capture_managed` demands of the managed Spoolman before it freezes it: its unit enabled, its database
-    a regular file that is not a link, owned by root, the Spoolman user or this process, and openable, and the process
-    systemd holds for the unit running and holding that very file (a second Spoolman, or a database path that is not
-    the Hub's, is refused here). (the database size, the refusals); the check name is `freeze`."""
+    a regular file that is not a link, owned by root, the Spoolman user or this process, the process systemd holds for the
+    unit running and holding that very file (a second Spoolman, or a database path that is not the Hub's, is refused here),
+    and the file openable. The owner's database is never opened as a writer: the open comes last, only when the checks
+    before it passed, and is read-only and `immutable=1` (SQLite takes no lock and makes no -wal, -shm or journal file;
+    safe here because only the table list is read, never the rows). (the database size, the refusals); the name is `freeze`."""
     out: list[Refusal] = []
     size = 0
     if not unit_is_enabled(SOURCE_UNIT):
@@ -708,10 +710,7 @@ def managed_checks(db: Path) -> tuple[int, list[Refusal]]:
             pass
         if info.st_uid not in owners:
             raise OSError("owned by another user")
-        for mode in ("ro", "rw"):  # the capture opens it rw to freeze the writers
-            with closing(sqlite3.connect(f"file:{db}?mode={mode}", uri=True, timeout=5)) as con:
-                con.execute("SELECT count(*) FROM sqlite_master").fetchone()
-    except (OSError, sqlite3.Error):
+    except OSError:
         info = None
         out.append(Refusal("freeze", f"The managed Spoolman's database file {db} cannot be opened safely, so its writers "
                            "cannot be paused for the copy. Nothing was changed."))
@@ -721,6 +720,13 @@ def managed_checks(db: Path) -> tuple[int, list[Refusal]]:
     elif info is not None and not owns_file(pid, info):
         out.append(Refusal("freeze", f"The Spoolman that runs ({SOURCE_UNIT}, process {pid}) does not hold {db}, so that file is not "
                            "the one it serves. Nothing was changed."))
+    if info is not None and not out:
+        try:
+            with closing(sqlite3.connect(f"file:{db}?mode=ro&immutable=1", uri=True, timeout=5)) as con:
+                con.execute("SELECT count(*) FROM sqlite_master").fetchone()
+        except sqlite3.Error:
+            out.append(Refusal("freeze", f"The managed Spoolman's database file {db} cannot be opened safely, so its writers "
+                               "cannot be paused for the copy. Nothing was changed."))
     return size, out
 
 

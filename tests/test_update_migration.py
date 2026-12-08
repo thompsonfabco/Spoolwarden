@@ -1983,7 +1983,7 @@ CAPTURE_REFUSALS = {
     "Upload the Spoolman file first.": ("exempt", "the file source belongs to the console and CLI import, not to the update"),
     "Unknown source.": ("exempt", "an internal kind check; the update builds its source from the decision"),
 }
-CAPTURE_FUNCTIONS = {"_download", "_capture", "_systemctl", "_source_pid", "_owns_source", "__init__", "get", "_read_api",
+CAPTURE_FUNCTIONS = {"_download", "_capture", "_systemctl", "_source_pid", "_owns_source", "__init__", "get", "_read_api", "_read_extras",
                      "_version_of", "_capture_url", "_capture_managed", "capture"}  # what an address or managed source runs
 
 
@@ -2017,3 +2017,89 @@ def test_every_refusal_the_capture_can_raise_has_a_preflight_counterpart():
             assert callable(globals().get(why)), (key, why)
             assert hasattr(pf, attr[0]), (key, attr[0])        # the preflight code that makes the check
             assert check in {"read", "source", "freeze", "certificate", "version-source", "writers", "trust-cert"}
+
+
+# ---------------------------------------------------------------- 28c: the managed checks never write, and the lows
+
+def _wal_db(path: Path, *, keep_open: bool):
+    """A WAL-mode database with one table; with `keep_open` the connection stays (a live Spoolman: -wal and -shm exist)."""
+    import sqlite3
+    con = sqlite3.connect(path)
+    con.execute("PRAGMA journal_mode=WAL")
+    con.execute("CREATE TABLE t (a)")
+    con.execute("INSERT INTO t VALUES (1)")
+    con.commit()
+    if keep_open:
+        return con
+    con.close()
+    return None
+
+
+def _fingerprint(folder: Path, db: Path) -> dict:
+    """What a read must leave alone: the folder's file names and each file's size, mtime, owner, mode and inode."""
+    return {n: (lambda st: (st.st_size, st.st_mtime_ns, st.st_uid, st.st_mode, st.st_ino))((folder / n).stat())
+            for n in sorted(os.listdir(folder))}
+
+
+def test_the_managed_checks_open_the_database_read_only_and_last(tmp_path, monkeypatch):
+    """PF2-A2: a root connection must not create -wal/-shm files the spoolman user cannot write: no rw open, and no open
+    at all unless the process systemd holds is running and holds that file."""
+    db = tmp_path / "spoolman.db"
+    _wal_db(db, keep_open=False)
+    events = []
+    real = pf.sqlite3.connect
+    monkeypatch.setattr(pf.sqlite3, "connect", lambda uri, *a, **k: events.append(uri) or real(uri, *a, **k))
+    monkeypatch.setattr(pf, "main_pid", lambda unit: events.append("main_pid") or 4242)
+    monkeypatch.setattr(pf, "owns_file", lambda pid, info: events.append("owns_file") or True)
+    size, found = pf.managed_checks(db)
+    assert found == [] and len(events) == 3 and events[:2] == ["main_pid", "owns_file"]
+    assert events[2] == f"file:{db}?mode=ro&immutable=1" and not any("mode=rw" in str(e) for e in events)
+    events.clear()
+    monkeypatch.setattr(pf, "owns_file", lambda pid, info: events.append("owns_file") or False)
+    assert names(pf.managed_checks(db)[1]) == ["freeze"] and events == ["main_pid", "owns_file"]        # not opened
+    events.clear()
+    monkeypatch.setattr(pf, "main_pid", lambda unit: events.append("main_pid") or 0)
+    assert names(pf.managed_checks(db)[1]) == ["freeze"] and events == ["main_pid"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="file owners and modes (Linux)")
+@pytest.mark.parametrize("live", [True, False])
+def test_the_managed_checks_leave_a_wal_database_and_its_folder_unchanged(tmp_path, live):
+    """No -wal/-shm/-journal appears, and no file's size, mtime, owner, mode or inode changes (run as the test user)."""
+    db = tmp_path / "spoolman.db"
+    holder = _wal_db(db, keep_open=live)
+    before = _fingerprint(tmp_path, db)
+    assert ("spoolman.db-wal" in before) is live
+    size, found = pf.managed_checks(db)
+    assert found == [] and size >= db.stat().st_size
+    assert _fingerprint(tmp_path, db) == before
+    assert not [n for n in os.listdir(tmp_path) if n.endswith(("-wal", "-shm", "-journal")) and not live]
+    if holder:
+        holder.close()
+
+
+def test_the_managed_extras_are_refused_not_crashed_on(server_env):
+    """PF2-A1: a field list or setting of the wrong shape was a TypeError or KeyError on the managed path."""
+    im = server_env.im
+
+    def serving(fields, settings):
+        return lambda path: ((fields if "/field/" in path else settings), None, 1)
+
+    with pytest.raises(im.MigrationError, match="field definitions"):
+        im._read_extras(serving({"not": "a list"}, {}))
+    with pytest.raises(im.MigrationError, match="field definitions"):
+        im._read_extras(serving([1], {}))
+    with pytest.raises(im.MigrationError, match="settings cannot be read"):
+        im._read_extras(serving([], []))
+    fields, settings = im._read_extras(serving([], {"a": {"is_set": True}, "b": {"is_set": True, "value": 5},
+                                                    "c": {"is_set": True, "value": "x"}, "d": {"is_set": False, "value": "y"}}))
+    assert fields == [] and settings == {"c": "x"}                      # an entry with no (or no text) value is skipped
+    import inspect
+    assert "_read_extras(" in inspect.getsource(im._capture_managed) and "_read_extras(" in inspect.getsource(im._read_api)
+
+
+def test_only_the_update_runs_the_cutover_that_leaves_a_pending_report():
+    """RR2-A2: `_run_apply` marks the Hub as migrated by the update when it finds a pending report; that is right only
+    while the update's `run` is the one caller of `cutover`."""
+    callers = sorted(p.name for p in (SERVER / "spoolwarden").rglob("*.py") if ".cutover(" in p.read_text(encoding="utf-8"))
+    assert callers == ["update_migration.py"]

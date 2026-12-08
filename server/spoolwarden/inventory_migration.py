@@ -643,20 +643,27 @@ class _Origin:
             raise MigrationError(f"The Spoolman address could not be read ({type(exc).__name__}).") from None
 
 
-def _read_api(origin: _Origin) -> dict:
-    """One full read of a Spoolman API: records, field definitions and settings."""
-    data = _capture(origin.get)
+def _read_extras(get) -> tuple[list, dict]:
+    """The field definitions and the plain settings through `get(path) -> (data, total header, length)`, for the address
+    source and the managed one alike. A wrong shape is a refusal (the preflight reads them the same way: `read_extras`)."""
     fields = []
     for entity in FIELD_ENTITIES:
-        defs, _, _ = origin.get(f"/api/v1/field/{entity}")
+        defs, _, _ = get(f"/api/v1/field/{entity}")
         if not isinstance(defs, list) or any(not isinstance(d, dict) for d in defs):
             raise MigrationError("The source's field definitions cannot be read.")
         fields.extend(_field_def(entity, d) for d in defs)
-    listing, _, _ = origin.get("/api/v1/setting/")
+    listing, _, _ = get("/api/v1/setting/")
     if not isinstance(listing, dict):
         raise MigrationError("The source's settings cannot be read.")
     settings = {k: v["value"] for k, v in listing.items()
                 if isinstance(v, dict) and v.get("is_set") and isinstance(v.get("value"), str)}
+    return fields, settings
+
+
+def _read_api(origin: _Origin) -> dict:
+    """One full read of a Spoolman API: records, field definitions and settings."""
+    data = _capture(origin.get)
+    fields, settings = _read_extras(origin.get)
     return {"vendors": [_strip(r) for r in data["vendors"]], "filaments": [_strip(r) for r in data["filaments"]],
             "spools": [_strip(r) for r in data["spools"]], "fields": fields, "settings": _plain_settings(settings)}
 
@@ -1027,12 +1034,7 @@ def _capture_managed() -> Snapshot:
             raise MigrationError("The Spoolman SQLite file changed before migration.")
         pid = _source_pid()
         data = _capture()
-        fields, settings = [], {}
-        for entity in FIELD_ENTITIES:
-            defs, _, _ = _download(7912, f"/api/v1/field/{entity}")
-            fields.extend(_field_def(entity, d) for d in defs)
-        listing, _, _ = _download(7912, "/api/v1/setting/")
-        settings = {k: v["value"] for k, v in listing.items() if isinstance(v, dict) and v.get("is_set")}
+        fields, settings = _read_extras(lambda path: _download(7912, path))
         if _source_pid() != pid:
             raise MigrationError("Spoolman restarted during the inventory capture.")
         _owns_source(pid, pin)
