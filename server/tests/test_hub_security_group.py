@@ -90,7 +90,7 @@ out.save = text($("#set-security .group__foot [type=submit]"));
     assert page["title"] == T("settings_group_security")
     assert page["headings"] == [T("settings_security_changes"), T("settings_security_reach"), T("devices_paired_title"),
                                 T("settings_security_web"), T("settings_security_backups")]
-    assert page["rows"] == ["trusted", "lan", "hosts", "spoolman_allow", "devices_link", "public_changes", "passphrase", "backup_password",
+    assert page["rows"] == ["trusted", "lan", "hosts", "devices_link", "public_changes", "passphrase", "backup_password",
                             "auto_updates"] + [k.replace("settings_security_", "") for k in ALWAYS]
     assert page["trustedLink"] == T("settings_security_trusted_see")
     assert page["form"] is True and page["save"] == T("settings_security_save")
@@ -101,7 +101,6 @@ def test_the_moved_fields_and_the_passphrase_go_to_their_old_routes(hub, tmp_pat
 const sec = grp();
 type(sec, "web.lan", "192.168.0.0/16 10.0.0.0/8");
 type(sec, "setup.hosts", "hub.example");
-type(sec, "spoolman.allow", "10.1.0.0/16");
 const chk = sec.elements["web.printer_changes"];
 out.was = chk.checked;
 chk.click();
@@ -118,7 +117,7 @@ out.codes = codes;
     assert page["calls"] == [
         ["general", {"setup.hosts": ["hub.example"], "web.printer_changes": not page["was"]}],
         ["passphrase", {"passphrase": "twelve chars ok"}],
-        ["general", {"web.lan": ["192.168.0.0/16", "10.0.0.0/8"], "spoolman.allow": ["10.1.0.0/16"]}],
+        ["general", {"web.lan": ["192.168.0.0/16", "10.0.0.0/8"]}],
     ]
 
 

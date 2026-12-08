@@ -148,7 +148,6 @@ GENERAL = {
     "setup.hosts": (_hosts, None),
     "web.printer_changes": (_bool, None),
     "web.lan": (lambda v: _cidrs(v, allow_empty=False), "apply"),
-    "spoolman.allow": (lambda v: _cidrs(v, allow_empty=True), "apply"),
     "intake.reader": (_reader, None),
     "local_intake.url": (_reader_url, None),
     "local_intake.tier": (_reader_tier, None),

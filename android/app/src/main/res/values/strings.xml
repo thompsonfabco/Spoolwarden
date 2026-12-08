@@ -2204,8 +2204,6 @@
     <string name="settings_security_public_changes_label">Allow printer changes from the public address</string>
     <string name="settings_security_reach">Who can reach the Hub</string>
     <string name="settings_security_save">Save security settings</string>
-    <string name="settings_security_spoolman_allow_explain">The inventory port has no sign-in, so only these ranges may reach it, separated by spaces. Empty: the home network ranges above.</string>
-    <string name="settings_security_spoolman_allow_label">Inventory port may be reached from</string>
     <string name="settings_security_state_trusted_off">Trusted computers off</string>
     <string name="settings_security_state_trusted_on">Trusted computers on</string>
     <string name="settings_security_trusted_explain">A trusted browser needs no setup code for 90 days after its last use. Off: every trusted computer is forgotten, and each change asks for the code.</string>
@@ -2233,9 +2231,6 @@
     <string name="settings_network_lan">Local network ranges</string>
     <string name="settings_network_lan_hint">CIDR ranges treated as local home access, separated by spaces.</string>
     <string name="settings_network_lan_placeholder">192.168.0.0/16 10.0.0.0/8</string>
-    <string name="settings_network_spoolman_allow">Inventory allowed ranges</string>
-    <string name="settings_network_spoolman_allow_hint">CIDR ranges allowed to reach the inventory, separated by spaces. Leave empty for local ranges only.</string>
-    <string name="settings_network_spoolman_allow_placeholder">192.168.1.0/24</string>
     <string name="settings_network_public">Public address</string>
     <string name="settings_network_public_hint">The https address of the web app and Claude\'s connector.</string>
     <string name="settings_network_public_hint_off">Used when Web access is on.</string>
@@ -8005,11 +8000,11 @@
     <string name="prod_maint_override_expires">Expires at (UTC ISO)</string>
     <string name="prod_maint_overridden_toast">Maintenance override recorded.</string>
     <!-- 1=count -->
-    <string name="check_klipper_port_open">Klipper compatibility port open to %1$d printers</string>
-    <string name="check_klipper_port_open_fix">turn it off in the Hub console (#inventory/klipper), which leaves the request; then run: sudo spoolwarden klipper-compat --pending</string>
+    <string name="check_klipper_port_open">Klipper compatibility port open to %1$d printers and clients</string>
+    <string name="check_klipper_port_open_fix">remove the printers in the Hub console (#inventory/klipper), which leaves the request, then run: sudo spoolwarden klipper-compat --pending; remove the API clients under Settings > Inventory > API clients or with: sudo spoolwarden inventory api-clients</string>
     <string name="check_klipper_port_unarmed">Klipper compatibility port is on but not armed</string>
     <!-- 1=count -->
-    <string name="check_klipper_port_on">Klipper compatibility port open to %1$d printers</string>
+    <string name="check_klipper_port_on">Klipper compatibility port open to %1$d printers and clients</string>
     <!-- 1=count -->
     <string name="check_klipper_pending">%1$d Klipper printers still report to another address</string>
     <!-- 1=count -->

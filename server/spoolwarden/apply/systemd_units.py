@@ -1,14 +1,13 @@
 """Systemd unit, drop-in, and permission tables/helpers."""
 from __future__ import annotations
 
-import ipaddress
 import os
 import re
 import subprocess
 import sys
 from pathlib import Path
 
-from .. import config, envnames, hostlayout, hubport, modules
+from .. import config, envnames, hostlayout, hubport
 from ..core.constants import FileMode
 from ..modules import ModuleError
 from ..station import voice
@@ -184,26 +183,6 @@ def _check_unit_text(text: str) -> None:
     for line in text.split("\n"):
         if not _UNIT_LINE.fullmatch(line):
             raise ApplyError(f"refused to write a unit line with a control character: {line[:60]!r}")
-
-
-def spoolman_allow(cfg: dict) -> list[str]:
-    """The networks that may reach the spoolman module's listener: `spoolman.allow` (a list of networks, for a Docker,
-    Tailscale or other range), else `web.lan`. Refuses a bad entry, and "every address": the listener has no sign-in."""
-    own = (cfg.get("spoolman") or {}).get("allow")
-    nets = own if own is not None else config._merge(config.DEFAULTS["web"], cfg.get("web") or {}).get("lan")
-    key = "spoolman.allow" if own is not None else "web.lan"
-    if not isinstance(nets, list):
-        raise modules.ModuleError(f"{key} must be a list of networks")
-    out = []
-    for n in nets:
-        try:
-            net = ipaddress.ip_network(str(n).strip(), strict=False)
-        except ValueError:
-            raise modules.ModuleError(f"{key}: {n!r} is not a network") from None
-        if net.prefixlen == 0:
-            raise modules.ModuleError(f"{key}: {n!r} is every address; the listener has no sign-in")
-        out.append(str(net))
-    return _uniq(out)
 
 
 def run_checked(cmd: list[str]) -> None:

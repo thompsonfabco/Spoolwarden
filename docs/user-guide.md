@@ -329,7 +329,7 @@ setup code keeps trusted computers trusted; `sudo spoolwarden setup-code --revok
 with `--new`.
 
 **Security.** **Settings > Security** holds the Hub's safeguards in one place: trusted computers, the home network
-ranges, the names for this page, who may reach the inventory port, the web passphrase, and what is always on. What each one does
+ranges, the names for this page, the web passphrase, and what is always on. What each one does
 and what off means: [Security settings](security-settings.md).
 
 **Light, dark or system.** The page header has a switch with three choices: Light, Dark and System (the default, which follows your device). The choice is kept in that browser only.
