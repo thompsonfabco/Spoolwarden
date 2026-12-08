@@ -66,7 +66,15 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 run_as_root() { exec "$BIN" ${SWITCHES[@]+"${SWITCHES[@]}"} "$@"; }
-run_as_user() { exec runuser -u filament-kit -- "$BIN" ${SWITCHES[@]+"${SWITCHES[@]}"} "$@"; }
+# The service user is not a member of `spoolwarden-db` (the Enterprise database socket folder's group; only the service
+# units are given it), so a command that opens the Enterprise database as the user is given the group for that one call.
+run_as_user() {
+    local groups=()
+    if getent group spoolwarden-db > /dev/null 2>&1; then
+        groups=(-g filament-kit -G filament-kit -G spoolwarden-db)
+    fi
+    exec runuser -u filament-kit ${groups[@]+"${groups[@]}"} -- "$BIN" ${SWITCHES[@]+"${SWITCHES[@]}"} "$@"
+}
 
 case "${1:-}" in
     config | cert | certificate | modules | features | remote | update | uninstall | station | weigh-station \
