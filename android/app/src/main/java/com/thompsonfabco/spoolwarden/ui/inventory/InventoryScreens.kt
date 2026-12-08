@@ -52,7 +52,7 @@ import com.thompsonfabco.spoolwarden.ui.theme.SpoolwardenTheme
 /** The words of an [InventoryNote]; null for [InventoryNote.Said] (that one is a toast). */
 @Composable
 private fun noteText(note: InventoryNote): String? = when (note) {
-    is InventoryNote.Said -> null
+    is InventoryNote.Said, is InventoryNote.Console -> null
     is InventoryNote.Words -> stringResource(note.text)
     is InventoryNote.Hub -> note.text
     is InventoryNote.InUse -> note.usedBy?.let { stringResource(R.string.inventory_in_use_count, it) } ?: stringResource(R.string.inventory_in_use)
@@ -62,9 +62,22 @@ private fun noteText(note: InventoryNote): String? = when (note) {
 
 /** Shows a note: a success is toasted once, any other note stays as a notice under the control. */
 @Composable
-private fun NoteView(note: InventoryNote?, onShown: () -> Unit) {
+internal fun NoteView(note: InventoryNote?, onShown: () -> Unit, handOffFor: HandOffFor) {
     if (note == null) return
     val toast = LocalToast.current
+    val links = LocalUriHandler.current
+    if (note is InventoryNote.Console) {
+        // 403: a device token may not do this; the console does (open its page, or name where it is off the home network)
+        when (val cell = handOffFor(note.key)) {
+            is HandOff.Open -> NoticeCard(
+                NoticeKind.Info, stringResource(R.string.inventory_admin_only),
+                actions = listOf(SwAction(stringResource(R.string.inventory_console_open)) { runCatching { links.openUri(cell.url) } }),
+            )
+            is HandOff.OffHome -> NoticeCard(NoticeKind.Info, stringResource(R.string.handoff_off_home, cell.address))
+            HandOff.Hidden -> NoticeCard(NoticeKind.Info, stringResource(R.string.inventory_admin_only))
+        }
+        return
+    }
     val said = (note as? InventoryNote.Said)?.let { stringResource(it.text) }
     LaunchedEffect(note) {
         if (said != null) {
@@ -86,6 +99,9 @@ private fun Page(content: @Composable () -> Unit) {
     }
 }
 
+/** The console hand-off of a 403 note: the screen's key (null: the console's start page) to the cell to show. */
+internal typealias HandOffFor = (String?) -> HandOff
+
 /** The first-run card: Add your first spool, Try with sample data, and the Spoolman import hand-off. */
 @Composable
 internal fun FirstRunCard(
@@ -94,6 +110,8 @@ internal fun FirstRunCard(
     onSample: () -> Unit,
     lan: String?,
     modifier: Modifier = Modifier,
+    /** Where the card's own notes (a refused sample start) are shown; empty: nowhere (the screen shows them itself). */
+    note: @Composable () -> Unit = {},
 ) {
     val state = ui.state
     if (!firstRunShown(state)) return
@@ -103,6 +121,7 @@ internal fun FirstRunCard(
         SwButton(stringResource(R.string.inventory_first_add), onAdd, Modifier.fillMaxWidth(), kind = SwButtonKind.Main)
         SwButton(stringResource(R.string.inventory_sample), onSample, Modifier.fillMaxWidth(), enabled = !ui.busy, busy = ui.busy)
         HandOffButton(HandOffRow.ImportUrl, ui, lan)
+        note()
     }
 }
 
@@ -142,6 +161,7 @@ internal fun InventoryScreen(
     onNoteShown: () -> Unit,
     onFields: () -> Unit,
     onVendors: () -> Unit,
+    handOffFor: HandOffFor,
 ) {
     Page {
         if (ui.unavailable) {
@@ -183,7 +203,7 @@ internal fun InventoryScreen(
                 }
             }
             ui.currency?.let { CurrencyPanel(it, ui.busy, onSaveCurrency) }
-            NoteView(ui.note, onNoteShown)
+            NoteView(ui.note, onNoteShown, handOffFor)
             SwButton(stringResource(R.string.inventory_fields_title), onFields, Modifier.fillMaxWidth())
             SwButton(stringResource(R.string.inventory_vendors_title), onVendors, Modifier.fillMaxWidth())
             HandOffPanel(ui, lan)
@@ -242,7 +262,7 @@ private fun HandOffPanel(ui: InventoryUi, lan: String?) {
 
 /** Field definitions of spools, filaments and vendors: list, add, rename, reorder. A type change is the Hub's refusal. */
 @Composable
-internal fun FieldsScreen(ui: FieldsUi, onTryAgain: () -> Unit, onSave: FieldSave, onMove: (String, String, Int) -> Unit, onNoteShown: () -> Unit) {
+internal fun FieldsScreen(ui: FieldsUi, onTryAgain: () -> Unit, onSave: FieldSave, onMove: (String, String, Int) -> Unit, onNoteShown: () -> Unit, handOffFor: HandOffFor) {
     Page {
         if (ui.missing) {
             Text(stringResource(R.string.inventory_unavailable), style = MaterialTheme.typography.bodyLarge)
@@ -266,7 +286,7 @@ internal fun FieldsScreen(ui: FieldsUi, onTryAgain: () -> Unit, onSave: FieldSav
                     AddField(entity, ui.busy, onSave)
                 }
             }
-            NoteView(ui.note, onNoteShown)
+            NoteView(ui.note, onNoteShown, handOffFor)
         }
     }
 }
@@ -336,6 +356,7 @@ internal fun VendorsScreen(
     onDeleteVendor: (Int) -> Unit,
     onDeleteFilament: (Int) -> Unit,
     onNoteShown: () -> Unit,
+    handOffFor: HandOffFor,
 ) {
     var askVendor by remember { mutableStateOf<Pair<Int, String>?>(null) }
     var askFilament by remember { mutableStateOf<Pair<Int, String>?>(null) }
@@ -371,7 +392,7 @@ internal fun VendorsScreen(
                     if (!ui.missing) SwButton(stringResource(R.string.inventory_delete), { askFilament = id to label }, kind = SwButtonKind.Destructive, enabled = !ui.busy)
                 }
             }
-            NoteView(ui.note, onNoteShown)
+            NoteView(ui.note, onNoteShown, handOffFor)
         }
     }
     askVendor?.let { (id, name) ->

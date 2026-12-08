@@ -57,6 +57,7 @@ import com.thompsonfabco.spoolwarden.ui.inventory.InventoryVendorsRoute
 import com.thompsonfabco.spoolwarden.ui.inventory.InventoryViewModel
 import com.thompsonfabco.spoolwarden.ui.inventory.VendorsScreen
 import com.thompsonfabco.spoolwarden.ui.inventory.VendorsViewModel
+import com.thompsonfabco.spoolwarden.ui.inventory.consoleHandOff
 import com.thompsonfabco.spoolwarden.ui.inventory.lanConsoleAddress
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -193,6 +194,7 @@ private fun NavGraphBuilder.inventoryRoutes(env: NavGraphEnv) {
             onNoteShown = vm::noteShown,
             onFields = { env.nav.navigate(InventoryFieldsRoute) },
             onVendors = { env.nav.navigate(InventoryVendorsRoute) },
+            handOffFor = { key -> consoleHandOff(key, env.hubUi.hub ?: ui.hub, lanConsoleAddress(env.config)) },
         )
     }
     composable<InventoryFieldsRoute> {
@@ -205,7 +207,7 @@ private fun NavGraphBuilder.inventoryRoutes(env: NavGraphEnv) {
         })
         val ui by vm.state.collectAsStateWithLifecycle()
         LaunchedEffect(env.api, env.online) { if (env.online) vm.refresh() }
-        FieldsScreen(ui, vm::refresh, vm::save, vm::move, onNoteShown = {})
+        FieldsScreen(ui, vm::refresh, vm::save, vm::move, onNoteShown = {}) { key -> consoleHandOff(key, env.hubUi.hub, lanConsoleAddress(env.config)) }
     }
     composable<InventoryVendorsRoute> {
         if (env.api == null) {
@@ -217,7 +219,7 @@ private fun NavGraphBuilder.inventoryRoutes(env: NavGraphEnv) {
         })
         val ui by vm.state.collectAsStateWithLifecycle()
         LaunchedEffect(env.api, env.online) { if (env.online) vm.refresh() }
-        VendorsScreen(ui, vm::refresh, vm::rename, vm::deleteVendor, vm::deleteFilament, vm::noteShown)
+        VendorsScreen(ui, vm::refresh, vm::rename, vm::deleteVendor, vm::deleteFilament, vm::noteShown) { key -> consoleHandOff(key, env.hubUi.hub, lanConsoleAddress(env.config)) }
     }
 }
 

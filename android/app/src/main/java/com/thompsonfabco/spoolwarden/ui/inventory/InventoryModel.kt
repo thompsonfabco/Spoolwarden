@@ -67,6 +67,17 @@ internal fun lanConsoleAddress(config: ServerConfig?): String? {
     return "https://${if (':' in host) "[$host]" else host}:${config.port}/setup/"
 }
 
+/**
+ * The hand-off for a 403 note: the console screen [key] (null: the console's start page, for the sample data) from this
+ * Hub's `hub_page` and screen table, [lan] and name as for [handOff]. [HandOff.Hidden] when the Hub names no such screen.
+ */
+internal fun consoleHandOff(key: String?, hub: HubAnswer?, lan: String?): HandOff {
+    val name = hub?.name.orEmpty()
+    if (key != null) return handOff(key, hub?.console ?: ConsoleScreens.NONE, hub?.hubPage, lan, name)
+    val page = webLink(hub?.hubPage) ?: return if (hub == null) HandOff.Hidden else HandOff.OffHome(lan?.takeIf { it.isNotBlank() } ?: name)
+    return HandOff.Open(page)
+}
+
 /** The rows of the hand-off panel, in order; two of them open the same import screen. */
 internal enum class HandOffRow(val key: String, @StringRes val label: Int) {
     ImportUrl(ConsoleScreens.IMPORT, R.string.inventory_handoff_import_url),
@@ -128,6 +139,9 @@ sealed interface InventoryNote {
     /** The write went through; [text] is the catalogue text to toast. */
     data class Said(@StringRes val text: Int) : InventoryNote
 
+    /** 403: a device token may not do this. The console does it: [key] is its screen (null: the console's start page). */
+    data class Console(val key: String?) : InventoryNote
+
     /** A catalogue text of the app's own (the Hub gave no words). */
     data class Words(@StringRes val text: Int) : InventoryNote
 
@@ -145,7 +159,8 @@ sealed interface InventoryNote {
 }
 
 /** Turns a write's result into the note to show; [done] is the text for success. */
-internal fun noteOf(result: InventoryResult, @StringRes done: Int): InventoryNote = when (result) {
+internal fun noteOf(result: InventoryResult, @StringRes done: Int, console: String? = null): InventoryNote = when (result) {
+    InventoryResult.AdminOnly -> InventoryNote.Console(console)
     InventoryResult.Done -> InventoryNote.Said(done)
     InventoryResult.Missing -> InventoryNote.NotOnHub
     is InventoryResult.InUse -> InventoryNote.InUse(result.usedBy)
@@ -204,7 +219,7 @@ class InventoryViewModel(private val backend: InventoryBackend) : ViewModel() {
     }
 
     /** The "Try with sample data" button: the Hub starts the demo, then the state is read again (the demo notice follows). */
-    fun startSample(onStarted: () -> Unit = {}) = write(R.string.inventory_sample_started, { backend.startDemo() }) {
+    fun startSample(onStarted: () -> Unit = {}) = write(R.string.inventory_sample_started, null, { backend.startDemo() }) {
         refresh()
         onStarted()
     }
@@ -213,20 +228,20 @@ class InventoryViewModel(private val backend: InventoryBackend) : ViewModel() {
     fun saveCurrency(code: String) {
         val wanted = code.trim().uppercase()
         if (wanted.isEmpty()) return
-        write(R.string.inventory_currency_saved, { backend.setCurrency(wanted) }) {
+        write(R.string.inventory_currency_saved, ConsoleScreens.CURRENCY, { backend.setCurrency(wanted) }) {
             _state.update { it.copy(currency = wanted) }
         }
     }
 
     fun noteShown() = _state.update { it.copy(note = null) }
 
-    private fun write(@StringRes done: Int, call: suspend () -> InventoryResult, after: () -> Unit) {
+    private fun write(@StringRes done: Int, console: String?, call: suspend () -> InventoryResult, after: () -> Unit) {
         if (_state.value.busy) return
         _state.update { it.copy(busy = true, note = null) }
         viewModelScope.launch {
             try {
                 val result = call()
-                _state.update { it.copy(busy = false, note = noteOf(result, done)) }
+                _state.update { it.copy(busy = false, note = noteOf(result, done, console)) }
                 if (result == InventoryResult.Done) after()
             } catch (e: CancellationException) {
                 throw e
@@ -312,7 +327,7 @@ class FieldsViewModel(private val backend: InventoryBackend) : ViewModel() {
                 }
                 _state.update {
                     it.copy(
-                        busy = false, note = noteOf(result, R.string.inventory_field_saved),
+                        busy = false, note = noteOf(result, R.string.inventory_field_saved, ConsoleScreens.FIELDS),
                         fields = if (list != null) it.fields + (entity to list) else it.fields,
                     )
                 }
@@ -371,7 +386,7 @@ class VendorsViewModel(private val backend: InventoryBackend) : ViewModel() {
         viewModelScope.launch {
             try {
                 val result = call()
-                _state.update { it.copy(busy = false, note = noteOf(result, done), missing = result == InventoryResult.Missing || it.missing) }
+                _state.update { it.copy(busy = false, note = noteOf(result, done, ConsoleScreens.VENDORS), missing = result == InventoryResult.Missing || it.missing) }
                 if (result == InventoryResult.Done) refresh()
             } catch (e: CancellationException) {
                 throw e

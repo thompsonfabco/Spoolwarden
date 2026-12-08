@@ -367,4 +367,48 @@ class InventoryModelTest {
         assertTrue(vm.state.value.note is InventoryNote.Failed)
         assertFalse(vm.state.value.missing)
     }
+
+    // ---- 403 for a device token: hand off to the console (D-B2-15) ----
+
+    @Test fun theSampleStartIs403HandsOffToTheConsoleStartPage() {
+        val b = FakeBackend().apply { stateAnswer = stateOf(empty = true); demoResult = InventoryResult.AdminOnly }
+        val vm = InventoryViewModel(b)
+        var started = false
+        vm.startSample { started = true }
+        assertEquals(InventoryNote.Console(null), vm.state.value.note)
+        assertFalse(started)
+    }
+
+    @Test fun currencyFieldsAndDeletesHandOffToTheirConsoleScreens() {
+        val b = FakeBackend().apply { stateAnswer = stateOf(); writeResult = InventoryResult.AdminOnly }
+        val inv = InventoryViewModel(b)
+        inv.refresh()
+        inv.saveCurrency("USD")
+        assertEquals(InventoryNote.Console("currency"), inv.state.value.note)
+        assertEquals("EUR", inv.state.value.currency)
+        val fields = FieldsViewModel(b)
+        fields.refresh()
+        fields.save("spool", "k", "K", "text")
+        assertEquals(InventoryNote.Console("fields"), fields.state.value.note)
+        fields.move("spool", "a", 1)
+        assertEquals(InventoryNote.Console("fields"), fields.state.value.note)
+        val vendors = VendorsViewModel(b)
+        vendors.refresh()
+        vendors.deleteVendor(1)
+        assertEquals(InventoryNote.Console("vendors"), vendors.state.value.note)
+        vendors.deleteFilament(9)
+        assertEquals(InventoryNote.Console("vendors"), vendors.state.value.note)
+        assertFalse(vendors.state.value.missing)
+    }
+
+    @Test fun theHandOffCellsOfA403() {
+        val hub = hubOf()
+        assertEquals(HandOff.Open("https://hub.local/setup/#inventory/currency"), consoleHandOff("currency", hub.copy(console = ConsoleScreens(mapOf("currency" to "#inventory/currency"))), null))
+        assertEquals(HandOff.Open("https://hub.local/setup/"), consoleHandOff(null, hub, null)) // the sample: the console's start page
+        val off = hubOf(page = null)
+        assertEquals(HandOff.OffHome("https://192.168.1.2:8710/setup/"), consoleHandOff(null, off, "https://192.168.1.2:8710/setup/"))
+        assertEquals(HandOff.OffHome("Workshop"), consoleHandOff(null, off, null))
+        assertEquals(HandOff.Hidden, consoleHandOff("fields", hub.copy(console = ConsoleScreens.NONE), null))
+        assertEquals(HandOff.Hidden, consoleHandOff(null, null, null))
+    }
 }

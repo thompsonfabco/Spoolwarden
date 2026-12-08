@@ -163,6 +163,23 @@ class ApiInventoryTest {
         assertEquals(InventoryResult.Refused("not_found", "No such vendor."), api.deleteVendor(1))
     }
 
+    @Test fun aDeviceTokenGets403OnTheAdminOnlyWritesAndTheAppHandsOff() = runBlocking {
+        hub.handler = { _ -> 403 to """{"error": "forbidden", "message": "Admin only."}""" }
+        assertEquals(InventoryResult.AdminOnly, api.saveInventoryField("spool", "k", FieldChange("n", fieldType = "text")).first)
+        assertEquals(InventoryResult.AdminOnly, api.setInventoryCurrency("EUR"))
+        assertEquals(InventoryResult.AdminOnly, api.deleteFilament(1))
+        assertEquals(InventoryResult.AdminOnly, api.deleteVendor(1))
+        assertEquals(InventoryResult.AdminOnly, api.startDemo())
+    }
+
+    @Test fun aVendorEditOr401IsNotAHandOff() {
+        hub.handler = { _ -> 403 to """{"error": "forbidden", "message": "No."}""" }
+        assertEquals(403, assertThrows(ApiError::class.java) { runBlocking { api.editVendor(1, JsonObject(emptyMap())) } }.status)
+        hub.handler = { _ -> 401 to """{"error": "unauthorized", "message": "Pair again."}""" }
+        assertEquals(401, assertThrows(ApiError::class.java) { runBlocking { api.deleteVendor(1) } }.status)
+        assertEquals(401, assertThrows(ApiError::class.java) { runBlocking { api.startDemo() } }.status)
+    }
+
     @Test fun offlineIsThrownNotHidden() {
         hub.handler = { _ -> throw java.io.IOException("no route") }
         val e = assertThrows(ApiError::class.java) { runBlocking { api.deleteVendor(1) } }

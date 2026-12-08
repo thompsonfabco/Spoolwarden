@@ -53,6 +53,8 @@
     <string name="inventory_type_choice">Choice</string>
     <string name="inventory_field_choices">Choices, separated by commas</string>
     <string name="inventory_sample_not_started">The Hub did not start the sample data.</string>
+    <string name="inventory_admin_only">This is done in the Hub console: it needs the Hub\'s setup code.</string>
+    <string name="inventory_console_open">Open in the Hub console</string>
     <string name="inventory_field_key">Key</string>
     <string name="inventory_field_save">Save field</string>
     <string name="inventory_field_add">Add a field</string>

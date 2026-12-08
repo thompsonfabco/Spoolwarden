@@ -44,6 +44,8 @@ import com.thompsonfabco.spoolwarden.nav.openAddOnce
 import com.thompsonfabco.spoolwarden.ui.inventory.FirstRunCard
 import com.thompsonfabco.spoolwarden.ui.inventory.InventoryBackend
 import com.thompsonfabco.spoolwarden.ui.inventory.InventoryViewModel
+import com.thompsonfabco.spoolwarden.ui.inventory.NoteView
+import com.thompsonfabco.spoolwarden.ui.inventory.consoleHandOff
 import com.thompsonfabco.spoolwarden.ui.inventory.lanConsoleAddress
 import com.thompsonfabco.spoolwarden.nav.selectTab
 import com.thompsonfabco.spoolwarden.net.Api
@@ -167,6 +169,9 @@ private fun HomeRouteContent(env: NavGraphEnv) {
             FirstRunCard(
                 inventory, onAdd = { env.nav.openAddOnce { AddPhotosRoute(env.app.addFlows.start(manual = false)) } },
                 onSample = { inventoryVm.startSample { env.hubVm.refresh() } }, lan = lanConsoleAddress(env.config),
+                note = {
+                    NoteView(inventory.note, inventoryVm::noteShown) { key -> consoleHandOff(key, env.hubUi.hub, lanConsoleAddress(env.config)) }
+                },
             )
         },
         onRefreshPrinters = printersVm::refresh,

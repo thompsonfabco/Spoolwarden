@@ -29,6 +29,9 @@ sealed interface InventoryResult {
     /** 409 `in_use`: [usedBy] spools still use it. */
     data class InUse(val usedBy: Int?) : InventoryResult
 
+    /** 403: a device token may not do this; the console does it (a hand-off). */
+    data object AdminOnly : InventoryResult
+
     /** The Hub answered 200 but did not start the sample data. */
     data object NotStarted : InventoryResult
 
@@ -53,7 +56,7 @@ private suspend fun <T> optionalRead(block: suspend () -> T): T? = try {
 }
 
 /** Runs a write: a missing route, 409 `in_use` and the Hub's own refusals are results; offline and the rest are thrown. */
-private suspend fun write(block: suspend () -> Unit): InventoryResult = try {
+private suspend fun write(adminOnly: Boolean = false, block: suspend () -> Unit): InventoryResult = try {
     block()
     InventoryResult.Done
 } catch (_: SampleNotStarted) {
@@ -63,6 +66,8 @@ private suspend fun write(block: suspend () -> Unit): InventoryResult = try {
         // a 2xx with no body (204) reads as `bad_response` in [Api.call]: the write went through
         e.status in 200..299 && e.code == ApiError.BAD_RESPONSE -> InventoryResult.Done
         e.routeMissing() -> InventoryResult.Missing
+        // a paired-device token may not do the admin-only writes (D-B2-15): the app hands them off to the console
+        adminOnly && e.status == 403 -> InventoryResult.AdminOnly
         e.status == 409 && e.code == "in_use" -> InventoryResult.InUse(e.extra.long("used_by")?.toInt())
         e.status in 400..499 && e.status != 401 && e.status != 403 -> InventoryResult.Refused(e.code, e.message)
         else -> throw e
@@ -92,7 +97,7 @@ internal suspend fun saveInventoryField(api: Api, entity: String, key: String, c
         change.fieldType?.let { put("field_type", it) }
         if (change.choices.isNotEmpty()) put("choices", JsonArray(change.choices.map { JsonPrimitive(it) }))
     }
-    val result = write {
+    val result = write(adminOnly = true) {
         val answer = call(request(ApiEndpoints.inventoryField(entity, key)).post(body.toBody()))
         list = InventoryWire.fieldsOrNull(answer) ?: inventoryFields(api, entity).orEmpty()
     }
@@ -106,7 +111,7 @@ internal suspend fun inventoryCurrency(api: Api): String? = with(api) {
 
 /** `PUT api/inventory/currency`; 400 `bad_currency` is [InventoryResult.Refused]. */
 internal suspend fun setInventoryCurrency(api: Api, currency: String): InventoryResult = with(api) {
-    write { call(request(ApiEndpoints.INVENTORY_CURRENCY).put(buildJsonObject { put("currency", currency) }.toBody())) }
+    write(adminOnly = true) { call(request(ApiEndpoints.INVENTORY_CURRENCY).put(buildJsonObject { put("currency", currency) }.toBody())) }
 }
 
 /** `PATCH api/vendors/{id}`: [changes] are the vendor's fields. 404 `not_found` is the Hub's own refusal. */
@@ -116,17 +121,17 @@ internal suspend fun editVendor(api: Api, id: Int, changes: JsonObject): Invento
 
 /** `DELETE api/filaments/{id}`: 409 `in_use` while a spool uses it. */
 internal suspend fun deleteFilament(api: Api, id: Int): InventoryResult = with(api) {
-    write { call(request(ApiEndpoints.filament(id)).delete()) }
+    write(adminOnly = true) { call(request(ApiEndpoints.filament(id)).delete()) }
 }
 
 /** `DELETE api/vendors/{id}`: 409 `in_use` while a filament uses it. */
 internal suspend fun deleteVendor(api: Api, id: Int): InventoryResult = with(api) {
-    write { call(request(ApiEndpoints.vendor(id)).delete()) }
+    write(adminOnly = true) { call(request(ApiEndpoints.vendor(id)).delete()) }
 }
 
 /** `POST api/demo/start`: the Hub starts the sample data. 409 `not_empty` when it has real data (a refusal with its words). */
 internal suspend fun startDemo(api: Api): InventoryResult = with(api) {
-    write {
+    write(adminOnly = true) {
         val started = (call(request(ApiEndpoints.DEMO_START).post(JsonObject(emptyMap()).toBody())) as? JsonObject)
             ?.get("demo") as? JsonPrimitive
         if (started?.booleanOrNull == false) throw SampleNotStarted()
