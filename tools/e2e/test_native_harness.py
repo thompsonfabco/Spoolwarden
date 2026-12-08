@@ -418,3 +418,9 @@ def test_the_forced_install_failure_goes_in_before_the_final_exec(tmp_path):
     scen.break_install(tmp_path)
     lines = script.read_text(encoding="utf-8").splitlines()
     assert lines.index("exit 1") < lines.index("exec /usr/local/bin/spoolwarden modules apply") and lines[0] == "echo one"
+
+
+def test_the_previous_release_made_native_is_waited_for_before_the_next_request():
+    text = (E2E / "scenarios_enterprise.py").read_text(encoding="utf-8")
+    body = text.split("def _previous_native", 1)[1].split("\n    def ", 1)[0]
+    assert body.index("make_previous_native") < body.index("self._wait_kit()")
