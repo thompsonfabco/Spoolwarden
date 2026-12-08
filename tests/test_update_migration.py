@@ -1947,35 +1947,36 @@ def test_the_marker_is_one_name_in_both_copies_and_read_from_disk(server_env, mo
 
 
 # The capture's refusals, each with the preflight check that raises it first, or the reason it is not a state of the source.
-# key: the start of the message in inventory_migration.py; value: (preflight check name, the test that makes it happen) or
+# key: the start of the message in inventory_migration.py; value: (preflight check name, the test that makes it happen, the name in
+# install/migrate_preflight.py that makes the check) or
 # ("exempt", why).
 CAPTURE_REFUSALS = {
-    "The inventory service did not return a successful read.": ("read", "test_a_2xx_that_is_not_a_plain_200_is_refused"),
-    "The inventory page is too large": ("read", "test_a_page_over_the_byte_limit_is_refused"),
-    "Inventory exceeds the migration limits": ("read", "test_the_preflight_makes_the_checks_the_capture_repeats"),
-    "Inventory changed during capture.": ("read", "test_pages_the_capture_stops_on_are_refused"),
-    "Spoolman returned an incomplete inventory page.": ("read", "test_pages_the_capture_stops_on_are_refused"),
-    "Spoolman returned duplicate or out-of-order": ("read", "test_the_preflight_makes_the_checks_the_capture_repeats"),
-    "systemctl ": ("freeze", "test_the_managed_checks_of_the_capture_are_made_by_the_preflight"),
-    "The managed local Spoolman service is not running.": ("freeze", "test_the_managed_checks_of_the_capture_are_made_by_the_preflight"),
-    "Could not verify that the running Spoolman uses": ("freeze", "test_the_managed_checks_of_the_capture_are_made_by_the_preflight"),
-    "Give the Spoolman address as http": ("source", "test_the_preflight_and_the_capture_make_one_source_decision"),
-    "Plain http is accepted only": ("source", "test_plain_http_to_a_public_address_is_refused"),
-    "The certificate fingerprint must be 64": ("trust-cert", "test_the_check_command_exits_1_with_one_message_per_failed_check"),
-    "The source's certificate changed since you confirmed it.": ("certificate", "test_a_certificate_other_than_the_confirmed_one_is_refused_even_when_the_system_trusts_it"),
-    "The Spoolman address did not return a successful read.": ("read", "test_a_redirect_is_refused_by_the_preflight_as_by_the_capture"),
-    "A Spoolman page is too large to import.": ("read", "test_a_page_over_the_byte_limit_is_refused"),
-    "The source's certificate is not trusted": ("certificate", "test_a_certificate_that_does_not_verify_is_refused_until_its_fingerprint_is_given"),
-    "The Spoolman address could not be read": ("source", "test_a_source_that_does_not_answer_is_refused"),
-    "The source's field definitions cannot be read.": ("read", "test_fields_and_settings_the_capture_cannot_read_are_refused"),
-    "The source's settings cannot be read.": ("read", "test_fields_and_settings_the_capture_cannot_read_are_refused"),
-    "That address did not answer like a Spoolman.": ("version-source", "test_an_unsupported_source_version_is_refused"),
-    "That address is this Hub's own inventory, not a Spoolman.": ("source", "test_the_preflight_makes_the_checks_the_capture_repeats"),
-    "Spoolman ": ("version-source", "test_an_unsupported_source_version_is_refused"),
-    "The source changed between two reads": ("writers", "test_a_writer_active_on_a_remote_source_is_refused_and_import_anyway_lets_it_through"),
-    "Automatic migration requires the Hub-managed": ("source", "test_the_preflight_and_the_capture_make_one_source_decision"),
-    "The managed Spoolman service must be enabled": ("freeze", "test_the_preflight_makes_the_checks_the_capture_repeats"),
-    "The managed Spoolman SQLite file is unavailable.": ("freeze", "test_the_managed_checks_of_the_capture_are_made_by_the_preflight"),
+    "The inventory service did not return a successful read.": ("read", "test_a_2xx_that_is_not_a_plain_200_is_refused", "_NoRedirect"),
+    "The inventory page is too large": ("read", "test_a_page_over_the_byte_limit_is_refused", "SourceAnswer"),
+    "Inventory exceeds the migration limits": ("read", "test_the_preflight_makes_the_checks_the_capture_repeats", "read_all"),
+    "Inventory changed during capture.": ("read", "test_pages_the_capture_stops_on_are_refused", "read_all"),
+    "Spoolman returned an incomplete inventory page.": ("read", "test_pages_the_capture_stops_on_are_refused", "read_all"),
+    "Spoolman returned duplicate or out-of-order": ("read", "test_the_preflight_makes_the_checks_the_capture_repeats", "read_all"),
+    "systemctl ": ("freeze", "test_the_managed_checks_of_the_capture_are_made_by_the_preflight", "managed_checks"),
+    "The managed local Spoolman service is not running.": ("freeze", "test_the_managed_checks_of_the_capture_are_made_by_the_preflight", "main_pid"),
+    "Could not verify that the running Spoolman uses": ("freeze", "test_the_managed_checks_of_the_capture_are_made_by_the_preflight", "owns_file"),
+    "Give the Spoolman address as http": ("source", "test_the_preflight_and_the_capture_make_one_source_decision", "choose_source"),
+    "Plain http is accepted only": ("source", "test_plain_http_to_a_public_address_is_refused", "probe"),
+    "The certificate fingerprint must be 64": ("trust-cert", "test_the_check_command_exits_1_with_one_message_per_failed_check", "clean_fingerprint"),
+    "The source's certificate changed since you confirmed it.": ("certificate", "test_a_certificate_other_than_the_confirmed_one_is_refused_even_when_the_system_trusts_it", "check_pinned"),
+    "The Spoolman address did not return a successful read.": ("read", "test_a_redirect_is_refused_by_the_preflight_as_by_the_capture", "_NoRedirect"),
+    "A Spoolman page is too large to import.": ("read", "test_a_page_over_the_byte_limit_is_refused", "SourceAnswer"),
+    "The source's certificate is not trusted": ("certificate", "test_a_certificate_that_does_not_verify_is_refused_until_its_fingerprint_is_given", "probe"),
+    "The Spoolman address could not be read": ("source", "test_a_source_that_does_not_answer_is_refused", "READ_ERRORS"),
+    "The source's field definitions cannot be read.": ("read", "test_fields_and_settings_the_capture_cannot_read_are_refused", "read_extras"),
+    "The source's settings cannot be read.": ("read", "test_fields_and_settings_the_capture_cannot_read_are_refused", "read_extras"),
+    "That address did not answer like a Spoolman.": ("version-source", "test_an_unsupported_source_version_is_refused", "probe"),
+    "That address is this Hub's own inventory, not a Spoolman.": ("source", "test_the_preflight_makes_the_checks_the_capture_repeats", "probe"),
+    "Spoolman ": ("version-source", "test_an_unsupported_source_version_is_refused", "probe"),
+    "The source changed between two reads": ("writers", "test_a_writer_active_on_a_remote_source_is_refused_and_import_anyway_lets_it_through", "compare_reads"),
+    "Automatic migration requires the Hub-managed": ("source", "test_the_preflight_and_the_capture_make_one_source_decision", "choose_source"),
+    "The managed Spoolman service must be enabled": ("freeze", "test_the_preflight_makes_the_checks_the_capture_repeats", "managed_checks"),
+    "The managed Spoolman SQLite file is unavailable.": ("freeze", "test_the_managed_checks_of_the_capture_are_made_by_the_preflight", "managed_checks"),
     "The Spoolman SQLite file changed before migration.": ("exempt", "a race inside the writer freeze: the file is swapped between the pin and the lock; nothing before the freeze can see it"),
     "Spoolman restarted during the inventory capture.": ("exempt", "a race inside the writer freeze: the process changes while the pages are read; the capture checks it again"),
     "Give the Spoolman address.": ("exempt", "the console's import with no address; the update always has one (the default fills a missing key)"),
@@ -2009,9 +2010,10 @@ def test_every_refusal_the_capture_can_raise_has_a_preflight_counterpart():
     unmapped = [(fn, msg) for fn, msg in raises if not any(msg.startswith(key) for key in CAPTURE_REFUSALS)]
     assert unmapped == []
     assert [k for k in CAPTURE_REFUSALS if not any(msg.startswith(k) for _, msg in raises)] == []        # no stale entry
-    for key, (check, why) in CAPTURE_REFUSALS.items():
+    for key, (check, why, *attr) in CAPTURE_REFUSALS.items():
         if check == "exempt":
             assert len(why) > 20, key
         else:
             assert callable(globals().get(why)), (key, why)
+            assert hasattr(pf, attr[0]), (key, attr[0])        # the preflight code that makes the check
             assert check in {"read", "source", "freeze", "certificate", "version-source", "writers", "trust-cert"}
