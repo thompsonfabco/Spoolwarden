@@ -641,6 +641,18 @@ def test_push_unavailable_is_said_at_key_and_test(pushapp, monkeypatch):
         assert r.status_code == 400 and "pywebpush is not installed" in r.json()["error"]
 
 
+def test_push_install_hint_names_the_dist_that_has_the_push_extra():
+    """The hint and the user guide name the dist whose pyproject defines the `push` extra."""
+    import tomllib
+    from spoolwarden.web import push
+    server = Path(__file__).resolve().parent.parent
+    project = tomllib.loads((server / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    assert "push" in project["optional-dependencies"]
+    hint = f"pip install '{project['name']}[push]'"
+    assert hint in push.NOT_INSTALLED
+    assert hint in (server.parent / "docs" / "user-guide.md").read_text(encoding="utf-8")
+
+
 def test_push_caps_subscriptions_and_rate_limits_test(pushapp, env):
     c = signed(pushapp)
     for i in range(10):

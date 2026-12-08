@@ -38,7 +38,8 @@ TEST_BUDGET = 20.0      # seconds the test alert may take in all, however many s
 REPLACED_BY_ENDING = ("print-paused", "device-down")   # the conditions whose ending is news: not storage, not low
 TAG_CONDITION, TAG_EVENT = "sw-condition-", "sw-event-"   # the notification tags alerts.js uses, so the page can tidy up
 NO_TOPIC: set[str] = set()   # push services (host) that refused the Topic header: it is left out for them from then on
-NOT_INSTALLED = "pywebpush is not installed on the server (pip install 'filament-kit[push]'); alerts cannot be sent"
+# the error when pywebpush is missing; it names the dist whose pyproject defines the `push` extra
+NOT_INSTALLED = "pywebpush is not installed on the server (pip install 'spoolwarden[push]'); alerts cannot be sent"
 
 
 def available() -> bool:

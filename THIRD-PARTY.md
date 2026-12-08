@@ -112,7 +112,7 @@ Built by the release workflow and shipped as `spoolwarden.apk`. Everything below
 
 | Component | Licence |
 |---|---|
-| Spoolwarden PC sync (`pc-sync/fksync`) | GPL-3.0-or-later |
+| Spoolwarden PC sync (`pc-sync/sw_sync`) | GPL-3.0-or-later |
 | Python interpreter and standard library (bundled by PyInstaller; the Linux PC sync bundles CPython 3.12 the same way) | PSF-2.0 |
 | PyInstaller bootloader and runtime hooks | GPL-2.0-or-later WITH Bootloader-exception; hooks Apache-2.0 |
 | Inno Setup (the setup stub) | Inno Setup licence (permissive; keep its notice) |
