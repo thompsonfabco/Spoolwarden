@@ -1437,6 +1437,7 @@ const out = (s) => $$('.spools__sheet .result').find((r) => r.textContent.includ
 const FRESH = () => localStorage.removeItem('spoolwarden.sealedOnly');
 """
 
+# the stubs every inventory audit state starts with (the Hub inventory routes, as the Hub answers them)
 INV_STATE = r"""
 const INV = { empty: __EMPTY__, demo: false, report: { counts: { vendors: 2, filaments: 3, spools: 4 }, notes: [] }, printers_pending: [], old_data: [], listener: { on: false }, fail_closed: null,
   console: { screens: { import: '#inventory/import', restore: '#backup/restore', report: '#inventory/report', old_data: '#inventory/old-data', klipper: '#inventory/klipper' } } };
@@ -1447,7 +1448,7 @@ stub(/^vendors$/, () => reply({ vendors: [{ id: 1, name: 'Acme' }] }));
 stub(/^filaments\?/, () => reply({ filaments: [{ id: 5, vendor: 'Acme', name: 'Unused', spools: 0 }] }));
 """
 
-SP_INVENTORY = {
+SP_INVENTORY = {   # the audit states for the inventory screens of the web app (first run, the Settings group)
     "inventory_first_run": INV_STATE.replace("__EMPTY__", "true") + r"""
   await waitPage();
   tabs.spools.enter();
@@ -1456,7 +1457,9 @@ SP_INVENTORY = {
 """,
     "inventory_settings": INV_STATE.replace("__EMPTY__", "false") + r"""
   await waitPage();
-  location.hash = '#settings';
+  const src = [...document.querySelectorAll('script[type=module]')].map((x) => x.src).find((u) => /app\.js/.test(u));
+  const mod = await import(new URL('app-inventory.js', src).href);      // the group is built when the page loads: build it again over the stubs
+  $('main').append(mod.inventoryGroup());
   await until('the Inventory group', () => $('.inventory [data-action="currency-save"]') && $('.inventory [data-action="field-save"]') && $('.inventory [data-action="vendor-save"]'));
   for (const a of ['field-add', 'vendor-delete', 'filament-delete', 'handoff-import', 'handoff-report'])
     need('the Inventory group has ' + a, !!$('.inventory [data-action="' + a + '"]'));
