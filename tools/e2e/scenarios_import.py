@@ -31,8 +31,14 @@ from pathlib import Path
 from tools.e2e import fixture_spoolman as fixture
 from tools.e2e import fixtures as fx
 from tools.e2e.fake_moonraker import FakeMoonraker
+from tools.e2e.scenarios_native import CLI
 
 LISTENER_PORT = 7912       # the Hub's printer listener port (a printer's `[spoolman] server` names it)
+FAULT_ENV = "SPOOLWARDEN_TEST_FAULT"       # NI-5's test-only fault switch for foreground CLI runs
+FAULT_POINT = "restore_after_swap"       # the one fault point: raised right after the restore's folder swap
+FAULT_FILE = Path("/etc/filament-kit/test-fault")       # the root-owned file that arms it for helper jobs (never created here)
+ARCHIVE_FILAMENT ="E2E archive PLA"       # the filament of the spool put on the previous Hub before its backup
+ARCHIVE_SPOOL_COMMENT = "e2e-archive-spool"       # that spool's comment: how the scenario finds it again after the restore
 GONE_NAME = "e2e-gone.test"       # a host name the scenario maps in /etc/hosts and then removes: a printer that stops resolving
 
 
@@ -188,11 +194,31 @@ class ImportScenariosMixin:
         r = fx.root_python("import json\nfrom spoolwarden import config, moonraker_takeover as t\ncfg = config.load()\n"
                            "s = t.state(cfg)\noff = t.printers_off_hub(cfg)\n"
                            "print(json.dumps({'on': s.on, 'clients': sorted(s.clients), "
-                           "'off': [[o.name, o.reason, o.server] for o in off]}))")
+                           "'off': [[o.name, o.reason, o.server, o.printer_id] for o in off]}))")
         try:
             return json.loads(r.stdout.strip().splitlines()[-1])
         except (ValueError, IndexError):
             return {"error": (r.stdout + r.stderr)[-400:]}
+
+    def _takeover(self, action: str, names: list[str] | None = None, write_printer_config: bool = False) -> dict:
+        """NI-2's `moonraker_takeover` as root (INTERFACES-wave1.md, NI-2): `enable` for the printers called `names` or `disable`.
+        Returns {'error': TakeoverError text or None, 'written', 'skipped', 'instructions', 'state': {...}}. Coded against the
+        interface; NI-2 is not on the integration branch when this was written, so the calls are unverified until a run."""
+        ids = [o[3] for o in self._listener_state().get("off", []) if o[0] in (names or [])]
+        code = ("import json\nfrom spoolwarden import config, moonraker_takeover as t\n"
+                "out = {'error': None, 'written': [], 'skipped': [], 'instructions': []}\ntry:\n"
+                f"    if {action!r} == 'enable':\n"
+                f"        r = t.enable(config.load(), {ids!r}, write_printer_config={write_printer_config!r})\n"
+                "        out.update(written=list(r.written), skipped=[s.name for s in r.skipped], "
+                "instructions=[i.line for i in r.instructions])\n"
+                "    else:\n        t.disable(config.load())\nexcept t.TakeoverError as e:\n    out['error'] = str(e)\n"
+                "s = t.state(config.load())\nout['state'] = {'on': s.on, 'armed': s.armed, 'port_holder': s.port_holder, "
+                "'clients': sorted(s.clients), 'printer_edits': s.printer_edits}\nprint(json.dumps(out))")
+        r = fx.root_python(code)
+        try:
+            return json.loads(r.stdout.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            return {"error": "no result: " + (r.stdout + r.stderr)[-400:], "state": {}}
 
     # ---- V5) import content check
     def v5_import_content(self, sc="v5") -> None:
@@ -331,42 +357,112 @@ class ImportScenariosMixin:
                       any(o[0] == "E2E Printer R" and o[1] == "elsewhere" for o in st.get("off", [])), str(st))
             rep = json.dumps(((self._report() or {}).get("report") or {}).get("printers_pending"))
             run.check(sc, "the import report lists it too", "E2E Printer R" in rep, rep)
+            self._v7_repoint(sc, fake, ips)
         finally:
             fake.close()
-        run.skip(sc, "repointing that printer to this Hub", "the enable command's flags (klipper compat) are NI-2's and are not in "
-                 "INTERFACES-wave1.md in a form this harness can call")
+
+    def _v7_repoint(self, sc: str, fake: FakeMoonraker, ips: list[str]) -> None:
+        """Plan V7, "repointed": enable(..., write_printer_config=True) writes `[spoolman] server` into the fake's config through
+        its file API and restarts it; afterwards the fake names this Hub and the Hub no longer lists the printer. Only the fake."""
+        run = self.run
+        before = len(fake.requests)
+        res = self._takeover("enable", ["E2E Printer R"], write_printer_config=True)
+        run.check(sc, "enable with write_printer_config succeeds and reports the printer as written",
+                  res["error"] is None and "E2E Printer R" in " ".join(res["written"]), str(res))
+        calls = fake.requests[before:]
+        run.check(sc, "the Hub uploaded the printer's config through the file API and restarted its Moonraker",
+                  ("POST", "/server/files/upload") in calls and fake.restarts >= 1, str(calls))
+        host = (fake.spoolman_server or "").removeprefix("http://").rsplit(":", 1)
+        run.check(sc, "the printer's [spoolman] server now names this Hub's listener",
+                  len(host) == 2 and host[1] == str(LISTENER_PORT) and host[0] in self._lan_ips(),
+                  f"{fake.spoolman_server} {fake.files}")
+        st = self._listener_state()
+        run.check(sc, "the Hub no longer lists the printer as pointing elsewhere",
+                  not any(o[0] == "E2E Printer R" for o in st.get("off", [])) and st.get("on") is True, str(st))
+        self._takeover("disable")
 
     # ---- V7b) a foreign process on the listener port
     def v7b_foreign_listener(self, sc="v7b") -> None:
-        """The Klipper listener is switched by the console's `klipper_compat` helper request (action enable), which the root
-        helper runs as `sudo spoolwarden klipper-compat --pending --yes`. The request needs the console's fresh-proof session
-        on the Hub under test, which this harness cannot open, and `--pending` has no request to read without it."""
-        self.run.skip(sc, "the Klipper listener switch refused while a foreign process holds port 7912",
-                      "the switch is a console helper request (op klipper_compat) behind a fresh-proof session the harness "
-                      "cannot open; move to the console/browser tests")
+        """Plan V7b: with another process holding 7912 the import works and the listener switch is refused until it is freed.
+        The switch is NI-2's `moonraker_takeover.enable` called as root, not the console request (which needs a fresh-proof
+        session this harness cannot open): it must raise TakeoverError, report the holder as `other`, leave the listener off
+        and write no policy. After the port is freed, enable succeeds and disable undoes it."""
+        run = self.run
+        ips = self._lan_ips()
+        if not ips:
+            run.skip(sc, "V7b listener switch", "this host has no private IPv4 address a printer could resolve to")
+            return
+        fake = self._fake_printer(ips[0], "E2E Printer L", None)
+        holder = socket.socket()
+
+        def body(ids, base):
+            self._fresh_native(sc, "v7b-install")
+            self._add_printer(sc, "E2E Printer L", ips[0], fake.port)
+            holder.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            holder.bind(("0.0.0.0", LISTENER_PORT))
+            holder.listen(4)
+            r = self._import("v7b-import", "--from-url", fixture.URL)
+            run.check(sc, "the import works while another process holds the listener port", r.returncode == 0,
+                      r.stdout[-600:] + r.stderr[-400:])
+            res = self._takeover("enable", ["E2E Printer L"])
+            run.check(sc, "enable is refused with a TakeoverError while the port is held", bool(res["error"]), str(res))
+            st = res["state"]
+            run.check(sc, "the port holder is reported as 'other' and the listener is off",
+                      st.get("port_holder") == "other" and st.get("on") is False and st.get("armed") is False, str(st))
+            run.check(sc, "no listener policy was written", not fx.read_cfg().get("native_moonraker"),
+                      str(fx.read_cfg().get("native_moonraker")))
+            holder.close()
+            res = self._takeover("enable", ["E2E Printer L"])
+            run.check(sc, "after the port is freed enable succeeds and the Hub's listener holds it",
+                      res["error"] is None and res["state"].get("on") is True and res["state"].get("port_holder") == "listener",
+                      str(res))
+            res = self._takeover("disable")
+            run.check(sc, "disable switches the listener off again and drops the policy",
+                      res["state"].get("on") is False and not fx.read_cfg().get("native_moonraker"), str(res))
+        try:
+            self._with_fixture(sc, body)
+        finally:
+            holder.close()
+            fake.close()
 
     # ---- V8) file import against API import, and restore-with-import with printers
     def _wal_copy(self, src: Path, dest: Path) -> list[Path]:
-        """Copy a database deliberately in WAL mode: sqlite3's backup API into `dest`, then a no-op write on a connection that
-        stays open, so the -wal and -shm files exist and belong to the copy. Returns the files made."""
-        con = sqlite3.connect(src)
-        out = sqlite3.connect(dest)
-        con.backup(out)
-        con.close()
+        """Copy a database so that its records live in the -wal file: a working database is put in WAL mode with no automatic
+        checkpoint *before* sqlite3's backup API writes into it, and while that connection is open its three files are copied
+        to `dest`, `dest`-wal and `dest`-shm. Returns those three paths; `dest` alone lacks the records the -wal holds."""
+        live = dest.with_name(dest.name + ".live")
+        out = sqlite3.connect(live)
         out.execute("PRAGMA journal_mode=WAL")
         out.execute("PRAGMA wal_autocheckpoint=0")
-        out.execute("CREATE TABLE IF NOT EXISTS e2e_wal_marker (x)")
-        out.execute("DROP TABLE e2e_wal_marker")
+        con = sqlite3.connect(src)
+        con.backup(out)
+        con.close()
         out.commit()
         made = [dest]
+        dest.write_bytes(live.read_bytes())
         for suffix in ("-wal", "-shm"):
-            side = dest.with_name(dest.name + suffix)
+            side = live.with_name(live.name + suffix)
             if side.exists():
-                kept = dest.with_name(dest.name + ".copy" + suffix)
-                kept.write_bytes(side.read_bytes())
-                made.append(kept)
+                dest.with_name(dest.name + suffix).write_bytes(side.read_bytes())
+                made.append(dest.with_name(dest.name + suffix))
         out.close()
+        live.unlink(missing_ok=True)
         return made
+
+    @staticmethod
+    def _spool_rows_in_main_file_alone(db: Path, scratch: Path) -> int:
+        """Spool rows in a copy of `db` made without its sidecars (0 when the table is not there)."""
+        scratch.mkdir(exist_ok=True)
+        alone = scratch / "main-alone.db"
+        alone.write_bytes(db.read_bytes())
+        try:
+            con = sqlite3.connect(alone)
+            try:
+                return con.execute("select count(*) from spool").fetchone()[0]
+            finally:
+                con.close()
+        except sqlite3.Error:
+            return 0
 
     def v8_file_vs_api(self, sc="v8") -> None:
         run = self.run
@@ -384,8 +480,8 @@ class ImportScenariosMixin:
                     made = self._wal_copy(db, target)
                     run.check(sc, "file-with-sidecars: the copy was made in WAL mode with a -wal and a -shm file beside it",
                               len(made) == 3 and made[1].stat().st_size > 0, str(made))
-                    for side in made[1:]:       # put the sidecars where the Hub looks for them, next to the database
-                        target.with_name(target.name + side.name[len(target.name) + len(".copy"):]).write_bytes(side.read_bytes())
+                    run.check(sc, "file-with-sidecars: the main file alone has no spool row (the records are in the -wal)",
+                              self._spool_rows_in_main_file_alone(target, run.work / "v8-alone") == 0)
                     src = ["--from-file", str(target)]
                 else:
                     subprocess.run(["systemctl", "stop", f"{fixture.NAME}.service"], check=False)
@@ -429,12 +525,32 @@ class ImportScenariosMixin:
         for name, fake in fakes.items():
             address = GONE_NAME if name == "C" else ip
             self._add_printer(sc, f"E2E Printer {name}", address, fake.port)
+        c, fil = fx.inventory("POST", "/filament", body={"name": ARCHIVE_FILAMENT, "density": 1.24, "diameter": 1.75})
+        c2, spool = fx.inventory("POST", "/spool", body={"filament_id": fil.get("id") if isinstance(fil, dict) else None,
+                                                         "comment": ARCHIVE_SPOOL_COMMENT})
+        run.check(sc, "a spool is added on the previous Hub before its backup", c in (200, 201) and c2 in (200, 201), f"{c} {c2} {spool}")
         out_dir = run.work / "backup-v8"
         out_dir.mkdir(exist_ok=True)
         r = self._cli("backup", "create", "--out", str(out_dir), name="v8-backup-create")
         zips = sorted(out_dir.glob("*.zip"))
         run.check(sc, "the previous Hub's backup is written", r.returncode == 0 and len(zips) == 1, r.stderr[-400:])
         return zips[0] if zips else None
+
+    @staticmethod
+    def _c_skipped(rep: dict, text: str) -> bool:
+        """Printer C is named in a skipped list of the report (any key containing 'skip') or on a line that says skipped."""
+        in_report = any("E2E Printer C" in json.dumps(v) for k, v in rep.items() if "skip" in k)
+        on_line = any("skip" in ln.lower() and "E2E Printer C" in ln for ln in text.splitlines())
+        return in_report or on_line
+
+    @staticmethod
+    def _report_shown(text: str, expected: dict) -> bool:
+        """The check output names the report's source kind and every count of it, each number beside its label either way round."""
+        low = text.lower()
+        if str(expected.get("kind", "archive")).lower() not in low:
+            return False
+        counts = expected.get("counts") or {}
+        return bool(counts) and all(re.search(rf"{k}\W{{1,4}}{v}|{v}\W{{1,4}}{k}", low) for k, v in counts.items())
 
     def _v8_archive_legs(self, sc: str) -> None:
         """Restore with import of an old archive from a Hub with other printers (plan V8, second half)."""
@@ -458,16 +574,22 @@ class ImportScenariosMixin:
             fx.uninstall(run, self.rel, "v8-before-restore")
             self._fresh_native(sc, "v8-restore-install")
             self._config_names_native(sc, "before the check step")
+            pre = fx.root_python("import sys, json, tempfile\nfrom pathlib import Path\nfrom spoolwarden.backup import restore_flow as f\n"
+                                 "with tempfile.TemporaryDirectory() as d:\n    _, rep = f.convert_spoolman_archive(Path(sys.argv[1]), Path(d))\n"
+                                 "    print(json.dumps({'hash': rep.sha256(), 'kind': rep.to_dict()['kind'], "
+                                 "'counts': rep.to_dict()['counts']}))\n".replace("sys.argv[1]", repr(str(archive))))
+            try:
+                expected = json.loads(pre.stdout.strip().splitlines()[-1])
+            except (ValueError, IndexError):
+                expected = {"hash": "", "kind": "archive", "counts": {}}
+            checked = expected["hash"]
             r = self._cli("restore", "--import", str(archive), "--check", name="v8-restore-check", timeout=3600)
-            run.check(sc, "the check step exits 0, prints what it would import and changes nothing",
-                      r.returncode == 0 and "would import" in (r.stdout + r.stderr).lower(), r.stdout[-600:] + r.stderr[-400:])
+            text = r.stdout + r.stderr
+            run.check(sc, "the check step exits 0 and prints the report's source kind and counts (as the same archive converts)",
+                      r.returncode == 0 and self._report_shown(text, expected), f"{expected} / {text[-600:]}")
             c, spools = fx.inventory("GET", "/spool?allow_archived=true")
             run.check(sc, "after the check step the inventory is still empty", c == 200 and spools == [], str(spools)[:200])
             self._config_names_native(sc, "after the check step")
-            pre = fx.root_python("import sys, json, tempfile\nfrom pathlib import Path\nfrom spoolwarden.backup import restore_flow as f\n"
-                                 "with tempfile.TemporaryDirectory() as d:\n    _, rep = f.convert_spoolman_archive(Path(sys.argv[1]), Path(d))\n"
-                                 "    print(rep.sha256())\n".replace("sys.argv[1]", repr(str(archive))))
-            checked = pre.stdout.strip().splitlines()[-1] if pre.stdout.strip() else ""
             # between the check and the restore: printer C stops resolving (it was already unresolvable by name) and
             # printer B's Moonraker setting changes to another address
             hosts.write_text(hosts.read_text(encoding="utf-8").replace(marker, ""), encoding="utf-8")
@@ -477,8 +599,11 @@ class ImportScenariosMixin:
             run.check(sc, "the restore with import is not refused", r.returncode == 0, text[-1200:])
             run.check(sc, "the report hash equals the check step's hash of the same archive",
                       bool(checked) and (self._report() or {}).get("sha256") == checked, checked)
-            run.check(sc, "the printer that no longer resolves is skipped and listed, not a failure",
-                      "E2E Printer C" in text, text[-800:])
+            rep = (self._report() or {}).get("report") or {}
+            run.check(sc, "the printer that no longer resolves (C) is in the restore report's skipped list, not in a failure line",
+                      self._c_skipped(rep, text) and r.returncode == 0, json.dumps(rep)[:600])
+            r = self._cli("printer", "list", name="v8-printer-list-before-forget")
+            run.check(sc, "C is not among the printers on the restored Hub", "E2E Printer C" not in r.stdout, r.stdout[-400:])
             st = self._listener_state()
             run.check(sc, "the listener policy lists the restored printers' address and not the skipped printer",
                       st.get("on") is True and st.get("clients") == [ip], str(st))
@@ -487,19 +612,44 @@ class ImportScenariosMixin:
                       and not any(o[0] == "E2E Printer A" for o in st.get("off", [])), str(st))
             self._config_names_native(sc, "after the restore")
             c, spools = fx.inventory("GET", "/spool?allow_archived=true")
-            run.check(sc, "the archive's spools are in the inventory", c == 200 and isinstance(spools, list), str(c))
+            run.check(sc, "the spool added on the previous Hub is in the restored inventory",
+                      c == 200 and isinstance(spools, list) and any(ARCHIVE_SPOOL_COMMENT in str(x.get("comment")) for x in spools),
+                      str(spools)[:300])
             # a restored copy never keeps printers it could drive: forget them all (never --repoint-printers on a copy)
             for name in ("A", "B"):
                 r = self._cli("printer", "forget", f"E2E Printer {name}", "--yes", name=f"v8-forget-{name}")
                 run.check(sc, f"the restored copy forgets E2E Printer {name}", r.returncode == 0, r.stdout[-300:] + r.stderr[-300:])
             r = self._cli("printer", "list", name="v8-printer-list")
             run.check(sc, "no printer is left on the restored copy", r.returncode == 0 and "E2E Printer" not in r.stdout, r.stdout[-400:])
+            self._restore_fails_after_swap(sc, archive)
         finally:
+            FAULT_FILE.unlink(missing_ok=True)       # never leave the fault armed for a helper job
             try:
                 hosts.write_text(hosts.read_text(encoding="utf-8").replace(marker, ""), encoding="utf-8")
             except OSError:
                 pass
             for fake in fakes.values():
                 fake.close()
-        run.skip(sc, "an import-mode restore forced to fail after the folder swap", "needs a failure-injection point in the restore "
-                 "code (no interface lists one): moved to NI-5's unit tests / the U tests")
+    def _restore_fails_after_swap(self, sc: str, archive: Path) -> None:
+        """Plan 7.1, V8: an import-mode restore forced to fail right after the folder swap puts back the previous native store
+        and settings, and `modules apply` runs. The fault is NI-5's `restore_after_swap` (INTERFACES-wave1.md), armed through the
+        environment of this one CLI run only; the root-owned fault file for helper jobs is never created, and removed if present."""
+        run = self.run
+        store_before = json.dumps(self._hub_snapshot(), sort_keys=True, default=str)
+        cfg_before = fx.read_cfg()
+        env = {**run.env, FAULT_ENV: FAULT_POINT}
+        r = run.sh([CLI, "restore", "--import", str(archive), "--yes"], name="v8-restore-fault", timeout=3600, env=env)
+        text = r.stdout + r.stderr
+        run.check(sc, "the restore with the fault armed fails (non-zero exit) and names the injected fault",
+                  r.returncode != 0 and FAULT_POINT in text, text[-800:])
+        self._wait_hub()
+        run.check(sc, "the previous native store is back: the same records as before the failed restore",
+                  json.dumps(self._hub_snapshot(), sort_keys=True, default=str) == store_before)
+        cfg_after = fx.read_cfg()
+        run.check(sc, "the previous settings are back: the config is the one from before the failed restore",
+                  cfg_after == cfg_before, str(sorted(k for k in set(cfg_before) | set(cfg_after) if cfg_before.get(k) != cfg_after.get(k))))
+        self._config_names_native(sc, "after the failed restore")
+        r = run.sh(["/usr/local/bin/spoolwarden", "modules", "apply"], name="v8-modules-apply", timeout=1800)
+        run.check(sc, "`modules apply` runs after the failed restore", r.returncode == 0, r.stdout[-400:] + r.stderr[-400:])
+        r = self._cli("printer", "list", name="v8-printer-list-after-fault")
+        run.check(sc, "the failed restore added no printer to the Hub", r.returncode == 0 and "E2E Printer" not in r.stdout, r.stdout[-300:])

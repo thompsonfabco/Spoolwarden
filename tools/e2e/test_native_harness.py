@@ -206,4 +206,31 @@ def test_the_sidecar_copy_is_made_in_wal_mode_with_both_files(tmp_path):
     con.close()
     made = imp.ImportScenariosMixin._wal_copy(None, src, tmp_path / "copy.db")
     assert len(made) == 3 and made[1].stat().st_size > 0 and made[2].exists()
+    # the records live in the -wal: the main file alone has none, the three together have them
+    assert imp.ImportScenariosMixin._spool_rows_in_main_file_alone(made[0], tmp_path / "alone") == 0
     assert sqlite3.connect(made[0]).execute("select x from t").fetchall() == [(1,)]
+
+
+def test_the_fake_moonraker_takes_a_config_upload_reads_it_back_and_counts_restarts():
+    fm = _load("tools.e2e.fake_moonraker")
+    import socket
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    fake = fm.FakeMoonraker("127.0.0.1", port)
+    try:
+        text = f"[{fm.SECTION}]\nserver: http://192.0.2.5:7912\n"
+        body = "\r\n".join(["--bnd", 'Content-Disposition: form-data; name="root"', "", "config",
+                            "--bnd", 'Content-Disposition: form-data; name="file"; filename="moonraker.conf"',
+                            "Content-Type: application/octet-stream", "", text, "--bnd--", ""]).encode()
+        base = f"http://127.0.0.1:{port}"
+        req = urllib.request.Request(f"{base}/server/files/upload", data=body, method="POST",
+                                     headers={"Content-Type": "multipart/form-data; boundary=bnd"})
+        assert urllib.request.urlopen(req, timeout=5).status == 200
+        assert urllib.request.urlopen(f"{base}/server/files/config/moonraker.conf", timeout=5).read().decode() == text
+        cfg = json.loads(urllib.request.urlopen(f"{base}/server/config", timeout=5).read())["result"]["config"]
+        assert cfg[fm.SECTION]["server"] == "http://192.0.2.5:7912" and fake.spoolman_server == "http://192.0.2.5:7912"
+        urllib.request.urlopen(urllib.request.Request(f"{base}/server/restart", data=b"", method="POST"), timeout=5)
+        assert fake.restarts == 1
+    finally:
+        fake.close()

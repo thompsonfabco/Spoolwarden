@@ -242,7 +242,7 @@ class EnterpriseScenariosMixin:
         for sid in ids:
             code, _ = fx.inventory("PATCH", f"/spool/{sid}", {"archived": True})
             if code != 200:
-                raise fx.Fail(f"cannot delete spool {sid} from the inventory: {code}")
+                raise fx.Fail(f"cannot archive spool {sid} in the inventory: {code}")
 
     @staticmethod
     def _owner_mode(path: Path) -> tuple[str, str, int]:
