@@ -737,10 +737,10 @@ def test_native_branch_names(tmp_path, capsys):
         assert code == 1 and "OWNS or ROW lines changed" in out, branch
 
 
-def test_a_new_class_baseline_is_free_only_on_the_guards_own_branches(tmp_path, capsys):
+def test_a_new_class_baseline_is_free_only_on_native_ni_0(tmp_path, capsys):
     _gate_repo(tmp_path)
     _gate_append(tmp_path, "COUNT | N7 | server/ | 5")
-    for branch in ("rename/A4", "rename/W", "native/NI-0"):
-        assert _run(tmp_path, capsys, "--gate", "base", "--branch", branch) == (0, ""), branch
-    code, out = _run(tmp_path, capsys, "--gate", "base", "--branch", "rename/B0")
-    assert code == 1 and "COUNT N7 in 'server/' raised 0 -> 5" in out
+    assert _run(tmp_path, capsys, "--gate", "base", "--branch", "native/NI-0") == (0, "")
+    for branch in ("rename/A4", "rename/W", "rename/B0", "native/NI-1"):
+        code, out = _run(tmp_path, capsys, "--gate", "base", "--branch", branch)
+        assert code == 1 and "COUNT N7 in 'server/' raised 0 -> 5" in out, branch
