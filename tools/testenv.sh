@@ -219,7 +219,8 @@ PY
 disk_guard "$CACHE" || exit 2
 # The key holds the interpreter itself (resolved path and base prefix), not only its version: a venv built by another
 # python3 of the same version (CI's, or one only reachable on another login) can lack the libpython this one needs.
-key=$( { cat "$ROOT/server/pyproject.toml" "$ROOT/server/spoolwarden/enterprise-requirements.txt" "$ROOT/pc-sync/pyproject.toml"
+key=$( { cat "$ROOT/server/pyproject.toml" "$ROOT/server/spoolwarden/enterprise-requirements.txt" "$ROOT/pc-sync/pyproject.toml" \
+             "$ROOT/printer-pack/tests/requirements.txt"
          python3 -c 'import os, sys; print(sys.version); print(os.path.realpath(sys.executable)); print(sys.base_prefix)'
        } | sha256sum | cut -c1-16)
 VENV_KEEP_DAYS=14                           # a cached venv no run has used for this long is removed
@@ -258,6 +259,7 @@ export PIP_CACHE_DIR=$CACHE/pip
             && "$VENV/bin/python" -m pip install -q --require-hashes --only-binary :all: \
                 -r "$src/server/spoolwarden/enterprise-requirements.txt" \
             && "$VENV/bin/python" -m pip install -q "$src/server[test,web,enterprise]" "$src/pc-sync[test]" \
+            && "$VENV/bin/python" -m pip install -q -r "$ROOT/printer-pack/tests/requirements.txt" \
             && touch "$VENV/.done"
         rm -rf "$src"
     fi
