@@ -124,7 +124,7 @@ CACHE=${SPOOLWARDEN_TESTENV_CACHE:-$HOME/.cache/filament-kit}
 
 # Only expire the recipe's own old run folders, as before. A lease protects
 # current runs even if the job is delayed or its timestamp is misleading.
-# Do not prune venvs, pip, runner workspaces, PostgreSQL data or other caches.
+# Venvs unused for VENV_KEEP_DAYS go further down; never pip, runner workspaces, PostgreSQL data or other caches.
 while IFS= read -r -d '' stale; do
     [[ "$(basename "$stale")" =~ ^run\.[A-Za-z0-9]{6}$ ]] || continue
     [ -O "$stale" ] && [ ! -L "$stale" ] || continue
@@ -143,6 +143,23 @@ while IFS= read -r -d '' stale; do
         fi
     fi
 done < <(find "$CACHE" -mindepth 1 -maxdepth 1 -type d -name 'run.*' -mtime +7 -print0)
+
+# A run killed outright (SIGKILL, a lost runner) skips its trap and leaves its sw-run.* TMPDIR behind. Remove those that
+# are a day old or more and whose lease no live run holds; a run holds its own from start to end.
+STALE_TMP_DAYS=1                            # a sw-run.* folder older than this, with its lease free, is a dead run's
+while IFS= read -r -d '' stale; do
+    [[ "$(basename "$stale")" =~ ^sw-run\.[A-Za-z0-9]{6}$ ]] || continue
+    [ -O "$stale" ] && [ ! -L "$stale" ] || continue
+    if [ -e "$stale/.lease" ]; then
+        [ -f "$stale/.lease" ] && [ ! -L "$stale/.lease" ] || continue
+        (
+            flock -n 7 || exit 0
+            rm -rf -- "$stale"
+        ) 7<"$stale/.lease"
+    else
+        rm -rf -- "$stale"
+    fi
+done < <(find "${TMPDIR:-/tmp}" -mindepth 1 -maxdepth 1 -type d -name 'sw-run.*' -mtime +$((STALE_TMP_DAYS - 1)) -print0 2>/dev/null)
 
 # An explicit reserve on CI prevents misleading pytest errors on a full
 # filesystem. Also check inodes: ENOSPC can mean either resource is exhausted.
@@ -183,10 +200,20 @@ disk_guard "$CACHE" || exit 2
 key=$( { cat "$ROOT/server/pyproject.toml" "$ROOT/server/spoolwarden/enterprise-requirements.txt" "$ROOT/pc-sync/pyproject.toml"
          python3 -c 'import os, sys; print(sys.version); print(os.path.realpath(sys.executable)); print(sys.base_prefix)'
        } | sha256sum | cut -c1-16)
+VENV_KEEP_DAYS=14                           # a cached venv no run has used for this long is removed
 VENV=${SPOOLWARDEN_TEST_VENV:-$CACHE/venv-$key}   # SPOOLWARDEN_TEST_VENV: the recipe's own tests, which have one already
 export PIP_CACHE_DIR=$CACHE/pip
 (
     flock 9                                 # two runs at once: one builds, the other waits and reuses it
+    # Each interpreter has a venv of its own; drop the recipe's venvs no run has used for VENV_KEEP_DAYS (a venv's .used
+    # is touched by every run that uses it, under this lock, so a run between its check and its use is never cut short).
+    while IFS= read -r -d '' old; do
+        [[ "$(basename "$old")" =~ ^venv-[0-9a-f]{16}$ ]] && [ "$old" != "$VENV" ] && [ -O "$old" ] && [ ! -L "$old" ] || continue
+        stamp=$old/.used; [ -e "$stamp" ] || stamp=$old/.done
+        [ -n "$(find "$stamp" -maxdepth 0 -mtime +$((VENV_KEEP_DAYS - 1)) 2>/dev/null)" ] || [ ! -e "$stamp" ] || continue
+        echo "==> removing the test venv $old (unused for $VENV_KEEP_DAYS days)"
+        rm -rf -- "$old"
+    done < <(find "$CACHE" -mindepth 1 -maxdepth 1 -type d -name 'venv-*' -print0)
     if [ ! -f "$VENV/.done" ]; then
         echo "==> building the test venv ($VENV)"
         rm -rf "$VENV"
@@ -201,6 +228,7 @@ export PIP_CACHE_DIR=$CACHE/pip
             && touch "$VENV/.done"
         rm -rf "$src"
     fi
+    if [ -f "$VENV/.done" ]; then touch "$VENV/.used"; fi
 ) 9>"$CACHE/venv.lock"
 [ -f "$VENV/.done" ] || { echo "error: could not build the test venv" >&2; exit 2; }
 
@@ -211,29 +239,7 @@ RUN=$KEEP
 # still protect their run folder from retention cleanup.
 exec 8>"$KEEP/.lease" || exit 2
 flock -n 8 || exit 2
-# SPOOLWARDEN_TEST_RAMDIR names a memory file system of the test box's own (a tmpfs mount sized for a run): the run folder, every
-# --basetemp, the throwaway PostgreSQL clusters and TMPDIR then live there, and the junit XML stays in the home folder so
-# it outlives the run. Unset, or not a writable folder: the home folder, as before.
-if [ -n "${SPOOLWARDEN_TEST_RAMDIR:-}" ]; then
-    if [ -d "$SPOOLWARDEN_TEST_RAMDIR" ] && [ -w "$SPOOLWARDEN_TEST_RAMDIR" ]; then
-        RUN=$(mktemp -d "$SPOOLWARDEN_TEST_RAMDIR/run.XXXXXX") || exit 2
-        mkdir -p "$RUN/temp" || exit 2
-        export TMPDIR=$RUN/temp
-    else
-        echo "note: SPOOLWARDEN_TEST_RAMDIR=$SPOOLWARDEN_TEST_RAMDIR is not a writable folder; the run stays in $CACHE" >&2
-    fi
-fi
-# Every run has a TMPDIR of its own, which the trap below removes: what the tests and the browsers they start leave in the
-# temp folder (Chrome's org.chromium.Chromium.* folders, the profile of a killed browser) goes with it. Outside a ramdisk
-# run it is a folder in the temp folder the run would use anyway, so storage stays where it was and the path stays short:
-# Chrome's SingletonSocket is a Unix socket in it, and a socket path may not pass 107 bytes.
 RUN_TMP=                                    # the run's own TMPDIR when it is not $RUN/temp; removed by cleanup
-if [ "${TMPDIR:-}" != "$RUN/temp" ]; then
-    RUN_TMP=$(mktemp -d -t sw-run.XXXXXX) || exit 2    # -t: in $TMPDIR, else the system temp folder
-    export TMPDIR=$RUN_TMP
-fi
-RESULTS=${SPOOLWARDEN_TESTENV_RESULTS:-$KEEP/results}
-mkdir -p "$RESULTS" || exit 2
 # shellcheck disable=SC2317,SC2329  # the trap below calls it (SC2317 is what shellcheck before 0.10 says)
 cleanup() {
     if [ "$WITH_ROOT" -eq 1 ] && [ "$(id -u)" -ne 0 ]; then sudo -n rm -rf "$RUN/t-root"; fi
@@ -247,6 +253,30 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+# SPOOLWARDEN_TEST_RAMDIR names a memory file system of the test box's own (a tmpfs mount sized for a run): the run folder, every
+# --basetemp, the throwaway PostgreSQL clusters and TMPDIR then live there, and the junit XML stays in the home folder so
+# it outlives the run. Unset, or not a writable folder: the home folder, as before.
+if [ -n "${SPOOLWARDEN_TEST_RAMDIR:-}" ]; then
+    if [ -d "$SPOOLWARDEN_TEST_RAMDIR" ] && [ -w "$SPOOLWARDEN_TEST_RAMDIR" ]; then
+        RUN=$(mktemp -d "$SPOOLWARDEN_TEST_RAMDIR/run.XXXXXX") || exit 2
+        mkdir -p "$RUN/temp" || exit 2
+        export TMPDIR=$RUN/temp
+    else
+        echo "note: SPOOLWARDEN_TEST_RAMDIR=$SPOOLWARDEN_TEST_RAMDIR is not a writable folder; the run stays in $CACHE" >&2
+    fi
+fi
+# Every run has a TMPDIR of its own, which the trap above removes: what the tests and the browsers they start leave in the
+# temp folder (Chrome's org.chromium.Chromium.* folders, the profile of a killed browser) goes with it. Outside a ramdisk
+# run it is a folder in the temp folder the run would use anyway, so storage stays where it was and the path stays short:
+# Chrome's SingletonSocket is a Unix socket in it, and a socket path may not pass 107 bytes.
+if [ "${TMPDIR:-}" != "$RUN/temp" ]; then
+    RUN_TMP=$(mktemp -d -t sw-run.XXXXXX) || exit 2    # -t: in $TMPDIR, else the system temp folder
+    exec 7>"$RUN_TMP/.lease" || exit 2      # held for the whole run: the stale-folder prune above leaves it alone
+    flock -n 7 || exit 2
+    export TMPDIR=$RUN_TMP
+fi
+RESULTS=${SPOOLWARDEN_TESTENV_RESULTS:-$KEEP/results}
+mkdir -p "$RESULTS" || exit 2
 disk_guard "$RUN" "$RESULTS" "$(python3 -c 'import tempfile; print(tempfile.gettempdir())')" || exit 2
 export PYTHONPATH=$ROOT/server:$ROOT/pc-sync:$ROOT/tools/testenv_plugin
 export PYTHONDONTWRITEBYTECODE=1

@@ -4,6 +4,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -185,3 +186,50 @@ def test_negative_storage_reserve_is_invalid(recipe):
     r = recipe({"test_a.py": GOOD}, extra_env={"SPOOLWARDEN_TESTENV_MIN_FREE_INODES": "-1"})
     assert r.returncode == 2
     assert "invalid test storage reserve" in r.stderr
+
+
+DAY = 24 * 3600  # seconds in a day, for back-dating folders the recipe prunes by age
+
+
+def _age(path, days):
+    then = time.time() - days * DAY
+    os.utime(path, (then, then))
+
+
+def test_a_killed_runs_temp_folder_is_pruned_but_not_a_live_ones(recipe, tmp_path):
+    import fcntl                                   # POSIX only, like the recipe
+    tmp = tmp_path / "t"
+    tmp.mkdir()
+    dead, live, fresh, other = (tmp / n for n in ("sw-run.AAAAAA", "sw-run.BBBBBB", "sw-run.CCCCCC", "sw-run.not-a-run"))
+    for d in (dead, live, fresh, other):
+        (d / "x").mkdir(parents=True)
+    (live / ".lease").touch()
+    for d in (dead, live, other):
+        _age(d, 3)
+    with open(live / ".lease") as held:         # a run still going holds its lease
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        r = recipe({"test_a.py": GOOD}, extra_env={"TMPDIR": str(tmp)})
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert not dead.exists()
+    assert live.exists() and fresh.exists() and other.exists()
+    assert sorted(p.name for p in tmp.iterdir()) == sorted(p.name for p in (live, fresh, other))  # its own one went too
+
+
+def test_a_venv_no_run_used_for_two_weeks_is_pruned(recipe, tmp_path):
+    cache = tmp_path / "cache"
+    stale, used, odd = cache / ("venv-" + "a" * 16), cache / ("venv-" + "b" * 16), cache / "venv-mine"
+    for v in (stale, used, odd):
+        v.mkdir(parents=True)
+        (v / ".done").touch()
+        _age(v / ".done", 20)
+    (used / ".used").touch()                       # a run used it lately
+    r = recipe({"test_a.py": GOOD})
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert not stale.exists()
+    assert used.exists() and odd.exists()
+
+
+def test_the_cleanup_trap_is_set_before_the_runs_temp_folder_is_made():
+    text = (REPO / "tools/testenv.sh").read_text(encoding="utf-8")
+    assert text.index("trap cleanup EXIT") < text.index("mktemp -d -t sw-run.XXXXXX")
+    assert text.index('exec 7>"$RUN_TMP/.lease"') < text.index("export TMPDIR=$RUN_TMP")
