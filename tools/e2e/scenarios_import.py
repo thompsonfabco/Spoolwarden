@@ -36,7 +36,6 @@ from tools.e2e.fake_moonraker import FakeMoonraker
 from tools.e2e.scenarios_native import CLI
 
 LISTENER_PORT = 7912       # the Hub's printer listener port (a printer's `[spoolman] server` names it)
-INFO_PATH = "/api" + "/v1/info"       # a read the listener serves to an allowed client
 FAULT_ENV = "SPOOLWARDEN_TEST_FAULT"       # NI-5's test-only fault switch for foreground CLI runs
 FAULT_POINT = "restore_after_swap"       # the one fault point: raised right after the restore's folder swap
 FAULT_FILE = Path("/etc/filament-kit/test-fault")       # the root-owned file that arms it for helper jobs (never created here)
@@ -436,20 +435,23 @@ class ImportScenariosMixin:
                 parsed = {"error": (after.stdout + after.stderr)[-400:]}
             run.check(sc, f"{old}'s own read_policy parses the policy file: no printer_edits, armed, the printer's address in it",
                       parsed.get("edits") is False and parsed.get("armed") is True and ips[0] in parsed.get("clients", []), str(parsed))
-            name = fx.root_python("from spoolwarden import moonraker_takeover as t\nprint(t.UNIT)").stdout.strip()
+            # the previous release's listener serves only its readiness path (and the tag lookup): the old inventory's /info is
+            # not routed there (404), so the readiness path, which reads the policy file, is what answers a 200 here
+            names = fx.root_python("from spoolwarden import moonraker_takeover as t; print(t.UNIT, t.READY)").stdout.split()
+            name, ready = names[0], names[1]
             unit = subprocess.run(["systemctl", "is-active", name], capture_output=True, text=True).stdout.strip()
             run.check(sc, "the listener unit is active after going back", unit == "active", unit)
-            status = self._http_status(f"http://{ips[0]}:{LISTENER_PORT}{INFO_PATH}")
-            run.check(sc, "an allowed client request is served by the listener with a 200 (503 means it refused its policy)",
-                      self._listener_serves(status), f"{status} {self._listener_diag(ips[0])}")
+            status = self._http_status(f"http://127.0.0.1:{LISTENER_PORT}{ready}")
+            run.check(sc, "the listener answers its readiness path with a 200 (503 means it refused its policy)",
+                      self._listener_serves(status), f"{status} {self._listener_diag('127.0.0.1', ready)}")
         finally:
             fake.close()
 
     @staticmethod
-    def _listener_diag(ip: str) -> str:
+    def _listener_diag(ip: str, path: str) -> str:
         """What answers on the listener port: the answer's body and the processes holding the port (for a failed check)."""
         try:
-            with urllib.request.urlopen(f"http://{ip}:{LISTENER_PORT}{INFO_PATH}", timeout=10) as r:
+            with urllib.request.urlopen(f"http://{ip}:{LISTENER_PORT}{path}", timeout=10) as r:
                 body = r.read(300)
         except urllib.error.HTTPError as e:
             body = e.read(300)

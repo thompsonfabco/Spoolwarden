@@ -437,3 +437,9 @@ def test_the_fixture_currency_differs_from_the_native_default():
     fx = _fixture_module()
     meta = _load("spoolwarden.inventory_meta")
     assert fx.DATASET["currency"] != meta.DEFAULT_CURRENCY
+
+
+def test_the_going_back_check_asks_the_previous_listener_for_its_readiness_path_not_the_old_info():
+    text = (E2E / "scenarios_import.py").read_text(encoding="utf-8")
+    leg = text.split("def _v6_going_back", 1)[1].split("def _policy_edits", 1)[0]
+    assert "t.READY" in leg and "{ready}" in leg and "/v1/info" not in leg      # 0.7.7's listener routes only readiness and tags
