@@ -120,6 +120,18 @@ BRIDGE | server/spoolwarden/klipper_cli.py | fk-printer-pack/fk-printer-pack\.sh
 BRIDGE | android/app/src/main/AndroidManifest.xml | com.thompsonfabco.filamentkit.MainActivity | 1 | R15 | never
 BRIDGE | pc-sync/installer/filament-kit-sync.cmd | ^pc-sync/installer/filament-kit-sync\.cmd$ | 0 | R13 | never
 
+# Native install, S rows (class N7 only): Spoolman names that stay in files that exist today. A package that writes new
+# Spoolman-bearing code adds its own line under its OWNS line; a package that deletes a file drops its line.
+KEEP | server/spoolwarden/moonraker_takeover.py | \[spoolman\]|/server/spoolman|spoolman_set_active_spool|spoolman_connected | 2 | S1 | Moonraker's own section and endpoint names
+KEEP | server/spoolwarden/moonraker_takeover.py | (?i)spoolman|7912|/api/v1/ | 11 | S2 | 7912 listener protocol and its policy
+KEEP | server/spoolwarden/native_inventory_service.py | (?i)spoolman|7912|/api/v1/ | 16 | S2 | 7912 listener protocol served to Moonraker
+KEEP | server/spoolwarden/spoolman.py | (?i)spoolman|7912|/api/v1/ | 15 | S3 | internal 7913 protocol client re-export, through 0.8.x
+KEEP | server/tests/fakes/spoolman_fake.py | (?i)spoolman|7912|/api/v1/ | 14 | S3 | test fake of the Spoolman protocol the Hub serves and reads
+KEEP | server/spoolwarden/inventory_migration.py | (?i)spoolman|7912|/api/v1/ | 30 | S4 | importer, retire 0.9.0
+KEEP | tools/capture-inventory.py | (?i)spoolman|7912|/api/v1/ | 4 | S4 | importer capture tool, retire 0.9.0
+KEEP | install/spoolman.sh | (?i)spoolman|7912|/api/v1/ | 45 | S5 | legacy Spoolman installer; NI-4 deletes the file and this line in 0.8.0
+KEEP | release-notes/* | (?i)spoolman|7912|/api/v1/ | 23 | S6 | release notes are history
+
 # Work-package ownership of raising a COUNT (the gate reads these from the merge base).
 OWNS | B0 | N1 | server/
 OWNS | B0 | N1 | server/tests/
@@ -248,7 +260,7 @@ COUNT | N7 | get.sh | 0
 COUNT | N1 | install/ | 87
 COUNT | N4 | install/ | 39
 COUNT | N6 | install/ | 43
-COUNT | N7 | install/ | 96
+COUNT | N7 | install/ | 51
 COUNT | N7 | install/install.sh | 4
 COUNT | N7 | install/migrate_preflight.py | 0
 COUNT | N1 | pc-sync/ | 140
@@ -264,7 +276,7 @@ COUNT | N6 | printer-pack/ | 17
 COUNT | N7 | printer-pack/ | 122
 COUNT | N1 | release-notes/ | 11
 COUNT | N4 | release-notes/ | 1
-COUNT | N7 | release-notes/ | 23
+COUNT | N7 | release-notes/ | 0
 COUNT | N4 | server/ | 1
 COUNT | N7 | server/ | 1
 COUNT | N1 | server/spoolwarden/ | 329
@@ -273,7 +285,7 @@ COUNT | N3 | server/spoolwarden/ | 2
 COUNT | N4 | server/spoolwarden/ | 103
 COUNT | N5 | server/spoolwarden/ | 29
 COUNT | N6 | server/spoolwarden/ | 406
-COUNT | N7 | server/spoolwarden/ | 684
+COUNT | N7 | server/spoolwarden/ | 669
 COUNT | N7 | server/spoolwarden/api/ | 20
 COUNT | N7 | server/spoolwarden/backup/ | 64
 COUNT | N1 | server/spoolwarden/bridge/klipper/ | 3
@@ -283,9 +295,9 @@ COUNT | N7 | server/spoolwarden/bridge/klipper/ | 79
 COUNT | N7 | server/spoolwarden/cli/ | 99
 COUNT | N7 | server/spoolwarden/cli/cmd_update_migrate.py | 0
 COUNT | N7 | server/spoolwarden/helper/_jobs.py | 0
-COUNT | N7 | server/spoolwarden/inventory_migration.py | 30
-COUNT | N7 | server/spoolwarden/moonraker_takeover.py | 13
-COUNT | N7 | server/spoolwarden/native_inventory_service.py | 16
+COUNT | N7 | server/spoolwarden/inventory_migration.py | 0
+COUNT | N7 | server/spoolwarden/moonraker_takeover.py | 0
+COUNT | N7 | server/spoolwarden/native_inventory_service.py | 0
 COUNT | N7 | server/spoolwarden/setup_console/ | 98
 COUNT | N7 | server/spoolwarden/setup_static/ | 24
 COUNT | N7 | server/spoolwarden/shared_static/strings.js | 57
@@ -297,7 +309,7 @@ COUNT | N3 | server/tests/ | 19
 COUNT | N4 | server/tests/ | 1150
 COUNT | N5 | server/tests/ | 42
 COUNT | N6 | server/tests/ | 299
-COUNT | N7 | server/tests/ | 2327
+COUNT | N7 | server/tests/ | 2313
 COUNT | N7 | server/tests/test_inventory_capture.py | 5
 COUNT | N7 | server/tests/test_inventory_migration.py | 14
 COUNT | N7 | server/tests/test_moonraker_takeover.py | 39
@@ -319,7 +331,7 @@ COUNT | N1 | tools/ | 89
 COUNT | N4 | tools/ | 169
 COUNT | N6 | tools/ | 46
 COUNT | N7 | tools/ | 4
-COUNT | N7 | tools/capture-inventory.py | 4
+COUNT | N7 | tools/capture-inventory.py | 0
 COUNT | N7 | tools/e2e/ | 96
 COUNT | N1 | tools/make_release.sh | 13
 COUNT | N4 | tools/make_release.sh | 30

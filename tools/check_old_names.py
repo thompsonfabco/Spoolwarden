@@ -17,8 +17,8 @@
                               like a lowered COUNT. Any change to an OWNS or ROW line is refused unless the branch is
                               `rename/A4`, `rename/W` or `native/NI-0`; a PATHS change unless it is `rename/W`. On those
                               three branches a new or changed KEEP/BRIDGE line needs no OWNS line (it must still cite a
-                              ROW of BASE and match something), and COUNT lines of a class that has no COUNT line in BASE
-                              are that class's baseline, not a raise. Any other branch may only lower counts. When BASE
+                              ROW of BASE and match something). On `native/NI-0` only, COUNT lines of a class that has
+                              no COUNT line in BASE are that class's baseline, not a raise. Any other branch may only lower counts. When BASE
                               has no guard file the gate passes (bootstrap: the guard's own merge is judged by its test
                               alone).
   --tighten                   rewrite every COUNT line down to the current count (never up)
@@ -108,6 +108,7 @@ BASELINE_AREAS = ["server/tests/", "server/spoolwarden/", "server/spoolwarden/br
                   "printer-pack/", "tests/allowlists/", "tests/", "docs/", "release-notes/", ""]  # areas of a new baseline
 OWNS_BRANCHES = ("rename/A4", "rename/W", "native/NI-0")  # the only branches that may change OWNS or ROW lines
 WP_PREFIXES = ("rename/", "native/")  # branch prefixes followed by a work-package id
+CLASS_BRANCH = "native/NI-0"  # the only branch whose first COUNT lines of a class new to BASE are a baseline, not a raise
 PATHS_BRANCH = "rename/W"  # the only branch that may change the PATHS line
 MAX_EXAMPLES = 3  # how many `path:line` examples a failing COUNT line prints
 
@@ -550,7 +551,7 @@ def gate(root: Path, base: str, branch: str | None, rev: str | None) -> int:
     problems: list[str] = []
     old_classes = {name for name, _ in old.counts}  # classes with a baseline in BASE
     raised = [(key, old.counts.get(key, 0), n) for key, n in sorted(head.counts.items()) if n > old.counts.get(key, 0)
-              and not (branch in OWNS_BRANCHES and key[0] not in old_classes)]
+              and not (branch == CLASS_BRANCH and key[0] not in old_classes)]
     old_maxima: dict[tuple[str, str, str, str, str], list[int]] = {}  # old KEEP/BRIDGE line without its max -> the maxima
     for e in old.entries:
         old_maxima.setdefault(_entry_key(e), []).append(e.maximum)
