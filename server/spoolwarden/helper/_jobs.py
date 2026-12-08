@@ -37,7 +37,6 @@ JOBS = {
     "library_rollback": ("library", "rollback", "--yes"),
     "remote_issue": ("remote", "issue", "--yes"),
     "backup": ("backup", "create"),
-    "inventory_migrate": ("inventory-migrate", "--yes"),
     "inventory_import_url": ("inventory", "import", "--pending", "--yes"),
     # The same flags as the URL import in the other order, so that `job_name_of` tells the two jobs apart.
     "inventory_import_file": ("inventory", "import", "--yes", "--pending"),
@@ -69,7 +68,6 @@ BUSY = {
     "library_rollback": "the Filament Catalog is going back; wait until it has finished",
     "remote_issue": "the certificate is being issued; wait until it has finished",
     "backup": "a backup is being written; wait until it has finished",
-    "inventory_migrate": "inventory migration is running; wait until it has finished",
     "inventory_import_url": "an inventory import is running; wait until it has finished",
     "inventory_import_file": "an inventory import is running; wait until it has finished",
     "klipper_compat": "the Klipper compatibility listener is being changed; wait until it has finished",

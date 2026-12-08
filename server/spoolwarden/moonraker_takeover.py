@@ -11,7 +11,6 @@ import re
 import socket
 import subprocess
 import urllib.request
-from urllib.parse import urlsplit
 
 UNIT = "filament-kit-moonraker-inventory.service"
 PORT = 7912
@@ -238,56 +237,6 @@ def reporting_url(cfg: dict, backend_url: str | None) -> str | None:
     from .inventory_backends import NATIVE_URL
 
     return URL if backend_url == NATIVE_URL and for_config(cfg) is not None else backend_url
-
-
-def _check_printer_origin(printer, ip):
-    from .bridge.klipper.moonraker import Moonraker, MoonrakerError
-    from .bridge.klipper.usage import compare_spoolman, spoolman_connected
-
-    # Use the same exact private peer that will be admitted after cutover.
-    client = Moonraker(str(ip), printer.port, printer.api_key, timeout=4)
-    try:
-        section = client.server_config().get("spoolman")
-        value = section.get("server") if isinstance(section, dict) else None
-        if not value or not isinstance(value, str):
-            raise ValueError("A registered Klipper printer has no Spoolman server to preserve.")
-        parsed = urlsplit(value if "://" in value else "http://" + value)
-        if (parsed.scheme != "http" or parsed.port != PORT or parsed.path.rstrip("/")
-                or parsed.query or parsed.fragment or parsed.username is not None
-                or compare_spoolman(parsed.geturl(), URL, str(ip)) != "same"):
-            raise ValueError("A registered Klipper printer does not use the Hub's direct Spoolman port.")
-        if spoolman_connected(client) is not True:
-            raise ValueError("A registered Klipper printer is not connected to Spoolman.")
-    except MoonrakerError:
-        raise ValueError("Couldn't verify a registered printer's Moonraker settings before migration.") from None
-
-
-def for_migration(cfg: dict, printers, *, nfc_readers=()) -> Policy | None:
-    """Pin prior, registered printer peers. Never inherit a whole LAN allowlist."""
-    from .apply.systemd_units import spoolman_allow, spoolman_bind
-
-    known = [p for p in printers.values() if p.family == "klipper" and p.configured]
-    readers = list(nfc_readers)
-    if not known:
-        if readers:
-            raise ValueError("NFC lookup requires a registered Klipper printer")
-        return None
-    bind = spoolman_bind()
-    old = [ipaddress.ip_network(net) for net in spoolman_allow(cfg)]
-    clients = []
-    for printer in known:
-        answers = socket.getaddrinfo(printer.host or printer.ip, printer.port, socket.AF_INET, socket.SOCK_STREAM)
-        ips = {ipaddress.IPv4Address(a[4][0]) for a in answers}
-        if len(ips) != 1:
-            raise ValueError("Each registered Klipper printer needs one stable IPv4 address before migration.")
-        ip = ips.pop()
-        if ip != LOCAL and not any(ip in net for net in old):
-            raise ValueError("A registered Klipper printer is outside the old Spoolman allowlist.")
-        # Refuse unexpected network settings before contacting any printer.
-        Policy.parse({"bind": bind, "clients": [str(ip)]})
-        _check_printer_origin(printer, ip)
-        clients.append(str(ip))
-    return Policy.parse({"bind": bind, "clients": clients, "nfc_readers": readers})
 
 
 class TakeoverError(RuntimeError):

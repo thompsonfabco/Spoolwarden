@@ -122,7 +122,6 @@ BRIDGE | pc-sync/installer/filament-kit-sync.cmd | ^pc-sync/installer/filament-k
 
 # Native install, S rows (class N7 only): Spoolman names that stay in files that exist today. A package that writes new
 # Spoolman-bearing code adds its own line under its OWNS line; a package that deletes a file drops its line.
-KEEP | server/spoolwarden/moonraker_takeover.py | \[spoolman\]|/server/spoolman|spoolman_set_active_spool|spoolman_connected | 2 | S1 | Moonraker's own section and endpoint names
 KEEP | server/spoolwarden/native_inventory_service.py | (?i)spoolman|7912|/api/v1/ | 26 | S2 | 7912 listener protocol served to Moonraker
 KEEP | server/spoolwarden/moonraker_takeover.py | (?i)spoolman|7912|/api/v1/ | 15 | S2 | 7912 listener protocol, its policy and Moonraker's own section name
 KEEP | server/tests/test_moonraker_takeover.py | (?i)spoolman|7912|/api/v1/ | 58 | S2 | 7912 listener tests: Moonraker's own section name and the 0.7.7 parser source
@@ -265,14 +264,14 @@ COUNT | N5 | android/ | 21
 COUNT | N6 | android/ | 3
 COUNT | N7 | android/ | 68
 COUNT | N7 | android/app/src/main/ | 44
-COUNT | N7 | android/app/src/main/res/values/strings.xml | 54
+COUNT | N7 | android/app/src/main/res/values/strings.xml | 52
 COUNT | N1 | docs/ | 170
 COUNT | N2 | docs/ | 1
 COUNT | N3 | docs/ | 3
 COUNT | N4 | docs/ | 15
 COUNT | N5 | docs/ | 3
 COUNT | N6 | docs/ | 1
-COUNT | N7 | docs/ | 91
+COUNT | N7 | docs/ | 88
 COUNT | N1 | get.sh | 5
 COUNT | N4 | get.sh | 46
 COUNT | N7 | get.sh | 0
@@ -304,7 +303,7 @@ COUNT | N3 | server/spoolwarden/ | 0
 COUNT | N4 | server/spoolwarden/ | 96
 COUNT | N5 | server/spoolwarden/ | 29
 COUNT | N6 | server/spoolwarden/ | 402
-COUNT | N7 | server/spoolwarden/ | 500
+COUNT | N7 | server/spoolwarden/ | 499
 COUNT | N7 | server/spoolwarden/api/ | 19
 COUNT | N7 | server/spoolwarden/backup/ | 13
 COUNT | N1 | server/spoolwarden/bridge/klipper/ | 3
@@ -319,7 +318,7 @@ COUNT | N7 | server/spoolwarden/moonraker_takeover.py | 0
 COUNT | N7 | server/spoolwarden/native_inventory_service.py | 0
 COUNT | N7 | server/spoolwarden/setup_console/ | 78
 COUNT | N7 | server/spoolwarden/setup_static/ | 20
-COUNT | N7 | server/spoolwarden/shared_static/strings.js | 52
+COUNT | N7 | server/spoolwarden/shared_static/strings.js | 50
 COUNT | N7 | server/spoolwarden/update_migration.py | 0
 COUNT | N7 | server/spoolwarden/web/ | 41
 COUNT | N1 | server/tests/ | 832
@@ -337,7 +336,7 @@ COUNT | N1 | station/ | 4
 COUNT | N4 | station/ | 1
 COUNT | N6 | station/ | 6
 COUNT | N7 | station/ | 0
-COUNT | N7 | strings/ | 218
+COUNT | N7 | strings/ | 210
 COUNT | N1 | tests/ | 17
 COUNT | N4 | tests/ | 1
 COUNT | N6 | tests/ | 2

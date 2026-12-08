@@ -931,21 +931,15 @@ def test_the_klipper_and_old_data_jobs_refuse_what_they_cannot_do(jobs, old):
     assert jobs == ["klipper_compat", "inventory_old_data_remove"]
 
 
-def test_helper_requires_confirmation_and_fresh_proof_for_the_managed_migration(monkeypatch):
-    assert _access_floors._needs_fresh_proof("job", {"name": "inventory_migrate"})
-    assert access._enterprise_requires_admin("job", {"name": "inventory_migrate"})
-    calls = []
-    monkeypatch.setattr(ops_system._jobs, "_not_applying", lambda: None)
-    monkeypatch.setattr(ops_system._jobs, "_start_job", lambda name, **kw: calls.append(name))
-    with pytest.raises(ops_system.Refused, match="confirm migration"):
-        ops_system._job({"name": "inventory_migrate"})
-    monkeypatch.setattr(mig, "eligible", lambda cfg: False)
-    with pytest.raises(ops_system.Refused, match="Hub-managed local"):
+def test_the_managed_migration_job_and_command_are_gone(capsys):
+    from spoolwarden import cli
+    assert "inventory_migrate" not in helper_jobs.JOBS and "inventory_migrate" not in helper_jobs.BUSY
+    assert not hasattr(mig, "migrate")
+    with pytest.raises(ops_system.Refused, match="job must be one of"):
         ops_system._job({"name": "inventory_migrate", "confirm": "migrate"})
-    assert not calls
-    monkeypatch.setattr(mig, "eligible", lambda cfg: True)
-    assert ops_system._job({"name": "inventory_migrate", "confirm": "migrate"}) == {"name": "inventory_migrate"}
-    assert calls == ["inventory_migrate"]
+    assert cli.main(["inventory-migrate", "--yes"]) != 0
+    err = capsys.readouterr().err
+    assert "no longer exists" in err and "spoolwarden inventory import --from-url URL --yes" in err
 
 
 def test_eligible_only_managed_spoolman():

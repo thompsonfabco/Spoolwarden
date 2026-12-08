@@ -1327,51 +1327,6 @@ def finish(raw: dict, units: list[str], policy: takeover.Policy | None, step, *,
             _systemctl("start", *units)
 
 
-# ---------------------------------------------------------------- the managed migration (inventory_migrate job)
-
-
-def migrate(*, nfc_readers=()) -> None:
-    if demo.is_on():
-        raise MigrationError("Leave demo mode before migrating inventory.")
-    raw, cfg = config.load_raw(), config.load()
-    if not eligible(cfg) or not SOURCE_MARKER.is_file():
-        raise MigrationError("Automatic migration requires the Hub-managed local Spoolman service.")
-    if "enterprise" in modules.enabled(cfg) and not backup.password_set():
-        raise MigrationError("Set a backup password in Hub Settings before migrating Enterprise inventory.")
-    printers = registry.load()
-    policy = takeover.for_migration(cfg, printers, nfc_readers=nfc_readers)
-    candidate = _candidate(raw, cfg)
-    if policy is not None:
-        candidate["native_moonraker"] = policy.config()
-    else:
-        candidate.pop("native_moonraker", None)
-    units = [HUB] + ([WEB] if "web" in modules.enabled(cfg) else [])
-    step = steps.Steps(7).next
-    step("Pausing inventory writes")
-    with leases(cfg):
-        cleanup_at_start(cfg)
-        _check_target(native_db())
-        try:
-            step("Capturing vendors, filaments, and spools")
-            snapshot = capture(Source("managed", "", SOURCE_URL), Answers())
-            step("Saving a pre-migration Hub backup")
-            saved_backup = backup.create(actor="inventory-migration")
-            print(f"Pre-migration Hub backup: {saved_backup.name}", flush=True)
-            step("Importing and verifying native inventory")
-            staged = stage(snapshot)
-        except BaseException:
-            release_freeze()
-            raise
-        cutover(staged, raw, candidate, units=units, policy=policy, step=step, reenable_source=True)
-        finish(raw, units, policy, step, reenable_source=True)
-    if policy is not None:
-        print("Registered Moonraker printers can reconnect to the previous Spoolman address and port.", flush=True)
-    print("Native inventory is active. The original Spoolman database was not deleted.", flush=True)
-    print("Fields and settings were imported; see the import report for what was left out.", flush=True)
-    _write_report(dataclasses.replace(staged.report, finished=_now_iso(),
-                                      printers_pending=_printers_pending(config.load())))
-
-
 # ---------------------------------------------------------------- the report and the pending request
 
 

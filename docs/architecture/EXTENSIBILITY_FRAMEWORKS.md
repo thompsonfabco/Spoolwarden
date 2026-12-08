@@ -195,17 +195,11 @@ On Windows, the released PrusaSlicer 2.9.7 and SuperSlicer 2.5.59.13 executables
 
 ## Guided inventory migration
 
-For the Hub-managed Spoolman service using its standard local SQLite file and loopback API
-origin, open **Settings → Inventory → Migrate to native inventory**. Finish active prints and
-pause other tools that write straight to Spoolman before confirming. The Hub cannot identify
-every independent client. Enterprise requires a backup password and fresh proof from the
-built-in administrator.
-
-The job reserves the old SQLite database against writes, backs up the Hub, captures active
-and archived inventory records, and verifies each imported record and relationship. It won't
-replace a native database or migrate a remote or independently managed Spoolman instance.
-The original SQLite file stays intact; Spoolman-specific settings and custom field definitions
-remain in its backup.
+The guided **Migrate to native inventory** button and the `inventory-migrate` command are
+gone: this version has no Hub-managed Spoolman service to migrate from. To bring in an old
+Spoolman inventory, use the import screen under **Settings → Inventory** or
+`sudo spoolwarden inventory import --from-url URL --yes` (or `--from-file PATH`).
+The rest of this section describes the compatibility listener such a cutover leaves behind.
 
 ### Stock Moonraker on the old Spoolman address
 
@@ -236,8 +230,7 @@ restrict access to admitted peers. IP allowlisting is not strong identity on a s
 network; don't forward port 7912 or use this endpoint on an untrusted printer network.
 The optional certificate-authenticated listener is separate. Keep the full native API local.
 
-The root CLI equivalent is `sudo spoolwarden inventory-migrate --yes`. After any failure or
-interruption, keep printers paused, inspect the job log and configured `inventory_backend`,
+After any failure or interruption, keep printers paused, inspect the job log and configured `inventory_backend`,
 and keep the other writer stopped. When Spoolman is still selected, preserve any staged
 native database and journal files before retrying. When native is selected, keep Spoolman
 stopped and use `sudo spoolwarden features apply` to restore the configured listeners. Verify

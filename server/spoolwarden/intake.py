@@ -35,12 +35,11 @@ from pathlib import Path
 
 from . import config, demo, library, local_reader, locks, modules, read_confidence, tagsources
 from .envnames import env_for_old
+from .inventory_client import InventoryClient
+from .inventory_port import inventory_provider
 from .profiles import builds, lines, statexml
 
-log = logging.getLogger(__name__)
-# below `log`: test_inventory.py checks that the header of this module names no `inventory` module
-from .inventory_client import InventoryClient  # noqa: E402
-from .inventory_port import inventory_provider  # noqa: E402
+log = logging.getLogger(__name__)  # this module's logger
 
 MAX_PHOTOS, MAX_PHOTO_BYTES = 8, 3 * 1024 * 1024
 KEEP_FAILED_SECONDS = 24 * 3600

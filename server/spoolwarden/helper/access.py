@@ -87,7 +87,7 @@ _SELF_OPS = frozenset({
 })
 _INVENTORY_JOBS = ("inventory_import_url", "inventory_import_file", "klipper_compat", "inventory_old_data_remove")  # the import, listener and old-data jobs: admin only on Enterprise
 _FEATURE_JOBS = frozenset({"apply", "check", "library_rollback", "local_intake_plan", "local_intake_remove",
-                           "local_intake_share", "corrections_send", "reader_setup", "port_change", "inventory_migrate",
+                           "local_intake_share", "corrections_send", "reader_setup", "port_change",
                            "inventory_import_url", "inventory_import_file", "klipper_compat",
                            "inventory_old_data_remove"})
 _SECURITY_CRITICAL_TOGGLES = frozenset({
@@ -181,7 +181,7 @@ def _enterprise_requires_admin(op: str, req: dict, toggles: dict | None = None) 
         return True
     if op == "job" and req.get("name") == "restore":
         return req.get("with_host_files") is True or _pending_restore_carries_enterprise_db(req)
-    if op == "job" and req.get("name") in ("restore_host_files", "inventory_migrate", *_INVENTORY_JOBS):
+    if op == "job" and req.get("name") in ("restore_host_files", *_INVENTORY_JOBS):
         return True
     if op in _BUILTIN_ADMIN_OPS:
         return True

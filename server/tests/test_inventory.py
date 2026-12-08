@@ -567,13 +567,29 @@ def test_no_store_any_parent_accepted(sm):
 
 # ---------- Task 7c: one store definition, edited lines on existing filaments, lines after a failed link ----------
 
-def test_inventory_has_no_own_store_or_parent_check():
+def _imported_modules(module):
+    """Every module `module` imports anywhere, as dotted names relative to the spoolwarden package."""
+    import ast
     import inspect
 
+    found = set()
+    for node in ast.walk(ast.parse(inspect.getsource(module))):
+        if isinstance(node, ast.Import):
+            found.update(a.name.removeprefix("spoolwarden.") for a in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            base = "" if node.module == "spoolwarden" else (node.module or "").removeprefix("spoolwarden.")
+            found.add(base)
+            found.update(f"{base}.{a.name}".strip(".") for a in node.names)
+    return found
+
+
+def test_inventory_has_no_own_store_or_parent_check():
     from spoolwarden import intake
     assert not hasattr(inventory, "system_store") and not hasattr(inventory, "check_parent")
     assert not hasattr(inventory, "UnknownParent")
-    assert "inventory" not in inspect.getsource(intake).split("log = ")[0]
+    found = _imported_modules(intake)
+    assert "inventory_client" in found and "inventory_port" in found       # the check sees the imports it is about
+    assert not {name for name in found if name == "inventory" or name.startswith("inventory.")}
 
 
 def test_system_folder_without_hash_is_no_store(sm):

@@ -1,5 +1,8 @@
 STATE | open
 # NI-11: BUILD-BRIEF-sweep.md; frozen at 75ecc9a83 minus NI-1..10, 13, 14, NI-9 (native/NI-9 list) and S-row KEEP/BRIDGE globs, plus the added test files
+android/app/src/main/res/values/strings.xml
+docs/architecture/EXTENSIBILITY_FRAMEWORKS.md
+docs/klipper.md
 server/spoolwarden/__main__.py
 server/spoolwarden/alerts.py
 server/spoolwarden/alerts_cli.py
@@ -15,6 +18,8 @@ server/spoolwarden/bridge/prusalink.py
 server/spoolwarden/bridge/registry.py
 server/spoolwarden/bridge/status.py
 server/spoolwarden/bridge/usage.py
+server/spoolwarden/cli/cmd_backup.py
+server/spoolwarden/cli/help_text.py
 server/spoolwarden/core/plugins.py
 server/spoolwarden/demo/__init__.py
 server/spoolwarden/demo/inventory.py
@@ -24,16 +29,22 @@ server/spoolwarden/enterprise/store/migrations/0013_production_endpoint_configur
 server/spoolwarden/enterprise/store/migrations/0022_production_usage.sql
 server/spoolwarden/enterprise/store/repos/production_manual.py
 server/spoolwarden/event_sink.py
+server/spoolwarden/helper/_access_floors.py
+server/spoolwarden/helper/_jobs.py
+server/spoolwarden/helper/access.py
 server/spoolwarden/helper/dispatch.py
 server/spoolwarden/helper/ops_printers.py
+server/spoolwarden/helper/ops_system.py
 server/spoolwarden/history_cli.py
 server/spoolwarden/intake.py
 server/spoolwarden/intake_history.py
 server/spoolwarden/inventory_identity.py
+server/spoolwarden/inventory_migration.py
 server/spoolwarden/labels.py
 server/spoolwarden/library.py
 server/spoolwarden/local_reader.py
 server/spoolwarden/locations_cli.py
+server/spoolwarden/moonraker_takeover.py
 server/spoolwarden/operations_assurance.py
 server/spoolwarden/output.py
 server/spoolwarden/plugins/backup/plugin.py
@@ -51,6 +62,10 @@ server/spoolwarden/redact.py
 server/spoolwarden/reorder.py
 server/spoolwarden/report.py
 server/spoolwarden/safe_fs.py
+server/spoolwarden/setup_console/general_tab.py
+server/spoolwarden/setup_console/jobs.py
+server/spoolwarden/setup_static/setup_inventory_migration.js
+server/spoolwarden/shared_static/strings.js
 server/spoolwarden/station/__init__.py
 server/spoolwarden/station/nfc.py
 server/spoolwarden/station_flow.py
@@ -115,6 +130,7 @@ server/tests/test_api_profiles.py
 server/tests/test_brief49_intake_setup.py
 server/tests/test_capture_bambu.py
 server/tests/test_catalog_form.py
+server/tests/test_cli_confirm.py
 server/tests/test_cli_features_stations.py
 server/tests/test_cli_locations.py
 server/tests/test_cli_menus.py
@@ -123,6 +139,7 @@ server/tests/test_cli_wrapper_routing.py
 server/tests/test_co2_checked_out_routes.py
 server/tests/test_connection.py
 server/tests/test_console_cli_snapshots.py
+server/tests/test_console_core.py
 server/tests/test_cost_analytics_orders.py
 server/tests/test_demo.py
 server/tests/test_e2e_known_state.py
@@ -171,15 +188,19 @@ server/tests/test_hubport.py
 server/tests/test_index.py
 server/tests/test_intake.py
 server/tests/test_intake_history.py
+server/tests/test_inventory.py
 server/tests/test_inventory_bulk.py
 server/tests/test_inventory_health_dashboard.py
+server/tests/test_inventory_migration.py
 server/tests/test_inventory_web_js.py
+server/tests/test_labels.py
 server/tests/test_library_on_request.py
 server/tests/test_loading.py
 server/tests/test_local_intake.py
 server/tests/test_local_intake_install.py
 server/tests/test_locks.py
 server/tests/test_menu_ui.py
+server/tests/test_moonraker_takeover.py
 server/tests/test_nested_inventory_visibility.py
 server/tests/test_ni6_cli.py
 server/tests/test_ni6_console.py
@@ -223,3 +244,7 @@ server/tests/test_web_history_twins.py
 server/tests/test_web_kit_split.py
 server/tests/test_web_printers.py
 server/tests/test_web_tools.py
+strings/de.json
+strings/en.json
+strings/ru.json
+strings/strings.js

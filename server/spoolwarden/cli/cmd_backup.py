@@ -238,33 +238,20 @@ def _handle_restore(args, **_kw) -> int:
 
 
 def _handle_inventory_migrate(args, **_kw) -> int:
-    import sqlite3
-    import subprocess
-
-    from .. import apply, backup, inventory_migration, work_admission
-
-    if not args.yes:
-        output.error("Pause printers and direct inventory clients before running with --yes.")
-        return output.USAGE
-    try:
-        inventory_migration.migrate(nfc_readers=getattr(args, "legacy_nfc_reader", ()))
-    except (inventory_migration.MigrationError, backup.BackupError, apply.ApplyError,
-            OSError, ValueError, sqlite3.Error, subprocess.SubprocessError, inventory_migration.LocalTransportError,
-            work_admission.WorkBusy) as exc:
-        _err_line(f"inventory migration did not finish: {exc}")
-        return 1
-    return 0
+    """The managed migration is gone with the managed Spoolman; the command stays only to say what to run instead."""
+    output.error("inventory-migrate no longer exists: this version has only the built-in inventory.",
+                 "to bring in an old Spoolman inventory, run: sudo spoolwarden inventory import --from-url URL --yes "
+                 "(or --from-file PATH)")
+    return output.USAGE
 
 
 COMMANDS: tuple[CommandSpec, ...] = (  # the `backup` commands this module registers
     CommandSpec(
         path=("inventory-migrate",),
-        help="migrate managed local Spoolman inventory to native SQLite (root)",
-        args=(ArgSpec(("--yes",), {"action": "store_true", "help": "confirm printers and direct writers are paused"}),
+        help="removed: it says what to run instead",
+        args=(ArgSpec(("--yes",), {"action": "store_true", "help": "no longer used"}),
               ArgSpec(("--legacy-nfc-reader",), {"action": "append", "default": [], "metavar": "IP",
-                      "help": "permit this registered printer's IP to look up individual linked tags on the old port; "
-                              "trusted private network only"})),
-        requires_root=True,
+                      "help": "no longer used"})),
         handler=_handle_inventory_migrate,
     ),
     CommandSpec(path=("backup",), help="a whole-kit backup as one zip: make one, list them (root)"),
