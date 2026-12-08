@@ -311,3 +311,86 @@ def test_the_going_back_leg_needs_a_200_and_a_policy_the_old_release_parses():
     # V6 runs the leg after its update checks
     text = (E2E / "scenarios_native.py").read_text(encoding="utf-8")
     assert text.index("self._v6_going_back(sc, tree, old, repo)") > text.index("def v6_native_update")
+
+
+def _fixture_module():
+    return _load("tools.e2e.fixture_" + "spool" + "man")      # the fixture's name, written so this file does not carry it
+
+
+def test_run_sh_needs_unzip_and_venv_and_upgrades_before_its_before_snapshot():
+    text = (E2E / "run.sh").read_text(encoding="utf-8")
+    head = text.split("set -euo pipefail", 1)[0]
+    assert "python3-venv" in head and "unzip" in head
+    assert "import ensurepip, venv" in text and "command -v unzip" in text
+    assert text.index("apt-get -y -qq upgrade") < text.index('snapshot "$KEEP/before.txt"')
+
+
+def test_the_guided_install_names_its_modules_with_its_settings():
+    text = (E2E / "scenarios_native.py").read_text(encoding="utf-8")
+    leg = text.split("def v1_fresh_guided", 1)[1].split("def v2_", 1)[0]
+    assert leg.index('"--modules", fx.NATIVE_MODULES') < leg.index('"--set"')      # install.sh refuses --set alone
+
+
+def test_the_scenarios_that_add_a_klipper_printer_install_with_the_klipper_module():
+    fx = _load("tools.e2e.fixtures")
+    assert fx.NATIVE_KLIPPER_MODULES.split(",") == fx.NATIVE_MODULES.split(",") + ["klipper"]
+    text = (E2E / "scenarios_import.py").read_text(encoding="utf-8")
+    for name in ("v5-printer-install", "v7-printer-install", "v7b-install"):
+        assert f'self._fresh_native(sc, "{name}", fx.NATIVE_KLIPPER_MODULES)' in text, name
+
+
+def test_the_previous_releases_own_migration_runs_its_program_as_root_not_through_its_wrapper():
+    fx = _load("tools.e2e.fixtures")
+    assert fx.PREVIOUS_MIGRATE_CMD[0] == str(fx.VENV_PY) and fx.PREVIOUS_MIGRATE_CMD[-2:] == ["inventory-migrate", "--yes"]
+    assert "from spoolwarden.cli import main" in fx.PREVIOUS_MIGRATE_CMD[3]
+    body = (E2E / "fixtures.py").read_text(encoding="utf-8").split("def make_previous_native", 1)[1].split("\ndef ", 1)[0]
+    assert "PREVIOUS_MIGRATE_CMD" in body and "/usr/local/bin" not in body
+
+
+def test_the_fixture_is_filled_with_a_json_string_currency_and_an_empty_initial_weight(monkeypatch):
+    fx = _fixture_module()
+    calls = []
+
+    def fake_call(method, path, body=None, base=""):
+        calls.append((method, path, body))
+        if method == "PATCH":
+            return 200, {"initial_weight": None}
+        return 200, {"id": len(calls)}
+    monkeypatch.setattr(fx, "_call", fake_call)
+    fx.fill()
+    assert ("POST", "/setting/currency", '"EUR"') in calls          # the JSON text of the value, as one string
+    patched = [c for c in calls if c[0] == "PATCH"]
+    assert [c[2] for c in patched] == [{"initial_weight": None}] and patched[0][1].startswith("/spool/")
+    assert calls.index(patched[0]) > calls.index(next(c for c in calls if c[:2] == ("POST", "/spool")))     # after the create
+
+
+def _field(key, **kw):
+    return {"key": key, "name": key, "field_type": "text", "unit": None, "default_value": None, "choices": None, **kw}
+
+
+def test_the_fields_compare_allows_the_hubs_built_in_fields_but_nothing_else():
+    fx = _fixture_module()
+    own = {"spool": [_field("e2e_note", default_value='"x"'), _field("nfc_id")], "filament": [], "vendor": []}
+
+    def snap(fields):
+        return {"vendors": {}, "filaments": {}, "spools": {}, "fields": fields, "currency": "EUR"}
+    builtin = {**own, "spool": own["spool"] + [_field("prev_location")], "filament": [_field("line")]}
+    assert fx.differences(snap(own), snap(builtin)) == []                        # built-ins on the Hub side
+    assert fx.differences(snap(builtin), snap(builtin)) == []
+    extra = {**own, "spool": own["spool"] + [_field("surprise")]}
+    assert fx.differences(snap(own), snap(extra)) == [("fields", "", "*")]       # any other extra field
+    assert fx.differences(snap(own), snap({**own, "spool": own["spool"][:1]})) == [("fields", "", "*")]      # a missing own field
+    other_default = {**own, "spool": [_field("e2e_note", default_value='"y"'), _field("nfc_id")]}
+    assert fx.differences(snap(own), snap(other_default)) == [("fields", "", "*")]
+    other_choices = {**own, "spool": [_field("e2e_note", default_value='"x"', choices=["a"]), _field("nfc_id")]}
+    assert fx.differences(snap(own), snap(other_choices)) == [("fields", "", "*")]
+    other_type = {**own, "spool": [_field("e2e_note", default_value='"x"', field_type="integer"), _field("nfc_id")]}
+    assert fx.differences(snap(own), snap(other_type)) == [("fields", "", "*")]
+    other_name = {**own, "spool": [_field("e2e_note", default_value='"x"', name="other"), _field("nfc_id")]}
+    assert fx.differences(snap(own), snap(other_name)) == [("fields", "", "*")]
+
+
+def test_the_built_in_field_list_equals_the_hubs():
+    fx = _fixture_module()
+    meta = _load("spoolwarden.inventory_meta")
+    assert fx.HUB_BUILTIN_FIELDS == {(ent, key) for ent, key, _type in meta.KIT_FIELDS}

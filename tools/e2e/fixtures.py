@@ -39,6 +39,7 @@ VENV_PY = OPT / "venv" / "bin" / "python"
 KIT = "https://127.0.0.1:8710"
 WEB = "http://127.0.0.1:8101"
 NATIVE_MODULES = "server,printers,web"      # the modules every e2e install names: native inventory only, no Spoolman module
+NATIVE_KLIPPER_MODULES = NATIVE_MODULES + ",klipper"      # the same with the opt-in klipper module, which a Klipper printer needs
 NATIVE_SINCE = (0, 7, 7)      # the first release that can turn its inventory native (its own migration): older tags are skipped
 PREVIOUS_MODULES = "spoolman,server,printers,web"      # what an older release installs first: a fresh 0.7.7 is Spoolman-backed
 OLD_NAME = "spoolman"      # the old inventory's name as it must never appear in a native Hub's output
@@ -294,9 +295,15 @@ def names_old_inventory(text: str) -> bool:
     return OLD_NAME in text.lower()
 
 
+# The older release's own program (its CLI entry in its own venv), run as root directly: its /usr/local/bin wrapper runs
+# inventory-migrate as the service user (not in its list of root commands), which cannot open the old inventory's database.
+PREVIOUS_MIGRATE_CMD = [str(VENV_PY), "-I", "-c", "import sys; from spoolwarden.cli import main; sys.exit(main(sys.argv[1:]))",
+                        "inventory-migrate", "--yes"]
+
+
 def make_previous_native(run: "Run") -> subprocess.CompletedProcess:
     """Turn an older release's own Spoolman-backed install native with that release's own migration (root)."""
-    return run.sh(["/usr/local/bin/spoolwarden", "inventory-migrate", "--yes"], name="previous-native-migrate", timeout=1800)
+    return run.sh(PREVIOUS_MIGRATE_CMD, name="previous-native-migrate", timeout=1800)
 
 
 def primary_ip() -> str | None:

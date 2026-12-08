@@ -141,8 +141,8 @@ class ImportScenariosMixin:
             left = fixture.remove()
             run.check(sc, "the fixture's program, unit, data and user are removed", not left, ", ".join(left))
 
-    def _fresh_native(self, sc: str, name: str) -> None:
-        r = self._fresh_install(sc, name, "--modules", fx.NATIVE_MODULES, "--set", f"web.public_url={fx.PUBLIC_URL}")
+    def _fresh_native(self, sc: str, name: str, modules: str = fx.NATIVE_MODULES) -> None:
+        r = self._fresh_install(sc, name, "--modules", modules, "--set", f"web.public_url={fx.PUBLIC_URL}")
         if r.returncode:
             raise fx.Fail("install failed: " + r.stderr[-400:])
         self.installed = True
@@ -269,7 +269,7 @@ class ImportScenariosMixin:
         hub = f"http://{ips[0]}:{LISTENER_PORT}"
         fake = self._fake_printer(ips[0], "E2E Printer A", hub)
         try:
-            self._fresh_native(sc, "v5-printer-install")
+            self._fresh_native(sc, "v5-printer-install", fx.NATIVE_KLIPPER_MODULES)
             self._add_printer(sc, "E2E Printer A", ips[0], fake.port)
             before = fixture.snapshot(fixture.caller(base))
             r = self._import("v5-printer-import", "--from-url", fixture.URL)
@@ -351,7 +351,7 @@ class ImportScenariosMixin:
             return
         fake = self._fake_printer(ips[0], "E2E Printer R", remote)
         try:
-            self._fresh_native(sc, "v7-printer-install")
+            self._fresh_native(sc, "v7-printer-install", fx.NATIVE_KLIPPER_MODULES)
             self._add_printer(sc, "E2E Printer R", ips[0], fake.port)
             r = self._import("v7-printer-import", "--from-url", remote)
             run.check(sc, "with a printer pointed at the remote source the import exits 0", r.returncode == 0,
@@ -485,7 +485,7 @@ class ImportScenariosMixin:
         holder = socket.socket()
 
         def body(ids, base):
-            self._fresh_native(sc, "v7b-install")
+            self._fresh_native(sc, "v7b-install", fx.NATIVE_KLIPPER_MODULES)
             self._add_printer(sc, "E2E Printer L", ips[0], fake.port)
             res_before = self._takeover("state")
             holder.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
