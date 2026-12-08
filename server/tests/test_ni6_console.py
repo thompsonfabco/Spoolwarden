@@ -3,6 +3,8 @@ migrated Hub. Builder 1's interfaces (import report, set-aside stores, listener 
 from __future__ import annotations
 
 import json
+import os
+import stat
 import urllib.request
 from pathlib import Path
 from types import SimpleNamespace
@@ -36,11 +38,14 @@ class Rec:
     def __init__(self):
         self.reqs = []
         self.pinned_at_upload = None    # root's pinned copy as the helper left it, which the console must not touch
+        self.modes = None               # the modes of the staging folder and file when the helper was asked to read it
         self.at_upload = None           # the name of the uploaded file when the helper was asked to read it
 
     def __call__(self, req):
         self.reqs.append(req)
         if req.get("op") == "inventory_file_upload":
+            if inventory_tab.upload_path().exists():
+                self.modes = {"file": stat.S_IMODE(inventory_tab.upload_path().stat().st_mode), "folder": stat.S_IMODE(inventory_tab.upload_path().parent.stat().st_mode)}
             self.at_upload = inventory_tab.upload_path().name if inventory_tab.upload_path().exists() else None
             self.pinned_at_upload = (config.paths().state / "inventory-file.db").read_bytes() if (config.paths().state / "inventory-file.db").exists() else None
         if req.get("op") == "inventory_source_probe":
@@ -415,3 +420,29 @@ def test_the_inventory_is_asked_once_for_one_view_and_a_fresh_hub_shows_the_defa
     assert view["first_run"] is not None and len(asked) == 1
     inv.get = lambda path: {"value": '"EUR"', "is_set": False} if path == "setting/currency" else None
     assert client(app).get("/setup/api/inventory/currency").json() == {"currency": "EUR"}
+
+
+@pytest.mark.skipif(not hasattr(os, "O_NOFOLLOW"), reason="POSIX modes and links")
+def test_the_staging_folder_is_0700_the_file_0600_and_a_link_is_never_followed(app, rec, env):  # noqa: F811
+    target = config.paths().state / "victim"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(b"keep")
+    folder = inventory_tab.upload_path().parent
+    folder.mkdir(parents=True, exist_ok=True)
+    inventory_tab.upload_path().symlink_to(target)                      # a link left in place of the file
+    inventory_tab.upload_path().with_name("import.bin.part").symlink_to(target)
+    r = client(app).post("/setup/api/inventory/upload", content=b"abc", headers={**H, "X-Setup-Code": CODE})
+    assert r.status_code == 200, r.text
+    assert target.read_bytes() == b"keep"                                # nothing was written through either link
+    assert rec.modes == {"file": 0o600, "folder": 0o700}
+
+
+@pytest.mark.skipif(not hasattr(os, "O_NOFOLLOW"), reason="POSIX modes and links")
+def test_a_link_in_place_of_the_staging_folder_is_refused(app, rec, env):  # noqa: F811
+    elsewhere = config.paths().state / "elsewhere"
+    elsewhere.mkdir(parents=True, exist_ok=True)
+    folder = inventory_tab.upload_path().parent
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    folder.symlink_to(elsewhere, target_is_directory=True)
+    r = client(app).post("/setup/api/inventory/upload", content=b"abc", headers={**H, "X-Setup-Code": CODE})
+    assert r.status_code == 500 and not list(elsewhere.iterdir()) and rec.modes is None

@@ -142,11 +142,20 @@ def routes(page) -> list[tuple]:
         declared = request.headers.get("content-length")
         if declared and declared.isdigit() and int(declared) > MAX_UPLOAD:
             raise Refused(413, "the file is larger than the page takes; copy it to the Hub and use the command line")
-        await anyio.to_thread.run_sync(drop)
-        await anyio.to_thread.run_sync(lambda: dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True))
+
+        def stage_folder():
+            """The staging folder: 0700, the hub user's, and a real folder (a link in its place is refused)."""
+            from .. import pairing
+            if dest.parent.is_symlink():
+                raise Refused(500, "the upload folder is not a plain folder")
+            pairing.make_state_dir(dest.parent)
+            os.chmod(dest.parent, 0o700)
+
+        await anyio.to_thread.run_sync(stage_folder)
+        await anyio.to_thread.run_sync(drop)        # a file or link left there goes (a link is removed, never followed)
         n = 0
-        fd = await anyio.to_thread.run_sync(
-            lambda: os.open(part, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0), 0o600))
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+        fd = await anyio.to_thread.run_sync(lambda: os.open(part, flags, 0o600))     # 0600, new, never through a link
         try:
             with os.fdopen(fd, "wb") as fh:
                 async for chunk in request.stream():
