@@ -476,10 +476,8 @@ def test_the_klipper_reply_keeps_the_registry_ids_and_names_and_redacts_only_the
 
 @pytest.mark.parametrize("stored,shown", [("absent", True), (False, False), ("yes", False), (True, True)])
 def test_the_klipper_screen_shows_the_switch_as_the_policy_reads_it(app, monkeypatch, tmp_path, stored, shown):
-    from spoolwarden import moonraker_takeover
     _registry_of_klipper_printers(monkeypatch)
     migrated(monkeypatch, tmp_path, listener=ON)       # the listener fake says off: the key decides
-    monkeypatch.setattr(moonraker_takeover, "printer_edits", lambda cfg: cfg.get("inventory_printer_edits", True) is True, raising=False)
     cfg = config.load()
     cfg.pop("inventory_printer_edits", None)
     if stored != "absent":
