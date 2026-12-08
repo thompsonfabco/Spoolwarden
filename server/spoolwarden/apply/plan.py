@@ -57,7 +57,7 @@ def plan(cfg: dict, *, resolve: Callable[[str], list[str]] = default_resolve,
                  A("native_meta_init", str(native_store.with_name("inventory-meta.db"))),
                  A("install_unit", NATIVE_UNIT)]
     if bridge is not None:
-        acts.extend(bridge.install_actions())
+        acts.extend(bridge.install_actions(printer_edits=takeover.printer_edits(cfg)))
     else:
         acts.append(A("disable", takeover.UNIT))
     if not native_inventory:
@@ -135,7 +135,7 @@ def plan(cfg: dict, *, resolve: Callable[[str], list[str]] = default_resolve,
                  A("retire_spoolman", "spoolman.service")]  # the installer's own program and unit, marker-verified
     if bridge is not None:
         acts += [A("enable", takeover.UNIT), A("wait_http", f"http://127.0.0.1:{takeover.PORT}{takeover.READY}"),
-                 bridge.policy_action(armed=True)]
+                 bridge.policy_action(armed=True, printer_edits=takeover.printer_edits(cfg))]
     if "server" in on:
         acts.append(A("ensure_fields"))
         acts.append(A("enable", "filament-kit.service"))
