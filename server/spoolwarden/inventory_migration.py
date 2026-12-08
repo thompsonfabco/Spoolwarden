@@ -1414,6 +1414,13 @@ def _printers_pending(cfg: dict) -> tuple:
         return ()
 
 
+def add_report_notes(notes) -> None:
+    """Add `notes` to the report (nothing when there is no report): the update's printers left to set by hand."""
+    report = read_report()
+    if report is not None:
+        _write_report(dataclasses.replace(report, notes=report.notes + tuple(notes)))
+
+
 def refresh_printers_pending() -> None:
     """Write the report again with the printers that still do not report to this Hub (none when there is no report)."""
     report = read_report()

@@ -29,7 +29,8 @@ then come back here.
    refused, reinstall its old version and mark 0.8.0 failed. Nothing is lost, but it costs one reinstall's downtime.
    Turn them on again after the move: `sudo spoolwarden features on updates`. If you miss this, the 0.7.x timer
    or `sudo spoolwarden update` is refused before any change with the line to run by hand; the old updater
-   reinstalls its kept copy, and the timer then waits for 0.8.1.
+   reinstalls its kept copy, and the timer then waits for the next release, which is refused the same way until the
+   Hub is moved.
 
 2. **Rehearse on a disposable copy.** Restore the Hub's latest backup on a spare computer or a virtual machine
    running 0.7.7 (see [Backups and restore](user-guide.md#backups-and-restore-v050)).
@@ -71,7 +72,8 @@ then come back here.
 
    Three refusals have an answer you may add to the line (after `--migrate`), each only when it is true:
    - `--repoint-printers`: a Klipper printer reports to a separate Spoolman (another computer's). Use it when you want
-     those printers pointed at this Hub; without it the update refuses and changes no printer.
+     those printers pointed at this Hub; without it the update refuses and changes no printer. Before you add it, note
+     each such printer's `server:` line in its Moonraker settings: the update does not keep it, and going back needs it.
    - `--import-anyway`: your Spoolman is not the one Spoolwarden installed (on another computer, or a separate one on this computer) and the two reads of it differed, so something was writing
      to it during the copy. Use it only when you accept that the new inventory may miss those last changes; otherwise
      stop the writer and run the line again.
@@ -115,7 +117,8 @@ At no time are Spoolman and the new inventory both running.
 - Read the report. Open the Hub page: **Overview** and **Checks** should be OK, and the spool list should show your spools.
 - Printers keep reporting usage to port 7912. If one was set up to a separate Spoolman, the check before the update
   said so and stopped, unless you added `--repoint-printers`: then the update set it to report to this Hub after the
-  switch, and named any printer it could not set, with the line to set on it by hand.
+  switch, and named any printer it could not set, with the reason and the line to set on it by hand, in its output
+  and in the report.
 - Keep the pre-update backup: it is what the way back needs, and it is pruned after the days set with
   `sudo spoolwarden backup keep <days>`.
 - Port 7912 answers Moonraker, the printers' web pages and the tools you list under **Settings → Inventory → API

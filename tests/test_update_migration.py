@@ -1003,7 +1003,8 @@ def server_env(tmp_path, monkeypatch):
         return inner
 
     env.results = {"cleanup_at_start": ["set a store aside"], "sources": [Source("managed", url="http://127.0.0.1:7912")]}
-    for name in ("capture", "stage", "cutover", "cleanup_at_start", "sources", "read_report"):
+    for name in ("capture", "stage", "cutover", "cleanup_at_start", "sources", "read_report", "refresh_printers_pending",
+                 "add_report_notes"):
         monkeypatch.setattr(inventory_migration, name, fake(name), raising=False)
     monkeypatch.setattr(inventory_migration, "Source", Source, raising=False)
     monkeypatch.setattr(inventory_migration, "Answers", Answers, raising=False)
@@ -1108,7 +1109,7 @@ def _klipper_off_hub(monkeypatch, *, reasons):
                         lambda cfg, **kw: [takeover.OffHub(pid, pid.upper(), None, why) for pid, why in reasons.items()])
     written = []
 
-    def point(chosen, policy, *, write):
+    def point(chosen, policy, *, write, every=False):
         written.append((sorted(chosen), write))
         return tuple(chosen), ()
 
@@ -1129,7 +1130,7 @@ def test_repoint_printers_writes_the_address_of_the_printers_on_another_inventor
     e.um.run(e.um.Flags(), out=said.append)
     assert written == [] and not any(c[0] == "refresh" for c in e.calls)
     e.um.run(e.um.Flags(repoint_printers=True), out=said.append)
-    assert written == [(["v1"], True)] and ("refresh", None, None) in e.calls
+    assert written == [(["v1"], True)] and ("refresh", None, None) in e.calls       # v2 (unreachable) is named, not written
     assert "1 printers now report to this Hub." in said
     cut = [i for i, c in enumerate(e.calls) if c[0] == "cutover"][-1]
     assert [i for i, c in enumerate(e.calls) if c[0] == "refresh"][-1] > cut          # only after the commit
@@ -1141,12 +1142,132 @@ def test_a_printer_that_cannot_be_written_is_named_with_the_line_to_set_and_the_
     from spoolwarden import moonraker_takeover as takeover
     _klipper_off_hub(monkeypatch, reasons={"v1": "elsewhere"})
     monkeypatch.setattr(takeover, "point_at_hub",
-                        lambda chosen, policy, *, write: ((), (takeover.Instruction("v1", "V1", "[section] server: http://10.0.0.2:7000"),)))
+                        lambda chosen, policy, *, write, every=False: ((), (takeover.Instruction("v1", "V1", "[section] server: http://10.0.0.2:7000"),)))
     monkeypatch.setattr(e.um, "listener_policy", lambda cfg, source, flags: argparse.Namespace(config=lambda: {}))
     monkeypatch.setattr(e.im, "refresh_printers_pending", lambda: None, raising=False)
     said = []
     e.um.run(e.um.Flags(repoint_printers=True), out=said.append)
     assert "On V1, set: [section] server: http://10.0.0.2:7000" in said and said[-1] == "The settings now select the built-in inventory."
+
+
+def _repoint_case(server_env, monkeypatch, *, addresses, reasons=None, policy_clients=("10.0.0.5",), writes=True):
+    """One --repoint-printers run with the real `point_at_hub`: `addresses` maps each printer to what its name resolves to,
+    `reasons` what printers_off_hub says (elsewhere by default). Returns (what was said, the report notes added, writes)."""
+    import ipaddress
+    from spoolwarden import moonraker_takeover as takeover, pairing
+    from spoolwarden.bridge import registry
+    e = server_env
+    e.results["sources"] = [e.Source("url", url=SEPARATE_URL)]
+    save_settings(e, url=SEPARATE_URL)
+    reasons = reasons or {pid: "elsewhere" for pid in addresses}
+    printers = {pid: registry.Printer(serial=pid, name=pid.upper(), family="klipper", host=f"{pid}.local", configured=True)
+                for pid in addresses}
+    monkeypatch.setattr(registry, "load", lambda: printers)
+    monkeypatch.setattr(takeover, "printers_off_hub",
+                        lambda cfg, **kw: [takeover.OffHub(pid, pid.upper(), "192.0.2.5:7000", why) for pid, why in reasons.items()])
+    monkeypatch.setattr(takeover, "_addresses",
+                        lambda printer: {ipaddress.IPv4Address(a) for a in addresses[printer.serial]})
+    monkeypatch.setattr(pairing, "local_ips", lambda: ["10.0.0.2"])
+    wrote = []
+    monkeypatch.setattr(takeover, "_write_printer", lambda printer, ip, url: wrote.append((printer.serial, url)) or writes)
+    policy = takeover.Policy.parse({"bind": "0.0.0.0", "clients": list(policy_clients)}) if policy_clients else None
+    monkeypatch.setattr(e.um, "listener_policy", lambda cfg, source, flags: policy)
+    monkeypatch.setattr(e.im, "refresh_printers_pending", lambda: None, raising=False)
+    notes = []
+    monkeypatch.setattr(e.im, "add_report_notes", lambda added: notes.extend(added), raising=False)
+    said = []
+    e.um.run(e.um.Flags(repoint_printers=True), out=said.append)
+    assert said[-1] == "The settings now select the built-in inventory."      # nothing here fails the finished update
+    return said, notes, wrote
+
+
+def _hub_line() -> str:
+    """What each printer is told to set: the Hub's address on its network (10.0.0.2 in these tests)."""
+    from spoolwarden import moonraker_takeover as takeover
+    return f"[{takeover.SECTION}] server: http://10.0.0.2:{takeover.PORT}"
+
+
+@pytest.mark.parametrize("addresses, reason", [
+    ({"v1": ["10.0.0.5"], "v2": []}, "its address does not resolve"),
+    ({"v1": ["10.0.0.5"], "v2": ["10.0.0.7", "10.0.0.8"]}, "its name resolves to several addresses"),
+    ({"v1": ["10.0.0.5"], "v2": ["10.0.0.9"]}, "Klipper port does not admit"),
+    ({"v1": ["10.0.0.5"], "v2": ["8.8.8.8"]}, "its address is not a private one"),
+], ids=["unresolved", "ambiguous", "not-admitted", "not-private"])
+def test_repoint_names_a_printer_it_cannot_resolve_or_admit_with_the_line_in_output_and_report(server_env, monkeypatch,
+                                                                                               addresses, reason):
+    """B-RN1: a printer left out is never silent; the one it could set is set."""
+    said, notes, wrote = _repoint_case(server_env, monkeypatch, addresses=addresses)
+    assert [w[0] for w in wrote] == ["v1"] and "1 printers now report to this Hub." in said
+    named = [s for s in said if s.startswith("V2 was not set")]
+    assert len(named) == 1 and reason in named[0]
+    line = next(s for s in said if s.startswith("On V2, set: "))
+    assert line == f"On V2, set: {_hub_line()}"                 # the Hub's address on its network, or its first one
+    assert len(notes) == 1 and notes[0].startswith(server_env.um.HAND_NOTE + "V2: ") and reason in notes[0]
+    assert notes[0].endswith(line.removeprefix("On V2, set: "))
+
+
+def test_repoint_names_a_printer_whose_settings_could_not_be_written(server_env, monkeypatch):
+    said, notes, wrote = _repoint_case(server_env, monkeypatch, addresses={"v1": ["10.0.0.5"]}, writes=False)
+    assert [w[0] for w in wrote] == ["v1"] and _hub_line().endswith(wrote[0][1]) and "1 printers now report to this Hub." not in said
+    assert "V1 was not set to report to this Hub: its Moonraker settings could not be written." in said
+    assert f"On V1, set: {_hub_line()}" in said and notes == [
+        f"{server_env.um.HAND_NOTE}V1: its Moonraker settings could not be written; on it, set: {_hub_line()}"]
+
+
+def test_repoint_names_a_printer_that_cannot_be_reached_and_does_not_write_it(server_env, monkeypatch):
+    said, notes, wrote = _repoint_case(server_env, monkeypatch, addresses={"v1": ["10.0.0.5"]}, reasons={"v1": "unreachable"})
+    assert wrote == [] and "V1 was not set to report to this Hub: it could not be reached." in said
+    assert f"On V1, set: {_hub_line()}" in said and len(notes) == 1
+
+
+def test_repoint_names_every_printer_when_no_printer_is_admitted(server_env, monkeypatch):
+    """No policy at all (no printer resolved before the cutover): each printer still gets its line."""
+    said, notes, wrote = _repoint_case(server_env, monkeypatch, addresses={"v1": [], "v2": ["10.0.0.7", "10.0.0.8"]},
+                                       policy_clients=())
+    assert wrote == [] and [s for s in said if s.startswith("On ")] == [f"On V1, set: {_hub_line()}", f"On V2, set: {_hub_line()}"]
+    assert len(notes) == 2
+
+
+def test_repoint_names_every_printer_when_setting_them_fails(server_env, monkeypatch):
+    from spoolwarden import moonraker_takeover as takeover
+
+    def boom(*a, **k):
+        raise takeover.TakeoverError("This Hub has no network address a printer can reach.")
+
+    monkeypatch.setattr(takeover, "point_at_hub", boom)
+    said, notes, wrote = _repoint_case(server_env, monkeypatch, addresses={"v1": ["10.0.0.5"], "v2": ["10.0.0.6"]})
+    assert "V1 was not set to report to this Hub: the update could not set it." in said
+    assert "V2 was not set to report to this Hub: the update could not set it." in said
+    assert f"On V1, set: {_hub_line()}" in said and f"On V2, set: {_hub_line()}" in said and len(notes) == 2
+
+
+def test_the_report_lines_repeat_the_printers_left_to_set_by_hand(server_env):
+    ns = argparse.Namespace
+    hand = server_env.um.HAND_NOTE + "V1: it could not be reached; on it, set: " + _hub_line()
+    report = ns(counts=ns(vendors=0, filaments=0, spools=0), fields=ns(added=(), merged=(), conflicts=()),
+                anomalies=ns(null_initial_weight=(), used_over_initial=(), shared_nfc=()), difference=None,
+                identity=ns(kind="url"), printers_pending=(), notes=("Set aside inventory.db as x.", hand))
+    lines = server_env.um.report_lines(report)
+    assert hand in lines and "Set aside inventory.db as x." not in lines
+
+
+def test_add_report_notes_keeps_the_notes_already_there(monkeypatch):
+    import dataclasses
+    im = pytest.importorskip("spoolwarden.inventory_migration", reason="the server package needs its dependencies here")
+
+    @dataclasses.dataclass(frozen=True)
+    class Report:
+        notes: tuple = ()       # the report's notes, the one field this test reads
+        finished: str = "x"     # another field, which must come through unchanged
+
+    seen = []
+    monkeypatch.setattr(im, "read_report", lambda path=None: Report(notes=("old",)), raising=False)
+    monkeypatch.setattr(im, "_write_report", seen.append, raising=False)
+    im.add_report_notes(["new"])
+    assert seen == [Report(notes=("old", "new"))]
+    monkeypatch.setattr(im, "read_report", lambda path=None: None, raising=False)
+    im.add_report_notes(["new"])
+    assert len(seen) == 1                                       # no report: nothing written
 
 
 def test_the_preflight_with_repoint_printers_changes_no_printer(hub, source, monkeypatch):

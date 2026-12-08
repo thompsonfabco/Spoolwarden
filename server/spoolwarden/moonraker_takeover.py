@@ -255,6 +255,7 @@ class Instruction:
     printer_id: str     # the printer whose Moonraker settings the owner changes by hand
     name: str           # what the owner calls it
     line: str           # the one-line setting to paste
+    reason: str = ""    # why it was not set here: a REASONS entry, "not_admitted" or "not_written"; "" for the console
 
 
 @dataclass(frozen=True)
@@ -420,6 +421,23 @@ def state(cfg: dict) -> ListenerState:
                          policy.clients if policy else (), _port_holder(), read_printer_edits(POLICY), len(api.clients))
 
 
+def hand_line(printer) -> str:
+    """The setting that points `printer` at this Hub, for the owner to paste: the Hub's address on the printer's /24 when
+    the printer resolves (its lowest address when it resolves to several), else the Hub's first address."""
+    from . import pairing
+
+    ips = sorted(_addresses(printer))
+    try:
+        if ips:
+            url = _hub_url(ips[0])
+        else:
+            mine = pairing.local_ips()
+            url = f"http://{mine[0]}:{PORT}" if mine else f"http://<this Hub's address>:{PORT}"
+    except TakeoverError:
+        url = f"http://<this Hub's address>:{PORT}"
+    return f"[{SECTION}] server: {url}"
+
+
 def _hub_url(ip: ipaddress.IPv4Address) -> str:
     """This Hub's address as the printer at `ip` reaches it: its address on the printer's /24, else its first one."""
     from . import pairing
@@ -514,21 +532,37 @@ def enable(cfg: dict, printer_ids: Sequence[str], *, write_printer_config: bool)
     return EnableResult(policy, skipped, written, instructions)
 
 
-def point_at_hub(chosen: Mapping, policy: Policy, *, write: bool) -> tuple[tuple[str, ...], tuple[Instruction, ...]]:
+def _not_admitted(cfg: dict, pid: str, printer, policy: Policy | None) -> str:
+    """Why `policy` does not admit `printer`: a REASONS entry, else "not_admitted"; "" when it is admitted."""
+    ips = _addresses(printer)
+    if len(ips) == 1 and policy is not None and str(next(iter(ips))) in policy.clients:
+        return ""
+    skipped = {s.printer_id: s.reason for s in for_printers(cfg, {pid: printer})[1]}
+    return skipped.get(pid, "not_admitted")
+
+
+def point_at_hub(chosen: Mapping, policy: Policy | None, *, write: bool,
+                 every: bool = False) -> tuple[tuple[str, ...], tuple[Instruction, ...]]:
     """Set the registered Klipper printers `chosen` (each with the one address `policy` admits) to report to this Hub: with
     `write` through its own Moonraker file API, otherwise (or when that cannot be done) as an instruction for the owner.
-    Returns (the keys written, the instructions)."""
+    A printer `policy` does not admit is left out (the console lists it as skipped, with its reason); with `every` it comes
+    back as an instruction too, with its reason, so no printer is left unnamed. Returns (the keys written, the instructions)."""
+    from . import config
+
     written, instructions = [], []
     for pid, printer in chosen.items():
+        why = _not_admitted(config.load(), pid, printer, policy) if every else ""
         ips = _addresses(printer)
-        if len(ips) != 1 or str(next(iter(ips))) not in policy.clients:
-            continue                    # skipped above, with its reason
+        if why or len(ips) != 1 or policy is None or str(next(iter(ips))) not in policy.clients:
+            if every:
+                instructions.append(Instruction(pid, _name(pid, printer), hand_line(printer), why or "not_admitted"))
+            continue
         ip = next(iter(ips))
         url = _hub_url(ip)
         if write and _write_printer(printer, ip, url):
             written.append(pid)
         else:
-            instructions.append(Instruction(pid, _name(pid, printer), f"[{SECTION}] server: {url}"))
+            instructions.append(Instruction(pid, _name(pid, printer), f"[{SECTION}] server: {url}", "not_written" if every else ""))
     return tuple(written), tuple(instructions)
 
 

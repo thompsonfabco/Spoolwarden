@@ -19,6 +19,17 @@ from . import config, modules, steps, work_admission
 
 REPAIR_LINE = "sudo spoolwarden modules apply"  # finishes a switch the settings already name (NI-4 holds the same text)
 STEP_COUNT = 5  # steps counted on the progress lines of one `update-migrate run`
+HAND_NOTE = "Set by hand: "  # how a report note that names a printer --repoint-printers could not set begins
+WHY_NOT_SET = {  # why --repoint-printers left a printer to the owner, by moonraker_takeover's reason
+    "no_address": "its address does not resolve",
+    "several_addresses": "its name resolves to several addresses",
+    "not_private": "its address is not a private one, so the Hub's Klipper port does not admit it",
+    "outside_lan": "its address is outside the Hub's local network (web.lan), so the Hub's Klipper port does not admit it",
+    "not_admitted": "the Hub's Klipper port does not admit its address",
+    "not_written": "its Moonraker settings could not be written",
+    "unreachable": "it could not be reached",
+    "failed": "the update could not set it",
+}
 
 
 class UpdateMigrationError(RuntimeError):
@@ -108,27 +119,49 @@ def listener_policy(cfg: dict, source, flags: Flags):
 
 def repoint_printers(policy, *, out=print) -> None:
     """After the commit, with the listener up: set every registered Klipper printer that reports to another Spoolman to
-    report to this Hub (`--repoint-printers`, plan 2.7). A printer that cannot be written is named with the line to set by
-    hand; nothing here fails the finished update. Only a real run calls it: the preflight changes nothing."""
-    if policy is None:
-        return
+    report to this Hub (`--repoint-printers`, plan 2.7). Every printer it could not set (no address, several addresses, not
+    admitted by the Hub's Klipper port, not written, not reachable, or any failure) is named, with the line to set by hand, in the
+    output and in the report; nothing here fails the finished update. Only a real run calls it: the preflight changes
+    nothing."""
     from . import moonraker_takeover as takeover
     from .bridge import registry
 
     try:
-        elsewhere = {o.printer_id for o in takeover.printers_off_hub(config.load()) if o.reason == "elsewhere"}
-        chosen = {k: p for k, p in registry.load().items() if p.family == "klipper" and k in elsewhere}
-        if not chosen:
-            return
-        written, instructions = takeover.point_at_hub(chosen, policy, write=True)
-        _migration().refresh_printers_pending()
-    except (OSError, ValueError, registry.RegistryError, takeover.TakeoverError) as exc:
-        out(f"The printers could not be pointed at this Hub ({type(exc).__name__}); set them by hand from the Klipper page.")
+        off = {o.printer_id: o.reason for o in takeover.printers_off_hub(config.load())
+               if o.reason in ("elsewhere", "unreachable")}
+        chosen = {k: p for k, p in registry.load().items() if p.family == "klipper" and k in off}
+    except (OSError, ValueError, registry.RegistryError) as exc:
+        out(f"The printers could not be read ({type(exc).__name__}); the Hub page's Checks list every Klipper printer that "
+            "still reports to another address, with the line to set on it.")
         return
+    if not chosen:
+        return
+    hand = [takeover.Instruction(k, p.name or k, takeover.hand_line(p), "unreachable")
+            for k, p in chosen.items() if off[k] == "unreachable"]
+    reachable = {k: p for k, p in chosen.items() if off[k] != "unreachable"}
+    written = ()
+    try:
+        written, instructions = takeover.point_at_hub(reachable, policy, write=True, every=True)
+        hand += instructions
+    except (OSError, ValueError, takeover.TakeoverError):
+        hand += [takeover.Instruction(k, p.name or k, takeover.hand_line(p), "failed") for k, p in reachable.items()]
+    try:
+        _migration().refresh_printers_pending()
+    except (OSError, ValueError):
+        pass
     if written:
         out(f"{len(written)} printers now report to this Hub.")
-    for line in instructions:
-        out(f"On {line.name}, set: {line.line}")
+    notes = []
+    for item in hand:
+        out(f"{item.name} was not set to report to this Hub: {WHY_NOT_SET.get(item.reason, WHY_NOT_SET['failed'])}.")
+        out(f"On {item.name}, set: {item.line}")
+        notes.append(f"{HAND_NOTE}{item.name}: {WHY_NOT_SET.get(item.reason, WHY_NOT_SET['failed'])}; "
+                     f"on it, set: {item.line}")
+    if notes:
+        try:
+            _migration().add_report_notes(notes)
+        except (OSError, ValueError):
+            out("The report could not be written; the lines above are the ones to set.")
 
 
 def leases():
@@ -209,6 +242,7 @@ def report_lines(report) -> list[str]:
     pending = getattr(report, "printers_pending", ())
     if pending:
         lines.append(f"{len(pending)} printers still need their Spoolman address set to this Hub.")
+    lines += [note for note in getattr(report, "notes", ()) if note.startswith(HAND_NOTE)]
     return lines
 
 
