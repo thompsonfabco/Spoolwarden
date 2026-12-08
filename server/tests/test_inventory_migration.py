@@ -794,6 +794,7 @@ def jobs(native, monkeypatch):
     return started
 
 
+@pytest.mark.skipif(os.name != "posix", reason="the job reads a request root wrote: root owner and mode checks are POSIX")
 def test_the_import_url_job_refuses_without_confirmation_address_or_a_proper_fingerprint(jobs):
     with pytest.raises(ops_system.Refused, match="confirm the import"):
         ops_system._job({"name": "inventory_import_url", "url": "http://192.0.2.7:7912"})
@@ -819,6 +820,7 @@ def test_the_import_jobs_refuse_a_store_with_records(jobs, native):
     assert not jobs
 
 
+@pytest.mark.skipif(os.name != "posix", reason="the job reads a request root wrote: root owner and mode checks are POSIX")
 def test_a_self_signed_source_needs_the_confirmed_fingerprint_and_a_mismatch_stops_everything(jobs, monkeypatch):
     seen = "ab" * 32
     monkeypatch.setattr(mig, "probe_source", lambda url, **kw: mig.SourceProbe(url, True, seen, False, None, None, "0.27.0"))
@@ -856,6 +858,7 @@ def test_the_probe_op_reports_what_the_source_shows_and_refuses_what_it_cannot_r
     assert down.value.status == 502
 
 
+@pytest.mark.skipif(os.name != "posix", reason="the job reads a request root wrote: root owner and mode checks are POSIX")
 def test_the_import_file_job_needs_the_pinned_upload_to_be_a_spoolman_file(jobs, tmp_path):
     with pytest.raises(ops_system.Refused, match="upload the old inventory file first"):
         ops_system._job({"name": "inventory_import_file", "confirm": "import"})
@@ -919,6 +922,7 @@ def test_the_upload_op_refuses_with_one_sentence_and_pins_nothing(staged, tmp_pa
     assert outside.read_bytes() == good   # nothing was done through a link
 
 
+@pytest.mark.skipif(os.name != "posix", reason="the job reads a request root wrote: root owner and mode checks are POSIX")
 def test_the_klipper_and_old_data_jobs_refuse_what_they_cannot_do(jobs, old):
     with pytest.raises(ops_system.Refused, match="enable or disable"):
         ops_system._job({"name": "klipper_compat", "action": "maybe"})
