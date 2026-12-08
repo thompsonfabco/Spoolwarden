@@ -43,7 +43,6 @@ LOCKED_OPS = (
 NO_CODE_OPS = (
     "trust_status",
     "backup_last",
-    "klipper_listener",
     "enterprise_factor_begin",
     "enterprise_factor_verify",
     "enterprise_session_create_local",
@@ -56,7 +55,7 @@ NO_CODE_OPS = (
     "acme_csr",
     "acme_install",
 )
-BASE_NO_CODE_OPS = ("trust_status", "backup_last", "klipper_listener")
+BASE_NO_CODE_OPS = ("trust_status", "backup_last")
 
 __all__ = [
     "BASE_NO_CODE_OPS",

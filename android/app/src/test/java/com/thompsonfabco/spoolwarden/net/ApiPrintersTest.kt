@@ -91,15 +91,29 @@ class ApiPrintersTest {
 
     @Test fun removePrinterNotedReturnsTheListenersNote() = runBlocking {
         json("""{"ok":true,"id":"0948AB","listener":"The Klipper compatibility listener no longer admits the removed printer."}""")
-        assertEquals("The Klipper compatibility listener no longer admits the removed printer.", api.removePrinterNoted("0948AB"))
+        assertEquals(ListenerNote("The Klipper compatibility listener no longer admits the removed printer.", false), api.removePrinterNoted("0948AB"))
         json("""{"ok":true,"id":"0948AB"}""")
         assertNull(api.removePrinterNoted("0948AB"))
+    }
+
+    @Test fun aPairedDevicesAnswerNamesTheConsoleScreenThatFinishesIt() = runBlocking {
+        json("""{"ok":true,"id":"0948AB","listener":"open the Hub console","console_path":"#inventory/klipper"}""")
+        assertEquals(ListenerNote("open the Hub console", true), api.removePrinterNoted("0948AB"))
+        json("""{"printer":$printerJson,"listener":"open the Hub console","console_path":"#inventory/klipper"}""")
+        val p = api.addKlipperPrinter("printer.example.com", 7125, "Shed")
+        assertEquals("open the Hub console", p.listener)
+        assertTrue(p.listenerHandOff)
+        json("""{"printer":$printerJson,"changed":["address"],"listener":"open the Hub console","console_path":"#inventory/klipper"}""")
+        val r = api.editPrinter("0948AB", Json.parseToJsonElement("""{"address":"printer2.example.com"}""").jsonObject)
+        assertEquals("open the Hub console", r.listener)
+        assertEquals("#inventory/klipper", r.consolePath)
     }
 
     @Test fun addKlipperPrinterCarriesTheListenersNote() = runBlocking {
         json("""{"printer":$printerJson,"listener":"The Klipper compatibility listener admits this printer now."}""")
         val p = api.addKlipperPrinter("printer.example.com", 7125, "Shed")
         assertEquals("The Klipper compatibility listener admits this printer now.", p.listener)
+        assertFalse(p.listenerHandOff)
         json("""{"printer":$printerJson}""")
         assertNull(api.addKlipperPrinter("printer.example.com", 7125, "Shed").listener)
     }

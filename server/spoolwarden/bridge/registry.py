@@ -371,11 +371,11 @@ def upsert(p: Printer) -> None:
         _write(printers)
 
 
-def _follow_listener(printer_id: str, *, added: bool) -> None:
-    """Tell the Klipper compatibility listener a Klipper printer came or went (outside the registry lock)."""
+def _follow_listener(printer_id: str, *, added: bool, moved: bool = False) -> None:
+    """Tell the Klipper compatibility listener a Klipper printer came, went or `moved` (outside the registry lock)."""
     from .. import moonraker_takeover
 
-    moonraker_takeover.follow_registration(added=added, printer_id=printer_id)
+    moonraker_takeover.follow_registration(added=added, printer_id=printer_id, moved=moved)
 
 
 def remove(serial: str, *, actor=None) -> bool:
@@ -615,7 +615,9 @@ def configure_klipper(pid: str, name: str = "", *, actor=None) -> bool:
         if first and (actor is not None or event_sink._actor.get() is not None):
             event_sink.emit("printer.added", {"type": "printer", "id": pid, "name": display_name(p)},
                             {"family": p.family}, actor=actor)
-        return True
+    if first:
+        _follow_listener(pid, added=True)       # a scan-found printer goes into use: the listener follows like an add
+    return True
 
 
 def set_address(serial: str, host: str, port: int | None = None, *, actor=None) -> bool:
@@ -635,7 +637,9 @@ def set_address(serial: str, host: str, port: int | None = None, *, actor=None) 
         if p.configured and (actor is not None or event_sink._actor.get() is not None):
             event_sink.emit("printer.changed", {"type": "printer", "id": serial, "name": display_name(p)},
                             {"family": p.family, "names": "address"}, actor=actor)
-        return True
+    if p.family == "klipper" and p.configured:
+        _follow_listener(serial, added=True, moved=True)    # the old address goes out and the new one comes in, in one policy write
+    return True
 
 
 def klipper_names() -> set[str]:

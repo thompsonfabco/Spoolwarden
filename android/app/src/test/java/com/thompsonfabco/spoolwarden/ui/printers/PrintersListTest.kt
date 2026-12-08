@@ -421,8 +421,21 @@ class PrintersListTest {
         vm.submitAddKlipper("voron.example", "7125", "Shed", "")
         runCurrent()
         assertEquals("The Klipper compatibility listener admits this printer now.", vm.state.value.listenerNote)
+        assertFalse(vm.state.value.listenerHandOff)
         vm.listenerNoteShown()
         assertNull(vm.state.value.listenerNote)
+    }
+
+    @Test fun aPairedDevicesAddKeepsTheHandOffToTheConsoleUntilTheNoteIsShown() = runTest(dispatcher) {
+        backend.addResult = printer("K1", family = "klipper").copy(listener = "open the Hub console", listenerHandOff = true)
+        val vm = PrintersViewModel(backend)
+        vm.openAddKlipper()
+        vm.submitAddKlipper("voron.example", "7125", "Shed", "")
+        runCurrent()
+        assertEquals("open the Hub console", vm.state.value.listenerNote)
+        assertTrue(vm.state.value.listenerHandOff)
+        vm.listenerNoteShown()
+        assertFalse(vm.state.value.listenerHandOff)
     }
 
     @Test fun aRefusedTestStaysInTheFormWithTheHubsMessageAndField() = runTest(dispatcher) {

@@ -1812,6 +1812,7 @@ PG_MODULE_REASONS: dict[str, str] = {
     "helper/_auth_crypto.py": ETC,
     "helper/_jobs.py": ROOTONLY,
     "helper/ops_certs.py": ETC,
+    "helper/ops_printers.py": ROOTONLY + " (the time of the last Klipper listener change)",
     "helper/ops_system.py": ROOTONLY,
     "web_access.py": TRUSTED,
     "nofollow.py": PRIMITIVE,

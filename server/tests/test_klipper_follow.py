@@ -5,13 +5,15 @@ import socket
 import types
 
 import pytest
+from test_setup_page import CODE, env  # noqa: F401
 
 from spoolwarden import apply, config, helper as setup_helper, moonraker_takeover as takeover
 from spoolwarden.bridge import registry
 from spoolwarden.bridge.registry import Printer
 from spoolwarden.enterprise import rbac
 from spoolwarden.enterprise.auth import helper_client
-from spoolwarden.helper import dispatch, ops_printers, protocol
+from spoolwarden import trusted
+from spoolwarden.helper import access as helper_access, dispatch, ops_printers, protocol
 
 LAN_CFG = {"inventory_backend": "native", "web": {"lan": ["192.168.50.0/24"]}}    # a native Hub whose local network holds the test printers
 ON_CFG = {**LAN_CFG, "native_moonraker": {"bind": "0.0.0.0", "clients": ["192.168.50.18"]}}    # the same Hub with the listener on for one printer
@@ -22,7 +24,7 @@ def _klipper(pid, host):
 
 
 @pytest.fixture
-def hub(monkeypatch):
+def hub(monkeypatch, tmp_path):
     """A Hub with nothing real behind it: the applied actions, the saved settings, the registry and a root user."""
     seen = types.SimpleNamespace(actions=[], saved=[], raw=dict(ON_CFG), printers={}, names={})
     monkeypatch.setattr(apply, "execute", lambda actions: seen.actions.extend(actions))
@@ -34,6 +36,8 @@ def hub(monkeypatch):
     monkeypatch.setattr(takeover, "_hub_url", lambda ip: f"http://192.168.50.2:{takeover.PORT}")
     monkeypatch.setattr(takeover, "_api_clients", lambda: types.SimpleNamespace(clients=(), bind=None, allow_entries=lambda: ()))
     monkeypatch.setattr(os, "geteuid", lambda: 0, raising=False)
+    monkeypatch.setattr(ops_printers._jobs, "run_dir", lambda: tmp_path / "run")       # where the op keeps its time of the last change
+    monkeypatch.setattr(ops_printers, "_LISTENER_MIN_INTERVAL", 0.0)        # the tests below that are about the limit set it
     real = socket.getaddrinfo
 
     def lookup(host, port, *args, **kw):
@@ -112,8 +116,7 @@ def test_removing_the_last_printer_switches_the_printer_policy_off(hub):
 
 
 def test_a_listener_that_cannot_follow_never_fails_the_registration(hub, monkeypatch):
-    hub.names = {"a.test": ["192.168.50.18"]}
-    hub.printers = {"a": _klipper("a", "a.test")}
+    _one_printer(hub)
 
     def broken(actions):
         raise apply.ApplyError("unit did not start")
@@ -139,6 +142,9 @@ def _through_the_helper(monkeypatch):
     return sent
 
 
+PROOF = {"code": CODE, "client": "192.168.50.5"}       # what a console route holds: the setup code, from this computer
+
+
 @pytest.fixture(autouse=True)
 def _no_helper_left_behind():
     yield
@@ -149,19 +155,22 @@ def test_without_root_the_hub_asks_the_helper_for_that_printer_only(hub, monkeyp
     sent = _through_the_helper(monkeypatch)
     hub.names = {"a.test": ["192.168.50.18"], "b.test": ["192.168.50.19"]}
     hub.printers = {"a": _klipper("a", "a.test"), "b": _klipper("b", "b.test")}
-    takeover.follow_registration(added=True, printer_id="b")
-    assert sent == [{"op": "klipper_listener", "id": "b", "change": "add"}]
+    with takeover.registering(PROOF):
+        takeover.follow_registration(added=True, printer_id="b")
+    assert sent == [{"op": "klipper_listener", "id": "b", "change": "add", "code": CODE, "client": "192.168.50.5"}]
     assert _admitted(hub) == ["192.168.50.18", "192.168.50.19"] and any("admits this printer" in n for n in takeover.take_notes())
     hub.printers = {"a": hub.printers["a"]}
-    takeover.follow_registration(added=False, printer_id="b")
-    assert sent[-1] == {"op": "klipper_listener", "id": "b", "change": "remove"} and _admitted(hub) == ["192.168.50.18"]
+    with takeover.registering(PROOF):
+        takeover.follow_registration(added=False, printer_id="b")
+    assert sent[-1]["change"] == "remove" and sent[-1]["id"] == "b" and _admitted(hub) == ["192.168.50.18"]
 
 
 def test_with_the_listener_off_the_helper_is_not_asked_and_the_offer_comes_back(hub, monkeypatch):
     sent = _through_the_helper(monkeypatch)
     hub.raw = dict(LAN_CFG)
     hub.printers = {"a": _klipper("a", "a.test")}
-    takeover.follow_registration(added=True, printer_id="a")
+    with takeover.registering(PROOF):
+        takeover.follow_registration(added=True, printer_id="a")
     assert sent == [] and takeover.FOLLOW_COMMAND in " ".join(takeover.take_notes())
     reply = ops_printers._klipper_listener({"op": "klipper_listener", "id": "a", "change": "add"})       # the op says the same
     assert reply == {"notes": [f"This printer can report its filament use to this Hub. To switch that on, run: {takeover.FOLLOW_COMMAND}"]}
@@ -173,7 +182,8 @@ def test_a_helper_that_is_not_there_leaves_the_command_in_the_note(hub, monkeypa
     helper_client.set_transport(lambda req: (_ for _ in ()).throw(OSError("no socket")))
     hub.names = {"a.test": ["192.168.50.18"]}
     hub.printers = {"a": _klipper("a", "a.test")}
-    takeover.follow_registration(added=True, printer_id="a")
+    with takeover.registering(PROOF):
+        takeover.follow_registration(added=True, printer_id="a")
     assert hub.saved == [] and takeover.FOLLOW_COMMAND in " ".join(takeover.take_notes())
 
 
@@ -183,7 +193,8 @@ def test_the_op_takes_an_id_and_never_an_address(hub):
             protocol.normalise({"op": "klipper_listener", "id": "a", "change": "add", field: "192.168.50.99"})
         assert refused.value.status == 400 and field in refused.value.message
     assert set(dispatch._SCHEMAS["klipper_listener"]) == {"id", "change"}
-    assert "klipper_listener" in setup_helper.NO_CODE_OPS and "klipper_listener" in setup_helper.LOCKED_OPS
+    assert "klipper_listener" not in setup_helper.NO_CODE_OPS and "klipper_listener" not in dispatch.BASE_NO_CODE_OPS
+    assert "klipper_listener" in setup_helper.LOCKED_OPS and "klipper_listener" in helper_access._ENTERPRISE_OP_PERMS
 
 
 def test_the_op_refuses_an_unknown_id_a_printer_that_is_not_klipper_and_a_bad_change(hub):
@@ -201,8 +212,7 @@ def test_the_op_refuses_an_unknown_id_a_printer_that_is_not_klipper_and_a_bad_ch
 
 
 def test_the_op_reads_the_address_from_the_registry_not_from_the_caller(hub):
-    hub.names = {"a.test": ["192.168.50.18"]}
-    hub.printers = {"a": _klipper("a", "a.test")}
+    _one_printer(hub)
     ops_printers._klipper_listener({"op": "klipper_listener", "id": "a", "change": "add"})
     assert _admitted(hub) == ["192.168.50.18"]
 
@@ -218,7 +228,7 @@ def test_the_registration_roles_are_the_ones_that_may_change_the_listener(monkey
 
 def test_registering_and_forgetting_a_klipper_printer_tells_the_listener(monkeypatch):
     calls = []        # what the registry told the listener: added or removed, and which printer
-    monkeypatch.setattr(takeover, "follow_registration", lambda *, added, printer_id=None: calls.append((added, printer_id)))
+    monkeypatch.setattr(takeover, "follow_registration", lambda *, added, printer_id=None, moved=False: calls.append((added, printer_id)))
     printer = registry.add_klipper("Voron follow", "voron-follow.example.com", 7125)
     registry.remove(printer.serial)
     assert calls == [(True, printer.serial), (False, printer.serial)]
@@ -234,3 +244,136 @@ def test_the_follow_command_admits_every_registered_printer_that_qualifies(hub, 
     out = capsys.readouterr()
     assert rc == 0 and _admitted(hub) == ["192.168.50.18"]
     assert "far is not admitted" in out.out + out.err
+
+
+def _ask(**proof):
+    """The op as a request to the helper, with whatever proof the caller holds."""
+    return setup_helper.handle({"op": "klipper_listener", "id": "a", "change": "add", "client": "192.168.50.5", **proof})
+
+
+def _one_printer(hub, host="192.168.50.18"):
+    """One registered printer at `host` that the listener (on, for a stale address) does not admit yet."""
+    hub.names = {"a.test": [host]}
+    hub.printers = {"a": _klipper("a", "a.test")}
+    hub.raw = dict(LAN_CFG, native_moonraker={"bind": "0.0.0.0", "clients": ["192.168.50.99"]})
+
+
+@pytest.mark.parametrize("proof", [{}, {"code": "00000000"}, {"enterprise_session": "a-paired-device-token"},
+                                   {"code": "00000000", "enterprise_session": "a-paired-device-token"}])
+def test_the_op_is_denied_without_the_code_a_trusted_computer_or_an_enterprise_session(env, hub, proof, monkeypatch):  # noqa: F811
+    """No proof, a wrong code and a device token (a paired phone has no right here) change nothing."""
+    monkeypatch.setattr(os, "geteuid", lambda: 1000, raising=False)       # the helper's own files are written as its test user
+    _one_printer(hub)
+    reply = _ask(**proof)
+    assert reply["ok"] is False and reply["status"] in (401, 403)
+    assert hub.saved == [] and hub.actions == []
+
+
+def test_the_op_is_done_for_the_setup_code_and_for_a_trusted_computers_code(env, hub, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(os, "geteuid", lambda: 1000, raising=False)
+    _one_printer(hub)
+    assert _ask(code=CODE)["ok"] is True
+    assert _admitted(hub) == ["192.168.50.18"]       # the stale 192.168.50.99 left in the same write
+    _one_printer(hub, "192.168.50.19")
+    added = trusted.add("bench pc", "192.168.50.5")
+    reply = _ask(code=trusted.PREFIX + added[1])
+    assert reply["ok"] is True and _admitted(hub) == ["192.168.50.19"]
+
+
+def test_the_op_is_done_for_an_enterprise_session_that_may_manage_printers(env, hub, monkeypatch):  # noqa: F811
+    """A signed-in session (sealed, with the printers right) stands in for the code; one without the right does not."""
+    monkeypatch.setattr(os, "geteuid", lambda: 1000, raising=False)
+    _one_printer(hub)
+    row = types.SimpleNamespace(role_id="admin", restrictions=None, sealed=True, session_id="s1", user_id="u1", username="owner")
+    allowed = []        # the (function, level) the role was asked for
+    monkeypatch.setattr(helper_access, "_is_enterprise_request", lambda: True)
+    monkeypatch.setattr(helper_access, "_pg_get_toggles", lambda: {"multiuser_login": True, "rbac": True})
+    monkeypatch.setattr(helper_access, "_pg_setup_code_fallback_effective", lambda toggles: False)
+    monkeypatch.setattr(helper_access, "_validate_helper_session", lambda tok, renew_seal=False: row if tok == "the-session" else None)
+    monkeypatch.setattr(helper_access, "_pg_role_allows", lambda role, key, level: allowed.append((key, level)) or role == "admin")
+    for name in ("_own_account_violation", "_manage_floor_violation", "_arm_recheck", "_touch_seal", "_set_caller"):
+        monkeypatch.setattr(helper_access, name, lambda *a, **k: None)
+    monkeypatch.setattr(helper_access, "_enterprise_requires_admin", lambda *a, **k: False)
+    monkeypatch.setattr(helper_access, "_fresh_or_code", lambda *a, **k: True)
+    assert _ask(enterprise_session="the-session")["ok"] is True and _admitted(hub) == ["192.168.50.18"]
+    assert allowed and allowed[-1] == ("printers.manage", rbac.RW)
+    assert _ask(enterprise_session="an-expired-session")["ok"] is False
+    row.role_id = "viewer"
+    assert _ask(enterprise_session="the-session")["status"] == 403
+
+
+def test_a_paired_device_registration_hands_over_to_the_console_and_leaves_the_policy_alone(hub, monkeypatch):
+    """The base Hub: the app has no proof, so the printer is registered, the listener is not changed, nothing is asked of
+    the helper, and the answer names the console's Klipper screen and the command line."""
+    from spoolwarden import hub_view
+
+    sent = _through_the_helper(monkeypatch)
+    hub.names = {"a.test": ["192.168.50.18"], "b.test": ["192.168.50.19"]}
+    hub.printers = {"a": _klipper("a", "a.test"), "b": _klipper("b", "b.test")}
+    with takeover.registering(None):
+        takeover.follow_registration(added=True, printer_id="b")
+    notes = " ".join(takeover.take_notes())
+    assert takeover.FOLLOW_COMMAND in notes and "Hub console" in notes
+    assert takeover.take_handoff() == hub_view.CONSOLE_SCREENS["klipper"] and takeover.take_handoff() is None
+    assert sent == [] and hub.saved == [] and hub.actions == []
+
+
+def test_moving_a_printer_with_the_listener_off_offers_nothing_but_adding_one_does(hub):
+    hub.raw = dict(LAN_CFG)
+    hub.names = {"a.test": ["192.168.50.18"]}
+    hub.printers = {"a": _klipper("a", "a.test")}
+    with takeover.registering(None):
+        takeover.follow_registration(added=True, printer_id="a", moved=True)
+    assert takeover.take_notes() == [] and takeover.take_handoff() is None
+    takeover.follow_registration(added=True, printer_id="a")
+    assert takeover.FOLLOW_COMMAND in " ".join(takeover.take_notes())
+
+
+def test_a_second_change_within_the_interval_is_refused_and_one_after_it_is_done(hub, monkeypatch):
+    monkeypatch.setattr(ops_printers, "_LISTENER_MIN_INTERVAL", 3.0)
+    _one_printer(hub)
+    req = {"op": "klipper_listener", "id": "a", "change": "add"}
+    assert ops_printers._klipper_listener(req)["notes"]
+    with pytest.raises(protocol.Refused) as refused:
+        ops_printers._klipper_listener(req)
+    assert refused.value.status == 429 and len(hub.saved) == 1
+    stamp = ops_printers._jobs.run_dir() / ops_printers._LISTENER_STAMP
+    os.utime(stamp, (0, 0))      # the last change was long ago
+    hub.raw["native_moonraker"] = {"bind": "0.0.0.0", "clients": ["192.168.50.99"]}
+    assert ops_printers._klipper_listener(req)["notes"] and len(hub.saved) == 2
+
+
+def test_changing_a_printers_address_swaps_the_old_address_for_the_new_one_in_one_write(hub):
+    hub.raw = {**LAN_CFG, "native_moonraker": {"bind": "0.0.0.0", "clients": ["192.168.50.18", "192.168.50.30"]}}
+    hub.names = {"a.test": ["192.168.50.19"], "c.test": ["192.168.50.30"]}
+    hub.printers = {"a": _klipper("a", "a.test"), "c": _klipper("c", "c.test")}       # "a" was at 192.168.50.18
+    takeover.follow_registration(added=True, printer_id="a")
+    assert len(hub.saved) == 1 and _admitted(hub) == ["192.168.50.19", "192.168.50.30"]
+    dropin = [a.arg[1] for a in hub.actions if a.kind == "install_file" and a.arg[0] == takeover.DROPIN]
+    assert len(dropin) == 1 and "192.168.50.18" not in dropin[0] and "192.168.50.19/32" in dropin[0]
+
+
+def test_registry_changes_tell_the_listener_once_per_registration(monkeypatch):
+    """A scan-found printer going into use (configure_klipper), a moved printer (set_address) and a forgotten one each
+    follow; a registration that does several changes follows once, at the end."""
+    calls = []      # (added, printer id) of every follow
+    real = takeover.follow_registration
+    monkeypatch.setattr(takeover, "follow_registration", lambda *, added, printer_id=None, moved=False: calls.append((added, printer_id)))
+    found = registry.detected_klipper("scan-follow.example.com", 7125, "Found")
+    assert calls == []      # only found: not in use, nothing to follow
+    registry.configure_klipper(found.serial, "Found")
+    assert calls == [(True, found.serial)]
+    registry.set_address(found.serial, "moved-follow.example.com", 7125)
+    assert calls[-1] == (True, found.serial) and len(calls) == 2
+    other = registry.detected_klipper("scan2-follow.example.com", 7125, "Other")
+    registry.set_address(other.serial, "moved2-follow.example.com", 7125)       # not in use: nothing follows
+    assert len(calls) == 2
+    monkeypatch.setattr(takeover, "follow_registration", real)
+    seen = []       # what reached the follow at the end of one registration: (printer id, added)
+    monkeypatch.setattr(os, "geteuid", lambda: 0, raising=False)
+    monkeypatch.setattr(config, "load", lambda: dict(ON_CFG))
+    monkeypatch.setattr(takeover, "follow_printer", lambda cfg, pid, *, added, offer=True: seen.append((pid, added)) or [])
+    with takeover.registering(PROOF):
+        registry.configure_klipper(other.serial, "Other")
+        registry.set_address(other.serial, "third-follow.example.com", 7125)
+    assert seen == [(other.serial, True)]

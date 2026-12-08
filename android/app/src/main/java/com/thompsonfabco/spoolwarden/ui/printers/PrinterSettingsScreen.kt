@@ -27,7 +27,6 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.lifecycle.compose.LifecycleStartEffect
 import com.thompsonfabco.spoolwarden.R
 import com.thompsonfabco.spoolwarden.net.Printer
-import com.thompsonfabco.spoolwarden.ui.components.LocalToast
 import com.thompsonfabco.spoolwarden.ui.components.NoticeCard
 import com.thompsonfabco.spoolwarden.ui.components.NoticeKind
 import com.thompsonfabco.spoolwarden.ui.components.ScreenState
@@ -37,6 +36,7 @@ import com.thompsonfabco.spoolwarden.ui.components.SwButtonKind
 import com.thompsonfabco.spoolwarden.ui.components.SwDialog
 import com.thompsonfabco.spoolwarden.ui.components.SwDialogButton
 import com.thompsonfabco.spoolwarden.ui.components.SwIcon
+import com.thompsonfabco.spoolwarden.ui.inventory.HandOff
 import com.thompsonfabco.spoolwarden.ui.theme.SpoolwardenTheme
 
 /**
@@ -52,6 +52,7 @@ fun PrinterSettingsScreen(
     onForgotten: (name: String) -> Unit,
     /** Open the Replace Access Code dialog on arrival (a row whose code was refused). */
     openAccessCode: Boolean = false,
+    consoleFor: () -> HandOff = { HandOff.Hidden },
 ) {
     val state by printerVm.state.collectAsState()
     val editState = edit?.state?.collectAsState()?.value
@@ -74,12 +75,19 @@ fun PrinterSettingsScreen(
         }
     }
     val printer = state.printer
-    val toast = LocalToast.current
-    val listenerText = editState?.listenerNote?.let { stringResource(R.string.printers_listener_note, it) }
+    val showListener = rememberListenerToast(consoleFor)
     LaunchedEffect(editState?.forgotten) {
         if (editState?.forgotten == true && printer != null) {
             onForgotten(printer.name)
-            if (listenerText != null) toast?.show(listenerText)     // what the Hub's Klipper listener did about it
+            editState.listenerNote?.let { showListener(it, editState.listenerHandOff) }     // what the Hub's Klipper listener did about it
+        }
+    }
+    LaunchedEffect(editState?.listenerNote) {       // a changed address: the old one out of the listener, the new one in
+        val note = editState?.listenerNote
+        if (note != null && !editState.forgotten) {
+            val handOff = editState.listenerHandOff
+            edit?.listenerNoteShown()
+            showListener(note, handOff)
         }
     }
     val space = SpoolwardenTheme.space

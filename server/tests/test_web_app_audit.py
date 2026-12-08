@@ -117,6 +117,20 @@ class ChangingKit(PrintersKit):
         return {"ok": True, "id": gone}
 
 
+class ListenerKit(ChangingKit):
+    """ChangingKit whose Klipper add answers as a base Hub does for a paired device: the printer is in, the listener is not
+    changed, and the answer names the console's Klipper screen."""
+
+    def post(self, path, body):
+        out = super().post(path, body)
+        if path == "/api/printers" and body.get("family") == "klipper":
+            out.update(listener=LISTENER_NOTE, console_path="#inventory/klipper")
+        return out
+
+
+LISTENER_NOTE = "The Klipper compatibility listener has not followed this change: open the Hub console, Klipper screen, or run: sudo spoolwarden klipper-compat --follow"
+
+
 class GuidedKit(ChangingKit):
     """ChangingKit that also answers the guided add's search and test (a found Klipper printer; a test that fails) and Clear slot (EV6b)."""
 
@@ -387,6 +401,16 @@ def test_the_page_audit_passes_on_the_printers_list_and_one_printer(served_print
 
 
 @pytest.fixture
+def served_listener(tmp_path, monkeypatch, spoolman_url):
+    """The Printers module over a kit that answers a Klipper add with the listener's hand-off."""
+    running = _serve_printers(tmp_path, monkeypatch, spoolman_url, ListenerKit)
+    try:
+        yield running.url + "/intake"
+    finally:
+        running.stop()
+
+
+@pytest.fixture
 def served_guided(tmp_path, monkeypatch, spoolman_url):
     """The Printers module over a kit that finds a Klipper printer, fails its test, and answers Clear slot."""
     running = _serve_printers(tmp_path, monkeypatch, spoolman_url, GuidedKit)
@@ -422,6 +446,12 @@ def test_a_printer_just_added_opens_with_added(served_changing, flow, width):
     assert out["opened"] and out["cardsAfter"] == out["cardsBefore"] + 1, json.dumps(out)
     assert out["hash"].startswith("#printers/") and out["events"][-1] == "hashchange:" + out["hash"], json.dumps(out)
     assert out["added"] and out["title"].startswith(out["h1"] if width <= 600 else "P1S" if flow == "add-found" else "Bench Voron"), json.dumps(out)
+
+
+def test_a_klipper_add_that_the_hub_could_not_follow_says_so_in_a_toast(served_listener):
+    """The base Hub's answer (the listener unchanged, the console's Klipper screen named) reaches the person as the Hub's own sentence."""
+    out = _flow(served_listener, "add-klipper", 375)
+    assert any(LISTENER_NOTE in t and t.startswith("Klipper compatibility: ") for t in out["toasts"]), json.dumps(out)
 
 
 @pytest.mark.parametrize("width", [375, 768])

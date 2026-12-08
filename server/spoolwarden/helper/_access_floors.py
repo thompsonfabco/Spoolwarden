@@ -65,6 +65,7 @@ _ENTERPRISE_OP_PERMS: dict[str, tuple[str, int]] = {
     "report_open": ("system.logs", _RO),
     "station_pairing": ("devices.stations", _RW),
     "reader_usb": ("devices.stations", _RW),
+    "klipper_listener": ("printers.manage", _RW),
     "local_intake_token_set": ("devices.paired", _RW),
     "local_intake_token_remove": ("devices.paired", _RW),
     "session_seals_drop": ("enterprise.users", _RW),

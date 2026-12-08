@@ -838,10 +838,13 @@ def test_registering_a_klipper_printer_in_the_console_admits_it_when_the_listene
     from spoolwarden.enterprise.auth import helper_client
     c = client(both)
     applied = _listener_on(monkeypatch, {NAME: "192.168.50.18"})
+    asked, inner = [], helper_client._TRANSPORT       # what the console's route sent the helper
+    helper_client.set_transport(lambda req: asked.append(req) or inner(req))
     try:
         r = post(c, "printers/klipper", {"host": NAME, "name": "Near"})
     finally:
         helper_client.set_transport(None)
+    assert len(asked) == 1 and asked[0]["op"] == "klipper_listener" and asked[0]["code"] == CODE        # the console holds the code: the helper is asked with it
     assert r.status_code == 200 and r.json()["listener"].startswith("The Klipper compatibility listener admits this printer now. On Near, set: [")
     assert config.load()["native_moonraker"]["clients"] == ["192.168.50.18"]       # the written policy
     assert any(a.kind == "install_file" and "IPAddressAllow=192.168.50.18/32" in str(a.arg) for a in applied)

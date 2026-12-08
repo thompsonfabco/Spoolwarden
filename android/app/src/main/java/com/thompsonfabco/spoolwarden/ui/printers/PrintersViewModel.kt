@@ -156,6 +156,8 @@ data class PrintersUiState(
     val added: String? = null,
     /** What the Hub's Klipper listener did about a printer just added: the screen says so once. */
     val listenerNote: String? = null,
+    /** The Hub could not change the listener itself: the note comes with a way into the console's Klipper screen. */
+    val listenerHandOff: Boolean = false,
     val unauthorized: Boolean = false,
     val mismatch: Pair<String, String>? = null,
 ) {
@@ -327,6 +329,7 @@ class PrintersViewModel(
                 var keyOnAdd = false
                 // what the Hub's Klipper listener did about the new printer (a note or an offer), shown once
                 var listener: String? = null
+                var listenerHandOff = false
                 if (d.createdId != null) {
                     id = d.createdId
                     shown = d.createdName
@@ -343,6 +346,7 @@ class PrintersViewModel(
                     id = p.id
                     shown = p.name
                     listener = p.listener
+                    listenerHandOff = p.listenerHandOff
                     settleLater()
                     _state.update { it.copy(klipper = it.klipper?.copy(createdId = p.id, createdName = p.name)) }
                 }
@@ -358,7 +362,7 @@ class PrintersViewModel(
                         return@guard
                     }
                 }
-                _state.update { it.copy(klipper = null, added = shown, listenerNote = listener, mapOffer = MapOffer(id, shown)) }
+                _state.update { it.copy(klipper = null, added = shown, listenerNote = listener, listenerHandOff = listenerHandOff, mapOffer = MapOffer(id, shown)) }
                 load()
             }
         }
@@ -457,7 +461,7 @@ class PrintersViewModel(
     /** The screen showed the "Added" message. */
     fun addedShown() = _state.update { it.copy(added = null) }
 
-    fun listenerNoteShown() = _state.update { it.copy(listenerNote = null) }
+    fun listenerNoteShown() = _state.update { it.copy(listenerNote = null, listenerHandOff = false) }
 
     private suspend fun guard(onError: (Problem) -> Unit, block: suspend () -> Unit) {
         try {

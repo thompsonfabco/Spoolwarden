@@ -778,6 +778,19 @@ class SetupPage:
             raise Refused(int(r.get("status") or 500), str(r.get("error") or "the setup helper refused"), **extra)
         return r, fh
 
+    @staticmethod
+    def _helper_proof(body: dict) -> dict | None:
+        """What the helper's access check takes from this request (the fields `_helper` adds: the setup code, the Enterprise
+        session, the client), for work a console route does itself and hands on; None when the request holds neither."""
+        proof = {"client": _CLIENT.get()}
+        if _ENTERPRISE_SESSION.get():
+            proof["enterprise_session"] = _ENTERPRISE_SESSION.get()
+        code = body.get("code") if isinstance(body, dict) else None
+        code = code.strip() if isinstance(code, str) and code.strip() else _UNLOCK_CODE.get()
+        if code:
+            proof["code"] = code
+        return proof if len(proof) > 1 else None
+
     async def _helper(self, req: dict) -> dict:
         req.setdefault("client", _CLIENT.get())
         es = _ENTERPRISE_SESSION.get()
@@ -1224,10 +1237,13 @@ class SetupPage:
     async def printer_forget(self, request: Request, body: dict):
         serial = self._serial(request)
 
+        proof = self._helper_proof(body)
+
         def run() -> tuple[bool, str]:
             from .. import moonraker_takeover
             p = self._entry(serial)
-            gone = registry.remove(serial)
+            with moonraker_takeover.registering(proof):
+                gone = registry.remove(serial)
             if gone and p.family in ("bambu", "klipper"):
                 from ..bridge import auto_slot
                 auto_slot.default_store().drop_printer(serial)

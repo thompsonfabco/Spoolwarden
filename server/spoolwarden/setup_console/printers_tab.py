@@ -210,18 +210,21 @@ def routes(page) -> list[tuple]:
         page._manager("klipper")
         name, key, port = page._opt_text(body, "name"), api_key(body), port_of(body)
 
+        proof = page._helper_proof(body)
+
         def run() -> tuple[str, str | None, str]:
             host, _, note = checked_address(body, "host")
             same = registry.klipper_at(registry.load(), host, port) or found_by_name(host, port)
             if same is not None and same.configured:
                 raise Refused(409, f"{registry.display_name(same)} is already at {host}:{port}", field="host")
-            if same is not None:        # a scan found it (by this address, or the address this name stands for): into use
-                registry.configure_klipper(same.serial, name)
-                if same.host.lower() != host.lower():
-                    registry.set_address(same.serial, host, port)       # the name, as typed, is what the owner wants kept
-                pid = same.serial
-            else:
-                pid = registry.add_klipper(name or host, host, port).serial
+            with moonraker_takeover.registering(proof):     # the listener follows once, when the printer is all in
+                if same is not None:        # a scan found it (by this address, or the address this name stands for): into use
+                    registry.configure_klipper(same.serial, name)
+                    if same.host.lower() != host.lower():
+                        registry.set_address(same.serial, host, port)       # the name, as typed, is what the owner wants kept
+                    pid = same.serial
+                else:
+                    pid = registry.add_klipper(name or host, host, port).serial
             if key:
                 registry.set_api_key(pid, key)
             page.printers.sync()
@@ -332,8 +335,9 @@ def routes(page) -> list[tuple]:
         the page, the web app and the app all ask for it, so every interface behaves the same."""
         serial = page._serial(request)
         access = page._access_code(body) if "access_code" in body else None
+        proof = page._helper_proof(body)
 
-        def run() -> str | None:
+        def run() -> tuple[str | None, str]:
             p = page._entry(serial)
             if access is not None and p.family == "klipper":
                 raise Refused(400, "a Klipper printer has no Access Code", field="access_code")
@@ -343,14 +347,15 @@ def routes(page) -> list[tuple]:
                 other = registry.klipper_at(registry.load(), host, port)
                 if other is not None and other.serial != serial:
                     raise Refused(409, f"{registry.display_name(other)} is already at {host}:{port}", field="address")
-            registry.set_address(serial, host, port)
+            with moonraker_takeover.registering(proof):     # the old address goes out of the listener, the new one comes in
+                registry.set_address(serial, host, port)
             if access is not None:
                 registry.set_code(serial, access, replace=True)     # clears the pin, as adding the printer again
             page.printers.sync()
-            return note
-        note = await anyio.to_thread.run_sync(run)
+            return note, " ".join(moonraker_takeover.take_notes())
+        note, listener = await anyio.to_thread.run_sync(run)
         page.audit(request, f"printer {serial} address changed")
-        return {"ok": True, **({"note": note} if note else {})}
+        return {"ok": True, **({"note": note} if note else {}), **({"listener": listener} if listener else {})}
 
     async def unpin(request, body):
         serial = page._serial(request)

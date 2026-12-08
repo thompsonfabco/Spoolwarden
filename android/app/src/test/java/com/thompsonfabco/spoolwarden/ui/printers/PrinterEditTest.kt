@@ -3,6 +3,7 @@ package com.thompsonfabco.spoolwarden.ui.printers
 import com.thompsonfabco.spoolwarden.R
 import com.thompsonfabco.spoolwarden.net.ApiError
 import com.thompsonfabco.spoolwarden.net.FingerprintMismatch
+import com.thompsonfabco.spoolwarden.net.ListenerNote
 import com.thompsonfabco.spoolwarden.net.Printer
 import com.thompsonfabco.spoolwarden.net.PrinterEditResult
 import kotlinx.coroutines.CompletableDeferred
@@ -43,12 +44,14 @@ class PrinterEditTest {
         var removed = 0
         var error: Exception? = null
         var note: String? = null
+        var listenerReply: String? = null       // what the Hub's answer to an edit says about the Klipper listener
+        var consolePath: String? = null         // the console screen it names when it could not change the listener
         var gate: CompletableDeferred<Unit>? = null
         override suspend fun editPrinter(id: String, changes: JsonObject): PrinterEditResult {
             edits += changes
             gate?.await()
             error?.let { throw it }
-            return PrinterEditResult(reply, changes.keys.toList(), note)
+            return PrinterEditResult(reply, changes.keys.toList(), note, listenerReply, consolePath)
         }
         override suspend fun removePrinter(id: String) {
             removed++
@@ -56,9 +59,10 @@ class PrinterEditTest {
             error?.let { throw it }
         }
         var listener: String? = null
-        override suspend fun removePrinterNoted(id: String): String? {
+        var handOff = false
+        override suspend fun removePrinterNoted(id: String): ListenerNote? {
             removePrinter(id)
-            return listener
+            return listener?.let { ListenerNote(it, handOff) }
         }
     }
 
@@ -234,6 +238,31 @@ class PrinterEditTest {
         runCurrent()
         assertTrue(v.state.value.forgotten)
         assertEquals("The Klipper compatibility listener no longer admits the removed printer.", v.state.value.listenerNote)
+    }
+
+    @Test fun aPairedDevicesForgetKeepsTheHandOffToTheConsole() = runTest(dispatcher) {
+        fake.listener = "open the Hub console, Klipper screen"
+        fake.handOff = true
+        val v = vm("klipper")
+        v.askForget()
+        v.confirmForget()
+        runCurrent()
+        assertEquals("open the Hub console, Klipper screen", v.state.value.listenerNote)
+        assertTrue(v.state.value.listenerHandOff)
+        v.listenerNoteShown()
+        assertNull(v.state.value.listenerNote)
+        assertFalse(v.state.value.listenerHandOff)
+    }
+
+    @Test fun aChangedKlipperAddressKeepsWhatTheListenerSaidAndTheHandOff() = runTest(dispatcher) {
+        fake.listenerReply = "open the Hub console, Klipper screen"
+        fake.consolePath = "#inventory/klipper"
+        val v = vm("klipper")
+        v.open(EditField.ADDRESS)
+        v.submit("voron2.example", "7125", "")
+        runCurrent()
+        assertEquals("open the Hub console, Klipper screen", v.state.value.listenerNote)
+        assertTrue(v.state.value.listenerHandOff)
     }
 
     @Test fun aFailedForgetStaysAndSaysWhy() = runTest(dispatcher) {

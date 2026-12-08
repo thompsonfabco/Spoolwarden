@@ -381,6 +381,8 @@ class PrintersApp:
         out = {"printer": {k: (r.get("printer") or {}).get(k) for k in MANAGE_FIELDS}}
         if r.get("listener"):
             out["listener"] = r["listener"]       # what the Klipper listener did about the new printer
+        if r.get("console_path"):
+            out["console_path"] = r["console_path"]     # where the owner finishes it, when this Hub could not
         return out
 
     async def scan(self, request: Request):
@@ -408,6 +410,9 @@ class PrintersApp:
         out = {"printer": {k: (r.get("printer") or {}).get(k) for k in MANAGE_FIELDS}, "changed": r.get("changed", [])}
         if r.get("note"):
             out["note"] = r["note"]
+        for k in ("listener", "console_path"):      # what the Klipper listener did about the new address, and where to finish it
+            if r.get(k):
+                out[k] = r[k]
         return out
 
     async def forget(self, request: Request):

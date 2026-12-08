@@ -138,7 +138,7 @@ def test_a_process_that_never_read_the_settings_refuses_rather_than_guess(dirs, 
 # ---------------------------------------------------------------------------
 
 
-BASE_NO_CODE = ("trust_status", "backup_last", "klipper_listener")
+BASE_NO_CODE = ("trust_status", "backup_last")
 ENTERPRISE_NO_CODE = [op for op in setup_helper.NO_CODE_OPS if op not in BASE_NO_CODE]
 
 

@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import com.thompsonfabco.spoolwarden.R
 import com.thompsonfabco.spoolwarden.net.ApiError
 import com.thompsonfabco.spoolwarden.net.FingerprintMismatch
+import com.thompsonfabco.spoolwarden.net.ListenerNote
 import com.thompsonfabco.spoolwarden.net.Printer
 import com.thompsonfabco.spoolwarden.net.PrinterEditResult
 import kotlinx.coroutines.CancellationException
@@ -23,7 +24,7 @@ interface PrinterEditBackend {
     suspend fun removePrinter(id: String)
 
     /** Forgets the printer and returns the Hub's Klipper listener note about it, or null (a fake that has none). */
-    suspend fun removePrinterNoted(id: String): String? {
+    suspend fun removePrinterNoted(id: String): ListenerNote? {
         removePrinter(id)
         return null
     }
@@ -68,6 +69,8 @@ data class PrinterEditUiState(
     val forgotten: Boolean = false,
     /** What the Hub's Klipper listener did about the forgotten printer; shown once as a toast. */
     val listenerNote: String? = null,
+    /** The Hub could not change the listener itself: the note comes with a way into the console's Klipper screen. */
+    val listenerHandOff: Boolean = false,
     val unauthorized: Boolean = false,
     val mismatch: Pair<String, String>? = null,
 )
@@ -152,11 +155,17 @@ class PrinterEditViewModel(
                 val r = backend.editPrinter(id, body)
                 onChanged(r.printer)
                 _state.update {
-                    it.copy(dialog = null, note = saved(d.field, v, r), hubNote = r.note?.ifBlank { null })
+                    it.copy(
+                        dialog = null, note = saved(d.field, v, r), hubNote = r.note?.ifBlank { null },
+                        listenerNote = r.listener?.ifBlank { null }, listenerHandOff = !r.consolePath.isNullOrBlank(),
+                    )
                 }
             }
         }
     }
+
+    /** The screen showed the Klipper listener's note; it is shown once. */
+    fun listenerNoteShown() = _state.update { it.copy(listenerNote = null, listenerHandOff = false) }
 
     fun askForget() = _state.update { it.copy(confirmForget = true, note = null, hubNote = null) }
 
@@ -169,7 +178,7 @@ class PrinterEditViewModel(
         viewModelScope.launch {
             guard(onError = { p -> _state.update { it.copy(note = Note(p.say(), ok = false)) } }) {
                 val noted = backend.removePrinterNoted(id)
-                _state.update { it.copy(forgotten = true, listenerNote = noted) }
+                _state.update { it.copy(forgotten = true, listenerNote = noted?.text, listenerHandOff = noted?.handOff == true) }
             }
             _state.update { it.copy(busy = false, confirmForget = false) }
         }
