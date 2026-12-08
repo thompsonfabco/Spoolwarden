@@ -5,19 +5,19 @@
 #
 # Default: the server suite and pc-sync in parallel, then printer-pack + orca-spool-sync + the reader's tools, the design tokens and the get.sh end
 # to end. --root adds the tests that need root (sudo without a password), --klipper the Klipper end to end (tools/e2e/klipper.sh),
-# --lint shellcheck. The printer-pack, orca-spool-sync, reader and tests/ run ("other") is on FK_TESTENV_OTHER_WORKERS workers
+# --lint shellcheck. The printer-pack, orca-spool-sync, reader and tests/ run ("other") is on SPOOLWARDEN_TESTENV_OTHER_WORKERS workers
 # (default 8, worksteal) with no second try alone, so what fails there in the crowd fails the suite. PYTEST-ARGS go to the server suite (for example --durations=30). Every suite runs even after a failure, and
 # the last lines are each suite's counts and wall time; the exit code is non-zero if any of them failed.
 #
 # Timing: every pytest run passes --durations=60 first, so its 60 slowest test phases are listed (a --durations in PYTEST-ARGS
-# comes later and wins), and writes a junit XML (<run>.xml; a second try alone is <run>-again.xml) to FK_TESTENV_RESULTS, by
+# comes later and wins), and writes a junit XML (<run>.xml; a second try alone is <run>-again.xml) to SPOOLWARDEN_TESTENV_RESULTS, by
 # default results/ in the run folder under ~/.cache/filament-kit, which is kept when the rest of the run folder goes; the
 # summary's last line names it, and run folders older than 7 days are removed at the next start. Each run prints its clock time
 # at start and at end.
 #
 # CI splits the server suite into parallel jobs, because on a 4-core runner the whole of it outlasts any sensible time limit:
 # --shard I/N runs the not-browser_audit tests of shard I of N (1-based), a fixed split of the test files (tools/testenv_plugin/
-# fk_shard.py), and --shard audit runs the browser_audit tests alone (every test of a browser lane file in fk_lanes.py carries the
+# sw_shard.py), and --shard audit runs the browser_audit tests alone (every test of a browser lane file in sw_lanes.py carries the
 # mark, so the non-browser runs never start a browser). Both run the server suite only. Every file is in exactly one
 # shard and the audit group takes the marked tests of all of them, so the shards and the audit group together are the whole
 # suite (server/tests/test_testenv_shards.py proves that, and that the workflow runs every shard). --list prints a shard's files
@@ -38,7 +38,7 @@
 # venv, so clones can share one.
 #
 # Enterprise PostgreSQL tests require PostgreSQL 16-18 binaries (initdb, pg_ctl, psql) in /usr/lib/postgresql/16..18/bin,
-# PATH, or FK_PG_BIN. On Ubuntu/Debian, write create_main_cluster = false to
+# PATH, or SPOOLWARDEN_PG_BIN (the old FK_PG_BIN works too). On Ubuntu/Debian, write create_main_cluster = false to
 # /etc/postgresql-common/createcluster.d/50-spoolwarden.conf before installing:
 #   postgresql-common postgresql-16 postgresql-client-16 libpq5
 set -uo pipefail
@@ -49,9 +49,9 @@ WITH_ROOT=0
 WITH_KLIPPER=0
 WITH_LINT=0
 RETRY=1
-WORKERS=${FK_TESTENV_WORKERS:-auto}
-OTHER_WORKERS=${FK_TESTENV_OTHER_WORKERS:-8}
-SUITE_TIMEOUT=${FK_SUITE_TIMEOUT:-1500}
+WORKERS=${SPOOLWARDEN_TESTENV_WORKERS:-auto}
+OTHER_WORKERS=${SPOOLWARDEN_TESTENV_OTHER_WORKERS:-8}
+SUITE_TIMEOUT=${SPOOLWARDEN_SUITE_TIMEOUT:-1500}
 EXTRA=()
 SHARD=
 LIST=0
@@ -107,7 +107,7 @@ if [ -n "$SHARD" ] && [ "$SHARD" != audit ]; then
     part=${SHARD#audit:}
     mode=()
     [[ "$SHARD" != audit:* ]] || mode=(audit)
-    out=$(python3 "$ROOT/tools/testenv_plugin/fk_shard.py" "${part%/*}" "${part#*/}" "$ROOT/server/tests" "${mode[@]}") || exit 2
+    out=$(python3 "$ROOT/tools/testenv_plugin/sw_shard.py" "${part%/*}" "${part#*/}" "$ROOT/server/tests" "${mode[@]}") || exit 2
     [ -n "$out" ] && mapfile -t SHARD_FILES <<< "$out" || SHARD_FILES=()
     [ "${#SHARD_FILES[@]}" -gt 0 ] && [ -n "${SHARD_FILES[0]}" ] || { echo "error: shard $SHARD has no test file" >&2; exit 2; }
     SHARD_FILES=("${SHARD_FILES[@]/#/tests/}")      # pytest runs in server/
@@ -119,7 +119,7 @@ if [ "$LIST" -eq 1 ]; then
 fi
 
 # Self-hosted CI can place both its dependency cache and its run folders on the test volume.
-CACHE=${FK_TESTENV_CACHE:-$HOME/.cache/filament-kit}
+CACHE=${SPOOLWARDEN_TESTENV_CACHE:-$HOME/.cache/filament-kit}
 (umask 077 && mkdir -p "$CACHE") || exit 2
 
 # Only expire the recipe's own old run folders, as before. A lease protects
@@ -153,8 +153,8 @@ import os
 import sys
 
 try:
-    reserve = int(os.environ.get("FK_TESTENV_MIN_FREE_MIB", "0"))
-    inodes = int(os.environ.get("FK_TESTENV_MIN_FREE_INODES", "0"))
+    reserve = int(os.environ.get("SPOOLWARDEN_TESTENV_MIN_FREE_MIB", "0"))
+    inodes = int(os.environ.get("SPOOLWARDEN_TESTENV_MIN_FREE_INODES", "0"))
     if reserve < 0 or inodes < 0:
         raise ValueError("negative disk reserve")
 except ValueError as exc:
@@ -183,7 +183,7 @@ disk_guard "$CACHE" || exit 2
 key=$( { cat "$ROOT/server/pyproject.toml" "$ROOT/server/spoolwarden/enterprise-requirements.txt" "$ROOT/pc-sync/pyproject.toml"
          python3 -c 'import os, sys; print(sys.version); print(os.path.realpath(sys.executable)); print(sys.base_prefix)'
        } | sha256sum | cut -c1-16)
-VENV=${FK_TEST_VENV:-$CACHE/venv-$key}   # FK_TEST_VENV: the recipe's own tests, which have one already
+VENV=${SPOOLWARDEN_TEST_VENV:-$CACHE/venv-$key}   # SPOOLWARDEN_TEST_VENV: the recipe's own tests, which have one already
 export PIP_CACHE_DIR=$CACHE/pip
 (
     flock 9                                 # two runs at once: one builds, the other waits and reuses it
@@ -211,16 +211,16 @@ RUN=$KEEP
 # still protect their run folder from retention cleanup.
 exec 8>"$KEEP/.lease" || exit 2
 flock -n 8 || exit 2
-# FK_TEST_RAMDIR names a memory file system of the test box's own (a tmpfs mount sized for a run): the run folder, every
+# SPOOLWARDEN_TEST_RAMDIR names a memory file system of the test box's own (a tmpfs mount sized for a run): the run folder, every
 # --basetemp, the throwaway PostgreSQL clusters and TMPDIR then live there, and the junit XML stays in the home folder so
 # it outlives the run. Unset, or not a writable folder: the home folder, as before.
-if [ -n "${FK_TEST_RAMDIR:-}" ]; then
-    if [ -d "$FK_TEST_RAMDIR" ] && [ -w "$FK_TEST_RAMDIR" ]; then
-        RUN=$(mktemp -d "$FK_TEST_RAMDIR/run.XXXXXX") || exit 2
+if [ -n "${SPOOLWARDEN_TEST_RAMDIR:-}" ]; then
+    if [ -d "$SPOOLWARDEN_TEST_RAMDIR" ] && [ -w "$SPOOLWARDEN_TEST_RAMDIR" ]; then
+        RUN=$(mktemp -d "$SPOOLWARDEN_TEST_RAMDIR/run.XXXXXX") || exit 2
         mkdir -p "$RUN/temp" || exit 2
         export TMPDIR=$RUN/temp
     else
-        echo "note: FK_TEST_RAMDIR=$FK_TEST_RAMDIR is not a writable folder; the run stays in $CACHE" >&2
+        echo "note: SPOOLWARDEN_TEST_RAMDIR=$SPOOLWARDEN_TEST_RAMDIR is not a writable folder; the run stays in $CACHE" >&2
     fi
 fi
 # Every run has a TMPDIR of its own, which the trap below removes: what the tests and the browsers they start leave in the
@@ -232,7 +232,7 @@ if [ "${TMPDIR:-}" != "$RUN/temp" ]; then
     RUN_TMP=$(mktemp -d -t sw-run.XXXXXX) || exit 2    # -t: in $TMPDIR, else the system temp folder
     export TMPDIR=$RUN_TMP
 fi
-RESULTS=${FK_TESTENV_RESULTS:-$KEEP/results}
+RESULTS=${SPOOLWARDEN_TESTENV_RESULTS:-$KEEP/results}
 mkdir -p "$RESULTS" || exit 2
 # shellcheck disable=SC2317,SC2329  # the trap below calls it (SC2317 is what shellcheck before 0.10 says)
 cleanup() {
@@ -290,15 +290,15 @@ has_selector() {
 PYTEST=("$VENV/bin/python" -m pytest -q -rfEs -p no:cacheprovider --durations=60)
 FLAKY=()
 
-OUTCOMES=("$VENV/bin/python" "$ROOT/tools/testenv_plugin/fk_outcomes.py")
+OUTCOMES=("$VENV/bin/python" "$ROOT/tools/testenv_plugin/sw_outcomes.py")
 
 # parallel NAME DIR [PYTEST-ARGS]: run, and what failed once more alone. pytest itself says what failed and what was reached, in a
-# file (fk_outcomes), so nothing here depends on how a line of its output happens to read.
+# file (sw_outcomes), so nothing here depends on how a line of its output happens to read.
 parallel() {
     local name=$1 dir=$2 ids passed why kept first out
     local first_out=$RUN/$name.outcomes again_out=$RUN/$name.outcomes-again
     shift 2
-    run "$name" "$dir" "${PYTEST[@]}" -p fk_outcomes --fk-outcomes="$first_out" --junitxml="$RESULTS/$name.xml" -n "$WORKERS" --dist=worksteal --basetemp="$RUN/t-$name" "$@"
+    run "$name" "$dir" "${PYTEST[@]}" -p sw_outcomes --sw-outcomes="$first_out" --junitxml="$RESULTS/$name.xml" -n "$WORKERS" --dist=worksteal --basetemp="$RUN/t-$name" "$@"
     case "${LAST_RC:-0}:$RETRY" in 0:*|1:1) ;; *) return 0 ;; esac    # exit 0 must have reached every test as well
     if ! why=$("${OUTCOMES[@]}" complete "$first_out"); then     # what wasn't reached can't pass by what was: no second try
         FAILED=1
@@ -314,7 +314,7 @@ parallel() {
     FAILED=$first
     unset 'SUMMARY[-1]'
     kept=$LAST_COUNTS
-    run "$name" "$dir" "${PYTEST[@]}" -p fk_outcomes --fk-outcomes="$again_out" --junitxml="$RESULTS/$name-again.xml" --basetemp="$RUN/t-$name-again" "${ids[@]}"
+    run "$name" "$dir" "${PYTEST[@]}" -p sw_outcomes --sw-outcomes="$again_out" --junitxml="$RESULTS/$name-again.xml" --basetemp="$RUN/t-$name-again" "${ids[@]}"
     unset 'SUMMARY[-1]'
     out=$("${OUTCOMES[@]}" passed "$again_out") || out=""
     [ -n "$out" ] && mapfile -t passed <<< "$out" || passed=()
@@ -329,8 +329,9 @@ parallel() {
 
 has_pg_bin() {
     local d ver
-    if [ -n "${FK_PG_BIN:-}" ]; then
-        [ -x "$FK_PG_BIN/initdb" ] && [ -x "$FK_PG_BIN/pg_ctl" ] && [ -x "$FK_PG_BIN/psql" ]
+    PG_BIN=${SPOOLWARDEN_PG_BIN:-${FK_PG_BIN:-}}    # the new name first, then the old one
+    if [ -n "$PG_BIN" ]; then
+        [ -x "$PG_BIN/initdb" ] && [ -x "$PG_BIN/pg_ctl" ] && [ -x "$PG_BIN/psql" ]
         return $?
     fi
     for d in /usr/lib/postgresql/1[6-8]/bin; do
@@ -347,15 +348,15 @@ has_pg_bin() {
 
 if wanted server; then
     if ! has_pg_bin; then
-        echo "note: PostgreSQL 16-18 binaries (initdb, pg_ctl, psql) not found in /usr/lib/postgresql/16..18/bin, PATH, or FK_PG_BIN; Enterprise PostgreSQL tests will fail on Linux (install postgresql-common postgresql-16 postgresql-client-16 libpq5 with create_main_cluster = false)." >&2
+        echo "note: PostgreSQL 16-18 binaries (initdb, pg_ctl, psql) not found in /usr/lib/postgresql/16..18/bin, PATH, or SPOOLWARDEN_PG_BIN; Enterprise PostgreSQL tests will fail on Linux (install postgresql-common postgresql-16 postgresql-client-16 libpq5 with create_main_cluster = false)." >&2
     fi
     if [[ "$SHARD" != audit* ]]; then
-        parallel server "$ROOT/server" -p fk_pg -m "not browser_audit" "${SHARD_FILES[@]}" "${EXTRA[@]}"
+        parallel server "$ROOT/server" -p sw_pg -m "not browser_audit" "${SHARD_FILES[@]}" "${EXTRA[@]}"
     fi
     if { [ -z "$SHARD" ] || [[ "$SHARD" = audit* ]]; } && grep -rqs --include='*.py' browser_audit "$ROOT/server/tests"; then      # a tree without any has nothing to run as a group
         saved=$WORKERS
-        WORKERS=${FK_TESTENV_AUDIT_WORKERS:-2}
-        parallel server-audit "$ROOT/server" -p fk_pg -m browser_audit "${SHARD_FILES[@]}" "${EXTRA[@]}"
+        WORKERS=${SPOOLWARDEN_TESTENV_AUDIT_WORKERS:-2}
+        parallel server-audit "$ROOT/server" -p sw_pg -m browser_audit "${SHARD_FILES[@]}" "${EXTRA[@]}"
         if [ "${LAST_RC:-0}" -eq 5 ] && has_selector; then       # exit 5 = nothing selected: the person's own -k or path asked for that
             FAILED=$FAILED_BEFORE
             unset 'SUMMARY[-1]'
@@ -375,7 +376,7 @@ if wanted get; then
 fi
 if [ "$WITH_ROOT" -eq 1 ]; then
     SUDO=()
-    [ "$(id -u)" -eq 0 ] || SUDO=(sudo -n env "PYTHONPATH=$PYTHONPATH" PYTHONDONTWRITEBYTECODE=1 ${LD_LIBRARY_PATH:+"LD_LIBRARY_PATH=$LD_LIBRARY_PATH"} ${FK_PG_BIN:+"FK_PG_BIN=$FK_PG_BIN"})
+    [ "$(id -u)" -eq 0 ] || SUDO=(sudo -n env "PYTHONPATH=$PYTHONPATH" PYTHONDONTWRITEBYTECODE=1 ${LD_LIBRARY_PATH:+"LD_LIBRARY_PATH=$LD_LIBRARY_PATH"} ${PG_BIN:+"SPOOLWARDEN_PG_BIN=$PG_BIN"})
     # The tests that need real root, in one list: test_root_links.py, and the Enterprise cases collected only in a
     # run as root (enterprise_no_skip.py fails a root skip on Linux, so a run that is not root leaves them out)
     ROOT_TESTS=(
@@ -386,7 +387,7 @@ if [ "$WITH_ROOT" -eq 1 ]; then
         "tests/test_enterprise_c2_a_rootfs.py::test_p1_modules_apply_steps_and_pairing_touch_service_folders_only_through_the_wrappers[real-root]"
         tests/test_enterprise_pg_root_install.py
     )
-    run root "$ROOT/server" "${SUDO[@]}" "${PYTEST[@]}" -p fk_pg --junitxml="$RESULTS/root.xml" --basetemp="$RUN/t-root" "${ROOT_TESTS[@]}"
+    run root "$ROOT/server" "${SUDO[@]}" "${PYTEST[@]}" -p sw_pg --junitxml="$RESULTS/root.xml" --basetemp="$RUN/t-root" "${ROOT_TESTS[@]}"
 fi
 if [ "$WITH_KLIPPER" -eq 1 ]; then
     run klipper "$ROOT" bash tools/e2e/klipper.sh

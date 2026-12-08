@@ -88,8 +88,8 @@ class Run:
         self.logs.mkdir(parents=True, exist_ok=True)
         self.n = 0
         self.results: list[dict] = []
-        pip_cache = os.environ.get("FK_E2E_PIP_CACHE") or str(work / "pipcache")
-        if os.environ.get("FK_E2E_PIP_CACHE"):
+        pip_cache = os.environ.get("SPOOLWARDEN_E2E_PIP_CACHE") or str(work / "pipcache")
+        if os.environ.get("SPOOLWARDEN_E2E_PIP_CACHE"):
             Path(pip_cache).mkdir(parents=True, exist_ok=True)
         self.env = dict(os.environ, PIP_CACHE_DIR=pip_cache, DEBIAN_FRONTEND="noninteractive")
 
@@ -426,8 +426,8 @@ class Releases:
             return self.previous_built[tag]
         tree = self.work / f"previous-{tag}"
         tree.mkdir()
-        # FK_E2E_GIT_DIR: the repository's own .git when SRC is a worktree whose .git file names another OS's path
-        git = ["--git-dir", os.environ["FK_E2E_GIT_DIR"]] if os.environ.get("FK_E2E_GIT_DIR") else ["-C", str(SRC)]
+        # SPOOLWARDEN_E2E_GIT_DIR: the repository's own .git when SRC is a worktree whose .git file names another OS's path
+        git = ["--git-dir", os.environ["SPOOLWARDEN_E2E_GIT_DIR"]] if os.environ.get("SPOOLWARDEN_E2E_GIT_DIR") else ["-C", str(SRC)]
         r = self.run.sh(
             ["bash", "-c", 'set -o pipefail; git -c safe.directory="*" "${@:4}" archive --format=tar '
              '"refs/tags/$1" | tar -x -C "$2"', "archive", tag, str(tree), "", *git],
@@ -436,7 +436,7 @@ class Releases:
         if r.returncode:
             raise Fail(
                 f"cannot read tag {tag} from {SRC} (a clone with its tags, not a worktree of another OS; "
-                f"FK_E2E_GIT_DIR names its .git): {r.stderr[-400:]}"
+                f"SPOOLWARDEN_E2E_GIT_DIR names its .git): {r.stderr[-400:]}"
             )
         sign_release.set_pubkey(tree, self.pub)
         m = re.search(r'^__version__ = "([^"]+)"', (tree / "server/spoolwarden/__init__.py").read_text(encoding="utf-8"), re.M)

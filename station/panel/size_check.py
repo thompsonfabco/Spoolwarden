@@ -4,7 +4,7 @@
     python size_check.py <firmware.bin> <partitions.bin>
 
 The slot is the first app partition (factory or ota_0) of the partition table the build produced, so the size is
-never written down here. The limit is FK_PANEL_MAX_PERCENT (default 95). Exit 0 under the limit, 1 over it, 2 on bad input.
+never written down here. The limit is SPOOLWARDEN_PANEL_MAX_PERCENT (default 95). Exit 0 under the limit, 1 over it, 2 on bad input.
 """
 import os
 import struct
@@ -33,7 +33,7 @@ def main(argv) -> int:
         print(__doc__, file=sys.stderr)
         return 2
     try:
-        limit = float(os.environ.get("FK_PANEL_MAX_PERCENT", DEFAULT_MAX_PERCENT))
+        limit = float(os.environ.get("SPOOLWARDEN_PANEL_MAX_PERCENT", DEFAULT_MAX_PERCENT))
         with open(argv[2], "rb") as f:
             slot = app_slot_size(f.read())
         used = os.path.getsize(argv[1])

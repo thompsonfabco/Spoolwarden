@@ -5,9 +5,9 @@ private 0700 socket directory (no TCP on Linux, ``fsync=off`` for speed), bootst
 Enterprise roles from ``enterprise/store/bootstrap.sql``, and builds ``sw_template`` once per
 worker via ``enterprise.store.render.build_template_db(conn)``. Each test that writes gets a
 fresh database ``t_<n>`` cloned with ``STRATEGY FILE_COPY`` and dropped on teardown (never
-``TRUNCATE``). ``FK_PG_CLONE_STRATEGY=WAL_LOG`` clones with ``STRATEGY WAL_LOG`` instead (no
+``TRUNCATE``). ``SPOOLWARDEN_PG_CLONE_STRATEGY=WAL_LOG`` clones with ``STRATEGY WAL_LOG`` instead (no
 checkpoint per clone); any other value fails the clone, so a typo cannot pass for a measurement.
-``FK_PG_CLONE_AHEAD=N`` (default 0, off) has a background thread of each worker keep N clones
+``SPOOLWARDEN_PG_CLONE_AHEAD=N`` (default 0, off) has a background thread of each worker keep N clones
 ready, so a test need not wait for its own; each still gets a fresh database of its own, dropped
 after it, and the clones no test took are dropped at the worker's teardown (``_CloneQueue``).
 
@@ -84,7 +84,7 @@ _DB_COUNTER = itertools.count(1)
 _RO_DB_COUNTER = itertools.count(1)
 _IDENT_DB_COUNTER = itertools.count(1)
 _QUEUE_DB_COUNTER = itertools.count(1)
-# FK_PG_CLONE_AHEAD: one queue of databases cloned ahead per worker cluster (id(cluster)), closed in its teardown
+# SPOOLWARDEN_PG_CLONE_AHEAD: one queue of databases cloned ahead per worker cluster (id(cluster)), closed in its teardown
 _CLONE_QUEUES: dict[int, "_CloneQueue"] = {}
 _DLL_DIR_HANDLES: list[object] = []
 # the cluster's own commands keep the real subprocess.run: a test that patches it (to fake a hung restart) must not
@@ -137,24 +137,24 @@ def find_pg_bin(
 ) -> tuple[Path, int] | None:
     """Discover PostgreSQL 16-18 binaries.
 
-    Checks ``FK_PG_BIN`` first. Returns ``None`` on Windows when ``FK_PG_BIN`` is unset so
+    Checks ``SPOOLWARDEN_PG_BIN`` (else the old ``FK_PG_BIN``) first. Returns ``None`` on Windows when it is unset so
     fixtures skip with ``WINDOWS_SKIP_REASON``. On Linux/POSIX, raises ``RuntimeError`` when
     no supported PostgreSQL installation is found.
     """
     environ = os.environ if env is None else env
     plat = sys.platform if platform is None else platform
 
-    override = (environ.get("FK_PG_BIN") or "").strip()
+    override = (environ.get("SPOOLWARDEN_PG_BIN") or environ.get("FK_PG_BIN") or "").strip()
     if override:
         bin_dir = Path(override)
         if not bin_dir.is_dir() or not _has_pg_tools(bin_dir):
-            raise RuntimeError(f"FK_PG_BIN={override!r} does not contain initdb, pg_ctl and psql")
+            raise RuntimeError(f"SPOOLWARDEN_PG_BIN={override!r} does not contain initdb, pg_ctl and psql")
         major = probe_pg_major(bin_dir)
         if major < MIN_MAJOR:
-            raise RuntimeError(f"FK_PG_BIN={override!r} is PostgreSQL {major}; version {MIN_MAJOR}+ is required")
+            raise RuntimeError(f"SPOOLWARDEN_PG_BIN={override!r} is PostgreSQL {major}; version {MIN_MAJOR}+ is required")
         if major > MAX_MAJOR:
             raise RuntimeError(
-                f"FK_PG_BIN={override!r} is PostgreSQL {major}; supported versions are {MIN_MAJOR}-{MAX_MAJOR}"
+                f"SPOOLWARDEN_PG_BIN={override!r} is PostgreSQL {major}; supported versions are {MIN_MAJOR}-{MAX_MAJOR}"
             )
         return bin_dir, major
 
@@ -186,7 +186,7 @@ def find_pg_bin(
                 return bin_dir, major
 
     raise RuntimeError(
-        "PostgreSQL 16-18 binaries (initdb, pg_ctl, psql) not found in /usr/lib/postgresql/*/bin or FK_PG_BIN. "
+        "PostgreSQL 16-18 binaries (initdb, pg_ctl, psql) not found in /usr/lib/postgresql/*/bin or SPOOLWARDEN_PG_BIN. "
         "On Ubuntu/Debian, write 'create_main_cluster = false' to "
         "/etc/postgresql-common/createcluster.d/50-spoolwarden.conf and install: "
         "postgresql-common postgresql-16 postgresql-client-16 libpq5"
@@ -236,7 +236,7 @@ def _start_on_a_free_port(cluster: "PgCluster", conf_path: Path, timeout: int = 
             port = _free_port()
             why = next((line.strip() for line in this_start.splitlines() if _BIND_FAILURE.search(line)), "")
             warnings.warn(
-                f"fk_pg: the cluster in {cluster.data_dir} could not bind port {cluster.port} (start {attempt} of "
+                f"sw_pg: the cluster in {cluster.data_dir} could not bind port {cluster.port} (start {attempt} of "
                 f"{_PORT_ATTEMPTS}: {why}); starting again on port {port}",
                 stacklevel=2,
             )
@@ -428,9 +428,9 @@ def _require_pg_and_psycopg() -> tuple[Path, int, Any, Any]:
 
 def _import_psycopg() -> tuple[Any, Any]:
     if sys.platform.startswith("win"):
-        fk_pg_bin = (os.environ.get("FK_PG_BIN") or "").strip()
-        if fk_pg_bin:
-            _ensure_win_pg_dlls(Path(fk_pg_bin))
+        sw_pg_bin = (os.environ.get("SPOOLWARDEN_PG_BIN") or os.environ.get("FK_PG_BIN") or "").strip()
+        if sw_pg_bin:
+            _ensure_win_pg_dlls(Path(sw_pg_bin))
     try:
         import psycopg
         from psycopg import sql
@@ -489,10 +489,10 @@ def _store_package_dir() -> Path:
 
 
 def clone_strategy() -> str:
-    """``CREATE DATABASE ... STRATEGY`` for the clones: ``FK_PG_CLONE_STRATEGY``, ``FILE_COPY`` when unset."""
-    value = (os.environ.get("FK_PG_CLONE_STRATEGY") or "").strip().upper() or "FILE_COPY"
+    """``CREATE DATABASE ... STRATEGY`` for the clones: ``SPOOLWARDEN_PG_CLONE_STRATEGY``, ``FILE_COPY`` when unset."""
+    value = (os.environ.get("SPOOLWARDEN_PG_CLONE_STRATEGY") or "").strip().upper() or "FILE_COPY"
     if value not in CLONE_STRATEGIES:
-        raise ValueError(f"FK_PG_CLONE_STRATEGY must be one of {', '.join(CLONE_STRATEGIES)}, not {value!r}")
+        raise ValueError(f"SPOOLWARDEN_PG_CLONE_STRATEGY must be one of {', '.join(CLONE_STRATEGIES)}, not {value!r}")
     return value
 
 
@@ -522,10 +522,10 @@ def _drop_database(cluster: PgCluster, dbname: str, psycopg: Any, sql: Any) -> N
 
 
 def clone_ahead_depth() -> int:
-    """How many databases a worker clones ahead of its tests: ``FK_PG_CLONE_AHEAD``, 0 (off) when unset."""
-    raw = (os.environ.get("FK_PG_CLONE_AHEAD") or "").strip() or "0"
+    """How many databases a worker clones ahead of its tests: ``SPOOLWARDEN_PG_CLONE_AHEAD``, 0 (off) when unset."""
+    raw = (os.environ.get("SPOOLWARDEN_PG_CLONE_AHEAD") or "").strip() or "0"
     if not raw.isdigit():
-        raise ValueError(f"FK_PG_CLONE_AHEAD must be a whole number of databases, not {raw!r}")
+        raise ValueError(f"SPOOLWARDEN_PG_CLONE_AHEAD must be a whole number of databases, not {raw!r}")
     return int(raw)
 
 
@@ -550,14 +550,14 @@ class _CloneQueue:
         self._cond = threading.Condition()
         self._stopping = False
         self._paused = False
-        self._thread = threading.Thread(target=self._fill, name="fk_pg-clone-ahead", daemon=True)
+        self._thread = threading.Thread(target=self._fill, name="sw_pg-clone-ahead", daemon=True)
         self._thread.start()
 
     def _conn(self) -> Any:
         return self._connect(
             self._cluster.conninfo(dbname="postgres", user="postgres"),
             autocommit=True,
-            application_name="fk_pg-clone-ahead",
+            application_name="sw_pg-clone-ahead",
         )
 
     def _drop(self, dbname: str) -> bool:
@@ -643,7 +643,7 @@ class _CloneQueue:
 
 
 def _clone_for_test(cluster: PgCluster, template_db: str, dbname: str, psycopg: Any, sql: Any) -> None:
-    """The test's own fresh ``dbname``: a queued clone renamed when ``FK_PG_CLONE_AHEAD`` is on and one is ready, else
+    """The test's own fresh ``dbname``: a queued clone renamed when ``SPOOLWARDEN_PG_CLONE_AHEAD`` is on and one is ready, else
     cloned now."""
     depth = clone_ahead_depth()
     queue = _CLONE_QUEUES.get(id(cluster))
@@ -794,7 +794,7 @@ def pg_cluster(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPath
 
         conf_lines = [
             "",
-            "# fk_pg throwaway test cluster settings",
+            "# sw_pg throwaway test cluster settings",
             f"port = {port}",
             f"listen_addresses = {_quote_pg_conf('127.0.0.1' if is_windows else '')}",
             "fsync = off",
@@ -896,7 +896,7 @@ def pg_db(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> Iterator[str]:
-    """Per-test database ``t_<n>`` cloned from ``sw_template`` (``STRATEGY FILE_COPY`` unless ``FK_PG_CLONE_STRATEGY``)."""
+    """Per-test database ``t_<n>`` cloned from ``sw_template`` (``STRATEGY FILE_COPY`` unless ``SPOOLWARDEN_PG_CLONE_STRATEGY``)."""
     psycopg, sql = _import_psycopg()
     dbname = f"t_{next(_DB_COUNTER)}"
     _clone_for_test(pg_cluster, pg_template_db, dbname, psycopg, sql)

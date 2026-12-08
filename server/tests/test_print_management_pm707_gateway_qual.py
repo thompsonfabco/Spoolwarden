@@ -252,7 +252,7 @@ def test_at043_gateway_fanout_caps_revocation_and_disabled_routes(pg_store, pg_r
         policy.save_policy(policy.load_policy(tx=tx, apply_break_glass=False), tx=tx)
 
     db = pg_role_conn("sw_owner", autocommit=True)
-    monkeypatch.setenv("FK_STATE", str(tmp_path / "state"))
+    monkeypatch.setenv("SPOOLWARDEN_STATE", str(tmp_path / "state"))
     monkeypatch.setattr(demo, "is_on", lambda: False)
     cfg = {
         **config.DEFAULTS,

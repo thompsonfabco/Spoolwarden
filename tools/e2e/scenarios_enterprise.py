@@ -140,7 +140,7 @@ class EnterpriseScenariosMixin:
                                           host=fx.CT_PRINTER_IP)
         r = fx.kit_python("import os\nfrom spoolwarden.bridge import registry\n"
                           f"registry.add_bambu({fx.CT_PRINTER_SERIAL!r}, {fx.CT_PRINTER_NAME!r}, 'C11', "
-                          f"{fx.CT_PRINTER_IP!r}, os.environ['FK_E2E_CODE'])", env_extra={"FK_E2E_CODE": access_code})
+                          f"{fx.CT_PRINTER_IP!r}, os.environ['SPOOLWARDEN_E2E_CODE'])", env_extra={"SPOOLWARDEN_E2E_CODE": access_code})
         run.check(sc, f"{old}: a printer is added (example name, {fx.CT_PRINTER_IP})", r.returncode == 0, r.stderr[-400:])
         cfg = fx.read_cfg()
         cfg.setdefault("intake", {})["history_keep"] = fx.CT_HISTORY_KEEP      # the default is 20

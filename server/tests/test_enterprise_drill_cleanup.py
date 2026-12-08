@@ -3,7 +3,7 @@
 A drill that fails, raises or is interrupted after its cluster started stops that cluster (pg_ctl on its own data
 dir) and removes its own folder by exact path. `pg_ctl start` runs with no pipes: the server it leaves running
 inherits pg_ctl's handles, so reading them would wait for an end of file that never comes. The harness cluster
-(fk_pg.PgCluster) is held to the same: a start that fails reports the server log, and a stop leaves no server."""
+(sw_pg.PgCluster) is held to the same: a start that fails reports the server log, and a stop leaves no server."""
 from __future__ import annotations
 
 import os
@@ -16,7 +16,7 @@ import time
 from dataclasses import replace
 from pathlib import Path
 
-import fk_pg
+import sw_pg
 import pytest
 
 from spoolwarden.enterprise.store import drill, restore
@@ -76,14 +76,14 @@ def test_a_failed_bootstrap_after_the_start_stops_its_own_cluster(tmp_path, monk
 
 def _pg_bin() -> Path:
     try:
-        found = fk_pg.find_pg_bin()
+        found = sw_pg.find_pg_bin()
     except RuntimeError as exc:
         pytest.fail(str(exc))
     if found is None:
-        pytest.skip(fk_pg.WINDOWS_SKIP_REASON)
+        pytest.skip(sw_pg.WINDOWS_SKIP_REASON)
     bin_dir, _major = found
     if sys.platform.startswith("win"):
-        fk_pg._ensure_win_pg_dlls(bin_dir)
+        sw_pg._ensure_win_pg_dlls(bin_dir)
     return bin_dir
 
 
@@ -129,15 +129,15 @@ def drill_env(tmp_path, monkeypatch):
     """A drill folder base the cluster's user can enter, the harness's binaries, and nothing reaching a live store."""
     bin_dir = _pg_bin()
     if sys.platform.startswith("win"):
-        base = fk_pg.pg_data_root("drill", tmp_path)
+        base = sw_pg.pg_data_root("drill", tmp_path)
     else:
         base = Path(tempfile.mkdtemp(prefix="fkdrill-"))
         os.chmod(base, 0o711)
     for name in ("etc", "state", "opt"):
         (tmp_path / name).mkdir(exist_ok=True)
         monkeypatch.setenv(f"FK_{name.upper()}", str(tmp_path / name))
-    monkeypatch.setenv("FK_PG_BIN", str(bin_dir))
-    monkeypatch.setenv("FK_DRILL_TMP", str(base))
+    monkeypatch.setenv("SPOOLWARDEN_PG_BIN", str(bin_dir))
+    monkeypatch.setenv("SPOOLWARDEN_DRILL_TMP", str(base))
     dump = tmp_path / "given.dump"
     dump.write_bytes(b"not read: restore.run is replaced")
     restore.manifest_sidecar_path(dump).write_bytes(b"<x/>")
@@ -207,17 +207,17 @@ def test_a_failed_bootstrap_with_real_binaries_leaves_no_cluster(drill_env, monk
 
 # ---------------------------------------------------------------- the harness cluster
 
-def _harness_cluster(tmp_path: Path, *, bad_conf: bool = False) -> tuple[fk_pg.PgCluster, Path]:
+def _harness_cluster(tmp_path: Path, *, bad_conf: bool = False) -> tuple[sw_pg.PgCluster, Path]:
     bin_dir = _pg_bin()
     is_windows = sys.platform.startswith("win")
-    root = fk_pg.pg_data_root("leak", tmp_path) if is_windows else Path(tempfile.mkdtemp(prefix="fkpg-leak-"))
+    root = sw_pg.pg_data_root("leak", tmp_path) if is_windows else Path(tempfile.mkdtemp(prefix="fkpg-leak-"))
     run_as = "postgres" if (not is_windows and hasattr(os, "geteuid") and os.geteuid() == 0) else None
     if run_as:
-        fk_pg._chown_postgres(root)
+        sw_pg._chown_postgres(root)
     data_dir = root / "pgdata"
-    subprocess_args = [str(fk_pg._exe(bin_dir, "initdb")), "-D", str(data_dir), "-U", "postgres", "--auth=trust",
+    subprocess_args = [str(sw_pg._exe(bin_dir, "initdb")), "-D", str(data_dir), "-U", "postgres", "--auth=trust",
                        "--no-sync", "-E", "UTF8", "--locale=C"]
-    fk_pg._run_pg_cmd(subprocess_args, run_as=run_as, timeout=60, check=True)
+    sw_pg._run_pg_cmd(subprocess_args, run_as=run_as, timeout=60, check=True)
     listen = "127.0.0.1" if is_windows else ""
     with (data_dir / "postgresql.conf").open("a", encoding="utf-8") as fh:
         fh.write(f"\nlisten_addresses = '{listen}'\n")
@@ -225,7 +225,7 @@ def _harness_cluster(tmp_path: Path, *, bad_conf: bool = False) -> tuple[fk_pg.P
             fh.write(f"unix_socket_directories = '{root}'\n")
         if bad_conf:
             fh.write("no_such_setting_here = 1\n")          # postgres refuses to start on an unknown setting
-    cluster = fk_pg.PgCluster(socket_dir=root, port=fk_pg._free_port(), bin_dir=bin_dir, major=0,
+    cluster = sw_pg.PgCluster(socket_dir=root, port=sw_pg._free_port(), bin_dir=bin_dir, major=0,
                               log_path=root / "postgres.log", data_dir=data_dir,
                               host="127.0.0.1" if is_windows else "", run_as=run_as)
     return cluster, root
@@ -278,7 +278,7 @@ def test_a_harness_start_on_a_taken_port_starts_again_on_a_fresh_one(tmp_path):
             port = taken.getsockname()[1]
             cluster = replace(cluster, port=port)
             with pytest.warns(UserWarning, match=f"could not bind port {port} "):
-                started = fk_pg._start_on_a_free_port(cluster, conf, timeout=15)
+                started = sw_pg._start_on_a_free_port(cluster, conf, timeout=15)
         assert started.port != port and started.is_running()
         assert conf.read_text(encoding="utf-8").rstrip().endswith(f"port = {started.port}")
     finally:
@@ -295,7 +295,7 @@ def test_a_harness_start_that_fails_for_another_reason_is_not_tried_again(tmp_pa
     before = conf.read_text(encoding="utf-8")
     try:
         with pytest.raises(RuntimeError, match="no_such_setting_here"):
-            fk_pg._start_on_a_free_port(cluster, conf, timeout=15)
+            sw_pg._start_on_a_free_port(cluster, conf, timeout=15)
         assert conf.read_text(encoding="utf-8") == before        # no fresh port was written
     finally:
         cluster.stop(mode="immediate", timeout=10)

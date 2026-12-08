@@ -70,11 +70,11 @@ def test_module_off_subprocess_never_imports_psycopg_or_connects_to_pg(tmp_path)
     pairing.make_cert("fkhost", [], tmp_path / "etc")
 
     env = dict(os.environ)
-    env["FK_ETC"] = str(tmp_path / "etc")
-    env["FK_STATE"] = str(tmp_path / "state")
-    env["FK_OPT"] = str(tmp_path / "opt")
-    env["FK_BACKUPS"] = str(tmp_path / "backups")
-    env["FK_NO_SYSTEMD"] = "1"
+    env["SPOOLWARDEN_ETC"] = str(tmp_path / "etc")
+    env["SPOOLWARDEN_STATE"] = str(tmp_path / "state")
+    env["SPOOLWARDEN_OPT"] = str(tmp_path / "opt")
+    env["SPOOLWARDEN_BACKUPS"] = str(tmp_path / "backups")
+    env["SPOOLWARDEN_NO_SYSTEMD"] = "1"
     env["PYTHONPATH"] = str(SERVER_DIR) + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
 
     script = r"""
@@ -130,7 +130,7 @@ print(json.dumps(out))
 def test_module_off_opens_zero_pg_connections_on_running_cluster(tmp_path, pg_cluster):
     """With a PostgreSQL cluster live and named by database.xml (the module was on once), a Module-OFF subprocess
     opens zero connections to it, whatever it serves or runs."""
-    from fk_pg import write_database_xml
+    from sw_pg import write_database_xml
 
     for name in ("etc", "state", "opt", "backups"):
         (tmp_path / name).mkdir(exist_ok=True)
@@ -138,14 +138,14 @@ def test_module_off_opens_zero_pg_connections_on_running_cluster(tmp_path, pg_cl
     write_database_xml(tmp_path / "etc", pg_cluster, "postgres")
 
     env = dict(os.environ)
-    env["FK_ETC"] = str(tmp_path / "etc")
-    env["FK_STATE"] = str(tmp_path / "state")
-    env["FK_OPT"] = str(tmp_path / "opt")
-    env["FK_BACKUPS"] = str(tmp_path / "backups")
-    env["FK_NO_SYSTEMD"] = "1"
+    env["SPOOLWARDEN_ETC"] = str(tmp_path / "etc")
+    env["SPOOLWARDEN_STATE"] = str(tmp_path / "state")
+    env["SPOOLWARDEN_OPT"] = str(tmp_path / "opt")
+    env["SPOOLWARDEN_BACKUPS"] = str(tmp_path / "backups")
+    env["SPOOLWARDEN_NO_SYSTEMD"] = "1"
     env["PYTHONPATH"] = str(SERVER_DIR) + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
 
-    env["FK_TEST_APPLY_ROOT"] = str(tmp_path / "root")
+    env["SPOOLWARDEN_TEST_APPLY_ROOT"] = str(tmp_path / "root")
     # libpq connects below Python's socket layer, so the proof is that its driver is never loaded: with no psycopg
     # in the process, nothing in it can have connected to the cluster that database.xml names
     script = r"""
@@ -167,7 +167,7 @@ assert s.get("/setup").status_code < 500
 events.write("hub.started", {"type": "hub"}, {"type": "hub"})
 assert scheduler.run_once() == {"skipped": "module_off"}
 assert "psycopg" not in sys.modules
-ex = apply._Exec(lambda cmd: None, Path("."), Path(os.environ["FK_TEST_APPLY_ROOT"]))
+ex = apply._Exec(lambda cmd: None, Path("."), Path(os.environ["SPOOLWARDEN_TEST_APPLY_ROOT"]))
 ex.dry = False
 steps = [a for a in apply.plan(config.load()) if a.kind in ("enterprise_db", "enterprise_egress_dropin")]
 assert ("enterprise_db", "off") in [(a.kind, a.arg) for a in steps], steps
@@ -190,10 +190,10 @@ def test_rg060_the_connection_check_sees_a_connection_the_subprocess_holds(pg_cl
     """The check above can fail: a subprocess holding a connection shows while it runs, and a query made only after
     it exited (what the check did before) finds nothing."""
     conninfo = f"host={pg_cluster.connect_host} port={pg_cluster.port} user=postgres dbname=postgres"
-    env = dict(os.environ, FK_PROOF_CONNINFO=conninfo)
+    env = dict(os.environ, SPOOLWARDEN_PROOF_CONNINFO=conninfo)
     script = r"""
 import os, sys, psycopg
-conn = psycopg.connect(os.environ["FK_PROOF_CONNINFO"])
+conn = psycopg.connect(os.environ["SPOOLWARDEN_PROOF_CONNINFO"])
 print("held")
 """ + HOLD
     proc, during = _run_held(script, env, conninfo)
@@ -211,7 +211,7 @@ def test_module_off_apply_plan_has_zero_pg_actions_packages_or_units(tmp_path, m
         d = tmp_path / name
         d.mkdir(exist_ok=True)
         monkeypatch.setenv(f"FK_{name.upper()}", str(d))
-    monkeypatch.setenv("FK_NO_SYSTEMD", "1")
+    monkeypatch.setenv("SPOOLWARDEN_NO_SYSTEMD", "1")
     config.save({"placement": {"box_count": 2}, "modules": {"server": True, "spoolman": True}})
 
     actions = apply.plan(config.load())
@@ -235,7 +235,7 @@ def test_module_off_explicit_false_key_plans_one_off_step_that_carries_nothing_l
         d = tmp_path / name
         d.mkdir(exist_ok=True)
         monkeypatch.setenv(f"FK_{name.upper()}", str(d))
-    monkeypatch.setenv("FK_NO_SYSTEMD", "1")
+    monkeypatch.setenv("SPOOLWARDEN_NO_SYSTEMD", "1")
     config.save({"placement": {"box_count": 2}, "modules": {"server": True, "spoolman": True, "enterprise": False}})
     (tmp_path / "etc" / "enterprise").mkdir()
     (tmp_path / "etc" / "enterprise" / "database.xml").write_text('<enterprise-database version="1"/>\n',
@@ -257,7 +257,7 @@ def test_module_off_store_reply_events_remains_intact(tmp_path, monkeypatch):
         d = tmp_path / name
         d.mkdir(exist_ok=True)
         monkeypatch.setenv(f"FK_{name.upper()}", str(d))
-    monkeypatch.setenv("FK_NO_SYSTEMD", "1")
+    monkeypatch.setenv("SPOOLWARDEN_NO_SYSTEMD", "1")
     pairing.make_cert("fkhost", [], tmp_path / "etc")
     config.save({"placement": {"box_count": 2}, "modules": {"enterprise": False}})
     setup_code.write("13572468")

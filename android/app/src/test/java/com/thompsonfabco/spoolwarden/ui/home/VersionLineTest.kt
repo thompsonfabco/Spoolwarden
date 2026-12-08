@@ -38,7 +38,7 @@ class VersionLineTest {
     }
 
     @Test fun theVersionCodeIsTheReleaseWorkflowsFormula() {
-        assumeTrue(System.getenv("FK_VERSION_CODE").isNullOrBlank())
+        assumeTrue(System.getenv("SPOOLWARDEN_VERSION_CODE").isNullOrBlank() && System.getenv("FK_VERSION_CODE").isNullOrBlank())
         assertEquals(kit[1].toInt() * 10000 + kit[2].toInt() * 100 + kit[3].toInt(), BuildConfig.VERSION_CODE)
     }
 }

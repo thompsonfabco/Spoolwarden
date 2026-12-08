@@ -26,8 +26,8 @@ def _settings(path, keys):
 
 
 @pytest.mark.parametrize(("target", "variable"), [
-    pytest.param("prusa", "FK_TEST_PRUSASLICER", id="prusa"),
-    pytest.param("superslicer", "FK_TEST_SUPERSLICER", id="superslicer"),
+    pytest.param("prusa", "SPOOLWARDEN_TEST_PRUSASLICER", id="prusa"),
+    pytest.param("superslicer", "SPOOLWARDEN_TEST_SUPERSLICER", id="superslicer"),
 ])
 def test_native_slicer_preserves_exported_settings(tmp_path, target, variable):
     executable = os.environ.get(variable)

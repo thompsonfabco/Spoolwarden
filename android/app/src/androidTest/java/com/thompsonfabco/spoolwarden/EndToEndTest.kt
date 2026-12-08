@@ -40,15 +40,15 @@ import org.junit.runner.RunWith
 private const val TAG = "FkE2E"
 
 /**
- * End to end against a real Spoolwarden server. Skipped unless `fkPhase` is passed; the
+ * End to end against a real Spoolwarden server. Skipped unless `swPhase` is passed; the
  * phases run as separate instrumentation runs, in order, so `cold` starts in a new process:
  *
- * - `main` (`fkCode`, `fkHost`, `fkPhoto`, optional `fkPort`, `fkFingerprint`): manual pair → Printers (empty) →
+ * - `main` (`swCode`, `swHost`, `swPhoto`, optional `swPort`, `swFingerprint`): manual pair → Printers (empty) →
  *   Add spools with the label photo injected instead of the camera, a new tag and a weight → Read → Preview → Add →
  *   the tag tapped on Home opens the new spool's screen → Update weight → the device is unpaired on the server (the
  *   driver does that when it sees `UNPAIR_NOW` in logcat) → the next call lands on Pair with the unpaired message.
  * - `cold`: a cold start after that unpair opens Pair, still explaining why.
- * - `forget` (`fkCode`, `fkHost`, ...): pair again → Settings → Forget server → Pair.
+ * - `forget` (`swCode`, `swHost`, ...): pair again → Settings → Forget server → Pair.
  */
 @RunWith(AndroidJUnit4::class)
 class EndToEndTest {
@@ -56,11 +56,11 @@ class EndToEndTest {
     private val unpairedBanner: String
         get() = InstrumentationRegistry.getInstrumentation().targetContext.getString(R.string.pair_banner_unpaired)
 
-    /** Skips before any other rule runs unless `fkPhase` is passed. */
+    /** Skips before any other rule runs unless `swPhase` is passed. */
     private val onlyWithPhase = TestRule { base, _ ->
         object : Statement() {
             override fun evaluate() {
-                assumeTrue("end-to-end runs only with -e fkPhase", !InstrumentationRegistry.getArguments().getString("fkPhase").isNullOrBlank())
+                assumeTrue("end-to-end runs only with -e swPhase", !InstrumentationRegistry.getArguments().getString("swPhase").isNullOrBlank())
                 base.evaluate()
             }
         }
@@ -70,9 +70,9 @@ class EndToEndTest {
 
     @get:Rule val rules: RuleChain = RuleChain
         // ACCESS_LOCAL_NETWORK (API 37): the app cannot reach the server without it. Granted only for a real E2E run
-        // (fkPhase passed): the default run keeps it denied for LocalNetworkDeniedTest, and a grant cannot be undone
+        // (swPhase passed): the default run keeps it denied for LocalNetworkDeniedTest, and a grant cannot be undone
         // in-process (revoking kills the app).
-        // Without fkPhase nothing runs at all, not even the activity (it would open the permission dialog).
+        // Without swPhase nothing runs at all, not even the activity (it would open the permission dialog).
         .outerRule(onlyWithPhase)
         .around(GrantPermissionRule.grant(Manifest.permission.CAMERA, "android.permission.ACCESS_LOCAL_NETWORK"))
         .around(compose)
@@ -84,13 +84,13 @@ class EndToEndTest {
     // ---------- phases ----------
 
     @Test fun main() {
-        assumeTrue(arg("fkPhase") == "main")
-        val photo = readDeviceFile(need("fkPhoto"))
+        assumeTrue(arg("swPhase") == "main")
+        val photo = readDeviceFile(need("swPhoto"))
         val uid = newUid()
         Log.i(TAG, "tag uid $uid, photo ${photo.size} bytes")
 
         waitFor("Pair with your Hub")
-        pairManually(need("fkCode"))
+        pairManually(need("swCode"))
 
         // Printers: the test server has none (it is behind NAT), so only the empty state is checked here.
         click("Printers")
@@ -107,7 +107,7 @@ class EndToEndTest {
         // "Still sealed" is on by default; one opened spool has its weight with the spool
         click("Still sealed (in its bag or box)")
         field("Weight with spool (optional)").performScrollTo().performTextInput("812.5")
-        if (arg("fkStopBeforeRead") == "1") return // rehearsal: everything up to the paid Read step
+        if (arg("swStopBeforeRead") == "1") return // rehearsal: everything up to the paid Read step
         click("Read labels (1 photo)")
         compose.waitUntil(180_000) { exists("Check the spools") || exists("Your photos and edits are kept.") }
         assertTrue("Read failed: ${allText()}", exists("Check the spools"))
@@ -153,9 +153,9 @@ class EndToEndTest {
 
     /** Resumes `main` at its unpair step on the phone `main` left paired (same tag), without another paid Read. */
     @Test fun unpair() {
-        assumeTrue(arg("fkPhase") == "unpair")
+        assumeTrue(arg("swPhase") == "unpair")
         waitFor("Add by hand") // Home: still paired
-        unpairedOnServerLandsOnPair(need("fkTag"))
+        unpairedOnServerLandsOnPair(need("swTag"))
     }
 
     /** The driver unpairs this phone on the server when it sees `UNPAIR_NOW`; the next call must land on Pair. */
@@ -174,16 +174,16 @@ class EndToEndTest {
     }
 
     @Test fun cold() {
-        assumeTrue(arg("fkPhase") == "cold")
+        assumeTrue(arg("swPhase") == "cold")
         waitFor("Pair with your Hub")
         waitFor(unpairedBanner)
         assertFalse(exists("Add by hand"))
     }
 
     @Test fun forget() {
-        assumeTrue(arg("fkPhase") == "forget")
+        assumeTrue(arg("swPhase") == "forget")
         waitFor("Pair with your Hub")
-        pairManually(need("fkCode"))
+        pairManually(need("swCode"))
         assertFalse(exists(unpairedBanner))
 
         click("Settings")
@@ -201,12 +201,12 @@ class EndToEndTest {
     private fun pairManually(code: String) {
         click("Enter the address instead")
         field("IP address or name").performTextClearance()
-        field("IP address or name").performTextInput(need("fkHost"))
+        field("IP address or name").performTextInput(need("swHost"))
         field("Port").performTextClearance()
-        field("Port").performTextInput(arg("fkPort") ?: "8710")
+        field("Port").performTextInput(arg("swPort") ?: "8710")
         click("Connect")
         waitFor("Check the Hub's fingerprint", timeoutMs = 30_000)
-        arg("fkFingerprint")?.let { compose.onNodeWithText(fingerprintLines(it.lowercase()).joinToString("\n")).assertExists() }
+        arg("swFingerprint")?.let { compose.onNodeWithText(fingerprintLines(it.lowercase()).joinToString("\n")).assertExists() }
         click("It matches")
         field("6-digit code").performTextInput(code)
         click("Pair")

@@ -1,11 +1,11 @@
 """What tools/testenv.sh needs to know about a pytest run, from pytest itself rather than from its printed text.
 
-As a plugin (`-p fk_outcomes --fk-outcomes=FILE`), the run's main process writes one line per report and per collection: under xdist
+As a plugin (`-p sw_outcomes --sw-outcomes=FILE`), the run's main process writes one line per report and per collection: under xdist
 it also sees the workers' reports. As a program, it answers from that file:
 
-    fk_outcomes.py complete FILE   exit 0 if the run reached every test it collected, else say what is missing
-    fk_outcomes.py failed FILE     the ids that failed, one per line
-    fk_outcomes.py passed FILE     the ids that passed: the test itself ran and no phase of it failed
+    sw_outcomes.py complete FILE   exit 0 if the run reached every test it collected, else say what is missing
+    sw_outcomes.py failed FILE     the ids that failed, one per line
+    sw_outcomes.py passed FILE     the ids that passed: the test itself ran and no phase of it failed
 """
 import sys
 
@@ -13,13 +13,13 @@ import pytest
 
 
 def pytest_addoption(parser):
-    parser.addoption("--fk-outcomes", default=None, help="write this run's outcomes to this file (tools/testenv.sh)")
+    parser.addoption("--sw-outcomes", default=None, help="write this run's outcomes to this file (tools/testenv.sh)")
 
 
 def pytest_configure(config):
-    path = config.getoption("--fk-outcomes")
+    path = config.getoption("--sw-outcomes")
     if path and not hasattr(config, "workerinput"):
-        config.pluginmanager.register(_Writer(path), "fk_outcomes_writer")
+        config.pluginmanager.register(_Writer(path), "sw_outcomes_writer")
 
 
 class _Writer:

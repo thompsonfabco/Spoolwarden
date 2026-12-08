@@ -108,7 +108,7 @@ serial terminal (115200). Station side: `sudo spoolwarden weigh-station panel-wi
 
 ## B12. The build refuses a program over 95 % of the app slot
 - Procedure: `sh build.sh` prints `ok: panel program: ... bytes in the app slot (NN.N%, limit 95.0%)`. To see it fail without a big
-  program: `FK_PANEL_MAX_PERCENT=80 sh build.sh`.
+  program: `SPOOLWARDEN_PANEL_MAX_PERCENT=80 sh build.sh`.
 - Acceptance: the second exits non-zero with `FAIL: ...` and writes no image (the check runs before the images are merged).
 
 ## Known and not measured

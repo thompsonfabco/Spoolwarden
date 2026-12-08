@@ -1,9 +1,9 @@
 """Which server test files run in the browser lane: the one answer for tools/testenv.sh, tools/testenv.ps1, the CI
-shards (fk_shard.py) and server/tests/conftest.py.
+shards (sw_shard.py) and server/tests/conftest.py.
 
 A browser lane file starts a headless browser through Node (a tests/*.mjs driver), or is as sensitive to load as one
 (test_menu_ui.py drives a terminal through a pty). Each of its tests gets the `browser_audit` mark at collection, so
-`-m browser_audit` runs them on the browser workers (FK_TESTENV_AUDIT_WORKERS) and `-m "not browser_audit"` leaves them
+`-m browser_audit` runs them on the browser workers (SPOOLWARDEN_TESTENV_AUDIT_WORKERS) and `-m "not browser_audit"` leaves them
 out of the big non-browser run. The two selections are complements, so together they still run every test once.
 server/tests/test_testenv_lanes.py fails when a file drives a browser and is not listed here.
 """

@@ -29,9 +29,9 @@ def run(size, percent=None, table=TABLE):
         with open(pt, "wb") as f:
             f.write(table)
         env = dict(os.environ)
-        env.pop("FK_PANEL_MAX_PERCENT", None)
+        env.pop("SPOOLWARDEN_PANEL_MAX_PERCENT", None)
         if percent is not None:
-            env["FK_PANEL_MAX_PERCENT"] = str(percent)
+            env["SPOOLWARDEN_PANEL_MAX_PERCENT"] = str(percent)
         return subprocess.run([sys.executable, "-I", SCRIPT, fw, pt], capture_output=True, text=True, env=env)
 
 
