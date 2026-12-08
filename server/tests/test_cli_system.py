@@ -475,7 +475,7 @@ def test_spoolman_fields_says_which_fields_it_added(capsys, monkeypatch):
     assert run(capsys, ["ensure-fields"])[:2] == (0, out)                # the old spelling
 
 
-def test_spoolman_address_says_the_inventory_is_built_in(capsys):
+def test_spoolman_address_shows_the_one_in_use(capsys):
     rc, out, _ = run(capsys, ["spoolman", "address"])
     assert (rc, out) == (0, "The inventory is built into the Hub; it has no address to set.\n")
 
@@ -795,7 +795,7 @@ def test_the_old_local_intake_test_help_still_says_no_claude(capsys):
     assert "no Claude" in words(run(capsys, ["local-intake", "-h"])[1])
 
 
-def test_quiet_spoolman_address_without_an_address_still_says_the_inventory_is_built_in(capsys):
+def test_quiet_spoolman_address_without_an_address_still_shows_the_one_in_use(capsys):
     rc, out, _ = run(capsys, ["--quiet", "spoolman", "address"])
     assert rc == 0 and out == "The inventory is built into the Hub; it has no address to set.\n"
 
