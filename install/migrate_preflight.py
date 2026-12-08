@@ -10,7 +10,8 @@ here imports the Hub's own code.
   check   --etc --state --opt --lib the preflight: one plain message per failed check, exit 1 if any failed, nothing changed
                                     (--after-install: the step 5 rerun, once the 0.8 program is in, without the version check)
   version --etc --opt               only the version check (install.sh --migrate runs it before starting the unit)
-  outcome --etc --phase N --rc N    the last line of the run's log, read from the settings on disk (the failure rule);
+  outcome --etc --phase N --rc N [--failing UNITS]
+                                    the last line of the run's log, read from the settings on disk (the failure rule);
                                     exit 0 when the run finished, 1 when it did not
 """
 from __future__ import annotations
@@ -540,14 +541,17 @@ def _held_by_other(port: int) -> bool:
 
 # ---------------------------------------------------------------- the failure rule
 
-def outcome(st: Settings | None, phase: int, rc: int) -> tuple[bool, str]:
+def outcome(st: Settings | None, phase: int, rc: int, failing: str = "") -> tuple[bool, str]:
     """(finished, the last log line): decided from the settings on disk, never from the step reached. `phase` is the last
-    step started (4 and above: the 0.8.0 program install was started)."""
+    step started (4 and above: the 0.8.0 program install was started). `failing` names the units that did not start (the program says which)."""
     if rc == 0:
         return True, f"{OK_PREFIX}. The Hub runs the built-in inventory now; the old Spoolman data was left in place. Nothing to run next."
     if st is not None and not st.names_spoolman():
-        return False, (f"{FAIL_PREFIX}: the Hub's settings already use the built-in inventory, but the switch did not finish. "
-                       f"Run: {REPAIR_LINE}")
+        which = f" {failing} did not start." if failing else ""
+        # after the settings were saved there is no way back (owner decision): the data is whole, the switch is finished
+        return False, (f"{FAIL_PREFIX}: the Hub's settings already use the built-in inventory, but the switch did not finish.{which} "
+                       "Your data is intact and is not reverted; the old Spoolman data was left in place. "
+                       f"Fix the cause ({'journalctl -u ' + failing.split(' ')[0] if failing else 'journalctl -xe'}), then run: {REPAIR_LINE}")
     if phase >= 4:
         return False, f"{FAIL_PREFIX}. {RECOVERY_LINE}"
     return False, (f"{FAIL_PREFIX}: nothing was changed; the Hub is on {FROM_VERSION} with Spoolman and its services were started "
@@ -576,6 +580,7 @@ def main(argv: list[str] | None = None) -> int:
         if name == "outcome":
             p.add_argument("--phase", type=int, required=True)  # the last step the run started
             p.add_argument("--rc", type=int, required=True)  # the exit status of the run's steps
+            p.add_argument("--failing", default="")  # the units that did not start, `unit (state)` comma separated
     args = ap.parse_args(argv)
     st = read_settings(Path(args.etc))
     if args.cmd == "refuse":
@@ -584,7 +589,7 @@ def main(argv: list[str] | None = None) -> int:
             return 10
         return 0
     if args.cmd == "outcome":
-        finished, line = outcome(st, args.phase, args.rc)
+        finished, line = outcome(st, args.phase, args.rc, args.failing)
         print(line)
         return 0 if finished else 1
     if args.cmd == "version":

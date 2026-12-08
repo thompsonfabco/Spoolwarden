@@ -37,7 +37,7 @@ Note the date of the pre-update backup (`sudo spoolwarden backup list`; the one 
 2. **Restore the pre-update backup** on 0.7.7, as it was (see
    [Backups and restore](user-guide.md#backups-and-restore-v050)): `sudo spoolwarden restore <zip>`. Only backups made by
    0.7.x restore on 0.7.7; the pre-update backup was made by 0.7.7. 0.7.7's apply then installs Spoolman again, which
-   needs the network.
+   needs the network. 0.7.7's restore leaves Spoolman stopped: start it with `sudo systemctl start spoolman`.
 
 3. **Clear the active spool on each Klipper printer.** Run the printer pack's `CLEAR_ACTIVE_SPOOL` macro from the
    printer's console, and clear the saved tool spools (the `sw_t0`, `sw_t1` ... lines and the earlier `fk_t0` ... lines

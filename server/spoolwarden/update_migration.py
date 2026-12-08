@@ -189,6 +189,10 @@ def finish(*, out=print) -> None:
     from . import updates
 
     updates._write_state(previous=None, failed=None)
+    try:
+        _migration().write_missing_report()  # a cut between the save and the report write left no report (F-07-2)
+    except _errors():
+        pass
     report = _migration().read_report()
     for line in report_lines(report):
         out(line)
@@ -216,6 +220,17 @@ def report_lines(report) -> list[str]:
     if pending:
         lines.append(f"{len(pending)} printers still need their Spoolman address set to this Hub.")
     return lines
+
+
+def failing_units() -> str:
+    """The Hub units the switch enables that are not running, as `unit (state)` joined by commas, "" when none: what the
+    failed update's last line names (F-07-3). Only reads systemd."""
+    im = _migration()
+    found = []
+    for unit in (im.NATIVE_UNIT, im.HUB, im.WEB):
+        if im._unit_says("is-enabled", unit) == "enabled" and (state := im._unit_says("is-active", unit)) != "active":
+            found.append(f"{unit} ({state})")
+    return ", ".join(found)
 
 
 def recover(*, out=print) -> None:

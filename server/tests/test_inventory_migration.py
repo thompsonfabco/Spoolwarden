@@ -376,6 +376,41 @@ def test_cutover_order_ends_with_the_config_save(cut, native):
     assert not any(isinstance(e, tuple) and e[:1] == ("start",) for e in events)   # `finish` starts the units
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX ownership")
+def test_a_cut_between_the_save_and_the_report_is_finished_by_write_missing_report(cut, native, monkeypatch):
+    """F-07-2: the process dies right after `config.save`; the staging folder keeps the pending report and the next
+    `modules apply` / `update-migrate finish` writes the report the cutover would have written, then removes the folder."""
+    staged, state, events = cut
+    raw = dict(state["cfg"])
+    done = {**raw, "inventory_backend": "native"}
+    real_write = mig._write_report
+
+    def cut_here(report):
+        raise SystemExit("cut")
+
+    monkeypatch.setattr(mig, "_write_report", cut_here)
+    with pytest.raises(SystemExit):
+        mig.cutover(staged, raw, done, units=["hub.service"], policy=None, step=lambda s: None)
+    assert events[-1] == ("save", "native") and mig.read_report() is None and staged.folder.exists()
+    monkeypatch.setattr(mig, "_write_report", real_write)   # the cut is over: a new process, the real report writer
+    monkeypatch.setattr(mig.config, "load", lambda: dict(state["cfg"]))
+    assert mig.write_missing_report() is True
+    report = mig.read_report()
+    assert report is not None and report.counts == staged.report.counts == mig.Counts(1, 1, 1)
+    assert report.finished and not staged.folder.exists()
+    assert mig.write_missing_report() is False            # nothing left to do
+
+
+def test_write_missing_report_does_nothing_while_the_settings_name_the_old_inventory_or_a_report_exists(cut, native, monkeypatch):
+    staged, state, events = cut
+    (staged.folder / mig.PENDING_REPORT).write_bytes(staged.report.to_xml())
+    monkeypatch.setattr(mig.config, "load", lambda: dict(state["cfg"]))
+    assert mig.write_missing_report() is False and staged.folder.exists()      # the settings still name the old one
+    state["cfg"] = {"inventory_backend": "native", "modules": {"server": True}}
+    mig._write_report(staged.report)                                           # a report is already there
+    assert mig.write_missing_report() is False and not staged.folder.exists()  # its folder is only removed
+
+
 @pytest.fixture
 def owners(native, monkeypatch):
     """Who owns what, modelled: every chown is recorded, a path nobody chowned is root's, and an admission lock made

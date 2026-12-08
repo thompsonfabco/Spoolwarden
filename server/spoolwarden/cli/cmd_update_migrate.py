@@ -50,6 +50,13 @@ def _handle_recover(args, **_kw) -> int:
     return 0
 
 
+def _handle_failing(args, **_kw) -> int:
+    from .. import update_migration as um
+
+    print(um.failing_units())
+    return 0
+
+
 COMMANDS: tuple[CommandSpec, ...] = (  # the `update-migrate` commands this module registers
     CommandSpec(path=("update-migrate",), help="the 0.8.0 steps of the update to the built-in inventory (root; run by install.sh)"),
     CommandSpec(path=("update-migrate", "run"), help="read the inventory, build the new one and switch the settings",
@@ -58,4 +65,6 @@ COMMANDS: tuple[CommandSpec, ...] = (  # the `update-migrate` commands this modu
                 requires_root=True, handler=_handle_finish),
     CommandSpec(path=("update-migrate", "recover"), help="after a failed run: clear its staging and set a stray store aside",
                 requires_root=True, handler=_handle_recover),
+    CommandSpec(path=("update-migrate", "failing"), help="the Hub units that are enabled but not running (root; run by install.sh)",
+                requires_root=True, handler=_handle_failing),
 )

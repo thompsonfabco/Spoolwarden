@@ -216,6 +216,20 @@ def test_run_apply_names_the_setup_and_its_features(monkeypatch, capsys):
     assert "Weigh Station answers at: 127.0.0.1 192.0.2.10" in capsys.readouterr().out
 
 
+def test_run_apply_writes_the_import_report_a_cut_update_left_unwritten(monkeypatch, capsys):
+    from spoolwarden import inventory_migration
+
+    wrote = []
+    monkeypatch.setattr(cli.context, "_require_root", lambda: True)
+    monkeypatch.setattr(apply, "plan", lambda cfg, **kw: [])
+    monkeypatch.setattr(apply, "execute", lambda actions, **kw: None)
+    monkeypatch.setattr(apply, "finish", lambda cfg, **kw: None)
+    monkeypatch.setattr(inventory_migration, "write_missing_report", lambda: wrote.append(1) or True)
+    assert context._run_apply(pairing=False) == 0 and wrote == [1]
+    monkeypatch.setattr(inventory_migration, "write_missing_report", lambda: (_ for _ in ()).throw(OSError("full")))
+    assert context._run_apply(pairing=False) == 0       # a courtesy: a failure to write it never fails the apply
+
+
 def test_units_prints_one_service_file_per_line_under_both_names(capsys):
     rc, out, _ = run(capsys, "features", "units")
     assert rc == 0 and out.splitlines() and all(" " not in ln for ln in out.splitlines())

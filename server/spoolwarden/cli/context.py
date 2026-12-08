@@ -460,6 +460,12 @@ def _run_apply(*, pairing: bool = True) -> int:
         _err_line(str(e))
         return 1
     _remember_network_lkg()
+    try:
+        from .. import inventory_migration
+
+        inventory_migration.write_missing_report()  # a cut between the update's save and its report write (F-07-2)
+    except (OSError, ValueError, ImportError):
+        pass
     return 0
 
 

@@ -103,6 +103,15 @@ The log's last line says what to do. The cases:
 | After the install, before the switch | 0.8.0 program, Spoolman switched off | Run the step 4 line (it starts Spoolman again), then the step 3 line again |
 | After the switch | 0.8.0 on the built-in inventory | `sudo spoolwarden modules apply` |
 
+An unfinished update names the half installed program's repair line with `--version 0.7.7` (the step 4 line), so the
+line it prints is the one that works.
+
+**There is no undo after the switch.** Once the settings select the built-in inventory, the update never reverts them.
+If a unit then fails to start, the log's last line names the unit, says your data is intact (the new inventory is in
+place and the Spoolman data was left untouched) and gives the command: fix the cause (`journalctl -u <unit>`), then run
+`sudo spoolwarden modules apply`; it finishes the switch and writes the import report if the update stopped before
+writing it. To be on Spoolman again, use [Going back to Spoolman after a migration](going-back-to-spoolman.md).
+
 When the Hub has the 0.8 program but its settings still point at the old inventory, `sudo spoolwarden modules apply`,
 the Hub page's status and `sudo spoolwarden status` all print the same one line: it gives the 0.7.7 `get.sh` line of
 step 4 and says to run the update again with `--migrate` afterwards.
