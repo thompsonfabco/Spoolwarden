@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import time
+from urllib.parse import urlencode
 from uuid import uuid4
 
 import httpx
@@ -36,8 +37,8 @@ _PHASE_TIMEOUT_S = 120  # Overall limit for one cap phase (open, hold, probe, re
 _PROBE_TIMEOUT_S = 5  # Limit for one cap probe request, and for the held streams to end after release.
 
 
-def _sse_scope(url: str, token: str, port: int) -> dict:
-    """Build the ASGI HTTP scope for a GET of an SSE route with a bearer token."""
+def _sse_scope(url: str, token: str, port: int, query: dict | None = None) -> dict:
+    """Build the ASGI HTTP scope for a GET of an SSE route with a bearer token and an optional query."""
     return {
         "type": "http",
         "asgi": {"version": "3.0", "spec_version": "2.3"},
@@ -46,7 +47,7 @@ def _sse_scope(url: str, token: str, port: int) -> dict:
         "scheme": "http",
         "path": url,
         "raw_path": url.encode(),
-        "query_string": b"",
+        "query_string": urlencode(query or {}).encode(),
         "headers": [(b"authorization", ("Bearer " + token).encode())],
         "client": ("127.0.0.1", port),
         "server": ("testserver", 80),
@@ -82,7 +83,7 @@ async def _hold_sse(app, url: str, token: str, ready: asyncio.Event, release: as
         ready.set()
 
 
-async def _probe_sse_status(app, url: str, token: str) -> tuple[int, bytes]:
+async def _probe_sse_status(app, url: str, token: str, query: dict | None = None) -> tuple[int, bytes]:
     """GET an SSE route and return (status, body) without ever holding a stream open.
 
     A refused request (429) completes on its own. An accepted one (200) is disconnected as soon as its
@@ -111,10 +112,20 @@ async def _probe_sse_status(app, url: str, token: str) -> tuple[int, bytes]:
             body.append(message.get("body", b""))
 
     try:
-        await asyncio.wait_for(app(_sse_scope(url, token, 5678), receive, send), timeout=_PROBE_TIMEOUT_S)
+        await asyncio.wait_for(app(_sse_scope(url, token, 5678, query), receive, send), timeout=_PROBE_TIMEOUT_S)
     except TimeoutError:
         pytest.fail(f"cap probe of {url} did not end within {_PROBE_TIMEOUT_S}s (status {status})")
     return status, b"".join(body)
+
+
+def _probe_events(app, url: str, token: str, cursor: str) -> tuple[int, dict | None]:
+    """GET an events route with a cursor, bounded like a cap probe; return (status, JSON body, or None for a stream).
+
+    The refusals checked with it (401, 404, 409) end on their own; a stream wrongly accepted is disconnected at once,
+    and one that never ends fails the test after _PROBE_TIMEOUT_S instead of hanging it.
+    """
+    status, body = asyncio.run(_probe_sse_status(app, url, token, {"cursor": cursor}))
+    return status, (json.loads(body) if status != 200 and body else None)
 
 
 def _assert_holds_alive(tasks, broker, expected: dict) -> None:
@@ -360,11 +371,12 @@ def test_at043_gateway_fanout_caps_revocation_and_disabled_routes(pg_store, pg_r
         cursor_0 = client.get(f"{route}/{ep0}/status", headers={"Authorization": "Bearer " + tok0}).json()["cursor"]
         _, tok1, d1 = users[1]
         ep1 = dept_endpoints[d1]
-        assert client.get(f"{route}/{ep0}/events", headers={"Authorization": "Bearer " + tok1}, params={"cursor": cursor_0}).status_code == 404
-        forged = client.get(f"{route}/{ep1}/events", headers={"Authorization": "Bearer " + tok1}, params={"cursor": cursor_0})
-        assert forged.status_code == 409 and forged.json()["error"] == "snapshot_required"
-        tampered = client.get(f"{route}/{ep0}/events", headers={"Authorization": "Bearer " + tok0}, params={"cursor": cursor_0[:-1] + ("0" if cursor_0[-1] != "0" else "1")})
-        assert tampered.status_code == 409 and tampered.json()["error"] == "snapshot_required"
+        assert _probe_events(app, f"{route}/{ep0}/events", tok1, cursor_0)[0] == 404
+        forged_status, forged = _probe_events(app, f"{route}/{ep1}/events", tok1, cursor_0)
+        assert forged_status == 409 and forged["error"] == "snapshot_required"
+        tampered_status, tampered = _probe_events(
+            app, f"{route}/{ep0}/events", tok0, cursor_0[:-1] + ("0" if cursor_0[-1] != "0" else "1"))
+        assert tampered_status == 409 and tampered["error"] == "snapshot_required"
 
         # 5. Endpoint revision bump emits event: reset (snapshot_required) and invalidates old cursor.
         async def _bump_revision(_chunk):
@@ -379,7 +391,7 @@ def test_at043_gateway_fanout_caps_revocation_and_disabled_routes(pg_store, pg_r
         rev_chunks, rev_elapsed = asyncio.run(_watch_until_close(app, f"{route}/{ep0}/events", tok0, _bump_revision))
         assert rev_elapsed <= 5.0
         assert any(b"event: reset" in c and b"snapshot_required" in c for c in rev_chunks)
-        assert client.get(f"{route}/{ep0}/events", headers={"Authorization": "Bearer " + tok0}, params={"cursor": cursor_0}).status_code == 409
+        assert _probe_events(app, f"{route}/{ep0}/events", tok0, cursor_0)[0] == 409
 
         # 6. Disabled native/media routes return 404 even if DB enabled=true.
         db.execute("UPDATE production.endpoint_binding SET enabled=true WHERE endpoint_id=%s", (ep0,))
@@ -464,10 +476,11 @@ def test_at043_post_restore_disables_endpoints_and_invalidates_cursors(pg_store,
             (digest, uid),
         )
 
-    with TestClient(create_app(sm=object(), printers=printers)) as client:
+    app = create_app(sm=object(), printers=printers)
+    with TestClient(app) as client:
         # Old session token is invalidated after restore.
         assert client.get(f"{route}/{ep_id}/status", headers=hdr).status_code == 401
-        assert client.get(f"{route}/{ep_id}/events", headers=hdr, params={"cursor": pre_cursor}).status_code == 401
+        assert _probe_events(app, f"{route}/{ep_id}/events", token, pre_cursor)[0] == 401
 
         # Fresh session sees disabled endpoint as review_required and rejects pre-restore cursor with 409.
         fresh_hdr = {"Authorization": "Bearer " + fresh_token}
@@ -476,5 +489,5 @@ def test_at043_post_restore_disables_endpoints_and_invalidates_cursors(pg_store,
         body = post_status.json()
         assert body["connection_state"] == "unknown"
         assert body["null_reasons"]["progress_percent"] == "review_required"
-        stale_ev = client.get(f"{route}/{ep_id}/events", headers=fresh_hdr, params={"cursor": pre_cursor})
-        assert stale_ev.status_code == 409 and stale_ev.json()["error"] == "snapshot_required"
+        stale_status, stale_ev = _probe_events(app, f"{route}/{ep_id}/events", fresh_token, pre_cursor)
+        assert stale_status == 409 and stale_ev["error"] == "snapshot_required"
