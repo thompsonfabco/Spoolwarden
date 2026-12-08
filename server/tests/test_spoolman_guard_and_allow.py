@@ -1,8 +1,9 @@
 """A Spoolman this installer did not make is never removed (uninstall, apply); nothing installs or configures Spoolman any
-more; the listener's allow-list helper still reads `spoolman.allow` (until the listener drops it); after an update the
+more; the allow-list setting `spoolman.allow` is gone (access is the printer policy and the API client list); after an update the
 new program installs the hardware data."""
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
 import sys
@@ -11,7 +12,8 @@ from pathlib import Path
 import pytest
 
 from spoolwarden import apply, cli, config, modules, updates
-from spoolwarden.apply import executor as apply_executor, systemd_units as apply_systemd_units
+from spoolwarden.helper import ops_storage
+from spoolwarden.apply import executor as apply_executor, station_sync as apply_station_sync, systemd_units as apply_systemd_units
 
 ROOT = Path(__file__).resolve().parents[2]  # the repository root
 needs_bash = pytest.mark.skipif(sys.platform == "win32" or not shutil.which("bash"), reason="a POSIX shell")  # marks tests that run shell code
@@ -75,29 +77,19 @@ def test_uninstalls_last_lines_name_what_really_went():
     assert "web$KEPT_SPOOLMAN /var/backups" in part and "/var/lib/spoolman /var/backups" not in part
 
 
-# ---------- the allow-list (the listener reads the same setting) ----------
+# ---------- the allow-list is gone: access to 7912 is the printer policy and the API client list only (B-S2) ----------
 
-def test_the_default_comes_from_web_lan():
-    assert apply_systemd_units.spoolman_allow({}) == ["192.168.0.0/16", "10.0.0.0/8"]
-
-
-def test_a_custom_web_lan_carries_over_and_its_own_setting_wins():
-    assert apply_systemd_units.spoolman_allow({"web": {"lan": ["198.51.100.0/24"]}}) == ["198.51.100.0/24"]
-    got = apply_systemd_units.spoolman_allow({"web": {"lan": ["198.51.100.0/24"]},
-                                              "spoolman": {"allow": ["100.64.0.0/10", "fd7a::/48"]}})
-    assert got == ["100.64.0.0/10", "fd7a::/48"]
-
-
-def test_an_empty_list_means_this_machine_only():
-    assert apply_systemd_units.spoolman_allow({"spoolman": {"allow": []}}) == []
-
-
-@pytest.mark.parametrize("bad,word", [(["nope"], "not a network"), (["0.0.0.0/0"], "every address"), (["::/0"], "every address"),
-                                      ("10.0.0.0/8", "must be a list"), (["10.0.0.0/8\nExecStart=/bin/sh"], "not a network")])
-def test_a_bad_list_is_refused_naming_the_setting(bad, word):
-    with pytest.raises(modules.ModuleError) as e:
-        apply_systemd_units.spoolman_allow({"spoolman": {"allow": bad}})
-    assert "spoolman.allow" in str(e.value) and word in str(e.value)
+def test_the_spoolman_allow_setting_and_its_reader_are_gone():
+    assert not hasattr(apply_systemd_units, "spoolman_allow")
+    assert not hasattr(apply_station_sync, "spoolman_allow")
+    assert "spoolman.allow" not in ops_storage.GENERAL
+    assert 'key="spoolman.allow"' not in (ROOT / "server" / "spoolwarden" / "security_table.xml").read_text(encoding="utf-8")
+    assert "spoolman.allow" not in (ROOT / "server" / "spoolwarden" / "shared_static" / "security_table.js").read_text(encoding="utf-8")
+    assert "spoolman.allow" not in (ROOT / "server" / "spoolwarden" / "setup_static" / "setup_settings_system.js").read_text(encoding="utf-8")
+    assert "spoolman.allow" not in next((ROOT / "android" / "app" / "src" / "main" / "java").rglob("SecurityTable.kt")).read_text(encoding="utf-8")
+    for lang in ("en", "de", "ru"):
+        keys = json.loads((ROOT / "strings" / f"{lang}.json").read_text(encoding="utf-8"))
+        assert not [k for k in keys if "spoolman_allow" in k], lang
 
 
 def test_the_retired_actions_and_their_helpers_are_gone(tmp_path):

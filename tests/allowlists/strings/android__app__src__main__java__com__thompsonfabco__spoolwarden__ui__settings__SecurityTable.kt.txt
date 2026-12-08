@@ -19,7 +19,6 @@ android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/settings/SecurityTabl
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/settings/SecurityTable.kt | security.require_code | not text: a config key or policy name from security_table.xml
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/settings/SecurityTable.kt | setup.hosts | not text: a config key or policy name from security_table.xml
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/settings/SecurityTable.kt | setup_code_fallback | not text: a config key or policy name from security_table.xml
-android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/settings/SecurityTable.kt | spoolman.allow | not text: a config key or policy name from security_table.xml
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/settings/SecurityTable.kt | trusted.days | not text: a config key or policy name from security_table.xml
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/settings/SecurityTable.kt | updates.schedule | not text: a config key or policy name from security_table.xml
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/settings/SecurityTable.kt | web.lan | not text: a config key or policy name from security_table.xml

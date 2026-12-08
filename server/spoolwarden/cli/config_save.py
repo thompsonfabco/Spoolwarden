@@ -121,6 +121,14 @@ class _ConfigSaveMixin:
             kept = f" ({', '.join(_ITEMS[i].label for i in done)} had already been written)" if done else ""
             self.ui.error(f"not everything was saved: {str(e).rstrip('.')}. The settings are as before{kept}. Your changes are still here.")
             return
+        if "printer_edits" in self.staged:
+            from ..helper import ops_storage
+            from ..helper.protocol import Refused
+            try:
+                ops_storage._rewrite_listener_policy(new, now.get(_ITEMS["printer_edits"].key), bool(self.staged["printer_edits"]))
+            except Refused as e:
+                self.ui.error(str(e))
+                self.rc = self.rc or output.FAILED
         share_changed = "share_corrections" in self.staged
         share_want, share_delete = bool(self.staged.get("share_corrections")), self._delete_waiting
         self.cfg, self.staged, self._delete_waiting = new, {}, False

@@ -163,7 +163,6 @@ export function groupSecurity({ g, trust }) {
     heading("settings_security_reach"),
     secRow(plainField({ name: "web.lan", mono: true, label: SW.t("settings_security_lan_label"), value: (v["web.lan"] || []).join(" "), placeholder: SW.t("settings_network_lan_placeholder"), hint: SW.t("settings_security_lan_explain"), effect: "applies" }), "lan"),
     secRow(plainField({ name: "setup.hosts", mono: true, label: SW.t("settings_security_hosts_label"), value: (v["setup.hosts"] || []).join(" "), placeholder: SW.t("settings_network_hosts_placeholder"), hint: SW.t("settings_security_hosts_explain") }), "hosts"),
-    secRow(plainField({ name: "spoolman.allow", mono: true, label: SW.t("settings_security_spoolman_allow_label"), value: (v["spoolman.allow"] || []).join(" "), placeholder: SW.t("settings_network_spoolman_allow_placeholder"), hint: SW.t("settings_security_spoolman_allow_explain"), effect: "applies" }), "spoolman_allow"),
     heading("devices_paired_title"), secRow(h("p", {}, h("a", { href: "#devices", textContent: SW.t("settings_security_devices_see") })), "devices_link"),
   ];
   let pass = null;
@@ -179,7 +178,7 @@ export function groupSecurity({ g, trust }) {
   const el = setGroup("security", { desc: SW.t("settings_security_desc"), save: SW.t("settings_security_save"), body });
   const own = pass ? { passphrase: async (value) => { try { await api("passphrase", { passphrase: value, code: theCode() }); } catch (e) { throw setRefusal(el, Object.assign(e, { data: { ...(e.data || {}), field: "passphrase" } })); } return {}; }, again: async () => ({}) } : {};
   const o = { send: null };
-  o.send = sender(() => el, () => o.group, own, { "setup.hosts": cidrs, "web.lan": cidrs, "spoolman.allow": (x) => { const a = cidrs(x); return a.length ? a : null; } });
+  o.send = sender(() => el, () => o.group, own, { "setup.hosts": cidrs, "web.lan": cidrs });
   wireGroup(el, "security", o);
   return el;
 }

@@ -27,8 +27,9 @@ EFFECTS = {"none", "restart", "apply"}
 INTERFACES = {"hub", "cli", "web", "app"}
 MODULES = {"web", "remote", "enterprise"}
 GROUPS = {"changes", "reach", "devices", "web", "updates", "phone", "always", "enterprise"}
-CONTRACT_IDS = ["require_code", "code_tries", "trusted", "trusted_days", "lan", "hosts", "private_only", "mdns",
-                "spoolman_allow", "device_idle_days", "public_changes", "passphrase", "passphrase_required", "login_tries",
+CONTRACT_IDS = [  # the row ids the table must hold, in order
+                "require_code", "code_tries", "trusted", "trusted_days", "lan", "hosts", "private_only", "mdns",
+                "device_idle_days", "public_changes", "passphrase", "passphrase_required", "login_tries",
                 "connector_days", "push", "backup_password", "auto_updates", "update_schedule", "app_fingerprint",
                 "app_update_check", "app_update_github"]
 LINK_TARGETS = {"backups", "features", "devices", "enterprise"}

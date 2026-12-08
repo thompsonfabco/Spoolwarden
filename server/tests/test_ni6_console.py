@@ -102,7 +102,7 @@ def fresh(monkeypatch, tmp_path):
 
 FAIL_CLOSED = SimpleNamespace(   # the "native not running" case of fail_closed
     case="native_off", text="The built-in inventory is not running.", fix="sudo spoolwarden modules apply")
-ON = SimpleNamespace(on=True, armed=True, port_holder="listener", printer_edits=False, clients=("192.0.2.40", "192.0.2.41"))   # an armed listener for two printers
+ON = SimpleNamespace(on=True, armed=True, port_holder="listener", printer_edits=False, clients=("192.0.2.40", "192.0.2.41"), api_clients=0)   # an armed listener for two printers
 
 
 # ---------- F30 and the first run ----------
@@ -350,7 +350,7 @@ def test_status_of_a_migrated_hub(env, monkeypatch, tmp_path):  # noqa: F811
     assert rows["hub.inventory-unfinished"].action == "apply"
     assert rows["hub.old-data"].state == status.INFO and "inventory old-data remove" in rows["hub.old-data.detail"].text   # the WARN row: a note, status does not fail
     assert rows["printers.klipper-pending"].state == status.FAIL and "klipper-compat --pending" in rows["printers.klipper-pending"].fix
-    assert rows["printers.klipper-port"].state == status.INFO and "2 printers" in rows["printers.klipper-port"].text
+    assert rows["printers.klipper-port"].state == status.INFO and "2 printers and clients" in rows["printers.klipper-port"].text
     assert rows["hub.failed-usage"].state == status.FAIL and rows["hub.failed-usage.0"].state == status.DETAIL and "12.5 g" in rows["hub.failed-usage.0"].text
     assert rows["hub.failed-usage.0"].group == "Hub" == rows["hub.old-data.detail"].group     # a detail sits in its row's group, so it prints under it
 
@@ -380,12 +380,24 @@ def test_the_recovery_line_is_the_fix_of_the_old_config_case(env, monkeypatch, t
 def test_enterprise_names_how_many_printers_the_port_is_open_to(env, monkeypatch, tmp_path):  # noqa: F811
     rows = _rows(monkeypatch, tmp_path, enterprise=True, listener=ON)
     r = rows["printers.klipper-port-open"]
-    assert r.state == status.FAIL and r.text == "Klipper compatibility port open to 2 printers"
+    assert r.state == status.FAIL and r.text == "Klipper compatibility port open to 2 printers and clients"
+    assert "#inventory/klipper" in r.fix and "inventory api-clients" in r.fix and "Settings > Inventory > API clients" in r.fix      # both places that open it
     assert not any(k.startswith("old.") for k in rows)
 
 
+def test_the_port_row_counts_listed_api_clients_and_shows_for_a_clients_only_hub(env, monkeypatch, tmp_path):  # noqa: F811
+    """B-S4: a Hub with API clients and no printer runs the listener, so the row shows and counts them."""
+    only = SimpleNamespace(on=True, armed=True, port_holder="listener", printer_edits=False, clients=(), api_clients=3)
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()      # each run of the fakes makes its own old-data folder
+    rows = _rows(monkeypatch, tmp_path / "a", listener=only)
+    assert rows["printers.klipper-port"].state == status.INFO and "3 printers and clients" in rows["printers.klipper-port"].text
+    both = SimpleNamespace(on=True, armed=True, port_holder="listener", printer_edits=False, clients=("192.0.2.40",), api_clients=2)
+    assert "3 printers and clients" in _rows(monkeypatch, tmp_path / "b", enterprise=True, listener=both)["printers.klipper-port-open"].text
+
+
 def test_an_unarmed_listener_is_its_own_row_unless_the_unfinished_card_says_it(env, monkeypatch, tmp_path):  # noqa: F811
-    off = SimpleNamespace(on=True, armed=False, port_holder="other", printer_edits=False, clients=())
+    off = SimpleNamespace(on=True, armed=False, port_holder="other", printer_edits=False, clients=(), api_clients=0)
     assert _rows(monkeypatch, tmp_path, listener=off)["printers.klipper-port"].action == "apply"
 
 

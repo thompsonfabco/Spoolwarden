@@ -591,6 +591,21 @@ def test_state_reads_settings_policy_file_and_unit_and_never_asks_a_printer(monk
     assert takeover.state({"native_moonraker": {"bind": "0.0.0.0", "clients": ["8.8.8.8"]}}).on is False
 
 
+def test_state_is_on_for_listed_api_clients_without_a_printer(tmp_path, monkeypatch):
+    """B-S4: the listener runs for the printer policy or the D12 client list, so a clients-only Hub reads as on."""
+    from types import SimpleNamespace
+    policy_file = tmp_path / "policy.json"
+    policy_file.write_text(json.dumps({"armed": True, "bind": "0.0.0.0", "clients": []}), encoding="utf-8")
+    monkeypatch.setattr(takeover, "POLICY", policy_file)
+    monkeypatch.setattr(takeover, "_unit_enabled", lambda: True)
+    monkeypatch.setattr(takeover, "_port_holder", lambda: "listener")
+    monkeypatch.setattr(takeover, "_api_clients", lambda: SimpleNamespace(clients=("192.0.2.9", "192.0.2.10"), bind="192.0.2.1"))
+    got = takeover.state({})
+    assert got.on is True and got.armed is True and got.api_clients == 2 and got.clients == () and got.bind == "192.0.2.1"
+    monkeypatch.setattr(takeover, "_api_clients", lambda: SimpleNamespace(clients=(), bind=None))
+    assert takeover.state({}).on is False and takeover.state({}).api_clients == 0      # neither list has entries: off
+
+
 @pytest.mark.parametrize("listening, main, answers, holder", [
     ((False, None), 0, False, "free"), ((True, 42), 42, False, "listener"), ((True, 43), 42, True, "other"),
     ((True, None), 42, True, "listener"), ((True, None), 42, False, "other")])

@@ -273,6 +273,7 @@ class ListenerState:
     clients: tuple[str, ...]    # the printer addresses it admits
     port_holder: str            # listener, other or free
     printer_edits: bool         # printer web pages may edit spools (the D7 switch)
+    api_clients: int = 0        # the entries of the D12 API client list, which keep the listener on without a printer
 
 
 @dataclass(frozen=True)
@@ -410,11 +411,13 @@ def state(cfg: dict) -> ListenerState:
     except ValueError:
         policy = None
     try:
-        armed = read_policy(POLICY)[1]
+        armed = read_admission(POLICY)[1]
     except (OSError, ValueError):
         armed = False
-    return ListenerState(policy is not None and _unit_enabled(), armed, policy.bind if policy else None,
-                         policy.clients if policy else (), _port_holder(), read_printer_edits(POLICY))
+    api =_api_clients()
+    wanted = policy is not None or bool(api.clients)      # the listener runs for printers or for listed clients
+    return ListenerState(wanted and _unit_enabled(), armed, listener_bind(policy, api),
+                         policy.clients if policy else (), _port_holder(), read_printer_edits(POLICY), len(api.clients))
 
 
 def _hub_url(ip: ipaddress.IPv4Address) -> str:

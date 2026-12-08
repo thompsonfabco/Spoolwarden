@@ -16,9 +16,9 @@ from test_setup_trusted import _trust
 
 # ---------- 1. Hub Network / LAN Editor (setup_helper.py) ----------
 
-def test_general_registers_web_lan_and_spoolman_allow_with_apply():
+def test_general_registers_web_lan_with_apply_and_no_spoolman_allow():
     assert setup_helper.GENERAL["web.lan"][1] == "apply"
-    assert setup_helper.GENERAL["spoolman.allow"][1] == "apply"
+    assert "spoolman.allow" not in setup_helper.GENERAL      # B-S2: the retired key is not a setting the page may change
 
 
 def test_cidrs_validation_and_limits():
@@ -75,16 +75,9 @@ def test_general_web_lan_prevents_self_lockout_for_non_loopback(env):
     assert ok_loop["ok"] is True and ok_loop["applies"] is True
     assert config.load()["web"]["lan"] == ["10.0.0.0/8"]
 
-    # spoolman.allow accepts empty -> None
-    ok_sm = setup_helper.handle({
-        "op": "general",
-        "code": CODE,
-        "client": "127.0.0.1",
-        "key": "spoolman.allow",
-        "value": [],
-    })
-    assert ok_sm["ok"] is True and ok_sm["applies"] is True
-    assert config.load()["spoolman"]["allow"] is None
+    # the retired spoolman.allow is refused as an unknown setting
+    gone = setup_helper.handle({"op": "general", "code": CODE, "client": "127.0.0.1", "key": "spoolman.allow", "value": []})
+    assert gone["ok"] is False
 
 
 # ---------- 2. /setup/api/state Lockdown ----------

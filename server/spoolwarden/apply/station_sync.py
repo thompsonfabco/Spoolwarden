@@ -31,7 +31,6 @@ from .systemd_units import (
     _uniq,
     _voice_path,
     run_checked,
-    spoolman_allow,
 )
 
 PAGE_FROM = ("home", "subnets", "allowed")      # the values of station.page_from
