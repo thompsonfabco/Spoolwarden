@@ -172,10 +172,9 @@ exit 1
 """
 
 
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="runs install.sh and the sync as on Linux")
-def test_upgrade_without_a_user_bus_keeps_the_old_release_syncing(tmp_path):
-    """An upgrade whose new timer cannot be switched on must leave the old release's program and timer as they are
-    (they go on syncing; the new program stands aside), and a later install-timer completes the switch."""
+def _unpacked_package(tmp_path):
+    """(env, home, pkg): a temp HOME with the systemctl stub on PATH, and the unpacked tarball in pkg: install.sh,
+    uninstall.sh and the program (here the sync's source, run as a frozen build)."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("XDG_")}
     home = tmp_path / "home"
     env["HOME"] = str(home)
@@ -184,7 +183,6 @@ def test_upgrade_without_a_user_bus_keeps_the_old_release_syncing(tmp_path):
     (stub_bin / "systemctl").write_text(_NO_BUS_SYSTEMCTL, encoding="utf-8")
     (stub_bin / "systemctl").chmod(0o755)
     env["PATH"] = f"{stub_bin}{os.pathsep}{env.get('PATH', '')}"
-    # the unpacked tarball: install.sh, uninstall.sh and the program (here the sync's source, run as a frozen build)
     pkg = tmp_path / "pkg"
     (pkg / "spoolwarden-sync").mkdir(parents=True)
     for name in ("install.sh", "uninstall.sh"):
@@ -197,6 +195,14 @@ def test_upgrade_without_a_user_bus_keeps_the_old_release_syncing(tmp_path):
                        "from sw_sync.__main__ import main\n"
                        "sys.exit(main(sys.argv[1:]))\n", encoding="utf-8")
     program.chmod(0o755)
+    return env, home, pkg
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="runs install.sh and the sync as on Linux")
+def test_upgrade_without_a_user_bus_keeps_the_old_release_syncing(tmp_path):
+    """An upgrade whose new timer cannot be switched on must leave the old release's program and timer as they are
+    (they go on syncing; the new program stands aside), and a later install-timer completes the switch."""
+    env, home, pkg = _unpacked_package(tmp_path)
     # the release from before the rename, as its install.sh left it
     old_exe = home / ".local" / "opt" / "filament-kit-sync" / "filament-kit-sync"
     old_exe.parent.mkdir(parents=True)
@@ -237,5 +243,36 @@ def test_upgrade_without_a_user_bus_keeps_the_old_release_syncing(tmp_path):
     assert (units / "spoolwarden-sync.timer").is_file()
     assert not old_exe.parent.exists()
     assert old_link.resolve() == new_exe.resolve()
-    assert not (new_exe.parent / ".rolled-back").exists()
+    assert not (home / ".local" / "share" / "spoolwarden-sync" / ".rolled-back").exists()
     assert (data / "token.bin").read_bytes() == b"paired"
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="runs install.sh and the sync as on Linux")
+@pytest.mark.parametrize("purged", [True, False])
+def test_install_after_a_rollback_and_old_uninstall_keeps_deleted_data_deleted(tmp_path, purged):
+    """After a rollback the new program marked its data copy; the old release was then uninstalled, with --purge or
+    without. Installing this release again must not bring the purged data back, and must take over otherwise."""
+    env, home, pkg = _unpacked_package(tmp_path)
+    home.mkdir()
+    (home / "bus").write_bytes(b"")                             # a desktop session: the timer can be switched on
+    share = home / ".local" / "share"
+    copy = share / "spoolwarden-sync"
+    copy.mkdir(parents=True)
+    (copy / "token.bin").write_bytes(b"deleted by the owner" if purged else b"paired")
+    (copy / ".rolled-back").write_bytes(b"")
+    if not purged:
+        (share / "filament-kit-sync").mkdir()
+        (share / "filament-kit-sync" / "token.bin").write_bytes(b"paired")
+    r = subprocess.run(["bash", str(pkg / "install.sh")], env=env, capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0, r.stdout + r.stderr
+    new_exe = home / ".local" / "opt" / "spoolwarden-sync" / "spoolwarden-sync"
+    run = subprocess.run([str(new_exe), "status"], env=env, capture_output=True, text=True, timeout=120)
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert "does nothing" not in run.stdout
+    if purged:
+        for folder in (share / "filament-kit-sync", copy):          # status may make a fresh, empty one (its log)
+            assert not (folder / "token.bin").exists(), folder
+        assert "not paired" in run.stdout
+    else:
+        assert not (copy / ".rolled-back").exists()
+        assert (copy / "token.bin").read_bytes() == b"paired"

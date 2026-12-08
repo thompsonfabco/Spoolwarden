@@ -147,8 +147,11 @@ def test_a_frozen_build_stands_aside_after_a_rollback(tmp_path, monkeypatch, cap
     assert "this one does nothing" in capsys.readouterr().out
     assert cli.main(["--localappdata", str(local), "run", "--quiet"]) == 0
     assert capsys.readouterr().out == ""
-    assert not local.exists()                                    # neither data folder is touched
-    assert (tmp_path / ".rolled-back").exists()                  # standing aside is remembered
+    assert not local.exists()                                    # no data folder made, no mark without a copy
+    (local / "spoolwarden-sync").mkdir(parents=True)
+    assert cli.main(["--localappdata", str(local), "run", "--quiet"]) == 0
+    assert (local / "spoolwarden-sync" / ".rolled-back").exists()   # remembered outside {app}, which the old
+    assert not (local / "filament-kit-sync").exists()                # uninstaller empties
 
 
 def _rolled_back_then_old_uninstalled(tmp_path, monkeypatch, *, purged):
@@ -159,10 +162,10 @@ def _rolled_back_then_old_uninstalled(tmp_path, monkeypatch, *, purged):
     app = tmp_path / "app"
     app.mkdir()
     monkeypatch.setattr(cli.sys, "executable", str(app / "spoolwarden-sync.exe"))
-    (app / ".rolled-back").write_bytes(b"")
     local = tmp_path / "local"
     (local / "spoolwarden-sync").mkdir(parents=True)
     (local / "spoolwarden-sync" / "token.bin").write_bytes(b"t")
+    (local / "spoolwarden-sync" / ".rolled-back").write_bytes(b"")
     if not purged:
         (local / "filament-kit-sync").mkdir()
         (local / "filament-kit-sync" / "token.bin").write_bytes(b"t")
@@ -170,20 +173,67 @@ def _rolled_back_then_old_uninstalled(tmp_path, monkeypatch, *, purged):
     return local
 
 
-def test_after_the_old_release_is_uninstalled_with_its_data_the_copy_goes_too(tmp_path, monkeypatch, capsys):
-    """The leftover task or timer of this build must not copy back the data the owner deleted with the old release."""
+@pytest.fixture
+def schtasks(monkeypatch):
+    """The schtasks calls the build makes (none really runs)."""
+    calls = []
+    monkeypatch.setattr(cli.subprocess, "run", lambda args, **kw: calls.append(list(args)))
+    return calls
+
+
+def test_after_the_old_release_is_uninstalled_with_its_data_the_copy_goes_too(tmp_path, monkeypatch, capsys,
+                                                                             schtasks):
+    """The leftover task of this build must not copy back the data the owner deleted with the old release, and
+    removes itself."""
     local = _rolled_back_then_old_uninstalled(tmp_path, monkeypatch, purged=True)
     assert cli.main(["--localappdata", str(local), "run", "--quiet"]) == 0
     assert capsys.readouterr().out == ""
     assert not (local / "spoolwarden-sync").exists() and not (local / "filament-kit-sync").exists()
+    assert schtasks == [["schtasks", "/delete", "/tn", "Spoolwarden sync", "/f"]]
+    runs = []
+    monkeypatch.setattr(cli, "_dispatch", lambda args, dirs, *a: runs.append(dirs) or 0)
+    assert cli.main(["--localappdata", str(local), "status"]) == 0   # nothing left to protect: it runs, unpaired
+    assert len(runs) == 1 and not (local / "filament-kit-sync" / "token.bin").exists()
+
+
+def test_a_left_behind_build_says_so(tmp_path, monkeypatch, capsys, schtasks):
+    local = _rolled_back_then_old_uninstalled(tmp_path, monkeypatch, purged=False)
     assert cli.main(["--localappdata", str(local), "status"]) == 0
     assert "until it is installed again" in capsys.readouterr().out
 
 
-def test_after_the_old_release_is_uninstalled_without_its_data_both_folders_stay(tmp_path, monkeypatch):
+def test_after_the_old_release_is_uninstalled_without_its_data_both_folders_stay(tmp_path, monkeypatch, schtasks):
     local = _rolled_back_then_old_uninstalled(tmp_path, monkeypatch, purged=False)
     assert cli.main(["--localappdata", str(local), "run", "--quiet"]) == 0
     assert (local / "spoolwarden-sync" / "token.bin").exists() and (local / "filament-kit-sync" / "token.bin").exists()
+    assert schtasks == [["schtasks", "/delete", "/tn", "Spoolwarden sync", "/f"]]
+
+
+def test_a_rolled_back_build_does_not_remove_its_task_while_the_old_release_is_there(tmp_path, monkeypatch,
+                                                                                    schtasks):
+    local = _rolled_back_then_old_uninstalled(tmp_path, monkeypatch, purged=False)
+    (tmp_path / "app" / "filament-kit-sync.exe").write_bytes(b"MZ")
+    assert cli.main(["--localappdata", str(local), "run", "--quiet"]) == 0
+    assert schtasks == []
+
+
+def test_a_left_behind_linux_build_removes_its_timer(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli.sys, "platform", "linux")
+    monkeypatch.setattr(cli.sys, "frozen", True, raising=False)
+    app = tmp_path / "opt" / "spoolwarden-sync"
+    app.mkdir(parents=True)
+    (tmp_path / "share" / "spoolwarden-sync").mkdir(parents=True)
+    (tmp_path / "share" / "spoolwarden-sync" / ".rolled-back").write_bytes(b"")
+    monkeypatch.setattr(cli.sys, "executable", str(app / "spoolwarden-sync"))
+    units = tmp_path / "units"
+    units.mkdir()
+    for unit in (timer.TIMER, timer.SERVICE):
+        (units / unit).write_text("u", encoding="utf-8")
+    calls = []
+    monkeypatch.setattr(cli, "_timer_places", lambda: (_recorder(calls), {"HOME": str(tmp_path)}, units))
+    assert cli._stands_aside(app, tmp_path / "share", quiet=True) is True
+    assert ("disable", "--now", "spoolwarden-sync.timer") in calls
+    assert list(units.iterdir()) == []
 
 
 def test_install_timer_runs_while_the_build_stands_aside(tmp_path, monkeypatch):
@@ -214,15 +264,60 @@ def test_retiring_the_old_program_moves_the_old_command(tmp_path, monkeypatch):
     for exe in (new_exe, old_exe):
         exe.parent.mkdir(parents=True)
         exe.write_bytes(b"\x7fELF")
-    (new_exe.parent / ".rolled-back").write_bytes(b"")
+    mark = home / ".local" / "share" / "spoolwarden-sync" / ".rolled-back"
+    mark.parent.mkdir(parents=True)
+    mark.write_bytes(b"")
+    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
     link = home / ".local" / "bin" / "filament-kit-sync"
     link.parent.mkdir(parents=True)
     link.symlink_to(old_exe)
     monkeypatch.setattr(cli.sys, "executable", str(new_exe))
     monkeypatch.setenv("HOME", str(home))
     cli._retire_old_program()
-    assert not old_exe.parent.exists() and not (new_exe.parent / ".rolled-back").exists()
+    assert not old_exe.parent.exists() and not mark.exists()
     assert link.resolve() == new_exe.resolve()
+    assert [p.name for p in opt.iterdir()] == ["spoolwarden-sync"]          # no .retired-* folder left
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="fcntl")
+def test_a_timer_run_during_install_timer_never_sees_it_half_done(tmp_path, monkeypatch):
+    """install-timer switches the new timer on, whose run starts at once, and then retires the old program. A run
+    that lands while the old folder is being deleted must not leave the stand-aside mark behind (the sync would stay
+    off) nor take this build for left behind (it would remove the timer just switched on)."""
+    import threading
+    monkeypatch.setattr(cli.sys, "frozen", True, raising=False)
+    home = tmp_path / "home"
+    opt = home / ".local" / "opt"
+    new_exe = opt / "spoolwarden-sync" / "spoolwarden-sync"
+    old_exe = opt / "filament-kit-sync" / "filament-kit-sync"
+    for exe in (new_exe, old_exe):
+        exe.parent.mkdir(parents=True)
+        exe.write_bytes(b"\x7fELF")
+    share = home / ".local" / "share"
+    for folder in ("filament-kit-sync", "spoolwarden-sync"):
+        (share / folder).mkdir(parents=True)
+    mark = share / "spoolwarden-sync" / ".rolled-back"
+    mark.write_bytes(b"")                                          # a run before install-timer stood aside
+    monkeypatch.setattr(cli.sys, "executable", str(new_exe))
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+    dropped = []
+    monkeypatch.setattr(cli, "_drop_schedule", lambda: dropped.append(True))
+    results = []
+    run = threading.Thread(target=lambda: results.append(cli._stands_aside(new_exe.parent, share, quiet=True)))
+    real_rmtree = cli.shutil.rmtree
+
+    def rmtree_with_a_run_in_the_gap(path, *a, **kw):
+        run.start()                                               # the timer's first run, while the old folder goes
+        run.join(0.5)
+        assert run.is_alive(), "the run must wait for install-timer to finish"
+        real_rmtree(path, *a, **kw)
+    monkeypatch.setattr(cli.shutil, "rmtree", rmtree_with_a_run_in_the_gap)
+    cli._retire_old_program()
+    run.join(10)
+    assert results == [False]                                     # it syncs
+    assert not mark.exists() and dropped == [] and (share / "spoolwarden-sync").is_dir()
+    assert not old_exe.parent.exists()
 
 
 # --- the old timer units -------------------------------------------------------------------------
@@ -340,9 +435,48 @@ def test_installer_keeps_the_old_command_as_a_cmd_file():
     assert "filament-kit-sync.exe" not in files
 
 
-def test_installer_clears_the_rolled_back_mark():
+def test_installer_acts_on_the_rolled_back_mark_before_installing():
+    """The old release's uninstaller empties {app}, so the mark lives in the data copy; an install either drops the
+    copy (the old data folder was deleted with that release) or just the mark."""
     text = (INSTALLER / "spoolwarden-sync.iss").read_text(encoding="utf-8")
-    for section in ("InstallDelete", "UninstallDelete"):
-        body = re.search(rf"(?ms)^\[{section}\]\s*(.*?)(?=^\[|\Z)", text).group(1)
-        assert 'Type: files; Name: "{app}\\.rolled-back"' in body, section
-    assert cli.ROLLED_BACK == ".rolled-back"
+    body = re.search(r"(?ms)^procedure ClearRolledBackMark;(.*?)^end;", text).group(1)
+    assert "{localappdata}" in body and "spoolwarden-sync" in body and ".rolled-back" in body
+    assert "DeleteFile(Mark)" in body and "DelTree(" in body
+    assert re.search(r"if CurStep = ssInstall then\s+ClearRolledBackMark;", text)
+    assert ".rolled-back" not in re.search(r"(?ms)^\[InstallDelete\]\s*(.*?)(?=^\[)", text).group(1)
+    assert store.ROLLED_BACK == ".rolled-back"
+
+
+def test_the_copy_is_not_brought_back_after_the_owner_deleted_the_data(tmp_path):
+    parent = tmp_path / "local-data"
+    (parent / "spoolwarden-sync").mkdir(parents=True)
+    (parent / "spoolwarden-sync" / "token.bin").write_bytes(b"t")
+    (parent / "spoolwarden-sync" / ".rolled-back").write_bytes(b"")
+    d = store.data_dirs(parent)
+    assert not d.base.exists() and not d.mirror.exists()
+
+
+def test_installer_and_spec_keep_this_builds_runtime_apart_from_the_old_release():
+    """After a rollback, uninstalling the old release deletes the files it installed in `_internal`; this build's
+    runtime must not be among them, or its left-behind task could no longer start to remove itself."""
+    spec = (INSTALLER.parent / "sw_sync.spec").read_text(encoding="utf-8")
+    assert 'CONTENTS = "_spoolwarden"' in spec
+    assert spec.count("contents_directory=CONTENTS") == 1                    # in _exe, so for every exe
+    text = (INSTALLER / "spoolwarden-sync.iss").read_text(encoding="utf-8")
+    section = re.search(r"(?ms)^\[InstallDelete\]\s*(.*?)(?=^\[)", text).group(1)
+    for folder in ("_spoolwarden", "_internal"):
+        assert f'Type: filesandordirs; Name: "{{app}}\\{folder}"' in section, folder
+
+
+def test_a_copy_back_left_by_a_killed_run_is_removed_later(tmp_path):
+    import os
+    import time
+    parent = tmp_path / "local-data"
+    stale, young = parent / "filament-kit-sync.restore-aaaa", parent / "filament-kit-sync.restore-bbbb"
+    for folder in (stale, young):
+        folder.mkdir(parents=True)
+        (folder / "token.bin").write_bytes(b"t")
+    day_ago = time.time() - 2 * 24 * 3600
+    os.utime(stale, (day_ago, day_ago))
+    store.data_dirs(parent)
+    assert not stale.exists() and young.exists()                 # a young one may be another run's copy in progress

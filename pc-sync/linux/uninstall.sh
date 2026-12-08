@@ -54,7 +54,7 @@ for l in "$link" "$old_link"; do
         esac
     fi
 done
-rm -rf "$opt" "$opt.old" "$opt".new.* "$old_opt"              # .new.*: a copy an install left behind
+rm -rf "$opt" "$opt.old" "$opt".new.* "$old_opt" "$old_opt".retired-*   # .new.*, .retired-*: left by a killed run
 echo "Removed the Spoolwarden PC sync (timer, $opt, $link)."
 
 if [ "$PURGE" -eq 1 ]; then

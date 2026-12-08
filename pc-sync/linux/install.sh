@@ -20,9 +20,21 @@ src="$here/spoolwarden-sync"
 [ -x "$src/spoolwarden-sync" ] || die "no spoolwarden-sync program next to this script (unpack the whole tarball)"
 
 opt="$HOME/.local/opt/spoolwarden-sync"
+share="${XDG_DATA_HOME:-$HOME/.local/share}"   # where the sync keeps its data (this shell's XDG, as pair used)
 old_opt="$HOME/.local/opt/filament-kit-sync"   # the program folder of a release from before the rename
 bin="$HOME/.local/bin"
 mkdir -p "$HOME/.local/opt" "$bin"
+
+# The new program marks its data copy while it stands aside for a release from before the rename (a rollback). If that
+# release's data folder is gone now, it was deleted with it (uninstall.sh --purge): the copy goes too, so the data the
+# owner deleted does not come back. Otherwise this install takes over and the mark goes.
+if [ -e "$share/spoolwarden-sync/.rolled-back" ]; then
+    if [ -d "$share/filament-kit-sync" ]; then
+        rm -f "$share/spoolwarden-sync/.rolled-back"
+    else
+        rm -rf "$share/spoolwarden-sync"
+    fi
+fi
 
 # copy next to the old install, then swap, so a failed copy leaves the old one working
 new=$(mktemp -d "$opt.new.XXXXXX")
@@ -47,7 +59,7 @@ echo "Installed $("$opt/spoolwarden-sync" --version) in $opt"
 # The old release's program and units go only once the new timer is on; until then they keep syncing (and the new
 # program stands aside while the old one is there).
 if "$opt/spoolwarden-sync" install-timer; then
-    rm -rf "$old_opt"
+    rm -rf "$old_opt" "$old_opt".retired-*                       # .retired-*: left if install-timer was killed
     ln -sfn "$opt/spoolwarden-sync" "$bin/filament-kit-sync"   # the old command keeps working for one release line
 else
     echo "warning: the timer is not on yet; run 'spoolwarden-sync install-timer' from your desktop session" >&2

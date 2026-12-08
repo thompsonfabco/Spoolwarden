@@ -61,17 +61,15 @@ Source: "..\..\THIRD-PARTY.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [InstallDelete]
 ; Files of an older build that this build no longer has.
+Type: filesandordirs; Name: "{app}\_spoolwarden"
+; The runtime folder of a release from before the rename (this build's is _spoolwarden, so that after a rollback
+; it still starts on its own runtime and stands aside).
 Type: filesandordirs; Name: "{app}\_internal"
 ; The exes of a release from before the rename: while one is there, this build stands aside (it was put back by a
 ; rollback), so an upgrade removes them.
 Type: files; Name: "{app}\filament-kit-sync.exe"
 Type: files; Name: "{app}\filament-kit-sync-task.exe"
 Type: files; Name: "{app}\filament-kit-sync-config.exe"
-; Left by this build while it stood aside for such a release: installing this release again takes over.
-Type: files; Name: "{app}\.rolled-back"
-
-[UninstallDelete]
-Type: files; Name: "{app}\.rolled-back"
 
 [Registry]
 ; Per-user PATH: append {app} once (NeedsAddPath); the uninstaller removes just that entry (RemovePath in [Code]).
@@ -712,11 +710,30 @@ begin
   end;
 end;
 
+// %LOCALAPPDATA%\spoolwarden-sync\.rolled-back is left by this build while it stood aside for a release from before
+// the rename (a rollback). The old release's uninstaller empties {app} (one uninstall log for both), but not the data
+// folders. If the old data folder is gone now, it was deleted with that release: its copy goes too, so the data the
+// owner deleted does not come back. Otherwise this install takes over and the mark goes.
+procedure ClearRolledBackMark;
+var
+  Mark: string;
+begin
+  Mark := ExpandConstant('{localappdata}\spoolwarden-sync\.rolled-back');
+  if not FileExists(Mark) then
+    exit;
+  if DirExists(ExpandConstant('{localappdata}\filament-kit-sync')) then
+    DeleteFile(Mark)
+  else
+    DelTree(ExpandConstant('{localappdata}\spoolwarden-sync'), True, True, True);
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   Data: string;
   HasConfig: Boolean;
 begin
+  if CurStep = ssInstall then
+    ClearRolledBackMark;
   if CurStep = ssPostInstall then
   begin
     Data := DataDir;

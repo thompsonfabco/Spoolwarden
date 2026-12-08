@@ -12,6 +12,10 @@ import sys
 HERE = SPECPATH  # noqa: F821 - defined by PyInstaller
 PKG = os.path.join(HERE, "sw_sync")
 EXCLUDES = ["tkinter", "unittest", "pydoc", "test", "pytest", "cryptography"]
+# The runtime folder beside the exes. Not "_internal", the folder of a release from before the rename: a rollback
+# installs that release's runtime there, and this build, which then only stands aside, must keep starting on its
+# own runtime, not on that one.
+CONTENTS = "_spoolwarden"  # the exes' runtime folder (PyInstaller contents_directory)
 
 
 def _analysis(script, allow_tk=False):
@@ -38,6 +42,7 @@ def _exe(a, name, console):
         [],
         exclude_binaries=True,
         name=name,
+        contents_directory=CONTENTS,
         debug=False,
         bootloader_ignore_signals=False,
         strip=False,

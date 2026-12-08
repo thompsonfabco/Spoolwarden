@@ -26,7 +26,7 @@ from sw_sync import __version__, client, statexml, store, studio, sync, sync_io,
 BUSY_PAIR = "A sync run is in progress; try again in a minute. Nothing was changed."
 APP = "spoolwarden-sync"  # the program's name (its command and exe)
 OLD_APP = "filament-kit-sync"  # the program's name before the rename: its exe, or its folder in ~/.local/opt
-ROLLED_BACK = ".rolled-back"  # left in this build's folder while it stands aside for a release from before the rename
+ROLLED_BACK_LOCK = ".rolled-back.lock"  # in this build's folder: held while it decides to stand aside (POSIX)
 SHOW_LINK_ENV = ("SPOOLWARDEN_SYNC_SHOW_LINK", "FKSYNC_SHOW_LINK")  # either set to 1 shows the pasted link (new name, old)
 _HOST = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,252})$")
 
@@ -626,14 +626,19 @@ def _self_exe() -> Path:
     return Path(sys.argv[0]).resolve()
 
 
-def cmd_timer(on: bool) -> int:
-    """The units go where the user manager reads them and its stamp is where the manager writes it (the manager's
-    XDG folders, which may differ from this shell's); the service gets this shell's XDG folders (timer.XDG_VARS)."""
+def _timer_places():
+    """(systemctl, the user manager's HOME and XDG folders, its units folder); the shell's when it cannot be asked."""
     sc = timer.systemctl_user
     mgr = timer.manager_env(sc)
     where = os.environ if mgr is None else {"HOME": mgr.get("HOME") or os.environ.get("HOME", ""),
                                             **{v: mgr[v] for v in timer.XDG_VARS if mgr.get(v)}}
-    units = timer.units_dir(where)
+    return sc, where, timer.units_dir(where)
+
+
+def cmd_timer(on: bool) -> int:
+    """The units go where the user manager reads them and its stamp is where the manager writes it (the manager's
+    XDG folders, which may differ from this shell's); the service gets this shell's XDG folders (timer.XDG_VARS)."""
+    sc, where, units = _timer_places()
     if on:
         rc = timer.install(units, _self_exe(), env=os.environ, old_stamp=timer.stamp_file(where, timer.OLD_UNITS[0]),
                            systemctl=sc, echo=_out)
@@ -1122,42 +1127,94 @@ def _old_program(exe_dir: Path | None) -> Path | None:
 def _retire_old_program() -> None:
     """Once this build's timer is on, remove the program folder of a release from before the rename (Linux; kept
     until then so its timer goes on syncing) and point the old command's symlink at this build. This build takes
-    over, so it no longer stands aside (ROLLED_BACK goes)."""
+    over, so it no longer stands aside: store.ROLLED_BACK goes. All of it runs under ROLLED_BACK_LOCK, which a run
+    of the timer just switched on also takes before it decides to stand aside (_stands_aside)."""
     exe_dir = Path(sys.executable).parent if getattr(sys, "frozen", False) else None
     if exe_dir is None:
         return
-    (exe_dir / ROLLED_BACK).unlink(missing_ok=True)
+    with _rolled_back_lock(exe_dir):
+        _retire_locked(exe_dir, store.linux_data_dir(os.environ))
+
+
+def _retire_locked(exe_dir: Path, data_parent: Path) -> None:
     old = _old_program(exe_dir)
-    if old is None or sys.platform == "win32":
+    if old is not None and sys.platform != "win32":
+        gone = old.parent.with_name(f"{OLD_APP}.retired-{os.getpid()}")
+        try:
+            os.replace(old.parent, gone)
+        except OSError:
+            gone = old.parent
+        link = Path(os.environ.get("HOME") or Path.home()) / ".local" / "bin" / OLD_APP
+        if link.is_symlink() and Path(os.readlink(link)).parent == old.parent:
+            link.unlink()
+            link.symlink_to(_self_exe())
+        shutil.rmtree(gone, ignore_errors=True)
+    (data_parent / store.DATA_NAME / store.ROLLED_BACK).unlink(missing_ok=True)
+
+
+@contextlib.contextmanager
+def _rolled_back_lock(exe_dir: Path):
+    """Serialise a run deciding whether to stand aside with install-timer retiring the old program: the new timer
+    fires at once when it is switched on, and its run must see either the old program and the mark, or neither.
+    POSIX only (install-timer is Linux only); without a lock file (a read-only folder) it goes on unlocked."""
+    try:
+        import fcntl
+        f = open(exe_dir / ROLLED_BACK_LOCK, "a")
+    except (ImportError, OSError):
+        yield
         return
-    shutil.rmtree(old.parent, ignore_errors=True)
-    link = Path(os.environ.get("HOME") or Path.home()) / ".local" / "bin" / OLD_APP
-    if link.is_symlink() and Path(os.readlink(link)).parent == old.parent:
-        link.unlink()
-        link.symlink_to(_self_exe())
+    with f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield
+
+
+def _drop_schedule() -> None:
+    """Remove this build's scheduled task (Windows) or timer (Linux): it was left behind by the uninstall of the
+    release it had been rolled back to. Installing this release again puts it back."""
+    if sys.platform == "win32":
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            subprocess.run(["schtasks", "/delete", "/tn", TASK_NAME, "/f"], capture_output=True, timeout=60,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    elif _linux():
+        sc, where, units = _timer_places()
+        timer.uninstall(units, stamp=timer.stamp_file(where), systemctl=sc, echo=lambda line: None)
 
 
 def _stands_aside(exe_dir: Path | None, data_parent: Path, *, quiet: bool) -> bool:
     """True when this frozen build must do nothing: a release from before the rename was installed over it (a
-    rollback), or was and has been uninstalled since (ROLLED_BACK, left by the first case, says so). In the second
-    case its data folder may have been deleted with it; then the new-named copy goes too, so that the data the owner
-    deleted is not copied back (store.data_dirs). Installing this release again removes ROLLED_BACK."""
+    rollback), or was and has been uninstalled since (store.ROLLED_BACK, left in the new-named data folder by the
+    first case, says so). In the second case its data folder may have been deleted with it; then the new-named copy
+    goes too, so that the data the owner deleted is not copied back (store.data_dirs), and this build's own task or
+    timer, left behind, is removed. The mark is kept out of this build's folder, which the old release's uninstaller
+    empties on Windows; installing this release again acts on it (the installer's ClearRolledBackMark, install.sh).
+    Decided under ROLLED_BACK_LOCK, so install-timer retiring the old program (_retire_old_program) is never seen
+    half done; without the lock, the mark is checked once more."""
     if exe_dir is None:
         return False
+    with _rolled_back_lock(exe_dir):
+        return _stands_aside_locked(exe_dir, data_parent, quiet=quiet)
+
+
+def _stands_aside_locked(exe_dir: Path, data_parent: Path, *, quiet: bool) -> bool:
+    mark = data_parent / store.DATA_NAME / store.ROLLED_BACK
     old = _old_program(exe_dir)
     if old is not None:
-        with contextlib.suppress(OSError):
-            (exe_dir / ROLLED_BACK).touch()
+        if mark.parent.is_dir():                # no copy, nothing for a later uninstall to leave behind
+            with contextlib.suppress(OSError):
+                mark.touch()
+        if _old_program(exe_dir) is None:       # install-timer retired the old program meanwhile: not rolled back
+            mark.unlink(missing_ok=True)
         if not quiet:
             _out(f"An older Slicer Sync ({old}) is installed and is the one in use; this one does nothing.")
         return True
-    if not (exe_dir / ROLLED_BACK).exists():
+    if not mark.exists():
         return False
     if not (data_parent / store.OLD_DATA_NAME).exists():
         shutil.rmtree(data_parent / store.DATA_NAME, ignore_errors=True)
+    _drop_schedule()
     if not quiet:
-        _out("This Slicer Sync was replaced by an older release that has since been uninstalled; it does nothing "
-             "until it is installed again.")
+        _out("This Slicer Sync was replaced by an older release that has since been uninstalled; it does nothing, "
+             "and its schedule is removed, until it is installed again.")
     return True
 
 

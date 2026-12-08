@@ -18,6 +18,7 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 from pathlib import Path
 from typing import Mapping
 
@@ -29,6 +30,8 @@ _CRYPTPROTECT_UI_FORBIDDEN = 0x1
 VALID_ROLES = ("auto", "primary", "secondary")
 OLD_DATA_NAME = "filament-kit-sync"  # the data folder's name before the rename: read first and always written
 DATA_NAME = "spoolwarden-sync"  # the data folder under the new name: a mirror of the old one
+ROLLED_BACK = ".rolled-back"  # in the new-named folder: a build from after the rename stood aside for an older release
+_STALE_RESTORE_S = 24 * 3600  # a copy-back folder older than this was left by a killed run (data_dirs)
 _MIRROR_SKIP = ("sync.lock",)  # files never mirrored: the run lock belongs to the folder it is held in
 
 
@@ -76,8 +79,13 @@ def data_dirs(parent: Path) -> AppDirs:
 
     When the old folder is missing but the new one is there (the old one was deleted by hand), the new one is copied
     to the old name first, so the old folder is always the one written. The copy is made under a temporary name and
-    renamed into place, so a copy that fails part-way never becomes the old folder (the error is raised)."""
+    renamed into place, so a copy that fails part-way never becomes the old folder (the error is raised).
+    Not when the new one holds ROLLED_BACK: then the old folder went with the release this build had been rolled back
+    to (its uninstall deleted the data), and the copy goes too instead of bringing the deleted data back."""
     old, new = Path(parent) / OLD_DATA_NAME, Path(parent) / DATA_NAME
+    _remove_stale_restores(Path(parent))
+    if not old.exists() and (new / ROLLED_BACK).exists():
+        shutil.rmtree(new, ignore_errors=True)
     if not old.exists() and new.is_dir():
         tmp = Path(tempfile.mkdtemp(prefix=f"{OLD_DATA_NAME}.restore-", dir=parent))
         try:
@@ -91,6 +99,15 @@ def data_dirs(parent: Path) -> AppDirs:
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
     return AppDirs(old, mirror=new)
+
+
+def _remove_stale_restores(parent: Path) -> None:
+    """Remove copy-backs (data_dirs) left by a run that was killed part-way; one that young may still be in use."""
+    cutoff = time.time() - _STALE_RESTORE_S
+    for p in parent.glob(f"{OLD_DATA_NAME}.restore-*"):
+        with contextlib.suppress(OSError):
+            if p.is_dir() and p.stat().st_mtime < cutoff:
+                shutil.rmtree(p, ignore_errors=True)
 
 
 def mirror(dirs: AppDirs) -> None:
