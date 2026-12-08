@@ -25,6 +25,7 @@ from pathlib import Path
 import enterprise_seal
 import pytest
 
+from test_backup import native_inventory
 from spoolwarden import config, events, nofollow, safe_fs
 from spoolwarden.events import schema as events_schema, sqlite_backend as events_sqlite
 from spoolwarden.cli import enterprise_ops
@@ -49,14 +50,9 @@ def kit(tmp_path, monkeypatch):
         (tmp_path / name).mkdir()
         monkeypatch.setenv(f"FK_{name.upper()}", str(tmp_path / name))
     monkeypatch.setenv("FK_BACKUPS", str(tmp_path / "backups"))
-    monkeypatch.setenv("FK_SPOOLMAN_DB", str(tmp_path / "spoolman" / "spoolman.db"))
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
     enterprise_seal.fast_scrypt(monkeypatch)
-    (tmp_path / "spoolman").mkdir()
-    db = sqlite3.connect(tmp_path / "spoolman" / "spoolman.db")
-    db.execute("create table spool (id integer)")
-    db.commit()
-    db.close()
+    native_inventory(tmp_path, monkeypatch)
     return tmp_path
 
 
@@ -436,6 +432,7 @@ def test_f102_a_link_planted_at_the_save_lock_is_refused(kit):
     victim.write_text("keep")
     os.chmod(victim, 0o644)
     config._SAVE_LOCKS.clear()
+    (kit / "etc" / ".config-save.lock").unlink(missing_ok=True)       # the fixture's own save made one
     (kit / "etc" / ".config-save.lock").symlink_to(victim)
     with pytest.raises(OSError):
         config.save(config.load())
@@ -489,7 +486,7 @@ def _write_everything(kit) -> None:
     # Write a base-install event while Enterprise is off so state/events/* is exercised too
     events.write("print.paused", {"type": "printer", "id": "p-1"}, {"type": "cli"})
     cfg = config.load()
-    cfg["modules"] = {"spoolman": True, "server": True, "enterprise": True}
+    cfg["modules"] = {"server": True, "enterprise": True}
     config.save(cfg)
     admin = users.create_user("boss", "administrator", password="Tq7-zebra-lantern-91")
     users.set_secret("ldap_bind_pw", "s3cret-value")
@@ -682,6 +679,7 @@ NOT_WRITTEN = {
     "etc/filament-kit-station": "the weigh station's own folder beside the settings folder (root:station 0750)",
     "etc/enterprise/session_seals.xml": "unlinked only by backup_io.remove_legacy_enterprise_sessions, never written",
     "state/enterprise/sessions.xml": "unlinked only by backup_io.remove_legacy_enterprise_sessions, never written",
+    "etc/test-fault": "read only (a test-only arming file); the program never creates it",
 }
 
 
@@ -848,7 +846,7 @@ def _root_env(kit, monkeypatch):
     (kit / "web").mkdir(exist_ok=True)
     pairing.make_cert("fkhost", [], kit / "etc")
     events.write("print.paused", {"type": "printer", "id": "p-1"}, {"type": "cli"})
-    config.save({"modules": {"enterprise": True, "server": True, "spoolman": True}})
+    config.save({"modules": {"enterprise": True, "server": True}})
     setup_code.write("13572468")
     try:
         users.create_user("boss", "administrator", password="Tq7-zebra-lantern-91")
@@ -1280,6 +1278,8 @@ TOOL = 'release and build tooling, run by a developer or CI on their own checkou
 READ = 'a read only (O_NOFOLLOW where it matters), nothing is changed'
 
 MODULE_REASON: dict[str, str] = {      # why each package module is safe from root, by path under the package
+    "inventory_database.py": "the native store: opened as its service user; files made by link, never through a link",
+    "inventory_meta.py": "the native meta file: opened as its service user, never through a link",
     'backup/archive.py': GROUP_F,
     'backup/policy.py': GROUP_F,
     'backup/restore_flow.py': GROUP_F,

@@ -19,6 +19,7 @@ from pathlib import Path
 
 import pytest
 
+from test_backup import native_inventory
 from spoolwarden import backup, backup_crypt, config, perms
 from spoolwarden.enterprise.store import restore
 from spoolwarden.enterprise.store.errors import RestorePendingError, StoreError
@@ -509,21 +510,15 @@ def kit_env(tmp_path, monkeypatch):
         monkeypatch.setenv(f"FK_{name.upper()}", str(tmp_path / name))
     monkeypatch.setenv("FK_WEB_STATE", str(tmp_path / "web"))
     monkeypatch.setenv("FK_BACKUPS", str(tmp_path / "backups"))
-    monkeypatch.setenv("FK_SPOOLMAN_DB", str(tmp_path / "spoolman" / "spoolman.db"))
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
     for mod in (backup, backup.archive, backup.policy, backup.restore_flow):
         monkeypatch.setattr(mod, "host", lambda: "hub1")
         monkeypatch.setattr(mod, "_emit_event", lambda *a, **k: None)
 
-    (tmp_path / "spoolman").mkdir()
-    db = sqlite3.connect(tmp_path / "spoolman" / "spoolman.db")
-    db.execute("CREATE TABLE spool (id INTEGER, name TEXT)")
-    db.execute("INSERT INTO spool VALUES (1, 'PLA')")
-    db.commit()
-    db.close()
+    native_inventory(tmp_path, monkeypatch)
 
     cfg = config.load()
-    cfg["modules"] = {"spoolman": True, "server": True, "enterprise": False}
+    cfg["modules"] = {"server": True, "enterprise": False}
     config.save(cfg)
     (tmp_path / "state" / "devices.json").write_text('[{"id": "d1"}]\n', encoding="utf-8")
     return tmp_path
@@ -531,7 +526,7 @@ def kit_env(tmp_path, monkeypatch):
 
 def test_backup_password_required_when_enterprise_on(kit_env, tmp_path):
     cfg = config.load()
-    cfg["modules"] = {"spoolman": True, "server": True, "enterprise": True}
+    cfg["modules"] = {"server": True, "enterprise": True}
     config.save(cfg)
 
     assert not backup.password_set()
@@ -613,7 +608,7 @@ def test_b07_from_daily_reads_config_xml_only_host(kit_env, tmp_path):
     with zipfile.ZipFile(zip_buf) as zf:
         root = ET.fromstring(zf.read("manifest.xml"))
     mods = sorted(el.get("name") for el in root.iterfind("modules/module"))
-    assert "web" in mods and "server" in mods and "spoolman" in mods
+    assert mods == ["server", "web"]                      # the old Spoolman module name is dropped
 
 
 def test_backup_sh_retention_covers_spoolwarden_backup_prefix():
@@ -668,7 +663,7 @@ def test_f098_f101_f104_hardlink_and_symlink_defenses(kit_env, tmp_path):
     assert not backup.pending().exists()
 
     # F-101: symlinked Spoolman DB is refused.
-    sp = kit_env / "spoolman" / "spoolman.db"
+    sp = kit_env / "native" / "inventory.db"
     sp.unlink()
     sp.symlink_to(secret)
     with pytest.raises(backup.BackupError):

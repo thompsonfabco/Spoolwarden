@@ -16,7 +16,7 @@ from spoolwarden import config, hostlayout, modules, trusted
 from spoolwarden.core.plugins import AccessRule, OpSpec
 
 from .access import TRUST_OFF, _CODE_GRANT_TTL_S, _code_grant_admin_level
-from .protocol import Refused, _n_flag, _n_int, _n_obj, _n_port, _n_raw, _n_text, _text
+from .protocol import Refused, _n_flag, _n_int, _n_list, _n_obj, _n_port, _n_raw, _n_text, _text
 from . import _jobs, server
 from .server import JOBS, JOURNAL_LINES, JOURNAL_MAX
 from .tx import (
@@ -245,6 +245,144 @@ def _report_open(req: dict) -> dict:
     return {"download": path.name, "size": info.st_size, "fd": fd}
 
 
+HEX64 = re.compile(r"[0-9a-fA-F]{64}")  # a certificate fingerprint (SHA-256)
+
+
+def _inventory_import_refusals(cfg: dict) -> None:
+    """The refusals both import jobs share (409): demo, Enterprise without a backup password, a store with records."""
+    from spoolwarden import inventory_migration as mig
+    why = mig.import_refusals(cfg)
+    if why:
+        raise Refused(409, why)
+
+
+def _inventory_job(name: str, req: dict) -> None:
+    """Checks and the pending request of the four inventory jobs (the command reads and deletes the request)."""
+    from spoolwarden import inventory_migration as mig
+    cfg = config.load()
+    if name == "inventory_old_data_remove":
+        if req.get("confirm") != "remove":
+            raise Refused(400, "confirm the removal: it writes a final archive and then deletes the old data")
+        why = mig.old_data_removable()
+        if why:
+            raise Refused(409, why)
+        if not mig.old_data_paths():
+            raise Refused(409, "there is no old inventory data to remove")
+        return
+    if name == "klipper_compat":
+        action = req.get("action")
+        if action not in ("enable", "disable"):
+            raise Refused(400, "action must be enable or disable", field="action")
+        if action == "disable":
+            mig.write_request(name, action="disable")
+            return
+        printers = req.get("printers")
+        if not isinstance(printers, list) or not printers:
+            raise Refused(400, "choose at least one printer", field="printers")
+        from spoolwarden import moonraker_takeover as takeover
+        from spoolwarden.bridge import registry
+        known = {k for k, p in registry.peek().items() if p.family == "klipper"}
+        if any(p not in known for p in printers):
+            raise Refused(400, "choose registered Klipper printers", field="printers")
+        state = getattr(takeover, "state", None)
+        if state is not None and state(cfg).port_holder == "other":
+            raise Refused(409, "the printers' inventory port is held by another program on this computer; free it first")
+        mig.write_request(name, action="enable", write_printer_config=req.get("write_printer_config") is True,
+                          printers=printers)
+        return
+    if req.get("confirm") != "import":
+        raise Refused(400, "confirm the import")
+    _inventory_import_refusals(cfg)
+    if name == "inventory_import_url":
+        url = req.get("url")
+        if not isinstance(url, str) or not url.strip():
+            raise Refused(400, "give the address of the old inventory to import from", field="url")
+        trust = req.get("trust_cert")
+        if trust and not HEX64.fullmatch(trust):
+            raise Refused(400, "the certificate fingerprint is 64 hexadecimal characters", field="trust_cert")
+        try:
+            mig.check_trust(url.strip(), trust)
+        except mig.MigrationError as e:
+            raise Refused(409, str(e)) from None
+        mig.write_request(name, url=url.strip(), trust_cert=(trust or "").lower(),
+                          import_anyway=req.get("import_anyway") is True)
+        return
+    pending = mig.inventory_file_path()
+    if not pending.is_file():
+        raise Refused(409, "upload the old inventory file first")
+    try:
+        mig.check_file(pending)
+    except mig.MigrationError as e:
+        raise Refused(409, str(e)) from None
+    mig.write_request(name)
+
+
+def _inventory_source_probe(req: dict) -> dict:
+    """Read a source's address and certificate for the owner to confirm; stores nothing."""
+    from spoolwarden import inventory_migration as mig
+    try:
+        probe = mig.probe_source(req.get("url") or "")
+    except ValueError as e:
+        raise Refused(400, str(e), field="url") from None
+    except mig.MigrationError as e:
+        if "own inventory" in str(e):
+            raise Refused(409, str(e)) from None
+        raise Refused(502, str(e)) from None
+    return {"url": probe.url, "tls": probe.tls, "cert_sha256": probe.cert_sha256, "trusted": probe.trusted,
+            "subject": probe.subject, "not_after": probe.not_after, "version": probe.version}
+
+
+def _inventory_file_upload(req: dict) -> dict:
+    """Pin the file the console staged (as the Hub user) to inventory_file_path() and check it is an old inventory
+    file. Root reads what the Hub user wrote, so: no link in the folder or the file, a plain file owned by the Hub
+    user (checked on the open descriptor), at most MAX_IMPORT_FILE_BYTES, copied through a temporary file and renamed."""
+    import hashlib
+    import stat
+    from spoolwarden import backup_io as bio, inventory_migration as mig, safe_fs
+    src = config.paths().state / "inventory-upload" / "import.bin"  # where the console stages the upload
+    try:
+        fd = bio.open_read(src)
+    except FileNotFoundError:
+        raise Refused(409, "no uploaded inventory file is waiting; upload it again") from None
+    except safe_fs.Refused:
+        raise Refused(409, "the uploaded file or its folder is a link or not a plain file, so it was not used") from None
+    except OSError as e:
+        raise Refused(409, f"the uploaded file cannot be opened safely ({type(e).__name__})") from None
+    dest = mig.inventory_file_path()
+    tmp = dest.with_name(dest.name + ".tmp")
+    try:
+        st = bio.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise Refused(409, "the uploaded file is not a plain file")
+        if st.st_uid != config.uid_of(config.KIT_USER):
+            raise Refused(409, "the uploaded file is not owned by the Hub service user")
+        if st.st_size > mig.MAX_IMPORT_FILE_BYTES:
+            raise Refused(409, f"the uploaded file is larger than {mig.MAX_IMPORT_FILE_BYTES // 2**20} MiB")
+        h = hashlib.sha256()
+        size = 0
+        bio.unlink(tmp)
+        try:
+            with bio.create_excl(tmp) as w:
+                while chunk := os.read(fd, 1 << 20):
+                    size += len(chunk)
+                    if size > mig.MAX_IMPORT_FILE_BYTES:   # it grew while it was copied
+                        raise Refused(409, f"the uploaded file is larger than {mig.MAX_IMPORT_FILE_BYTES // 2**20} MiB")
+                    h.update(chunk)
+                    w.write(chunk)
+            bio.replace(tmp, dest)
+        finally:
+            bio.unlink(tmp)
+    finally:
+        bio.close(fd)
+        bio.unlink(src)
+    try:
+        mig.check_file(dest)
+    except mig.MigrationError as e:
+        bio.unlink(dest)
+        raise Refused(409, str(e)) from None
+    return {"sha256": h.hexdigest(), "size": size}
+
+
 def _job(req: dict) -> dict:
     name = req.get("name")
     if not isinstance(name, str) or name not in JOBS:
@@ -262,6 +400,8 @@ def _job(req: dict) -> dict:
             raise Refused(400, "confirm migration after pausing printers and direct inventory clients")
         if not inventory_migration.eligible(config.load()):
             raise Refused(409, "automatic migration requires the Hub-managed local Spoolman service")
+    if name in ("inventory_import_url", "inventory_import_file", "klipper_compat", "inventory_old_data_remove"):
+        _inventory_job(name, req)
     if name in ("update", "rollback"):
         from spoolwarden import updates
         why = updates.job_refusal(name)
@@ -411,7 +551,11 @@ OP_SPECS: tuple[OpSpec, ...] = (
     OpSpec("module", {"name": _n_text(64), "on": _n_flag, "settings": _n_obj}, _FEAT_RULE, _module, "settings.changed"),
     OpSpec("mode", {"mode": _n_text(64), "settings": _n_obj}, _FEAT_RULE, _mode, "settings.changed"),
     OpSpec("apply", {}, _FEAT_RULE, _apply),
-    OpSpec("job", {"name": _n_text(64), "confirm": _n_text(32), "sha256": _n_text(128), "with_host_files": _n_flag}, _FEAT_RULE, _job),
+    OpSpec("job", {"name": _n_text(64), "confirm": _n_text(32), "sha256": _n_text(128), "with_host_files": _n_flag,
+                   "url": _n_text(2048), "trust_cert": _n_text(64), "import_anyway": _n_flag, "action": _n_text(16),
+                   "printers": _n_list(_n_text(64), 128), "write_printer_config": _n_flag}, _FEAT_RULE, _job),
+    OpSpec("inventory_file_upload", {}, _ADMIN_RULE, _inventory_file_upload),
+    OpSpec("inventory_source_probe", {"url": _n_text(2048)}, _ADMIN_RULE, _inventory_source_probe),
     OpSpec("journal", {"unit": _n_text(200), "lines": _n_int}, _LOG_RULE, _journal),
     OpSpec("report_open", {}, _LOG_RULE, _report_open),
     OpSpec("port_change", {"port": _n_port}, _SET_RULE, _port_change, "settings.changed"),

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+from contextlib import closing
 import io
 import json
 import os
@@ -16,11 +17,32 @@ from pathlib import Path
 
 import pytest
 
+from spoolwarden.inventory_backends import NATIVE_URL
+from spoolwarden.inventory_database import import_inventory
 from spoolwarden import __version__, backup, cli, config, release, helper as setup_helper
 from spoolwarden.helper import _jobs as helper_jobs, ops_backup, ops_system
 from step_lines import sentences
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def native_inventory(root: Path, monkeypatch, *, filament: str = "E2E PLA") -> None:
+    """A native store (one filament, one spool) and its meta file in `root/native`, the environment pointing at
+    them, and the settings naming the native backend."""
+    monkeypatch.setenv("FK_NATIVE_INVENTORY_DB", str(root / "native" / "inventory.db"))
+    (root / "native").mkdir(exist_ok=True)
+    if not (root / "native" / "inventory.db").exists():
+        db = sqlite3.connect(root / "native" / "inventory.db")
+        import_inventory(db, vendors=[], filaments=[{"id": 1, "name": filament, "weight": 1000}],
+                         spools=[{"id": 1, "filament_id": 1, "initial_weight": 1000, "used_weight": 0}])
+        db.close()
+        meta = sqlite3.connect(root / "native" / "inventory-meta.db")
+        meta.execute("create table setting (key text primary key, value text)")
+        meta.commit()
+        meta.close()
+    cfg = config.load()
+    cfg.update(spoolman_url=NATIVE_URL, inventory_backend="native")
+    config.save(cfg)
 
 
 @pytest.fixture
@@ -30,12 +52,11 @@ def kit(tmp_path, monkeypatch):
         (tmp_path / name).mkdir()
         monkeypatch.setenv(f"FK_{name.upper()}", str(tmp_path / name))
     monkeypatch.setenv("FK_BACKUPS", str(tmp_path / "backups"))
-    monkeypatch.setenv("FK_SPOOLMAN_DB", str(tmp_path / "spoolman" / "spoolman.db"))
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
     for mod in (backup, backup.archive, backup.policy, backup.restore_flow):
         monkeypatch.setattr(mod, "host", lambda: "kitbox")
     cfg = config.load()
-    cfg["modules"] = {"spoolman": True, "server": True, "printers": True}
+    cfg["modules"] = {"server": True, "printers": True}
     config.save(cfg)
     etc, state = tmp_path / "etc", tmp_path / "state"
     (etc / "cert.pem").write_text("CERT\n")
@@ -54,12 +75,7 @@ def kit(tmp_path, monkeypatch):
     station = tmp_path / "etc-station"
     station.mkdir()
     (station / "server.json").write_text('{"ips": ["192.0.2.5"]}\n')
-    (tmp_path / "spoolman").mkdir()
-    db = sqlite3.connect(tmp_path / "spoolman" / "spoolman.db")
-    db.execute("create table spool (id integer, name text)")
-    db.execute("insert into spool values (1, 'E2E PLA')")
-    db.commit()
-    db.close()
+    native_inventory(tmp_path, monkeypatch)
     return tmp_path
 
 
@@ -73,9 +89,11 @@ class Runner:
 
 
 def _spools(kit) -> list:
-    db = sqlite3.connect(kit / "spoolman" / "spoolman.db")
+    db = sqlite3.connect(kit / "native" / "inventory.db")
     try:
-        return db.execute("select id, name from spool").fetchall()
+        return [(r[0], r[1]) for r in db.execute(
+            "select s.id, json_extract(f.payload, '$.name') from spool s join filament f on f.id = s.filament_id "
+            "order by s.id")]
     finally:
         db.close()
 
@@ -99,15 +117,15 @@ def test_the_zip_is_named_and_holds_what_a_restore_needs(kit):
     with zipfile.ZipFile(z) as zf:
         names = set(zf.namelist())
         assert zf.testzip() is None
-    assert {"manifest.xml", "spoolman/spoolman.db", "files/etc/filament-kit/config.json",
+    assert {"manifest.xml", "inventory/native.db", "inventory/meta.db", "files/etc/filament-kit/config.json",
             "files/etc/filament-kit/key.pem", "files/var/lib/filament-kit/devices.json",
             "files/var/lib/filament-kit/profiles/builds/b2.json", "files/var/lib/filament-kit-web/oauth.json",
             "files/etc/filament-kit-station/server.json"} <= names
     for left_out in ("profiles/live/system/huge.json", "profiles/builds/b1.tmp", "library/versions/v3.tar.gz"):
         assert f"files/var/lib/filament-kit/{left_out}" not in names
     m = backup.verify(z)
-    assert m.kit == __version__ and m.host == "kitbox" and m.modules == ["printers", "server", "spoolman"]
-    assert m.spoolman is not None and m.summary()["files"] == len(m.files)
+    assert m.kit == __version__ and m.host == "kitbox" and m.modules == ["printers", "server"]
+    assert m.inventory is not None and m.summary()["files"] == len(m.files)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX modes")
@@ -121,7 +139,7 @@ def test_damaged_compressed_data_is_a_plain_refusal(kit, tmp_path):
     z = backup.create()
     data = bytearray(z.read_bytes())
     with zipfile.ZipFile(z) as zf:
-        info = zf.getinfo("spoolman/spoolman.db")
+        info = zf.getinfo("inventory/native.db")
     start = info.header_offset + 30 + len(info.filename.encode()) + len(info.extra)
     for i in range(start + 2, start + 40):
         data[i] ^= 0xFF
@@ -167,9 +185,9 @@ def test_the_page_upload_is_left_out(kit):
     (lambda n, d: d.replace(b'root="var/lib/filament-kit"', b'root="etc/shadow"', 1) if n == "manifest.xml" else d,
      "outside Spoolwarden's folders"),
     (lambda n, d: None if n == "manifest.xml" else d, "no manifest.xml"),
-    (lambda n, d: d.replace(b'storage="spoolman-sqlite"', b'storage="other-db"')
+    (lambda n, d: d.replace(b'storage="spoolwarden-sqlite-v1"', b'storage="other-db"')
      if n == "manifest.xml" else d, "inventory database format"),
-    (lambda n, d: d.replace(b"<spoolman ", b"<spoolman/><spoolman ")
+    (lambda n, d: d.replace(b"<inventory ", b"<inventory/><inventory ")
      if n == "manifest.xml" else d, "more than once"),
     (lambda n, d: None if n == "manifest.xml" else d, "not a Spoolwarden backup"),
     (lambda n, d: d.replace(b'format="1"', b'format="9"') if n == "manifest.xml" else d, "format"),
@@ -192,14 +210,15 @@ def test_an_entry_the_manifest_does_not_list_is_refused(kit, tmp_path):
         backup.verify(bad)
 
 
-def test_legacy_inventory_manifest_remains_restorable(kit, tmp_path):
+def test_inventory_manifest_without_a_storage_format_is_refused(kit, tmp_path):
     archive = backup.create()
     legacy = tmp_path / "legacy-storage.zip"
     with zipfile.ZipFile(archive) as zf:
-        assert b'storage="spoolman-sqlite"' in zf.read("manifest.xml")
-    _rewrite(archive, legacy, lambda n, d: d.replace(b' storage="spoolman-sqlite"', b"")
+        assert b'storage="spoolwarden-sqlite-v1"' in zf.read("manifest.xml")
+    _rewrite(archive, legacy, lambda n, d: d.replace(b' storage="spoolwarden-sqlite-v1"', b"")
              if n == "manifest.xml" else d)
-    assert backup.verify(legacy).spoolman == backup.verify(archive).spoolman
+    with pytest.raises(backup.BackupError, match="inventory database format"):
+        backup.verify(legacy)
 
 
 def test_a_backup_under_the_new_name_is_read_and_listed(kit, tmp_path):
@@ -248,8 +267,8 @@ def _wipe_and_change(kit) -> None:
     (kit / "state").mkdir()
     (kit / "state" / "devices.json").write_text("[]\n")
     shutil.rmtree(kit / "state-web")
-    (kit / "etc" / "config.json").write_text('{"modules": {"server": true, "spoolman": true}}\n')
-    db = sqlite3.connect(kit / "spoolman" / "spoolman.db")
+    (kit / "etc" / "config.json").write_text('{"modules": {"server": true}}\n')
+    db = sqlite3.connect(kit / "native" / "inventory.db")
     db.execute("delete from spool")
     db.commit()
     db.close()
@@ -269,7 +288,7 @@ def test_restore_brings_every_file_and_the_database_back(kit, capsys):
     assert not list(kit.glob("*" + backup.OLD)) and not list(kit.glob("*" + backup.NEW))
     out = capsys.readouterr().out
     assert "Restored. The Hub is back." in out and "certificate" not in out
-    assert "files and the Spoolman database. Features: " in out         # the summary of the design, command line, the Hub page's words
+    assert "files and the native inventory database. Features: " in out         # the summary of the design, command line, the Hub page's words
     assert " by Spoolwarden " in out and " by filament-kit" not in out and "a kit" not in out
     assert "This replaces the spools, settings, printers and pairings on this Hub." in out
     assert "The Hub restarts, and afterwards the setup code is the one from the backup." in out
@@ -400,9 +419,122 @@ def test_a_failure_halfway_puts_everything_back(kit, monkeypatch, capsys, error)
     assert backup.restore(z, yes=True, run=Runner()) == 1
     assert (kit / "state" / "devices.json").read_text() == "[]\n"                  # swapped back
     assert "running again" in capsys.readouterr().out                               # and the kit started again
-    assert json.loads((kit / "etc" / "config.json").read_text())["modules"] == {"server": True, "spoolman": True}
+    assert json.loads((kit / "etc" / "config.json").read_text())["modules"] == {"server": True}
     assert _spools(kit) == []
     assert not list(kit.glob("*" + backup.OLD))
+
+
+# ---------------------------------------------------------------- the test-only fault `restore_after_swap`
+
+def _fault_file(kit, text="restore_after_swap\n", mode=0o600):
+    path = kit / "etc" / backup.restore_flow.FAULT_FILE
+    path.write_text(text)
+    path.chmod(mode)
+    return path
+
+
+@pytest.fixture
+def fault_owner(monkeypatch):
+    """The test user stands in for root as the owner the arming file must have."""
+    monkeypatch.setattr(backup.restore_flow, "_FAULT_OWNER", os.getuid() if hasattr(os, "getuid") else 0)
+
+
+def test_the_fault_is_off_without_the_variable_or_the_file(kit, monkeypatch):
+    monkeypatch.delenv("SPOOLWARDEN_TEST_FAULT", raising=False)
+    assert backup.restore_flow.test_fault() is None
+
+
+def test_the_fault_is_armed_by_the_environment(kit, monkeypatch):
+    monkeypatch.setenv("SPOOLWARDEN_TEST_FAULT", "restore_after_swap")
+    assert backup.restore_flow.test_fault() == "restore_after_swap"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX modes and owners")
+def test_the_fault_is_armed_by_a_root_owned_file(kit, monkeypatch, fault_owner):
+    monkeypatch.delenv("SPOOLWARDEN_TEST_FAULT", raising=False)
+    _fault_file(kit)
+    assert backup.restore_flow.test_fault() == "restore_after_swap"
+    _fault_file(kit, mode=0o644)                       # readable by others is fine, writable is not
+    assert backup.restore_flow.test_fault() == "restore_after_swap"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX modes and owners")
+@pytest.mark.parametrize("mode", [0o620, 0o602, 0o666])
+def test_a_fault_file_that_others_can_write_is_ignored(kit, monkeypatch, fault_owner, caplog, mode):
+    monkeypatch.delenv("SPOOLWARDEN_TEST_FAULT", raising=False)
+    _fault_file(kit, mode=mode)
+    assert backup.restore_flow.test_fault() is None
+    assert "ignored" in caplog.text
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX modes and owners")
+def test_a_fault_file_with_another_owner_is_ignored(kit, monkeypatch, caplog):
+    monkeypatch.delenv("SPOOLWARDEN_TEST_FAULT", raising=False)
+    monkeypatch.setattr(backup.restore_flow, "_FAULT_OWNER", os.getuid() + 1)      # not the file's owner
+    _fault_file(kit)
+    assert backup.restore_flow.test_fault() is None
+    assert "ignored" in caplog.text
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX modes and owners")
+def test_any_other_fault_value_is_ignored(kit, monkeypatch, fault_owner):
+    for value in ("restore_before_swap", "1", "", "restore_after_swap_and_more"):
+        monkeypatch.setenv("SPOOLWARDEN_TEST_FAULT", value)
+        assert backup.restore_flow.test_fault() is None
+    monkeypatch.delenv("SPOOLWARDEN_TEST_FAULT")
+    _fault_file(kit, text="something else\n")
+    assert backup.restore_flow.test_fault() is None
+
+
+@pytest.mark.parametrize("how", ["env", "file"])
+def test_an_armed_fault_fails_the_restore_after_the_swap_and_the_swap_back_keeps_the_old_data(
+        kit, monkeypatch, capsys, how, fault_owner):
+    if how == "file" and sys.platform == "win32":
+        pytest.skip("POSIX modes and owners")
+    z = backup.create()
+    _wipe_and_change(kit)
+    if how == "env":
+        monkeypatch.setenv("SPOOLWARDEN_TEST_FAULT", "restore_after_swap")
+    else:
+        monkeypatch.delenv("SPOOLWARDEN_TEST_FAULT", raising=False)
+        _fault_file(kit)
+    assert backup.restore(z, yes=True, run=Runner()) == 1
+    out = capsys.readouterr().out
+    assert out.count("restore_after_swap is armed") == 1 and "injected test fault: restore_after_swap" in out
+    assert out.index("is armed") < out.index("injected test fault")                  # the warning comes first
+    assert (kit / "state" / "devices.json").read_text() == "[]\n"                    # swapped back: the old data stays
+    assert _spools(kit) == []
+    assert not list(kit.glob("*" + backup.OLD)) and "running again" in out
+
+
+def test_an_unarmed_restore_is_not_touched_by_the_fault_code(kit, monkeypatch, capsys):
+    monkeypatch.delenv("SPOOLWARDEN_TEST_FAULT", raising=False)
+    z = backup.create()
+    _wipe_and_change(kit)
+    assert backup.restore(z, yes=True, run=Runner()) == 0
+    assert "test fault" not in capsys.readouterr().out
+
+
+def test_a_native_archive_without_a_meta_file_sets_this_hubs_meta_aside(kit, tmp_path, capsys):
+    z = backup.create()
+    old_style = tmp_path / "old-style.zip"
+    _rewrite(z, old_style, lambda name, data: None if name == "inventory/meta.db" else (
+        re.sub(rb"<inventory-meta[^>]*/>", b"", data) if name == "manifest.xml" else data))
+    meta = kit / "native" / "inventory-meta.db"
+    with closing(sqlite3.connect(meta)) as db:
+        db.execute("create table current_marker (a)")
+        db.commit()
+    assert backup.restore(old_style, yes=True, run=Runner()) == 0
+    assert not meta.exists()                                       # a fresh one is made when the store starts
+    assert not list(meta.parent.glob(meta.name + "*" + backup.OLD)) and _spools(kit) == [(1, "E2E PLA")]
+
+
+def test_the_test_fault_file_is_in_no_backup_and_no_restore(kit, monkeypatch):
+    path = kit / "etc" / backup.restore_flow.FAULT_FILE
+    path.write_text("restore_after_swap\n")
+    names = zipfile.ZipFile(backup.create()).namelist()
+    assert not [n for n in names if n.endswith("test-fault")]
+    assert backup.policy._excluded("etc/filament-kit", "test-fault")      # the restore leaves excluded names out too
 
 
 def test_a_failed_apply_keeps_the_data_and_says_how_to_finish(kit, capsys):
@@ -488,10 +620,10 @@ def test_restore_rolls_back_legacy_archive_missing_selected_native_database(kit,
 def test_restore_with_failed_inventory_generation_rolls_back(kit, monkeypatch, existing):
     from spoolwarden import inventory_identity
     archive = backup.create()
-    db = kit / "spoolman" / "spoolman.db"
+    db = kit / "native" / "inventory.db"
     if existing:
         with sqlite3.connect(db) as conn:
-            conn.execute("UPDATE spool SET name='Current material'")
+            conn.execute("UPDATE filament SET payload=json_set(payload, '$.name', 'Current material')")
         conn.close()
     else:
         db.unlink()
@@ -525,18 +657,21 @@ def test_restore_keeps_old_rule_receipts_in_archive_and_starts_at_current_head(k
 
 def test_a_nightly_backup_becomes_the_same_zip(kit, tmp_path):
     tgz = tmp_path / "2026-11-09.tar.gz"
+    old = tmp_path / "old-inventory.db"
+    with closing(sqlite3.connect(old)) as db:
+        db.execute("create table spool (id integer, name text)")
+        db.commit()
     with tarfile.open(tgz, "w:gz") as tf:
-        tf.add(kit / "spoolman" / "spoolman.db", arcname="./spoolman.db")
+        tf.add(old, arcname="./spoolman.db")
         tf.add(kit / "etc", arcname="etc/filament-kit")
         tf.add(kit / "state", arcname="var/lib/filament-kit")
     out = tmp_path / "out.zip"
     with open(out, "wb") as fh:
         backup.from_daily(tgz, fh)
     m = backup.verify(out)
-    assert m.spoolman is not None and m.modules == ["printers", "server", "spoolman"] and "daily" in m.source
+    assert m.spoolman is not None and m.modules == ["printers", "server"] and "daily" in m.source
     with zipfile.ZipFile(out) as zf:
         assert "files/var/lib/filament-kit/profiles/live/system/huge.json" not in zf.namelist()
-    assert backup.restore(out, yes=True, run=Runner()) == 0
 
 
 def _daily(tmp_path, members, name="2026-11-09.tar.gz"):

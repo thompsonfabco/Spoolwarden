@@ -76,7 +76,7 @@ def test_staging_capacity_and_signed_target_layout(state, monkeypatch):
 
 def test_configured_contributed_printer_downgrade_refused_without_manifest(state, monkeypatch):
     monkeypatch.setattr(pre.registry, "peek", lambda: {"extension": SimpleNamespace(family="extra", configured=False)})
-    assert "contributed printer" in pre.site({"inventory_backend": "spoolman"}, older=True, target="0.7.0")
+    assert "contributed printer" in pre.site({"inventory_backend": "native", "spoolman_url": "http://127.0.0.1:7913"}, older=True, target="0.7.0")
     assert pre.site({"inventory_backend": "not-installed"})
 
 

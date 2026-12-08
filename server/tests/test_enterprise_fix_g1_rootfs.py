@@ -18,6 +18,7 @@ from pathlib import Path
 import enterprise_seal
 import pytest
 
+from test_backup import native_inventory
 from spoolwarden import backup, backup_crypt, config, safe_fs, helper as setup_helper
 from spoolwarden.enterprise import policy, secrets_store, sessions, users
 from spoolwarden.enterprise.auth import helper_client, pending as auth_pending
@@ -42,24 +43,18 @@ def kit(tmp_path, monkeypatch, pg_store):
     (tmp_path / "etc" / "enterprise").mkdir()
     (tmp_path / "etc" / "enterprise" / "database.xml").write_bytes(db_xml)
     monkeypatch.setenv("FK_BACKUPS", str(tmp_path / "backups"))
-    monkeypatch.setenv("FK_SPOOLMAN_DB", str(tmp_path / "spoolman" / "spoolman.db"))
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
     for mod in (backup, backup.archive, backup.policy, backup.restore_flow):
         monkeypatch.setattr(mod, "host", lambda: "kitbox")
     enterprise_seal.fast_scrypt(monkeypatch)
     helper_client.set_transport(setup_helper.handle)
     cfg = config.load()
-    cfg["modules"] = {"spoolman": True, "server": True, "enterprise": True}
+    cfg["modules"] = {"server": True, "enterprise": True}
     config.save(cfg)
     backup.write_password(PASSWORD)
     (tmp_path / "state" / "devices.json").write_text('[{"id": "d1"}]\n')
     os.chmod(tmp_path / "state" / "devices.json", 0o644)
-    (tmp_path / "spoolman").mkdir()
-    db = sqlite3.connect(tmp_path / "spoolman" / "spoolman.db")
-    db.execute("create table spool (id integer, name text)")
-    db.execute("insert into spool values (1, 'E2E PLA')")
-    db.commit()
-    db.close()
+    native_inventory(tmp_path, monkeypatch)
     try:
         yield tmp_path
     finally:
@@ -363,16 +358,17 @@ def test_f003_modes_from_the_backup_never_carry_setuid_setgid_or_sticky():
 
 def test_f017_a_link_planted_as_the_spoolman_temp_file_is_never_written_through(kit, victim):
     z = backup.create()
-    (kit / "spoolman" / ("spoolman.db" + backup.NEW)).symlink_to(victim.file)
+    (kit / "native" / ("inventory.db" + backup.NEW)).symlink_to(victim.file)
     assert backup.restore(z, yes=True, run=_apply_plants(lambda: None)) == 0
     assert victim.file.read_bytes() == b"root:secret\n", "the database bytes went through the planted link"
-    db = sqlite3.connect(kit / "spoolman" / "spoolman.db")
+    db = sqlite3.connect(kit / "native" / "inventory.db")
     try:
-        assert db.execute("select id, name from spool").fetchall() == [(1, "E2E PLA")]
+        assert db.execute("select s.id, json_extract(f.payload, '$.name') from spool s join filament f "
+                          "on f.id = s.filament_id").fetchall() == [(1, "E2E PLA")]
     finally:
         db.close()
-    assert not (kit / "spoolman" / "spoolman.db").is_symlink()
-    assert not [p for p in (kit / "spoolman").iterdir() if p.name.startswith("spoolman.db" + backup.NEW + ".")]
+    assert not (kit / "native" / "inventory.db").is_symlink()
+    assert not [p for p in (kit / "native").iterdir() if p.name.startswith("inventory.db" + backup.NEW + ".")]
 
 
 # ---------------------------------------------------------------- F-040 / F-041: what a restore brings back
@@ -689,7 +685,7 @@ def test_x05_the_nightly_leaves_hard_links_and_links_out(kit, tmp_path):
     with tarfile.open(out) as tf:
         members = {m.name: m for m in tf.getmembers()}
         data = b"".join(tf.extractfile(m).read() for m in members.values() if m.isfile())
-    assert "var/lib/filament-kit/devices.json" in members and "spoolman.db" in members
+    assert "var/lib/filament-kit/devices.json" in members and "inventory/native.db" in members
     assert not any("we[ird]" in n or "line.json" in n or n.endswith("/link") or "b1.tmp" in n for n in members)
     assert b"root:HASH" not in data
 
@@ -720,15 +716,16 @@ def test_x01_the_backup_walk_takes_1500_nested_folders(kit):
     assert backup.restore(z, yes=True, run=_apply_plants(lambda: None)) == 0
 
 
-def test_x05_the_nightly_goes_on_without_spoolman_or_the_web_folder(kit, tmp_path):
+def test_x05_the_nightly_goes_on_without_the_web_folder(kit, tmp_path):
+    import shutil
     import tarfile
-    (kit / "spoolman" / "spoolman.db").unlink()
+    shutil.rmtree(kit / "state-web", ignore_errors=True)
     out = tmp_path / "o.tar.gz"
     out.write_bytes(b"")
     backup.nightly_tar(out, tmp_path)
     with tarfile.open(out) as tf:
         names = tf.getnames()
-    assert "var/lib/filament-kit/devices.json" in names and "spoolman.db" not in names
+    assert "var/lib/filament-kit/devices.json" in names and "inventory/native.db" in names
 
 
 # ---------------------------------------------------------------- rework 04: X-01 path limit and descriptor limit

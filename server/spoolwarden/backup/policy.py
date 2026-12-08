@@ -15,6 +15,9 @@ FORMAT = "1"
 SPOOLMAN_DB_FORMAT = "spoolman-sqlite"
 NATIVE_DB_FORMAT = "spoolwarden-sqlite-v1"
 NATIVE_MEMBER = "inventory/native.db"
+META_DB_FORMAT = "spoolwarden-meta-v1"  # storage format id of the meta file member (field definitions and settings)
+META_MEMBER = "inventory/meta.db"  # where the meta file sits in an archive
+PENDING_REPORT = ".restore-pending.import.xml"  # the import report of a pending Spoolman archive, beside the pending zip
 WRAPPER = "/usr/local/bin/spoolwarden"
 PREFIX = "filament-kit-backup"
 PRE_RESTORE = "pre-restore"
@@ -40,9 +43,10 @@ EXCLUDE = {
         "enterprise/session_seals.lock", "enterprise/master.key", "enterprise/master.key.new",
         "enterprise/key_mode", "enterprise/db", "enterprise/restore-pending.xml",
         "enterprise/break-glass.xml", "enterprise/network-lkg.xml", "enterprise/setup_code_fallback",
-        "enterprise/audit-spool", ROOT_MFA,
+        "enterprise/audit-spool", ROOT_MFA, "test-fault",
     ),
-    "var/lib/filament-kit": ("profiles/live/system", "library/versions", "production/quarantine", UPLOAD, "enterprise/audit-spool"),
+    "var/lib/filament-kit": ("profiles/live/system", "library/versions", "production/quarantine", UPLOAD, "enterprise/audit-spool",
+                             "inventory-upload", "inventory-file.db", "inventory-import-request.xml"),
 }
 # The master key's, key-mode switch's, and restore marker's files in every form a writer leaves them (`.new`, a crash's
 # `<name>.<pid>.<hex>.tmp`, the `.lock`): the key moves only by key-export, the switch changes only by the root
@@ -210,6 +214,11 @@ def spoolman_db() -> Path:
 
 def native_db() -> Path:
     return Path(_env("SPOOLWARDEN_NATIVE_INVENTORY_DB", "FK_NATIVE_INVENTORY_DB", "/var/lib/spoolwarden-inventory/inventory.db"))
+
+
+def meta_db() -> Path:
+    """The meta file (field definitions and settings), beside the native store."""
+    return native_db().with_name("inventory-meta.db")
 
 
 def backups_dir() -> Path:

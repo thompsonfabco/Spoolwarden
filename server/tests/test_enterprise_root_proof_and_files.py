@@ -620,16 +620,9 @@ BACKUP_PW = "Backup-pass-long-991"
 def _real_zip(enterprise_env, monkeypatch, *, keeps_enterprise: bool, encrypted: bool) -> Path:
     """A real backup zip made by backup.create, whose settings do (or do not) keep the Enterprise module. No
     Enterprise dump is written (building one needs pg_dump): these are the no-dump zips the gate must still read."""
-    import sqlite3
     from spoolwarden import backup
-    db = enterprise_env / "spoolman" / "spoolman.db"
-    if not db.exists():
-        db.parent.mkdir(exist_ok=True)
-        con = sqlite3.connect(db)
-        con.execute("create table spool (id integer)")
-        con.commit()
-        con.close()
-    monkeypatch.setenv("FK_SPOOLMAN_DB", str(db))
+    from test_backup import native_inventory
+    native_inventory(enterprise_env, monkeypatch)
     monkeypatch.setattr(backup.archive, "_enterprise_dump", lambda w, scratch: None)
     for mod in (backup, backup.archive, backup.policy, backup.restore_flow):
         monkeypatch.setattr(mod, "host", lambda: "kitbox")

@@ -1,10 +1,13 @@
 """Backup restore orchestration, host-file carry-over, and pending upload state machine."""
 from __future__ import annotations
 
+import dataclasses
+import hashlib
 import hmac
 import logging
 import re
 import secrets
+import stat
 import time
 from contextlib import closing
 from pathlib import Path
@@ -26,6 +29,8 @@ from .policy import (
     HOST_SPOOLS,
     JOB_UPLOAD,
     KEY_MODE,
+    META_MEMBER,
+    PENDING_REPORT,
     MASTER_KEY,
     MAX_PASSWORD_LEN,
     NEW,
@@ -54,6 +59,7 @@ from .policy import (
     backups_dir,
     default_run,
     host,
+    meta_db,
     password_path,
     password_set,
     read_password,
@@ -66,6 +72,10 @@ from .policy import (
 from .verifier import Item, Manifest, refusal, verify
 
 log = logging.getLogger(__name__)
+FAULT_POINT = "restore_after_swap"  # the one test-only fault point: fails the restore right after the folder swap
+FAULT_ENV = "SPOOLWARDEN_TEST_FAULT"  # environment variable that arms it for foreground runs
+FAULT_FILE = "test-fault"  # file in the settings folder that arms it for helper jobs (root-owned, not group/world-writable)
+_FAULT_OWNER = 0  # the user id that must own the arming file (tests change it)
 _copy_in = bio.copy_in
 _sha256 = bio.sha256_file
 
@@ -79,6 +89,14 @@ def _put_spoolman_db(zf, db_target: Path, it: Item, *, native: bool = False) -> 
         return bio.put_spoolman_db(zf, db_target, mode, new_suffix=NEW, old_suffix=OLD,
                                    token=secrets.token_hex(8), member=member)
     return bio.plain_put_spoolman_db(zf, db_target, mode, new_suffix=NEW, old_suffix=OLD, member=member)
+
+
+def _put_meta(zf, meta_target: Path, it: Item) -> Path | None:
+    """The archive's meta file in place of this Hub's (None when there was none)."""
+    if safe_fs.supported():
+        return bio.put_spoolman_db(zf, meta_target, 0o600, new_suffix=NEW, old_suffix=OLD,
+                                   token=secrets.token_hex(8), member=META_MEMBER)
+    return bio.plain_put_spoolman_db(zf, meta_target, 0o600, new_suffix=NEW, old_suffix=OLD, member=META_MEMBER)
 
 
 def _extract(zf, items: list[Item], target: Path, folder=None) -> None:
@@ -103,6 +121,26 @@ def _stop_kit(run: Callable[[list[str]], int]) -> None:
     from .. import apply
     units = sorted({f for m in modules.MODULES.values() for u in m.units for f in apply._unit_files(u) if "@" not in f})
     run(["systemctl", "stop", *units])
+
+
+def test_fault() -> str | None:
+    """The armed test-only fault point (`restore_after_swap`) or None. Armed by the environment variable, or by the file
+    `test-fault` in the settings folder when it is owned by root and not group- or world-writable; anything else is
+    ignored (a file with the wrong owner or mode with one log line)."""
+    if bio.env(FAULT_ENV) == FAULT_POINT:
+        return FAULT_POINT
+    path = config.paths().etc / FAULT_FILE
+    st = bio.lstat(path)
+    if st is None:
+        return None
+    if not stat.S_ISREG(st.st_mode) or st.st_uid != _FAULT_OWNER or st.st_mode & 0o022:
+        log.warning("restore: %s ignored (it must be a plain file owned by root and not writable by group or others)", path)
+        return None
+    try:
+        text = bio.read_bytes(path, 256).decode("utf-8", "replace")
+    except OSError:
+        return None
+    return FAULT_POINT if text.strip() == FAULT_POINT else None
 
 
 def restore_steps() -> int:
@@ -350,6 +388,79 @@ def _take_job_password(zip_path: Path) -> str | None:
         return None
 
 
+def _import_note(zip_path: Path):
+    """The import report the console showed for this job upload (a note beside it), or None."""
+    from ..inventory_migration import parse_report
+
+    folder = backups_dir()
+    if not JOB_UPLOAD.fullmatch(zip_path.name) or not bio.same_folder(zip_path.parent, folder):
+        return None
+    data = bio.take_note(folder, zip_path.name + ".import.xml", 1 << 20)
+    if data is None:
+        return None
+    return parse_report(data, bad=False)
+
+
+def convert_spoolman_archive(work_zip: Path, scratch: Path):
+    """A native archive made from the Spoolman archive `work_zip` (verified, not encrypted), and its ImportReport.
+    A pure function of the file: no network, name lookup or printer is touched, so one file always gives one report.
+    The converted zip is written in `scratch`: config rewritten (native backend, no Spoolman module, both URL keys
+    7913, no listener setting), the Spoolman database replaced by the native store and the meta file, and a manifest
+    written by code. Raises BackupError."""
+    from ..inventory_migration import convert_archive
+
+    return convert_archive(work_zip, scratch)
+
+
+def _store_preview(m: Manifest, zip_path: Path) -> None:
+    """For a Spoolman archive: convert in a scratch folder, keep its report (and show it through `import_preview`),
+    delete the scratch output. Raises BackupError when the archive cannot be converted."""
+    folder = backups_dir()
+    bio.unlink(folder / PENDING_REPORT)
+    m.import_report = None
+    if m.spoolman is None:
+        return
+    with bio.scratch_dir(folder, ".preview-") as scratch:
+        _converted, report = convert_spoolman_archive(zip_path, scratch)
+    bio.write_file(folder / PENDING_REPORT, report.to_xml(), 0o600)
+    m.import_report = report
+
+
+def import_preview():
+    """The ImportReport of the pending upload when it is a Spoolman archive (made at the check step), else None."""
+    from ..inventory_migration import parse_report
+
+    try:
+        data = bio.read_bytes(backups_dir() / PENDING_REPORT, 1 << 20)
+    except OSError:
+        return None
+    return parse_report(data, bad=None)
+
+
+def _report_lines(report) -> list[str]:
+    """What the screen and the typed prompt say of a Spoolman archive's import."""
+    c, a = report.counts, report.anomalies
+    lines = [
+        "This is a backup of a Hub that used Spoolman. It is imported into the built-in inventory: "
+        f"{c.vendors} vendors, {c.filaments} filaments, {c.spools} spools.",
+        "The built-in inventory this Hub has now is replaced; it stays only in the backup made first.",
+    ]
+    if report.printers:
+        lines.append(f"Printers in the backup: {', '.join(report.printers)}.")
+    if a.null_initial_weight or a.used_over_initial or a.shared_nfc:
+        lines.append(f"The first write will change: {len(a.null_initial_weight)} spools without an initial weight, "
+                     f"{len(a.used_over_initial)} used above their initial weight, {len(a.shared_nfc)} tags on more than one spool.")
+    return lines
+
+
+def _finish_import(report, run, out) -> None:
+    """After an import-mode restore: the listener policy from the restored registry (printers that do not resolve
+    are skipped and listed), `modules apply` again, and the report with the printers still to switch."""
+    from ..inventory_migration import finish_archive_import
+
+    finish_archive_import(report, run, out)
+
+
 def _prepare_and_verify_restore(
     zip_path: Path,
     dec_dir: Path,
@@ -382,6 +493,26 @@ def _prepare_and_verify_restore(
     except BackupError as e:
         out(f"error: {e}. Nothing was changed.")
         return None
+    if m.spoolman is not None:
+        # D18: a Spoolman archive is imported, never restored as it was: convert, then restore the native archive.
+        shown = _import_note(zip_path)
+        why = refusal(m)
+        if why:
+            out(f"error: {why}. Nothing was changed.")
+            return None
+        try:
+            scratch = dec_dir / "converted"
+            bio.make_dirs(scratch, 0o700)
+            work_zip, report = convert_spoolman_archive(work_zip, scratch)
+            m = verify(work_zip, with_host_files=with_host_files)
+        except BackupError as e:
+            out(f"error: {e}. Nothing was changed.")
+            return None
+        if shown is False or (shown is not None and not hmac.compare_digest(shown.sha256(), report.sha256())):
+            out("error: the import of this backup is not the one that was shown. Check the backup again. "
+                "Nothing was changed.")
+            return None
+        m.import_report = report
     why = refusal(m) or bio.enterprise_restore_unfinished(
         "enterprise" in _modules_here(), has_dump=m.enterprise_db is not None,
     )
@@ -438,6 +569,9 @@ def _confirm_restore_prompt(
         + f". Features: {', '.join(titles) or 'none'}."
     )
     other_host = bool(m.host) and m.host != host()
+    if m.import_report is not None:
+        for line in _report_lines(m.import_report):
+            out(line)
     if _has_data():
         out("This replaces the spools, settings, printers and pairings on this Hub.\nWhat is here now is saved as a backup first.")
     if opened_with is not None and not password_set():
@@ -465,12 +599,13 @@ def _confirm_restore_prompt(
 
 def _swap_in_archive(
     work_zip: Path, m: Manifest, dec_dir: Path, here: dict[str, Path], folders: dict,
-    run: Callable[[list[str]], int], out,
-) -> tuple[list[tuple[Path, Path | None]], Path, Path | None, Path | None] | None:
+    run: Callable[[list[str]], int], out, fault: str | None = None,
+) -> tuple[list[tuple[Path, Path | None]], Path, list[Path], Path | None] | None:
     swapped: list[tuple[Path, Path | None]] = []
     db_target, db_old = (native_db() if m.native_inventory else spoolman_db()), None
+    meta_target, meta_old = meta_db(), None
     ent_dump: Path | None = None
-    db_replaced = False
+    db_replaced = meta_replaced = False
     try:
         with bio.open_zip(work_zip) as zf:
             if m.enterprise_db is not None:
@@ -491,6 +626,8 @@ def _swap_in_archive(
                 else:
                     swapped.append((target, None))
                 bio.replace_folder(new, target)
+            if fault == FAULT_POINT:
+                raise BackupError(f"injected test fault: {FAULT_POINT}")
             try:
                 selected_native = config.load().get("inventory_backend") == "native"
             except (ValueError, AttributeError, TypeError) as exc:
@@ -504,6 +641,18 @@ def _swap_in_archive(
             if m.inventory:
                 db_old = _put_spoolman_db(zf, db_target, m.inventory, native=selected_native)
                 db_replaced = True
+                if m.meta_inventory is not None and selected_native:
+                    meta_old = _put_meta(zf, meta_target, m.meta_inventory)
+                    meta_replaced = True
+                elif selected_native:
+                    # a native archive without a meta file (a 0.7.x Hub): this Hub's meta no longer belongs to the
+                    # restored store, so it is set aside and the next start makes a fresh one
+                    meta_old = meta_target.with_name(meta_target.name + OLD)
+                    bio.unlink(meta_old)
+                    if bio.lstat(meta_target) is not None:
+                        bio.replace(meta_target, meta_old)
+                    else:
+                        meta_old = None
                 try:
                     bio.rotate_restored_inventory()
                 except ValueError as exc:
@@ -517,6 +666,10 @@ def _swap_in_archive(
             bio.replace(db_old, db_target)
         elif db_replaced:
             bio.unlink(db_target)
+        if meta_old is not None:
+            bio.replace(meta_old, meta_target)
+        elif meta_replaced:
+            bio.unlink(meta_target)
         why = f"{type(e).__name__}: {e.strerror if isinstance(e, OSError) else e}"
         if _has_data() and run([WRAPPER, "modules", "apply", "--no-pair"]) == 0:
             out(f"error: the restore stopped ({why}); what was here is back in place and running again.")
@@ -526,7 +679,7 @@ def _swap_in_archive(
                 "sudo spoolwarden features apply"
             )
         return None
-    return swapped, db_target, db_old, ent_dump
+    return swapped, db_target, [p for p in (db_old, meta_old) if p is not None], ent_dump
 
 
 def _finish_enterprise_and_services(
@@ -581,6 +734,7 @@ def restore(
     password_file: Path | None = None,
     actor: str = "hub",
     with_host_files: bool = False,
+    import_ok: bool = True,
 ) -> int:
     """Bring this machine to the state in the backup. 0 when the data is back and the apply worked."""
     if demo.is_on():
@@ -599,6 +753,10 @@ def restore(
         if prep is None:
             return 1
         work_zip, m, opened_with = prep
+        if m.import_report is not None and not import_ok:
+            out("error: this is a backup of a Hub that used Spoolman. Run the restore again with --import to import "
+                "it. Nothing was changed.")
+            return 1
         ok, other_host, base_kept = _confirm_restore_prompt(
             m, opened_with, with_host_files=with_host_files, yes=yes, ask=ask, out=out,
         )
@@ -624,6 +782,9 @@ def restore(
                 out("Could not stop the native inventory service. Restore was cancelled.")
                 return 1
         _stop_kit(run)
+        fault = test_fault()      # read before the swap: the arming file is in the folder the swap replaces
+        if fault == FAULT_POINT:
+            out(f"warning: the test fault {FAULT_POINT} is armed: this restore will fail right after the folder swap.")
         step("Putting the backup in place")
         # The settings directory will be replaced. Preserve only the fact that
         # this host used an admission anchor; a restored value can never authorize work.
@@ -650,10 +811,10 @@ def restore(
                 folders[name] = bio.folder_owner_mode(target)
             except OSError:
                 folders[name] = None
-        swapped_res = _swap_in_archive(work_zip, m, dec_dir, here, folders, run, out)
+        swapped_res = _swap_in_archive(work_zip, m, dec_dir, here, folders, run, out, fault)
         if swapped_res is None:
             return 1
-        swapped, db_target, db_old, ent_dump = swapped_res
+        swapped, db_target, db_olds, ent_dump = swapped_res
         if reset_admission:
             from ..plugins.print_management import admission_anchor
             try:
@@ -717,8 +878,10 @@ def restore(
         for _target, old in swapped:
             if old is not None:
                 bio.rmtree(old)
-        if db_old is not None:
+        for db_old in db_olds:
             bio.unlink(db_old)
+        if m.import_report is not None:
+            _finish_import(m.import_report, run, out)
         get_providers().backup_guard.post_restore({
             "kit": m.kit,
             "host": m.host,
@@ -784,6 +947,7 @@ def pin_upload() -> tuple[Manifest, str]:
     out = dest / PENDING
     bio.unlink(dest / CONFIRMED)
     bio.unlink(dest / PENDING_PASSWORD)
+    bio.unlink(dest / PENDING_REPORT)
     try:
         sha = bio.pin_copy(fd, out)
     except ValueError:
@@ -802,6 +966,7 @@ def pin_upload() -> tuple[Manifest, str]:
                 raise NeedsPassword(sha) from None
             try:
                 m = _verify_pending_zip(dec)
+                _store_preview(m, dec)
             except BackupError as e:
                 _refuse_pending(e)
                 raise
@@ -809,6 +974,7 @@ def pin_upload() -> tuple[Manifest, str]:
         return m, sha
     try:
         m = _verify_pending_zip(out)
+        _store_preview(m, out)
     except BackupError as e:
         _refuse_pending(e)
         raise
@@ -822,6 +988,7 @@ def unlock_pending(password: str) -> tuple[Manifest, str]:
     if not bio.is_encrypted(p):
         try:
             m = _verify_pending_zip(p)
+            _store_preview(m, p)
         except BackupError as e:
             _refuse_pending(e)
             raise
@@ -833,6 +1000,7 @@ def unlock_pending(password: str) -> tuple[Manifest, str]:
         bio.decrypt_file(p, dec, password)
         try:
             m = _verify_pending_zip(dec)
+            _store_preview(m, dec)
         except BackupError as e:
             _refuse_pending(e)
             raise
@@ -852,7 +1020,7 @@ def confirm_pending(sha: str) -> None:
 
 
 def forget_pending() -> None:
-    for name in (PENDING, CONFIRMED, PENDING_PASSWORD):
+    for name in (PENDING, CONFIRMED, PENDING_PASSWORD, PENDING_REPORT):
         bio.unlink(backups_dir() / name)
 
 
@@ -870,5 +1038,8 @@ def take_upload() -> Path:
     pw_src = backups_dir() / PENDING_PASSWORD
     if bio.is_file(pw_src):
         bio.replace(pw_src, out.with_name(out.name + ".password"))
+    report_src = backups_dir() / PENDING_REPORT
+    if bio.is_file(report_src):
+        bio.replace(report_src, out.with_name(out.name + ".import.xml"))
     bio.unlink(c)
     return out

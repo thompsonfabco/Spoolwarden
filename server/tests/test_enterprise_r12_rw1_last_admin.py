@@ -19,6 +19,7 @@ import pytest
 from starlette.testclient import TestClient
 from test_enterprise_pg_backup_restore import _conninfo, _dump_as_backup, _release, _seed_local_user, _seed_policy
 
+from test_backup import native_inventory
 from spoolwarden import api, config, event_sink, pairing, setup_code, helper as setup_helper
 from spoolwarden.helper import _auth_scim, ops_enterprise_policy
 from spoolwarden.enterprise import policy, rbac, scheduler, scim, sessions, users
@@ -581,7 +582,6 @@ def kit(tmp_path, monkeypatch, pg_store):
     (tmp_path / "etc" / "enterprise").mkdir()
     (tmp_path / "etc" / "enterprise" / "database.xml").write_bytes(db_xml)
     monkeypatch.setenv("FK_BACKUPS", str(tmp_path / "backups"))
-    monkeypatch.setenv("FK_SPOOLMAN_DB", str(tmp_path / "spoolman" / "spoolman.db"))
     monkeypatch.setenv("FK_CREDSTORE", str(tmp_path / "credstore"))
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
     for var in ("CREDENTIALS_DIRECTORY", "SPOOLWARDEN_SECRETS_KEY", "SPOOLWARDEN_KEY_MODE"):
@@ -590,16 +590,11 @@ def kit(tmp_path, monkeypatch, pg_store):
         monkeypatch.setattr(mod, "host", lambda: "kitbox")
     enterprise_seal.fast_scrypt(monkeypatch)
     cfg = config.load()
-    cfg["modules"] = {"spoolman": True, "server": True, "enterprise": True}
+    cfg["modules"] = {"server": True, "enterprise": True}
     config.save(cfg)
     backup.write_password(ZIP_PASSWORD)
     (tmp_path / "state" / "devices.json").write_text("[{\"id\": \"d1\"}]\n")
-    (tmp_path / "spoolman").mkdir()
-    db = sqlite3.connect(tmp_path / "spoolman" / "spoolman.db")
-    db.execute("create table spool (id integer, name text)")
-    db.execute("insert into spool values (1, 'E2E PLA')")
-    db.commit()
-    db.close()
+    native_inventory(tmp_path, monkeypatch)
     return tmp_path
 
 
