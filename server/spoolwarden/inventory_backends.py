@@ -71,10 +71,20 @@ def _explicit_spoolman(cfg: dict) -> bool:
 
 
 def _no_saved_settings(cfg: dict) -> bool:
-    """True for an empty settings file, or settings that hold only the defaults (`config.load` of no file)."""
+    """True when no settings were saved: `cfg` is `{}`, or it is `config.load` merged (every default key present) and the
+    file itself is empty. The saved file's own keys decide: a file holding only default values is a saved file."""
     from .config import DEFAULTS
 
-    return all(k == "server_name" or k in DEFAULTS and DEFAULTS[k] == v for k, v in cfg.items())
+    if not cfg:
+        return True
+    if not all(k in cfg for k in DEFAULTS) or any(k != "server_name" and DEFAULTS.get(k) != v for k, v in cfg.items()):
+        return False
+    from . import config
+
+    try:
+        return not config.load_raw()
+    except (OSError, ValueError):
+        return True  # settings that cannot be read are no settings (the preflight reads them the same way)
 
 
 def names_spoolman(cfg: dict, *, remote_counts: bool = True) -> bool:
@@ -83,7 +93,8 @@ def names_spoolman(cfg: dict, *, remote_counts: bool = True) -> bool:
     `spoolman`; the old `spoolman` feature on; no backend with the Hub feature on, whatever the address (a pre-modules
     file has the Hub on); `remote_counts` False leaves out the last case (a Weigh Station never reads the inventory).
     A new install (an empty file, or `native`) never names it: `modules.set_mode` writes `native`. No saved settings
-    at all (what `config.load` gives for no file: the defaults alone) is a new install too."""
+    at all (an empty file, or what `config.load` gives for none: the defaults alone) is a new install too; a file that
+    holds only default values is saved settings and names it."""
     if _explicit_spoolman(cfg):
         return True
     if not remote_counts or cfg.get("inventory_backend") is not None or _no_saved_settings(cfg):
