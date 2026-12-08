@@ -31,14 +31,15 @@ jobs:
         with:
           fetch-depth: 0
       # In-workflow guard against accidental mis-tagging (stops a v* tag on a branch commit before the signing
-      # jobs run; FK_RELEASE_ANY_BRANCH=1 switches it off). Protecting signing secrets against an unauthorized
-      # branch or tag push requires GitHub Actions environment protection rules or a tag ruleset.
+      # jobs run; SPOOLWARDEN_RELEASE_ANY_BRANCH=1, or the old FK_RELEASE_ANY_BRANCH=1, switches it off).
+      # Protecting signing secrets against an unauthorized branch or tag push requires GitHub Actions environment
+      # protection rules or a tag ruleset.
       - name: Check the tagged commit is on main
         env:
           ANY_BRANCH: ${{ vars.SPOOLWARDEN_RELEASE_ANY_BRANCH || vars.FK_RELEASE_ANY_BRANCH }}
         run: |
           if [ "$ANY_BRANCH" = "1" ]; then
-            echo "FK_RELEASE_ANY_BRANCH=1: the tagged commit is not checked against main"
+            echo "SPOOLWARDEN_RELEASE_ANY_BRANCH=1 (or the old FK_RELEASE_ANY_BRANCH=1): the tagged commit is not checked against main"
             exit 0
           fi
           if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
