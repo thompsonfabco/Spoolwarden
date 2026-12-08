@@ -107,7 +107,8 @@ class _Writer:
         self.root.append(el)
 
     def finish(self, *, kit: str, created: float | str, mods: Iterable[str], units: dict[str, str], source: str,
-               host_name: str | None = None) -> None:
+               host_name: str | None = None, mtime: float | None = None) -> None:
+        """Write manifest.xml and close the zip. `mtime` dates the manifest member; None takes the clock now."""
         r = self.root
         r.set("kit", kit)
         r.set("api", str(API_VERSION))
@@ -121,7 +122,14 @@ class _Writer:
         for u, state in sorted(units.items()):
             bio.SubElement(el, "unit", name=u, enabled=state)
         bio.indent(r)
-        self.zf.writestr("manifest.xml", bio.tostring(r, encoding="utf-8", xml_declaration=True) + b"\n")
+        body = bio.tostring(r, encoding="utf-8", xml_declaration=True) + b"\n"
+        if mtime is None:
+            self.zf.writestr("manifest.xml", body)
+        else:
+            zi = bio.ZipInfo("manifest.xml", date_time=max(time.localtime(max(mtime, 0))[:6], (1980, 1, 1, 0, 0, 0)))
+            zi.compress_type = self.zf.compression
+            zi.external_attr = 0o600 << 16  # what writestr gives a member named by a string
+            self.zf.writestr(zi, body)
         self.zf.close()
 
 

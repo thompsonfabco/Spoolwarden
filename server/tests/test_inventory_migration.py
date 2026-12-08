@@ -670,10 +670,14 @@ def spoolman_zip(kit, monkeypatch):
     return backup.create()
 
 
-def test_convert_spoolman_archive_is_a_pure_function_of_the_file(spoolman_zip, tmp_path):
+def test_convert_spoolman_archive_is_a_pure_function_of_the_file(spoolman_zip, tmp_path, monkeypatch):
+    """Two conversions an hour apart give the same report and bytes: no member, the manifest included, takes the clock."""
+    import time as time_mod
     from spoolwarden.backup import restore_flow
+    real_time = time_mod.time  # the unpatched clock, shifted for the second conversion
     outs = []
     for n in range(2):
+        monkeypatch.setattr(time_mod, "time", lambda n=n: real_time() + 3600 * n)
         scratch = tmp_path / f"s{n}"
         scratch.mkdir()
         outs.append(restore_flow.convert_spoolman_archive(spoolman_zip, scratch))
