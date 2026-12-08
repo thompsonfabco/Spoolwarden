@@ -655,7 +655,7 @@ def follow_printers(cfg: dict, changes: Sequence[tuple[str, bool]], *, offer: bo
     printers that came: ONE policy write and one restart for all the changes, none when it does not change. The addresses
     on the policy that are NFC readers stay. `offer` False (a printer that only moved) leaves the offer out. When a
     registered printer has no single address to compare, nothing is dropped. The addresses are read from the registry,
-    never from the caller. Raises TakeoverError for an id that is not a registered Klipper printer."""
+    never from the caller. An id that is not a registered Klipper printer (any more) is skipped with a note."""
     from .bridge import registry
 
     if cfg.get("inventory_backend") != "native":
@@ -664,12 +664,14 @@ def follow_printers(cfg: dict, changes: Sequence[tuple[str, bool]], *, offer: bo
     if cfg.get("native_moonraker") is None:
         return [f"This printer can report its filament use to this Hub. To switch that on, run: {FOLLOW_COMMAND}"] if came and offer else []
     known = _klipper_printers(registry.load())
-    if any(pid not in known for pid in came):
-        raise TakeoverError("That is not a registered Klipper printer.")
+    notes: list[str] = []
+    stale = [pid for pid in dict.fromkeys(came) if pid not in known]      # added, then gone before the job read the queue
+    if stale:
+        notes.append(f"{len(stale)} printer(s) that were queued are not registered any more; they were skipped.")
+        came = [pid for pid in came if pid in known]
     current = tuple((cfg.get("native_moonraker") or {}).get("clients", ()))
     readers = set((cfg.get("native_moonraker") or {}).get("nfc_readers", ()))
     seen = _resolved(known)
-    notes: list[str] = []
     if any(ip is None for ip in seen.values()):
         kept = list(current)        # an address that cannot be compared drops nothing; the stale one waits for --follow
     else:

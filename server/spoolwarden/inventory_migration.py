@@ -1594,6 +1594,7 @@ def read_request() -> dict:
 
 
 FOLLOW_QUEUE_MAX = 64 * 1024        # bytes of the follow queue that are read; a longer one is cut (the next drain gets the rest)
+FOLLOW_QUEUE_LINES = 200        # changes the follow queue holds; a fuller queue refuses the next one (a line is never cut)
 FOLLOW_SETTLE_S = 3         # seconds the follow job waits before it reads the queue, so a burst of changes is one restart
 
 
@@ -1611,6 +1612,8 @@ def queue_follow(pid: str, change: str) -> None:
             old = fh.read(FOLLOW_QUEUE_MAX)
     except FileNotFoundError:
         old = b""
+    if old.count(bytes([10])) >= FOLLOW_QUEUE_LINES or len(pid) > 128:
+        raise MigrationError("The Klipper compatibility listener has many changes waiting. Try again in a minute.")
     bio.write_file(follow_queue_path(), old + (change + " " + pid + chr(10)).encode("utf-8"), 0o600, owner_root=True)
 
 

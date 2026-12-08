@@ -478,12 +478,76 @@ def test_the_follow_queue_lives_where_the_page_helper_can_write(tmp_path, monkey
     assert mig.follow_queue_path() == tmp_path / "bk" / "klipper-follow-queue"
 
 
-def test_the_second_start_is_held_by_systemd_and_runs_only_while_the_queue_file_is_there(monkeypatch, tmp_path):
+def _kick_argv(monkeypatch, tmp_path, returncode=0, stderr=""):
+    """The command `_kick_later` ran, with `systemd-run` answering as given."""
     ran = []        # the argv of every command the helper ran
     monkeypatch.setattr(ops_printers._jobs, "_no_systemd", lambda: False)
-    monkeypatch.setattr(ops_printers._jobs.subprocess, "run", lambda argv, **kw: ran.append(argv))
+    monkeypatch.setattr(ops_printers._jobs.subprocess, "run",
+                        lambda argv, **kw: (ran.append(argv), types.SimpleNamespace(returncode=returncode, stderr=stderr))[1])
     ops_printers._jobs._kick_later("klipper_compat", tmp_path / "queue")
-    argv = ran[0]
-    assert argv[0] == "systemd-run" and f"--on-active={ops_printers._jobs.KICK_AFTER_S}s" in argv
-    assert argv[argv.index("-c") + 1].startswith('[ -e "$1" ] && exec systemctl start')
+    return ran[0]
+
+
+def test_the_second_start_is_collected_so_a_failed_unit_never_blocks_the_next_kick(monkeypatch, tmp_path):
+    argv = _kick_argv(monkeypatch, tmp_path)
+    assert argv[0] == "systemd-run" and "--collect" in argv and f"--on-active={ops_printers._jobs.KICK_AFTER_S}s" in argv
     assert argv[-2:] == [str(tmp_path / "queue"), ops_printers._jobs.job_unit("klipper_compat")]
+    again = _kick_argv(monkeypatch, tmp_path)
+    unit = next(a for a in argv if a.startswith("--unit=spoolwarden-follow-kick"))
+    assert unit != next(a for a in again if a.startswith("--unit="))        # a name of its own: never refused as already loaded
+
+
+@pytest.mark.skipif(not os.path.exists("/bin/sh"), reason="needs a POSIX shell")
+def test_the_second_start_script_exits_0_when_the_queue_is_gone_and_starts_the_job_while_it_is_there(monkeypatch, tmp_path):
+    import subprocess
+    run = subprocess.run        # the real one: `_kick_argv` replaces it for the helper's call
+    argv = _kick_argv(monkeypatch, tmp_path)
+    script = argv[argv.index("-c") + 1]
+    fake = tmp_path / "bin"       # a `systemctl` that only says it was called, so no real unit is started
+    fake.mkdir()
+    (fake / "systemctl").write_text(chr(10).join(["#!/bin/sh", 'echo started "$@" >&2', "exit 7", ""]), encoding="utf-8")
+    (fake / "systemctl").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake}{os.pathsep}{os.environ['PATH']}")
+    queue = str(tmp_path / "queue")
+    gone = run(["/bin/sh", "-c", script, "sh", queue, "the.service"], capture_output=True, text=True, check=False)
+    assert gone.returncode == 0 and gone.stderr == ""
+    (tmp_path / "queue").write_text("add a" + chr(10), encoding="utf-8")
+    here = run(["/bin/sh", "-c", script, "sh", queue, "the.service"], capture_output=True, text=True, check=False)
+    assert here.returncode == 7 and "started start --no-block the.service" in here.stderr
+
+
+def test_a_refused_second_start_is_logged(monkeypatch, tmp_path, caplog):
+    import logging
+    with caplog.at_level(logging.WARNING):
+        _kick_argv(monkeypatch, tmp_path, returncode=1, stderr="Unit spoolwarden-follow-kick.service was already loaded")
+    assert "second start of klipper_compat was refused" in caplog.text and "already loaded" in caplog.text
+
+
+def test_a_stale_id_in_the_batch_is_skipped_with_a_note_and_the_others_are_admitted(hub):
+    hub.names = {"a.test": ["192.168.50.18"], "b.test": ["192.168.50.19"]}
+    hub.printers = {"a": _klipper("a", "a.test"), "b": _klipper("b", "b.test")}
+    mig.queue_follow("ghost", "add")        # added, then removed again before the job read the queue
+    mig.queue_follow("b", "add")
+    assert _job() == 0
+    assert _admitted(hub) == ["192.168.50.18", "192.168.50.19"]
+    assert hub.started == [] and not mig.follow_queue_path().exists()
+
+
+def test_a_stale_id_is_noted(hub):
+    _one_printer(hub)
+    notes = takeover.follow_printers(dict(hub.raw), [("ghost", True), ("a", True)])
+    assert any("not registered any more" in n for n in notes) and any("admits this printer" in n for n in notes)
+
+
+def test_a_full_queue_refuses_the_next_change_and_cuts_no_line(hub, monkeypatch):
+    _one_printer(hub)
+    monkeypatch.setattr(mig, "FOLLOW_QUEUE_LINES", 3)
+    for _ in range(3):
+        mig.queue_follow("a", "add")
+    before = mig.follow_queue_path().read_bytes()
+    with pytest.raises(mig.MigrationError, match="many changes waiting"):
+        mig.queue_follow("a", "remove")
+    assert mig.follow_queue_path().read_bytes() == before and before == (b"add a" + bytes([10])) * 3
+    with pytest.raises(protocol.Refused) as refused:
+        ops_printers._klipper_listener({"op": "klipper_listener", "id": "a", "change": "remove"})
+    assert refused.value.status == 409 and "many changes waiting" in refused.value.message

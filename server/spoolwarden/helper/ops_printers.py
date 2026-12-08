@@ -143,7 +143,10 @@ def _klipper_listener(req: dict) -> dict:
     if change == "add" and not any(k == pid and p.family == "klipper" for k, p in registry.peek().items()):
         raise Refused(404, "That is not a registered Klipper printer.", field="id")
     _jobs._not_applying_but("klipper_compat")
-    mig.queue_follow(pid, change)
+    try:
+        mig.queue_follow(pid, change)
+    except mig.MigrationError as exc:       # the queue is full: nothing was written
+        raise Refused(409, str(exc)) from None
     _jobs._start_job("klipper_compat", checked=True)
     _jobs._kick_later("klipper_compat", mig.follow_queue_path())     # the job may be ending: started again if the queue is still there
     return {"notes": [takeover.FOLLOWING_NOTE if change == "add" else takeover.UNFOLLOWING_NOTE]}
