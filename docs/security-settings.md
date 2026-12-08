@@ -25,8 +25,18 @@ and the **Web passphrase** group are now here; an old link to the Web passphrase
   computer you are using is refused, and the list cannot be empty or allow everyone.
 - **Names for this page.** Other names under which the Hub page may be opened. The Hub's own names and addresses always
   work.
-- **Inventory port may be reached from.** This is port 7912 is the Klipper and Spoolman-compatible API port. It has no sign-in, so it
-  answers only the Klipper printers you registered and the clients you list.
+- **API clients** (set under **Settings**, **Inventory**, not on this page). Port 7912 is the Klipper and
+  Spoolman-compatible API port. It has no sign-in, so it answers only the Klipper printers you registered and the
+  tools you list here, by address or private network inside your home network, each with a name. These tools send no
+  credentials, so this address list is the access control. A tool's role is **Read only** (it reads the inventory and
+  changes nothing) or **Read and write**. A new tool always starts as **Read only**; **Change role** (or
+  `sudo spoolwarden inventory api-clients role ADDRESS read-write`) is a separate step. **Add**, **Remove** and
+  **Change role** ask for the setup code; the apps show the names and roles only. What the tools may do:
+  [Spoolman-compatible API](spoolman-compatible-api.md).
+- **Allow spool edits from printer web pages.** Printer edits through the Spoolman-compatible API: a registered Klipper
+  printer's web page may change a spool. On (the default), printers can read the inventory and change a spool. Off,
+  printers can read the inventory but not change it. Set it in the Hub console under **Settings**, **Inventory**,
+  **Klipper compatibility** (`#inventory/klipper`), or with `sudo spoolwarden config set printer_edits off` (or `on`).
 
 ### Paired devices
 
