@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import socket
 import subprocess
+import threading
 import urllib.request
 
 UNIT = "filament-kit-moonraker-inventory.service"
@@ -24,7 +25,15 @@ MAX_POLICY_BYTES = 8192
 MOONRAKER_CONF = "moonraker.conf"       # the file of Moonraker's config root that holds the compatibility section
 SECTION = "spoolman"                    # Moonraker's own name for the section that points at the inventory
 REASONS = ("no_address", "several_addresses", "not_private", "outside_lan")     # why for_printers skips a printer
+REASON_TEXT = {     # why a printer is not admitted, as the owner reads it
+    "no_address": "its address could not be found",
+    "several_addresses": "its name has more than one address",
+    "not_private": "its address is not a private network address",
+    "outside_lan": "its address is outside the Hub's local network (web.lan)",
+}
+FOLLOW_COMMAND = "sudo spoolwarden klipper-compat --follow"    # the root command that makes the listener follow the registry
 LOCAL = ipaddress.IPv4Address("127.0.0.1")
+_NOTES = threading.local()      # the sentences follow_registration left for the interface that is registering or removing
 # This legacy HTTP ingress is not an internet-facing authentication mechanism.
 PRIVATE = tuple(ipaddress.IPv4Network(net) for net in (
     "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10",
@@ -550,6 +559,63 @@ def disable(cfg: dict) -> None:
         return
     apply.execute([apply.Action("disable", UNIT), apply.Action("remove_file", str(POLICY)),
                    apply.Action("remove_file", DROPIN), apply.Action("daemon_reload")])
+
+
+def follow_now(cfg: dict) -> EnableResult | None:
+    """Make the listener follow the registered Klipper printers (root): every one that qualifies is admitted, one that was
+    removed is dropped, and with none left the printer policy goes (the D12 clients keep the listener). None when no
+    printer is left. Raises TakeoverError."""
+    from .bridge import registry
+
+    known = _klipper_printers(registry.load())
+    if not known:
+        if cfg.get("native_moonraker") is not None:
+            disable(cfg)
+        return None
+    try:
+        return enable(cfg, list(known), write_printer_config=False)
+    except TakeoverError:
+        if cfg.get("native_moonraker") is not None and for_printers(cfg, known)[0] is None:
+            disable(cfg)        # none of the printers left can be admitted: nothing stays admitted
+        raise
+
+
+def take_notes() -> list[str]:
+    """The sentences follow_registration left on this thread since the last call (the interface shows them)."""
+    notes, _NOTES.items = getattr(_NOTES, "items", []), []
+    return notes
+
+
+def follow_registration(*, added: bool) -> None:
+    """A Klipper printer was registered (`added`) or removed. With the listener on, the listener follows (root: policy,
+    drop-in, unit); without root the way is named in a note. With it off, a new printer gets the one-line offer. Never
+    raises: registering a printer does not depend on the listener. Notes go to `take_notes`."""
+    from . import config
+
+    notes = _NOTES.items = []     # only the latest change is reported: an earlier one nobody took is dropped
+    try:
+        cfg = config.load()
+        if cfg.get("inventory_backend") != "native":
+            return
+        if cfg.get("native_moonraker") is None:
+            if added:
+                notes.append(f"This printer can report its filament use to this Hub. To switch that on, run: {FOLLOW_COMMAND}")
+            return
+        if not hasattr(os, "geteuid") or os.geteuid() != 0:
+            notes.append(f"The Klipper compatibility listener has not followed this change yet. Run: {FOLLOW_COMMAND}")
+            return
+        result = follow_now(cfg)
+        if result is None:
+            notes.append("The last Klipper printer is gone, so the Klipper compatibility listener keeps no printer.")
+            return
+        if added:
+            notes.append("The Klipper compatibility listener admits this printer now.")
+        for skip in result.skipped:
+            notes.append(f"{skip.name} is not admitted to the Klipper compatibility listener: {REASON_TEXT[skip.reason]}.")
+        for line in result.instructions:
+            notes.append(f"On {line.name}, set: {line.line}")
+    except Exception as exc:  # noqa: BLE001 - a listener that cannot follow never fails the registration
+        notes.append(f"The Klipper compatibility listener did not follow ({exc}). Run: {FOLLOW_COMMAND}")
 
 
 def _api_clients():

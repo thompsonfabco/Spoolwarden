@@ -31,7 +31,7 @@ import time
 
 import anyio
 
-from .. import config, csv_io, demo, hostaddr, release, updates
+from .. import config, csv_io, demo, hostaddr, moonraker_takeover, release, updates
 from ..bridge import ams, camera, mapping, registry
 from ..bridge.connection import PrinterOffline, UnknownPrinter
 from ..bridge.klipper import discovery
@@ -210,7 +210,7 @@ def routes(page) -> list[tuple]:
         page._manager("klipper")
         name, key, port = page._opt_text(body, "name"), api_key(body), port_of(body)
 
-        def run() -> tuple[str, str | None]:
+        def run() -> tuple[str, str | None, str]:
             host, _, note = checked_address(body, "host")
             same = registry.klipper_at(registry.load(), host, port) or found_by_name(host, port)
             if same is not None and same.configured:
@@ -225,10 +225,10 @@ def routes(page) -> list[tuple]:
             if key:
                 registry.set_api_key(pid, key)
             page.printers.sync()
-            return pid, note
-        pid, note = await anyio.to_thread.run_sync(run)
+            return pid, note, " ".join(moonraker_takeover.take_notes())     # what the Klipper listener did about it, or the offer
+        pid, note, listener = await anyio.to_thread.run_sync(run)
         page.audit(request, f"klipper printer {pid} added")
-        return {"ok": True, "serial": pid, **({"note": note} if note else {})}
+        return {"ok": True, "serial": pid, **({"note": note} if note else {}), **({"listener": listener} if listener else {})}
 
     async def klipper_probe(request, body):
         not_in_demo()

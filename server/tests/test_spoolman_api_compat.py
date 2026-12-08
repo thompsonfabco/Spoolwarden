@@ -256,6 +256,46 @@ def test_printer_addresses_keep_their_limits_and_clients_add_theirs(tmp_path):
             assert (db.execute("SELECT COUNT(*) FROM spool").fetchone()[0] == 5 + (1 if full else 0)), (peer, edits)
 
 
+UNKNOWN_PATHS = (("GET", "/nonexistent"), ("GET", "/spool/1/nonexistent"), ("GET", "/external/filament"),
+                 ("GET", "/setting/"), ("GET", "/export/spools?fmt=csv"))    # recorded in the A1 replay as answered differently by a printer address
+OUT_OF_SCOPE = ("/vendor/1", "/filament/1", "/location", "/material")    # served to a listed client, not to a printer address
+SAME_ON_BOTH = ("/spool?limit=1&sort=filament.name:asc", "/spool/abc", "/field/bogus", "/spool/9999", "/info", "/health")    # answered by a printer address as by a listed client
+
+
+def test_a_printer_address_answers_what_it_does_not_serve_like_a_client(tmp_path):
+    path, app = _hub(tmp_path)
+    with TestClient(app, base_url=HOST, client=(PRINTER, 4000)) as printer,             TestClient(app, base_url=HOST, client=(READER, 4000)) as reader:
+        for method, target in UNKNOWN_PATHS:
+            got, want = printer.request(method, API + target), reader.request(method, API + target)
+            assert (got.status_code, got.json()) == (want.status_code, want.json()) == (404, {"detail": "Not Found"}), (method, target)
+        for target in OUT_OF_SCOPE:
+            got = printer.get(API + target)
+            assert (got.status_code, got.json()) == (404, {"detail": "Not Found"}), target
+        for target in SAME_ON_BOTH:
+            got, want = printer.get(API + target), reader.get(API + target)
+            assert (got.status_code, got.json()) == (want.status_code, want.json()), target
+        assert printer.get(API + "/spool?limit=1&sort=filament.name:asc").status_code == 200
+        assert printer.get(API + "/spool/abc").status_code == 422
+        # what a printer address may not write stays refused (A4)
+        assert printer.post(API + "/spool", json={"filament_id": 1}).status_code == 403
+        assert printer.delete(API + "/spool/2").status_code == 403
+        assert printer.post(API + "/backup", json={}).status_code == 403
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute("SELECT COUNT(*) FROM spool").fetchone()[0] == 5
+
+
+def test_info_answers_the_version_clients_branch_on(tmp_path):
+    path, app = _hub(tmp_path)
+    want = STEPS[_at("GET", "/info")]["body"]
+    for peer in (PRINTER, WRITER):
+        with TestClient(app, base_url=HOST, client=(peer, 4000)) as client:
+            info = client.get(API + "/info").json()
+            assert info["version"] == want["version"] == "0.27.0" and info["name"] == "Spoolwarden inventory"
+            assert tuple(int(part) for part in info["version"].split(".")) >= (0, 16, 0)     # what Fluidd asks before reading the currency
+            assert info["db_type"] == "sqlite" and info["debug_mode"] is False
+            assert client.get(API + "/setting/currency").status_code == 200       # the call that version makes is served
+
+
 def test_a_network_entry_never_lets_a_registered_printer_write(tmp_path):
     for peer in (PRINTER_NET, PRINTER_EXACT, PEER_NET):
         for edits in (False, True):

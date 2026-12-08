@@ -11,7 +11,7 @@ from starlette.exceptions import HTTPException
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
-from .. import demo, hostaddr, setup_page
+from .. import demo, hostaddr, moonraker_takeover, setup_page
 from ..bridge import auto_slot, family, hardware, registry
 from ..bridge.connection import ACTIONS, NoReply, PrinterOffline, UnknownPrinter
 from ..bridge.klipper import discovery
@@ -261,7 +261,9 @@ async def _klipper_add(printers, body: dict):
             p = registry.load().get(p.serial, p)
         printers.sync()
         printers.wait_settled(p.serial, FIRST_STATE_WAIT)
-        return _printer_view(p, printers)
+        view = _printer_view(p, printers)
+        notes = moonraker_takeover.take_notes()     # what the Klipper listener did about it, or the offer
+        return {**view, "listener": " ".join(notes)} if notes else view
 
     return JSONResponse({"printer": await run_in_threadpool(run)})
 
@@ -529,22 +531,22 @@ async def printer_delete(request: Request):
     serial = request.path_params["id"]
     device = request.state.device
 
-    def run() -> bool:
+    def run() -> tuple[bool, str]:
         _editable(printers, serial)
         gone = registry.remove(serial)
         if gone:
             auto_slot.default_store().drop_printer(serial)
         printers.sync()
-        return gone
+        return gone, " ".join(moonraker_takeover.take_notes())      # what the Klipper listener did about it
 
     try:
-        gone = await run_in_threadpool(run)
+        gone, listener = await run_in_threadpool(run)
     except _ModuleOffError as e:
         return _module_off("klipper" if e.family == "klipper" else "printers")
     if not gone:
         return _err(404, "not_found", "no such printer")
     log.info("printer forget device_id=%s serial=%s", device, serial)
-    return JSONResponse({"ok": True, "id": serial})
+    return JSONResponse({"ok": True, "id": serial, **({"listener": listener} if listener else {})})
 
 
 ROUTES = (
