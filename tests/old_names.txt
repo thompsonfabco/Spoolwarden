@@ -126,7 +126,7 @@ BRIDGE | pc-sync/installer/filament-kit-sync.cmd | ^pc-sync/installer/filament-k
 # Spoolman-bearing code adds its own line under its OWNS line; a package that deletes a file drops its line.
 KEEP | server/spoolwarden/native_inventory_service.py | (?i)spoolman|7912|/api/v1/ | 26 | S2 | 7912 listener protocol served to Moonraker
 KEEP | server/spoolwarden/moonraker_takeover.py | (?i)spoolman|7912|/api/v1/ | 7 | S2 | 7912 listener protocol, its policy and Moonraker's own section name
-KEEP | server/tests/test_moonraker_takeover.py | (?i)spoolman|7912|/api/v1/ | 48 | S2 | 7912 listener tests: Moonraker's own section name and the 0.7.7 parser source
+KEEP | server/tests/test_moonraker_takeover.py | (?i)spoolman|7912|/api/v1/ | 50 | S2 | 7912 listener tests: Moonraker's own section name and the 0.7.7 parser source
 KEEP | server/spoolwarden/spoolman.py | (?i)spoolman|7912|/api/v1/ | 15 | S3 | internal 7913 protocol client re-export, through 0.8.x
 KEEP | server/tests/fakes/spoolman_fake.py | (?i)spoolman|7912|/api/v1/ | 14 | S3 | test fake of the Spoolman protocol the Hub serves and reads
 KEEP | server/spoolwarden/inventory_migration.py | (?i)spoolman|7912|/api/v1/ | 120 | S4 | importer, retire 0.9.0
