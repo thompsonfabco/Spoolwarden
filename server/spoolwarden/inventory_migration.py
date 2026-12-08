@@ -1070,8 +1070,7 @@ def build(snapshot: Snapshot, folder: Path, *, own: bool = False) -> Staged:
         item.chmod(0o600)
         if ids is not None:
             os.chown(item, *ids)
-        with item.open("rb") as fh:
-            os.fsync(fh.fileno())
+        inventory_database.fsync_file(item)
     notes = list(snapshot.notes)
     if snapshot.identity.kind in ("managed", "url"):
         notes.append("An import through the API cannot see ids that were deleted at the top; they may be reused.")
