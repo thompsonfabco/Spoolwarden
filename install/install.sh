@@ -264,7 +264,8 @@ for u in timers:
     # shellcheck disable=SC2046
     systemctl stop $(cat "$SELF_DIR/.stopped-services") || die "the Hub's services could not be stopped; they are started again"
     # the installed version is the way back, written before the program install so a cut in it prints the repair line
-    # with `--version <it>` (the wrapper and `updates.half_install` read `previous`); `update-migrate finish` clears it
+    # with `--version <it>` (the wrapper and `updates.half_install` read `previous`); `update-migrate run` clears it before
+    # the settings are saved, and `update-migrate finish` clears it again
     "$VENV/bin/python" -I -c 'from spoolwarden import updates; updates._write_state(previous=updates.current_version())' \
         || die "the installed version could not be recorded; the Hub's services are started again"
     migrate_phase 4

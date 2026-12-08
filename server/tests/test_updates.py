@@ -565,7 +565,49 @@ def _native_hub(env, monkeypatch):
 
 
 def test_rollback_refuses_a_0_7_target_over_the_inventory_the_update_to_0_8_moved(env, srv, monkeypatch, capsys):
-    """R-A1 (b): the report of the update is the mark; both the command and the console's check refuse and name the doc."""
+    """R-A1 (b), RR-A1: the update's own record is the mark; the command, the console's check and the Updates view refuse."""
+    srv.add("0.7.7")
+    updates._download(srv.fetcher(), "o/r", "0.7.7")
+    updates._write_state(previous="0.7.7", **{updates.MIGRATED: "0.7.7"})
+    cfg = _native_hub(env, monkeypatch)
+    run = Runner()
+    assert updates.rollback(cfg, run=run) == 1
+    assert "going-back-to-spoolman.md" in capsys.readouterr().err and run.cmds == []
+    assert "going-back-to-spoolman.md" in updates.job_refusal("rollback", verified="0.7.7")
+    assert _state(env)["previous"] == "0.7.7"
+
+
+def test_the_guard_is_the_shared_older_install_check(env, srv, monkeypatch):
+    """RR-A2: rollback(), job_refusal and a nightly's way back all end in update_preflight.site(older=True), so the guard
+    holds in `site` itself, and `admission` (every install of an older version) raises it."""
+    from spoolwarden import release, update_preflight
+
+    updates._write_state(**{updates.MIGRATED: "0.7.7"})
+    cfg = _native_hub(env, monkeypatch)
+    assert "going-back-to-spoolman.md" in update_preflight.site(cfg, older=True, target="0.7.7", live=False)
+    assert update_preflight.site(cfg, older=True, target="0.8.0", live=False) is None        # 0.8 can read it
+    assert update_preflight.site(cfg, live=False) is None                                      # an update is not a downgrade
+    srv.add("0.7.7")
+    updates._download(srv.fetcher(), "o/r", "0.7.7")
+    with pytest.raises(release.ReleaseError, match="going-back-to-spoolman.md"):
+        with update_preflight.admission(cfg, "0.7.7", older=True):
+            pytest.fail("admitted")
+
+
+def test_a_nightly_cannot_go_back_to_a_0_7_release_over_the_moved_inventory(env, srv, monkeypatch, capsys):
+    """RR-A2: the nightly kit's way back to the latest signed release is a downgrade like any other."""
+    srv.add("0.7.7")
+    updates._write_state(**{updates.MIGRATED: "0.7.7"})
+    cfg = _native_hub(env, monkeypatch)
+    monkeypatch.setattr(updates, "current_version", lambda: "0.8.1")
+    monkeypatch.setattr(updates, "version_text", lambda: "0.8.1-nightly.20261110")
+    run = Runner()
+    assert updates.update(cfg, fetcher=srv.fetcher(), run=run) != 0
+    assert run.installed == [] and "going-back-to-spoolman.md" in capsys.readouterr().err
+
+
+def test_a_console_import_report_does_not_stop_a_rollback_on_a_hub_native_since_0_7(env, srv, monkeypatch):
+    """RR-A1: the report of a console import is not the update's record: no mark, so a 0.7.x target stays allowed."""
     from spoolwarden import inventory_migration
 
     srv.add("0.7.7")
@@ -573,11 +615,9 @@ def test_rollback_refuses_a_0_7_target_over_the_inventory_the_update_to_0_8_move
     updates._write_state(previous="0.7.7")
     cfg = _native_hub(env, monkeypatch)
     (env / "state" / inventory_migration.REPORT_NAME).write_bytes(b"<report/>")
+    assert updates.job_refusal("rollback", verified="0.7.7") is None
     run = Runner()
-    assert updates.rollback(cfg, run=run) == 1
-    assert "going-back-to-spoolman.md" in capsys.readouterr().err and run.cmds == []
-    assert "going-back-to-spoolman.md" in updates.job_refusal("rollback", verified="0.7.7")
-    assert _state(env)["previous"] == "0.7.7"
+    assert updates.rollback(cfg, run=run) == 0 and run.installed == ["spoolwarden-0.7.7"]
 
 
 def test_rollback_to_0_7_x_still_works_on_a_hub_that_was_native_before_0_8(env, srv, monkeypatch):

@@ -1358,6 +1358,7 @@ def test_the_half_install_line_names_0_7_7_once_the_migration_recorded_it_and_fi
     e.results["read_report"] = None
     e.um.finish(out=lambda line: None)
     assert e.updates.half_install() == e.updates.config.GET_COMMAND         # success clears it (plan 2.4(1))
+    assert e.updates._read_state().get(e.updates.MIGRATED) == "0.7.7"       # and leaves the record the rollback check reads
 
 
 def test_failing_units_names_the_enabled_units_that_are_not_active(server_env, monkeypatch):
@@ -1381,6 +1382,8 @@ def test_run_clears_previous_before_the_cutover_saves_the_settings(server_env, m
     monkeypatch.setattr(e.im, "cutover", lambda *a, **kw: seen.append(e.updates._read_state()), raising=False)
     e.um.run(e.um.Flags(), out=lambda t: None)
     assert seen and seen[0].get("previous") is None and seen[0].get("failed") == "0.8.1"      # `failed` is not this run's to clear
+    assert e.updates._read_state().get(e.updates.MIGRATED) == "0.7.7"                         # the record, set once the switch is saved
+    assert seen[0].get(e.updates.MIGRATED) is None                                            # and not before it
 
 
 def test_a_failed_capture_keeps_previous_for_the_half_install_line(server_env, monkeypatch):

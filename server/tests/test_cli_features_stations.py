@@ -240,6 +240,8 @@ def test_run_apply_writes_the_import_report_a_cut_update_left_unwritten(monkeypa
     monkeypatch.setattr(apply, "finish", lambda cfg, **kw: None)
     monkeypatch.setattr(inventory_migration, "write_missing_report", lambda: wrote.append(1) or True)
     assert context._run_apply(pairing=False) == 0 and wrote == [1]
+    from spoolwarden import updates
+    assert updates._read_state().get(updates.MIGRATED) == "0.7.7"         # the cut update's record is written by the apply
     monkeypatch.setattr(inventory_migration, "write_missing_report", lambda: (_ for _ in ()).throw(OSError("full")))
     assert context._run_apply(pairing=False) == 0       # a courtesy: a failure to write it never fails the apply
 

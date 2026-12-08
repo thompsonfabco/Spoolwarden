@@ -329,16 +329,13 @@ def test_rollback_refused_with_nothing_kept_and_with_a_module_the_target_lacks(a
 
 
 def test_rollback_over_the_migrated_inventory_is_refused_in_the_console(app, monkeypatch):
-    """R-A1 (b): the update's report on a native Hub: the console's rollback job answers 409 and starts nothing."""
-    from spoolwarden import inventory_migration
-
+    """R-A1 (b): the update's own record on a native Hub: the console's rollback job answers 409 and starts nothing."""
     monkeypatch.setattr(helper_jobs, "_start_job", lambda n, why="", checked=False: pytest.fail("started"))
     monkeypatch.setattr(updates, "_kept", lambda v: True)
-    updates._write_state(previous="0.7.7")
+    updates._write_state(previous="0.7.7", **{updates.MIGRATED: "0.7.7"})
     cfg = config.load()
     cfg["inventory_backend"] = "native"
     config.save(cfg)
-    (config.paths().state / inventory_migration.REPORT_NAME).write_bytes(b"<report/>")
     r = post(client(app), "job", {"name": "rollback"})
     assert r.status_code == 409 and "going-back-to-spoolman.md" in r.json()["error"]
     assert "going-back-to-spoolman.md" in updates.view(config.load())["rollback_refused"]

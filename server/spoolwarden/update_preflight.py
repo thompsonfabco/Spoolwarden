@@ -17,9 +17,29 @@ BACKUP_MAX_AGE = 86400  # A verified inventory recovery point must be within the
 RESERVE = 64 << 20  # Leave room for installation bookkeeping after extracting the signed package.
 
 
+def migrated_refusal(cfg, target):
+    """Why `target` cannot be installed over the built-in inventory that the update to 0.8.0 moved this Hub to, or None:
+    a version older than 0.8.0 cannot read it, and the way back is the going-back page (no undo after the settings were
+    saved). The mark is the updater's own record (`updates.MIGRATED`) set by that update, not an import report: a Hub that
+    was native on 0.7.x and imports through the console has none and may go back."""
+    from . import updates
+
+    if release.parse_version(target) >= (0, 8, 0) or inventory_backends.names_spoolman(cfg):
+        return None
+    if not isinstance(updates._read_state().get(updates.MIGRATED), str):
+        return None
+    return (f"Spoolwarden {target} cannot read the built-in inventory this Hub moved to when it was updated to 0.8.0, "
+            "so it is not installed. To go back to Spoolman, follow docs/going-back-to-spoolman.md "
+            "(the 0.7.7 get.sh line, then restore the pre-update backup).")
+
+
 def site(cfg, *, older=False, target=None, live=True):
     try:
         inventory_backends.validate_selection(cfg)
+        if older and target:      # every older install (rollback, the console, a nightly's way back) passes here
+            why = migrated_refusal(cfg, target)
+            if why:
+                return why
         printers = registry.peek()
         if older and any(p.family not in ("bambu", "klipper") for p in printers.values()):
             return "The rollback target has no verified compatibility declaration for these contributed printer families."
