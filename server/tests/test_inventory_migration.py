@@ -621,6 +621,21 @@ def test_a_finished_cutover_may_remove_the_old_data(old):
     assert mig.old_data_removable() is None
 
 
+@pytest.mark.parametrize("answer", [
+    "disabled", "masked", "not-found",
+    "Failed to get unit file state for old.service: No such file or directory",   # systemd 252 (Debian 12), stderr form
+])
+def test_a_retired_old_unit_does_not_block_the_removal(old, unit_states, answer):
+    unit_states[("is-enabled", mig.SOURCE_UNIT)] = answer
+    assert mig.old_data_removable() is None
+
+
+@pytest.mark.parametrize("answer", ["enabled-runtime", "static", "unknown", "indirect"])
+def test_any_other_enabled_answer_still_refuses(old, unit_states, answer):
+    unit_states[("is-enabled", mig.SOURCE_UNIT)] = answer
+    assert mig.old_data_removable() is not None
+
+
 @pytest.mark.skipif(os.name != "posix", reason="POSIX links")
 @pytest.mark.parametrize("what", REFUSALS)
 def test_remove_old_data_refuses_unless_the_hub_finished_the_cutover(old, native, unit_states, monkeypatch, tmp_path,

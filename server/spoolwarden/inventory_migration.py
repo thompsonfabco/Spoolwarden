@@ -1879,7 +1879,9 @@ def old_data_removable() -> str | None:
             is_store = False
         if not is_store:
             return "the built-in inventory has no store yet, so the old data is the only copy"
-        if _unit_says("is-active", SOURCE_UNIT) != "inactive" or _unit_says("is-enabled", SOURCE_UNIT) != "disabled":
+        enabled = _unit_says("is-enabled", SOURCE_UNIT)   # a retired Hub has no unit file: not-found, or the stderr form
+        gone = enabled in ("disabled", "masked", "not-found") or "No such file or directory" in enabled
+        if _unit_says("is-active", SOURCE_UNIT) != "inactive" or not gone:
             return "the old inventory service is still running or enabled, or its state cannot be read"
         if _unit_says("is-active", NATIVE_UNIT) != "active":
             return "the built-in inventory service is not running"
