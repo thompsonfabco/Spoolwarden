@@ -136,13 +136,30 @@ NATIVE_PYTHON = "/opt/filament-kit/venv/bin/python"  # the program the inventory
 NATIVE_USER = "spoolwarden-inventory"  # the inventory service's user
 
 
+def _root_owned(path: Path) -> bool:
+    """True when `path` belongs to root (an admission lock a root-run migration made before the folder had its owner)."""
+    return path.stat().st_uid == 0
+
+
+def _repair_locks(ex: _Exec, folder: str) -> None:
+    """Give the service user any admission lock in its state folder that root owns, so the service can take it (F-06)."""
+    here = _under(ex.root, folder)
+    if ex.dry or not here.is_dir():
+        return
+    for lock in sorted(here.glob("*.admission-lock")):
+        if lock.is_file() and not lock.is_symlink() and _root_owned(lock):
+            ex.cmd(["chown", f"{NATIVE_USER}:{NATIVE_USER}", f"{folder}/{lock.name}"])
+
+
 def _native_init(ex: _Exec, db: str, *, meta: bool = False) -> None:
     """Make the empty store (or, with `meta`, the empty meta file) when the file is not there yet, as the service user.
     Idempotent: an existing file is never opened or changed, and no inventory lease is taken (the 0.7.x updater holds
     it during the install, plan 2.3)."""
+    folder = str(PurePosixPath(db).parent)  # the service's state folder (its unit's StateDirectory)
+    if not meta:
+        _repair_locks(ex, folder)
     if _under(ex.root, db).exists():
         return
-    folder = str(PurePosixPath(db).parent)  # the service's state folder (its unit's StateDirectory)
     if not ex.dry:
         _under(ex.root, folder).mkdir(parents=True, exist_ok=True)
     ex.cmd(["chown", f"{NATIVE_USER}:{NATIVE_USER}", folder])

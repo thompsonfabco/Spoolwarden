@@ -135,6 +135,7 @@ def leases():
     """The printer and inventory leases the run holds from the cleanup to the end of the cutover."""
     from .backup.policy import native_db
 
+    _migration().prepare_native_folder()  # the inventory lock below takes its owner from this folder
     stack = ExitStack()
     try:
         stack.enter_context(work_admission.lease(work_admission.printer_lock(), exclusive=True))

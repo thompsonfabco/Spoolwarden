@@ -408,8 +408,11 @@ def test_no_file_in_the_native_folder_is_root_s_after_the_migration_steps(cut, n
         mig.cutover(staged, raw, {**raw, "inventory_backend": "native"}, units=["hub.service"], policy=None, step=lambda s: None)
     names = sorted(p.name for p in native.parent.iterdir())
     assert names == sorted([native.name, mig.META_NAME, native.name + ".admission-lock"])
-    assert {p.name: owners.get(str(p)) for p in [native.parent, *native.parent.iterdir()]} == {
-        native.parent.name: (4242, 4343), **{n: (4242, 4343) for n in names}}
+    lock = native.with_name(native.name + ".admission-lock")
+    # the renamed files were given away at their staged paths, before the rename
+    given = {native.parent.name: owners.get(str(native.parent)), lock.name: owners.get(str(lock)),
+             native.name: owners.get(str(staged.store)), mig.META_NAME: owners.get(str(staged.meta))}
+    assert given == {n: (4242, 4343) for n in (native.parent.name, *names)}
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX ownership")

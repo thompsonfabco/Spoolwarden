@@ -1033,6 +1033,18 @@ def _service_ids() -> tuple[int, int]:
     return pwd.getpwnam(USER).pw_uid, grp.getgrnam(USER).gr_gid
 
 
+def prepare_native_folder() -> None:
+    """Make the service user and its data folder (the user's, mode 0700) before the admission lock is taken in it: a
+    lock made while the folder is absent or root's is root's, and the service could not take it (F-06). Idempotent."""
+    apply.execute([apply.Action("user", USER)])
+    folder = native_db().parent
+    if folder.is_symlink():
+        raise MigrationError("The native data directory is a symbolic link.")
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chown(folder, *_service_ids())
+    os.chmod(folder, 0o700)
+
+
 def meta_path() -> Path:
     """The meta file beside the native store."""
     return native_db().with_name(META_NAME)
