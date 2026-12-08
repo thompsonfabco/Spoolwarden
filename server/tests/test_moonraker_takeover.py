@@ -51,18 +51,23 @@ def test_unchanged_remote_url_routes_only_stock_moonraker_operations(bridge):
             assert ready.status_code == 200 and ready.json() == {"name": takeover.NAME}
         arm(True)
         with printer.websocket_connect("/api/v1/spool"):
-            assert printer.get("/api/v1/spool/7").json() == {"id": 7}
+            assert printer.get("/api/v1/spool/7").json()["id"] == 7     # the listener serves the full spool read
             assert printer.get("/api/v1/spool/999").status_code == 404
             assert printer.put("/api/v1/spool/7/use", json={"use_length": 100}).json() == {"id": 7}
             for payload in ({"use_weight": 2}, {"use_length": -1}, {"use_length": 0},
                             {"use_length": True}, {"use_length": 100001}):
                 assert printer.put("/api/v1/spool/7/use", json=payload).status_code == 422
+            listing = printer.get("/api/v1/spool")
+            assert listing.status_code == 200 and "X-Total-Count" in listing.headers
+            # Without the printer-edits switch every write except the use route is refused.
             for method, path in (
-                ("GET", "/api/v1/spool"), ("PATCH", "/api/v1/spool/7"),
-                ("POST", "/api/v1/filament"), ("DELETE", "/api/v1/spool/7"),
+                ("PATCH", "/api/v1/spool/7"), ("POST", "/api/v1/filament"), ("DELETE", "/api/v1/spool/7"),
+            ):
+                assert printer.request(method, path).status_code == 403
+            for method, path in (
                 ("GET", "/api/v1/export/spools"), ("GET", "/admin"), ("GET", "/setup/api/state"),
             ):
-                assert printer.request(method, path).status_code in (404, 405)
+                assert printer.request(method, path).status_code == 404
             assert printer.get("/api/v1/spool/7", headers={"Origin": OLD}).status_code == 403
             assert printer.get(takeover.READY).status_code == 403
     with closing(sqlite3.connect(dbfile)) as db:
@@ -166,8 +171,8 @@ def test_linked_nfc_uid_returns_only_identity_to_opted_in_printer(bridge):
         assert client.get("/api/v1/nfc/aa:bb:cc:dd").status_code == 404
         assert client.get("/api/v1/nfc/aa:bb").status_code == 422
         assert client.get(route, headers={"Origin": OLD}).status_code == 403
-        assert client.patch("/api/v1/spool/7", json={"location": "Elsewhere"}).status_code == 405
-        assert client.get("/api/v1/spool").status_code == 404
+        assert client.patch("/api/v1/spool/7", json={"location": "Elsewhere"}).status_code == 403
+        assert client.get("/api/v1/spool").status_code == 200
         assert client.put("/api/v1/spool/7/use", json={"use_length": 100}).status_code == 200
     with TestClient(app, base_url=OLD, client=(other_ip, 1234)) as other:
         assert other.get(route, headers={"X-Forwarded-For": PRINTER}).status_code == 403

@@ -352,19 +352,7 @@ def test_printer_edits_switch_reads_the_policy_file_and_fails_closed(tmp_path, m
 
 def test_listener_edits_follow_the_policy_file_switch(tmp_path, monkeypatch):
     from spoolwarden import native_inventory_service as service
-    from spoolwarden import moonraker_takeover as takeover
 
-    real_read = takeover.read_policy
-
-    def read_policy(path):
-        # NI-2's read_policy takes the optional printer_edits key; this branch's does not, so strip it here.
-        info = json.loads(path.read_bytes())
-        info.pop("printer_edits", None)
-        scratch = path.with_name("admission.json")
-        scratch.write_text(json.dumps(info), encoding="utf-8")
-        return real_read(scratch)
-
-    monkeypatch.setattr(takeover, "read_policy", read_policy)
     monkeypatch.setattr(service, "SWITCH_TTL", 0.0)
     path = _stocked_store(tmp_path)
     policy = tmp_path / "policy.json"
@@ -380,7 +368,7 @@ def test_listener_edits_follow_the_policy_file_switch(tmp_path, monkeypatch):
         write()
         assert printer.patch(EDIT, json={"location": "Other"}).status_code == 403     # switch off
         write(printer_edits="yes")
-        assert printer.patch(EDIT, json={"location": "Other"}).status_code == 403     # not a real true
+        assert printer.patch(EDIT, json={"location": "Other"}).status_code == 503     # invalid policy: closed, no edit
         write(printer_edits=True)
         assert printer.patch(EDIT, json={"location": "Other"}).status_code == 200
     # A policy file that is missing or invalid: the reader says off, so the switch never allows an edit.

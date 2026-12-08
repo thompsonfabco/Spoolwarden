@@ -19,8 +19,8 @@ from pathlib import Path
 import pytest
 from starlette.testclient import TestClient
 
-from spoolwarden import (api, apply, cli, config, modules, pairing, reader_tokens, setup_code, helper as setup_helper,
-                          setup_page)
+from spoolwarden import (api, apply, cli, config, inventory_migration, modules, pairing, reader_tokens, setup_code,
+                          helper as setup_helper, setup_page)
 import shutil
 from spoolwarden.helper import _jobs as helper_jobs, access as helper_access, ops_storage, ops_system, protocol as helper_protocol
 from spoolwarden.bridge import registry
@@ -1468,6 +1468,9 @@ def test_job_name_of_reads_the_old_and_the_new_header():
 def test_managed_inventory_migration_uses_guarded_background_job(app, monkeypatch):
     events = []
     monkeypatch.setattr(helper_jobs, "_start_job", lambda name, **kw: events.append(name))
+    # No config can name the old managed inventory module any more (NI-4), so eligibility is set aside: this test is about
+    # the confirm guard and the background job, not about which installs qualify.
+    monkeypatch.setattr(inventory_migration, "eligible", lambda cfg: True)
     c = client(app)
     stale = post(c, "job", {"code": CODE, "name": "inventory_migrate"})
     assert stale.status_code == 400

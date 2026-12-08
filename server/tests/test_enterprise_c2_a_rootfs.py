@@ -1075,8 +1075,7 @@ def test_f107_the_backup_unit_is_read_only_but_for_what_it_writes():
     d = _directives("filament-kit-backup.service")
     assert d["ProtectSystem"] == "strict" and d["ProtectHome"] == "yes"
     paths = d["ReadWritePaths"].split()
-    assert paths == ["/var/backups/filament-kit", "-/var/lib/filament-kit", "-/var/lib/spoolman",
-                     "-/var/lib/spoolwarden-inventory"]
+    assert paths == ["/var/backups/filament-kit", "-/var/lib/filament-kit", "-/var/lib/spoolwarden-inventory"]
     assert not any(p.lstrip("-").startswith("/var/lib/filament-kit/") for p in paths)   # never below the state folder
     assert d["PrivateTmp"] == "yes" and d["NoNewPrivileges"] == "yes"
 
@@ -1287,6 +1286,10 @@ MODULE_REASON: dict[str, str] = {      # why each package module is safe from ro
     'backup_crypt.py': GROUP_F,
     'native_inventory_service.py': "standalone inventory service opens its operator-selected database in mode=rw; "
                                    "HTTP requests cannot select a filesystem path",
+    'inventory_database.py': "create_empty links a new store into an operator-selected folder (temp file, fsync, "
+                             "os.link, never replacing); the service user's own state folder",
+    'inventory_meta.py': "creates and opens the meta file beside inventory.db in the service user's own state folder "
+                         "(temp file, fsync, os.link, never replacing)",
     'backup_io.py': ("group f's wrapper (E12): backup.py reaches files only through it (test_enterprise_c2_f_backup.py "
                      "holds that); by name only where safe_fs is not supported (Windows: the plain_* forms and the "
                      "`dfd is None` branches), on a file the administrator names (copy_in, read_named_file), on zip "
