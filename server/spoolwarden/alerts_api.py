@@ -235,7 +235,7 @@ MESSAGES = {
     # health history
     "health_row_storage": "Storage on the Hub",
     # CSV export and import
-    "csv_export_unavailable": "Spoolman's own export is not available in this Spoolman version.",
+    "csv_export_unavailable": "The inventory's own export is not available.",
     "csv_ambiguous_printer": "More than one printer starts with {selector}.",
     "csv_no_printer": "No printer named {selector}.",
     "csv_days_number": "days must be a number.",

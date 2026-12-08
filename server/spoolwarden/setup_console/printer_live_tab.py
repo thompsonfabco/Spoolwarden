@@ -129,7 +129,7 @@ def routes(page, sm: Spoolman | None = None, camera_hub=None) -> list[tuple]:
         if isinstance(e, NoReply):
             return r(504, "no_reply", "the printer did not answer in time")
         if isinstance(e, SpoolmanError):
-            return r(502, "spoolman", "Spoolman could not be reached" if e.status is None else str(e))
+            return r(502, "spoolman", "The inventory could not be reached" if e.status is None else str(e))
         return None
 
     async def call(fn, *args):

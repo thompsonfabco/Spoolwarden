@@ -358,7 +358,7 @@ def error_text(e: BaseException) -> str | None:
     if isinstance(e, AddFailed):
         return f"{e} (spools already added: {e.partial.spool_ids})"
     if isinstance(e, SpoolmanError):
-        return "Spoolman is not reachable" if e.status is None else str(e)
+        return "The inventory is not reachable" if e.status is None else str(e)
     if isinstance(e, ProfileError):
         return e.message
     if isinstance(e, demo.DemoError):    # a stop of the demo ("Not in the demo.")

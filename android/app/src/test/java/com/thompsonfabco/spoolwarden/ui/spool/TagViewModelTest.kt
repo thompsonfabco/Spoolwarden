@@ -193,7 +193,7 @@ class TagViewModelTest {
     @Test fun aFailedLinkStaysAndCanBeTriedAgain() = runTest(dispatcher) {
         val vm = LinkPreviewViewModel("04A1B2", 212, null, backend)
         advanceUntilIdle()
-        backend.failure = "link" to ApiError(503, "spoolman_unreachable", "Spoolman is not reachable")
+        backend.failure = "link" to ApiError(503, "spoolman_unreachable", "The inventory is not reachable")
         vm.link()
         advanceUntilIdle()
         assertEquals(HubFailure.SpoolmanDown, vm.state.value.failure)

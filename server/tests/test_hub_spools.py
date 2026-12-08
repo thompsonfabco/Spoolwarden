@@ -1,6 +1,6 @@
 """The Spools section of the Hub page, in a real headless browser. The routes answer
 from the fake Spoolman of the page audit's data plus a stock of 62 spools: 3 sealed, 2 running low,
-2 in a printer, one with a tag, the rest opened, and one empty (not listed). Covered: the list (header count, the Open Spoolman
+2 in a printer, one with a tag, the rest opened, and one empty (not listed). Covered: the list (header count, the Open inventory
 link, the 50 rows, Show more, search, each chip, the empty states), the detail and each change (the preview first, then Apply,
 the code asked while the page is locked, Spoolman holding the result), and the section in the four looks at 1280 and 390 px. The
 same skip rules as the page audit: no Node 22 or no browser is a skip (a failure with AUT5_REQUIRED=1)."""
@@ -115,7 +115,7 @@ out.moreGone = !$$(".spools-foot .btn").length;
 out.rowcount = $(".coll--spools").getAttribute("aria-rowcount");
 """)
     assert page["count"] == f"{TOTAL} spools" and page["title"] == T("nav_spools")
-    assert page["link"] == {"text": "Open Spoolman", "href": f"http://127.0.0.1:{port}", "target": "_blank", "rel": "noopener"}
+    assert page["link"] == {"text": "Open inventory", "href": f"http://127.0.0.1:{port}", "target": "_blank", "rel": "noopener"}
     assert page["nav"][0][:3] == ["#overview", "#printers", "#spools"] and "#spools" not in page["nav"][1]
     assert page["rows"] == 50 and page["more"] and page["shownLine"] == f"Showing 50 of {TOTAL}"
     assert page["ids"] == [str(n) for n in (*range(1, EMPTY), *range(EMPTY + 1, EMPTY + 4))]       # the empty spool is not listed

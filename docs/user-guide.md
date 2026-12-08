@@ -455,7 +455,7 @@ Run these in a Terminal on the Ubuntu computer, after `spoolwarden` (for example
 | `certificate` | Make the Hub's certificate if missing; print its fingerprint | (none) |
 | `certificate --renew` | Make a new certificate for this Hub: every paired phone, PC and Weigh Station must trust it again or be paired again (root; asks) | (none) |
 | `spoolman fields` | Make Spoolwarden's extra fields in Spoolman | Overview, Make the fields |
-| `spoolman address [<url>]` | Show or change the Spoolman in use (checked before saving) | Settings > General, Spoolman address |
+| `spoolman address [<url>]` | Say that the inventory is built into the Hub: it has no address to set (an address is refused) | (none) |
 | `update [--check \| --rollback] [--scheduled]` | Updates | Updates |
 | `uninstall [--purge]` | Remove Spoolwarden (asks) | Updates, footer line |
 | `logs [<service>] [--lines 50\|100\|200]` | The end of a service's log | Logs |

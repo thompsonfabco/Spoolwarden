@@ -86,7 +86,7 @@ class SpoolModelTest {
         assertEquals(HubFailure.Unexpected, hubFailure(ApiError(502, "internal", apiStandIn(502), noHubMessage = true)))
         assertEquals(HubFailure.Unexpected, hubFailure(ApiError(500, "internal", "", noHubMessage = true)))
         assertEquals(HubFailure.Unexpected, hubFailure(IllegalStateException("boom")))
-        assertEquals(HubFailure.SpoolmanDown, hubFailure(ApiError(503, "spoolman_unreachable", "Spoolman is not reachable")))
+        assertEquals(HubFailure.SpoolmanDown, hubFailure(ApiError(503, "spoolman_unreachable", "The inventory is not reachable")))
         assertEquals(HubFailure.Message("tag 04A1 is taken"), hubFailure(ApiError(409, "tag_conflict", "tag 04A1 is taken")))
     }
 

@@ -98,7 +98,7 @@ def test_spoolman_down_returns_503_instead_of_500(setup, monkeypatch):
     app, _sm, hid, _sid = setup
     monkeypatch.setattr(intake_history, "apply", lambda *a, **k: (_ for _ in ()).throw(SpoolmanError("down")))
     r = post(client(app), f"intake/history/{hid}/apply", {"item": 0, "values": {"vendor": "X"}})
-    assert r.status_code == 503 and "Spoolman is not reachable" in r.json()["error"]
+    assert r.status_code == 503 and "The inventory is not reachable" in r.json()["error"]
 
 
 def test_setup_and_webapp_revise_refund_cap_on_outage(setup, monkeypatch):

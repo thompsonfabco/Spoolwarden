@@ -326,7 +326,7 @@ def cmd_profiles_lines() -> int:
     views = [profiles_api._line_view(line, counts) for _k, line in sorted(ls.items())]
     output.emit({"lines": views})
     if not views:
-        output.out("No lines yet. They are made from the Spoolman filaments at the next build or addition.")
+        output.out("No lines yet. They are made from the inventory filaments at the next build or addition.")
         return 0
     details = [[_parents_text(w), "filaments: " + (", ".join(str(i) for i in w["spoolman_ids"]) or "none")] for w in views]
     lines = output.table(["ID", "Line", "Material", "Presets"], [[w["line_id"], f"{w['vendor']} {w['product']}".strip(), w["material"], w["presets"]] for w in views], long=1, right=(3,))

@@ -44,7 +44,7 @@ def routes(page) -> list[tuple]:
         except intake.CapReached as e:
             raise Refused(429, str(e)) from None
         except SpoolmanError:
-            raise Refused(503, "Spoolman is not reachable") from None
+            raise Refused(503, "The inventory is not reachable") from None
 
     async def history(request, body):
         return await anyio.to_thread.run_sync(lambda: call(intake_history.list_records, ai_on()))

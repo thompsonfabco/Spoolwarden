@@ -33,7 +33,7 @@ import kotlinx.serialization.json.JsonObject
 /**
  * Step 3, "Preview" (05-android-app 6.5): the Hub's dry run runs on entry ("Checking with the Hub…"), then one row per
  * spool and "What the Hub will do" with the Hub's lines. Problems from the Hub are lines at the top, each with "Fix"
- * back to the field. "Add N spools" sends the real add ("Adding to Spoolman…"). A Hub that says these spools may have
+ * back to the field. "Add N spools" sends the real add ("Adding to the inventory…"). A Hub that says these spools may have
  * been added before gets "Add these spools again?" first.
  */
 @Composable

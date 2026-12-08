@@ -96,9 +96,6 @@ MESSAGES: dict[str, str | dict] = {  # the address and check texts by key; equal
     "start_line_passphrase_open": "Not set.",
     "start_line_pc_done": "A PC is paired.",
     "start_line_pc_open": "No PC is paired yet.",
-    "start_line_spool_done": "Spoolman has spools.",
-    "start_line_spool_open": "Spoolman has no spools yet.",
-    "start_line_spool_unknown": "Spoolman did not answer.",
     "start_line_backup_done": "A backup exists.",
     "start_line_backup_open": "No backup yet.",
     "start_line_marked_done": "Marked done",
@@ -169,11 +166,6 @@ MESSAGES: dict[str, str | dict] = {  # the address and check texts by key; equal
     "check_reader_cert_changed": "The Label Reader at {address} presents a different certificate than the one the Hub "
                                  "trusts.",
     "check_reader_cert_fix": "Press Test in Settings > Label Reader to trust the new certificate.",
-    # Spoolman's listener while the Enterprise module is on (status.py)
-    "check_spoolman_open": "Spoolman answers on port 7912 from other machines, with no sign-in, while Enterprise is on.",
-    "check_spoolman_open_fix": "To keep it to this machine, set spoolman.host to 127.0.0.1 in "
-                               "{path}, then: sudo {command} modules apply (printers and other "
-                               "machines then can't reach Spoolman directly).",
     # A reverse proxy on this machine that is not a trusted proxy while the Enterprise module is on (status.py)
     "check_proxy_untrusted": "Requests from this machine reach the Hub carrying X-Forwarded-For, but 127.0.0.1 is not a "
                              "trusted proxy: every client behind that proxy counts as the home network.",

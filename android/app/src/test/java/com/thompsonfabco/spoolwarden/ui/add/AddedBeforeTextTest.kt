@@ -16,28 +16,28 @@ class AddedBeforeTextTest {
 
     @Test fun oneKnownSpool() {
         assertEquals(
-            "This spool may have been added already: spool 212. Check Spoolman before adding it again.",
+            "This spool may have been added already: spool 212. Check the inventory before adding it again.",
             AddedBefore(listOf(212L)).text(context),
         )
     }
 
     @Test fun twoKnownSpoolsAreJoinedByACommaNeverAnd() {
         assertEquals(
-            "These spools may have been added already: spool 212, spool 213. Check Spoolman before adding them again.",
+            "These spools may have been added already: spool 212, spool 213. Check the inventory before adding them again.",
             AddedBefore(listOf(212L, 213L)).text(context),
         )
     }
 
     @Test fun theHubsOwnWordsWithNoSpoolNumbers() {
         assertEquals(
-            "These spools may have been added already: spoolman failed part-way. Check Spoolman before adding them again.",
+            "These spools may have been added already: spoolman failed part-way. Check the inventory before adding them again.",
             AddedBefore(emptyList(), "spoolman failed part-way").text(context),
         )
     }
 
     @Test fun neitherIsTheLostConnectionText() {
         assertEquals(
-            "These spools may have been added already: the connection was lost before the Hub answered. Check Spoolman before adding them again.",
+            "These spools may have been added already: the connection was lost before the Hub answered. Check the inventory before adding them again.",
             AddedBefore(emptyList()).text(context),
         )
     }

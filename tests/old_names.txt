@@ -141,7 +141,8 @@ BRIDGE | install/migrate_preflight.py | (?i)spoolman|7912|/api/v1/ | 50 | S10 | 
 BRIDGE | server/spoolwarden/update_migration.py | (?i)spoolman|7912|/api/v1/ | 23 | S10 | 0.9.0
 BRIDGE | server/spoolwarden/cli/cmd_update_migrate.py | (?i)spoolman|7912|/api/v1/ | 2 | S10 | 0.9.0
 BRIDGE | tests/test_update_migration.py | (?i)spoolman|7912|/api/v1/ | 62 | S10 | 0.9.0
-KEEP | release-notes/* | (?i)spoolman|7912|/api/v1/ | 23 | S6 | release notes are history
+KEEP | release-notes/* | (?i)spoolman|7912|/api/v1/ | 29 | S6 | release notes are history
+KEEP | docs/compatible-inventory-api.md | (?i)spoolman|7912|/api/v1/ | 8 | S6 | the page that names the Spoolman API the Hub serves
 KEEP | server/spoolwarden/setup_static/setup_inventory_screens.js | (?i)spoolman|7912|/api/v1/ | 5 | S4 | importer screens: Import from Spoolman, Remove old Spoolman data, port 7912
 KEEP | server/spoolwarden/setup_console/inventory_state.py | (?i)spoolman|7912|/api/v1/ | 4 | S4 | importer screens: the managed Spoolman's data folder, Import from Spoolman
 KEEP | server/spoolwarden/setup_console/inventory_tab.py | (?i)spoolman|7912|/api/v1/ | 5 | S4 | importer screens: the import upload, Remove old Spoolman data job

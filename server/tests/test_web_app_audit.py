@@ -1480,8 +1480,8 @@ SP_INVENTORY = {   # the audit states for the inventory screens of the web app (
   need('each client shows name and role, an empty name shows a dash, an unknown role is dropped', rows.length === 3 && rows[0] === 'Print farm tool · Read only' && rows[1] === 'Slicer helper · Read and write' && rows[2] === '— · Read only');
   need('no address is rendered', !/\d+\.\d+\.\d+\.\d+/.test($('.inventory__api-clients-body').textContent));
   need('the heading shows the count', $('.inventory__api-clients h2').textContent === 'API clients (4)');
-  need('the printer rule is shown', $('.inventory__api-clients').textContent.includes('A network entry never lets a registered printer write; a printer writes only through a read-write entry for its exact address.'));
-  need('the no-password sentence is shown', $('.inventory__api-clients').textContent.includes('These tools send no password, so this list is what lets them in.'));
+  need('the printer rule is shown', $('.inventory__api-clients').textContent.includes('A network entry never lets a registered printer write; a printer gets full write only through a read-write entry for its exact address.'));
+  need('the no-credentials sentence is shown', $('.inventory__api-clients').textContent.includes('These tools send no credentials, so this address list is the access control.'));
   const open = $('.inventory__api-clients [data-action="handoff-api_clients"]');
   need('the hand-off opens the console screen the Hub names', !!open && open.getAttribute('href').endsWith('#inventory/api-clients'));
   need('no add, remove or role control (the list is changed in the console)', !$('.inventory__api-clients input, .inventory__api-clients select, .inventory__api-clients button'));

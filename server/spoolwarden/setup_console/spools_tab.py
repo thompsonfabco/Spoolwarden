@@ -133,7 +133,7 @@ def routes(page) -> list[tuple]:
         except SpoolmanError as e:
             if e.status == 404:
                 raise Refused(404, "no such spool") from None
-            raise Refused(502, "Spoolman is not reachable" if e.status is None else str(e)) from None
+            raise Refused(502, "The inventory is not reachable" if e.status is None else str(e)) from None
 
     def low_g() -> float:
         return alerts.load()["running_low_g"]
