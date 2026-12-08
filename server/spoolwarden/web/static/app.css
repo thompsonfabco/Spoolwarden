@@ -459,6 +459,7 @@ main.standalone { width: min(calc(var(--s7) * 10), calc(100vw - 2 * var(--s4)));
 .inventory__actions { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: center; }
 .inventory__add { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: end; }
 .inventory__row { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: end; }
+.btn[data-action^="handoff-"] { max-width: 100%; white-space: normal; text-align: center; }   /* a console hand-off label wraps on a narrow screen */
 
 /* The slot step with Automatic: Automatic is the selected row when the step opens */
 .spools__row--selected > .spools__row { background: var(--accent-soft); color: var(--accent-text); }

@@ -11,6 +11,7 @@ const WORDS = {
   inv_import_title: "Import from Spoolman",
   inv_import_url: "Address of the Spoolman",
   inv_import_url_button: "Import from this address",
+  inv_import_url_placeholder: "http://",
   inv_import_file: "Spoolman database file",
   inv_import_file_button: "Upload and import the file",
   inv_import_confirm: "Import the inventory? This Hub's inventory must be empty. The source is not changed.",
@@ -94,7 +95,7 @@ function startJob(box, name, body, question, opener) {
 
 function importScreen(state) {
   const box = sbox(), certBox = h("div");
-  const url = SW.field({ label: T("inv_import_url"), name: "import_url", attrs: { autocomplete: "off", placeholder: "http://" } });
+  const url = SW.field({ label: T("inv_import_url"), name: "import_url", attrs: { autocomplete: "off", placeholder: T("inv_import_url_placeholder") } });
   const anyway = SW.check ? SW.check({ label: T("inv_import_anyway"), checked: false }) : null;
   const question = { title: T("inv_import_title"), confirm: T("inv_import_url_button"), text: T("inv_import_confirm"), started: T("inv_import_started") };
   const start = (trust) => (e) => startJob(box, "inventory_import_url", {
@@ -155,7 +156,7 @@ function reportScreen(state) {
 function oldDataScreen(state) {
   const box = sbox(), items = state.old_data || [];
   const size = (n) => (typeof n !== "number" ? T("inv_size_unknown") : n >= 1e6 ? (n / 1e6).toFixed(1) + " MB" : n >= 1e3 ? (n / 1e3).toFixed(1) + " kB" : n + " B");
-  const kids = items.length ? [h("ul", {}, ...items.map((i) => h("li", { textContent: `${i.name}, ${i.date}, ${size(i.size)}` })))] : [line(T("inv_old_none"))];
+  const kids = items.length ? [h("ul", {}, ...items.map((i) => h("li", { textContent: [i.name, i.date, size(i.size)].join(", ") })))] : [line(T("inv_old_none"))];
   if (items.length) kids.push(h("div", { class: "actions" }, SW.btn(T("inv_old_remove"), { cls: "btn--danger", action: "remove-old-data", run: (e) => startJob(box, "inventory_old_data_remove",
     { confirm: "remove" }, { word: "remove", title: T("inv_old_remove"), confirm: T("inv_old_remove"), text: T("inv_old_text"), started: T("inv_old_started") }, e.currentTarget) })));
   return block("old-data", T("inv_old_title"), ...kids, box);
@@ -195,7 +196,7 @@ function fieldsScreen() {
     const box = sbox(), table = h("div"), key = SW.field({ label: T("inv_fields_key"), name: entity + "_key" }), name = SW.field({ label: T("inv_fields_name"), name: entity + "_name" }),
       order = SW.field({ label: T("inv_fields_order"), name: entity + "_order", type: "number" }),
       type = SW.field({ label: T("inv_fields_type"), type: "select", name: entity + "_type", value: "", options: [{ value: "", label: T("inv_fields_type_keep") }, ...FIELD_TYPES.map((t) => ({ value: t, label: t }))] });
-    const paint = (r) => table.replaceChildren(h("ul", {}, ...(r.fields || []).map((f) => h("li", { textContent: `${f.key}: ${f.name} (${f.field_type}, ${f.order ?? 0})` }))));
+    const paint = (r) => table.replaceChildren(h("ul", {}, ...(r.fields || []).map((f) => h("li", { textContent: f.key + ": " + f.name + " (" + [f.field_type, f.order ?? 0].join(", ") + ")" }))));
     api("inventory/fields/" + entity).then(paint).catch((e) => say(box, hubText(e.message), false));
     const save = SW.btn(T("inv_fields_add"), { cls: "btn--ghost", action: "save-field-" + entity, run: () => settingAct(box, `inventory/fields/${entity}/${encodeURIComponent(key._control.value.trim())}`,
       { name: name._control.value.trim(), ...(order._control.value !== "" ? { order: Number(order._control.value) } : {}), ...(type._control.value ? { field_type: type._control.value } : {}) }, (r) => { paint(r); say(box, SW.t("common_saved"), true); }) });
@@ -220,7 +221,7 @@ function vendorsScreen() {
       if (v.filaments) SW.disable(del, T("inv_vendors_in_use", { count: v.filaments }));
       return h("div", { "data-vendor": v.id }, name, SW.btn(T("inv_vendors_save"), { cls: "btn--ghost", action: "save-vendor-" + v.id,
         run: () => settingAct(box, "inventory/vendors/" + v.id, { name: name._control.value.trim() }, () => say(box, SW.t("common_saved"), true)) }), del);
-    }), ...(r.filaments || []).map((f) => h("div", { "data-filament": f.id }, h("span", { textContent: `${f.vendor} ${f.name}` }),
+    }), ...(r.filaments || []).map((f) => h("div", { "data-filament": f.id }, h("span", { textContent: [f.vendor, f.name].join(" ") }),
       SW.btn(T("inv_vendors_delete"), { cls: "btn--danger", action: "delete-filament-" + f.id, run: () => settingAct(box, `inventory/filaments/${f.id}/delete`, {}, () => { say(box, T("inv_vendors_deleted"), true); load(); }) }))));
   };
   const load = () => api("inventory/vendors").then(paint).catch((e) => say(box, hubText(e.message), false));

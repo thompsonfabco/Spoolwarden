@@ -119,6 +119,7 @@
   "reason": "command table text (Markdown, escaped bars)",
   "values": [
    "`printer lane-data <printer> auto\\|on\\|off`",
+   "`inventory delete filament\\|vendor <id> [--yes]`",
    "`spools [<words>] [--sealed \\| --opened \\| --loaded \\| --low \\| --checked-out]`",
    "`spool move <n> <location\\|auto> [-y]`",
    "`spool label <number>... [--size 62x29\\|50x30\\|a4-63x34\\|a4-70x37\\|letter-66x25] --out <file.svg>`",

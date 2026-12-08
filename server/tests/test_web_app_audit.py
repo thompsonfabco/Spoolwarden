@@ -1440,7 +1440,8 @@ const FRESH = () => localStorage.removeItem('spoolwarden.sealedOnly');
 # the stubs every inventory audit state starts with (the Hub inventory routes, as the Hub answers them)
 INV_STATE = r"""
 const INV = { empty: __EMPTY__, demo: false, report: { counts: { vendors: 2, filaments: 3, spools: 4 }, notes: [] }, printers_pending: [], old_data: [], listener: { on: false }, fail_closed: null,
-  console: { screens: { import: '#inventory/import', restore: '#backup/restore', report: '#inventory/report', old_data: '#inventory/old-data', klipper: '#inventory/klipper' } } };
+  console: { screens: { import: '#inventory/import', restore: '#backup/restore', report: '#inventory/report', old_data: '#inventory/old-data', klipper: '#inventory/klipper',
+  fields: '#inventory/fields', currency: '#inventory/currency', vendors: '#inventory/vendors' } } };
 stub(/^inventory\/state$/, () => reply(INV));
 stub(/^inventory\/fields\//, () => reply([{ key: 'colour_note', name: 'Colour note', field_type: 'text', order: 1 }]));
 stub(/^inventory\/currency$/, () => reply({ currency: 'EUR' }));
@@ -1452,18 +1453,20 @@ SP_INVENTORY = {   # the audit states for the inventory screens of the web app (
     "inventory_first_run": INV_STATE.replace("__EMPTY__", "true") + r"""
   await waitPage();
   tabs.spools.enter();
-  await until('the first-run box', () => $('.spools__firstrun') && !$('.spools__firstrun').hidden && $('.spools__firstrun [data-action="demo-start"]'));
-  need('the first-run box offers the sample data, adding a spool and the hand-offs', !!$('.spools__firstrun [data-action="add-first-spool"]') && !!$('.spools__firstrun [data-action="handoff-import"]'));
+  await until('the first-run box', () => $('.spools__firstrun') && !$('.spools__firstrun').hidden && $('.spools__firstrun [data-action="handoff-start"]'));
+  need('the first-run box offers adding a spool and the hand-offs (the sample data and import are in the console)', !!$('.spools__firstrun [data-action="add-first-spool"]') && !!$('.spools__firstrun [data-action="handoff-import"]'));
 """,
     "inventory_settings": INV_STATE.replace("__EMPTY__", "false") + r"""
   await waitPage();
   const src = [...document.querySelectorAll('script[type=module]')].map((x) => x.src).find((u) => /app\.js/.test(u));
   const mod = await import(new URL('app-inventory.js', src).href);      // the group is built when the page loads: build it again over the stubs
   $('main').append(mod.inventoryGroup());
-  await until('the Inventory group', () => $('.inventory [data-action="currency-save"]') && $('.inventory [data-action="field-save"]') && $('.inventory [data-action="vendor-save"]'));
-  for (const a of ['field-add', 'vendor-delete', 'filament-delete', 'handoff-import', 'handoff-report'])
+  await until('the Inventory group', () => $('.inventory [data-action="vendor-save"]') && $('.inventory [data-action="handoff-fields"]'));
+  for (const a of ['handoff-currency', 'handoff-vendors', 'handoff-import', 'handoff-report'])
     need('the Inventory group has ' + a, !!$('.inventory [data-action="' + a + '"]'));
-  need('no first-run card when the inventory has spools', !$('.inventory [data-action="demo-start"]'));
+  need('no first-run card when the inventory has spools', !$('.inventory .inventory__first'));
+  for (const a of ['field-save', 'field-add', 'currency-save', 'vendor-delete', 'filament-delete', 'demo-start'])     // admin-only: hand-offs, never in the web app
+    need('the Inventory group has no ' + a, !$('.inventory [data-action="' + a + '"]'));
 """,
 }
 SP_READY = {   # the Spools page states that run once the page has drawn (each is a script and the audit pass it gets)
