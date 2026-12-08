@@ -4,6 +4,7 @@ import com.thompsonfabco.spoolwarden.R
 import com.thompsonfabco.spoolwarden.data.ServerConfig
 import com.thompsonfabco.spoolwarden.net.ApiError
 import com.thompsonfabco.spoolwarden.net.ConsoleScreens
+import com.thompsonfabco.spoolwarden.net.FieldChange
 import com.thompsonfabco.spoolwarden.net.FieldDef
 import com.thompsonfabco.spoolwarden.net.FilamentChoice
 import com.thompsonfabco.spoolwarden.net.HubAnswer
@@ -55,7 +56,8 @@ class InventoryModelTest {
         var currencyAnswer: String? = "EUR"
         var demoResult: InventoryResult = InventoryResult.Done
         var writeResult: InventoryResult = InventoryResult.Done
-        var fieldList: List<FieldDef> = listOf(FieldDef("a", "A", 1, "text", null, null, emptyList(), false), FieldDef("b", "B", 2, "text", null, null, emptyList(), false))
+        var fieldList: List<FieldDef> = listOf(FieldDef("a", "A", 1, "text", null, null, emptyList(), false), FieldDef("b", "B", 2, "text", null, null, emptyList(), false)) // sorted by (order, key), as the Hub lists them
+        val sent = mutableListOf<FieldChange>() // every field write the Hub received
         val calls = mutableListOf<String>()
         var failure: Exception? = null
 
@@ -65,8 +67,19 @@ class InventoryModelTest {
         override suspend fun setCurrency(code: String) = if (old) InventoryResult.Missing else writeResult.also { calls += "currency:$code" }
         override suspend fun startDemo() = if (old) InventoryResult.Missing else demoResult.also { calls += "demo" }
         override suspend fun fields(entity: String) = if (old) null else fieldList
-        override suspend fun saveField(entity: String, key: String, name: String, order: Int?) =
-            (if (old) InventoryResult.Missing else writeResult).also { calls += "field:$entity:$key:$name:$order" } to fieldList
+        /** Like the native service: a new key needs a type; order and name apply; the whole list comes back sorted by (order, key). */
+        override suspend fun saveField(entity: String, key: String, change: FieldChange): Pair<InventoryResult, List<FieldDef>> {
+            if (old) return InventoryResult.Missing to emptyList()
+            if (writeResult != InventoryResult.Done) return writeResult to fieldList
+            val have = fieldList.firstOrNull { it.key == key }
+            if (have == null && change.fieldType == null) return InventoryResult.Refused("bad_field", "A new field needs a type.") to fieldList
+            calls += "field:$entity:$key:${change.name}:${change.order}:${change.fieldType}"
+            sent += change
+            val next = (have ?: FieldDef(key, change.name, 0, change.fieldType.orEmpty(), null, null, change.choices, false))
+                .copy(name = change.name, order = change.order ?: have?.order ?: 0)
+            fieldList = (fieldList.filter { it.key != key } + next).sortedWith(compareBy({ it.order }, { it.key }))
+            return InventoryResult.Done to fieldList
+        }
         override suspend fun vendors() = listOf(VendorChoice(1, "Prusa"), VendorChoice(2, "Sunlu"))
         override suspend fun filaments() = listOf(FilamentChoice(id = 9, vendor = "Prusa", name = "PLA", material = "PLA"))
         override suspend fun renameVendor(id: Int, name: String) = (if (old) InventoryResult.Missing else writeResult).also { calls += "rename:$id:$name" }
@@ -143,6 +156,13 @@ class InventoryModelTest {
         assertFalse(firstRunShown(vm.state.value.state))
     }
 
+    @Test fun aHubThatDidNotStartTheSampleDataSaysSoInTheCataloguesWords() {
+        val b = FakeBackend().apply { stateAnswer = stateOf(empty = true); demoResult = InventoryResult.NotStarted }
+        val vm = InventoryViewModel(b)
+        vm.startSample()
+        assertEquals(InventoryNote.Words(R.string.inventory_sample_not_started), vm.state.value.note)
+    }
+
     @Test fun theHubRefusesSampleDataOnRealDataWithItsOwnWords() {
         val b = FakeBackend().apply { stateAnswer = stateOf(empty = true); demoResult = InventoryResult.Refused("not_empty", "This Hub has real data.") }
         val vm = InventoryViewModel(b)
@@ -217,19 +237,72 @@ class InventoryModelTest {
 
     // ---- field definitions ----
 
-    @Test fun fieldsAreListedForEveryEntityAndSavedOrMoved() {
+    @Test fun fieldsAreListedForEveryEntity() {
+        val vm = FieldsViewModel(FakeBackend())
+        vm.refresh()
+        assertEquals(setOf("spool", "filament", "vendor"), vm.state.value.fields.keys)
+    }
+
+    @Test fun aNewFieldIsSentWithItsTypeAndChoicesAndGoesLast() {
         val b = FakeBackend()
         val vm = FieldsViewModel(b)
         vm.refresh()
-        assertEquals(setOf("spool", "filament", "vendor"), vm.state.value.fields.keys)
-        vm.save("spool", " dryer ", " Dryer ", null)
-        assertEquals("field:spool:dryer:Dryer:null", b.calls.last())
-        vm.move("spool", "a", 1) // a takes b's place
-        assertEquals("field:spool:a:A:2", b.calls.last())
-        val count = b.calls.size
-        vm.move("spool", "a", -1) // already first
-        vm.save("spool", "", "x", null)
-        assertEquals(count, b.calls.size)
+        vm.save("spool", " dryer ", " Dryer ", "choice", listOf("x", "y"))
+        assertEquals(listOf("field:spool:dryer:Dryer:3:choice"), b.calls)
+        assertEquals(listOf("x", "y"), b.sent.single().choices)
+        assertEquals(listOf("a", "b", "dryer"), vm.state.value.fields["spool"]!!.map { it.key })
+        assertEquals(InventoryNote.Said(R.string.inventory_field_saved), vm.state.value.note)
+    }
+
+    @Test fun aNewFieldWithNoTypeIsTheHubsRefusalNotASilentAdd() {
+        val b = FakeBackend()
+        val vm = FieldsViewModel(b).apply { refresh(); save("spool", "dryer", "Dryer") }
+        assertEquals(InventoryNote.Hub("A new field needs a type."), vm.state.value.note)
+        assertTrue(b.calls.isEmpty())
+        assertEquals(listOf("a", "b"), b.fieldList.map { it.key })
+    }
+
+    @Test fun renamingSendsNoTypeAndKeepsThePlace() {
+        val b = FakeBackend()
+        val vm = FieldsViewModel(b)
+        vm.refresh()
+        vm.save("spool", "a", "A2")
+        assertEquals("field:spool:a:A2:null:null", b.calls.single())
+        assertEquals(listOf("A2", "B"), vm.state.value.fields["spool"]!!.map { it.name })
+    }
+
+    @Test fun movingReallyChangesTheOrderOfTheListTheHubGivesBack() {
+        val b = FakeBackend()
+        val vm = FieldsViewModel(b)
+        vm.refresh()
+        vm.move("spool", "a", 1) // a goes below b
+        assertEquals(listOf("b", "a"), vm.state.value.fields["spool"]!!.map { it.key })
+        assertEquals(listOf("b", "a"), b.fieldList.map { it.key })
+        vm.move("spool", "a", -1) // and back up
+        assertEquals(listOf("a", "b"), b.fieldList.map { it.key })
+        assertEquals(listOf(1, 2), b.fieldList.map { it.order })
+    }
+
+    @Test fun movingWorksWhenEveryFieldHoldsTheSameNumber() {
+        // the Hub gives every new field order 0: sorted by key, so the neighbour's number alone would never move one
+        val b = FakeBackend().apply { fieldList = listOf("a", "b", "c").map { FieldDef(it, it.uppercase(), 0, "text", null, null, emptyList(), false) } }
+        val vm = FieldsViewModel(b)
+        vm.refresh()
+        vm.move("spool", "c", -1)
+        assertEquals(listOf("a", "c", "b"), vm.state.value.fields["spool"]!!.map { it.key })
+        assertEquals(listOf(1, 2, 3), vm.state.value.fields["spool"]!!.map { it.order })
+        vm.move("spool", "a", 1)
+        assertEquals(listOf("c", "a", "b"), vm.state.value.fields["spool"]!!.map { it.key })
+    }
+
+    @Test fun movingPastTheEndsOrSavingWithNoKeyDoesNothing() {
+        val b = FakeBackend()
+        val vm = FieldsViewModel(b)
+        vm.refresh()
+        vm.move("spool", "a", -1)
+        vm.move("spool", "b", 1)
+        vm.save("spool", "", "x", "text")
+        assertTrue(b.calls.isEmpty())
     }
 
     @Test fun anOldHubHidesTheFieldsScreen() {
@@ -245,7 +318,7 @@ class InventoryModelTest {
         val vm = FieldsViewModel(b)
         vm.refresh()
         val before = vm.state.value.fields
-        vm.save("spool", "a", "A2", null)
+        vm.save("spool", "a", "A2")
         assertEquals(InventoryNote.Hub("A field's type cannot change."), vm.state.value.note)
         assertEquals(before, vm.state.value.fields)
     }

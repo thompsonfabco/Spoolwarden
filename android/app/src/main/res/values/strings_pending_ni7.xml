@@ -10,7 +10,6 @@
     <string name="inventory_sample_started">Sample data is on. Leave the demo from the notice at the top when you are done.</string>
     <string name="inventory_handoff_title">Done in the Hub console</string>
     <string name="inventory_handoff_text">These steps use the Hub\'s setup code, so the app opens the Hub console instead of doing them itself.</string>
-    <string name="inventory_handoff_open">Open in the Hub console</string>
     <string name="inventory_handoff_import_url">Import from a Spoolman address</string>
     <string name="inventory_handoff_import_file">Import from a Spoolman file</string>
     <string name="inventory_handoff_restore">Restore a backup, with import</string>
@@ -45,6 +44,15 @@
     <string name="inventory_field_filament">Filament fields</string>
     <string name="inventory_field_vendor">Vendor fields</string>
     <string name="inventory_field_name">Name</string>
+    <string name="inventory_field_type_label">Type</string>
+    <string name="inventory_type_text">Text</string>
+    <string name="inventory_type_integer">Whole number</string>
+    <string name="inventory_type_float">Decimal number</string>
+    <string name="inventory_type_boolean">Yes or no</string>
+    <string name="inventory_type_datetime">Date and time</string>
+    <string name="inventory_type_choice">Choice</string>
+    <string name="inventory_field_choices">Choices, separated by commas</string>
+    <string name="inventory_sample_not_started">The Hub did not start the sample data.</string>
     <string name="inventory_field_key">Key</string>
     <string name="inventory_field_save">Save field</string>
     <string name="inventory_field_add">Add a field</string>

@@ -10,6 +10,7 @@
  */
 package com.thompsonfabco.spoolwarden.net
 
+import com.thompsonfabco.spoolwarden.R
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -86,6 +87,26 @@ data class FieldDef(
     val multiChoice: Boolean, // more than one choice may be picked
 )
 
+/** What a field write sends: [name] and [order] always (null order: leave it), [fieldType] and [choices] only for a new key. */
+data class FieldChange(
+    val name: String,
+    val order: Int? = null, // the place in the list; the app renumbers the whole list to move a field
+    val fieldType: String? = null, // required by the Hub for a new key, never sent for an existing one
+    val choices: List<String> = emptyList(), // the options of a choice field
+)
+
+/** The field types a person can pick for a new field (the Hub's names), in the order the screen lists them. */
+object FieldTypes {
+    /** The Hub's name of each type and the catalogue text that says it, in the order the screen lists them. */
+    val LABELS = linkedMapOf(
+        "text" to R.string.inventory_type_text, "integer" to R.string.inventory_type_integer,
+        "float" to R.string.inventory_type_float, "boolean" to R.string.inventory_type_boolean,
+        "datetime" to R.string.inventory_type_datetime, "choice" to R.string.inventory_type_choice,
+    )
+    val ALL = LABELS.keys.toList() // the Hub's names, in screen order
+    const val CHOICE = "choice" // the type that needs choices
+}
+
 /** The entities that carry field definitions, as the routes spell them. */
 object FieldEntity {
     const val SPOOL = "spool" // spool fields
@@ -141,6 +162,10 @@ object InventoryWire {
 
     private fun pending(p: JsonObject) =
         PendingPrinter(p.str("printer_id").orEmpty(), p.str("name").orEmpty(), p.str("server"), p.str("reason"))
+
+    /** The field list of an answer: a list, or an object with `fields`; null for anything else (one field object). */
+    fun fieldsOrNull(root: JsonElement): List<FieldDef>? =
+        if (root is JsonArray || (root as? JsonObject)?.get("fields") is JsonArray) fields(root) else null
 
     fun fields(root: JsonElement): List<FieldDef> =
         ((root as? JsonArray) ?: ((root as? JsonObject)?.get("fields") as? JsonArray)).orEmpty().mapNotNull { e ->

@@ -12,6 +12,7 @@
  */
 package com.thompsonfabco.spoolwarden.net
 
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -28,12 +29,21 @@ sealed interface InventoryResult {
     /** 409 `in_use`: [usedBy] spools still use it. */
     data class InUse(val usedBy: Int?) : InventoryResult
 
+    /** The Hub answered 200 but did not start the sample data. */
+    data object NotStarted : InventoryResult
+
     /** The Hub refused with its own [text]. */
     data class Refused(val code: String, val text: String) : InventoryResult
 }
 
+/** The Hub answered but did not start the sample data (`demo: false`). */
+internal class SampleNotStarted : Exception()
+
 /** A 404 or 405 that is not the Hub's own answer is a route the Hub does not have. */
-internal fun ApiError.routeMissing(): Boolean = (status == 404 && notFromHub) || status == 405
+internal fun ApiError.routeMissing(): Boolean = (status == 404 && (notFromHub || isUnroutedHub())) || status == 405
+
+/** What a 0.7.7 Hub sends for a path it does not serve: 404 `not_found` with the bare message "Not Found". */
+private fun ApiError.isUnroutedHub(): Boolean = code == "not_found" && message == "Not Found"
 
 /** Runs a read that a 0.7.7 Hub does not have: null for a missing route, anything else rethrown. */
 private suspend fun <T> optionalRead(block: suspend () -> T): T? = try {
@@ -46,6 +56,8 @@ private suspend fun <T> optionalRead(block: suspend () -> T): T? = try {
 private suspend fun write(block: suspend () -> Unit): InventoryResult = try {
     block()
     InventoryResult.Done
+} catch (_: SampleNotStarted) {
+    InventoryResult.NotStarted
 } catch (e: ApiError) {
     when {
         // a 2xx with no body (204) reads as `bad_response` in [Api.call]: the write went through
@@ -68,16 +80,22 @@ internal suspend fun inventoryFields(api: Api, entity: String): List<FieldDef>? 
 }
 
 /**
- * `POST api/inventory/fields/{entity}/{key}`: adds or changes one field definition (name and order; a change of type
- * is refused: 400 `bad_field`). [fields] is the list now in force when the write went through.
+ * `POST api/inventory/fields/{entity}/{key}`: adds a field (the Hub needs its `field_type`) or changes one (name and
+ * order; a change of type is refused: 400 `bad_field`). The list now in force comes back with the write; an answer that
+ * is not a list (one field) makes the app read the list again.
  */
-internal suspend fun saveInventoryField(api: Api, entity: String, key: String, name: String, order: Int?): Pair<InventoryResult, List<FieldDef>> = with(api) {
+internal suspend fun saveInventoryField(api: Api, entity: String, key: String, change: FieldChange): Pair<InventoryResult, List<FieldDef>> = with(api) {
     var list = emptyList<FieldDef>()
     val body = buildJsonObject {
-        put("name", name)
-        order?.let { put("order", it) }
+        put("name", change.name)
+        change.order?.let { put("order", it) }
+        change.fieldType?.let { put("field_type", it) }
+        if (change.choices.isNotEmpty()) put("choices", JsonArray(change.choices.map { JsonPrimitive(it) }))
     }
-    val result = write { list = InventoryWire.fields(call(request(ApiEndpoints.inventoryField(entity, key)).post(body.toBody()))) }
+    val result = write {
+        val answer = call(request(ApiEndpoints.inventoryField(entity, key)).post(body.toBody()))
+        list = InventoryWire.fieldsOrNull(answer) ?: inventoryFields(api, entity).orEmpty()
+    }
     result to list
 }
 
@@ -111,6 +129,6 @@ internal suspend fun startDemo(api: Api): InventoryResult = with(api) {
     write {
         val started = (call(request(ApiEndpoints.DEMO_START).post(JsonObject(emptyMap()).toBody())) as? JsonObject)
             ?.get("demo") as? JsonPrimitive
-        if (started?.booleanOrNull == false) throw ApiError(409, "not_started", "The Hub did not start the sample data.")
+        if (started?.booleanOrNull == false) throw SampleNotStarted()
     }
 }

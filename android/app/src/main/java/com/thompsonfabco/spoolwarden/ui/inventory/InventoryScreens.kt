@@ -1,8 +1,11 @@
 package com.thompsonfabco.spoolwarden.ui.inventory
 
 import androidx.compose.foundation.layout.Arrangement
+import android.text.format.Formatter
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -21,6 +24,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -28,6 +32,7 @@ import androidx.compose.ui.semantics.semantics
 import com.thompsonfabco.spoolwarden.R
 import com.thompsonfabco.spoolwarden.net.FieldDef
 import com.thompsonfabco.spoolwarden.net.FieldEntity
+import com.thompsonfabco.spoolwarden.net.FieldTypes
 import com.thompsonfabco.spoolwarden.net.InventoryState
 import com.thompsonfabco.spoolwarden.ui.components.LocalToast
 import com.thompsonfabco.spoolwarden.ui.components.NoticeCard
@@ -48,6 +53,7 @@ import com.thompsonfabco.spoolwarden.ui.theme.SpoolwardenTheme
 @Composable
 private fun noteText(note: InventoryNote): String? = when (note) {
     is InventoryNote.Said -> null
+    is InventoryNote.Words -> stringResource(note.text)
     is InventoryNote.Hub -> note.text
     is InventoryNote.InUse -> note.usedBy?.let { stringResource(R.string.inventory_in_use_count, it) } ?: stringResource(R.string.inventory_in_use)
     InventoryNote.NotOnHub -> stringResource(R.string.inventory_not_on_hub)
@@ -170,8 +176,9 @@ internal fun InventoryScreen(
                 SettingsPanel {
                     GroupTitle(stringResource(R.string.inventory_old_title))
                     Text(stringResource(R.string.inventory_old_text), style = MaterialTheme.typography.bodyMedium)
+                    val context = LocalContext.current
                     state.oldData.forEach { d ->
-                        FieldRow(d.name, listOfNotNull(d.kind, d.date?.let { hubTime(it) ?: it }, d.size?.let { "$it B" }).joinToString(" · "))
+                        FieldRow(d.name, listOfNotNull(d.kind, d.date?.let { hubTime(it) ?: it }, d.size?.let { Formatter.formatShortFileSize(context, it) }).joinToString(" · "))
                     }
                 }
             }
@@ -235,7 +242,7 @@ private fun HandOffPanel(ui: InventoryUi, lan: String?) {
 
 /** Field definitions of spools, filaments and vendors: list, add, rename, reorder. A type change is the Hub's refusal. */
 @Composable
-internal fun FieldsScreen(ui: FieldsUi, onTryAgain: () -> Unit, onSave: (String, String, String, Int?) -> Unit, onMove: (String, String, Int) -> Unit, onNoteShown: () -> Unit) {
+internal fun FieldsScreen(ui: FieldsUi, onTryAgain: () -> Unit, onSave: FieldSave, onMove: (String, String, Int) -> Unit, onNoteShown: () -> Unit) {
     Page {
         if (ui.missing) {
             Text(stringResource(R.string.inventory_unavailable), style = MaterialTheme.typography.bodyLarge)
@@ -265,7 +272,7 @@ internal fun FieldsScreen(ui: FieldsUi, onTryAgain: () -> Unit, onSave: (String,
 }
 
 @Composable
-private fun FieldLine(entity: String, f: FieldDef, index: Int, size: Int, busy: Boolean, onSave: (String, String, String, Int?) -> Unit, onMove: (String, String, Int) -> Unit) {
+private fun FieldLine(entity: String, f: FieldDef, index: Int, size: Int, busy: Boolean, onSave: FieldSave, onMove: (String, String, Int) -> Unit) {
     var name by rememberSaveable(entity, f.key, f.name) { mutableStateOf(f.name) }
     val up = stringResource(R.string.inventory_field_up, f.name)
     val down = stringResource(R.string.inventory_field_down, f.name)
@@ -273,20 +280,23 @@ private fun FieldLine(entity: String, f: FieldDef, index: Int, size: Int, busy: 
         OutlinedTextField(
             value = name, onValueChange = { name = it }, singleLine = true, enabled = !busy, modifier = Modifier.fillMaxWidth(),
             label = { Text(stringResource(R.string.inventory_field_name)) },
-            supportingText = { Text(stringResource(R.string.inventory_field_type, f.fieldType) + " · " + f.key) },
+            supportingText = { Text(stringResource(R.string.inventory_field_type, fieldTypeText(f.fieldType)) + " · " + f.key) },
         )
         androidx.compose.foundation.layout.Row(horizontalArrangement = Arrangement.spacedBy(SpoolwardenTheme.space.s2)) {
-            SwButton(stringResource(R.string.inventory_field_save), { onSave(entity, f.key, name, null) }, enabled = !busy && name.isNotBlank() && name != f.name)
+            SwButton(stringResource(R.string.inventory_field_save), { onSave(entity, f.key, name, null, emptyList()) }, enabled = !busy && name.isNotBlank() && name != f.name)
             SwButton("↑", { onMove(entity, f.key, -1) }, Modifier.semantics { contentDescription = up }, kind = SwButtonKind.Quiet, enabled = !busy && index > 0)
             SwButton("↓", { onMove(entity, f.key, 1) }, Modifier.semantics { contentDescription = down }, kind = SwButtonKind.Quiet, enabled = !busy && index < size - 1)
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun AddField(entity: String, busy: Boolean, onSave: (String, String, String, Int?) -> Unit) {
+private fun AddField(entity: String, busy: Boolean, onSave: FieldSave) {
     var key by rememberSaveable(entity) { mutableStateOf("") }
-    var name by rememberSaveable(entity, "name") { mutableStateOf("") }
+    var name by rememberSaveable(entity, 1) { mutableStateOf("") }
+    var type by rememberSaveable(entity, 2) { mutableStateOf(FieldTypes.ALL.first()) }
+    var choices by rememberSaveable(entity, 3) { mutableStateOf("") }
     GroupTitle(stringResource(R.string.inventory_field_add))
     OutlinedTextField(
         value = key, onValueChange = { key = it }, singleLine = true, enabled = !busy, modifier = Modifier.fillMaxWidth(),
@@ -296,9 +306,24 @@ private fun AddField(entity: String, busy: Boolean, onSave: (String, String, Str
         value = name, onValueChange = { name = it }, singleLine = true, enabled = !busy, modifier = Modifier.fillMaxWidth(),
         label = { Text(stringResource(R.string.inventory_field_name)) },
     )
+    Text(stringResource(R.string.inventory_field_type_label), style = MaterialTheme.typography.labelLarge)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(SpoolwardenTheme.space.s2)) {
+        FieldTypes.ALL.forEach { t ->
+            SwButton(
+                fieldTypeText(t), { type = t }, kind = if (t == type) SwButtonKind.Main else SwButtonKind.Plain, enabled = !busy,
+            )
+        }
+    }
+    if (type == FieldTypes.CHOICE) {
+        OutlinedTextField(
+            value = choices, onValueChange = { choices = it }, enabled = !busy, modifier = Modifier.fillMaxWidth(),
+            label = { Text(stringResource(R.string.inventory_field_choices)) },
+        )
+    }
+    val options = choices.split(',').map { it.trim() }.filter { it.isNotEmpty() }
     SwButton(
-        stringResource(R.string.inventory_field_save), { onSave(entity, key, name, null); key = ""; name = "" },
-        Modifier.fillMaxWidth(), enabled = !busy && key.isNotBlank() && name.isNotBlank(),
+        stringResource(R.string.inventory_field_save), { onSave(entity, key, name, type, options); key = ""; name = ""; choices = "" },
+        Modifier.fillMaxWidth(), enabled = !busy && key.isNotBlank() && name.isNotBlank() && (type != FieldTypes.CHOICE || options.isNotEmpty()),
     )
 }
 
@@ -368,5 +393,12 @@ private fun DeleteDialog(title: Int, name: String, onClose: () -> Unit, onConfir
         Text(stringResource(R.string.inventory_delete_body), style = MaterialTheme.typography.bodyMedium)
     }
 }
+
+/** What the add and rename calls of the fields screen take: entity, key, name, type (null: rename), choices. */
+internal typealias FieldSave = (String, String, String, String?, List<String>) -> Unit
+
+/** The catalogue text of a field type, or the Hub's own word for a type this app does not know. */
+@Composable
+private fun fieldTypeText(type: String): String = FieldTypes.LABELS[type]?.let { stringResource(it) } ?: type
 
 private const val MAX_CURRENCY = 8 // longest currency code the box takes

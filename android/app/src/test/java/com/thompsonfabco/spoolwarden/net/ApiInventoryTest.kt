@@ -5,6 +5,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
@@ -26,8 +27,8 @@ class ApiInventoryTest {
         return Json.parseToJsonElement(buffer.readUtf8()).jsonObject
     }
 
-    /** What a Hub that has no such route answers: an error page that is not the Hub's own. */
-    private val oldHub: (okhttp3.Request) -> Pair<Int, String> = { _ -> 404 to """{"detail": "Not Found"}""" }
+    /** What a 0.7.7 Hub answers for a path it does not serve: 404 `not_found` with the bare message "Not Found". */
+    private val oldHub: (okhttp3.Request) -> Pair<Int, String> = { _ -> 404 to """{"error": "not_found", "message": "Not Found"}""" }
 
     @Test fun stateIsReadWithEveryPart() = runBlocking {
         hub.handler = { _ -> 200 to STATE }
@@ -78,18 +79,37 @@ class ApiInventoryTest {
         assertEquals(listOf("a", "b"), list.map { it.key })
         assertEquals("g", list[0].unit)
         assertTrue(list[0].multiChoice)
-        val (result, now) = api.saveInventoryField("spool", "dryer", "Dryer", 3)
+        val (result, now) = api.saveInventoryField("spool", "dryer", FieldChange("Dryer", order = 3, fieldType = "choice", choices = listOf("a", "b")))
         assertEquals(InventoryResult.Done, result)
         assertEquals("POST", hub.requests[1].method)
         assertEquals("/api/inventory/fields/spool/dryer", hub.requests[1].url.encodedPath)
         assertEquals("Dryer", body(1)["name"]!!.jsonPrimitive.content)
         assertEquals("3", body(1)["order"]!!.jsonPrimitive.content)
+        assertEquals("choice", body(1)["field_type"]!!.jsonPrimitive.content)
+        assertEquals(listOf("a", "b"), body(1)["choices"]!!.jsonArray.map { it.jsonPrimitive.content })
         assertEquals(2, now.size)
+    }
+
+    @Test fun aRenameSendsNoTypeAndNoChoices() = runBlocking {
+        hub.handler = { _ -> 200 to "[]" }
+        api.saveInventoryField("spool", "dryer", FieldChange("Dryer 2"))
+        assertEquals(setOf("name"), body(0).keys)
+    }
+
+    @Test fun aReplyThatIsOneFieldMakesTheAppReadTheListAgain() = runBlocking {
+        hub.handler = { r ->
+            if (r.method == "POST") 200 to """{"key": "dryer", "name": "Dryer", "order": 1, "field_type": "text"}"""
+            else 200 to """[{"key": "dryer", "name": "Dryer", "order": 1, "field_type": "text"}]"""
+        }
+        val (result, now) = api.saveInventoryField("spool", "dryer", FieldChange("Dryer", fieldType = "text"))
+        assertEquals(InventoryResult.Done, result)
+        assertEquals(listOf("dryer"), now.map { it.key })
+        assertEquals(listOf("POST", "GET"), hub.requests.map { it.method })
     }
 
     @Test fun aTypeChangeIsTheHubsRefusalWithItsWords() = runBlocking {
         hub.handler = { _ -> 400 to """{"error": "bad_field", "message": "A field's type cannot change."}""" }
-        val (result, _) = api.saveInventoryField("spool", "dryer", "Dryer", null)
+        val (result, _) = api.saveInventoryField("spool", "dryer", FieldChange("Dryer"))
         assertEquals(InventoryResult.Refused("bad_field", "A field's type cannot change."), result)
     }
 
@@ -132,13 +152,26 @@ class ApiInventoryTest {
         assertEquals(InventoryResult.Missing, api.editVendor(1, JsonObject(emptyMap())))
         assertEquals(InventoryResult.Missing, api.setInventoryCurrency("EUR"))
         assertEquals(InventoryResult.Missing, api.startDemo())
-        assertEquals(InventoryResult.Missing, api.saveInventoryField("spool", "k", "n", null).first)
+        assertEquals(InventoryResult.Missing, api.saveInventoryField("spool", "k", FieldChange("n", fieldType = "text")).first)
+    }
+
+    @Test fun aHubWithTheStateRouteButNotAWriteRouteGivesMissingNotARawNotFound() = runBlocking {
+        hub.handler = { r -> if (r.method == "GET") 200 to "{}" else 404 to """{"error": "not_found", "message": "Not Found"}""" }
+        assertEquals(InventoryResult.Missing, api.deleteVendor(1))
+        // but a real "no such vendor" from a Hub that has the route is the Hub's own refusal
+        hub.handler = { _ -> 404 to """{"error": "not_found", "message": "No such vendor."}""" }
+        assertEquals(InventoryResult.Refused("not_found", "No such vendor."), api.deleteVendor(1))
     }
 
     @Test fun offlineIsThrownNotHidden() {
         hub.handler = { _ -> throw java.io.IOException("no route") }
         val e = assertThrows(ApiError::class.java) { runBlocking { api.deleteVendor(1) } }
         assertEquals(0, e.status)
+    }
+
+    @Test fun aHubThatAnswersDemoFalseDidNotStartIt() = runBlocking {
+        hub.handler = { _ -> 200 to """{"demo": false}""" }
+        assertEquals(InventoryResult.NotStarted, api.startDemo())
     }
 
     @Test fun sampleDataStartsWithAPostAndTheHubRefusesRealData() = runBlocking {

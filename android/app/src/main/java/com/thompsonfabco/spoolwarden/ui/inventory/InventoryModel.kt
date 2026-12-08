@@ -8,6 +8,7 @@ import com.thompsonfabco.spoolwarden.data.ServerConfig
 import com.thompsonfabco.spoolwarden.net.Api
 import com.thompsonfabco.spoolwarden.net.ApiError
 import com.thompsonfabco.spoolwarden.net.ConsoleScreens
+import com.thompsonfabco.spoolwarden.net.FieldChange
 import com.thompsonfabco.spoolwarden.net.FieldDef
 import com.thompsonfabco.spoolwarden.net.FieldEntity
 import com.thompsonfabco.spoolwarden.net.FilamentChoice
@@ -95,7 +96,7 @@ interface InventoryBackend {
     suspend fun setCurrency(code: String): InventoryResult
     suspend fun startDemo(): InventoryResult
     suspend fun fields(entity: String): List<FieldDef>?
-    suspend fun saveField(entity: String, key: String, name: String, order: Int?): Pair<InventoryResult, List<FieldDef>>
+    suspend fun saveField(entity: String, key: String, change: FieldChange): Pair<InventoryResult, List<FieldDef>>
     suspend fun vendors(): List<VendorChoice>
     suspend fun filaments(): List<FilamentChoice>
     suspend fun renameVendor(id: Int, name: String): InventoryResult
@@ -111,8 +112,8 @@ interface InventoryBackend {
             override suspend fun setCurrency(code: String) = api().setInventoryCurrency(code)
             override suspend fun startDemo() = api().startDemo()
             override suspend fun fields(entity: String) = api().inventoryFields(entity)
-            override suspend fun saveField(entity: String, key: String, name: String, order: Int?) =
-                api().saveInventoryField(entity, key, name, order)
+            override suspend fun saveField(entity: String, key: String, change: FieldChange) =
+                api().saveInventoryField(entity, key, change)
             override suspend fun vendors() = api().vendors()
             override suspend fun filaments() = api().filaments("")
             override suspend fun renameVendor(id: Int, name: String) = api().editVendor(id, buildJsonObject { put("name", name) })
@@ -126,6 +127,9 @@ interface InventoryBackend {
 sealed interface InventoryNote {
     /** The write went through; [text] is the catalogue text to toast. */
     data class Said(@StringRes val text: Int) : InventoryNote
+
+    /** A catalogue text of the app's own (the Hub gave no words). */
+    data class Words(@StringRes val text: Int) : InventoryNote
 
     /** The Hub's own refusal, as given. */
     data class Hub(val text: String) : InventoryNote
@@ -145,6 +149,7 @@ internal fun noteOf(result: InventoryResult, @StringRes done: Int): InventoryNot
     InventoryResult.Done -> InventoryNote.Said(done)
     InventoryResult.Missing -> InventoryNote.NotOnHub
     is InventoryResult.InUse -> InventoryNote.InUse(result.usedBy)
+    InventoryResult.NotStarted -> InventoryNote.Words(R.string.inventory_sample_not_started)
     is InventoryResult.Refused -> InventoryNote.Hub(result.text)
 }
 
@@ -265,19 +270,50 @@ class FieldsViewModel(private val backend: InventoryBackend) : ViewModel() {
         }
     }
 
-    /** Adds the field [key] or renames it to [name]; [order] is its place (null: the Hub puts it last). */
-    fun save(entity: String, key: String, name: String, order: Int?) {
+    /**
+     * Adds the field [key] with [fieldType] (the Hub needs one for a new key; [choices] for a choice field) or, with no
+     * [fieldType], renames the existing one to [name]. A new field goes last.
+     */
+    fun save(entity: String, key: String, name: String, fieldType: String? = null, choices: List<String> = emptyList()) {
         val k = key.trim()
         val n = name.trim()
-        if (k.isEmpty() || n.isEmpty() || _state.value.busy) return
+        if (k.isEmpty() || n.isEmpty()) return
+        val last = _state.value.fields[entity].orEmpty().maxOfOrNull { it.order } ?: 0
+        val change = FieldChange(n, order = if (fieldType != null) last + 1 else null, fieldType = fieldType, choices = choices)
+        send(entity, listOf(k to change))
+    }
+
+    /**
+     * Moves [key] one place up (-1) or down (+1) in [entity]'s list. The whole list is renumbered 1, 2, 3 ... in its new
+     * order, one write per field whose number changes, so the order really changes whatever numbers the Hub held before
+     * (every new field starts at the same number).
+     */
+    fun move(entity: String, key: String, by: Int) {
+        val list = _state.value.fields[entity] ?: return
+        val i = list.indexOfFirst { it.key == key }
+        val j = i + by
+        if (i < 0 || j !in list.indices) return
+        val moved = list.toMutableList().also { it.add(j, it.removeAt(i)) }
+        send(entity, moved.mapIndexedNotNull { n, f -> if (f.order != n + 1) f.key to FieldChange(f.name, order = n + 1) else null })
+    }
+
+    private fun send(entity: String, steps: List<Pair<String, FieldChange>>) {
+        if (steps.isEmpty() || _state.value.busy) return
         _state.update { it.copy(busy = true, note = null) }
         viewModelScope.launch {
             try {
-                val (result, list) = backend.saveField(entity, k, n, order)
+                var result: InventoryResult = InventoryResult.Done
+                var list: List<FieldDef>? = null
+                for ((k, change) in steps) {
+                    val (r, l) = backend.saveField(entity, k, change)
+                    result = r
+                    if (r != InventoryResult.Done) break
+                    list = l
+                }
                 _state.update {
                     it.copy(
                         busy = false, note = noteOf(result, R.string.inventory_field_saved),
-                        fields = if (result == InventoryResult.Done) it.fields + (entity to list) else it.fields,
+                        fields = if (list != null) it.fields + (entity to list) else it.fields,
                     )
                 }
             } catch (e: CancellationException) {
@@ -286,15 +322,6 @@ class FieldsViewModel(private val backend: InventoryBackend) : ViewModel() {
                 _state.update { it.copy(busy = false, note = InventoryNote.Failed(printersFailure(e).message)) }
             }
         }
-    }
-
-    /** Moves [key] one place up (-1) or down (+1) in [entity]'s list. */
-    fun move(entity: String, key: String, by: Int) {
-        val list = _state.value.fields[entity] ?: return
-        val i = list.indexOfFirst { it.key == key }
-        val j = i + by
-        if (i < 0 || j !in list.indices) return
-        save(entity, key, list[i].name, list[j].order)
     }
 }
 

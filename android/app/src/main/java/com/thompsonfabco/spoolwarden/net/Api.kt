@@ -178,8 +178,8 @@ class Api(
 
     suspend fun inventoryState(): InventoryState? = inventoryState(this)
     suspend fun inventoryFields(entity: String): List<FieldDef>? = inventoryFields(this, entity)
-    suspend fun saveInventoryField(entity: String, key: String, name: String, order: Int?): Pair<InventoryResult, List<FieldDef>> =
-        saveInventoryField(this, entity, key, name, order)
+    suspend fun saveInventoryField(entity: String, key: String, change: FieldChange): Pair<InventoryResult, List<FieldDef>> =
+        saveInventoryField(this, entity, key, change)
     suspend fun inventoryCurrency(): String? = inventoryCurrency(this)
     suspend fun setInventoryCurrency(currency: String): InventoryResult = setInventoryCurrency(this, currency)
     suspend fun editVendor(id: Int, changes: JsonObject): InventoryResult = editVendor(this, id, changes)
