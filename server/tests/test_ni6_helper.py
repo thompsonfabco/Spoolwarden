@@ -48,3 +48,16 @@ def test_no_listener_means_no_action_and_a_bad_value_is_refused(seen, monkeypatc
     assert config.load()[KEY] is False and seen == []
     with pytest.raises(Exception):
         ops_storage._general({"key": KEY, "value": "yes"})
+
+
+def test_the_group_save_rewrites_the_policy_too_and_only_on_a_change(seen):
+    cfg = config.load()
+    cfg.pop(KEY, None)
+    config.save(cfg)
+    ops_storage._general_group({"values": {KEY: True, "server_name": "Shop"}})      # absent already means on
+    assert seen == [] and config.load()["server_name"] == "Shop"
+    ops_storage._general_group({"values": {KEY: False, "server_name": "Shop"}})
+    assert config.load()[KEY] is False and seen == [("policy", False)]
+    ops_storage._general_group({"values": {"server_name": "Shop 2"}})               # the key is not in the save: no rewrite
+    ops_storage._general_group({"values": {KEY: False}})                            # unchanged: none
+    assert seen == [("policy", False)]

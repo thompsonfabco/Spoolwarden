@@ -304,6 +304,8 @@ def _general_group(req: dict) -> dict:
         return {"keys": list(checked), "dry_run": True}
     config.save(cfg)
     _emit_settings_changed(group="general", names=",".join(sorted(checked)), **setting_changes(before, checked))
+    if PRINTER_EDITS_KEY in checked:
+        _rewrite_listener_policy(cfg, before[PRINTER_EDITS_KEY], checked[PRINTER_EDITS_KEY])
     if applies:
         _jobs._start_apply(checked=True)
     if restarts:
