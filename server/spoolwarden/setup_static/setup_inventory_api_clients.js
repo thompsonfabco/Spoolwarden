@@ -4,7 +4,7 @@
 import { h, api, say, hubText } from "./setup_core.js";
 import { sbox, settingAct } from "./setup_settings_ui.js";
 
-const SW = globalThis.SW;
+const SW = globalThis.SW; // the shared page state the setup console scripts read
 
 // The texts by catalogue key, with the English words used until the catalogue has the keys.
 const WORDS = {
