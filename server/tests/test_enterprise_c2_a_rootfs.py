@@ -25,6 +25,7 @@ from pathlib import Path
 import enterprise_seal
 import pytest
 
+from test_backup import native_inventory
 from spoolwarden import config, events, nofollow, safe_fs
 from spoolwarden.events import schema as events_schema, sqlite_backend as events_sqlite
 from spoolwarden.cli import enterprise_ops
@@ -49,14 +50,9 @@ def kit(tmp_path, monkeypatch):
         (tmp_path / name).mkdir()
         monkeypatch.setenv(f"FK_{name.upper()}", str(tmp_path / name))
     monkeypatch.setenv("FK_BACKUPS", str(tmp_path / "backups"))
-    monkeypatch.setenv("FK_SPOOLMAN_DB", str(tmp_path / "spoolman" / "spoolman.db"))
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
     enterprise_seal.fast_scrypt(monkeypatch)
-    (tmp_path / "spoolman").mkdir()
-    db = sqlite3.connect(tmp_path / "spoolman" / "spoolman.db")
-    db.execute("create table spool (id integer)")
-    db.commit()
-    db.close()
+    native_inventory(tmp_path, monkeypatch)
     return tmp_path
 
 
@@ -436,6 +432,7 @@ def test_f102_a_link_planted_at_the_save_lock_is_refused(kit):
     victim.write_text("keep")
     os.chmod(victim, 0o644)
     config._SAVE_LOCKS.clear()
+    (kit / "etc" / ".config-save.lock").unlink(missing_ok=True)       # the fixture's own save made one
     (kit / "etc" / ".config-save.lock").symlink_to(victim)
     with pytest.raises(OSError):
         config.save(config.load())

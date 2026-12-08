@@ -16,6 +16,8 @@ from .policy import (
     SPOOLMAN_DB_FORMAT,
     NATIVE_DB_FORMAT,
     NATIVE_MEMBER,
+    META_DB_FORMAT,
+    META_MEMBER,
     BackupError,
     _bad_rel,
     _base_host_files_kept,
@@ -53,6 +55,8 @@ class Manifest:
     left_out: list[str] = field(default_factory=list)
     host_etc_files: list[str] = field(default_factory=list)
     native_inventory: Item | None = None
+    meta_inventory: Item | None = None      # the meta file member (field definitions and settings), when there is one
+    import_report: object | None = None     # set by the restore for a Spoolman archive: its ImportReport
 
     @property
     def inventory(self) -> Item | None:
@@ -83,6 +87,7 @@ class Manifest:
             "size": (
                 sum(i.size for i in self.files)
                 + (self.inventory.size if self.inventory else 0)
+                + (self.meta_inventory.size if self.meta_inventory else 0)
                 + (self.enterprise_db.size if self.enterprise_db else 0)
             ),
         }
@@ -200,6 +205,19 @@ def _collect_special_items(root, m: Manifest, expected: set[str]) -> None:
         else:
             m.spoolman = item
             expected |= {"spoolman/spoolman.db"}
+    metas = root.findall("inventory-meta")
+    if len(metas) > 1 or (metas and m.native_inventory is None):
+        raise BackupError("the manifest declares the inventory meta file wrongly")
+    if metas:
+        el = metas[0]
+        if el.get("storage") != META_DB_FORMAT:
+            raise BackupError("this version cannot restore the declared inventory meta file format")
+        meta = Item("", META_MEMBER, "file", _mode(el.get("mode"), "file"), _who(el.get("owner")),
+                    _who(el.get("group")), el.get("sha256") or "", _size(el.get("size")))
+        if not re.fullmatch(r"[0-9a-f]{64}", meta.sha256) or meta.size < 0:
+            raise BackupError("the manifest has a bad hash or size")
+        m.meta_inventory = meta
+        expected |= {META_MEMBER}
     edb = root.find("enterprise-db")
     if edb is not None:
         m.enterprise_db = Item(
@@ -213,9 +231,12 @@ def _collect_special_items(root, m: Manifest, expected: set[str]) -> None:
 
 
 def _verify_member_hashes(zf, m: Manifest) -> None:
-    extra_items = ([m.inventory] if m.inventory else []) + ([m.enterprise_db] if m.enterprise_db else [])
+    extra_items = (([m.inventory] if m.inventory else []) + ([m.meta_inventory] if m.meta_inventory else [])
+                   + ([m.enterprise_db] if m.enterprise_db else []))
     for it in m.files + extra_items:
-        if it is m.inventory:
+        if it is m.meta_inventory:
+            name = META_MEMBER
+        elif it is m.inventory:
             name = NATIVE_MEMBER if m.native_inventory else "spoolman/spoolman.db"
         elif it is m.enterprise_db:
             name = "enterprise/spoolwarden.dump"
@@ -264,6 +285,7 @@ def _verify(path: Path, *, with_host_files: bool = False) -> Manifest:
         total = (
             sum(i.size for i in m.files)
             + (m.inventory.size if m.inventory else 0)
+            + (m.meta_inventory.size if m.meta_inventory else 0)
             + (m.enterprise_db.size if m.enterprise_db else 0)
         )
         if total > MAX_TOTAL:

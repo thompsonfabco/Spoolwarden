@@ -20,6 +20,7 @@ import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
+from test_backup import native_inventory
 from spoolwarden import (backup, cli, config, event_kinds, event_sink, events, pairing, helper as setup_helper, setup_page,
                           status, watch)
 from spoolwarden import secret_input
@@ -724,12 +725,10 @@ def test_f007_r2_a_restore_that_stops_forwarding_tells_the_siem_set_before(colle
     import sqlite3
     sent, _ = collector
     monkeypatch.setenv("FK_BACKUPS", str(tmp_path / "backups"))
-    monkeypatch.setenv("FK_SPOOLMAN_DB", str(tmp_path / "spoolman" / "spoolman.db"))
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
     for mod in (backup, backup.archive, backup.policy, backup.restore_flow):
         monkeypatch.setattr(mod, "host", lambda: "kitbox")
-    (tmp_path / "spoolman").mkdir()
-    sqlite3.connect(tmp_path / "spoolman" / "spoolman.db").close()
+    native_inventory(tmp_path, monkeypatch)
     cfg = config.load()
     cfg["modules"] = {"spoolman": True, "server": True, "enterprise": True}
     config.save(cfg)
@@ -757,12 +756,10 @@ def test_f007_a_database_restore_that_stops_forwarding_is_noticed_from_the_resto
     from spoolwarden import backup_io
     sent, _ = collector
     monkeypatch.setenv("FK_BACKUPS", str(tmp_path / "backups"))
-    monkeypatch.setenv("FK_SPOOLMAN_DB", str(tmp_path / "spoolman" / "spoolman.db"))
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
     for mod in (backup, backup.archive, backup.policy, backup.restore_flow):
         monkeypatch.setattr(mod, "host", lambda: "kitbox")
-    (tmp_path / "spoolman").mkdir()
-    sqlite3.connect(tmp_path / "spoolman" / "spoolman.db").close()
+    native_inventory(tmp_path, monkeypatch)
     cfg = config.load()
     cfg["modules"] = {"spoolman": True, "server": True, "enterprise": True}
     config.save(cfg)

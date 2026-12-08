@@ -13,7 +13,7 @@ from test_backup import _rewrite, kit  # noqa: F401
 def test_isolated_copy_verifies_inventory_and_leaves_live_state_untouched(kit, monkeypatch):
     from spoolwarden import inventory_identity
     aid = inventory_identity.authority_id(config.load())
-    epoch = inventory_identity._epoch_path("spoolman", config.load()["spoolman_url"], False)
+    epoch = inventory_identity._epoch_path("native", config.load()["spoolman_url"], False)
     historical = kit / "state" / "example-transaction.json"
     historical.write_text(json.dumps({"authority": aid}))
     from spoolwarden.rule_journal import FILE as rule_journal
@@ -42,7 +42,7 @@ def test_isolated_copy_verifies_inventory_and_leaves_live_state_untouched(kit, m
     health = assurance.inspect_retained(archived.name)
     assert health["integrity"] == "verified" and health["drill"] == "unchecked"
     trial = assurance.inspect_retained(archived.name, drill=True)
-    assert trial["drill"] == "isolated" and trial["inventory"] == "spoolman"
+    assert trial["drill"] == "isolated" and trial["inventory"] == "native"
     assert devices.read_text() == "production sentinel"
     assert inventory_identity.authority_id(config.load()) == live
     assert len(destinations) == 1 and not destinations[0].exists()
@@ -56,7 +56,7 @@ def test_isolated_copy_verifies_inventory_and_leaves_live_state_untouched(kit, m
 
 def test_remote_inventory_obligation_and_keyless_encrypted_archive(kit):
     cfg = config.load()
-    cfg["spoolman_url"] = "https://remote.example.invalid"
+    cfg.update(spoolman_url="https://remote.example.invalid", inventory_backend="spoolman")
     config.save(cfg)
     archived = backup.create()
     report = assurance.inspect_retained(archived.name, drill=True)
@@ -67,18 +67,7 @@ def test_remote_inventory_obligation_and_keyless_encrypted_archive(kit):
     result = assurance.inspect_retained(encrypted.name, drill=True)
     assert result["integrity"] == result["drill"] == "unverified"
 
-def test_native_drill_validates_the_archived_native_schema(kit, monkeypatch):
-    from spoolwarden.inventory_backends import NATIVE_URL
-    from spoolwarden.inventory_database import import_inventory
-    target = kit / "native" / "inventory.db"
-    target.parent.mkdir()
-    monkeypatch.setenv("FK_NATIVE_INVENTORY_DB", str(target))
-    cfg = config.load()
-    cfg.update(spoolman_url=NATIVE_URL, inventory_backend="native")
-    config.save(cfg)
-    with closing(sqlite3.connect(target)) as db:
-        import_inventory(db, vendors=[], filaments=[{"id": 5, "name": "PLA", "weight": 1000}],
-                         spools=[{"id": 9, "filament_id": 5, "initial_weight": 1000, "used_weight": 12}])
+def test_native_drill_validates_the_archived_native_schema(kit):
     archived = backup.create()
     assert assurance.inspect_retained(archived.name, drill=True)["inventory"] == "native"
 

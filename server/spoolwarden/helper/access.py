@@ -68,7 +68,7 @@ _CODE_GRANT_TTL_S = 60
 _BREAK_GLASS_OPS = frozenset({
     "trust_add", "trust_enabled", "trust_revoke", "trust_revoke_all",
     "key_set", "key_remove", "passphrase_set",
-    "restore_pin", "restore_password", "restore_forget",
+    "restore_pin", "restore_password", "restore_forget", "inventory_file_upload",
 })
 # Operations that require a fresh setup code even when the session already grants access.
 _CODE_ALWAYS_OPS = frozenset({"backup_password_set", "backup_password_remove", "backup_open", "backup_assurance",
@@ -84,8 +84,11 @@ _SELF_OPS = frozenset({
     "enterprise_factor_enrol_confirm",
     "enterprise_factor_revoke",
 })
+_INVENTORY_JOBS = ("inventory_import_url", "inventory_import_file", "klipper_compat", "inventory_old_data_remove")  # the import, listener and old-data jobs: admin only on Enterprise
 _FEATURE_JOBS = frozenset({"apply", "check", "library_rollback", "local_intake_plan", "local_intake_remove",
-                           "local_intake_share", "corrections_send", "reader_setup", "port_change", "inventory_migrate"})
+                           "local_intake_share", "corrections_send", "reader_setup", "port_change", "inventory_migrate",
+                           "inventory_import_url", "inventory_import_file", "klipper_compat",
+                           "inventory_old_data_remove"})
 _SECURITY_CRITICAL_TOGGLES = frozenset({
     "multiuser_login", "setup_code_fallback", "rbac", "local_accounts",
     "ldap_sso", "saml_sso", "oidc_sso", "scim_enabled",
@@ -177,7 +180,7 @@ def _enterprise_requires_admin(op: str, req: dict, toggles: dict | None = None) 
         return True
     if op == "job" and req.get("name") == "restore":
         return req.get("with_host_files") is True or _pending_restore_carries_enterprise_db(req)
-    if op == "job" and req.get("name") in ("restore_host_files", "inventory_migrate"):
+    if op == "job" and req.get("name") in ("restore_host_files", "inventory_migrate", *_INVENTORY_JOBS):
         return True
     if op in _BUILTIN_ADMIN_OPS:
         return True

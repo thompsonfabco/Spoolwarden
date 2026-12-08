@@ -128,12 +128,21 @@ def cmd_restore(
     yes: bool = False,
     password_file: str | None = None,
     with_host_files: bool = False,
+    import_old: bool = False,
+    check: bool = False,
 ) -> int:
-    """Restore the Hub from a backup zip."""
+    """Restore the Hub from a backup zip. A backup of a Hub with the old external inventory is imported (D18): with
+    --yes it needs --import, so a script never imports by accident."""
     from .. import backup
 
     if not context._is_root():
         return output.need_sudo(context._sudo_command("sudo spoolwarden restore <backup.zip>"))
+    if check:
+        from .. import inventory_migration
+        if zip_path is None or not Path(zip_path).is_file():
+            _err_line(f"{zip_path}: no such file")
+            return 1
+        return inventory_migration.check_archive(Path(zip_path), _restore_out)
     if not yes and not output.terminal():
         return output.no_terminal(
             "restoring a backup", context._sudo_command("sudo spoolwarden restore <backup.zip>") + " --yes"
@@ -150,13 +159,15 @@ def cmd_restore(
             _err_line(f"{zip_path}: no such file")
             return 1
     try:
-        return _run_restore(path, backup, yes=yes, password_file=password_file, with_host_files=with_host_files)
+        return _run_restore(path, backup, yes=yes, password_file=password_file, with_host_files=with_host_files,
+                            import_ok=import_old or uploaded or not yes)
     finally:
         if uploaded:
             path.unlink(missing_ok=True)
 
 
-def _run_restore(path: Path, backup_mod, *, yes: bool, password_file: str | None, with_host_files: bool) -> int:
+def _run_restore(path: Path, backup_mod, *, yes: bool, password_file: str | None, with_host_files: bool,
+                 import_ok: bool = True) -> int:
     waiting = output.wait("Restoring…", programs=True)
     held: list[str] = []
 
@@ -184,6 +195,8 @@ def _run_restore(path: Path, backup_mod, *, yes: bool, password_file: str | None
         }
         if with_host_files:
             kw["with_host_files"] = True
+        if not import_ok:
+            kw["import_ok"] = False
         rc = backup_mod.restore(path, **kw)
     if rc == 0:
         firstrun.hide_after_restore()
@@ -219,6 +232,8 @@ def _handle_restore(args, **_kw) -> int:
         yes=args.yes,
         password_file=getattr(args, "password_file", None),
         with_host_files=bool(getattr(args, "with_host_files", False)),
+        import_old=bool(getattr(args, "import_old", False)),
+        check=bool(getattr(args, "check", False)),
     )
 
 
@@ -293,6 +308,10 @@ COMMANDS: tuple[CommandSpec, ...] = (  # the `backup` commands this module regis
                     "help": "also restore this Hub's host-bound files (for moving to a new host)",
                 },
             ),
+            ArgSpec(("--import",), {"action": "store_true", "dest": "import_old",
+                                     "help": "with --yes: allow a backup of a Hub with the old external inventory to be imported"}),
+            ArgSpec(("--check",), {"action": "store_true",
+                                   "help": "with --import: print what importing the backup would bring, change nothing"}),
             ArgSpec(("-y", "--yes"), {"action": "store_true", "help": "ask nothing, the typed word included"}),
         ),
         requires_root=True,

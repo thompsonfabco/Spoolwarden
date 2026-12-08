@@ -25,6 +25,9 @@ from .policy import (
     SPOOLMAN_DB_FORMAT,
     NATIVE_DB_FORMAT,
     NATIVE_MEMBER,
+    META_DB_FORMAT,
+    META_MEMBER,
+    meta_db,
     native_db,
     BackupError,
     InDemo,
@@ -91,6 +94,11 @@ class _Writer:
         bio.SubElement(self.root, "inventory", storage=NATIVE_DB_FORMAT, sha256=sha,
                        size=str(size), mode="0600", owner=owner, group=group)
 
+    def native_meta(self, src, mtime, mode, owner, group, like=None):
+        sha, size = self.stream(META_MEMBER, src, mtime, 0o600)
+        bio.SubElement(self.root, "inventory-meta", storage=META_DB_FORMAT, sha256=sha,
+                       size=str(size), mode="0600", owner=owner, group=group)
+
     def enterprise_db(self, src, manifest) -> None:
         sha, size = self.stream("enterprise/spoolwarden.dump", src, time.time(), 0o600)
         el = bio.enterprise_dump_manifest_element(manifest)
@@ -98,12 +106,13 @@ class _Writer:
         el.set("size", str(size))
         self.root.append(el)
 
-    def finish(self, *, kit: str, created: float, mods: Iterable[str], units: dict[str, str], source: str) -> None:
+    def finish(self, *, kit: str, created: float | str, mods: Iterable[str], units: dict[str, str], source: str,
+               host_name: str | None = None) -> None:
         r = self.root
         r.set("kit", kit)
         r.set("api", str(API_VERSION))
-        r.set("host", host())
-        r.set("created", time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(created)))
+        r.set("host", host() if host_name is None else host_name)
+        r.set("created", created if isinstance(created, str) else time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(created)))
         r.set("source", source)
         el = bio.SubElement(r, "modules")
         for m in sorted(mods):
@@ -187,6 +196,9 @@ class _TarWriter:
 
     def native_inventory(self, src, mtime, mode, owner, group, like=None):
         self._add(NATIVE_MEMBER, src, like)
+
+    def native_meta(self, src, mtime, mode, owner, group, like=None):
+        self._add(META_MEMBER, src, like)
 
     def enterprise_db(self, src, manifest) -> None:
         self._add("enterprise/spoolwarden.dump", src)
@@ -387,6 +399,33 @@ def _spoolman_copy(w: _Writer, scratch: Path) -> None:
     with bio.open_scratch_read(copy) as fh:
         write = w.native_inventory if native else w.spoolman
         write(fh, st.st_mtime, st.st_mode, *_names(st), like=st)
+    if native:
+        _meta_copy(w, scratch)
+
+
+def _meta_copy(w: _Writer, scratch: Path) -> None:
+    """The meta file (field definitions and settings) as an online copy, when this Hub has one."""
+    meta = meta_db()
+    if safe_fs.supported():
+        pinned = _spoolman_pin(meta, "spoolwarden-inventory")
+        if pinned is None:
+            return
+        st = pinned
+    else:
+        st, pinned = bio.lstat(meta), None
+        if st is None or not stat.S_ISREG(st.st_mode):
+            return
+    copy = scratch / "meta.db"
+    src = _sqlite_pinned(meta, pinned)
+    dst = bio.sqlite_scratch(copy)
+    try:
+        with dst:
+            src.backup(dst)
+    finally:
+        dst.close()
+        src.close()
+    with bio.open_scratch_read(copy) as fh:
+        w.native_meta(fh, st.st_mtime, st.st_mode, *_names(st), like=st)
 
 
 def _webhook_copy(w, scratch):
@@ -543,6 +582,9 @@ def from_daily(tar_path: Path, out) -> None:
                 continue
             if name == NATIVE_MEMBER and m.isfile():
                 w.native_inventory(tf.extractfile(m), m.mtime, m.mode, m.uname, m.gname)
+                continue
+            if name == META_MEMBER and m.isfile():
+                w.native_meta(tf.extractfile(m), m.mtime, m.mode, m.uname, m.gname)
                 continue
             if name == "enterprise/spoolwarden.dump" and m.isfile():
                 dump_sha, dump_size = w.stream("enterprise/spoolwarden.dump", tf.extractfile(m), m.mtime, 0o600)

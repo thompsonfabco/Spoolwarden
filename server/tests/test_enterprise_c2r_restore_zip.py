@@ -13,6 +13,7 @@ import enterprise_seal
 import pytest
 from test_enterprise_pg_backup_restore import _release
 
+from test_backup import native_inventory
 from spoolwarden import backup, backup_io, config
 from spoolwarden.enterprise.store import audit_spool, break_glass
 from spoolwarden.enterprise.store import restore as pg_restore
@@ -34,7 +35,6 @@ def kit(tmp_path, monkeypatch, pg_store):
     (tmp_path / "etc" / "cert.pem").write_bytes(b"CERT OF THE BACKUP\n")
     (tmp_path / "etc" / "key.pem").write_bytes(b"KEY OF THE BACKUP\n")
     monkeypatch.setenv("FK_BACKUPS", str(tmp_path / "backups"))
-    monkeypatch.setenv("FK_SPOOLMAN_DB", str(tmp_path / "spoolman" / "spoolman.db"))
     monkeypatch.setenv("FK_CREDSTORE", str(tmp_path / "credstore"))
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
     for var in ("CREDENTIALS_DIRECTORY", "SPOOLWARDEN_SECRETS_KEY", "SPOOLWARDEN_KEY_MODE"):
@@ -47,12 +47,7 @@ def kit(tmp_path, monkeypatch, pg_store):
     config.save(cfg)
     backup.write_password(PASSWORD)
     (tmp_path / "state" / "devices.json").write_text('[{"id": "d1"}]\n')
-    (tmp_path / "spoolman").mkdir()
-    db = sqlite3.connect(tmp_path / "spoolman" / "spoolman.db")
-    db.execute("create table spool (id integer, name text)")
-    db.execute("insert into spool values (1, 'E2E PLA')")
-    db.commit()
-    db.close()
+    native_inventory(tmp_path, monkeypatch)
     return tmp_path
 
 

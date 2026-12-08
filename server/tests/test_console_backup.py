@@ -13,6 +13,8 @@ from pathlib import Path
 import pytest
 from test_setup_page import CODE, H, Helper, client, env, make, post  # noqa: F401
 
+from spoolwarden.inventory_backends import NATIVE_URL
+from spoolwarden.inventory_database import import_inventory
 from spoolwarden import backup, cli, config, helper as setup_helper
 from spoolwarden.helper import _jobs as helper_jobs, ops_system, protocol as helper_protocol, server as helper_server
 
@@ -30,11 +32,18 @@ class Mgr:
 @pytest.fixture
 def app(env, tmp_path, monkeypatch):  # noqa: F811
     monkeypatch.setenv("FK_BACKUPS", str(tmp_path / "backups"))
-    monkeypatch.setenv("FK_SPOOLMAN_DB", str(tmp_path / "spoolman.db"))
-    db = sqlite3.connect(tmp_path / "spoolman.db")
-    db.execute("create table t (x)")
-    db.commit()
+    monkeypatch.setenv("FK_NATIVE_INVENTORY_DB", str(tmp_path / "native" / "inventory.db"))
+    cfg = config.load()
+    cfg.update(spoolman_url=NATIVE_URL, inventory_backend="native")
+    config.save(cfg)
+    (tmp_path / "native").mkdir()
+    db = sqlite3.connect(tmp_path / "native" / "inventory.db")
+    import_inventory(db, vendors=[], filaments=[], spools=[])
     db.close()
+    meta = sqlite3.connect(tmp_path / "native" / "inventory-meta.db")
+    meta.execute("create table setting (key text primary key, value text)")
+    meta.commit()
+    meta.close()
     return make(env, Helper(), Mgr())
 
 
@@ -90,7 +99,7 @@ def test_upload_checks_the_zip_and_says_what_it_holds(app):
     r = _upload(app, z.read_bytes())
     assert r.status_code == 200, r.text
     body = r.json()
-    assert body["kit"] and body["files"] >= 1 and body["spoolman"] is True and body["replaces_data"] is True
+    assert body["kit"] and body["files"] >= 1 and body["spoolman"] is False and body["replaces_data"] is True
     assert body["sha256"] == hashlib.sha256(z.read_bytes()).hexdigest()
     assert backup.pending().read_bytes() == z.read_bytes() and not backup.uploaded().exists()   # pinned by root
 

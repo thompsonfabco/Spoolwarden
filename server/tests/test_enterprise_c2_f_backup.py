@@ -25,6 +25,7 @@ from pathlib import Path
 import enterprise_seal
 import pytest
 
+from test_backup import native_inventory
 from spoolwarden import apply, backup, backup_crypt, cli, config, safe_fs
 from spoolwarden import secret_input
 from spoolwarden.cli import enterprise_ops
@@ -54,7 +55,6 @@ def kit(tmp_path, monkeypatch, pg_store):
     (tmp_path / "etc" / "enterprise").mkdir()
     (tmp_path / "etc" / "enterprise" / "database.xml").write_bytes(db_xml)
     monkeypatch.setenv("FK_BACKUPS", str(tmp_path / "backups"))
-    monkeypatch.setenv("FK_SPOOLMAN_DB", str(tmp_path / "spoolman" / "spoolman.db"))
     monkeypatch.setenv("FK_CREDSTORE", str(tmp_path / "credstore"))
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
     for var in ("CREDENTIALS_DIRECTORY", "SPOOLWARDEN_SECRETS_KEY", "SPOOLWARDEN_KEY_MODE"):
@@ -63,16 +63,11 @@ def kit(tmp_path, monkeypatch, pg_store):
         monkeypatch.setattr(mod, "host", lambda: "kitbox")
     enterprise_seal.fast_scrypt(monkeypatch)
     cfg = config.load()
-    cfg["modules"] = {"spoolman": True, "server": True, "enterprise": True}
+    cfg["modules"] = {"server": True, "enterprise": True}
     config.save(cfg)
     backup.write_password(PASSWORD)
     (tmp_path / "state" / "devices.json").write_text('[{"id": "d1"}]\n')
-    (tmp_path / "spoolman").mkdir()
-    db = sqlite3.connect(tmp_path / "spoolman" / "spoolman.db")
-    db.execute("create table spool (id integer, name text)")
-    db.execute("insert into spool values (1, 'E2E PLA')")
-    db.commit()
-    db.close()
+    native_inventory(tmp_path, monkeypatch)
     return tmp_path
 
 
@@ -375,7 +370,7 @@ def _craft(z: Path, extra: dict[str, bytes], *, spoolman_size: str | None = None
                       size=str(len(data)), mode="0600", owner="root", group="root")
         members[f"files/etc/filament-kit/{rel}"] = data
     if spoolman_size is not None:
-        root.find("spoolman").set("size", spoolman_size)
+        root.find("inventory").set("size", spoolman_size)
     members["manifest.xml"] = ET.tostring(root, encoding="utf-8", xml_declaration=True)
     out = z.with_name("crafted-" + z.name.removesuffix(".enc"))
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zf:
@@ -440,7 +435,7 @@ def test_f101_a_linked_or_hard_linked_spoolman_database_is_refused(kit, tmp_path
     db.execute("insert into secret values ('root-only-row')")
     db.commit()
     db.close()
-    target = kit / "spoolman" / "spoolman.db"
+    target = kit / "native" / "inventory.db"
     target.unlink()
     target.symlink_to(other)
     with pytest.raises(backup.BackupError):
@@ -458,11 +453,11 @@ def test_f101_a_spoolman_database_swapped_after_the_look_is_refused(kit, tmp_pat
     db.execute("create table secret (v text)")
     db.commit()
     db.close()
-    target = kit / "spoolman" / "spoolman.db"
+    target = kit / "native" / "inventory.db"
     real = backup._spoolman_pin
 
-    def pin_then_swap(path):
-        st = real(path)
+    def pin_then_swap(path, owner="spoolwarden-inventory"):
+        st = real(path, owner)
         target.rename(target.with_name("moved.db"))
         target.symlink_to(other)
         return st
@@ -708,6 +703,9 @@ def _violations(source: str) -> list[str]:
                         ("inventory_database", "verify_snapshot", "verify_snapshot"),  # checks an open connection
                         ("inventory_backends", "NATIVE_UNIT", "NATIVE_UNIT"),          # fixed unit name
                         ("rule_journal", "FILE", "RULE_JOURNAL"),                      # fixed state file name
+                        ("inventory_migration", "convert_archive", "convert_archive"),  # all file work is in that module
+                        ("inventory_migration", "parse_report", "parse_report"),  # reads bytes already read
+                        ("inventory_migration", "finish_archive_import", "finish_archive_import"),  # settings only
                         ("plugins.print_management", "admission_anchor", "admission_anchor"),  # rotates admission epoch
                         ("enterprise.store", "StoreError", "StoreError"),              # catches store errors on recovery
                         ("enterprise.store", "admin_ops", "admin_ops"),                # opens owner conn for recovery
