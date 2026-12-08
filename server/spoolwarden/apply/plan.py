@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 from .. import config, modules, remote
+from ..backup.policy import native_db
 from ..core.hooks import get_providers
 from ..inventory_backends import NATIVE_UNIT, NATIVE_URL
 from .. import moonraker_takeover as takeover
@@ -16,14 +17,12 @@ from .systemd_units import (
     OLD_UDEV_RULE,
     SETUP_TMPFILES,
     SETUP_TMPFILES_TEXT,
-    SPOOLMAN_INFO,
     STATION_UNIT,
     UDEV_RULE,
     UDEV_TEXT,
     WEB_UNIT,
     _uniq,
     _unit_files,
-    spoolman_dropin,
 )
 
 @dataclass(frozen=True)
@@ -50,9 +49,13 @@ def plan(cfg: dict, *, resolve: Callable[[str], list[str]] = default_resolve,
     A = Action
     acts: list[Action] = []
     native_inventory = cfg.get("inventory_backend") == "native"
+    native_store = native_db()  # the store; the meta file sits beside it
     bridge = takeover.for_config(cfg) if "server" in on else None
     if native_inventory:
-        acts += [A("user", "spoolwarden-inventory"), A("install_unit", NATIVE_UNIT)]
+        # Both files are made before the unit exists; an existing file is never touched, and no lease is taken.
+        acts += [A("user", "spoolwarden-inventory"), A("native_init", str(native_store)),
+                 A("native_meta_init", str(native_store.with_name("inventory-meta.db"))),
+                 A("install_unit", NATIVE_UNIT)]
     if bridge is not None:
         acts.extend(bridge.install_actions())
     else:
@@ -68,8 +71,6 @@ def plan(cfg: dict, *, resolve: Callable[[str], list[str]] = default_resolve,
              if pkg not in full]
 
     # Phase 1: users, files and unit files; nothing is enabled until daemon_reload.
-    if "spoolman" in on:
-        acts += [A("user", "spoolman"), A("spoolman_fetch"), A("spoolman_allow", spoolman_dropin(cfg))]
     if "server" in on:
         acts += [A("install_unit", u) for unit in MODULES["server"].units for u in _unit_files(unit)]
         acts.append(A("server_setup", "key" if "ai_intake" in on else ""))
@@ -113,8 +114,6 @@ def plan(cfg: dict, *, resolve: Callable[[str], list[str]] = default_resolve,
     # An opt-in module nobody ever configured is not mentioned (the legacy plan stays as it was).
     configured = cfg.get("modules") or {}
     for name, mod in MODULES.items():
-        if name == "spoolman" and native_inventory:
-            continue  # Keep the old service available until the new database answers.
         if name not in on and (name not in modules.OPT_IN or name in configured):
             for unit in mod.units:
                 acts += [A("disable", u) for u in _unit_files(unit)]
@@ -130,15 +129,13 @@ def plan(cfg: dict, *, resolve: Callable[[str], list[str]] = default_resolve,
     acts.append(A("enterprise_egress_dropin", "on" if "enterprise" in on else "off"))
     acts.append(A("daemon_reload"))
 
-    # Phase 2: start things, Spoolman first.
+    # Phase 2: start things, the inventory first.
     if native_inventory:
         acts += [A("enable", NATIVE_UNIT), A("wait_http", NATIVE_URL + "/api/v1/info"),
-                 A("retire_spoolman", "spoolman.service")]
+                 A("retire_spoolman", "spoolman.service")]  # the installer's own program and unit, marker-verified
     if bridge is not None:
         acts += [A("enable", takeover.UNIT), A("wait_http", f"http://127.0.0.1:{takeover.PORT}{takeover.READY}"),
                  bridge.policy_action(armed=True)]
-    if "spoolman" in on:
-        acts += [A("enable", "spoolman.service"), A("wait_http", SPOOLMAN_INFO)]
     if "server" in on:
         acts.append(A("ensure_fields"))
         acts.append(A("enable", "filament-kit.service"))

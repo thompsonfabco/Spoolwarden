@@ -12,7 +12,7 @@ import subprocess
 import sys
 import time
 import urllib.request
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Callable
 
 from .. import config, demo, envnames, firstrun, hostlayout, hubport, modules, pairing, remote, secret_input
@@ -43,7 +43,6 @@ from .systemd_units import (
     SERVER_WAIT_NO_TERMINAL,
     SERVER_WAIT_TERMINAL,
     SLEEP_TARGETS,
-    SPOOLMAN_DROPIN,
     UDEV_RULE,
     WEB_UNIT,
     WRAPPER,
@@ -53,7 +52,6 @@ from .systemd_units import (
     _Exec,
     _no_systemd,
     _read_text,
-    _spoolman_local,
     _under,
     _write_enterprise_db_dropins,
     _write_enterprise_key_dropins,
@@ -132,6 +130,52 @@ def _user(ex: _Exec, arg) -> None:
     if groups:
         cmd += ["--groups", groups]
     ex.cmd(cmd + [name])
+
+
+NATIVE_PYTHON = "/opt/filament-kit/venv/bin/python"  # the program the inventory unit runs
+NATIVE_USER = "spoolwarden-inventory"  # the inventory service's user
+
+
+def _native_init(ex: _Exec, db: str, *, meta: bool = False) -> None:
+    """Make the empty store (or, with `meta`, the empty meta file) when the file is not there yet, as the service user.
+    Idempotent: an existing file is never opened or changed, and no inventory lease is taken (the 0.7.x updater holds
+    it during the install, plan 2.3)."""
+    if _under(ex.root, db).exists():
+        return
+    folder = str(PurePosixPath(db).parent)  # the service's state folder (its unit's StateDirectory)
+    if not ex.dry:
+        _under(ex.root, folder).mkdir(parents=True, exist_ok=True)
+    ex.cmd(["chown", f"{NATIVE_USER}:{NATIVE_USER}", folder])
+    ex.cmd(["chmod", "0700", folder])
+    which = "--meta" if meta else "--db"
+    ex.cmd(["runuser", "-u", NATIVE_USER, "--", NATIVE_PYTHON, "-I", "-m", "spoolwarden.native_inventory_service",
+            "--init-empty", which, db])
+
+
+def _retire_spoolman(ex: _Exec) -> None:
+    """Remove the Spoolman program and unit this kit installed (the marker is the proof, as in uninstall.sh), after
+    the migration. Its data folder /var/lib/spoolman stays (D16); a Spoolman without the marker is someone else's."""
+    unit = _under(ex.root, "/etc/systemd/system/spoolman.service")
+    opt = _under(ex.root, "/opt/spoolman")
+    if not unit.exists() and not opt.exists():
+        return
+    if not (opt / ".fk-installed").is_file():
+        print("Retained the independently installed Spoolman service.")
+        return
+    if unit.exists():
+        ex.ok(["systemctl", "disable", "--now", "spoolman.service"])
+    if ex.dry:
+        print("would remove the Spoolman program and unit; /var/lib/spoolman stays")
+        return
+    for path in (unit, _under(ex.root, "/etc/systemd/system/spoolman.service.d")):
+        if path.is_dir():
+            shutil.rmtree(path)
+        else:
+            path.unlink(missing_ok=True)
+    for path in ("/opt/spoolman", "/opt/spoolman.new", "/opt/spoolman.old"):
+        shutil.rmtree(_under(ex.root, path), ignore_errors=True)
+    ex.cmd(["systemctl", "daemon-reload"])
+    print("Removed the Spoolman program and its unit; its data in /var/lib/spoolman stays.")
 
 
 def _alsa_unmute(ex: _Exec) -> None:
@@ -453,16 +497,8 @@ def _step(ex: _Exec, a: Action) -> None:
     k, arg = a.kind, a.arg
     if k == "user":
         _user(ex, arg)
-    elif k == "spoolman_fetch":
-        ex.cmd(["bash", str(ex.resources / "spoolman.sh")])
-    elif k == "spoolman_allow":
-        first = not _under(ex.root, SPOOLMAN_DROPIN).exists()
-        ex.write(SPOOLMAN_DROPIN, arg.encode("utf-8"), int(FileMode.PUBLIC_FILE))
-        if first:
-            print("\nSpoolman now answers only this machine and these networks: "
-                  f"{arg.split('IPAddressAllow=localhost')[1].split(chr(10))[0].strip() or 'none'}. A client elsewhere (Tailscale, Docker, "
-                  "another subnet) needs its network in spoolman.allow in /etc/filament-kit/config.json, then: "
-                  "sudo spoolwarden modules apply")
+    elif k == "native_init":
+        _native_init(ex, arg)
     elif k == "install_unit":
         ex.write(f"/etc/systemd/system/{arg}", (ex.resources / "systemd" / arg).read_bytes(), int(FileMode.PUBLIC_FILE))
     elif k == "install_file":
@@ -499,16 +535,10 @@ def _step(ex: _Exec, a: Action) -> None:
         # "Failed to disable unit ... does not exist" on every apply. Its failure stays harmless.
         if _under(ex.root, f"/etc/systemd/system/{arg}").exists():
             ex.ok(["systemctl", "disable", "--now", arg])
+    elif k == "native_meta_init":
+        _native_init(ex, arg, meta=True)
     elif k == "retire_spoolman":
-        unit = _under(ex.root, "/etc/systemd/system/spoolman.service")
-        marker = _under(ex.root, "/opt/spoolman/.fk-installed")
-        if unit.is_file():
-            # Same ownership evidence as install/spoolman.sh and uninstall.sh.
-            if marker.is_file() or any(line.startswith("Description=Spoolman filament inventory")
-                                       for line in (_read_text(unit) or "").splitlines()):
-                ex.cmd(["systemctl", "disable", "--now", "spoolman.service"])
-            else:
-                print("Retained the independently installed Spoolman service.")
+        _retire_spoolman(ex)
     elif k == "daemon_reload":
         ex.cmd(["systemctl", "daemon-reload"])
     elif k == "enable":
@@ -567,8 +597,6 @@ def _step(ex: _Exec, a: Action) -> None:
 
 
 def _label(a: Action) -> str:
-    if a.kind == "spoolman_allow":      # its arg is the file's text
-        return f"{a.kind} {SPOOLMAN_DROPIN}"
     if isinstance(a.arg, tuple):
         return f"{a.kind} {a.arg[0]}"
     return f"{a.kind} {a.arg}".rstrip()
@@ -590,8 +618,8 @@ def step_name(a: Action) -> str:
     from ..inventory_backends import NATIVE_UNIT, NATIVE_URL
     if (k, arg) in (("enable", NATIVE_UNIT), ("wait_http", NATIVE_URL + "/api/v1/info")):
         return "Starting native inventory"
-    if k == "wait_http" or (k == "enable" and arg == "spoolman.service"):
-        return "Starting Spoolman"
+    if k == "wait_http":
+        return "Starting the listener for printers"
     if k == "ensure_fields" or (k == "enable" and arg in ("filament-kit.service", "filament-kit-setup.socket")):
         return "Restarting the Hub service"
     if k in ("enable", "remote_route", "remote_print"):
@@ -728,8 +756,6 @@ def finish(cfg: dict, *, run: Callable[[list[str]], None] = run_checked, pairing
             print("\n".join(lines))
     parts = ["Done."]
     guided = _guided() and "server" in on
-    if "spoolman" in on and not guided and not _spoolman_local(cfg):
-        parts.append(f"Spoolman: http://{host}.local:7912")
     if "server" in on and not guided:
         parts.append("Pair another phone: sudo spoolwarden pair")
     if "station" in on:
@@ -770,8 +796,6 @@ def _firewall_note(cfg: dict, on: set) -> None:
     ports = []
     if "server" in on:
         ports += hubport.firewall_ports(cfg)
-    if "spoolman" in on and not _spoolman_local(cfg):      # spoolman.host 127.0.0.1: nothing to open
-        ports.append("7912/tcp")
     if "remote" in on:        # nginx's; the web unit listens on 127.0.0.1 only
         ports.append("443/tcp")
     words = status.split()      # whole rule words: a rule for 8443/tcp is not one for 443/tcp; "443" alone covers both

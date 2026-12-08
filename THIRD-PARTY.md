@@ -38,12 +38,6 @@ Ubuntu packages, from Ubuntu's archive (`apt`):
 | espeak-ng | GPL-3.0-or-later |
 | nginx, certbot | BSD-2-Clause; Apache-2.0 |
 
-Spoolman, downloaded from its GitHub release:
-
-| Component | Version | Licence |
-|---|---|---|
-| [Spoolman](https://github.com/Donkie/Spoolman) | v0.27.0 | MIT |
-
 Python packages, installed into `/opt/filament-kit/venv` from PyPI:
 
 | Package | Licence |

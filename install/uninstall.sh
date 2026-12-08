@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Remove Spoolwarden, its Spoolman and its station. Run as root: sudo ./uninstall.sh
+# Remove Spoolwarden, its inventory and its station (and a Spoolman the kit installed before 0.8). Run as root: sudo ./uninstall.sh
 # Keeps settings (/etc/filament-kit), data (/var/lib/filament-kit, /var/lib/spoolman),
 # any local Enterprise PostgreSQL cluster (`spoolwarden`) and backups (/var/backups/filament-kit) unless --purge.
 set -euo pipefail

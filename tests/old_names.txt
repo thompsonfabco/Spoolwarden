@@ -129,7 +129,6 @@ KEEP | server/spoolwarden/spoolman.py | (?i)spoolman|7912|/api/v1/ | 15 | S3 | i
 KEEP | server/tests/fakes/spoolman_fake.py | (?i)spoolman|7912|/api/v1/ | 14 | S3 | test fake of the Spoolman protocol the Hub serves and reads
 KEEP | server/spoolwarden/inventory_migration.py | (?i)spoolman|7912|/api/v1/ | 30 | S4 | importer, retire 0.9.0
 KEEP | tools/capture-inventory.py | (?i)spoolman|7912|/api/v1/ | 4 | S4 | importer capture tool, retire 0.9.0
-KEEP | install/spoolman.sh | (?i)spoolman|7912|/api/v1/ | 45 | S5 | legacy Spoolman installer; NI-4 deletes the file and this line in 0.8.0
 KEEP | release-notes/* | (?i)spoolman|7912|/api/v1/ | 23 | S6 | release notes are history
 
 # Work-package ownership of raising a COUNT (the gate reads these from the merge base).
@@ -261,7 +260,7 @@ COUNT | N7 | get.sh | 0
 COUNT | N1 | install/ | 87
 COUNT | N4 | install/ | 39
 COUNT | N6 | install/ | 43
-COUNT | N7 | install/ | 51
+COUNT | N7 | install/ | 27
 COUNT | N7 | install/install.sh | 4
 COUNT | N7 | install/migrate_preflight.py | 0
 COUNT | N1 | pc-sync/ | 140
@@ -336,4 +335,4 @@ COUNT | N7 | tools/capture-inventory.py | 0
 COUNT | N7 | tools/e2e/ | 96
 COUNT | N1 | tools/make_release.sh | 13
 COUNT | N4 | tools/make_release.sh | 30
-COUNT | N7 | tools/make_release.sh | 2
+COUNT | N7 | tools/make_release.sh | 0

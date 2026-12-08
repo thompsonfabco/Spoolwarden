@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Daily Spoolwarden backup (run by filament-kit-backup.service as root).
 # Writes /var/backups/filament-kit/<date>.tar.gz with a consistent copy of the
-# Spoolman database, /etc/filament-kit and /var/lib/filament-kit; keeps backup.keep_days days (default 14).
+# inventory database, /etc/filament-kit and /var/lib/filament-kit; keeps backup.keep_days days (default 14).
 # The setup page offers each as the same zip `spoolwarden backup create` writes (spoolwarden/backup.py).
 set -euo pipefail
 umask 077
@@ -30,7 +30,7 @@ base="$DEST/$(date +%F).tar.gz"
 tmp=$(mktemp "$DEST/.nightly-XXXXXXXX.tar.gz.tmp")
 trap 'rm -f -- "$tmp" "$tmp.enc"; rm -rf -- "$work"' EXIT
 # One walk writes the archive (spoolwarden/backup.py nightly-tar, the walk its zip uses), never a list of names that
-# find makes and tar reads later: the Spoolman database by an online copy, opened by descriptor and refused when it is
+# find makes and tar reads later: the inventory database by an online copy, opened by descriptor and refused when it is
 # a link or another user's file (F-101); every folder entered below its parent without following a link; a file read
 # through its own descriptor, and left out when it is not a regular file with one name (a hard link, whatever
 # fs.protected_hardlinks says, F-098); the names backup.EXCLUDE lists left out (data that is downloaded again,

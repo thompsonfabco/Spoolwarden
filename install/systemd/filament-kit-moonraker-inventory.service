@@ -1,5 +1,5 @@
 [Unit]
-Description=Spoolwarden stock Moonraker compatibility on the former Spoolman port
+Description=Spoolwarden stock Moonraker compatibility on port 7912
 After=filament-kit-inventory.service
 Requisite=filament-kit-inventory.service
 PartOf=filament-kit-inventory.service

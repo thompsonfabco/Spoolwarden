@@ -53,13 +53,9 @@ def _from_meta(meta: ModuleMeta) -> Module:
     )
 
 
-_CORE_MODULES: tuple[Module, ...] = (
-    _m("spoolman", "Spoolman", "Spoolman filament database, run on this machine",
-       units=("spoolman.service",), apt=("unzip",)),
-    # Spoolman need is checked by validate(): local module or a remote spoolman_url.
+_CORE_MODULES: tuple[Module, ...] = (  # the Hub service; the inventory is built in, not a module
     _m("server", "Hub service", "App server: pairing, inventory, API, avahi announcement",
-       units=("filament-kit.service", "filament-kit-setup.socket"), apt=("avahi-daemon", "libnss-mdns"),
-       needs_text="Spoolman (this machine or a remote one)"),
+       units=("filament-kit.service", "filament-kit-setup.socket"), apt=("avahi-daemon", "libnss-mdns")),
 )
 
 _BUILTIN_FALLBACK_MODULES: tuple[Module, ...] = (
@@ -85,8 +81,8 @@ _BUILTIN_FALLBACK_MODULES: tuple[Module, ...] = (
        apt=("postgresql-common", "postgresql-16", "postgresql-client-16", "libpq5")),
 )
 
-_CANONICAL_ORDER = (
-    "spoolman", "server", "ai_intake", "printers", "presets", "library", "backup",
+_CANONICAL_ORDER = (  # the order the checklist and the numbers in it keep
+    "server", "ai_intake", "printers", "presets", "library", "backup",
     "station", "web", "remote", "orders", "updates", "klipper", "local_intake", "enterprise",
 )
 
@@ -201,6 +197,7 @@ def set_mode(cfg: dict, mode: str, say: Callable[[str], None] | None = print) ->
             else:
                 dropped.append(n)
     out["modules"] = module_map(on, cfg)
+    choose_inventory(out, on)
     if dropped and say is not None:
         say(f"Mode {mode}: turned off {', '.join(dropped)} (they need features this mode does not have).")
     if mode == "all-in-one":
@@ -210,6 +207,29 @@ def set_mode(cfg: dict, mode: str, say: Callable[[str], None] | None = print) ->
     else:
         drop_local_station_link(out)
     return out
+
+
+def choose_inventory(cfg: dict, on) -> None:
+    """Set (in place) the inventory the settings need for the features `on`: a Hub with none chosen gets the built-in
+    one (a new install, or a Weigh Station that gains the Hub service; Spoolman settings are never rewritten), and a
+    Weigh Station alone drops it, so the settings stay valid."""
+    from .inventory_backends import names_spoolman
+
+    if "server" in on:
+        if cfg.get("inventory_backend") is None and not names_spoolman(cfg):
+            native_settings(cfg)
+    elif cfg.get("inventory_backend") == "native":
+        del cfg["inventory_backend"]
+
+
+def native_settings(cfg: dict) -> None:
+    """Set (in place) the settings of the built-in inventory: the backend and both address keys with one value, so a
+    rollback to 0.7.x finds the key it reads (D10)."""
+    from .inventory_backends import NATIVE_URL
+
+    cfg["inventory_backend"] = "native"
+    cfg["spoolman_url"] = NATIVE_URL
+    cfg["inventory_url"] = NATIVE_URL
 
 
 def dependents(name: str, on: frozenset[str]) -> list[str]:
@@ -239,10 +259,14 @@ def _validate_module_config(cfg: dict, on: frozenset[str]) -> None:
 
 def validate(cfg: dict) -> None:
     """Raise ModuleError naming the first problem."""
+    from .inventory_backends import RECOVERY_LINE, names_spoolman
+
+    if names_spoolman(cfg):
+        raise ModuleError(RECOVERY_LINE)    # first: the 0.8 program cannot run Spoolman (plan 2.7), whatever else is set
     mods = cfg.get("modules")
     if mods:
         for n in mods:
-            if n not in MODULES:
+            if n not in MODULES and not (n == "spoolman" and not mods[n]):  # an old settings file names it as off
                 raise ModuleError(f"unknown feature {n!r}")
     on = enabled(cfg)
     for n in MODULES:
@@ -253,10 +277,6 @@ def validate(cfg: dict) -> None:
                     raise ModuleError(f"{n} needs {dep}{why}")
     if "remote" in on and hubport.remote_conflict(cfg):       # refused before anything is changed
         raise ModuleError(f"{hubport.TEXT_REMOTE_REFUSAL_SHORT}; fix: {hubport.TEXT_REMOTE_FIX}")
-    if needs_spoolman_url(on, cfg):
-        raise ModuleError(
-            "server without the spoolman feature needs spoolman_url "
-            f"pointing at a remote Spoolman (got {cfg.get('spoolman_url') or ''!r})")
     if "web" in on or "remote" in on:  # the web unit is the OAuth issuer, remote or not
         pu = urlparse(str((cfg.get("web") or {}).get("public_url") or ""))
         if pu.scheme != "https" or not pu.hostname:
@@ -293,8 +313,8 @@ def validate(cfg: dict) -> None:
 
     try:
         validate_selection(cfg)
-        if cfg.get("inventory_backend") == "native" and ("server" not in on or "spoolman" in on):
-            raise ValueError("native inventory requires the server feature on and the local Spoolman feature off")
+        if cfg.get("inventory_backend") == "native" and "server" not in on:
+            raise ValueError("native inventory requires the server feature on")
     except ValueError as exc:
         raise ModuleError(str(exc)) from None
     allow = (cfg.get("station") or {}).get("allow") or []
@@ -433,9 +453,8 @@ def _not_a_remote_url(url: str) -> bool:
 
 
 def needs_spoolman_url(on, cfg: dict) -> bool:
-    """A server with no Spoolman of its own, and no good address for one elsewhere."""
-    return ("server" in on and "spoolman" not in on and cfg.get("inventory_backend") != "native"
-            and _not_a_remote_url(cfg.get("spoolman_url") or ""))
+    """Always False: the built-in inventory needs no address from the person (kept for callers that still ask)."""
+    return False
 
 
 def check_setting(key: str, value: str) -> str | None:
@@ -448,9 +467,6 @@ def check_setting(key: str, value: str) -> str | None:
     elif key == "orders.file":
         if not value:
             return "Give the path of the order history file."
-    elif key == "spoolman_url":
-        if _not_a_remote_url(value):
-            return "Give the address of the Spoolman to use, on another machine, e.g. http://spoolman.example:7912"
     elif key == "station.allow":
         if _bad_allow(value):
             return "Enter a single address or host name, not a range or wildcard."
@@ -459,10 +475,9 @@ def check_setting(key: str, value: str) -> str | None:
     return None
 
 
-_SETTING_PROMPTS = {
+_SETTING_PROMPTS = {  # the question each missing setting is asked with
     "web.public_url": "web needs its public https address (e.g. https://mcp.example.com/filament): ",
     "orders.file": "orders needs the path of the order history file: ",
-    "spoolman_url": "server without the spoolman module needs your Spoolman's address (e.g. http://spoolman.example:7912): ",
     "station.allow": "station without the server needs the server's address (IP or host name): ",
 }
 
