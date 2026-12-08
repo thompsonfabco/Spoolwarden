@@ -936,7 +936,7 @@ _REVIEWED_SESSION_ENOUGH = {
     "cert_info", "cert_renew_self", "cert_csr", "cert_upload", "cert_ca_bundle", "cert_acme_renew", "module",
     "apply", "mode", "job", "setting", "general", "general_group", "spoolman_url", "port_change", "backup_keep",
     "backup_list", "journal", "report_open", "station_pairing", "reader_usb", "local_intake_token_set",
-    "local_intake_token_remove", "session_seals_drop",
+    "local_intake_token_remove", "session_seals_drop", "klipper_listener",
     # the Hub-started LDAP pass: an administrator's sealed session (or a live admin code grant) is enough; it only
     # reads accounts and applies root's own sync rules (leavers deactivated, roles as api.user_upsert_federated)
     "enterprise_ldap_sync_op",

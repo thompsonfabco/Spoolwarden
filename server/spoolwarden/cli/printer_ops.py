@@ -146,6 +146,8 @@ def _klipper_add(name: str | None, host: str, port: int, key: str) -> int:
     output.result(f"Added {registry.display_name(p)} as {p.serial} ({p.host}:{p.port}).")
     if r.get("note"):
         output.note(r["note"])
+    if r.get("listener"):
+        output.note(r["listener"])
     return klipper_cli._describe(p, {"ok": True, "id": p.serial, "name": registry.display_name(p), "host": p.host, "port": p.port})
 
 
@@ -284,11 +286,13 @@ def cmd_printer_forget(arg: str, yes: bool = False) -> int:
         return stop
     hub = context._hub()
     _drop_auto(hub, row["serial"])
-    _, rc = hub.call(hub.page.printer_forget, row["serial"])
+    r, rc = hub.call(hub.page.printer_forget, row["serial"])
     if rc is not None:
         return rc
     output.emit({"ok": True, "serial": row["serial"], "name": row["name"]})
     output.result(f"Forgot {row['name']}.")
+    if r.get("listener"):
+        output.note(r["listener"])
     return 0
 
 

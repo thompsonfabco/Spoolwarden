@@ -50,10 +50,38 @@ def cmd_import(args) -> int:
 
 
 def cmd_klipper_compat(args) -> int:
+    if getattr(args, "follow", False):
+        return _follow_registry(args.yes)
     if not args.pending:
-        output.error("--pending runs the request the console left.", "run: sudo spoolwarden klipper-compat --pending")
+        output.error("--pending runs the request the console left; --follow makes the listener follow the printers.",
+                     "run: sudo spoolwarden klipper-compat --pending")
         return output.USAGE
     return _run_pending("klipper-compat", args.yes)
+
+
+def _follow_registry(yes: bool) -> int:
+    """Admit every registered Klipper printer that qualifies to the listener and drop the ones that are gone (root)."""
+    from .. import moonraker_takeover as takeover
+    if not context._require_root():
+        return output.NEEDS_SUDO
+    if (rc := output.confirm("Make the Klipper compatibility listener follow the registered Klipper printers now?", yes=yes,
+                             doing="the Klipper listener following the printers",
+                             rerun="sudo spoolwarden klipper-compat --follow --yes")) is not None:
+        return rc
+    try:
+        result = takeover.follow_now(config.load())
+    except takeover.TakeoverError as e:
+        output.error(str(e))
+        return 1
+    if result is None:
+        output.result("No Klipper printer is registered: the listener keeps no printer.")
+        return 0
+    output.result(f"The Klipper compatibility listener is on for {len(result.policy.clients)} printers.")
+    for skip in result.skipped:
+        output.note(f"{skip.name} is not admitted: {takeover.REASON_TEXT[skip.reason]}.")
+    for line in result.instructions:
+        output.note(f"On {line.name}, set: {line.line}")
+    return 0
 
 
 def _size(n: int | None) -> str:
@@ -237,7 +265,8 @@ COMMANDS: tuple[CommandSpec, ...] = (   # the inventory commands this module reg
                       YES),
                 requires_root=True, handler=lambda a, **_kw: cmd_import(a)),
     CommandSpec(path=("klipper-compat",), help="run the pending Klipper compatibility request the console left (root)",
-                args=(ArgSpec(("--pending",), {"action": "store_true", "help": "run the pending request"}), YES),
+                args=(ArgSpec(("--pending",), {"action": "store_true", "help": "run the pending request"}),
+                      ArgSpec(("--follow",), {"action": "store_true", "help": "admit the registered Klipper printers and drop the removed ones"}), YES),
                 requires_root=True, handler=lambda a, **_kw: cmd_klipper_compat(a)),
     CommandSpec(path=("inventory", "old-data"), help="list the old inventory data kept on this machine",
                 handler=lambda _a, **_kw: cmd_old_data()),

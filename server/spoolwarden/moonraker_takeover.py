@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 import ipaddress
 import json
@@ -10,6 +11,7 @@ from pathlib import Path
 import re
 import socket
 import subprocess
+import threading
 import urllib.request
 
 UNIT = "filament-kit-moonraker-inventory.service"
@@ -24,7 +26,18 @@ MAX_POLICY_BYTES = 8192
 MOONRAKER_CONF = "moonraker.conf"       # the file of Moonraker's config root that holds the compatibility section
 SECTION = "spoolman"                    # Moonraker's own name for the section that points at the inventory
 REASONS = ("no_address", "several_addresses", "not_private", "outside_lan")     # why for_printers skips a printer
+REASON_TEXT = {     # why a printer is not admitted, as the owner reads it
+    "no_address": "its address could not be found",
+    "several_addresses": "its name has more than one address",
+    "not_private": "its address is not a private network address",
+    "outside_lan": "its address is outside the Hub's local network (web.lan)",
+}
+FOLLOW_COMMAND = "sudo spoolwarden klipper-compat --follow"    # the root command that makes the listener follow the registry
+FOLLOWING_NOTE = ("The Klipper compatibility listener is being changed to admit this printer; it takes a few seconds. "
+                  f"To see what to set on the printer, run: {FOLLOW_COMMAND}")        # the answer when the root job does the work
+UNFOLLOWING_NOTE = "The Klipper compatibility listener is being changed to stop admitting this printer; it takes a few seconds."
 LOCAL = ipaddress.IPv4Address("127.0.0.1")
+_NOTES = threading.local()      # the sentences follow_registration left for the interface that is registering or removing
 # This legacy HTTP ingress is not an internet-facing authentication mechanism.
 PRIVATE = tuple(ipaddress.IPv4Network(net) for net in (
     "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10",
@@ -516,6 +529,16 @@ def enable(cfg: dict, printer_ids: Sequence[str], *, write_printer_config: bool)
     policy, skipped = for_printers(cfg, chosen)
     if policy is None:
         raise TakeoverError("None of the chosen printers has one private address inside the Hub's local network.")
+    policy = _apply_policy(cfg, policy)
+    written, instructions = point_at_hub(chosen, policy, write=write_printer_config)
+    return EnableResult(policy, skipped, written, instructions)
+
+
+def _apply_policy(cfg: dict, policy: Policy) -> Policy:
+    """Write `policy` into the settings and bring the listener up on it (root): the NFC readers that are still admitted are
+    kept, the old settings come back when the listener does not start. Returns the policy as written."""
+    from . import apply, config
+
     keep = [r for r in (cfg.get("native_moonraker") or {}).get("nfc_readers", []) if r in policy.clients]
     if keep:
         policy = Policy.parse({**policy.config(), "nfc_readers": keep})
@@ -528,8 +551,7 @@ def enable(cfg: dict, printer_ids: Sequence[str], *, write_printer_config: bool)
     except apply.ApplyError:
         config.save(before)
         raise TakeoverError("The listener did not start. Check the Hub system log, then try again.") from None
-    written, instructions = point_at_hub(chosen, policy, write=write_printer_config)
-    return EnableResult(policy, skipped, written, instructions)
+    return policy
 
 
 def _not_admitted(cfg: dict, pid: str, printer, policy: Policy | None) -> str:
@@ -584,6 +606,160 @@ def disable(cfg: dict) -> None:
         return
     apply.execute([apply.Action("disable", UNIT), apply.Action("remove_file", str(POLICY)),
                    apply.Action("remove_file", DROPIN), apply.Action("daemon_reload")])
+
+
+def follow_now(cfg: dict) -> EnableResult | None:
+    """Make the listener follow the registered Klipper printers (root): every one that qualifies is admitted, one that was
+    removed is dropped, and with none left the printer policy goes (the D12 clients keep the listener). None when no
+    printer is left. Raises TakeoverError."""
+    from .bridge import registry
+
+    known = _klipper_printers(registry.load())
+    if not known:
+        if cfg.get("native_moonraker") is not None:
+            disable(cfg)
+        return None
+    try:
+        return enable(cfg, list(known), write_printer_config=False)
+    except TakeoverError:
+        if cfg.get("native_moonraker") is not None and for_printers(cfg, known)[0] is None:
+            disable(cfg)        # none of the printers left can be admitted: nothing stays admitted
+        raise
+
+
+def take_notes() -> list[str]:
+    """The sentences follow_registration left on this thread since the last call (the interface shows them)."""
+    notes, _NOTES.items = getattr(_NOTES, "items", []), []
+    return notes
+
+
+def _resolved(known: Mapping) -> dict:
+    """pid -> the one address of each registered Klipper printer, None for one that has no address or several."""
+    out = {}
+    for pid, printer in known.items():
+        ips = _addresses(printer)
+        out[pid] = str(next(iter(ips))) if len(ips) == 1 else None
+    return out
+
+
+def follow_printer(cfg: dict, pid: str, *, added: bool, offer: bool = True) -> list[str]:
+    """`follow_printers` for one change."""
+    return follow_printers(cfg, [(pid, added)], offer=offer)
+
+
+def follow_printers(cfg: dict, changes: Sequence[tuple[str, bool]], *, offer: bool = True) -> list[str]:
+    """What the listener does when Klipper printers were registered, moved or scanned in (`(id, True)`) or removed
+    (`(id, False)`) (root, with the network: the names are looked up here): the sentences for the owner. With the listener
+    off, a new printer gets the one-line offer and nothing changes. The new policy is the current one, minus every address
+    no registered printer has any more (a removed printer, the old address of a moved one), plus the addresses of the
+    printers that came: ONE policy write and one restart for all the changes, none when it does not change. The addresses
+    on the policy that are NFC readers stay. `offer` False (a printer that only moved) leaves the offer out. When a
+    registered printer has no single address to compare, nothing is dropped. The addresses are read from the registry,
+    never from the caller. Raises TakeoverError for an id that is not a registered Klipper printer."""
+    from .bridge import registry
+
+    if cfg.get("inventory_backend") != "native":
+        return []
+    came = [pid for pid, added in changes if added]
+    if cfg.get("native_moonraker") is None:
+        return [f"This printer can report its filament use to this Hub. To switch that on, run: {FOLLOW_COMMAND}"] if came and offer else []
+    known = _klipper_printers(registry.load())
+    if any(pid not in known for pid in came):
+        raise TakeoverError("That is not a registered Klipper printer.")
+    current = tuple((cfg.get("native_moonraker") or {}).get("clients", ()))
+    readers = set((cfg.get("native_moonraker") or {}).get("nfc_readers", ()))
+    seen = _resolved(known)
+    notes: list[str] = []
+    if any(ip is None for ip in seen.values()):
+        kept = list(current)        # an address that cannot be compared drops nothing; the stale one waits for --follow
+    else:
+        kept = [c for c in current if c in set(seen.values()) or c in readers]
+    admitted = []       # the printers whose address the policy now holds
+    for pid in dict.fromkeys(came):
+        policy, skipped = for_printers(cfg, {pid: known[pid]})
+        notes += [f"{skip.name} is not admitted to the Klipper compatibility listener: {REASON_TEXT[skip.reason]}." for skip in skipped]
+        if policy is not None:
+            kept += [c for c in policy.clients if c not in kept]
+            admitted.append(pid)
+    if tuple(kept) == current:
+        return notes
+    if not kept:
+        disable(cfg)
+        return notes + ["The last Klipper printer is gone, so the Klipper compatibility listener keeps no printer."]
+    policy = _apply_policy(cfg, Policy.parse({"bind": "0.0.0.0", "clients": kept}))
+    for pid in admitted:
+        if seen.get(pid) in policy.clients:
+            notes.append("The Klipper compatibility listener admits this printer now.")
+            notes += [f"On {line.name}, set: {line.line}" for line in point_at_hub({pid: known[pid]}, policy, write=False)[1]]
+    if not admitted:
+        notes.append("The Klipper compatibility listener no longer admits an address that is not a printer's now.")
+    return notes
+
+
+@contextmanager
+def registering(proof: dict | None = None):
+    """Around a registration in a console or app route: `proof` is what the helper's access check takes for this caller
+    (`code`, `client`, `enterprise_session`), None for a caller that has none. The registry's changes inside it are
+    gathered and the listener follows ONCE at the end, with this proof."""
+    prior = (getattr(_NOTES, "proof", None), getattr(_NOTES, "batch", None))
+    _NOTES.proof, _NOTES.batch = proof, []
+    try:
+        yield
+    finally:
+        pending, _NOTES.batch = _NOTES.batch, None
+        try:
+            if pending:
+                follow_registration(added=pending[-1][0], printer_id=pending[-1][1], moved=all(p[2] for p in pending))
+        finally:
+            _NOTES.proof, _NOTES.batch = prior
+
+
+def take_handoff() -> str | None:
+    """The console screen (hash) to hand the owner to when the last follow could not change the listener without a proof,
+    once; None otherwise."""
+    path, _NOTES.handoff = getattr(_NOTES, "handoff", None), None
+    return path
+
+
+def follow_registration(*, added: bool, printer_id: str | None = None, moved: bool = False) -> None:
+    """A Klipper printer was registered, moved (`moved`, with `added`), scanned in (`added`) or removed. As root the listener follows at once. A
+    caller with a proof (the console's setup code, an Enterprise session: `registering`) asks the root helper (op
+    klipper_listener), which does the same for that printer. A caller without one (a paired app, the CLI as the Hub
+    user) leaves the listener as it is and is handed to the console's Klipper screen and the CLI line. With the listener
+    off a new printer gets the one-line offer. Never raises. The sentences go to `take_notes`, the hand-off to
+    `take_handoff`."""
+    from . import config
+
+    batch = getattr(_NOTES, "batch", None)
+    if batch is not None and printer_id is not None:
+        batch.append((added, printer_id, moved))
+        return
+    notes = _NOTES.items = []     # only the latest change is reported: an earlier one nobody took is dropped
+    _NOTES.handoff = None
+    try:
+        cfg = config.load()
+        if cfg.get("inventory_backend") != "native" or printer_id is None:
+            return
+        proof = getattr(_NOTES, "proof", None)
+        if hasattr(os, "geteuid") and os.geteuid() == 0 or cfg.get("native_moonraker") is None:
+            notes.extend(follow_printer(cfg, printer_id, added=added, offer=not moved))     # root, or the offer: nothing to ask the helper
+        elif not proof:
+            from . import hub_view
+
+            _NOTES.handoff = hub_view.CONSOLE_SCREENS["klipper"]
+            notes.append("The Klipper compatibility listener has not followed this change: open the Hub console, Klipper "
+                         f"screen, or run: {FOLLOW_COMMAND}")
+        else:
+            from .enterprise.auth import helper_client
+
+            fields = {"id": printer_id, "change": "add" if added else "remove"}
+            if proof.get("code"):
+                fields["code"] = proof["code"]
+            reply = helper_client.call("klipper_listener", fields, client=proof.get("client") or "",
+                                       enterprise_session=proof.get("enterprise_session") or "")
+            notes.extend(n for n in reply.get("notes") or [] if isinstance(n, str))
+    except Exception as exc:  # noqa: BLE001 - a listener that cannot follow never fails the registration
+        notes.append(f"The Klipper compatibility listener did not follow ({exc}). Run: {FOLLOW_COMMAND}")
 
 
 def _api_clients():

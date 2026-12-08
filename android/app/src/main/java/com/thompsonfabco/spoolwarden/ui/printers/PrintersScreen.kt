@@ -52,6 +52,7 @@ import com.thompsonfabco.spoolwarden.ui.components.SwMenuItem
 import com.thompsonfabco.spoolwarden.ui.components.SwPaneLayout
 import com.thompsonfabco.spoolwarden.ui.components.SwSheetDetail
 import com.thompsonfabco.spoolwarden.ui.components.printersSummary
+import com.thompsonfabco.spoolwarden.ui.inventory.HandOff
 import com.thompsonfabco.spoolwarden.ui.components.rememberDetailPresentation
 import com.thompsonfabco.spoolwarden.ui.components.requestDetailFocus
 import com.thompsonfabco.spoolwarden.ui.printers.components.AddBambuDialog
@@ -96,6 +97,7 @@ fun PrintersScreen(
     onMapOffer: (id: String, mapNow: Boolean) -> Unit = { id, _ -> onOpen(id) },
     printerDetail: (@Composable (id: String, embedded: Boolean, onClose: () -> Unit) -> Unit)? = null,
     onSummary: (String) -> Unit = {},
+    consoleFor: () -> HandOff = { HandOff.Hidden },
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val presentation = rememberDetailPresentation()
@@ -113,6 +115,7 @@ fun PrintersScreen(
         onSummary = onSummary,
         onClearReturnFocus = { returnFocusId = null },
         onPromoteToScreen = { activeId -> sheetPrinterId = null; expandedIds = emptyList(); onOpen(activeId) },
+        consoleFor = consoleFor,
     )
 
     val offline = state.problem is Problem.Unreachable
@@ -157,6 +160,7 @@ private fun PrintersScreenEffects(
     onSummary: (String) -> Unit,
     onClearReturnFocus: () -> Unit,
     onPromoteToScreen: (String) -> Unit,
+    consoleFor: () -> HandOff,
 ) {
     val resources = LocalContext.current.resources
     LaunchedEffect(state.loaded, state.printers) {
@@ -186,6 +190,14 @@ private fun PrintersScreenEffects(
         if (addedText != null) {
             viewModel.addedShown()
             scope.launch { toast?.show(addedText) }
+        }
+    }
+    val showListener = rememberListenerToast(consoleFor)
+    LaunchedEffect(state.listenerNote) {
+        state.listenerNote?.let { note ->
+            val handOff = state.listenerHandOff
+            viewModel.listenerNoteShown()
+            scope.launch { showListener(note, handOff) }     // what the Hub's Klipper listener did, or the way to the console
         }
     }
 }

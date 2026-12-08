@@ -59,7 +59,14 @@ data class PrinterEditResult(
     val printer: Printer,
     val changed: List<String> = emptyList(),
     val note: String? = null,
+    /** What the Hub's Klipper listener did about the new address (a note); none otherwise. */
+    val listener: String? = null,
+    /** The console screen to open when the Hub could not change the listener itself (set when it is a paired device). */
+    @SerialName("console_path") val consolePath: String? = null,
 )
+
+/** What the Hub's Klipper listener did about a printer change; [handOff]: it could not, and the console's Klipper screen finishes it. */
+data class ListenerNote(val text: String, val handOff: Boolean = false)
 
 /**
  * One printer. [state] is `connected`, `offline`, `wrong_code`, `needs_developer_mode`, `cert_changed` (its TLS
@@ -88,6 +95,10 @@ data class Printer(
     val host: String? = null,
     /** Auto can be chosen for a load here (two or more slots the Hub can watch); servers before it send none, so false. */
     @Serializable(with = LenientBool::class) @SerialName("auto_possible") val autoPossible: Boolean = false,
+    /** What the Hub's Klipper listener did about this printer when it was added (a note or an offer); none otherwise. */
+    val listener: String? = null,
+    /** True when the Hub could not change the listener and hands over to the console's Klipper screen (set by the add call). */
+    @kotlinx.serialization.Transient val listenerHandOff: Boolean = false,
 ) {
     /** What to show for the model: its name, else the code an older server sent, else null. */
     val shownModel: String? get() = modelName?.takeIf { it.isNotBlank() } ?: model?.takeIf { it.isNotBlank() }

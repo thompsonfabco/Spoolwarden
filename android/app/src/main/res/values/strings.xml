@@ -1821,6 +1821,8 @@
     <string name="printers_forget_title">Forget %1$s?</string>
     <!-- 1=name -->
     <string name="printers_forgotten">%1$s forgotten.</string>
+    <!-- 1=note -->
+    <string name="printers_listener_note">Klipper compatibility: %1$s</string>
     <!-- 1=name -->
     <string name="printers_dismissed">%1$s dismissed.</string>
     <string name="printers_found_group">Found on the network, not added yet</string>

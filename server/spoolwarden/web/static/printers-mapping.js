@@ -1,7 +1,7 @@
 // Printer slot mapping, manual map by loading filament, diagnostic report, and printer settings.
 import { SW, act, backSettled, clear, disabled, failed, fill, h, needsHub, openHere, resultLine, stale } from "./app-core.js";
 import { changePrinter } from "./printers-add.js";
-import { addressField, codeField, enc, keyField, needs, parsePort, pj, portField, sentence, sheetAsk, t } from "./printers-helpers.js";
+import { addressField, codeField, enc, keyField, listenerToast, needs, parsePort, pj, portField, sentence, sheetAsk, t } from "./printers-helpers.js";
 
 const mapPath = (g, what) => `${enc(g.id)}/${what}`;
 const mpath = (id, what) => `${enc(id)}/manual-map${what ? "/" + what : ""}`;
@@ -225,7 +225,7 @@ function addressRow(ctx, name, bambu, where, edit, changes, onDone) {
 
 export function drawSettings(ctx) {
   const g = ctx.getPage(), p = ctx.meta(g.id), name = p.name || ctx.nameOf(g.id), bambu = p.family !== "klipper", id = enc(g.id), changes = ctx.canChange();
-  const where = bambu ? p.ip : p.host, edit = (body, done) => [`${id}/edit`, body, done], onDone = (_r, done) => changedSettings(ctx, done);
+  const where = bambu ? p.ip : p.host, edit = (body, done) => [`${id}/edit`, body, done], onDone = (r, done) => { listenerToast(r); return changedSettings(ctx, done); };
   const rows = [settingsRow(t("common_field_name"), h("span", {}, name), changes ? sbtn("common_rename", t("common_field_name"), (e) =>
     changePrinter({ title: t("printers_rename_title"), confirm: t("common_rename"), opener: e.currentTarget,
       fields: [SW.field({ label: t("common_field_name"), value: name, check: needs("common_error_name") })] },
@@ -243,12 +243,15 @@ export function drawSettings(ctx) {
       changePrinter({ title: t("printers_key_title", { name }), confirm: t("common_save_key"), opener: e.currentTarget, fields: [keyField({ optional: true })] },
         ([k]) => edit({ api_key: k }, t("printer_set_key_saved")), onDone)) : null));
   }
+  let gone = null;
   const forget = changes ? needsHub(SW.btn(t("printers_forget"), { icon: "trash", cls: "btn--danger", action: "forget", run: async () => {
     const ok = await sheetAsk({ kind: "destructive", title: t("printers_forget_title", { name }), opener: forget, busy: t("common_working"),
       text: t(bambu ? "printers_forget_body_bambu" : "printers_forget_body_klipper", { product: t("app_name") }), confirm: t("printers_forget"),
-      run: async () => { await pj(`${id}/forget`, {}); } });
+      run: async () => { gone = await pj(`${id}/forget`, {}); } });
     if (!ok) return;
-    SW.toast(t("printers_forgotten", { name })); ctx.closePrinter(); await backSettled();
+    SW.toast(t("printers_forgotten", { name }));
+    listenerToast(gone);     // what the Klipper listener did, or the hand-off to the console
+    ctx.closePrinter(); await backSettled();
     if (location.hash !== "#printers") location.hash = "#printers";
     try { await ctx.loadAll(); ctx.drawList(); } catch (e) { /* list reads again */ }
   } })) : null;

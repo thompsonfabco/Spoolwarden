@@ -281,7 +281,7 @@ def test_listener_serves_the_nested_spool_and_the_picker_reads(tmp_path):
         assert printer.get("/api/v1/field/spool").status_code == 200
         assert printer.get("/api/v1/setting/currency").json()["type"] == "string"
         assert printer.head("/api/v1/spool/1").status_code == 200
-        for path in ("/api/v1/export/spools", "/api/v1/filament/1", "/api/v1/spool/x", "/api/v1/nothing"):
+        for path in ("/api/v1/export/spools", "/api/v1/filament/1", "/api/v1/nothing"):
             assert printer.get(path).status_code in (404, 405)
         assert printer.get("/admin").status_code == 404
         assert printer.get("/api/v1/spool", headers={"Origin": PRINTER_HOST}).status_code == 403

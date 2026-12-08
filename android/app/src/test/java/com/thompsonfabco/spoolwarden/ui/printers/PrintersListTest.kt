@@ -414,6 +414,30 @@ class PrintersListTest {
         assertEquals("Workshop X1", vm.state.value.added)
     }
 
+    @Test fun aNewKlipperPrintersListenerNoteIsShownOnceAndCleared() = runTest(dispatcher) {
+        backend.addResult = printer("K1", family = "klipper").copy(listener = "The Klipper compatibility listener admits this printer now.")
+        val vm = PrintersViewModel(backend)
+        vm.openAddKlipper()
+        vm.submitAddKlipper("voron.example", "7125", "Shed", "")
+        runCurrent()
+        assertEquals("The Klipper compatibility listener admits this printer now.", vm.state.value.listenerNote)
+        assertFalse(vm.state.value.listenerHandOff)
+        vm.listenerNoteShown()
+        assertNull(vm.state.value.listenerNote)
+    }
+
+    @Test fun aPairedDevicesAddKeepsTheHandOffToTheConsoleUntilTheNoteIsShown() = runTest(dispatcher) {
+        backend.addResult = printer("K1", family = "klipper").copy(listener = "open the Hub console", listenerHandOff = true)
+        val vm = PrintersViewModel(backend)
+        vm.openAddKlipper()
+        vm.submitAddKlipper("voron.example", "7125", "Shed", "")
+        runCurrent()
+        assertEquals("open the Hub console", vm.state.value.listenerNote)
+        assertTrue(vm.state.value.listenerHandOff)
+        vm.listenerNoteShown()
+        assertFalse(vm.state.value.listenerHandOff)
+    }
+
     @Test fun aRefusedTestStaysInTheFormWithTheHubsMessageAndField() = runTest(dispatcher) {
         backend.testError = ApiError(
             400, "bad_request", "That address is not valid", JsonObject(mapOf("field" to JsonPrimitive("host"))),

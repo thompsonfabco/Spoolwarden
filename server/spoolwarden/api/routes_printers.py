@@ -11,7 +11,7 @@ from starlette.exceptions import HTTPException
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
-from .. import demo, hostaddr, setup_page
+from .. import demo, hostaddr, moonraker_takeover, setup_page
 from ..bridge import auto_slot, family, hardware, registry
 from ..bridge.connection import ACTIONS, NoReply, PrinterOffline, UnknownPrinter
 from ..bridge.klipper import discovery
@@ -236,7 +236,28 @@ async def printer_list(request: Request):
     return JSONResponse(await run_in_threadpool(build))
 
 
-async def _klipper_add(printers, body: dict):
+def _proof(request: Request) -> dict | None:
+    """What the root helper's access check takes from this caller for the Klipper listener: an Enterprise user session.
+    A paired device (the base Hub) has none, so the listener is left as it is and the answer hands over to the console."""
+    token = getattr(request.state, "token", "") or ""
+    if not str(getattr(request.state, "device", "")).startswith("user:"):       # a service account's token is not a helper session
+        return None
+    return {"enterprise_session": token, "client": getattr(request.client, "host", "") or ""} if token else None
+
+
+def _listener_notes() -> tuple[str, str | None]:
+    """(what the Klipper listener did about the change, the console screen to hand over to when the Hub could not change
+    it), taken on the thread that made the change."""
+    return " ".join(moonraker_takeover.take_notes()), moonraker_takeover.take_handoff()
+
+
+def _listener_part(listener: str, handoff: str | None) -> dict:
+    """The answer's listener fields: the sentences, and `console_path` (the console screen's hash, as the inventory answers
+    give it) to open when the Hub could not change the listener."""
+    return {**({"listener": listener} if listener else {}), **({"console_path": handoff} if handoff else {})}
+
+
+async def _klipper_add(printers, body: dict, proof: dict | None = None):
     from ..setup_console.printers_tab import API_KEY, BAD_API_KEY
 
     host, name, port = body.get("host"), _opt(body, "name", str), _opt(body, "port", int, 7125)
@@ -251,9 +272,10 @@ async def _klipper_add(printers, body: dict):
     if isinstance(port, bool) or not 1 <= port <= 65535:
         raise BadRequest("port must be between 1 and 65535", "port")
 
-    def run() -> dict:
+    def run() -> tuple[dict, str, str | None]:
         try:
-            p = discovery.add((name or "").strip() or host.strip(), host.strip(), port)
+            with moonraker_takeover.registering(proof):
+                p = discovery.add((name or "").strip() or host.strip(), host.strip(), port)
         except registry.DuplicatePrinter as e:
             raise BadRequest(str(e), "host") from None
         if key:
@@ -261,9 +283,10 @@ async def _klipper_add(printers, body: dict):
             p = registry.load().get(p.serial, p)
         printers.sync()
         printers.wait_settled(p.serial, FIRST_STATE_WAIT)
-        return _printer_view(p, printers)
+        return (_printer_view(p, printers), *_listener_notes())
 
-    return JSONResponse({"printer": await run_in_threadpool(run)})
+    view, listener, handoff = await run_in_threadpool(run)
+    return JSONResponse({"printer": view, **_listener_part(listener, handoff)})
 
 
 async def _bambu_add_by_address(printers, body: dict):
@@ -295,7 +318,7 @@ async def printer_add(request: Request):
     if fam == "klipper":
         if _family_off(printers, fam):
             return _module_off(fam)
-        return await _klipper_add(printers, body)
+        return await _klipper_add(printers, body, _proof(request))
     if fam != "bambu":
         from ..bridge import onboarding
 
@@ -485,6 +508,7 @@ async def printer_patch(request: Request):
     if not body:
         raise BadRequest("nothing to change: give one or more of " + ", ".join(sorted(PATCH_KEYS)))
     device = request.state.device
+    proof = _proof(request)
 
     def run() -> dict:
         want = _patch_checked(_editable(printers, serial), body)
@@ -494,7 +518,8 @@ async def printer_patch(request: Request):
             changed.append("name")
         if "address" in want:
             host, port, _ = want["address"]
-            registry.set_address(serial, host, port)
+            with moonraker_takeover.registering(proof):     # the old address goes out of the listener, the new one comes in
+                registry.set_address(serial, host, port)
             changed += (["address"] if "address" in body else []) + (["port"] if "port" in body else [])
         if "access_code" in want:
             registry.set_code(serial, want["access_code"], replace=True)
@@ -512,6 +537,7 @@ async def printer_patch(request: Request):
         note = want["address"][2] if "address" in want else None
         if note:
             out["note"] = note
+        out.update(_listener_part(*_listener_notes()))
         return out
 
     try:
@@ -528,23 +554,25 @@ async def printer_delete(request: Request):
     printers = get_ctx(request).printers
     serial = request.path_params["id"]
     device = request.state.device
+    proof = _proof(request)
 
-    def run() -> bool:
+    def run() -> tuple[bool, str, str | None]:
         _editable(printers, serial)
-        gone = registry.remove(serial)
+        with moonraker_takeover.registering(proof):
+            gone = registry.remove(serial)
         if gone:
             auto_slot.default_store().drop_printer(serial)
         printers.sync()
-        return gone
+        return (gone, *_listener_notes())      # what the Klipper listener did about it
 
     try:
-        gone = await run_in_threadpool(run)
+        gone, listener, handoff = await run_in_threadpool(run)
     except _ModuleOffError as e:
         return _module_off("klipper" if e.family == "klipper" else "printers")
     if not gone:
         return _err(404, "not_found", "no such printer")
     log.info("printer forget device_id=%s serial=%s", device, serial)
-    return JSONResponse({"ok": True, "id": serial})
+    return JSONResponse({"ok": True, "id": serial, **_listener_part(listener, handoff)})
 
 
 ROUTES = (

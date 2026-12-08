@@ -1064,6 +1064,51 @@ def test_add_edit_and_forget_go_to_the_kit_with_only_their_keys(managing):
     assert ("DELETE", "/api/printers/sv08-max") in kit.calls
 
 
+def test_the_klipper_listeners_note_passes_through_add_edit_and_forget_and_is_shown(managing, monkeypatch):
+    app, kit = managing
+    note = "The Klipper compatibility listener admits this printer now."
+    screen = "#inventory/klipper"        # the console screen the Hub names when it could not change the listener itself
+    monkeypatch.setattr(kit, "post", lambda path, body: {"printer": {"id": "voron", "name": "Voron"}, "listener": note, "console_path": screen})
+    monkeypatch.setattr(kit, "patch", lambda path, body: {"printer": {"id": "voron", "name": "Voron"}, "changed": ["address"], "listener": note, "console_path": screen})
+    monkeypatch.setattr(kit, "delete", lambda path: {"ok": True, "id": "voron", "listener": note, "console_path": screen})
+    with TestClient(app, base_url=ORIGIN, client=HOME) as c:
+        added = c.post(P + "/add", headers=H, json={"family": "klipper", "host": "voron.local", "name": "Voron"})
+        assert added.json()["listener"] == note and added.json()["console_path"] == screen and added.json()["printer"]["id"] == "voron"
+        edited = c.post(P + "/voron/edit", headers=H, json={"address": "voron2.local"})
+        assert edited.json()["listener"] == note and edited.json()["console_path"] == screen
+        gone = c.post(P + "/voron/forget", headers=H, json={}).json()
+        assert gone["listener"] == note and gone["console_path"] == screen
+    for name in ("printers-add.js", "printers-mapping.js"):
+        assert "listenerToast(" in (STATIC / name).read_text(encoding="utf-8")        # the note is shown beside the add, the edit and the forget
+    assert 't("printers_listener_note"' in (STATIC / "printers-helpers.js").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("hub_page, path, action", [("https://hub.test/setup/", "#inventory/klipper", True), ("", "#inventory/klipper", False),
+                                                    ("https://hub.test/setup/", None, False)])
+def test_the_listener_toast_opens_the_consoles_klipper_screen_only_when_the_hub_names_it_and_its_page_is_reachable(hub_page, path, action):
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    helpers = (STATIC / "printers-helpers.js").read_text(encoding="utf-8")
+    fn = helpers[helpers.index("export function listenerToast("):helpers.index("export const lineNodes")].replace("export ", "", 1)
+    harness = f"""
+const HUB_PAGE = {json.dumps(hub_page)}, t = (key) => key, toasts = [], location = {{ href: "" }};
+const SW = {{ toast: (text, kind, o) => toasts.push({{ text, kind, o }}) }};
+{fn}
+listenerToast({{ listener: "the note", console_path: {json.dumps(path)} }});
+listenerToast({{}});
+const o = toasts[0].o;
+if (o.action) o.action.run();
+console.log(JSON.stringify({{ count: toasts.length, text: toasts[0].text, label: o.action ? o.action.label : null, href: location.href }}));
+"""
+    out = json.loads(subprocess.run([node, "-e", harness], capture_output=True, encoding="utf-8", check=True).stdout)
+    assert out["count"] == 1 and out["text"] == "printers_listener_note"        # a change without a note says nothing
+    assert (out["label"], out["href"]) == (("inv_open_console", hub_page + path) if action else (None, ""))
+
+
 def test_scan_test_and_clear_pass_to_the_kit_with_only_their_keys(managing):
     """the guided add's Klipper search and test, and Clear slot, are twins of the kit's routes."""
     app, kit = managing

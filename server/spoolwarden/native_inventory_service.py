@@ -39,6 +39,7 @@ PRINTER_PATCH_CAP = 16384    # largest body a printer address may PATCH (usage r
 SWITCH_TTL = 5.0    # seconds the printer-edits switch read from the policy file is reused
 POLICY_READ_CAP = 65536    # largest policy file the switch reader accepts
 CLIENT_WRITE_CAP = 65536    # largest body a read-write client may send
+COMPAT_INFO = {"version": "0.27.0", "name": "Spoolwarden inventory", "debug_mode": False, "db_type": "sqlite"}    # /info: the API version the Hub implements (clients branch on it), what is true of the store
 EVENT_LISTENERS = 64    # most event sockets open at once
 EVENT_PER_PEER = 4    # most event sockets one address keeps open
 EVENT_PRINTER_SLOTS = 8    # of EVENT_LISTENERS, the ones only policy printers on the spool socket may take
@@ -431,7 +432,7 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
                            "JOIN filament f ON f.id=s.filament_id LEFT JOIN vendor v ON v.id=f.vendor_id LIMIT 0")
                 if request.query_params.get("writer_authority") == "true" and not legacy:
                     return _writer_proof(database)
-                return {"version": "1.0", "name": "Spoolwarden inventory"}
+                return dict(COMPAT_INFO)
             kind = operation[0]
             if kind not in ("vendor", "filament", "spool"):
                 raise SpoolmanError("unknown inventory operation", 404)
@@ -523,7 +524,7 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
             if first == "info":
                 db.execute("SELECT s.payload, f.payload, v.payload FROM spool s "
                            "JOIN filament f ON f.id=s.filament_id LEFT JOIN vendor v ON v.id=f.vendor_id LIMIT 0")
-                return {"version": "1.0", "name": "Spoolwarden inventory"}, []
+                return dict(COMPAT_INFO), []
             if first in LOOKUP_ROUTES:
                 return inventory.lookup(first), []
             kind = first
@@ -673,9 +674,15 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
                 return await client_endpoint(request, method, operation)
             if role is not None and method != "GET" and client_route(method, operation) == "none":
                 return JSONResponse({"detail": "Not Found"}, status_code=404)
+            if printer and method == "GET" and (printer_allows(method, operation, edits_on)
+                                                or (len(operation) == 2 and operation[0] == "spool")):
+                # Reads are answered by the client path, so a printer address sees what a listed client sees (sort,
+                # record shape, a bad id). A spool route with an id that is no number reaches it only to be refused as it
+                # refuses it; nothing else is added to what a printer address may read.
+                return await client_endpoint(request, method, operation)
             if not printer or not printer_allows(method, operation, edits_on):
                 if method == "GET":
-                    return JSONResponse({"message": "unknown inventory operation"}, status_code=404)
+                    return JSONResponse({"detail": "Not Found"}, status_code=404)      # as an unknown path is answered
                 return JSONResponse({"message": "not allowed from a printer address"}, status_code=403)
             if request.method in ("PUT", "PATCH") and not rate_ok(request.client.host):
                 return JSONResponse({"message": "printer usage rate exceeded"}, status_code=429)

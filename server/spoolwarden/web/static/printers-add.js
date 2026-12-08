@@ -1,6 +1,6 @@
 // Guided add-printer sheet and printer-change helper.
 import { SW, clear, failed, h, openHere, resultLine } from "./app-core.js";
-import { addressField, codeField, enc, keyField, parsePort, pj, portField, sheetAsk, t } from "./printers-helpers.js";
+import { addressField, codeField, enc, keyField, listenerToast, parsePort, pj, portField, sheetAsk, t } from "./printers-helpers.js";
 
 export async function changePrinter(o, send, after) {
   let r = null, done = "";
@@ -123,6 +123,7 @@ export function guidedAdd(ctx, opener, seed) {
         ...(st.serial && v(f.bAddr) === st.foundAt ? { serial: st.serial } : {}) }
         : { family: "klipper", host: v(f.kAddr), port: parsePort(v(f.kPort)), ...(v(f.kName) ? { name: v(f.kName) } : {}), ...(v(f.kKey) ? { api_key: v(f.kKey) } : {}) };
       added_ = await pj("add", sent);
+      listenerToast(added_);     // what the Klipper listener did, or the offer, or the hand-off to the console
       go("map");
     } catch (e) { failed(line, e, () => submit(force)); }
     finally { SW.idle(go_); }

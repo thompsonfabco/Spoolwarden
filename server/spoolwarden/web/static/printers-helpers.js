@@ -1,5 +1,5 @@
 // Small helpers, status/slot formatters, form fields, and printer card builders.
-import { SW, BASE, api, h, needsHub, openHere, resultLine, says } from "./app-core.js";
+import { SW, BASE, HUB_PAGE, api, h, needsHub, openHere, resultLine, says } from "./app-core.js";
 
 export const API = BASE + "/api/printers";
 export const KEY = "spoolwarden.printer";
@@ -87,6 +87,13 @@ export async function pj(path, body) {
   return api(path ? "printers/" + path : "printers", body === undefined ? {} : { method: "POST", body });
 }
 
+// What the Klipper listener did about a printer change; when this Hub could not change it, the toast opens the console's
+// Klipper screen (`console_path`, the same hand-off as the inventory's) when the Hub's page is reachable.
+export function listenerToast(r) {
+  if (!r || !r.listener) return;
+  const open = r.console_path && HUB_PAGE ? { action: { label: t("inv_open_console"), run: () => { location.href = HUB_PAGE + r.console_path; } } } : {};
+  SW.toast(t("printers_listener_note", { note: r.listener }), "ok", open);
+}
 export const lineNodes = (lines) => [lines].flat().flatMap((x, i) => (i ? [h("br"), x] : [x]));
 export const needs = (key) => (v) => (v.trim() ? null : t(key));
 export const codeField = (hint) => SW.field({ type: "secret", label: t("common_field_access_code"), hint, check: needs("common_error_access_code") });

@@ -14,9 +14,12 @@ import com.thompsonfabco.spoolwarden.nav.PrintersRoute
 import com.thompsonfabco.spoolwarden.nav.SpoolRoute
 import com.thompsonfabco.spoolwarden.nav.Tab
 import com.thompsonfabco.spoolwarden.nav.mapOfferRoute
+import com.thompsonfabco.spoolwarden.net.ConsoleScreens
 import com.thompsonfabco.spoolwarden.ui.app.HubNoticePage
 import com.thompsonfabco.spoolwarden.ui.components.NoticeKind
 import com.thompsonfabco.spoolwarden.ui.history.showUndoable
+import com.thompsonfabco.spoolwarden.ui.inventory.consoleHandOff
+import com.thompsonfabco.spoolwarden.ui.inventory.lanConsoleAddress
 import com.thompsonfabco.spoolwarden.ui.printers.ManualMapEntry
 import com.thompsonfabco.spoolwarden.ui.printers.PickSpoolEntry
 import com.thompsonfabco.spoolwarden.ui.printers.PrinterEntry
@@ -50,6 +53,7 @@ private fun NavGraphBuilder.printersListRoute(env: NavGraphEnv) {
                 env.nav.navigate(PrinterSettingsRoute(id, replaceCode = true))
             },
             onPairAgain = env.app.router::pairAgain,
+            consoleFor = { consoleHandOff(ConsoleScreens.KLIPPER, env.hubUi.hub, lanConsoleAddress(env.config)) },
             onMapOffer = { id, mapNow -> env.nav.navigate(mapOfferRoute(id, mapNow)) },
             printerDetail = { id, embedded, _ ->
                 PrinterEntry(
@@ -93,6 +97,7 @@ private fun NavGraphBuilder.printerDetailRoutes(env: NavGraphEnv) {
         PrinterSettingsEntry(
             env.currentApi, e.toRoute<PrinterSettingsRoute>().id, e.toRoute<PrinterSettingsRoute>().replaceCode,
             onPairAgain = env.app.router::pairAgain,
+            consoleFor = { consoleHandOff(ConsoleScreens.KLIPPER, env.hubUi.hub, lanConsoleAddress(env.config)) },
             onForgotten = { name ->
                 env.nav.popBackStack<PrintersRoute>(inclusive = false)
                 val said = env.context.getString(R.string.printer_forget_done, name)

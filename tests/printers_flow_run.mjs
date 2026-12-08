@@ -154,6 +154,7 @@ async function main() {
       await sleep(1500);
       facts.sheetLeft = await evaluate(`(document.querySelector("dialog[open]") || {}).innerText || ""`);
       facts.added = await evaluate(`document.body.innerText.includes("Added.")`);
+      facts.toasts = await evaluate(`[...document.querySelectorAll(".toast__text")].map((e) => e.textContent)`);       // what the Klipper listener said, when it said anything
       facts.cardsAfter = await evaluate(`document.querySelectorAll(".pitem").length`);
     } else if (flow === "clear-slot") {
       // Clear slot is on every slot, with or without a spool; the dry run is read, a sheet asks, the real call answers

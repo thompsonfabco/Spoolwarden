@@ -130,6 +130,7 @@ class Api(
     suspend fun printer(id: String): PrinterDetail = printer(this, id)
     suspend fun editPrinter(id: String, changes: JsonObject): PrinterEditResult = editPrinter(this, id, changes)
     suspend fun removePrinter(id: String) = removePrinter(this, id)
+    suspend fun removePrinterNoted(id: String): ListenerNote? = removePrinterNoted(this, id)
     suspend fun command(id: String, action: String): CommandResult = command(this, id, action)
     fun cameraHlsUrl(id: String): String = cameraHlsUrl(this, id)
     fun cameraMjpegUrl(id: String): String = cameraMjpegUrl(this, id)

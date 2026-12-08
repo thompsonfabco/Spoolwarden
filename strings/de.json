@@ -1529,6 +1529,7 @@
   "printers_forget_cert_title": "Zertifikat von {name} vergessen?",
   "printers_forget_title": "{name} vergessen?",
   "printers_forgotten": "{name} vergessen.",
+  "printers_listener_note": "Klipper-Kompatibilität: {note}",
   "printers_dismissed": "{name} verworfen.",
   "printers_found_group": "Im Netzwerk gefunden, noch nicht hinzugefügt",
   "printers_group_actions": "Aktionen",

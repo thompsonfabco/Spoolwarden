@@ -378,7 +378,12 @@ class PrintersApp:
         body = {k: b[k] for k in ADD_KEYS if k in b}
         log.info("printers tab: add a %s printer", body.get("family", "bambu"))
         r = await self._kit_call(self.kit.post, "/api/printers", body)
-        return {"printer": {k: (r.get("printer") or {}).get(k) for k in MANAGE_FIELDS}}
+        out = {"printer": {k: (r.get("printer") or {}).get(k) for k in MANAGE_FIELDS}}
+        if r.get("listener"):
+            out["listener"] = r["listener"]       # what the Klipper listener did about the new printer
+        if r.get("console_path"):
+            out["console_path"] = r["console_path"]     # where the owner finishes it, when this Hub could not
+        return out
 
     async def scan(self, request: Request):
         """The owner's Scan for Klipper printers on this Hub's network: the kit's route with no subnet (its own /24)."""
@@ -405,6 +410,9 @@ class PrintersApp:
         out = {"printer": {k: (r.get("printer") or {}).get(k) for k in MANAGE_FIELDS}, "changed": r.get("changed", [])}
         if r.get("note"):
             out["note"] = r["note"]
+        for k in ("listener", "console_path"):      # what the Klipper listener did about the new address, and where to finish it
+            if r.get(k):
+                out[k] = r[k]
         return out
 
     async def forget(self, request: Request):

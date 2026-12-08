@@ -19,6 +19,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.thompsonfabco.spoolwarden.net.Api
 import com.thompsonfabco.spoolwarden.net.SlotSpool
+import com.thompsonfabco.spoolwarden.ui.inventory.HandOff
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -38,9 +39,10 @@ fun PrintersListEntry(
     onMapOffer: (String, Boolean) -> Unit = { id, _ -> onOpen(id) },
     printerDetail: (@Composable (id: String, embedded: Boolean, onClose: () -> Unit) -> Unit)? = null,
     onSummary: (String) -> Unit = {},
+    consoleFor: () -> HandOff = { HandOff.Hidden },
 ) {
     val vm = viewModel { PrintersViewModel(ApiPrinterBackend(currentApi)) }
-    PrintersScreen(vm, onOpen = onOpen, onPairAgain = onPairAgain, onReplaceCode = onReplaceCode, onMapOffer = onMapOffer, printerDetail = printerDetail, onSummary = onSummary)
+    PrintersScreen(vm, onOpen = onOpen, onPairAgain = onPairAgain, onReplaceCode = onReplaceCode, onMapOffer = onMapOffer, printerDetail = printerDetail, onSummary = onSummary, consoleFor = consoleFor)
 }
 
 /** One printer's screen. [api] gives the camera its client and stream addresses. */
@@ -87,13 +89,20 @@ private const val CAMERA_PREFS = "printer_camera"
 
 /** Printer settings; [onForgotten] runs after the printer is forgotten, with its name (for the toast). */
 @Composable
-fun PrinterSettingsEntry(currentApi: () -> Api, id: String, replaceCode: Boolean, onPairAgain: () -> Unit, onForgotten: (String) -> Unit) {
+fun PrinterSettingsEntry(
+    currentApi: () -> Api,
+    id: String,
+    replaceCode: Boolean,
+    onPairAgain: () -> Unit,
+    onForgotten: (String) -> Unit,
+    consoleFor: () -> HandOff = { HandOff.Hidden },
+) {
     val backend = remember { ApiPrinterBackend(currentApi) }
     val vm = viewModel { PrinterViewModel(backend, id) }
     val family = vm.state.collectAsState().value.printer?.family
     // made once the printer's family is known (it decides the rows); kept for the visit
     val edit = family?.let { f -> viewModel(key = f) { PrinterEditViewModel(backend, id, f, vm::showPrinter) } }
-    PrinterSettingsScreen(vm, edit, onPairAgain, onForgotten, openAccessCode = replaceCode)
+    PrinterSettingsScreen(vm, edit, onPairAgain, onForgotten, openAccessCode = replaceCode, consoleFor = consoleFor)
 }
 
 /** Map a printer's slots by loading filament by hand. */
