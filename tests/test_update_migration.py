@@ -2048,7 +2048,7 @@ def test_the_managed_checks_open_the_database_read_only_and_last(tmp_path, monke
     _wal_db(db, keep_open=False)
     events = []
     real = pf.sqlite3.connect
-    monkeypatch.setattr(pf.sqlite3, "connect", lambda uri, *a, **k: events.append(uri) or real(uri, *a, **k))
+    monkeypatch.setattr(pf.sqlite3, "connect", lambda target, *a, **k: events.append(target) or real(target, *a, **k))
     monkeypatch.setattr(pf, "main_pid", lambda unit: events.append("main_pid") or 4242)
     monkeypatch.setattr(pf, "owns_file", lambda pid, info: events.append("owns_file") or True)
     size, found = pf.managed_checks(db)
