@@ -9,10 +9,10 @@ const SW = globalThis.SW;
 // The texts of the screens by catalogue key, with the English words used until NI-9 adds the keys (wave 2).
 const WORDS = {
   inv_import_title: "Import from Spoolman",
-  inv_import_url: "Address of the Spoolman",
+  inv_import_url_label: "Address of the Spoolman",
   inv_import_url_button: "Import from this address",
   inv_import_url_placeholder: "http://",
-  inv_import_file: "Spoolman database file",
+  inv_import_file_label: "Spoolman database file",
   inv_import_file_button: "Upload and import the file",
   inv_import_confirm: "Import the inventory? This Hub's inventory must be empty. The source is not changed.",
   inv_import_anyway: "Import even if the source changed while it was read",
@@ -95,7 +95,7 @@ function startJob(box, name, body, question, opener) {
 
 function importScreen(state) {
   const box = sbox(), certBox = h("div");
-  const url = SW.field({ label: T("inv_import_url"), name: "import_url", attrs: { autocomplete: "off", placeholder: T("inv_import_url_placeholder") } });
+  const url = SW.field({ label: T("inv_import_url_label"), name: "import_url", attrs: { autocomplete: "off", placeholder: T("inv_import_url_placeholder") } });
   const anyway = SW.check ? SW.check({ label: T("inv_import_anyway"), checked: false }) : null;
   const question = { title: T("inv_import_title"), confirm: T("inv_import_url_button"), text: T("inv_import_confirm"), started: T("inv_import_started") };
   const start = (trust) => (e) => startJob(box, "inventory_import_url", {
@@ -116,7 +116,7 @@ function importScreen(state) {
       await start(null)({ currentTarget: opener });
     });
   };
-  const file = SW.field({ type: "file", label: T("inv_import_file"), name: "import_file", attrs: { "aria-required": "false" } });
+  const file = SW.field({ type: "file", label: T("inv_import_file_label"), name: "import_file", attrs: { "aria-required": "false" } });
   const send = SW.btn(T("inv_import_file_button"), { cls: "btn--ghost", action: "import-file", run: (e) => {
     const f = file._control.files[0];
     if (!f) return;
