@@ -43,9 +43,9 @@ USER_COMMANDS = [
 def _route(tmp_path, args, station=False, result=False, stdin=False, db_group=False):
     stubs = tmp_path / "bin"
     stubs.mkdir(exist_ok=True)
-    # runuser prints the options it was given before `--` on stderr, then the command after it as the route
-    runuser = ('opts=(); while [ "$1" != -- ]; do opts+=("$1"); shift; done; shift; echo "RUNUSER ${opts[*]}" >&2; '
-               'echo "AS-USER $*"') + ('; echo "STDIN:$(cat)"' if stdin else "")
+    # runuser writes the options it was given before `--` to a file, and prints the command after it as the route
+    runuser = ('opts=(); while [ "$1" != -- ]; do opts+=("$1"); shift; done; shift; '
+               f'echo "${{opts[*]}}" > {tmp_path / "runuser-opts"}; echo "AS-USER $*"') + ('; echo "STDIN:$(cat)"' if stdin else "")
     for name, body in (("id", 'echo 0'), ("runuser", runuser),
                        ("getent", 'exit 0' if db_group else 'exit 2'),
                        ("systemctl", "exit 1"), ("pgrep", "exit 1"), ("fk", 'echo "AS-ROOT $*"')):
@@ -167,19 +167,24 @@ def test_catalog_add_of_a_missing_file_is_exit_2_with_options_too(tmp_path, old,
                                                                                            "of one catalog entry as a JSON file.\n")
 
 
+def _runuser_opts(tmp_path):
+    """The options the stub runuser was given before `--`."""
+    return (tmp_path / "runuser-opts").read_text(encoding="utf-8").strip()
+
+
 def test_the_service_user_is_given_the_database_group_when_it_exists(tmp_path):
     r = _route(tmp_path, ["status"], result=True, db_group=True)
     assert r.stdout.startswith("AS-USER ")
-    assert r.stderr.strip() == "RUNUSER -u filament-kit -g filament-kit -G filament-kit -G spoolwarden-db"
+    assert _runuser_opts(tmp_path) == "-u filament-kit -g filament-kit -G filament-kit -G spoolwarden-db"
 
 
 def test_the_service_user_is_run_without_the_database_group_when_it_does_not_exist(tmp_path):
     r = _route(tmp_path, ["status"], result=True)
     assert r.stdout.startswith("AS-USER ")
-    assert r.stderr.strip() == "RUNUSER -u filament-kit"
+    assert _runuser_opts(tmp_path) == "-u filament-kit"
 
 
 @pytest.mark.parametrize("args", [["status"], ["printer", "list"], ["catalog", "add", "-"]], ids=" ".join)
 def test_every_user_route_carries_the_database_group(tmp_path, args):
-    r = _route(tmp_path, args, result=True, db_group=True)
-    assert "-G spoolwarden-db" in r.stderr
+    _route(tmp_path, args, result=True, db_group=True)
+    assert "-G spoolwarden-db" in _runuser_opts(tmp_path)
