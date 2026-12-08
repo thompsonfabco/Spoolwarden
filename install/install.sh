@@ -159,6 +159,19 @@ pf_check() {               # the preflight of plan 2.7 step 1 (after the program
 }
 migrate_phase() { printf '%s\n' "$1" > "$SELF_DIR/.phase"; }   # the last step the run started; read by the failure rule
 
+# `--migrate` only: the first pip call of the program install (`pip install --upgrade pip`) tried in a scratch venv, before
+# phase 4 and before anything of the 0.7.7 program is touched. With the package index out of reach the run ends here as
+# "nothing was changed" (the units it stopped are started again) instead of after the program was replaced.
+migrate_pip_probe() {
+    local probe
+    probe=$(mktemp -d) || die "no scratch folder could be made; nothing was changed"
+    if ! { python3 -m venv "$probe/venv" && "$probe/venv/bin/python" -m pip install -q --upgrade pip; }; then
+        rm -rf "$probe"
+        die "pip could not install from the package index (is the network up?); nothing was changed"
+    fi
+    rm -rf "$probe"
+}
+
 # `--migrate`, the terminal side: unpack the kept tarball into a folder of its own (get.sh deletes its own when the
 # terminal hangs up), start the unit without --pipe or --wait, and only follow its journal.
 migrate_start() {
@@ -565,6 +578,7 @@ OLD_NAME=0                 # asked before the new command is installed below
 if from_old_name /usr/local/bin; then OLD_NAME=1; fi
 say "Installing Spoolwarden ($(basename "$WHEEL"))"
 mkdir -p "$OPT"
+[ "$MIGRATE" -ne 3 ] || migrate_pip_probe                  # before phase 4 and before the old venv or marker is touched
 # Earlier versions bundled the spec library inside the program. Keep a copy of it before the venv is replaced and
 # hand it to the new program below, so an upgrade keeps its library (and its profiles do not change).
 LEGACY_LIB=""
