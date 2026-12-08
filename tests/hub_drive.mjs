@@ -55,7 +55,7 @@ async function main() {
   const proc = spawn(exe, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run",
     "--no-default-browser-check", "--disable-extensions", "--disable-gpu",
     // a headless window that is not in front is not throttled, so a run beside others keeps its timers (a call that waited 30 s)
-    "--disable-renderer-backgrounding", "--disable-background-timer-throttling", "--disable-backgrounding-occluded-windows", ...linux, "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
+    "--disable-renderer-backgrounding", "--disable-background-timer-throttling", "--disable-backgrounding-occluded-windows", ...linux, "about:blank"], { stdio: ["ignore", "ignore", "pipe"], env: { ...process.env, TMPDIR: profile } });
   let err = "", gone = null;
   proc.stderr.on("data", (d) => { err = (err + d).slice(-2000); });
   proc.on("exit", (code, signal) => { gone = signal || code; });

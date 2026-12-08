@@ -23,7 +23,7 @@ const exe = env.AUT5_BROWSER || [...roots.flatMap((r) => [`${r}\\Microsoft\\Edge
 if (!exe) { console.error("AUT-5: no Chrome, Edge or Chromium found (set AUT5_BROWSER)"); process.exit(2); }
 const profile = mkdtempSync(join(tmpdir(), "aut5-flash-"));
 const linux = process.platform === "linux" ? ["--no-sandbox", "--disable-dev-shm-usage"] : [];
-const proc = spawn(exe, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--disable-gpu", ...linux, "about:blank"], { stdio: "ignore" });
+const proc = spawn(exe, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--disable-gpu", ...linux, "about:blank"], { stdio: "ignore", env: { ...process.env, TMPDIR: profile } });  // the headless browser; its temp folders go in its profile
 const cleanup = () => { endOwnBrowser(proc); try { rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* held */ } };
 process.once("exit", cleanup);
 const checks = [], audit = [];

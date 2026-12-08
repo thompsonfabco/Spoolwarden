@@ -37,7 +37,7 @@ async function main() {
   const profile = mkdtempSync(join(tmpdir(), "aut5-"));
   const linux = process.platform === "linux" ? ["--no-sandbox", "--disable-dev-shm-usage"] : [];
   const proc = spawn(exe, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run",
-    "--no-default-browser-check", "--disable-extensions", "--disable-gpu", ...linux, "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
+    "--no-default-browser-check", "--disable-extensions", "--disable-gpu", ...linux, "about:blank"], { stdio: ["ignore", "ignore", "pipe"], env: { ...process.env, TMPDIR: profile } });
   let browserErr = "", browserExit = null;
   proc.stderr.on("data", (d) => { browserErr = (browserErr + d).slice(-2000); });
   proc.on("exit", (code, signal) => { browserExit = signal || code; });

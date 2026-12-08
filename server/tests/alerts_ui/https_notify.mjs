@@ -30,8 +30,9 @@ await new Promise((r) => server.listen(0, "127.0.0.1", r));
 const origin = `https://localhost:${server.address().port}`;
 const profile = mkdtempSync(join(tmpdir(), "aut5-https-"));
 const linux = process.platform === "linux" ? ["--no-sandbox", "--disable-dev-shm-usage"] : [];
+// the headless browser; its temp folders go in its profile
 const proc = spawn(exe, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--disable-gpu", "--no-default-browser-check",
-  ...(args.mode === "flag" ? ["--ignore-certificate-errors"] : []), ...linux, "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
+  ...(args.mode === "flag" ? ["--ignore-certificate-errors"] : []), ...linux, "about:blank"], { stdio: ["ignore", "ignore", "pipe"], env: { ...process.env, TMPDIR: profile } });
 let err = "", gone = null;
 proc.stderr.on("data", (d) => { err = (err + d).slice(-1500); });
 proc.on("exit", (c, s) => { gone = s || c; });
