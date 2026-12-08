@@ -1303,6 +1303,22 @@ def test_failing_units_names_the_enabled_units_that_are_not_active(server_env, m
     assert e.um.failing_units() == ""
 
 
+def test_apply_clears_the_pre_0_8_rollback_target_only_once_the_settings_are_native(server_env):
+    e = server_env
+    save_settings(e)
+    e.updates._write_state(previous="0.7.7", failed="0.8.0")
+    assert e.um.clear_old_rollback() is False and e.updates._read_state().get("previous") == "0.7.7"   # settings name the old inventory
+    cfg = e.config.load()
+    cfg["inventory_backend"] = "native"
+    cfg["spoolman_url"] = "http://127.0.0.1:7913"
+    e.config.save(cfg)
+    assert e.um.clear_old_rollback() is True
+    st = e.updates._read_state()
+    assert st.get("previous") is None and st.get("failed") is None
+    e.updates._write_state(previous="0.8.0")                                                           # a real 0.8 rollback copy stays
+    assert e.um.clear_old_rollback() is False and e.updates._read_state().get("previous") == "0.8.0"
+
+
 def test_finish_writes_the_report_a_cut_left_unwritten_before_it_reads_it(server_env, monkeypatch):
     e = server_env
     order = []

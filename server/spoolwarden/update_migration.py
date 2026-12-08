@@ -198,6 +198,24 @@ def finish(*, out=print) -> None:
         out(line)
 
 
+def clear_old_rollback() -> bool:
+    """Settings native and the updater's `previous` older than 0.8.0 (what the update records before the program install):
+    after the switch it is no rollback target, so clear it as `finish` does. For a switch finished by `modules apply` after
+    a stop between the save and `finish`. True when it was cleared."""
+    from . import release, updates
+
+    prev = updates._read_state().get("previous")
+    if not isinstance(prev, str) or names_spoolman(config.load_raw()):
+        return False
+    try:
+        if release.parse_version(prev) >= (0, 8, 0):
+            return False
+    except release.ReleaseError:
+        return False
+    updates._write_state(previous=None, failed=None)
+    return True
+
+
 def report_lines(report) -> list[str]:
     """The result for the terminal: counts, fields, anomalies, and for a source that keeps running that it will diverge."""
     if report is None:
