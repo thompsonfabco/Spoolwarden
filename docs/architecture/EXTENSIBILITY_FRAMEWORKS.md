@@ -200,9 +200,12 @@ There is no guided migration job, and the `inventory-migrate` command only point
 migrate from. To bring in an old Spoolman inventory, use the
 import screen under **Settings → Inventory** or
 `sudo spoolwarden inventory import --from-url URL --yes` (or `--from-file PATH`).
-The page reads the source's certificate through the Hub's own network filter, which allows this network only (private,
-link-local and localhost addresses). For any other address (a public one, or a VPN overlay such as 100.64.0.0/10) the page
-says so and shows the command above; the command has no such filter. Who may reach it: the probe needs the setup code or a
+The page reads the source's certificate through the Hub's own network filter (`IPAddressAllow` in
+`install/systemd/filament-kit.service`), which allows localhost, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, fe80::/10,
+fc00::/7 and two public ranges (160.79.104.0/21 and 2607:6bc0::/48). IPv4 link-local
+(169.254.0.0/16) is not allowed. For any other address (a public one, or a VPN overlay such as 100.64.0.0/10) the page says so and shows the
+command above; the command has no such filter, and it accepts plain http for private, loopback, link-local and
+100.64.0.0/10 addresses, so for a public address the page says that https is needed instead. Who may reach it: the probe needs the setup code or a
 trusted session, returns only the certificate's fingerprint, subject and end date and the source's version, and names an
 unreachable port only by its error class; the import job itself (root, no IP filter) reads only `/api/v1/` from the address
 it was given, so a hand-made job request is limited to the same reads. The page helper keeps no network and writes only its

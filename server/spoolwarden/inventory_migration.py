@@ -86,7 +86,9 @@ class MigrationError(RuntimeError):
 
 
 class OutsideNetwork(MigrationError):
-    """The address is one the kernel's IP filter of the process refuses (a public, CGNAT or link-local address)."""
+    """The address is one the kernel's IP filter of the process refuses: anything but localhost, 10.0.0.0/8, 172.16.0.0/12,
+    192.168.0.0/16, fe80::/10, fc00::/7, 160.79.104.0/21 and 2607:6bc0::/48 (so IPv4 link-local 169.254.0.0/16, 100.64.0.0/10
+    and the rest of the public addresses)."""
 
 
 # ---------------------------------------------------------------- data shapes

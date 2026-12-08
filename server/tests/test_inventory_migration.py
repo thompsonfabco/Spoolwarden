@@ -1660,3 +1660,28 @@ def test_the_import_jobs_run_in_the_job_unit_which_has_no_run_time_limit_of_the_
         assert name in helper_jobs.JOBS             # started as a job unit, never run inside the helper's own process
     helper_text = (Path(ops_system.__file__)).read_text(encoding="utf-8")
     assert "run_pending" not in helper_text and "_run_import" not in helper_text
+
+
+REPO_ROOT = Path(__file__).resolve().parents[2]  # the checkout the docs and the unit file are read from
+
+
+def test_the_api_doc_says_info_answers_with_the_spoolman_api_version_not_the_hubs():
+    """B-RC1: `GET /info` returns COMPAT_INFO, the Spoolman API version the Hub implements."""
+    service = pytest.importorskip("spoolwarden.native_inventory_service", reason="the server dependencies are not installed here")
+    doc = (REPO_ROOT / "docs" / "compatible-inventory-api.md").read_text(encoding="utf-8")
+    line = next(ln for ln in doc.splitlines() if "GET /info" in ln)
+    assert service.COMPAT_INFO["version"] in line and service.COMPAT_INFO["name"].split()[0] in line
+    assert "not Spoolman's" not in line
+
+
+def test_the_import_docs_name_the_networks_the_unit_really_allows():
+    """B-RC2: the page's filter is the unit's `IPAddressAllow` line; the doc and the OutsideNetwork docstring list those entries."""
+    unit = (REPO_ROOT / "install" / "systemd" / "filament-kit.service").read_text(encoding="utf-8")
+    allowed = next(ln for ln in unit.splitlines() if ln.startswith("IPAddressAllow=")).split("=", 1)[1].split()
+    doc = (REPO_ROOT / "docs" / "architecture" / "EXTENSIBILITY_FRAMEWORKS.md").read_text(encoding="utf-8")
+    page = doc[doc.index("The page reads the source's certificate"):].split("Who may reach it", 1)[0]
+    page = " ".join(page.split())
+    for entry in allowed + ["169.254.0.0/16"]:
+        assert entry in page, entry
+        assert entry in " ".join((mig.OutsideNetwork.__doc__ or "").split()), entry
+    assert "link-local and localhost addresses" not in page and "is not allowed" in page
