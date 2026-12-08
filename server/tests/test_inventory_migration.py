@@ -218,7 +218,7 @@ def test_stage_builds_beside_the_target_and_links_nothing(native, tmp_path):
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX ownership")
 def test_stage_needs_no_service_user_that_apply_creates_later(native, tmp_path, monkeypatch):
-    """F-03: a Hub on Spoolman has no spoolwarden-inventory user while the new store is staged (the cutover makes it)."""
+    """F-03: a Hub still on the old inventory has no service user while the new store is staged (the cutover makes it)."""
     import pwd
 
     monkeypatch.undo()  # the fixture's mapping of the service user to the test user goes
@@ -368,6 +368,48 @@ def test_cutover_order_ends_with_the_config_save(cut, native):
     assert native.exists() and mig.meta_path().exists() and not staged.folder.exists()
     assert mig.read_report() is not None and mig.read_report().counts == mig.Counts(1, 1, 1)   # written after the save
     assert not any(isinstance(e, tuple) and e[:1] == ("start",) for e in events)   # `finish` starts the units
+
+
+@pytest.fixture
+def owners(native, monkeypatch):
+    """Who owns what, modelled: every chown is recorded, a path nobody chowned is root's, and an admission lock made
+    as root is handed to its folder's modelled owner (what the real code reads with fstat)."""
+    from spoolwarden import work_admission
+
+    seen: dict[str, tuple[int, int]] = {}  # path -> the (uid, gid) it was last given; absent = root's
+    monkeypatch.setattr(mig, "_service_ids", lambda: (4242, 4343))
+    monkeypatch.setattr(mig.apply, "execute", lambda actions: None)
+    monkeypatch.setattr(mig.os, "chown", lambda path, uid, gid: seen.__setitem__(str(path), (uid, gid)))
+    monkeypatch.setattr(work_admission.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(work_admission.os, "fchown", lambda fd, uid, gid: seen.__setitem__(
+        os.readlink(f"/proc/self/fd/{fd}"), seen.get(str(native.parent), (0, 0))))
+    return seen
+
+
+@pytest.mark.skipif(os.name != "posix" or not os.path.isdir("/proc/self/fd"), reason="POSIX ownership")
+def test_the_lock_is_taken_in_a_folder_the_service_user_already_owns(native, owners):
+    """F-06: with the folder absent the lock took root's ownership from the folder root made."""
+    from spoolwarden import update_migration as um
+
+    assert not native.parent.exists()
+    with um.leases():
+        lock = native.with_name(native.name + ".admission-lock")
+        assert owners[str(native.parent)] == (4242, 4343) and lock.exists()
+        assert owners[str(lock)] == (4242, 4343)
+
+
+@pytest.mark.skipif(os.name != "posix" or not os.path.isdir("/proc/self/fd"), reason="POSIX ownership")
+def test_no_file_in_the_native_folder_is_root_s_after_the_migration_steps(cut, native, owners):
+    from spoolwarden import update_migration as um
+
+    staged, state, events = cut
+    raw = dict(state["cfg"])
+    with um.leases():
+        mig.cutover(staged, raw, {**raw, "inventory_backend": "native"}, units=["hub.service"], policy=None, step=lambda s: None)
+    names = sorted(p.name for p in native.parent.iterdir())
+    assert names == sorted([native.name, mig.META_NAME, native.name + ".admission-lock"])
+    assert {p.name: owners.get(str(p)) for p in [native.parent, *native.parent.iterdir()]} == {
+        native.parent.name: (4242, 4343), **{n: (4242, 4343) for n in names}}
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX ownership")

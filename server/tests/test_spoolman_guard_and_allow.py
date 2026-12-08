@@ -209,6 +209,27 @@ def test_native_init_never_touches_an_existing_file(tmp_path, kind, name):
     assert run.cmds == [] and present.read_bytes() == b"whatever is there"
 
 
+def test_native_init_hands_a_root_owned_admission_lock_to_the_service_user(tmp_path, monkeypatch):
+    """F-06: a Hub migrated by an affected build has the lock root's; `modules apply` repairs it, and only that file."""
+    store = _native_file(tmp_path, "inventory.db")
+    store.write_bytes(b"the store")
+    lock = _native_file(tmp_path, "inventory.db.admission-lock")
+    lock.write_bytes(b"")
+    other = _native_file(tmp_path, "inventory.db.not-a-lock")
+    other.write_bytes(b"")
+    monkeypatch.setattr(apply_executor, "_root_owned", lambda p: True)
+    run = _Cmds()
+    apply.execute([apply.Action("native_init", "/var/lib/spoolwarden-inventory/inventory.db")], run=run,
+                  resources=ROOT / "install", root=tmp_path)
+    assert run.cmds == [["chown", "spoolwarden-inventory:spoolwarden-inventory",
+                         "/var/lib/spoolwarden-inventory/inventory.db.admission-lock"]]
+    monkeypatch.setattr(apply_executor, "_root_owned", lambda p: False)
+    run = _Cmds()
+    apply.execute([apply.Action("native_init", "/var/lib/spoolwarden-inventory/inventory.db")], run=run,
+                  resources=ROOT / "install", root=tmp_path)
+    assert run.cmds == []                                                    # one the service owns is left alone
+
+
 def _kit_spoolman(tmp_path, *, marker=True, data=True):
     """A Spoolman as the 0.7 installer left it, under a root folder."""
     opt = tmp_path / "opt/spoolman"
