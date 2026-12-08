@@ -212,7 +212,7 @@ with `sudo spoolwarden catalog update`, or turn on the `library` Feature to also
 - [docs/user-guide.md](docs/user-guide.md): Setups, every command, printers and slot mapping, Slicer presets,
   the Weigh Station, the Claude connector and the web app, remote access, order history, troubleshooting.
 - [docs/klipper.md](docs/klipper.md): Klipper printers (Moonraker), the Klipper add-on and Spool Sync.
-- [docs/spoolman-compatible-api.md](docs/spoolman-compatible-api.md): the Spoolman-compatible API on port 7912 for your other tools, and who may use it.
+- [docs/compatible-inventory-api.md](docs/compatible-inventory-api.md): the compatible inventory API for your other tools, and who may use it.
 - [Hub manual](docs/hub-manual.md): browser-based Hub operation and administration.
 - [Workshop operations guide](docs/workshop-operations.md) covers spool history, stock planning, reports, maintenance, storage monitoring, alert delivery, backups and update checks.
 - [Known limitations](docs/known-gaps.md): limitations and outstanding validation.

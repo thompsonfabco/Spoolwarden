@@ -32,7 +32,7 @@ and the **Web passphrase** group are now here; an old link to the Web passphrase
   changes nothing) or **Read and write**. A new tool always starts as **Read only**; **Change role** (or
   `sudo spoolwarden inventory api-clients role ADDRESS read-write`) is a separate step. **Add**, **Remove** and
   **Change role** ask for the setup code; the apps show the names and roles only. What the tools may do:
-  [Spoolman-compatible API](spoolman-compatible-api.md).
+  [Spoolman-compatible API](compatible-inventory-api.md).
 - **Allow spool edits from printer web pages.** Printer edits through the Spoolman-compatible API: a registered Klipper
   printer's web page may change a spool. On (the default), printers can read the inventory and change a spool. Off,
   printers can read the inventory but not change it. Set it in the Hub console under **Settings**, **Inventory**,

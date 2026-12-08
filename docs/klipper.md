@@ -75,7 +75,7 @@ When a Hub is moved from Spoolman to the built-in inventory, a registered printe
 the Hub's direct HTTP address in its `[spoolman]` section keeps that address and reconnects on its own. Stock Moonraker
 does not need a pack, tunnel, client certificate, config edit or restart for this compatibility
 path. Port 7912 serves the spool checks, extrusion reports and spool-picker reads Moonraker and its web pages need. Other tools on
-your home network that you list may use more of the Spoolman API: see [Spoolman-compatible API](spoolman-compatible-api.md).
+your home network that you list may use more of the Spoolman API: see [Spoolman-compatible API](compatible-inventory-api.md).
 See [guided inventory migration](architecture/EXTENSIBILITY_FRAMEWORKS.md#guided-inventory-migration)
 for access controls and compatibility limits. After a cutover that enables this listener, the
 Hub blocks software rollback to 0.7.6 and earlier: those releases cannot serve the old port.
