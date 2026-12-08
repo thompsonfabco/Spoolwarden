@@ -6,13 +6,14 @@ import subprocess
 
 import pytest
 
+from spoolwarden import modules
 from spoolwarden.setup_console import kiosk, workbench_search
 from spoolwarden.spoolman import Spoolman
 from test_setup_page import H, app, client, env, helper, manager, post  # noqa: F401
 
 
 def test_live_search_filters_before_matching_or_limiting(monkeypatch):
-    cfg = {"inventory_backend": "spoolman", "spoolman_url": "https://inventory.test"}
+    cfg = modules.set_mode({}, "server", say=None)  # what a 0.8.0 Hub writes: the built-in inventory
     fil = {"id": 3, "name": "Clay", "material": "PLA"}
     private = {"id": 1, "filament": fil, "project_id": "secret", "location": "clay-closet"}
     rows = [private, {"id": 2, "filament": fil, "comment": "secret-token"}]

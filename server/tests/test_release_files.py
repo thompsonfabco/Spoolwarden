@@ -429,7 +429,11 @@ def _stub_venv(tmp_path, kit_body=None):
     b = tmp_path / "venv" / "bin"
     b.mkdir(parents=True)
     py = b / "python"
-    py.write_text(f'#!/bin/sh\nexec "{sys.executable.replace(chr(92), "/")}" "$@"\n', newline="\n")
+    exe = sys.executable.replace(chr(92), "/")
+    src = (ROOT / "server").as_posix()  # isolated mode (-I) ignores PYTHONPATH: -I -c code gets the server folder on sys.path
+    py.write_text('#!/bin/sh\nif [ "$1" = -I ] && [ "$2" = -c ]; then code="$3"; shift 3\n'
+                  f'exec "{exe}" -I -c "import sys; sys.path.insert(0, \'{src}\')\n$code" "$@"; fi\n'
+                  f'exec "{exe}" "$@"\n', newline="\n")
     py.chmod(py.stat().st_mode | stat.S_IEXEC)
     if kit_body is not None:
         kit = b / "filament-kit"
