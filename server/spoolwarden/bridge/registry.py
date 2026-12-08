@@ -371,11 +371,11 @@ def upsert(p: Printer) -> None:
         _write(printers)
 
 
-def _follow_listener(*, added: bool) -> None:
+def _follow_listener(printer_id: str, *, added: bool) -> None:
     """Tell the Klipper compatibility listener a Klipper printer came or went (outside the registry lock)."""
     from .. import moonraker_takeover
 
-    moonraker_takeover.follow_registration(added=added)
+    moonraker_takeover.follow_registration(added=added, printer_id=printer_id)
 
 
 def remove(serial: str, *, actor=None) -> bool:
@@ -390,7 +390,7 @@ def remove(serial: str, *, actor=None) -> bool:
             event_sink.emit("printer.removed", {"type": "printer", "id": serial, "name": display_name(old)},
                             {"family": old.family}, actor=actor)
     if old.family == "klipper" and old.configured:
-        _follow_listener(added=False)
+        _follow_listener(serial, added=False)
     return True
 
 
@@ -582,7 +582,7 @@ def add_klipper(name: str, host: str, port: int = 7125, *, actor=None) -> Printe
         if actor is not None or event_sink._actor.get() is not None:
             event_sink.emit("printer.added", {"type": "printer", "id": p.serial, "name": display_name(p)},
                             {"family": "klipper"}, actor=actor)
-    _follow_listener(added=True)
+    _follow_listener(p.serial, added=True)
     return p
 
 

@@ -117,6 +117,7 @@ class ApiPrinterBackend(private val current: () -> Api) : PrinterBackend, Printe
     override suspend fun undoUsage(entryId: String) = api.undoUsage(entryId)
     override suspend fun editPrinter(id: String, changes: kotlinx.serialization.json.JsonObject) = api.editPrinter(id, changes)
     override suspend fun removePrinter(id: String) = api.removePrinter(id)
+    override suspend fun removePrinterNoted(id: String) = api.removePrinterNoted(id)
 }
 
 /** Plain-English texts for printer states and errors. */

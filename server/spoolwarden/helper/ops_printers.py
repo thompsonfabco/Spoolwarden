@@ -118,8 +118,26 @@ def _reader_usb(req: dict) -> dict:
     return {"name": "reader_setup"}
 
 
+def _klipper_listener(req: dict) -> dict:
+    """Admit (`add`) or remove (`remove`) ONE registered Klipper printer in the Klipper compatibility listener. It takes the
+    printer's id only: the address comes from the registry. The caller has passed the printer registration's own access
+    check (the console's code, the app API's role); a refusal of the printer is a note, not an error."""
+    from spoolwarden import moonraker_takeover as takeover
+
+    change, pid = req.get("change"), req.get("id")
+    if change not in ("add", "remove"):
+        raise Refused(400, "the change is add or remove", field="change")
+    if not isinstance(pid, str) or not pid:
+        raise Refused(400, "give the id of the printer", field="id")
+    try:
+        return {"notes": takeover.follow_printer(config.load(), pid, added=change == "add")}
+    except takeover.TakeoverError as e:
+        raise Refused(404, str(e), field="id") from None
+
+
 _STN_RULE = AccessRule(min_role="devices.stations", allow_local_setup=True, step_up=True, allow_setup_code=True)
 _DEV_RULE = AccessRule(min_role="devices.paired", allow_local_setup=True, step_up=True, allow_setup_code=True)
+_PRN_RULE = AccessRule(min_role="printers.manage", allow_local_setup=True, step_up=False, allow_setup_code=False)    # who may register a printer; the op runs without a code (NO_CODE_OPS)
 _SET_RULE = AccessRule(min_role="system.settings", allow_local_setup=True, step_up=False, allow_setup_code=True)
 
 OP_SPECS: tuple[OpSpec, ...] = (
@@ -127,6 +145,7 @@ OP_SPECS: tuple[OpSpec, ...] = (
     OpSpec("station_pairing", {}, _STN_RULE, _station_pairing),
     OpSpec("reader_usb", {"ssid": _n_raw(64), "pass": _n_raw(128), "buzzer": _n_text(8), "port": _n_raw(256),
                           "name": _n_raw(64), "printer": _n_raw(200)}, _STN_RULE, _reader_usb),
+    OpSpec("klipper_listener", {"id": _n_text(64), "change": _n_text(8)}, _PRN_RULE, _klipper_listener),
     OpSpec("local_intake_token_set", {"token": _n_raw(400)}, _DEV_RULE, _local_intake_token_set, "settings.changed"),
     OpSpec("local_intake_token_remove", {}, _DEV_RULE, _local_intake_token_remove, "settings.changed"),
 )

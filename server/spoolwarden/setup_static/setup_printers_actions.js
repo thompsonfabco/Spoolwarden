@@ -147,7 +147,8 @@ export function forgetPrinter(p, box, kind) {
   const o = kind === "dismiss" ? destroy("printers_dismiss_title", "printers_dismiss_body", "common_dismiss", { name: p.name })
     : destroy("printers_forget_title", "printers_forget_body_" + kind, "printers_forget", { name: p.name });
   return asking(box, printerPath(p, "forget"), o, undefined,
-    () => say(box, SW.t(kind === "dismiss" ? "printers_dismissed" : "printers_forgotten", { name: p.name }), true));
+    (r) => say(box, SW.t(kind === "dismiss" ? "printers_dismissed" : "printers_forgotten", { name: p.name })
+      + (r && r.listener ? " " + SW.t("printers_listener_note", { note: hubText(r.listener) }) : ""), true));
 }
 export const renamePrinter = (p, box) => asking(box, printerPath(p, "rename"), {
   kind: "entry", title: SW.t("printers_rename_title"), confirm: SW.t("common_rename"),

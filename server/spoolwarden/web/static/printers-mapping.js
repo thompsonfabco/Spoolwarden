@@ -243,12 +243,15 @@ export function drawSettings(ctx) {
       changePrinter({ title: t("printers_key_title", { name }), confirm: t("common_save_key"), opener: e.currentTarget, fields: [keyField({ optional: true })] },
         ([k]) => edit({ api_key: k }, t("printer_set_key_saved")), onDone)) : null));
   }
+  let gone = null;
   const forget = changes ? needsHub(SW.btn(t("printers_forget"), { icon: "trash", cls: "btn--danger", action: "forget", run: async () => {
     const ok = await sheetAsk({ kind: "destructive", title: t("printers_forget_title", { name }), opener: forget, busy: t("common_working"),
       text: t(bambu ? "printers_forget_body_bambu" : "printers_forget_body_klipper", { product: t("app_name") }), confirm: t("printers_forget"),
-      run: async () => { await pj(`${id}/forget`, {}); } });
+      run: async () => { gone = await pj(`${id}/forget`, {}); } });
     if (!ok) return;
-    SW.toast(t("printers_forgotten", { name })); ctx.closePrinter(); await backSettled();
+    SW.toast(t("printers_forgotten", { name }));
+    if (gone && gone.listener) SW.toast(t("printers_listener_note", { note: gone.listener }), "ok");     // what the Klipper listener did
+    ctx.closePrinter(); await backSettled();
     if (location.hash !== "#printers") location.hash = "#printers";
     try { await ctx.loadAll(); ctx.drawList(); } catch (e) { /* list reads again */ }
   } })) : null;

@@ -154,6 +154,8 @@ data class PrintersUiState(
     val mapOffer: MapOffer? = null,
     /** The name of a printer just added: the screen says so once. */
     val added: String? = null,
+    /** What the Hub's Klipper listener did about a printer just added: the screen says so once. */
+    val listenerNote: String? = null,
     val unauthorized: Boolean = false,
     val mismatch: Pair<String, String>? = null,
 ) {
@@ -323,6 +325,8 @@ class PrintersViewModel(
                 val shown: String
                 // true only when the Hub's test route answered: that Hub takes the key on the add
                 var keyOnAdd = false
+                // what the Hub's Klipper listener did about the new printer (a note or an offer), shown once
+                var listener: String? = null
                 if (d.createdId != null) {
                     id = d.createdId
                     shown = d.createdName
@@ -338,6 +342,7 @@ class PrintersViewModel(
                     val p = backend.addKlipperPrinter(address, portNumber!!, name.trim().ifBlank { null }, key)
                     id = p.id
                     shown = p.name
+                    listener = p.listener
                     settleLater()
                     _state.update { it.copy(klipper = it.klipper?.copy(createdId = p.id, createdName = p.name)) }
                 }
@@ -353,7 +358,7 @@ class PrintersViewModel(
                         return@guard
                     }
                 }
-                _state.update { it.copy(klipper = null, added = shown, mapOffer = MapOffer(id, shown)) }
+                _state.update { it.copy(klipper = null, added = shown, listenerNote = listener, mapOffer = MapOffer(id, shown)) }
                 load()
             }
         }
@@ -451,6 +456,8 @@ class PrintersViewModel(
 
     /** The screen showed the "Added" message. */
     fun addedShown() = _state.update { it.copy(added = null) }
+
+    fun listenerNoteShown() = _state.update { it.copy(listenerNote = null) }
 
     private suspend fun guard(onError: (Problem) -> Unit, block: suspend () -> Unit) {
         try {

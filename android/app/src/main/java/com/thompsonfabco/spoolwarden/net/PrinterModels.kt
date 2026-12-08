@@ -88,6 +88,8 @@ data class Printer(
     val host: String? = null,
     /** Auto can be chosen for a load here (two or more slots the Hub can watch); servers before it send none, so false. */
     @Serializable(with = LenientBool::class) @SerialName("auto_possible") val autoPossible: Boolean = false,
+    /** What the Hub's Klipper listener did about this printer when it was added (a note or an offer); none otherwise. */
+    val listener: String? = null,
 ) {
     /** What to show for the model: its name, else the code an older server sent, else null. */
     val shownModel: String? get() = modelName?.takeIf { it.isNotBlank() } ?: model?.takeIf { it.isNotBlank() }

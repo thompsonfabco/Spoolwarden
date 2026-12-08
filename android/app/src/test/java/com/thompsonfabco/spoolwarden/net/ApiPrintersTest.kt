@@ -89,6 +89,21 @@ class ApiPrintersTest {
         assertEquals("Bearer tok-123", q.headers["Authorization"])
     }
 
+    @Test fun removePrinterNotedReturnsTheListenersNote() = runBlocking {
+        json("""{"ok":true,"id":"0948AB","listener":"The Klipper compatibility listener no longer admits the removed printer."}""")
+        assertEquals("The Klipper compatibility listener no longer admits the removed printer.", api.removePrinterNoted("0948AB"))
+        json("""{"ok":true,"id":"0948AB"}""")
+        assertNull(api.removePrinterNoted("0948AB"))
+    }
+
+    @Test fun addKlipperPrinterCarriesTheListenersNote() = runBlocking {
+        json("""{"printer":$printerJson,"listener":"The Klipper compatibility listener admits this printer now."}""")
+        val p = api.addKlipperPrinter("printer.example.com", 7125, "Shed")
+        assertEquals("The Klipper compatibility listener admits this printer now.", p.listener)
+        json("""{"printer":$printerJson}""")
+        assertNull(api.addKlipperPrinter("printer.example.com", 7125, "Shed").listener)
+    }
+
     @Test fun removePrinterNotFoundKeepsItsCode() {
         json("""{"error":"not_found","message":"no such printer"}""", 404)
         assertEquals("not_found", failure { api.removePrinter("0948AB") }.code)

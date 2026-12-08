@@ -1064,6 +1064,19 @@ def test_add_edit_and_forget_go_to_the_kit_with_only_their_keys(managing):
     assert ("DELETE", "/api/printers/sv08-max") in kit.calls
 
 
+def test_the_klipper_listeners_note_passes_through_add_and_forget_and_is_shown(managing, monkeypatch):
+    app, kit = managing
+    note = "The Klipper compatibility listener admits this printer now."
+    monkeypatch.setattr(kit, "post", lambda path, body: {"printer": {"id": "voron", "name": "Voron"}, "listener": note})
+    monkeypatch.setattr(kit, "delete", lambda path: {"ok": True, "id": "voron", "listener": note})
+    with TestClient(app, base_url=ORIGIN, client=HOME) as c:
+        added = c.post(P + "/add", headers=H, json={"family": "klipper", "host": "voron.local", "name": "Voron"})
+        assert added.json()["listener"] == note and added.json()["printer"]["id"] == "voron"
+        assert c.post(P + "/voron/forget", headers=H, json={}).json()["listener"] == note
+    for source in ((STATIC / "printers-add.js").read_text(encoding="utf-8"), (STATIC / "printers-mapping.js").read_text(encoding="utf-8")):
+        assert 't("printers_listener_note"' in source        # the note is shown beside the add and the forget
+
+
 def test_scan_test_and_clear_pass_to_the_kit_with_only_their_keys(managing):
     """the guided add's Klipper search and test, and Clear slot, are twins of the kit's routes."""
     app, kit = managing

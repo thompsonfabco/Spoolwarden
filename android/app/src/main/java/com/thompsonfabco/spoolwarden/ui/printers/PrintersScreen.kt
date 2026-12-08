@@ -188,6 +188,13 @@ private fun PrintersScreenEffects(
             scope.launch { toast?.show(addedText) }
         }
     }
+    val listenerText = state.listenerNote?.let { stringResource(R.string.printers_listener_note, it) }
+    LaunchedEffect(state.listenerNote) {
+        if (listenerText != null) {
+            viewModel.listenerNoteShown()
+            scope.launch { toast?.show(listenerText) }
+        }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

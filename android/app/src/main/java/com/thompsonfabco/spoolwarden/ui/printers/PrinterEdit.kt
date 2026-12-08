@@ -21,6 +21,12 @@ import kotlinx.serialization.json.put
 interface PrinterEditBackend {
     suspend fun editPrinter(id: String, changes: JsonObject): PrinterEditResult
     suspend fun removePrinter(id: String)
+
+    /** Forgets the printer and returns the Hub's Klipper listener note about it, or null (a fake that has none). */
+    suspend fun removePrinterNoted(id: String): String? {
+        removePrinter(id)
+        return null
+    }
 }
 
 /** What one settings dialog changes (05-android-app 9.9). Secrets are typed hidden and never kept after the request. */
@@ -60,6 +66,8 @@ data class PrinterEditUiState(
     val hubNote: String? = null,
     /** The printer was forgotten: the screen goes back to the list. */
     val forgotten: Boolean = false,
+    /** What the Hub's Klipper listener did about the forgotten printer; shown once as a toast. */
+    val listenerNote: String? = null,
     val unauthorized: Boolean = false,
     val mismatch: Pair<String, String>? = null,
 )
@@ -160,8 +168,8 @@ class PrinterEditViewModel(
         _state.update { it.copy(busy = true) }
         viewModelScope.launch {
             guard(onError = { p -> _state.update { it.copy(note = Note(p.say(), ok = false)) } }) {
-                backend.removePrinter(id)
-                _state.update { it.copy(forgotten = true) }
+                val noted = backend.removePrinterNoted(id)
+                _state.update { it.copy(forgotten = true, listenerNote = noted) }
             }
             _state.update { it.copy(busy = false, confirmForget = false) }
         }

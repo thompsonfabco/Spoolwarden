@@ -1585,6 +1585,7 @@
   "printers_forget_cert_title": "Забыть сертификат для {name}?",
   "printers_forget_title": "Забыть {name}?",
   "printers_forgotten": "{name} забыт.",
+  "printers_listener_note": "Совместимость с Klipper: {note}",
   "printers_dismissed": "{name} скрыт.",
   "printers_found_group": "Найдены в сети, ещё не добавлены",
   "printers_group_actions": "Действия",

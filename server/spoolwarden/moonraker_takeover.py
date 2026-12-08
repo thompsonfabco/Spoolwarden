@@ -586,34 +586,78 @@ def take_notes() -> list[str]:
     return notes
 
 
-def follow_registration(*, added: bool) -> None:
-    """A Klipper printer was registered (`added`) or removed. With the listener on, the listener follows (root: policy,
-    drop-in, unit); without root the way is named in a note. With it off, a new printer gets the one-line offer. Never
-    raises: registering a printer does not depend on the listener. Notes go to `take_notes`."""
+def _admitted_ids(known: Mapping, policy_clients) -> list[str]:
+    """The ids of the registered Klipper printers whose one address is in the listener policy now."""
+    ids = []
+    for pid, printer in known.items():
+        ips = _addresses(printer)
+        if len(ips) == 1 and str(next(iter(ips))) in policy_clients:
+            ids.append(pid)
+    return ids
+
+
+def follow_printer(cfg: dict, pid: str, *, added: bool) -> list[str]:
+    """What the listener does about ONE printer that was registered (`added`) or removed (root): the sentences for the
+    owner. With the listener off, a new printer gets the one-line offer and nothing changes. A new printer is admitted
+    alone (the others stay as they are); a removed one leaves the policy, and with none left the printer policy goes. It
+    reads the printer's address from the registry, never from the caller. Raises TakeoverError for an id that is not a
+    registered Klipper printer."""
+    from .bridge import registry
+
+    if cfg.get("inventory_backend") != "native":
+        return []
+    if cfg.get("native_moonraker") is None:
+        return [f"This printer can report its filament use to this Hub. To switch that on, run: {FOLLOW_COMMAND}"] if added else []
+    known = _klipper_printers(registry.load())
+    current = tuple((cfg.get("native_moonraker") or {}).get("clients", ()))
+    ids = _admitted_ids({k: v for k, v in known.items() if k != pid}, current)
+    if added:
+        if pid not in known:
+            raise TakeoverError("That is not a registered Klipper printer.")
+        skipped = for_printers(cfg, {pid: known[pid]})[1]
+        if skipped:
+            return [f"{skip.name} is not admitted to the Klipper compatibility listener: {REASON_TEXT[skip.reason]}."
+                    for skip in skipped]
+        result = enable(cfg, [*ids, pid], write_printer_config=False)
+        notes = ["The Klipper compatibility listener admits this printer now."]
+        notes += [f"On {line.name}, set: {line.line}" for line in result.instructions if line.printer_id == pid]
+        return notes
+    if not ids:
+        disable(cfg)
+        return ["The last Klipper printer is gone, so the Klipper compatibility listener keeps no printer."]
+    if _policy_after(cfg, known, ids) == current:
+        return []                       # the printer was not admitted: nothing to take out
+    enable(cfg, ids, write_printer_config=False)
+    return ["The Klipper compatibility listener no longer admits the removed printer."]
+
+
+def _policy_after(cfg: dict, known: Mapping, ids: Sequence[str]) -> tuple[str, ...]:
+    """The addresses `enable` would admit for these ids."""
+    policy, _ = for_printers(cfg, {pid: known[pid] for pid in ids})
+    return policy.clients if policy is not None else ()
+
+
+def follow_registration(*, added: bool, printer_id: str | None = None) -> None:
+    """A Klipper printer was registered (`added`) or removed. As root the listener follows at once; otherwise the Hub asks
+    the root helper (op klipper_listener), which does the same for that printer alone. With the listener off a new printer
+    gets the one-line offer. Never raises: registering a printer does not depend on the listener. The sentences go to
+    `take_notes`."""
     from . import config
 
     notes = _NOTES.items = []     # only the latest change is reported: an earlier one nobody took is dropped
     try:
         cfg = config.load()
-        if cfg.get("inventory_backend") != "native":
+        if cfg.get("inventory_backend") != "native" or printer_id is None:
             return
-        if cfg.get("native_moonraker") is None:
-            if added:
-                notes.append(f"This printer can report its filament use to this Hub. To switch that on, run: {FOLLOW_COMMAND}")
-            return
-        if not hasattr(os, "geteuid") or os.geteuid() != 0:
-            notes.append(f"The Klipper compatibility listener has not followed this change yet. Run: {FOLLOW_COMMAND}")
-            return
-        result = follow_now(cfg)
-        if result is None:
-            notes.append("The last Klipper printer is gone, so the Klipper compatibility listener keeps no printer.")
-            return
-        if added:
-            notes.append("The Klipper compatibility listener admits this printer now.")
-        for skip in result.skipped:
-            notes.append(f"{skip.name} is not admitted to the Klipper compatibility listener: {REASON_TEXT[skip.reason]}.")
-        for line in result.instructions:
-            notes.append(f"On {line.name}, set: {line.line}")
+        if os.geteuid() == 0 if hasattr(os, "geteuid") else False:
+            notes.extend(follow_printer(cfg, printer_id, added=added))
+        elif cfg.get("native_moonraker") is None:
+            notes.extend(follow_printer(cfg, printer_id, added=added))     # the offer: nothing to ask the helper
+        else:
+            from .enterprise.auth import helper_client
+
+            reply = helper_client.call("klipper_listener", {"id": printer_id, "change": "add" if added else "remove"})
+            notes.extend(n for n in reply.get("notes") or [] if isinstance(n, str))
     except Exception as exc:  # noqa: BLE001 - a listener that cannot follow never fails the registration
         notes.append(f"The Klipper compatibility listener did not follow ({exc}). Run: {FOLLOW_COMMAND}")
 

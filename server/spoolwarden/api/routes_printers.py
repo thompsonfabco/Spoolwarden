@@ -251,7 +251,7 @@ async def _klipper_add(printers, body: dict):
     if isinstance(port, bool) or not 1 <= port <= 65535:
         raise BadRequest("port must be between 1 and 65535", "port")
 
-    def run() -> dict:
+    def run() -> tuple[dict, str]:
         try:
             p = discovery.add((name or "").strip() or host.strip(), host.strip(), port)
         except registry.DuplicatePrinter as e:
@@ -261,11 +261,10 @@ async def _klipper_add(printers, body: dict):
             p = registry.load().get(p.serial, p)
         printers.sync()
         printers.wait_settled(p.serial, FIRST_STATE_WAIT)
-        view = _printer_view(p, printers)
-        notes = moonraker_takeover.take_notes()     # what the Klipper listener did about it, or the offer
-        return {**view, "listener": " ".join(notes)} if notes else view
+        return _printer_view(p, printers), " ".join(moonraker_takeover.take_notes())     # what the Klipper listener did, or the offer
 
-    return JSONResponse({"printer": await run_in_threadpool(run)})
+    view, listener = await run_in_threadpool(run)
+    return JSONResponse({"printer": view, **({"listener": listener} if listener else {})})
 
 
 async def _bambu_add_by_address(printers, body: dict):

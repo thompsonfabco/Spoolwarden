@@ -69,10 +69,15 @@ internal suspend fun addKlipperPrinter(
         name?.takeIf { it.isNotBlank() }?.let { put("name", it) }
         apiKey?.takeIf { it.isNotBlank() }?.let { put("api_key", it) }
     }
-    val printer = call(request(ApiEndpoints.PRINTERS).post(body.toBody())).jsonObject["printer"]
+    val answer = call(request(ApiEndpoints.PRINTERS).post(body.toBody())).jsonObject
+    val printer = answer["printer"]
         ?: throw ApiError(200, ApiError.BAD_RESPONSE, "The Hub did not return the printer")
-    decode(printer)
+    // the listener's note sits beside the printer in the answer; it travels with the printer to the screen
+    decode<Printer>(printer).copy(listener = answer.listenerNote())
 }
+
+/** The Klipper listener's note of an add or forget answer, or null when the Hub sent none (older Hubs). */
+private fun JsonObject.listenerNote(): String? = (this["listener"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
 
 /**
  * Asks the Hub whether a Klipper printer answers at [host]:[port]; nothing is saved. A refusal (a bad address or
@@ -115,8 +120,12 @@ internal suspend fun editPrinter(api: Api, id: String, changes: JsonObject): Pri
 
 /** Forgets a printer (its entry and connection). */
 internal suspend fun removePrinter(api: Api, id: String) {
-    with(api) { call(request(ApiEndpoints.printer(id)).delete()) }
+    removePrinterNoted(api, id)
 }
+
+/** Forgets a printer and returns what the Hub's Klipper listener did about it (a note), or null. */
+internal suspend fun removePrinterNoted(api: Api, id: String): String? =
+    with(api) { (call(request(ApiEndpoints.printer(id)).delete()) as? JsonObject)?.listenerNote() }
 
 /** [action] is `pause`, `resume`, `stop`, `light_on` or `light_off`. */
 internal suspend fun command(api: Api, id: String, action: String): CommandResult = with(api) {

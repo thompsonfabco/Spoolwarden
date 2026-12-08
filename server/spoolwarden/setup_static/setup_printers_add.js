@@ -188,7 +188,8 @@ export function openAddDrawer(opener) {
         f.access_code._control.value = f.api_key._control.value = "";
         if (SW.phone()) hooks.expanded.clear();
         hooks.expanded.add(saved.serial);
-        const message = SW.t("printers_added_connecting") + (saved.note ? " " + hubText(saved.note) : "");
+        const message = SW.t("printers_added_connecting") + (saved.note ? " " + hubText(saved.note) : "")
+          + (saved.listener ? " " + SW.t("printers_listener_note", { note: hubText(saved.listener) }) : "");
         say(boxFor("printer:" + saved.serial), message, true);
         if (SW.profile().detail === "sheet") say(boxFor("printer-sheet:" + saved.serial), message, true);
         const listEl = hooks.listEl();

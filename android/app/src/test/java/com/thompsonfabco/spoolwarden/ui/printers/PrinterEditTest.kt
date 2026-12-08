@@ -55,6 +55,11 @@ class PrinterEditTest {
             gate?.await()
             error?.let { throw it }
         }
+        var listener: String? = null
+        override suspend fun removePrinterNoted(id: String): String? {
+            removePrinter(id)
+            return listener
+        }
     }
 
     private val fake = Fake(bambu)
@@ -219,6 +224,16 @@ class PrinterEditTest {
         runCurrent()
         assertEquals(1, fake.removed)
         assertTrue(v.state.value.forgotten)
+    }
+
+    @Test fun forgetKeepsWhatTheHubsKlipperListenerSaid() = runTest(dispatcher) {
+        fake.listener = "The Klipper compatibility listener no longer admits the removed printer."
+        val v = vm()
+        v.askForget()
+        v.confirmForget()
+        runCurrent()
+        assertTrue(v.state.value.forgotten)
+        assertEquals("The Klipper compatibility listener no longer admits the removed printer.", v.state.value.listenerNote)
     }
 
     @Test fun aFailedForgetStaysAndSaysWhy() = runTest(dispatcher) {

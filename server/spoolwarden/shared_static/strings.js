@@ -1446,6 +1446,7 @@ window.SW_TEXT = Object.freeze({
   "printers_forget_cert_title": "Forget the certificate of {name}?",
   "printers_forget_title": "Forget {name}?",
   "printers_forgotten": "{name} forgotten.",
+  "printers_listener_note": "Klipper compatibility: {note}",
   "printers_dismissed": "{name} dismissed.",
   "printers_found_group": "Found on the network, not added yet",
   "printers_group_actions": "Actions",

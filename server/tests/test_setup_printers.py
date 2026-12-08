@@ -808,3 +808,63 @@ def test_extension_setup_routes_keep_discovery_and_onboarding_guarded(env, helpe
     monkeypatch.setattr(family.demo, "is_on", lambda: False)
     assert printers.extension_catalogue() == [{"family": "extra", "operations": ["discover"]}]
     assert onboarding.discover(printers, "extra") == [{"id": "candidate1", "name": "Test", "model": "", "family": "extra"}]
+
+
+def _listener_on(monkeypatch, addresses):
+    """A native Hub whose Klipper listener is on, a helper whose op runs here, and `addresses` (host -> its one address)."""
+    import ipaddress
+    import os
+    import types
+
+    from spoolwarden import apply, config, moonraker_takeover as takeover
+    from spoolwarden.enterprise.auth import helper_client
+    from spoolwarden.helper import ops_printers, protocol
+
+    applied = []        # what the root side applied
+    monkeypatch.setattr(apply, "execute", lambda actions: applied.extend(actions))
+    monkeypatch.setattr(takeover, "_port_holder", lambda: "free")
+    monkeypatch.setattr(takeover, "_hub_url", lambda ip: f"http://192.168.50.2:{takeover.PORT}")
+    monkeypatch.setattr(takeover, "_api_clients", lambda: types.SimpleNamespace(clients=(), bind=None, allow_entries=lambda: ()))
+    monkeypatch.setattr(takeover, "_addresses", lambda p: {ipaddress.IPv4Address(addresses[p.host])} if p.host in addresses else set())
+    monkeypatch.setattr(os, "geteuid", lambda: 1000, raising=False)
+    helper_client.set_transport(lambda req: {"ok": True, "status": 200, **ops_printers._klipper_listener(protocol.normalise(req))})
+    config.save({**config.load_raw(), "inventory_backend": "native", "web": {"lan": ["0.0.0.0/0", "::/0"]},
+                 "native_moonraker": {"bind": "0.0.0.0", "clients": ["192.168.50.40"]}})
+    return applied
+
+
+def test_registering_a_klipper_printer_in_the_console_admits_it_when_the_listener_is_on(both, names, monkeypatch):
+    from spoolwarden import config
+    from spoolwarden.enterprise.auth import helper_client
+    c = client(both)
+    applied = _listener_on(monkeypatch, {NAME: "192.168.50.18"})
+    try:
+        r = post(c, "printers/klipper", {"host": NAME, "name": "Near"})
+    finally:
+        helper_client.set_transport(None)
+    assert r.status_code == 200 and r.json()["listener"].startswith("The Klipper compatibility listener admits this printer now. On Near, set: [")
+    assert config.load()["native_moonraker"]["clients"] == ["192.168.50.18"]       # the written policy
+    assert any(a.kind == "install_file" and "IPAddressAllow=192.168.50.18/32" in str(a.arg) for a in applied)
+
+
+def test_forgetting_a_klipper_printer_in_the_console_removes_it_from_the_listener(both, names, monkeypatch):
+    from spoolwarden import config
+    from spoolwarden.enterprise.auth import helper_client
+    c = client(both)
+    near, far = registry.add_klipper("Near", "near.example", 7125), registry.add_klipper("Far", "far.example", 7125)
+    _listener_on(monkeypatch, {"near.example": "192.168.50.18", "far.example": "192.168.50.19"})
+    config.save({**config.load_raw(), "native_moonraker": {"bind": "0.0.0.0", "clients": ["192.168.50.18", "192.168.50.19"]}})
+    try:
+        r = post(c, f"printers/{far.serial}/forget", {})
+    finally:
+        helper_client.set_transport(None)
+    assert r.status_code == 200 and "no longer admits" in r.json()["listener"]
+    assert config.load()["native_moonraker"]["clients"] == ["192.168.50.18"]
+    assert near.serial in registry.load()
+
+
+def test_a_listener_that_is_off_offers_itself_on_the_console_add(both, names):
+    from spoolwarden import config
+    config.save({**config.load_raw(), "inventory_backend": "native"})
+    r = post(client(both), "printers/klipper", {"host": "printer.example.com"})
+    assert r.status_code == 200 and "klipper-compat --follow" in r.json()["listener"]

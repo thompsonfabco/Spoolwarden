@@ -123,6 +123,7 @@ export function guidedAdd(ctx, opener, seed) {
         ...(st.serial && v(f.bAddr) === st.foundAt ? { serial: st.serial } : {}) }
         : { family: "klipper", host: v(f.kAddr), port: parsePort(v(f.kPort)), ...(v(f.kName) ? { name: v(f.kName) } : {}), ...(v(f.kKey) ? { api_key: v(f.kKey) } : {}) };
       added_ = await pj("add", sent);
+      if (added_.listener) SW.toast(t("printers_listener_note", { note: added_.listener }), "ok");     // what the Klipper listener did, or the offer
       go("map");
     } catch (e) { failed(line, e, () => submit(force)); }
     finally { SW.idle(go_); }

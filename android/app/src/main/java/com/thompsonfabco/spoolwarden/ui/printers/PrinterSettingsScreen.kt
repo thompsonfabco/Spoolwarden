@@ -27,6 +27,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.lifecycle.compose.LifecycleStartEffect
 import com.thompsonfabco.spoolwarden.R
 import com.thompsonfabco.spoolwarden.net.Printer
+import com.thompsonfabco.spoolwarden.ui.components.LocalToast
 import com.thompsonfabco.spoolwarden.ui.components.NoticeCard
 import com.thompsonfabco.spoolwarden.ui.components.NoticeKind
 import com.thompsonfabco.spoolwarden.ui.components.ScreenState
@@ -73,8 +74,13 @@ fun PrinterSettingsScreen(
         }
     }
     val printer = state.printer
+    val toast = LocalToast.current
+    val listenerText = editState?.listenerNote?.let { stringResource(R.string.printers_listener_note, it) }
     LaunchedEffect(editState?.forgotten) {
-        if (editState?.forgotten == true && printer != null) onForgotten(printer.name)
+        if (editState?.forgotten == true && printer != null) {
+            onForgotten(printer.name)
+            if (listenerText != null) toast?.show(listenerText)     // what the Hub's Klipper listener did about it
+        }
     }
     val space = SpoolwardenTheme.space
     Column(

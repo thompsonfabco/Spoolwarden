@@ -663,6 +663,31 @@ return { name: focused.getAttribute("aria-label"), inSheet: !!detail.closest("di
     assert page["said"].startswith(T("printers_added_connecting")), page
 
 
+def test_the_console_shows_what_the_klipper_listener_did_for_a_new_printer(printers_hub, tmp_path):
+    url, _ = printers_hub
+    note = "The Klipper compatibility listener admits this printer now."
+    page = _drive(url, tmp_path, ADD_PRE + """
+const plain = window.fetch;
+window.fetch = (u, o) => {       // the Hub's answer to the Klipper add carries the listener's note
+  const answer = plain(u, o);
+  return o && o.method === "POST" && String(u).endsWith("/setup/api/printers/klipper")
+    ? answer.then(async (r) => Response.json({ ...(await r.json()), listener: "__NOTE__" })) : answer;
+};
+const region = await openAdd();
+kind(region, "klipper");
+next(region);
+setv(region, "host", "192.0.2.88"); setv(region, "name", "Fresh Klipper");
+next(region);
+footBtn(region, "Add printer").click();
+await later(region);
+await until(() => !open() && rowOf("Fresh Klipper"), "the Klipper row");
+await until(() => said("Fresh Klipper"), "its line");
+return { said: said("Fresh Klipper") };
+""".replace("__NOTE__", note))
+    assert page["said"].startswith(T("printers_added_connecting")), page
+    assert T("printers_listener_note", note=note) in page["said"], page
+
+
 def test_page_menu_downloads_printers_csv_after_unlock(printers_hub, tmp_path):
     url, _ = printers_hub
     page = _drive(url, tmp_path, PRE + """
