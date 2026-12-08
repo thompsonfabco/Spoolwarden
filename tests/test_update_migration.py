@@ -1052,6 +1052,8 @@ def test_run_cleans_reads_stages_and_cuts_over_in_order_under_both_leases(server
 
 
 def test_a_run_refused_for_a_busy_printer_makes_no_user_and_no_folder(server_env, monkeypatch):
+    from spoolwarden import work_admission
+
     e = server_env
 
     def busy(path, exclusive=False):

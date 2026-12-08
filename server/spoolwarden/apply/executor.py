@@ -158,10 +158,9 @@ def _repair_locks(ex: _Exec, folder: str) -> None:
     here = _under(ex.root, folder)
     if not here.is_dir() or not safe_fs.supported():
         return
-    ids = _native_ids()
     dfd = safe_fs.open_dir_of(here)
     try:
-        for name in sorted(os.listdir(dfd)):
+        for name in sorted(os.listdir(here)):
             if not name.endswith(".admission-lock"):
                 continue
             try:
@@ -170,7 +169,7 @@ def _repair_locks(ex: _Exec, folder: str) -> None:
                 continue  # a link, a device or a file with a second name is not a lock of ours: left as it is
             try:
                 if os.fstat(fd).st_uid == ROOT_UID:
-                    os.fchown(fd, *ids)
+                    os.fchown(fd, *_native_ids())
             finally:
                 os.close(fd)
     finally:

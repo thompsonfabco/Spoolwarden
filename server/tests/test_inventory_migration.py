@@ -411,7 +411,8 @@ def test_no_file_in_the_native_folder_is_root_s_after_the_migration_steps(cut, n
     _, state, events = cut
     raw = dict(state["cfg"])
     with um.leases():
-        staged = mig.stage(_snapshot(tmp_path))
+        (tmp_path / "again").mkdir()
+        staged = mig.stage(_snapshot(tmp_path / "again"))
         mig.cutover(staged, raw, {**raw, "inventory_backend": "native"}, units=["hub.service"], policy=None, step=lambda s: None)
     names = sorted(p.name for p in native.parent.iterdir())
     assert names == sorted([native.name, mig.META_NAME, native.name + ".admission-lock"])
