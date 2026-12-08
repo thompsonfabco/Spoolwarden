@@ -95,30 +95,44 @@ def _literal(v: str):
     return v
 
 
+def _json_settings(js: Path) -> Settings | None:
+    """The settings in a config.json; None when it does not read as an object."""
+    try:
+        data = json.loads(js.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    mods = data.get("modules")
+    return Settings(backend=str(data.get("inventory_backend", "spoolman")), url=str(data.get("spoolman_url") or ""),
+                    modules=mods if isinstance(mods, dict) else {}, has_modules=isinstance(mods, dict))
+
+
 def read_settings(etc: Path) -> Settings | None:
-    """config.json (written first by every release), else config.xml; None when neither reads."""
+    """The Hub loader's order (config.load_raw): config.xml first; config.json only when it was changed after the XML was
+    written (the hash the XML records as json-sha256 differs) or when the XML does not read; None when neither reads."""
     js = Path(etc) / "config.json"
-    if js.is_file():
-        try:
-            data = json.loads(js.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            data = None
-        if isinstance(data, dict):
-            mods = data.get("modules")
-            return Settings(backend=str(data.get("inventory_backend", "spoolman")),
-                            url=str(data.get("spoolman_url") or ""),
-                            modules=mods if isinstance(mods, dict) else {}, has_modules=isinstance(mods, dict))
     xf = Path(etc) / "config.xml"
     if xf.is_file():
         try:
             root = ET.fromstring(xf.read_bytes())
         except (OSError, ET.ParseError):
-            return None
-        mods = root.find("modules")
-        return Settings(backend=str(root.get("inventory-backend", "spoolman")), url=str(root.get("spoolman-url") or ""),
-                        modules={k.replace("-", "_"): _literal(v) for k, v in mods.attrib.items()} if mods is not None else {},
-                        has_modules=mods is not None)
-    return None
+            root = None
+        if root is not None:
+            recorded = root.get("json-sha256")
+            if recorded is not None and js.is_file():
+                try:
+                    same = hashlib.sha256(js.read_bytes()).hexdigest() == recorded
+                except OSError:
+                    same = True
+                other = None if same else _json_settings(js)
+                if other is not None:
+                    return other
+            mods = root.find("modules")
+            return Settings(backend=str(root.get("inventory-backend", "spoolman")), url=str(root.get("spoolman-url") or ""),
+                            modules={k.replace("-", "_"): _literal(v) for k, v in mods.attrib.items()} if mods is not None else {},
+                            has_modules=mods is not None)
+    return _json_settings(js) if js.is_file() else None
 
 
 def parse_version(text: str) -> tuple[int, int, int] | None:

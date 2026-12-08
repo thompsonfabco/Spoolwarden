@@ -89,12 +89,33 @@ HUB_CLI="${SPOOLWARDEN_CLI:-/usr/local/bin/spoolwarden}"      # the command the 
 MIGRATE_OK="Migration finished"                             # the log's last line starts with this when the run worked
 MIGRATE=0                  # 1: --migrate (start it), 2: --migrate-run (the unit), 3: --migrate-steps (the work)
 MIGRATE_FLAGS=()           # the owner's answers, passed on to every stage
+# The shell check below is the fallback when the preflight cannot answer (not shipped, no python3, or it crashed): the
+# refusal fails closed, so the 0.7.x timer never installs 0.8.0 on a Hub that has not moved. Returns 0 (and prints the line) to refuse.
+shell_refuses() {
+    local f="" backend
+    [ -f "$SAVED_ETC/config.xml" ] && f="$SAVED_ETC/config.xml"
+    if [ -f "$SAVED_ETC/config.json" ] && { [ -z "$f" ] || [ "$SAVED_ETC/config.json" -nt "$f" ]; }; then f="$SAVED_ETC/config.json"; fi
+    [ -n "$f" ] || return 1                                 # no settings yet: a first install
+    # the value of inventory_backend (config.json) or inventory-backend (config.xml), whichever form the file has
+    backend=$(tr '\n' ' ' < "$f" 2>/dev/null | grep -Eo 'inventory[-_]backend"?[[:space:]]*[=:][[:space:]]*"[^"]*"' | head -n 1 | sed 's/.*"\([^"]*\)"$/\1/') || backend=""
+    [ -r "$f" ] || backend=""                               # cannot be read: refuse
+    case "$backend" in "" | spoolman) ;; *) return 1 ;; esac    # no key: the old default
+    printf '%s\n' "This update moves the Hub from Spoolman to the built-in inventory. Run it yourself: curl -fsSL https://github.com/thompsonfabco/Spoolwarden/releases/download/v0.8.0/get.sh | sudo bash -s -- --version 0.8.0 --migrate" >&2
+    return 0
+}
 # This update moves a Hub off Spoolman and cannot run unattended: with no arguments on such a Hub (the 0.7.x updater, or
 # get.sh alone) it refuses before anything else happens and prints the line to run by hand.
-if [ $# -eq 0 ] && [ -f "$MIGRATE_PREFLIGHT" ] && command -v python3 >/dev/null 2>&1; then
-    refused=0
-    python3 -I "$MIGRATE_PREFLIGHT" refuse --etc "$SAVED_ETC" || refused=$?
-    [ "$refused" -ne 10 ] || exit 1
+if [ $# -eq 0 ]; then
+    refused=-1                                              # -1: the preflight did not run
+    if [ -f "$MIGRATE_PREFLIGHT" ] && command -v python3 >/dev/null 2>&1; then
+        refused=0
+        python3 -I "$MIGRATE_PREFLIGHT" refuse --etc "$SAVED_ETC" || refused=$?
+    fi
+    case "$refused" in
+        0) ;;
+        10) exit 1 ;;
+        *) ! shell_refuses || exit 1 ;;
+    esac
 fi
 # output on a terminal that may have hung up must never end the script (set -e would make a failed echo fatal)
 tell() { printf '%s\n' "$*" 2>/dev/null || true; }
@@ -132,7 +153,7 @@ migrate_start() {
     [ -f "$dest/install.sh" ] || die "the kept copy of this release has no install.sh"
     before=$(wc -l < "$MIGRATE_LOG" 2>/dev/null || echo 0)
     start=$(date '+%Y-%m-%d %H:%M:%S')
-    systemd-run --unit="$MIGRATE_UNIT" --collect --quiet /bin/bash "$dest/install.sh" --migrate-run ${MIGRATE_FLAGS[@]+"${MIGRATE_FLAGS[@]}"} \
+    systemd-run --unit="$MIGRATE_UNIT" --collect --quiet -p KillMode=mixed /bin/bash "$dest/install.sh" --migrate-run ${MIGRATE_FLAGS[@]+"${MIGRATE_FLAGS[@]}"} \
         || die "could not start the update in the background"
     tell "The update runs in the background (unit $MIGRATE_UNIT) and goes on if this terminal is lost; follow it with: journalctl -fu $MIGRATE_UNIT"
     journalctl -fu "$MIGRATE_UNIT" --no-pager -o cat --since "$start" 2>/dev/null &
@@ -155,15 +176,37 @@ migrate_start() {
     exit 1
 }
 
+# ends a process and everything it started (the steps run `systemctl`, the backup and the importers as children)
+migrate_kill_tree() {
+    local c
+    for c in $(pgrep -P "$1" 2>/dev/null || true); do migrate_kill_tree "$c"; done
+    kill -TERM "$1" 2>/dev/null || true
+}
+
 # `--migrate-run`, the unit: the work (`--migrate-steps`) runs as a child of this one, its output goes to the journal and
 # to the log; the end result is read from the settings on disk, never from the step reached (plan 2.7, failure rule).
+# The unit is started with KillMode=mixed, so a stop, a shutdown or a hang-up sends SIGTERM to this script alone: the trap
+# ends the steps, and the failure rule below then restarts the units or runs `recover`, and writes the outcome line.
 migrate_run() {
-    local rc phase final finished u
+    local rc phase final finished u child="" teepid fifo
     case "$SELF_DIR/" in "$MIGRATE_ROOT"/*) ;; *) die "this is started by: install.sh --migrate" ;; esac
     install -d -m 755 "$(dirname "$MIGRATE_LOG")" 2>/dev/null || true
+    fifo="$SELF_DIR/.output"
+    mkfifo "$fifo"
     set +e
-    bash "${BASH_SOURCE[0]}" --migrate-steps ${MIGRATE_FLAGS[@]+"${MIGRATE_FLAGS[@]}"} 2>&1 | tee -a "$MIGRATE_LOG"
-    rc=${PIPESTATUS[0]}
+    trap '[ -z "$child" ] || migrate_kill_tree "$child"' TERM HUP INT
+    tee -a "$MIGRATE_LOG" < "$fifo" &
+    teepid=$!
+    bash "${BASH_SOURCE[0]}" --migrate-steps ${MIGRATE_FLAGS[@]+"${MIGRATE_FLAGS[@]}"} > "$fifo" 2>&1 &
+    child=$!
+    while :; do                                             # `wait` returns early when a trapped signal arrives
+        wait "$child"
+        rc=$?
+        kill -0 "$child" 2>/dev/null || break
+    done
+    trap '' TERM HUP INT                                    # the restart below is not interrupted
+    wait "$teepid" 2>/dev/null
+    rm -f "$fifo"
     set -e
     phase=$(cat "$SELF_DIR/.phase" 2>/dev/null || echo 0)
     if [ "$rc" -ne 0 ] && [ "$phase" -lt 4 ]; then
@@ -511,14 +554,13 @@ install -m 755 "$RES/backup.sh" "$OPT/backup.sh"
 install -m 755 "$RES/spoolwarden-cli.sh" /usr/local/bin/spoolwarden
 # The old name: a small wrapper that prints one note on standard error and runs `spoolwarden`.
 install -m 755 "$RES/filament-kit-wrapper.sh" /usr/local/bin/filament-kit
-# Units, the avahi file and the Spoolman script: `modules apply` installs them from here.
+# Units and the avahi file: `modules apply` installs them from here.
 # Everything but the Piper voices (60-80 MB each; `modules apply` checks their hashes): kept across upgrades.
 if [ -d "$OPT/resources" ]; then
     find "$OPT/resources" -mindepth 1 -maxdepth 1 ! -name voice -exec rm -rf {} +
 fi
 install -d -m 755 "$OPT/resources"
 cp -R "$RES/systemd" "$RES/avahi" "$RES/remote" "$OPT/resources/"
-install -m 755 "$RES/spoolman.sh" "$OPT/resources/spoolman.sh"
 # 0.4.0's setup job unit is gone (apply-run with it): an upgrade removes the file it left behind.
 OLD_APPLY_UNIT="${SPOOLWARDEN_SYSTEMD_DIR:-${FK_SYSTEMD_DIR:-/etc/systemd/system}}/filament-kit-setup-apply.service"
 if [ -e "$OLD_APPLY_UNIT" ]; then
@@ -737,6 +779,7 @@ if mode == "custom":
         print(note)
     on = set(chosen)
     cfg["modules"] = modules.module_map(on, cfg)
+    modules.choose_inventory(cfg, on)       # a Hub with no inventory chosen gets the built-in one
     if {"station", "server"} <= on:
         # station and server on one machine: as all-in-one, the server reads the local station
         st = cfg.setdefault("station", {})

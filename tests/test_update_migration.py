@@ -21,7 +21,9 @@ import sys
 import re
 import tarfile
 import hashlib
+import signal
 import threading
+import time
 from collections import namedtuple
 from pathlib import Path
 
@@ -35,6 +37,7 @@ SERVER = ROOT / "server"  # the server package, importable from a plain checkout
 if str(SERVER) not in sys.path:
     sys.path.insert(0, str(SERVER))
 BASH = shutil.which("bash")  # the shell the script tests run in
+OLD_BACKEND = "spoolman"  # the inventory_backend value of the old Hubs
 HEX = "ab" * 32  # a SHA-256 fingerprint as the owner would paste it
 OLD_LINE = ("This Hub has the 0.8 program, but its settings still name Spoolman. Go back to 0.7.7 with: curl -fsSL "
             "https://github.com/thompsonfabco/Spoolwarden/releases/download/v0.7.7/get.sh | sudo bash -s -- --version 0.7.7 ; "
@@ -227,6 +230,38 @@ def test_refuse_reads_the_xml_form_when_there_is_no_json(tmp_path):
 def test_refuse_lets_an_unreadable_or_missing_config_pass(tmp_path):
     assert pf.main(["refuse", "--etc", str(tmp_path)]) == 0
     (tmp_path / "config.json").write_text("{not json")
+    assert pf.main(["refuse", "--etc", str(tmp_path)]) == 0
+
+
+def _xml_with_json_hash(etc: Path, backend: str, js_bytes: bytes, *, recorded: bytes | None = None) -> None:
+    """A config.xml that records the hash of the config.json it was saved with (as `config.save` does)."""
+    sha = hashlib.sha256(js_bytes if recorded is None else recorded).hexdigest()
+    (etc / "config.xml").write_text(f'<?xml version="1.0"?>\n<config version="1" inventory-backend="{backend}" json-sha256="{sha}">\n'
+                                    '  <modules server="true"/>\n</config>\n')
+
+
+def test_a_stale_config_json_naming_the_old_backend_beside_a_native_xml_is_not_a_refusal(tmp_path):
+    js = json.dumps({"inventory_backend": OLD_BACKEND, "modules": {"server": True}}).encode()
+    (tmp_path / "config.json").write_bytes(js)
+    _xml_with_json_hash(tmp_path, "native", js)                     # the XML was saved with this very JSON: the XML rules
+    assert pf.main(["refuse", "--etc", str(tmp_path)]) == 0
+    assert pf.read_settings(tmp_path).backend == "native"
+
+
+def test_a_stale_config_json_naming_native_beside_an_old_backend_xml_is_still_a_refusal(tmp_path):
+    js = json.dumps({"inventory_backend": "native", "modules": {"server": True}}).encode()
+    (tmp_path / "config.json").write_bytes(js)
+    _xml_with_json_hash(tmp_path, OLD_BACKEND, js)
+    assert pf.main(["refuse", "--etc", str(tmp_path)]) == 10
+
+
+def test_a_config_json_changed_after_the_xml_was_saved_is_read_as_the_loader_does(tmp_path):
+    old = json.dumps({"inventory_backend": "native", "modules": {"server": True}}).encode()
+    (tmp_path / "config.json").write_bytes(json.dumps({"inventory_backend": OLD_BACKEND, "modules": {"server": True}}).encode())
+    _xml_with_json_hash(tmp_path, "native", old)                    # another hash: an older release wrote the JSON after
+    assert pf.main(["refuse", "--etc", str(tmp_path)]) == 10
+    (tmp_path / "config.json").write_bytes(old)
+    _xml_with_json_hash(tmp_path, OLD_BACKEND, old, recorded=b"other")
     assert pf.main(["refuse", "--etc", str(tmp_path)]) == 0
 
 
@@ -572,6 +607,56 @@ def test_arguments_skip_the_refusal(box):
     assert "Run it yourself" not in err
 
 
+def _break_preflight(box, how: str) -> dict:
+    """Make the preflight unable to answer: not shipped, python3 missing, or a script that fails. Returns env changes."""
+    pf_file = box.stage / "install" / "migrate_preflight.py"
+    if how == "missing":
+        pf_file.unlink()
+    elif how == "crash":
+        pf_file.write_text("raise RuntimeError('broken')\n")
+    elif how == "exit3":
+        pf_file.write_text("import sys\nsys.exit(3)\n")
+    else:                                   # no python3 anywhere on PATH: the stubs plus the few tools the refusal needs
+        tools = box.root / "tools"
+        tools.mkdir()
+        for t in ("bash", "dirname", "tr", "grep", "sed", "head", "cat", "id", "env"):
+            (tools / t).symlink_to(shutil.which(t))
+        return {"PATH": f"{box.bin}:{tools}"}
+    return {}
+
+
+@unix
+@pytest.mark.parametrize("how", ["missing", "no-python3", "crash", "exit3"])
+@pytest.mark.parametrize("xml", [False, True])
+def test_the_refusal_fails_closed_when_the_preflight_cannot_answer(box, how, xml):
+    write_settings(box.etc, modules={"server": True}, xml=xml)
+    if xml:
+        (box.etc / "config.json").unlink(missing_ok=True)
+    rc, out, err = sh(box, env=_break_preflight(box, how))
+    assert rc == 1 and "releases/download/v0.8.0/get.sh | sudo bash -s -- --version 0.8.0 --migrate" in err
+    assert not any(c.startswith("apt-get") for c in calls(box))
+
+
+@unix
+@pytest.mark.parametrize("how", ["missing", "no-python3", "crash"])
+def test_the_fallback_refuses_a_config_with_no_backend_key_and_one_it_cannot_read(box, how):
+    env = _break_preflight(box, how)
+    write_settings(box.etc, backend=None, modules={"server": True})          # no key: the old default
+    assert sh(box, env=env)[0] == 1
+    (box.etc / "config.json").write_text("{not json")                        # no readable key at all
+    rc, out, err = sh(box, env=env)
+    assert rc == 1 and "Run it yourself" in err
+
+
+@unix
+@pytest.mark.parametrize("how", ["missing", "no-python3", "crash"])
+def test_a_native_config_still_installs_when_the_preflight_cannot_answer(box, how):
+    write_settings(box.etc, backend="native", modules={"server": True})
+    rc, out, err = sh(box, env=_break_preflight(box, how))
+    assert "Run it yourself" not in err
+    assert how == "no-python3" or any(c.startswith("apt-get") for c in calls(box))     # it got as far as apt
+
+
 @unix
 def test_migrate_unpacks_into_its_own_folder_and_starts_the_unit_without_pipe_or_wait(box):
     stale = box.mroot / "0.7.0"
@@ -685,6 +770,7 @@ def harness(box):
         f.parent.mkdir(parents=True, exist_ok=True)
         funcs = "\n".join([_function("tell", "add_trust"), _function("pf_check", "migrate_phase"),
                            _function("migrate_phase", "# `--migrate`, the terminal side"),
+                           _function("migrate_kill_tree", "# `--migrate-run`, the unit"),
                            _function("migrate_run", "# `--migrate-steps` before"),
                            _function("migrate_before_install", "# `--migrate-steps` after"),
                            _function("migrate_finish", "MODE=\"\"\n")])
@@ -759,6 +845,47 @@ def test_wrapper_success_ends_on_the_finished_line_and_removes_its_folder(box, h
     p, log = _wrapper(box, harness, phase=6, rc=0)
     assert p.returncode == 0 and log[-1].startswith("Migration finished") and log[0] == "earlier run"
     assert not (box.mroot / "0.8.0").exists()
+
+
+@unix
+def test_the_unit_is_started_with_kill_mode_mixed(box):
+    rc, out, err = sh(box, "--migrate")
+    run = next(c for c in calls(box) if c.startswith("systemd-run"))
+    assert rc == 0 and "-p KillMode=mixed" in run
+
+
+@unix
+@pytest.mark.parametrize("phase, restarted", [(1, True), (2, True), (3, True), (4, False), (5, False), (6, False)])
+def test_sigterm_to_the_unit_ends_the_steps_runs_the_failure_rule_and_writes_the_outcome(box, harness, phase, restarted):
+    """A `systemctl stop` or a shutdown (KillMode=mixed: only this script gets the signal), in each phase group."""
+    f = harness(f'''case "${{1:-}}" in
+  --migrate-steps) printf '%s\\n' {phase} > "$SELF_DIR/.phase"
+                   printf 'a.service\\nb.service\\n' > "$SELF_DIR/.stopped-services"; printf 't.timer\\n' > "$SELF_DIR/.stopped-timers"
+                   : > "$BOX_ROOT/steps-running"; sleep 60; echo "not reached" ;;
+  *) migrate_run ;;
+esac''')
+    _stub(box, "hubcli", 'echo "cli $*" >> "$BOX_LOG"')
+    box.mlog.write_text("earlier run\n")
+    p = subprocess.Popen([BASH, str(f), "--migrate-run"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=box.env)
+    try:
+        deadline = time.time() + 20
+        while not (box.root / "steps-running").exists() and time.time() < deadline:
+            time.sleep(0.05)
+        assert (box.root / "steps-running").exists()
+        p.send_signal(signal.SIGTERM)
+        out, err = p.communicate(timeout=30)
+    finally:
+        if p.poll() is None:
+            p.kill()
+    log = box.mlog.read_text().splitlines()
+    assert p.returncode == 1 and log[-1].startswith("Migration failed") and "not reached" not in out
+    started = [c for c in calls(box) if c.startswith("systemctl start")]
+    if restarted:
+        assert started == ["systemctl start a.service", "systemctl start b.service", "systemctl start t.timer"]
+        assert "cli update-migrate recover" not in calls(box)
+    else:
+        assert started == [] and "cli update-migrate recover" in calls(box)
+    assert not (box.mroot / "0.8.0").exists()                                                # the folder goes at the end
 
 
 @unix

@@ -35,7 +35,8 @@ class Flags:
 
 
 def names_spoolman(raw: dict) -> bool:
-    """True when saved settings select Spoolman as the inventory (the same rule as install/migrate_preflight.py)."""
+    """True when saved settings select Spoolman as the inventory (the same rule as install/migrate_preflight.py; `raw` is
+    config.load_raw(), config.xml first and config.json only when it is newer, which the preflight reads the same way)."""
     if raw.get("inventory_backend", "spoolman") != "spoolman":
         return False
     on = modules.enabled(raw)
