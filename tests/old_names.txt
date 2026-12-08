@@ -314,7 +314,7 @@ COUNT | N7 | server/tests/ | 2313
 COUNT | N7 | server/tests/test_inventory_capture.py | 5
 COUNT | N7 | server/tests/test_inventory_migration.py | 14
 COUNT | N7 | server/tests/test_moonraker_takeover.py | 39
-COUNT | N7 | server/tests/test_native_inventory_service.py | 78
+COUNT | N7 | server/tests/test_native_inventory_service.py | 79
 COUNT | N1 | station/ | 4
 COUNT | N4 | station/ | 7
 COUNT | N6 | station/ | 6

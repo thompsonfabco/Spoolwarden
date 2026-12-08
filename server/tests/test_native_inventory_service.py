@@ -253,7 +253,7 @@ def test_init_empty_creates_missing_files_and_checks_existing_ones(tmp_path, mon
 
 PRINTER = "192.168.50.18"       # a registered printer's address in the listener tests
 PRINTER_HOST = "http://print-hub.home.arpa:7912"        # what a printer sends as its host
-EDIT = "/api/v" + "1/spool/1"       # the spool a printer edits in the switch test
+EDIT = "/api/v1/spool/1"            # the spool a printer edits in the switch test
 
 
 def _listener(tmp_path, *, edits=False, armed=True):
