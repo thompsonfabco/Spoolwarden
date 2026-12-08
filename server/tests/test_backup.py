@@ -515,6 +515,28 @@ def test_an_unarmed_restore_is_not_touched_by_the_fault_code(kit, monkeypatch, c
     assert "test fault" not in capsys.readouterr().out
 
 
+def test_a_native_archive_without_a_meta_file_sets_this_hubs_meta_aside(kit, tmp_path, capsys):
+    z = backup.create()
+    old_style = tmp_path / "old-style.zip"
+    _rewrite(z, old_style, lambda name, data: None if name == "inventory/meta.db" else (
+        re.sub(rb"<inventory-meta[^>]*/>", b"", data) if name == "manifest.xml" else data))
+    meta = kit / "native" / "inventory-meta.db"
+    with closing(sqlite3.connect(meta)) as db:
+        db.execute("create table current_marker (a)")
+        db.commit()
+    assert backup.restore(old_style, yes=True, run=Runner()) == 0
+    assert not meta.exists()                                       # a fresh one is made when the store starts
+    assert not list(meta.parent.glob(meta.name + "*" + backup.OLD)) and _spools(kit) == [(1, "E2E PLA")]
+
+
+def test_the_test_fault_file_is_in_no_backup_and_no_restore(kit, monkeypatch):
+    path = kit / "etc" / backup.restore_flow.FAULT_FILE
+    path.write_text("restore_after_swap\n")
+    names = zipfile.ZipFile(backup.create()).namelist()
+    assert not [n for n in names if n.endswith("test-fault")]
+    assert backup.policy._excluded("etc/filament-kit", "test-fault")      # the restore leaves excluded names out too
+
+
 def test_a_failed_apply_keeps_the_data_and_says_how_to_finish(kit, capsys):
     z = backup.create()
     _wipe_and_change(kit)

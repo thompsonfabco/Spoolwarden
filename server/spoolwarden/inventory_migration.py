@@ -677,6 +677,23 @@ def _cert_details(der: bytes) -> tuple[str | None, str | None]:
         return None, None
 
 
+def _is_own_host(host: str) -> bool:
+    """`host` is localhost or resolves to one of this Hub's own addresses (loopback or an interface address)."""
+    if host in ("127.0.0.1", "::1", "localhost"):
+        return True
+    from . import pairing
+    try:
+        literal = ipaddress.ip_address(host)
+        wanted = {literal}
+    except ValueError:
+        try:
+            wanted = {ipaddress.ip_address(a[4][0].split("%")[0]) for a in socket.getaddrinfo(host, None)}
+        except (OSError, ValueError, UnicodeError):
+            return False
+    own = {ipaddress.ip_address(a.split("%")[0]) for a in pairing._candidate_ips()}
+    return bool(wanted & own) or any(a.is_loopback for a in wanted)
+
+
 def probe_source(url: str, *, timeout: float = 10) -> SourceProbe:
     """Read a source's address and certificate and change nothing. ValueError for a malformed address or a scheme
     other than http and https; MigrationError when it is this Hub's own listener or cannot be reached."""
@@ -694,8 +711,7 @@ def probe_source(url: str, *, timeout: float = 10) -> SourceProbe:
     port = port or (443 if tls else 80)
     base = parts.path.rstrip("/")
     norm = f"{parts.scheme}://{parts.netloc}{base}"
-    if port == 7912 and parts.hostname in ("127.0.0.1", "::1", "localhost") and config.load().get(
-            "inventory_backend") == "native":
+    if port == 7912 and _is_own_host(parts.hostname) and config.load().get("inventory_backend") == "native":
         raise MigrationError("That address is this Hub's own inventory listener, not a source.")
     fingerprint = subject = not_after = None
     trusted = True
@@ -1193,9 +1209,9 @@ def _check_free(target: Path) -> None:
         raise MigrationError("Native inventory data already exists. Preserve and reconcile it before trying again.")
 
 
-def _rename_in(staged: Staged, target: Path) -> list[Path]:
-    """Meta first, then the store, into the native folder (same filesystem, so each is atomic). Returns what moved."""
-    moved = []
+def _rename_in(staged: Staged, target: Path, moved: list[Path]) -> None:
+    """Meta first, then the store, into the native folder (same filesystem, so each is atomic). Each file is appended to
+    the caller's `moved` as it goes, so a failure half-way still tells the caller what to put back."""
     os.rename(staged.meta, meta_path())
     moved.append(meta_path())
     os.rename(staged.store, target)
@@ -1205,7 +1221,6 @@ def _rename_in(staged: Staged, target: Path) -> list[Path]:
         os.fsync(fd)
     finally:
         os.close(fd)
-    return moved
 
 
 def _revert(raw: dict, units: list[str], *, saved: bool, moved: list[Path], stopped: bool, source_stopped: bool,
@@ -1257,7 +1272,7 @@ def cutover(staged: Staged, raw: dict, candidate: dict, *, units: list[str], pol
         os.chown(parent_ok, uid, gid)
         os.chmod(parent_ok, 0o700)
         _check_free(target)
-        moved = _rename_in(staged, target)
+        _rename_in(staged, target, moved)
         saved = True  # config.save can change JSON before failing to write XML.
         config.save(candidate)
     except Exception as exc:
@@ -1399,10 +1414,31 @@ def write_request(kind: str, **values) -> None:
                    owner_root=True)
 
 
-def read_request() -> dict:
-    """The pending request, deleted as it is read."""
+ROOT_UID = 0  # the owner a request or a pinned file written by root must have (tests set it to their own user)
+
+
+def _open_root_file(path: Path, what: str) -> int:
+    """A read descriptor of `path`, opened without following a link, refused unless it is a regular file owned by root
+    that group and others cannot write: the Hub user shares the folder, so a file it put there is not trusted."""
     try:
-        data = bio.read_bytes(request_path(), 64 * 1024)
+        fd = bio.open_read(path)
+    except FileNotFoundError:
+        raise
+    except OSError:
+        raise MigrationError(f"The {what} is a link or not a plain file, so it was not used.") from None
+    info = bio.fstat(fd)
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != ROOT_UID or info.st_mode & 0o022:
+        bio.close(fd)
+        raise MigrationError(f"The {what} is not owned by root alone, so it was not used.")
+    return fd
+
+
+def read_request() -> dict:
+    """The pending request, deleted as it is read; refused unless root wrote it (`_open_root_file`)."""
+    try:
+        fd = _open_root_file(request_path(), "request")
+        with os.fdopen(fd, "rb") as fh:
+            data = fh.read(64 * 1024)
     except FileNotFoundError:
         raise MigrationError("There is no request waiting.") from None
     finally:
@@ -1448,33 +1484,57 @@ def import_into_empty(staged: Staged, *, units: list[str], step) -> None:
     leaves the imported meta beside an empty store, which a retry accepts."""
     target = native_db()
     step("Switching to the imported inventory")
-    stopped = False
+    stopped = done = store_in = False
+    meta_aside: Path | None = None  # the hard link that keeps the previous meta file
+    store_aside: Path | None = None  # the hard link that keeps the previous (empty) store
     try:
-        _systemctl("stop", *units)
         stopped = True
+        _systemctl("stop", *units)
         if _store_state(target) == "records":
             raise MigrationError("The inventory already holds records, so nothing can be imported into it.")
         if os.path.lexists(target):
             _systemctl("stop", NATIVE_UNIT)
             if any(os.path.lexists(str(target) + end) for end in ("-wal", "-shm", "-journal")):
                 raise MigrationError("The native store has unfinished journal files. Nothing was changed.")
-            os.link(target, _dated(target))
-        if os.path.lexists(meta_path()):
-            os.link(meta_path(), _dated(meta_path()))
+            store_aside = _dated(target)
+            os.link(target, store_aside)
+        had_meta = os.path.lexists(meta_path())
+        if had_meta:
+            meta_aside = _dated(meta_path())
+            os.link(meta_path(), meta_aside)
         os.replace(staged.meta, meta_path())
         os.replace(staged.store, target)
+        store_in = True
         fd = os.open(target.parent, os.O_RDONLY | os.O_DIRECTORY)
         try:
             os.fsync(fd)
         finally:
             os.close(fd)
+        done = True
     except BaseException:
+        if not store_in:
+            # the store was not replaced, so the imported meta must not stay live over it: put the old one back
+            try:
+                if meta_aside is not None:
+                    os.replace(meta_aside, meta_path())
+                elif os.path.lexists(meta_path()) and not os.path.lexists(staged.meta):
+                    os.unlink(meta_path())
+                if store_aside is not None:
+                    os.unlink(store_aside)
+            except OSError:
+                pass  # the aside names stay; the next run's cleanup sets them aside
         shutil.rmtree(staged.folder, ignore_errors=True)
         raise
     finally:
         if stopped:
-            _systemctl("start", NATIVE_UNIT)
-            _systemctl("start", *units)
+            first: Exception | None = None
+            for names in ((NATIVE_UNIT,), tuple(units)):   # the Hub units start even when the native one does not
+                try:
+                    _systemctl("start", *names)
+                except Exception as exc:  # noqa: BLE001 - the first one is kept and raised
+                    first = first or exc
+            if first is not None and done:
+                raise first
     shutil.rmtree(staged.folder, ignore_errors=True)
 
 
@@ -1587,6 +1647,10 @@ def _run_import(req: dict) -> int:
     if cfg.get("inventory_backend") != "native":
         raise MigrationError("This Hub does not use the built-in inventory yet. Finish the update first.")
     if req["job"] == "inventory_import_file":
+        try:
+            bio.close(_open_root_file(inventory_file_path(), "uploaded file"))
+        except FileNotFoundError:
+            raise MigrationError("The uploaded file is not there. Upload it again.") from None
         source = Source("file", "", str(inventory_file_path()))
     else:
         source = Source("url", "", req.get("url"))
@@ -1801,14 +1865,50 @@ def old_data_paths() -> list[Path]:
     return out + [a.path for a in aside_stores()] + sidecars
 
 
+def old_data_removable() -> str | None:
+    """Why the old data must stay, None when it may go. Fail closed: all of these must hold. The saved settings name
+    the native inventory, its store is a regular file, the old source's unit is neither active nor enabled, and the
+    native unit is active (the cutover finished). Any other or unreadable answer is a refusal."""
+    try:
+        cfg = config.load()
+        if cfg.get("inventory_backend") != "native" or cfg.get("spoolman_url") != NATIVE_URL:
+            return "this Hub still uses the old inventory, so that data is the live one"
+        try:
+            is_store = stat.S_ISREG(os.lstat(native_db()).st_mode)
+        except OSError:
+            is_store = False
+        if not is_store:
+            return "the built-in inventory has no store yet, so the old data is the only copy"
+        if _unit_says("is-active", SOURCE_UNIT) != "inactive" or _unit_says("is-enabled", SOURCE_UNIT) != "disabled":
+            return "the old inventory service is still running or enabled, or its state cannot be read"
+        if _unit_says("is-active", NATIVE_UNIT) != "active":
+            return "the built-in inventory service is not running"
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return "the state of the inventory cannot be read"
+    return None
+
+
+def _fsync_path(path: Path, *, folder: bool = False) -> None:
+    """Flush a file, or a folder's entries, to disk."""
+    fd = os.open(path, os.O_RDONLY | (os.O_DIRECTORY if folder else 0))
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def _write_archive(paths: list[Path], dest: Path) -> None:
-    """A gzip tar of the folders and files, written beside `dest` and linked in only when complete."""
+    """A gzip tar of the folders and files, written beside `dest` and linked in only when complete (flushed to disk)."""
     part = dest.with_name(dest.name + ".part")
-    with bio.create_excl(part) as raw, tarfile.open(fileobj=raw, mode="w:gz", format=tarfile.PAX_FORMAT) as tar:
-        for p in paths:
-            tar.add(p, arcname=p.name if p != SPOOLMAN_DATA else "spoolman", recursive=True)
+    with bio.create_excl(part) as raw:
+        with tarfile.open(fileobj=raw, mode="w:gz", format=tarfile.PAX_FORMAT) as tar:
+            for p in paths:
+                tar.add(p, arcname=p.name if p != SPOOLMAN_DATA else "spoolman", recursive=True)
+        raw.flush()
+        os.fsync(raw.fileno())   # the gzip trailer is written by now
     os.link(part, dest)
     os.unlink(part)
+    _fsync_path(dest.parent, folder=True)
 
 
 def _digests(paths: list[Path]) -> dict[str, str]:
@@ -1841,7 +1941,12 @@ def _verify_archive(archive: Path, expected: dict[str, str]) -> None:
 
 def remove_old_data() -> int:
     """D16: a final archive of the old Spoolman data and the set-aside stores, verified; then the deletion. Nothing
-    is deleted when the archive cannot be written or verified. Returns the exit status."""
+    is deleted when the archive cannot be written or verified, or while the Hub may still use the old inventory. Returns the
+    exit status."""
+    why = old_data_removable()
+    if why:
+        print(f"error: the old data was not removed: {why}.", flush=True)
+        return 1
     try:
         paths = old_data_paths()
         if not paths:
@@ -1865,10 +1970,16 @@ def remove_old_data() -> int:
                 raise MigrationError("The encrypted archive does not match.")
             bio.unlink(dest)
             dest = enc
+            _fsync_path(enc)
+            _fsync_path(enc.parent, folder=True)
     except (MigrationError, OSError, tarfile.TarError, backup.BackupError, ValueError) as exc:
         print(f"error: the final archive could not be written ({exc}). Nothing was deleted.", flush=True)
         return 1
     print(f"Final archive: {dest}", flush=True)
+    why = old_data_removable()   # asked again right before the deletion
+    if why:
+        print(f"error: the old data was not removed: {why}.", flush=True)
+        return 1
     for p in paths:
         if p.is_dir() and not p.is_symlink():
             shutil.rmtree(p)

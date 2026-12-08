@@ -263,6 +263,9 @@ def _inventory_job(name: str, req: dict) -> None:
     if name == "inventory_old_data_remove":
         if req.get("confirm") != "remove":
             raise Refused(400, "confirm the removal: it writes a final archive and then deletes the old data")
+        why = mig.old_data_removable()
+        if why:
+            raise Refused(409, why)
         if not mig.old_data_paths():
             raise Refused(409, "there is no old inventory data to remove")
         return

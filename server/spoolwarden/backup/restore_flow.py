@@ -644,6 +644,15 @@ def _swap_in_archive(
                 if m.meta_inventory is not None and selected_native:
                     meta_old = _put_meta(zf, meta_target, m.meta_inventory)
                     meta_replaced = True
+                elif selected_native:
+                    # a native archive without a meta file (a 0.7.x Hub): this Hub's meta no longer belongs to the
+                    # restored store, so it is set aside and the next start makes a fresh one
+                    meta_old = meta_target.with_name(meta_target.name + OLD)
+                    bio.unlink(meta_old)
+                    if bio.lstat(meta_target) is not None:
+                        bio.replace(meta_target, meta_old)
+                    else:
+                        meta_old = None
                 try:
                     bio.rotate_restored_inventory()
                 except ValueError as exc:

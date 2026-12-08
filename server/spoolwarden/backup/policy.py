@@ -43,7 +43,7 @@ EXCLUDE = {
         "enterprise/session_seals.lock", "enterprise/master.key", "enterprise/master.key.new",
         "enterprise/key_mode", "enterprise/db", "enterprise/restore-pending.xml",
         "enterprise/break-glass.xml", "enterprise/network-lkg.xml", "enterprise/setup_code_fallback",
-        "enterprise/audit-spool", ROOT_MFA,
+        "enterprise/audit-spool", ROOT_MFA, "test-fault",
     ),
     "var/lib/filament-kit": ("profiles/live/system", "library/versions", "production/quarantine", UPLOAD, "enterprise/audit-spool",
                              "inventory-upload", "inventory-file.db", "inventory-import-request.xml"),

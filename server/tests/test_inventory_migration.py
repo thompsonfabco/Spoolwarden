@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from spoolwarden import backup, config, inventory_migration as mig
+from spoolwarden import backup, config, inventory_migration as mig, pairing
 from spoolwarden.helper import _access_floors, _jobs as helper_jobs, access, ops_system
 from spoolwarden.inventory_backends import NATIVE_URL
 from spoolwarden.inventory_database import import_inventory
@@ -91,6 +91,12 @@ def scratch(tmp_path, monkeypatch):
     root = tmp_path / "scratch-root"
     root.mkdir()
     monkeypatch.setattr(mig, "_scratch_root", lambda: root)
+
+
+@pytest.fixture(autouse=True)
+def root_owner(monkeypatch):
+    """The test user stands in for root as the owner a request or a pinned file must have."""
+    monkeypatch.setattr(mig, "ROOT_UID", os.getuid() if hasattr(os, "getuid") else 0)
 
 
 @pytest.fixture
@@ -427,7 +433,7 @@ def test_run_pending_imports_a_url_into_the_empty_store_and_writes_the_report(na
     cfg = config.load()
     cfg.update(inventory_backend="native", spoolman_url=NATIVE_URL)
     config.save(cfg)
-    mig.write_request("inventory_import_url", url="http://192.0.2.7:7912")
+    mig.write_request("inventory_import_url", url=OTHER_URL)
     assert mig.run_pending() == 0
     report = mig.read_report()
     assert report is not None and report.counts == mig.Counts(1, 1, 1) and report.kind == "url"
@@ -440,7 +446,7 @@ def test_run_pending_refuses_a_store_with_records_and_says_so(native, tmp_path, 
     cfg = config.load()
     cfg.update(inventory_backend="native", spoolman_url=NATIVE_URL)
     config.save(cfg)
-    mig.write_request("inventory_import_url", url="http://192.0.2.7:7912")
+    mig.write_request("inventory_import_url", url=OTHER_URL)
     assert mig.run_pending() == 1
     assert "already holds records" in capsys.readouterr().out
 
@@ -508,14 +514,31 @@ def test_the_restore_command_imports_a_spoolman_backup_only_with_the_import_flag
 # ---------------------------------------------------------------- old data (D16)
 
 
+REAL_UNIT_SAYS = mig._unit_says  # the unfaked systemctl question, for the test that breaks systemctl itself
+
+
 @pytest.fixture
-def old(native, tmp_path, monkeypatch):
+def unit_states(monkeypatch):
+    """What the faked `systemctl is-active` / `is-enabled` answer, by (verb, unit): a finished cutover."""
+    states = {("is-active", mig.SOURCE_UNIT): "inactive", ("is-enabled", mig.SOURCE_UNIT): "disabled",
+              ("is-active", mig.NATIVE_UNIT): "active"}
+    monkeypatch.setattr(mig, "_unit_says", lambda verb, unit: states[(verb, unit)])
+    return states
+
+
+@pytest.fixture
+def old(native, tmp_path, monkeypatch, unit_states):
+    """Old Spoolman data and a set-aside store beside a Hub that finished its cutover (settings, store, units)."""
     data = tmp_path / "spoolman-data"
     data.mkdir()
     (data / "spoolman.db").write_bytes(b"old inventory")
     monkeypatch.setattr(mig, "SPOOLMAN_DATA", data)
     _store(native)
     mig._set_aside(native)
+    _store(native)   # the live store of the finished cutover
+    cfg = config.load()
+    cfg.update(inventory_backend="native", spoolman_url=NATIVE_URL)
+    config.save(cfg)
     return data
 
 
@@ -545,9 +568,106 @@ def test_nothing_is_deleted_when_the_archive_cannot_be_written(old, native, monk
     assert old.exists() and all(p.exists() for p in aside)
 
 
-def test_remove_old_data_with_nothing_to_remove(native, tmp_path, monkeypatch, capsys):
+def test_remove_old_data_with_nothing_to_remove(native, tmp_path, monkeypatch, capsys, unit_states):
     monkeypatch.setattr(mig, "SPOOLMAN_DATA", tmp_path / "none")
+    _store(native)
+    cfg = config.load()
+    cfg.update(inventory_backend="native", spoolman_url=NATIVE_URL)
+    config.save(cfg)
     assert mig.remove_old_data() == 0 and "no old Spoolman data" in capsys.readouterr().out
+
+
+OTHER_URL = "http://192.0.2.7:7912"  # an inventory address that is not this Hub's own
+REFUSALS = ["old_backend", "other_url", "no_store", "store_is_a_link", "old_unit_active", "old_unit_enabled",
+            "old_unit_odd_answer", "native_inactive", "systemctl_error"]  # each one condition failing alone
+
+
+def _break(what, native, unit_states, monkeypatch, tmp_path):
+    """Make exactly one condition of `old_data_removable` fail."""
+    cfg = config.load()
+    if what == "old_backend":
+        cfg["inventory_backend"] = "spoolman"
+        config.save(cfg)
+    elif what == "other_url":
+        cfg["spoolman_url"] = OTHER_URL
+        config.save(cfg)
+    elif what == "no_store":
+        native.unlink()
+    elif what == "store_is_a_link":
+        real = tmp_path / "real.db"
+        native.rename(real)
+        native.symlink_to(real)
+    elif what == "old_unit_active":
+        unit_states[("is-active", mig.SOURCE_UNIT)] = "active"
+    elif what == "old_unit_enabled":
+        unit_states[("is-enabled", mig.SOURCE_UNIT)] = "enabled"
+    elif what == "old_unit_odd_answer":
+        unit_states[("is-active", mig.SOURCE_UNIT)] = "activating"
+    elif what == "native_inactive":
+        unit_states[("is-active", mig.NATIVE_UNIT)] = "inactive"
+    elif what == "systemctl_error":
+        monkeypatch.setattr(mig, "_unit_says", REAL_UNIT_SAYS)
+        monkeypatch.setattr(mig.subprocess, "run", lambda *a, **k: (_ for _ in ()).throw(FileNotFoundError("systemctl")))
+
+
+def _untouched(old, aside):
+    folder = backup.backups_dir() / mig.OLD_DATA_FOLDER
+    return ((old / "spoolman.db").read_bytes() == b"old inventory" and all(p.exists() for p in aside)
+            and not (folder.exists() and list(folder.iterdir())))   # and no archive was written
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX links")
+def test_a_finished_cutover_may_remove_the_old_data(old):
+    assert mig.old_data_removable() is None
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX links")
+@pytest.mark.parametrize("what", REFUSALS)
+def test_remove_old_data_refuses_unless_the_hub_finished_the_cutover(old, native, unit_states, monkeypatch, tmp_path,
+                                                                     capsys, what):
+    aside = [a.path for a in mig.aside_stores()]
+    _break(what, native, unit_states, monkeypatch, tmp_path)
+    assert mig.old_data_removable() is not None
+    assert mig.remove_old_data() == 1
+    out = capsys.readouterr().out
+    assert out.startswith("error: the old data was not removed") and "Final archive" not in out
+    assert _untouched(old, aside)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX links")
+@pytest.mark.parametrize("what", REFUSALS)
+def test_the_old_data_job_refuses_with_409_unless_the_hub_finished_the_cutover(old, native, unit_states, monkeypatch,
+                                                                              tmp_path, what):
+    aside = [a.path for a in mig.aside_stores()]
+    _break(what, native, unit_states, monkeypatch, tmp_path)
+    with pytest.raises(ops_system.Refused) as bad:
+        ops_system._inventory_job("inventory_old_data_remove", {"confirm": "remove"})
+    assert bad.value.status == 409 and str(bad.value) == mig.old_data_removable()
+    assert _untouched(old, aside)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX links")
+def test_the_old_data_job_passes_a_finished_cutover(old):
+    ops_system._inventory_job("inventory_old_data_remove", {"confirm": "remove"})   # no exception: the job may start
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX links")
+def test_the_deletion_asks_again_after_the_archive_is_written(old, monkeypatch, capsys):
+    aside = [a.path for a in mig.aside_stores()]
+    answers = iter([None, "the old unit is enabled again"])
+    monkeypatch.setattr(mig, "old_data_removable", lambda: next(answers))
+    assert mig.remove_old_data() == 1
+    assert "the old unit is enabled again" in capsys.readouterr().out
+    assert (old / "spoolman.db").exists() and all(p.exists() for p in aside)      # the archive exists, nothing was deleted
+
+
+def test_the_archive_and_its_folder_are_flushed_before_anything_is_deleted(old, monkeypatch):
+    flushed, deleted = [], []
+    real_fsync, real_rmtree = os.fsync, mig.shutil.rmtree
+    monkeypatch.setattr(mig.os, "fsync", lambda fd: (flushed.append(fd), real_fsync(fd))[1])
+    monkeypatch.setattr(mig.shutil, "rmtree", lambda p, *a, **k: (deleted.append(len(flushed)), real_rmtree(p, *a, **k))[1])
+    assert mig.remove_old_data() == 0
+    assert len(flushed) >= 2 and deleted and deleted[0] >= 2     # the file and its folder, then the first deletion
 
 
 # ---------------------------------------------------------------- the command line cells
@@ -796,3 +916,168 @@ def test_eligible_only_managed_spoolman():
     assert not mig.eligible({**cfg, "spoolman_url": "http://192.0.2.22:7912"})
     assert not mig.eligible({**cfg, "inventory_backend": "native"})
     assert not mig.eligible({**cfg, "modules": {"server": True}})
+
+
+# ---------------------------------------------------------------- rework: failures half-way through a swap
+
+
+def _staged_import(native, tmp_path, tag):
+    """A staged import beside an empty native store, and its staging folder."""
+    folder = native.parent.parent / (mig.STAGE_PREFIX + tag)
+    folder.mkdir()
+    return mig.build(_snapshot(tmp_path), folder)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX ownership")
+def test_a_native_start_that_fails_does_not_keep_the_hub_units_down_or_hide_the_real_error(native, tmp_path, monkeypatch):
+    _store(native, records=True)
+    staged = _staged_import(native, tmp_path, "m1")
+    calls = []
+
+    def systemctl(*args):
+        calls.append(args)
+        if args[0] == "start" and args[1] == mig.NATIVE_UNIT:
+            raise mig.MigrationError("native start failed")
+        return ""
+
+    monkeypatch.setattr(mig, "_systemctl", systemctl)
+    with pytest.raises(mig.MigrationError, match="already holds records"):
+        mig.import_into_empty(staged, units=["hub.service"], step=lambda s: None)
+    assert ("start", "hub.service") in calls and not staged.folder.exists()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX ownership")
+def test_a_stop_that_fails_half_way_still_starts_everything_again(native, tmp_path, monkeypatch):
+    _store(native)
+    staged = _staged_import(native, tmp_path, "m1b")
+    calls = []
+
+    def systemctl(*args):
+        calls.append(args)
+        if args[0] == "stop":
+            raise mig.MigrationError("stop failed half-way")
+        return ""
+
+    monkeypatch.setattr(mig, "_systemctl", systemctl)
+    with pytest.raises(mig.MigrationError, match="stop failed"):
+        mig.import_into_empty(staged, units=["hub.service"], step=lambda s: None)
+    assert (("start", mig.NATIVE_UNIT) in calls) and (("start", "hub.service") in calls)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX ownership")
+def test_a_start_that_fails_after_a_good_import_is_raised(native, tmp_path, monkeypatch):
+    _store(native)
+    staged = _staged_import(native, tmp_path, "m1c")
+    monkeypatch.setattr(mig, "_systemctl", lambda *a: (_ for _ in ()).throw(mig.MigrationError("no start"))
+                        if a[0] == "start" else "")
+    with pytest.raises(mig.MigrationError, match="no start"):
+        mig.import_into_empty(staged, units=["hub.service"], step=lambda s: None)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX ownership")
+def test_a_store_replace_that_fails_puts_the_previous_meta_file_back(native, tmp_path, into, monkeypatch):
+    _store(native)
+    with closing(sqlite3.connect(mig.meta_path())) as db:
+        db.execute("CREATE TABLE previous_marker (a)")
+        db.commit()
+    staged = _staged_import(native, tmp_path, "m2")
+    real = os.replace
+
+    def replace(a, b):
+        if Path(b).name == native.name:
+            raise OSError("disk full")
+        return real(a, b)
+
+    monkeypatch.setattr(mig.os, "replace", replace)
+    with pytest.raises(OSError, match="disk full"):
+        mig.import_into_empty(staged, units=["hub.service"], step=lambda s: None)
+    with closing(sqlite3.connect(mig.meta_path())) as db:
+        assert db.execute("SELECT name FROM sqlite_master WHERE name = 'previous_marker'").fetchone()
+    assert not mig.aside_stores() and not staged.folder.exists()
+    assert into[-1] == ("start", "hub.service")
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX ownership")
+def test_a_store_rename_that_fails_after_the_meta_rename_still_sets_the_meta_aside(cut, native, monkeypatch):
+    staged, state, events = cut
+    raw = dict(state["cfg"])
+    wrapped = os.rename
+
+    def rename(a, b):
+        if Path(b).name == native.name:
+            raise OSError("boom")
+        return wrapped(a, b)
+
+    monkeypatch.setattr(mig.os, "rename", rename)
+    with pytest.raises(mig.MigrationError, match="nothing was changed"):
+        mig.cutover(staged, raw, {**raw, "inventory_backend": "native"}, units=["hub.service"], policy=None,
+                    step=lambda s: None)
+    assert not mig.meta_path().exists() and not native.exists()
+    assert [a.kind for a in mig.aside_stores()] == ["meta"] and state["cfg"] == raw
+
+
+# ---------------------------------------------------------------- rework: root's files in the Hub user's folder
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX ownership")
+def test_a_request_the_hub_user_wrote_is_refused_and_removed(native, monkeypatch):
+    mig.write_request("inventory_import_url", url=OTHER_URL)
+    monkeypatch.setattr(mig, "ROOT_UID", os.getuid() + 1)      # the file's owner is no longer root
+    with pytest.raises(mig.MigrationError, match="not owned by root"):
+        mig.read_request()
+    assert not mig.request_path().exists()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX ownership")
+@pytest.mark.parametrize("mode", [0o620, 0o602])
+def test_a_request_others_can_write_is_refused(native, mode):
+    mig.write_request("inventory_import_url", url=OTHER_URL)
+    mig.request_path().chmod(mode)
+    with pytest.raises(mig.MigrationError, match="not owned by root"):
+        mig.read_request()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX ownership")
+def test_a_request_that_is_a_link_is_refused(native, tmp_path):
+    outside = tmp_path / "outside.xml"
+    outside.write_text("<request job='klipper_compat' action='disable'/>")
+    mig.request_path().symlink_to(outside)
+    with pytest.raises(mig.MigrationError, match="link or not a plain file"):
+        mig.read_request()
+    assert outside.exists()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX ownership")
+@pytest.mark.parametrize("how", ["owner", "mode"])
+def test_a_pinned_file_the_hub_user_put_there_is_refused_and_kept(jobs, tmp_path, monkeypatch, how):
+    pinned = mig.inventory_file_path()
+    pinned.write_bytes(_spoolman_db(tmp_path / "good.db").read_bytes())
+    if how == "owner":
+        monkeypatch.setattr(mig, "ROOT_UID", os.getuid() + 1)
+    else:
+        pinned.chmod(0o666)
+    with pytest.raises(mig.MigrationError, match="not owned by root"):
+        mig._run_import({"job": "inventory_import_file"})
+    assert pinned.exists()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX ownership")
+def test_a_pinned_file_that_is_a_link_is_refused(jobs, tmp_path):
+    outside = _spoolman_db(tmp_path / "outside.db")
+    mig.inventory_file_path().symlink_to(outside)
+    with pytest.raises(mig.MigrationError, match="link or not a plain file"):
+        mig._run_import({"job": "inventory_import_file"})
+    assert outside.exists()
+
+
+# ---------------------------------------------------------------- rework: this Hub's own address
+
+
+def test_the_probe_refuses_this_hubs_own_address_on_the_inventory_port(native, monkeypatch):
+    cfg = config.load()
+    cfg.update(inventory_backend="native", spoolman_url=NATIVE_URL)
+    config.save(cfg)
+    monkeypatch.setattr(pairing, "_candidate_ips", lambda: ["192.0.2.55"])
+    for host in ("127.0.0.1", "localhost", "192.0.2.55"):
+        with pytest.raises(mig.MigrationError, match="own inventory listener"):
+            mig.probe_source(f"http://{host}:7912")
