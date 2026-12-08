@@ -33,16 +33,17 @@ def stamp_file(env: Mapping[str, str], timer: str = TIMER) -> Path:
     return base / "systemd" / "timers" / f"stamp-{timer}"
 
 
-def _remove_old_units(units: Path, systemctl: Callable[..., tuple[int, str]], stamp: Path | None = None) -> None:
-    """Stop, disable and delete the units of a release from before the rename, if they are there."""
+def _remove_old_units(units: Path, systemctl: Callable[..., tuple[int, str]], stamp: Path | None = None) -> bool:
+    """Stop, disable and delete the units of a release from before the rename, if they are there; True if they were."""
     if not any((units / unit).exists() for unit in OLD_UNITS):
-        return
+        return False
     systemctl("disable", "--now", OLD_UNITS[0])
     systemctl("stop", OLD_UNITS[1])
     for unit in OLD_UNITS:
         (units / unit).unlink(missing_ok=True)
     if stamp is not None:
         stamp.unlink(missing_ok=True)
+    return True
 
 
 def _escape(s: str) -> str:
@@ -105,12 +106,15 @@ def manager_env(systemctl: Callable[..., tuple[int, str]] = systemctl_user) -> d
 
 
 def install(units: Path, exe: Path, *, env: Mapping[str, str] | None = None,
-            systemctl: Callable[..., tuple[int, str]] = systemctl_user,
+            old_stamp: Path | None = None, systemctl: Callable[..., tuple[int, str]] = systemctl_user,
             echo: Callable[[str], None] = print) -> int:
     """Write both units and enable + start the timer. The units stay written when systemctl fails.
-    `env`: the installing shell's environment (its XDG folders go into the service)."""
+    `env`: the installing shell's environment (its XDG folders go into the service).
+    The units of a release from before the rename, and `old_stamp` (their timer's stamp; default: the one under
+    `env`'s data folder), are removed only once the new timer is on: a failed systemctl leaves the old timer running."""
     units.mkdir(parents=True, exist_ok=True)
-    _remove_old_units(units, systemctl, stamp_file(env, OLD_UNITS[0]) if env is not None else None)
+    if old_stamp is None and env is not None:
+        old_stamp = stamp_file(env, OLD_UNITS[0])
     (units / SERVICE).write_text(service_text(exe, env), encoding="utf-8", newline="\n")
     (units / TIMER).write_text(timer_text(), encoding="utf-8", newline="\n")
     for args in (("daemon-reload",), ("enable", "--now", TIMER)):
@@ -119,6 +123,8 @@ def install(units: Path, exe: Path, *, env: Mapping[str, str] | None = None,
             echo(f"Wrote {units / TIMER}, but 'systemctl --user {' '.join(args)}' failed: {out}")
             echo(f"Run '{NAME} install-timer' again from a desktop or SSH session of this user.")
             return 1
+    if _remove_old_units(units, systemctl, old_stamp):
+        systemctl("daemon-reload")
     echo(f"The sync timer is on: {TIMER} runs '{exe} run --quiet' every 10 minutes.")
     echo(LINGER_NOTE)
     return 0

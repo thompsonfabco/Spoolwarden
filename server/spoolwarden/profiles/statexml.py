@@ -11,7 +11,7 @@ A state file that was `name.json` is `name.xml` (the root element is the lower-c
 * names are lower-case with hyphens (`orca_stamp` is written `orca-stamp`);
 * the root has `version`, the file format (a file whose own data has a `version`, `lines`, uses that one).
 
-The Python copy for Slicer Sync is `pc-sync/fksync/statexml.py`; the two codecs write the same bytes (a test holds them
+The Python copy for Slicer Sync is `pc-sync/sw_sync/statexml.py`; the two codecs write the same bytes (a test holds them
 to it). Reading goes through defusedxml (no DTD, no entities); a file larger than MAX_BYTES is not read.
 
 A reader gets the XML form when there is one and it can be read. With only the JSON form it reads that and writes the

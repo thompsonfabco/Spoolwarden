@@ -4,6 +4,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -78,9 +79,14 @@ def test_uninstall_run_keeps_the_data_unless_purge(tmp_path):
     data = home / ".local" / "share" / "filament-kit-sync"
     mirror = home / ".local" / "share" / "spoolwarden-sync"
     opt = home / ".local" / "opt" / "spoolwarden-sync"
+    old_opt = home / ".local" / "opt" / "filament-kit-sync"
     old_link = home / ".local" / "bin" / "filament-kit-sync"
+    cwd = tmp_path / "cwd"                               # run from a folder holding a file named n (a stray \n once
+    cwd.mkdir()                                          # made rm delete it)
+    (cwd / "n").write_text("keep", encoding="utf-8")
 
     def run(*args):
+        old_opt.mkdir(parents=True, exist_ok=True)       # left by an upgrade whose timer was not switched on
         for folder in (data, mirror):
             folder.mkdir(parents=True, exist_ok=True)
             (folder / "token").write_text("secret", encoding="utf-8")
@@ -89,11 +95,12 @@ def test_uninstall_run_keeps_the_data_unless_purge(tmp_path):
         if not old_link.is_symlink():
             old_link.symlink_to(opt / "spoolwarden-sync")
         return subprocess.run([shutil.which("bash"), str(LINUX / "uninstall.sh"), *args], env=env, capture_output=True,
-                              text=True, timeout=60)
+                              text=True, timeout=60, cwd=cwd)
 
     kept = run()
     assert kept.returncode == 0, kept.stderr
-    assert (data / "token").read_text(encoding="utf-8") == "secret" and not opt.exists()
+    assert (cwd / "n").read_text(encoding="utf-8") == "keep"
+    assert (data / "token").read_text(encoding="utf-8") == "secret" and not opt.exists() and not old_opt.exists()
     assert (mirror / "token").read_text(encoding="utf-8") == "secret"
     assert not old_link.is_symlink()                     # the old command's link goes with the program
     purged = run("--purge")
@@ -153,3 +160,82 @@ def test_uninstall_removes_leftover_copies_and_both_xdg_places():
     assert 'rm -rf "$opt" "$opt.old" "$opt".new.*' in text
     assert 'for units in "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user" "$HOME/.config/systemd/user"; do' in text
     assert 'for state in "${XDG_DATA_HOME:-$HOME/.local/share}" "$HOME/.local/share"; do' in text
+
+
+# a systemctl stub for the upgrade test: no user bus until $HOME/bus exists, every call logged
+_NO_BUS_SYSTEMCTL = """#!/bin/sh
+# systemctl --user without a user bus (an SSH session, no lingering) until $HOME/bus exists
+echo "systemctl $*" >> "$HOME/systemctl.log"
+[ -e "$HOME/bus" ] && exit 0
+echo "Failed to connect to bus: No medium found" >&2
+exit 1
+"""
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="runs install.sh and the sync as on Linux")
+def test_upgrade_without_a_user_bus_keeps_the_old_release_syncing(tmp_path):
+    """An upgrade whose new timer cannot be switched on must leave the old release's program and timer as they are
+    (they go on syncing; the new program stands aside), and a later install-timer completes the switch."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("XDG_")}
+    home = tmp_path / "home"
+    env["HOME"] = str(home)
+    stub_bin = tmp_path / "stub"
+    stub_bin.mkdir()
+    (stub_bin / "systemctl").write_text(_NO_BUS_SYSTEMCTL, encoding="utf-8")
+    (stub_bin / "systemctl").chmod(0o755)
+    env["PATH"] = f"{stub_bin}{os.pathsep}{env.get('PATH', '')}"
+    # the unpacked tarball: install.sh, uninstall.sh and the program (here the sync's source, run as a frozen build)
+    pkg = tmp_path / "pkg"
+    (pkg / "spoolwarden-sync").mkdir(parents=True)
+    for name in ("install.sh", "uninstall.sh"):
+        shutil.copy(LINUX / name, pkg / name)
+    program = pkg / "spoolwarden-sync" / "spoolwarden-sync"
+    program.write_text(f"#!{sys.executable}\n"
+                       "import os, sys\n"
+                       "sys.frozen, sys.executable = True, os.path.abspath(__file__)\n"
+                       f"sys.path.insert(0, {str(ROOT / 'pc-sync')!r})\n"
+                       "from sw_sync.__main__ import main\n"
+                       "sys.exit(main(sys.argv[1:]))\n", encoding="utf-8")
+    program.chmod(0o755)
+    # the release from before the rename, as its install.sh left it
+    old_exe = home / ".local" / "opt" / "filament-kit-sync" / "filament-kit-sync"
+    old_exe.parent.mkdir(parents=True)
+    old_exe.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    old_exe.chmod(0o755)
+    old_link = home / ".local" / "bin" / "filament-kit-sync"
+    old_link.parent.mkdir(parents=True)
+    old_link.symlink_to(old_exe)
+    units = home / ".config" / "systemd" / "user"
+    units.mkdir(parents=True)
+    old_units = {name: f"[Unit]\n# {name} of the old release\n" for name in ("filament-kit-sync.timer",
+                                                                            "filament-kit-sync.service")}
+    for name, text in old_units.items():
+        (units / name).write_text(text, encoding="utf-8")
+    data = home / ".local" / "share" / "filament-kit-sync"
+    data.mkdir(parents=True)
+    (data / "token.bin").write_bytes(b"paired")
+
+    r = subprocess.run(["bash", str(pkg / "install.sh")], env=env, capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "keep syncing" in r.stderr
+    new_exe = home / ".local" / "opt" / "spoolwarden-sync" / "spoolwarden-sync"
+    assert new_exe.is_file()
+    for name, text in old_units.items():                          # the old timer is still the one that runs
+        assert (units / name).read_text(encoding="utf-8") == text, name
+    assert old_exe.is_file() and old_link.resolve() == old_exe.resolve()
+    assert "disable" not in (home / "systemctl.log").read_text(encoding="utf-8")
+    # the new program stands aside while the old one syncs
+    run = subprocess.run([str(new_exe), "run", "--quiet"], env=env, capture_output=True, text=True, timeout=120)
+    assert run.returncode == 0 and run.stdout == "", run.stdout + run.stderr
+    assert not (home / ".local" / "share" / "spoolwarden-sync").exists()
+
+    # later, from a desktop session: install-timer takes over
+    (home / "bus").write_bytes(b"")
+    r = subprocess.run([str(new_exe), "install-timer"], env=env, capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert not any((units / name).exists() for name in old_units)
+    assert (units / "spoolwarden-sync.timer").is_file()
+    assert not old_exe.parent.exists()
+    assert old_link.resolve() == new_exe.resolve()
+    assert not (new_exe.parent / ".rolled-back").exists()
+    assert (data / "token.bin").read_bytes() == b"paired"

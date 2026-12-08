@@ -20,6 +20,7 @@ esac
 [ -d "${HOME:-}" ] || die "HOME is not set to your home folder"
 
 opt="$HOME/.local/opt/spoolwarden-sync"
+old_opt="$HOME/.local/opt/filament-kit-sync"   # a release from before the rename, kept while its timer was the one on
 link="$HOME/.local/bin/spoolwarden-sync"
 old_link="$HOME/.local/bin/filament-kit-sync"   # the old command, kept as a symlink to this program
 share="${XDG_DATA_HOME:-$HOME/.local/share}"     # where pair wrote the token (this shell's XDG)
@@ -35,7 +36,8 @@ if command -v systemctl >/dev/null 2>&1; then
 fi
 # the user manager may not see this shell's XDG_* values: look in both its places and the default ones
 for units in "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user" "$HOME/.config/systemd/user"; do
-    rm -f "$units/spoolwarden-sync.timer" "$units/spoolwarden-sync.service" \n          "$units/filament-kit-sync.timer" "$units/filament-kit-sync.service"
+    rm -f "$units/spoolwarden-sync.timer" "$units/spoolwarden-sync.service" \
+          "$units/filament-kit-sync.timer" "$units/filament-kit-sync.service"
 done
 for state in "${XDG_DATA_HOME:-$HOME/.local/share}" "$HOME/.local/share"; do
     # Persistent=true keeps the last run time there
@@ -48,11 +50,11 @@ fi
 for l in "$link" "$old_link"; do
     if [ -L "$l" ]; then
         case "$(readlink "$l")" in
-            "$opt"/*) rm -f "$l" ;;
+            "$opt"/* | "$old_opt"/*) rm -f "$l" ;;
         esac
     fi
 done
-rm -rf "$opt" "$opt.old" "$opt".new.*                          # .new.*: a copy an install left behind
+rm -rf "$opt" "$opt.old" "$opt".new.* "$old_opt"              # .new.*: a copy an install left behind
 echo "Removed the Spoolwarden PC sync (timer, $opt, $link)."
 
 if [ "$PURGE" -eq 1 ]; then

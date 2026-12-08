@@ -53,6 +53,9 @@ ChangesEnvironment=yes
 Source: "{#DistDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "install_task.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "uninstall_task.ps1"; DestDir: "{app}"; Flags: ignoreversion
+; The command from before the rename, kept for one release line: a .cmd, never an exe (an old exe beside this build
+; makes it stand aside).
+Source: "filament-kit-sync.cmd"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\THIRD-PARTY.md"; DestDir: "{app}"; Flags: ignoreversion
 
@@ -64,6 +67,11 @@ Type: filesandordirs; Name: "{app}\_internal"
 Type: files; Name: "{app}\filament-kit-sync.exe"
 Type: files; Name: "{app}\filament-kit-sync-task.exe"
 Type: files; Name: "{app}\filament-kit-sync-config.exe"
+; Left by this build while it stood aside for such a release: installing this release again takes over.
+Type: files; Name: "{app}\.rolled-back"
+
+[UninstallDelete]
+Type: files; Name: "{app}\.rolled-back"
 
 [Registry]
 ; Per-user PATH: append {app} once (NeedsAddPath); the uninstaller removes just that entry (RemovePath in [Code]).

@@ -5,8 +5,8 @@
 #   spoolwarden-sync.timer             a systemd user timer: `spoolwarden-sync run --quiet` every 10 minutes
 # The pairing token, config and log stay in ~/.local/share/filament-kit-sync ($XDG_DATA_HOME) across updates, the
 # folder's name from before the rename; ~/.local/share/spoolwarden-sync is kept a copy of it.
-# A release from before the rename (~/.local/opt/filament-kit-sync and its units) is replaced: its program folder
-# goes and install-timer swaps its units for the new ones.
+# A release from before the rename (~/.local/opt/filament-kit-sync and its units) is replaced once the new timer is
+# on: install-timer swaps its units for the new ones and its program folder goes.
 # Then: spoolwarden-sync pair
 set -euo pipefail
 
@@ -41,13 +41,21 @@ fi
 mv "$new" "$opt"
 trap - ERR
 rm -rf "$opt.old"
-rm -rf "$old_opt"          # while it is there the new program stands aside (it was put back by a rollback)
 ln -sfn "$opt/spoolwarden-sync" "$bin/spoolwarden-sync"
-ln -sfn "$opt/spoolwarden-sync" "$bin/filament-kit-sync"   # the old command keeps working for one release line
 echo "Installed $("$opt/spoolwarden-sync" --version) in $opt"
 
-if ! "$opt/spoolwarden-sync" install-timer; then
+# The old release's program and units go only once the new timer is on; until then they keep syncing (and the new
+# program stands aside while the old one is there).
+if "$opt/spoolwarden-sync" install-timer; then
+    rm -rf "$old_opt"
+    ln -sfn "$opt/spoolwarden-sync" "$bin/filament-kit-sync"   # the old command keeps working for one release line
+else
     echo "warning: the timer is not on yet; run 'spoolwarden-sync install-timer' from your desktop session" >&2
+    if [ -d "$old_opt" ]; then
+        echo "warning: until then the release in $old_opt and its timer stay and keep syncing" >&2
+    else
+        ln -sfn "$opt/spoolwarden-sync" "$bin/filament-kit-sync"
+    fi
 fi
 
 case ":$PATH:" in

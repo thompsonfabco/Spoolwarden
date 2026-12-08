@@ -12,7 +12,7 @@ dropped from the record. A key only in the record is never dropped because the g
 it: a later build that generates another value still keeps the owner's. A half-finished install is not the owner's doing: a live value equal
 to that partial build's value is not an edit; that build's own record is used instead of the installed one's.
 
-IGNORE, norm, diff and is_reset must stay identical to pc-sync/fksync/inapp.py (a server test compares them).
+IGNORE, norm, diff and is_reset must stay identical to pc-sync/sw_sync/inapp.py (a server test compares them).
 """
 from __future__ import annotations
 

@@ -15,6 +15,7 @@ import ipaddress
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -25,6 +26,7 @@ from sw_sync import __version__, client, statexml, store, studio, sync, sync_io,
 BUSY_PAIR = "A sync run is in progress; try again in a minute. Nothing was changed."
 APP = "spoolwarden-sync"  # the program's name (its command and exe)
 OLD_APP = "filament-kit-sync"  # the program's name before the rename: its exe, or its folder in ~/.local/opt
+ROLLED_BACK = ".rolled-back"  # left in this build's folder while it stands aside for a release from before the rename
 SHOW_LINK_ENV = ("SPOOLWARDEN_SYNC_SHOW_LINK", "FKSYNC_SHOW_LINK")  # either set to 1 shows the pasted link (new name, old)
 _HOST = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,252})$")
 
@@ -633,7 +635,11 @@ def cmd_timer(on: bool) -> int:
                                             **{v: mgr[v] for v in timer.XDG_VARS if mgr.get(v)}}
     units = timer.units_dir(where)
     if on:
-        return timer.install(units, _self_exe(), env=os.environ, systemctl=sc, echo=_out)
+        rc = timer.install(units, _self_exe(), env=os.environ, old_stamp=timer.stamp_file(where, timer.OLD_UNITS[0]),
+                           systemctl=sc, echo=_out)
+        if rc == 0:
+            _retire_old_program()
+        return rc
     return timer.uninstall(units, stamp=timer.stamp_file(where), systemctl=sc, echo=_out)
 
 
@@ -1113,26 +1119,67 @@ def _old_program(exe_dir: Path | None) -> Path | None:
     return old if old.is_file() else None
 
 
+def _retire_old_program() -> None:
+    """Once this build's timer is on, remove the program folder of a release from before the rename (Linux; kept
+    until then so its timer goes on syncing) and point the old command's symlink at this build. This build takes
+    over, so it no longer stands aside (ROLLED_BACK goes)."""
+    exe_dir = Path(sys.executable).parent if getattr(sys, "frozen", False) else None
+    if exe_dir is None:
+        return
+    (exe_dir / ROLLED_BACK).unlink(missing_ok=True)
+    old = _old_program(exe_dir)
+    if old is None or sys.platform == "win32":
+        return
+    shutil.rmtree(old.parent, ignore_errors=True)
+    link = Path(os.environ.get("HOME") or Path.home()) / ".local" / "bin" / OLD_APP
+    if link.is_symlink() and Path(os.readlink(link)).parent == old.parent:
+        link.unlink()
+        link.symlink_to(_self_exe())
+
+
+def _stands_aside(exe_dir: Path | None, data_parent: Path, *, quiet: bool) -> bool:
+    """True when this frozen build must do nothing: a release from before the rename was installed over it (a
+    rollback), or was and has been uninstalled since (ROLLED_BACK, left by the first case, says so). In the second
+    case its data folder may have been deleted with it; then the new-named copy goes too, so that the data the owner
+    deleted is not copied back (store.data_dirs). Installing this release again removes ROLLED_BACK."""
+    if exe_dir is None:
+        return False
+    old = _old_program(exe_dir)
+    if old is not None:
+        with contextlib.suppress(OSError):
+            (exe_dir / ROLLED_BACK).touch()
+        if not quiet:
+            _out(f"An older Slicer Sync ({old}) is installed and is the one in use; this one does nothing.")
+        return True
+    if not (exe_dir / ROLLED_BACK).exists():
+        return False
+    if not (data_parent / store.OLD_DATA_NAME).exists():
+        shutil.rmtree(data_parent / store.DATA_NAME, ignore_errors=True)
+    if not quiet:
+        _out("This Slicer Sync was replaced by an older release that has since been uninstalled; it does nothing "
+             "until it is installed again.")
+    return True
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
-    old = _old_program(Path(sys.executable).parent if getattr(sys, "frozen", False) else None)
-    if old is not None:
-        if not getattr(args, "quiet", False):
-            _out(f"An older Slicer Sync ({old}) is installed and is the one in use; this one does nothing.")
-        return 0
-    if args.cmd in ("install-timer", "uninstall-timer"):
-        return cmd_timer(args.cmd == "install-timer")
     layout = None
     if _linux() and not args.appdata and not args.localappdata:
         layout = studio.LinuxLayout.from_env(os.environ)
-        appdata, dirs = None, store.data_dirs(store.linux_data_dir(os.environ))
+        appdata, parent = None, store.linux_data_dir(os.environ)
     elif _macos() and not args.appdata and not args.localappdata:
         layout = studio.MacLayout.from_env(os.environ)
-        appdata, dirs = None, store.data_dirs(store.mac_data_dir(os.environ))
+        appdata, parent = None, store.mac_data_dir(os.environ)
     else:
         appdata = Path(args.appdata or os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming")
-        local = Path(args.localappdata or os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
-        dirs = store.data_dirs(local)
+        parent = Path(args.localappdata or os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
+    exe_dir = Path(sys.executable).parent if getattr(sys, "frozen", False) else None
+    # install-timer takes over from the old release, so it runs even while this build stands aside
+    if args.cmd != "install-timer" and _stands_aside(exe_dir, parent, quiet=getattr(args, "quiet", False)):
+        return 0
+    if args.cmd in ("install-timer", "uninstall-timer"):
+        return cmd_timer(args.cmd == "install-timer")
+    dirs = store.data_dirs(parent)
     try:
         return _dispatch(args, dirs, appdata, layout)
     finally:

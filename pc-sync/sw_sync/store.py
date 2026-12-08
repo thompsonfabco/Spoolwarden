@@ -75,10 +75,21 @@ def data_dirs(parent: Path) -> AppDirs:
     """The sync's folders in `parent`: the old-named folder as base, the new-named one as its mirror.
 
     When the old folder is missing but the new one is there (the old one was deleted by hand), the new one is copied
-    to the old name first, so the old folder is always the one written."""
+    to the old name first, so the old folder is always the one written. The copy is made under a temporary name and
+    renamed into place, so a copy that fails part-way never becomes the old folder (the error is raised)."""
     old, new = Path(parent) / OLD_DATA_NAME, Path(parent) / DATA_NAME
     if not old.exists() and new.is_dir():
-        shutil.copytree(new, old, symlinks=True, ignore=shutil.ignore_patterns(*_MIRROR_SKIP))
+        tmp = Path(tempfile.mkdtemp(prefix=f"{OLD_DATA_NAME}.restore-", dir=parent))
+        try:
+            shutil.copytree(new, tmp, symlinks=True, ignore=shutil.ignore_patterns(*_MIRROR_SKIP), dirs_exist_ok=True)
+            shutil.copystat(new, tmp)
+            try:
+                os.replace(tmp, old)
+            except OSError:
+                if not old.is_dir():            # else another run restored it first
+                    raise
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
     return AppDirs(old, mirror=new)
 
 

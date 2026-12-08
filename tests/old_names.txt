@@ -102,6 +102,7 @@ BRIDGE | printer-pack/scripts/fk_* | ^printer-pack/scripts/fk_ | 0 | R9 | never
 BRIDGE | printer-pack/fk-printer-pack.sh | ^printer-pack/fk-printer-pack\.sh$ | 0 | R10 | never
 BRIDGE | server/spoolwarden/klipper_cli.py | fk-printer-pack/fk-printer-pack\.sh | 1 | R10 | never
 BRIDGE | android/app/src/main/AndroidManifest.xml | com.thompsonfabco.filamentkit.MainActivity | 1 | R15 | never
+BRIDGE | pc-sync/installer/filament-kit-sync.cmd | ^pc-sync/installer/filament-kit-sync\.cmd$ | 0 | R13 | never
 
 # Work-package ownership of raising a COUNT (the gate reads these from the merge base).
 OWNS | B0 | N1 | server/

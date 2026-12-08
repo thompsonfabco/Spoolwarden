@@ -1,6 +1,7 @@
 STATE | open
 # frozen when the package started: the pc-sync rename (sw_sync, spoolwarden-sync, SPOOLWARDEN_SYNC_*), its tests and the data-folder bridge
 pc-sync/README.md
+pc-sync/installer/filament-kit-sync.cmd
 pc-sync/installer/install_task.ps1
 pc-sync/installer/spoolwarden-sync.iss
 pc-sync/installer/uninstall_task.ps1
@@ -74,6 +75,8 @@ pc-sync/tests/test_studio.py
 pc-sync/tests/test_sync.py
 pc-sync/tests/test_treehash.py
 pc-sync/tests/test_zips.py
+server/spoolwarden/profiles/inapp.py
+server/spoolwarden/profiles/statexml.py
 server/tests/test_builds.py
 server/tests/test_builds_orca.py
 server/tests/test_catalogue_keys.py
