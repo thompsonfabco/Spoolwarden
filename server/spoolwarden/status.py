@@ -504,7 +504,7 @@ def inventory_rows(cfg: dict, on: frozenset | set) -> Iterator[Row]:
                       group="Printers", key="printers.klipper-port-open")
         elif not state["armed"] and not closed:
             yield Row(FAIL, catalogue_text("check_klipper_port_unarmed", "Klipper compatibility port is on but not armed"),
-                      f"sudo {address_texts.COMMAND} modules apply", action="apply", group="Printers", key="printers.klipper-port")
+                      f"sudo {address_texts.COMMAND} features apply", action="apply", group="Printers", key="printers.klipper-port")
         else:
             yield Row(INFO, catalogue_text("check_klipper_port_on", "Klipper compatibility port open to {count} printers and clients", count=str(n)),
                       group="Printers", key="printers.klipper-port")

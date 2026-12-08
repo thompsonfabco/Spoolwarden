@@ -51,29 +51,41 @@ def _create_tables(db):
     db.execute("PRAGMA user_version=1")
 
 
+def fsync_file(path) -> None:
+    """Flush the file `path` to disk. Windows flushes only through a handle that may write, so it is opened read-write
+    there (the caller made the file); elsewhere read-only."""
+    flags = os.O_RDWR | getattr(os, "O_BINARY", 0) if os.name == "nt" else os.O_RDONLY
+    fd = os.open(path, flags)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def fsync_folder(path) -> None:
+    """Flush the folder `path`'s entries, so a new name or a rename survives a power loss. POSIX only: Windows has no
+    folder handle to flush (the files themselves are flushed by fsync_file)."""
+    if os.name == "nt":
+        return
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def link_new_file(write, path):
     """Write a file by temp file, fsync and hard link; never replaces `path`. `write(tmp)` fills the temp file."""
     path = Path(path)
     tmp = path.with_name(f".{path.name}.new-{os.getpid()}-{secrets.token_hex(4)}")
     try:
         write(tmp)
-        fd = os.open(tmp, os.O_RDONLY)
-        try:
-            os.fsync(fd)
-        finally:
-            os.close(fd)
+        fsync_file(tmp)
         os.link(tmp, path)
     finally:
         for leftover in (tmp, *(tmp.with_name(tmp.name + suffix) for suffix in SIDECARS)):
             leftover.unlink(missing_ok=True)
-    try:
-        fd = os.open(path.parent, os.O_RDONLY)
-    except OSError:     # no directory handles on this platform: the file itself is already synced
-        return
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
+    fsync_folder(path.parent)
 
 
 def create_empty(path: Path) -> None:
