@@ -405,7 +405,7 @@ def test_fresh_nfc_install_commands(data, moon, tmp_path, monkeypatch):
     assert not any(c[-1] == "nfc2klipper_api" for c in runs if c[:2] == ["sudo", "systemctl"])   # web off
     cfg = (home / ".config" / "nfc2klipper" / "nfc2klipper.cfg").read_text()
     assert 'nfc-device = "tty:USB0:pn532"' in cfg and 'spoolman-url = "http://kit.example.com:7912"' in cfg
-    assert "_SW_SCAN_OK ID={spool}" in cfg and "disable_web_server = true" in cfg
+    assert sw_pack.OWN_PREFIX + "SCAN_OK ID={spool}" in cfg and "disable_web_server = true" in cfg
     assert "nfc2klipper_backend" in (data / "moonraker.asvc").read_text().split()
 
 
@@ -605,7 +605,7 @@ def _fake_nfc_run(home):
 
 
 def test_a_reader_the_pack_installs_brings_the_spool_macros_its_gcode_calls(data, moon, tmp_path, monkeypatch):
-    """nfc2klipper's setting_gcode calls _SW_SCAN_OK, and only fk_spool.cfg defines it."""
+    """nfc2klipper's setting_gcode calls the scan-ok macro (its earlier name, an alias of _SW_SCAN_OK), and only fk_spool.cfg defines it."""
     home = tmp_path / "home"
     home.mkdir()
     said = []
@@ -733,7 +733,7 @@ def test_lasttag_allow_refuses_a_name(data, moon, name):
 def test_the_readers_gcode_records_the_spool_against_the_active_tool():
     """Only SET_ACTIVE_SPOOL would be undone by the next _SW_TOOL_CHANGED, which reads the tool table."""
     out = sw_pack.nfc_config(UPSTREAM, "tty:USB0:pn532", "", "http://localhost:7125", False)
-    assert "_SW_TAG_SPOOL ID={spool}" in out and "_SW_SCAN_OK ID={spool}" in out
+    assert f"{sw_pack.OWN_PREFIX}TAG_SPOOL ID={{spool}}" in out and f"{sw_pack.OWN_PREFIX}SCAN_OK ID={{spool}}" in out
     assert "\nSET_ACTIVE_SPOOL" not in out
 
 
@@ -743,7 +743,7 @@ def test_the_tag_macro_is_in_the_spool_part(data, moon):
     assert "[gcode_macro _SW_TAG_SPOOL]" in cfg
 
 
-LOOKUP_LINE = "_SW_ON_SPOOL_SET"   # the line the pack asks the owner to add to their own SET_ACTIVE_SPOOL
+LOOKUP_LINE = sw_pack.OWN_PREFIX + "ON_SPOOL_SET"   # the line the pack asks the owner to add (an alias every pack has)
 
 
 def _own_macro(moon, gcode):

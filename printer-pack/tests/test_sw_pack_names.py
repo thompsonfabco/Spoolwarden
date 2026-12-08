@@ -156,3 +156,17 @@ def test_the_scripts_read_the_moonraker_address_under_either_name(monkeypatch, s
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     assert mod.MOONRAKER == "http://printer.example:7000"         # the first name given; the new one wins
+
+
+def test_what_the_pack_writes_for_nfc2klipper_calls_only_names_every_pack_defines():
+    """An earlier pack never rewrites nfc2klipper.cfg: after a rollback it must still call macros that pack has."""
+    upstream = 'setting_gcode = """\nSET_ACTIVE_SPOOL ID={spool}\n"""\nclearing_gcode = """\nCLEAR\n"""\n'
+    out = sw_pack.nfc_config(upstream, "tty:USB0:pn532", "", "http://localhost:7125", False)
+    gcode = re.search(r'(?ms)^setting_gcode = """\n(.*?)"""', out).group(1).split()
+    words = [w for w in gcode if not w.startswith("ID=")]
+    assert words == [sw_pack.OWN_PREFIX + "TAG_SPOOL", sw_pack.OWN_PREFIX + "SCAN_OK"]
+    assert all(w in EARLIER_NAMES for w in words)      # EARLIER_NAMES spells the earlier names out
+
+
+def test_the_owner_facing_prefix_is_the_earlier_one():
+    assert all(old.startswith(sw_pack.OWN_PREFIX) for old in EARLIER_NAMES if old.startswith("_"))

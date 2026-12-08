@@ -16,7 +16,9 @@ Parts (install asks for each; --parts picks them without asking which):
 
 Macro names: the pack's macros start with SW_ / _SW_; each name of an earlier pack (FK_ / _FK_) stays as a thin
 alias, and the tool spools and the spool-check setting are kept under both names (macro variables and save_variables),
-so an earlier Hub, an earlier pack's scripts and your own macros that use the earlier names keep working.
+so an earlier Hub, an earlier pack's scripts and your own macros that use the earlier names keep working. What the pack
+writes into files it does not own, or tells you to put in your own macros (nfc2klipper's gcode, the tool-change and
+SET_ACTIVE_SPOOL lines), still uses the earlier names: an earlier pack, after a rollback, defines only those.
 
 Install and uninstall can be run again and again: the manifest lists each file and service once, a service the pack
 installed but you keep stays in it (with its files), and an nfc2klipper the pack started installing is finished by
@@ -63,6 +65,10 @@ LASTTAG_PORT = 5002                  # an existing lasttag keeps it; a new insta
 LASTTAG_HTTPS_PORT = 443
 LASTTAG_CAPS = "CapabilityBoundingSet=CAP_NET_BIND_SERVICE\nAmbientCapabilities=CAP_NET_BIND_SERVICE\n"
 EMPTY = {"files": [], "include": False, "services": [], "asvc": [], "moonraker": [], "nfc": None, "managed_updates": False}
+# The prefix of the macro names the pack writes into files it does not own (nfc2klipper.cfg) or tells the owner to put
+# in their own macros: the earlier names, aliases every pack defines, so they still work after a rollback
+# of the pack (until the owner-facing names move, package F).
+OWN_PREFIX = "_FK_"
 
 
 class PackError(Exception):
@@ -370,7 +376,7 @@ class Pack:
         else:
             self.write(m, "fk_active_spool.cfg", self._read_pack("cfg/fk_active_spool.cfg"))
         self.out("  spool macros written. For a multi-tool printer, add this line at the end of your tool-change "
-                 "macro (T0, T1 ...):\n    _SW_TOOL_CHANGED T=<the tool number>")
+                 "macro (T0, T1 ...):\n    " + OWN_PREFIX + "TOOL_CHANGED T=<the tool number>")
 
     def saved_scan_feedback(self, m):
         for rel in ("fk_scan_feedback.cfg", "fk_spool.cfg"):
@@ -466,7 +472,7 @@ class Pack:
             own = ""
         if "_sw_on_spool_set" not in own.lower() and "_fk_on_spool_set" not in own.lower():
             self.out("  this printer's own SET_ACTIVE_SPOOL won't trigger the lookup; add this line to that macro:\n"
-                     "    _SW_ON_SPOOL_SET ID={params.ID}")
+                     "    " + OWN_PREFIX + "ON_SPOOL_SET ID={params.ID}")
 
     def nfc_dir(self):
         return os.path.join(self.home, "nfc2klipper")
@@ -1007,8 +1013,10 @@ def nfc_config(upstream, device, spoolman, moonraker, web):
         t = _set_key(t, "spoolman", "spoolman-url", json.dumps(spoolman))
     t = _set_key(t, "moonraker", "moonraker-url", json.dumps(moonraker))
     t = _set_key(t, "moonraker", "always-send", "true")
-    t = re.sub(r'(?ms)^setting_gcode = """.*?"""', 'setting_gcode = """\n_SW_TAG_SPOOL ID={spool}\n'
-                                                  '_SW_SCAN_OK ID={spool}\n"""', t, count=1)
+    # the earlier names (OWN_PREFIX): an earlier pack never rewrites this file, so after a rollback of the pack
+    # nfc2klipper must still call names that pack defines
+    t = re.sub(r'(?ms)^setting_gcode = """.*?"""', 'setting_gcode = """\n' + OWN_PREFIX + 'TAG_SPOOL ID={spool}\n'
+               + OWN_PREFIX + 'SCAN_OK ID={spool}\n"""', t, count=1)
     t = re.sub(r'(?ms)^clearing_gcode = """.*?"""', 'clearing_gcode = """\n"""', t, count=1)
     return t
 

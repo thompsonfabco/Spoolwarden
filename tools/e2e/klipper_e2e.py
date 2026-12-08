@@ -13,9 +13,11 @@ installed again, restores.
 """
 import ast
 import configparser
+import importlib.util
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
 import time
@@ -226,6 +228,14 @@ def rollback(data, current, earlier):
     wait_for(lambda: macro("FK_SPOOL_CHECK")["mode"] == "cancel", 10, "the earlier pack to restore the spool check")
     ok("rollback: the earlier pack restores the tool spools and the spool check that the current pack set")
 
+    # a tag tap: nfc2klipper sends the gcode the current pack wrote into nfc2klipper.cfg, which an earlier pack never
+    # rewrites. No tool is active on this printer, so the spool must become the active one.
+    w = sm.post("spool", {"filament_id": f["id"], "location": "Shelf T"})["id"]
+    for line in tap_gcode(current):
+        gcode(line.replace("{spool}", str(w)))
+    wait_for(lambda: mr("/server/spoolman/spool_id")["spool_id"] == w, 10, "the tapped spool to be active")
+    ok("earlier pack: a tag tap with the gcode the current pack wrote for nfc2klipper sets the spool")
+
     gcode(f"FK_SET_TOOL_SPOOL TOOL=3 ID={z}")
     gcode("FK_SPOOL_CHECK MODE=off")
     pid = registry.add_klipper("E2E-R", "127.0.0.1", MR_PORT).serial
@@ -249,6 +259,17 @@ def rollback(data, current, earlier):
         wait_for(lambda: macro(check)["mode"] == "off", 10, f"{check} restored")
     ok("roll forward: the current pack restores what was changed under the earlier pack, under both names")
     gcode("SW_SPOOL_CHECK MODE=warn")
+
+
+def tap_gcode(pack_dir):
+    """The setting_gcode lines the pack in pack_dir writes into nfc2klipper.cfg ({spool} left in)."""
+    spec = importlib.util.spec_from_file_location("e2e_sw_pack", Path(pack_dir) / "sw_pack.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    out = mod.nfc_config('setting_gcode = """\nX\n"""\n', "tty:USB0:pn532", "", MR, False)
+    lines = re.search(r'(?ms)^setting_gcode = """\n(.*?)"""', out).group(1).splitlines()
+    assert lines, out
+    return lines
 
 
 def macro(name):

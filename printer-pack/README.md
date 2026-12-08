@@ -13,7 +13,9 @@ The part of Spoolwarden that runs on a Klipper printer. The Spoolwarden Hub talk
 
 Macro names start with `SW_` or `_SW_`. Each name an earlier pack used (`FK_` or `_FK_`) stays as a thin alias for
 good, and the tool spools and the spool-check setting are kept under both names, so your own macros, slicer start
-gcode and an earlier Hub keep working, and so does going back to an earlier pack.
+gcode and an earlier Hub keep working, and so does going back to an earlier pack. In your own macros (the
+tool-change line, a `SET_ACTIVE_SPOOL` hook) use the earlier names the installer prints: an earlier pack, after a
+rollback, defines only those.
 
 ## Install and update
 
