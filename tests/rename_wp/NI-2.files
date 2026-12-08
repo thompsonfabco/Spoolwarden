@@ -1,4 +1,4 @@
-STATE | open
+STATE | merged
 # NI-2: plan 6.2 and the Wave 1 brief; generated test lists expanded at 567194edd
 server/spoolwarden/bridge/klipper/loads.py
 server/spoolwarden/bridge/klipper/manager.py
