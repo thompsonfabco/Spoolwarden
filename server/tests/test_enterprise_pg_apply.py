@@ -306,7 +306,7 @@ def test_execute_enterprise_db_on_with_the_real_runner_sees_the_cluster_it_creat
     """F-17: apply's own run_checked took only the command, so every pg_lsclusters answer was empty, the cluster was
     never found after pg_createcluster and the step failed with `did not appear in pg_lsclusters`. Here apply.execute
     runs with its default runner and only subprocess.run is replaced."""
-    monkeypatch.delenv("FK_NO_SYSTEMD", raising=False)
+    monkeypatch.setattr(apply_systemd_units, "_no_systemd", lambda: False)
     root = tmp_path / "root"
     runner = FakeRunner()
     monkeypatch.setattr(subprocess, "run", _subprocess_run_of(runner))
@@ -322,7 +322,7 @@ def test_execute_enterprise_db_on_with_the_real_runner_sees_the_cluster_it_creat
 
 
 def test_execute_enterprise_db_off_with_the_real_runner_finds_the_cluster(tmp_path, monkeypatch):
-    monkeypatch.delenv("FK_NO_SYSTEMD", raising=False)
+    monkeypatch.setattr(apply_systemd_units, "_no_systemd", lambda: False)
     root = tmp_path / "root"
     runner = FakeRunner(lsclusters=["16 spoolwarden 5433 online postgres /var/lib/postgresql/16/spoolwarden /var/log/pg.log"])
     monkeypatch.setattr(subprocess, "run", _subprocess_run_of(runner))
