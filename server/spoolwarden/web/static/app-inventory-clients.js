@@ -23,8 +23,8 @@ export function apiClientsBlock() {
     heading.textContent = title + " (" + count + ")";
     // the console address of this screen comes with the answer; the hand-off wants it as the state's screen table
     const state = { console: { screens: { api_clients: (r && r.console_path) || "#inventory/api-clients" } } };
-    return [h("p", { class: "muted" }, ft("inv_api_clients_text", "These tools send no password, so this list is what lets them in.")),
-      h("p", { class: "muted", "data-note": "api-clients-printers" }, ft("inv_api_clients_printers", "A network entry never lets a registered printer write; a printer writes only through a read-write entry for its exact address.")),
+    return [h("p", { class: "muted" }, ft("inv_api_clients_text", "These tools send no credentials, so this address list is the access control.")),
+      h("p", { class: "muted", "data-note": "api-clients-printers" }, ft("inv_api_clients_printers", "A network entry never lets a registered printer write; a printer gets full write only through a read-write entry for its exact address.")),
       rows.length ? h("ul", { class: "hubglance__list" }, ...rows.map((c) => h("li", { "data-client": c.name || "" }, lineOf(c))))
         : h("p", { class: "muted", "data-empty": "api-clients" }, ft("inv_api_clients_empty", "No other tools are listed. The list is changed in the Hub console.")),
       h("p", {}, handoff(state, "api_clients", ft("inv_open_console", "Open in the Hub console")))];

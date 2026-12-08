@@ -31,7 +31,8 @@ MAX_CLIENTS = 64                           # most entries the file may hold
 MAX_NAME = 64                              # longest client name, in characters
 MAX_BYTES = 32768                          # largest file the readers accept
 PRINTER_RULE = ("A network entry never lets a registered printer write; "
-                "a printer writes only through a read-write entry for its exact address.")    # said where an entry is made
+                "a printer gets full write only through a read-write entry for its exact address."
+                )    # said where an entry is made (the CLI and console show it as is)
 NOT_SERVED = "The list is saved; it takes effect once the Hub uses the built-in inventory."    # said when no listener follows yet
 OUTSIDE_LAN = "Only addresses inside your home network (the web.lan setting) can be listed."    # refusal of an entry off the LAN
 ADD_TAKES_NO_ROLE = "A new client always starts read-only; change its role afterwards."    # refusal of a role given at add
