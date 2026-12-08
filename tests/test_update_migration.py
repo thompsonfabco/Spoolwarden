@@ -1004,7 +1004,7 @@ def test_steps_before_the_install_run_in_order_and_stop_at_the_first_refusal(box
     assert f"--release-dir {box.mroot}/0.8.0" in log[0]      # F-06b-4: the space check sizes the program install from the release
     assert log[1] == "cli backup create"
     assert log[2:] == ["systemctl stop t.timer", "systemctl stop hub.service web.service"]       # spoolman.service stays up
-    assert (box.mroot / "0.8.0" / ".phase").read_text().strip() == "4"
+    assert (box.mroot / "0.8.0" / ".phase").read_text().strip() == "3"      # A-RC1: phase 4 is written later, see the order test
     # F-07-1: the installed version is recorded as `previous` before the program install (phase 4), so a cut in it prints
     # the `get.sh --version 0.7.7` line; the same state the wrapper and `updates.half_install` read
     assert (box.root / "state-written").read_text().splitlines() == ["{'previous': '0.7.7'}"]
@@ -1015,6 +1015,30 @@ def test_steps_before_the_install_run_in_order_and_stop_at_the_first_refusal(box
     assert [c for c in calls(box) if c.startswith("cli") or c.startswith("systemctl")] == []     # no backup, nothing stopped
     assert (box.mroot / "0.8.0" / ".phase").read_text().strip() == "1"
     assert not (box.root / "state-written").exists()                                              # a refused run records nothing
+
+
+def test_phase_4_is_written_just_before_the_first_step_that_replaces_program_files():
+    """A-RC1: a failure in `apt-get` (the dpkg lock) or `pip install --upgrade pip` happens with the 0.7.7 program untouched, so
+    the failure rule must still see a phase below 4: it starts the stopped units again and says that nothing was changed."""
+    text = INSTALL_SH.read_text(encoding="utf-8")
+    before = text[text.index("migrate_before_install() {"):text.index("# `--migrate-steps` after")]
+    assert "migrate_phase 4" not in before
+    main = text[text.index("[ \"$MIGRATE\" -ne 3 ] || migrate_before_install"):]
+    at = main.index('[ "$MIGRATE" -ne 3 ] || migrate_phase 4')
+    for earlier in ('apt-get -o DPkg::Lock::Timeout="$DPKG_LOCK_TIMEOUT" update', 'install -y python3-venv curl'):
+        assert main.index(earlier) < at, earlier
+    for later in ('rm -rf "$VENV"', 'pip install -q --upgrade pip', "install_program" + chr(10)):
+        assert at < main.index(later), later
+    assert main.count("migrate_phase 4") == 1
+
+
+@unix
+def test_a_failure_in_the_package_install_restarts_the_stopped_units_and_names_the_rerun_line(box, harness):
+    """A-RC1: the steps end at phase 3 (what `migrate_before_install` now leaves) when `apt-get` or `pip` fails."""
+    p, log = _wrapper(box, harness, phase=3, rc=1)
+    assert p.returncode == 1 and log[-1].startswith("Migration failed: nothing was changed") and pf.MIGRATE_LINE in log[-1]
+    assert [c for c in calls(box) if c.startswith("systemctl start")] == ["systemctl start a.service", "systemctl start b.service", "systemctl start t.timer"]
+    assert not any(c.startswith("cli") for c in calls(box))          # `update-migrate recover` does not exist in 0.7.7: never run
 
 
 @unix
