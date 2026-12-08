@@ -44,16 +44,16 @@ def test_same_as_pc_sync_copy():
 def test_user_notes_below_mark_without_ids():
     installed = {"filament_notes": "One profile for every A colour.\nManufacturer specs: x."}
     live = {"filament_notes": "One profile for every A colour.\nManufacturer specs: x.\nmy own line\n"
-                              f"{inapp.MARK}\nkeep me\nSpoolman filament ids: 1, 2\nand me"}
+                              f"{inapp.MARK}\nkeep me\nInventory filament ids: 1, 2\nand me"}
     assert inapp.user_notes(installed, live) == ["keep me", "and me", "my own line"]
-    live2 = {"filament_notes": ["One profile for every A colour.", "Spoolman filament ids: 3", "typed here"]}
+    live2 = {"filament_notes": ["One profile for every A colour.", "Inventory filament ids: 3", "typed here"]}
     assert inapp.user_notes(installed, live2) == ["typed here"]
     assert inapp.user_notes({}, {}) == []
 
 
 def test_keep_edits_copies_changed_value():
     cfg = {"name": "A @Bambu Lab H2D 0.4 nozzle", "filament_flow_ratio": ["0.98"], "pressure_advance": ["0.02"],
-           "filament_notes": "Summary\nSpoolman filament ids: 1, 2"}
+           "filament_notes": "Summary\nInventory filament ids: 1, 2"}
     live = dict(LIVE, filament_notes=f"Summary\n{inapp.MARK}\nmine")
     log = []
     keys = inapp.keep_edits(cfg, dict(INSTALLED, filament_notes="Summary"), live, log)
@@ -61,7 +61,7 @@ def test_keep_edits_copies_changed_value():
     assert cfg["filament_flow_ratio"] == ["0.95"]
     assert any("filament_flow_ratio" in line and "(your in-app value, kept)" in line for line in log)
     assert not any("pressure_advance" in line and "in-app value" in line for line in log)  # same value: no log
-    assert cfg["filament_notes"] == f"Summary\n{inapp.MARK}\nmine\nSpoolman filament ids: 1, 2"
+    assert cfg["filament_notes"] == f"Summary\n{inapp.MARK}\nmine\nInventory filament ids: 1, 2"
     cfg2 = {"name": "x", "filament_notes": "Summary"}
     inapp.keep_edits(cfg2, dict(INSTALLED, filament_notes="Summary"), live, [])
     assert cfg2["filament_notes"] == f"Summary\n{inapp.MARK}\nmine"
@@ -150,32 +150,32 @@ def test_deleted_class_folds_the_sets_and_restore_is_chosen_per_call():
 def test_app_reset_keeps_note_lines_below_mark():
     """Final review C1: the live preset is gone (app reset): the owner's lines below MARK come from the installed
     copy (filament_notes is in IGNORE, so the edit record never carries them)."""
-    installed = {"filament_notes": f"Old summary\n{inapp.MARK}\nmine\nalso mine\nSpoolman filament ids: 1"}
-    cfg = {"name": "x", "filament_notes": "New summary\nSpoolman filament ids: 1, 2"}
+    installed = {"filament_notes": f"Old summary\n{inapp.MARK}\nmine\nalso mine\nInventory filament ids: 1"}
+    cfg = {"name": "x", "filament_notes": "New summary\nInventory filament ids: 1, 2"}
     log = []
     inapp.keep_edits(cfg, installed, None, log)
-    assert cfg["filament_notes"] == f"New summary\n{inapp.MARK}\nmine\nalso mine\nSpoolman filament ids: 1, 2"
+    assert cfg["filament_notes"] == f"New summary\n{inapp.MARK}\nmine\nalso mine\nInventory filament ids: 1, 2"
     assert any("2 line(s) you wrote" in line for line in log)
     # only the MARK section: the installed copy's generated lines are not theirs
-    cfg2 = {"name": "x", "filament_notes": "New summary\nSpoolman filament ids: 1, 2"}
-    inapp.keep_edits(cfg2, {"filament_notes": "Old summary\nSpecs\nSpoolman filament ids: 1"}, None, [])
-    assert cfg2["filament_notes"] == "New summary\nSpoolman filament ids: 1, 2"
+    cfg2 = {"name": "x", "filament_notes": "New summary\nInventory filament ids: 1, 2"}
+    inapp.keep_edits(cfg2, {"filament_notes": "Old summary\nSpecs\nInventory filament ids: 1"}, None, [])
+    assert cfg2["filament_notes"] == "New summary\nInventory filament ids: 1, 2"
 
 
 def test_partial_build_note_lines_are_not_the_owners():
     """Final review I1: the half-finished install wrote that build's summary/spec lines into live; they are not
     the owner's lines, while a line they typed (or their lines below MARK) still are."""
-    installed = {"filament_notes": "Old summary\nSpoolman filament ids: 1"}
-    half = {"filament_notes": f"New summary\nSpecs\n{inapp.MARK}\nmine\nSpoolman filament ids: 1, 2"}
-    gen = "Newer summary\nSpecs\nSpoolman filament ids: 1, 2"
+    installed = {"filament_notes": "Old summary\nInventory filament ids: 1"}
+    half = {"filament_notes": f"New summary\nSpecs\n{inapp.MARK}\nmine\nInventory filament ids: 1, 2"}
+    gen = "Newer summary\nSpecs\nInventory filament ids: 1, 2"
     cfg = {"name": "x", "filament_notes": gen}
     inapp.keep_edits(cfg, installed, dict(half), [], partial=half)
-    assert cfg["filament_notes"] == f"Newer summary\nSpecs\n{inapp.MARK}\nmine\nSpoolman filament ids: 1, 2"
-    typed = {"filament_notes": "New summary\nSpecs\ntyped later\nSpoolman filament ids: 1, 2"}
+    assert cfg["filament_notes"] == f"Newer summary\nSpecs\n{inapp.MARK}\nmine\nInventory filament ids: 1, 2"
+    typed = {"filament_notes": "New summary\nSpecs\ntyped later\nInventory filament ids: 1, 2"}
     cfg = {"name": "x", "filament_notes": gen}
     inapp.keep_edits(cfg, installed, typed, [], partial=dict(typed, filament_notes="New summary\nSpecs\n"
-                                                                                    "Spoolman filament ids: 1, 2"))
-    assert cfg["filament_notes"] == f"Newer summary\nSpecs\n{inapp.MARK}\ntyped later\nSpoolman filament ids: 1, 2"
+                                                                                    "Inventory filament ids: 1, 2"))
+    assert cfg["filament_notes"] == f"Newer summary\nSpecs\n{inapp.MARK}\ntyped later\nInventory filament ids: 1, 2"
     # without the partial copy the half-install's lines look typed (the bug)
     assert inapp.user_notes(installed, half) == ["mine", "New summary", "Specs"]
     assert inapp.user_notes(installed, half, partial=half) == ["mine"]
@@ -183,6 +183,6 @@ def test_partial_build_note_lines_are_not_the_owners():
 
 def test_kept_notes_without_an_installed_copy():
     """with no installed copy (a re-paired PC) the owner's saved note lines are carried."""
-    cfg = {"name": "x", "filament_notes": "Summary\nSpoolman filament ids: 1"}
-    inapp.keep_edits(cfg, None, {"filament_notes": "anything"}, [], notes=["mine", "Spoolman filament ids: 9"])
-    assert cfg["filament_notes"] == f"Summary\n{inapp.MARK}\nmine\nSpoolman filament ids: 1"
+    cfg = {"name": "x", "filament_notes": "Summary\nInventory filament ids: 1"}
+    inapp.keep_edits(cfg, None, {"filament_notes": "anything"}, [], notes=["mine", "Inventory filament ids: 9"])
+    assert cfg["filament_notes"] == f"Summary\n{inapp.MARK}\nmine\nInventory filament ids: 1"

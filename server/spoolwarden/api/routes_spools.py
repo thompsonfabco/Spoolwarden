@@ -11,7 +11,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
-from .. import alerts_api, audit_read, config, csv_io, hub_view, inventory, pairing, storage, storage_api
+from .. import alerts_api, audit_read, config, csv_io, inventory, pairing, storage, storage_api
 from ..bridge import registry
 from ..core.constants import BodyLimit
 from .context import AppContext, get_ctx
@@ -26,7 +26,7 @@ from .middleware import (
     _opt,
 )
 from .router import route
-from .routes_core import _caller_host, _number
+from .routes_core import _number
 
 log = logging.getLogger("spoolwarden.api")
 
@@ -150,18 +150,16 @@ async def spool_search(request: Request):
     sealed = request.query_params.get("sealed", "").lower() in ("1", "true", "yes")
     flt = request.query_params.get("filter", "")
     offset, limit = inventory.page_args(request.query_params)
-    host = _caller_host(request)
 
-    def build() -> tuple[list[dict], str | None]:
+    def build() -> list[dict]:
         try:
-            rows = inventory.listing(ctx.sm, q, sealed, flt)
+            return inventory.listing(ctx.sm, q, sealed, flt)
         except inventory.FilterError as e:
             raise BadRequest(str(e), "filter") from None
-        return rows, hub_view.spoolman_url(config.load(), host)
 
-    rows, sm_url = await run_in_threadpool(build)
+    rows = await run_in_threadpool(build)
     rows, paging = inventory.page(rows, offset, limit)
-    return JSONResponse({"spools": rows, **paging, "filters": inventory.filter_names(), **({"spoolman_url": sm_url} if sm_url else {})})
+    return JSONResponse({"spools": rows, **paging, "filters": inventory.filter_names()})
 
 
 async def filament_list(request: Request):

@@ -7,7 +7,8 @@ Exports (`export_csv`):
 - `activity` (`days`)
 - `printers` (omits address, serial, and access codes/API keys)
 - `lines`
-- `spoolman-spools` (proxied from Spoolman's own CSV export)
+- `inventory-spools` (the inventory's spool export; the old name `spoolman-spools` is accepted until 0.9.0)
+- `spoolman-spools` (the same set under its old name)
 - `spoolman-filaments` (proxied from Spoolman's own CSV export)
 
 Formula-injection guard (`safe_cell`): any cell value whose string form starts with
@@ -48,7 +49,8 @@ EXPORT_SETS = frozenset({
     "activity",
     "printers",
     "lines",
-    "spoolman-spools",
+    "inventory-spools",      # the spool export, new name (plan 1.2)
+    "spoolman-spools",       # the same export under its old name, accepted until 0.9.0
     "spoolman-filaments",
 })
 
@@ -500,7 +502,7 @@ def export_csv(
         return _export_printers(printers_mgr=printers_mgr, sm=sm)
     if export_set == "lines":
         return _export_lines()
-    if export_set == "spoolman-spools":
+    if export_set in ("inventory-spools", "spoolman-spools"):
         return _export_spoolman("spools", sm)
     return _export_spoolman("filaments", sm)
 

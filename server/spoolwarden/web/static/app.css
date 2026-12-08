@@ -455,7 +455,10 @@ main.standalone { width: min(calc(var(--s7) * 10), calc(100vw - 2 * var(--s4)));
 .hubglance__change { font-size: var(--fs-s); margin: var(--s1) 0 0; }
 .hubglance__links { display: flex; flex-wrap: wrap; gap: var(--s2); margin-top: var(--s4); }
 .catalog__entry { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s2); }
-.spools__spoolman { margin: 0 0 var(--s2); }
+.spools__firstrun { margin: 0 0 var(--s2); }
+.inventory__actions { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: center; }
+.inventory__add { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: end; }
+.inventory__order { width: 5em; }
 
 /* The slot step with Automatic: Automatic is the selected row when the step opens */
 .spools__row--selected > .spools__row { background: var(--accent-soft); color: var(--accent-text); }

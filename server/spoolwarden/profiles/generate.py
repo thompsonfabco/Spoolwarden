@@ -5,7 +5,7 @@ Each preset is flattened from its Bambu system parent (`inherits: ""`) and carri
 (`P` + 7 hex digits), never a system id. Per preset, in this order: resolve the parent and drop its bookkeeping
 keys, set the common keys, `values.apply_library` (always, so hardened materials get `required_nozzle_HRC`),
 `values.apply_spoolman`, `inapp.keep_edits`, `values.report_outside`, the notes (summary, manufacturer specs,
-MARK + the owner's lines, `Spoolman filament ids:` last), `check_preset`, then the files.
+MARK + the owner's lines, `Inventory filament ids:` last), `check_preset`, then the files.
 
 "nil" is never written: a parent list with "nil" items gets them filled from the list's first real value (an
 all-"nil" key is dropped) before the library is applied and again after the in-app edits. The generator never sets
@@ -195,8 +195,8 @@ def check_preset(cfg: dict, parent_cfg: dict, *, edited: dict | None = None) -> 
         if _int(cfg.get(k)) is None:
             errs.append(f"{k} missing or not a number")
     notes = inapp.notes_text(cfg.get("filament_notes")).splitlines()
-    if not notes or not notes[-1].startswith(inapp.IDS_PREFIX + " "):
-        errs.append("notes do not end with the Spoolman filament ids")
+    if not notes or not notes[-1].startswith(tuple(p + " " for p in inapp.IDS_PREFIXES)):
+        errs.append("notes do not end with the inventory filament ids")
     if cfg.get("inherits") != "":
         errs.append("inherits is not empty")
     cp = cfg.get("compatible_printers")
@@ -414,7 +414,7 @@ def build_all(*, filaments: list[dict], models: list[str], store: Store, library
         for row in built:
             generated.add(row["name"].casefold())
         presets.extend(built)
-        manifest_lines[lid] = {"filament_id": line.filament_id, "spoolman_ids": ids, "vendor": line.vendor,
+        manifest_lines[lid] = {"filament_id": line.filament_id, "inventory_ids": ids, "vendor": line.vendor,
                                "product": line.product}
 
     live_cf = set(live_by_cf)
@@ -930,8 +930,8 @@ def check_orca_preset(cfg: dict) -> list[str]:
     if not (isinstance(v, list) and v):
         errs.append("filament_extruder_variant is empty")
     notes = inapp.notes_text(cfg.get("filament_notes")).splitlines()
-    if not notes or not notes[-1].startswith(inapp.IDS_PREFIX + " "):
-        errs.append("notes do not end with the Spoolman filament ids")
+    if not notes or not notes[-1].startswith(tuple(p + " " for p in inapp.IDS_PREFIXES)):
+        errs.append("notes do not end with the inventory filament ids")
     if not safe_name(cfg.get("name")):
         errs.append(f"name {cfg.get('name')!r} cannot be a file name on the PC")
     return errs

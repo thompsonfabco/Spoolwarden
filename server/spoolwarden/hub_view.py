@@ -3,12 +3,14 @@
     {name, version, newest: {version, checked_at}?, update_available, checks: [{group, state, text, fix?}],
      getting_started: {done, total, hidden, finished}, features: [{id, name, on}], catalog: {version?, checked_at?},
      backup: {last_at?, nightly}, reader: {engine, key_set}, devices: [{name, kind, version?, last_seen?,
-     out_of_date, this}], records_kept, spoolman_url?, hub_page?}
+     out_of_date, this}], records_kept, console: {screens: {key: hash}}, hub_page?}
 
 Everything is redacted as the Overview is for a locked page (`redact`): no addresses, serial numbers or secrets; a
 check's text and fix are cleaned, the devices are names only. Looking costs no network call but the checks' own (the
 Overview's rows). A source that cannot be read leaves its part out or at its empty value: the answer never fails for
-one of them. The Getting started counts come from the caller (`getting_started`: the first-run panel's counts);
+one of them. `console.screens` (`CONSOLE_SCREENS`) names the setup console screens the apps' hand-off buttons open: each is
+`hub_page` plus its hash; off the home network (`hub_page` absent) the apps show their `handoff_off_home` text instead.
+The Getting started counts come from the caller (`getting_started`: the first-run panel's counts);
 without them the panel is hidden, which is what an unreadable panel means.
 """
 from __future__ import annotations
@@ -22,8 +24,17 @@ from . import __version__, config, modules, redact
 
 log = logging.getLogger(__name__)
 
-SPOOLMAN_PORT = 7912
 HUB_PAGE_PATH = "/setup/"
+CONSOLE_SCREENS: dict[str, str] = {            # hand-off key -> the setup console's hash (INTERFACES-wave1-builder2.md, 1)
+    "import": "#inventory/import",             # import from a Spoolman address or file
+    "report": "#inventory/report",             # import report and printers pending
+    "old_data": "#inventory/old-data",         # old inventory data, remove old Spoolman data
+    "restore": "#backup/restore",              # restore, including restore with import
+    "klipper": "#inventory/klipper",           # Klipper compatibility switch
+    "fields": "#inventory/fields",             # field definitions
+    "currency": "#inventory/currency",         # currency
+    "vendors": "#inventory/vendors",           # vendor edit, delete unused filament/vendor
+}
 CHECK_STATES = {"ok": "ok", "fail": "look", "info": "note"}     # status.Row.state -> the contract's; detail rows go
 KINDS = ("phone", "pc", "station", "web", "reader", "home-assistant", "builtin")
 CLIENT_KINDS = {"android": "phone", "slicer-sync": "pc", "weigh-station": "station", "web": "web",
@@ -87,16 +98,6 @@ def _host(host) -> str | None:
         return None
     h = host.strip()
     return h if _HOST.fullmatch(h) else None
-
-
-def spoolman_url(cfg: dict, host: str | None) -> str | None:
-    """Spoolman's own page: with Spoolman on the Hub `http://<the host the caller used>:7912` (None when the caller
-    has no usable host: the web app on its public address); with one elsewhere, the configured address."""
-    host = _host(host)
-    if "spoolman" in modules.enabled(cfg):
-        return f"http://{host}:{SPOOLMAN_PORT}" if host else None
-    url = cfg.get("spoolman_url")
-    return url if isinstance(url, str) and url.startswith(("http://", "https://")) else None
 
 
 def hub_page(host: str | None) -> str | None:
@@ -225,7 +226,7 @@ def build(cfg: dict | None = None, *, host: str | None = None, this_device: str 
           getting_started: dict | None = None, client_factory=None, paired: list | None = None,
           readers: list | None = None) -> dict:
     """The answer of `GET /api/hub`. `host`: the host name the caller used for the Hub (None on the public address:
-    `hub_page` and, with Spoolman on the Hub, `spoolman_url` are then absent). `this_device`: the caller's pairing id
+    `hub_page` is then absent). `this_device`: the caller's pairing id
     (marks its row). `getting_started`: {done, total, hidden, finished} of the first-run panel."""
     from . import updates
     cfg = cfg if cfg is not None else config.load()
@@ -247,9 +248,8 @@ def build(cfg: dict | None = None, *, host: str | None = None, this_device: str 
     out["reader"] = _safe("the label reader", lambda: reader(cfg), {"engine": "off", "key_set": False})
     out["devices"] = _safe("the devices", lambda: devices(cfg, this_device, out["version"], paired, readers), [])
     out["records_kept"] = records_kept(cfg)
-    sm, page = spoolman_url(cfg, host), hub_page(host)
-    if sm:
-        out["spoolman_url"] = sm
+    out["console"] = {"screens": dict(CONSOLE_SCREENS)}
+    page = hub_page(host)
     if page:
         out["hub_page"] = page
     return out

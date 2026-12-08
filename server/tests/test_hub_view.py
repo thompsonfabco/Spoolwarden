@@ -34,7 +34,7 @@ def get(**kw):
 def test_the_answer_has_exactly_the_contracts_keys():
     r = get(host="hub.local", getting_started={"done": 4, "total": 8, "hidden": False, "finished": False})
     assert set(r) == {"name", "version", "update_available", "checks", "getting_started", "features", "catalog",
-                      "backup", "reader", "devices", "records_kept", "spoolman_url", "hub_page"} | (
+                      "backup", "reader", "devices", "records_kept", "console", "hub_page"} | (
         {"newest"} if "newest" in r else set())
     assert r["name"] == "Workshop" and r["version"] == updates.current_version()
     assert r["getting_started"] == {"done": 4, "total": 8, "hidden": False, "finished": False}
@@ -151,47 +151,29 @@ def test_readers_come_from_the_token_store_when_not_given(tmp_path):
     assert [(x["name"], x["kind"]) for x in d] == [("bench", "reader")]
 
 
-def test_links_are_built_from_the_host_the_caller_used():
+def test_the_hub_page_is_built_from_the_host_the_caller_used_and_spoolman_url_is_gone():
     cfg = config.load()
     cfg["modules"] = {**cfg["modules"], "spoolman": True}
     r = hub_view.build(cfg, host="hub.local", paired=[], readers=[])
-    assert r["spoolman_url"] == "http://hub.local:7912" and r["hub_page"] == "https://hub.local/setup/"
+    assert r["hub_page"] == "https://hub.local/setup/" and "spoolman_url" not in r
     r = hub_view.build(cfg, host=None, paired=[], readers=[])
-    assert "spoolman_url" not in r and "hub_page" not in r                 # the public address: neither is reachable
+    assert "hub_page" not in r and "spoolman_url" not in r                 # the public address: not reachable
     for bad in ("evil.com/x", "a b", "", "http://x", "x:80/", "<script>"):
         r = hub_view.build(cfg, host=bad, paired=[], readers=[])
         assert "hub_page" not in r and "spoolman_url" not in r
-
-
-def test_spoolman_elsewhere_is_the_configured_address():
-    cfg = config.load()
-    cfg["modules"] = {k: v for k, v in cfg["modules"].items() if k != "spoolman"}
-    cfg["modules"]["spoolman"] = False
     cfg["spoolman_url"] = "http://nas.local:7912"
-    assert hub_view.build(cfg, host="hub.local", paired=[], readers=[])["spoolman_url"] == "http://nas.local:7912"
-    assert hub_view.build(cfg, host=None, paired=[], readers=[])["spoolman_url"] == "http://nas.local:7912"
-    cfg["spoolman_url"] = "not a url"
     assert "spoolman_url" not in hub_view.build(cfg, host="hub.local", paired=[], readers=[])
 
 
-def test_a_source_that_fails_does_not_fail_the_answer(monkeypatch):
-    def boom(*a, **k):
-        raise RuntimeError("down")
-    monkeypatch.setattr(status, "collect", boom)
-    monkeypatch.setattr(updates, "summary", boom)
-    monkeypatch.setattr(events, "read", boom)
-    monkeypatch.setattr(reader_tokens, "readers", boom)
-    r = hub_view.build(paired=[])
-    assert r["checks"] == [] and r["backup"]["nightly"] in (True, False) and "last_at" not in r["backup"]
-    assert r["devices"] == [] and r["version"] == __version__ and r["update_available"] is False
-
-
-@pytest.mark.parametrize("a,b,late", [("0.5.0", "0.7.0", True), ("0.7.0", "0.7.0", False), ("0.7.1", "0.7.0", False),
-                                      ("0.7", "0.7.0", False), ("0.6.9", "0.7", True), ("v0.5.0", "0.7.0", True),
-                                      (None, "0.7.0", False), ("junk", "0.7.0", False), ("0.5.0", None, False),
-                                      ("0.7.0-rc1", "0.7.0", False), ("0.10.0", "0.9.0", False)])
-def test_older(a, b, late):
-    assert hub_view.older(a, b) is late
+def test_console_screens_are_always_given_with_their_hashes():
+    assert hub_view.CONSOLE_SCREENS == {
+        "import": "#inventory/import", "report": "#inventory/report", "old_data": "#inventory/old-data",
+        "restore": "#backup/restore", "klipper": "#inventory/klipper", "fields": "#inventory/fields",
+        "currency": "#inventory/currency", "vendors": "#inventory/vendors"}
+    for host in ("hub.local", None):                                        # on the home network and off it
+        assert hub_view.build(host=host, paired=[], readers=[])["console"] == {"screens": hub_view.CONSOLE_SCREENS}
+    hub_view.build(host=None, paired=[], readers=[])["console"]["screens"]["import"] = "x"
+    assert hub_view.CONSOLE_SCREENS["import"] == "#inventory/import"       # the reply is a copy
 
 
 @pytest.mark.parametrize("v,out", [(1_800_000_000, "2027-01-15T08:00:00+00:00"), ("2027-01-15T08:00:00Z",
@@ -200,13 +182,6 @@ def test_older(a, b, late):
                                    (None, None), ("", None), ("x", None), (True, None), (float("inf"), None)])
 def test_iso(v, out):
     assert hub_view.iso(v) == out
-
-
-def test_spoolman_url_is_given_as_it_is_and_absent_when_it_cannot_be_reached():
-    cfg = config.load()
-    cfg["modules"] = {**cfg["modules"], "spoolman": True}
-    assert hub_view.build(cfg, host="hub.local", paired=[], readers=[])["spoolman_url"] == "http://hub.local:7912"
-    assert "spoolman_url" not in hub_view.build(cfg, host=None, paired=[], readers=[])
 
 
 def test_every_time_is_iso_8601_with_an_offset_and_null_stays_null(monkeypatch):

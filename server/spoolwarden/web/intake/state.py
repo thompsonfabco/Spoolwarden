@@ -32,7 +32,8 @@ EVENT_PARAMS = ("since", "since_at", "kinds", "limit", "newest", "alert", "clien
 EVENT_WAIT_MAX = min(20.0, Timeouts.HTTP_LONG)
 ACTIVITY_PARAMS = ("subject", "actor", "kinds", "since", "limit", "newest")
 EVENT_ID = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
-EXPORT_SETS = {"usage": "usage.csv", "recent": "recent.csv", "spoolman-spools": "spoolman-spools.csv"}
+EXPORT_SETS = {"usage": "usage.csv", "recent": "recent.csv", "spoolman-spools": "spoolman-spools.csv",
+               "inventory-spools": "inventory-spools.csv"}
 VOICE_API = "/api/voice"
 
 LANG_CODE = re.compile(r"[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})?")

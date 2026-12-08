@@ -39,7 +39,7 @@ _spec.loader.exec_module(studio_fixture)
 BBL = Path(__file__).parent / "data" / "bbl" / "filament"
 H2D = "Bambu Lab H2D"
 P_ID = re.compile(r"^P[0-9a-f]{7}$")
-IDS_LINE = "Spoolman filament ids: 3, 17"
+IDS_LINE = "Inventory filament ids: 3, 17"
 LID = "sunlu--pla-plus-2-0"
 
 
@@ -227,7 +227,7 @@ def test_full_cycle(tmp_path, server, monkeypatch):
     h2d = {n for n in built if f"@{H2D} " in n}
     assert h2d and len(h2d) >= 3, (built, m1["problems"])
 
-    # 4. run_once -> installed; base/ has the H2D presets with the Spoolman ids line last; the server knows
+    # 4. run_once -> installed; base/ has the H2D presets with the inventory ids line last; the server knows
     assert pc.run() == "installed"
     assert h2d <= pc.names()
     for name in h2d:

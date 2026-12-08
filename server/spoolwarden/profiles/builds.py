@@ -762,7 +762,7 @@ def _prune() -> None:
 def _filament_map(manifest: dict) -> dict[str, str]:
     out = {}
     for lid, row in sorted(manifest.get("lines", {}).items()):
-        for i in row.get("spoolman_ids", []):
+        for i in row.get("inventory_ids", row.get("spoolman_ids", [])):
             out.setdefault(str(i), lid)
     return dict(sorted(out.items(), key=lambda kv: int(kv[0])))
 

@@ -10,6 +10,7 @@ import { gettingStartedText, hubInfo, hubSheet } from "./app-hub.js";
 import { initOffline, registerServiceWorker } from "./app-offline.js";
 import { presetsTab } from "./app-presets.js";
 import { historyTab } from "./app-recent.js";
+import { inventoryGroup } from "./app-inventory.js";
 import { languageGroup, leaveDemo, voiceGroup } from "./app-settings-groups.js";
 import { openTab } from "./app-spools.js";
 
@@ -164,6 +165,7 @@ function settingsBody(wide) {
     languageGroup(group),
     alertsGroup(group, { addToHome, markInstall }),
     voiceGroup(group),
+    inventoryGroup(),
     group(SW.t("settings_this_hub"), HUB ? h("p", { class: "settings__hub" }, HUB) : null,
       h("p", { class: "settings__address" }, location.origin + location.pathname), hubPageLink()),
     wide && !installed() ? markInstall(group(SW.t("nav_more_home_screen"), h("p", { class: "muted" }, SW.t("nav_more_home_screen_summary", { product: PRODUCT })),
@@ -185,7 +187,6 @@ moreBtn.addEventListener("click", () => {
   let rec = null;
   const to = (hash) => (e) => { e.preventDefault(); goFrom(rec, hash); };
   const gsRow = moreRow("overview", "", "", { hidden: true }, () => { rec.popped = true; rec.dlg._noReturn = true; rec.dlg.close(); hubSheet(moreBtn, true); });
-  const spoolmanRow = moreRow("spool", tt("hub_open_spoolman"), "", { href: "#", hidden: true, target: "_blank", rel: "noopener" });
   const installRow = standalone ? null : moreRow("plus", SW.t(installPrompt ? "nav_more_install" : "nav_more_home_screen"), SW.t("nav_more_home_screen_summary", { product: PRODUCT }), {},
     () => { rec.popped = true; rec.dlg._noReturn = true; rec.dlg.close(); if (installPrompt) { installPrompt.prompt(); installPrompt = null; history.back(); } else installSheet(moreBtn, true); });
   if (installRow) markInstall(installRow, installRow.querySelector(".more__name"));
@@ -196,7 +197,7 @@ moreBtn.addEventListener("click", () => {
     standalone ? null : installRow,
     HUB_PAGE ? moreRow("overview", tt("hub_screen_title"), "", {}, () => { rec.popped = true; rec.dlg._noReturn = true; rec.dlg.close(); hubSheet(moreBtn, true); })
       : h("p", { class: "more__row more__row--off muted" }, SW.icon("overview", "more__icon"), h("span", { class: "more__name" }, tt("hub_screen_title")), h("span", { class: "more__summary" }, tt("hub_only_at_home"))),
-    gsRow, spoolmanRow,
+    gsRow,
     HUB_PAGE ? moreRow("overview", SW.t("common_open_hub_page"), SW.t("nav_more_hub_page_summary"),
       { href: HUB_PAGE, ...(standalone ? { target: "_blank", rel: "noopener" } : {}) }) : null,
   ];
@@ -210,7 +211,6 @@ moreBtn.addEventListener("click", () => {
     if (!d) return;
     const line = gettingStartedText(d.getting_started);
     if (line) { gsRow.querySelector(".more__name").textContent = line; gsRow.hidden = false; }
-    if (d.spoolman_url) { spoolmanRow.href = d.spoolman_url; spoolmanRow.hidden = false; }
   }).catch(() => {});
 });
 

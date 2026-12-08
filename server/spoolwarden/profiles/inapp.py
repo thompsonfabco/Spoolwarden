@@ -17,7 +17,9 @@ IGNORE, norm, diff and is_reset must stay identical to pc-sync/sw_sync/inapp.py 
 from __future__ import annotations
 
 MARK = "Your notes (kept when the profiles are regenerated):"
-IDS_PREFIX = "Spoolman filament ids:"
+IDS_PREFIX = "Inventory filament ids:"          # the generated notes line, as written now
+OLD_IDS_PREFIX = "Spoolman filament ids:"      # the same line as 0.7.x wrote it: still read, never written
+IDS_PREFIXES = (IDS_PREFIX, OLD_IDS_PREFIX)    # both spellings, for every reader (plan 1.2)
 # bookkeeping the apps or the generator own; never treated as an edit
 IGNORE = {"name", "inherits", "from", "version", "filament_settings_id", "filament_id", "updated_time", "setting_id",
           "user_id", "base_id", "is_custom_defined", "instantiation", "filament_notes", "compatible_printers"}
@@ -39,7 +41,7 @@ def diff(installed: dict, live: dict) -> dict:
 def user_notes(installed: dict, live: dict, *, partial: dict | None = None) -> list[str]:
     """Note lines the owner wrote: everything below MARK, plus lines that were not in the installed notes (nor in
     `partial`'s, the copy a half-finished install wrote: its summary/spec lines are generated, not theirs);
-    never the generated `Spoolman filament ids:` line."""
+    never the generated `Inventory filament ids:` line (or its old spelling)."""
     lines = notes_text(live.get("filament_notes")).splitlines()
     kept = []
     if MARK in lines:
@@ -49,7 +51,7 @@ def user_notes(installed: dict, live: dict, *, partial: dict | None = None) -> l
     if partial is not None:
         old |= set(notes_text(partial.get("filament_notes")).splitlines())
     out = kept + [line for line in lines if line.strip() and line not in old and line not in kept]
-    return [line for line in out if not line.startswith(IDS_PREFIX)]
+    return [line for line in out if not line.startswith(IDS_PREFIXES)]
 
 
 def carried(cfg: dict, installed: dict | None, live: dict | None, *, recorded: dict | None = None,
@@ -76,7 +78,7 @@ def carried(cfg: dict, installed: dict | None, live: dict | None, *, recorded: d
 def keep_edits(cfg: dict, installed: dict | None, live: dict | None, log: list[str], *,
                recorded: dict | None = None, partial: dict | None = None, notes: list[str] | None = None) -> dict:
     """Carry the owner's in-app values (see `carried`) into cfg (in place); returns them ({key: value}, the
-    record of this build). Their note lines go below MARK, before a trailing `Spoolman filament ids:` line if cfg
+    record of this build). Their note lines go below MARK, before a trailing `Inventory filament ids:` line if cfg
     has one. With no live copy (an app reset) the lines below MARK of the installed copy are carried; lines a
     half-finished install wrote (`partial`) are never taken for theirs. With no installed copy at all (a re-paired
     PC, ) the owner's saved note lines `notes` are carried."""
@@ -88,14 +90,14 @@ def keep_edits(cfg: dict, installed: dict | None, live: dict | None, log: list[s
             log.append(f"{cfg.get('name')}: {k} {cfg.get(k)} -> {v} (your in-app value, kept)")
         cfg[k] = v
     if installed is None:
-        mine = [line for line in (notes or []) if isinstance(line, str) and not line.startswith(IDS_PREFIX)]
+        mine = [line for line in (notes or []) if isinstance(line, str) and not line.startswith(IDS_PREFIXES)]
     else:
         # the live preset is gone (an app reset, a restore): the owner's lines below MARK in the installed copy count
         mine = user_notes(installed, live if live is not None else installed,
                           partial=partial if live is not None else None)
     if mine:
         lines = notes_text(cfg.get("filament_notes")).splitlines()
-        tail = [lines.pop()] if lines and lines[-1].startswith(IDS_PREFIX) else []
+        tail = [lines.pop()] if lines and lines[-1].startswith(IDS_PREFIXES) else []
         cfg["filament_notes"] = "\n".join(lines + [MARK] + mine + tail)
         log.append(f"{cfg.get('name')}: filament_notes, {len(mine)} line(s) you wrote (kept)")
     return edits

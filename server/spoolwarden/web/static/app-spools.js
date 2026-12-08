@@ -1,6 +1,7 @@
 // Spools tab: last tapped NFC tag, search, running-low filter, checked-out filter, and spool sheet.
 import { PICKS, PRINTERS, SW, act, api, clear, failed, h, hubGroup, needsHub, placeEntries, refreshStorage, resultLine, says, stale, storageWatchers, tt } from "./app-core.js";
-import { checkedOutFilter, hubInfo, spoolmanLink } from "./app-hub.js";
+import { checkedOutFilter } from "./app-hub.js";
+import { firstRunBox } from "./app-inventory.js";
 import { openSpoolSheet } from "./app-spools-sheet.js";
 
 const hexOf = (v) => (/^[0-9A-Fa-f]{6}$/.test(v || "") ? "#" + v : "");
@@ -182,17 +183,17 @@ export function openTab(onPaintShell) {
       ...PICKS.filter((p) => p && !names.has(p)).map((p) => h("option", { value: p })));
   };
   paintLocs(); storageWatchers.push(paintLocs);
-  const spoolmanBox = h("p", { class: "spools__spoolman", hidden: true });
+  const firstRun = firstRunBox();
   const refreshSpools = SW.iconBtn("refresh", SW.t("common_refresh"), { action: "refresh-spools", run: () => { find(searchField._control.value.trim()); if (!low) loadLow(); if (!co.st.on) co.load(); } });
   const el = h("section", { class: "hidden" }, h("div", { class: "spools" },
-    h("div", { class: "row spaced" }, h("p", { class: "muted", textContent: SW.t("spools_intro") }), refreshSpools), spoolmanBox,
+    h("div", { class: "row spaced" }, h("p", { class: "muted", textContent: SW.t("spools_intro") }), refreshSpools), firstRun.box,
     group(SW.t("spools_last_tag"), tagBody, tagLine),
     h("div", { class: "spools__find" }, searchField, sealedBox, h("div", { class: "spools__chips" }, co.chip, lowBtn), findLine), resultsBox, locsList));
   return {
     el,
     enter() {
       shown = true; refreshStorage();
-      hubInfo().then((d) => { const a = d && spoolmanLink(d.spoolman_url); spoolmanBox.replaceChildren(...(a ? [a] : [])); spoolmanBox.hidden = !a; }).catch(() => {});
+      firstRun.load();
       if (!tagLoad && tagAt == null && !tagFirst.dataset.state) {
         tagLoad = SW.loading(tagBody, { thing: SW.t("spools_last_tag"), items: 1 });
         const run = resultLine(); SW.result(run, "run", SW.t("spools_last_tag_loading")); tagBody.append(run);
