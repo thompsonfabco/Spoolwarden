@@ -169,6 +169,20 @@ while IFS= read -r -d '' stale; do
     fi
 done < <(find "$(python3 -c 'import tempfile; print(tempfile.gettempdir())')" -mindepth 1 -maxdepth 1 -type d -name 'sw-run.*' -mtime +$((STALE_TMP_DAYS - 1)) -print0 2>/dev/null)
 
+# RAM-backed run directories hold scratch only; result files live in CACHE.
+# Reclaim scratch left by cancelled runs without touching jobs that still hold a lease.
+if [ -n "${SPOOLWARDEN_TEST_RAMDIR:-}" ] && [ -d "$SPOOLWARDEN_TEST_RAMDIR" ]; then
+    while IFS= read -r -d '' stale; do
+        [[ "$(basename "$stale")" =~ ^run\.[A-Za-z0-9]{6}$ ]] || continue
+        [ -O "$stale" ] && [ ! -L "$stale" ] || continue
+        [ -f "$stale/.lease" ] && [ ! -L "$stale/.lease" ] || continue
+        (
+            flock -n 7 || exit 0
+            rm -rf -- "$stale"
+        ) 7<"$stale/.lease"
+    done < <(find "$SPOOLWARDEN_TEST_RAMDIR" -mindepth 1 -maxdepth 1 -type d -name 'run.*' -mmin +120 -print0)
+fi
+
 # An explicit reserve on CI prevents misleading pytest errors on a full
 # filesystem. Also check inodes: ENOSPC can mean either resource is exhausted.
 # The guard is advisory, not a reservation against concurrent jobs.
@@ -280,6 +294,8 @@ trap 'exit 143' TERM
 if [ -n "${SPOOLWARDEN_TEST_RAMDIR:-}" ]; then
     if [ -d "$SPOOLWARDEN_TEST_RAMDIR" ] && [ -w "$SPOOLWARDEN_TEST_RAMDIR" ]; then
         RUN=$(mktemp -d "$SPOOLWARDEN_TEST_RAMDIR/run.XXXXXX") || exit 2
+        exec 7>"$RUN/.lease" || exit 2
+        flock -n 7 || exit 2
         mkdir -p "$RUN/temp" || exit 2
         export TMPDIR=$RUN/temp
     else
