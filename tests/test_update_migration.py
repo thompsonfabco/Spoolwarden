@@ -1003,7 +1003,7 @@ def server_env(tmp_path, monkeypatch):
         return inner
 
     env.results = {"cleanup_at_start": ["set a store aside"], "sources": [Source("managed", url="http://127.0.0.1:7912")]}
-    for name in ("capture", "stage", "cutover", "cleanup_at_start", "sources", "read_report"):
+    for name in ("capture", "stage", "cutover", "cleanup_at_start", "sources", "read_report", "prepare_native_folder"):
         monkeypatch.setattr(inventory_migration, name, fake(name), raising=False)
     monkeypatch.setattr(inventory_migration, "Source", Source, raising=False)
     monkeypatch.setattr(inventory_migration, "Answers", Answers, raising=False)
@@ -1038,7 +1038,7 @@ def test_run_cleans_reads_stages_and_cuts_over_in_order_under_both_leases(server
     save_settings(e)
     e.um.run(e.um.Flags(import_anyway=True, trust_cert="ab" * 32), out=lambda t: e.calls.append(("out", t, None)))
     kinds = [c[0] for c in e.calls if c[0] not in ("step", "out")]
-    assert kinds == ["lease", "lease", "cleanup_at_start", "sources", "capture", "stage", "cutover", "release", "release"]
+    assert kinds == ["prepare_native_folder", "lease", "lease", "cleanup_at_start", "sources", "capture", "stage", "cutover", "release", "release"]
     leases = [c for c in e.calls if c[0] == "lease"]
     assert leases[0][1:] == ("printer-work.lock", True) and leases[1][1].endswith(".admission-lock") and leases[1][2] is True
     assert ("out", "set a store aside", None) in e.calls

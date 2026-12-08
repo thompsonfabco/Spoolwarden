@@ -14,7 +14,7 @@ from test_cli_wrapper_routing import BASH, _route
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = (ROOT / "install" / "install.sh", ROOT / "get.sh")  # the scripts that call the installed CLI
-CALL = re.compile(r'(?:"\$HUB_CLI"|"\$VENV/bin/[a-z-]+"|/usr/local/bin/spoolwarden)"?[ \t]+((?:[a-z][a-z-]*[ \t]*)+)')  # one CLI call: the words after the program
+CALL = re.compile(r'(?:"\$HUB_CLI"|"\$VENV/bin/(?!python)[a-z-]+"|/usr/local/bin/spoolwarden)"?[ \t]+((?:[a-z][a-z-]*[ \t]*)+)')  # one CLI call: the words after the program
 # Root commands the wrapper lets the service user start on purpose: the command takes root itself where it needs it.
 USER_BY_DESIGN: dict[tuple[str, ...], str] = {}  # command path -> why the wrapper runs it as the user
 
