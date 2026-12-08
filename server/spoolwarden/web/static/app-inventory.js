@@ -1,7 +1,7 @@
 // Inventory screens: first run and sample data, the import report, old data, the unfinished-update card, the Klipper
 // switch's state, field definitions, currency, vendor edit and delete, the API clients list. What needs a root job is a hand-off to the Hub console.
 import { HUB, HUB_PAGE, SW, act, api, fill, h, note, resultLine } from "./app-core.js";
-import { apiClientsBlock } from "./app-inventory-api-clients.js";
+import { apiClientsBlock } from "./app-inventory-clients.js";
 
 // The new texts of Wave 1 have no catalogue entry until NI-9's Wave 2: use the English fallback while the key is missing.
 export function ft(key, fallback, vars) {

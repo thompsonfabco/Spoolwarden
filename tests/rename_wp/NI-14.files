@@ -25,7 +25,7 @@ server/spoolwarden/setup_console/__init__.py
 server/spoolwarden/setup_console/inventory_api_clients_tab.py
 server/spoolwarden/setup_static/setup_inventory_api_clients.js
 server/spoolwarden/setup_static/setup_inventory_screens.js
-server/spoolwarden/web/static/app-inventory-api-clients.js
+server/spoolwarden/web/static/app-inventory-clients.js
 server/spoolwarden/web/static/app-inventory.js
 server/spoolwarden/web/static/sw.js
 server/tests/data/compat_api_v027_contract.json
