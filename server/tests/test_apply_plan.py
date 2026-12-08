@@ -298,3 +298,14 @@ def test_dropin_clamps_the_speaker_volume(monkeypatch, value, expected):
     cfg["station"]["speaker_volume"] = value
     tokens = apply.station_dropin(cfg, ["127.0.0.1"]).split()
     assert f"STATION_SPEAKER_VOLUME={expected}" in tokens
+
+
+@pytest.mark.parametrize("over,written", [({"inventory_printer_edits": True}, True), ({"inventory_printer_edits": False}, False), ({}, False)])
+def test_the_policy_files_carry_printer_edits_only_when_the_switch_is_on(over, written):
+    import json
+    from spoolwarden import moonraker_takeover as takeover
+    cfg = _cfg(inventory_backend="native", spoolman_url="http://127.0.0.1:7913", modules={"server": True},
+               native_moonraker={"bind": "0.0.0.0", "clients": ["192.168.1.50"]}, **over)  # a takeover bridge, so the policy files exist
+    policies = [json.loads(a.arg[1]) for a in apply.plan(cfg) if a.kind == "install_file" and a.arg[0] == str(takeover.POLICY)]
+    assert [p["armed"] for p in policies] == [False, True]  # the install writes it unarmed, the start arms it
+    assert all(("printer_edits" in p) is written and p.get("printer_edits", True) is True for p in policies)
