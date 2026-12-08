@@ -551,3 +551,24 @@ def test_a_full_queue_refuses_the_next_change_and_cuts_no_line(hub, monkeypatch)
     with pytest.raises(protocol.Refused) as refused:
         ops_printers._klipper_listener({"op": "klipper_listener", "id": "a", "change": "remove"})
     assert refused.value.status == 409 and "many changes waiting" in refused.value.message
+
+
+def test_a_removal_while_another_printer_cannot_be_found_says_the_address_was_kept_and_names_the_command(hub, capsys):
+    """A-RC4: the job keeps the list when it cannot compare every address; it must never report "needed no change"."""
+    hub.raw = {**LAN_CFG, "native_moonraker": {"bind": "0.0.0.0", "clients": ["192.168.50.18", "192.168.50.19"]}}
+    hub.names = {"b.test": ["192.168.50.19"]}       # "c" is switched off with a name that does not resolve now
+    hub.printers = {"b": _klipper("b", "b.test"), "c": _klipper("c", "c.local")}       # "a" (192.168.50.18) was removed
+    reply = _op({"id": "a", "change": "remove"})
+    said = capsys.readouterr().out
+    assert hub.saved == []                          # nothing could be dropped safely
+    assert "needed no change" not in said
+    assert takeover.KEPT_NOTE in said and takeover.FOLLOW_COMMAND in said
+    assert takeover.FOLLOW_COMMAND in reply["notes"][0]     # the helper's first answer does not promise more than the job does
+
+
+def test_a_removal_with_every_address_known_still_drops_the_address_and_keeps_quiet_about_it(hub, capsys):
+    hub.raw = {**LAN_CFG, "native_moonraker": {"bind": "0.0.0.0", "clients": ["192.168.50.18", "192.168.50.19"]}}
+    hub.names = {"b.test": ["192.168.50.19"]}
+    hub.printers = {"b": _klipper("b", "b.test")}
+    _op({"id": "a", "change": "remove"})
+    assert _admitted(hub) == ["192.168.50.19"] and takeover.KEPT_NOTE not in capsys.readouterr().out
