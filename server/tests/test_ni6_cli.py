@@ -271,3 +271,18 @@ def test_config_set_saves_the_printer_edit_switch_and_rewrites_the_policy_on_a_c
     assert run(capsys, ["config", "set", "inventory_printer_edits", "off"])[0] == 0
     assert config.load()["inventory_printer_edits"] is False and rewrites == [("policy", False)]
     assert run(capsys, ["config", "set", "inventory_printer_edits", "off"])[1].startswith("Unchanged") and len(rewrites) == 1
+
+
+# ---------- no inventory address on a native Hub ----------
+
+def test_a_native_hub_has_no_spoolman_address_row_and_the_key_is_refused(capsys, monkeypatch):
+    from spoolwarden.cli import cmd_config
+    from spoolwarden.inventory_backends import NATIVE_URL
+    cfg = config.load()
+    cfg["inventory_backend"], cfg["spoolman_url"] = "native", NATIVE_URL
+    config.save(cfg)
+    assert "spoolman" not in [it.id for _t, items in cmd_config._menu_items(config.load()) for it in items]      # the General screen has no such row
+    rc, out, _ = run(capsys, ["config", "show"])
+    assert rc == 0 and "Spoolman address" not in out
+    rc, _, err = run(capsys, ["config", "set", "spoolman_url", "http://other.example:7912"])
+    assert rc == 2 and "built into the Hub" in err and config.load()["spoolman_url"] == NATIVE_URL      # refused, nothing saved

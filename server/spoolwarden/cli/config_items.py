@@ -141,7 +141,7 @@ _GROUPS = (
 )
 _GROUP_ITEMS = {
     "appearance": ("theme",),
-    "general": ("name", "spoolman", "printer_edits"),
+    "general": ("name", "printer_edits"),      # (no inventory address row: the inventory is built into the Hub)
     "storage": ("storage",),
     "alerts": tuple("alert_" + k for k in alerts.KEYS) + ("alert_last", "alert_low", "alert_warn"),
     "reader": ("engine", "apikey", "model", "reads", "address", "tier", "keep", "share_corrections"),

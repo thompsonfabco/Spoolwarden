@@ -154,7 +154,7 @@ GENERAL = {
     "local_intake.tier": (_reader_tier, None),
     "label_reader.share_corrections": (_bool, None),
     "log_level": (_log_level, None),
-    "inventory_printer_edits": (_bool, "apply"),    # D7: spool edits from printer web pages (the listener reads it from its policy file)
+    "inventory_printer_edits": (_bool, None),    # D7: spool edits from printer web pages (the listener reads it from its policy file)
 }
 
 

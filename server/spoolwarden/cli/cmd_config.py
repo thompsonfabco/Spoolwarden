@@ -208,7 +208,8 @@ def _validate_set_item(key: str, raw: str) -> tuple[_Item | None, int]:
         output.error(f"the {what} is a secret.", f"sudo spoolwarden config, {_SECRET_WHERE[item.id]}.")
         return None, output.USAGE
     if (item is not None and item.id == "spoolman") or key == "spoolman_url":
-        output.error("the Spoolman address is not set this way.", "check and save it with:", cmd="sudo spoolwarden spoolman address <url>")
+        output.error("the inventory is built into the Hub, so it has no address to set.",
+                     "to bring in the inventory of another machine, run:", cmd="sudo spoolwarden inventory import --from-url URL --yes")
         return None, output.USAGE
     if item is None:
         output.error(f'there is no setting called "{key}".', f"the keys are {keys}.")

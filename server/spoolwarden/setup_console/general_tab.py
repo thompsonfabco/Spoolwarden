@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import anyio
 
-from .. import config, demo, getting_started, helper, hubport, local_intake_install, local_reader, logging_cfg, modules, redact, remote, share_corrections
+from .. import config, demo, getting_started, helper, hubport, local_intake_install, local_reader, logging_cfg, modules, moonraker_takeover, redact, remote, share_corrections
 from ..inventory_migration import eligible as migration_eligible
 from . import voice_tab
 from .texts import say
@@ -50,6 +50,7 @@ def _view() -> dict:
     values = {k: helper.general_value(cfg, k) for k in helper.GENERAL}
     values["appearance.theme"] = config.look(cfg)       # an unknown stored value reads as Console, as the shells do
     values[share_corrections.KEY] = share_corrections.saved(cfg)       # off until it is set
+    values["inventory_printer_edits"] = moonraker_takeover.printer_edits(cfg)       # as the policy reads it: absent is on, false or not a bool is off
     return {"values": values, "station_on": "station" in on or bool(voice_tab.station_url(cfg)), "remote_on": "remote" in on, "web_on": "web" in on,
             "ai_intake_on": "ai_intake" in on, "local_intake_on": "local_intake" in on,
             "local_intake_installed": local_intake_install.installed(),

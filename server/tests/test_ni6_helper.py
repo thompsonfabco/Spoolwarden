@@ -16,7 +16,7 @@ def seen(env, monkeypatch):  # noqa: F811
     """What the helper ran: the policy actions it executed. The apply job and the plan check are stubbed out."""
     ran = []
     monkeypatch.setattr(_jobs, "_not_applying", lambda: None)
-    monkeypatch.setattr(_jobs, "_start_apply", lambda checked=False: None)
+    monkeypatch.setattr(_jobs, "_start_apply", lambda checked=False: ran.append("full apply"))
     monkeypatch.setattr(ops_storage, "_plan_error", lambda cfg: None)
     monkeypatch.setattr(moonraker_takeover, "printer_edits", lambda cfg: cfg.get(KEY, True) is True, raising=False)   # the interface's rule: absent is on
     monkeypatch.setattr(moonraker_takeover, "printer_edits_action", lambda cfg: ("policy", moonraker_takeover.printer_edits(cfg)))
@@ -24,8 +24,8 @@ def seen(env, monkeypatch):  # noqa: F811
     return ran
 
 
-def test_the_key_is_a_general_setting_that_applies():
-    assert ops_storage.GENERAL[KEY][1] == "apply"
+def test_the_key_is_a_general_setting_with_no_full_apply():
+    assert ops_storage.GENERAL[KEY][1] is None       # the policy rewrite is the one light step, as on the command line
 
 
 def test_a_change_saves_the_key_and_rewrites_the_policy_once(seen):
