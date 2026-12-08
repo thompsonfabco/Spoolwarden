@@ -21,6 +21,9 @@ OLD_FILES = [  # saved 0.7.x files: local address, remote address, and a pre-mod
     pytest.param({KEY: LOCAL, "modules": {"server": True, "printers": True}}, id="local"),
     pytest.param({KEY: REMOTE, "modules": {"server": True, "printers": True}}, id="remote"),
     pytest.param({KEY: LOCAL, "port": 9000}, id="pre-modules"),
+    pytest.param({KEY: LOCAL}, id="pre-modules-defaults-only"),
+    pytest.param({"server_name": "hub", KEY: LOCAL}, id="pre-modules-defaults-only-name"),
+    pytest.param({"server_name": "hub", KEY: LOCAL, "printers": []}, id="pre-modules-defaults-only-printers"),
 ]
 
 
@@ -114,6 +117,17 @@ def test_the_modules_menu_refuses_to_change_a_hub_that_names(raw):
     with pytest.raises(modules.ModuleError) as refused:
         modules.validate(chosen)
     assert str(refused.value) == RECOVERY_LINE
+
+
+@pytest.mark.parametrize("saved", [None, {}], ids=["no-file", "empty-file"])
+def test_a_loaded_new_install_is_not_taken_for_spoolman(saved):
+    """`config.load` of no file, or of an empty file, is the defaults alone: a new install, whatever the defaults hold."""
+    if saved is not None:
+        config.save(saved)
+    loaded = config.load()
+    assert not rule(loaded) and not rule(config.load_raw())
+    assert ib.fail_closed(loaded) is None
+    assert ib.configured_client(loaded, default=_fake_client).url == loaded[KEY]
 
 
 def test_a_new_install_and_a_native_hub_are_not_refused():

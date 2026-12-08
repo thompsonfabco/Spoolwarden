@@ -80,6 +80,30 @@
   "names": true
  },
  {
+  "id": "pre-modules-defaults-only-address",
+  "cfg": {
+   "spoolman_url": "http://127.0.0.1:7912"
+  },
+  "names": true
+ },
+ {
+  "id": "pre-modules-defaults-only-name-address",
+  "cfg": {
+   "server_name": "hub",
+   "spoolman_url": "http://127.0.0.1:7912"
+  },
+  "names": true
+ },
+ {
+  "id": "pre-modules-defaults-only-name-address-printers",
+  "cfg": {
+   "server_name": "hub",
+   "spoolman_url": "http://127.0.0.1:7912",
+   "printers": []
+  },
+  "names": true
+ },
+ {
   "id": "weigh-station-local",
   "cfg": {
    "spoolman_url": "http://127.0.0.1:7912",
