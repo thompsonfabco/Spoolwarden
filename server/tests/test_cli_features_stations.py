@@ -285,7 +285,7 @@ def test_an_ordinary_updater_install_onto_a_native_hub_keeps_the_updaters_record
 
 
 def test_a_fresh_native_hub_apply_sets_no_migration_mark(monkeypatch):
-    """D-B1: a Hub that was never on Spoolman has nothing to repair and is not marked as migrated."""
+    """D-B1: a Hub with no cutover has nothing to repair and is not marked as migrated."""
     from spoolwarden import updates
 
     monkeypatch.setattr(cli.context, "_require_root", lambda: True)
