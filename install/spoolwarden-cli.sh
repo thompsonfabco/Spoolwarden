@@ -68,10 +68,17 @@ done
 run_as_root() { exec "$BIN" ${SWITCHES[@]+"${SWITCHES[@]}"} "$@"; }
 # The service user is not a member of `spoolwarden-db` (the Enterprise database socket folder's group; only the service
 # units are given it), so a command that opens the Enterprise database as the user is given the group for that one call.
+# `-G` replaces the user's supplementary groups, so they are listed again (once each) with `spoolwarden-db` added.
 run_as_user() {
-    local svc=filament-kit groups=()
+    local svc=filament-kit groups=() have g seen=" "
     if getent group spoolwarden-db > /dev/null 2>&1; then
-        groups=(-g "$svc" -G "$svc" -G spoolwarden-db)
+        have=$(id -Gn "$svc" 2> /dev/null) || have=""
+        for g in ${have:-$svc} spoolwarden-db; do
+            case "$seen" in *" $g "*) continue ;; esac
+            seen+="$g "
+            groups+=(-G "$g")
+        done
+        groups=(-g "$svc" "${groups[@]}")
     fi
     exec runuser -u "$svc" ${groups[@]+"${groups[@]}"} -- "$BIN" ${SWITCHES[@]+"${SWITCHES[@]}"} "$@"
 }
