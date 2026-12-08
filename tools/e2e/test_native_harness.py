@@ -140,3 +140,19 @@ def test_the_listener_forwards_headers_both_ways(tmp_path):
     t.join(10)
     up.server_close()
     assert seen.get("X-Api-Key") == "k" and seen.get("Accept") == "application/json"
+
+
+def test_the_old_program_check_ignores_the_kept_data_folder(tmp_path):
+    fx = _load("tools.e2e.fixtures")
+    program, unit, data = tmp_path / "opt", tmp_path / "unit.service", tmp_path / "data"
+    data.mkdir()
+    assert fx.old_program_leftovers((program, unit)) == []          # data alone is not a leftover
+    program.mkdir()
+    unit.write_text("x", encoding="utf-8")
+    assert fx.old_program_leftovers((program, unit)) == [str(program), str(unit)]
+
+
+def test_the_trusted_certificate_leg_takes_a_fresh_snapshot_after_the_writer_leg():
+    text = (E2E / "scenarios_import.py").read_text(encoding="utf-8")
+    leg = text.split("def v7_remote_api", 1)[1]
+    assert leg.index("t.join(5)") < leg.rindex("expected = fixture.snapshot") < leg.index('"v7-trusted"')

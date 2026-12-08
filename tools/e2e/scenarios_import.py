@@ -223,6 +223,7 @@ class ImportScenariosMixin:
             run.check(sc, "a wrong fingerprint is refused (exit 1, reason named)", ok, text)
             c, spools = fx.inventory("GET", "/spool?allow_archived=true")
             run.check(sc, "nothing was imported by the refusals", c == 200 and spools == [], str(spools)[:200])
+            expected = fixture.snapshot(fixture.caller(base))      # again: the writer leg changed the source since the first one
             r = self._import("v7-trusted", "--from-url", front.url, "--trust-cert", front.fingerprint)
             diff = fixture.differences(expected, self._hub_snapshot()) if r.returncode == 0 else ["import failed"]
             run.check(sc, "with the right fingerprint the import completes and the records match", r.returncode == 0 and not diff,

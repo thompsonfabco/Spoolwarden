@@ -225,5 +225,7 @@ class NativeScenariosMixin:
         after = subprocess.run([str(fx.VENV_PY), "-I", "-c", DUMP_TABLES, str(STORE)], capture_output=True, text=True).stdout
         run.check(sc, "the store's tables are byte-identical after the update", after == before, f"{before[:300]} / {after[:300]}")
         run.check(sc, "the meta file was created by the update", META.is_file(), str(META))
-        left = fx.old_inventory_leftovers()
-        run.check(sc, "nothing of the old inventory is left after the update", not left, ", ".join(left))
+        left = fx.old_program_leftovers()
+        run.check(sc, "the old inventory's program and unit are gone after the update", not left, ", ".join(left))
+        run.check(sc, "its data folder is kept until the owner removes it (D16)", fx.OLD_SPOOLMAN_PATHS[1].is_dir(),
+                  str(fx.OLD_SPOOLMAN_PATHS[1]))

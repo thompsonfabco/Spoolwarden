@@ -302,6 +302,12 @@ def primary_ip() -> str | None:
     return None if ip.startswith("127.") else ip
 
 
+def old_program_leftovers(paths: tuple[Path, ...] = (OLD_SPOOLMAN_PATHS[0], OLD_SPOOLMAN_PATHS[2])) -> list[str]:
+    """The old inventory's program and unit file that still exist. Its data folder and user are not listed: they stay
+    after an update until the owner removes the old data (D16)."""
+    return [str(p) for p in paths if p.exists()]
+
+
 def old_inventory_leftovers() -> list[str]:
     """What of the old Spoolman is on this host: its program, data, unit file and system user (empty on a native Hub)."""
     import pwd
