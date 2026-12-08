@@ -576,7 +576,7 @@ def test_a_removal_with_every_address_known_still_drops_the_address_and_keeps_qu
 
 @pytest.mark.parametrize("change, printer", [("add", "a"), ("move", "a"), ("remove", "z")])
 def test_every_kind_of_batch_names_the_unreachable_printer_when_the_list_is_kept(hub, capsys, change, printer):
-    """ruling (c): add, move (queued as an add of the moved printer) and remove all get the note, naming "c"."""
+    """add, move (queued as an add of the moved printer) and remove all get the note, naming "c"."""
     hub.raw = {**LAN_CFG, "native_moonraker": {"bind": "0.0.0.0", "clients": ["192.168.50.19", "192.168.50.20"]}}
     hub.names = {"b.test": ["192.168.50.19"], "a.test": ["192.168.50.18"]}
     hub.printers = {"a": _klipper("a", "a.test"), "b": _klipper("b", "b.test"), "c": _klipper("c", "c.local")}     # "c" is switched off
