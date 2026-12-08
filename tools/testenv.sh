@@ -438,7 +438,15 @@ if [ "$WITH_ROOT" -eq 1 ]; then
         "tests/test_enterprise_c2_a_rootfs.py::test_p1_modules_apply_steps_and_pairing_touch_service_folders_only_through_the_wrappers[real-root]"
         tests/test_enterprise_pg_root_install.py
     )
-    run root "$ROOT/server" "${SUDO[@]}" "${PYTEST[@]}" -p sw_pg --junitxml="$RESULTS/root.xml" --basetemp="$RUN/t-root" "${ROOT_TESTS[@]}"
+    # Runner registrations can share one host. The root tests provision and remove the same system
+    # PostgreSQL cluster and service accounts, so lock across checkouts, not under RUNNER_TEMP.
+    # Don't let a service started by pytest inherit the lock. Leave the lock file in place.
+    run root "$ROOT/server" "${SUDO[@]}" flock --close --verbose --timeout 120 --conflict-exit-code 75 \
+        /run/spoolwarden-testenv-root.lock "${PYTEST[@]}" -p sw_pg \
+        --junitxml="$RESULTS/root.xml" --basetemp="$RUN/t-root" "${ROOT_TESTS[@]}"
+    if [ "$LAST_RC" -eq 75 ]; then
+        echo "error: another root test suite held the host lock for more than 120s" >&2
+    fi
 fi
 if [ "$WITH_KLIPPER" -eq 1 ]; then
     run klipper "$ROOT" bash tools/e2e/klipper.sh
