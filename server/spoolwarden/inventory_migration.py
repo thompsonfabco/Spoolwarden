@@ -1216,11 +1216,7 @@ def _rename_in(staged: Staged, target: Path, moved: list[Path]) -> None:
     moved.append(meta_path())
     os.rename(staged.store, target)
     moved.append(target)
-    fd = os.open(target.parent, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
+    inventory_database.fsync_folder(target.parent)
 
 
 def _revert(raw: dict, units: list[str], *, saved: bool, moved: list[Path], stopped: bool, source_stopped: bool,
@@ -1460,11 +1456,7 @@ def import_into_empty(staged: Staged, *, units: list[str], step) -> None:
         os.replace(staged.meta, meta_path())
         os.replace(staged.store, target)
         store_in = True
-        fd = os.open(target.parent, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            os.fsync(fd)
-        finally:
-            os.close(fd)
+        inventory_database.fsync_folder(target.parent)
         done = True
     except BaseException:
         if not store_in:
@@ -1846,12 +1838,11 @@ def old_data_removable() -> str | None:
 
 
 def _fsync_path(path: Path, *, folder: bool = False) -> None:
-    """Flush a file, or a folder's entries, to disk."""
-    fd = os.open(path, os.O_RDONLY | (os.O_DIRECTORY if folder else 0))
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
+    """Flush a file, or a folder's entries, to disk (a folder only on POSIX: see inventory_database.fsync_folder)."""
+    if folder:
+        inventory_database.fsync_folder(path)
+    else:
+        inventory_database.fsync_file(path)
 
 
 def _write_archive(paths: list[Path], dest: Path) -> None:

@@ -705,7 +705,8 @@ def test_the_archive_and_its_folder_are_flushed_before_anything_is_deleted(old, 
     monkeypatch.setattr(mig.os, "fsync", lambda fd: (flushed.append(fd), real_fsync(fd))[1])
     monkeypatch.setattr(mig.shutil, "rmtree", lambda p, *a, **k: (deleted.append(len(flushed)), real_rmtree(p, *a, **k))[1])
     assert mig.remove_old_data() == 0
-    assert len(flushed) >= 2 and deleted and deleted[0] >= 2     # the file and its folder, then the first deletion
+    want = 2 if os.name == "posix" else 1     # the file and its folder; Windows has no folder handle to flush
+    assert len(flushed) >= want and deleted and deleted[0] >= want     # then the first deletion
 
 
 # ---------------------------------------------------------------- the command line cells
