@@ -433,3 +433,16 @@ def test_aut9_tag_reader_list_fits_79_columns_with_no_escape_byte(env, argv, cap
     assert rc == 0 and all(len(re.sub(ESC + r"\[[0-9;]*m", "", ln)) <= 79 for ln in out.splitlines())
     monkeypatch.setenv("NO_COLOR", "1")
     assert ESC not in run(capsys, *argv)[1]
+
+
+def test_run_apply_prints_the_apply_error_text(monkeypatch, capsys):
+    """F-17: `except ApplyError: return 1` dropped the reason, so only `FAIL <step>` and its hint were shown."""
+    monkeypatch.setattr(cli.context, "_require_root", lambda: True)
+    monkeypatch.setattr(apply, "plan", lambda cfg, **kw: [])
+
+    def stop(actions, **kw):
+        raise apply.ApplyError("enterprise_db on: the PostgreSQL cluster did not appear in pg_lsclusters")
+    monkeypatch.setattr(apply, "execute", stop)
+    assert context._run_apply(pairing=False) == 1
+    seen = capsys.readouterr()
+    assert "did not appear in pg_lsclusters" in seen.out + seen.err

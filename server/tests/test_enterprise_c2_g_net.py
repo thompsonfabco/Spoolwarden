@@ -1209,6 +1209,8 @@ def test_the_guard_fails_both_skips_in_a_real_run(tmp_path):
 IMPORT_GUARDS_ALLOWED = {
     ("test_enterprise_c2_g_net.py", "test_a_skip_raised_while_an_import_error_is_handled_fails_whatever_its_reason"):
         "a probe of the guard itself: the skip it raises is caught and checked",
+    ("test_enterprise_fix_g8_supply.py", "test_the_pins_the_base_install_is_held_to_satisfy_the_base_requirements"):
+        "reads the installed distributions' Requires-Dist to check the lock's pins; no import is skipped or swallowed",
     ("test_enterprise_fix_g2_helper.py", "test_f002_a_sealed_administrator_session_reaches_root_operations"):
         "__import__('os') asks whether the platform has geteuid; os is always there",
     ("test_enterprise_fix_g2_helper.py", "test_f035_acme_install_takes_only_a_cert_for_roots_pending_key"):
@@ -1328,9 +1330,25 @@ def test_apply_refuses_to_install_a_lock_that_would_downgrade(tmp_path, monkeypa
     monkeypatch.setattr(ex, "dry", False)
     monkeypatch.setattr(apply, "enterprise_downgrades", lambda *a, **k: [("cryptography", "51.0.0", "50.0.2")],
                         raising=False)
-    apply_egress._enterprise_deps(ex)
-    out = capsys.readouterr().out
-    assert ran == [] and "error" in out and "cryptography 51.0.0 (pinned 50.0.2)" in out, (ran, out)
+    with pytest.raises(apply.ApplyError) as e:        # the step stops apply: Enterprise cannot work without the pins
+        apply_egress._enterprise_deps(ex)
+    assert ran == [] and "cryptography 51.0.0 (pinned 50.0.2)" in str(e.value), (ran, str(e.value))
+
+
+def test_apply_stops_with_the_error_and_installs_nothing_when_the_base_took_newer_than_the_pins(tmp_path, monkeypatch,
+                                                                                                capsys):
+    """Brief 22: Enterprise on (saved config or the menu, both reach this action) but the base install could not read
+    the lock's pins and took the newest: `modules apply` stops at the dependency step, with the reason, before any pip
+    or database command. Before, the step printed an error and apply went on to the database."""
+    ran: list[list[str]] = []
+    monkeypatch.setattr(apply, "enterprise_downgrades", lambda *a, **k: [("cryptography", "51.0.1", "50.0.2")],
+                        raising=False)
+    acts = [apply.Action("enterprise_deps", ""), apply.Action("enterprise_db", "on")]
+    with pytest.raises(apply.ApplyError) as e:
+        apply.execute(acts, run=ran.append, root=tmp_path, resources=tmp_path)
+    assert ran == [], ran
+    assert "enterprise_deps" in str(e.value) and "cryptography 51.0.1 (pinned 50.0.2)" in str(e.value)
+    assert "FAIL enterprise_deps" in capsys.readouterr().out
 
 
 # ---------------------------------------------------------------- F-119: the release needs the server tests

@@ -87,12 +87,15 @@ def _enterprise_deps(ex: _Exec) -> None:
     pkg = sys.modules.get(__package__)
     downgrades = (pkg.enterprise_downgrades if pkg is not None else enterprise_downgrades)()
     if downgrades:
-        print("error: the Enterprise dependencies were not installed: their pinned versions are older than what the "
-              "base install already has, and installing them would downgrade it: "
-              + ", ".join(f"{name} {have} (pinned {pin})" for name, have, pin in downgrades)
-              + ". Nothing was changed; install a release whose enterprise-requirements.txt pins these versions or "
-              "newer, then: sudo spoolwarden modules apply")
-        return
+        # Stops apply (the executor lets ApplyError through): Enterprise cannot work without these packages, and the
+        # usual cause is a base install that could not read the lock's pins (install.sh warned) and took the newest.
+        raise ApplyError(
+            "the Enterprise dependencies were not installed: their pinned versions are older than what the base "
+            "install already has, and installing them would downgrade it: "
+            + ", ".join(f"{name} {have} (pinned {pin})" for name, have, pin in downgrades)
+            + ". Nothing was changed; install a release whose enterprise-requirements.txt pins these versions or "
+            "newer, or run the install command again so the base install is held to the pins, then: "
+            "sudo spoolwarden modules apply")
     if not ex.ok(enterprise_pip_command()):
         print("warning: could not install [enterprise] dependencies (offline, or a file did not match its pinned "
               "hash); LDAP and SAML will be unavailable until installed")

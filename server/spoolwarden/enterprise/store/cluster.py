@@ -34,7 +34,6 @@ BOOTSTRAP_SQL = Path(__file__).with_name("bootstrap.sql")
 SUPPORTED_MAJORS: tuple[int, ...] = (16, 17, 18)
 DEFAULT_MAJOR = 16
 PG_APT_PACKAGES: tuple[str, ...] = ("postgresql-common", "postgresql-16", "postgresql-client-16", "libpq5")
-_DEFAULT_DATABASES = frozenset({"postgres", "template0", "template1"})
 
 DEFAULT_ROLES: dict[str, str] = {
     "service_r": "sw_service_r",
@@ -180,15 +179,11 @@ def _call_run(
 ) -> subprocess.CompletedProcess[str] | Any:
     if run is None:
         return _default_run(cmd, check=check, capture=capture, input_text=input_text)
-    try:
-        if input_text is not None:
-            return run(cmd, check=check, capture_output=capture, text=True, input=input_text)
-        return run(cmd, check=check, capture_output=capture, text=True)
-    except TypeError:
-        res = run(cmd)
-        if isinstance(res, subprocess.CompletedProcess):
-            return res
-        return subprocess.CompletedProcess(cmd, 0, stdout=res if isinstance(res, str) else "", stderr="")
+    # No fallback to `run(cmd)`: a runner that cannot capture output or take input would answer "no cluster" and send
+    # no SQL without a word, so its TypeError is the error (apply's run_checked takes these keywords).
+    if input_text is not None:
+        return run(cmd, check=check, capture_output=capture, text=True, input=input_text)
+    return run(cmd, check=check, capture_output=capture, text=True)
 
 
 def render_cluster_conf(socket_dir: Path | str = SOCKET_DIR, *, major: int | None = None) -> str:
@@ -399,17 +394,21 @@ def choose_major(*, root: Path = Path("/"), os_release: Path = Path("/etc/os-rel
     return default
 
 
-def list_clusters(*, run: Callable[..., Any] | None = None) -> list[dict[str, Any]]:
-    """Parse `pg_lsclusters --no-header` into structured cluster records."""
+def list_clusters_checked(*, run: Callable[..., Any] | None = None,
+                          missing_is_empty: bool = True) -> list[dict[str, Any]] | None:
+    """Parse `pg_lsclusters --no-header` into cluster records; None when the listing failed (it exited non-zero or
+    raised), which is not the same as "no clusters". A host without the command has none: the list is empty, unless
+    `missing_is_empty` is False (the snapshot before the package step: without postgresql-common no config of ours
+    is in force yet, so a cluster listed afterwards is an owner's leftover and nothing can be said about it)."""
     try:
         res = _call_run(run, ["pg_lsclusters", "--no-header"], check=False, capture=True)
     except FileNotFoundError:
-        return []
-    except subprocess.CalledProcessError:
-        return []
+        return [] if missing_is_empty else None
+    except (subprocess.CalledProcessError, OSError):
+        return None
     stdout = getattr(res, "stdout", "") or ""
-    if getattr(res, "returncode", 0) != 0 and not stdout:
-        return []
+    if getattr(res, "returncode", 0) != 0:
+        return None
     clusters: list[dict[str, Any]] = []
     for line in stdout.splitlines():
         parts = line.split()
@@ -428,8 +427,15 @@ def list_clusters(*, run: Callable[..., Any] | None = None) -> list[dict[str, An
     return clusters
 
 
+def list_clusters(*, run: Callable[..., Any] | None = None) -> list[dict[str, Any]]:
+    """The clusters `pg_lsclusters` lists; empty when it cannot be read (see list_clusters_checked)."""
+    return list_clusters_checked(run=run) or []
+
+
 def snapshot_preexisting_pg(*, run: Callable[..., Any] | None = None) -> dict[str, Any]:
-    """Record pre-existing PostgreSQL packages and `main` clusters before apt installs PostgreSQL."""
+    """Record pre-existing PostgreSQL packages and `main` clusters (every major) before apt installs PostgreSQL.
+    `preexisting_main_clusters` is None when the listing failed or the command was missing: nothing can then be
+    said about what is new."""
     pre_pkgs: list[str] = []
     for pkg in PG_APT_PACKAGES:
         try:
@@ -438,9 +444,8 @@ def snapshot_preexisting_pg(*, run: Callable[..., Any] | None = None) -> dict[st
                 pre_pkgs.append(pkg)
         except (FileNotFoundError, subprocess.CalledProcessError, OSError):
             pass
-    pre_mains = sorted(
-        {(c["major"], c["name"]) for c in list_clusters(run=run) if c["name"] == "main"}
-    )
+    listed = list_clusters_checked(run=run, missing_is_empty=False)
+    pre_mains = None if listed is None else sorted({(c["major"], c["name"]) for c in listed if c["name"] == "main"})
     return {
         "preexisting_packages": pre_pkgs,
         "preexisting_main_clusters": pre_mains,
@@ -472,48 +477,28 @@ def ensure_createcluster_conf(
     return True
 
 
-def drop_accidental_main_cluster(
-    major: int,
-    preexisting_main_clusters: set[tuple[int, str]] | list[tuple[int, str]],
+def warn_stray_main_clusters(
+    preexisting_main_clusters: set[tuple[int, str]] | list[tuple[int, str]] | None,
     *,
     run: Callable[..., Any] | None = None,
-) -> bool:
-    """Fallback (§7.2#1): drop `<major>/main` ONLY if this run created it and it holds only default databases."""
+) -> list[tuple[int, str]]:
+    """Name each `main` cluster (any major) that appeared since the snapshot taken before the package step, say the
+    Hub does not use it and that it may hold the owner's data, give the check command first and only then the
+    command that removes it. The text never says the install made it. The installer never drops a cluster.
+    With no snapshot (None: it was not taken, or `pg_lsclusters` failed) nothing shows the cluster came from this
+    install, so nothing is printed. Returns the (major, name) pairs it warned about."""
+    if preexisting_main_clusters is None:
+        return []
     pre = {(int(m), str(n)) for m, n in preexisting_main_clusters}
-    if (major, "main") in pre:
-        return False
-    mains = [c for c in list_clusters(run=run) if c["major"] == major and c["name"] == "main"]
-    if not mains:
-        return False
-    main = mains[0]
-    try:
-        res = _call_run(
-            run,
-            [
-                "runuser",
-                "-u",
-                "postgres",
-                "--",
-                "psql",
-                "-X",
-                "-At",
-                "-p",
-                str(main["port"]),
-                "-d",
-                "postgres",
-                "-c",
-                "SELECT datname FROM pg_catalog.pg_database",
-            ],
-            check=True,
-            capture=True,
+    stray = [c for c in list_clusters(run=run) if c["name"] == "main" and (c["major"], "main") not in pre]
+    for c in stray:
+        print(
+            f"warning: a PostgreSQL cluster {c['major']}/{c['name']} (port {c['port']}) appeared while this install "
+            f"added its packages. The Hub does not use it; it has its own cluster, {CLUSTER_NAME}. The cluster may "
+            f"hold your own data: check what is in it first with: sudo -u postgres psql -p {c['port']} -l   "
+            f"If it is not needed, you can remove it with: sudo pg_dropcluster --stop {c['major']} {c['name']}"
         )
-    except (FileNotFoundError, subprocess.CalledProcessError, OSError):
-        return False
-    dbs = {line.strip() for line in (getattr(res, "stdout", "") or "").splitlines() if line.strip()}
-    if not dbs or not dbs.issubset(_DEFAULT_DATABASES):
-        return False
-    _call_run(run, ["pg_dropcluster", "--stop", str(major), "main"], check=True)
-    return True
+    return [(c["major"], c["name"]) for c in stray]
 
 
 def write_marker(
@@ -929,7 +914,7 @@ def provision_local_cluster(
     root: Path = Path("/"),
     run: Callable[..., Any] | None = None,
     preexisting_packages: list[str] | tuple[str, ...] = (),
-    preexisting_main_clusters: list[tuple[int, str]] | set[tuple[int, str]] = (),
+    preexisting_main_clusters: list[tuple[int, str]] | set[tuple[int, str]] | None = None,
     socket_dir: Path | str = SOCKET_DIR,
     bootstrap_sql: Path = BOOTSTRAP_SQL,
     db_xml_path: Path | None = None,
@@ -944,8 +929,8 @@ def provision_local_cluster(
     initial = info is None
     if info is None:
         major = choose_major(root=root)
-        # Fallback (§7.2#1): drop an empty `main` cluster created by apt during this run.
-        drop_accidental_main_cluster(major, preexisting_main_clusters, run=run)
+        # §7.2#1: a `main` cluster apt made during this run is only named in a warning; the installer never drops one.
+        warn_stray_main_clusters(preexisting_main_clusters, run=run)
         _call_run(
             run,
             [

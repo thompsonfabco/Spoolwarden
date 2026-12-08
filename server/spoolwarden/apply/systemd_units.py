@@ -185,10 +185,15 @@ def _check_unit_text(text: str) -> None:
             raise ApplyError(f"refused to write a unit line with a control character: {line[:60]!r}")
 
 
-def run_checked(cmd: list[str]) -> None:
+def run_checked(cmd: list[str], *, check: bool = True, capture_output: bool = False, text: bool = True,
+                input: str | None = None) -> subprocess.CompletedProcess:  # noqa: A002 - subprocess.run's name
+    """Run `cmd`; its output goes to the install log unless `capture_output` is set. The keywords are what the
+    Enterprise database code (enterprise/store/cluster.py) asks of a runner: it reads `pg_lsclusters` and feeds
+    PostgreSQL its SQL, so a runner that cannot capture output or take input would make it see no cluster."""
     # apt never reads the terminal: a question would wait for nobody, and a background job reading it stops
     stdin = subprocess.DEVNULL if cmd and cmd[0] == "apt-get" else None
-    subprocess.run(cmd, check=True, stdin=stdin, env=dict(os.environ, DEBIAN_FRONTEND="noninteractive"))
+    return subprocess.run(cmd, check=check, stdin=None if input is not None else stdin, capture_output=capture_output,
+                          text=text, input=input, env=dict(os.environ, DEBIAN_FRONTEND="noninteractive"))
 
 
 def _no_systemd() -> bool:

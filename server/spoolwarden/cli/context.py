@@ -451,7 +451,8 @@ def _run_apply(*, pairing: bool = True) -> int:
     try:
         with output.wait("Applying the changes…", programs=True):
             apply.execute(actions, step=job.next)
-    except apply.ApplyError:
+    except apply.ApplyError as e:
+        _err_line(str(e))
         return 1
     job.next("Checking that everything answers")
     try:

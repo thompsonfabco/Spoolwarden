@@ -48,17 +48,40 @@ renamed_note() { printf '\nfilament-kit is now called Spoolwarden. The command i
 # scripts: the old dist's RECORD lists their paths and pip deletes them when it replaces that dist, and the
 # replacing dist (the stub) writes them in the same step. Last, both scripts must exist: a missing one fails the
 # install loudly (the updater runs `filament-kit` after every install).
+#
+# The base install is held (-c) to the versions the Enterprise lock pins: the lock is hashed and exact, and `modules
+# apply` refuses to downgrade a package the base install already has, so a base install that took the newest
+# cryptography, cffi or certifi would make every later Enterprise install fail. A wheel without the lock adds no pins.
 install_program() {
-    local py="$VENV/bin/python" script
+    local py="$VENV/bin/python" script cons
+    cons=$(mktemp)
+    if ! "$py" - "$WHEEL" "$cons" <<'PY'
+import re, sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as z:
+    name = next((n for n in z.namelist() if n.endswith("/enterprise-requirements.txt")), None)
+    text = z.read(name).decode("utf-8") if name else ""
+pins = re.findall(r"^([A-Za-z0-9][A-Za-z0-9._-]*==[^\s;\\]+(?:\s*;[^\\\n]*)?)", text, re.M)
+open(sys.argv[2], "w", encoding="utf-8").write("\n".join(pins) + "\n")
+PY
+    then
+        # No pins: the base install would take the newest shared packages, and the Enterprise install would refuse them.
+        rm -f "$cons"
+        case ",${CUSTOM:-}," in
+            *,enterprise,*) die "could not read the Enterprise dependency pins from $WHEEL, and the Enterprise module needs the base install held to them; run the install command again: $AGAIN" ;;
+        esac
+        echo "warning: could not read the Enterprise dependency pins from $WHEEL; the base install takes the newest versions, and switching the Enterprise module on later may need a reinstall" >&2
+        cons=$(mktemp)
+    fi
     if [ -n "$STUB_WHEEL" ]; then
         # [station,web]: any module can be switched on later without the tarball
-        "$py" -m pip install -q --upgrade "${WHEEL}[station,web]" "$STUB_WHEEL"
+        "$py" -m pip install -q --upgrade -c "$cons" "${WHEEL}[station,web]" "$STUB_WHEEL" || { rm -f "$cons"; return 1; }
         # Same version number on a rebuild: make sure the new code is in place.
-        "$py" -m pip install -q --force-reinstall --no-deps "$WHEEL" "$STUB_WHEEL"
+        "$py" -m pip install -q --force-reinstall --no-deps "$WHEEL" "$STUB_WHEEL" || { rm -f "$cons"; return 1; }
     else
-        "$py" -m pip install -q --upgrade "${WHEEL}[station,web]"
-        "$py" -m pip install -q --force-reinstall --no-deps "$WHEEL"
+        "$py" -m pip install -q --upgrade -c "$cons" "${WHEEL}[station,web]" || { rm -f "$cons"; return 1; }
+        "$py" -m pip install -q --force-reinstall --no-deps "$WHEEL" || { rm -f "$cons"; return 1; }
     fi
+    rm -f "$cons"
     for script in filament-kit spoolwarden; do
         [ -x "$VENV/bin/$script" ] || die "the install finished without $VENV/bin/$script; run the install command again: $AGAIN"
     done
