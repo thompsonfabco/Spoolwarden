@@ -1209,6 +1209,8 @@ def test_the_guard_fails_both_skips_in_a_real_run(tmp_path):
 IMPORT_GUARDS_ALLOWED = {
     ("test_enterprise_c2_g_net.py", "test_a_skip_raised_while_an_import_error_is_handled_fails_whatever_its_reason"):
         "a probe of the guard itself: the skip it raises is caught and checked",
+    ("test_enterprise_fix_g8_supply.py", "test_the_pins_the_base_install_is_held_to_satisfy_the_base_requirements"):
+        "reads the installed distributions' Requires-Dist to check the lock's pins; no import is skipped or swallowed",
     ("test_enterprise_fix_g2_helper.py", "test_f002_a_sealed_administrator_session_reaches_root_operations"):
         "__import__('os') asks whether the platform has geteuid; os is always there",
     ("test_enterprise_fix_g2_helper.py", "test_f035_acme_install_takes_only_a_cert_for_roots_pending_key"):
