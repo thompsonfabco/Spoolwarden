@@ -2,13 +2,17 @@
 
 What cannot be computed is kept in firstrun.py (hidden, finished, and the name, storage and features questions that were
 answered). Everything else is read where it lives at the moment the view is asked: the features, the reader's install
-state, the key, printers and their slot maps, devices, the passphrase, backups and Spoolman's spools. A step whose state
+state, the key, printers and their slot maps, devices, the passphrase, backups and the inventory's spools. A step whose state
 cannot be read counts as not done; this module never raises.
 
 `view()` is what `spoolwarden status` prints (its block and `--json` key `getting_started`) and what the Hub page's
 route `GET start` serves (calls `view()`; the route adds nothing but the HTTP).
 
-    {show, hidden, finished, restore_offer, done, total, steps: [{id, state: done|next|open, line, target}]}
+    {show, hidden, finished, restore_offer, done, total, steps: [{id, state: done|next|open, line, target}], first_run}
+
+`first_run` is null while the inventory holds a spool (or cannot be asked), and while it is empty the three ways to start:
+`{options: [{id: add|sample|import, line, target, command}]}`. `target` is where the console's button goes (`web:add` is the
+phone web app); `command` is what the command line does.
 
 `show` is true while the panel is drawn: the first-run file says shown and not finished (a file that is missing or
 unreadable reads as hidden, firstrun.load). The Restore row is not a step: `restore_offer` is true while the panel
@@ -23,6 +27,7 @@ import logging
 
 from . import config, firstrun, modules
 from .address_texts import say
+from .station.page import catalogue_text
 
 log = logging.getLogger("spoolwarden.getting_started")
 
@@ -86,7 +91,7 @@ def _phones() -> int:
 def _has_spools(cfg: dict) -> bool | None:
     from .spoolman import Spoolman, SpoolmanError
     try:
-        return bool(configured_client(cfg, timeout=3, default=Spoolman).get("/api/v1/spool?limit=1"))
+        return bool(configured_client(cfg, timeout=3, default=Spoolman).get("spool?limit=1"))     # the client adds /api/v1 (F30)
     except (SpoolmanError, OSError, ValueError, KeyError):
         return None
 
@@ -154,8 +159,9 @@ def _step(sid: str, cfg: dict, fr: firstrun.FirstRun, backup_done: bool | None =
     if sid == "spool":
         has = _has_spools(cfg)
         if has is None:
-            return False, say("start_line_spool_unknown")
-        return has, say("start_line_spool_done" if has else "start_line_spool_open")
+            return False, catalogue_text("start_line_inventory_unknown", "The inventory did not answer.")
+        return has, (catalogue_text("start_line_inventory_done", "The inventory has spools.") if has
+                     else catalogue_text("start_line_inventory_open", "The inventory has no spools yet."))
     if sid == "backup":
         has = backup_done if backup_done is not None else _backup_made()
         return has, say("start_line_backup_done" if has else "start_line_backup_open")
@@ -182,6 +188,21 @@ def _backup_made(helper=None) -> bool:
     return bool(r.get("ok") and r.get("last"))
 
 
+def first_run(cfg: dict) -> dict | None:
+    """The empty-inventory first run (plan 5.1(5)): the three ways to start, or None while the inventory holds a spool or
+    cannot be asked. The console shows them as buttons, the command line as lines under the Next step."""
+    if _has_spools(cfg) is not False:
+        return None
+    return {"options": [
+        {"id": "add", "line": catalogue_text("first_run_add", "Add your first spool"), "target": "web:add",
+         "command": "{command} add"},
+        {"id": "sample", "line": catalogue_text("first_run_sample", "Try with sample data"), "target": "#start/sample",
+         "command": "sudo {command} demo start"},
+        {"id": "import", "line": catalogue_text("first_run_import", "Import from Spoolman"), "target": "#inventory/import",
+         "command": "sudo {command} inventory import --pending"},
+    ]}
+
+
 def view(cfg: dict | None = None, *, backup_done: bool | None = None) -> dict:
     """The object of `GET start`. Never raises. `backup_done`: whether a backup (other than one made before a restore)
     exists, as the root helper says; the Hub page's service gives it, since it cannot list the root-only backups folder.
@@ -203,5 +224,10 @@ def view(cfg: dict | None = None, *, backup_done: bool | None = None) -> dict:
     if nxt:
         nxt["state"] = "next"
     done = sum(1 for s in steps if s["state"] == "done")
+    try:
+        first = first_run(cfg)
+    except Exception as e:      # noqa: BLE001 - the three ways to start are a convenience, the steps still show
+        log.warning("getting started first run not read: %s", e)
+        first = None
     return {"show": fr.shows, "hidden": fr.hidden, "finished": fr.finished, "restore_offer": fr.shows and done == 0,
-            "done": done, "total": len(steps), "steps": steps}
+            "done": done, "total": len(steps), "steps": steps, "first_run": first}

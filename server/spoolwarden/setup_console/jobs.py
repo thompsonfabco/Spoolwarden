@@ -140,7 +140,7 @@ async def read(page, request, body):
     return await anyio.to_thread.run_sync(view, _from(request.query_params.get("from", "0")))
 
 
-_JOB_PERMISSIONS: dict[str, str] = {
+_JOB_PERMISSIONS: dict[str, str] = {   # job name -> the Enterprise function key its role needs
     "backup": "system.backups",
     "restore": "system.backups",
     "update": "system.updates",
@@ -150,6 +150,18 @@ _JOB_PERMISSIONS: dict[str, str] = {
     "station_pair": "devices.stations",
     "local_intake_install": "devices.paired",
     "library_update": "spools.inventory",
+    "inventory_import_url": "system.features",
+    "inventory_import_file": "system.features",
+    "inventory_old_data_remove": "system.backups",
+    "klipper_compat": "system.features",
+}
+# The request fields each inventory job takes besides `op`, `code` and `name` (INTERFACES-wave1.md, NI-5 helper jobs); the
+# helper checks the values and refuses the ones it does not know.
+_JOB_FIELDS: dict[str, tuple[str, ...]] = {
+    "inventory_import_url": ("url", "confirm", "trust_cert", "import_anyway"),
+    "inventory_import_file": ("confirm",),
+    "klipper_compat": ("action", "printers", "write_printer_config"),
+    "inventory_old_data_remove": ("confirm",),
 }
 
 
@@ -194,6 +206,9 @@ def routes(page) -> list[tuple]:
         if name == "restore":           # the typed word and the hash shown, checked by the helper
             req["confirm"] = body.get("confirm")
             req["sha256"] = body.get("sha256")
+        for field in _JOB_FIELDS.get(name, ()):
+            if field in body:
+                req[field] = body[field]
         await page._helper(req)
         page.audit(request, f"job {name} started")
         return {"ok": True, "name": name}

@@ -57,6 +57,8 @@ globalThis.SW_TABS = TABS;
 const GROUPS = [["everyday", "nav_everyday", 0, 7], ["system", "nav_system", 7, 13]];
 const BAR = new Set(["overview", "printers", "recent", "settings"]);
 const MOVED = { modules: "features", intake: "recent" };
+// The addresses the apps' hand-off buttons open (#inventory/import, #backup/restore): a screen of a Settings group
+const SCREEN_GROUPS = { inventory: "inventory", backup: "backups" };
 
 const tabNow = () => { const t = location.hash.slice(1).split(/[/?]/)[0]; return Object.hasOwn(TABS, t) ? t : "overview"; };
 const documentTitle = () => {
@@ -244,7 +246,12 @@ function summaries() {
 }
 
 function settleAddress() {
-  const t = location.hash.slice(1).split(/[/?]/)[0];
+  const [t, screen] = location.hash.slice(1).split(/[/?]/);
+  if (Object.hasOwn(SCREEN_GROUPS, t)) {
+    globalThis.__swScreen = screen || "";
+    history.replaceState(null, "", "#settings/" + SCREEN_GROUPS[t]);
+    return;
+  }
   if (t && !Object.hasOwn(TABS, t)) history.replaceState(null, "", MOVED[t] ? "#" + MOVED[t] + location.hash.slice(1 + t.length) : "#overview");
 }
 

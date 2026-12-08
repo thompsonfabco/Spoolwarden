@@ -2,11 +2,8 @@
 
     GET  overview           the rows with addresses and serials taken out
     POST overview {code}    the rows whole, and the station's pairing from the root helper (the service user can't read it)
-    POST fields {code}      make the Spoolman fields (`ensure-fields`), the one fix on this tab so far
 """
 from __future__ import annotations
-
-from spoolwarden.inventory_backends import configured_client
 
 from dataclasses import asdict
 
@@ -42,18 +39,4 @@ def routes(page) -> list[tuple]:
         r = await page._helper({"op": "station_pairing", "code": body.get("code", "")})
         return await anyio.to_thread.run_sync(answer, page, True, r.get("state"))
 
-    async def fields(request, body):
-        from .. import cli
-
-        def run() -> list[str]:
-            try:
-                return configured_client(config.load(), default=cli.Spoolman).ensure_fields()
-            except cli.SpoolmanError as e:
-                raise Refused(502, f"Spoolman: {e}") from None
-        made = await anyio.to_thread.run_sync(run)
-        page.overview_cache.clear()
-        page.audit(request, "Spoolman fields made" if made else "Spoolman fields checked")
-        return {"ok": True, "made": made}
-
-    return [("/overview", page.guard(read), "GET"), ("/overview", page.guard(read_whole, write="helper"), "POST"),
-            ("/fields", page.guard(fields, write=True), "POST")]
+    return [("/overview", page.guard(read), "GET"), ("/overview", page.guard(read_whole, write="helper"), "POST")]

@@ -1,0 +1,228 @@
+"""The inventory screens of the console (plan 5.2): import, report, old data, Klipper compatibility, field definitions,
+currency, vendors. The screens sit at the hashes of INTERFACES-wave1-builder2.md section 1.
+
+    GET  inventory/state                 {empty, demo, report, printers_pending, old_data, fail_closed, listener, sources,
+                                         console}, addresses taken out. No code
+    GET  inventory/restore-preview       the import report of the pending backup upload (restore with import), or null
+    GET  inventory/klipper               the Klipper printers and the ones still on another address (each is asked)
+    POST inventory/printer-edits {code, on}      the D7 switch `inventory_printer_edits` (the helper saves the setting)
+    POST inventory/upload  (the file as the body; X-Setup-Code)   the file to import, written to the state folder, then
+                                         pinned by the helper (inventory_file_upload)
+    GET  inventory/fields/{entity}       the field definitions of spool, filament or vendor
+    POST inventory/fields/{entity}/{key} {code, name, order, ...}   add, rename or reorder one; never delete or retype
+    GET  inventory/currency, POST inventory/currency {code, currency}
+    GET  inventory/vendors               the vendors with how many filaments each has, and the filaments
+    POST inventory/vendors/{id} {code, ...} edit, POST inventory/filaments/{id}/delete, POST inventory/vendors/{id}/delete
+                                         {code} (409 `in_use` with `used_by` while a record still refers to it)
+The page's own client sends only GET and POST, so these are POSTs here; the Hub API's twins use PUT, PATCH and DELETE.
+The root jobs (import, "Remove old Spoolman data", the Klipper switch) are started through `POST job` (jobs.py).
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+
+import anyio
+
+from .. import config, demo, redact
+from . import inventory_state as state
+from .texts import say  # noqa: F401 - the page's own sentences, as the other tabs
+
+MAX_UPLOAD = 2 * 2**30      # largest file the page takes, as for a restore
+UPLOAD_DIR = "inventory-upload"     # folder in the state folder where the file waits for the helper
+UPLOAD_NAME = "import.bin"          # the uploaded file's name inside it
+CURRENCY = "setting/currency"       # the native service's route for the currency
+
+
+def upload_path():
+    """Where the uploaded file waits for the helper (beside the restore upload, same owner and mode)."""
+    return config.paths().state / UPLOAD_DIR / UPLOAD_NAME
+
+
+def _clean(value, known):
+    """`value` with addresses taken out of every text in it."""
+    if isinstance(value, str):
+        return redact.text(value, known)
+    if isinstance(value, list):
+        return [_clean(v, known) for v in value]
+    if isinstance(value, dict):
+        return {k: _clean(v, known) for k, v in value.items()}
+    return value
+
+
+def _client():
+    from ..inventory_backends import configured_client
+    from ..spoolman import Spoolman
+    return configured_client(config.load(), default=Spoolman)
+
+
+def routes(page) -> list[tuple]:
+    from ..setup_page import Refused
+    from ..spoolman import SpoolmanError
+
+    def run(fn, *a):
+        """Run a call to the inventory service; its refusals become the page's."""
+        try:
+            return fn(*a)
+        except SpoolmanError as e:
+            body = {}
+            if e.status == 409:
+                try:
+                    body = json.loads(str(e).split(": ", 1)[1])
+                except (IndexError, ValueError):
+                    body = {}
+                raise Refused(409, "a record still uses it", code="in_use", used_by=body.get("used_by")) from None
+            if e.status == 404:
+                raise Refused(404, "no such record", code="not_found") from None
+            if e.status == 400:
+                raise Refused(400, str(e).split(": ", 1)[-1], code="bad_field") from None
+            raise Refused(502, "the inventory is not reachable") from None
+
+    def entity(request) -> str:
+        e = request.path_params["entity"]
+        if e not in state.ENTITIES:
+            raise Refused(400, "entity must be one of: " + ", ".join(state.ENTITIES), code="bad_entity")
+        return e
+
+    async def read_state(request, body):
+        data = await anyio.to_thread.run_sync(state.view)
+        return _clean(data, redact.known_values())
+
+    async def restore_preview(request, body):
+        def read():
+            from ..backup import restore_flow
+            fn = getattr(restore_flow, "import_preview", None)
+            rep = fn() if fn else None
+            return state._plain(rep.to_dict()) if rep is not None else None
+        try:
+            rep = await anyio.to_thread.run_sync(read)
+        except Exception:       # noqa: BLE001 - the screen shows no preview, the restore's own check still runs
+            rep = None
+        return {"report": _clean(rep, redact.known_values())}
+
+    async def klipper(request, body):
+        cfg = config.load()
+
+        def read():
+            from ..bridge import registry
+            printers = [{"printer_id": sid, "name": p.name} for sid, p in registry.load().items()
+                        if p.configured and p.family == "klipper"]
+            return {"printers": printers, "off_hub": state.printers_off_hub(cfg), "listener": state.listener(cfg)}
+        return _clean(await anyio.to_thread.run_sync(read), redact.known_values())
+
+    async def printer_edits(request, body):
+        if not isinstance(body.get("on"), bool):
+            raise Refused(400, "on must be true or false", field="on")
+        await page._helper({"op": "general", "code": body.get("code", ""), "key": "inventory_printer_edits",
+                            "value": body["on"]})
+        page.audit(request, "spool edits from printer pages " + ("on" if body["on"] else "off"))
+        return {"ok": True, "on": body["on"]}
+
+    async def upload(request, body):
+        if demo.is_on():
+            raise Refused(409, demo.NOT_IN_DEMO, code=demo.NOT_IN_DEMO_CODE)
+        dest = upload_path()
+        declared = request.headers.get("content-length")
+        if declared and declared.isdigit() and int(declared) > MAX_UPLOAD:
+            raise Refused(413, "the file is larger than the page takes; copy it to the Hub and use the command line")
+        await anyio.to_thread.run_sync(lambda: shutil.rmtree(dest.parent, ignore_errors=True))
+        await anyio.to_thread.run_sync(lambda: dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True))
+        part = dest.with_name(dest.name + ".part")
+        n = 0
+        fd = await anyio.to_thread.run_sync(
+            lambda: os.open(part, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0), 0o600))
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                async for chunk in request.stream():
+                    n += len(chunk)
+                    if n > MAX_UPLOAD:
+                        raise Refused(413, "the file is larger than the page takes; copy it to the Hub and use the command line")
+                    await anyio.to_thread.run_sync(fh.write, chunk)
+            await anyio.to_thread.run_sync(lambda: os.replace(part, dest))
+            r = await page._helper({"op": "inventory_file_upload", "code": body.get("code", "")})
+        except BaseException:
+            with anyio.CancelScope(shield=True):
+                await anyio.to_thread.run_sync(lambda: shutil.rmtree(dest.parent, ignore_errors=True))
+            raise
+        page.audit(request, "inventory file uploaded for an import")
+        return {"ok": True, **{k: r[k] for k in ("size", "sha256") if k in r}}
+
+    async def fields_read(request, body):
+        e = entity(request)
+        return {"fields": await anyio.to_thread.run_sync(run, lambda: _client().get(f"field/{e}"))}
+
+    async def fields_write(request, body):
+        e, key = entity(request), request.path_params["key"]
+        allowed = ("name", "order", "field_type", "unit", "default_value", "choices", "multi_choice")
+        send = {k: body[k] for k in allowed if k in body}
+        if not isinstance(send.get("name"), str) or not send["name"].strip():
+            raise Refused(400, "name is required", code="bad_field", field="name")
+
+        def write():
+            c = _client()
+            c.post(f"field/{e}/{key}", send)
+            return c.get(f"field/{e}")
+        out = await anyio.to_thread.run_sync(run, write)
+        page.audit(request, f"{e} field {key} saved")
+        return {"fields": out}
+
+    async def currency_read(request, body):
+        def read():
+            got = _client().get(CURRENCY) or {}
+            value = got.get("value")
+            try:
+                value = json.loads(value) if isinstance(value, str) else value
+            except ValueError:
+                pass
+            return {"currency": value if got.get("is_set", True) else None}
+        return await anyio.to_thread.run_sync(run, read)
+
+    async def currency_write(request, body):
+        code = body.get("currency")
+        if not isinstance(code, str) or len(code) != 3 or not code.isalpha():
+            raise Refused(400, "give a three-letter currency code", code="bad_currency", field="currency")
+        await anyio.to_thread.run_sync(run, lambda: _client().post(CURRENCY, {"value": json.dumps(code.upper())}))
+        page.audit(request, "currency changed")
+        return {"currency": code.upper()}
+
+    async def vendors_read(request, body):
+        def read():
+            c = _client()
+            vendors, filaments = c.get("vendor") or [], c.get("filament") or []
+            return {"vendors": [{"id": v["id"], "name": v.get("name", ""), "comment": v.get("comment") or "",
+                                 "filaments": sum(1 for f in filaments if (f.get("vendor") or {}).get("id") == v["id"])}
+                                for v in vendors],
+                    "filaments": [{"id": f["id"], "name": f.get("name", ""), "vendor": (f.get("vendor") or {}).get("name", "")}
+                                  for f in filaments]}
+        return await anyio.to_thread.run_sync(run, read)
+
+    async def vendor_edit(request, body):
+        vid = request.path_params["id"]
+        allowed = ("name", "comment", "empty_spool_weight", "external_id", "extra")
+        send = {k: body[k] for k in allowed if k in body}
+        out = await anyio.to_thread.run_sync(run, lambda: _client().patch(f"vendor/{vid}", send))
+        page.audit(request, f"vendor {vid} changed")
+        return out
+
+    def deleter(kind: str):
+        async def handler(request, body):
+            rid = request.path_params["id"]
+            await anyio.to_thread.run_sync(run, lambda: _client()._request("DELETE", f"{kind}/{rid}"))
+            page.audit(request, f"{kind} {rid} deleted")
+            return {"ok": True}
+        return handler
+
+    return [("/inventory/state", page.guard(read_state), "GET"),
+            ("/inventory/restore-preview", page.guard(restore_preview), "GET"),
+            ("/inventory/klipper", page.guard(klipper), "GET"),
+            ("/inventory/printer-edits", page.guard(printer_edits, write="helper"), "POST"),
+            ("/inventory/upload", page.guard(upload, write=True, raw=True), "POST"),
+            ("/inventory/fields/{entity}", page.guard(fields_read), "GET"),
+            ("/inventory/fields/{entity}/{key}", page.guard(fields_write, write=True), "POST"),
+            ("/inventory/currency", page.guard(currency_read), "GET"),
+            ("/inventory/currency", page.guard(currency_write, write=True), "POST"),
+            ("/inventory/vendors", page.guard(vendors_read), "GET"),
+            ("/inventory/vendors/{id:int}", page.guard(vendor_edit, write=True), "POST"),
+            ("/inventory/filaments/{id:int}/delete", page.guard(deleter("filament"), write=True), "POST"),
+            ("/inventory/vendors/{id:int}/delete", page.guard(deleter("vendor"), write=True), "POST")]

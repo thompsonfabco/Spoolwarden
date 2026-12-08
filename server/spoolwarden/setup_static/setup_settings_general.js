@@ -92,23 +92,13 @@ export function groupGeneral({ g }) {
   const v = g.values;
   const fields = [requiredField({ name: "server_name", label: SW.t("settings_general_name"), value: v.server_name == null ? "" : String(v.server_name),
     check: (x) => (x.trim() ? null : SW.t("settings_general_name_required")) })];
-  if (g.spoolman_external) fields.push(plainField({ name: "spoolman", label: SW.t("settings_general_spoolman"), mono: true, value: g.spoolman_url || "",
-    placeholder: SW.t("settings_general_spoolman_placeholder"), hint: SW.t("settings_general_spoolman_hint"), effect: "applies" }));
   fields.push(plainField({ name: "log_level", type: "select", label: SW.t("set_log_level_label"), hint: SW.t("set_log_level_note"),
     value: v.log_level || "info", optional: false, attrs: { "data-key": "log_level", "data-effect": "" },
     options: ["error", "warning", "info", "debug"].map((lvl) => ({ value: lvl, label: SW.t("set_log_level_" + lvl) })) }));
   const el = setGroup("general", { desc: SW.t("settings_general_desc"), save: SW.t("settings_general_save"), body: fields });
   el._after = h("div", { class: "group__after" }, setLangBlock(), unitControls(), kioskControls(), webhookControls(), setDemoRow());
-  const own = {
-    spoolman: async (value) => {
-      const f = el.elements.spoolman.closest(".field"), was = f._hint.textContent;
-      f._hint.textContent = SW.t("settings_general_spoolman_checking");
-      try { await api("settings/spoolman", { url: value.trim(), code: theCode() }); } catch (e) { throw setRefusal(el, Object.assign(e, { data: { ...(e.data || {}), field: "spoolman" } })); } finally { f._hint.textContent = was; }
-      return { applies: true };
-    },
-  };
   const o = { send: null };
-  o.send = sender(() => el, () => o.group, own);
+  o.send = sender(() => el, () => o.group, {});
   wireGroup(el, "general", o);
   return el;
 }

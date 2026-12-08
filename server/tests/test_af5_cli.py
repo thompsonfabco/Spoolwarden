@@ -210,7 +210,7 @@ def test_json_carries_the_contract_object(capsys, monkeypatch):
     firstrun.install_first(["name", "storage", "features"])
     monkeypatch.setattr(getting_started, "_has_spools", lambda cfg: False)
     g = json.loads(status_out(capsys, "--json"))["getting_started"]
-    assert set(g) == {"show", "hidden", "finished", "restore_offer", "done", "total", "steps"}
+    assert set(g) == {"show", "hidden", "finished", "restore_offer", "done", "total", "steps", "first_run"}
     assert g["show"] and not g["hidden"] and not g["restore_offer"] and g["done"] == 3
     assert [s["id"] for s in g["steps"]] == ["name", "storage", "features", "printer", "slots", "phone", "spool",
                                               "backup"]

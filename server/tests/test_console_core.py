@@ -659,18 +659,11 @@ def test_overview_is_remembered_briefly(app, owned, monkeypatch):
     assert len(n) == 1
 
 
-def test_missing_fields_offer_the_fix_and_the_fix_needs_the_code(app, owned, monkeypatch, caplog):
-    from spoolwarden import cli
-    monkeypatch.setattr(cli.Spoolman, "missing_fields", lambda self: ["nfc_id"])
-    made = []
-    monkeypatch.setattr(cli.Spoolman, "ensure_fields", lambda self: made.append(1) or ["nfc_id"])
-    caplog.set_level("INFO", logger="spoolwarden")
+def test_the_overview_has_no_fields_fix_any_more(app, owned):
+    """The built-in inventory has the kit's fields from the start: no row offers `fields`, and the route is gone."""
     c = client(app)
-    row = next(x for x in c.get("/setup/api/overview").json()["rows"] if x["action"])
-    assert row["action"] == "ensure_fields" and "nfc_id" in row["text"]
-    assert post(c, "fields", {}, code=None).status_code == 403 and not made
-    assert post(c, "fields", {}).json() == {"ok": True, "made": ["nfc_id"]} and made == [1]
-    assert "setup: Spoolman fields made from 192.0.2.20" in caplog.text
+    assert not any(x["action"] == "ensure_fields" for x in c.get("/setup/api/overview").json()["rows"])
+    assert post(c, "fields", {}).status_code in (404, 405)
 
 
 def test_a_whole_overview_asks_the_helper_for_the_stations_pairing(app, owned, helper, monkeypatch):

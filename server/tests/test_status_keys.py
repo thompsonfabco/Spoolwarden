@@ -14,7 +14,6 @@ from spoolwarden import cli, config, event_sink, events, status, watch
 
 
 def _rows_with_everything(monkeypatch):
-    monkeypatch.setattr(cli.Spoolman, "missing_fields", lambda self: ["nfc_id"])
     cfg = config.load()
     cfg["modules"].update(presets=True, library=True, printers=True, ai_intake=True, station=True)
     config.save(cfg)
@@ -43,14 +42,14 @@ def test_the_keys_of_a_whole_run_are_unique_and_shaped(owned, monkeypatch):
 
 
 def test_a_row_keeps_its_key_when_its_words_change(owned, monkeypatch):
-    """OK and needs a look read differently ("Spoolman reachable" / "Spoolman not reachable"): one key."""
-    ok = next(r for r in status.collect(config.load()) if r.key == "spoolman.reachable")
+    """OK and needs a look read differently ("inventory service answering" / "not answering"): one key."""
+    ok = next(r for r in status.collect(config.load()) if r.key == "hub.inventory")
     assert ok.state == status.OK
 
     def down(self):
         raise cli.SpoolmanError("refused")
     monkeypatch.setattr(cli.Spoolman, "ping", down)
-    bad = next(r for r in status.collect(config.load()) if r.key == "spoolman.reachable")
+    bad = next(r for r in status.collect(config.load()) if r.key == "hub.inventory")
     assert bad.state == status.FAIL and bad.text.split()[:2] != ok.text.split()[:2]
 
 

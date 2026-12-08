@@ -300,31 +300,46 @@ const ACTION_KEYS = {
     }
 
     // "Just looking? Try the demo": refused on a Hub with data (409 `not_empty`), said here; otherwise the page reads its state again
+    // the click of "Try with sample data" (also "Just looking? Try the demo"): switch the demo on, then read the state again
+    function sampleRun(box) {
+      return async (ev) => {
+        const trigger = ev.currentTarget;
+        if (busy) return;
+        busy = true;
+        setTriggerBusy(trigger, true);
+        showResult(box, null, "");
+        try {
+          const r = await (options.demo || demoSend)(true);
+          if (r) await refreshHook();
+        } catch (e) {
+          showResult(box, "bad", demoRefusal(e));
+        } finally {
+          busy = false;
+          setTriggerBusy(trigger, false);
+        }
+      };
+    }
+
     function demoRow() {
       const S = getState();
       if (S && S.demo) return null;
       const box = el("div", { class: "result result--block", role: "status" });
-      const go = button(t("start_demo_try"), {
-        cls: "btn--ghost btn--small start__demo-go",
-        action: "start-demo",
-        run: async (ev) => {
-          const trigger = ev.currentTarget;
-          if (busy) return;
-          busy = true;
-          setTriggerBusy(trigger, true);
-          showResult(box, null, "");
-          try {
-            const r = await (options.demo || demoSend)(true);
-            if (r) await refreshHook();
-          } catch (e) {
-            showResult(box, "bad", demoRefusal(e));
-          } finally {
-            busy = false;
-            setTriggerBusy(trigger, false);
-          }
-        },
-      });
+      const go = button(t("start_demo_try"), { cls: "btn--ghost btn--small start__demo-go", action: "start-demo", run: sampleRun(box) });
       return el("div", { class: "start__demo" }, el("span", { class: "muted", textContent: t("start_demo_lead") }), go, box);
+    }
+
+    // the empty-inventory first run (plan 5.1(5)): the Hub names the three ways to start in `first_run.options`, with their texts
+    function firstRunRow(data) {
+      const f = data.first_run;
+      if (!f || !Array.isArray(f.options) || !f.options.length) return null;
+      const S = getState();
+      const box = el("div", { class: "result result--block", role: "status" });
+      const kids = f.options.map((o) => {
+        if (o.id === "add") return el("a", { class: "btn btn--primary btn--small", "data-action": "first-run-add", href: webAppHref(o.target, options), textContent: o.line });
+        if (o.id === "sample") return S && S.demo ? null : button(o.line, { cls: "btn--ghost btn--small", action: "first-run-sample", run: sampleRun(box) });
+        return button(o.line, { cls: "btn--ghost btn--small", action: "first-run-import", run: () => { location.hash = o.target; } });
+      });
+      return el("div", { class: "start__first" }, ...kids, box);
     }
 
     function stepRow(step, phoneOpen, errBox) {
@@ -430,8 +445,9 @@ const ACTION_KEYS = {
         restore,
         doneBanner,
         errBox,
+        allSet ? null : firstRunRow(data),
         list,
-        allSet ? null : demoRow()
+        allSet || data.first_run ? null : demoRow()
       );
       mount.replaceChildren(card);
       if (allSet) {
