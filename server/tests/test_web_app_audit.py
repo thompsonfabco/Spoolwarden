@@ -128,7 +128,7 @@ class ListenerKit(ChangingKit):
         return out
 
 
-LISTENER_NOTE = "The Klipper compatibility listener has not followed this change: open the Hub console, Klipper screen, or run: sudo spoolwarden klipper-compat --follow"
+LISTENER_NOTE = "The Klipper compatibility listener has not followed this change: open the Hub console, Klipper screen, or run: sudo spoolwarden klipper-compat --follow"   # the note the Hub shows when the Klipper listener did not follow a change
 
 
 class GuidedKit(ChangingKit):

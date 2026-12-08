@@ -376,7 +376,7 @@ def _db_on_real_runner(tmp_path, monkeypatch, runner, actions, major=16):
     return [c for c in runner.calls if c[0] == "pg_dropcluster"]
 
 
-PREP_APT_DB = [Action("enterprise_db_prep"), Action("apt", "postgresql-16"), Action("enterprise_db", "on")]
+PREP_APT_DB = [Action("enterprise_db_prep"), Action("apt", "postgresql-16"), Action("enterprise_db", "on")]   # install steps for enterprise Postgres: prep, apt package, switch on
 
 
 def test_an_existing_main_cluster_gets_no_warning_and_no_drop(tmp_path, monkeypatch, capsys):

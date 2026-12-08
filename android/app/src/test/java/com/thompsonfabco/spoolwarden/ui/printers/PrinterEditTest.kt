@@ -58,8 +58,8 @@ class PrinterEditTest {
             gate?.await()
             error?.let { throw it }
         }
-        var listener: String? = null
-        var handOff = false
+        var listener: String? = null   // the listener note the fake Hub returns on removal
+        var handOff = false        // whether that note hands the user off to the console
         override suspend fun removePrinterNoted(id: String): ListenerNote? {
             removePrinter(id)
             return listener?.let { ListenerNote(it, handOff) }

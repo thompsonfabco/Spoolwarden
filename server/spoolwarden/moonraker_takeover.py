@@ -35,7 +35,7 @@ REASON_TEXT = {     # why a printer is not admitted, as the owner reads it
 FOLLOW_COMMAND = "sudo spoolwarden klipper-compat --follow"    # the root command that makes the listener follow the registry
 FOLLOWING_NOTE = ("The Klipper compatibility listener is being changed to admit this printer; it takes a few seconds. "
                   f"To see what to set on the printer, run: {FOLLOW_COMMAND}")        # the answer when the root job does the work
-UNFOLLOWING_NOTE = "The Klipper compatibility listener is being changed to stop admitting this printer; it takes a few seconds."
+UNFOLLOWING_NOTE = "The Klipper compatibility listener is being changed to stop admitting this printer; it takes a few seconds."   # the answer when the root job stops admitting the printer
 LOCAL = ipaddress.IPv4Address("127.0.0.1")
 _NOTES = threading.local()      # the sentences follow_registration left for the interface that is registering or removing
 # This legacy HTTP ingress is not an internet-facing authentication mechanism.

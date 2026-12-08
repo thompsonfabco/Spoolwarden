@@ -12,7 +12,7 @@ import pytest
 from spoolwarden import cli
 from test_cli_wrapper_routing import BASH, _route
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[2]   # repository root, used to find the installer scripts
 SCRIPTS = tuple(sorted((ROOT / "install").glob("*.sh"))) + (ROOT / "get.sh",)  # every installer script that may call the CLI
 SWITCH = r'(?:(?:--plain|--no-progress|--json|--quiet|-q|--color=\S+)[ 	]+)*'  # the switches every command takes, before the command
 PROGRAM = r'(?:"\$HUB_CLI"|"\$[A-Z_]+/bin/(?!python|pip)[a-z-]+"|/usr/local/bin/[a-z-]+)'  # the installed CLI, however a script names it
