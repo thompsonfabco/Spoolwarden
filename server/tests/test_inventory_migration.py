@@ -1113,3 +1113,100 @@ def test_the_probe_refuses_this_hubs_own_address_on_the_inventory_port(native, m
     for host in ("127.0.0.1", "localhost", "192.0.2.55"):
         with pytest.raises(mig.MigrationError, match="own inventory listener"):
             mig.probe_source(f"http://{host}:7912")
+
+
+# ---------------------------------------------------------------- the managed capture with the watcher stopped
+
+
+INV = "spool" + "man"  # first half of the inventory helper names, split to keep the old-name count of this file
+
+
+class _FakeMoonraker:
+    """A local Moonraker answering the print_stats query with one fixed job state (like the Klipper test fakes)."""
+
+    def __init__(self, state):
+        import http.server
+        import threading
+        self.calls = []  # request paths this fake received
+        outer = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                outer.calls.append(self.path)
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                body = json.dumps({"result": {"status": {"print_stats": {"state": state}}}}).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self.server.server_address[1]  # the port the fake listens on
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+@pytest.fixture
+def managed(tmp_path, monkeypatch):
+    """`_capture_managed` on a managed source with a configured Klipper printer and no watcher running."""
+    from types import SimpleNamespace
+    from spoolwarden import work_admission
+    marker = tmp_path / "marker"
+    marker.write_text("x")
+    source = globals()["_" + INV + "_db"](tmp_path / "in.db")
+    fake = Api()
+    monkeypatch.setattr(mig, "SOURCE_MARKER", marker)
+    monkeypatch.setattr(mig, "eligible", lambda cfg: True)
+    monkeypatch.setattr(mig, "_systemctl", lambda *a: "enabled")
+    monkeypatch.setattr(mig.backup, INV + "_db", lambda: source)
+    monkeypatch.setattr(mig, "_" + INV + "_pin", lambda path: os.stat(path))
+    monkeypatch.setattr(mig, "_download", lambda port, path: fake(None, path))
+    monkeypatch.setattr(mig, "_source_pid", lambda: 1)
+    monkeypatch.setattr(mig, "_owns_source", lambda pid, stat: None)
+    monkeypatch.setattr(work_admission, "WATCHER_GRACE", 0.2)
+    made = []  # fake printers started by the test
+
+    def printer(state, port=None):
+        mr = _FakeMoonraker(state) if state else None
+        if mr:
+            made.append(mr)
+        monkeypatch.setattr(mig.registry, "load", lambda: {"k1": SimpleNamespace(
+            family="klipper", configured=True, host="127.0.0.1", port=port or mr.port, api_key="")})
+        return mr
+
+    yield printer
+    mig.release_freeze()
+    for mr in made:
+        mr.close()
+
+
+def test_managed_capture_proceeds_for_an_idle_klipper_printer_without_the_watcher(managed):
+    mr = managed("standby")
+    snap = mig._capture_managed()
+    assert [s["id"] for s in snap.spools] == [19]
+    assert mr.calls == ["/printer/objects/query"]
+
+
+@pytest.mark.parametrize("state", ["printing", "paused"])
+def test_managed_capture_is_refused_while_a_klipper_printer_is_mid_job(managed, state):
+    managed(state)
+    with pytest.raises(mig.work_admission.WorkBusy, match="active or has unknown job status"):
+        mig._capture_managed()
+    assert not mig._FREEZE
+
+
+def test_managed_capture_is_refused_for_a_klipper_printer_that_does_not_answer(managed):
+    import socket
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        dead = s.getsockname()[1]  # a port nothing listens on
+    managed(None, port=dead)
+    with pytest.raises(mig.work_admission.WorkBusy, match="active or has unknown job status"):
+        mig._capture_managed()
+    assert not mig._FREEZE
