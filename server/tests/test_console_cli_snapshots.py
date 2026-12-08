@@ -10,7 +10,8 @@ import pytest
 from conftest import old_rows
 from spoolwarden import cli, config, modules, updates
 
-DEAD = "http://192.0.2.77:9"
+from spoolwarden.inventory_backends import NATIVE_URL
+
 
 
 @pytest.fixture
@@ -18,7 +19,7 @@ def cfg(monkeypatch):
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
     c = config.load()
     c["server_name"] = "Workshop"
-    c["spoolman_url"] = DEAD
+    c["spoolman_url"], c["inventory_backend"] = NATIVE_URL, "native"      # the built-in inventory: a config naming the old backend fails closed
     c["modules"] = {n: n in {"server", "library"} for n in modules.MODULES}
     config.save(c)
     monkeypatch.setattr(cli.Spoolman, "ping", lambda self: "1.2.3")

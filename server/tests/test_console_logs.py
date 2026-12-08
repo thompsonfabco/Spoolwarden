@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from test_setup_page import CODE, Helper, client, env, make, post  # noqa: F401
 
-from spoolwarden import cli, config, helper as setup_helper
+from spoolwarden import cli, config, helper as setup_helper, modules
 from spoolwarden.helper import _jobs as helper_jobs
 
 STATIC = Path(cli.__file__).parent.parent / "setup_static"
@@ -47,6 +47,13 @@ def test_the_units_are_the_services_of_the_modules_that_are_on(app):
     assert "filament-kit.service" in units and "spoolman.service" not in units       # the inventory runs inside the Hub's own service now
     assert all(u.endswith(".service") and "@" not in u for u in units)
     assert "spoolman.service" not in setup_helper.journal_units(config.load())
+    cfg = config.load()
+    before = setup_helper.journal_units(cfg)
+    gone = next(n for n, m in modules.MODULES.items() if n != "server" and cfg["modules"].get(n) and m.units
+                and set(setup_helper.journal_units({**cfg, "modules": {**cfg["modules"], n: False}})) < set(before))
+    cfg["modules"][gone] = False                       # a unit leaves the list when its module is switched off
+    config.save(cfg)
+    assert set(setup_helper.journal_units(config.load())) < set(before)
 
 
 def test_reading_needs_the_code(app, journal):

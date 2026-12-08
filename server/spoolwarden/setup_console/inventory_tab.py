@@ -31,15 +31,15 @@ from . import inventory_state as state
 from .texts import say  # noqa: F401 - the page's own sentences, as the other tabs
 
 MAX_UPLOAD = 2 * 2**30      # largest file the page takes, as for a restore
-UPLOAD_NAME = "inventory-file.db"   # the uploaded file's name in the state folder: where the helper reads it (NI-5 inventory_file_path)
+UPLOAD_DIR = "inventory-upload"     # folder in the state folder where the upload waits for the helper (as restore-upload)
+UPLOAD_NAME = "import.bin"          # the uploaded file's name inside it: the helper pins it to NI-5's inventory_file_path
 CURRENCY = "setting/currency"       # the native service's route for the currency
 
 
 def upload_path():
-    """Where the uploaded file waits for the helper: a file in the state folder (the folder itself is never removed)."""
-    from .. import inventory_migration
-    pinned = getattr(inventory_migration, "inventory_file_path", None)      # NI-5's own answer, when it is there
-    return pinned() if pinned else config.paths().state / UPLOAD_NAME
+    """Where the uploaded body waits for the helper's `inventory_file_upload` op, which reads it, pins it to
+    `inventory_file_path()` (root's file, never written or removed here) and checks it."""
+    return config.paths().state / UPLOAD_DIR / UPLOAD_NAME
 
 
 def _clean(value, known):
@@ -137,7 +137,7 @@ def routes(page) -> list[tuple]:
 
         def drop():
             for f in (part, dest):
-                f.unlink(missing_ok=True)       # only our two files: the folder is the state folder
+                f.unlink(missing_ok=True)       # only our own two files, never the pinned copy
 
         declared = request.headers.get("content-length")
         if declared and declared.isdigit() and int(declared) > MAX_UPLOAD:
@@ -156,7 +156,7 @@ def routes(page) -> list[tuple]:
                     await anyio.to_thread.run_sync(fh.write, chunk)
             await anyio.to_thread.run_sync(lambda: os.replace(part, dest))
             r = await page._helper({"op": "inventory_file_upload", "code": body.get("code", "")})
-            await anyio.to_thread.run_sync(drop)     # the helper has its own checked copy: this one is of no further use
+            await anyio.to_thread.run_sync(drop)     # the helper pinned its own checked copy: this one is of no further use
         except BaseException:
             with anyio.CancelScope(shield=True):
                 await anyio.to_thread.run_sync(drop)
@@ -193,7 +193,7 @@ def routes(page) -> list[tuple]:
                 value = json.loads(value) if isinstance(value, str) else value
             except ValueError:
                 pass
-            return {"currency": value if got.get("is_set", True) else None}
+            return {"currency": value}       # a Hub that never set it answers the default
         return await anyio.to_thread.run_sync(run, read)
 
     async def currency_write(request, body):

@@ -35,12 +35,14 @@ class Rec:
 
     def __init__(self):
         self.reqs = []
+        self.pinned_at_upload = None    # root's pinned copy as the helper left it, which the console must not touch
         self.at_upload = None           # the name of the uploaded file when the helper was asked to read it
 
     def __call__(self, req):
         self.reqs.append(req)
         if req.get("op") == "inventory_file_upload":
             self.at_upload = inventory_tab.upload_path().name if inventory_tab.upload_path().exists() else None
+            self.pinned_at_upload = (config.paths().state / "inventory-file.db").read_bytes() if (config.paths().state / "inventory-file.db").exists() else None
         if req.get("op") == "inventory_source_probe":
             return {"ok": True, "url": req["url"], "tls": True, "cert_sha256": "cd" * 32, "trusted": False, "subject": "CN=old", "not_after": "2030-01-01", "version": "0.27.0", "extra": 1}
         return {"ok": True, "size": 5, "sha256": "ab" * 32}
@@ -117,9 +119,10 @@ def test_the_spool_check_does_not_double_the_api_prefix(monkeypatch):
             return b"[]"
     monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout=None: seen.append(req.full_url) or Answer())
     monkeypatch.setattr(demo, "is_on", lambda: False)
-    cfg = {**config.load(), "inventory_backend": "spoolman", "spoolman_url": "http://127.0.0.1:7912"}
+    from spoolwarden.inventory_backends import NATIVE_URL
+    cfg = {**config.load(), "inventory_backend": "native", "spoolman_url": NATIVE_URL}
     assert getting_started._has_spools(cfg) is False
-    assert seen == ["http://127.0.0.1:7912/api/v1/spool?limit=1"]
+    assert seen == [NATIVE_URL + "/api/v1/spool?limit=1"]
 
 
 def test_a_fresh_hub_offers_the_three_ways_to_start(env, monkeypatch):  # noqa: F811
@@ -213,11 +216,15 @@ def test_a_job_sends_the_code_on_to_the_helper_which_checks_it(app, rec, monkeyp
 
 def test_the_upload_is_written_pinned_and_removed(app, rec, env):  # noqa: F811
     c = client(app)
+    pinned = config.paths().state / "inventory-file.db"       # NI-5's inventory_file_path(): root's file
+    pinned.parent.mkdir(parents=True, exist_ok=True)
+    pinned.write_bytes(b"root's copy")
     r = c.post("/setup/api/inventory/upload", content=b"abc", headers={**H, "X-Setup-Code": CODE})
     assert r.status_code == 200, r.text
     assert [q["op"] for q in rec.reqs][-1:] == ["inventory_file_upload"] and r.json()["sha256"] == "ab" * 32
-    assert not inventory_tab.upload_path().exists() and inventory_tab.upload_path().parent.exists()   # our copy is gone; the state folder stays
-    assert rec.at_upload == "inventory-file.db"                     # the name the helper reads (NI-5 inventory_file_path)
+    assert not inventory_tab.upload_path().exists()                 # our own copy is gone
+    assert rec.at_upload == "import.bin"                            # the name NI-5's helper reads (ops_system._inventory_file_upload)
+    assert pinned.read_bytes() == b"root's copy" and rec.pinned_at_upload == b"root's copy"   # the console never wrote or removed the pinned file
 
 
 def test_the_source_probe_goes_through_the_helper_and_returns_the_fingerprint(app, rec):
@@ -399,3 +406,12 @@ def test_the_detail_rows_print_under_their_row(env, monkeypatch, tmp_path):  # n
     rows = list(_rows(monkeypatch, tmp_path, fail=FAIL_CLOSED, listener=ON).values())
     hub = [r.key for _g, members in status._grouped(rows) for r in members if r.group == "Hub"]
     assert hub.index("hub.failed-usage.0") == hub.index("hub.failed-usage") + 1 and hub.index("hub.old-data.detail") == hub.index("hub.old-data") + 1
+
+
+def test_the_inventory_is_asked_once_for_one_view_and_a_fresh_hub_shows_the_default_currency(monkeypatch, app, inv):
+    asked = []
+    monkeypatch.setattr(getting_started, "_has_spools", lambda c: asked.append(1) or False)
+    view = getting_started.view(config.load(), backup_done=True)
+    assert view["first_run"] is not None and len(asked) == 1
+    inv.get = lambda path: {"value": '"EUR"', "is_set": False} if path == "setting/currency" else None
+    assert client(app).get("/setup/api/inventory/currency").json() == {"currency": "EUR"}

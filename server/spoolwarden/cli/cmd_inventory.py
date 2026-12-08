@@ -45,9 +45,20 @@ def _run_pending(word: str, yes: bool) -> int:
 
 
 def cmd_import(args) -> int:
+    """`--from-url` or `--from-file` run the import in the foreground (NI-5's `run_cli_import`); `--pending` runs the request
+    the console left."""
+    url, path = getattr(args, "from_url", None), getattr(args, "from_file", None)
+    if url or path:
+        from .. import inventory_migration
+        run = getattr(inventory_migration, "run_cli_import", None)
+        if run is None:
+            output.error("this program cannot run an import from the command line.")
+            return output.FAILED
+        return int(run(url=url, path=path, trust_cert=getattr(args, "trust_cert", None),
+                       import_anyway=bool(getattr(args, "import_anyway", False)), yes=bool(args.yes), out=output.out))
     if not args.pending:
-        output.error("say what to import: --pending runs the request the console left.",
-                     "run: sudo spoolwarden inventory import --pending")
+        output.error("say what to import: --from-url, --from-file, or --pending (runs the request the console left).",
+                     "run: sudo spoolwarden inventory import --from-url URL --yes")
         return output.USAGE
     return _run_pending("inventory import", args.yes)
 
@@ -232,8 +243,13 @@ def cmd_demo_start() -> int:
 
 COMMANDS: tuple[CommandSpec, ...] = (   # the inventory commands this module registers
     CommandSpec(path=("inventory",), help="the inventory: import, old data, report, fields, currency, vendors"),
-    CommandSpec(path=("inventory", "import"), help="run the pending import the console left (root)",
-                args=(ArgSpec(("--pending",), {"action": "store_true", "help": "run the pending request"}), YES),
+    CommandSpec(path=("inventory", "import"), help="import an old inventory from an address or a file, or run the pending import (root)",
+                args=(ArgSpec(("--pending",), {"action": "store_true", "help": "run the pending request"}),
+                      ArgSpec(("--from-url",), {"dest": "from_url", "help": "the address of the inventory to import"}),
+                      ArgSpec(("--from-file",), {"dest": "from_file", "help": "the database file to import"}),
+                      ArgSpec(("--trust-cert",), {"dest": "trust_cert", "help": "the certificate fingerprint to accept (64 hex digits)"}),
+                      ArgSpec(("--import-anyway",), {"dest": "import_anyway", "action": "store_true", "help": "import although the source changed while it was read"}),
+                      YES),
                 requires_root=True, handler=lambda a, **_kw: cmd_import(a)),
     CommandSpec(path=("klipper-compat",), help="run the pending Klipper compatibility request the console left (root)",
                 args=(ArgSpec(("--pending",), {"action": "store_true", "help": "run the pending request"}), YES),

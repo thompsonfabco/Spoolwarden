@@ -78,6 +78,7 @@ def test_a_pending_command_asks_first_and_says_what_it_needs(capsys, monkeypatch
 def test_a_pending_command_needs_root(capsys, monkeypatch):
     monkeypatch.setenv("FK_NO_SYSTEMD", "0")
     monkeypatch.setattr(cli.context, "_is_root", lambda: False)
+    monkeypatch.setattr(cli.context.os, "geteuid", lambda: 1000, raising=False)       # Windows has none: the check is the same everywhere
     monkeypatch.setattr(inventory_migration, "run_pending", lambda: 0, raising=False)
     rc, out, err = run(capsys, ["inventory", "import", "--pending", "--yes"])
     assert rc == 3 and "sudo" in err
@@ -205,7 +206,7 @@ def _status(capsys, monkeypatch, *, has_spools, fail=None):
 def test_status_of_a_fresh_hub_prints_the_ways_to_start(capsys, monkeypatch):
     out = _status(capsys, monkeypatch, has_spools=False)
     assert "Add your first spool: spoolwarden add" in out
-    assert "Try with sample data: sudo spoolwarden demo start" in out and "sudo spoolwarden inventory import --pending" in out
+    assert "Try with sample data: sudo spoolwarden demo start" in out and "inventory import --from-url" in out
     assert not ni6_fakes.names_the_old_backend(out.split("Add your first spool")[0])          # the checks name no old backend
 
 
@@ -215,3 +216,19 @@ def test_status_of_a_migrated_hub_prints_the_recovery_line(capsys, monkeypatch):
     assert "Try with sample data" not in out and "The update did not finish." in out and "Go back to 0.7.7" in out
     out = _status(capsys, monkeypatch, has_spools=True, fail=SimpleNamespace(case="native_off", text="Not running.", fix="sudo spoolwarden modules apply"))
     assert "sudo spoolwarden modules apply" in out
+
+
+def test_import_from_a_url_or_a_file_calls_the_foreground_import(capsys, monkeypatch):
+    from spoolwarden import inventory_migration
+    calls = []
+
+    def fake(**kw):
+        calls.append(kw)
+        return 0
+    monkeypatch.setattr(inventory_migration, "run_cli_import", fake, raising=False)
+    monkeypatch.setattr(cli.context, "_require_root", lambda: True, raising=False)
+    assert run(capsys, ["inventory", "import", "--from-url", "http://old.example:7000", "--trust-cert", "ab" * 32, "--import-anyway", "--yes"])[0] == 0
+    assert run(capsys, ["inventory", "import", "--from-file", "/tmp/x.db", "--yes"])[0] == 0
+    assert [(c["url"], c["path"], c["trust_cert"], c["import_anyway"], c["yes"]) for c in calls] == [
+        ("http://old.example:7000", None, "ab" * 32, True, True), (None, "/tmp/x.db", None, False, True)]
+    assert run(capsys, ["inventory", "import"])[0] == 2                      # nothing to import is a usage error

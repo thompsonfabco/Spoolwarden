@@ -14,7 +14,8 @@ from spoolwarden.cli import cmd_backup, context
 from spoolwarden import cli, config, modules
 from spoolwarden.bridge import registry
 
-DEAD = "http://192.0.2.77:9"
+from spoolwarden.inventory_backends import NATIVE_URL
+
 ESC, CR = "\x1b", "\r"
 
 
@@ -24,7 +25,7 @@ def cfg(monkeypatch):
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
     c = config.load()
     c["server_name"] = "Workshop hub"
-    c["spoolman_url"] = DEAD
+    c["spoolman_url"], c["inventory_backend"] = NATIVE_URL, "native"      # the built-in inventory: a config naming the old backend fails closed
     c["modules"] = {n: n in {"server", "library", "ai_intake"} for n in modules.MODULES}
     config.save(c)
 
@@ -51,13 +52,16 @@ def lines_of(text: str) -> list[str]:
     return text.split("\n")
 
 
+RECOVERY_COMMAND = re.compile(r"curl -fsSL \S+/get\.sh \| sudo bash -s -- --version \S+")   # the one row the width rule lets through: a copy-pasteable recovery command
+
+
 def check_width(*texts):
     """No line over 79 columns, but one word that is longer than that (the test machine's long temporary path) stays
     whole on its own line: a path or address cut in two cannot be used."""
     for text in texts:
         assert "`" not in text and chr(2) not in text and chr(3) not in text, text     # no mark is ever printed
         for line in lines_of(text):
-            assert len(line) <= 79 or " " not in line.strip(), line
+            assert len(line) <= 79 or " " not in line.strip() or RECOVERY_COMMAND.search(line), line
 
 
 # ---------- AUT-9: status ----------
@@ -68,6 +72,19 @@ def test_status_has_no_line_over_79_columns(cfg, capsys):
     assert max(len(line) for line in lines_of(out)) > 60        # the long rows are really in it
     check_width(out, err)
     assert err == ""
+
+
+def test_the_recovery_command_stays_on_one_line_and_is_the_only_long_row(cfg, capsys, monkeypatch):
+    from types import SimpleNamespace
+    from spoolwarden import inventory_backends
+    line = ("Go back to 0.7.7 with: curl -fsSL https://github.com/example/releases/download/v0.7.7/get.sh | sudo bash -s -- "
+            "--version 0.7.7 ; then run the update again with --migrate.")
+    monkeypatch.setattr(inventory_backends, "fail_closed", lambda c: SimpleNamespace(case="spoolman_config", text="The update did not finish.", fix=line), raising=False)
+    rc, out, err = run(capsys, "status")
+    assert rc == 1 and sum(1 for x in lines_of(out) if "get.sh" in x) == 1
+    assert max(len(x) for x in lines_of(out) if "get.sh" in x) > 79
+    check_width(out, err)                                        # only that row is over the width
+    assert not any(len(x) > 79 and "get.sh" not in x and " " in x.strip() for x in lines_of(out))
 
 
 def test_status_is_grouped_as_the_overview_with_a_header_and_a_summary(cfg, capsys):

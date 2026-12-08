@@ -93,7 +93,7 @@ function overviewStart() {
     onChange: (r) => {
       ovStartShown = Boolean(r?.show);
       todo.replaceChildren(todoCard(ovStartShown) || "");
-      for (const b of document.querySelectorAll('[data-action="make-fields"]')) b.classList.toggle("btn--primary", !ovStartShown);
+      for (const b of document.querySelectorAll('[data-action="finish-update"]')) b.classList.toggle("btn--primary", !ovStartShown);   // one filled button at a time
     },
     api: async (body) => {
       if (body === undefined) return api("start");

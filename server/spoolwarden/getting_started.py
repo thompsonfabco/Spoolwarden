@@ -23,6 +23,7 @@ from __future__ import annotations
 
 from spoolwarden.inventory_backends import configured_client
 
+import contextvars
 import logging
 
 from . import config, firstrun, modules
@@ -157,7 +158,7 @@ def _step(sid: str, cfg: dict, fr: firstrun.FirstRun, backup_done: bool | None =
         has = builds.owner() is not None
         return has, say("start_line_pc_done" if has else "start_line_pc_open")
     if sid == "spool":
-        has = _has_spools(cfg)
+        has = _spools(cfg)
         if has is None:
             return False, catalogue_text("start_line_inventory_unknown", "The inventory did not answer.")
         return has, (catalogue_text("start_line_inventory_done", "The inventory has spools.") if has
@@ -188,10 +189,23 @@ def _backup_made(helper=None) -> bool:
     return bool(r.get("ok") and r.get("last"))
 
 
+_ASKED: contextvars.ContextVar = contextvars.ContextVar("getting_started_asked", default=None)   # the answer of one `view`: the inventory is asked once
+
+
+def _spools(cfg: dict) -> bool | None:
+    """`_has_spools`, asked once inside one `view` (the spool step and the first run both need it)."""
+    memo = _ASKED.get()
+    if memo is None:
+        return _has_spools(cfg)
+    if "has" not in memo:
+        memo["has"] = _has_spools(cfg)
+    return memo["has"]
+
+
 def first_run(cfg: dict) -> dict | None:
     """The empty-inventory first run (plan 5.1(5)): the three ways to start, or None while the inventory holds a spool or
     cannot be asked. The console shows them as buttons, the command line as lines under the Next step."""
-    if _has_spools(cfg) is not False:
+    if _spools(cfg) is not False:
         return None
     return {"options": [
         {"id": "add", "line": catalogue_text("first_run_add", "Add your first spool"), "target": "web:add",
@@ -199,7 +213,7 @@ def first_run(cfg: dict) -> dict | None:
         {"id": "sample", "line": catalogue_text("first_run_sample", "Try with sample data"), "target": "#start/sample",
          "command": "sudo {command} demo start"},
         {"id": "import", "line": catalogue_text("first_run_import", "Import from Spoolman"), "target": "#inventory/import",
-         "command": "sudo {command} inventory import --pending"},
+         "command": "sudo {command} inventory import --from-url URL --yes"},
     ]}
 
 
@@ -208,6 +222,14 @@ def view(cfg: dict | None = None, *, backup_done: bool | None = None) -> dict:
     exists, as the root helper says; the Hub page's service gives it, since it cannot list the root-only backups folder.
     None (the command line): the folder is listed here when it can be read, else the root helper is asked."""
     cfg = cfg if cfg is not None else config.load()
+    token = _ASKED.set({})
+    try:
+        return _view(cfg, backup_done)
+    finally:
+        _ASKED.reset(token)
+
+
+def _view(cfg: dict, backup_done: bool | None) -> dict:
     fr = firstrun.load()
     steps = []
     for sid in STEP_IDS:
