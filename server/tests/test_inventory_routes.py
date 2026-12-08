@@ -362,3 +362,17 @@ def test_a_non_json_refusal_body_is_still_a_refusal_not_an_attribute_error():
         sm.get = lambda *a, **k: []
         with pytest.raises(admin.Refused):
             call(sm)
+
+
+def test_the_clients_delete_answers_nothing_and_maps_errors_like_the_other_verbs(sm):
+    v, f = seed(sm)
+    assert sm.delete(f"filament/{f['id']}") is None                 # a 204: no body
+    with pytest.raises(InventoryError) as gone:
+        sm.delete(f"filament/{f['id']}")
+    assert gone.value.status == 404
+    with pytest.raises(InventoryError) as missing:
+        sm.get(f"filament/{f['id']}")
+    assert missing.value.status == gone.value.status                # the same mapping as get
+    with pytest.raises(InventoryError) as down:
+        InventoryClient("http://127.0.0.1:9", timeout=2).delete("vendor/1")
+    assert down.value.status is None and "unreachable" in str(down.value)
