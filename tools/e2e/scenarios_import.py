@@ -1,22 +1,27 @@
-"""Import end-to-end scenarios V5, V7 and V8 (plan 7.1): imports from the pinned fixture Spoolman, the only place it is used.
+"""Import end-to-end scenarios V5, V7, V7b and V8 (plan 7.1): imports from the pinned fixture Spoolman, the only place it is used.
 
 The fixture (tools/e2e/fixture_spoolman.py) is an import source and nothing else: it is installed here, filled, imported
-from and removed again on every path. The `inventory import` / `restore --import` flag spellings are the ones in the NI-10
-hand-over to NI-5 and are unverified until builder 1's code merges. A refusal is accepted only as exit status 1 with its
-reason in the message; a usage error (exit 2, "unrecognized arguments") fails the check.
+from and removed again on every path. The commands are the CLI cells of INTERFACES-wave1.md: `inventory import --from-url URL
+[--trust-cert HEX] [--import-anyway] --yes`, `inventory import --from-file PATH --yes` and `restore --import ARCHIVE [--check]`.
+A refusal is exit status 1 with one line; here it is accepted only as exit 1 with its reason in the message, and a usage error
+(exit 2, "unrecognized arguments") fails the check. The registered-printer legs use fake Moonrakers (tools/e2e/fake_moonraker.py)
+on this host's private address; whether the Hub's printer add accepts them is unverified until a run. Printers on a restored copy
+are forgotten at the end (a copy never keeps printers it could drive).
 
 Remote source: the harness has one host, so a "remote" import is made by address, not by machine: the fixture listens on this
-host's own non-loopback address and the Hub imports from that address. The leg that needs a different machine (a source the
-Hub reaches over the network, with its own routing) stays unverified.
+host's own non-loopback address and the Hub imports from that address. A source on another machine is recorded as skipped.
+There is no U8 (rehearsal on a copy of a real Hub) scenario in this harness.
 """
 from __future__ import annotations
 
 import datetime
+import hashlib
 import ipaddress
 import json
 import os
 import re
 import socket
+import sqlite3
 import ssl
 import subprocess
 import threading
@@ -25,6 +30,10 @@ from pathlib import Path
 
 from tools.e2e import fixture_spoolman as fixture
 from tools.e2e import fixtures as fx
+from tools.e2e.fake_moonraker import FakeMoonraker
+
+LISTENER_PORT = 7912       # the Hub's printer listener port (a printer's `[spoolman] server` names it)
+GONE_NAME = "e2e-gone.test"       # a host name the scenario maps in /etc/hosts and then removes: a printer that stops resolving
 
 
 def refusal(result, *reasons: str) -> tuple[bool, str]:
@@ -108,7 +117,7 @@ class TlsFront:
 
 
 class ImportScenariosMixin:
-    """V5, V7 and V8, mixed into E2E (they use NativeScenariosMixin's helpers)."""
+    """V5, V7, V7b and V8, mixed into E2E (they use NativeScenariosMixin's helpers)."""
 
     def _with_fixture(self, sc: str, body, bind: str = fixture.LOOPBACK) -> None:
         """Install and fill the fixture on `bind`, run `body(ids, base)`, and take the fixture away on every path."""
@@ -140,10 +149,50 @@ class ImportScenariosMixin:
             return None
 
     def _import(self, name: str, *args: str):
+        """`spoolwarden inventory import ARGS --yes` (INTERFACES-wave1.md, CLI cells): --from-url URL [--trust-cert HEX]
+        [--import-anyway], or --from-file PATH. A refusal is exit 1 with one line."""
         return self._cli("inventory", "import", *args, "--yes", name=name, timeout=3600)
 
     def _hub_snapshot(self) -> dict:
         return fixture.snapshot(fx.inventory)
+
+    def _config_names_native(self, sc: str, when: str) -> None:
+        """The config names the native inventory at this step and no old-inventory module (plan V8: at every step)."""
+        cfg = fx.read_cfg()
+        on = {k for k, v in (cfg.get("modules") or {}).items() if v}
+        self.run.check(sc, f"{when}: the config names the native inventory and no {fx.OLD_NAME} module",
+                       cfg.get("inventory_backend") == "native" and fx.OLD_NAME not in on, f"{cfg.get('inventory_backend')} {sorted(on)}")
+
+    # ---- printers on the Hub, backed by fake Moonrakers
+    def _lan_ips(self) -> list[str]:
+        """This host's private IPv4 addresses (what a registered printer must resolve to)."""
+        r = subprocess.run(["hostname", "-I"], capture_output=True, text=True)
+        found = [x for x in r.stdout.split() if re.fullmatch(r"\d+\.\d+\.\d+\.\d+", x) and ipaddress.ip_address(x).is_private
+                 and not x.startswith("127.")]
+        return found
+
+    def _fake_printer(self, ip: str, name: str, spoolman_server: str | None) -> FakeMoonraker:
+        fake = FakeMoonraker(ip, fx.free_port(), hostname=name.lower().replace(" ", ""))
+        fake.spoolman_server = spoolman_server
+        return fake
+
+    def _add_printer(self, sc: str, name: str, address: str, port: int):
+        r = self._cli("printer", "add", "--klipper", "--address", address, "--port", str(port), "--name", name,
+                      name=f"add-{name.replace(' ', '-')}")
+        self.run.check(sc, f"registers the Klipper printer {name} ({address}:{port})", r.returncode == 0,
+                       r.stdout[-400:] + r.stderr[-400:])
+        return r
+
+    def _listener_state(self) -> dict:
+        """The Hub's listener state and the printers not pointing at it, as the Hub computes them (read only)."""
+        r = fx.root_python("import json\nfrom spoolwarden import config, moonraker_takeover as t\ncfg = config.load()\n"
+                           "s = t.state(cfg)\noff = t.printers_off_hub(cfg)\n"
+                           "print(json.dumps({'on': s.on, 'clients': sorted(s.clients), "
+                           "'off': [[o.name, o.reason, o.server] for o in off]}))")
+        try:
+            return json.loads(r.stdout.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            return {"error": (r.stdout + r.stderr)[-400:]}
 
     # ---- V5) import content check
     def v5_import_content(self, sc="v5") -> None:
@@ -154,28 +203,56 @@ class ImportScenariosMixin:
             before = fixture.snapshot(fixture.caller(base))
             r = self._import("v5-import", "--from-url", fixture.URL)
             run.check(sc, "the API import from the fixture exits 0", r.returncode == 0, r.stdout[-1500:] + r.stderr[-800:])
-            after = self._hub_snapshot()
-            diff = fixture.differences(before, after)
-            run.check(sc, "records, ids, archived spools, extra values, fields and currency match the fixture", not diff, str(diff[:12]))
-            run.check(sc, "the archived spool is archived, the over-used spool keeps its used weight, the currency is EUR",
-                      any(s["archived"] for s in after["spools"].values())
-                      and after["spools"][ids["spools"][2]]["used_weight"] == fixture.DATASET["spools"][2]["used_weight"]
-                      and after["currency"] == "EUR")
-            rep = self._report()
-            anomalies = ((rep or {}).get("report") or {}).get("anomalies") or {}
-            run.check(sc, "the report lists the three F26 anomalies the fixture holds",
-                      bool(anomalies.get("null_initial_weight")) and bool(anomalies.get("used_over_initial"))
-                      and bool(anomalies.get("shared_nfc")), json.dumps(anomalies))
-            sid = ids["spools"][0]       # one usage report, then the recheck: only that spool's usage differs
-            c, _ = fx.inventory("PUT", f"/spool/{sid}/use", {"use_weight": 5})
-            run.check(sc, "one usage report is accepted by the Hub", c == 200, str(c))
-            diff = fixture.differences(before, self._hub_snapshot())
-            run.check(sc, "the recheck shows only the reported usage", set(diff) == {("spools", sid, "used_weight")}, str(diff))
+            self._content_checks(sc, ids, before)
+            self._config_names_native(sc, "after the import")
+            self._v5_printer_leg(sc, base)
         self._with_fixture(sc, body)
-        print("  SKIP the V5 variant with a registered Klipper printer: it needs a Moonraker the harness does not provide "
-              "(klipper.sh runs that stack)", flush=True)
 
-    # ---- V7) a source reached by address: clean import, active writer, self-signed certificate
+    def _content_checks(self, sc: str, ids: dict, before: dict) -> None:
+        """Content match, anomalies and the usage recheck of V5, against the fixture snapshot taken before the import."""
+        run = self.run
+        after = self._hub_snapshot()
+        diff = fixture.differences(before, after)
+        run.check(sc, "records, ids, archived spools, extra values, fields and currency match the fixture", not diff, str(diff[:12]))
+        run.check(sc, "the archived spool is archived, the over-used spool keeps its used weight, the currency is EUR",
+                  any(s["archived"] for s in after["spools"].values())
+                  and after["spools"][ids["spools"][2]]["used_weight"] == fixture.DATASET["spools"][2]["used_weight"]
+                  and after["currency"] == "EUR")
+        rep = self._report()
+        anomalies = ((rep or {}).get("report") or {}).get("anomalies") or {}
+        run.check(sc, "the report lists the three F26 anomalies the fixture holds",
+                  bool(anomalies.get("null_initial_weight")) and bool(anomalies.get("used_over_initial"))
+                  and bool(anomalies.get("shared_nfc")), json.dumps(anomalies))
+        sid = ids["spools"][0]       # one usage report, then the recheck: only that spool's usage differs
+        c, _ = fx.inventory("PUT", f"/spool/{sid}/use", {"use_weight": 5})
+        run.check(sc, "one usage report is accepted by the Hub", c == 200, str(c))
+        diff = fixture.differences(before, self._hub_snapshot())
+        run.check(sc, "the recheck shows only the reported usage", set(diff) == {("spools", sid, "used_weight")}, str(diff))
+
+    def _v5_printer_leg(self, sc: str, base: str) -> None:
+        """V5 with a registered Klipper printer that already points at this Hub: the import leaves it not listed as pending."""
+        run = self.run
+        ips = self._lan_ips()
+        if not ips:
+            run.skip(sc, "V5 with a registered Klipper printer", "this host has no private IPv4 address a printer could resolve to")
+            return
+        hub = f"http://{ips[0]}:{LISTENER_PORT}"
+        fake = self._fake_printer(ips[0], "E2E Printer A", hub)
+        try:
+            self._fresh_native(sc, "v5-printer-install")
+            self._add_printer(sc, "E2E Printer A", ips[0], fake.port)
+            before = fixture.snapshot(fixture.caller(base))
+            r = self._import("v5-printer-import", "--from-url", fixture.URL)
+            diff = fixture.differences(before, self._hub_snapshot()) if r.returncode == 0 else ["import failed"]
+            run.check(sc, "with a registered printer the import exits 0 and the records match", r.returncode == 0 and not diff,
+                      f"{diff[:8]} {r.stdout[-400:]} {r.stderr[-400:]}")
+            st = self._listener_state()
+            run.check(sc, "the printer that points at this Hub is not listed as pending", st.get("off") == [], str(st))
+            self._config_names_native(sc, "after the import with a printer")
+        finally:
+            fake.close()
+
+    # ---- V7) a source reached by address: clean import, active writer, self-signed certificate, printer
     def v7_remote_api(self, sc="v7") -> None:
         run = self.run
         ip = fx.primary_ip()
@@ -213,31 +290,104 @@ class ImportScenariosMixin:
             finally:
                 stop.set()
                 t.join(5)
-            # 3. a self-signed certificate: refused until its fingerprint is given, and only the right one is accepted
+            # 3. a self-signed certificate: refused with its fingerprint; a wrong one is refused; only the confirmed one imports
             self._fresh_native(sc, "v7-cert-install")
-            ok, text = refusal(self._import("v7-untrusted", "--from-url", front.url), r"certificate|fingerprint")
-            run.check(sc, "an untrusted certificate stops the import (exit 1) and the message shows its fingerprint",
-                      ok and front.fingerprint in re.sub(r"[^0-9a-f]", "", text.lower()), text)
+            ok, text = refusal(self._import("v7-untrusted", "--from-url", front.url), r"not trusted|fingerprint")
+            run.check(sc, "a self-signed source without --trust-cert is refused (exit 1) and the line carries its fingerprint",
+                      ok and front.fingerprint in text.lower(), text)
             ok, text = refusal(self._import("v7-wrong-print", "--from-url", front.url, "--trust-cert", "0" * 64),
-                               r"fingerprint|certificate")
-            run.check(sc, "a wrong fingerprint is refused (exit 1, reason named)", ok, text)
+                               r"changed since you confirmed")
+            run.check(sc, "a wrong fingerprint is refused: the certificate changed since it was confirmed (exit 1)", ok, text)
             c, spools = fx.inventory("GET", "/spool?allow_archived=true")
             run.check(sc, "nothing was imported by the refusals", c == 200 and spools == [], str(spools)[:200])
             expected = fixture.snapshot(fixture.caller(base))      # again: the writer leg changed the source since the first one
             r = self._import("v7-trusted", "--from-url", front.url, "--trust-cert", front.fingerprint)
             diff = fixture.differences(expected, self._hub_snapshot()) if r.returncode == 0 else ["import failed"]
-            run.check(sc, "with the right fingerprint the import completes and the records match", r.returncode == 0 and not diff,
+            run.check(sc, "with the confirmed fingerprint the import completes and the records match", r.returncode == 0 and not diff,
                       f"{diff[:8]} {r.stdout[-600:]} {r.stderr[-600:]}")
+            self._v7_printer_leg(sc, remote)
         try:
             self._with_fixture(sc, body, bind=ip)
         finally:
             front.close()
-        print("  SKIP the V7 leg with a registered printer pointed at the remote fixture (listed and repointed): it needs a "
-              "Moonraker the harness does not provide", flush=True)
-        print("  UNVERIFIED the remote source is this host's own non-loopback address; an import across two machines is "
-              "not exercised", flush=True)
+        run.skip(sc, "an import across two machines", "the harness has one host: the source is this host's own non-loopback address")
 
-    # ---- V8) file import against API import of the same data
+    def _v7_printer_leg(self, sc: str, remote: str) -> None:
+        """A registered printer pointed at the remote source is listed as pending after the import (elsewhere)."""
+        run = self.run
+        ips = self._lan_ips()
+        if not ips:
+            run.skip(sc, "V7 with a registered printer pointed at the remote source", "no private IPv4 address on this host")
+            return
+        fake = self._fake_printer(ips[0], "E2E Printer R", remote)
+        try:
+            self._fresh_native(sc, "v7-printer-install")
+            self._add_printer(sc, "E2E Printer R", ips[0], fake.port)
+            r = self._import("v7-printer-import", "--from-url", remote)
+            run.check(sc, "with a printer pointed at the remote source the import exits 0", r.returncode == 0,
+                      r.stdout[-400:] + r.stderr[-400:])
+            st = self._listener_state()
+            run.check(sc, "the printer pointed at the remote source is listed as pending ('elsewhere')",
+                      any(o[0] == "E2E Printer R" and o[1] == "elsewhere" for o in st.get("off", [])), str(st))
+            rep = json.dumps(((self._report() or {}).get("report") or {}).get("printers_pending"))
+            run.check(sc, "the import report lists it too", "E2E Printer R" in rep, rep)
+        finally:
+            fake.close()
+        run.skip(sc, "repointing that printer to this Hub", "the enable command's flags (klipper compat) are NI-2's and are not in "
+                 "INTERFACES-wave1.md in a form this harness can call")
+
+    # ---- V7b) a foreign process on the listener port
+    def v7b_foreign_listener(self, sc="v7b") -> None:
+        run = self.run
+        ips = self._lan_ips()
+        if not ips:
+            raise fx.Skip("no private IPv4 address on this host for a printer")
+        fake = self._fake_printer(ips[0], "E2E Printer F", None)
+        holder = socket.socket()
+        holder.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            self._fresh_native(sc, "v7b-install")
+            self._add_printer(sc, "E2E Printer F", ips[0], fake.port)
+            holder.bind(("0.0.0.0", LISTENER_PORT))      # a foreign process (not the listener) holds the port
+            holder.listen(1)
+            ok, text = refusal(self._cli("klipper", "compat", "on", "--yes", name="v7b-compat-held"), r"7912|port")
+            run.check(sc, "turning the Klipper listener on is refused (exit 1) while another process holds port 7912", ok, text)
+            c, spools = fx.inventory("GET", "/spool?allow_archived=true")
+            run.check(sc, "the Hub's inventory still answers while the switch is refused", c == 200, str(c))
+            holder.close()
+            r = self._cli("klipper", "compat", "on", "--yes", name="v7b-compat-free")
+            held = re.search(r"held|another process", (r.stdout + r.stderr).lower())
+            run.check(sc, "once the port is free the refusal no longer names a foreign holder", not held, r.stdout[-400:] + r.stderr[-400:])
+            self._config_names_native(sc, "after the refused switch")
+        finally:
+            holder.close()
+            fake.close()
+        run.skip(sc, "V7b import from a foreign Spoolman on this host", "covered by V7's import by address; a second Spoolman "
+                 "instance on 7912 would not be a foreign process the Hub can tell apart in this harness")
+
+    # ---- V8) file import against API import, and restore-with-import with printers
+    def _wal_copy(self, src: Path, dest: Path) -> list[Path]:
+        """Copy a database deliberately in WAL mode: sqlite3's backup API into `dest`, then a no-op write on a connection that
+        stays open, so the -wal and -shm files exist and belong to the copy. Returns the files made."""
+        con = sqlite3.connect(src)
+        out = sqlite3.connect(dest)
+        con.backup(out)
+        con.close()
+        out.execute("PRAGMA journal_mode=WAL")
+        out.execute("PRAGMA wal_autocheckpoint=0")
+        out.execute("CREATE TABLE IF NOT EXISTS e2e_wal_marker (x)")
+        out.execute("DROP TABLE e2e_wal_marker")
+        out.commit()
+        made = [dest]
+        for suffix in ("-wal", "-shm"):
+            side = dest.with_name(dest.name + suffix)
+            if side.exists():
+                kept = dest.with_name(dest.name + ".copy" + suffix)
+                kept.write_bytes(side.read_bytes())
+                made.append(kept)
+        out.close()
+        return made
+
     def v8_file_vs_api(self, sc="v8") -> None:
         run = self.run
         results: dict[str, str] = {}      # variant -> canonical JSON of the records it imported
@@ -248,43 +398,128 @@ class ImportScenariosMixin:
                 self._fresh_native(sc, f"v8-{variant}-install")
                 if variant == "api":
                     src = ["--from-url", fixture.URL]
-                else:
-                    target = run.work / f"v8-{variant}.db"
-                    if variant == "file-plain":
-                        subprocess.run(["systemctl", "stop", f"{fixture.NAME}.service"], check=False)
-                        run.check(sc, "file-plain: the stopped fixture left no -wal/-shm beside its database",
-                                  not Path(str(db) + "-wal").exists() and not Path(str(db) + "-shm").exists())
-                    for suffix in ("", "-wal", "-shm"):
-                        p = Path(str(db) + suffix)
-                        if p.exists():
-                            target.with_name(target.name + suffix).write_bytes(p.read_bytes())
-                    if variant == "file-with-sidecars":
-                        run.check(sc, "file-with-sidecars: the copy includes a -wal and a -shm file",
-                                  target.with_name(target.name + "-wal").exists() and target.with_name(target.name + "-shm").exists())
+                    target = None
+                elif variant == "file-with-sidecars":
+                    target = run.work / "v8-sidecars.db"
+                    made = self._wal_copy(db, target)
+                    run.check(sc, "file-with-sidecars: the copy was made in WAL mode with a -wal and a -shm file beside it",
+                              len(made) == 3 and made[1].stat().st_size > 0, str(made))
+                    for side in made[1:]:       # put the sidecars where the Hub looks for them, next to the database
+                        target.with_name(target.name + side.name[len(target.name) + len(".copy"):]).write_bytes(side.read_bytes())
                     src = ["--from-file", str(target)]
+                else:
+                    subprocess.run(["systemctl", "stop", f"{fixture.NAME}.service"], check=False)
+                    target = run.work / "v8-plain.db"
+                    target.write_bytes(db.read_bytes())
+                    run.check(sc, "file-plain: the copy of the stopped fixture's database has no sidecars",
+                              not target.with_name(target.name + "-wal").exists())
+                    src = ["--from-file", str(target)]
+                digest = hashlib.sha256(target.read_bytes()).hexdigest() if target else None
                 r = self._import(f"v8-{variant}", *src)
                 run.check(sc, f"{variant}: the import exits 0", r.returncode == 0, r.stdout[-1000:] + r.stderr[-600:])
+                if target:
+                    run.check(sc, f"{variant}: the given file is not changed by the import",
+                              hashlib.sha256(target.read_bytes()).hexdigest() == digest)
                 results[variant] = json.dumps(self._hub_snapshot(), sort_keys=True, default=str)
+                self._config_names_native(sc, f"{variant}: after the import")
         self._with_fixture(sc, body)
         for variant, got in results.items():
             run.check(sc, f"{variant}: the canonical JSON of the imported records equals the API import's",
                       "api" in results and got == results["api"], variant)
-        archive = os.environ.get("SPOOLWARDEN_E2E_SPOOLMAN_ARCHIVE")
-        if not archive:
-            print("  SKIP restore-with-import of an old archive: set SPOOLWARDEN_E2E_SPOOLMAN_ARCHIVE to a backup zip made "
-                  "by a 0.7.7 Hub on the old inventory (the plan's printer cases need such an archive)", flush=True)
+        self._v8_archive_legs(sc)
+
+    def _old_hub_archive(self, sc: str, fakes: dict[str, FakeMoonraker], ip: str) -> Path | None:
+        """A backup zip of a Hub on the previous release (old inventory, three Klipper printers): the plan's "archive from a Hub
+        with other printers". Printer C is registered by a host name that this function maps in /etc/hosts."""
+        run, rel = self.run, self.rel
+        if fx.nothing_installed():
+            fx.uninstall(run, rel, "v8-archive-uninstall")
+        self.foreign_install = True
+        tree, old, dist = rel.build_previous(self.previous)
+        repo = "e2e/v8-archive"
+        rel.publish(old, repo=repo, dist=dist)
+        if rel.server is None:
+            rel.serve()
+        r = run.sh(["bash", str(tree / "get.sh"), "--api", rel.api, "--repo", repo, "--modules", fx.PREVIOUS_MODULES,
+                    "--set", f"web.public_url={fx.PUBLIC_URL}"], name="v8-get-previous", timeout=3600)
+        run.check(sc, f"{old} installs (the source Hub of the archive)", r.returncode == 0, r.stderr[-600:])
+        if r.returncode:
+            return None
+        fx.wait_for(lambda: fx.jhttp("GET", f"{fx.KIT}/api/info")[0] == 200 or None, 120, 2, "the Hub API")
+        for name, fake in fakes.items():
+            address = GONE_NAME if name == "C" else ip
+            self._add_printer(sc, f"E2E Printer {name}", address, fake.port)
+        out_dir = run.work / "backup-v8"
+        out_dir.mkdir(exist_ok=True)
+        r = self._cli("backup", "create", "--out", str(out_dir), name="v8-backup-create")
+        zips = sorted(out_dir.glob("*.zip"))
+        run.check(sc, "the previous Hub's backup is written", r.returncode == 0 and len(zips) == 1, r.stderr[-400:])
+        return zips[0] if zips else None
+
+    def _v8_archive_legs(self, sc: str) -> None:
+        """Restore with import of an old archive from a Hub with other printers (plan V8, second half)."""
+        run = self.run
+        ips = self._lan_ips()
+        if not self.previous or not ips:
+            run.skip(sc, "restore-with-import of an archive from a Hub with other printers",
+                     "needs --previous (0.7.7 or later) and a private IPv4 address on this host")
             return
-        self._fresh_native(sc, "v8-archive-install")
-        r = self._cli("restore", "--import", "--check", archive, name="v8-restore-check", timeout=3600)
-        checked = (self._report() or {}).get("sha256")
-        run.check(sc, "the archive's check step exits 0 and leaves a report", r.returncode == 0 and bool(checked),
-                  r.stdout[-800:] + r.stderr[-800:])
-        r = self._cli("restore", "--import", "--yes", archive, name="v8-restore-import", timeout=3600)
-        run.check(sc, "restore with import of the old archive succeeds (not refused)", r.returncode == 0,
-                  r.stdout[-1500:] + r.stderr[-800:])
-        run.check(sc, "the report hash is equal at the check step and the restore step of the same archive",
-                  bool(checked) and (self._report() or {}).get("sha256") == checked, f"{checked}")
-        cfg = fx.read_cfg()
-        on = {k for k, v in (cfg.get("modules") or {}).items() if v}
-        run.check(sc, "after the restore the config names the native inventory and no old-inventory module",
-                  cfg.get("inventory_backend") == "native" and fx.OLD_NAME not in on, f"{cfg.get('inventory_backend')} {sorted(on)}")
+        ip = ips[0]
+        hub = f"http://{ip}:{LISTENER_PORT}"
+        fakes = {"A": self._fake_printer(ip, "E2E Printer A", hub), "B": self._fake_printer(ip, "E2E Printer B", hub),
+                 "C": self._fake_printer(ip, "E2E Printer C", hub)}
+        hosts = Path("/etc/hosts")
+        marker = f"{ip} {GONE_NAME}\n"
+        try:
+            hosts.write_text(hosts.read_text(encoding="utf-8") + marker, encoding="utf-8")
+            archive = self._old_hub_archive(sc, fakes, ip)
+            if archive is None:
+                raise fx.Fail("no archive; see the log")
+            fx.uninstall(run, self.rel, "v8-before-restore")
+            self._fresh_native(sc, "v8-restore-install")
+            self._config_names_native(sc, "before the check step")
+            r = self._cli("restore", "--import", str(archive), "--check", name="v8-restore-check", timeout=3600)
+            run.check(sc, "the check step exits 0, prints what it would import and changes nothing",
+                      r.returncode == 0 and "would import" in (r.stdout + r.stderr).lower(), r.stdout[-600:] + r.stderr[-400:])
+            c, spools = fx.inventory("GET", "/spool?allow_archived=true")
+            run.check(sc, "after the check step the inventory is still empty", c == 200 and spools == [], str(spools)[:200])
+            self._config_names_native(sc, "after the check step")
+            pre = fx.root_python("import sys, json, tempfile\nfrom pathlib import Path\nfrom spoolwarden.backup import restore_flow as f\n"
+                                 "with tempfile.TemporaryDirectory() as d:\n    _, rep = f.convert_spoolman_archive(Path(sys.argv[1]), Path(d))\n"
+                                 "    print(rep.sha256())\n".replace("sys.argv[1]", repr(str(archive))))
+            checked = pre.stdout.strip().splitlines()[-1] if pre.stdout.strip() else ""
+            # between the check and the restore: printer C stops resolving (it was already unresolvable by name) and
+            # printer B's Moonraker setting changes to another address
+            hosts.write_text(hosts.read_text(encoding="utf-8").replace(marker, ""), encoding="utf-8")
+            fakes["B"].spoolman_server = f"http://192.0.2.77:{LISTENER_PORT}"
+            r = self._cli("restore", "--import", str(archive), "--yes", name="v8-restore", timeout=3600)
+            text = r.stdout + r.stderr
+            run.check(sc, "the restore with import is not refused", r.returncode == 0, text[-1200:])
+            run.check(sc, "the report hash equals the check step's hash of the same archive",
+                      bool(checked) and (self._report() or {}).get("sha256") == checked, checked)
+            run.check(sc, "the printer that no longer resolves is skipped and listed, not a failure",
+                      "E2E Printer C" in text, text[-800:])
+            st = self._listener_state()
+            run.check(sc, "the listener policy lists the restored printers' address and not the skipped printer",
+                      st.get("on") is True and st.get("clients") == [ip], str(st))
+            run.check(sc, "printers pending are computed after the restore: B (changed setting) is listed, A is not",
+                      any(o[0] == "E2E Printer B" and o[1] == "elsewhere" for o in st.get("off", []))
+                      and not any(o[0] == "E2E Printer A" for o in st.get("off", [])), str(st))
+            self._config_names_native(sc, "after the restore")
+            c, spools = fx.inventory("GET", "/spool?allow_archived=true")
+            run.check(sc, "the archive's spools are in the inventory", c == 200 and isinstance(spools, list), str(c))
+            # a restored copy never keeps printers it could drive: forget them all (never --repoint-printers on a copy)
+            for name in ("A", "B"):
+                r = self._cli("printer", "forget", f"E2E Printer {name}", "--yes", name=f"v8-forget-{name}")
+                run.check(sc, f"the restored copy forgets E2E Printer {name}", r.returncode == 0, r.stdout[-300:] + r.stderr[-300:])
+            r = self._cli("printer", "list", name="v8-printer-list")
+            run.check(sc, "no printer is left on the restored copy", r.returncode == 0 and "E2E Printer" not in r.stdout, r.stdout[-400:])
+        finally:
+            try:
+                hosts.write_text(hosts.read_text(encoding="utf-8").replace(marker, ""), encoding="utf-8")
+            except OSError:
+                pass
+            for fake in fakes.values():
+                fake.close()
+        run.skip(sc, "an import-mode restore forced to fail after the folder swap", "needs a failure-injection point in the restore "
+                 "code (no interface lists one): moved to NI-5's unit tests / the U tests")

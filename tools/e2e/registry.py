@@ -32,7 +32,9 @@ SCENARIO_SPECS: tuple[ScenarioSpec, ...] = (
     ScenarioSpec("v3", "V3) all-in-one, station-only and Enterprise fresh installs", "v3_modes", None),
     ScenarioSpec("v5", "V5) import content check against the fixture Spoolman", "v5_import_content", None),
     ScenarioSpec("v6", "V6) the previous native release updated to this checkout: store identical, meta file made", "v6_native_update", None),
+    ScenarioSpec("v6b", "V6b) a previous native release updated by a release whose install.sh fails: the updater restores it", "v6b_update_fails", None),
     ScenarioSpec("v7", "V7) API import from the remote fixture: self-signed certificate, active writer, import anyway", "v7_remote_api", None),
+    ScenarioSpec("v7b", "V7b) a foreign process on the listener port: the Klipper listener switch is refused", "v7b_foreign_listener", None),
     ScenarioSpec("v8", "V8) file import against API import of the same data", "v8_file_vs_api", None),
 )
 

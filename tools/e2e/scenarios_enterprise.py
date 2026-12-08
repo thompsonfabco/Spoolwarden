@@ -240,7 +240,7 @@ class EnterpriseScenariosMixin:
     @staticmethod
     def _delete_spools(ids: list[int]) -> None:
         for sid in ids:
-            code, _ = fx.inventory("DELETE", f"/spool/{sid}")
+            code, _ = fx.inventory("PATCH", f"/spool/{sid}", {"archived": True})
             if code != 200:
                 raise fx.Fail(f"cannot delete spool {sid} from the inventory: {code}")
 

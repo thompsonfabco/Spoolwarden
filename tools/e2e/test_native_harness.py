@@ -45,9 +45,10 @@ def test_every_native_scenario_is_registered_and_implemented():
     scen = _load("tools.e2e.scenarios_native")
     imp = _load("tools.e2e.scenarios_import")
     for key, meth in (("v1", "v1_fresh_guided"), ("v2", "v2_fresh_flags"), ("v3", "v3_modes"), ("v5", "v5_import_content"),
-                      ("v6", "v6_native_update"), ("v7", "v7_remote_api"), ("v8", "v8_file_vs_api")):
+                      ("v6", "v6_native_update"), ("v6b", "v6b_update_fails"), ("v7", "v7_remote_api"), ("v7b", "v7b_foreign_listener"),
+                      ("v8", "v8_file_vs_api")):
         assert reg.SCENARIOS[key][1] == meth and reg.NEEDS[key] is None
-        assert callable(getattr(scen.NativeScenariosMixin if key in ("v1", "v2", "v3", "v6") else imp.ImportScenariosMixin, meth))
+        assert callable(getattr(scen.NativeScenariosMixin if key in ("v1", "v2", "v3", "v6", "v6b") else imp.ImportScenariosMixin, meth))
 
 
 def test_no_install_in_the_harness_names_the_old_inventory_module():
@@ -156,3 +157,53 @@ def test_the_trusted_certificate_leg_takes_a_fresh_snapshot_after_the_writer_leg
     text = (E2E / "scenarios_import.py").read_text(encoding="utf-8")
     leg = text.split("def v7_remote_api", 1)[1]
     assert leg.index("t.join(5)") < leg.rindex("expected = fixture.snapshot") < leg.index('"v7-trusted"')
+
+
+def test_a_skipped_leg_is_recorded_as_skipped_not_as_a_pass(tmp_path, capsys):
+    fx = _load("tools.e2e.fixtures")
+    run = fx.Run(tmp_path)
+    run.skip("v1", "a leg", "needs an emulator")
+    run.check("v1", "a check", True)
+    assert [r.get("skipped", False) for r in run.results] == [True, False]
+    assert "SKIP a leg: needs an emulator" in capsys.readouterr().out
+    assert "skipped" in (E2E / "runner.py").read_text(encoding="utf-8").split("bad = [", 1)[1].split("except fx.Skip", 1)[0]
+
+
+def test_the_inventory_helper_uses_the_public_client_only():
+    text = (E2E / "fixtures.py").read_text(encoding="utf-8")
+    call = text.split("_INVENTORY_CALL =", 1)[1].split('"""        #', 1)[0]
+    assert "client._request" not in call and "client.get(path)" in call and "DELETE" not in call
+
+
+def test_the_fake_moonraker_reports_its_spoolman_setting_and_the_hub_reads_nothing_it_cannot_answer():
+    fm = _load("tools.e2e.fake_moonraker")
+    import socket
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    fake = fm.FakeMoonraker("127.0.0.1", port)
+    try:
+        def get(path):
+            return json.loads(urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", timeout=5).read())["result"]
+        assert "spoolman" not in get("/server/config")["config"] and get("/printer/info")["state"] == "ready"
+        fake.spoolman_server = "http://192.0.2.9:7912"
+        assert get("/server/config")["config"]["spoolman"]["server"] == "http://192.0.2.9:7912"
+        with pytest.raises(urllib.error.HTTPError):
+            get("/nope")
+    finally:
+        fake.close()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the harness runs on Linux")
+def test_the_sidecar_copy_is_made_in_wal_mode_with_both_files(tmp_path):
+    import sqlite3
+    imp = _load("tools.e2e.scenarios_import")
+    src = tmp_path / "src.db"
+    con = sqlite3.connect(src)
+    con.execute("create table t (x)")
+    con.execute("insert into t values (1)")
+    con.commit()
+    con.close()
+    made = imp.ImportScenariosMixin._wal_copy(None, src, tmp_path / "copy.db")
+    assert len(made) == 3 and made[1].stat().st_size > 0 and made[2].exists()
+    assert sqlite3.connect(made[0]).execute("select x from t").fetchall() == [(1,)]

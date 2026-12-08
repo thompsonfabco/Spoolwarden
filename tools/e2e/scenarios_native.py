@@ -1,4 +1,5 @@
-"""Native-install end-to-end scenarios V1-V3 and V6 (plan 7.1): fresh native installs, and a previous native release updated.
+"""Native-install end-to-end scenarios V1-V3, V6 and V6b (plan 7.1): fresh native installs, and a previous native release updated
+(or failed to update).
 
 Every install of this checkout names no old-inventory module. The scenarios that import from the fixture (V5, V7, V8) are in
 scenarios_import.py. The commands used are the ones of INTERFACES-wave1.md and INTERFACES-wave1-builder2.md section 3.
@@ -67,7 +68,7 @@ def run_in_pty(cmd: list[str], answers=GUIDED_ANSWERS, timeout: float = 1800, en
 
 
 class NativeScenariosMixin:
-    """V1-V3 and V6 with the helpers the import scenarios share, mixed into E2E."""
+    """V1-V3, V6 and V6b with the helpers the import scenarios share, mixed into E2E."""
 
     # ---- helpers
     def _cli(self, *args: str, name: str, timeout: float = 1800, input_text: str | None = None):
@@ -147,8 +148,8 @@ class NativeScenariosMixin:
         r = self._cli("add", name="cli-add")
         run.check(sc, "spoolwarden add exits 0 and prints the web app address (it adds nothing itself)",
                   r.returncode == 0 and "/intake" in r.stdout, r.stdout[-400:])
-        print("  SKIP a first spool added from the setup console, the phone web app and the Android app: they need a browser "
-              "and an emulator, which this harness does not drive", flush=True)
+        run.skip(sc, "a first spool added from the setup console, the phone web app and the Android app",
+                 "they need a browser and an emulator, which this harness does not drive")
 
     # ---- V2) fresh non-interactive and custom list
     def v2_fresh_flags(self, sc="v2") -> None:
@@ -165,7 +166,7 @@ class NativeScenariosMixin:
             self.installed = True
             self._wait_hub()
             self._native_state_checks(sc, label)
-        print("  SKIP the custom feature checklist drawn on /dev/tty (cursor keys): the --modules list stands in for it", flush=True)
+        run.skip(sc, "the custom feature checklist", "it is drawn on /dev/tty with cursor keys; the --modules list stands in for it")
 
     # ---- V3) all-in-one, station-only, Enterprise
     def v3_modes(self, sc="v3") -> None:
@@ -229,3 +230,56 @@ class NativeScenariosMixin:
         run.check(sc, "the old inventory's program and unit are gone after the update", not left, ", ".join(left))
         run.check(sc, "its data folder is kept until the owner removes it (D16)", fx.OLD_SPOOLMAN_PATHS[1].is_dir(),
                   str(fx.OLD_SPOOLMAN_PATHS[1]))
+
+    # ---- V6b) a previous native release updated by a release whose install.sh fails
+    def v6b_update_fails(self, sc="v6b") -> None:
+        run, rel = self.run, self.rel
+        if not self.previous:
+            raise fx.Skip("needs --previous with a tag of 0.7.7 or later")
+        if fx.nothing_installed():
+            fx.uninstall(run, rel, "v6b-uninstall")
+        self.foreign_install = True
+        tree, old, dist = rel.build_previous(self.previous)
+        if fx.version_tuple(old) < fx.NATIVE_SINCE:
+            raise fx.Skip(f"{self.previous} is {old}: older than the first release with a native inventory")
+        major, minor, patch = (int(x) for x in self.v2.split("."))
+        bad = f"{major}.{minor}.{patch + 1}"          # a release newer than v2, built with an install.sh that fails at its end
+
+        def break_install(copy: Path) -> None:
+            with open(copy / "install" / "install.sh", "a", encoding="utf-8", newline="\n") as f:
+                f.write('\necho "e2e: forced failure after the program install" >&2\nexit 1\n')
+        rel.build(bad, mutate=break_install)
+        repo = "e2e/native-update-fails"
+        rel.publish(old, repo=repo, dist=dist)
+        if rel.server is None:
+            rel.serve()
+        r = run.sh(["bash", str(tree / "get.sh"), "--api", rel.api, "--repo", repo, "--modules", fx.PREVIOUS_MODULES,
+                    "--set", f"web.public_url={fx.PUBLIC_URL}"], name="v6b-get-previous", timeout=3600)
+        run.check(sc, f"{old} installs", r.returncode == 0 and fx.installed_version() == old, r.stderr[-800:])
+        if r.returncode:
+            raise fx.Fail("install of the previous release failed")
+        self._previous_native(sc, old)
+        self._wait_hub()
+        auth = self._pair()
+        code, added = fx.jhttp("POST", f"{fx.KIT}/api/intake/add", headers=auth, body={"items": [fx.SEED_ITEM], "dry_run": False})
+        run.check(sc, f"{old}: a spool is added", code == 200, f"{code} {added}")
+        before = subprocess.run([str(fx.VENV_PY), "-I", "-c", DUMP_TABLES, str(STORE)], capture_output=True, text=True).stdout
+        cfg = fx.read_cfg()
+        cfg["updates"] = {"api": rel.api, "repo": repo}
+        fx.write_cfg(cfg)
+        rel.publish(bad, repo=repo)
+        self._retained_backup(sc, "v6b-backup")
+        r = self._update(name="v6b-update", timeout=3600)
+        run.check(sc, "the update with the failing install.sh exits non-zero", r.returncode != 0, r.stdout[-800:] + r.stderr[-800:])
+        run.check(sc, f"the updater put {old} back", fx.installed_version() == old, str(fx.installed_version()))
+        self._wait_hub()
+        act = fx.wait_for(lambda: (lambda a: a if set(a.values()) == {"active"} else None)(
+            fx.units_active(fx.INVENTORY_UNIT, "filament-kit.service")), 90, 2)
+        run.check(sc, "the inventory and Hub units are active again", bool(act))
+        code, spools = fx.inventory("GET", "/spool")
+        run.check(sc, "the inventory works and still holds the spool", code == 200 and isinstance(spools, list) and len(spools) == 1,
+                  f"{code} {str(spools)[:200]}")
+        after = subprocess.run([str(fx.VENV_PY), "-I", "-c", DUMP_TABLES, str(STORE)], capture_output=True, text=True).stdout
+        run.check(sc, "the store's tables are unchanged", after == before)
+        r = self._cli("backup", "create", name="v6b-backup-after")
+        run.check(sc, "a backup can be made afterwards", r.returncode == 0, r.stderr[-400:])

@@ -89,6 +89,11 @@ class Fail(Exception):
 class Run:
     """Command runner and check recorder for an e2e invocation."""
 
+    def skip(self, scenario: str, what: str, reason: str) -> None:
+        """Record a leg that was not run: shown as SKIP, kept in results.json as skipped (never as a pass), counted in the summary."""
+        print(f"  SKIP {what}: {reason}", flush=True)
+        self.results.append({"scenario": scenario, "check": what, "ok": True, "skipped": True, "reason": reason})
+
     def __init__(self, work: Path):
         self.work = work
         self.logs = work / "log"
@@ -261,14 +266,17 @@ method, path, body = json.loads(sys.argv[1])
 cfg = config.load()
 client = configured_client(cfg, default=Spoolman) if configured_client else Spoolman(cfg["spoolman_url"])
 try:
-    print(json.dumps([200, client._request(method, path, body)]))
+    call = {"GET": lambda: client.get(path), "POST": lambda: client.post(path, body), "PATCH": lambda: client.patch(path, body),
+            "PUT": lambda: client.put(path, body)}[method]       # the client's public methods only
+    print(json.dumps([200, call()]))
 except SpoolmanError as e:
     print(json.dumps([e.status or 0, str(e)]))
 """        # runs in the Hub's venv as the service user: the inventory is reached as the Hub reaches it, never by a raw port
 
 
 def inventory(method: str, path: str, body=None) -> tuple[int, object]:
-    """One request to the Hub's inventory as the Hub makes it (path under /api/v1, e.g. "/spool/3"): (status, answer)."""
+    """One GET, POST, PATCH or PUT to the Hub's inventory as the Hub makes it (path under /api/v1, e.g. "/spool/3"):
+    (status, answer). There is no delete: a spool is archived with a PATCH."""
     r = subprocess.run(
         ["runuser", "-u", "filament-kit", "--", str(VENV_PY), "-I", "-c", _INVENTORY_CALL, json.dumps([method, path, body])],
         capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL,
@@ -461,8 +469,9 @@ class Releases:
         m = re.search(r'^__version__ = "([^"]+)"', (SRC / "server/spoolwarden/__init__.py").read_text(), re.M)
         return m[1]
 
-    def build(self, version: str) -> Path:
-        """dist/ of a release built from a copy of this checkout carrying the throwaway key and `version`."""
+    def build(self, version: str, mutate=None) -> Path:
+        """dist/ of a release built from a copy of this checkout carrying the throwaway key and `version`; `mutate(tree)`, when
+        given, changes the copy before it is built (V6b makes an install.sh that fails)."""
         tree = self.copy_tree(self.work / f"tree-{version}")
         sign_release.set_pubkey(tree, self.pub)
         # server/pyproject.toml takes its version from __version__ (dynamic), so only this file carries it
@@ -473,6 +482,8 @@ class Releases:
             if not re.search(pat.replace('[^"]+', re.escape(version)), new, re.M):
                 raise Fail(f"cannot set version {version} in {rel}")
             f.write_text(new, encoding="utf-8")
+        if mutate is not None:
+            mutate(tree)
         dist = self.work / f"dist-{version}"
         env = dict(self.build_env(), FK_DIST=str(dist), FK_NO_APP="1", FK_LIBRARY_SRC=str(self.work / "no-library"))
         r = self.run.sh(

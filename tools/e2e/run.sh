@@ -112,6 +112,7 @@ remove_fixture_spoolman() {
     rm -f /etc/systemd/system/fk-e2e-spoolman.service
     rm -rf /opt/fk-e2e-spoolman /opt/fk-e2e-spoolman.new /var/lib/fk-e2e-spoolman
     userdel fk-e2e-spoolman 2>/dev/null
+    sed -i '/ e2e-gone.test$/d' /etc/hosts 2>/dev/null      # the V8 scenario's unresolvable printer name
     groupdel fk-e2e-spoolman 2>/dev/null
     systemctl daemon-reload 2>/dev/null
     systemctl reset-failed fk-e2e-spoolman.service 2>/dev/null

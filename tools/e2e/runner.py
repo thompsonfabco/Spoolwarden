@@ -192,7 +192,8 @@ def main() -> int:
                 e2e.prepare(key)
                 getattr(e2e, meth)()
                 bad = [r for r in run.results[n:] if not r["ok"]]
-                status[key] = "fail" if bad else "pass"
+                skipped = [r for r in run.results[n:] if r.get("skipped")]
+                status[key] = "fail" if bad else (f"pass ({len(skipped)} leg(s) skipped)" if skipped else "pass")
             except fx.Skip as e:
                 status[key] = f"skip: {e}"
                 print(f"  SKIP {e}")
