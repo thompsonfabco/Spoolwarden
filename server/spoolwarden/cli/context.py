@@ -468,9 +468,11 @@ def _run_apply(*, pairing: bool = True) -> int:
         if inventory_migration.write_missing_report():  # a cut between the update's save and its report write (F-07-2):
             updates._write_state(**{updates.MIGRATED: update_migration.FROM_VERSION})  # `finish` did not run either
         # a repair of a switch that was saved but not finished (the line the failed update prints): the updater's record of
-        # the failed install is stale now that the version it names runs on the built-in inventory, and `finish` did not run
+        # the failed install is stale now that the version it names runs on the built-in inventory, and `finish` did not run;
+        # only the cutover's report marks that (an ordinary updater install onto a native Hub has the same state and no report)
         done = updates._read_state()
-        if done.get("failed") and done.get("failed") == updates.current_version() and cfg.get("inventory_backend") == "native":
+        if (done.get("failed") and done.get("failed") == updates.current_version() and cfg.get("inventory_backend") == "native"
+                and inventory_migration.report_path().exists()):
             updates._write_state(previous=None, failed=None, **{updates.MIGRATED: update_migration.FROM_VERSION})
     except (OSError, ValueError, ImportError):
         pass
