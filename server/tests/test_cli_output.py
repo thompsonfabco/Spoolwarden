@@ -91,7 +91,7 @@ def test_a_row_is_glyph_word_text_and_a_fix_line_is_under_the_text(cfg, capsys):
     while lines[cont].startswith(" " * 18) and "Fix:" not in lines[cont]:
         cont += 1                       # the wrapped rest of the text lines up with the text
     fix = lines[cont:cont + 2]          # the Fix line lines up with the text too, and wraps under its own words
-    assert fix == [" " * 18 + "Fix: check that the remote Spoolman is running and", " " * 23 + "spoolman_url is right"]
+    assert fix[0] == " " * 18 + "Fix: sudo systemctl start filament-kit-inventory.service"
     assert any(x.startswith("  + OK            certificate present, fingerprint ab12 ab12 ab12") for x in lines)
     assert any(x.startswith("  * note          display name: Workshop hub") for x in lines)
 

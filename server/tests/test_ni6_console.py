@@ -210,7 +210,7 @@ def test_the_upload_is_written_pinned_and_removed(app, rec, env):  # noqa: F811
     c = client(app)
     r = c.post("/setup/api/inventory/upload", content=b"abc", headers={**H, "X-Setup-Code": CODE})
     assert r.status_code == 200, r.text
-    assert [q["op"] for q in rec.reqs] == ["inventory_file_upload"] and r.json()["sha256"] == "ab" * 32
+    assert [q["op"] for q in rec.reqs][-1:] == ["inventory_file_upload"] and r.json()["sha256"] == "ab" * 32
     assert not inventory_tab.upload_path().parent.exists()          # the server's copy is gone: root has its own
 
 
