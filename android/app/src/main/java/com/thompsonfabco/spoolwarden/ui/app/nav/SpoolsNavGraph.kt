@@ -131,7 +131,6 @@ private fun NavGraphBuilder.spoolsListRoute(env: NavGraphEnv) {
             initializer {
                 SearchViewModel(
                     loadLow = { env.currentApi().lowSpools().spools },
-                    loadSpoolmanUrl = { env.currentApi().spools("", null).spoolmanUrl },
                     exportCsv = { file -> env.currentApi().exportCsv(EXPORT_SPOOLS_SET, file) },
                     loadChecked = { env.currentApi().spools("", SpoolFilter.CHECKED_OUT) },
                     returnSpool = { id -> env.currentApi().returnSpool(id) },

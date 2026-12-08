@@ -56,7 +56,6 @@ private fun answer(
         HubDevice("Station", "station", null, null, outOfDate = true, thisOne = false),
     ) else emptyList(),
     recordsKept = if (full) 41L else null,
-    spoolmanUrl = null,
     hubPage = if (full) "https://hub.local:8710/setup" else null,
 )
 

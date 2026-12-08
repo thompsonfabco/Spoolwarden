@@ -180,11 +180,20 @@ internal suspend fun usageByMonth(api: Api, id: String): List<UsageMonth>? = wit
 }
 
 /**
- * `GET api/export/{set}.csv` into [to] (`usage` takes [days] and [printer]; `recent` and `spoolman-spools` take
+ * `GET api/export/{set}.csv` into [to] (`usage` takes [days] and [printer]; `recent` and `inventory-spools` take
  * neither): the file is written beside it and only then put in place, so a cut download leaves nothing. 404 is an
- * older Hub (or a Spoolman without its export).
+ * older Hub; for `inventory-spools` the 0.7.x name `spoolman-spools` is asked then, so a 0.7.7 Hub still exports.
  */
 internal suspend fun exportCsv(api: Api, set: String, to: File, days: Int?, printer: String?) {
+    try {
+        exportCsvSet(api, set, to, days, printer)
+    } catch (e: ApiError) {
+        if (set != ApiEndpoints.SPOOLS_CSV || e.status != 404) throw e
+        exportCsvSet(api, ApiEndpoints.SPOOLS_CSV_LEGACY, to, days, printer)
+    }
+}
+
+private suspend fun exportCsvSet(api: Api, set: String, to: File, days: Int?, printer: String?) {
     with(api) {
         val part = File(to.parentFile, to.name + ".part")
         try {

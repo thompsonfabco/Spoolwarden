@@ -112,10 +112,10 @@ internal object ReadTag : KSerializer<String?> {
 }
 
 /**
- * `GET /api/spools` with its `spoolman_url` (absent when Spoolman cannot be reached from where the phone is).
+ * `GET /api/spools`. A 0.7.7 Hub also sent a `spoolman_url`; it is ignored (the app has no Open Spoolman).
  * [filters] is the top-level `filters` list (the filter names this Hub applies); null when absent, which is an older Hub.
  */
-data class SpoolsAnswer(val spools: List<JsonObject>, val spoolmanUrl: String?, val filters: List<String>? = null, val total: Int? = null)
+data class SpoolsAnswer(val spools: List<JsonObject>, val filters: List<String>? = null, val total: Int? = null)
 
 /** Where a spool is loaded: the `loaded` field of the spool view. */
 data class SpoolLoaded(val printerId: String, val printer: String, val slot: String)

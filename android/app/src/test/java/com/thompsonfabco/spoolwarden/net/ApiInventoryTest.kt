@@ -1,0 +1,217 @@
+package com.thompsonfabco.spoolwarden.net
+
+import com.thompsonfabco.spoolwarden.alerts.FakeHub
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** The inventory calls of plan 5.2 against a fake 0.8.0 Hub, and the same calls against a 0.7.7-shaped Hub (no such routes). */
+class ApiInventoryTest {
+    private val hub = FakeHub() // the last Hub answer, kept while a newer read fails
+    private val api = hub.api() // the client under test
+
+    private fun body(i: Int): JsonObject {
+        val buffer = okio.Buffer()
+        hub.requests[i].body!!.writeTo(buffer)
+        return Json.parseToJsonElement(buffer.readUtf8()).jsonObject
+    }
+
+    /** What a 0.7.7 Hub answers for a path it does not serve: 404 `not_found` with the bare message "Not Found". */
+    private val oldHub: (okhttp3.Request) -> Pair<Int, String> = { _ -> 404 to """{"error": "not_found", "message": "Not Found"}""" }
+
+    @Test fun stateIsReadWithEveryPart() = runBlocking {
+        hub.handler = { _ -> 200 to STATE }
+        val s = api.inventoryState()!!
+        assertEquals("/api/inventory/state", hub.requests[0].url.encodedPath)
+        assertFalse(s.empty)
+        assertEquals(ImportCounts(3, 12, 40), s.report!!.counts)
+        assertEquals("managed", s.report!!.kind)
+        assertEquals(2, s.report!!.flagged) // one weightless spool, one shared tag group
+        assertEquals(listOf("API imports cannot see deleted ids"), s.report!!.notes)
+        assertEquals(listOf(PendingPrinter("p-1", "Voron", "192.168.1.9", "moonraker")), s.printersPending)
+        assertEquals(OldData("inventory.db.aside-2026-12-01", "store", "2026-12-01", 4096), s.oldData.single())
+        assertEquals("spoolman_config", s.failClosed!!.case)
+        assertEquals("sudo spoolwarden modules apply", s.failClosed!!.fix)
+        assertTrue(s.listener!!.armed)
+        assertEquals("#inventory/import", s.console.hash(ConsoleScreens.IMPORT))
+    }
+
+    @Test fun anEmptyHubAndItsDemoFlagAreRead() = runBlocking {
+        hub.handler = { _ -> 200 to """{"empty": true, "demo": false, "report": null, "printers_pending": [], "old_data": [],
+            "fail_closed": null, "listener": null, "console": {"screens": {}}}""" }
+        val s = api.inventoryState()!!
+        assertTrue(s.empty)
+        assertNull(s.report)
+        assertNull(s.failClosed)
+        assertNull(s.listener)
+        assertTrue(s.printersPending.isEmpty())
+    }
+
+    @Test fun anOldHubHasNoStateAndTheScreenIsHiddenNotCrashed() = runBlocking {
+        hub.handler = oldHub
+        assertNull(api.inventoryState())
+        assertNull(api.inventoryFields("spool"))
+        assertNull(api.inventoryCurrency())
+    }
+
+    @Test fun otherReadFailuresAreStillThrown() {
+        hub.handler = { _ -> 503 to """{"error": "spoolman_unreachable", "message": "down"}""" }
+        assertEquals("spoolman_unreachable", assertThrows(ApiError::class.java) { runBlocking { api.inventoryState() } }.code)
+    }
+
+    @Test fun fieldsAreReadInOrderAndSavedByKey() = runBlocking {
+        hub.handler = { _ -> 200 to """[{"key": "b", "name": "B", "order": 2, "field_type": "text"},
+            {"key": "a", "name": "A", "order": 1, "field_type": "integer", "unit": "g", "choices": ["x"], "multi_choice": true},
+            {"name": "no key"}]""" }
+        val list = api.inventoryFields("filament")!!
+        assertEquals("/api/inventory/fields/filament", hub.requests[0].url.encodedPath)
+        assertEquals(listOf("a", "b"), list.map { it.key })
+        assertEquals("g", list[0].unit)
+        assertTrue(list[0].multiChoice)
+        val (result, now) = api.saveInventoryField("spool", "dryer", FieldChange("Dryer", order = 3, fieldType = "choice", choices = listOf("a", "b")))
+        assertEquals(InventoryResult.Done, result)
+        assertEquals("POST", hub.requests[1].method)
+        assertEquals("/api/inventory/fields/spool/dryer", hub.requests[1].url.encodedPath)
+        assertEquals("Dryer", body(1)["name"]!!.jsonPrimitive.content)
+        assertEquals("3", body(1)["order"]!!.jsonPrimitive.content)
+        assertEquals("choice", body(1)["field_type"]!!.jsonPrimitive.content)
+        assertEquals(listOf("a", "b"), body(1)["choices"]!!.jsonArray.map { it.jsonPrimitive.content })
+        assertEquals(2, now.size)
+    }
+
+    @Test fun aRenameSendsNoTypeAndNoChoices() = runBlocking {
+        hub.handler = { _ -> 200 to "[]" }
+        api.saveInventoryField("spool", "dryer", FieldChange("Dryer 2"))
+        assertEquals(setOf("name"), body(0).keys)
+    }
+
+    @Test fun aReplyThatIsOneFieldMakesTheAppReadTheListAgain() = runBlocking {
+        hub.handler = { r ->
+            if (r.method == "POST") 200 to """{"key": "dryer", "name": "Dryer", "order": 1, "field_type": "text"}"""
+            else 200 to """[{"key": "dryer", "name": "Dryer", "order": 1, "field_type": "text"}]"""
+        }
+        val (result, now) = api.saveInventoryField("spool", "dryer", FieldChange("Dryer", fieldType = "text"))
+        assertEquals(InventoryResult.Done, result)
+        assertEquals(listOf("dryer"), now.map { it.key })
+        assertEquals(listOf("POST", "GET"), hub.requests.map { it.method })
+    }
+
+    @Test fun aTypeChangeIsTheHubsRefusalWithItsWords() = runBlocking {
+        hub.handler = { _ -> 400 to """{"error": "bad_field", "message": "A field's type cannot change."}""" }
+        val (result, _) = api.saveInventoryField("spool", "dryer", FieldChange("Dryer"))
+        assertEquals(InventoryResult.Refused("bad_field", "A field's type cannot change."), result)
+    }
+
+    @Test fun currencyIsReadAndSaved() = runBlocking {
+        hub.handler = { _ -> 200 to """{"currency": "EUR"}""" }
+        assertEquals("EUR", api.inventoryCurrency())
+        assertEquals(InventoryResult.Done, api.setInventoryCurrency("USD"))
+        assertEquals("PUT", hub.requests[1].method)
+        assertEquals("USD", body(1)["currency"]!!.jsonPrimitive.content)
+        hub.handler = { _ -> 400 to """{"error": "bad_currency", "message": "Not a currency code."}""" }
+        assertEquals(InventoryResult.Refused("bad_currency", "Not a currency code."), api.setInventoryCurrency("zz"))
+    }
+
+    @Test fun vendorEditPatchesTheVendor() = runBlocking {
+        hub.handler = { _ -> 200 to """{"id": 4, "name": "Prusa"}""" }
+        assertEquals(InventoryResult.Done, api.editVendor(4, buildJsonObject { put("name", "Prusa") }))
+        assertEquals("PATCH", hub.requests[0].method)
+        assertEquals("/api/vendors/4", hub.requests[0].url.encodedPath)
+        hub.handler = { _ -> 404 to """{"error": "not_found", "message": "No such vendor."}""" }
+        assertEquals(InventoryResult.Refused("not_found", "No such vendor."), api.editVendor(9, JsonObject(emptyMap())))
+    }
+
+    @Test fun deleteTakes204AsDoneAndInUseWithItsCount() = runBlocking {
+        hub.handler = { _ -> 204 to "" }
+        assertEquals(InventoryResult.Done, api.deleteFilament(5))
+        assertEquals("DELETE", hub.requests[0].method)
+        assertEquals("/api/filaments/5", hub.requests[0].url.encodedPath)
+        assertEquals(InventoryResult.Done, api.deleteVendor(6))
+        assertEquals("/api/vendors/6", hub.requests[1].url.encodedPath)
+        hub.handler = { _ -> 409 to """{"error": "in_use", "message": "Still used.", "used_by": 3}""" }
+        assertEquals(InventoryResult.InUse(3), api.deleteVendor(6))
+        hub.handler = { _ -> 409 to """{"error": "in_use", "message": "Still used."}""" }
+        assertEquals(InventoryResult.InUse(null), api.deleteFilament(5))
+    }
+
+    @Test fun anOldHubAnswersWritesWithMissingNeverACrash() = runBlocking {
+        hub.handler = oldHub
+        assertEquals(InventoryResult.Missing, api.deleteFilament(1))
+        assertEquals(InventoryResult.Missing, api.deleteVendor(1))
+        assertEquals(InventoryResult.Missing, api.editVendor(1, JsonObject(emptyMap())))
+        assertEquals(InventoryResult.Missing, api.setInventoryCurrency("EUR"))
+        assertEquals(InventoryResult.Missing, api.startDemo())
+        assertEquals(InventoryResult.Missing, api.saveInventoryField("spool", "k", FieldChange("n", fieldType = "text")).first)
+    }
+
+    @Test fun aHubWithTheStateRouteButNotAWriteRouteGivesMissingNotARawNotFound() = runBlocking {
+        hub.handler = { r -> if (r.method == "GET") 200 to "{}" else 404 to """{"error": "not_found", "message": "Not Found"}""" }
+        assertEquals(InventoryResult.Missing, api.deleteVendor(1))
+        // but a real "no such vendor" from a Hub that has the route is the Hub's own refusal
+        hub.handler = { _ -> 404 to """{"error": "not_found", "message": "No such vendor."}""" }
+        assertEquals(InventoryResult.Refused("not_found", "No such vendor."), api.deleteVendor(1))
+    }
+
+    @Test fun aDeviceTokenGets403OnTheAdminOnlyWritesAndTheAppHandsOff() = runBlocking {
+        hub.handler = { _ -> 403 to """{"error": "forbidden", "message": "Admin only."}""" }
+        assertEquals(InventoryResult.AdminOnly, api.saveInventoryField("spool", "k", FieldChange("n", fieldType = "text")).first)
+        assertEquals(InventoryResult.AdminOnly, api.setInventoryCurrency("EUR"))
+        assertEquals(InventoryResult.AdminOnly, api.deleteFilament(1))
+        assertEquals(InventoryResult.AdminOnly, api.deleteVendor(1))
+        assertEquals(InventoryResult.AdminOnly, api.startDemo())
+    }
+
+    @Test fun aVendorEditOr401IsNotAHandOff() {
+        hub.handler = { _ -> 403 to """{"error": "forbidden", "message": "No."}""" }
+        assertEquals(403, assertThrows(ApiError::class.java) { runBlocking { api.editVendor(1, JsonObject(emptyMap())) } }.status)
+        hub.handler = { _ -> 401 to """{"error": "unauthorized", "message": "Pair again."}""" }
+        assertEquals(401, assertThrows(ApiError::class.java) { runBlocking { api.deleteVendor(1) } }.status)
+        assertEquals(401, assertThrows(ApiError::class.java) { runBlocking { api.startDemo() } }.status)
+    }
+
+    @Test fun offlineIsThrownNotHidden() {
+        hub.handler = { _ -> throw java.io.IOException("no route") }
+        val e = assertThrows(ApiError::class.java) { runBlocking { api.deleteVendor(1) } }
+        assertEquals(0, e.status)
+    }
+
+    @Test fun aHubThatAnswersDemoFalseDidNotStartIt() = runBlocking {
+        hub.handler = { _ -> 200 to """{"demo": false}""" }
+        assertEquals(InventoryResult.NotStarted, api.startDemo())
+    }
+
+    @Test fun sampleDataStartsWithAPostAndTheHubRefusesRealData() = runBlocking {
+        hub.handler = { _ -> 200 to """{"demo": true}""" }
+        assertEquals(InventoryResult.Done, api.startDemo())
+        assertEquals("POST", hub.requests[0].method)
+        assertEquals("/api/demo/start", hub.requests[0].url.encodedPath)
+        hub.handler = { _ -> 409 to """{"error": "not_empty", "message": "This Hub has real data."}""" }
+        assertEquals(InventoryResult.Refused("not_empty", "This Hub has real data."), api.startDemo())
+    }
+
+    private companion object {
+        // STATE: a 0.8.0 state answer with every part
+        const val STATE = """{
+          "empty": false, "demo": false,
+          "report": {"kind": "managed", "finished": "2026-12-01T10:00:00+00:00", "counts": {"vendors": 3, "filaments": 12, "spools": 40},
+                     "difference": null, "anomalies": {"null_initial_weight": [4], "used_over_initial": [], "shared_nfc": [[7, 8]]},
+                     "printers": [], "printers_pending": [], "notes": ["API imports cannot see deleted ids"]},
+          "printers_pending": [{"printer_id": "p-1", "name": "Voron", "server": "192.168.1.9", "reason": "moonraker"}],
+          "old_data": [{"name": "inventory.db.aside-2026-12-01", "kind": "store", "date": "2026-12-01", "size": 4096}],
+          "fail_closed": {"case": "spoolman_config", "text": "Settings still name Spoolman.", "fix": "sudo spoolwarden modules apply"},
+          "listener": {"on": true, "armed": true, "port_holder": null, "printer_edits": false},
+          "console": {"screens": {"import": "#inventory/import", "report": "#inventory/report"}}
+        }"""
+    }
+}

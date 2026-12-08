@@ -171,7 +171,7 @@ class HubScreenHealthTest {
         name = "Hub", version = "0.7.0", newest = null, updateAvailable = false,
         checks = listOf(HubCheck("Hub", HubCheckState.Ok, "The Hub is running.", null)),
         gettingStarted = null, features = emptyList(), catalog = null, backup = null, reader = null, devices = emptyList(),
-        recordsKept = null, spoolmanUrl = null, hubPage = null,
+        recordsKept = null, hubPage = null,
     )
 
     private fun show(withHealth: Boolean = true) {

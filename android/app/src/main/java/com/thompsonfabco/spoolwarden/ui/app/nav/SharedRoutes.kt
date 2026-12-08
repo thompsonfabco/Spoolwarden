@@ -31,6 +31,7 @@ import com.thompsonfabco.spoolwarden.nav.TagLinkRoute
 import com.thompsonfabco.spoolwarden.nav.TagRoute
 import com.thompsonfabco.spoolwarden.nav.addDraftId
 import com.thompsonfabco.spoolwarden.nav.openAdd
+import com.thompsonfabco.spoolwarden.nav.openAddOnce
 import com.thompsonfabco.spoolwarden.nav.selectTab
 import com.thompsonfabco.spoolwarden.net.Api
 import com.thompsonfabco.spoolwarden.net.ServerInfo
@@ -46,6 +47,20 @@ import com.thompsonfabco.spoolwarden.ui.hub.HubGlanceRoute
 import com.thompsonfabco.spoolwarden.ui.hub.HubScreen
 import com.thompsonfabco.spoolwarden.ui.hub.HubUi
 import com.thompsonfabco.spoolwarden.ui.hub.HubViewModel
+import com.thompsonfabco.spoolwarden.ui.inventory.FieldsScreen
+import com.thompsonfabco.spoolwarden.ui.inventory.FieldsViewModel
+import com.thompsonfabco.spoolwarden.ui.inventory.InventoryBackend
+import com.thompsonfabco.spoolwarden.ui.inventory.InventoryFieldsRoute
+import com.thompsonfabco.spoolwarden.ui.inventory.InventoryRoute
+import com.thompsonfabco.spoolwarden.ui.inventory.InventoryScreen
+import com.thompsonfabco.spoolwarden.ui.inventory.InventoryVendorsRoute
+import com.thompsonfabco.spoolwarden.ui.inventory.InventoryViewModel
+import com.thompsonfabco.spoolwarden.ui.inventory.VendorsScreen
+import com.thompsonfabco.spoolwarden.ui.inventory.VendorsViewModel
+import com.thompsonfabco.spoolwarden.ui.inventory.consoleHandOff
+import com.thompsonfabco.spoolwarden.ui.inventory.lanConsoleAddress
+import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.thompsonfabco.spoolwarden.ui.parseWeight
 import com.thompsonfabco.spoolwarden.ui.settings.AlertsConfigModel
 import com.thompsonfabco.spoolwarden.ui.settings.AlertsConfigUi
@@ -153,7 +168,58 @@ private fun NavGraphBuilder.hubSharedRoutes(env: NavGraphEnv) {
             health = env.healthUi,
             onHealthDays = env.healthVm::setDays,
             onHealthTryAgain = env.healthVm::refresh,
+            onOpenInventory = { env.nav.navigate(InventoryRoute) { launchSingleTop = true } },
         )
+    }
+    inventoryRoutes(env)
+}
+
+private fun NavGraphBuilder.inventoryRoutes(env: NavGraphEnv) {
+    composable<InventoryRoute> {
+        if (env.api == null) {
+            HubNoticePage(env.pushPairing)
+            return@composable
+        }
+        val vm: InventoryViewModel = viewModel(factory = viewModelFactory {
+            initializer { InventoryViewModel(InventoryBackend.of(env.currentApi)) }
+        })
+        val ui by vm.state.collectAsStateWithLifecycle()
+        LaunchedEffect(env.api, env.online) { if (env.online) vm.refresh() }
+        InventoryScreen(
+            ui, env.online, lanConsoleAddress(env.config),
+            onTryAgain = vm::refresh,
+            onAddSpool = { env.nav.openAddOnce { AddPhotosRoute(env.app.addFlows.start(manual = false)) } },
+            onSample = { vm.startSample { env.hubVm.refresh() } },
+            onSaveCurrency = vm::saveCurrency,
+            onNoteShown = vm::noteShown,
+            onFields = { env.nav.navigate(InventoryFieldsRoute) },
+            onVendors = { env.nav.navigate(InventoryVendorsRoute) },
+            handOffFor = { key -> consoleHandOff(key, env.hubUi.hub ?: ui.hub, lanConsoleAddress(env.config)) },
+        )
+    }
+    composable<InventoryFieldsRoute> {
+        if (env.api == null) {
+            HubNoticePage(env.pushPairing)
+            return@composable
+        }
+        val vm: FieldsViewModel = viewModel(factory = viewModelFactory {
+            initializer { FieldsViewModel(InventoryBackend.of(env.currentApi)) }
+        })
+        val ui by vm.state.collectAsStateWithLifecycle()
+        LaunchedEffect(env.api, env.online) { if (env.online) vm.refresh() }
+        FieldsScreen(ui, vm::refresh, vm::save, vm::move, onNoteShown = {}) { key -> consoleHandOff(key, env.hubUi.hub, lanConsoleAddress(env.config)) }
+    }
+    composable<InventoryVendorsRoute> {
+        if (env.api == null) {
+            HubNoticePage(env.pushPairing)
+            return@composable
+        }
+        val vm: VendorsViewModel = viewModel(factory = viewModelFactory {
+            initializer { VendorsViewModel(InventoryBackend.of(env.currentApi)) }
+        })
+        val ui by vm.state.collectAsStateWithLifecycle()
+        LaunchedEffect(env.api, env.online) { if (env.online) vm.refresh() }
+        VendorsScreen(ui, vm::refresh, vm::rename, vm::deleteVendor, vm::deleteFilament, vm::noteShown) { key -> consoleHandOff(key, env.hubUi.hub, lanConsoleAddress(env.config)) }
     }
 }
 

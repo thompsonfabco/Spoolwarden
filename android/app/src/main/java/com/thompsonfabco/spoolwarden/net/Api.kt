@@ -173,6 +173,19 @@ class Api(
     suspend fun testVoice(speaker: Int?, speed: Int?, volume: Int?) = testVoice(this, speaker, speed, volume)
     suspend fun profileStatus(): ProfileStatus = profileStatus(this)
     suspend fun requestBuild() = requestBuild(this)
+
+    // --- built-in inventory (ApiInventory.kt) ---
+
+    suspend fun inventoryState(): InventoryState? = inventoryState(this)
+    suspend fun inventoryFields(entity: String): List<FieldDef>? = inventoryFields(this, entity)
+    suspend fun saveInventoryField(entity: String, key: String, change: FieldChange): Pair<InventoryResult, List<FieldDef>> =
+        saveInventoryField(this, entity, key, change)
+    suspend fun inventoryCurrency(): String? = inventoryCurrency(this)
+    suspend fun setInventoryCurrency(currency: String): InventoryResult = setInventoryCurrency(this, currency)
+    suspend fun editVendor(id: Int, changes: JsonObject): InventoryResult = editVendor(this, id, changes)
+    suspend fun deleteFilament(id: Int): InventoryResult = deleteFilament(this, id)
+    suspend fun deleteVendor(id: Int): InventoryResult = deleteVendor(this, id)
+    suspend fun startDemo(): InventoryResult = startDemo(this)
     suspend fun profileLines(): List<ProfileLine> = profileLines(this)
     suspend fun parents(material: String): ParentList = parents(this, material)
     suspend fun orcaParents(material: String): OrcaParentList = orcaParents(this, material)

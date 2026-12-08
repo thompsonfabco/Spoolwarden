@@ -61,7 +61,7 @@ class SearchCheckedOutTest {
     }
 
     private fun vm() = SearchViewModel(
-        loadChecked = { loadError?.let { throw it }; SpoolsAnswer(rows, null, filters, total) },
+        loadChecked = { loadError?.let { throw it }; SpoolsAnswer(rows, filters, total) },
         returnSpool = { id -> returnError?.let { throw it }; returned += id; buildJsonObject { put("id", id); returnedAt?.let { put("location", it) } } },
         undoFlow = UndoFlow(backend, now = { 1_000L }),
     ) { _, _ -> emptyList() }
@@ -206,7 +206,7 @@ class SearchCheckedOutTest {
     }
 
     @Test fun withoutAReturnCallNothingHappens() {
-        val vm = SearchViewModel(loadChecked = { SpoolsAnswer(rows, null, filters) }) { _, _ -> emptyList() }
+        val vm = SearchViewModel(loadChecked = { SpoolsAnswer(rows, filters) }) { _, _ -> emptyList() }
         vm.setCheckedOnly(true)
         vm.returnToHome(vm.state.value.checked.first())
         assertTrue(returned.isEmpty())

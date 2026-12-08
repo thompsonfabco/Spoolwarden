@@ -39,7 +39,7 @@ class CheckedOutRulesTest {
         assertFalse(row(1, null).toSpoolSummary().checkedOut)
     }
 
-    private fun answer(filters: List<String>?, vararg rows: JsonObject) = SpoolsAnswer(rows.toList(), null, filters)
+    private fun answer(filters: List<String>?, vararg rows: JsonObject) = SpoolsAnswer(rows.toList(), filters)
 
     @Test fun theHubKnowsTheFilterOnlyWhenItsAnswerNamesIt() {
         assertTrue(CheckedOutRules.supported(listOf("sealed", "checked_out")))
@@ -49,11 +49,11 @@ class CheckedOutRulesTest {
     }
 
     @Test fun theCountIsTheTotalOfTheAnswerAndFallsBackToTheRowsWithoutOne() {
-        assertEquals(7, CheckedOutRules.count(SpoolsAnswer(listOf(row(1, true)), null, listOf("checked_out"), total = 7)))
+        assertEquals(7, CheckedOutRules.count(SpoolsAnswer(listOf(row(1, true)), listOf("checked_out"), total = 7)))
         assertEquals(1, CheckedOutRules.count(answer(listOf("checked_out"), row(1, true), row(2, false))))
         assertEquals("zero spools is still support", 0, CheckedOutRules.count(answer(listOf("checked_out"))))
         assertNull(CheckedOutRules.count(answer(null, row(1, true))))
-        assertNull(CheckedOutRules.count(SpoolsAnswer(emptyList(), null, null, total = 3)))
+        assertNull(CheckedOutRules.count(SpoolsAnswer(emptyList(), null, total = 3)))
         assertNull(CheckedOutRules.count(answer(emptyList())))
     }
 

@@ -49,6 +49,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
+import com.thompsonfabco.spoolwarden.EXPORT_SPOOLS_SET
 import com.thompsonfabco.spoolwarden.R
 import com.thompsonfabco.spoolwarden.alerts.LowSpool
 import com.thompsonfabco.spoolwarden.net.ActivityEvent
@@ -129,8 +130,6 @@ data class SearchUi(
     val lowOnly: Boolean = false,
     val low: List<LowSpool> = emptyList(),
     val lowLoaded: Boolean = false,
-    /** Where Spoolman's own page is, as the Hub gave it; null: the Hub gave none (or is older), so there is no item. */
-    val spoolmanUrl: String? = null,
     val csvBusy: Boolean = false,
     /** The downloaded file, waiting for the screen to open the share sheet ([SearchViewModel.csvShown]). */
     val csvFile: File? = null,
@@ -154,9 +153,7 @@ class SearchViewModel(
     private val pauseMs: Long = TYPING_PAUSE_MS,
     /** `api.lowSpools()`; null: the Hub has no running-low list, so there is no filter. */
     private val loadLow: (suspend () -> List<LowSpool>)? = null,
-    /** `api.spools(...).spoolmanUrl`; null: the Hub gives none, so there is no Open Spoolman item. */
-    private val loadSpoolmanUrl: (suspend () -> String?)? = null,
-    /** `api.exportCsv("spoolman-spools", file)`; null: no Download as CSV item. */
+    /** `api.exportCsv("inventory-spools", file)`; null: no Download as CSV item. */
     private val exportCsv: (suspend (File) -> Unit)? = null,
     /** `api.spools("", "checked_out")`; null: no Checked out filter. */
     private val loadChecked: (suspend () -> SpoolsAnswer)? = null,
@@ -221,25 +218,10 @@ class SearchViewModel(
 
     fun clear() = setQuery("")
 
-    /** Asks the Hub where Spoolman's page is, once per screen. Any failure (an older Hub's 404 too) leaves no item. */
-    fun loadSpoolmanLink() {
-        val load = loadSpoolmanUrl ?: return
-        viewModelScope.launch {
-            try {
-                val url = spoolmanLink(load())
-                _state.update { it.copy(spoolmanUrl = url) }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                _state.update { it.copy(spoolmanUrl = null) }
-            }
-        }
-    }
-
     /** Whether the screen offers Download as CSV. */
     val canExport: Boolean get() = exportCsv != null
 
-    /** Downloads every spool as CSV (`spoolman-spools`) into [target]; the screen then opens the share sheet on [csvFile]. */
+    /** Downloads every spool as CSV (`inventory-spools`) into [target]; the screen then opens the share sheet on [csvFile]. */
     fun downloadCsv(target: File) {
         val export = exportCsv ?: return
         if (_state.value.csvBusy) return
@@ -436,7 +418,6 @@ fun SearchScreen(
     val context = LocalContext.current
     val space = SpoolwardenTheme.space
     val colors = SpoolwardenTheme.colors
-    LaunchedEffect(vm) { vm.loadSpoolmanLink() }
     // the Hub may have changed (a re-pair): what was learned of the old one goes, then the filter is asked of this one
     LaunchedEffect(vm, hubKey) {
         vm.forgetCheckedOut()
@@ -464,20 +445,18 @@ fun SearchScreen(
             )
         }
     }
-    // Open Spoolman and Download as CSV: in the screen's menu; Open Spoolman only when the Hub gave the address
-    val spoolmanUrl = ui.spoolmanUrl
-    if (spoolmanUrl != null || vm.canExport) {
+    // Download as CSV: in the screen's menu
+    if (vm.canExport) {
         ScreenTopBarActions {
             var open by remember { mutableStateOf(false) }
             Box {
                 SwIconButton(R.drawable.sw_ic_more, stringResource(R.string.common_more_actions), { open = true })
                 SwMenu(open, { open = false }) {
-                    if (spoolmanUrl != null) SwMenuItem(stringResource(R.string.spools_open_spoolman), { open = false; openInBrowser(context, spoolmanUrl) })
                     if (vm.canExport) SwMenuItem(
                         stringResource(if (ui.csvBusy) R.string.history_downloading else R.string.common_download_csv),
                         {
                             open = false
-                            csvTarget(context, csvFileName("spoolman-spools", null))?.let(vm::downloadCsv)
+                            csvTarget(context, csvFileName(EXPORT_SPOOLS_SET, null))?.let(vm::downloadCsv)
                                 ?: vm.csvShown(RecentFailure.CsvNotSaved)
                         },
                         enabled = !ui.csvBusy,
