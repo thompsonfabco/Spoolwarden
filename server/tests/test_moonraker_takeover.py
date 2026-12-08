@@ -406,7 +406,7 @@ def test_enable_starts_a_closed_listener_arms_it_after_health_and_hands_out_inst
     wait = kinds.index(("wait_http", takeover.URL + takeover.READY))
     assert closed < kinds.index(("daemon_reload", "")) < kinds.index(("enable", takeover.UNIT)) < wait
     armed = json.loads(kinds[-1][1][1])
-    assert armed == {"armed": True, "bind": "0.0.0.0", "clients": ["192.168.50.18"]} and wait < len(kinds) - 1
+    assert armed == {"armed": True, "printer_edits": True, "bind": "0.0.0.0", "clients": ["192.168.50.18"]} and wait < len(kinds) - 1
     dropin = next(a[1] for k, a in kinds if k == "install_file" and a[0] == takeover.DROPIN)
     assert "IPAddressAllow=192.168.50.18/32" in dropin
 
@@ -688,9 +688,11 @@ def test_read_printer_edits_is_true_only_for_a_valid_file_with_the_switch_on_and
     assert takeover.read_printer_edits(tmp_path) is False       # a directory
 
 
-def test_printer_edits_reads_the_config_key_as_a_real_true_only():
-    assert takeover.printer_edits({"inventory_printer_edits": True}) is True
-    for cfg in ({}, {"inventory_printer_edits": False}, {"inventory_printer_edits": "yes"}, {"inventory_printer_edits": 1}):
+def test_printer_edits_is_on_when_the_key_is_absent_and_off_for_false_or_anything_not_a_bool():
+    for cfg in ({}, {"inventory_printer_edits": True}):
+        assert takeover.printer_edits(cfg) is True
+    for cfg in ({"inventory_printer_edits": False}, {"inventory_printer_edits": "yes"}, {"inventory_printer_edits": 1},
+                {"inventory_printer_edits": None}):
         assert takeover.printer_edits(cfg) is False
 
 
@@ -710,6 +712,21 @@ def test_printer_edits_action_keeps_armed_and_follows_the_config_key(tmp_path, m
     assert takeover.printer_edits_action({**cfg, "inventory_backend": "other"}) is None
     path.write_text("{not json", encoding="utf-8")
     assert takeover.printer_edits_action(cfg) is None           # unreadable policy file
+
+
+def test_enable_and_the_printer_edits_action_write_printer_edits_true_when_the_key_is_absent(listener, monkeypatch, tmp_path):
+    _resolver(monkeypatch, {"a.test": ["192.168.50.18"]})
+    listener.printers = {"a": _klipper("a", "a.test", name="Voron")}
+    assert "inventory_printer_edits" not in LAN_CFG
+    takeover.enable(dict(LAN_CFG), ["a"], write_printer_config=False)
+    written = [json.loads(a.arg[1]) for a in listener.actions
+               if a.kind == "install_file" and a.arg[0] == str(takeover.POLICY)]
+    assert len(written) == 2 and all(w["printer_edits"] is True for w in written)
+    path = tmp_path / "policy.json"
+    path.write_text(json.dumps({"armed": True, **SPEC}), encoding="utf-8")
+    monkeypatch.setattr(takeover, "POLICY", path)
+    action = takeover.printer_edits_action({"inventory_backend": "native", "native_moonraker": SPEC})
+    assert json.loads(action.arg[1]) == {"armed": True, "printer_edits": True, **SPEC}
 
 
 def test_enable_writes_the_policy_with_the_printer_edits_switch(listener, monkeypatch):
