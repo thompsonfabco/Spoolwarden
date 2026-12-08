@@ -195,48 +195,41 @@ On Windows, the released PrusaSlicer 2.9.7 and SuperSlicer 2.5.59.13 executables
 
 ## Guided inventory migration
 
-The guided **Migrate to native inventory** button and the `inventory-migrate` command are
-gone: this version has no Hub-managed Spoolman service to migrate from. To bring in an old
-Spoolman inventory, use the import screen under **Settings → Inventory** or
+There is no guided migration job and no `inventory-migrate` command: this version has no
+Hub-managed Spoolman service to migrate from. To bring in an old Spoolman inventory, use the
+import screen under **Settings → Inventory** or
 `sudo spoolwarden inventory import --from-url URL --yes` (or `--from-file PATH`).
-The rest of this section describes the compatibility listener such a cutover leaves behind.
+The rest of this section describes what the Hub serves on the old Spoolman address afterwards.
 
 ### Stock Moonraker on the old Spoolman address
 
-For registered Klipper printers already using the Hub's direct HTTP Spoolman origin, the
-guided cutover keeps their **existing `[spoolman]` URL**. No printer-side changes or restart
-are required. Before cutting over, the Hub checks each printer's settings and connection,
-pins its one stable private IPv4 address within the previous Spoolman allowlist, and checks
-that the printers are idle. Use DHCP reservations. Routed or separate trusted printer
-networks are supported if those source addresses are visible to the Hub. A TLS proxy,
-port override or loopback tunnel isn't a supported automatic takeover; the job refuses
-rather than changing printers to a different URL.
+A registered Klipper printer already using the Hub's direct HTTP address in its `[spoolman]`
+section keeps that address and reconnects on its own. Stock Moonraker needs no pack, tunnel,
+client certificate, config edit or restart. Port 7912 serves the spool checks, extrusion
+reports and spool-picker reads Moonraker and its web pages need. Printers can read the
+inventory and report usage, and edit a spool unless **Allow spool edits from printer web
+pages** is off (`sudo spoolwarden config set printer_edits off`).
 
-After verifying native inventory on loopback port 7913, the job stops Spoolman and stages
-the replacement listener on the old bind and port 7912. It verifies readiness and saves the
-selected backend before enabling the listener's writes. A pre-commit failure stops the
-replacement before restoring Spoolman. After commit, reconcile any new writes before
-reverting. A successful cutover allows stock Moonraker to reconnect on its own.
+### Other tools on the old address
 
-The old port is **not** a general Spoolman API: it offers the spool WebSocket, existence
-checks and bounded extrusion reports, plus individual NFC lookup for explicitly opted-in readers. It doesn't expose inventory editing, listing,
-exports, or the web UI. Mainsail and Fluidd use the list for their spool pickers, so a
-reconnected printer with an already active spool does not prove users can choose the next
-spool. Verify spool selection through the intended workflow and confirm that a short print
-deducts from the newly selected spool. Also verify pending use drains after a normal
-reconnect. Some Klipper add-on features need broader inventory reads. On sites without registered Klipper printers the
-guided cutover leaves the compatibility listener off. The firewall and listener both
-restrict access to admitted peers. IP allowlisting is not strong identity on a shared
-network; don't forward port 7912 or use this endpoint on an untrusted printer network.
-The optional certificate-authenticated listener is separate. Keep the full native API local.
+Port 7912 also serves the Spoolman-compatible API to other tools on your home network (for
+example Home Assistant, OctoPrint or label tools). It has no sign-in, so the address list is
+the access control: list each tool, by address or private network, under **Settings →
+Inventory → API clients** or with `sudo spoolwarden inventory api-clients`. A tool that isn't
+listed is refused. A new tool starts as **Read only**; **Read and write** is a separate
+**Change role** step. A registered printer gets full write only through a read-write entry
+for its exact address. IP allowlisting is not strong identity on a shared network: list only
+addresses you trust, and don't forward port 7912 or use it on an untrusted network. The
+served routes and the differences from Spoolman are in
+[the compatible inventory API](../compatible-inventory-api.md). The optional
+certificate-authenticated listener is separate. Keep the full native API local.
 
-After any failure or interruption, keep printers paused, inspect the job log and configured `inventory_backend`,
-and keep the other writer stopped. When Spoolman is still selected, preserve any staged
-native database and journal files before retrying. When native is selected, keep Spoolman
-stopped and use `sudo spoolwarden features apply` to restore the configured listeners. Verify
-a check and actual usage deduction before returning the printer to normal service. The
-compatibility listener logs accepted reports by source compatibility peer and spool ID to its
-service journal; this is not a replacement for Enterprise user audit records.
+### Recovery
+
+After a cutover that enables this listener, the Hub blocks software rollback to 0.7.6 and
+earlier, because those releases cannot serve the old port. Software rollback is not an undo
+of the inventory import. Spoolman's own database is never changed by the import. After an
+interruption, run `sudo spoolwarden features apply` to restore the configured listeners.
 
 ## Offline inventory migration
 
