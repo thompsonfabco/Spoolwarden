@@ -299,7 +299,7 @@ def test_the_other_path_keeps_its_closing_lines_with_the_address_without_a_port(
     monkeypatch.setattr(apply, "_firewall_note", lambda cfg, on: None)
     apply.finish(_cfg(443), run=lambda cmd: None)
     out = capsys.readouterr().out
-    assert "Spoolman: http://" in out and "Pair another phone: sudo spoolwarden pair" in out
+    assert "Spoolman:" not in out and "Pair another phone: sudo spoolwarden pair" in out  # 0.8.0 prints no Spoolman link
     assert re.search(r"Open https://[^/\s]+\.local/setup  \(setup code: 1234-5678\)", out)
     assert "Guided Setup starts" not in out
 

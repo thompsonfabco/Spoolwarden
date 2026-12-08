@@ -1,0 +1,1180 @@
+"""NI-13: the update-time migration (plan 2.7). Four parts:
+
+* the refusal of `install.sh` with no arguments, `get.sh` forwarding and `install.sh --migrate` (bash, stubbed systemctl,
+  systemd-run and friends in a fake root; Linux only);
+* the preflight, one test per refusal of step 1 (the standard-library tool, imported from its path);
+* the failure rule, read from the settings on disk, and the way back;
+* the 0.8.0 side (`update_migration`, `cmd_update_migrate`) with the importers' interfaces faked.
+
+Nothing here touches a real unit, Spoolman, printer or the network beyond loopback.
+"""
+from __future__ import annotations
+
+import argparse
+import http.server
+import importlib.util
+import json
+import os
+import shutil
+import subprocess
+import sys
+import re
+import tarfile
+import hashlib
+import signal
+import threading
+import time
+from collections import namedtuple
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent  # repository root
+INSTALL_SH = ROOT / "install" / "install.sh"  # the installer under test
+GET_SH = ROOT / "get.sh"  # the one-command installer under test
+PREFLIGHT = ROOT / "install" / "migrate_preflight.py"  # the stdlib preflight under test
+SERVER = ROOT / "server"  # the server package, importable from a plain checkout
+if str(SERVER) not in sys.path:
+    sys.path.insert(0, str(SERVER))
+BASH = shutil.which("bash")  # the shell the script tests run in
+OLD_BACKEND = "spoolman"  # the inventory_backend value of the old Hubs
+HEX = "ab" * 32  # a SHA-256 fingerprint as the owner would paste it
+OLD_LINE = ("This Hub has the 0.8 program, but its settings still name Spoolman. Go back to 0.7.7 with: curl -fsSL "
+            "https://github.com/thompsonfabco/Spoolwarden/releases/download/v0.7.7/get.sh | sudo bash -s -- --version 0.7.7 ; "
+            "then run the update again with --migrate.")  # NI-4's RECOVERY_LINE, word for word (INTERFACES-wave1.md)
+unix = pytest.mark.skipif(os.name == "nt" or not BASH, reason="bash and a Unix host (Linux)")  # script tests
+
+
+def _load_preflight():
+    """The preflight tool as a module (it lives in install/, outside any package)."""
+    spec = importlib.util.spec_from_file_location("migrate_preflight", PREFLIGHT)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["migrate_preflight"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+pf = _load_preflight()  # the module under test
+
+
+# ---------------------------------------------------------------- a fake root, settings and a fake source
+
+def write_settings(etc: Path, *, backend: str | None = "spoolman", modules=None, url: str = "http://127.0.0.1:7912", xml=False):
+    """config.json (or config.xml) as a release writes it; `modules` None leaves the key out (a file from before modules)."""
+    etc.mkdir(parents=True, exist_ok=True)
+    cfg: dict = {"spoolman_url": url}
+    if backend is not None:
+        cfg["inventory_backend"] = backend
+    if modules is not None:
+        cfg["modules"] = modules
+    if xml:
+        attrs = "".join(f' {k.replace("_", "-")}="{v}"' for k, v in cfg.items() if k != "modules")
+        mods = "" if modules is None else "  <modules" + "".join(f' {k}="{"true" if v else "false"}"' for k, v in modules.items()) + "/>\n"
+        (etc / "config.xml").write_text(f'<?xml version="1.0"?>\n<config version="1"{attrs}>\n{mods}</config>\n')
+    else:
+        (etc / "config.json").write_text(json.dumps(cfg))
+
+
+def install_program(opt: Path, version: str) -> None:
+    """The dist-info folder the installed program leaves in its venv."""
+    d = opt / "venv" / "lib" / "python3.12" / "site-packages" / f"spoolwarden-{version}.dist-info"
+    d.mkdir(parents=True, exist_ok=True)
+
+
+class FakeSource:
+    """A Spoolman answering /api/v1/info and the three listings on loopback; `writer` makes it change between two reads."""
+
+    def __init__(self, host: str = "127.0.0.1", version: str = "0.27.0"):
+        self.version = version  # what /info reports
+        self.writer = False  # True: the spool list grows after the first full read
+        self.full_reads = 0  # completed first-page reads of the vendor list
+        self.data = {"vendor": [{"id": 1, "name": "A"}], "filament": [{"id": 1, "name": "PLA"}], "spool": [{"id": 1, "used": 0}]}
+        outer = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):  # silence the server's own request log
+                pass
+
+            def do_GET(self):
+                path = self.path.split("?")[0]
+                if path == "/api/v1/info":
+                    body = {"version": outer.version}
+                    rows = None
+                else:
+                    kind = path.rsplit("/", 1)[-1]
+                    rows = outer.data.get(kind)
+                    body = rows
+                    if kind == "vendor" and "offset=0" in self.path:
+                        outer.full_reads += 1
+                        if outer.writer and outer.full_reads == 2:
+                            outer.data["spool"].append({"id": 2, "used": 5})
+                if body is None:
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                raw = json.dumps(body).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("X-Total-Count", str(len(rows)) if rows is not None else "0")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+        self.server = http.server.ThreadingHTTPServer((host, 0), Handler)
+        self.url = f"http://{host}:{self.server.server_address[1]}"  # the base address
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def close(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+
+@pytest.fixture
+def source():
+    """A fake source on 127.0.0.2 (a host the preflight does not call this computer: case C), closed at the end."""
+    try:
+        s = FakeSource("127.0.0.2")
+    except OSError:
+        pytest.skip("127.0.0.2 cannot be bound here")
+    yield s
+    s.close()
+
+
+@pytest.fixture
+def local_source():
+    """A fake source on 127.0.0.1 (the preflight calls that address this computer: cases A and B)."""
+    s = FakeSource("127.0.0.1")
+    yield s
+    s.close()
+
+
+@pytest.fixture
+def hub(tmp_path):
+    """A fake Hub on disk: settings naming Spoolman at a remote address, the 0.7.7 program, an empty printer registry."""
+    h = argparse.Namespace(etc=tmp_path / "etc", state=tmp_path / "state", opt=tmp_path / "opt", lib=tmp_path / "lib",
+                           source_db=str(tmp_path / "source.db"), source_marker_dir=str(tmp_path / "source-opt"),
+                           import_anyway=False, repoint_printers=False, trust_cert="", after_install=False)
+    for d in (h.state, h.lib, Path(h.source_marker_dir)):
+        d.mkdir()
+    install_program(h.opt, "0.7.7")
+    write_settings(h.etc, modules={"server": True, "spoolman": False, "enterprise": False}, url="http://127.0.0.2:1")
+    return h
+
+
+def point_at(hub, url: str, **kw) -> None:
+    """Settings that name the Spoolman at `url`."""
+    kw.setdefault("modules", {"server": True, "spoolman": False})
+    write_settings(hub.etc, url=url, **kw)
+
+
+def run_pf(hub, **kw) -> list:
+    """The preflight, with no wait between the two reads and printers that all answer 'idle, on this Hub'."""
+    return pf.preflight(hub, get=kw.pop("get", idle_printers({})), sleep=lambda s: None)
+
+
+def names(refusals) -> list[str]:
+    """The check names of a refusal list."""
+    return [r.check for r in refusals]
+
+
+def add_printer(hub, pid="v1", name="Voron", host="10.0.0.5") -> None:
+    """A registered Klipper printer."""
+    (hub.state / "printers.xml").write_text(
+        f'<?xml version="1.0"?>\n<printers version="1"><printer id="{pid}" family="klipper" name="{name}" host="{host}" '
+        'port="7125" configured="true"/></printers>\n')
+
+
+def idle_printers(servers: dict, state: str = "standby"):
+    """A Moonraker stand-in: every printer is in `state`; `servers` maps printer host -> its [spoolman] server (or absent)."""
+    def get(p, path):
+        if path.startswith("/printer/objects/query"):
+            return {"status": {"print_stats": {"state": state}}}
+        if path == "/server/config":
+            s = servers.get(p.host)
+            return {"config": {"spoolman": {"server": s}} if s else {}}
+        raise AssertionError(path)
+    return get
+
+
+# ---------------------------------------------------------------- the refusal of install.sh with no arguments
+
+def test_refuse_prints_the_tag_url_line_for_a_spoolman_config(tmp_path, capsys):
+    write_settings(tmp_path, modules={"server": True})
+    assert pf.main(["refuse", "--etc", str(tmp_path)]) == 10
+    err = capsys.readouterr().err
+    assert "https://github.com/thompsonfabco/Spoolwarden/releases/download/v0.8.0/get.sh" in err
+    assert "--version 0.8.0 --migrate" in err and "releases/latest" not in err
+    assert err.startswith("This update moves the Hub from Spoolman to the built-in inventory. Run it yourself: curl -fsSL")
+
+
+@pytest.mark.parametrize("settings", [
+    {"backend": "native", "modules": {"server": True}},
+    {"backend": "spoolman", "modules": {"station": True, "server": False}},
+    {"backend": None, "modules": None, "xml": True},
+])
+def test_refuse_by_the_settings_on_disk(tmp_path, settings):
+    write_settings(tmp_path, **settings)
+    # a config with no `modules` is the server mode of before modules, on the old backend: it names Spoolman
+    expected = 10 if settings["modules"] is None else 0
+    assert pf.main(["refuse", "--etc", str(tmp_path)]) == expected
+
+
+def test_refuse_reads_the_xml_form_when_there_is_no_json(tmp_path):
+    write_settings(tmp_path, modules={"server": True}, xml=True)
+    assert pf.main(["refuse", "--etc", str(tmp_path)]) == 10
+    write_settings(tmp_path, backend="native", modules={"server": True}, xml=True)
+    assert pf.main(["refuse", "--etc", str(tmp_path)]) == 0
+
+
+def test_refuse_lets_an_unreadable_or_missing_config_pass(tmp_path):
+    assert pf.main(["refuse", "--etc", str(tmp_path)]) == 0
+    (tmp_path / "config.json").write_text("{not json")
+    assert pf.main(["refuse", "--etc", str(tmp_path)]) == 0
+
+
+def _xml_with_json_hash(etc: Path, backend: str, js_bytes: bytes, *, recorded: bytes | None = None) -> None:
+    """A config.xml that records the hash of the config.json it was saved with (as `config.save` does)."""
+    sha = hashlib.sha256(js_bytes if recorded is None else recorded).hexdigest()
+    (etc / "config.xml").write_text(f'<?xml version="1.0"?>\n<config version="1" inventory-backend="{backend}" json-sha256="{sha}">\n'
+                                    '  <modules server="true"/>\n</config>\n')
+
+
+def test_a_stale_config_json_naming_the_old_backend_beside_a_native_xml_is_not_a_refusal(tmp_path):
+    js = json.dumps({"inventory_backend": OLD_BACKEND, "modules": {"server": True}}).encode()
+    (tmp_path / "config.json").write_bytes(js)
+    _xml_with_json_hash(tmp_path, "native", js)                     # the XML was saved with this very JSON: the XML rules
+    assert pf.main(["refuse", "--etc", str(tmp_path)]) == 0
+    assert pf.read_settings(tmp_path).backend == "native"
+
+
+def test_a_stale_config_json_naming_native_beside_an_old_backend_xml_is_still_a_refusal(tmp_path):
+    js = json.dumps({"inventory_backend": "native", "modules": {"server": True}}).encode()
+    (tmp_path / "config.json").write_bytes(js)
+    _xml_with_json_hash(tmp_path, OLD_BACKEND, js)
+    assert pf.main(["refuse", "--etc", str(tmp_path)]) == 10
+
+
+def test_a_config_json_changed_after_the_xml_was_saved_is_read_as_the_loader_does(tmp_path):
+    old = json.dumps({"inventory_backend": "native", "modules": {"server": True}}).encode()
+    (tmp_path / "config.json").write_bytes(json.dumps({"inventory_backend": OLD_BACKEND, "modules": {"server": True}}).encode())
+    _xml_with_json_hash(tmp_path, "native", old)                    # another hash: an older release wrote the JSON after
+    assert pf.main(["refuse", "--etc", str(tmp_path)]) == 10
+    (tmp_path / "config.json").write_bytes(old)
+    _xml_with_json_hash(tmp_path, OLD_BACKEND, old, recorded=b"other")
+    assert pf.main(["refuse", "--etc", str(tmp_path)]) == 0
+
+
+# ---------------------------------------------------------------- the line texts
+
+def test_recovery_line_is_the_one_ni4_publishes():
+    assert pf.RECOVERY_LINE == OLD_LINE
+    release = pytest.importorskip("spoolwarden.release")
+    assert release.REPO == pf.REPO
+    inventory_backends = pytest.importorskip("spoolwarden.inventory_backends")
+    if hasattr(inventory_backends, "RECOVERY_LINE"):    # NI-4's constant lands with its branch
+        assert inventory_backends.RECOVERY_LINE == pf.RECOVERY_LINE
+        assert inventory_backends.REPAIR_LINE == pf.REPAIR_LINE
+
+
+# ---------------------------------------------------------------- the failure rule (read from the settings on disk)
+
+@pytest.mark.parametrize("phase", [4, 5, 6])
+def test_config_still_names_spoolman_after_the_program_install_prints_only_the_way_back(tmp_path, phase):
+    write_settings(tmp_path, modules={"server": True})
+    finished, line = pf.outcome(pf.read_settings(tmp_path), phase, 1)
+    assert not finished and line == f"Migration failed. {OLD_LINE}"
+    assert "\n" not in line
+
+
+@pytest.mark.parametrize("phase", [1, 2, 3])
+def test_config_still_names_spoolman_before_the_program_install_says_nothing_changed(tmp_path, phase):
+    write_settings(tmp_path, modules={"server": True})
+    finished, line = pf.outcome(pf.read_settings(tmp_path), phase, 1)
+    assert not finished and line.startswith("Migration failed: nothing was changed") and pf.MIGRATE_LINE in line
+
+
+@pytest.mark.parametrize("phase", [5, 6])
+def test_config_names_native_is_never_reverted_and_prints_modules_apply(tmp_path, phase):
+    write_settings(tmp_path, backend="native", modules={"server": True})
+    finished, line = pf.outcome(pf.read_settings(tmp_path), phase, 1)
+    assert not finished and line.endswith("Run: sudo spoolwarden modules apply")
+    assert "0.7.7" not in line
+
+
+def test_an_unreadable_config_after_the_program_install_prints_the_way_back(tmp_path):
+    assert pf.outcome(None, 5, 1) == (False, f"Migration failed. {OLD_LINE}")
+
+
+def test_success_line_starts_with_the_prefix_install_sh_reads(tmp_path):
+    finished, line = pf.outcome(pf.read_settings(tmp_path), 6, 0)
+    assert finished and line.startswith(pf.OK_PREFIX) and pf.OK_PREFIX == "Migration finished"
+    assert f'MIGRATE_OK="{pf.OK_PREFIX}"' in INSTALL_SH.read_text(encoding="utf-8")
+
+
+def test_outcome_command_prints_the_line_and_exits_by_it(tmp_path, capsys):
+    write_settings(tmp_path, modules={"server": True})
+    assert pf.main(["outcome", "--etc", str(tmp_path), "--phase", "5", "--rc", "1"]) == 1
+    assert capsys.readouterr().out.strip() == f"Migration failed. {OLD_LINE}"
+    assert pf.main(["outcome", "--etc", str(tmp_path), "--phase", "6", "--rc", "0"]) == 0
+
+
+# ---------------------------------------------------------------- preflight: one test per refusal of plan 2.7 step 1
+
+def test_a_clean_remote_source_passes(hub, source):
+    point_at(hub, source.url)
+    assert run_pf(hub) == []
+
+
+def test_0_7_6_is_refused_with_update_to_0_7_7_first(hub, source):
+    point_at(hub, source.url)
+    shutil.rmtree(hub.opt / "venv")
+    install_program(hub.opt, "0.7.6")
+    found = run_pf(hub)
+    assert names(found) == ["version"] and "Update to 0.7.7 first" in found[0].message and pf.BACK_LINE in found[0].message
+
+
+def test_the_0_8_program_is_refused_with_the_way_back_line(hub, source):
+    point_at(hub, source.url)
+    shutil.rmtree(hub.opt / "venv")
+    install_program(hub.opt, "0.8.0")
+    found = run_pf(hub)
+    assert [r.message for r in found] == [OLD_LINE]
+
+
+def test_the_version_command_alone_refuses_a_0_8_program(hub, capsys):
+    shutil.rmtree(hub.opt / "venv")
+    install_program(hub.opt, "0.8.1")
+    assert pf.main(["version", "--etc", str(hub.etc), "--opt", str(hub.opt)]) == 1
+    assert OLD_LINE in capsys.readouterr().err
+
+
+def test_settings_that_do_not_name_spoolman_have_nothing_to_move(hub):
+    write_settings(hub.etc, backend="native", modules={"server": True})
+    assert names(run_pf(hub)) == ["settings"]
+
+
+def test_a_source_that_does_not_answer_is_refused(hub):
+    point_at(hub, "http://127.0.0.2:9")
+    found = run_pf(hub)
+    assert names(found)[:1] == ["source"] and "not answering" in found[0].message
+
+
+def test_an_unsupported_source_version_is_refused(hub, source):
+    source.version = "0.20.0"
+    point_at(hub, source.url)
+    found = run_pf(hub)
+    assert names(found) == ["version-source"] and "0.20.0" in found[0].message and "0.27.0" in found[0].message
+
+
+def test_plain_http_to_a_public_address_is_refused(hub):
+    point_at(hub, "http://8.8.8.8:7912")
+    found = run_pf(hub)
+    assert names(found) == ["source"] and "https" in found[0].message
+
+
+def test_a_writer_active_on_a_remote_source_is_refused_and_import_anyway_lets_it_through(hub, source):
+    source.writer = True
+    point_at(hub, source.url)
+    found = run_pf(hub)
+    assert names(found) == ["writers"] and "--import-anyway" in found[0].message and "spool count 1 -> 2" in found[0].message
+    source.full_reads, source.data["spool"] = 0, source.data["spool"][:1]
+    hub.import_anyway = True
+    assert run_pf(hub) == []
+
+
+def test_a_certificate_that_does_not_verify_is_refused_until_its_fingerprint_is_given(hub, monkeypatch):
+    import ssl
+    import urllib.error
+    point_at(hub, "https://127.0.0.2:8443")
+    state = {"trusted": False}
+
+    def get(self, path):
+        if self.ctx is None:
+            raise urllib.error.URLError(ssl.SSLCertVerificationError("self-signed certificate"))
+        state["trusted"] = True
+        return ({"version": "0.27.0"} if path.endswith("/info") else []), {"X-Total-Count": "0"}
+
+    monkeypatch.setattr(pf.Source, "get", get)
+    monkeypatch.setattr(pf, "fingerprint", lambda host, port: HEX)
+    found = run_pf(hub)
+    assert names(found) == ["certificate"] and f"--trust-cert {HEX}" in found[0].message and not state["trusted"]
+    hub.trust_cert = "ab:" * 31 + "ab"            # as a browser prints it, with colons
+    assert run_pf(hub) == [] and state["trusted"]
+    hub.trust_cert = "cd" * 32                     # another certificate than the one presented
+    assert names(run_pf(hub)) == ["certificate"]
+
+
+def test_enterprise_without_a_backup_password_is_refused(hub, source):
+    point_at(hub, source.url, modules={"server": True, "enterprise": True})
+    assert names(run_pf(hub)) == ["enterprise"]
+    (hub.etc / "backup_password").write_text("secret\n")
+    assert run_pf(hub) == []
+
+
+def test_a_printing_klipper_printer_is_refused(hub, source):
+    point_at(hub, source.url)
+    add_printer(hub)
+    found = run_pf(hub, get=idle_printers({}, state="printing"))
+    assert names(found) == ["printers-idle"] and "Voron" in found[0].message
+
+
+def test_a_klipper_printer_that_does_not_answer_is_refused(hub, source):
+    point_at(hub, source.url)
+    add_printer(hub)
+
+    def get(p, path):
+        raise OSError("unreachable")
+
+    assert names(run_pf(hub, get=get)) == ["printers-reachable"]
+
+
+def test_a_printer_on_a_separate_spoolman_is_refused_unless_repoint_printers(hub, source):
+    point_at(hub, source.url)
+    add_printer(hub)
+    get = idle_printers({"10.0.0.5": "http://192.0.2.50:7912"})
+    found = run_pf(hub, get=get)
+    assert names(found) == ["printers-spoolman"] and "--repoint-printers" in found[0].message
+    hub.repoint_printers = True
+    assert run_pf(hub, get=get) == []
+
+
+def test_case_a_printers_on_the_hubs_own_port_are_not_separate(hub, local_source, tmp_path, monkeypatch):
+    point_at(hub, local_source.url, modules={"server": True, "spoolman": True})
+    (Path(hub.source_marker_dir) / ".x-installed").write_text("")
+    Path(hub.source_db).write_bytes(b"")
+    import sqlite3
+    sqlite3.connect(hub.source_db).close()
+    monkeypatch.setattr(pf, "SOURCE_URL", local_source.url)
+    add_printer(hub)
+    assert pf.classify(pf.read_settings(hub.etc), Path(hub.source_marker_dir)) == "A"
+    assert run_pf(hub, get=idle_printers({"10.0.0.5": "http://127.0.0.1:7912"})) == []
+
+
+def test_case_a_with_an_unopenable_database_is_refused(hub, local_source, monkeypatch):
+    point_at(hub, local_source.url, modules={"server": True, "spoolman": True})
+    (Path(hub.source_marker_dir) / ".x-installed").write_text("")
+    monkeypatch.setattr(pf, "SOURCE_URL", local_source.url)
+    assert names(run_pf(hub)) == ["freeze"]
+
+
+def test_case_b_printers_reporting_to_the_foreign_spoolman_on_7912_are_refused_and_repoint_does_not_help(hub, source, monkeypatch):
+    point_at(hub, "http://127.0.0.1:7912")
+    monkeypatch.setattr(pf, "_held_by_other", lambda port: True)
+    monkeypatch.setattr(pf, "probe", lambda src: ({"version": "0.27.0"}, []))
+    monkeypatch.setattr(pf, "compare_reads", lambda src, **kw: (0, []))
+    (hub.state / "printers.xml").write_text(
+        '<printers version="1">' + "".join(
+            f'<printer id="v{n}" family="klipper" name="P{n}" host="10.0.0.{n}" port="7125" configured="true"/>' for n in (1, 2))
+        + "</printers>")
+    hub.repoint_printers = True
+    found = run_pf(hub, get=idle_printers({"10.0.0.1": "http://127.0.0.1:7912", "10.0.0.2": "http://127.0.0.1:7912"}))
+    assert names(found) == ["port-7912"]
+    assert found[0].message.startswith("Another Spoolman on this computer holds port 7912 and 2 Klipper printers report to it")
+    assert "Free port 7912" in found[0].message
+
+
+def test_case_b_with_nothing_listening_is_refused(hub, monkeypatch):
+    point_at(hub, "http://127.0.0.1:7912")
+    monkeypatch.setattr(pf, "_held_by_other", lambda port: False)
+    assert names(run_pf(hub)) == ["source"]
+
+
+def test_low_disk_is_refused(hub, source, monkeypatch):
+    point_at(hub, source.url)
+    usage = namedtuple("usage", "total used free")
+    monkeypatch.setattr(pf.shutil, "disk_usage", lambda path: usage(10, 9, 1024))
+    found = run_pf(hub)
+    assert names(found) == ["disk"] and "MiB" in found[0].message
+
+
+def test_the_check_command_exits_1_with_one_message_per_failed_check(hub, source, capsys):
+    point_at(hub, source.url, modules={"server": True, "enterprise": True})
+    source.version = "0.20.0"
+    argv = ["check", "--etc", str(hub.etc), "--state", str(hub.state), "--opt", str(hub.opt), "--lib", str(hub.lib)]
+    assert pf.main(argv) == 1
+    err = capsys.readouterr().err.splitlines()
+    assert any("backup password" in l for l in err) and any("0.20.0" in l for l in err)
+    assert pf.main([*argv, "--trust-cert", "xyz"]) == 1
+
+
+def test_after_install_skips_only_the_version_check(hub, source):
+    point_at(hub, source.url)
+    shutil.rmtree(hub.opt / "venv")
+    install_program(hub.opt, "0.8.0")
+    hub.after_install = True
+    assert run_pf(hub) == []
+
+
+# ---------------------------------------------------------------- shell: install.sh and get.sh in a fake root
+
+@pytest.fixture
+def box(tmp_path):
+    """A fake root for install.sh: stub commands first on PATH (each logs its calls), the kept 0.8.0 tarball, settings
+    naming Spoolman, the 0.7.7 program. Skips where install.sh's own host checks would refuse the host."""
+    if os.name == "nt" or not BASH:
+        pytest.skip("bash and a Unix host")
+    try:
+        osr = dict(l.split("=", 1) for l in Path("/etc/os-release").read_text().splitlines() if "=" in l)
+    except OSError:
+        pytest.skip("no /etc/os-release")
+    if osr.get("ID") != "ubuntu" or int(osr.get("VERSION_ID", '"0"').strip('"').split(".")[0]) < 24:
+        pytest.skip("install.sh checks for Ubuntu 24.04 or newer")
+    b = argparse.Namespace(root=tmp_path, bin=tmp_path / "bin", log=tmp_path / "calls.log", stage=tmp_path / "stage")
+    b.etc, b.opt, b.state, b.lib = (tmp_path / n for n in ("etc", "opt", "state", "lib"))
+    b.mroot, b.mlog = tmp_path / "lib" / "spoolwarden-migrate", tmp_path / "migrate.log"
+    for d in (b.bin, b.stage / "install", b.state, b.lib):
+        d.mkdir(parents=True)
+    install_program(b.opt, "0.7.7")
+    write_settings(b.etc, modules={"server": True}, url="http://127.0.0.2:1")
+    shutil.copy(INSTALL_SH, b.stage / "install.sh")
+    shutil.copy(PREFLIGHT, b.stage / "install" / "migrate_preflight.py")
+    (b.stage / "install" / "systemd").mkdir()
+    for w in ("spoolwarden-0.8.0-py3-none-any.whl", "filament" + "_kit-0.8.0-py3-none-any.whl"):  # the stub dist's name
+        (b.stage / w).write_bytes(b"")
+    # the kept copy get.sh leaves: a tarball (with a recognisable install.sh) and its hash list
+    kept = b.opt / "releases" / "0.8.0"
+    kept.mkdir(parents=True)
+    src = tmp_path / "pack" / "spoolwarden-0.8.0"
+    src.mkdir(parents=True)
+    (src / "install.sh").write_text("#!/bin/bash\necho unpacked\n")
+    tb = kept / "spoolwarden-0.8.0.tar.gz"
+    with tarfile.open(tb, "w:gz") as tf:
+        tf.add(src, arcname="spoolwarden-0.8.0")
+    (kept / "SHA256SUMS").write_text(f"{hashlib.sha256(tb.read_bytes()).hexdigest()}  spoolwarden-0.8.0.tar.gz\n")
+    stubs = {
+        # root, and chown-free `install` (the tests do not run as root)
+        "id": '[ "$1" = -u ] && { echo 0; exit 0; }; exec /usr/bin/id "$@"',
+        "install": 'a=(); while [ $# -gt 0 ]; do case "$1" in -o|-g) shift 2 ;; *) a+=("$1"); shift ;; esac; done; exec /usr/bin/install "${a[@]}"',
+        "apt-get": 'echo "apt-get $*" >> "$BOX_LOG"; exit 1',
+        # the unit: active on the first question, then done
+        "systemctl": 'echo "systemctl $*" >> "$BOX_LOG"; if [ "$1" = is-active ]; then\n'
+                     '  [ -f "$BOX_ROOT/unit-busy" ] && { echo active; exit 0; }\n'
+                     '  if [ -f "$BOX_ROOT/unit-started" ] && [ ! -f "$BOX_ROOT/unit-asked" ]; then : > "$BOX_ROOT/unit-asked"; echo active; exit 0; fi\n'
+                     '  echo inactive; exit 3; fi\nexit 0',
+        "systemd-run": 'echo "systemd-run $*" >> "$BOX_LOG"; : > "$BOX_ROOT/unit-started"\n'
+                       'printf \'%s\\n\' "${BOX_RESULT:-Migration finished. stub}" >> "$SPOOLWARDEN_MIGRATE_LOG"',
+        "journalctl": 'echo "journalctl $*" >> "$BOX_LOG"; exec sleep 30',
+    }
+    for name, body in stubs.items():
+        f = b.bin / name
+        f.write_text(f"#!/bin/bash\n{body}\n")
+        f.chmod(0o755)
+    b.env = {**os.environ, "PATH": f"{b.bin}:{os.environ['PATH']}", "BOX_LOG": str(b.log), "BOX_ROOT": str(tmp_path),
+             "SPOOLWARDEN_ETC": str(b.etc), "SPOOLWARDEN_OPT": str(b.opt), "SPOOLWARDEN_STATE": str(b.state),
+             "SPOOLWARDEN_LIB": str(b.lib), "SPOOLWARDEN_MIGRATE_ROOT": str(b.mroot), "SPOOLWARDEN_MIGRATE_LOG": str(b.mlog),
+             "SPOOLWARDEN_MIGRATE_POLL": "0.1", "SPOOLWARDEN_NO_SYSTEMD": "1"}
+    return b
+
+
+def sh(box, *args, script="install.sh", env=None):
+    """install.sh (or another script of the stage) with `args`, stdin closed; (exit status, stdout, stderr)."""
+    p = subprocess.run([BASH, str(box.stage / script), *args], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                       timeout=60, env={**box.env, **(env or {})})
+    return p.returncode, p.stdout, p.stderr
+
+
+def calls(box) -> list[str]:
+    """What the stubs were called with, in order."""
+    return box.log.read_text().splitlines() if box.log.exists() else []
+
+
+@unix
+def test_install_sh_with_no_arguments_on_a_spoolman_config_refuses_first(box):
+    rc, out, err = sh(box)
+    assert rc == 1 and "releases/download/v0.8.0/get.sh | sudo bash -s -- --version 0.8.0 --migrate" in err
+    assert calls(box) == [] and not (box.etc / "config.xml").exists()        # nothing ran, not even the root check's id
+
+
+@unix
+def test_install_sh_with_no_arguments_on_a_native_config_goes_on(box):
+    write_settings(box.etc, backend="native", modules={"server": True})
+    rc, out, err = sh(box)
+    assert "moves the Hub" not in err and any(c.startswith("apt-get") for c in calls(box))      # it got as far as apt
+
+
+@unix
+def test_the_refusal_comes_before_the_root_check(box):
+    stub = box.bin / "id"
+    stub.write_text("#!/bin/bash\necho 1000\n")
+    rc, out, err = sh(box)
+    assert rc == 1 and "Run it yourself" in err and "run as root" not in err
+
+
+@unix
+def test_arguments_skip_the_refusal(box):
+    rc, out, err = sh(box, "--mode", "server")
+    assert "Run it yourself" not in err
+
+
+def _break_preflight(box, how: str) -> dict:
+    """Make the preflight unable to answer: not shipped, python3 missing, or a script that fails. Returns env changes."""
+    pf_file = box.stage / "install" / "migrate_preflight.py"
+    if how == "missing":
+        pf_file.unlink()
+    elif how == "crash":
+        pf_file.write_text("raise RuntimeError('broken')\n")
+    elif how == "exit3":
+        pf_file.write_text("import sys\nsys.exit(3)\n")
+    else:                                   # no python3 anywhere on PATH: the stubs plus the few tools the refusal needs
+        tools = box.root / "tools"
+        tools.mkdir()
+        for t in ("bash", "dirname", "tr", "grep", "sed", "head", "cat", "id", "env"):
+            (tools / t).symlink_to(shutil.which(t))
+        return {"PATH": f"{box.bin}:{tools}"}
+    return {}
+
+
+@unix
+@pytest.mark.parametrize("how", ["missing", "no-python3", "crash", "exit3"])
+@pytest.mark.parametrize("xml", [False, True])
+def test_the_refusal_fails_closed_when_the_preflight_cannot_answer(box, how, xml):
+    write_settings(box.etc, modules={"server": True}, xml=xml)
+    if xml:
+        (box.etc / "config.json").unlink(missing_ok=True)
+    rc, out, err = sh(box, env=_break_preflight(box, how))
+    assert rc == 1 and "releases/download/v0.8.0/get.sh | sudo bash -s -- --version 0.8.0 --migrate" in err
+    assert not any(c.startswith("apt-get") for c in calls(box))
+
+
+@unix
+@pytest.mark.parametrize("how", ["missing", "no-python3", "crash"])
+def test_the_fallback_refuses_a_config_with_no_backend_key_and_one_it_cannot_read(box, how):
+    env = _break_preflight(box, how)
+    write_settings(box.etc, backend=None, modules={"server": True})          # no key: the old default
+    assert sh(box, env=env)[0] == 1
+    (box.etc / "config.json").write_text("{not json")                        # no readable key at all
+    rc, out, err = sh(box, env=env)
+    assert rc == 1 and "Run it yourself" in err
+
+
+@unix
+@pytest.mark.parametrize("how", ["missing", "no-python3", "crash"])
+def test_a_native_config_still_installs_when_the_preflight_cannot_answer(box, how):
+    write_settings(box.etc, backend="native", modules={"server": True})
+    rc, out, err = sh(box, env=_break_preflight(box, how))
+    assert "Run it yourself" not in err
+    assert how == "no-python3" or any(c.startswith("apt-get") for c in calls(box))     # it got as far as apt
+
+
+@unix
+def test_migrate_unpacks_into_its_own_folder_and_starts_the_unit_without_pipe_or_wait(box):
+    stale = box.mroot / "0.7.0"
+    stale.mkdir(parents=True)
+    (stale / "left-over").write_text("x")
+    rc, out, err = sh(box, "--migrate", "--import-anyway", "--trust-cert", HEX.upper(), "--repoint-printers")
+    assert rc == 0, (out, err)
+    assert (box.mroot / "0.8.0" / "install.sh").read_text().startswith("#!/bin/bash") and not stale.exists()
+    run = next(c for c in calls(box) if c.startswith("systemd-run"))
+    assert f"--unit=spoolwarden-migrate --collect" in run
+    assert f"/bin/bash {box.mroot}/0.8.0/install.sh --migrate-run --import-anyway --trust-cert {HEX} --repoint-printers" in run
+    assert "--pipe" not in run and "--wait" not in run
+    assert any(c.startswith("journalctl -fu spoolwarden-migrate") for c in calls(box))
+    assert out.rstrip().splitlines()[-1] == "Migration finished. stub"          # the log's last line is printed
+
+
+@unix
+def test_migrate_exits_non_zero_when_the_last_line_is_a_failure(box):
+    rc, out, err = sh(box, "--migrate", env={"BOX_RESULT": "Migration failed: nothing was changed; run again: x"})
+    assert rc == 1 and out.rstrip().splitlines()[-1].startswith("Migration failed")
+
+
+@unix
+def test_migrate_refuses_while_the_unit_is_active_and_leaves_the_folder_alone(box):
+    (box.mroot / "0.7.9").mkdir(parents=True)
+    (box.root / "unit-busy").write_text("")
+    rc, out, err = sh(box, "--migrate")
+    assert rc == 1 and "already running" in err and "journalctl -fu spoolwarden-migrate" in err
+    assert (box.mroot / "0.7.9").is_dir() and not any(c.startswith("systemd-run") for c in calls(box))
+
+
+@unix
+def test_migrate_on_the_0_8_program_refuses_with_the_way_back_and_starts_nothing(box):
+    shutil.rmtree(box.opt / "venv")
+    install_program(box.opt, "0.8.0")
+    rc, out, err = sh(box, "--migrate")
+    assert rc == 1 and OLD_LINE in err
+    assert not any(c.startswith("systemd-run") for c in calls(box)) and not box.mroot.exists()
+
+
+@unix
+def test_migrate_on_0_7_6_refuses_with_update_first(box):
+    shutil.rmtree(box.opt / "venv")
+    install_program(box.opt, "0.7.6")
+    rc, out, err = sh(box, "--migrate")
+    assert rc == 1 and "Update to 0.7.7 first" in err and not any(c.startswith("systemd-run") for c in calls(box))
+
+
+@unix
+def test_migrate_refuses_a_kept_copy_that_does_not_match_its_hash(box):
+    (box.opt / "releases" / "0.8.0" / "SHA256SUMS").write_text(f"{'0' * 64}  spoolwarden-0.8.0.tar.gz\n")
+    rc, out, err = sh(box, "--migrate")
+    assert rc == 1 and "signed hash" in err and not box.mroot.exists()
+
+
+@unix
+def test_migrate_without_a_kept_copy_refuses(box):
+    shutil.rmtree(box.opt / "releases")
+    rc, out, err = sh(box, "--migrate")
+    assert rc == 1 and "kept copy" in err
+
+
+@unix
+@pytest.mark.parametrize("args, text", [
+    (["--import-anyway"], "go with --migrate"),
+    (["--repoint-printers"], "go with --migrate"),
+    (["--trust-cert", HEX], "go with --migrate"),
+    (["--migrate", "--trust-cert", "nothex"], "64 hex digits"),
+    (["--migrate", "--trust-cert", "ab" * 31], "64 hex digits"),
+    (["--migrate", "--mode", "server"], "no other install option"),
+])
+def test_answer_flags_belong_to_migrate_and_are_checked(box, args, text):
+    rc, out, err = sh(box, *args)
+    assert rc != 0 and text in err and not any(c.startswith("systemd-run") for c in calls(box))
+
+
+@unix
+def test_get_sh_forwards_migrate_and_the_answer_flags(tmp_path):
+    """get.sh's fixed flag list: the new flags reach install.sh in order (its download is replaced by a stub)."""
+    text = GET_SH.read_text(encoding="utf-8")
+    case = text[text.index("    while [ $# -gt 0 ]; do"):text.index("    [ \"$(id -u)\" -eq 0 ]")]
+    script = tmp_path / "args.sh"
+    usage_fn = re.search(r"\b(\w+_usage)\b", case)[1]  # the function get.sh calls on a bad flag
+    script.write_text(usage_fn + "() { echo usage; exit 2; }\nrun() {\n    local version='' token_file='' repo='' api=''\n    local -a pass=()\n"
+                      + case + '    printf "%s\\n" "${pass[@]}"\n}\nrun "$@"\n')
+    p = subprocess.run([BASH, str(script), "--version", "0.8.0", "--migrate", "--import-anyway", "--trust-cert", HEX,
+                        "--repoint-printers"], capture_output=True, text=True, timeout=30)
+    assert p.returncode == 0 and p.stdout.split() == ["--migrate", "--import-anyway", "--trust-cert", HEX, "--repoint-printers"]
+    p = subprocess.run([BASH, str(script), "--trust-cert"], capture_output=True, text=True, timeout=30)
+    assert p.returncode == 2
+
+
+@unix
+def test_get_sh_and_install_sh_are_valid_bash():
+    for f in (GET_SH, INSTALL_SH):
+        assert subprocess.run([BASH, "-n", str(f)], capture_output=True).returncode == 0
+
+
+def _function(name: str, end: str) -> str:
+    """The text of install.sh from `name() {` up to the comment line starting `end`."""
+    text = INSTALL_SH.read_text(encoding="utf-8")
+    a = text.index(f"{name}() {{")
+    return text[a:text.index(end, a)]
+
+
+@pytest.fixture
+def harness(box):
+    """The unit's wrapper and the work functions of install.sh, cut out and run as a script of their own."""
+    def make(body: str) -> Path:
+        f = box.mroot / "0.8.0" / "install.sh"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        funcs = "\n".join([_function("tell", "add_trust"), _function("pf_check", "migrate_phase"),
+                           _function("migrate_phase", "# `--migrate`, the terminal side"),
+                           _function("migrate_kill_tree", "# `--migrate-run`, the unit"),
+                           _function("migrate_run", "# `--migrate-steps` before"),
+                           _function("migrate_before_install", "# `--migrate-steps` after"),
+                           _function("migrate_finish", "MODE=\"\"\n")])
+        f.write_text(f'''#!/bin/bash
+set -euo pipefail
+say() {{ printf '\\n==> %s\\n' "$*"; }}
+die() {{ printf 'error: %s\\n' "$*" >&2; exit 1; }}
+SELF_DIR=$(cd "$(dirname "${{BASH_SOURCE[0]}}")" && pwd)
+MIGRATE_PREFLIGHT="{PREFLIGHT}"
+SAVED_ETC="$SPOOLWARDEN_ETC"; STATE_DIR="$SPOOLWARDEN_STATE"; OPT_DIR="$SPOOLWARDEN_OPT"; LIB_DIR="$SPOOLWARDEN_LIB"
+MIGRATE_ROOT="$SPOOLWARDEN_MIGRATE_ROOT"; MIGRATE_LOG="$SPOOLWARDEN_MIGRATE_LOG"
+HUB_CLI="$BOX_ROOT/bin/hubcli"; VENV="$BOX_ROOT/venv"
+MIGRATE_FLAGS=({os.environ.get("HARNESS_FLAGS", "")})
+{funcs}
+{body}
+''')
+        return f
+    return make
+
+
+def _stub(box, name: str, body: str) -> None:
+    f = box.bin / name
+    f.write_text(f"#!/bin/bash\n{body}\n")
+    f.chmod(0o755)
+
+
+def _wrapper(box, harness, *, phase: int, rc: int):
+    """Run migrate_run with a `--migrate-steps` that ends at `phase` with status `rc`."""
+    body = f'''case "${{1:-}}" in
+  --migrate-steps) echo "work output"; printf '%s\\n' {phase} > "$SELF_DIR/.phase"
+                   printf 'a.service\\nb.service\\n' > "$SELF_DIR/.stopped-services"; printf 't.timer\\n' > "$SELF_DIR/.stopped-timers"
+                   exit {rc} ;;
+  *) migrate_run ;;
+esac'''
+    f = harness(body)
+    _stub(box, "hubcli", 'echo "cli $*" >> "$BOX_LOG"')
+    box.mlog.write_text("earlier run\n")
+    p = subprocess.run([BASH, str(f), "--migrate-run"], capture_output=True, text=True, timeout=60, env=box.env)
+    return p, box.mlog.read_text().splitlines()
+
+
+@unix
+def test_wrapper_failure_before_the_program_install_restarts_the_stopped_units_and_ends_on_the_rerun_line(box, harness):
+    p, log = _wrapper(box, harness, phase=2, rc=1)
+    assert p.returncode == 1 and log[-1].startswith("Migration failed: nothing was changed") and pf.MIGRATE_LINE in log[-1]
+    assert "work output" in log and p.stdout.rstrip().splitlines()[-1] == log[-1]
+    started = [c for c in calls(box) if c.startswith("systemctl start")]
+    assert started == ["systemctl start a.service", "systemctl start b.service", "systemctl start t.timer"]
+    assert not box.mroot.exists() or not (box.mroot / "0.8.0").exists()                      # the folder goes at the end
+    assert not any(c.startswith("cli") for c in calls(box))
+
+
+@unix
+def test_wrapper_failure_after_the_program_install_with_spoolman_in_the_settings_ends_on_the_way_back(box, harness):
+    p, log = _wrapper(box, harness, phase=5, rc=1)
+    assert p.returncode == 1 and log[-1] == f"Migration failed. {OLD_LINE}"
+    assert "cli update-migrate recover" in calls(box)
+    assert not any(c.startswith("systemctl start") for c in calls(box))                      # fails closed: nothing is started
+
+
+@unix
+def test_wrapper_failure_with_native_in_the_settings_is_never_reverted(box, harness):
+    write_settings(box.etc, backend="native", modules={"server": True})
+    p, log = _wrapper(box, harness, phase=6, rc=1)
+    assert p.returncode == 1 and log[-1].endswith("Run: sudo spoolwarden modules apply") and "0.7.7" not in log[-1]
+    assert not any(c.startswith("systemctl") for c in calls(box))
+
+
+@unix
+def test_wrapper_success_ends_on_the_finished_line_and_removes_its_folder(box, harness):
+    write_settings(box.etc, backend="native", modules={"server": True})
+    p, log = _wrapper(box, harness, phase=6, rc=0)
+    assert p.returncode == 0 and log[-1].startswith("Migration finished") and log[0] == "earlier run"
+    assert not (box.mroot / "0.8.0").exists()
+
+
+@unix
+def test_the_unit_is_started_with_kill_mode_mixed(box):
+    rc, out, err = sh(box, "--migrate")
+    run = next(c for c in calls(box) if c.startswith("systemd-run"))
+    assert rc == 0 and "-p KillMode=mixed" in run
+
+
+@unix
+@pytest.mark.parametrize("phase, restarted", [(1, True), (2, True), (3, True), (4, False), (5, False), (6, False)])
+def test_sigterm_to_the_unit_ends_the_steps_runs_the_failure_rule_and_writes_the_outcome(box, harness, phase, restarted):
+    """A `systemctl stop` or a shutdown (KillMode=mixed: only this script gets the signal), in each phase group."""
+    f = harness(f'''case "${{1:-}}" in
+  --migrate-steps) printf '%s\\n' {phase} > "$SELF_DIR/.phase"
+                   printf 'a.service\\nb.service\\n' > "$SELF_DIR/.stopped-services"; printf 't.timer\\n' > "$SELF_DIR/.stopped-timers"
+                   : > "$BOX_ROOT/steps-running"; sleep 60; echo "not reached" ;;
+  *) migrate_run ;;
+esac''')
+    _stub(box, "hubcli", 'echo "cli $*" >> "$BOX_LOG"')
+    box.mlog.write_text("earlier run\n")
+    p = subprocess.Popen([BASH, str(f), "--migrate-run"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=box.env)
+    try:
+        deadline = time.time() + 20
+        while not (box.root / "steps-running").exists() and time.time() < deadline:
+            time.sleep(0.05)
+        assert (box.root / "steps-running").exists()
+        p.send_signal(signal.SIGTERM)
+        out, err = p.communicate(timeout=30)
+    finally:
+        if p.poll() is None:
+            p.kill()
+    log = box.mlog.read_text().splitlines()
+    assert p.returncode == 1 and log[-1].startswith("Migration failed") and "not reached" not in out
+    started = [c for c in calls(box) if c.startswith("systemctl start")]
+    if restarted:
+        assert started == ["systemctl start a.service", "systemctl start b.service", "systemctl start t.timer"]
+        assert "cli update-migrate recover" not in calls(box)
+    else:
+        assert started == [] and "cli update-migrate recover" in calls(box)
+    assert not (box.mroot / "0.8.0").exists()                                                # the folder goes at the end
+
+
+@unix
+def test_the_unit_script_refuses_to_run_outside_its_own_folder(box, harness):
+    f = harness('migrate_run')
+    other = box.root / "elsewhere.sh"
+    shutil.copy(f, other)
+    p = subprocess.run([BASH, str(other), "--migrate-run"], capture_output=True, text=True, timeout=30, env=box.env)
+    assert p.returncode == 1 and "install.sh --migrate" in p.stderr and other.exists()
+
+
+@unix
+def test_steps_before_the_install_run_in_order_and_stop_at_the_first_refusal(box, harness):
+    _stub(box, "hubcli", 'echo "cli $*" >> "$BOX_LOG"')
+    _stub(box, "python3", 'echo "python3 $*" >> "$BOX_LOG"; [ "$3" = check ] && exit "${BOX_CHECK_RC:-0}"; exit 0')
+    (box.root / "venv" / "bin").mkdir(parents=True)
+    # the 0.7.7 program's own listing, faked: the snippet in install.sh runs against a fake `updates._units`
+    pkg = box.root / "fakepkg" / "spoolwarden"
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text("")
+    (pkg / "config.py").write_text("def load():\n    return {}\n")
+    (pkg / "updates.py").write_text("def _units(cfg):\n    return ['hub.service', 'spoolman.service', 'web.service'], ['t.timer']\n")
+    py = box.root / "venv" / "bin" / "python"
+    py.write_text(f'#!/bin/bash\nPYTHONPATH="{box.root}/fakepkg" exec {sys.executable} -c "$3"\n')
+    py.chmod(0o755)
+    f = harness("migrate_before_install")
+    # a stub python3 is only for the check; the listing runs through the fake venv python
+    p = subprocess.run([BASH, str(f)], capture_output=True, text=True, timeout=60, env=box.env)
+    assert p.returncode == 0, p.stderr
+    log = calls(box)
+    assert log[0].startswith("python3 -I ") and " check --etc " in log[0] and f"--lib {box.lib}" in log[0]
+    assert log[1] == "cli backup create"
+    assert log[2:] == ["systemctl stop t.timer", "systemctl stop hub.service web.service"]       # spoolman.service stays up
+    assert (box.mroot / "0.8.0" / ".phase").read_text().strip() == "4"
+    box.log.unlink()
+    p = subprocess.run([BASH, str(f)], capture_output=True, text=True, timeout=60, env={**box.env, "BOX_CHECK_RC": "1"})
+    assert p.returncode == 1 and "refused" in p.stderr
+    assert [c for c in calls(box) if c.startswith("cli") or c.startswith("systemctl")] == []     # no backup, nothing stopped
+    assert (box.mroot / "0.8.0" / ".phase").read_text().strip() == "1"
+
+
+@unix
+def test_steps_after_the_install_check_again_then_run_apply_then_clear_the_state(box, harness):
+    os.environ["HARNESS_FLAGS"] = f"--import-anyway --trust-cert {HEX}"
+    try:
+        _stub(box, "hubcli", 'echo "cli $*" >> "$BOX_LOG"; [ "$1 $2" = "update-migrate run" ] && exit "${BOX_RUN_RC:-0}"; exit 0')
+        _stub(box, "python3", 'echo "python3 $*" >> "$BOX_LOG"; exit 0')
+        f = harness("migrate_finish")
+        p = subprocess.run([BASH, str(f)], capture_output=True, text=True, timeout=60, env=box.env)
+        assert p.returncode == 0, p.stderr
+        log = calls(box)
+        assert "check" in log[0] and "--after-install" in log[0] and f"--trust-cert {HEX}" in log[0]
+        assert log[1:] == [f"cli update-migrate run --import-anyway --trust-cert {HEX}", "cli modules apply", "cli update-migrate finish"]
+        assert (box.mroot / "0.8.0" / ".phase").read_text().strip() == "6"
+        box.log.unlink()
+        p = subprocess.run([BASH, str(f)], capture_output=True, text=True, timeout=60, env={**box.env, "BOX_RUN_RC": "1"})
+        assert p.returncode == 1 and "cli modules apply" not in calls(box)                       # a failed switch is not applied
+    finally:
+        os.environ.pop("HARNESS_FLAGS", None)
+
+
+# ---------------------------------------------------------------- the 0.8.0 side (importers faked)
+
+@pytest.fixture
+def server_env(tmp_path, monkeypatch):
+    """The server package against throwaway folders, with NI-5's importer interfaces replaced by fakes."""
+    um = pytest.importorskip("spoolwarden.update_migration", reason="the server package needs its dependencies here")
+    from spoolwarden import config, inventory_migration, updates, work_admission
+    for n in ("etc", "state", "bk", "opt"):
+        (tmp_path / n).mkdir()
+    monkeypatch.setenv("SPOOLWARDEN_ETC", str(tmp_path / "etc"))
+    monkeypatch.setenv("SPOOLWARDEN_STATE", str(tmp_path / "state"))
+    monkeypatch.setenv("SPOOLWARDEN_BACKUPS", str(tmp_path / "bk"))
+    monkeypatch.setenv("SPOOLWARDEN_OPT", str(tmp_path / "opt"))
+    monkeypatch.setenv("SPOOLWARDEN_NO_SYSTEMD", "1")
+    (tmp_path / "opt" / "releases").mkdir()
+    env = argparse.Namespace(um=um, config=config, im=inventory_migration, updates=updates, calls=[], tmp=tmp_path)
+
+    class Source:
+        def __init__(self, kind, label="x", url=None):
+            self.kind, self.label, self.url = kind, label, url
+
+    class Answers:
+        def __init__(self, import_anyway=False, trust_cert=None, repoint_printers=False):
+            self.import_anyway, self.trust_cert, self.repoint_printers = import_anyway, trust_cert, repoint_printers
+
+    def fake(name):
+        def inner(*a, **kw):
+            env.calls.append((name, a, kw))
+            return env.results.get(name, name + "-result")
+        return inner
+
+    env.results = {"cleanup_at_start": ["set a store aside"], "sources": [Source("managed", url="http://127.0.0.1:7912")]}
+    for name in ("capture", "stage", "cutover", "cleanup_at_start", "sources", "read_report"):
+        monkeypatch.setattr(inventory_migration, name, fake(name), raising=False)
+    monkeypatch.setattr(inventory_migration, "Source", Source, raising=False)
+    monkeypatch.setattr(inventory_migration, "Answers", Answers, raising=False)
+    monkeypatch.setattr(um.steps, "Steps", lambda n: argparse.Namespace(next=lambda text: env.calls.append(("step", text, None))))
+    held = []
+
+    class Lease:
+        def __init__(self, path, exclusive):
+            self.path, self.exclusive = path, exclusive
+
+        def __enter__(self):
+            held.append((self.path.name, self.exclusive))
+            env.calls.append(("lease", self.path.name, self.exclusive))
+
+        def __exit__(self, *a):
+            env.calls.append(("release", self.path.name, None))
+
+    monkeypatch.setattr(work_admission, "lease", lambda path, exclusive=False: Lease(path, exclusive))
+    env.Source = Source
+    return env
+
+
+def save_settings(env, *, url="http://127.0.0.1:7912", modules=None, **extra):
+    cfg = env.config.load()
+    cfg.update({"inventory_backend": "spoolman", "spoolman_url": url, **extra})
+    cfg["modules"] = modules or {n: n in {"server", "spoolman"} for n in env.um.modules.MODULES}
+    env.config.save(cfg)
+
+
+def test_run_cleans_reads_stages_and_cuts_over_in_order_under_both_leases(server_env):
+    e = server_env
+    save_settings(e)
+    e.um.run(e.um.Flags(import_anyway=True, trust_cert="ab" * 32), out=lambda t: e.calls.append(("out", t, None)))
+    kinds = [c[0] for c in e.calls if c[0] not in ("step", "out")]
+    assert kinds == ["lease", "lease", "cleanup_at_start", "sources", "capture", "stage", "cutover", "release", "release"]
+    leases = [c for c in e.calls if c[0] == "lease"]
+    assert leases[0][1:] == ("printer-work.lock", True) and leases[1][1].endswith(".admission-lock") and leases[1][2] is True
+    assert ("out", "set a store aside", None) in e.calls
+    capture = next(c for c in e.calls if c[0] == "capture")
+    assert capture[1][0].kind == "managed"
+    answers = capture[1][1]
+    assert (answers.import_anyway, answers.trust_cert, answers.repoint_printers) == (True, "ab" * 32, False)
+    assert next(c for c in e.calls if c[0] == "stage")[1] == ("capture-result",)
+    cut = next(c for c in e.calls if c[0] == "cutover")
+    assert cut[1][0] == "stage-result" and cut[2]["units"] == [e.im.HUB] and cut[2]["policy"] is None and callable(cut[2]["step"])
+
+
+def test_run_builds_the_native_candidate_with_both_url_keys_and_no_spoolman_module(server_env):
+    e = server_env
+    save_settings(e, modules={n: n in {"server", "spoolman", "web"} for n in e.um.modules.MODULES}, native_moonraker={"x": 1},
+                  web={"public_url": "https://hub.example.net/spoolwarden", "lan": ["192.0.2.0/24"]})
+    e.um.run(e.um.Flags(), out=lambda t: None)
+    cut = next(c for c in e.calls if c[0] == "cutover")
+    raw, candidate = cut[1][1], cut[1][2]
+    assert raw["inventory_backend"] == "spoolman" and candidate["inventory_backend"] == "native"
+    from spoolwarden.inventory_backends import NATIVE_URL
+    assert candidate["spoolman_url"] == NATIVE_URL == candidate["inventory_url"]
+    assert not candidate["modules"].get("spoolman") and candidate["modules"]["server"]
+    assert "native_moonraker" not in candidate
+    assert cut[2]["units"] == [e.im.HUB, e.im.WEB]
+
+
+def test_a_managed_source_gets_the_listener_policy_for_its_klipper_printers(server_env, monkeypatch):
+    e = server_env
+    save_settings(e)
+    from spoolwarden import moonraker_takeover
+    from spoolwarden.bridge import registry
+    printer = registry.Printer(serial="v1", name="Voron", family="klipper", host="10.0.0.5", configured=True)
+    monkeypatch.setattr(registry, "load", lambda: {"v1": printer, "b1": registry.Printer(serial="b1")})
+    seen = {}
+    policy = argparse.Namespace(config=lambda: {"listen": "0.0.0.0"})
+    monkeypatch.setattr(moonraker_takeover, "for_printers",
+                        lambda cfg, printers: seen.setdefault("p", sorted(printers)) and (policy, ()), raising=False)
+    e.um.run(e.um.Flags(), out=lambda t: None)
+    cut = next(c for c in e.calls if c[0] == "cutover")
+    assert seen["p"] == ["v1"] and cut[2]["policy"] is policy and cut[1][2]["native_moonraker"] == {"listen": "0.0.0.0"}
+
+
+def test_a_url_source_gets_the_policy_only_with_repoint_printers(server_env, monkeypatch):
+    e = server_env
+    e.results["sources"] = [e.Source("url", url="http://192.0.2.5:7912")]
+    save_settings(e, url="http://192.0.2.5:7912")
+    from spoolwarden import moonraker_takeover
+    from spoolwarden.bridge import registry
+    monkeypatch.setattr(registry, "load", lambda: {"v1": registry.Printer(serial="v1", family="klipper", configured=True)})
+    policy = argparse.Namespace(config=lambda: {})
+    monkeypatch.setattr(moonraker_takeover, "for_printers", lambda cfg, printers: (policy, ()), raising=False)
+    e.um.run(e.um.Flags(), out=lambda t: None)
+    assert next(c for c in e.calls if c[0] == "cutover")[2]["policy"] is None
+    e.calls.clear()
+    e.um.run(e.um.Flags(repoint_printers=True), out=lambda t: None)
+    assert next(c for c in e.calls if c[0] == "cutover")[2]["policy"] is policy
+
+
+def test_a_failing_importer_becomes_one_sentence_and_the_leases_are_released(server_env, monkeypatch):
+    e = server_env
+    save_settings(e)
+
+    def boom(*a, **kw):
+        raise e.im.MigrationError("The source changed.")
+
+    monkeypatch.setattr(e.im, "capture", boom)
+    with pytest.raises(e.um.UpdateMigrationError, match="The source changed."):
+        e.um.run(e.um.Flags(), out=lambda t: None)
+    assert [c[0] for c in e.calls if c[0] in ("lease", "release")] == ["lease", "lease", "release", "release"]
+    assert not any(c[0] == "stage" for c in e.calls)
+
+
+def test_run_refuses_settings_that_do_not_name_spoolman(server_env):
+    e = server_env
+    save_settings(e)
+    cfg = e.config.load()
+    cfg["inventory_backend"] = "native"
+    cfg["spoolman_url"] = "http://127.0.0.1:7913"
+    e.config.save(cfg)
+    with pytest.raises(e.um.UpdateMigrationError, match="nothing to move"):
+        e.um.run(e.um.Flags(), out=lambda t: None)
+    assert not any(c[0] in ("capture", "cutover") for c in e.calls)
+
+
+def test_failure_line_is_read_from_the_settings_on_disk(server_env, monkeypatch):
+    e = server_env
+    monkeypatch.setattr("spoolwarden.inventory_backends.RECOVERY_LINE", OLD_LINE, raising=False)
+    assert e.um.failure_line({"inventory_backend": "spoolman", "modules": {"server": True}}) == OLD_LINE
+    assert e.um.failure_line({"inventory_backend": "native", "modules": {"server": True}}) == "sudo spoolwarden modules apply"
+
+
+@pytest.mark.parametrize("cfg", [
+    {"inventory_backend": "native", "modules": {"server": True}},
+    {"inventory_backend": "spoolman", "modules": {"server": True}},
+    {"inventory_backend": "spoolman", "modules": {"server": False, "spoolman": True}},
+    {"inventory_backend": "spoolman", "modules": {"station": True}},
+    {"modules": None},
+    {},
+])
+def test_both_sides_read_the_settings_the_same_way(server_env, cfg):
+    cfg = {k: v for k, v in cfg.items() if v is not None}
+    settings = pf.Settings(backend=cfg.get("inventory_backend", "spoolman"), modules=cfg.get("modules") or {},
+                           has_modules="modules" in cfg)
+    assert server_env.um.names_spoolman(cfg) == settings.names_spoolman()
+
+
+def test_finish_clears_previous_and_failed_but_nothing_else(server_env, monkeypatch):
+    e = server_env
+    e.results["read_report"] = None
+    e.updates._write_state(previous="0.7.6", failed="0.8.0", last_ok_at=123, held=None)
+    out = []
+    e.um.finish(out=out.append)
+    st = e.updates._read_state()
+    assert st.get("previous") is None and st.get("failed") is None and st.get("last_ok_at") == 123
+    assert out == ["The migration report was not written; the Hub's inventory page shows what was moved."]
+
+
+def test_the_report_lines_name_counts_anomalies_and_a_source_left_running(server_env):
+    ns = argparse.Namespace
+    report = ns(counts=ns(vendors=2, filaments=5, spools=9), fields=ns(added=("a",), merged=("b", "c"), conflicts=()),
+                anomalies=ns(null_initial_weight=(3,), used_over_initial=(), shared_nfc=((1, 2),)),
+                difference="spool count 1 -> 2", identity=ns(kind="url"), printers_pending=("x",))
+    text = "\n".join(server_env.um.report_lines(report))
+    assert "Moved 2 vendors, 5 filaments and 9 spools." in text and "1 spools without an initial weight" in text
+    assert "imported anyway: spool count 1 -> 2" in text and "will diverge from this Hub" in text and "1 printers still need" in text
+    managed = ns(**{**vars(report), "identity": ns(kind="managed"), "difference": None})
+    assert "diverge" not in "\n".join(server_env.um.report_lines(managed))
+
+
+def test_recover_sets_a_stray_store_aside_only_while_the_settings_name_spoolman(server_env):
+    e = server_env
+    save_settings(e)
+    out = []
+    e.um.recover(out=out.append)
+    assert out == ["set a store aside"] and any(c[0] == "cleanup_at_start" for c in e.calls)
+    e.calls.clear()
+    cfg = e.config.load()
+    cfg["inventory_backend"] = "native"
+    cfg["spoolman_url"] = "http://127.0.0.1:7913"
+    e.config.save(cfg)
+    e.um.recover(out=out.append)
+    assert not any(c[0] == "cleanup_at_start" for c in e.calls)
+
+
+def test_the_cli_command_prints_the_one_way_back_line_last_when_the_run_fails(server_env, monkeypatch, capsys):
+    e = server_env
+    save_settings(e)
+    monkeypatch.setattr("spoolwarden.inventory_backends.RECOVERY_LINE", OLD_LINE, raising=False)
+    from spoolwarden.cli import cmd_update_migrate as cmd
+    paths = {c.path for c in cmd.COMMANDS}
+    assert {("update-migrate",), ("update-migrate", "run"), ("update-migrate", "finish"), ("update-migrate", "recover")} <= paths
+    run = next(c for c in cmd.COMMANDS if c.path == ("update-migrate", "run"))
+    assert run.requires_root and {a.flags[0] for a in run.args} == {"--import-anyway", "--trust-cert", "--repoint-printers"}
+
+    def boom(*a, **kw):
+        raise e.im.MigrationError("The source changed.")
+
+    monkeypatch.setattr(e.im, "capture", boom)
+    args = argparse.Namespace(import_anyway=False, trust_cert=None, repoint_printers=False)
+    assert run.handler(args) == 1
+    captured = capsys.readouterr()
+    assert "The source changed." in captured.err and captured.out.strip().splitlines()[-1] == OLD_LINE

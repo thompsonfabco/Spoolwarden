@@ -1,0 +1,598 @@
+#!/usr/bin/env python3
+"""The checks and the printed lines of the update-time migration (install.sh --migrate), plan 2.7.
+
+Standard library only: install.sh runs it with the system `python3 -I`, before any program is installed and while only
+the installed (0.7.7) program exists. Every path comes in as an argument (install.sh knows the host layout); nothing
+here imports the Hub's own code.
+
+  refuse  --etc DIR                 install.sh with no arguments: exit 10 and print the line to run by hand when the saved
+                                    settings name Spoolman; exit 0 otherwise (also when they cannot be read)
+  check   --etc --state --opt --lib the preflight: one plain message per failed check, exit 1 if any failed, nothing changed
+                                    (--after-install: the step 5 rerun, once the 0.8 program is in, without the version check)
+  version --etc --opt               only the version check (install.sh --migrate runs it before starting the unit)
+  outcome --etc --phase N --rc N    the last line of the run's log, read from the settings on disk (the failure rule);
+                                    exit 0 when the run finished, 1 when it did not
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import ipaddress
+import json
+import re
+import shutil
+import socket
+import sqlite3
+import ssl
+import sys
+import time
+import urllib.error
+import urllib.request
+import xml.etree.ElementTree as ET
+from contextlib import closing
+from dataclasses import dataclass, field
+from pathlib import Path
+from urllib.parse import urlsplit
+
+REPO = "thompsonfabco/Spoolwarden"  # the GitHub repository the lines below point at (same as release.REPO)
+MIGRATE_VERSION = "0.8.0"  # the release whose update moves the Hub to the built-in inventory
+FROM_VERSION = "0.7.7"  # the only version the migration starts from, and the way back
+OK_PREFIX = "Migration finished"  # the last log line of a run that worked; install.sh --migrate exits 0 on it
+FAIL_PREFIX = "Migration failed"  # the last log line of a run that did not
+REPAIR_LINE = "sudo spoolwarden modules apply"  # what finishes a switch that was committed but not completed
+# the line the 0.7.x updater cannot run for the owner: the 0.8.0 tag URL, never releases/latest (plan 2.7, F58)
+MIGRATE_LINE = (f"curl -fsSL https://github.com/{REPO}/releases/download/v{MIGRATE_VERSION}/get.sh"
+                f" | sudo bash -s -- --version {MIGRATE_VERSION} --migrate")
+BACK_LINE = (f"curl -fsSL https://github.com/{REPO}/releases/download/v{FROM_VERSION}/get.sh"
+             f" | sudo bash -s -- --version {FROM_VERSION}")  # the way back to 0.7.7, needing no kept copy (plan 2.4(1))
+REFUSAL = ("This update moves the Hub from Spoolman to the built-in inventory. "
+           f"Run it yourself: {MIGRATE_LINE}")  # printed by install.sh run with no arguments on a Spoolman config
+# the same sentence as inventory_backends.RECOVERY_LINE (a test compares them when that module exists)
+RECOVERY_LINE = ("This Hub has the 0.8 program, but its settings still name Spoolman. "
+                 f"Go back to {FROM_VERSION} with: {BACK_LINE} ; then run the update again with --migrate.")
+SUPPORTED_SOURCE_VERSIONS = ("0.27.0",)  # Spoolman versions the importers were tested against
+SOURCE_URL = "http://127.0.0.1:7912"  # where the Hub-managed Spoolman answers (case A)
+DEFAULT_SOURCE_DB = "/var/lib/spoolman/spoolman.db"  # the managed Spoolman's database file
+DEFAULT_SOURCE_MARKER_DIR = "/opt/spoolman"  # the managed Spoolman's program folder
+MARKER_GLOB = ".*-installed"  # the file the Hub writes there when it installed that Spoolman itself
+HUB_LISTENER_PORT = 7912  # the port the Hub's compatibility listener takes (and a Spoolman held before)
+LEGACY_MODULES = frozenset({"server", "ai_intake", "library", "printers", "presets", "backup"})  # a config without `modules`
+COMPARE_GAP = 10.0  # seconds between the two reads of a remote source (D4)
+PAGE = 100  # rows asked of the source per request
+MAX_ROWS = 100_000  # most rows read per record kind
+MAX_BODY = 8 * 1024 * 1024  # most bytes read from one answer
+TIMEOUT = 8.0  # seconds a request may take
+IDLE_STATES = frozenset({"standby", "complete", "cancelled", "error"})  # print_stats states that mean not printing
+DISK_MARGIN = 64 * 1024 * 1024  # bytes kept free besides the copies
+LOOPBACK_NAMES = frozenset({"", "127.0.0.1", "localhost", "::1"})  # hosts that mean this computer
+
+
+@dataclass
+class Settings:
+    """The parts of the saved settings the checks read."""
+
+    backend: str = "spoolman"  # inventory_backend (an absent key means Spoolman)
+    url: str = ""  # spoolman_url
+    modules: dict = field(default_factory=dict)  # module name -> on, as saved ({} when the file has no modules)
+    has_modules: bool = False  # False: a file from before modules (the server mode)
+
+    def enabled(self) -> set[str]:
+        """Names switched on."""
+        if not self.has_modules:
+            return set(LEGACY_MODULES)
+        return {n for n, v in self.modules.items() if v}
+
+    def names_spoolman(self) -> bool:
+        """True when this Hub's settings select Spoolman as the inventory (a server with the old backend)."""
+        on = self.enabled()
+        return self.backend == "spoolman" and ("server" in on or "spoolman" in on)
+
+
+def _literal(v: str):
+    """An XML attribute as the JSON value it was written from (true/false/number)."""
+    if v in ("true", "false"):
+        return v == "true"
+    return v
+
+
+def _json_settings(js: Path) -> Settings | None:
+    """The settings in a config.json; None when it does not read as an object."""
+    try:
+        data = json.loads(js.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    mods = data.get("modules")
+    return Settings(backend=str(data.get("inventory_backend", "spoolman")), url=str(data.get("spoolman_url") or ""),
+                    modules=mods if isinstance(mods, dict) else {}, has_modules=isinstance(mods, dict))
+
+
+def read_settings(etc: Path) -> Settings | None:
+    """The Hub loader's order (config.load_raw): config.xml first; config.json only when it was changed after the XML was
+    written (the hash the XML records as json-sha256 differs) or when the XML does not read; None when neither reads."""
+    js = Path(etc) / "config.json"
+    xf = Path(etc) / "config.xml"
+    if xf.is_file():
+        try:
+            root = ET.fromstring(xf.read_bytes())
+        except (OSError, ET.ParseError):
+            root = None
+        if root is not None:
+            recorded = root.get("json-sha256")
+            if recorded is not None and js.is_file():
+                try:
+                    same = hashlib.sha256(js.read_bytes()).hexdigest() == recorded
+                except OSError:
+                    same = True
+                other = None if same else _json_settings(js)
+                if other is not None:
+                    return other
+            mods = root.find("modules")
+            return Settings(backend=str(root.get("inventory-backend", "spoolman")), url=str(root.get("spoolman-url") or ""),
+                            modules={k.replace("-", "_"): _literal(v) for k, v in mods.attrib.items()} if mods is not None else {},
+                            has_modules=mods is not None)
+    return _json_settings(js) if js.is_file() else None
+
+
+def parse_version(text: str) -> tuple[int, int, int] | None:
+    """(major, minor, patch) of a plain release number, else None."""
+    m = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", text)
+    return (int(m[1]), int(m[2]), int(m[3])) if m else None
+
+
+def installed_version(opt: Path) -> str | None:
+    """The program version in the Hub's venv, from the dist-info folders (no import: this runs without the venv)."""
+    best: tuple[int, int, int] | None = None
+    for d in Path(opt).glob("venv/lib/python*/site-packages/spoolwarden-*.dist-info"):
+        m = re.fullmatch(r"spoolwarden-(\d+\.\d+\.\d+)\.dist-info", d.name)
+        v = parse_version(m[1]) if m else None
+        if v and (best is None or v > best):
+            best = v
+    return ".".join(map(str, best)) if best else None
+
+
+@dataclass
+class Refusal:
+    """One failed check."""
+
+    check: str  # short name of the check, for the log and the tests
+    message: str  # the plain sentence printed for it
+
+
+def check_version(st: Settings | None, opt: Path) -> list[Refusal]:
+    """0.7.7 is required: older asks for it first (its own backup restores on the way back), a 0.8 program has no way to
+    make that backup and gets the way back to 0.7.7."""
+    have = installed_version(opt)
+    v = parse_version(have) if have else None
+    want = parse_version(FROM_VERSION)
+    if v == want:
+        return []
+    if v is not None and v > want:
+        if st is None or st.names_spoolman():
+            return [Refusal("version", RECOVERY_LINE)]
+        return [Refusal("version", "This Hub already uses the built-in inventory; there is nothing to move.")]
+    return [Refusal("version", f"This Hub runs Spoolwarden {have or 'of an unknown version'}. Update to {FROM_VERSION} first "
+                    f"with: {BACK_LINE} ; then run this line again.")]
+
+
+# ---------------------------------------------------------------- the source (Spoolman) and its checks
+
+def _private(host: str) -> bool:
+    """True when `host` resolves only to private or loopback addresses (plain http is allowed there)."""
+    if host in LOOPBACK_NAMES:
+        return True
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except OSError:
+        return False
+    return bool(infos) and all(ipaddress.ip_address(i[4][0].split("%")[0]).is_private for i in infos)
+
+
+def fingerprint(host: str, port: int) -> str | None:
+    """SHA-256 of the DER certificate `host:port` presents (lower-case hex), without verifying it."""
+    try:
+        pem = ssl.get_server_certificate((host, port), timeout=TIMEOUT)
+    except (OSError, ssl.SSLError):
+        return None
+    return hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem)).hexdigest()
+
+
+def clean_fingerprint(text: str | None) -> str:
+    """A pasted SHA-256 fingerprint as 64 lower-case hex digits ('' when it is not one)."""
+    t = (text or "").replace(":", "").strip().lower()
+    return t if re.fullmatch(r"[0-9a-f]{64}", t) else ""
+
+
+class Source:
+    """A Spoolman reached by address: reads only, one request at a time."""
+
+    def __init__(self, url: str, trust_cert: str = ""):
+        self.url = url.rstrip("/")  # base address, no trailing slash
+        self.trust = clean_fingerprint(trust_cert)  # the one certificate the owner accepted, or ''
+        self.ctx: ssl.SSLContext | None = None  # set to a pinned context once the certificate is accepted
+
+    def get(self, path: str):
+        """(parsed JSON, headers) of GET path; urllib errors propagate."""
+        req = urllib.request.Request(self.url + path, headers={"Accept": "application/json"})
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), *(
+            [urllib.request.HTTPSHandler(context=self.ctx)] if self.ctx is not None else []))
+        with opener.open(req, timeout=TIMEOUT) as resp:
+            body = resp.read(MAX_BODY + 1)
+            if len(body) > MAX_BODY:
+                raise ValueError("answer too large")
+            return json.loads(body), resp.headers
+
+
+def _cert_error(exc: BaseException) -> bool:
+    """True when `exc` is (or wraps) a failed certificate check."""
+    reason = getattr(exc, "reason", exc)
+    return isinstance(reason, ssl.SSLCertVerificationError) or isinstance(exc, ssl.SSLCertVerificationError)
+
+
+def probe(src: Source) -> tuple[dict | None, list[Refusal]]:
+    """GET /api/v1/info; (the info, []) or (None, the refusals). A certificate that does not verify is accepted only when
+    its fingerprint is the one given with --trust-cert."""
+    parts = urlsplit(src.url)
+    host = parts.hostname or ""
+    if parts.scheme not in ("http", "https") or not host:
+        return None, [Refusal("source", f"The Spoolman address {src.url!r} is not an http or https address.")]
+    if parts.scheme == "http" and not _private(host):
+        return None, [Refusal("source", f"{src.url} is plain http to a public address. Use an https address, or run the "
+                              "update from a Spoolman on your own network.")]
+    try:
+        info, _ = src.get("/api/v1/info")
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        if parts.scheme == "https" and _cert_error(exc):
+            fp = fingerprint(host, parts.port or 443)
+            if fp and src.trust == fp:
+                src.ctx = ssl.create_default_context()
+                src.ctx.check_hostname = False
+                src.ctx.verify_mode = ssl.CERT_NONE
+                try:
+                    info, _ = src.get("/api/v1/info")
+                except (urllib.error.URLError, OSError, ValueError):
+                    return None, [Refusal("source", f"Spoolman at {src.url} did not answer.")]
+            else:
+                return None, [Refusal("certificate", f"The certificate of {host} is not trusted (SHA-256 {fp or 'unreadable'}). "
+                                      f"If it is yours, run the same line again with --trust-cert {fp or '<sha256>'}.")]
+        else:
+            return None, [Refusal("source", f"Spoolman at {src.url} is not answering. Start it, then run the line again.")]
+    version = str(info.get("version", "")) if isinstance(info, dict) else ""
+    if version not in SUPPORTED_SOURCE_VERSIONS:
+        return None, [Refusal("version-source", f"Spoolman at {src.url} is version {version or 'unknown'}; the update reads "
+                              f"only {', '.join(SUPPORTED_SOURCE_VERSIONS)}. Nothing was changed.")]
+    return info, []
+
+
+def read_all(src: Source) -> dict:
+    """Every vendor, filament and spool (archived included) as the source lists them: {kind: [rows]}. A cut-off or
+    over-long listing raises ValueError."""
+    out: dict[str, list] = {}
+    for kind in ("vendor", "filament", "spool"):
+        rows: list = []
+        offset = 0
+        while True:
+            q = f"/api/v1/{kind}?limit={PAGE}&offset={offset}" + ("&allow_archived=true" if kind == "spool" else "")
+            page, headers = src.get(q)
+            if not isinstance(page, list):
+                raise ValueError(f"{kind} listing is not a list")
+            rows.extend(page)
+            offset += len(page)
+            total = headers.get("X-Total-Count")
+            if len(page) < PAGE or (total and total.isdigit() and offset >= int(total)):
+                break
+            if offset > MAX_ROWS:
+                raise ValueError(f"more than {MAX_ROWS} {kind} rows")
+        out[kind] = rows
+    return out
+
+
+def digest(data: dict) -> dict:
+    """What the two reads are compared by (counts, highest ids, canonical-JSON hash), plus the bytes read."""
+    result: dict = {}
+    size = 0
+    for kind, rows in data.items():
+        ids = [r.get("id") for r in rows if isinstance(r, dict) and isinstance(r.get("id"), int)]
+        blob = json.dumps(sorted(rows, key=lambda r: r.get("id", 0) if isinstance(r, dict) else 0), sort_keys=True,
+                          separators=(",", ":")).encode("utf-8")
+        size += len(blob)
+        result[kind] = {"count": len(rows), "max_id": max(ids) if ids else 0, "sha256": hashlib.sha256(blob).hexdigest()}
+    result["bytes"] = size
+    return result
+
+
+def difference(a: dict, b: dict) -> str | None:
+    """A sentence naming what changed between two digests, or None when they agree."""
+    parts = []
+    for kind in ("vendor", "filament", "spool"):
+        x, y = a[kind], b[kind]
+        if x["count"] != y["count"]:
+            parts.append(f"{kind} count {x['count']} -> {y['count']}")
+        elif x["max_id"] != y["max_id"]:
+            parts.append(f"{kind} highest id {x['max_id']} -> {y['max_id']}")
+        elif x["sha256"] != y["sha256"]:
+            parts.append(f"{kind} contents changed")
+    return "; ".join(parts) or None
+
+
+def compare_reads(src: Source, *, anyway: bool, gap: float = COMPARE_GAP, sleep=time.sleep) -> tuple[int, list[Refusal]]:
+    """D4: two reads `gap` seconds apart. (bytes read, refusals); a difference refuses unless `anyway`."""
+    try:
+        first = digest(read_all(src))
+        sleep(gap)
+        second = digest(read_all(src))
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        return 0, [Refusal("read", f"Spoolman at {src.url} could not be read in full ({type(exc).__name__}). "
+                           "Nothing was changed; check it and run the line again.")]
+    diff = difference(first, second)
+    if diff and not anyway:
+        return second["bytes"], [Refusal("writers", f"Spoolman at {src.url} changed while it was read twice, {gap:g} seconds apart "
+                                         f"({diff}). Something is still writing to it. Pause that, then run the line again; "
+                                         "or add --import-anyway to import the second read and record the difference.")]
+    return second["bytes"], []
+
+
+# ---------------------------------------------------------------- printers
+
+@dataclass
+class KlipperPrinter:
+    """A registered Klipper printer, as the registry file lists it."""
+
+    pid: str  # registry id
+    name: str  # shown name ('' falls back to pid)
+    host: str  # Moonraker host or address
+    port: int  # Moonraker port
+    api_key: str  # Moonraker API key, '' when none
+
+    def label(self) -> str:
+        """The name the owner knows it by."""
+        return self.name or self.pid
+
+
+def read_printers(state: Path) -> list[KlipperPrinter]:
+    """The registered Klipper printers (printers.xml, mode 600, read as root)."""
+    f = Path(state) / "printers.xml"
+    try:
+        root = ET.fromstring(f.read_bytes())
+    except (OSError, ET.ParseError):
+        return []
+    out = []
+    for el in root.findall("printer"):
+        if el.get("family") != "klipper":
+            continue
+        try:
+            port = int(el.get("port", "7125"))
+        except ValueError:
+            port = 7125
+        key = el.find("api-key")
+        out.append(KlipperPrinter(el.get("id", ""), el.get("name", ""), el.get("host") or el.get("ip", ""), port,
+                                  (key.text or "").strip() if key is not None else ""))
+    return out
+
+
+def moonraker(p: KlipperPrinter, path: str):
+    """The `result` of GET path on the printer's Moonraker; OSError-family exceptions propagate."""
+    req = urllib.request.Request(f"http://{p.host}:{p.port}{path}", headers={"X-Api-Key": p.api_key} if p.api_key else {})
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open(req, timeout=4) as resp:
+        return json.loads(resp.read(MAX_BODY))["result"]
+
+
+def hub_addresses(toward: str | None = None) -> set[str]:
+    """Addresses that mean this computer: loopback, what its name resolves to and, when `toward` is a host, the address
+    the system would use to reach it."""
+    found = {"127.0.0.1", "::1"}
+    try:
+        found.update(i[4][0] for i in socket.getaddrinfo(socket.gethostname(), None))
+    except OSError:
+        pass
+    if toward:
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                s.connect((toward, 9))
+                found.add(s.getsockname()[0])
+        except OSError:
+            pass
+    return found
+
+
+def points_at_hub(server: str, printer: KlipperPrinter) -> bool:
+    """True when the printer's `[spoolman] server` is this computer's port 7912."""
+    parts = urlsplit(server if "://" in server else "http://" + server)
+    host = parts.hostname or ""
+    port = parts.port or (443 if parts.scheme == "https" else 80)
+    if port != HUB_LISTENER_PORT:
+        return False
+    if host in LOOPBACK_NAMES:
+        return True
+    try:
+        resolved = {i[4][0] for i in socket.getaddrinfo(host, None)}
+    except OSError:
+        return False
+    return bool(resolved & hub_addresses(printer.host))
+
+
+def printer_checks(printers: list[KlipperPrinter], *, case: str, repoint: bool, get=moonraker) -> list[Refusal]:
+    """Klipper printers idle, and none on a separate Spoolman (unless --repoint-printers; never in case B)."""
+    refusals: list[Refusal] = []
+    busy, silent, separate, on_hub = [], [], [], []
+    for p in printers:
+        try:
+            state = (get(p, "/printer/objects/query?print_stats")["status"]["print_stats"] or {}).get("state")
+            server = ((get(p, "/server/config").get("config") or {}).get("spoolman") or {}).get("server")
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, urllib.error.URLError):
+            silent.append(p.label())
+            continue
+        if state not in IDLE_STATES:
+            busy.append(p.label())
+        if isinstance(server, str) and server:
+            here = points_at_hub(server, p)
+            if case == "B" and here:
+                on_hub.append(p.label())
+            elif not here:
+                separate.append(p.label())
+    if busy:
+        refusals.append(Refusal("printers-idle", f"{', '.join(busy)} {'is' if len(busy) == 1 else 'are'} printing or paused. "
+                                "Wait until every Klipper printer is idle, then run the line again."))
+    if silent:
+        refusals.append(Refusal("printers-reachable", f"{', '.join(silent)} did not answer, so it cannot be shown to be idle. "
+                                "Switch it on, or remove it from the Hub's printers, then run the line again."))
+    if on_hub:
+        n = len(on_hub)
+        refusals.append(Refusal("port-7912", f"Another Spoolman on this computer holds port {HUB_LISTENER_PORT} and {n} Klipper "
+                                f"printer{'s' if n != 1 else ''} report to it ({', '.join(on_hub)}). Free port {HUB_LISTENER_PORT} (move the other "
+                                "Spoolman to another port and point this Hub at its new address), then run the update again."))
+    if separate and not repoint:
+        refusals.append(Refusal("printers-spoolman", f"{', '.join(separate)} report to a Spoolman that is not this Hub's. "
+                                "Point them at this Hub yourself after the update, or add --repoint-printers to have the "
+                                "update do it."))
+    return refusals
+
+
+# ---------------------------------------------------------------- the whole preflight
+
+def has_marker(folder: Path) -> bool:
+    """True when the Hub's own install marker is in the Spoolman program folder (so the Hub installed that Spoolman)."""
+    try:
+        return any(f.is_file() for f in Path(folder).glob(MARKER_GLOB))
+    except OSError:
+        return False
+
+
+def classify(st: Settings, marker_dir: Path) -> str:
+    """A (the Hub's own managed Spoolman), B (another Spoolman on this computer) or C (one reached by address)."""
+    host = urlsplit(st.url if "://" in st.url else "http://" + st.url).hostname or ""
+    if host in LOOPBACK_NAMES:
+        return "A" if st.url.rstrip("/") == SOURCE_URL and "spoolman" in st.enabled() and has_marker(marker_dir) else "B"
+    return "C"
+
+
+def disk_check(lib: Path, state: Path, db_bytes: int) -> list[Refusal]:
+    """Space under /var/lib for two copies of the inventory plus a backup (the Hub's own data folder)."""
+    state_bytes = sum(f.stat().st_size for f in Path(state).rglob("*") if f.is_file()) if Path(state).is_dir() else 0
+    need = 2 * db_bytes + state_bytes + DISK_MARGIN
+    free = shutil.disk_usage(lib).free
+    if free < need:
+        return [Refusal("disk", f"There is not enough free space under {lib}: {free // 2**20} MiB free, about {need // 2**20} MiB "
+                        "needed for two copies of the inventory and a backup. Free some space, then run the line again.")]
+    return []
+
+
+def preflight(args, *, get=moonraker, sleep=time.sleep) -> list[Refusal]:
+    """Every check of plan 2.7 step 1; the refusals, in order. Nothing is changed."""
+    etc, state, opt, lib = (Path(getattr(args, k)) for k in ("etc", "state", "opt", "lib"))
+    st = read_settings(etc)
+    refusals = [] if args.after_install else check_version(st, opt)
+    if refusals:
+        return refusals
+    if st is None or not st.names_spoolman():
+        return [Refusal("settings", "This Hub's settings do not name Spoolman, so there is nothing to move. Run a normal update.")]
+    case = classify(st, Path(args.source_marker_dir))
+    if "enterprise" in st.enabled():
+        pw = Path(etc) / "backup_password"
+        try:
+            ok = bool(pw.read_text(encoding="utf-8").strip())
+        except (OSError, UnicodeDecodeError):
+            ok = False
+        if not ok:
+            refusals.append(Refusal("enterprise", "Enterprise needs a backup password before the update: set one in the Hub's "
+                                    "settings (sudo spoolwarden backup password), then run the line again."))
+    src = Source(SOURCE_URL if case == "A" else st.url, args.trust_cert or "")
+    db_bytes = 0
+    if case == "B" and not _held_by_other(HUB_LISTENER_PORT):
+        refusals.append(Refusal("source", f"No Spoolman answers on this computer's port {HUB_LISTENER_PORT} and the settings point "
+                                "there. Start it, then run the line again."))
+    else:
+        info, bad = probe(src)
+        refusals += bad
+        if info is not None and case == "A":
+            db = Path(args.source_db)
+            try:
+                db_bytes = db.stat().st_size
+                with closing(sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5)) as con:
+                    con.execute("SELECT count(*) FROM sqlite_master").fetchone()
+            except (OSError, sqlite3.Error):
+                refusals.append(Refusal("freeze", f"The managed Spoolman's database file {db} cannot be opened, so its writers "
+                                        "cannot be paused for the copy. Nothing was changed."))
+        elif info is not None:
+            db_bytes, bad = compare_reads(src, anyway=bool(args.import_anyway), sleep=sleep)
+            refusals += bad
+    refusals += printer_checks(read_printers(state), case=case, repoint=bool(args.repoint_printers), get=get)
+    if Path(lib).is_dir():
+        refusals += disk_check(lib, state, db_bytes)
+    return refusals
+
+
+def _held_by_other(port: int) -> bool:
+    """True when something accepts connections on 127.0.0.1:port."""
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=2):
+            return True
+    except OSError:
+        return False
+
+
+# ---------------------------------------------------------------- the failure rule
+
+def outcome(st: Settings | None, phase: int, rc: int) -> tuple[bool, str]:
+    """(finished, the last log line): decided from the settings on disk, never from the step reached. `phase` is the last
+    step started (4 and above: the 0.8.0 program install was started)."""
+    if rc == 0:
+        return True, f"{OK_PREFIX}. The Hub runs the built-in inventory now; the old Spoolman data was left in place. Nothing to run next."
+    if st is not None and not st.names_spoolman():
+        return False, (f"{FAIL_PREFIX}: the Hub's settings already use the built-in inventory, but the switch did not finish. "
+                       f"Run: {REPAIR_LINE}")
+    if phase >= 4:
+        return False, f"{FAIL_PREFIX}. {RECOVERY_LINE}"
+    return False, (f"{FAIL_PREFIX}: nothing was changed; the Hub is on {FROM_VERSION} with Spoolman and its services were started "
+                   f"again. Fix the cause above, then run again: {MIGRATE_LINE}")
+
+
+# ---------------------------------------------------------------- command line
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="migrate_preflight")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    for name in ("refuse", "check", "version", "outcome"):
+        p = sub.add_parser(name)
+        p.add_argument("--etc", required=True)  # the settings folder
+        if name in ("check", "version"):
+            p.add_argument("--opt", required=True)  # the program folder (its venv holds the version)
+        if name == "check":
+            p.add_argument("--state", required=True)  # the Hub's data folder
+            p.add_argument("--lib", required=True)  # the folder whose free space is checked
+            p.add_argument("--source-db", default=DEFAULT_SOURCE_DB)
+            p.add_argument("--source-marker-dir", default=DEFAULT_SOURCE_MARKER_DIR)
+            p.add_argument("--import-anyway", action="store_true")
+            p.add_argument("--repoint-printers", action="store_true")
+            p.add_argument("--trust-cert", default="")
+            p.add_argument("--after-install", action="store_true")  # the 0.8 program is in: skip the version check
+        if name == "outcome":
+            p.add_argument("--phase", type=int, required=True)  # the last step the run started
+            p.add_argument("--rc", type=int, required=True)  # the exit status of the run's steps
+    args = ap.parse_args(argv)
+    st = read_settings(Path(args.etc))
+    if args.cmd == "refuse":
+        if st is not None and st.names_spoolman():
+            print(REFUSAL, file=sys.stderr)
+            return 10
+        return 0
+    if args.cmd == "outcome":
+        finished, line = outcome(st, args.phase, args.rc)
+        print(line)
+        return 0 if finished else 1
+    if args.cmd == "version":
+        found = check_version(st, Path(args.opt))
+    else:
+        if args.trust_cert and not clean_fingerprint(args.trust_cert):
+            print("error: --trust-cert takes the 64 hex digits of the certificate's SHA-256 fingerprint", file=sys.stderr)
+            return 1
+        found = preflight(args)
+    for r in found:
+        print(f"error: {r.message}", file=sys.stderr)
+    return 1 if found else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

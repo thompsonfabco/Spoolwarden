@@ -12,6 +12,9 @@
 #   --mode M, --modules a,b, --server NAME-OR-IP, --set KEY=VALUE (repeatable, with --modules)
 #                      passed to install.sh (no questions asked when given); --set gives a chosen module a setting
 #                      it needs, e.g. --set web.public_url=https://kit.example.net/filament for web
+#   --migrate          move a Hub that still runs on Spoolman to the built-in inventory (the update of 0.8.0 asks for it; the
+#                      line to run is printed). Answers, only with --migrate: --import-anyway, --repoint-printers,
+#                      --trust-cert SHA256 (passed to install.sh)
 #   --token-file FILE  a GitHub token for a private repo (or set SPOOLWARDEN_GITHUB_TOKEN or FK_GITHUB_TOKEN; with sudo use `sudo -E` or
 #                      the file). The token is never printed and goes only to api.github.com and
 #                      objects.githubusercontent.com over https.
@@ -43,6 +46,7 @@ fk_die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 fk_usage() {
     echo "usage: curl -fsSL <get.sh url> | sudo bash -s -- [--version X.Y.Z] [--mode M] [--modules a,b]" >&2
     echo "       [--server NAME-OR-IP] [--set KEY=VALUE]... [--token-file FILE] [--repo OWNER/NAME] [--api URL]" >&2
+    echo "       [--migrate [--import-anyway] [--trust-cert SHA256] [--repoint-printers]]" >&2
     echo "   or: sudo bash get.sh [the same options]" >&2
     exit 2
 }
@@ -134,7 +138,8 @@ fk_main() {
     local -a pass=()
     while [ $# -gt 0 ]; do
         case "$1" in
-            --version | --mode | --modules | --server | --hub | --set | --token-file | --repo | --api)
+            --migrate | --import-anyway | --repoint-printers) pass+=("$1"); shift ;;
+            --version | --mode | --modules | --server | --hub | --set | --trust-cert | --token-file | --repo | --api)
                 [ $# -ge 2 ] || fk_usage
                 case "$1" in
                     --version) version="$2" ;;
