@@ -205,6 +205,60 @@ def test_a_failed_bootstrap_with_real_binaries_leaves_no_cluster(drill_env, monk
     assert not [p for p in base.iterdir() if p.name.startswith("spoolwarden-drill-")], list(base.iterdir())
 
 
+def _long_drill_base(base: Path) -> Path:
+    """A folder below `base` so long that `<it>/spoolwarden-drill-<id>/sock/.s.PGSQL.5432` passes the socket limit."""
+    pad = max(1, 120 - len(os.fsencode(str(base))))
+    long_base = base / ("p" * min(pad, 200))
+    long_base.mkdir(mode=0o711)
+    os.chmod(long_base, 0o711)
+    return long_base
+
+
+@pytest.mark.skipif(sys.platform.startswith("win"), reason="Windows drills listen on 127.0.0.1, not a socket folder")
+def test_a_drill_below_a_long_folder_starts_and_leaves_no_socket_folder(drill_env, monkeypatch):
+    """A long FK_DRILL_TMP: the cluster still starts (its socket goes to a short private folder) and the drill
+    removes that folder as well as its own."""
+    base, dump = drill_env
+    long_base = _long_drill_base(base)
+    monkeypatch.setenv("SPOOLWARDEN_DRILL_TMP", str(long_base))
+    made: list[Path] = []
+    real_make = drill._make_socket_dir
+
+    def recording_make(drill_dir):
+        assert not drill._socket_file_fits(drill_dir / "sock"), "the drill folder's own socket path must be too long"
+        made.append(real_make(drill_dir))
+        return made[-1]
+
+    monkeypatch.setattr(drill, "_make_socket_dir", recording_make)
+    seen = _fail_after_start(monkeypatch, StoreError("forced failure after the start"))
+    result = drill.run_drill(dump_path=dump)
+    assert result.ok is False and "forced failure" in result.reason, result
+    assert seen.get("pid"), f"the drill cluster never started: {result.reason}"
+    assert made and made[0].parent != seen["drill_dir"] and drill._socket_file_fits(made[0]), made
+    assert _gone(seen["pid"]), f"postgres {seen['pid']} for {seen['pgdata']} still runs"
+    assert not seen["drill_dir"].exists(), f"{seen['drill_dir']} was left behind"
+    assert not made[0].exists(), f"the socket folder {made[0]} was left behind"
+
+
+@pytest.mark.skipif(sys.platform.startswith("win"), reason="Windows drills use no socket folder")
+def test_the_socket_folder_is_the_drill_folders_own_when_its_path_fits(tmp_path, monkeypatch):
+    base = Path(tempfile.mkdtemp(prefix="fkdrill-"))
+    try:
+        own = drill._make_socket_dir(base / "d")
+        assert own == base / "d" / "sock" and own.is_dir()
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+
+
+@pytest.mark.skipif(sys.platform.startswith("win"), reason="Windows drills use no socket folder")
+def test_a_too_long_socket_path_with_no_short_root_fails_with_a_clear_reason(tmp_path, monkeypatch):
+    long_dir = tmp_path / ("q" * 120) / "d"
+    monkeypatch.setattr(drill, "_SHORT_SOCKET_ROOTS", (tmp_path / ("r" * 120),))
+    with pytest.raises(StoreError, match="Unix socket limit"):
+        drill._make_socket_dir(long_dir)
+    assert not (long_dir / "sock").exists()
+
+
 # ---------------------------------------------------------------- the harness cluster
 
 def _harness_cluster(tmp_path: Path, *, bad_conf: bool = False) -> tuple[sw_pg.PgCluster, Path]:

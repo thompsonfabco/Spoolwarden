@@ -64,6 +64,11 @@ def _parse_dt(text: str | None) -> datetime:
 # inherit the drill base folder's ACL instead (the chmod calls below are POSIX only as well)
 _PRIVATE_DIR_MODE = 0o700 if os.name != "nt" else 0o777
 
+_DRILL_PORT = 5432  # the throwaway cluster's port; it listens on its private socket folder only (POSIX)
+_SOCKET_PATH_MAX = 107  # longest socket file path postgres accepts: sockaddr_un.sun_path is 108 bytes with its NUL
+_SHORT_SOCKET_ROOTS = (Path("/tmp"), Path("/var/tmp"))  # short roots for the socket folder when the drill's is too long
+_SHORT_SOCKET_PREFIX = "swd-"  # name prefix of such a socket folder; mkdtemp adds 8 random characters
+
 
 def _drill_base_dir() -> Path:
     override = env_for_old("FK_DRILL_TMP") or os.environ.get("FK_DRILL_TMP")
@@ -75,6 +80,36 @@ def _drill_base_dir() -> Path:
     if var_tmp.is_dir():
         return var_tmp
     return Path(tempfile.gettempdir())
+
+
+def _socket_file_fits(sock_dir: Path) -> bool:
+    """Whether postgres can create its socket file in this folder (the whole path within the Unix socket limit)."""
+    return len(os.fsencode(str(sock_dir / f".s.PGSQL.{_DRILL_PORT}"))) <= _SOCKET_PATH_MAX
+
+
+def _make_socket_dir(drill_dir: Path) -> Path:
+    """Create the drill's private socket folder and return it.
+
+    That is ``<drill_dir>/sock`` unless its socket file path would be longer than a Unix socket allows (a long
+    FK_DRILL_TMP): postgres then cannot listen at all, so the folder is a fresh private ``swd-*`` folder below a
+    short root instead, which the drill removes by its exact path afterwards. Windows uses no socket folder.
+    """
+    own = drill_dir / "sock"
+    if os.name == "nt" or _socket_file_fits(own):
+        own.mkdir(mode=_PRIVATE_DIR_MODE, parents=True, exist_ok=True)
+        return own
+    for root in _SHORT_SOCKET_ROOTS:
+        if not root.is_dir() or not _socket_file_fits(root / f"{_SHORT_SOCKET_PREFIX}xxxxxxxx"):
+            continue
+        try:
+            return Path(tempfile.mkdtemp(prefix=_SHORT_SOCKET_PREFIX, dir=root))  # 0700, a name nobody chose before
+        except OSError:
+            log.warning("drill: cannot create a socket folder below %s", root, exc_info=True)
+    roots = ", ".join(str(r) for r in _SHORT_SOCKET_ROOTS)
+    raise StoreError(
+        f"drill socket path below {own} is longer than the {_SOCKET_PATH_MAX}-byte Unix socket limit, and no "
+        f"short folder ({roots}) could take it; set FK_DRILL_TMP to a shorter folder"
+    )
 
 
 def _postgres_uid_gid() -> tuple[int, int] | None:
@@ -180,14 +215,16 @@ def _loopback_port() -> int:
         return int(sock.getsockname()[1])
 
 
-def _bootstrap_throwaway_cluster(drill_dir: Path) -> tuple[Path, str, int, bool]:
+def _bootstrap_throwaway_cluster(drill_dir: Path, sock_dir: Path | None = None) -> tuple[Path, str, int, bool]:
     """Initialize, start, and bootstrap a private throwaway PostgreSQL cluster.
 
+    ``sock_dir`` is the private socket folder from ``_make_socket_dir`` (``<drill_dir>/sock`` when not given).
     Returns ``(pgdata, host, port, as_postgres)``: ``host`` is the private socket folder, or on Windows (no Unix
     socket folder, as in ``conninfo._local_host``) 127.0.0.1 on a free port.
     """
     pgdata = drill_dir / "pgdata"
-    sock_dir = drill_dir / "sock"
+    if sock_dir is None:
+        sock_dir = drill_dir / "sock"
     pg_log = drill_dir / "postgres.log"
     sock_dir.mkdir(mode=_PRIVATE_DIR_MODE, parents=True, exist_ok=True)
     pgdata.mkdir(mode=_PRIVATE_DIR_MODE, parents=True, exist_ok=True)
@@ -232,7 +269,7 @@ def _bootstrap_throwaway_cluster(drill_dir: Path) -> tuple[Path, str, int, bool]
         listen = f"-c listen_addresses={host} "
     else:
         host = str(sock_dir)
-        port = 5432
+        port = _DRILL_PORT
         listen = f"-c listen_addresses='' -c unix_socket_directories={sock_dir} "
     opts = (
         listen
@@ -424,6 +461,7 @@ def _drill(
     # known before the start, so a start that fails or is interrupted is still stopped below
     pgdata = drill_dir / "pgdata"
     as_postgres = _postgres_uid_gid() is not None
+    sock_dir: Path | None = None  # set once created; removed below when it lies outside drill_dir
     removed_by_never_wider: dict[str, int] = {}
     restored: RestoreResult | None = None
     live_conninfo: str | None = None
@@ -447,7 +485,8 @@ def _drill(
                 raise StoreError(f"drill dump manifest sidecar not found: {sidecar}")
             manifest = restore.read_dump_manifest(sidecar)
 
-        pgdata, host, port, as_postgres = _bootstrap_throwaway_cluster(drill_dir)
+        sock_dir = _make_socket_dir(drill_dir)
+        pgdata, host, port, as_postgres = _bootstrap_throwaway_cluster(drill_dir, sock_dir)
         target_conninfo = restore.make_conninfo(
             host=host,
             port=port,
@@ -502,6 +541,8 @@ def _drill(
         )
     finally:
         _stop_throwaway_cluster(pgdata, as_postgres=as_postgres)
+        if sock_dir is not None and sock_dir.parent != drill_dir:
+            _remove_drill_dir(sock_dir)
         _remove_drill_dir(drill_dir)
 
     _save_last_result(result)
