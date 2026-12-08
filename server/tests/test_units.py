@@ -138,7 +138,7 @@ def test_cli_wrapper_library_add_uses_stdin():
     assert 'add ${rest[@]+"${rest[@]}"} - < "$file"' in text  # root opens the file; the service user reads it on stdin
     # the new name and the old spelling both read from stdin
     assert '{ [ "${1:-}" = catalog ] || [ "${1:-}" = library ]; } && [ "${2:-}" = add ]' in text
-    assert 'run_as_user() { exec runuser -u filament-kit -- "$BIN" ' in text
+    assert 'exec runuser -u "$svc" ${groups[@]+"${groups[@]}"} -- "$BIN" ' in text  # the service user, plus its group when there is one
     assert '[ ! -f "$file" ] || [ ! -r "$file" ]' in text  # a missing file is refused with a message
     refusal = text[text.index('[ ! -f "$file" ] || [ ! -r "$file" ]'):text.index('add ${rest[@]+"${rest[@]}"} - < "$file"')]
     assert "exit 2" in refusal                                # a usage error
