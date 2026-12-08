@@ -366,3 +366,6 @@ android/app/src/test/java/com/thompsonfabco/spoolwarden/ui/search/SearchViewMode
 android/app/src/test/java/com/thompsonfabco/spoolwarden/ui/spool/SpoolModelTest.kt
 android/app/src/test/java/com/thompsonfabco/spoolwarden/ui/spool/SpoolViewModelTest.kt
 android/app/src/test/java/com/thompsonfabco/spoolwarden/ui/spool/TagViewModelTest.kt
+tests/allowlists/strings/android__app__src__main__java__com__thompsonfabco__spoolwarden__net__ApiInventory.kt.txt
+tests/allowlists/strings/android__app__src__main__java__com__thompsonfabco__spoolwarden__net__InventoryModels.kt.txt
+tests/allowlists/strings/android__app__src__main__java__com__thompsonfabco__spoolwarden__ui__inventory__ApiClientsScreen.kt.txt

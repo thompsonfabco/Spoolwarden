@@ -6,7 +6,7 @@ You decide which tools may do so, one address at a time, in the Hub console unde
 **API clients**. A tool that is not on the list is refused. The port is never open to the internet and does not serve a
 web page.
 
-Spoolman clients send no credentials, so the address list is the access control. Anything at an address on the list
+These tools send no credentials, so this address list is the access control. Anything at an address on the list
 can use the API, whatever program sends the request, so list only addresses you trust.
 
 ## Who may use it
@@ -15,7 +15,7 @@ can use the API, whatever program sends the request, so list only addresses you 
   and nothing is stored.
 - A tool listed as **Read and write** can also write everything in the table.
 - Every new tool starts as **Read only**, and each needs a name. Changing a tool to **Read and write** is a separate
-  step, made in the Hub console (`sudo spoolwarden inventory api-clients role ADDRESS read-write` at the Terminal).
+  step, made with **Change role** in the Hub console, or with `sudo spoolwarden inventory api-clients role ADDRESS read-write` at the Terminal.
 - Only addresses inside your home network (the Hub's home network setting) can be added.
 - A printer's address keeps its own rules: it may read, report usage, and (when you allow printer edits) change a
   spool. If the same address is also listed as a client, the client role adds to that: a read entry lets it read all
