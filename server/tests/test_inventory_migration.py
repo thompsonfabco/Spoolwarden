@@ -227,11 +227,7 @@ def test_stage_gives_both_files_to_the_service_user(native, tmp_path, monkeypatc
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX ownership")
-def test_the_console_import_leaves_the_store_and_meta_to_the_service_user(native, tmp_path, into, api, monkeypatch):
-    _store(native)
-    cfg = config.load()
-    cfg.update(inventory_backend="native", spoolman_url=NATIVE_URL)
-    config.save(cfg)
+def test_the_console_import_leaves_the_store_and_meta_to_the_service_user(jobs, native, tmp_path, into, api, monkeypatch):
     given: dict[str, tuple[int, int]] = {}  # file name -> the owner it was handed
     monkeypatch.setattr(mig, "_service_ids", lambda: (4242, 4343))
     monkeypatch.setattr(mig.os, "chown", lambda path, uid, gid: given.__setitem__(Path(path).name, (uid, gid)))
