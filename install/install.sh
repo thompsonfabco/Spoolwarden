@@ -32,7 +32,7 @@ say() { printf '\n==> %s\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 # get.sh deletes its unpacked folder, so telling people to rerun this script would point at nothing
 AGAIN='curl -fsSLO https://github.com/thompsonfabco/Spoolwarden/releases/latest/download/get.sh && sudo bash get.sh'
-usage() { echo "usage: sudo ./install.sh [--mode server|station|all-in-one | --modules a,b,c [--set KEY=VALUE]...] [--server NAME-OR-IP] [--restore BACKUP.zip|.enc [--password-file FILE]]" >&2; exit 2; }
+usage() { echo "usage: sudo ./install.sh [--mode server|station|all-in-one | --modules a,b,c [--set KEY=VALUE]...] [--server NAME-OR-IP] [--restore BACKUP.zip|.enc [--password-file FILE]]" >&2; echo "       sudo ./install.sh --migrate [--import-anyway] [--trust-cert SHA256] [--repoint-printers]" >&2; exit 2; }
 # one host name or address: station.allow never takes a range
 bad_addr() { case "$1" in "" | */* | *"*"* | *" "*) return 0 ;; esac; return 1; }
 # The once-only line: printed at the end of an install that replaces a release still called
@@ -74,6 +74,158 @@ add_set() {
 }set $1"
 }
 
+# ---- the update-time migration (plan 2.7): the refusal comes first, then the pieces of `--migrate` ----
+SELF_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+if [ -f "$SELF_DIR/install/migrate_preflight.py" ]; then MIGRATE_PREFLIGHT="$SELF_DIR/install/migrate_preflight.py"; else MIGRATE_PREFLIGHT="$SELF_DIR/migrate_preflight.py"; fi
+SAVED_ETC="${SPOOLWARDEN_ETC:-$ETC}"                        # the settings folder the migration reads
+STATE_DIR="${SPOOLWARDEN_STATE:-$STATE}"                    # the Hub's data folder
+OPT_DIR="${SPOOLWARDEN_OPT:-$OPT}"                          # the program folder (releases/ holds the kept tarball)
+LIB_DIR="${SPOOLWARDEN_LIB:-/var/lib}"                      # the folder whose free space the preflight checks
+MIGRATE_ROOT="${SPOOLWARDEN_MIGRATE_ROOT:-/var/lib/spoolwarden-migrate}"   # where the run unpacks its own copy
+MIGRATE_UNIT=spoolwarden-migrate                            # the transient unit that does the work
+MIGRATE_POLL="${SPOOLWARDEN_MIGRATE_POLL:-2}"                # seconds between looks at the unit while following it
+MIGRATE_LOG="${SPOOLWARDEN_MIGRATE_LOG:-/var/log/spoolwarden-migrate.log}" # its last line is the outcome and the next command
+HUB_CLI="${SPOOLWARDEN_CLI:-/usr/local/bin/spoolwarden}"      # the command the migration steps run (the installed program)
+MIGRATE_OK="Migration finished"                             # the log's last line starts with this when the run worked
+MIGRATE=0                  # 1: --migrate (start it), 2: --migrate-run (the unit), 3: --migrate-steps (the work)
+MIGRATE_FLAGS=()           # the owner's answers, passed on to every stage
+# This update moves a Hub off Spoolman and cannot run unattended: with no arguments on such a Hub (the 0.7.x updater, or
+# get.sh alone) it refuses before anything else happens and prints the line to run by hand.
+if [ $# -eq 0 ] && [ -f "$MIGRATE_PREFLIGHT" ] && command -v python3 >/dev/null 2>&1; then
+    refused=0
+    python3 -I "$MIGRATE_PREFLIGHT" refuse --etc "$SAVED_ETC" || refused=$?
+    [ "$refused" -ne 10 ] || exit 1
+fi
+# output on a terminal that may have hung up must never end the script (set -e would make a failed echo fatal)
+tell() { printf '%s\n' "$*" 2>/dev/null || true; }
+add_trust() {
+    local v="${1//:/}"
+    v=$(printf '%s' "$v" | tr 'A-F' 'a-f')
+    case "$v" in *[!0-9a-f]* | "") die "--trust-cert takes the 64 hex digits of the certificate's SHA-256 fingerprint" ;; esac
+    [ "${#v}" -eq 64 ] || die "--trust-cert takes the 64 hex digits of the certificate's SHA-256 fingerprint"
+    MIGRATE_FLAGS+=(--trust-cert "$v")
+}
+pf_check() {               # the preflight of plan 2.7 step 1 (after the program install: without the version check)
+    python3 -I "$MIGRATE_PREFLIGHT" check --etc "$SAVED_ETC" --state "$STATE_DIR" --opt "$OPT_DIR" --lib "$LIB_DIR" "$@" ${MIGRATE_FLAGS[@]+"${MIGRATE_FLAGS[@]}"}
+}
+migrate_phase() { printf '%s\n' "$1" > "$SELF_DIR/.phase"; }   # the last step the run started; read by the failure rule
+
+# `--migrate`, the terminal side: unpack the kept tarball into a folder of its own (get.sh deletes its own when the
+# terminal hangs up), start the unit without --pipe or --wait, and only follow its journal.
+migrate_start() {
+    local bn ver kept want have dest before start state last jpid
+    bn=${WHEEL##*/}; ver=${bn#spoolwarden-}; ver=${ver%%-*}
+    kept="$OPT_DIR/releases/$ver"
+    [ -f "$kept/spoolwarden-$ver.tar.gz" ] || die "the kept copy of this release is missing ($kept); run the update line again"
+    # get.sh verified the signature and the hash a moment ago; the hash is checked again on the copy that is unpacked
+    want=$(awk -v n="spoolwarden-$ver.tar.gz" '$2 == n || $2 == "*" n {print $1; exit}' "$kept/SHA256SUMS" 2>/dev/null || true)
+    have=$(sha256sum "$kept/spoolwarden-$ver.tar.gz" | awk '{print $1}')
+    [ -n "$want" ] && [ "$want" = "$have" ] || die "the kept copy of this release does not match its signed hash; run the update line again"
+    python3 -I "$MIGRATE_PREFLIGHT" version --etc "$SAVED_ETC" --opt "$OPT_DIR" || exit 1
+    if systemctl is-active --quiet "$MIGRATE_UNIT" 2>/dev/null; then
+        die "an update is already running in the background; follow it with: journalctl -fu $MIGRATE_UNIT"
+    fi
+    rm -rf "$MIGRATE_ROOT"                                  # left by a run that was cut off
+    dest="$MIGRATE_ROOT/$ver"
+    install -d -m 700 -o root -g root "$dest"
+    tar -xzf "$kept/spoolwarden-$ver.tar.gz" -C "$dest" --strip-components=1 --no-same-owner
+    [ -f "$dest/install.sh" ] || die "the kept copy of this release has no install.sh"
+    before=$(wc -l < "$MIGRATE_LOG" 2>/dev/null || echo 0)
+    start=$(date '+%Y-%m-%d %H:%M:%S')
+    systemd-run --unit="$MIGRATE_UNIT" --collect --quiet /bin/bash "$dest/install.sh" --migrate-run ${MIGRATE_FLAGS[@]+"${MIGRATE_FLAGS[@]}"} \
+        || die "could not start the update in the background"
+    tell "The update runs in the background (unit $MIGRATE_UNIT) and goes on if this terminal is lost; follow it with: journalctl -fu $MIGRATE_UNIT"
+    journalctl -fu "$MIGRATE_UNIT" --no-pager -o cat --since "$start" 2>/dev/null &
+    jpid=$!
+    while :; do
+        state=$(systemctl is-active "$MIGRATE_UNIT" 2>/dev/null || true)
+        case "$state" in active | activating | deactivating | reloading) sleep "$MIGRATE_POLL" ;; *) break ;; esac
+    done
+    sleep 1
+    kill "$jpid" 2>/dev/null || true
+    wait "$jpid" 2>/dev/null || true
+    last=""
+    if [ -f "$MIGRATE_LOG" ] && [ "$(wc -l < "$MIGRATE_LOG")" -gt "$before" ]; then last=$(tail -n 1 "$MIGRATE_LOG"); fi
+    if [ -z "$last" ]; then
+        tell "The update ended without writing an outcome. See: journalctl -u $MIGRATE_UNIT"
+        exit 1
+    fi
+    tell "$last"
+    case "$last" in "$MIGRATE_OK"*) exit 0 ;; esac
+    exit 1
+}
+
+# `--migrate-run`, the unit: the work (`--migrate-steps`) runs as a child of this one, its output goes to the journal and
+# to the log; the end result is read from the settings on disk, never from the step reached (plan 2.7, failure rule).
+migrate_run() {
+    local rc phase final finished u
+    case "$SELF_DIR/" in "$MIGRATE_ROOT"/*) ;; *) die "this is started by: install.sh --migrate" ;; esac
+    install -d -m 755 "$(dirname "$MIGRATE_LOG")" 2>/dev/null || true
+    set +e
+    bash "${BASH_SOURCE[0]}" --migrate-steps ${MIGRATE_FLAGS[@]+"${MIGRATE_FLAGS[@]}"} 2>&1 | tee -a "$MIGRATE_LOG"
+    rc=${PIPESTATUS[0]}
+    set -e
+    phase=$(cat "$SELF_DIR/.phase" 2>/dev/null || echo 0)
+    if [ "$rc" -ne 0 ] && [ "$phase" -lt 4 ]; then
+        # the program install had not begun: the services this run stopped are started again (services first, then timers)
+        for u in $(cat "$SELF_DIR/.stopped-services" "$SELF_DIR/.stopped-timers" 2>/dev/null); do systemctl start "$u" || true; done
+    elif [ "$rc" -ne 0 ]; then
+        # the new program is in: a store renamed in before the commit is set aside so the retry is accepted
+        "$HUB_CLI" update-migrate recover 2>&1 | tee -a "$MIGRATE_LOG" || true
+    fi
+    set +e
+    final=$(python3 -I "$MIGRATE_PREFLIGHT" outcome --etc "$SAVED_ETC" --phase "$phase" --rc "$rc")
+    finished=$?
+    set -e
+    printf '%s\n' "$final" | tee -a "$MIGRATE_LOG"    # the log's last line: the outcome and the next command, if any
+    rm -rf "$SELF_DIR"
+    rmdir "$MIGRATE_ROOT" 2>/dev/null || true
+    exit "$finished"
+}
+
+# `--migrate-steps` before the program install (plan 2.7 steps 1 to 3): checks, the backup by the installed program, stop.
+migrate_before_install() {
+    local units
+    migrate_phase 1
+    say "Checking that the update can succeed"
+    pf_check || die "the update was refused; nothing was changed"
+    migrate_phase 2
+    say "Making a backup with the installed program"
+    "$HUB_CLI" backup create || die "the backup failed; nothing was changed"
+    migrate_phase 3
+    say "Stopping the Hub's services (Spoolman keeps running for the copy)"
+    units=$("$VENV/bin/python" -I -c '
+from spoolwarden import config, updates
+services, timers = updates._units(config.load())
+for u in services:
+    if u != "spoolman.service":
+        print("service " + u)
+for u in timers:
+    print("timer " + u)
+') || die "the services could not be listed; nothing was changed"
+    printf '%s\n' "$units" | sed -n 's/^service //p' > "$SELF_DIR/.stopped-services"
+    printf '%s\n' "$units" | sed -n 's/^timer //p' > "$SELF_DIR/.stopped-timers"
+    # shellcheck disable=SC2046
+    systemctl stop $(cat "$SELF_DIR/.stopped-timers") 2>/dev/null || true
+    # shellcheck disable=SC2046
+    systemctl stop $(cat "$SELF_DIR/.stopped-services") || die "the Hub's services could not be stopped; they are started again"
+    migrate_phase 4
+}
+
+# `--migrate-steps` after the program install (steps 5 to 7): checks again, capture, stage, cutover, apply, report.
+migrate_finish() {
+    migrate_phase 5
+    say "Checking again before the switch"
+    pf_check --after-install || die "the update was refused after the program install"
+    say "Reading the inventory and switching to the built-in one"
+    "$HUB_CLI" update-migrate run ${MIGRATE_FLAGS[@]+"${MIGRATE_FLAGS[@]}"} || exit 1
+    migrate_phase 6
+    say "Finishing the switch"
+    "$HUB_CLI" modules apply || exit 1
+    "$HUB_CLI" update-migrate finish || echo "note: the updater's rollback state could not be cleared"
+    exit 0
+}
+
 MODE=""
 CUSTOM=""
 CUSTOM_SET=0
@@ -102,9 +254,20 @@ while [ $# -gt 0 ]; do
         --restore=*) RESTORE="${1#--restore=}"; shift ;;
         --password-file) [ $# -ge 2 ] || usage; PASSWORD_FILE="$2"; shift 2 ;;
         --password-file=*) PASSWORD_FILE="${1#--password-file=}"; shift ;;
+        --migrate) MIGRATE=1; shift ;;
+        --migrate-run) MIGRATE=2; shift ;;         # started by --migrate, as the unit
+        --migrate-steps) MIGRATE=3; shift ;;       # started by --migrate-run: the work itself
+        --import-anyway | --repoint-printers) MIGRATE_FLAGS+=("$1"); shift ;;
+        --trust-cert) [ $# -ge 2 ] || usage; add_trust "$2"; shift 2 ;;
+        --trust-cert=*) add_trust "${1#--trust-cert=}"; shift ;;
         *) usage ;;
     esac
 done
+if [ "$MIGRATE" -eq 0 ]; then
+    [ "${#MIGRATE_FLAGS[@]}" -eq 0 ] || die "--import-anyway, --trust-cert and --repoint-printers go with --migrate"
+elif [ -n "$MODE$CUSTOM$SERVER_ADDR$RESTORE$PASSWORD_FILE" ] || [ "$CUSTOM_SET" -eq 1 ]; then
+    die "--migrate takes no other install option than --import-anyway, --trust-cert and --repoint-printers"
+fi
 if [ -n "$RESTORE" ]; then
     [ -f "$RESTORE" ] || die "$RESTORE: no such file (give the backup .zip or .enc from the Hub page or spoolwarden backup create)"
     RESTORE="$(cd "$(dirname "$RESTORE")" && pwd)/$(basename "$RESTORE")"
@@ -219,6 +382,8 @@ fi
 if grep -qi microsoft /proc/sys/kernel/osrelease 2>/dev/null; then
     echo "note: this is WSL, which is not a supported server: a phone on your network cannot reach a server inside it."
 fi
+[ "$MIGRATE" -ne 1 ] || migrate_start
+[ "$MIGRATE" -ne 2 ] || migrate_run
 
 # --modules names are checked now, before any package or venv work, against the module registry inside the
 # wheel (a wheel is a zip file; the names come from spoolwarden/modules.py and spoolwarden/plugins/).
@@ -280,6 +445,7 @@ fi
 
 FIRST_INSTALL=1
 { [ -f "$ETC/config.xml" ] || [ -f "$ETC/config.json" ]; } && FIRST_INSTALL=0
+[ "$MIGRATE" -ne 3 ] || migrate_before_install
 
 # ---------- 1. packages (each module's packages come with `modules apply`) ----------
 say "Installing system packages"
@@ -633,4 +799,5 @@ esac
 # ---------- 5. the modules ----------
 # (with the station on, `modules apply` also installs Piper, the [station-tts] extra, and its voice;
 # with enterprise on, `modules apply` provisions PostgreSQL, migrates, imports events, and installs drop-ins)
+[ "$MIGRATE" -ne 3 ] || migrate_finish
 exec /usr/local/bin/spoolwarden modules apply
