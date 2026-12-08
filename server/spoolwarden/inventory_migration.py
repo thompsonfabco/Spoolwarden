@@ -1417,8 +1417,7 @@ def queue_follow(pid: str, change: str) -> None:
             old = fh.read(FOLLOW_QUEUE_MAX)
     except FileNotFoundError:
         old = b""
-    bio.write_file(follow_queue_path(), old + f"{change} {pid}
-".encode("utf-8"), 0o600, owner_root=True)
+    bio.write_file(follow_queue_path(), old + (change + " " + pid + chr(10)).encode("utf-8"), 0o600, owner_root=True)
 
 
 def take_follow_queue() -> list[tuple[str, bool]]:
