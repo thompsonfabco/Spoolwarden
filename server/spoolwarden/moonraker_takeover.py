@@ -510,6 +510,14 @@ def enable(cfg: dict, printer_ids: Sequence[str], *, write_printer_config: bool)
     except apply.ApplyError:
         config.save(before)
         raise TakeoverError("The listener did not start. Check the Hub system log, then try again.") from None
+    written, instructions = point_at_hub(chosen, policy, write=write_printer_config)
+    return EnableResult(policy, skipped, written, instructions)
+
+
+def point_at_hub(chosen: Mapping, policy: Policy, *, write: bool) -> tuple[tuple[str, ...], tuple[Instruction, ...]]:
+    """Set the registered Klipper printers `chosen` (each with the one address `policy` admits) to report to this Hub: with
+    `write` through its own Moonraker file API, otherwise (or when that cannot be done) as an instruction for the owner.
+    Returns (the keys written, the instructions)."""
     written, instructions = [], []
     for pid, printer in chosen.items():
         ips = _addresses(printer)
@@ -517,11 +525,11 @@ def enable(cfg: dict, printer_ids: Sequence[str], *, write_printer_config: bool)
             continue                    # skipped above, with its reason
         ip = next(iter(ips))
         url = _hub_url(ip)
-        if write_printer_config and _write_printer(printer, ip, url):
+        if write and _write_printer(printer, ip, url):
             written.append(pid)
         else:
             instructions.append(Instruction(pid, _name(pid, printer), f"[{SECTION}] server: {url}"))
-    return EnableResult(policy, skipped, tuple(written), tuple(instructions))
+    return tuple(written), tuple(instructions)
 
 
 def disable(cfg: dict) -> None:
