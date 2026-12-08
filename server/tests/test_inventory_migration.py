@@ -217,13 +217,13 @@ def test_stage_builds_beside_the_target_and_links_nothing(native, tmp_path):
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX ownership")
-def test_stage_needs_no_service_user_that_apply_creates_later(native, tmp_path, monkeypatch):
+def test_stage_needs_no_service_user_that_apply_creates_later(tmp_path, monkeypatch):
     """F-03: a Hub still on the old inventory has no service user while the new store is staged (the cutover makes it)."""
     import pwd
 
-    monkeypatch.undo()  # the fixture's mapping of the service user to the test user goes
-    monkeypatch.setenv("FK_NATIVE_INVENTORY_DB", str(native))
-    monkeypatch.setenv("FK_NO_SYSTEMD", "1")
+    target = tmp_path / "var" / "native" / "inventory.db"
+    target.parent.parent.mkdir(parents=True)
+    monkeypatch.setattr(mig, "native_db", lambda: target)
 
     def no_such_user(name):
         raise KeyError(f"getpwnam(): name not found: {name!r}")
