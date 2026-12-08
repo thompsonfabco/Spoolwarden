@@ -123,8 +123,9 @@ BRIDGE | pc-sync/installer/filament-kit-sync.cmd | ^pc-sync/installer/filament-k
 # Native install, S rows (class N7 only): Spoolman names that stay in files that exist today. A package that writes new
 # Spoolman-bearing code adds its own line under its OWNS line; a package that deletes a file drops its line.
 KEEP | server/spoolwarden/moonraker_takeover.py | \[spoolman\]|/server/spoolman|spoolman_set_active_spool|spoolman_connected | 2 | S1 | Moonraker's own section and endpoint names
-KEEP | server/spoolwarden/moonraker_takeover.py | (?i)spoolman|7912|/api/v1/ | 11 | S2 | 7912 listener protocol and its policy
 KEEP | server/spoolwarden/native_inventory_service.py | (?i)spoolman|7912|/api/v1/ | 26 | S2 | 7912 listener protocol served to Moonraker
+KEEP | server/spoolwarden/moonraker_takeover.py | (?i)spoolman|7912|/api/v1/ | 15 | S2 | 7912 listener protocol, its policy and Moonraker's own section name
+KEEP | server/tests/test_moonraker_takeover.py | (?i)spoolman|7912|/api/v1/ | 58 | S2 | 7912 listener tests: Moonraker's own section name and the 0.7.7 parser source
 KEEP | server/spoolwarden/spoolman.py | (?i)spoolman|7912|/api/v1/ | 15 | S3 | internal 7913 protocol client re-export, through 0.8.x
 KEEP | server/tests/fakes/spoolman_fake.py | (?i)spoolman|7912|/api/v1/ | 14 | S3 | test fake of the Spoolman protocol the Hub serves and reads
 KEEP | server/spoolwarden/inventory_migration.py | (?i)spoolman|7912|/api/v1/ | 30 | S4 | importer, retire 0.9.0
@@ -291,7 +292,7 @@ COUNT | N3 | server/spoolwarden/ | 2
 COUNT | N4 | server/spoolwarden/ | 103
 COUNT | N5 | server/spoolwarden/ | 29
 COUNT | N6 | server/spoolwarden/ | 406
-COUNT | N7 | server/spoolwarden/ | 669
+COUNT | N7 | server/spoolwarden/ | 665
 COUNT | N7 | server/spoolwarden/api/ | 20
 COUNT | N7 | server/spoolwarden/backup/ | 64
 COUNT | N1 | server/spoolwarden/bridge/klipper/ | 3
@@ -315,10 +316,10 @@ COUNT | N3 | server/tests/ | 19
 COUNT | N4 | server/tests/ | 1150
 COUNT | N5 | server/tests/ | 42
 COUNT | N6 | server/tests/ | 299
-COUNT | N7 | server/tests/ | 2313
+COUNT | N7 | server/tests/ | 2304
 COUNT | N7 | server/tests/test_inventory_capture.py | 5
 COUNT | N7 | server/tests/test_inventory_migration.py | 14
-COUNT | N7 | server/tests/test_moonraker_takeover.py | 39
+COUNT | N7 | server/tests/test_moonraker_takeover.py | 0
 COUNT | N7 | server/tests/test_native_inventory_service.py | 79
 COUNT | N1 | station/ | 4
 COUNT | N4 | station/ | 7

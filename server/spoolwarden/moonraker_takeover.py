@@ -1,11 +1,16 @@
 """Policy and managed unit for stock Moonraker's Spoolman compatibility port."""
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 import ipaddress
 import json
+import os
 from pathlib import Path
+import re
 import socket
+import subprocess
+import urllib.request
 from urllib.parse import urlsplit
 
 UNIT = "filament-kit-moonraker-inventory.service"
@@ -17,6 +22,9 @@ READY = "/_spoolwarden_ready"
 NAME = "Spoolwarden Moonraker compatibility"
 MAX_CLIENTS = 128
 MAX_POLICY_BYTES = 8192
+MOONRAKER_CONF = "moonraker.conf"       # the file of Moonraker's config root that holds the compatibility section
+SECTION = "spoolman"                    # Moonraker's own name for the section that points at the inventory
+REASONS = ("no_address", "several_addresses", "not_private", "outside_lan")     # why for_printers skips a printer
 LOCAL = ipaddress.IPv4Address("127.0.0.1")
 # This legacy HTTP ingress is not an internet-facing authentication mechanism.
 PRIVATE = tuple(ipaddress.IPv4Network(net) for net in (
@@ -57,13 +65,14 @@ class Policy:
             result["nfc_readers"] = list(self.nfc_readers)
         return result
 
-    def policy_action(self, *, armed: bool):
+    def policy_action(self, *, armed: bool, printer_edits: bool = False):
         from .apply import Action
 
-        payload = json.dumps({"armed": armed, **self.config()}, sort_keys=True) + "\n"
+        extra = {"printer_edits": True} if printer_edits else {}    # written only when on: off is 0.7.7's bytes
+        payload = json.dumps({"armed": armed, **extra, **self.config()}, sort_keys=True) + "\n"
         return Action("install_file", (str(POLICY), payload, "0644", "root:root"))
 
-    def install_actions(self):
+    def install_actions(self, *, printer_edits: bool = False):
         from .apply import Action
 
         allowed = " ".join(address + "/32" for address in self.clients if address != str(LOCAL))
@@ -71,7 +80,7 @@ class Policy:
         if allowed:
             dropin += f"IPAddressAllow={allowed}\n"
         return [Action("install_unit", UNIT), Action("install_file", (DROPIN, dropin, "0644", "root:root")),
-                self.policy_action(armed=False)]
+                self.policy_action(armed=False, printer_edits=printer_edits)]
 
 
 def read_policy(path: Path) -> tuple[Policy, bool]:
@@ -85,7 +94,41 @@ def read_policy(path: Path) -> tuple[Policy, bool]:
     armed = info.pop("armed", None)
     if type(armed) is not bool:
         raise ValueError("invalid Moonraker admission state")
+    if type(info.pop("printer_edits", False)) is not bool:
+        raise ValueError("invalid Moonraker printer-edits switch")
     return Policy.parse(info), armed
+
+
+def read_printer_edits(path: Path = POLICY) -> bool:
+    """The D7 switch as the listener sees it: true only for a readable, valid policy file with it on. Never raises."""
+    try:
+        with path.open("rb") as file:
+            data = file.read(MAX_POLICY_BYTES + 1)
+        info = json.loads(data) if len(data) <= MAX_POLICY_BYTES else None
+        if not isinstance(info, dict) or info.get("printer_edits") is not True:
+            return False
+        read_policy(path)
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def printer_edits(cfg: dict) -> bool:
+    """The D7 switch in the settings (`inventory_printer_edits`); the one place that reads the key."""
+    return cfg.get("inventory_printer_edits") is True
+
+
+def printer_edits_action(cfg: dict):
+    """Rewrite the policy file with its current armed state and the settings' switch (run as root), or None when the
+    native listener is not set up."""
+    policy = for_config(cfg)
+    if policy is None:
+        return None
+    try:
+        armed = read_policy(POLICY)[1]
+    except (OSError, ValueError):
+        return None
+    return policy.policy_action(armed=armed, printer_edits=printer_edits(cfg))
 
 
 def for_config(cfg: dict) -> Policy | None:
@@ -150,3 +193,327 @@ def for_migration(cfg: dict, printers, *, nfc_readers=()) -> Policy | None:
         _check_printer_origin(printer, ip)
         clients.append(str(ip))
     return Policy.parse({"bind": bind, "clients": clients, "nfc_readers": readers})
+
+
+class TakeoverError(RuntimeError):
+    """The listener cannot be switched on; the message is one sentence for the owner."""
+
+
+@dataclass(frozen=True)
+class Skipped:
+    printer_id: str     # the registry key of the printer left out
+    name: str           # what the owner calls it
+    reason: str         # one of REASONS
+
+
+@dataclass(frozen=True)
+class Instruction:
+    printer_id: str     # the printer whose Moonraker settings the owner changes by hand
+    name: str           # what the owner calls it
+    line: str           # the one-line setting to paste
+
+
+@dataclass(frozen=True)
+class EnableResult:
+    policy: Policy                              # what the listener now admits
+    skipped: tuple[Skipped, ...]                # printers left out, with the reason
+    written: tuple[str, ...]                    # ids of the printers whose settings were changed here
+    instructions: tuple[Instruction, ...]       # printers the owner sets by hand
+
+
+@dataclass(frozen=True)
+class ListenerState:
+    on: bool                    # the policy is in the settings and the unit is enabled
+    armed: bool                 # the policy file admits clients
+    bind: str | None            # the address the listener binds, None when there is no policy
+    clients: tuple[str, ...]    # the printer addresses it admits
+    port_holder: str            # listener, other or free
+    printer_edits: bool         # printer web pages may edit spools (the D7 switch)
+
+
+@dataclass(frozen=True)
+class OffHub:
+    printer_id: str     # the registry key of the printer
+    name: str           # what the owner calls it
+    server: str | None  # host:port the printer reports to, None when it has none
+    reason: str         # elsewhere, none (no section) or unreachable
+
+
+def _klipper_printers(printers: Mapping) -> dict:
+    return {pid: p for pid, p in printers.items() if p.family == "klipper" and p.configured}
+
+
+def _name(pid: str, printer) -> str:
+    return printer.name or pid
+
+
+def _lan_networks(cfg: dict) -> list:
+    """web.lan as networks, read the way the web module reads it; an entry that is no network is left out."""
+    from . import config
+
+    lan = config._merge(config.DEFAULTS["web"], cfg.get("web") or {}).get("lan")
+    nets = []
+    for entry in lan if isinstance(lan, list) else []:
+        try:
+            nets.append(ipaddress.ip_network(str(entry).strip(), strict=False))
+        except ValueError:
+            continue
+    return nets
+
+
+def _addresses(printer) -> set:
+    try:
+        answers = socket.getaddrinfo(printer.host or printer.ip, printer.port, socket.AF_INET, socket.SOCK_STREAM)
+        return {ipaddress.IPv4Address(a[4][0]) for a in answers}
+    except (OSError, UnicodeError, ValueError):
+        return set()
+
+
+def for_printers(cfg: dict, printers: Mapping) -> tuple[Policy | None, tuple[Skipped, ...]]:
+    """The listener policy for registered Klipper printers: bind 0.0.0.0, each printer's one private IPv4 address that
+    lies inside web.lan. A printer that does not qualify is listed with its reason, never raised. None when none do."""
+    lan = _lan_networks(cfg)
+    clients: list[str] = []
+    skipped: list[Skipped] = []
+    for pid, printer in _klipper_printers(printers).items():
+        ips = _addresses(printer)
+        if not ips:
+            reason = "no_address"
+        elif len(ips) > 1:
+            reason = "several_addresses"
+        else:
+            ip = next(iter(ips))
+            if ip != LOCAL and not any(ip in net for net in PRIVATE):
+                reason = "not_private"
+            elif ip != LOCAL and not any(ip in net for net in lan):
+                reason = "outside_lan"
+            else:
+                reason = ""
+                if str(ip) not in clients:      # two printers behind one address are admitted once
+                    clients.append(str(ip))
+        if reason:
+            skipped.append(Skipped(pid, _name(pid, printer), reason))
+    policy = Policy.parse({"bind": "0.0.0.0", "clients": clients}) if clients else None
+    return policy, tuple(skipped)
+
+
+def _main_pid() -> int:
+    """The listener unit's main process, 0 when it does not run."""
+    try:
+        out = subprocess.run(["systemctl", "show", "--property=MainPID", "--value", UNIT], stdin=subprocess.DEVNULL,
+                             capture_output=True, text=True, timeout=10).stdout.strip()
+        return int(out or 0)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return 0
+
+
+def _unit_enabled() -> bool:
+    try:
+        return subprocess.run(["systemctl", "is-enabled", "--quiet", UNIT], stdin=subprocess.DEVNULL,
+                              timeout=10).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _listening() -> tuple[bool, int | None]:
+    """(something listens on PORT, its process id or None when this user cannot see it); from /proc."""
+    inodes = set()
+    for table in ("/proc/net/tcp", "/proc/net/tcp6"):
+        try:
+            rows = Path(table).read_text(encoding="ascii").splitlines()[1:]
+        except OSError:
+            continue
+        for row in rows:
+            cols = row.split()
+            if len(cols) > 9 and cols[3] == "0A" and int(cols[1].rpartition(":")[2], 16) == PORT:
+                inodes.add(cols[9])
+    if not inodes:
+        return False, None
+    for proc in Path("/proc").iterdir():
+        if not proc.name.isdigit():
+            continue
+        try:
+            for fd in (proc / "fd").iterdir():
+                if os.readlink(fd).removeprefix("socket:[").removesuffix("]") in inodes:
+                    return True, int(proc.name)
+        except OSError:
+            continue
+    return True, None
+
+
+def _answers_as_listener() -> bool:
+    try:
+        with urllib.request.urlopen(f"{URL}{READY}", timeout=3) as reply:
+            return json.loads(reply.read(512)).get("name") == NAME
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def _port_holder() -> str:
+    """Who holds PORT: `listener` (this unit's main process), `other`, or `free`."""
+    listening, pid = _listening()
+    if not listening:
+        return "free"
+    if pid is not None:
+        return "listener" if pid == _main_pid() else "other"
+    return "listener" if _answers_as_listener() else "other"      # not visible to this user: ask who answers
+
+
+def state(cfg: dict) -> ListenerState:
+    """The listener as it stands: settings, policy file and unit only. It never contacts a printer."""
+    try:
+        policy = Policy.parse(cfg["native_moonraker"]) if cfg.get("native_moonraker") is not None else None
+    except ValueError:
+        policy = None
+    try:
+        armed = read_policy(POLICY)[1]
+    except (OSError, ValueError):
+        armed = False
+    return ListenerState(policy is not None and _unit_enabled(), armed, policy.bind if policy else None,
+                         policy.clients if policy else (), _port_holder(), read_printer_edits(POLICY))
+
+
+def _hub_url(ip: ipaddress.IPv4Address) -> str:
+    """This Hub's address as the printer at `ip` reaches it: its address on the printer's /24, else its first one."""
+    from . import pairing
+
+    mine = pairing.local_ips()
+    near = [a for a in mine if ipaddress.IPv4Address(a) in ipaddress.ip_network(f"{ip}/24", strict=False)]
+    pick = near[0] if near else (mine[0] if mine else None)
+    if pick is None:
+        raise TakeoverError("This Hub has no network address a printer can reach.")
+    return f"http://{pick}:{PORT}"
+
+
+def _section_span(lines: list[str]) -> tuple[int, int] | None:
+    """(header line, end) of the compatibility section in a Moonraker config, None when it has none."""
+    start = next((i for i, ln in enumerate(lines) if re.fullmatch(rf"\[{SECTION}\]\s*(#.*)?", ln.strip())), None)
+    if start is None:
+        return None
+    end = next((i for i in range(start + 1, len(lines)) if lines[i].lstrip().startswith("[")), len(lines))
+    return start, end
+
+
+def _with_server(text: str, url: str) -> str:
+    """`text` with the section's `server:` line set to `url` (the section added when it is missing)."""
+    lines = text.split("\n")
+    span = _section_span(lines)
+    line = f"server: {url}"
+    if span is None:
+        return text + ("" if text.endswith("\n") or not text else "\n") + f"\n[{SECTION}]\n{line}\n"
+    start, end = span
+    for i in range(start + 1, end):
+        if re.match(r"\s*server\s*[:=]", lines[i]):
+            lines[i] = line
+            break
+    else:
+        lines.insert(start + 1, line)
+    return "\n".join(lines)
+
+
+def _write_printer(printer, ip: ipaddress.IPv4Address, url: str) -> bool:
+    """Set the printer's server line through Moonraker's file API, read it back, and only then restart Moonraker.
+    False (nothing left changed) whenever any step cannot be done or does not read back."""
+    from .bridge.klipper.moonraker import Moonraker, MoonrakerError
+
+    client = Moonraker(str(ip), printer.port, printer.api_key, timeout=8)
+    try:
+        old = client.read_config_file(MOONRAKER_CONF)
+        if _section_span(old.split("\n")) is None and SECTION in client.server_config():
+            return False            # the section comes from an included file: not this file's to edit
+        new = _with_server(old, url)
+        client.write_config_file(MOONRAKER_CONF, new)
+        if client.read_config_file(MOONRAKER_CONF) != new:
+            client.write_config_file(MOONRAKER_CONF, old)
+            return False
+        client.restart_service("moonraker")
+    except (MoonrakerError, OSError, ValueError):
+        return False
+    return True
+
+
+def enable(cfg: dict, printer_ids: Sequence[str], *, write_printer_config: bool) -> EnableResult:
+    """Start the listener for these registered Klipper printers (root). With `write_printer_config` each printer's
+    own Moonraker is set to this Hub; the others come back as instructions. Raises TakeoverError."""
+    from . import apply, config
+    from .bridge import registry
+
+    if cfg.get("inventory_backend") not in (None, "native"):
+        raise TakeoverError("The listener serves the Spoolwarden inventory only.")
+    if _port_holder() == "other":
+        raise TakeoverError(f"Another program is using port {PORT}. Stop it before switching the listener on.")
+    known = _klipper_printers(registry.load())
+    chosen = {}
+    for pid in printer_ids:
+        if pid not in known:
+            raise TakeoverError("That is not a registered Klipper printer.")
+        chosen[pid] = known[pid]
+    policy, skipped = for_printers(cfg, chosen)
+    if policy is None:
+        raise TakeoverError("None of the chosen printers has one private address inside the Hub's local network.")
+    keep = [r for r in (cfg.get("native_moonraker") or {}).get("nfc_readers", []) if r in policy.clients]
+    if keep:
+        policy = Policy.parse({**policy.config(), "nfc_readers": keep})
+    before = config.load_raw()
+    config.save({**before, "native_moonraker": policy.config()})
+    try:
+        apply.execute([*policy.install_actions(printer_edits=printer_edits(cfg)), apply.Action("daemon_reload"), apply.Action("enable", UNIT),
+                       apply.Action("wait_http", URL + READY), policy.policy_action(armed=True, printer_edits=printer_edits(cfg))])
+    except apply.ApplyError:
+        config.save(before)
+        raise TakeoverError("The listener did not start. Check the Hub system log, then try again.") from None
+    written, instructions = [], []
+    for pid, printer in chosen.items():
+        ips = _addresses(printer)
+        if len(ips) != 1 or str(next(iter(ips))) not in policy.clients:
+            continue                    # skipped above, with its reason
+        ip = next(iter(ips))
+        url = _hub_url(ip)
+        if write_printer_config and _write_printer(printer, ip, url):
+            written.append(pid)
+        else:
+            instructions.append(Instruction(pid, _name(pid, printer), f"[{SECTION}] server: {url}"))
+    return EnableResult(policy, skipped, tuple(written), tuple(instructions))
+
+
+def disable(cfg: dict) -> None:
+    """Switch the listener off and forget its policy (root). Safe to run again."""
+    from . import apply, config
+
+    try:
+        policy, _ = read_policy(POLICY)
+        apply.execute([policy.policy_action(armed=False)])      # closed first, so nothing is admitted while it stops
+    except (OSError, ValueError):
+        pass
+    raw = config.load_raw()
+    if "native_moonraker" in raw:
+        config.save({k: v for k, v in raw.items() if k != "native_moonraker"})
+    apply.execute([apply.Action("disable", UNIT), apply.Action("remove_file", str(POLICY)),
+                   apply.Action("remove_file", DROPIN), apply.Action("daemon_reload")])
+
+
+def printers_off_hub(cfg: dict, *, timeout: float = 4) -> list[OffHub]:
+    """The registered Klipper printers whose Moonraker does not report to this Hub's port, in registry order.
+    A printer that cannot be asked is listed as unreachable; one printer never stops the others."""
+    from .bridge import registry
+    from .bridge.klipper.moonraker import Moonraker
+    from .bridge.klipper.usage import compare_spoolman, spoolman_address
+
+    try:
+        known = _klipper_printers(registry.load())
+    except (OSError, ValueError, registry.RegistryError):
+        return []
+    off = []
+    for pid, printer in known.items():
+        name = _name(pid, printer)
+        try:
+            section = Moonraker(printer.host or printer.ip, printer.port, printer.api_key,
+                                timeout=timeout).server_config().get(SECTION)
+            value = section.get("server") if isinstance(section, dict) else None
+            if not value or not isinstance(value, str):
+                off.append(OffHub(pid, name, None, "none"))
+            elif compare_spoolman(value, URL, printer.host or printer.ip) != "same":
+                off.append(OffHub(pid, name, spoolman_address(value), "elsewhere"))
+        except Exception:  # noqa: BLE001 - one printer that fails in any way is listed, never raised
+            off.append(OffHub(pid, name, None, "unreachable"))
+    return off

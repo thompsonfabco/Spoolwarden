@@ -408,3 +408,49 @@ def test_non_moonraker_401_403_is_not_unauthorized_or_discovered(code, body, exp
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_config_file_api_reads_uploads_as_multipart_and_restarts_a_service():
+    seen = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def _answer(self, body, kind="application/json"):
+            self.send_response(200)
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            seen.append(("GET", self.path, None, None))
+            self._answer("[server]\nhost: caf\u00e9\n".encode(), "text/plain")
+
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            seen.append(("POST", self.path, self.headers.get("Content-Type"), body))
+            self._answer(b'{"result": "ok"}')
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        client = mr.Moonraker("127.0.0.1", server.server_address[1])
+        assert client.read_config_file("moonraker.conf") == "[server]\nhost: caf\u00e9\n"
+        client.write_config_file("moonraker.conf", "[a]\nb: 1\n")
+        client.restart_service("moonraker")
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert seen[0][:2] == ("GET", "/server/files/config/moonraker.conf")
+    _, path, kind, body = seen[1]
+    boundary = kind.partition("boundary=")[2]
+    crlf = bytes((13, 10))
+    assert path == "/server/files/upload" and kind.startswith("multipart/form-data; boundary=spoolwarden")
+    assert body.startswith(b"--" + boundary.encode() + crlf) and body.endswith(b"--" + boundary.encode() + b"--" + crlf)
+    for want in (b'name="root"' + crlf + crlf + b"config", b'name="path"' + crlf + crlf + crlf,
+                 b'name="file"; filename="moonraker.conf"' + crlf + b"Content-Type: application/octet-stream" + crlf + crlf
+                 + b"[a]\nb: 1\n"):
+        assert want in body
+    assert seen[2][:2] == ("POST", "/machine/services/restart?service=moonraker")
