@@ -57,6 +57,8 @@ def set_field(sm, name: str, key: str, body: dict) -> list[dict]:
     if not isinstance(body.get("name"), str) or not body["name"].strip():
         raise Refused("bad_field", "name is required")
     send = {k: body[k] for k in FIELD_KEYS if k in body}
+    if "field_type" not in send and not any(f.get("key") == key for f in sm.get(f"field/{name}")):
+        raise Refused("bad_field", "field_type is required for a new field")      # an existing field may be renamed or reordered without it
     try:
         sm.post(f"field/{name}/{key}", send)
     except InventoryError as e:

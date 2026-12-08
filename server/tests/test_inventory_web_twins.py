@@ -72,10 +72,10 @@ def test_writes_pass_on_with_their_methods_and_a_delete_stays_204(env):
 
 def test_the_hubs_refusal_is_kept_with_its_code(env):
     kit = InventoryKit()
-    kit.refuse = SlotError("still used", code="in_use", http=409)
+    kit.refuse = SlotError("still used", code="in_use", http=409, body={"error": "in_use", "used_by": 3})
     c = signed(make_app(env, kit))
     r = c.delete("/intake/api/filaments/5", headers=H)
-    assert r.status_code == 409 and r.json()["error"] == "in_use"
+    assert r.status_code == 409 and r.json()["error"] == "in_use" and r.json()["used_by"] == 3
     kit.refuse = SlotError("no", code="not_empty", http=409)
     assert c.post("/intake/api/demo/start", headers=H, json={}).json()["error"] == "not_empty"
 
@@ -95,3 +95,20 @@ def test_the_downloads_take_the_new_set_name(env):
     for name in ("inventory-spools.csv", "spoolman-spools.csv"):
         r = c.get(f"/intake/api/export/{name}")
         assert r.status_code == 200 and name in r.headers["content-disposition"]
+
+
+def test_a_409_with_used_by_keeps_its_count_through_the_kit_client():
+    """slots.KitApi keeps the body of a 409 that says `used_by`, so the twin can pass the count on."""
+    import io
+    import json
+    import urllib.error
+    from unittest import mock
+    from spoolwarden.web import slots
+    err = urllib.error.HTTPError("https://x/api/vendors/1", 409, "Conflict", {}, io.BytesIO(json.dumps(
+        {"error": "in_use", "message": "used", "used_by": 2}).encode()))
+    kit = slots.KitApi.__new__(slots.KitApi)
+    kit.base = "https://x"
+    with mock.patch.object(slots.KitApi, "_token", lambda self: "t"), mock.patch.object(slots.KitApi, "_ctx", lambda self: None),             mock.patch.object(slots.urllib.request, "urlopen", side_effect=err):
+        with pytest.raises(SlotError) as e:
+            kit.delete("/api/vendors/1")
+    assert e.value.http == 409 and e.value.body["used_by"] == 2

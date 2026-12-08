@@ -33,7 +33,7 @@ def _hide(value, known):
     """`value` with every text in it cleaned of addresses and serials (the Overview's rule for a locked page)."""
     if isinstance(value, str):
         return redact.text(value, known)
-    if isinstance(value, list):
+    if isinstance(value, (list, tuple)):          # a report may keep tuples; the answer is JSON, so lists
         return [_hide(v, known) for v in value]
     if isinstance(value, dict):
         return {k: _hide(v, known) for k, v in value.items()}
@@ -183,7 +183,7 @@ async def demo_start(request: Request):
         return JSONResponse(await run_in_threadpool(demo.start))
     except demo.NotEmpty as e:
         return _err(409, e.code, e.message)
-    except demo.NotMountable as e:
+    except (demo.NotMountable, demo.CannotTell) as e:      # not_mountable: this version cannot start it; cannot_tell_if_empty: as the console's 409
         return _err(409, e.code, e.message)
 
 

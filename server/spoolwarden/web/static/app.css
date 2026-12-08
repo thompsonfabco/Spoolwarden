@@ -458,7 +458,7 @@ main.standalone { width: min(calc(var(--s7) * 10), calc(100vw - 2 * var(--s4)));
 .spools__firstrun { margin: 0 0 var(--s2); }
 .inventory__actions { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: center; }
 .inventory__add { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: end; }
-.inventory__order { width: 5em; }
+.inventory__row { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: end; }
 
 /* The slot step with Automatic: Automatic is the selected row when the step opens */
 .spools__row--selected > .spools__row { background: var(--accent-soft); color: var(--accent-text); }

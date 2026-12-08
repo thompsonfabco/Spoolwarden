@@ -176,6 +176,26 @@ def test_console_screens_are_always_given_with_their_hashes():
     assert hub_view.CONSOLE_SCREENS["import"] == "#inventory/import"       # the reply is a copy
 
 
+def test_a_source_that_fails_does_not_fail_the_answer(monkeypatch):
+    def boom(*a, **k):
+        raise RuntimeError("down")
+    monkeypatch.setattr(status, "collect", boom)
+    monkeypatch.setattr(updates, "summary", boom)
+    monkeypatch.setattr(events, "read", boom)
+    monkeypatch.setattr(reader_tokens, "readers", boom)
+    r = hub_view.build(paired=[])
+    assert r["checks"] == [] and r["backup"]["nightly"] in (True, False) and "last_at" not in r["backup"]
+    assert r["devices"] == [] and r["version"] == __version__ and r["update_available"] is False
+
+
+@pytest.mark.parametrize("a,b,late", [("0.5.0", "0.7.0", True), ("0.7.0", "0.7.0", False), ("0.7.1", "0.7.0", False),
+                                      ("0.7", "0.7.0", False), ("0.6.9", "0.7", True), ("v0.5.0", "0.7.0", True),
+                                      (None, "0.7.0", False), ("junk", "0.7.0", False), ("0.5.0", None, False),
+                                      ("0.7.0-rc1", "0.7.0", False), ("0.10.0", "0.9.0", False)])
+def test_older(a, b, late):
+    assert hub_view.older(a, b) is late
+
+
 @pytest.mark.parametrize("v,out", [(1_800_000_000, "2027-01-15T08:00:00+00:00"), ("2027-01-15T08:00:00Z",
                                    "2027-01-15T08:00:00+00:00"), ("2027-01-15T03:00:00-05:00",
                                    "2027-01-15T03:00:00-05:00"), ("2027-01-15T08:00:00", "2027-01-15T08:00:00+00:00"),

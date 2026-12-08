@@ -342,6 +342,9 @@ class IntakeRoutesMixin:
         st = e.http
         answered = isinstance(st, int) and 400 <= st < 600 and st != 401
         extra = {"field": e.field} if getattr(e, "field", None) else {}
+        used = (getattr(e, "body", None) or {}).get("used_by")
+        if isinstance(used, int) and not isinstance(used, bool):
+            extra["used_by"] = used                                  # a delete refused as still in use says by how many
         return JSONResponse(
             {"error": e.code or ("refused" if answered else "unreachable"), "message": str(e), **extra},
             st if answered else 502,

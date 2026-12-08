@@ -82,7 +82,7 @@ class InventoryClient:
         from .demo import inventory
         try:
             return inventory.request(method, path, body)
-        except inventory.DemoInventoryError as e:
+        except inventory.DemoSpoolmanError as e:
             raise InventoryError(f"spoolman {method} {path} -> {e.status}: {e.message}", status=e.status) from e
         except (OSError, ValueError, KeyError) as e:     # the demo's file is gone or unreadable (the demo just ended)
             raise InventoryError("spoolman_unreachable", status=None) from e

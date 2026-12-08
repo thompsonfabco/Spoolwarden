@@ -240,3 +240,50 @@ def test_the_manifest_is_read_with_either_key():
     from spoolwarden.profiles import builds
     new = {"lines": {"a": {"inventory_ids": [2, 1]}, "b": {"spoolman_ids": [3]}}}
     assert builds._filament_map(new) == {"1": "a", "2": "a", "3": "b"}
+
+
+def test_a_demo_refusal_and_a_vanished_demo_file_are_inventory_errors(monkeypatch):
+    from spoolwarden.demo import inventory as demo_inv
+
+    def refuse(method, path, body):
+        raise demo_inv.DemoSpoolmanError("no such spool", 404)
+    monkeypatch.setattr(demo_inv, "request", refuse)
+    with pytest.raises(InventoryError) as e:
+        InventoryClient._demo("GET", "spool/9", None)
+    assert e.value.status == 404
+
+    def gone(method, path, body):
+        raise OSError("gone")
+    monkeypatch.setattr(demo_inv, "request", gone)
+    with pytest.raises(InventoryError) as e:
+        InventoryClient._demo("GET", "spool", None)
+    assert e.value.status is None and "spoolman_unreachable" in str(e.value)
+
+
+def test_a_new_field_needs_a_type_but_an_existing_one_can_be_renamed_without(c, auth):
+    r = c.post("/api/inventory/fields/spool/fresh", headers=auth, json={"name": "Fresh"})
+    assert r.status_code == 400 and r.json()["error"] == "bad_field"
+    assert c.get("/api/inventory/fields/spool", headers=auth).json() == []                # nothing was created
+    assert c.post("/api/inventory/fields/spool/fresh", headers=auth, json={"name": "Fresh", "field_type": "text"}).status_code == 200
+    r = c.post("/api/inventory/fields/spool/fresh", headers=auth, json={"name": "Fresher"})
+    assert r.status_code == 200 and r.json()[0]["name"] == "Fresher"
+
+
+def test_demo_start_refusals_are_409_with_their_codes(c, auth, monkeypatch):
+    for exc, code in ((demo.NotMountable, "not_mountable"), (demo.CannotTell, "cannot_tell_if_empty")):
+        def refuse(exc=exc):
+            raise exc()
+        monkeypatch.setattr(demo, "start", refuse)
+        r = c.post("/api/demo/start", headers=auth, json={})
+        assert r.status_code == 409 and r.json()["error"] == code, code
+
+
+def test_the_report_is_cleaned_inside_tuples_too(c, auth, monkeypatch):
+    pending = types.SimpleNamespace(printer_id="p1", name="Voron", server="http://10.9.8.7:7912", reason="elsewhere")
+    report = types.SimpleNamespace(printers_pending=(pending,), to_dict=lambda: {
+        "notes": ("see http://10.9.8.7:7912", ("nested http://10.9.8.8:7912",)), "printers_pending": ({"server": "http://10.9.8.7:7912"},)})
+    monkeypatch.setattr(inventory_migration, "read_report", lambda *a: report, raising=False)
+    for path in ("/api/inventory/report", "/api/inventory/state"):
+        body = c.get(path, headers=auth).json()
+        assert "10.9.8" not in str(body), path
+    assert isinstance(c.get("/api/inventory/report", headers=auth).json()["notes"], list)

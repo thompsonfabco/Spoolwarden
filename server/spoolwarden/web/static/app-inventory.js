@@ -104,51 +104,58 @@ function fieldsBlock() {
   const post = (entity, key, body, button) => act(line, SW.t("common_working"), async () => {
     try { await api(`inventory/fields/${encodeURIComponent(entity)}/${encodeURIComponent(key)}`, { body }); }
     catch (x) { if (errorCode(x) === "bad_field") return { kind: "bad", text: ft("inv_field_bad", "That field cannot be changed that way.") }; throw x; }
-    await paint();
+    await repaint();
     return SW.t("common_saved");
   }, { button });
-  async function paint() {
+  async function build() {
     const lists = await Promise.all(ENTITIES.map((e) => api("inventory/fields/" + e)));
-    out.replaceChildren(...ENTITIES.map((entity, i) => h("div", { class: "inventory__entity" }, h("h3", {}, entity),
+    const kids = ENTITIES.map((entity, i) => h("div", { class: "inventory__entity" }, h("h3", {}, entity),
       list(lists[i].map((f) => {
-        const name = h("input", { type: "text", value: f.name || "", "aria-label": f.key, "data-field": f.key }), order = h("input", { type: "number", value: String(f.order ?? 0), "aria-label": f.key + " order", class: "inventory__order" });
-        return h("span", {}, f.key + " (" + f.field_type + ") ", name, " ", order, " ",
-          SW.btn(ft("inv_save", "Save"), { cls: "btn--ghost", action: "field-save", run: (e) => post(entity, f.key, { name: name.value.trim(), order: Number(order.value) || 0 }, e.currentTarget) }));
-      })))));
+        const name = SW.field({ label: f.key + " (" + f.field_type + ") " + ft("inv_field_name", "Name"), value: f.name || "", attrs: { "data-field": f.key } });
+        const order = SW.field({ type: "number", label: f.key + " " + ft("inv_field_order", "Order"), value: String(f.order ?? 0), short: true });
+        return h("span", { class: "inventory__row" }, name, order,
+          SW.btn(ft("inv_save", "Save"), { cls: "btn--ghost", action: "field-save", run: (e) => post(entity, f.key, { name: name._control.value.trim(), order: Number(order._control.value) || 0 }, e.currentTarget) }));
+      }))));
+    return kids;
   }
-  const entity = h("select", { "aria-label": "entity" }, ...ENTITIES.map((e) => h("option", { value: e }, e)));
+  const repaint = async () => out.replaceChildren(...await build());
+  const entity = SW.field({ type: "select", label: ft("inv_field_entity", "Applies to"), options: ENTITIES.map((e) => ({ value: e, label: e })) });
   const key = SW.field({ label: ft("inv_field_key", "Key"), value: "" }), name = SW.field({ label: ft("inv_field_name", "Name"), value: "" });
-  const type = h("select", { "aria-label": ft("inv_field_type", "Type") }, ...TYPES.map((t) => h("option", { value: t }, t)));
-  const add = SW.btn(ft("inv_field_add", "Add a field"), { action: "field-add", run: (e) => post(entity.value, key._control.value.trim(), { name: name._control.value.trim(), field_type: type.value }, e.currentTarget) });
+  const type = SW.field({ type: "select", label: ft("inv_field_type", "Type"), options: TYPES.map((t) => ({ value: t, label: t })) });
+  const add = SW.btn(ft("inv_field_add", "Add a field"), { action: "field-add", run: (e) => post(entity._control.value, key._control.value.trim(), { name: name._control.value.trim(), field_type: type._control.value }, e.currentTarget) });
   const el = group(ft("inv_fields_title", "Field definitions"), out, h("div", { class: "inventory__add" }, entity, key, name, type, add), line);
-  fill(out, ft("inv_fields_title", "Field definitions"), async () => { await paint(); return null; }).catch(() => {});
+  fill(out, ft("inv_fields_title", "Field definitions"), build).catch(() => {});
   return el;
 }
 
 function vendorsBlock() {
   const out = h("div"), line = resultLine();
-  const gone = (what, path) => async (e) => act(line, SW.t("common_working"), async () => {
+  const gone = (path) => async (e) => act(line, SW.t("common_working"), async () => {
     try { await api(path, { method: "DELETE" }); } catch (x) {
-      if (errorCode(x) === "in_use") return { kind: "bad", text: ft("inv_delete_in_use", "Still used by {count}: it cannot be deleted.", { count: x.data.used_by ?? 0 }) };
+      if (errorCode(x) === "in_use") return { kind: "bad", text: ft("inv_delete_in_use", "Still used by {count}: it cannot be deleted.", { count: (x.data && x.data.used_by) ?? 0 }) };
       throw x;
     }
-    await paint();
+    await repaint();
     return ft("inv_deleted", "Deleted.");
   }, { button: e.currentTarget });
-  async function paint() {
+  async function build() {
     const [v, f] = await Promise.all([api("vendors"), api("filaments?limit=200")]);
     const unused = (f.filaments || []).filter((x) => !x.spools);
-    out.replaceChildren(h("h3", {}, ft("inv_vendors_title", "Vendors")), list((v.vendors || []).map((x) => {
-      const name = h("input", { type: "text", value: x.name, "aria-label": x.name, "data-vendor": String(x.id) });
-      return h("span", {}, name, " ", SW.btn(ft("inv_save", "Save"), { cls: "btn--ghost", action: "vendor-save", run: (e) => act(line, SW.t("common_working"), async () => {
-        await api(`vendors/${x.id}`, { method: "PATCH", body: { name: name.value.trim() } }); await paint(); return SW.t("common_saved"); }, { button: e.currentTarget }) }),
-      " ", SW.btn(ft("inv_delete", "Delete"), { cls: "btn--ghost", action: "vendor-delete", run: gone("vendor", `vendors/${x.id}`) }));
-    })), h("h3", {}, ft("inv_unused_filaments_title", "Filaments without spools")), unused.length
-      ? list(unused.map((x) => h("span", {}, [x.vendor, x.name].filter(Boolean).join(" ") + " ", SW.btn(ft("inv_delete", "Delete"), { cls: "btn--ghost", action: "filament-delete", run: gone("filament", `filaments/${x.id}`) }))))
-      : h("p", { class: "muted" }, ft("inv_none", "None.")));
+    const vendors = (v.vendors || []).map((x) => {
+      const name = SW.field({ label: ft("inv_vendor_name", "Vendor name"), value: x.name, attrs: { "data-vendor": String(x.id) } });
+      return h("span", { class: "inventory__row" }, name,
+        SW.btn(ft("inv_save", "Save"), { cls: "btn--ghost", action: "vendor-save", run: (e) => act(line, SW.t("common_working"), async () => {
+          await api(`vendors/${x.id}`, { method: "PATCH", body: { name: name._control.value.trim() } }); await repaint(); return SW.t("common_saved"); }, { button: e.currentTarget }) }),
+        SW.btn(ft("inv_delete", "Delete"), { cls: "btn--ghost", action: "vendor-delete", run: gone(`vendors/${x.id}`) }));
+    });
+    return [h("h3", {}, ft("inv_vendors_title", "Vendors")), list(vendors), h("h3", {}, ft("inv_unused_filaments_title", "Filaments without spools")),
+      unused.length ? list(unused.map((x) => h("span", { class: "inventory__row" }, [x.vendor, x.name].filter(Boolean).join(" ") + " ",
+        SW.btn(ft("inv_delete", "Delete"), { cls: "btn--ghost", action: "filament-delete", run: gone(`filaments/${x.id}`) }))))
+        : h("p", { class: "muted" }, ft("inv_none", "None."))];
   }
+  const repaint = async () => out.replaceChildren(...await build());
   const el = group(ft("inv_vendors_title", "Vendors"), out, line);
-  fill(out, ft("inv_vendors_title", "Vendors"), async () => { await paint(); return null; }).catch(() => {});
+  fill(out, ft("inv_vendors_title", "Vendors"), build).catch(() => {});
   return el;
 }
 

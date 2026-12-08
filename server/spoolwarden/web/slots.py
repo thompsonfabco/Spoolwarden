@@ -192,7 +192,7 @@ class KitApi:
                 message, code = message or code, err["code"]
             raise SlotError(message or f"the kit server answered {e.code}", code=code,
                             http=e.code, field=err.get("field") if isinstance(err.get("field"), str) else None,
-                            body=err if e.code == 400 and err.get("error") == "invalid_entry" else None) from None
+                            body=err if (e.code == 400 and err.get("error") == "invalid_entry") or (e.code == 409 and "used_by" in err) else None) from None
         except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as e:
             raise SlotError(f"the kit server ({self.base}) is not reachable: {e}", code="unreachable") from None
 

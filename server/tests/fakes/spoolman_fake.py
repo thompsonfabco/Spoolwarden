@@ -258,6 +258,8 @@ def app(store: dict[str, Any] | None = None) -> Starlette:
         if entity not in store["fields"]:
             return _err("Unknown entity", 404)
         b = await request.json()
+        if "field_type" not in b and not any(f["key"] == key for f in store["fields"][entity]):
+            return _err("field_type is required for a new field", 400)
         same = [f for f in store["fields"][entity] if f["key"] == key]
         if same:       # NI-1's service renames and reorders; it never changes a type
             if b.get("field_type", same[0]["field_type"]) != same[0]["field_type"]:
