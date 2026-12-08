@@ -109,7 +109,7 @@ Plug the Printer Station into the Hub's USB port with a data cable and run:
 Alternatively, open **Flash a device** on the Hub to flash a board connected to the Hub or to your computer (Chrome or Edge, using Web Serial).
 
 It finds the board, asks the Wi-Fi name and password and the buzzer's trigger (bare buzzer, high-triggered; buzzer with
-driver board, low-triggered), makes the reader's token, writes the Hub's own firmware
+driver board, low-triggered), makes the reader's token, writes the reader firmware the Hub ships
 (`firmware/printer-station.bin`, which holds no settings) unless the board already runs that build, sends the
 settings over USB, and waits for the reader to report that it joined the Wi-Fi and reached the Hub. The command reports success or the reason for failure. Disconnect the reader and power it at the printer; settings persist. `--ssid` and
 `--buzzer high|low` skip those questions, `--port` names the board when more than one is plugged in, `--reflash`
@@ -133,7 +133,7 @@ takes over; settings the Hub writes over USB later win until a build with other 
    with driver board (low-triggered; also what a `secrets.h` without the line means). Optionally `READER_HUB_IP`
    (the Hub's home IPv4 address, used when the `.local` name in `READER_BASE` does not resolve); like the other
    settings it is copied into the reader's flash, so it survives an update built without `secrets.h`; a `hub_ip` the
-   kit writes over USB later wins. `secrets.h` is ignored by git;
+   Hub writes over USB later wins. `secrets.h` is ignored by git;
    never commit it.
 2. `pio run -e esp32-c3-supermini` builds; `pio run -e esp32-c3-supermini -t upload` flashes over USB (the first
    time only; updates go over Wi-Fi).
@@ -156,8 +156,8 @@ firmware with the example secrets.
 ## Updates over Wi-Fi (OTA)
 
 A reader set up with `sudo spoolwarden reader setup` and no `--ota-pubkey` refuses every update over Wi-Fi: to update
-it, run `reader setup` again with it plugged into the server (it keeps its settings and writes the Hub's newer
-firmware). A reader built with a `secrets.h` copies those settings into its flash on its first start with this
+it, run `reader setup` again with it plugged into the server (it keeps its settings and writes the newer reader
+firmware the Hub ships). A reader built with a `secrets.h` copies those settings into its flash on its first start with this
 firmware (and again after a build whose compiled settings changed), so a later image without them keeps working; one still on firmware from before that needs `reader setup`
 once before it takes such an image, or it starts as "Not set up yet".
 
