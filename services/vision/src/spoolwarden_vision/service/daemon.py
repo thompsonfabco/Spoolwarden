@@ -607,14 +607,14 @@ class _DaemonRequestHandler(BaseHTTPRequestHandler):
                     spoolman_filaments=body.get("filaments"),
                     spoolman_vendors=body.get("vendors"),
                 )
-                fk_dict = res.to_filament_kit_dict()
-                item_dict = fk_dict["items"][0] if fk_dict.get("items") else {}
+                response = res.to_intake_response()
+                item_dict = response["items"][0] if response.get("items") else {}
                 resp = {
                     "api_version": API_VERSION,
                     "item": item_dict,
                     "items": [item_dict],
-                    "reader": fk_dict.get("reader", {}),
-                    "usage": fk_dict.get("usage", {}),
+                    "reader": response.get("reader", {}),
+                    "usage": response.get("usage", {}),
                 }
                 self._send_json(200, resp)
                 return
@@ -663,11 +663,11 @@ class _DaemonRequestHandler(BaseHTTPRequestHandler):
                 spoolman_filaments=spoolman_filaments,
                 spoolman_vendors=spoolman_vendors,
             )
-            fk_dict = res.to_filament_kit_dict(
+            response = res.to_intake_response(
                 escalated=escalated,
                 fallback_reason=fallback_reason,
             )
-            self._send_json(200, fk_dict)
+            self._send_json(200, response)
         except TierUnavailableError as tue:
             self._send_error(503, "tier_unavailable", str(tue))
         except BusyError as be:
@@ -746,7 +746,7 @@ def run_daemon_forever(
 
 
 class LocalIntakeClient:
-    """Client for filament-kit's intake.py to query the local daemon."""
+    """Client for Spoolwarden to query the local daemon."""
 
     def __init__(
         self,

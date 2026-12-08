@@ -30,6 +30,7 @@ CREATED_UNIT=0
 CREATED_USER=0
 CREATED_GROUP=0
 SERVICE_NAME="spoolwarden-vision"
+LEGACY_SERVICE_NAME="filament-kit-vision"
 UNIT_FILE=""
 SYSTEMD_USER_FLAG=""
 
@@ -72,10 +73,10 @@ fi
 
 if [[ $EUID -eq 0 ]]; then
   STATE_DIR="/var/lib/spoolwarden-vision"
-  LEGACY_STATE_DIR="/var/lib/filament-kit-vision"
-  LEGACY_PREFIX="/opt/filament-kit-vision"
+  LEGACY_STATE_DIR="/var/lib/${LEGACY_SERVICE_NAME}"
+  LEGACY_PREFIX="/opt/${LEGACY_SERVICE_NAME}"
   UNIT_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
-  LEGACY_UNIT_FILE="/etc/systemd/system/filament-kit-vision.service"
+  LEGACY_UNIT_FILE="/etc/systemd/system/${LEGACY_SERVICE_NAME}.service"
   SYSTEMD_USER_FLAG=""
   INSTALL_GROUP="$INSTALL_USER"
 else
@@ -84,10 +85,10 @@ else
   fi
   INSTALL_GROUP="$(id -gn "$INSTALL_USER" 2>/dev/null || echo "$INSTALL_USER")"
   STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/spoolwarden-vision"
-  LEGACY_STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/filament-kit-vision"
-  LEGACY_PREFIX="${HOME}/.local/share/filament-kit-vision"
+  LEGACY_STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/${LEGACY_SERVICE_NAME}"
+  LEGACY_PREFIX="${HOME}/.local/share/${LEGACY_SERVICE_NAME}"
   UNIT_FILE="${HOME}/.config/systemd/user/${SERVICE_NAME}.service"
-  LEGACY_UNIT_FILE="${HOME}/.config/systemd/user/filament-kit-vision.service"
+  LEGACY_UNIT_FILE="${HOME}/.config/systemd/user/${LEGACY_SERVICE_NAME}.service"
   SYSTEMD_USER_FLAG="--user"
   if [[ "$PREFIX" == "/opt/spoolwarden-vision" ]]; then
     PREFIX="${HOME}/.local/share/spoolwarden-vision"
@@ -123,8 +124,8 @@ if [[ "$UNINSTALL" -eq 1 ]]; then
   if command -v systemctl >/dev/null 2>&1; then
     systemctl $SYSTEMD_USER_FLAG stop "$SERVICE_NAME" 2>/dev/null || true
     systemctl $SYSTEMD_USER_FLAG disable "$SERVICE_NAME" 2>/dev/null || true
-    systemctl $SYSTEMD_USER_FLAG stop "filament-kit-vision" 2>/dev/null || true
-    systemctl $SYSTEMD_USER_FLAG disable "filament-kit-vision" 2>/dev/null || true
+    systemctl $SYSTEMD_USER_FLAG stop "$LEGACY_SERVICE_NAME" 2>/dev/null || true
+    systemctl $SYSTEMD_USER_FLAG disable "$LEGACY_SERVICE_NAME" 2>/dev/null || true
     rm -f "$UNIT_FILE" "$LEGACY_UNIT_FILE"
     systemctl $SYSTEMD_USER_FLAG daemon-reload 2>/dev/null || true
   fi
@@ -307,7 +308,7 @@ if [[ -n "$LEGACY_STATE_DIR" && "$LEGACY_STATE_DIR" != "$STATE_DIR" && -d "$LEGA
   if [[ -d "${LEGACY_STATE_DIR}/feedback_queue" ]] && [[ -z "$(ls -A "${STATE_DIR}/feedback_queue" 2>/dev/null)" ]]; then
     cp -a "${LEGACY_STATE_DIR}/feedback_queue/." "${STATE_DIR}/feedback_queue/" 2>/dev/null || true
   fi
-  log "Migrated legacy filament-kit-vision state from ${LEGACY_STATE_DIR} into ${STATE_DIR}."
+  log "Migrated legacy Vision state from ${LEGACY_STATE_DIR} into ${STATE_DIR}."
 fi
 if [[ -n "$LEGACY_PREFIX" && "$LEGACY_PREFIX" != "$PREFIX" && -d "$LEGACY_PREFIX" ]]; then
   if [[ ! -f "${STATE_DIR}/service_config.xml" ]] && [[ -f "${LEGACY_PREFIX}/configs/service_config.xml" ]]; then
@@ -317,8 +318,8 @@ if [[ -n "$LEGACY_PREFIX" && "$LEGACY_PREFIX" != "$PREFIX" && -d "$LEGACY_PREFIX
     cp -a "${LEGACY_PREFIX}/data/feedback_queue/." "${STATE_DIR}/feedback_queue/" 2>/dev/null || true
   fi
   if command -v systemctl >/dev/null 2>&1; then
-    systemctl $SYSTEMD_USER_FLAG stop "filament-kit-vision" 2>/dev/null || true
-    systemctl $SYSTEMD_USER_FLAG disable "filament-kit-vision" 2>/dev/null || true
+    systemctl $SYSTEMD_USER_FLAG stop "$LEGACY_SERVICE_NAME" 2>/dev/null || true
+    systemctl $SYSTEMD_USER_FLAG disable "$LEGACY_SERVICE_NAME" 2>/dev/null || true
     rm -f "$LEGACY_UNIT_FILE"
   fi
 fi

@@ -59,7 +59,7 @@ def test_intake_read_xml_roundtrip() -> None:
     assert p_it.sealed is True
     assert parsed.questions == ["Confirm spool count?"]
 
-    fk = parsed.to_filament_kit_dict()
+    fk = parsed.to_intake_response()
     assert fk["items"][0]["vendor"] == "Bambu Lab"
     assert fk["items"][0]["name"] == "PLA Matte Charcoal"
     assert fk["items"][0]["line"] == "PLA Matte"

@@ -86,6 +86,6 @@ Release manifests (`SHA256SUMS`) are signed with RFC 8032 Ed25519 (`SHA256SUMS.s
 
 The `src/spoolwarden_vision/data_engine/` package contains offline dataset harvesting, augmentation, and training-prep scripts used by maintainers. It is **not** imported or executed by the runtime recognition daemon (`spoolwarden-vision serve`).
 
-## Project website
+## Project overview
 
-Visit [Spoolwarden — Thompson FabCo](https://thompsonfabco.com/) for feature overviews, documentation and project architecture.
+See the [Spoolwarden README](../../README.md) for features and documentation.

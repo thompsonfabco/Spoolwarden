@@ -1,6 +1,6 @@
 # Third-Party Licenses and Components
 
-`spoolwarden-vision` is licensed under the **GNU General Public License v3.0 (GPL-3.0)**, matching `filament-kit`.
+`spoolwarden-vision` is licensed under the **GNU General Public License v3.0 (GPL-3.0)**, matching Spoolwarden.
 
 All bundled model weights, upstream base models, inference runtimes, and dependencies are permissively licensed as documented below.
 

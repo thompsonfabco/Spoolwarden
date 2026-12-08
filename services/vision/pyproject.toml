@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "spoolwarden-vision"
 version = "0.2.4"
-description = "Local dual-tier (CPU ONNX + GPU VLM) 3D printer filament spool and box label recognition module for filament-kit and Spoolman"
+description = "Local dual-tier (CPU ONNX + GPU VLM) 3D printer filament spool and box label recognition module for Spoolwarden and Spoolman"
 readme = "README.md"
 license = {text = "GPL-3.0-or-later"}
 requires-python = ">=3.10,<3.15"

@@ -261,7 +261,7 @@ def run_playground_server(host: str = "127.0.0.1", port: int = 7861) -> None:
                     res = recognizer.predict([jpg_bytes], tier=t_name)
                     out[label] = {
                         "latency_ms": round(res.latency_ms, 1),
-                        "dict": res.to_filament_kit_dict(),
+                        "dict": res.to_intake_response(),
                         "xml": res.to_xml(),
                     }
                 except Exception as exc:

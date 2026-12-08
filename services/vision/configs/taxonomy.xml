@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
-  Spoolman and filament-kit taxonomy, normalization rules, tare weights, densities,
+  Spoolman and Spoolwarden taxonomy, normalization rules, tare weights, densities,
   color families, and vendor aliases for spoolwarden-vision.
 -->
 <filament-taxonomy version="1">

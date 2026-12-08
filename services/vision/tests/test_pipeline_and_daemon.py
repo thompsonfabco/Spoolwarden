@@ -63,16 +63,16 @@ def test_local_http_daemon_roundtrip() -> None:
         # Exercise the HTTP and CPU path without requiring private training photos.
         image = io.BytesIO()
         Image.new("RGB", (320, 320), (225, 190, 50)).save(image, format="JPEG")
-        fk_out = client.read_labels([image.getvalue()], tier="cpu", hint="SUNLU PETG")
-        assert "items" in fk_out
-        assert len(fk_out["items"]) == 1
-        item = fk_out["items"][0]
+        read_result = client.read_labels([image.getvalue()], tier="cpu", hint="SUNLU PETG")
+        assert "items" in read_result
+        assert len(read_result["items"]) == 1
+        item = read_result["items"][0]
         assert item["vendor"] == "SUNLU"
         assert "confidence" in item
         assert "field_confidence" in item
-        assert "reader" in fk_out
-        assert fk_out["reader"]["tier_used"] == "cpu"
-        assert fk_out["api_version"] == "1.0"
+        assert "reader" in read_result
+        assert read_result["reader"]["tier_used"] == "cpu"
+        assert read_result["api_version"] == "1.0"
 
         # Test POST /v1/revise
         revised = client.revise(previous=item, note="brand is Bambu Lab; material is PLA-CF")

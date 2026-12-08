@@ -1,4 +1,4 @@
-"""Safe XML serialization, parsing, taxonomy loading, and filament-kit intake.py adapter."""
+"""Safe XML serialization, parsing, taxonomy loading, and Spoolwarden intake adapter."""
 from __future__ import annotations
 
 import os
@@ -118,7 +118,7 @@ class BoundingBox:
 
 @dataclass
 class FilamentItem:
-    """Represents a single recognized filament spool or boxed spool aligned with Spoolman & filament-kit."""
+    """Represents a single recognized filament spool or boxed spool aligned with Spoolman and Spoolwarden."""
 
     vendor: str = "Unknown"
     material: str = "PLA"
@@ -325,8 +325,8 @@ class FilamentItem:
             photos=photos,
         )
 
-    def to_filament_kit_item(self) -> dict[str, Any]:
-        """Convert to the exact per-item dictionary expected by filament_kit/intake.py."""
+    def to_intake_item(self) -> dict[str, Any]:
+        """Convert to the exact per-item dictionary expected by the Hub intake API."""
         note = self.note
         if self.vendor == "Unknown" and not note.startswith("BRAND UNKNOWN:"):
             note = f"BRAND UNKNOWN: {note}".strip()
@@ -370,6 +370,8 @@ class FilamentItem:
                 "hex_source": self.color_hex_source,
             },
         }
+
+    to_filament_kit_item = to_intake_item  # Compatibility for reader integrations.
 
 
 @dataclass
@@ -421,7 +423,7 @@ class IntakeReadResult:
     def from_xml(cls, xml_text: str | bytes) -> IntakeReadResult:
         return cls.from_element(parse_xml_string(xml_text))
 
-    def to_filament_kit_dict(
+    def to_intake_response(
         self,
         tag: dict | None = None,
         scale: dict | None = None,
@@ -431,7 +433,7 @@ class IntakeReadResult:
         """Format as the complete response dict conforming to HTTP API contract v1."""
         res: dict[str, Any] = {
             "api_version": "1.0",
-            "items": [it.to_filament_kit_item() for it in self.items],
+            "items": [it.to_intake_item() for it in self.items],
             "questions": list(self.questions),
             "reader": {
                 "service": "spoolwarden-vision",
@@ -454,6 +456,8 @@ class IntakeReadResult:
         if scale is not None:
             res["scale"] = scale
         return res
+
+    to_filament_kit_dict = to_intake_response  # Compatibility for reader integrations.
 
 
 @dataclass

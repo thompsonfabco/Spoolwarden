@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Release manifest signing tool for spoolwarden-vision (ed25519 RFC 8032 over SHA256SUMS).
 
-Compatible with filament-kit's release verifier:
+Compatible with Spoolwarden's release verifier:
   - SHA256SUMS: output of `sha256sum <assets>` in the release directory
   - SHA256SUMS.sig: base64 of the 64-byte raw ed25519 signature over SHA256SUMS + newline
   - Refuses to sign if the private key does not match the configured PUBKEY.
