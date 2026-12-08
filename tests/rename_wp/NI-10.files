@@ -1,4 +1,4 @@
-STATE | open
+STATE | merged
 # NI-10: plan 6.2 and the Wave 1 brief; generated test lists expanded at 567194edd
 integrations/orca-spool-sync/spool_sync.py
 integrations/orca-spool-sync/tests/test_spool_sync.py
