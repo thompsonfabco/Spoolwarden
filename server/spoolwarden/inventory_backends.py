@@ -207,8 +207,11 @@ class FailClosed:
 
 
 def _unit_enabled(unit: str) -> bool | None:
-    """Whether systemd has the unit enabled; None when systemd cannot be asked (not booted with it, no systemctl)."""
-    if not os.path.isdir("/run/systemd/system"):
+    """Whether systemd has the unit enabled; None when systemd cannot be asked (not booted with it, no systemctl) or
+    its checks are switched off (the no-systemd switch every other service check honours)."""
+    from .apply.systemd_units import _no_systemd
+
+    if _no_systemd() or not os.path.isdir("/run/systemd/system"):
         return None
     try:
         done = subprocess.run(["systemctl", "is-enabled", unit], capture_output=True, text=True, timeout=10, check=False)

@@ -1,6 +1,7 @@
 // Inventory screens: first run and sample data, the import report, old data, the unfinished-update card, the Klipper
-// switch's state, field definitions, currency, vendor edit and delete. What needs a root job is a hand-off to the Hub console.
+// switch's state, field definitions, currency, vendor edit and delete, the API clients list. What needs a root job is a hand-off to the Hub console.
 import { HUB, HUB_PAGE, SW, act, api, fill, h, note, resultLine } from "./app-core.js";
+import { apiClientsBlock } from "./app-inventory-clients.js";
 
 // The new texts of Wave 1 have no catalogue entry until NI-9's Wave 2: use the English fallback while the key is missing.
 export function ft(key, fallback, vars) {
@@ -137,7 +138,7 @@ export function inventoryGroup() {
   const paint = () => fill(region, ft("inv_group_title", "Inventory"), async () => {
     let state;
     try { state = await inventoryState(); } catch (e) { if (e instanceof SW.HubError && e.status === 404) return null; throw e; }   // a Hub without the routes: nothing to show
-    return [firstRun(state, paint), unfinishedBlock(state), bringInBlock(state), reportBlock(state), oldDataBlock(state), klipperBlock(state), fieldsBlock(state), currencyBlock(state), vendorsBlock(state)].filter(Boolean);
+    return [firstRun(state, paint), unfinishedBlock(state), bringInBlock(state), reportBlock(state), oldDataBlock(state), klipperBlock(state), apiClientsBlock(), fieldsBlock(state), currencyBlock(state), vendorsBlock(state)].filter(Boolean);
   });
   paint();
   return h("section", { class: "settings__group" }, h("h2", { class: "settings__title" }, ft("inv_group_title", "Inventory")), region);

@@ -1280,6 +1280,7 @@ READ = 'a read only (O_NOFOLLOW where it matters), nothing is changed'
 MODULE_REASON: dict[str, str] = {      # why each package module is safe from root, by path under the package
     "inventory_database.py": "the native store: opened as its service user; files made by link, never through a link",
     "inventory_meta.py": "the native meta file: opened as its service user, never through a link",
+    "inventory_api_clients.py": "the API client list: root replaces it atomically in the settings folder (a temporary file beside it, then os.replace); readers only open it",
     'backup/archive.py': GROUP_F,
     'backup/policy.py': GROUP_F,
     'backup/restore_flow.py': GROUP_F,

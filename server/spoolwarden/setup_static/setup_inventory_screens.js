@@ -3,16 +3,17 @@
 import { h, api, say, theCode, needCode, hubText } from "./setup_core.js";
 import { followApply } from "./setup_tabs.js";
 import { confirmed, sbox, settingAct } from "./setup_settings_ui.js";
+import { apiClientsScreen } from "./setup_inventory_api_clients.js";
 
 const SW = globalThis.SW;
 
 // The texts of the screens by catalogue key, with the English words used until NI-9 adds the keys (wave 2).
 const WORDS = {
   inv_import_title: "Import from Spoolman",
-  inv_import_url: "Address of the Spoolman",
+  inv_import_url_label: "Address of the Spoolman",
   inv_import_url_button: "Import from this address",
   inv_import_url_placeholder: "http://",
-  inv_import_file: "Spoolman database file",
+  inv_import_file_label: "Spoolman database file",
   inv_import_file_button: "Upload and import the file",
   inv_import_confirm: "Import the inventory? This Hub's inventory must be empty. The source is not changed.",
   inv_import_anyway: "Import even if the source changed while it was read",
@@ -51,7 +52,7 @@ const WORDS = {
   inv_fields_add: "Add or save",
   inv_currency_title: "Currency",
   inv_currency_label: "Currency code",
-  inv_vendors_title: "Vendors and filaments",
+  inv_vendors_screen_title: "Vendors and filaments",
   inv_vendors_save: "Save vendor",
   inv_vendors_delete: "Delete",
   inv_vendors_in_use: "Still used by {count} filaments",
@@ -95,7 +96,7 @@ function startJob(box, name, body, question, opener) {
 
 function importScreen(state) {
   const box = sbox(), certBox = h("div");
-  const url = SW.field({ label: T("inv_import_url"), name: "import_url", attrs: { autocomplete: "off", placeholder: T("inv_import_url_placeholder") } });
+  const url = SW.field({ label: T("inv_import_url_label"), name: "import_url", attrs: { autocomplete: "off", placeholder: T("inv_import_url_placeholder") } });
   const anyway = SW.check ? SW.check({ label: T("inv_import_anyway"), checked: false }) : null;
   const question = { title: T("inv_import_title"), confirm: T("inv_import_url_button"), text: T("inv_import_confirm"), started: T("inv_import_started") };
   const start = (trust) => (e) => startJob(box, "inventory_import_url", {
@@ -116,7 +117,7 @@ function importScreen(state) {
       await start(null)({ currentTarget: opener });
     });
   };
-  const file = SW.field({ type: "file", label: T("inv_import_file"), name: "import_file", attrs: { "aria-required": "false" } });
+  const file = SW.field({ type: "file", label: T("inv_import_file_label"), name: "import_file", attrs: { "aria-required": "false" } });
   const send = SW.btn(T("inv_import_file_button"), { cls: "btn--ghost", action: "import-file", run: (e) => {
     const f = file._control.files[0];
     if (!f) return;
@@ -226,12 +227,12 @@ function vendorsScreen() {
   };
   const load = () => api("inventory/vendors").then(paint).catch((e) => say(box, hubText(e.message), false));
   load();
-  return block("vendors", T("inv_vendors_title"), list, box);
+  return block("vendors", T("inv_vendors_screen_title"), list, box);
 }
 
 // The screens, in the order of the group; `state` is the reply of GET inventory/state.
 export function inventoryScreens(state) {
-  return [importScreen(state), reportScreen(state), oldDataScreen(state), klipperScreen(state), fieldsScreen(), currencyScreen(), vendorsScreen()];
+  return [importScreen(state), reportScreen(state), oldDataScreen(state), klipperScreen(state), fieldsScreen(), currencyScreen(), vendorsScreen(), apiClientsScreen()];
 }
 
 // The screen a hash like #inventory/import named, scrolled to once the group is drawn

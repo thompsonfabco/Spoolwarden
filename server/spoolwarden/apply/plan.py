@@ -39,6 +39,13 @@ def _library_missing() -> bool:
         return False
 
 
+def _api_clients():
+    """The D12 client list (`inventory_api_clients.read`: a broken file admits nobody, so it starts nothing)."""
+    from .. import inventory_api_clients
+
+    return inventory_api_clients.read()
+
+
 def plan(cfg: dict, *, resolve: Callable[[str], list[str]] = default_resolve,
          subnets: Callable[[], list[str] | None] | None = None) -> list[Action]:
     modules.validate(cfg)
@@ -50,14 +57,15 @@ def plan(cfg: dict, *, resolve: Callable[[str], list[str]] = default_resolve,
     acts: list[Action] = []
     native_inventory = cfg.get("inventory_backend") == "native"
     native_store = native_db()  # the store; the meta file sits beside it
-    bridge = takeover.for_config(cfg) if "server" in on else None
+    # The printer listener is on when either list has entries: Klipper printers (the policy) or D12 API clients (3.3).
+    listener_install, listener_start = (takeover.listener_actions(cfg, _api_clients()) if "server" in on else ([], []))
     if native_inventory:
         # Both files are made before the unit exists; an existing file is never touched, and no lease is taken.
         acts += [A("user", "spoolwarden-inventory"), A("native_init", str(native_store)),
                  A("native_meta_init", str(native_store.with_name("inventory-meta.db"))),
                  A("install_unit", NATIVE_UNIT)]
-    if bridge is not None:
-        acts.extend(bridge.install_actions(printer_edits=takeover.printer_edits(cfg)))
+    if listener_install:
+        acts.extend(listener_install)
     else:
         acts.append(A("disable", takeover.UNIT))
     if not native_inventory:
@@ -133,9 +141,7 @@ def plan(cfg: dict, *, resolve: Callable[[str], list[str]] = default_resolve,
     if native_inventory:
         acts += [A("enable", NATIVE_UNIT), A("wait_http", NATIVE_URL + "/api/v1/info"),
                  A("retire_spoolman", "spoolman.service")]  # the installer's own program and unit, marker-verified
-    if bridge is not None:
-        acts += [A("enable", takeover.UNIT), A("wait_http", f"http://127.0.0.1:{takeover.PORT}{takeover.READY}"),
-                 bridge.policy_action(armed=True, printer_edits=takeover.printer_edits(cfg))]
+    acts += listener_start
     if "server" in on:
         acts.append(A("ensure_fields"))
         acts.append(A("enable", "filament-kit.service"))

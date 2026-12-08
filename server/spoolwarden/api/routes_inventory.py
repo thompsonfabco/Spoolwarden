@@ -101,6 +101,18 @@ async def state_get(request: Request):
     return JSONResponse(await run_in_threadpool(state_body, ctx.sm))
 
 
+API_CLIENTS_CONSOLE = "#inventory/api-clients"     # the console screen the apps' hand-off opens to change the list
+
+
+async def api_clients_get(request: Request):
+    """The tools allowed to use the compatible inventory API, read-only: the apps change nothing here (D17). Names and
+    roles only: the addresses are the access control and show in the console behind the setup code."""
+    from .. import inventory_api_clients as clients
+    got = await run_in_threadpool(lambda: _safe("the API client list", clients.read, clients.EMPTY))
+    shown = [{"name": c.name, "role": c.role} for c in got.clients]
+    return JSONResponse({"clients": shown, "count": len(shown), "console_path": API_CLIENTS_CONSOLE})
+
+
 async def report_get(request: Request):
     def read():
         report = _report()
@@ -189,6 +201,7 @@ async def demo_start(request: Request):
 
 ROUTES = (      # the inventory routes `api.create_app` mounts (also listed in `WEB_ROUTES` for the web unit)
     route("GET", "/api/inventory/state", state_get),
+    route("GET", "/api/inventory/api-clients", api_clients_get),
     route("GET", "/api/inventory/report", report_get),
     route("GET", "/api/inventory/fields/{entity}", fields_get),
     route("POST", "/api/inventory/fields/{entity}/{key}", field_set),

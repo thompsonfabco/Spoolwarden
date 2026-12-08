@@ -325,3 +325,70 @@ def test_vendor_update_deletes_of_unused_records_and_archive_only_spools():
             with pytest.raises(Exception) as gone:
                 missing_call()
             assert gone.value.status == 404
+
+
+def test_client_page_rules_filters_sort_and_paging():
+    with sqlite3.connect(":memory:") as db:
+        inv = _stocked(db)
+
+        def ids(kind="spool", **kwargs):
+            return [d["id"] for d in inv.page(kind, filters=kwargs.pop("filters", {}), **kwargs)[0]]
+
+        assert ids(filters={"filament.name": "pl,ab"}) == [1, 2]                      # any case, contains, either
+        assert ids(filters={"filament.name": '"pla"'}) == []                          # quoted: the whole value, same case
+        assert ids(filters={"filament.name": '"PLA"'}) == [1]
+        assert ids(filters={"filament.vendor.id": "1,2"}, allow_archived=True) == [1, 2, 3]
+        assert ids(filters={"vendor_name": "alp"}) == [2]                              # the older name
+        assert ids(filters={"location": ""}) == [1, 2]                                 # empty: has none
+        assert ids(filters={"filament.name": "100%"}) == []                            # no wildcards from the client
+        assert ids("filament", filters={"vendor.name": "beta"}) == [1]
+        assert ids(sort="filament.vendor.name:desc,id:desc") == [2, 1]      # lower case after upper case
+        assert ids(sort="last_used:asc") == [2, 1] and ids(sort="last_used:desc") == [2, 1]     # empty values last
+        assert ids(limit=1, offset=1, sort="id:desc") == [1]
+        assert ids(offset=1) == [1, 2] and ids(limit=-1, offset=-4) == [1, 2]            # offset needs a limit; negatives are ignored
+        assert [d["name"] for d in inv.page("vendor", sort="name:asc", filters={})[0]] == ["Beta", "alpha"]    # same case order
+        for bad, status in (({"sort": "nonsense:asc"}, 400), ({"sort": "id"}, 400), ({"sort": "id:up"}, 400),
+                            ({"sort": "filament.vendor.id:asc,vendor.name:asc"}, 400),
+                            ({"filters": {"filament.id": "x"}}, 422)):
+            with pytest.raises(Exception) as refused:
+                inv.page("spool", **{"filters": {}, **bad})
+            assert refused.value.status == status, bad
+
+
+def test_client_lookups_measure_and_record_shape():
+    from spoolwarden.inventory_database import compat_record
+
+    with sqlite3.connect(":memory:") as db:
+        inv = _stocked(db)
+        inv.update_spool(1, {"location": "Shelf"})
+        inv.update_spool(2, {"location": "Bench", "lot_nr": "L7"})
+        inv.update_spool(3, {"location": "Shelf"})
+        assert inv.lookup("location") == ["Shelf", "Bench"]                           # first use order, archived included
+        assert inv.lookup("lot-number") == ["L7"] and inv.lookup("material") == []
+        inv.update_filament(1, {"spool_weight": 200, "weight": 1000})
+        assert inv.measure(1, 700)["remaining_weight"] == 500                          # the weight includes the empty spool
+        assert inv.get_spool(1)["last_used"] and inv.get_spool(1)["first_used"]
+        assert inv.measure(1, 100)["used_weight"] == 1000                              # never above the initial weight
+        for bad in ("x", float("nan"), None):
+            with pytest.raises(Exception) as refused:
+                inv.measure(1, bad)
+            assert refused.value.status == 422
+        shaped = compat_record("spool", inv.get_spool(2))
+        assert shaped["archived"] is False and shaped["tags"] == [] and shaped["extra"] == {}
+        assert shaped["filament"]["tags"] == [] and shaped["filament"]["vendor"]["extra"] == {}
+        assert "vendor" not in compat_record("filament", {"id": 9, "vendor": None})
+
+
+def test_compat_creation_stamps_registration_and_copies_the_empty_spool_weight():
+    with sqlite3.connect(":memory:") as db:
+        import_inventory(db, vendors=[], filaments=[], spools=[])
+        inv = NativeInventory(db, compat=True)
+        assert "registered" in inv.create_vendor({"name": "V"})
+        filament = inv.create_filament({"name": "F", "spool_weight": 150, "diameter": 1.75, "density": 1.2})
+        assert "registered" in filament
+        assert inv.create_spool({"filament_id": filament["id"]})["spool_weight"] == 150
+        assert inv.create_spool({"filament_id": filament["id"], "spool_weight": 90})["spool_weight"] == 90
+    with sqlite3.connect(":memory:") as db:
+        import_inventory(db, vendors=[], filaments=[], spools=[])
+        plain = NativeInventory(db)
+        assert "registered" not in plain.create_vendor({"name": "V"})                 # the internal service is unchanged
