@@ -31,7 +31,8 @@ from .spoolman import EXTRA_FIELDS, SpoolmanError
 DEFAULT_DATABASE = Path("/var/lib/spoolwarden-inventory/inventory.db")    # where --init-empty puts the store
 LIST_KINDS = ("spool", "filament", "vendor")    # the record kinds that have list routes
 PRINTER_PATCH_CAP = 16384    # largest body a printer address may PATCH (usage reports stay at 1024)
-SWITCH_TTL = 5.0    # seconds the printer-edits switch read from config is reused
+SWITCH_TTL = 5.0    # seconds the printer-edits switch read from the policy file is reused
+POLICY_READ_CAP = 65536    # largest policy file the switch reader accepts
 
 
 def _export_csv(inventory, kind):
@@ -91,17 +92,18 @@ def _is_id(text):
     return text.isascii() and text.isdigit()
 
 
-def printer_edits_from_config():
-    """A reader of the D7 switch `inventory_printer_edits` in config; false when absent or unreadable."""
+def printer_edits_from_policy(path: Path):
+    """A reader of the D7 switch: `"printer_edits": true` in the policy file; false when it is missing or invalid."""
     seen = [-SWITCH_TTL, False]     # [when it was read, what it said]
 
     def read():
         now = time.monotonic()
         if now - seen[0] >= SWITCH_TTL:
-            from . import config
-
             try:
-                value = config.load_raw().get("inventory_printer_edits") is True
+                with path.open("rb") as file:
+                    data = file.read(POLICY_READ_CAP + 1)
+                info = json.loads(data) if len(data) <= POLICY_READ_CAP else None
+                value = isinstance(info, dict) and info.get("printer_edits") is True
             except (OSError, ValueError):
                 value = False
             seen[:] = [now, value]
@@ -484,7 +486,7 @@ def main():
             parser.error("legacy takeovers and mutual TLS listeners are separate services")
         policy, _ = takeover.read_policy(args.legacy_policy)
         uvicorn.run(create_app(args.database, legacy_policy=args.legacy_policy, meta=args.meta,
-                               printer_edits=printer_edits_from_config()), host=policy.bind,
+                               printer_edits=printer_edits_from_policy(args.legacy_policy)), host=policy.bind,
                     port=takeover.PORT, proxy_headers=False, access_log=False, limit_concurrency=128,
                     ws_max_size=4096)
         return

@@ -253,6 +253,7 @@ def test_init_empty_creates_missing_files_and_checks_existing_ones(tmp_path, mon
 
 PRINTER = "192.168.50.18"       # a registered printer's address in the listener tests
 PRINTER_HOST = "http://print-hub.home.arpa:7912"        # what a printer sends as its host
+EDIT = "/api/v" + "1/spool/1"       # the spool a printer edits in the switch test
 
 
 def _listener(tmp_path, *, edits=False, armed=True):
@@ -328,25 +329,60 @@ def test_listener_still_refuses_unlisted_peers_and_closed_policy(tmp_path):
                            headers={"X-Forwarded-For": PRINTER}).status_code == 403
 
 
-def test_printer_edits_switch_reads_config_and_fails_closed(monkeypatch):
-    from spoolwarden import config, native_inventory_service as service
+def test_printer_edits_switch_reads_the_policy_file_and_fails_closed(tmp_path, monkeypatch):
+    from spoolwarden import native_inventory_service as service
 
-    state = {"cfg": {"inventory_printer_edits": True}}
-
-    def load_raw():
-        if state["cfg"] is None:
-            raise ValueError("unreadable")
-        return state["cfg"]
-
-    monkeypatch.setattr(config, "load_raw", load_raw)
+    policy = tmp_path / "policy.json"
     monkeypatch.setattr(service, "SWITCH_TTL", 0.0)
-    read = service.printer_edits_from_config()
+    read = service.printer_edits_from_policy(policy)
+    assert read() is False                                  # a missing file means off
+    policy.write_text(json.dumps({"armed": True, "printer_edits": True}), encoding="utf-8")
     assert read() is True
-    state["cfg"] = {}
+    policy.write_text(json.dumps({"armed": True}), encoding="utf-8")
     assert read() is False                                  # absent means off
-    state["cfg"] = {"inventory_printer_edits": "yes"}
+    policy.write_text(json.dumps({"armed": True, "printer_edits": "yes"}), encoding="utf-8")
     assert read() is False                                  # only a real true turns it on
-    state["cfg"] = {"inventory_printer_edits": True}
-    assert read() is True
-    state["cfg"] = None
-    assert read() is False                                  # unreadable config fails closed
+    policy.write_text("{not json", encoding="utf-8")
+    assert read() is False                                  # an invalid file fails closed
+    policy.write_text("[true]", encoding="utf-8")
+    assert read() is False
+    policy.write_text(json.dumps({"printer_edits": True, "pad": "x" * service.POLICY_READ_CAP}), encoding="utf-8")
+    assert read() is False                                  # an oversized file fails closed
+
+
+def test_listener_edits_follow_the_policy_file_switch(tmp_path, monkeypatch):
+    from spoolwarden import native_inventory_service as service
+    from spoolwarden import moonraker_takeover as takeover
+
+    real_read = takeover.read_policy
+
+    def read_policy(path):
+        # NI-2's read_policy takes the optional printer_edits key; this branch's does not, so strip it here.
+        info = json.loads(path.read_bytes())
+        info.pop("printer_edits", None)
+        scratch = path.with_name("admission.json")
+        scratch.write_text(json.dumps(info), encoding="utf-8")
+        return real_read(scratch)
+
+    monkeypatch.setattr(takeover, "read_policy", read_policy)
+    monkeypatch.setattr(service, "SWITCH_TTL", 0.0)
+    path = _stocked_store(tmp_path)
+    policy = tmp_path / "policy.json"
+    base = {"bind": "0.0.0.0", "clients": [PRINTER], "armed": True}
+
+    def write(**extra):
+        policy.write_text(json.dumps({**base, **extra}), encoding="utf-8")
+
+    write(printer_edits=True)
+    app = create_app(path, legacy_policy=policy, printer_edits=service.printer_edits_from_policy(policy))
+    with TestClient(app, base_url=PRINTER_HOST, client=(PRINTER, 4000)) as printer:
+        assert printer.patch(EDIT, json={"location": "Shelf"}).status_code == 200
+        write()
+        assert printer.patch(EDIT, json={"location": "Other"}).status_code == 403     # switch off
+        write(printer_edits="yes")
+        assert printer.patch(EDIT, json={"location": "Other"}).status_code == 403     # not a real true
+        write(printer_edits=True)
+        assert printer.patch(EDIT, json={"location": "Other"}).status_code == 200
+    # A policy file that is missing or invalid: the reader says off, so the switch never allows an edit.
+    policy.unlink()
+    assert service.printer_edits_from_policy(policy)() is False
