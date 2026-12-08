@@ -50,7 +50,7 @@ def test_a_row_keeps_its_key_when_its_words_change(owned, monkeypatch):
         raise cli.SpoolmanError("refused")
     monkeypatch.setattr(cli.Spoolman, "ping", down)
     bad = next(r for r in status.collect(config.load()) if r.key == "hub.inventory")
-    assert bad.state == status.FAIL and bad.text.split()[:2] != ok.text.split()[:2]
+    assert bad.state == status.FAIL and bad.text.split()[:3] != ok.text.split()[:3]
 
 
 @pytest.fixture

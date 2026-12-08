@@ -28,14 +28,14 @@ def _cert():
     return pairing.make_cert("fk-test", ["127.0.0.1"], config.paths().etc)
 
 
-def test_status_reports_spoolman_down(capsys, monkeypatch):
+def test_status_reports_the_inventory_service_down(capsys, monkeypatch):
     cfg = config.load()
     cfg["spoolman_url"] = "http://127.0.0.1:1"
     config.save(cfg)
     assert cli.main(["status"]) == 1
     out = capsys.readouterr().out
     assert "needs a look" in out
-    assert "sudo systemctl start spoolman" in out
+    assert "inventory service not answering" in out and "sudo systemctl start" in out
 
 
 def test_status_all_ok(capsys, spoolman_url):

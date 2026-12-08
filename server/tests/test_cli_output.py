@@ -76,7 +76,7 @@ def test_status_is_grouped_as_the_overview_with_a_header_and_a_summary(cfg, caps
     assert re.fullmatch(r"Spoolwarden \S+ - Workshop hub - \S+", lines[0])
     assert lines[1] == ""
     headings = [x for x in lines if x and not x.startswith(" ") and x != lines[0]]
-    assert headings[:-1] == ["Hub", "Spoolman", "Label Reader", "Devices", "Filament Catalog"]
+    assert headings[:-1] == ["Hub", "Label Reader", "Devices", "Filament Catalog"]
     assert re.fullmatch(r"\d+ needs? a look - \d+ OK - \d+ notes?", headings[-1])
     assert headings[-1] == "2 need a look - 2 OK - 5 notes"      # the Storage row is the second OK
     assert lines[-3:] == ["", headings[-1], ""]
@@ -85,8 +85,8 @@ def test_status_is_grouped_as_the_overview_with_a_header_and_a_summary(cfg, caps
 def test_a_row_is_glyph_word_text_and_a_fix_line_is_under_the_text(cfg, capsys):
     rc, out, _ = run(capsys, "status")
     lines = lines_of(out)
-    row = next(i for i, x in enumerate(lines) if "Spoolman not reachable" in x)
-    assert lines[row].startswith("  ! needs a look  Spoolman not reachable at " + DEAD)
+    row = next(i for i, x in enumerate(lines) if "inventory service not answering" in x)
+    assert lines[row].startswith("  ! needs a look  inventory service not answering: ")
     cont = row + 1
     while lines[cont].startswith(" " * 18) and "Fix:" not in lines[cont]:
         cont += 1                       # the wrapped rest of the text lines up with the text
@@ -149,7 +149,7 @@ def test_plain_is_ascii_without_glyphs_escapes_or_carriage_returns(cfg, capsys, 
     assert out.isascii() and err.isascii()
     check_width(out, err)
     lines = lines_of(out)
-    assert any(x.startswith("needs a look  Spoolman not reachable") for x in lines)
+    assert any(x.startswith("needs a look  inventory service not answering") for x in lines)
     assert any(x.startswith("OK  certificate present") for x in lines)
     assert not any(re.match(r"\s*[+!*o]\s", x) for x in lines)          # no glyph, only the word (CLI-2)
 
@@ -158,7 +158,7 @@ def test_the_glyph_set_follows_the_locale_and_the_override(cfg, capsys, monkeypa
     monkeypatch.delenv("SPOOLWARDEN_GLYPHS")
     monkeypatch.setenv("LANG", "en_US.UTF-8")
     out = run(capsys, "status")[1]
-    assert "  ▲ needs a look  Spoolman" in out and "  ● OK  " in out and "  ◆ note  " in out
+    assert "  ▲ needs a look  inventory service" in out and "  ● OK  " in out and "  ◆ note  " in out
     assert " · " in out                                               # the summary's separator
     monkeypatch.setenv("LC_ALL", "C")                                 # LC_ALL first: not UTF-8
     out = run(capsys, "status")[1]

@@ -113,7 +113,7 @@ def test_a_status_that_needs_a_look_keeps_its_exit_code_with_json(capsys):
     rc, out, _ = run(capsys, ["--json", "status"])
     got = doc(out)
     assert rc == 1 and got["summary"]["needs_a_look"] >= 1
-    assert any(r["state"] == "fail" and r["group"] == "Spoolman" and r["fix"] for r in got["rows"])
+    assert any(r["state"] == "fail" and r["key"] == "hub.inventory" and r["fix"] for r in got["rows"])
 
 
 def test_reader_tokens_json_is_the_hubs_list(capsys):
@@ -392,7 +392,7 @@ def test_status_quiet_prints_only_the_rows_that_need_a_look(capsys):
     config.save(cfg)
     rc, out, _ = run(capsys, ["status", "--quiet"])
     assert rc == 1                                             # the exit code still says there was one
-    assert "Spoolman" in out and "needs a look" in out and "Fix:" in out
+    assert "inventory service not answering" in out and "needs a look" in out and "Fix:" in out
     assert "Spoolwarden " not in out.splitlines()[0]          # no header
     assert "OK" not in out and "note" not in out and "need a look" not in out and "need" not in out.splitlines()[-1][:5]
     assert not any(ln.strip().startswith(("+", "o ")) for ln in out.splitlines())      # no row that is fine

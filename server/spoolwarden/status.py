@@ -493,27 +493,27 @@ def inventory_rows(cfg: dict, on: frozenset | set) -> Iterator[Row]:
     if state is not None and state["on"]:
         n = len(state["clients"])
         if "enterprise" in on:
-            yield Row(FAIL, catalogue_text("check_klipper_port_open", "Klipper compatibility port open to {count} printers", count=n),
+            yield Row(FAIL, catalogue_text("check_klipper_port_open", "Klipper compatibility port open to {count} printers", count=str(n)),
                       catalogue_text("check_klipper_port_open_fix", "turn it off with: sudo spoolwarden klipper compat off"),
                       group="Printers", key="printers.klipper-port-open")
         elif not state["armed"] and not closed:
             yield Row(FAIL, catalogue_text("check_klipper_port_unarmed", "Klipper compatibility port is on but not armed"),
                       f"sudo {address_texts.COMMAND} modules apply", action="apply", group="Printers", key="printers.klipper-port")
         else:
-            yield Row(INFO, catalogue_text("check_klipper_port_on", "Klipper compatibility port open to {count} printers", count=n),
+            yield Row(INFO, catalogue_text("check_klipper_port_on", "Klipper compatibility port open to {count} printers", count=str(n)),
                       group="Printers", key="printers.klipper-port")
     pending = inv.printers_pending()
     if pending:
-        yield Row(FAIL, catalogue_text("check_klipper_pending", "{count} Klipper printers still report to another address", count=len(pending)),
+        yield Row(FAIL, catalogue_text("check_klipper_pending", "{count} Klipper printers still report to another address", count=str(len(pending))),
                   f"sudo {address_texts.COMMAND} klipper-compat --pending", group="Printers", key="printers.klipper-pending")
     aside = inv.old_data()
     if aside:
-        yield Row(FAIL, catalogue_text("check_old_data", "{count} old inventory data items are kept on this machine", count=len(aside)),
+        yield Row(FAIL, catalogue_text("check_old_data", "{count} old inventory data items are kept on this machine", count=str(len(aside))),
                   f"to list them: {address_texts.COMMAND} inventory old-data; to remove them: sudo {address_texts.COMMAND} inventory old-data remove",
                   group="Hub", key="hub.old-data")
     failed = inv.failed_usage()
     if failed:
-        yield Row(FAIL, catalogue_text("check_failed_usage", "{count} usage reports could not be written to the inventory", count=len(failed)),
+        yield Row(FAIL, catalogue_text("check_failed_usage", "{count} usage reports could not be written to the inventory", count=str(len(failed))),
                   "add the grams by hand in the web app or the console", group="Hub", key="hub.failed-usage")
         for i, f in enumerate(failed[:5]):
             grams = "" if f["grams"] is None else f" {f['grams']:g} g"

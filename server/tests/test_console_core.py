@@ -618,7 +618,7 @@ def test_overview_shows_the_status_rows_without_addresses(app, owned):
     r = client(app).get("/setup/api/overview").json()
     assert r["redacted"] is True and r["version"] and r["update"]["installed"] == r["version"]
     texts = [x["text"] for x in r["rows"]]
-    assert f"Spoolman reachable at {redact.HIDDEN} (v1.2.3)" in texts
+    assert "inventory service answering (v1.2.3)" in texts
     assert f"Weigh Station not answering at {redact.HIDDEN}" in texts
     assert f"public URL {redact.HIDDEN}" in texts
     bad = next(x for x in r["rows"] if x["text"].startswith("Weigh Station not"))
@@ -629,7 +629,7 @@ def test_overview_with_the_code_is_whole_and_a_wrong_code_counts(app, owned, hel
     c = client(app)
     r = post(c, "overview", {}).json()
     assert r["redacted"] is False
-    assert f"Spoolman reachable at {SPOOLMAN} (v1.2.3)" in [x["text"] for x in r["rows"]]
+    assert "inventory service answering (v1.2.3)" in [x["text"] for x in r["rows"]]
     assert helper.calls == ["station_pairing"]     # the helper checks the code in that request
     assert post(c, "overview", {}, code="00000000").status_code == 403
     assert post(c, "overview", {}, code=None).status_code == 403

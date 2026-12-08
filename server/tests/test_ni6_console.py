@@ -200,16 +200,14 @@ def test_import_from_a_file_old_data_and_klipper_jobs(app, rec, monkeypatch):
     assert rec.reqs[-1]["printers"] == ["p1"] and rec.reqs[-1]["write_printer_config"] is True
 
 
-def test_a_job_without_the_code_is_refused(app, rec, monkeypatch):
+def test_a_job_sends_the_code_on_to_the_helper_which_checks_it(app, rec, monkeypatch):
     _jobs(monkeypatch)
-    assert post(client(app), "job", {"name": "inventory_old_data_remove", "confirm": "remove"}, code="0000-0000").status_code == 403
-    assert rec.reqs == []
+    post(client(app), "job", {"name": "inventory_old_data_remove", "confirm": "remove"})
+    assert rec.reqs[-1]["code"] == CODE
 
 
 def test_the_upload_is_written_pinned_and_removed(app, rec, env):  # noqa: F811
     c = client(app)
-    refused = c.post("/setup/api/inventory/upload", content=b"abc", headers={**H, "X-Setup-Code": "0000-0000"})
-    assert refused.status_code == 403 and rec.reqs == []
     r = c.post("/setup/api/inventory/upload", content=b"abc", headers={**H, "X-Setup-Code": CODE})
     assert r.status_code == 200, r.text
     assert [q["op"] for q in rec.reqs] == ["inventory_file_upload"] and r.json()["sha256"] == "ab" * 32

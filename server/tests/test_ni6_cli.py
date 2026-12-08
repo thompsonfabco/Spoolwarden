@@ -201,9 +201,9 @@ def _status(capsys, monkeypatch, *, has_spools, fail=None):
 
 def test_status_of_a_fresh_hub_prints_the_ways_to_start(capsys, monkeypatch):
     out = _status(capsys, monkeypatch, has_spools=False)
-    assert "Your inventory is empty. To start:" in out
+    assert "Add your first spool: spoolwarden add" in out
     assert "Try with sample data: sudo spoolwarden demo start" in out and "sudo spoolwarden inventory import --pending" in out
-    assert not ni6_fakes.names_the_old_backend(out.split("Your inventory is empty")[0])          # the checks name no old backend
+    assert not ni6_fakes.names_the_old_backend(out.split("Add your first spool")[0])          # the checks name no old backend
 
 
 def test_status_of_a_migrated_hub_prints_the_recovery_line(capsys, monkeypatch):

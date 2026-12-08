@@ -155,6 +155,8 @@ def listener(cfg: dict) -> dict | None:
         return None
     try:
         s = fn(cfg)
+        if s is None:
+            return None
         return {"on": bool(s.on), "armed": bool(s.armed), "port_holder": str(s.port_holder),
                 "printer_edits": bool(s.printer_edits), "clients": list(getattr(s, "clients", ()) or ())}
     except Exception as e:      # noqa: BLE001 - one row less, not an error
