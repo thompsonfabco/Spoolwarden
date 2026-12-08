@@ -554,6 +554,43 @@ def test_rollback_refuses_retained_076_after_same_port_moonraker_cutover(env, sr
     assert _state(env)["previous"] == "0.7.6"
 
 
+def _native_hub(env, monkeypatch):
+    """A Hub on the built-in inventory with a kept 0.7.7 as its rollback target."""
+    from spoolwarden.inventory_backends import NATIVE_URL
+
+    db = env / "state" / "inventory.db"
+    db.touch()
+    monkeypatch.setenv("SPOOLWARDEN_NATIVE_INVENTORY_DB", str(db))
+    return _cfg(env, on=("server", "updates", "inventory"), inventory_backend="native", spoolman_url=NATIVE_URL)
+
+
+def test_rollback_refuses_a_0_7_target_over_the_inventory_the_update_to_0_8_moved(env, srv, monkeypatch, capsys):
+    """R-A1 (b): the report of the update is the mark; both the command and the console's check refuse and name the doc."""
+    from spoolwarden import inventory_migration
+
+    srv.add("0.7.7")
+    updates._download(srv.fetcher(), "o/r", "0.7.7")
+    updates._write_state(previous="0.7.7")
+    cfg = _native_hub(env, monkeypatch)
+    (env / "state" / inventory_migration.REPORT_NAME).write_bytes(b"<report/>")
+    run = Runner()
+    assert updates.rollback(cfg, run=run) == 1
+    assert "going-back-to-spoolman.md" in capsys.readouterr().err and run.cmds == []
+    assert "going-back-to-spoolman.md" in updates.job_refusal("rollback", verified="0.7.7")
+    assert _state(env)["previous"] == "0.7.7"
+
+
+def test_rollback_to_0_7_x_still_works_on_a_hub_that_was_native_before_0_8(env, srv, monkeypatch):
+    """R-A2 / V9: no report of the update, so a legitimate 0.7.x `previous` is a way back."""
+    srv.add("0.7.7")
+    updates._download(srv.fetcher(), "o/r", "0.7.7")
+    updates._write_state(previous="0.7.7")
+    cfg = _native_hub(env, monkeypatch)
+    assert updates.job_refusal("rollback", verified="0.7.7") is None
+    run = Runner()
+    assert updates.rollback(cfg, run=run) == 0 and run.installed == ["spoolwarden-0.7.7"]
+
+
 def test_rollback_without_a_kept_version(env, key, capsys):
     assert updates.rollback(_cfg(env), run=Runner()) == 1
     assert "nothing to roll back to" in capsys.readouterr().err

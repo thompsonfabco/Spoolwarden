@@ -461,10 +461,9 @@ def _run_apply(*, pairing: bool = True) -> int:
         return 1
     _remember_network_lkg()
     try:
-        from .. import inventory_migration, update_migration
+        from .. import inventory_migration
 
         inventory_migration.write_missing_report()  # a cut between the update's save and its report write (F-07-2)
-        update_migration.clear_old_rollback()  # and before `update-migrate finish` cleared the rollback state (F-07-1)
     except (OSError, ValueError, ImportError):
         pass
     return 0
