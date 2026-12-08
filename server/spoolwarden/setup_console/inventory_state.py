@@ -53,7 +53,9 @@ def report_dict() -> dict | None:
     if r is None:
         return None
     try:
-        return _plain(r.to_dict())
+        data = _plain(r.to_dict())
+        data["printers_pending"] = printers_pending(r)      # the listener as it is now, not as the cutover recorded it
+        return data
     except Exception as e:      # noqa: BLE001 - a report that cannot be shown is no report
         log.warning("import report not shown: %s", e)
         return None

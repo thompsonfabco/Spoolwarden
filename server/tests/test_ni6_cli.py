@@ -47,7 +47,7 @@ def inv(monkeypatch):
 class Report:
     """A stand-in for `ImportReport`."""
 
-    printers_pending = ()      # the report holds none
+    printers_pending = (SimpleNamespace(printer_id="v", name="Voron", server=None, reason="elsewhere"),)      # still on another address
 
     def to_dict(self):
         return {"finished": "2026-12-07T10:00:00", "counts": {"vendors": 2, "filaments": 3, "spools": 9},
@@ -132,6 +132,23 @@ def test_report_of_a_migrated_hub(capsys, monkeypatch):
     rc, out, _ = run(capsys, ["inventory", "report"])
     assert rc == 0 and "2 vendors, 3 filaments, 9 spools" in out and "no starting weight: 2" in out
     assert "Voron" in out and "klipper-compat --pending" in out and "deleted ids" in out
+
+
+@pytest.mark.parametrize("listener_on, shown", [(True, False), (False, True)])
+def test_report_lists_a_listener_off_printer_only_while_the_listener_is_off(capsys, monkeypatch, listener_on, shown):
+    """the recorded entry is read as it stands now: a listener that runs again is no longer a reason to warn."""
+    from spoolwarden import moonraker_takeover
+
+    class Later(Report):
+        printers_pending = (SimpleNamespace(printer_id="k", name="Klippy", server=None, reason="listener_off"),)
+
+        def to_dict(self):      # as the real report's: the list recorded at the cutover
+            return {**super().to_dict(), "printers_pending": [{"name": "Klippy", "reason": "listener_off"}]}
+
+    monkeypatch.setattr(inventory_migration, "read_report", lambda path=None: Later(), raising=False)
+    monkeypatch.setattr(moonraker_takeover, "_listener_is_on", lambda cfg: listener_on)
+    out = run(capsys, ["inventory", "report"])[1]
+    assert ("Klippy" in out and "klipper-compat --pending" in out) is shown
 
 
 # ---------- fields, currency, vendor, delete ----------

@@ -254,14 +254,49 @@ def test_a_repair_through_modules_apply_clears_the_updaters_record_of_the_failed
     monkeypatch.setattr(apply, "plan", lambda cfg, **kw: [])
     monkeypatch.setattr(apply, "execute", lambda actions, **kw: None)
     monkeypatch.setattr(apply, "finish", lambda cfg, **kw: None)
+    from spoolwarden import inventory_migration
+
     config.save({**config.load_raw(), "inventory_backend": "native"})
     updates._write_state(previous="0.7.7", failed=updates.current_version())
+    inventory_migration.report_path().parent.mkdir(parents=True, exist_ok=True)
+    inventory_migration.report_path().write_text("<report/>", encoding="utf-8")     # the cutover's report: only a migration leaves one
     assert context._run_apply(pairing=False) == 0
     st = updates._read_state()
     assert not st.get("failed") and not st.get("previous") and st.get(updates.MIGRATED) == "0.7.7"
     updates._write_state(failed="9.9.9", previous="0.7.6")        # another version's failure is not this repair's to clear
     assert context._run_apply(pairing=False) == 0
     assert updates._read_state().get("failed") == "9.9.9" and updates._read_state().get("previous") == "0.7.6"
+
+
+def test_an_ordinary_updater_install_onto_a_native_hub_keeps_the_updaters_record(monkeypatch):
+    """D-B1: install.sh ends in `modules apply` with the updater's previous and failed written and no cutover report."""
+    from spoolwarden import inventory_migration, updates
+
+    monkeypatch.setattr(cli.context, "_require_root", lambda: True)
+    monkeypatch.setattr(apply, "plan", lambda cfg, **kw: [])
+    monkeypatch.setattr(apply, "execute", lambda actions, **kw: None)
+    monkeypatch.setattr(apply, "finish", lambda cfg, **kw: None)
+    config.save({**config.load_raw(), "inventory_backend": "native"})
+    assert not inventory_migration.report_path().exists()
+    updates._write_state(previous="0.7.7", failed=updates.current_version())      # native since 0.7.7, updating itself to this version
+    assert context._run_apply(pairing=False) == 0
+    st = updates._read_state()
+    assert st.get("previous") == "0.7.7" and st.get("failed") == updates.current_version() and not st.get(updates.MIGRATED)
+
+
+def test_a_fresh_native_hub_apply_sets_no_migration_mark(monkeypatch):
+    """D-B1: a Hub with no cutover has nothing to repair and is not marked as migrated."""
+    from spoolwarden import updates
+
+    monkeypatch.setattr(cli.context, "_require_root", lambda: True)
+    monkeypatch.setattr(apply, "plan", lambda cfg, **kw: [])
+    monkeypatch.setattr(apply, "execute", lambda actions, **kw: None)
+    monkeypatch.setattr(apply, "finish", lambda cfg, **kw: None)
+    config.save({**config.load_raw(), "inventory_backend": "native"})
+    updates._write_state(failed=updates.current_version())
+    assert context._run_apply(pairing=False) == 0
+    st = updates._read_state()
+    assert st.get("failed") == updates.current_version() and not st.get(updates.MIGRATED)
 
 
 def test_units_prints_one_service_file_per_line_under_both_names(capsys):
