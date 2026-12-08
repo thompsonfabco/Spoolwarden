@@ -55,7 +55,7 @@ renamed_note() { printf '\nfilament-kit is now called Spoolwarden. The command i
 install_program() {
     local py="$VENV/bin/python" script cons
     cons=$(mktemp)
-    "$py" - "$WHEEL" "$cons" <<'PY' || : > "$cons"
+    if ! "$py" - "$WHEEL" "$cons" <<'PY'
 import re, sys, zipfile
 with zipfile.ZipFile(sys.argv[1]) as z:
     name = next((n for n in z.namelist() if n.endswith("/enterprise-requirements.txt")), None)
@@ -63,6 +63,15 @@ with zipfile.ZipFile(sys.argv[1]) as z:
 pins = re.findall(r"^([A-Za-z0-9][A-Za-z0-9._-]*==[^\s;\\]+(?:\s*;[^\\\n]*)?)", text, re.M)
 open(sys.argv[2], "w", encoding="utf-8").write("\n".join(pins) + "\n")
 PY
+    then
+        # No pins: the base install would take the newest shared packages, and the Enterprise install would refuse them.
+        rm -f "$cons"
+        case ",${CUSTOM:-}," in
+            *,enterprise,*) die "could not read the Enterprise dependency pins from $WHEEL, and the Enterprise module needs the base install held to them; run the install command again: $AGAIN" ;;
+        esac
+        echo "warning: could not read the Enterprise dependency pins from $WHEEL; the base install takes the newest versions, and switching the Enterprise module on later may need a reinstall" >&2
+        cons=$(mktemp)
+    fi
     if [ -n "$STUB_WHEEL" ]; then
         # [station,web]: any module can be switched on later without the tarball
         "$py" -m pip install -q --upgrade -c "$cons" "${WHEEL}[station,web]" "$STUB_WHEEL" || { rm -f "$cons"; return 1; }

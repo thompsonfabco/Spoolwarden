@@ -512,14 +512,36 @@ def test_every_enterprise_requirement_is_pinned_with_hashes():
 
 
 def test_the_pins_the_base_install_is_held_to_satisfy_the_base_requirements():
-    """install.sh installs the base program with the lock's pins as constraints; a pin outside a base range
-    (pyproject dependencies) would make that install fail, so the pin and the range are checked against each other."""
+    """install.sh installs `[station,web]` with the lock's pins as constraints; a pin outside a range anywhere in that
+    tree (the program's own, or an installed dependency's Requires-Dist, followed to any depth) would make that install
+    fail in every mode, so each pin is checked against every range that names it. Offline: the test venv's metadata."""
+    import importlib.metadata as md
     from packaging.requirements import Requirement
-    reqs = _requirements()
-    base = tomllib.loads((ROOT / "server/pyproject.toml").read_text(encoding="utf-8"))["project"]["dependencies"]
-    for spec in map(Requirement, base):
-        if spec.name.lower() in reqs:
-            assert spec.specifier.contains(reqs[spec.name.lower()][0]), f"{spec.name}: pin outside {spec.specifier}"
+    from packaging.utils import canonicalize_name
+    pins = {canonicalize_name(n): v for n, (v, _) in _requirements().items()}   # PEP 503 names: `_` and `-` match
+    project = tomllib.loads((ROOT / "server/pyproject.toml").read_text(encoding="utf-8"))["project"]
+    extras = project["optional-dependencies"]
+    todo = [(Requirement(r), "") for r in project["dependencies"]]
+    todo += [(Requirement(r), "") for e in ("station", "web") for r in extras[e]]
+    seen: set[str] = set()                                                      # distributions already followed
+    checked: set[str] = set()                                                   # pinned names some range was tested on
+    while todo:
+        req, _ = todo.pop()
+        name = canonicalize_name(req.name)
+        if req.marker is not None and not req.marker.evaluate({"extra": ""}):
+            continue
+        if name in pins:
+            assert req.specifier.contains(pins[name], prereleases=True), f"{req}: the lock pins {name}=={pins[name]}"
+            checked.add(name)
+        if name in seen:
+            continue
+        seen.add(name)
+        try:
+            deps = md.requires(name) or []
+        except md.PackageNotFoundError:
+            continue                                                            # not in this venv (a platform extra)
+        todo += [(Requirement(r), name) for r in deps]
+    assert {"cryptography", "certifi"} <= checked, checked                      # certifi is reached through httpx only
 
 
 def test_the_requirements_file_is_package_data_so_the_signed_release_carries_it():

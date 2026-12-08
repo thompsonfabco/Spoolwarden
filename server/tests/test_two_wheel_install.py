@@ -111,8 +111,9 @@ def _old_install_sh_steps(work: Path, venv: Path, wheel: Path) -> None:
         assert r.returncode == 0, r.stdout + r.stderr
 
 
-def _install_program(work: Path, venv: Path, wheel: Path, stub: Path | None) -> subprocess.CompletedProcess:
-    """Run install.sh's own install_program function against `venv`."""
+def _install_program(work: Path, venv: Path, wheel: Path, stub: Path | None,
+                     custom: str = "") -> subprocess.CompletedProcess:
+    """Run install.sh's own install_program function against `venv`; `custom` is the --modules list ("" when none)."""
     script = work / "run_install_program.sh"
     script.write_text(
         "set -euo pipefail\n"
@@ -120,7 +121,7 @@ def _install_program(work: Path, venv: Path, wheel: Path, stub: Path | None) -> 
         "AGAIN=run-the-install-command-again\n"
         + _function("install_program") +
         f"VENV={shlex.quote(str(venv))}\nWHEEL={shlex.quote(str(wheel))}\n"
-        f"STUB_WHEEL={shlex.quote(str(stub)) if stub else ''}\n"
+        f"STUB_WHEEL={shlex.quote(str(stub)) if stub else ''}\nCUSTOM={shlex.quote(custom)}\n"
         "install_program\n", encoding="utf-8", newline="\n")
     return subprocess.run([BASH, str(script)], env=_env(work), capture_output=True, text=True, timeout=600)
 
@@ -209,12 +210,26 @@ def test_one_wheel_release_still_installs_and_checks_both_scripts(gen, work):
     assert (_says(venv, "filament-kit"), _says(venv, "spoolwarden")) == ("old-cli", "old-cli")
 
 
-def _shared_lib_installed(gen, work: Path, lock: bytes | None) -> str:
-    """The version of the shared library `sharedlib` (1.0 and 2.0 both on offer) after install_program of a program
-    wheel that needs it, whose Enterprise lock is `lock` (None: the wheel carries no lock)."""
+def _offer_sharedlib(gen, work: Path) -> None:
+    """Put sharedlib 1.0 and 2.0 on offer in the offline wheel folder."""
     for version in ("1.0", "2.0"):
         gen.write_wheel(work / "house", "sharedlib", version, {"sharedlib/__init__.py": f'V = "{version}"\n'.encode()},
                         [], {}, "sharedlib")
+
+
+def _sharedlib_version(venv: Path) -> str:
+    """The version of `sharedlib` installed in `venv`, or 'none'."""
+    code = ("import importlib.metadata as m\ntry:\n    print(m.version('sharedlib'))\n"
+            "except m.PackageNotFoundError:\n    print('none')\n")
+    seen = subprocess.run([str(venv / "bin" / "python"), "-I", "-c", code], capture_output=True, text=True, timeout=60)
+    assert seen.returncode == 0, seen.stderr
+    return seen.stdout.strip()
+
+
+def _shared_lib_installed(gen, work: Path, lock: bytes | None) -> str:
+    """The version of the shared library `sharedlib` (1.0 and 2.0 both on offer) after install_program of a program
+    wheel that needs it, whose Enterprise lock is `lock` (None: the wheel carries no lock)."""
+    _offer_sharedlib(gen, work)
     extra = {"newpkg/enterprise-requirements.txt": lock} if lock is not None else None
     old, program, stub = _wheels(gen, work, program_requires=["sharedlib>=1"], program_extra=extra)
     venv = _venv(work)
@@ -239,6 +254,78 @@ def test_the_base_install_takes_the_versions_the_enterprise_lock_pins(gen, work)
 @linux_only
 def test_a_wheel_without_an_enterprise_lock_installs_the_newest(gen, work):
     assert _shared_lib_installed(gen, work, None) == "2.0"
+
+
+LOCK_PINS_SHAREDLIB_1 = b"sharedlib==1.0 \\\n    --hash=sha256:" + b"0" * 64 + b"\n"   # a lock that holds sharedlib at 1.0
+LOCK_NOT_TEXT = b"\xff\xfe\x00 not utf-8"                                              # a lock the pin reader cannot decode
+
+
+@linux_only
+def test_an_update_moves_a_newer_installed_copy_down_to_the_pin(gen, work):
+    """A Hub that already took the newest copy (sharedlib 2.0, as cryptography 51.0.1 was) is moved to the pin by the
+    update, without an error: pip's --upgrade with the constraint downgrades it."""
+    _offer_sharedlib(gen, work)
+    old, program, stub = _wheels(gen, work, program_requires=["sharedlib>=1"],
+                                 program_extra={"newpkg/enterprise-requirements.txt": LOCK_PINS_SHAREDLIB_1})
+    venv = _venv(work)
+    first = _pip(work, venv, "install", "-q", "sharedlib==2.0")
+    assert first.returncode == 0, first.stdout + first.stderr
+    assert _sharedlib_version(venv) == "2.0"
+    r = _install_program(work, venv, program, stub)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert _sharedlib_version(venv) == "1.0"
+
+
+@linux_only
+def test_a_pin_the_program_does_not_allow_fails_the_install(gen, work):
+    """The lock pins sharedlib 1.0 but the program needs 2.0 or newer: pip cannot resolve, the install stops with
+    pip's message (a pin outside a base range must never pass silently)."""
+    _offer_sharedlib(gen, work)
+    old, program, stub = _wheels(gen, work, program_requires=["sharedlib>=2"],
+                                 program_extra={"newpkg/enterprise-requirements.txt": LOCK_PINS_SHAREDLIB_1})
+    venv = _venv(work)
+    r = _install_program(work, venv, program, stub)
+    assert r.returncode != 0
+    assert "ResolutionImpossible" in r.stdout + r.stderr          # pip -q still prints the conflict
+    assert _sharedlib_version(venv) == "none"
+
+
+@linux_only
+def test_a_lock_that_cannot_be_read_warns_and_installs_without_pins(gen, work):
+    """B-EP1: the reader fails (the lock is not text); outside the Enterprise module the install goes on, takes the
+    newest copy and says so on stderr."""
+    _offer_sharedlib(gen, work)
+    old, program, stub = _wheels(gen, work, program_requires=["sharedlib>=1"],
+                                 program_extra={"newpkg/enterprise-requirements.txt": LOCK_NOT_TEXT})
+    venv = _venv(work)
+    r = _install_program(work, venv, program, stub, custom="server,printers")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "warning: could not read the Enterprise dependency pins" in r.stderr
+    assert _sharedlib_version(venv) == "2.0"
+
+
+@linux_only
+def test_a_lock_that_cannot_be_read_stops_an_enterprise_install_before_pip(gen, work):
+    """B-EP1: with the Enterprise module in --modules the same failure is an error, and nothing is installed."""
+    _offer_sharedlib(gen, work)
+    old, program, stub = _wheels(gen, work, program_requires=["sharedlib>=1"],
+                                 program_extra={"newpkg/enterprise-requirements.txt": LOCK_NOT_TEXT})
+    venv = _venv(work)
+    r = _install_program(work, venv, program, stub, custom="server,enterprise")
+    assert r.returncode != 0
+    assert "error: could not read the Enterprise dependency pins" in r.stderr
+    assert _sharedlib_version(venv) == "none"
+
+
+@linux_only
+def test_a_wheel_without_a_lock_installs_quietly_even_for_enterprise(gen, work):
+    """A release that carries no lock is not a read failure: no warning, no pins, `modules apply` reports the file."""
+    _offer_sharedlib(gen, work)
+    old, program, stub = _wheels(gen, work, program_requires=["sharedlib>=1"])
+    venv = _venv(work)
+    r = _install_program(work, venv, program, stub, custom="server,enterprise")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "warning:" not in r.stderr and _sharedlib_version(venv) == "2.0"
 
 
 def _discovery(work: Path, names: list[str]) -> subprocess.CompletedProcess:
