@@ -40,6 +40,8 @@ SWITCH_TTL = 5.0    # seconds the printer-edits switch read from the policy file
 POLICY_READ_CAP = 65536    # largest policy file the switch reader accepts
 CLIENT_WRITE_CAP = 65536    # largest body a read-write client may send
 EVENT_LISTENERS = 64    # most event sockets open at once
+EVENT_PER_PEER = 4    # most event sockets one address keeps open
+EVENT_PRINTER_SLOTS = 8    # of EVENT_LISTENERS, the ones only policy printers on the spool socket may take
 EVENT_SEND_SECONDS = 2.0    # how long one event may take to reach one socket before that socket is dropped
 LOOKUP_ROUTES = ("location", "material", "lot-number")    # the lookup lists a client may read
 _NUMBER, _WHOLE, _TEXT, _FLAG, _MAP = "number", "whole number", "text", "true or false", "object"    # the value kinds a client may send
@@ -264,6 +266,7 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
     reports: dict[str, tuple[int, int]] = {}
     nfc_reads: dict[str, tuple[int, int]] = {}
     listeners: dict[str, set] = {kind: set() for kind in LIST_KINDS}    # the open event sockets of each kind
+    printer_sockets: set = set()    # the open spool sockets of policy printers (they may use the reserved slots)
     log = logging.getLogger("uvicorn.error")
 
     def standing(connection, *, nfc=False):
@@ -662,7 +665,11 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
             # client reads the full scope and, when it may write, writes it.
             method = "GET" if request.method == "HEAD" else request.method
             operation = request.path_params["operation"].strip("/").split("/")
-            if role is not None and (method == "GET" or role == inventory_api_clients.READ_WRITE):
+            host = request.client.host if request.client is not None else None
+            # A registered printer writes as a client only through an entry for its exact address (R6-S1): a network
+            # entry that covers it gives reads.
+            writes = (clients_now().exact_role(host) if printer else role) == inventory_api_clients.READ_WRITE
+            if role is not None and (method == "GET" or writes):
                 return await client_endpoint(request, method, operation)
             if role is not None and method != "GET" and client_route(method, operation) == "none":
                 return JSONResponse({"detail": "Not Found"}, status_code=404)
@@ -701,16 +708,27 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
         async def serve(socket):
             # Moonraker gates extrusion reporting on the spool connection; clients follow every kind through it.
             # Events come from writes made through this listener.
-            if "origin" in socket.headers or admission(socket) != 200 or sum(map(len, listeners.values())) >= EVENT_LISTENERS:
+            status, printer, _ = standing(socket)
+            host = socket.client.host if socket.client is not None else None
+            held = [s for group in listeners.values() for s in group]
+            # One address holds few sockets, and the last slots are for printers' spool sockets (a printer reports
+            # extrusion only while its spool socket is open).
+            reserved = printer and kind == "spool"
+            if ("origin" in socket.headers or status != 200 or len(held) >= EVENT_LISTENERS
+                    or sum(1 for s in held if s.client is not None and s.client.host == host) >= EVENT_PER_PEER
+                    or (not reserved and len(held) - len(printer_sockets) >= EVENT_LISTENERS - EVENT_PRINTER_SLOTS)):
                 await socket.close(code=1008)
                 return
             await socket.accept()
             listeners[kind].add(socket)
+            if reserved:
+                printer_sockets.add(socket)
             try:
                 if (await socket.receive())["type"] != "websocket.disconnect":
                     await socket.close(code=1003)
             finally:
                 listeners[kind].discard(socket)
+                printer_sockets.discard(socket)
         return serve
 
     nfc_route = Route("/api/v1/nfc/{uid}", nfc_lookup, methods=["GET"])

@@ -4,7 +4,7 @@ import json
 import sqlite3
 import sys
 import types
-from contextlib import closing
+from contextlib import ExitStack, closing
 from pathlib import Path
 
 import pytest
@@ -25,6 +25,11 @@ WRITER, READER, OUTSIDER = "192.168.50.21", "192.168.50.22", "192.168.50.90"    
 LIST = api_clients.ClientList("0.0.0.0", (    # the client list of the tests
     api_clients.Client(WRITER, "Label tool", "read-write"), api_clients.Client(READER, "Dashboard", "read"),
     api_clients.Client(PRINTER_RW, "Printer tool", "read-write"), api_clients.Client(PRINTER_RO, "Printer view", "read")))
+PRINTER_NET, PRINTER_EXACT, PEER_NET = "192.168.60.18", "192.168.60.19", "192.168.60.30"    # printers inside a read-write network; the second also has its own entry; a non-printer in it
+NET_LIST = api_clients.ClientList("0.0.0.0", (    # a read-write network that covers both printers, and one exact entry
+    api_clients.Client("192.168.60.0/24", "Label tools", "read-write"),
+    api_clients.Client(PRINTER_EXACT, "Printer tool", "read-write")))
+SPARE_NET = "192.168.70.{}"    # peers of a read network, one address each: the non-printer holders of event sockets
 
 
 def _seed(path, meta):
@@ -249,6 +254,75 @@ def test_printer_addresses_keep_their_limits_and_clients_add_theirs(tmp_path):
             assert patched.status_code == (200 if edits or full else 403), (peer, edits)
         with closing(sqlite3.connect(path)) as db:
             assert (db.execute("SELECT COUNT(*) FROM spool").fetchone()[0] == 5 + (1 if full else 0)), (peer, edits)
+
+
+def test_a_network_entry_never_lets_a_registered_printer_write(tmp_path):
+    for peer in (PRINTER_NET, PRINTER_EXACT, PEER_NET):
+        for edits in (False, True):
+            folder = tmp_path / f"{peer}-{edits}"
+            folder.mkdir()
+            path, app = _hub(folder, edits=edits, printers=(PRINTER_NET, PRINTER_EXACT), clients=NET_LIST)
+            full = peer != PRINTER_NET     # only the exact entry (and a peer that is no printer) writes the whole scope
+            with TestClient(app, base_url=HOST, client=(peer, 4000)) as client:
+                assert client.get(API + "/spool/1").status_code == 200       # the network entry gives a printer its reads
+                for method, target, body in (("POST", "/spool", {"filament_id": 1}), ("DELETE", "/spool/2", None),
+                                             ("PUT", "/spool/1/measure", {"weight": 500}),
+                                             ("POST", "/field/spool/shelf", {"field_type": "text"})):
+                    reply = client.request(method, API + target, json=body)
+                    assert (reply.status_code == 200) == full, (peer, edits, method, target, reply.status_code)
+                    if not full:
+                        assert reply.status_code == 403
+                used = client.put(API + "/spool/1/use", json={"use_length": 100})
+                assert used.status_code == 200 and used.json()["id"] == 1          # a printer always reports usage
+                patched = client.patch(API + "/spool/1", json={"location": "Bench"})
+                assert patched.status_code == (200 if edits or full else 403), (peer, edits)
+            with closing(sqlite3.connect(path)) as db:
+                assert db.execute("SELECT COUNT(*) FROM spool").fetchone()[0] == 5 + (1 if full else 0), (peer, edits)
+
+
+def _refused(app, peer, kind="spool"):
+    """Opening an event socket as `peer` is refused (1008)."""
+    with TestClient(app, base_url=HOST, client=(peer, 4000)) as client:
+        with pytest.raises(WebSocketDisconnect) as refusal:
+            with client.websocket_connect(f"{API}/{kind}"):
+                pytest.fail(f"{peer} must not connect")
+        assert refusal.value.code == 1008
+
+
+def _hold(stack, app, peer, kind="spool"):
+    """Opens an event socket as `peer` and keeps it open until `stack` closes."""
+    client = stack.enter_context(TestClient(app, base_url=HOST, client=(peer, 4000)))
+    return stack.enter_context(client.websocket_connect(f"{API}/{kind}"))
+
+
+def test_one_address_holds_at_most_four_event_sockets(tmp_path):
+    path, app = _hub(tmp_path)
+    with ExitStack() as stack:
+        for kind in ("spool", "filament", "vendor", "spool"):
+            _hold(stack, app, READER, kind)
+        _refused(app, READER, "vendor")
+        _refused(app, READER)
+        _hold(stack, app, WRITER)                  # another address is not affected
+    with ExitStack() as stack:
+        _hold(stack, app, READER)                  # the slots came back when the sockets closed
+
+
+def test_the_last_eight_event_sockets_are_kept_for_printers_on_the_spool_socket(tmp_path):
+    lan = api_clients.ClientList("0.0.0.0", tuple(api_clients.Client(SPARE_NET.format(n), f"Tool {n}", "read") for n in range(1, 16)))
+    path, app = _hub(tmp_path, clients=api_clients.ClientList("0.0.0.0", (*LIST.clients, *lan.clients)))
+    with ExitStack() as stack:
+        for n in range(1, 15):                     # 14 other addresses take 4 each: 56 sockets, the most they may hold together
+            for kind in ("spool", "filament", "vendor", "spool"):
+                _hold(stack, app, SPARE_NET.format(n), kind)
+        _refused(app, SPARE_NET.format(15))
+        _refused(app, WRITER, "vendor")
+        _refused(app, PRINTER, "vendor")           # a printer's other sockets get no reserved slot
+        for _ in range(4):
+            _hold(stack, app, PRINTER)             # the printers' spool sockets still fit: 60 open
+        for _ in range(4):
+            _hold(stack, app, PRINTER_RO)          # 64 open
+        _refused(app, PRINTER_RW)                  # all 64 are taken
+        _refused(app, SPARE_NET.format(15))
 
 
 def test_a_hub_with_clients_and_no_printer_serves_its_clients(tmp_path):

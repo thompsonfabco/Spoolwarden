@@ -30,6 +30,14 @@ def synced(monkeypatch):
 
 
 @pytest.fixture
+def wide(env):
+    """The console's Hub also has the 192.168.x.x addresses of these tests inside web.lan."""
+    cfg = config.load()
+    cfg["web"] = {**cfg["web"], "lan": ["192.168.0.0/16", "192.0.2.0/24"]}
+    config.save(cfg)
+
+
+@pytest.fixture
 def root_env(tmp_path, monkeypatch):
     for k, d in (("ETC", "etc"), ("STATE", "state"), ("OPT", "opt")):
         monkeypatch.setenv(f"FK_{k}", str(tmp_path / d))
@@ -50,19 +58,28 @@ def run(capsys, argv):
     return rc, got.out, got.err
 
 
+def flat(text):
+    """`text` with its line breaks and runs of spaces folded, so a wrapped sentence can be searched for."""
+    return " ".join(text.split())
+
+
 # ---------- command line ----------
 
 def test_list_on_an_empty_hub_says_so_and_states_the_two_rules(root_env, capsys):
     rc, out, _ = run(capsys, ["inventory", "api-clients", "list"])
     assert rc == 0 and "No tools are listed" in out
     assert "send no credentials" in out and "only read" in out
+    assert clients.PRINTER_RULE in flat(out)
 
 
 def test_add_list_role_remove_round_trip(root_env, synced, capsys):
     rc, out, _ = run(capsys, ["inventory", "api-clients", "add", HOME_ADDR, "--name", "Home Assistant"])
-    assert rc == 0 and "send no credentials" in out and "only read" in out
+    assert rc == 0 and "send no credentials" in out and "only read" in out and clients.PRINTER_RULE in flat(out)
     assert clients.read().find(HOME_ADDR).role == "read"           # N3: a new client reads only
-    assert run(capsys, ["inventory", "api-clients", "add", "192.168.1.0/28", "--name", "Labels", "--role", "read-write"])[0] == 0
+    assert run(capsys, ["inventory", "api-clients", "add", "192.168.1.0/28", "--name", "Labels"])[0] == 0
+    assert clients.read().find("192.168.1.0/28").role == "read"
+    rc, out, _ = run(capsys, ["inventory", "api-clients", "role", "192.168.1.0/28", "read-write"])
+    assert rc == 0 and clients.PRINTER_RULE in flat(out)
     rc, out, _ = run(capsys, ["inventory", "api-clients", "list"])
     assert rc == 0 and f"{HOME_ADDR}  read  Home Assistant" in out and "192.168.1.0/28  read-write  Labels" in out
     doc = json.loads(run(capsys, ["--json", "inventory", "api-clients", "list"])[1].strip().splitlines()[0])
@@ -70,7 +87,7 @@ def test_add_list_role_remove_round_trip(root_env, synced, capsys):
     assert run(capsys, ["inventory", "api-clients", "role", HOME_ADDR, "read-write"])[0] == 0
     assert clients.read().find(HOME_ADDR).role == "read-write"
     assert run(capsys, ["inventory", "api-clients", "remove", HOME_ADDR])[0] == 0
-    assert clients.read().find(HOME_ADDR) is None and len(synced) == 4      # each change brought the listener along
+    assert clients.read().find(HOME_ADDR) is None and len(synced) == 5      # each change brought the listener along
 
 
 def test_a_refused_change_prints_its_sentence_exits_1_and_writes_nothing(root_env, synced, capsys):
@@ -82,6 +99,26 @@ def test_a_refused_change_prints_its_sentence_exits_1_and_writes_nothing(root_en
     rc, _, err = run(capsys, ["inventory", "api-clients", "remove", "192.168.1.99"])
     assert rc == 1 and err.strip()
     assert run(capsys, ["inventory", "api-clients", "role", HOME_ADDR, "admin"])[0] == 2     # argparse refuses the role
+    assert run(capsys, ["inventory", "api-clients", "add", "192.168.1.41", "--name", "C", "--role", "read-write"])[0] == 2   # add takes no role
+    assert run(capsys, ["inventory", "api-clients", "add", "192.168.1.41"])[0] == 2          # a name is required
+    rc, _, err = run(capsys, ["inventory", "api-clients", "add", "192.168.1.41", "--name", " "])
+    assert rc == 1 and "name" in err and clients.read().find("192.168.1.41") is None
+    rc, _, err = run(capsys, ["inventory", "api-clients", "add", "100.64.1.1", "--name", "Tail"])      # private, but outside web.lan
+    assert rc == 1 and "home network" in err and clients.read().find("100.64.1.1") is None
+
+
+def test_a_hub_not_yet_on_the_built_in_inventory_says_the_list_takes_effect_later(root_env, synced, capsys):
+    rc, out, _ = run(capsys, ["inventory", "api-clients", "add", HOME_ADDR, "--name", "A"])
+    assert rc == 0 and clients.NOT_SERVED in flat(out) and clients.read().find(HOME_ADDR) is not None      # still saved
+    config.save({"inventory_backend": "native"})
+    rc, out, _ = run(capsys, ["inventory", "api-clients", "add", "192.168.1.41", "--name", "B"])
+    assert rc == 0 and clients.NOT_SERVED not in flat(out)
+    assert clients.pending_note(clients.read()) is None
+    r = ops_system._inventory_api_clients({"change": "add", "address": "192.168.1.42", "name": "C"})
+    assert "note" not in r
+    config.save({})
+    r = ops_system._inventory_api_clients({"change": "add", "address": "192.168.1.43", "name": "D"})
+    assert r["note"] == clients.NOT_SERVED and len(r["clients"]) == 4
 
 
 def test_the_root_commands_need_root_and_list_does_not(root_env, synced, capsys, monkeypatch):
@@ -112,20 +149,22 @@ def test_the_op_is_closed_admin_and_named_in_the_access_floor():
 
 def test_the_op_calls_change_with_the_right_arguments(root_env, monkeypatch):
     seen = []
-    def fake(op, address, *, name="", role="read", file=None):
+    def fake(op, address, *, name="", role=None, file=None):
         seen.append((op, address, name, role))
         return clients.EMPTY
     monkeypatch.setattr(clients, "change", fake)
-    ops_system._inventory_api_clients({"change": "add", "address": HOME_ADDR, "name": "HA", "role": "read-write"})
     ops_system._inventory_api_clients({"change": "add", "address": HOME_ADDR, "name": "HA"})
     ops_system._inventory_api_clients({"change": "remove", "address": HOME_ADDR})
     ops_system._inventory_api_clients({"change": "role", "address": HOME_ADDR, "role": "read"})
-    assert seen == [("add", HOME_ADDR, "HA", "read-write"), ("add", HOME_ADDR, "HA", "read"),
-                    ("remove", HOME_ADDR, "", "read"), ("role", HOME_ADDR, "", "read")]
+    assert seen == [("add", HOME_ADDR, "HA", None), ("remove", HOME_ADDR, "", None), ("role", HOME_ADDR, "", "read")]
 
 
 @pytest.mark.parametrize("req", [
     {"change": "wipe", "address": HOME_ADDR}, {}, {"change": "add"}, {"change": "add", "address": HOME_ADDR, "name": "A", "role": "admin"},
+    {"change": "add", "address": HOME_ADDR, "name": "A", "role": "read-write"},      # N3: adding takes no role
+    {"change": "add", "address": HOME_ADDR, "name": "A", "role": "read"},
+    {"change": "add", "address": "100.64.1.1", "name": "A"},      # private, but outside web.lan
+    {"change": "role", "address": HOME_ADDR}, {"change": "add", "address": HOME_ADDR, "name": "   "},
     {"change": "add", "address": "8.8.8.8", "name": "A"}, {"change": "add", "address": HOME_ADDR, "name": ""},
     {"change": "add", "address": "192.168.1.1/24", "name": "A"},
 ])
@@ -152,11 +191,12 @@ def test_a_listener_that_cannot_follow_is_answered_with_the_saved_list(root_env,
 
 # ---------- console ----------
 
-def test_the_console_routes_go_through_the_helper_with_the_code(app, helper, synced):
+def test_the_console_routes_go_through_the_helper_with_the_code(wide, app, helper, synced):
     c = client(app)
     r = post(c, "inventory/api-clients/add", {"address": HOME_ADDR, "name": "HA"})
     assert r.status_code == 200, r.text
-    assert r.json()["clients"] == [{"address": HOME_ADDR, "name": "HA", "role": "read"}]       # the role defaults to read
+    assert r.json()["clients"] == [{"address": HOME_ADDR, "name": "HA", "role": "read"}]       # a new client reads only
+    assert r.json()["note"] == clients.NOT_SERVED          # this Hub is not on the built-in inventory yet
     r = post(c, "inventory/api-clients/role", {"address": HOME_ADDR, "role": "read-write"})
     assert r.json()["clients"][0]["role"] == "read-write"
     assert post(c, "inventory/api-clients/list").json()["clients"][0]["address"] == HOME_ADDR
@@ -164,7 +204,7 @@ def test_the_console_routes_go_through_the_helper_with_the_code(app, helper, syn
     assert helper.calls == ["inventory_api_clients"] * 4 and len(synced) == 3
 
 
-def test_the_console_routes_need_the_setup_code_and_show_no_address_without_it(app, helper, synced):
+def test_the_console_routes_need_the_setup_code_and_show_no_address_without_it(wide, app, helper, synced):
     c = client(app)
     post(c, "inventory/api-clients/add", {"address": HOME_ADDR, "name": "HA"})
     for path, body in (("list", {}), ("add", {"address": HOME_ADDR, "name": "B"}), ("remove", {"address": HOME_ADDR}), ("role", {"address": HOME_ADDR, "role": "read"})):
@@ -175,18 +215,21 @@ def test_the_console_routes_need_the_setup_code_and_show_no_address_without_it(a
     assert len(clients.read().clients) == 1
 
 
-def test_the_console_refuses_bad_input_with_a_sentence(app, synced):
+def test_the_console_refuses_bad_input_with_a_sentence(wide, app, synced):
     c = client(app)
     r = post(c, "inventory/api-clients/add", {"address": "8.8.8.8", "name": "x"})
     assert r.status_code == 400 and "home network" in r.json()["error"]
     assert post(c, "inventory/api-clients/add", {"address": 5, "name": "x"}).status_code == 400
     assert post(c, "inventory/api-clients/role", {"address": HOME_ADDR, "role": "admin"}).status_code == 400
+    assert post(c, "inventory/api-clients/add", {"address": HOME_ADDR, "name": "x", "role": "read-write"}).status_code == 400
+    assert post(c, "inventory/api-clients/add", {"address": HOME_ADDR, "name": ""}).status_code == 400
     assert not clients.path().exists() and synced == []
 
 
 def test_the_screen_is_loaded_and_says_the_two_sentences():
     js = (STATIC / "setup_inventory_api_clients.js").read_text(encoding="utf-8")
     assert '"data-screen": "api-clients"' in js and "send no credentials" in js and "only read" in js
+    assert "exact address" in js and "client_role" not in js and "role: role" not in js      # no role on add; the printer rule is said
     assert "apiClientsScreen()" in (STATIC / "setup_inventory_screens.js").read_text(encoding="utf-8")
 
 
@@ -209,10 +252,13 @@ def test_the_hub_route_needs_a_paired_device_like_the_state_route(hub):
 
 def test_the_hub_route_answers_the_contract_shape(hub):
     auth = {"Authorization": "Bearer " + pairing.redeem_code(pairing.issue().code)}
-    assert hub.get("/api/inventory/api-clients", headers=auth).json() == {"clients": [], "console_path": "#inventory/api-clients"}
-    clients.save(clients.add(clients.EMPTY, HOME_ADDR, "HA"))
+    assert hub.get("/api/inventory/api-clients", headers=auth).json() == {"clients": [], "count": 0, "console_path": "#inventory/api-clients"}
+    one = clients.add(clients.EMPTY, HOME_ADDR, "HA")
+    clients.save(clients.set_role(clients.add(one, "192.168.1.0/28", "Labels"), "192.168.1.0/28", "read-write"))
     r = hub.get("/api/inventory/api-clients", headers=auth)
-    assert r.json() == {"clients": [{"address": HOME_ADDR, "name": "HA", "role": "read"}], "console_path": "#inventory/api-clients"}
+    assert r.json() == {"clients": [{"name": "HA", "role": "read"}, {"name": "Labels", "role": "read-write"}], "count": 2,
+                        "console_path": "#inventory/api-clients"}
+    assert "address" not in r.text and "192.168" not in r.text          # the list is the access control: no address leaves here
 
 
 def test_the_hub_route_has_no_write_twin_and_never_raises_on_a_broken_file(hub):

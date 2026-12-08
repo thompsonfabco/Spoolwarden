@@ -3,15 +3,14 @@ inventory API, at `#inventory/api-clients`. The list is the access control (thos
 addresses show only behind the setup code and every call is a POST that carries it.
 
     POST inventory/api-clients/list {code}                         the entries (helper op inventory_api_clients, `list`)
-    POST inventory/api-clients/add {code, address, name[, role]}   add one; a new client reads only (role defaults to read)
+    POST inventory/api-clients/add {code, address, name}           add one; a new client always reads only (no role is taken)
     POST inventory/api-clients/remove {code, address}              take one off the list
     POST inventory/api-clients/role {code, address, role}          change what one may do
 Each answer is `{bind, clients: [{address, name, role}]}`; a listener that could not follow the saved list adds
-`listener_error`. The Hub API's read-only twin is GET /api/inventory/api-clients.
+`listener_error`, and a Hub not yet on the built-in inventory adds `note` (the list is saved and takes effect later).
+The Hub API's read-only twin is GET /api/inventory/api-clients (names and roles, no addresses).
 """
 from __future__ import annotations
-
-from .. import inventory_api_clients as clients
 
 
 def routes(page) -> list[tuple]:
@@ -30,12 +29,12 @@ def routes(page) -> list[tuple]:
                 req["address"] = text(body, "address")
             if kind == "add":
                 req["name"] = text(body, "name")
-            if kind in ("add", "role"):
-                req["role"] = text(body, "role") or clients.READ
+            if kind in ("add", "role") and (kind == "role" or "role" in body):
+                req["role"] = text(body, "role")
             reply = await page._helper(req)
             if kind != "list":
                 page.audit(request, f"API client {kind}" + ("" if reply.get("listener_error") is None else " (listener not updated)"))
-            return {k: reply[k] for k in ("bind", "clients", "listener_error") if k in reply}
+            return {k: reply[k] for k in ("bind", "clients", "listener_error", "note") if k in reply}
         return handler
 
     return [("/inventory/api-clients/list", page.guard(change("list"), write="helper"), "POST"),

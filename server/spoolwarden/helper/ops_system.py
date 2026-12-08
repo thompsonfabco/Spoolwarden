@@ -342,20 +342,25 @@ def _inventory_api_clients(req: dict) -> dict:
         raise Refused(400, "the change is list, add, remove or role", field="change")
     if op == "list":
         return clients.read().as_json()
-    address, name, role = req.get("address") or "", req.get("name") or "", req.get("role") or clients.READ
+    address, name, role = req.get("address") or "", req.get("name") or "", req.get("role") or None
     if not address:
         raise Refused(400, "give the address of the tool", field="address")
-    if role not in clients.ROLES:
+    if op == "add" and role is not None:
+        raise Refused(400, clients.ADD_TAKES_NO_ROLE, field="role")
+    if op == "role" and role not in clients.ROLES:
         raise Refused(400, "the role is read or read-write", field="role")
+    if op == "add" and not name.strip():
+        raise Refused(400, "give the client a name", field="name")
     out = {}
     try:
         after = clients.change(op, address, name=name, role=role)
+        out["note"] = clients.pending_note(after)
     except clients.ClientsError as e:
         raise Refused(400, str(e)) from None
     except moonraker_takeover.TakeoverError as e:
         out["listener_error"] = str(e)
         after = clients.read()
-    return {**after.as_json(), **out}
+    return {**after.as_json(), **{k: v for k, v in out.items() if v}}
 
 
 def _inventory_file_upload(req: dict) -> dict:

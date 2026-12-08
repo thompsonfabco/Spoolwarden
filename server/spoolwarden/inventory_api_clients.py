@@ -2,7 +2,7 @@
 
 Other tools on the home network that speak the v1 inventory API (Home Assistant, OctoPrint, label tools) reach the printer
 listener only from an address or private network listed here. Those tools send no credentials, so this list is
-the access control. Each entry has a name and a role: `read` (new entries, owner decision N3) or `read-write`.
+the access control. Each entry has a name and a role: `read` (every new entry, owner decision N3) or `read-write`, which only a role change gives.
 
 The file is root-owned and separate from the listener policy (`native_moonraker` and the policy file keep exactly the
 printer addresses 0.7.7's `Policy.parse` accepts). `<clients bind="0.0.0.0">` is where a Hub with clients but no
@@ -30,6 +30,11 @@ CREDENTIAL = "inventory-api-clients"       # the systemd credential name the lis
 MAX_CLIENTS = 64                           # most entries the file may hold
 MAX_NAME = 64                              # longest client name, in characters
 MAX_BYTES = 32768                          # largest file the readers accept
+PRINTER_RULE = ("A network entry never lets a registered printer write; "
+                "a printer writes only through a read-write entry for its exact address.")    # said where an entry is made
+NOT_SERVED = "The list is saved; it takes effect once the Hub uses the built-in inventory."    # said when no listener follows yet
+OUTSIDE_LAN = "Only addresses inside your home network (the web.lan setting) can be listed."    # refusal of an entry off the LAN
+ADD_TAKES_NO_ROLE = "A new client always starts read-only; change its role afterwards."    # refusal of a role given at add
 PRIVATE = tuple(ipaddress.IPv4Network(net) for net in (
     "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10",
 ))                                         # the networks an entry must lie inside (the listener's own private ranges)
@@ -69,6 +74,14 @@ class ClientList:
         roles = {c.role for c in found if c.network.prefixlen == best}
         return READ if READ in roles else READ_WRITE
 
+    def exact_role(self, peer: str) -> str | None:
+        """The role of the entry for exactly this one address (a /32), else None: a network entry never counts."""
+        try:
+            ip = ipaddress.IPv4Address(peer)
+        except ValueError:
+            return None
+        return next((c.role for c in self.clients if c.network == ipaddress.IPv4Network(ip)), None)
+
     def allow_entries(self) -> list[str]:
         """The entries as systemd IPAddressAllow values (an address as /32)."""
         return [str(c.network) for c in self.clients]
@@ -98,6 +111,20 @@ def listener_path() -> Path | None:
     started without one: then no client is admitted."""
     folder = os.environ.get("CREDENTIALS_DIRECTORY")
     return Path(folder) / CREDENTIAL if folder else None
+
+
+def _inside(address: str, lan: list) -> bool:
+    """Whether the entry lies inside one of the `lan` networks (an empty `lan` holds nothing, as for printers)."""
+    net = ipaddress.IPv4Network(address)
+    return any(net.version == n.version and net.subnet_of(n) for n in lan)
+
+
+def pending_note(clients: ClientList, cfg: dict | None = None) -> str | None:
+    """NOT_SERVED when the list has entries but the Hub does not use the built-in inventory yet, else None."""
+    from . import config
+
+    cfg = config.load() if cfg is None else cfg
+    return NOT_SERVED if clients.clients and cfg.get("inventory_backend") != "native" else None
 
 
 def normal_address(text: str) -> str:
@@ -218,9 +245,12 @@ def save(clients: ClientList, file: Path | None = None) -> None:
         raise
 
 
-def add(clients: ClientList, address: str, name: str, role: str = READ) -> ClientList:
-    """`clients` with a new entry (read-only unless `role` says otherwise, N3). Raises ClientsError."""
-    entry = Client(normal_address(address), _name(name), _role(role))
+def add(clients: ClientList, address: str, name: str, lan: list | None = None) -> ClientList:
+    """`clients` with a new entry, always read-only (N3). With `lan` (networks), the entry must lie inside one of them,
+    as a printer's address must. Raises ClientsError."""
+    entry = Client(normal_address(address), _name(name), READ)
+    if lan is not None and not _inside(entry.address, lan):
+        raise ClientsError(OUTSIDE_LAN)
     if clients.find(entry.address) is not None:
         raise ClientsError(f"{entry.address} is already listed.")
     return ClientList(BIND, _check([*clients.clients, entry]))
@@ -241,7 +271,7 @@ def set_role(clients: ClientList, address: str, role: str) -> ClientList:
     return replace(clients, clients=tuple(replace(c, role=role) if c.address == key else c for c in clients.clients))
 
 
-def change(op: str, address: str, *, name: str = "", role: str = READ, file: Path | None = None) -> ClientList:
+def change(op: str, address: str, *, name: str = "", role: str | None = None, file: Path | None = None) -> ClientList:
     """The one root entry point for the console's helper op and the CLI: `op` is add, remove or role. It writes the
     file, then brings the listener in line with it (`moonraker_takeover.sync_clients`). Raises ClientsError for a
     change that is not allowed (nothing written); `moonraker_takeover.TakeoverError` when the listener could not follow
@@ -249,14 +279,17 @@ def change(op: str, address: str, *, name: str = "", role: str = READ, file: Pat
     from . import config, moonraker_takeover as takeover
 
     before = load(file)
+    cfg = config.load()
     if op == "add":
-        after = add(before, address, name, role)
+        if role is not None:
+            raise ClientsError(ADD_TAKES_NO_ROLE)
+        after = add(before, address, name, takeover._lan_networks(cfg))
     elif op == "remove":
         after = remove(before, address)
     elif op == "role":
-        after = set_role(before, address, role)
+        after = set_role(before, address, role or "")
     else:
         raise ClientsError("Unknown change: use add, remove or role.")
     save(after, file)
-    takeover.sync_clients(config.load(), after)
+    takeover.sync_clients(cfg, after)
     return after

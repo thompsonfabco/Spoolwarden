@@ -11,6 +11,8 @@ const WORDS = {
   inv_clients_title: "API clients",
   inv_clients_text: "These tools send no credentials, so this address list is the access control.",
   inv_clients_read_first: "A new client can only read until its role is changed.",
+  inv_clients_printer_rule: "A network entry never lets a registered printer write; a printer writes only through a read-write entry for its exact address.",
+  inv_clients_pending: "The list is saved; it takes effect once the Hub uses the built-in inventory.",
   inv_clients_show: "Show the list",
   inv_clients_none: "No tools are listed.",
   inv_clients_address: "Address or private network",
@@ -35,8 +37,6 @@ export function apiClientsScreen() {
   const box = sbox(), list = h("div", { "data-clients": "" });
   const address = SW.field({ label: T("inv_clients_address"), name: "client_address", attrs: { autocomplete: "off" } });
   const name = SW.field({ label: T("inv_clients_name"), name: "client_name", attrs: { maxlength: "64" } });
-  const role = SW.field({ label: T("inv_clients_role"), type: "select", name: "client_role", value: "read",
-    options: ROLES.map((r) => ({ value: r, label: roleLabel(r) })) });
   const paint = (r) => {
     list.replaceChildren(...((r.clients || []).length ? r.clients.map((c) => {
       const pick = SW.field({ label: T("inv_clients_role"), type: "select", name: "role_" + c.address, value: c.role, options: ROLES.map((x) => ({ value: x, label: roleLabel(x) })) });
@@ -48,13 +48,14 @@ export function apiClientsScreen() {
   };
   const act = (kind, body, clear) => settingAct(box, "inventory/api-clients/" + kind, body, (r) => {
     paint(r);
-    if (r.listener_error) say(box, T("inv_clients_listener", { error: hubText(r.listener_error) }), false); else if (kind !== "list") say(box, SW.t("common_saved"), true);
+    if (r.listener_error) say(box, T("inv_clients_listener", { error: hubText(r.listener_error) }), false);
+    else if (kind !== "list") say(box, r.note ? T("inv_clients_pending") : SW.t("common_saved"), true);
   }, clear);
   const show = SW.btn(T("inv_clients_show"), { cls: "btn--ghost", action: "show-clients", run: () => act("list", {}) });
   const add = SW.btn(T("inv_clients_add"), { cls: "btn--primary", action: "add-client",
-    run: () => act("add", { address: address._control.value.trim(), name: name._control.value.trim(), role: role._control.value }, [address._control, name._control]) });
+    run: () => act("add", { address: address._control.value.trim(), name: name._control.value.trim() }, [address._control, name._control]) });
   return h("section", { class: "settings__block", "data-screen": "api-clients", id: "inv-api-clients" },
     h("h3", { class: "settings__subtitle", tabindex: "-1", textContent: T("inv_clients_title") }),
-    h("p", { textContent: T("inv_clients_text") }), h("p", { textContent: T("inv_clients_read_first") }),
-    h("div", { class: "actions" }, show), list, address, name, role, h("div", { class: "actions" }, add), box);
+    h("p", { textContent: T("inv_clients_text") }), h("p", { textContent: T("inv_clients_read_first") }), h("p", { textContent: T("inv_clients_printer_rule") }),
+    h("div", { class: "actions" }, show), list, address, name, h("div", { class: "actions" }, add), box);
 }

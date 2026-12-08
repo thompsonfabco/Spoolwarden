@@ -26,7 +26,7 @@ def _list(*entries):
 def test_the_file_round_trips_and_new_clients_start_read_only():
     one = clients.add(clients.EMPTY, "192.168.50.40", "  Home   Assistant ")
     assert one == _list(HA)                      # N3: no role given means read
-    both = clients.add(one, "192.168.50.0/28", "Label tools", "read-write")
+    both = clients.set_role(clients.add(one, "192.168.50.0/28", "Label tools"), "192.168.50.0/28", "read-write")
     raw = clients.dump(both)
     assert raw.startswith(b"<?xml") and b'<clients bind="0.0.0.0">' in raw
     assert clients.parse(raw) == both
@@ -115,6 +115,46 @@ def test_change_writes_then_brings_the_listener_in_line_and_a_refusal_writes_not
     assert file.read_bytes() == before and len(seen) == 2
     clients.change("remove", "192.168.50.40", file=file)
     assert not file.exists() and seen[-1] == clients.EMPTY
+
+
+def test_adding_takes_no_role_on_any_path_and_a_new_entry_reads(tmp_path, monkeypatch):
+    file = tmp_path / clients.FILE_NAME
+    seen = []
+    monkeypatch.setattr(takeover, "sync_clients", lambda cfg, listed: seen.append(listed))
+    with pytest.raises(clients.ClientsError, match="starts read-only"):
+        clients.change("add", "192.168.50.40", name="Tool", role="read-write", file=file)
+    with pytest.raises(clients.ClientsError, match="starts read-only"):
+        clients.change("add", "192.168.50.40", name="Tool", role="read", file=file)
+    assert not file.exists() and seen == []
+    assert clients.change("add", "192.168.50.40", name="Tool", file=file).find("192.168.50.40").role == "read"
+    with pytest.raises(clients.ClientsError):
+        clients.change("add", "192.168.50.41", name="  ", file=file)           # a name is required
+    assert len(clients.load(file).clients) == 1
+
+
+def test_an_entry_must_lie_inside_the_home_network_as_a_printer_must(tmp_path, monkeypatch):
+    file = tmp_path / clients.FILE_NAME
+    lan = ["192.168.0.0/16", "10.0.0.0/8"]      # the settings' web.lan
+    monkeypatch.setattr(config, "load", lambda: {"web": {"lan": lan}})
+    monkeypatch.setattr(takeover, "sync_clients", lambda cfg, listed: None)
+    for address in ("100.64.0.0/10", "100.64.3.4", "172.16.5.5", "172.16.0.0/12", "192.168.0.0/15"):
+        with pytest.raises(clients.ClientsError, match="home network"):
+            clients.change("add", address, name="Tool", file=file)
+    assert not file.exists()
+    for address in ("192.168.7.0/24", "10.9.8.7"):
+        clients.change("add", address, name="Tool", file=file)
+    lan[:] = []                                  # no home network set: nothing qualifies, as for printers
+    with pytest.raises(clients.ClientsError, match="home network"):
+        clients.change("add", "192.168.9.9", name="Tool", file=file)
+    assert [c.address for c in clients.load(file).clients] == ["192.168.7.0/24", "10.9.8.7"]
+
+
+def test_the_exact_role_ignores_networks_and_the_pending_note_names_the_missing_inventory():
+    both = _list(clients.Client("192.168.50.0/24", "Net", "read-write"), clients.Client("192.168.50.40", "One", "read"))
+    assert both.exact_role("192.168.50.40") == "read" and both.exact_role("192.168.50.41") is None
+    assert both.role_for("192.168.50.41") == "read-write" and both.exact_role("nonsense") is None
+    assert clients.pending_note(both, {}) == clients.NOT_SERVED
+    assert clients.pending_note(both, NATIVE) is None and clients.pending_note(clients.EMPTY, {}) is None
 
 
 def test_the_dropin_is_written_from_both_lists_and_hands_the_file_over_while_it_has_entries():
