@@ -35,9 +35,14 @@ class Rec:
 
     def __init__(self):
         self.reqs = []
+        self.at_upload = None           # the name of the uploaded file when the helper was asked to read it
 
     def __call__(self, req):
         self.reqs.append(req)
+        if req.get("op") == "inventory_file_upload":
+            self.at_upload = inventory_tab.upload_path().name if inventory_tab.upload_path().exists() else None
+        if req.get("op") == "inventory_source_probe":
+            return {"ok": True, "url": req["url"], "tls": True, "cert_sha256": "cd" * 32, "trusted": False, "subject": "CN=old", "not_after": "2030-01-01", "version": "0.27.0", "extra": 1}
         return {"ok": True, "size": 5, "sha256": "ab" * 32}
 
     def open_file(self, req):
@@ -211,7 +216,18 @@ def test_the_upload_is_written_pinned_and_removed(app, rec, env):  # noqa: F811
     r = c.post("/setup/api/inventory/upload", content=b"abc", headers={**H, "X-Setup-Code": CODE})
     assert r.status_code == 200, r.text
     assert [q["op"] for q in rec.reqs][-1:] == ["inventory_file_upload"] and r.json()["sha256"] == "ab" * 32
-    assert not inventory_tab.upload_path().parent.exists()          # the server's copy is gone: root has its own
+    assert not inventory_tab.upload_path().exists() and inventory_tab.upload_path().parent.exists()   # our copy is gone; the state folder stays
+    assert rec.at_upload == "inventory-file.db"                     # the name the helper reads (NI-5 inventory_file_path)
+
+
+def test_the_source_probe_goes_through_the_helper_and_returns_the_fingerprint(app, rec):
+    r = post(client(app), "inventory/probe", {"url": " https://old.example:7000 "})
+    assert r.status_code == 200, r.text
+    assert r.json()["cert_sha256"] == "cd" * 32 and r.json()["trusted"] is False and "extra" not in r.json()
+    sent = rec.reqs[-1]
+    assert (sent["op"], sent["code"], sent["url"]) == ("inventory_source_probe", CODE, "https://old.example:7000")
+    assert post(client(app), "inventory/probe", {"url": ""}).status_code == 400
+    assert not [q for q in rec.reqs if q["op"] == "job"]            # a probe starts nothing
 
 
 # ---------- Klipper switch ----------
@@ -242,9 +258,11 @@ def test_the_printer_edit_switch_goes_through_the_helper(app, rec):
 def test_field_definitions_list_add_and_refuse_a_bad_entity(app, inv):
     c = client(app)
     assert c.get("/setup/api/inventory/fields/spool").json()["fields"][0]["key"] == "nfc_id"
-    r = post(c, "inventory/fields/filament/dryer", {"name": "Dryer", "order": 2, "junk": 1})
+    r = post(c, "inventory/fields/filament/dryer", {"name": "Dryer", "order": 2, "field_type": "text", "junk": 1})
     assert r.status_code == 200 and r.json()["fields"][0]["name"] == "Dryer"
-    assert ("POST", "field/filament/dryer", {"name": "Dryer", "order": 2}) in inv.calls          # only the known keys go on
+    assert ("POST", "field/filament/dryer", {"name": "Dryer", "order": 2, "field_type": "text"}) in inv.calls          # only the known keys go on
+    assert post(c, "inventory/fields/filament/other", {"name": "Other"}).status_code == 400            # a new key needs its type
+    assert post(c, "inventory/fields/spool/nfc_id", {"name": "Tag"}).status_code == 200                # an existing one is renamed without it
     assert c.get("/setup/api/inventory/fields/printer").status_code == 400
     assert post(c, "inventory/fields/spool/x", {"order": 1}).status_code == 400                    # a name is required
 
@@ -318,10 +336,26 @@ def test_status_of_a_migrated_hub(env, monkeypatch, tmp_path):  # noqa: F811
     rows = _rows(monkeypatch, tmp_path, fail=FAIL_CLOSED, listener=ON)
     assert rows["hub.inventory-unfinished"].state == status.FAIL and rows["hub.inventory-unfinished"].fix == "sudo spoolwarden modules apply"
     assert rows["hub.inventory-unfinished"].action == "apply"
-    assert rows["hub.old-data"].state == status.FAIL and "inventory old-data remove" in rows["hub.old-data"].fix       # the WARN row
+    assert rows["hub.old-data"].state == status.INFO and "inventory old-data remove" in rows["hub.old-data.detail"].text   # the WARN row: a note, status does not fail
     assert rows["printers.klipper-pending"].state == status.FAIL and "klipper-compat --pending" in rows["printers.klipper-pending"].fix
     assert rows["printers.klipper-port"].state == status.INFO and "2 printers" in rows["printers.klipper-port"].text
     assert rows["hub.failed-usage"].state == status.FAIL and rows["hub.failed-usage.0"].state == status.DETAIL and "12.5 g" in rows["hub.failed-usage.0"].text
+    assert rows["hub.failed-usage.0"].group == "Hub" == rows["hub.old-data.detail"].group     # a detail sits in its row's group, so it prints under it
+
+
+def test_a_config_that_names_the_old_backend_does_not_crash_status(env, monkeypatch, tmp_path):  # noqa: F811
+    line = "This Hub has the 0.8 program, but its settings still name the old backend. Go back to 0.7.7 with: curl ..."
+    case = SimpleNamespace(case=ni6_fakes.CASE_OLD_CONFIG, text="The update did not finish.", fix=line)
+    migrated(monkeypatch, tmp_path, fail=case)
+
+    def refuse(cfg, default=None):
+        raise ValueError(line)
+    monkeypatch.setattr(status, "configured_client", refuse)
+    rows = {r.key: r for r in status.inventory_rows(config.load(), frozenset({"server"}))}
+    assert rows["hub.inventory-unfinished"].fix == line and "hub.inventory" not in rows
+    fresh(monkeypatch, tmp_path)
+    monkeypatch.setattr(status, "configured_client", refuse)
+    assert {r.key: r for r in status.inventory_rows(config.load(), frozenset({"server"}))}["hub.inventory"].state == status.FAIL   # no unfinished case: the refusal itself
 
 
 def test_the_recovery_line_is_the_fix_of_the_old_config_case(env, monkeypatch, tmp_path):  # noqa: F811
@@ -353,3 +387,15 @@ def test_status_has_no_old_group_or_fields_row(env, monkeypatch, tmp_path):  # n
 def test_the_overview_card_script_has_the_apply_button():
     js = (STATIC / "setup_overview.js").read_text(encoding="utf-8")
     assert 'r.action === "apply"' in js and "finish-update" in js
+
+
+def test_the_import_screen_probes_before_it_starts_and_the_field_form_has_a_type():
+    js = (Path(inventory_tab.__file__).parent.parent / "setup_static" / "setup_inventory_screens.js").read_text(encoding="utf-8")
+    assert 'api("inventory/probe"' in js and "r.cert_sha256" in js and "trust_cert" in js          # the fingerprint comes from the probe, not from a refusal
+    assert "field_type: type._control.value" in js and "FIELD_TYPES" in js                          # a new field is sent with its type
+
+
+def test_the_detail_rows_print_under_their_row(env, monkeypatch, tmp_path):  # noqa: F811
+    rows = list(_rows(monkeypatch, tmp_path, fail=FAIL_CLOSED, listener=ON).values())
+    hub = [r.key for _g, members in status._grouped(rows) for r in members if r.group == "Hub"]
+    assert hub.index("hub.failed-usage.0") == hub.index("hub.failed-usage") + 1 and hub.index("hub.old-data.detail") == hub.index("hub.old-data") + 1

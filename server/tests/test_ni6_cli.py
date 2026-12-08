@@ -138,8 +138,10 @@ def test_report_of_a_migrated_hub(capsys, monkeypatch):
 def test_fields_list_and_set(capsys, inv):
     rc, out, _ = run(capsys, ["inventory", "fields", "list", "spool"])
     assert rc == 0 and "nfc_id  NFC  text  order 0" in out and inv.calls == [("GET", "field/spool")]
-    assert run(capsys, ["inventory", "fields", "set", "filament", "dryer", "--name", "Dryer", "--order", "3"])[0] == 0
-    assert inv.calls[-1] == ("POST", "field/filament/dryer", {"name": "Dryer", "order": 3})
+    assert run(capsys, ["inventory", "fields", "set", "filament", "dryer", "--name", "Dryer", "--order", "3"])[0] == 1   # a new key needs --type
+    assert run(capsys, ["inventory", "fields", "set", "filament", "dryer", "--name", "Dryer", "--order", "3", "--type", "text"])[0] == 0
+    assert inv.calls[-1] == ("POST", "field/filament/dryer", {"name": "Dryer", "order": 3, "field_type": "text"})
+    assert run(capsys, ["inventory", "fields", "set", "spool", "nfc_id", "--name", "Tag"])[0] == 0                       # an existing key needs none
     assert run(capsys, ["inventory", "fields", "list", "printer"])[0] == 2
 
 
@@ -179,6 +181,7 @@ def test_demo_start_on_an_empty_hub_and_on_one_with_data(capsys, monkeypatch):
     monkeypatch.setattr(demo, "start", lambda *a, **k: started.append(1) or {"demo": True})
     rc, out, _ = run(capsys, ["demo", "start"])
     assert rc == 0 and started == [1] and "demo is on" in out
+    assert "demo off" not in out and "Hub console" in out          # no such command: the leave is in the console and the web app
 
     def refuse(*a, **k):
         raise demo.NotEmpty()

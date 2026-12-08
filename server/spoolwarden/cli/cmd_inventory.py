@@ -120,6 +120,9 @@ def cmd_report() -> int:
     return 0
 
 
+FIELD_TYPES = ("text", "integer", "float", "boolean", "datetime", "choice")   # the types a new field may have
+
+
 def _entity(name: str) -> str | None:
     if name in ENTITIES:
         return name
@@ -141,13 +144,15 @@ def cmd_fields_list(entity: str) -> int:
     return 0
 
 
-def cmd_fields_set(entity: str, key: str, name: str, order: int | None) -> int:
-    """Add a field, or rename or reorder one; never delete one or change its type."""
+def cmd_fields_set(entity: str, key: str, name: str, order: int | None, field_type: str | None = None) -> int:
+    """Add a field (its type is required), or rename or reorder one; never delete one or change its type."""
     if _entity(entity) is None:
         return output.USAGE
     body: dict = {"name": name}
     if order is not None:
         body["order"] = order
+    if field_type:
+        body["field_type"] = field_type
     try:
         _client().post(f"field/{entity}/{key}", body)
     except SpoolmanError as e:
@@ -221,7 +226,7 @@ def cmd_demo_start() -> int:
         output.error(e.message)
         return output.FAILED
     output.emit({"demo": True, "ok": True})
-    output.result("The demo is on. Leave it with: sudo spoolwarden demo off")
+    output.result("The demo is on. Leave it in the Hub console (Settings, Leave demo) or in the web app.")
     return 0
 
 
@@ -245,8 +250,9 @@ COMMANDS: tuple[CommandSpec, ...] = (   # the inventory commands this module reg
     CommandSpec(path=("inventory", "fields", "set"), help="add a field, or rename or reorder one",
                 args=(ArgSpec(("entity",), {"help": "spool, filament or vendor"}), ArgSpec(("key",), {"help": "the field's key"}),
                       ArgSpec(("--name",), {"required": True, "help": "the name shown"}),
-                      ArgSpec(("--order",), {"type": int, "help": "its place in the list"})),
-                handler=lambda a, **_kw: cmd_fields_set(a.entity, a.key, a.name, a.order)),
+                      ArgSpec(("--order",), {"type": int, "help": "its place in the list"}),
+                      ArgSpec(("--type",), {"dest": "field_type", "choices": FIELD_TYPES, "help": "the type of a new field (required for a new key)"})),
+                handler=lambda a, **_kw: cmd_fields_set(a.entity, a.key, a.name, a.order, a.field_type)),
     CommandSpec(path=("inventory", "set"), help="inventory settings: currency"),
     CommandSpec(path=("inventory", "set", "currency"), help="set the currency",
                 args=(ArgSpec(("code",), {"help": "a three-letter code, like EUR"}),),

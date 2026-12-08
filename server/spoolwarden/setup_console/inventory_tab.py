@@ -6,6 +6,7 @@ currency, vendors. The screens sit at the hashes of INTERFACES-wave1-builder2.md
     GET  inventory/restore-preview       the import report of the pending backup upload (restore with import), or null
     GET  inventory/klipper               the Klipper printers and the ones still on another address (each is asked)
     POST inventory/printer-edits {code, on}      the D7 switch `inventory_printer_edits` (the helper saves the setting)
+    POST inventory/probe {code, url}     the certificate of the other inventory (helper op inventory_source_probe), nothing stored
     POST inventory/upload  (the file as the body; X-Setup-Code)   the file to import, written to the state folder, then
                                          pinned by the helper (inventory_file_upload)
     GET  inventory/fields/{entity}       the field definitions of spool, filament or vendor
@@ -30,14 +31,15 @@ from . import inventory_state as state
 from .texts import say  # noqa: F401 - the page's own sentences, as the other tabs
 
 MAX_UPLOAD = 2 * 2**30      # largest file the page takes, as for a restore
-UPLOAD_DIR = "inventory-upload"     # folder in the state folder where the file waits for the helper
-UPLOAD_NAME = "import.bin"          # the uploaded file's name inside it
+UPLOAD_NAME = "inventory-file.db"   # the uploaded file's name in the state folder: where the helper reads it (NI-5 inventory_file_path)
 CURRENCY = "setting/currency"       # the native service's route for the currency
 
 
 def upload_path():
-    """Where the uploaded file waits for the helper (beside the restore upload, same owner and mode)."""
-    return config.paths().state / UPLOAD_DIR / UPLOAD_NAME
+    """Where the uploaded file waits for the helper: a file in the state folder (the folder itself is never removed)."""
+    from .. import inventory_migration
+    pinned = getattr(inventory_migration, "inventory_file_path", None)      # NI-5's own answer, when it is there
+    return pinned() if pinned else config.paths().state / UPLOAD_NAME
 
 
 def _clean(value, known):
@@ -128,16 +130,29 @@ def routes(page) -> list[tuple]:
         page.audit(request, "spool edits from printer pages " + ("on" if body["on"] else "off"))
         return {"ok": True, "on": body["on"]}
 
+    async def probe(request, body):
+        """The source's address and certificate, read by the helper before the job starts (NI-5 `inventory_source_probe`)."""
+        url = body.get("url")
+        if not isinstance(url, str) or not url.strip():
+            raise Refused(400, "give the address of the other inventory", field="url")
+        r = await page._helper({"op": "inventory_source_probe", "code": body.get("code", ""), "url": url.strip()})
+        return {k: r.get(k) for k in ("url", "tls", "cert_sha256", "trusted", "subject", "not_after", "version")}
+
     async def upload(request, body):
         if demo.is_on():
             raise Refused(409, demo.NOT_IN_DEMO, code=demo.NOT_IN_DEMO_CODE)
         dest = upload_path()
+        part = dest.with_name(dest.name + ".part")
+
+        def drop():
+            for f in (part, dest):
+                f.unlink(missing_ok=True)       # only our two files: the folder is the state folder
+
         declared = request.headers.get("content-length")
         if declared and declared.isdigit() and int(declared) > MAX_UPLOAD:
             raise Refused(413, "the file is larger than the page takes; copy it to the Hub and use the command line")
-        await anyio.to_thread.run_sync(lambda: shutil.rmtree(dest.parent, ignore_errors=True))
+        await anyio.to_thread.run_sync(drop)
         await anyio.to_thread.run_sync(lambda: dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True))
-        part = dest.with_name(dest.name + ".part")
         n = 0
         fd = await anyio.to_thread.run_sync(
             lambda: os.open(part, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0), 0o600))
@@ -150,10 +165,10 @@ def routes(page) -> list[tuple]:
                     await anyio.to_thread.run_sync(fh.write, chunk)
             await anyio.to_thread.run_sync(lambda: os.replace(part, dest))
             r = await page._helper({"op": "inventory_file_upload", "code": body.get("code", "")})
-            await anyio.to_thread.run_sync(lambda: shutil.rmtree(dest.parent, ignore_errors=True))     # pinned by root: this copy is of no further use
+            await anyio.to_thread.run_sync(drop)     # the helper has its own checked copy: this one is of no further use
         except BaseException:
             with anyio.CancelScope(shield=True):
-                await anyio.to_thread.run_sync(lambda: shutil.rmtree(dest.parent, ignore_errors=True))
+                await anyio.to_thread.run_sync(drop)
             raise
         page.audit(request, "inventory file uploaded for an import")
         return {"ok": True, **{k: r[k] for k in ("size", "sha256") if k in r}}
@@ -171,6 +186,8 @@ def routes(page) -> list[tuple]:
 
         def write():
             c = _client()
+            if "field_type" not in send and key not in [f.get("key") for f in c.get(f"field/{e}") or []]:
+                raise Refused(400, "choose the type of a new field", code="bad_field", field="field_type")
             c.post(f"field/{e}/{key}", send)
             return c.get(f"field/{e}")
         out = await anyio.to_thread.run_sync(run, write)
@@ -227,6 +244,7 @@ def routes(page) -> list[tuple]:
             ("/inventory/restore-preview", page.guard(restore_preview), "GET"),
             ("/inventory/klipper", page.guard(klipper), "GET"),
             ("/inventory/printer-edits", page.guard(printer_edits, write="helper"), "POST"),
+            ("/inventory/probe", page.guard(probe, write="helper"), "POST"),
             ("/inventory/upload", page.guard(upload, write=True, raw=True), "POST"),
             ("/inventory/fields/{entity}", page.guard(fields_read), "GET"),
             ("/inventory/fields/{entity}/{key}", page.guard(fields_write, write=True), "POST"),

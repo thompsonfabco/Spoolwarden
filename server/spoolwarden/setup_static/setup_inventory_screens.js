@@ -44,6 +44,7 @@ const WORDS = {
   inv_fields_name: "Name",
   inv_fields_order: "Order",
   inv_fields_type: "Type",
+  inv_fields_type_keep: "Type (needed for a new field)",
   inv_fields_add: "Add or save",
   inv_currency_title: "Currency",
   inv_currency_label: "Currency code",
@@ -65,7 +66,6 @@ const block = (screen, title, ...kids) => h("section", { class: "settings__block
   h("h3", { class: "settings__subtitle", tabindex: "-1", textContent: title }), ...kids);
 const mono = (text) => h("code", { class: "mono", textContent: text });
 const line = (text) => h("p", { textContent: text });
-const FIND_PRINT = /[0-9a-f]{64}/i;   // a certificate fingerprint named in a refusal
 
 function upload(file, code, onDone) {
   return new Promise((resolve, reject) => {
@@ -95,14 +95,24 @@ function importScreen(state) {
   const url = SW.field({ label: T("inv_import_url"), name: "import_url", attrs: { autocomplete: "off", placeholder: "http://" } });
   const anyway = SW.check ? SW.check({ label: T("inv_import_anyway"), checked: false }) : null;
   const question = { title: T("inv_import_title"), confirm: T("inv_import_url_button"), text: T("inv_import_confirm"), started: T("inv_import_started") };
-  const go = (trust) => (e) => startJob(box, "inventory_import_url", {
+  const start = (trust) => (e) => startJob(box, "inventory_import_url", {
     url: url._control.value.trim(), confirm: "import", import_anyway: !!(anyway && anyway._control.checked), ...(trust ? { trust_cert: trust } : {}),
-  }, question, e.currentTarget).catch((x) => offerTrust(x));
-  function offerTrust(x) {   // the refusal of an address whose certificate is unknown names its fingerprint
-    const m = FIND_PRINT.exec(String(x && x.message));
-    if (!m) { say(box, hubText(x.message), false); return; }
-    certBox.replaceChildren(line(T("inv_import_cert", { fingerprint: m[0] })), SW.btn(T("inv_import_cert_button"), { cls: "btn--ghost", action: "trust-cert", run: go(m[0]) }));
-  }
+  }, question, e.currentTarget).catch((x) => say(box, hubText(x.message), false));
+  // the address is read first (the helper's probe): a certificate the system does not trust is shown by its fingerprint and the owner confirms it
+  const go = (e) => {
+    const opener = e.currentTarget;
+    certBox.replaceChildren();
+    needCode(async () => {
+      let r;
+      try { r = await api("inventory/probe", { url: url._control.value.trim(), code: theCode() }); } catch (x) { say(box, hubText(x.message), false); return; }
+      if (r.tls && !r.trusted && r.cert_sha256) {
+        certBox.replaceChildren(line(T("inv_import_cert", { fingerprint: r.cert_sha256 })),
+          SW.btn(T("inv_import_cert_button"), { cls: "btn--ghost", action: "trust-cert", run: start(r.cert_sha256) }));
+        return;
+      }
+      await start(null)({ currentTarget: opener });
+    });
+  };
   const file = SW.field({ type: "file", label: T("inv_import_file"), name: "import_file", attrs: { "aria-required": "false" } });
   const send = SW.btn(T("inv_import_file_button"), { cls: "btn--ghost", action: "import-file", run: (e) => {
     const f = file._control.files[0];
@@ -115,7 +125,7 @@ function importScreen(state) {
       await startJob(box, "inventory_import_file", { confirm: "import" }, { ...question, confirm: T("inv_import_file_button") }, opener);
     });
   } });
-  return block("import", T("inv_import_title"), url, anyway, h("div", { class: "actions" }, SW.btn(T("inv_import_url_button"), { cls: "btn--primary", action: "import-url", run: go(null) })),
+  return block("import", T("inv_import_title"), url, anyway, h("div", { class: "actions" }, SW.btn(T("inv_import_url_button"), { cls: "btn--primary", action: "import-url", run: go })),
     certBox, file, h("div", { class: "actions" }, send), box);
 }
 
@@ -175,16 +185,19 @@ function klipperScreen(data) {
       SW.btn(T("inv_klipper_disable"), { cls: "btn--ghost", action: "klipper-disable", run: ask("disable") })), edits, box);
 }
 
+const FIELD_TYPES = ["text", "integer", "float", "boolean", "datetime", "choice"];   // the types a new field may have
+
 function fieldsScreen() {
   const kids = [];
   for (const entity of ["spool", "filament", "vendor"]) {
     const box = sbox(), table = h("div"), key = SW.field({ label: T("inv_fields_key"), name: entity + "_key" }), name = SW.field({ label: T("inv_fields_name"), name: entity + "_name" }),
-      order = SW.field({ label: T("inv_fields_order"), name: entity + "_order", type: "number" });
+      order = SW.field({ label: T("inv_fields_order"), name: entity + "_order", type: "number" }),
+      type = SW.field({ label: T("inv_fields_type"), type: "select", name: entity + "_type", value: "", options: [{ value: "", label: T("inv_fields_type_keep") }, ...FIELD_TYPES.map((t) => ({ value: t, label: t }))] });
     const paint = (r) => table.replaceChildren(h("ul", {}, ...(r.fields || []).map((f) => h("li", { textContent: `${f.key}: ${f.name} (${f.field_type}, ${f.order ?? 0})` }))));
     api("inventory/fields/" + entity).then(paint).catch((e) => say(box, hubText(e.message), false));
     const save = SW.btn(T("inv_fields_add"), { cls: "btn--ghost", action: "save-field-" + entity, run: () => settingAct(box, `inventory/fields/${entity}/${encodeURIComponent(key._control.value.trim())}`,
-      { name: name._control.value.trim(), ...(order._control.value !== "" ? { order: Number(order._control.value) } : {}) }, (r) => { paint(r); say(box, SW.t("common_saved"), true); }) });
-    kids.push(h("div", { "data-entity": entity }, h("h4", { textContent: entity }), table, key, name, order, h("div", { class: "actions" }, save), box));
+      { name: name._control.value.trim(), ...(order._control.value !== "" ? { order: Number(order._control.value) } : {}), ...(type._control.value ? { field_type: type._control.value } : {}) }, (r) => { paint(r); say(box, SW.t("common_saved"), true); }) });
+    kids.push(h("div", { "data-entity": entity }, h("h4", { textContent: entity }), table, key, name, order, type, h("div", { class: "actions" }, save), box));
   }
   return block("fields", T("inv_fields_title"), ...kids);
 }

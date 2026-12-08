@@ -55,6 +55,8 @@ class Inv:
         self._go("POST", path, body)
         if path.startswith("field/"):
             _, entity, key = path.split("/")
+            if key not in [f["key"] for f in self.fields[entity]] and "field_type" not in body:     # the contract: a new key needs its type
+                raise refusal("POST", path, 400, "field_type is required for a new field")
             self.fields[entity] = [f for f in self.fields[entity] if f["key"] != key] + [{"key": key, "field_type": "text", **body}]
         return {}
 

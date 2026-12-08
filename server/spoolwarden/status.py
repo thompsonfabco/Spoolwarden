@@ -479,6 +479,7 @@ def inventory_rows(cfg: dict, on: frozenset | set) -> Iterator[Row]:
     (F48). Each part is read through `setup_console.inventory_state`, which never raises: a part it cannot read is no row."""
     from . import cli
     from .setup_console import inventory_state as inv
+    refused = ""     # the text of a ValueError the client raised for a refused configuration
     try:
         version = configured_client(cfg, default=cli.Spoolman).ping()
         yield Row(OK, f"inventory service answering (v{version})", group="Hub", key="hub.inventory")
@@ -486,7 +487,11 @@ def inventory_rows(cfg: dict, on: frozenset | set) -> Iterator[Row]:
         from .inventory_backends import NATIVE_UNIT
         yield Row(FAIL, f"inventory service not answering: {e}", f"sudo systemctl start {NATIVE_UNIT}",
                   group="Hub", key="hub.inventory")
+    except ValueError as e:     # a config that still names the old backend: the client refuses; the unfinished-update row says why
+        refused = str(e)
     closed = inv.fail_closed(cfg)
+    if refused and not closed:
+        yield Row(FAIL, f"inventory service not reachable: {refused}", group="Hub", key="hub.inventory")
     if closed:
         yield Row(FAIL, closed["text"], closed["fix"], action=closed["action"], group="Hub", key="hub.inventory-unfinished")
     state = inv.listener(cfg)
@@ -508,16 +513,17 @@ def inventory_rows(cfg: dict, on: frozenset | set) -> Iterator[Row]:
                   f"sudo {address_texts.COMMAND} klipper-compat --pending", group="Printers", key="printers.klipper-pending")
     aside = inv.old_data()
     if aside:
-        yield Row(FAIL, catalogue_text("check_old_data", "{count} old inventory data items are kept on this machine", count=str(len(aside))),
-                  f"to list them: {address_texts.COMMAND} inventory old-data; to remove them: sudo {address_texts.COMMAND} inventory old-data remove",
-                  group="Hub", key="hub.old-data")
+        yield Row(INFO, catalogue_text("check_old_data", "{count} old inventory data items are kept on this machine", count=str(len(aside))),
+                  group="Hub", key="hub.old-data")     # a note, not a failure: nothing is wrong until the owner decides (plan 5.3)
+        yield Row(DETAIL, f"to list them: {address_texts.COMMAND} inventory old-data; to remove them: sudo {address_texts.COMMAND} inventory old-data remove",
+                  group="Hub", key="hub.old-data.detail")
     failed = inv.failed_usage()
     if failed:
         yield Row(FAIL, catalogue_text("check_failed_usage", "{count} usage reports could not be written to the inventory", count=str(len(failed))),
                   "add the grams by hand in the web app or the console", group="Hub", key="hub.failed-usage")
         for i, f in enumerate(failed[:5]):
             grams = "" if f["grams"] is None else f" {f['grams']:g} g"
-            yield Row(DETAIL, f"{f['printer']}{grams} at {f['at']}", key=f"hub.failed-usage.{i}")
+            yield Row(DETAIL, f"{f['printer']}{grams} at {f['at']}", group="Hub", key=f"hub.failed-usage.{i}")
 
 
 def _forwarded_loopback_rows() -> Iterator[Row]:
