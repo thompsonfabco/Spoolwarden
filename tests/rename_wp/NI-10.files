@@ -1,0 +1,20 @@
+STATE | open
+# NI-10: plan 6.2 and the Wave 1 brief; generated test lists expanded at 567194edd
+integrations/orca-spool-sync/spool_sync.py
+integrations/orca-spool-sync/tests/test_spool_sync.py
+tools/capture_klipper.py
+tools/e2e/__init__.py
+tools/e2e/__main__.py
+tools/e2e/e2e.py
+tools/e2e/fake_printer.py
+tools/e2e/fixtures.py
+tools/e2e/gcode_shell_command.py
+tools/e2e/klipper.sh
+tools/e2e/klipper_e2e.py
+tools/e2e/registry.py
+tools/e2e/render_tag_macro.py
+tools/e2e/run.sh
+tools/e2e/runner.py
+tools/e2e/scenarios_core.py
+tools/e2e/scenarios_enterprise.py
+tools/e2e/storage_e2e.py
