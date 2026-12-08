@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Checks for the rename sweep: the old-name guard and the work-package ownership check.
+"""Checks for the rename sweep and the native install: the old-name guard and the work-package ownership check.
 
   (no option)                 the guard: scan the repository for old names and compare with tests/old_names.txt
   --wp-files [--rev COMMIT]   read every tests/rename_wp/*.files and fail when two work packages whose state is `open`
@@ -9,15 +9,18 @@
                               the merge gate: compare the guard file and the ownership files of COMMIT (default HEAD;
                               `WORKTREE` reads the working tree) with those of BASE. A raised COUNT, or a new or changed
                               KEEP, BRIDGE or PENDING line, is refused unless the branch (B, else the current branch) is
-                              `rename/<WP>`, <WP> owns something in BASE, an OWNS line of BASE gives <WP> the class and
-                              area (a COUNT raise: that of the COUNT; a KEEP/BRIDGE line: the area of its glob's literal
-                              prefix, for every class N1-N6 on the lines it takes, or its regex matches when it takes
-                              none), and every new KEEP/BRIDGE line cites a ROW of BASE. A KEEP/BRIDGE line whose only
-                              change is a lower <max> is free, like a lowered COUNT. Any change to an OWNS or ROW line
-                              is refused unless the branch is `rename/A4` or `rename/W`; a PATHS change unless it is
-                              `rename/W`. On those two branches a new or changed KEEP/BRIDGE line needs no OWNS line (it
-                              must still cite a ROW of BASE and match something). Any other branch may only lower counts. When BASE has no guard file the gate
-                              passes (bootstrap: the guard's own merge is judged by its test alone).
+                              `rename/<WP>` or `native/<WP>`, <WP> owns something in BASE, an OWNS line of BASE gives
+                              <WP> the class and area (a COUNT raise: that of the COUNT; a KEEP/BRIDGE line: the area of
+                              its glob's literal prefix among the areas of its row family, for every class of that family
+                              on the lines it takes, or its regex matches when it takes none), and every new KEEP/BRIDGE
+                              line cites a ROW of BASE. A KEEP/BRIDGE line whose only change is a lower <max> is free,
+                              like a lowered COUNT. Any change to an OWNS or ROW line is refused unless the branch is
+                              `rename/A4`, `rename/W` or `native/NI-0`; a PATHS change unless it is `rename/W`. On those
+                              three branches a new or changed KEEP/BRIDGE line needs no OWNS line (it must still cite a
+                              ROW of BASE and match something), and COUNT lines of a class that has no COUNT line in BASE
+                              are that class's baseline, not a raise. Any other branch may only lower counts. When BASE
+                              has no guard file the gate passes (bootstrap: the guard's own merge is judged by its test
+                              alone).
   --tighten                   rewrite every COUNT line down to the current count (never up)
   --baseline [--fit-keep]     rewrite all COUNT lines from the current tree (a COUNT line for every baseline area, so
                               each is a known area); with --fit-keep also set every KEEP/BRIDGE <max> to its current
@@ -26,24 +29,28 @@
 The guard. Classes (a hit is one line of a file for one class, or, with `PATHS | on`, a tracked path):
   N1 filament-kit in any spelling   N2 the `fkit` word   N3 `fksync`/`fkpack`/`FKSYNC_`   N4 `FK_X`, `fk-x`, `fk_x`, `fkX`
   N5 `KitApi` `KitCap` `KitRoute` `KitProxy` `KitWire`   N6 the prose "the kit" and "Kit API"
+  N7 Spoolman: `spoolman` in any case, `7912`, `/api/v1/` (a content class only, never checked on paths)
+Row families: N1-N6 belong to the K/H/R rows, N7 to the S rows. A KEEP/BRIDGE line takes only the classes of its row's
+family, and each family has its own areas (the prefixes of its classes' COUNT and OWNS lines).
 Scanned: `git ls-files` (a walk of the tree when there is no .git), minus ITSELF (the guard's own files), SKIP_DIRS and
 SKIP_SUFFIXES (as tests/test_no_absent_references.py). Release notes are scanned.
 
 Data file tests/old_names.txt, one line each, fields separated by `|` (KEEP and BRIDGE: by ` | ` with spaces, so a regex
 may hold a bare `|`; the regex and glob may not hold ` | `, the reason may). Blank lines and `#` lines are ignored.
-  ROW | <id>                                  a row id of the plan that KEEP/BRIDGE lines may cite
-  KEEP | <glob> | <regex> | <max> | <ROW> | <reason>     (the row is a K row or H1)
-  BRIDGE | <glob> | <regex> | <max> | <ROW> | <retire at version or never>     (the row is an R row)
+  ROW | <id>                                  a row id of the plan that KEEP/BRIDGE lines may cite (`[KHRS]<n>`)
+  KEEP | <glob> | <regex> | <max> | <ROW> | <reason>     (the row is a K row, H1 or an S row)
+  BRIDGE | <glob> | <regex> | <max> | <ROW> | <retire at version or never>     (the row is an R row or an S row)
   PENDING | <path glob> | <WP>               covers paths while tests/rename_wp/<WP>.files says `open`; fails once `merged`
   COUNT | <class> | <area> | <n>             lines allowed per class and area (a missing line is 0)
   PATHS | on|off                              `on`: a tracked path matching N1-N4 and covered by no KEEP/BRIDGE/PENDING fails
   OWNS | <WP> | <class> | <area>             the gate lets <WP> raise that class in that area; an empty area is a grant
                                               for every area (it does not compete in the longest-prefix choice)
 
-Hit model. Areas are the path prefixes named in COUNT and OWNS lines, plus the empty prefix; the longest prefix wins.
-For each line of a file with at least one hit, the KEEP/BRIDGE lines whose glob matches the path are tried in file order;
-the first whose regex matches the line text takes the whole line (every class on it) and counts one toward its <max>.
-A line nobody takes counts one per class toward COUNT of its path's area. The check fails when a KEEP/BRIDGE line has
+Hit model. Areas are the path prefixes named in COUNT and OWNS lines of a family's classes, plus the empty prefix; the
+longest prefix wins. For each line of a file with at least one hit, and for each family with a class on that line, the
+KEEP/BRIDGE lines of that family whose glob matches the path are tried in file order; the first whose regex matches the
+line text takes the line for every class of its family and counts one toward its <max>. The classes of a family nobody
+takes count one each toward COUNT of the path's area in that family (so a line kept under H1 still counts its N7 hit). The check fails when a KEEP/BRIDGE line has
 more taken lines than <max>, when a COUNT is exceeded, when a KEEP/BRIDGE line is dead (no scanned path matches its glob,
 or its regex matches neither a line of a matching file nor the path of one; path matches count while PATHS is off, so
 host-layout path globs stay alive), when a PENDING glob matches no path or names a merged (or unknown) package, and, with
@@ -90,13 +97,17 @@ CLASSES = {  # class id -> pattern of one old-name form
     "N4": r"(?<![A-Za-z0-9])(?:FK_[A-Z]|fk[-_][a-z]|fk[A-Z])",
     "N5": r"\bKit(?:Api|Cap|Route|Proxy|Wire)\b",
     "N6": r"(?i)\bthe kit\b|\bKit API\b",
+    "N7": r"(?i)spoolman|7912|/api/v1/",
 }
 CLASS_RX = {name: re.compile(pattern) for name, pattern in CLASSES.items()}  # compiled CLASSES
 PATH_CLASSES = ("N1", "N2", "N3", "N4")  # classes checked on tracked paths when PATHS is on
+FAMILY = {"N1": "K", "N2": "K", "N3": "K", "N4": "K", "N5": "K", "N6": "K", "N7": "S"}  # class -> row family that may take it
+FAMILY_CLASS = {"K": "N1", "S": "N7"}  # the class a family's placeholder COUNT lines name (a known area with no hits)
 BASELINE_AREAS = ["server/tests/", "server/spoolwarden/", "server/spoolwarden/bridge/klipper/", "server/", "android/",
                   "pc-sync/", "install/", "get.sh", "tools/make_release.sh", "tools/", ".github/", "station/",
                   "printer-pack/", "tests/allowlists/", "tests/", "docs/", "release-notes/", ""]  # areas of a new baseline
-OWNS_BRANCHES = ("rename/A4", "rename/W")  # the only branches that may change OWNS or ROW lines
+OWNS_BRANCHES = ("rename/A4", "rename/W", "native/NI-0")  # the only branches that may change OWNS or ROW lines
+WP_PREFIXES = ("rename/", "native/")  # branch prefixes followed by a work-package id
 PATHS_BRANCH = "rename/W"  # the only branch that may change the PATHS line
 MAX_EXAMPLES = 3  # how many `path:line` examples a failing COUNT line prints
 
@@ -193,6 +204,21 @@ class Entry:
     def __post_init__(self) -> None:
         self.regex = re.compile(self.pattern, re.MULTILINE)
 
+    @property
+    def family(self) -> str:
+        """The row family of the cited row: `S` for an S row, `K` for K, H and R rows."""
+        return row_family(self.row)
+
+
+def row_family(row: str) -> str:
+    """`S` for an S row id, `K` for every other (K, H and R rows take the same classes)."""
+    return "S" if row.startswith("S") else "K"
+
+
+def family_classes(family: str) -> list[str]:
+    """The classes a row family takes, in CLASSES order."""
+    return [name for name in CLASSES if FAMILY[name] == family]
+
 
 @dataclass
 class Guard:
@@ -206,9 +232,10 @@ class Guard:
     owns: list[tuple[str, str, str]] = field(default_factory=list)  # OWNS (WP, class, area)
     lines: list[str] = field(default_factory=list)  # the file's lines as read, comments included
 
-    def areas(self) -> list[str]:
-        """Every area named by a COUNT or OWNS line, plus the root, longest first."""
-        names = {area for _, area in self.counts} | {area for _, _, area in self.owns} | {""}
+    def areas(self, family: str = "K") -> list[str]:
+        """Every area named by a COUNT or OWNS line of the family's classes, plus the root, longest first."""
+        names = ({area for name, area in self.counts if FAMILY[name] == family}
+                 | {area for _, name, area in self.owns if FAMILY[name] == family} | {""})
         return sorted(names, key=len, reverse=True)
 
 
@@ -233,7 +260,7 @@ def parse_guard(text: str, name: str = GUARD_PATH) -> Guard:
                 raise GuardError(f"{where}: bad regex: {exc}") from exc
             continue
         parts = [part.strip() for part in line.split("|")]
-        if kind == "ROW" and len(parts) == 2 and re.fullmatch(r"[KHR]\d+", parts[1]):
+        if kind == "ROW" and len(parts) == 2 and re.fullmatch(r"[KHRS]\d+", parts[1]):
             guard.rows.add(parts[1])
         elif kind == "PATHS" and len(parts) == 2 and parts[1] in ("on", "off") and not seen_paths:
             guard.paths_on, seen_paths = parts[1] == "on", True
@@ -248,8 +275,11 @@ def parse_guard(text: str, name: str = GUARD_PATH) -> Guard:
         else:
             raise GuardError(f"{where}: unrecognised or malformed line: {line}")
     for entry in guard.entries:
-        wanted = "K" if entry.kind == "KEEP" else "R"
-        if entry.row not in guard.rows or not (entry.row.startswith(wanted) or entry.row == "H1" and wanted == "K"):
+        if entry.kind == "KEEP":
+            fits, wanted = entry.row[:1] in ("K", "S") or entry.row == "H1", "K, H1 or S"
+        else:
+            fits, wanted = entry.row[:1] in ("R", "S"), "R or S"
+        if entry.row not in guard.rows or not fits:
             raise GuardError(f"{name}:{entry.number}: {entry.kind} cites {entry.row!r}, which is not a {wanted} ROW of this file")
     return guard
 
@@ -307,7 +337,7 @@ def scan(root: Path, guard: Guard, wp_states: dict[str, str]) -> Result:
     """Scan the repository and apply the hit model; `wp_states` maps a WP id to `open` or `merged`."""
     result = Result(taken=[0] * len(guard.entries), alive=[False] * len(guard.entries),
                     classes=[set() for _ in guard.entries])
-    areas = guard.areas()
+    areas = {family: guard.areas(family) for family in FAMILY_CLASS}
     files = list_files(root)
     globbed = [[fnmatch.fnmatchcase(path, entry.glob) for entry in guard.entries] for path in files]
     for path, flags in zip(files, globbed):
@@ -331,21 +361,24 @@ def scan(root: Path, guard: Guard, wp_states: dict[str, str]) -> Result:
         for number, names in sorted(found.items()):
             end = starts[number] - 1 if number < len(starts) else len(text)
             line = text[starts[number - 1]:end].rstrip("\r")
-            taker = next((i for i in mine if guard.entries[i].regex.search(line)), None)
-            if taker is not None:
-                result.taken[taker] += 1
-                result.classes[taker] |= names
-                continue
-            area = area_of(path, areas)
-            for name in sorted(names):
-                result.counts[(name, area)] = result.counts.get((name, area), 0) + 1
-                result.examples.setdefault((name, area), []).append(f"{path}:{number}")
+            for family in sorted({FAMILY[name] for name in names}):
+                mine_names = {name for name in names if FAMILY[name] == family}
+                taker = next((i for i in mine if guard.entries[i].family == family
+                              and guard.entries[i].regex.search(line)), None)
+                if taker is not None:
+                    result.taken[taker] += 1
+                    result.classes[taker] |= mine_names
+                    continue
+                area = area_of(path, areas[family])
+                for name in sorted(mine_names):
+                    result.counts[(name, area)] = result.counts.get((name, area), 0) + 1
+                    result.examples.setdefault((name, area), []).append(f"{path}:{number}")
     _judge(guard, wp_states, files, globbed, result, areas)
     return result
 
 
 def _judge(guard: Guard, wp_states: dict[str, str], files: list[str], globbed: list[list[bool]], result: Result,
-           areas: list[str]) -> None:
+           areas: dict[str, list[str]]) -> None:
     """Turn the scan into problems: dead or over-full entries, exceeded counts, pending lines, uncovered paths."""
     for i, entry in enumerate(guard.entries):
         where = f"{GUARD_PATH}:{entry.number}"
@@ -448,17 +481,19 @@ def baseline(root: Path, fit_keep: bool) -> int:
     """Regenerate the COUNT lines from the tree (and with fit_keep, the KEEP/BRIDGE maxima)."""
     try:
         guard = read_guard(root, None)
-        extra = sorted({a for _, _, a in guard.owns} | {a for _, a in guard.counts}, key=len, reverse=True)
-        for area in BASELINE_AREAS + extra:  # every known area gets a COUNT line so it stays a known area
-            guard.counts.setdefault(("N1", area), 0)
+        for family, placeholder in FAMILY_CLASS.items():  # every known area gets a COUNT line so it stays a known area
+            for area in BASELINE_AREAS + [a for a in guard.areas(family) if a]:
+                if not any(a == area and FAMILY[n] == family for n, a in guard.counts):
+                    guard.counts[(placeholder, area)] = 0
         result = scan(root, guard, _wp_states(root, None))
     except GuardError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     counts = {key: n for key, n in result.counts.items() if n}
-    for _, area in list(guard.counts):
-        if not any(a == area for _, a in counts):
-            counts[("N1", area)] = 0
+    for name, area in list(guard.counts):
+        family = FAMILY[name]
+        if not any(a == area and FAMILY[n] == family for n, a in counts):
+            counts[(FAMILY_CLASS[family], area)] = 0
     maxima = {e.number: result.taken[i] for i, e in enumerate(guard.entries)} if fit_keep else None
     _rewrite(root, guard, counts, maxima)
     return 0
@@ -510,9 +545,12 @@ def gate(root: Path, base: str, branch: str | None, rev: str | None) -> int:
     except (GuardError, WpFilesError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
-    wp = branch[len("rename/"):] if branch.startswith("rename/") and "/" not in branch[len("rename/"):] else None
+    wp = next((branch[len(p):] for p in WP_PREFIXES if branch.startswith(p) and branch[len(p):]
+               and "/" not in branch[len(p):]), None)
     problems: list[str] = []
-    raised = [(key, old.counts.get(key, 0), n) for key, n in sorted(head.counts.items()) if n > old.counts.get(key, 0)]
+    old_classes = {name for name, _ in old.counts}  # classes with a baseline in BASE
+    raised = [(key, old.counts.get(key, 0), n) for key, n in sorted(head.counts.items()) if n > old.counts.get(key, 0)
+              and not (branch in OWNS_BRANCHES and key[0] not in old_classes)]
     old_maxima: dict[tuple[str, str, str, str, str], list[int]] = {}  # old KEEP/BRIDGE line without its max -> the maxima
     for e in old.entries:
         old_maxima.setdefault(_entry_key(e), []).append(e.maximum)
@@ -526,12 +564,12 @@ def gate(root: Path, base: str, branch: str | None, rev: str | None) -> int:
         if wp is None or not owner_may(old, wp, name, area):
             problems.append(f"COUNT {name} in {area!r} raised {before} -> {after}: branch {branch!r} does not own it")
     if changes and wp is None:
-        problems.append(f"branch {branch!r} is not rename/<WP>: it may only lower counts")
+        problems.append(f"branch {branch!r} is not rename/<WP> or native/<WP>: it may only lower counts")
     elif changes and not (branch in OWNS_BRANCHES) and not any(w == wp for w, _, _ in old.owns):
         problems.append(f"package {wp} owns nothing in {GUARD_PATH} of {base}")
     if set(head.owns) != set(old.owns) or head.rows != old.rows:
         if branch not in OWNS_BRANCHES:
-            problems.append(f"OWNS or ROW lines changed: only {' and '.join(OWNS_BRANCHES)} may change them, not {branch!r}")
+            problems.append(f"OWNS or ROW lines changed: only {', '.join(OWNS_BRANCHES)} may change them, not {branch!r}")
     if head.paths_on != old.paths_on and branch != PATHS_BRANCH:
         problems.append(f"PATHS changed: only {PATHS_BRANCH} may change it, not {branch!r}")
     if wp is not None:
@@ -546,15 +584,14 @@ def gate(root: Path, base: str, branch: str | None, rev: str | None) -> int:
             except (GuardError, WpFilesError, OSError, tarfile.TarError) as exc:
                 print(f"error: {exc}", file=sys.stderr)
                 return 2
-            areas = old.areas()
             for i in new_idx:
                 e = head.entries[i]
                 if branch in OWNS_BRANCHES:  # the guard's own branches fix its data: no OWNS line needed, but the line must match something
                     if not alive[i]:
                         problems.append(f"{e.kind} line {e.number} ({e.glob}) matches nothing")
                     continue
-                area = area_of(re.split(r"[*?\[]", e.glob, maxsplit=1)[0], areas)
-                classes = taken[i] or {name for name in CLASSES if CLASS_RX[name].search(e.pattern)}
+                area = area_of(re.split(r"[*?\[]", e.glob, maxsplit=1)[0], old.areas(e.family))
+                classes = taken[i] or {name for name in family_classes(e.family) if CLASS_RX[name].search(e.pattern)}
                 problems += [f"{e.kind} line {e.number} ({e.glob}) takes {name} in {area!r}: package {wp} does not own it"
                              for name in sorted(classes) if not owner_may(old, wp, name, area)]
     problems += [f"package {name}: state went from merged to open" for name, state in old_states.items()

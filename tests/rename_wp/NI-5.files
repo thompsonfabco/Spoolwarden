@@ -1,0 +1,36 @@
+STATE | open
+# NI-5: plan 6.2 and the Wave 1 brief; generated test lists expanded at 567194edd
+server/spoolwarden/backup/__init__.py
+server/spoolwarden/backup/__main__.py
+server/spoolwarden/backup/archive.py
+server/spoolwarden/backup/assurance.py
+server/spoolwarden/backup/policy.py
+server/spoolwarden/backup/restore_flow.py
+server/spoolwarden/backup/retention.py
+server/spoolwarden/backup/verifier.py
+server/spoolwarden/backup_io.py
+server/spoolwarden/cli/cmd_backup.py
+server/spoolwarden/helper/_access_floors.py
+server/spoolwarden/helper/_jobs.py
+server/spoolwarden/helper/access.py
+server/spoolwarden/helper/ops_system.py
+server/spoolwarden/inventory_migration.py
+server/spoolwarden/update_preflight.py
+server/tests/test_backup.py
+server/tests/test_backup_assurance.py
+server/tests/test_backup_crypt.py
+server/tests/test_cli_output.py
+server/tests/test_console_backup.py
+server/tests/test_enterprise_c2_f_backup.py
+server/tests/test_enterprise_c2r_polnet_restore_flag.py
+server/tests/test_enterprise_c2r_restore_zip.py
+server/tests/test_enterprise_fix_g1_rootfs.py
+server/tests/test_enterprise_fix_g7_audit.py
+server/tests/test_enterprise_pg_backup_restore.py
+server/tests/test_enterprise_r12_rw1_last_admin.py
+server/tests/test_enterprise_root_proof_and_files.py
+server/tests/test_inventory_capture.py
+server/tests/test_inventory_migration.py
+server/tests/test_print_management_recovery_pm211.py
+server/tests/test_update_preflight.py
+tools/capture-inventory.py

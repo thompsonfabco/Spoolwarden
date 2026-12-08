@@ -1,0 +1,11 @@
+STATE | open
+# NI-13: plan 6.2 and the Wave 1 brief; generated test lists expanded at 567194edd
+get.sh
+install/install.sh
+install/migrate_preflight.py
+server/spoolwarden/cli/cmd_update_migrate.py
+server/spoolwarden/update_migration.py
+server/tests/test_af1_installer.py
+server/tests/test_install_batch.py
+server/tests/test_installer_fixes.py
+tests/test_update_migration.py

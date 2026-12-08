@@ -1,9 +1,14 @@
 """Fixture tests for tools/check_old_names.py (the --wp-files ownership check)."""
 from __future__ import annotations
 
+import os
+import shutil
+import stat
 import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent  # repository root for importing tools/
 TOOLS_DIR = REPO_ROOT / "tools"  # directory containing check_old_names.py
@@ -11,6 +16,19 @@ if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
 import check_old_names as con  # noqa: E402  # target module under test
+
+
+def _writable_retry(func, path, _exc) -> None:
+    """rmtree error handler: git writes read-only object files; make the path writable and retry once."""
+    os.chmod(path, stat.S_IWRITE)
+    func(path)
+
+
+@pytest.fixture(autouse=True)
+def _remove_fixture_repo(tmp_path):
+    """Remove each test's fixture files and temporary repositories when the test ends, passed or failed."""
+    yield
+    shutil.rmtree(tmp_path, onerror=_writable_retry)
 
 
 def _wp(root: Path, name: str, *lines: str) -> None:
@@ -110,6 +128,10 @@ CLASS_CASES = [  # one row per old-name form: a hit and a near miss
     ("N5", "KitWire()", "MyKitWire"),
     ("N6", "ask the kit about it", "the kitchen"),
     ("N6", "The Kit API is", "Kit APIs"),
+    ("N7", "the Spoolman server", "the spool manager"),
+    ("N7", "SPOOLMAN_URL=x", "SPOOL_MAN"),
+    ("N7", "listens on 7912", "listens on 7913"),
+    ("N7", "GET /api/v1/spool", "GET /api/v2/spool"),
 ]
 
 
@@ -503,6 +525,8 @@ def test_gate_checks_class_and_area_of_a_raised_or_new_keep_line(tmp_path, capsy
     assert _run(tmp_path, capsys, "--gate", "base", "--branch", "rename/E1")[0] == 1
     assert _run(tmp_path, capsys, "--gate", "base", "--branch", "rename/C6") == (0, "")
     _git(tmp_path, "reset", "-q", "--hard", "base")
+
+
 def test_gate_lets_any_branch_lower_a_keep_max_but_not_raise_it(tmp_path, capsys):
     _write(tmp_path, "a/one.txt", "x\n")
     _gate_repo(tmp_path, "COUNT | N1 | a/ | 0", "KEEP | a/one.txt | x | 2 | K1 | data")
@@ -534,3 +558,189 @@ def test_gate_still_needs_a_row_and_a_match_from_a4(tmp_path, capsys):
     _gate_append(tmp_path, "KEEP | a/one.txt | nomatch | 1 | K1 | matches nothing")
     code, out = _run(tmp_path, capsys, "--gate", "base", "--branch", "rename/A4")
     assert code == 1 and "matches nothing" in out
+
+
+# ---- the native install: S rows, class N7, row families, native/<WP> branches (NI-0) ----
+def _guard_s(root: Path, *lines: str) -> None:
+    """The guard file with ROW lines K1, H1, R1, S1 and S2 plus lines."""
+    _guard(root, "ROW | S1", "ROW | S2", *lines)
+
+
+def test_an_s_row_is_accepted_and_cited_by_keep_and_bridge(tmp_path, capsys):
+    _write(tmp_path, "a/one.py", "url = spoolman_url\nport = 7912\n")
+    _guard_s(tmp_path, "KEEP | a/one.py | spoolman | 1 | S1 | protocol name",
+             "BRIDGE | a/one.py | 7912 | 1 | S2 | 0.9.0")
+    assert _run(tmp_path, capsys) == (0, "")
+    for line in ("ROW | S", "ROW | X1", "ROW | s1"):  # the id is one of K, H, R, S and a number
+        _guard(tmp_path, line)
+        assert _run(tmp_path, capsys)[0] == 2, line
+    for line in ("KEEP | a/one.py | spoolman | 1 | R1 | a KEEP may not cite an R row",
+                 "BRIDGE | a/one.py | spoolman | 1 | K1 | a BRIDGE may not cite a K row",
+                 "BRIDGE | a/one.py | spoolman | 1 | H1 | nor H1",
+                 "KEEP | a/one.py | spoolman | 1 | S9 | an S row the file does not have"):
+        _guard_s(tmp_path, line)
+        assert _run(tmp_path, capsys)[0] == 2, line
+
+
+def test_an_n7_hit_outside_the_allow_list_fails(tmp_path, capsys):
+    _write(tmp_path, "server/a.py", "from .spoolman import SpoolmanClient\n")
+    _guard_s(tmp_path, "COUNT | N7 | server/ | 0")
+    code, out = _run(tmp_path, capsys)
+    assert code == 1 and "COUNT N7 in 'server/': 1 lines, allowed 0" in out and "server/a.py:1" in out
+
+
+def test_an_s_keep_takes_its_n7_lines(tmp_path, capsys):
+    _write(tmp_path, "server/a.py", "spoolman one\nspoolman two\n")
+    _guard_s(tmp_path, "COUNT | N7 | server/ | 0", "KEEP | server/a.py | (?i)spoolman | 2 | S1 | protocol")
+    assert _run(tmp_path, capsys) == (0, "")
+    _guard_s(tmp_path, "COUNT | N7 | server/ | 0", "KEEP | server/a.py | (?i)spoolman | 1 | S1 | protocol")
+    code, out = _run(tmp_path, capsys)
+    assert code == 1 and "KEEP S1 takes 2 lines, more than its max 1" in out
+
+
+def test_row_families_take_only_their_own_classes(tmp_path, capsys):
+    _write(tmp_path, "server/a.py", "filament-kit and spoolman\n")
+    _guard_s(tmp_path, "KEEP | server/a.py | spoolman | 1 | K1 | a K line never takes N7")
+    code, out = _run(tmp_path, capsys)
+    assert code == 1 and "COUNT N7 in ''" in out and "COUNT N1" not in out
+    _guard_s(tmp_path, "KEEP | server/a.py | filament-kit | 1 | S1 | an S line never takes N1")
+    code, out = _run(tmp_path, capsys)
+    assert code == 1 and "COUNT N1 in ''" in out and "COUNT N7" not in out
+    _guard_s(tmp_path, "KEEP | server/a.py | filament-kit | 1 | K1 | old name",
+             "KEEP | server/a.py | spoolman | 1 | S1 | protocol")  # one line, one taker per family
+    assert _run(tmp_path, capsys) == (0, "")
+
+
+def test_a_line_kept_under_h1_still_counts_its_spoolman_hit(tmp_path, capsys):
+    _write(tmp_path, "install/systemd/filament-kit.service", "After=network.target\nWants=spoolman.service filament-kit-x\n")
+    _guard_s(tmp_path, "KEEP | install/systemd/filament-kit* | filament-kit | 1 | H1 | host layout",
+             "COUNT | N7 | install/ | 0")
+    code, out = _run(tmp_path, capsys)
+    assert code == 1 and "COUNT N7 in 'install/': 1 lines, allowed 0" in out and "COUNT N1" not in out
+    _guard_s(tmp_path, "KEEP | install/systemd/filament-kit* | filament-kit | 1 | H1 | host layout",
+             "COUNT | N7 | install/ | 1")
+    assert _run(tmp_path, capsys) == (0, "")
+
+
+def test_n7_is_not_a_path_class(tmp_path, capsys):
+    _write(tmp_path, "server/spoolman_compat.py", "x = 1\n")
+    _guard_s(tmp_path, "PATHS | on")
+    assert _run(tmp_path, capsys) == (0, "")
+
+
+def test_an_n7_area_does_not_split_n1_n6_areas(tmp_path, capsys):
+    _write(tmp_path, "a/b.py", "filament-kit\nspoolman\n")
+    _guard_s(tmp_path, "COUNT | N1 | a/ | 1", "COUNT | N7 | a/ | 0", "COUNT | N7 | a/b.py | 1", "OWNS | NI-1 | N7 | a/b.py")
+    assert _run(tmp_path, capsys) == (0, "")  # N1 still counts in a/, N7 in a/b.py
+    _guard_s(tmp_path, "COUNT | N1 | a/ | 1", "COUNT | N7 | a/ | 1", "OWNS | NI-1 | N7 | a/b.py")
+    code, out = _run(tmp_path, capsys)
+    assert code == 1 and "COUNT N7 in 'a/b.py'" in out
+
+
+def test_a_keep_for_absent_code_is_dead(tmp_path, capsys):
+    _write(tmp_path, "server/a.py", "spoolman\n")
+    _guard_s(tmp_path, "COUNT | N7 | server/ | 1", "KEEP | server/new_module.py | (?i)spoolman | 0 | S1 | not written yet")
+    code, out = _run(tmp_path, capsys)
+    assert code == 1 and "KEEP line matches nothing (server/new_module.py" in out
+    _guard_s(tmp_path, "COUNT | N7 | server/ | 0", "KEEP | server/a.py | 7912 | 0 | S1 | the file is there, the code is not")
+    code, out = _run(tmp_path, capsys)
+    assert code == 1 and "KEEP line matches nothing" in out
+
+
+def test_baseline_writes_n7_areas_apart_from_n1_n6(tmp_path, capsys):
+    _write(tmp_path, "server/a.py", "spoolman\nfilament-kit\n")
+    _guard_s(tmp_path, "OWNS | NI-1 | N7 | server/a.py", "OWNS | B0 | N1 | server/")
+    assert _run(tmp_path, capsys, "--baseline") == (0, "")
+    counts = _counts(tmp_path)
+    assert "COUNT | N7 | server/a.py | 1" in counts and "COUNT | N1 | server/ | 1" in counts
+    assert "COUNT | N7 | tools/ | 0" in counts and "COUNT | N1 | tools/ | 0" in counts
+    assert not any(line.startswith("COUNT | N1 | server/a.py") for line in counts)  # an N7 area is no N1 area
+    assert _run(tmp_path, capsys) == (0, "")
+
+
+# the gate on native/<WP> branches; the base holds the guard as it was before NI-0 (no S rows, no N7)
+PRE_NI0 = ("COUNT | N1 | server/ | 1", "OWNS | B0 | N1 | server/", "OWNS | W | N1 |")  # guard lines of the pre-NI-0 base
+NI0A = ("ROW | S1", "ROW | S2", "OWNS | NI-1 | N7 | server/svc.py", "COUNT | N7 |  | 0", "COUNT | N7 | server/ | 1",
+        "COUNT | N7 | server/svc.py | 2")  # what NI-0a adds: S rows, OWNS lines, N7 baseline
+
+
+def _native_repo(root: Path) -> None:
+    """A repo tagged `base`: the pre-NI-0 guard, one open package NI-1, a Spoolman module and a listener file."""
+    _write(root, "server/spoolman.py", "class SpoolmanClient:\n")
+    _write(root, "server/svc.py", "PORT = 7912\nROUTE = '/api/v1/spool'\nfilament-kit\n")
+    _git(root, "init", "-q")
+    _guard(root, *PRE_NI0)
+    _wp(root, "NI-1", "STATE | open", "server/svc.py")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "base")
+    _git(root, "tag", "base")
+
+
+def test_ni0a_then_ni0b_pass_the_gate(tmp_path, capsys):
+    _native_repo(tmp_path)
+    assert _run(tmp_path, capsys)[0] == 1  # before NI-0a the N7 hits fail the guard
+    _gate_append(tmp_path, *NI0A)  # NI-0a
+    assert _run(tmp_path, capsys) == (0, "")
+    assert _run(tmp_path, capsys, "--gate", "base", "--branch", "native/NI-0") == (0, "")
+    code, out = _run(tmp_path, capsys, "--gate", "base", "--branch", "native/NI-1")
+    assert code == 1 and "OWNS or ROW lines changed" in out and "raised 0 -> 2" in out
+    _git(tmp_path, "tag", "ni0a")
+    _gate_edit(tmp_path, "COUNT | N7 | server/ | 1", "COUNT | N7 | server/ | 0")  # NI-0b: KEEP lines, COUNTs lowered
+    _gate_edit(tmp_path, "COUNT | N7 | server/svc.py | 2", "COUNT | N7 | server/svc.py | 0")
+    _gate_append(tmp_path, "KEEP | server/spoolman.py | (?i)spoolman | 1 | S1 | client re-export",
+                 "KEEP | server/svc.py | 7912|/api/v1/ | 2 | S2 | listener protocol")
+    assert _run(tmp_path, capsys) == (0, "")
+    assert _run(tmp_path, capsys, "--gate", "ni0a", "--branch", "native/NI-0") == (0, "")
+    code, out = _run(tmp_path, capsys, "--gate", "ni0a", "--branch", "native/NI-1")  # NI-1 owns svc.py only
+    assert code == 1 and "server/spoolman.py" in out and "does not own it" in out
+
+
+def test_a_wave_package_adds_s_keep_lines_only_in_its_own_n7_area(tmp_path, capsys):
+    _native_repo(tmp_path)
+    _gate_append(tmp_path, *NI0A)
+    _git(tmp_path, "tag", "ni0a")
+    _write(tmp_path, "server/svc.py", "PORT = 7912\nROUTE = '/api/v1/spool'\nNEW = '/api/v1/field'\nfilament-kit\n")
+    _gate_append(tmp_path, "KEEP | server/svc.py | 7912|/api/v1/ | 3 | S2 | listener protocol")
+    _gate_edit(tmp_path, "COUNT | N7 | server/svc.py | 2", "COUNT | N7 | server/svc.py | 0")
+    assert _run(tmp_path, capsys) == (0, "")
+    assert _run(tmp_path, capsys, "--gate", "ni0a", "--branch", "native/NI-1") == (0, "")
+    code, out = _run(tmp_path, capsys, "--gate", "ni0a", "--branch", "native/NI-5")
+    assert code == 1 and "takes N7 in 'server/svc.py': package NI-5 does not own it" in out
+
+
+def test_a_count_raise_is_refused_once_n7_has_a_baseline(tmp_path, capsys):
+    _native_repo(tmp_path)
+    _gate_append(tmp_path, *NI0A)
+    _git(tmp_path, "tag", "ni0a")
+    _gate_edit(tmp_path, "COUNT | N7 | server/ | 1", "COUNT | N7 | server/ | 2")
+    for branch in ("native/NI-0", "native/NI-1", "main"):  # N7 is in BASE now: no branch raises it unowned
+        code, out = _run(tmp_path, capsys, "--gate", "ni0a", "--branch", branch)
+        assert code == 1 and "COUNT N7 in 'server/' raised 1 -> 2" in out, branch
+    _git(tmp_path, "reset", "-q", "--hard", "ni0a")
+    _gate_edit(tmp_path, "COUNT | N7 | server/svc.py | 2", "COUNT | N7 | server/svc.py | 3")
+    assert _run(tmp_path, capsys, "--gate", "ni0a", "--branch", "native/NI-1") == (0, "")  # its own area
+    assert _run(tmp_path, capsys, "--gate", "ni0a", "--branch", "native/NI-0")[0] == 1
+
+
+def test_native_branch_names(tmp_path, capsys):
+    _gate_repo(tmp_path)
+    _gate_edit(tmp_path, "COUNT | N1 | server/ | 1", "COUNT | N1 | server/ | 4")
+    assert _run(tmp_path, capsys, "--gate", "base", "--branch", "native/B0") == (0, "")
+    for branch in ("native/", "native/B0/x", "natives/B0", "native-B0"):
+        code, out = _run(tmp_path, capsys, "--gate", "base", "--branch", branch)
+        assert code == 1 and "is not rename/<WP> or native/<WP>" in out, branch
+    _git(tmp_path, "reset", "-q", "--hard", "base")
+    _gate_append(tmp_path, "ROW | S1", "OWNS | NI-1 | N7 | server/")
+    assert _run(tmp_path, capsys, "--gate", "base", "--branch", "native/NI-0") == (0, "")
+    for branch in ("native/NI-1", "native/NI-00", "rename/NI-0"):
+        code, out = _run(tmp_path, capsys, "--gate", "base", "--branch", branch)
+        assert code == 1 and "OWNS or ROW lines changed" in out, branch
+
+
+def test_a_new_class_baseline_is_free_only_on_the_guards_own_branches(tmp_path, capsys):
+    _gate_repo(tmp_path)
+    _gate_append(tmp_path, "COUNT | N7 | server/ | 5")
+    for branch in ("rename/A4", "rename/W", "native/NI-0"):
+        assert _run(tmp_path, capsys, "--gate", "base", "--branch", branch) == (0, ""), branch
+    code, out = _run(tmp_path, capsys, "--gate", "base", "--branch", "rename/B0")
+    assert code == 1 and "COUNT N7 in 'server/' raised 0 -> 5" in out
