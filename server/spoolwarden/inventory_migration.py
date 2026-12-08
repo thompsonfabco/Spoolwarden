@@ -1683,6 +1683,20 @@ def _printers_pending(cfg: dict) -> tuple:
         return ()
 
 
+def pending_now(pending) -> tuple:
+    """`pending` (the printers the report recorded at the cutover) as it stands now: a `listener_off` entry is dropped once the
+    listener runs, because `modules apply` starts it after the cutover and a report must not warn about a listener that is on."""
+    pending = tuple(pending or ())
+    if any(getattr(p, "reason", "") == "listener_off" for p in pending):
+        try:
+            on = takeover._listener_is_on(config.load())
+        except (OSError, ValueError):
+            on = False  # the settings cannot be read: the report's own list stands
+        if on:
+            return tuple(p for p in pending if getattr(p, "reason", "") != "listener_off")
+    return pending
+
+
 def add_report_notes(notes) -> None:
     """Add `notes` to the report (nothing when there is no report): the update's printers left to set by hand."""
     report = read_report()

@@ -52,8 +52,10 @@ def _empty(sm) -> bool:
 
 
 def _pending(report) -> list[dict]:
+    from .. import inventory_migration
+
     return [{"printer_id": p.printer_id, "name": p.name, "server": p.server, "reason": p.reason}
-            for p in (getattr(report, "printers_pending", None) or ())]
+            for p in inventory_migration.pending_now(getattr(report, "printers_pending", None))]
 
 
 def _old_data() -> list[dict]:

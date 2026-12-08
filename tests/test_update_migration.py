@@ -1793,9 +1793,10 @@ def test_a_printer_on_another_spoolman_is_elsewhere_whatever_the_listener_does(s
     assert [o.reason for o in takeover.printers_off_hub({})] == ["elsewhere"] and asked == []
 
 
-def test_the_update_output_names_the_printers_and_the_one_way_to_switch_the_listener_on(server_env):
+def test_the_update_output_names_the_printers_and_the_one_way_to_switch_the_listener_on(server_env, monkeypatch):
     from types import SimpleNamespace
     e = server_env
+    monkeypatch.setattr(e.im.takeover, "state", lambda cfg: SimpleNamespace(on=False))      # the report reads the listener as it is now
     off = e.im.takeover.OffHub("v1", "Voron", "127.0.0.1:7912", "listener_off")
     elsewhere = e.im.takeover.OffHub("v2", "Prusa", "192.0.2.9:7912", "elsewhere")
     report = SimpleNamespace(counts=SimpleNamespace(vendors=1, filaments=2, spools=3),
@@ -1809,6 +1810,39 @@ def test_the_update_output_names_the_printers_and_the_one_way_to_switch_the_list
     assert "1 printers still need their Spoolman address set to this Hub." in lines          # the other printer keeps its line
     report.printers_pending = ()
     assert not any("listener" in l for l in e.um.report_lines(report))
+
+
+def test_the_report_reads_the_listener_as_it_is_when_it_reports_not_as_it_was_at_the_cutover(server_env, monkeypatch):
+    """A-RC2: the cutover only installs the listener's unit; `modules apply` starts it. Cutover, then apply, then finish, with
+    no fixed `takeover.state`: the finish line, the console's inventory state and the API answer must not warn about a listener
+    that is on, and must still warn while it is off."""
+    from types import SimpleNamespace
+    pytest.importorskip("spoolwarden.api.routes_inventory", reason="the web extras are not installed here")
+    from spoolwarden.api import routes_inventory
+    from spoolwarden.setup_console import inventory_state
+    e = server_env
+    takeover, _ = _klipper_on_this_hub(monkeypatch, server="http://127.0.0.1:7912", listener_on=False)
+    live = {"on": False}        # the unit's state: only installed after the cutover, enabled by `modules apply`
+    monkeypatch.setattr(takeover, "state", lambda cfg: SimpleNamespace(on=live["on"]))
+    pending = e.im._printers_pending({})                                        # the cutover records the printers
+    assert [(o.printer_id, o.reason) for o in pending] == [("v1", "listener_off")]
+    report = SimpleNamespace(counts=SimpleNamespace(vendors=1, filaments=2, spools=3),
+                             fields=SimpleNamespace(added=(), merged=(), conflicts=()),
+                             anomalies=SimpleNamespace(null_initial_weight=(), used_over_initial=(), shared_nfc=()),
+                             difference=None, identity=SimpleNamespace(kind="managed"), printers_pending=pending, notes=())
+    e.results["read_report"] = report
+    said = []
+    e.um.finish(out=said.append)                                                # `modules apply` has not run yet
+    assert any("Voron reports to this Hub's port 7912" in line for line in said)
+    assert [p["reason"] for p in inventory_state.printers_pending(report)] == ["listener_off"]
+    live["on"] = True                                                           # `modules apply` started the listener
+    said.clear()
+    e.um.finish(out=said.append)
+    assert not any("7912" in line or "listener" in line.lower() or "klipper-compat" in line for line in said)
+    assert inventory_state.printers_pending(report) == [] and routes_inventory._pending(report) == []
+    other = SimpleNamespace(printer_id="v2", name="Prusa", server="192.0.2.9:7912", reason="elsewhere")
+    report.printers_pending = (*pending, other)                                 # another printer's own reason is never dropped
+    assert [p["printer_id"] for p in inventory_state.printers_pending(report)] == ["v2"]
 
 
 def _tree(path: Path, size: int) -> None:

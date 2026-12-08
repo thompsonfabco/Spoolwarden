@@ -63,7 +63,7 @@ def printers_pending(rep=None) -> list[dict]:
     """The printers the import left on a Spoolman address: `{printer_id, name, server, reason}`, from the report."""
     rep = rep if rep is not None else report()
     out = []
-    for p in getattr(rep, "printers_pending", None) or ():
+    for p in inventory_migration.pending_now(getattr(rep, "printers_pending", None)):   # the listener as it is now
         out.append({"printer_id": getattr(p, "printer_id", ""), "name": getattr(p, "name", ""),
                     "server": getattr(p, "server", None), "reason": getattr(p, "reason", "")})
     return out
