@@ -1241,6 +1241,25 @@ def test_repoint_names_every_printer_when_setting_them_fails(server_env, monkeyp
     assert f"On V1, set: {_hub_line()}" in said and f"On V2, set: {_hub_line()}" in said and len(notes) == 2
 
 
+def test_repoint_still_ends_well_when_even_the_hand_line_cannot_be_worked_out(server_env, monkeypatch):
+    """B-RR1: an error while working out a hand line (unreachable or failed printer) never fails the finished update."""
+    from spoolwarden import moonraker_takeover as takeover
+
+    def broken(printer):
+        raise OSError("no interfaces")
+
+    def boom(*a, **k):
+        raise takeover.TakeoverError("This Hub has no network address a printer can reach.")
+
+    monkeypatch.setattr(takeover, "hand_line", broken)
+    monkeypatch.setattr(takeover, "point_at_hub", boom)
+    said, notes, wrote = _repoint_case(server_env, monkeypatch, addresses={"v1": ["10.0.0.5"], "v2": ["10.0.0.6"]},
+                                       reasons={"v1": "unreachable", "v2": "elsewhere"})
+    placeholder = f"[{takeover.SECTION}] server: http://<this Hub's address>:{takeover.PORT}"
+    assert f"On V1, set: {placeholder}" in said and f"On V2, set: {placeholder}" in said and len(notes) == 2
+    assert "V1 was not set to report to this Hub: it could not be reached." in said
+
+
 def test_the_report_lines_repeat_the_printers_left_to_set_by_hand(server_env):
     ns = argparse.Namespace
     hand = server_env.um.HAND_NOTE + "V1: it could not be reached; on it, set: " + _hub_line()

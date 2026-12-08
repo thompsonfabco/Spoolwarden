@@ -136,15 +136,22 @@ def repoint_printers(policy, *, out=print) -> None:
         return
     if not chosen:
         return
-    hand = [takeover.Instruction(k, p.name or k, takeover.hand_line(p), "unreachable")
-            for k, p in chosen.items() if off[k] == "unreachable"]
+
+    def line(printer) -> str:
+        """The line to set by hand; a placeholder for the Hub's address when even that cannot be worked out."""
+        try:
+            return takeover.hand_line(printer)
+        except (OSError, ValueError, takeover.TakeoverError):
+            return f"[{takeover.SECTION}] server: http://<this Hub's address>:{takeover.PORT}"
+
+    hand = [takeover.Instruction(k, p.name or k, line(p), "unreachable") for k, p in chosen.items() if off[k] == "unreachable"]
     reachable = {k: p for k, p in chosen.items() if off[k] != "unreachable"}
     written = ()
     try:
         written, instructions = takeover.point_at_hub(reachable, policy, write=True, every=True)
         hand += instructions
     except (OSError, ValueError, takeover.TakeoverError):
-        hand += [takeover.Instruction(k, p.name or k, takeover.hand_line(p), "failed") for k, p in reachable.items()]
+        hand += [takeover.Instruction(k, p.name or k, line(p), "failed") for k, p in reachable.items()]
     try:
         _migration().refresh_printers_pending()
     except (OSError, ValueError):
