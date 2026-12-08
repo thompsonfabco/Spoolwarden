@@ -39,8 +39,9 @@ def names_spoolman(raw: dict) -> bool:
     config.load_raw(), config.xml first and config.json only when it is newer, which the preflight reads the same way)."""
     if raw.get("inventory_backend", "spoolman") != "spoolman":
         return False
-    on = modules.enabled(raw)
-    return "server" in on or "spoolman" in on
+    mods = raw.get("modules") if isinstance(raw.get("modules"), dict) else {}  # the saved feature switches, as written
+    # the old `spoolman` feature is read from the saved switches: since 0.8.0 `modules.enabled` no longer knows it
+    return "server" in modules.enabled(raw) or mods.get("spoolman") is True
 
 
 def failure_line(raw: dict) -> str:
