@@ -6044,7 +6044,7 @@ window.SW_TEXT = Object.freeze({
   "inv_import_cert_button": "Trust this certificate and import",
   "inv_import_started": "The import is running.",
   "inv_import_uploading": "Uploading the file...",
-  "inv_import_file_wal": "A database file that was still in use may miss the newest changes, because they can wait in files that are not uploaded. Stop Spoolman first, or use its backup.",
+  "inv_import_file_wal": "If the old inventory program was running when this file was copied, its newest changes may be missing. Stop that program and copy the file again, or use its backup.",
   "inv_report_title": "Import report",
   "inv_report_none": "Nothing was imported on this Hub.",
   "inv_report_counts": "Imported {vendors} vendors, {filaments} filaments and {spools} spools.",

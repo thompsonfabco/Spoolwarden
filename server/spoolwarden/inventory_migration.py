@@ -915,43 +915,46 @@ def _sha_file(path: Path) -> str:
     return h.hexdigest()
 
 
-WAL_ALONE_NOTE = ("The file is in WAL mode and came without its -wal and -shm files, so it may miss the newest "
-                  "changes. Stop the old inventory program, or use its backup.")  # report note for such a file
+WAL_ALONE_NOTE = ("The file is in WAL mode and came without its -wal and -shm files. If the old inventory program "
+                  "was running when it was copied, its newest changes may be missing; stop it and copy the file "
+                  "again, or use its backup.")  # report note for such a file (English on every interface, like the other notes)
 
 
-def _wal_alone(path: Path) -> bool:
-    """True when the file's header says WAL mode and neither a -wal nor a -shm file lies beside it."""
+def _wal_alone(path: Path, beside: bool = True) -> bool:
+    """True when the file's header says WAL mode and neither a -wal nor a -shm file lies beside it (`beside` False:
+    the header alone decides, for a pinned file whose neighbours the Hub user could have put there)."""
     try:
         with open(path, "rb") as fh:
             head = fh.read(20)
     except OSError:
         return False
     return (head[:16] == b"SQLite format 3\0" and len(head) == 20 and head[18] == 2
-            and not any(path.with_name(path.name + suffix).is_file() for suffix in ("-wal", "-shm")))
+            and not (beside and any(path.with_name(path.name + suffix).is_file() for suffix in ("-wal", "-shm"))))
 
 
-def _flatten(db, scratch: Path, into: Path, as_is: bool) -> None:
-    """Write what `db` reads (the -wal included) as one self-contained rollback-journal file `into` (new, mode 0600).
-    A WAL-mode file that came without sidecars (`as_is`) is written as it is, so the report can still warn about it."""
-    flat = scratch / ("spoolman.db" if as_is else "flat.db")
-    if not as_is:
-        with closing(sqlite3.connect(flat)) as out:
-            db.backup(out)
-            out.execute("PRAGMA journal_mode=DELETE")
+def _flatten(db, scratch: Path, into: Path) -> None:
+    """Write what `db` reads (the -wal included) as one self-contained rollback-journal file `into` (new, mode 0600),
+    so a -wal put beside the pin later is never read."""
+    flat = scratch / "flat.db"
+    with closing(sqlite3.connect(flat)) as out:
+        db.backup(out)
+        out.execute("PRAGMA journal_mode=DELETE")
     with flat.open("rb") as fin, bio.create_excl(into) as fout:
         shutil.copyfileobj(fin, fout)
 
 
-def read_database_file(path: Path, scratch: Path, *, rows: bool = True, into: Path | None = None) -> tuple[dict | None, str]:
-    """Read a Spoolman database file through a private copy (with any -wal/-shm beside it); returns (rows, sha256),
-    rows None when only the schema is asked for. The source is only read. Refuses while a writer holds it. With
-    `into`, the file as read is also written there as one self-contained file (a later read needs no sidecar)."""
+def read_database_file(path: Path, scratch: Path, *, rows: bool = True, into: Path | None = None,
+                       sidecars: bool = True) -> tuple[dict | None, str]:
+    """Read a Spoolman database file through a private copy (with any -wal/-shm beside it unless `sidecars` is False,
+    for a pinned file); returns (rows, sha256), rows None when only the schema is asked for. The source is only read.
+    Refuses while a writer holds it. With `into`, the file as read is also written there as one self-contained file
+    (a later read needs no sidecar)."""
     if not path.is_file():
         raise MigrationError("The Spoolman file is not there.")
     if _writer_holds(path):
         raise MigrationError("A program is writing to that Spoolman file. Stop it, or upload a copy.")
     copy = scratch / "spoolman.db"
-    for suffix in ("", "-wal", "-shm"):
+    for suffix in ("", "-wal", "-shm") if sidecars else ("",):
         src = path.with_name(path.name + suffix)
         if src.is_file():
             shutil.copyfile(src, scratch / ("spoolman.db" + suffix))
@@ -963,7 +966,7 @@ def read_database_file(path: Path, scratch: Path, *, rows: bool = True, into: Pa
             if not rows:
                 _check_schema(db)
                 if into is not None:
-                    _flatten(db, scratch, into, _wal_alone(path))
+                    _flatten(db, scratch, into)
                 return None, sha
             return _file_rows(db), sha
     except sqlite3.Error:
@@ -982,14 +985,15 @@ def check_file(path: Path, into: Path | None = None) -> str:
 
 
 def _capture_file(path: Path) -> Snapshot:
+    pinned = Path(path).name == PENDING_FILE  # the pin lies where the Hub user can write: its neighbours are ignored
     folder = Path(_scratch_root()) / (".import-read-" + secrets.token_hex(6))
     folder.mkdir(mode=0o700)
     try:
-        rows, sha = read_database_file(path, folder)
+        rows, sha = read_database_file(path, folder, sidecars=not pinned)
     finally:
         shutil.rmtree(folder, ignore_errors=True)
     notes = (f"{rows['tags']} tag rows in the file were not imported",) if rows["tags"] else ()
-    if _wal_alone(Path(path)):
+    if _wal_alone(Path(path), beside=not pinned):
         notes += (WAL_ALONE_NOTE,)
     return Snapshot(rows["vendors"], rows["filaments"], rows["spools"], rows["fields"], rows["settings"],
                     SourceIdentity("file", None, SUPPORTED_VERSIONS[0], None, sha), None, notes)
@@ -1584,6 +1588,7 @@ def run_cli_import(*, url: str | None = None, path: str | None = None, trust_cer
             src = Path(path)
             if not src.is_file():
                 return refuse(f"{path}: no such file")
+            lone_wal = _wal_alone(src)   # decided here, from the given file: the pin is flattened and says nothing of it
             dest = inventory_file_path()
             part = dest.with_name(dest.name + ".part")
             bio.unlink(part)
@@ -1593,7 +1598,7 @@ def run_cli_import(*, url: str | None = None, path: str | None = None, trust_cer
                 bio.unlink(part)
                 raise
             os.replace(part, dest)
-            write_request("inventory_import_file")
+            write_request("inventory_import_file", wal_alone=lone_wal)
     except (MigrationError, OSError, ValueError) as exc:
         return refuse(str(exc))
     return run_pending()
@@ -1658,6 +1663,7 @@ def _run_import(req: dict) -> int:
         source = Source("file", "", str(inventory_file_path()))
     else:
         source = Source("url", "", req.get("url"))
+    notes_in = (WAL_ALONE_NOTE,) if _flag(req, "wal_alone") else ()  # decided from the given file at check time
     answers = Answers(import_anyway=_flag(req, "import_anyway"), trust_cert=req.get("trust_cert") or None)
     step = steps.Steps(4).next
     step("Checking the inventory")
@@ -1673,13 +1679,16 @@ def _run_import(req: dict) -> int:
         staged = stage(snapshot)
         import_into_empty(staged, units=_hub_units(cfg), step=step)
     step("Writing the import report")
-    report = dataclasses.replace(staged.report, finished=_now_iso(), notes=staged.report.notes + tuple(notes),
+    report = dataclasses.replace(staged.report, finished=_now_iso(),
+                                 notes=staged.report.notes + notes_in + tuple(notes),
                                  printers_pending=_printers_pending(cfg))
     _write_report(report)
     if source.kind == "file":
         bio.unlink(inventory_file_path())
     print(f"Imported {report.counts.vendors} vendors, {report.counts.filaments} filaments and "
           f"{report.counts.spools} spools.", flush=True)
+    for note in report.notes:
+        print(note, flush=True)
     if report.printers_pending:
         print(f"{len(report.printers_pending)} Klipper printers do not report to this Hub yet; see the report.",
               flush=True)

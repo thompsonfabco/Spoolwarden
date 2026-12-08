@@ -801,7 +801,7 @@ def _wal_header_only(path: Path) -> Path:
     src = _odd_db(path)
     with closing(sqlite3.connect(src)) as db:
         db.execute("PRAGMA journal_mode=WAL")
-    assert src.read_bytes()[18:20] == b"" and not list(path.parent.glob(path.name + "-*"))
+    assert src.read_bytes()[18:20] == b"\x02\x02" and not list(path.parent.glob(path.name + "-*"))
     return src
 
 
@@ -831,6 +831,78 @@ def test_cli_import_of_a_lone_wal_mode_file_warns_in_the_report(native, tmp_path
     _cli_env(native, monkeypatch)
     assert mig.run_cli_import(path=str(_wal_header_only(tmp_path / "alone.db")), yes=True) == 0, capsys.readouterr().out
     assert mig.WAL_ALONE_NOTE in mig.read_report().notes and mig.read_report().counts == mig.Counts(1, 1, 2)
+
+
+def _imported_used_weights() -> set:
+    """The used weights of the spools now in the native inventory."""
+    with closing(sqlite3.connect(mig.native_db())) as db:
+        return {json.loads(r[0])["used_weight"] for r in db.execute("SELECT payload FROM spool")}
+
+
+def _donor_wal(pin: Path, tmp_path: Path) -> Path:
+    """A valid -wal for a copy of `pin` whose spools all read used_weight 77: it is made by a donor copy that is kept
+    open (so SQLite does not fold it back) and copied away."""
+    donor = tmp_path / "donor.db"
+    donor.write_bytes(pin.read_bytes())
+    with closing(sqlite3.connect(donor)) as db:
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("PRAGMA wal_autocheckpoint=0")
+        db.execute("UPDATE spool SET used_weight = 77.0")
+        db.commit()
+        wal = tmp_path / "planted.wal"
+        wal.write_bytes((tmp_path / "donor.db-wal").read_bytes())
+    return wal
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX ownership")
+def test_a_wal_planted_beside_the_pin_is_not_read_and_does_not_hide_the_warning(native, tmp_path, monkeypatch, capsys):
+    """The Hub user can write the state folder: a -wal or -shm it puts beside the pinned upload must change nothing."""
+    _cli_env(native, monkeypatch)
+    given = _wal_header_only(tmp_path / "given.db")
+    wal = _donor_wal(given, tmp_path)
+    control = tmp_path / "control.db"                                   # the same bytes with the donor's -wal: it does change them
+    control.write_bytes(given.read_bytes())
+    (tmp_path / "control.db-wal").write_bytes(wal.read_bytes())
+    assert {s["used_weight"] for s in mig.capture(mig.Source("file", "", str(control)), mig.Answers()).spools} == {77.0}
+    # the console's pin is the uploaded file as it came (a lone WAL-mode file); the check wrote nothing beside it
+    pin = mig.inventory_file_path()
+    pin.write_bytes(given.read_bytes())
+    pin.chmod(0o600)
+    for suffix in ("-wal", "-shm"):
+        (pin.parent / (pin.name + suffix)).write_bytes(wal.read_bytes() if suffix == "-wal" else b"\0" * 32768)
+    mig.write_request("inventory_import_file")
+    assert mig.run_pending() == 0, capsys.readouterr().out
+    report = mig.read_report()
+    assert report.counts == mig.Counts(1, 1, 2) and mig.WAL_ALONE_NOTE in report.notes   # warning shown, nothing read from the -wal
+    assert 77.0 not in _imported_used_weights()                          # the planted -wal changed nothing
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX ownership")
+def test_cli_import_pins_a_lone_wal_mode_file_flattened_and_ignores_a_planted_wal(native, tmp_path, monkeypatch, capsys):
+    _cli_env(native, monkeypatch)
+    given = _wal_header_only(tmp_path / "given.db")
+    wal = _donor_wal(given, tmp_path)
+    pin = mig.inventory_file_path()
+    real_run = mig.run_pending
+
+    def plant_then_run():
+        assert pin.read_bytes()[18:20] == b"\x01\x01"                      # rollback mode: it holds no WAL header
+        (pin.parent / (pin.name + "-wal")).write_bytes(wal.read_bytes())
+        return real_run()
+
+    monkeypatch.setattr(mig, "run_pending", plant_then_run)
+    assert mig.run_cli_import(path=str(given), yes=True) == 0, capsys.readouterr().out
+    assert mig.WAL_ALONE_NOTE in mig.read_report().notes                   # decided from the given file, carried in the request
+    assert 77.0 not in _imported_used_weights()                          # the planted -wal changed nothing
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX ownership")
+def test_the_import_command_prints_the_report_notes(native, tmp_path, monkeypatch, capsys):
+    """`inventory import --from-file` (and so the console's job output) ends with the report's notes, the warning included."""
+    _cli_env(native, monkeypatch)
+    assert mig.run_cli_import(path=str(_wal_header_only(tmp_path / "alone.db")), yes=True) == 0
+    assert mig.WAL_ALONE_NOTE in capsys.readouterr().out.splitlines()
+    assert not mig.inventory_file_path().exists()
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX ownership")

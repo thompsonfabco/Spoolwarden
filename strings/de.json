@@ -6475,7 +6475,7 @@
   "inv_import_cert_button": "Diesem Zertifikat vertrauen und importieren",
   "inv_import_started": "Der Import läuft.",
   "inv_import_uploading": "Datei wird hochgeladen...",
-  "inv_import_file_wal": "Einer Datenbankdatei, die noch in Benutzung war, können die neuesten Änderungen fehlen, weil sie in Dateien warten können, die nicht hochgeladen werden. Beende Spoolman zuerst oder nutze dessen Sicherung.",
+  "inv_import_file_wal": "Wenn das alte Inventarprogramm beim Kopieren dieser Datei lief, können die neuesten Änderungen fehlen. Beende dieses Programm und kopiere die Datei erneut oder nutze dessen Sicherung.",
   "inv_report_title": "Importbericht",
   "inv_report_none": "Auf diesem Hub wurde nichts importiert.",
   "inv_report_counts": "Importiert: {vendors} Hersteller, {filaments} Filamente und {spools} Spulen.",
