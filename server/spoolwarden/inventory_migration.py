@@ -1752,7 +1752,7 @@ def convert_archive(work_zip: Path, scratch: Path):
                     el.set("size", str(size))
                     w.root.append(el)
                 w.finish(kit=__version__, created=m.created, mods=[x for x in m.modules if x != "spoolman"],
-                         units={}, source="converted from a Spoolman backup", host_name=m.host)
+                         units={}, source="converted from a Spoolman backup", host_name=m.host, mtime=stamp)
     except BackupError:
         raise
     except MigrationError as e:

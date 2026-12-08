@@ -502,6 +502,20 @@ def test_convert_spoolman_archive_is_a_pure_function_of_the_file(spoolman_zip, t
     assert m.native_inventory is not None and m.meta_inventory is not None and m.spoolman is None
 
 
+def test_convert_spoolman_archive_does_not_depend_on_the_clock(spoolman_zip, tmp_path, monkeypatch):
+    """Two conversions an hour apart give the same bytes: no member, the manifest included, takes the wall clock."""
+    import time as time_mod
+    from spoolwarden.backup import restore_flow
+    real_time = time_mod.time  # the unpatched clock, shifted below
+    outs = []
+    for n, shift in enumerate((0, 3600)):
+        monkeypatch.setattr(time_mod, "time", lambda: real_time() + shift)
+        scratch = tmp_path / f"c{n}"
+        scratch.mkdir()
+        outs.append(restore_flow.convert_spoolman_archive(spoolman_zip, scratch)[0].read_bytes())
+    assert outs[0] == outs[1]
+
+
 def test_a_restore_refuses_a_report_that_is_not_the_one_shown(spoolman_zip, kit, capsys):
     from spoolwarden.backup import restore_flow
     scratch = kit / "scratch"
