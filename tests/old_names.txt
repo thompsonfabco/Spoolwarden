@@ -87,7 +87,9 @@ KEEP | get.sh | PUBKEY|filament-kit-(?:\{(?:version|target)\}|<version>) | 5 | K
 KEEP | server/spoolwarden/release.py | PUBKEY|filament-kit-(?:\{(?:version|target)\}|<version>) | 5 | K9 | installed updaters: public key, old tarball and folder names
 KEEP | server/spoolwarden/updates.py | filament-kit-\{target\} | 1 | K9 | installed updaters: old top folder
 KEEP | install/migrate_preflight.py | ^PROGRAM_DISTS = | 1 | K9 | installed 0.7.6 and older: the program's old dist name, so the version check names it
-KEEP | tests/test_update_migration.py | filament[-_]kit | 2 | K9 | a 0.7.6 Hub's old dist-info name in the version check test
+KEEP | install/migrate_preflight.py | \.fk-installed|"FK_SPOOLMAN_DB" | 2 | K9 | installed Hubs: the marker file the old installer wrote and the old environment name of the database path, both read as they are
+KEEP | tests/test_update_migration.py | FK_SPOOLMAN_DB | 2 | K9 | the old environment name of the database path, read by the preflight
+KEEP | tests/test_update_migration.py | filament[-_]kit | 1 | K9 | a 0.7.6 Hub's old dist-info name in the version check test
 KEEP | server/spoolwarden/update_preflight.py | "spoolwarden","filament-kit" | 1 | K9 | installed updaters: old top folder
 KEEP | .github/workflows/release.yml | assets="spoolwarden- | 1 | K10 | old per-release get.sh and uninstall.sh assets are immutable
 KEEP | server/spoolwarden/remote.py | filament-kit-acme-hook | 1 | K11 | path stored in certbot renewal configs
@@ -139,10 +141,10 @@ KEEP | server/tests/test_inventory_migration.py | (?i)spoolman|7912|/api/v1/ | 9
 KEEP | tests/old_inventory_cases.json | (?i)spoolman|7912|/api/v1/ | 23 | S4 | the shared old-inventory rule cases (install preflight and server), retire 0.9.0
 BRIDGE | get.sh | move a Hub that still runs on Spoolman | 1 | S10 | 0.9.0
 BRIDGE | install/install.sh | moves a Hub off Spoolman|Spoolman keeps running for the copy|u != "spoolman\.service" | 3 | S10 | 0.9.0
-BRIDGE | install/migrate_preflight.py | (?i)spoolman|7912|/api/v1/ | 63 | S10 | 0.9.0
+BRIDGE | install/migrate_preflight.py | (?i)spoolman|7912|/api/v1/ | 77 | S10 | 0.9.0
 BRIDGE | server/spoolwarden/update_migration.py | (?i)spoolman|7912|/api/v1/ | 26 | S10 | 0.9.0
 BRIDGE | server/spoolwarden/cli/cmd_update_migrate.py | (?i)spoolman|7912|/api/v1/ | 2 | S10 | 0.9.0
-BRIDGE | tests/test_update_migration.py | (?i)spoolman|7912|/api/v1/ | 96 | S10 | 0.9.0
+BRIDGE | tests/test_update_migration.py | (?i)spoolman|7912|/api/v1/ | 126 | S10 | 0.9.0
 KEEP | release-notes/* | (?i)spoolman|7912|/api/v1/ | 29 | S6 | release notes are history
 KEEP | docs/compatible-inventory-api.md | (?i)spoolman|7912|/api/v1/ | 8 | S6 | the page that names the Spoolman API the Hub serves
 KEEP | server/spoolwarden/setup_static/setup_inventory_screens.js | (?i)spoolman|7912|/api/v1/ | 5 | S4 | importer screens: Import from Spoolman, Remove old Spoolman data, port 7912

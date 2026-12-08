@@ -26,6 +26,7 @@ import threading
 import time
 from collections import namedtuple
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
@@ -91,6 +92,15 @@ class FakeSource:
         self.no_total = False  # True: the listings carry no X-Total-Count header
         self.shuffle = False  # True: the vendor listing is not in id order
         self.full_reads = 0  # completed first-page reads of the vendor list
+        self.redirect_paths: set = set()  # paths answered with a 302 to the same path with a slash
+        self.status = 200  # the status of the listings (203: a 2xx that is not a plain read)
+        self.oversize = False  # True: the vendor page holds more rows than the count says
+        self.count_flip = False  # True: the record count grows from the second page on
+        self.short_page = False  # True: the listings run dry after the first page
+        self.field_body = None  # what /field/<entity> answers (None: an empty list)
+        self.setting_body = None  # what /setting/ answers (None: an empty dict)
+        self.setting_changes = False  # True: a setting has another value on every read
+        self.setting_reads = 0  # reads of /setting/ so far
         self.data = {"vendor": [{"id": 1, "name": "A"}], "filament": [{"id": 1, "name": "PLA"}], "spool": [{"id": 1, "used": 0}]}
         outer = self
 
@@ -98,33 +108,53 @@ class FakeSource:
             def log_message(self, *a):  # silence the server's own request log
                 pass
 
-            def do_GET(self):
-                path = self.path.split("?")[0]
-                if path == "/api/v1/info":
-                    body = {"version": outer.version, **({"name": outer.name} if outer.name else {})}
-                    rows = None
-                else:
-                    kind = path.rsplit("/", 1)[-1]
-                    rows = outer.data.get(kind)
-                    if kind == "vendor" and outer.shuffle and rows is not None:
-                        rows = [{"id": 2, "name": "B"}, {"id": 1, "name": "A"}]
-                    body = rows
-                    if kind == "vendor" and "offset=0" in self.path:
-                        outer.full_reads += 1
-                        if outer.writer and outer.full_reads == 2:
-                            outer.data["spool"].append({"id": 2, "used": 5})
-                if body is None:
-                    self.send_response(404)
-                    self.end_headers()
-                    return
+            def _send(self, status, body, total=None):
                 raw = json.dumps(body).encode()
-                self.send_response(200)
+                self.send_response(status)
                 self.send_header("Content-Type", "application/json")
-                if not outer.no_total:
-                    self.send_header("X-Total-Count", str(len(rows)) if rows is not None else "0")
+                if total is not None and not outer.no_total:
+                    self.send_header("X-Total-Count", str(total))
                 self.send_header("Content-Length", str(len(raw)))
                 self.end_headers()
                 self.wfile.write(raw)
+
+            def do_GET(self):
+                path = self.path.split("?")[0]
+                query = parse_qs(urlsplit(self.path).query)
+                if path in outer.redirect_paths:
+                    self.send_response(302)
+                    self.send_header("Location", path + "/")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                if path == "/api/v1/info":
+                    self._send(200, {"version": outer.version, **({"name": outer.name} if outer.name else {})})
+                elif path.startswith("/api/v1/field/"):
+                    self._send(200, [] if outer.field_body is None else outer.field_body)
+                elif path == "/api/v1/setting/":
+                    outer.setting_reads += 1
+                    changing = {"note": {"is_set": True, "value": str(outer.setting_reads)}}
+                    self._send(200, changing if outer.setting_changes else ({} if outer.setting_body is None else outer.setting_body))
+                else:
+                    kind = path.rsplit("/", 1)[-1]
+                    rows = outer.data.get(kind)
+                    if rows is None:
+                        self.send_response(404)
+                        self.end_headers()
+                        return
+                    if kind == "vendor" and outer.shuffle:
+                        rows = [{"id": 2, "name": "B"}, {"id": 1, "name": "A"}]
+                    off, lim = int(query.get("offset", ["0"])[0]), int(query.get("limit", ["100"])[0])
+                    page = rows[off:off + lim]
+                    if kind == "vendor" and off == 0:
+                        outer.full_reads += 1
+                        if outer.writer and outer.full_reads == 2:
+                            outer.data["spool"].append({"id": 2, "used": 5})
+                    if outer.short_page and off > 0:
+                        page = []
+                    if outer.oversize and kind == "vendor":
+                        page = rows + [{"id": 99, "name": "extra"}]
+                    self._send(outer.status, page, len(rows) + (1 if outer.count_flip and off > 0 else 0))
 
         self.server = http.server.ThreadingHTTPServer((host, 0), Handler)
         self.url = f"http://{host}:{self.server.server_address[1]}"  # the base address
@@ -173,6 +203,8 @@ def _host_facts(monkeypatch):
     """The preflight asks systemd and dpkg: here the managed Spoolman is enabled and every package is installed."""
     monkeypatch.setattr(pf, "unit_is_enabled", lambda unit: True)
     monkeypatch.setattr(pf, "pkg_installed", lambda name: True)
+    monkeypatch.setattr(pf, "main_pid", lambda unit: 4242)              # the managed Spoolman runs...
+    monkeypatch.setattr(pf, "owns_file", lambda pid, info: True)        # ...and holds its database file
 
 
 def point_at(hub, url: str, **kw) -> None:
@@ -415,7 +447,7 @@ def test_a_certificate_that_does_not_verify_is_refused_until_its_fingerprint_is_
         if self.ctx is None:
             raise urllib.error.URLError(ssl.SSLCertVerificationError("self-signed certificate"))
         state["trusted"] = True
-        return ({"version": "0.27.0"} if path.endswith("/info") else []), {"X-Total-Count": "0"}
+        return ({"version": "0.27.0"} if path.endswith("/info") else {} if "setting" in path else []), {"X-Total-Count": "0"}
 
     monkeypatch.setattr(pf.Source, "get", get)
     monkeypatch.setattr(pf, "fingerprint", lambda host, port: HEX)
@@ -463,7 +495,7 @@ def test_a_printer_on_a_separate_spoolman_is_refused_unless_repoint_printers(hub
 
 def test_case_a_printers_on_the_hubs_own_port_are_not_separate(hub, local_source, tmp_path, monkeypatch):
     point_at(hub, local_source.url, modules={"server": True, "spoolman": True})
-    (Path(hub.source_marker_dir) / ".x-installed").write_text("")
+    (Path(hub.source_marker_dir) / pf.MARKER_NAME).write_text("")
     Path(hub.source_db).write_bytes(b"")
     import sqlite3
     sqlite3.connect(hub.source_db).close()
@@ -475,7 +507,7 @@ def test_case_a_printers_on_the_hubs_own_port_are_not_separate(hub, local_source
 
 def test_case_a_with_an_unopenable_database_is_refused(hub, local_source, monkeypatch):
     point_at(hub, local_source.url, modules={"server": True, "spoolman": True})
-    (Path(hub.source_marker_dir) / ".x-installed").write_text("")
+    (Path(hub.source_marker_dir) / pf.MARKER_NAME).write_text("")
     monkeypatch.setattr(pf, "SOURCE_URL", local_source.url)
     assert names(run_pf(hub)) == ["freeze"]
 
@@ -1023,6 +1055,7 @@ def server_env(tmp_path, monkeypatch):
     env = argparse.Namespace(um=um, config=config, im=inventory_migration, updates=updates, calls=[], tmp=tmp_path)
     marker = tmp_path / "spoolman-marker"  # the file the Hub wrote when it installed its own Spoolman
     marker.write_text("")
+    env.real_marker = inventory_migration.SOURCE_MARKER  # the Hub's own marker path, before the test one
     monkeypatch.setattr(inventory_migration, "SOURCE_MARKER", marker)
     env.marker = marker
 
@@ -1241,7 +1274,7 @@ def test_the_preflight_with_repoint_printers_changes_no_printer(hub, source, mon
 def test_a_pre_modules_file_is_the_managed_inventory_and_goes_to_case_a(hub, local_source):
     """B1: a settings file from before modules named no old feature; the Hub's own marker and address make it case A."""
     write_settings(hub.etc, backend=None, modules=None, url=MANAGED_URL)
-    (Path(hub.source_marker_dir) / ".x-installed").write_text("")
+    (Path(hub.source_marker_dir) / pf.MARKER_NAME).write_text("")
     st = pf.read_settings(hub.etc)
     assert st.names_spoolman() and pf.classify(st, Path(hub.source_marker_dir)) == "A"
     write_settings(hub.etc, backend=None, modules={"server": True}, url=MANAGED_URL)     # 0.7.x with a modules map but not the old feature
@@ -1423,7 +1456,7 @@ def test_the_cli_command_prints_the_one_way_back_line_last_when_the_run_fails(se
 # ---------------------------------------------------------------- F-06b-1..4: the update preflight
 
 def test_an_installed_0_7_6_is_named_by_its_version_and_sent_to_0_7_7(hub, source, capsys):
-    """F-06b-1: 0.7.6 was built as `filament-kit`; its dist-info is not spoolwarden-*, and the refusal said 'unknown'."""
+    """F-06b-1: the old dist name is not spoolwarden-*, and the refusal said 'unknown'."""
     point_at(hub, source.url)
     shutil.rmtree(hub.opt / "venv")
     (hub.opt / "venv" / "lib" / "python3.12" / "site-packages" / "filament_kit-0.7.6.dist-info").mkdir(parents=True)
@@ -1522,7 +1555,7 @@ def test_the_preflight_makes_the_checks_the_capture_repeats(hub, source, local_s
     source.name = ""
     assert run_pf(hub) == []
     point_at(hub, local_source.url, modules={"server": True, "spoolman": True})        # the managed Spoolman, its unit not enabled
-    (Path(hub.source_marker_dir) / ".x-installed").write_text("")
+    (Path(hub.source_marker_dir) / pf.MARKER_NAME).write_text("")
     import sqlite3
     sqlite3.connect(hub.source_db).close()
     monkeypatch.setattr(pf, "SOURCE_URL", local_source.url)
@@ -1711,3 +1744,271 @@ def test_migrate_checks_the_space_before_it_unpacks(box, monkeypatch):
     assert rc == 1 and "not enough free space" in err and not box.mroot.exists()
     assert any(" unpack --tarball " in c and f"--lib {box.lib}" in c for c in calls(box))
     assert not any(c.startswith("systemd-run") for c in calls(box))
+
+
+# ---------------------------------------------------------------- 28b: the preflight reads a source as the capture does
+
+def _many(source, n=150):
+    """A vendor list of `n` rows, so that it takes two pages."""
+    source.data["vendor"] = [{"id": i, "name": f"v{i}"} for i in range(1, n + 1)]
+
+
+def test_a_redirect_is_refused_by_the_preflight_as_by_the_capture(hub, source):
+    """P-A1(a): the capture's connection follows no redirect; the preflight's followed them."""
+    point_at(hub, source.url)
+    source.redirect_paths = {"/api/v1/vendor"}
+    found = run_pf(hub)
+    assert names(found) == ["read"] and "302" in found[0].message
+    source.redirect_paths = {"/api/v1/info"}
+    found = run_pf(hub)
+    assert names(found) == ["source"] and "redirects" in found[0].message
+
+
+def test_a_2xx_that_is_not_a_plain_200_is_refused(hub, source):
+    point_at(hub, source.url)
+    source.status = 203
+    found = run_pf(hub)
+    assert names(found) == ["read"] and "203" in found[0].message
+
+
+@pytest.mark.parametrize("what, value", [("field_body", {"not": "a list"}), ("field_body", [1]), ("setting_body", [])])
+def test_fields_and_settings_the_capture_cannot_read_are_refused(hub, source, what, value):
+    """P-A1(b): the preflight never asked for /field/ or /setting/."""
+    point_at(hub, source.url)
+    setattr(source, what, value)
+    found = run_pf(hub)
+    assert names(found) == ["read"] and ("field definitions" in found[0].message or "settings" in found[0].message)
+
+
+def test_pages_the_capture_stops_on_are_refused(hub, source):
+    """P-A1(c): a page longer than asked, a count that changes between pages, a listing that runs dry."""
+    point_at(hub, source.url)
+    source.oversize = True
+    assert names(run_pf(hub)) == ["read"]
+    source.oversize = False
+    _many(source)
+    assert run_pf(hub) == []
+    source.count_flip = True
+    found = run_pf(hub)
+    assert names(found) == ["read"] and "record count" in found[0].message
+    hub.import_anyway = True                      # the capture refuses this even with --import-anyway
+    assert names(run_pf(hub)) == ["read"]
+    source.count_flip, source.short_page = False, True
+    assert names(run_pf(hub)) == ["read"]
+
+
+def test_a_page_over_the_byte_limit_is_refused(hub, source, monkeypatch):
+    point_at(hub, source.url)
+    monkeypatch.setattr(pf, "MAX_PAGE_BYTES", 22)          # the /info answer is 20 bytes, a listing page 24
+    found = run_pf(hub)
+    assert names(found) == ["read"] and "too large" in found[0].message
+
+
+def test_a_setting_that_changes_between_the_two_reads_is_a_writer(hub, source):
+    """The capture compares fields and settings between the reads too (`_difference`, `_digest`)."""
+    point_at(hub, source.url)
+    source.setting_changes = True
+    found = run_pf(hub)
+    assert names(found) == ["writers"] and "fields or settings changed" in found[0].message
+    hub.import_anyway = True
+    assert run_pf(hub) == []
+
+
+def test_a_certificate_other_than_the_confirmed_one_is_refused_even_when_the_system_trusts_it(hub, monkeypatch):
+    point_at(hub, "https://127.0.0.2:8443")
+
+    def get(self, path):
+        self.last_length = 2
+        if path.endswith("/info"):
+            return {"version": "0.27.0"}, {}
+        return ({} if "setting" in path else []), {"X-Total-Count": "0"}
+
+    monkeypatch.setattr(pf.Source, "get", get)
+    monkeypatch.setattr(pf, "fingerprint", lambda host, port: HEX)
+    hub.trust_cert = "cd" * 32
+    found = run_pf(hub)
+    assert names(found) == ["certificate"] and "not the one confirmed" in found[0].message
+    hub.trust_cert = HEX
+    assert run_pf(hub) == []
+
+
+def test_a_source_string_is_printable_in_the_message(hub, source):
+    point_at(hub, source.url)
+    source.version = "0.20.0\x1b[31m\nforged line"
+    found = run_pf(hub)
+    assert names(found) == ["version-source"] and "\x1b" not in found[0].message and "\n" not in found[0].message
+
+
+def _managed_hub(hub, local_source, monkeypatch):
+    """A managed Spoolman at the fake's address: marker, module on, a database file."""
+    point_at(hub, local_source.url, modules={"server": True, "spoolman": True})
+    (Path(hub.source_marker_dir) / pf.MARKER_NAME).write_text("")
+    import sqlite3
+    sqlite3.connect(hub.source_db).close()
+    monkeypatch.setattr(pf, "SOURCE_URL", local_source.url)
+
+
+def test_the_managed_checks_of_the_capture_are_made_by_the_preflight(hub, local_source, monkeypatch, tmp_path):
+    """P-A2: the process systemd holds must run and hold the database file; the file is the Hub's own and a plain file."""
+    _managed_hub(hub, local_source, monkeypatch)
+    assert run_pf(hub) == []
+    monkeypatch.setattr(pf, "main_pid", lambda unit: 0)
+    found = run_pf(hub)
+    assert names(found) == ["freeze"] and "not running" in found[0].message
+    monkeypatch.setattr(pf, "main_pid", lambda unit: 4242)
+    monkeypatch.setattr(pf, "owns_file", lambda pid, info: False)
+    found = run_pf(hub)
+    assert names(found) == ["freeze"] and "does not hold" in found[0].message
+    monkeypatch.setattr(pf, "owns_file", lambda pid, info: True)
+    hub.source_db = str(tmp_path / "a-folder")           # not a regular file
+    (tmp_path / "a-folder").mkdir()
+    assert names(run_pf(hub)) == ["freeze"]
+    link = tmp_path / "link.db"
+    link.symlink_to(Path(hub.state) / "x.db")
+    (Path(hub.state) / "x.db").write_bytes(b"")
+    hub.source_db = str(link)                            # a link is never followed
+    assert names(run_pf(hub)) == ["freeze"]
+
+
+def test_the_managed_database_path_is_the_hubs_own_rule(hub, local_source, monkeypatch, tmp_path):
+    _managed_hub(hub, local_source, monkeypatch)
+    monkeypatch.delenv("SPOOLWARDEN_SPOOLMAN_DB", raising=False)
+    monkeypatch.delenv("FK_SPOOLMAN_DB", raising=False)
+    assert pf.default_source_db() == pf.DEFAULT_SOURCE_DB
+    monkeypatch.setenv("FK_SPOOLMAN_DB", "/old/name.db")
+    assert pf.default_source_db() == "/old/name.db"
+    monkeypatch.setenv("SPOOLWARDEN_SPOOLMAN_DB", str(tmp_path / "other.db"))
+    assert pf.default_source_db() == str(tmp_path / "other.db")
+    hub.source_db = ""                                   # no --source-db: the environment rule decides
+    found = run_pf(hub)
+    assert names(found) == ["freeze"] and "other.db" in found[0].message
+
+
+@pytest.mark.skipif(not Path("/proc/self/fd").exists(), reason="/proc (Linux)")
+def test_the_real_owner_check_and_pid_read(monkeypatch, tmp_path):
+    import subprocess
+    monkeypatch.undo()                                   # the real functions, not the autouse stand-ins
+    held = tmp_path / "held.db"
+    other = tmp_path / "other.db"
+    held.write_bytes(b"x")
+    other.write_bytes(b"x")
+    with open(held, "rb"):
+        assert pf.owns_file(os.getpid(), os.stat(held)) is True
+        assert pf.owns_file(os.getpid(), os.stat(other)) is False
+    assert pf.owns_file(2**22 + 5, os.stat(held)) is False
+    fake = lambda out: (lambda *a, **k: subprocess.CompletedProcess(a, 0, stdout=out))
+    monkeypatch.setattr(pf.subprocess, "run", fake("1234\n"))
+    assert pf.main_pid("spoolman.service") == 1234
+    monkeypatch.setattr(pf.subprocess, "run", fake("0\n"))
+    assert pf.main_pid("spoolman.service") == 0
+
+
+def test_a_file_that_vanishes_while_the_tree_is_sized_is_skipped_not_the_tree(tmp_path, monkeypatch):
+    (tmp_path / "a").write_bytes(b"x" * 10)
+    (tmp_path / "b").write_bytes(b"y" * 5)
+    real = Path.is_file
+
+    def is_file(self, *a, **k):
+        if self.name == "b":
+            raise FileNotFoundError("gone")
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(Path, "is_file", is_file)
+    assert pf.tree_bytes(tmp_path) == 10
+
+
+def test_the_marker_is_one_name_in_both_copies_and_read_from_disk(server_env, monkeypatch):
+    """P-A3: the preflight took any `.*-installed` file, the capture only the Hub's own marker; both read the same folder and
+    the same settings files here (json and xml), as install.sh and `update-migrate run` do."""
+    e = server_env
+    assert e.real_marker.name == pf.MARKER_NAME and str(e.real_marker.parent) == pf.DEFAULT_SOURCE_MARKER_DIR
+    real_config = e.config
+    etc = e.tmp / "etc"
+    mdir = e.tmp / "marker-dir"
+    mdir.mkdir()
+    monkeypatch.setattr(e.im, "SOURCE_MARKER", mdir / pf.MARKER_NAME)
+    for marker, kind in ((None, "url"), (".x-installed", "url"), (pf.MARKER_NAME, "managed")):
+        for xml in (False, True):
+            for stale in etc.glob("config.*"):
+                stale.unlink()
+            for stale in mdir.iterdir():
+                stale.unlink()
+            if marker:
+                (mdir / marker).write_text("")
+            write_settings(etc, modules={"server": True, "spoolman": True}, url=MANAGED_URL, xml=xml)
+            st = pf.read_settings(etc)
+            pre = pf.choose_source(st.url, st.modules, st.has_modules, pf.has_marker(mdir))
+            picked = e.um.pick_source(real_config.load_raw())
+            assert (pre.kind, picked.kind) == (kind, kind), (marker, xml)
+            assert pf.classify(st, mdir) == ("A" if kind == "managed" else "B")
+
+
+# The capture's refusals, each with the preflight check that raises it first, or the reason it is not a state of the source.
+# key: the start of the message in inventory_migration.py; value: (preflight check name, the test that makes it happen) or
+# ("exempt", why).
+CAPTURE_REFUSALS = {
+    "The inventory service did not return a successful read.": ("read", "test_a_2xx_that_is_not_a_plain_200_is_refused"),
+    "The inventory page is too large": ("read", "test_a_page_over_the_byte_limit_is_refused"),
+    "Inventory exceeds the migration limits": ("read", "test_the_preflight_makes_the_checks_the_capture_repeats"),
+    "Inventory changed during capture.": ("read", "test_pages_the_capture_stops_on_are_refused"),
+    "Spoolman returned an incomplete inventory page.": ("read", "test_pages_the_capture_stops_on_are_refused"),
+    "Spoolman returned duplicate or out-of-order": ("read", "test_the_preflight_makes_the_checks_the_capture_repeats"),
+    "systemctl ": ("freeze", "test_the_managed_checks_of_the_capture_are_made_by_the_preflight"),
+    "The managed local Spoolman service is not running.": ("freeze", "test_the_managed_checks_of_the_capture_are_made_by_the_preflight"),
+    "Could not verify that the running Spoolman uses": ("freeze", "test_the_managed_checks_of_the_capture_are_made_by_the_preflight"),
+    "Give the Spoolman address as http": ("source", "test_the_preflight_and_the_capture_make_one_source_decision"),
+    "Plain http is accepted only": ("source", "test_plain_http_to_a_public_address_is_refused"),
+    "The certificate fingerprint must be 64": ("trust-cert", "test_the_check_command_exits_1_with_one_message_per_failed_check"),
+    "The source's certificate changed since you confirmed it.": ("certificate", "test_a_certificate_other_than_the_confirmed_one_is_refused_even_when_the_system_trusts_it"),
+    "The Spoolman address did not return a successful read.": ("read", "test_a_redirect_is_refused_by_the_preflight_as_by_the_capture"),
+    "A Spoolman page is too large to import.": ("read", "test_a_page_over_the_byte_limit_is_refused"),
+    "The source's certificate is not trusted": ("certificate", "test_a_certificate_that_does_not_verify_is_refused_until_its_fingerprint_is_given"),
+    "The Spoolman address could not be read": ("source", "test_a_source_that_does_not_answer_is_refused"),
+    "The source's field definitions cannot be read.": ("read", "test_fields_and_settings_the_capture_cannot_read_are_refused"),
+    "The source's settings cannot be read.": ("read", "test_fields_and_settings_the_capture_cannot_read_are_refused"),
+    "That address did not answer like a Spoolman.": ("version-source", "test_an_unsupported_source_version_is_refused"),
+    "That address is this Hub's own inventory, not a Spoolman.": ("source", "test_the_preflight_makes_the_checks_the_capture_repeats"),
+    "Spoolman ": ("version-source", "test_an_unsupported_source_version_is_refused"),
+    "The source changed between two reads": ("writers", "test_a_writer_active_on_a_remote_source_is_refused_and_import_anyway_lets_it_through"),
+    "Automatic migration requires the Hub-managed": ("source", "test_the_preflight_and_the_capture_make_one_source_decision"),
+    "The managed Spoolman service must be enabled": ("freeze", "test_the_preflight_makes_the_checks_the_capture_repeats"),
+    "The managed Spoolman SQLite file is unavailable.": ("freeze", "test_the_managed_checks_of_the_capture_are_made_by_the_preflight"),
+    "The Spoolman SQLite file changed before migration.": ("exempt", "a race inside the writer freeze: the file is swapped between the pin and the lock; nothing before the freeze can see it"),
+    "Spoolman restarted during the inventory capture.": ("exempt", "a race inside the writer freeze: the process changes while the pages are read; the capture checks it again"),
+    "Give the Spoolman address.": ("exempt", "the console's import with no address; the update always has one (the default fills a missing key)"),
+    "Upload the Spoolman file first.": ("exempt", "the file source belongs to the console and CLI import, not to the update"),
+    "Unknown source.": ("exempt", "an internal kind check; the update builds its source from the decision"),
+}
+CAPTURE_FUNCTIONS = {"_download", "_capture", "_systemctl", "_source_pid", "_owns_source", "__init__", "get", "_read_api",
+                     "_version_of", "_capture_url", "_capture_managed", "capture"}  # what an address or managed source runs
+
+
+def _capture_raises():
+    """Every `raise MigrationError("...")` message (its first constant part) in the capture path of inventory_migration.py."""
+    import ast
+    text = (SERVER / "spoolwarden" / "inventory_migration.py").read_text(encoding="utf-8")
+    found = []
+    for fn in ast.walk(ast.parse(text)):
+        if not isinstance(fn, ast.FunctionDef) or fn.name not in CAPTURE_FUNCTIONS:
+            continue
+        for node in ast.walk(fn):
+            if isinstance(node, ast.Raise) and isinstance(node.exc, ast.Call) and getattr(node.exc.func, "id", "") == "MigrationError":
+                arg = node.exc.args[0]
+                first = arg.values[0] if isinstance(arg, ast.JoinedStr) else arg
+                found.append((fn.name, first.value if isinstance(first, ast.Constant) else ""))
+    return found
+
+
+def test_every_refusal_the_capture_can_raise_has_a_preflight_counterpart():
+    """P-A1: a refusal added to the capture without a check here (or a reason it is not the source's state) fails this."""
+    raises = _capture_raises()
+    assert len(raises) >= 30                                  # the walk found the capture path
+    unmapped = [(fn, msg) for fn, msg in raises if not any(msg.startswith(key) for key in CAPTURE_REFUSALS)]
+    assert unmapped == []
+    assert [k for k in CAPTURE_REFUSALS if not any(msg.startswith(k) for _, msg in raises)] == []        # no stale entry
+    for key, (check, why) in CAPTURE_REFUSALS.items():
+        if check == "exempt":
+            assert len(why) > 20, key
+        else:
+            assert callable(globals().get(why)), (key, why)
+            assert check in {"read", "source", "freeze", "certificate", "version-source", "writers", "trust-cert"}

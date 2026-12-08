@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import http.client
 import ipaddress
 import json
 import os
@@ -38,7 +39,7 @@ import xml.etree.ElementTree as ET
 from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
 REPO = "thompsonfabco/Spoolwarden"  # the GitHub repository the lines below point at (same as release.REPO)
 MIGRATE_VERSION = "0.8.0"  # the release whose update moves the Hub to the built-in inventory
@@ -60,13 +61,14 @@ SUPPORTED_SOURCE_VERSIONS = ("0.27.0",)  # Spoolman versions the importers were 
 SOURCE_URL = "http://127.0.0.1:7912"  # where the Hub-managed Spoolman answers (case A)
 DEFAULT_SOURCE_DB = "/var/lib/spoolman/spoolman.db"  # the managed Spoolman's database file
 DEFAULT_SOURCE_MARKER_DIR = "/opt/spoolman"  # the managed Spoolman's program folder
-MARKER_GLOB = ".*-installed"  # the file the Hub writes there when it installed that Spoolman itself
+MARKER_NAME = ".fk-installed"  # the file the Hub writes there when it installed that Spoolman itself (inventory_migration.SOURCE_MARKER)
+SPOOLMAN_USER = "spoolman"  # the user that owns the managed database file (backup.policy.SPOOLMAN_USER)
 HUB_LISTENER_PORT = 7912  # the port the Hub's compatibility listener takes (and a Spoolman held before)
 LEGACY_MODULES = frozenset({"server", "ai_intake", "library", "printers", "presets", "backup"})  # a config without `modules`
 COMPARE_GAP = 10.0  # seconds between the two reads of a remote source (D4)
 PAGE = 100  # rows asked of the source per request
 MAX_ROWS = 100_000  # most rows read per record kind
-MAX_BODY = 8 * 1024 * 1024  # most bytes read from one answer
+MAX_BODY = 8 * 1024 * 1024  # most bytes read from one Moonraker answer
 TIMEOUT = 8.0  # seconds a request may take
 IDLE_STATES = frozenset({"standby", "complete", "cancelled", "error"})  # print_stats states that mean not printing
 DISK_MARGIN = 64 * 1024 * 1024  # bytes kept free besides everything the update measures it needs
@@ -103,6 +105,7 @@ MODULE_PACKAGES = {  # module -> the apt packages `modules apply` installs for i
     "printers": ("ffmpeg",), "station": ("alsa-utils", "libnss-mdns", "espeak-ng", "ffmpeg"),
 }
 PROGRAM_DISTS = ("spoolwarden", "filament_kit")  # dist-info names of the program: 0.7.6 and older were built as filament-kit
+READ_ERRORS = (urllib.error.URLError, OSError, ValueError, RecursionError, http.client.HTTPException)  # what a read may raise
 LOOPBACK_NAMES = frozenset({"", "127.0.0.1", "localhost", "::1"})  # hosts that mean this computer
 
 
@@ -256,17 +259,42 @@ class Source:
         self.url = url.rstrip("/")  # base address, no trailing slash
         self.trust = clean_fingerprint(trust_cert)  # the one certificate the owner accepted, or ''
         self.ctx: ssl.SSLContext | None = None  # set to a pinned context once the certificate is accepted
+        self.last_length = 0  # bytes of the last answer (the capture adds these up against its limit)
 
     def get(self, path: str):
-        """(parsed JSON, headers) of GET path; urllib errors propagate."""
+        """(parsed JSON, headers) of GET path, read as the capture reads: no redirect is followed and only a 200 counts
+        (inventory_migration._Origin.get). Other urllib errors propagate."""
         req = urllib.request.Request(self.url + path, headers={"Accept": "application/json"})
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), *(
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect(), *(
             [urllib.request.HTTPSHandler(context=self.ctx)] if self.ctx is not None else []))
-        with opener.open(req, timeout=TIMEOUT) as resp:
+        try:
+            resp = opener.open(req, timeout=TIMEOUT)
+        except urllib.error.HTTPError as exc:
+            raise SourceAnswer(f"answered {exc.code} to {path.split('?')[0]}, not a plain 200 read") from None
+        with resp:
+            if resp.status != 200:
+                raise SourceAnswer(f"answered {resp.status} to {path.split('?')[0]}, not a plain 200 read")
             body = resp.read(MAX_PAGE_BYTES + 1)
             if len(body) > MAX_PAGE_BYTES:
-                raise ValueError("answer too large")
+                raise SourceAnswer("sent a page that is too large to import")
+            self.last_length = len(body)
             return json.loads(body), resp.headers
+
+
+class SourceAnswer(ValueError):
+    """The source answered, but not in a way the capture accepts (the message says how)."""
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Follows no redirect: the capture's connection does not either, so a 3xx is a refusal here too."""
+
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def _printable(text: str, limit: int = 40) -> str:
+    """`text` for a message: printable characters only, cut short (a source on a loopback port may send anything)."""
+    return "".join(c for c in str(text) if c.isprintable())[:limit]
 
 
 def _cert_error(exc: BaseException) -> bool:
@@ -287,7 +315,10 @@ def probe(src: Source) -> tuple[dict | None, list[Refusal]]:
                               "update from a Spoolman on your own network.")]
     try:
         info, _ = src.get("/api/v1/info")
-    except (urllib.error.URLError, OSError, ValueError) as exc:
+    except SourceAnswer as exc:
+        return None, [Refusal("source", f"Spoolman at {src.url} {_printable(exc, 120)}. The update reads it without following "
+                              "redirects: give the address that answers directly.")]
+    except READ_ERRORS as exc:
         if parts.scheme == "https" and _cert_error(exc):
             fp = fingerprint(host, parts.port or 443)
             if fp and src.trust == fp:
@@ -296,7 +327,7 @@ def probe(src: Source) -> tuple[dict | None, list[Refusal]]:
                 src.ctx.verify_mode = ssl.CERT_NONE
                 try:
                     info, _ = src.get("/api/v1/info")
-                except (urllib.error.URLError, OSError, ValueError):
+                except READ_ERRORS:
                     return None, [Refusal("source", f"Spoolman at {src.url} did not answer.")]
             else:
                 return None, [Refusal("certificate", f"The certificate of {host} is not trusted (SHA-256 {fp or 'unreadable'}). "
@@ -308,58 +339,82 @@ def probe(src: Source) -> tuple[dict | None, list[Refusal]]:
         return None, [Refusal("source", f"{src.url} is this Hub's own inventory, not a Spoolman. Set the address of the "
                               "Spoolman, then run the line again.")]
     if version not in SUPPORTED_SOURCE_VERSIONS:
-        return None, [Refusal("version-source", f"Spoolman at {src.url} is version {version or 'unknown'}; the update reads "
+        return None, [Refusal("version-source", f"Spoolman at {src.url} is version {_printable(version) or 'unknown'}; the update reads "
                               f"only {', '.join(SUPPORTED_SOURCE_VERSIONS)}. Nothing was changed.")]
     return info, []
 
 
 def read_all(src: Source) -> dict:
-    """Every vendor, filament and spool (archived included) as the source lists them: {kind: [rows]}. A cut-off,
-    over-long or unreliable listing raises ValueError: the checks of the capture (a record count on every page, whole
-    integer ids that only grow, the row and byte limits) are made here too, so a source the capture would stop on is
-    refused before anything changes."""
+    """Every vendor, filament and spool (archived included) as the source lists them: {kind: [rows]}, read as
+    `inventory_migration._capture` reads them (same query, same stops): a record count on every page that does not
+    change, a page no longer than asked, whole integer ids that only grow, the row and byte limits. Any stop raises
+    ValueError, so a source the capture would stop on is refused before anything changes."""
     out: dict[str, list] = {}
     size = 0
     for kind in ("vendor", "filament", "spool"):
         rows: list = []
-        offset = 0
+        total = None
         previous = 0
-        while True:
-            q = f"/api/v1/{kind}?sort=id:asc&limit={PAGE}&offset={offset}" + ("&allow_archived=true" if kind == "spool" else "")
-            page, headers = src.get(q)
-            if not isinstance(page, list):
-                raise ValueError(f"{kind} listing is not a list")
-            total = headers.get("X-Total-Count")
-            if not (total and total.isdigit()) or int(total) > MAX_ROWS:
-                raise ValueError(f"{kind} listing has no reliable record count or is over {MAX_ROWS} rows")
-            size += len(json.dumps(page, separators=(",", ":")))
-            if size > MAX_CAPTURE_BYTES:
-                raise ValueError("the inventory is over the size the update reads")
+        while total is None or len(rows) < total:
+            query = {"sort": "id:asc", "limit": PAGE, "offset": len(rows)}
+            if kind == "spool":
+                query["allow_archived"] = "true"
+            page, headers = src.get(f"/api/v1/{kind}?{urlencode(query)}")
+            size += src.last_length
+            count = int(headers.get("X-Total-Count") or "-1")
+            if size > MAX_CAPTURE_BYTES or not 0 <= count <= MAX_ROWS:
+                raise SourceAnswer("is over the size or row limits of the update, or gives no reliable record count")
+            if total is not None and count != total:
+                raise SourceAnswer("changed its record count while it was read")
+            total = count
+            remaining = total - len(rows)
+            if not isinstance(page, list) or len(page) > min(PAGE, remaining) or (remaining and not page):
+                raise SourceAnswer(f"sent an incomplete or over-long {kind} page")
             for row in page:
                 key = row.get("id") if isinstance(row, dict) else None
                 if type(key) is not int or key <= previous:
-                    raise ValueError(f"{kind} ids are duplicated or out of order")
+                    raise SourceAnswer(f"sent {kind} ids that are duplicated or out of order")
                 previous = key
             rows.extend(page)
-            offset += len(page)
-            if offset >= int(total) or not page:
-                if offset < int(total):
-                    raise ValueError(f"{kind} listing is cut off")
-                break
         out[kind] = rows
     return out
+
+
+def read_extras(src: Source) -> dict:
+    """The field definitions and settings, read and shape-checked as `inventory_migration._read_api` reads them."""
+    fields: list = []
+    for entity in ("vendor", "filament", "spool"):
+        defs, _ = src.get(f"/api/v1/field/{entity}")
+        if not isinstance(defs, list) or any(not isinstance(d, dict) for d in defs):
+            raise SourceAnswer("sent field definitions that cannot be read")
+        fields.append([entity, defs])
+    listing, _ = src.get("/api/v1/setting/")
+    if not isinstance(listing, dict):
+        raise SourceAnswer("sent settings that cannot be read")
+    settings = {k: v["value"] for k, v in sorted(listing.items())
+                if isinstance(v, dict) and v.get("is_set") and isinstance(v.get("value"), str) and not k.startswith("extra_fields_")}
+    return {"fields": fields, "settings": settings}
+
+
+def read_snapshot(src: Source) -> dict:
+    """One whole read of an address source: records, field definitions and settings (the capture's `_read_api`)."""
+    data = read_all(src)
+    data["extras"] = read_extras(src)
+    return data
 
 
 def digest(data: dict) -> dict:
     """What the two reads are compared by (counts, highest ids, canonical-JSON hash), plus the bytes read."""
     result: dict = {}
     size = 0
-    for kind, rows in data.items():
+    for kind in ("vendor", "filament", "spool"):
+        rows = data[kind]
         ids = [r.get("id") for r in rows if isinstance(r, dict) and isinstance(r.get("id"), int)]
         blob = json.dumps(sorted(rows, key=lambda r: r.get("id", 0) if isinstance(r, dict) else 0), sort_keys=True,
                           separators=(",", ":")).encode("utf-8")
         size += len(blob)
         result[kind] = {"count": len(rows), "max_id": max(ids) if ids else 0, "sha256": hashlib.sha256(blob).hexdigest()}
+    result["extras"] = hashlib.sha256(json.dumps(data.get("extras"), sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
     result["bytes"] = size
     return result
 
@@ -375,18 +430,37 @@ def difference(a: dict, b: dict) -> str | None:
             parts.append(f"{kind} highest id {x['max_id']} -> {y['max_id']}")
         elif x["sha256"] != y["sha256"]:
             parts.append(f"{kind} contents changed")
+    if not parts and a["extras"] != b["extras"]:
+        parts.append("fields or settings changed")
     return "; ".join(parts) or None
+
+
+def check_pinned(src: Source) -> list[Refusal]:
+    """With --trust-cert the capture compares the certificate that answers with the one confirmed, on every request; here
+    once after the reads (also for a certificate the system trusts)."""
+    parts = urlsplit(src.url)
+    if parts.scheme != "https" or not src.trust:
+        return []
+    fp = fingerprint(parts.hostname or "", parts.port or 443)
+    if fp != src.trust:
+        return [Refusal("certificate", f"The certificate of {parts.hostname} is not the one confirmed with --trust-cert "
+                        f"(it presents SHA-256 {fp or 'unreadable'}). Nothing was changed.")]
+    return []
 
 
 def compare_reads(src: Source, *, anyway: bool, gap: float = COMPARE_GAP, sleep=time.sleep) -> tuple[int, list[Refusal]]:
     """D4: two reads `gap` seconds apart. (bytes read, refusals); a difference refuses unless `anyway`."""
     try:
-        first = digest(read_all(src))
+        first = digest(read_snapshot(src))
         sleep(gap)
-        second = digest(read_all(src))
-    except (urllib.error.URLError, OSError, ValueError) as exc:
-        return 0, [Refusal("read", f"Spoolman at {src.url} could not be read in full ({type(exc).__name__}). "
+        second = digest(read_snapshot(src))
+    except READ_ERRORS as exc:
+        why = _printable(exc, 120) if isinstance(exc, SourceAnswer) else type(exc).__name__
+        return 0, [Refusal("read", f"Spoolman at {src.url} could not be read in full ({why}). "
                            "Nothing was changed; check it and run the line again.")]
+    bad = check_pinned(src)
+    if bad:
+        return second["bytes"], bad
     diff = difference(first, second)
     if diff and not anyway:
         return second["bytes"], [Refusal("writers", f"Spoolman at {src.url} changed while it was read twice, {gap:g} seconds apart "
@@ -517,7 +591,7 @@ def printer_checks(printers: list[KlipperPrinter], *, case: str, repoint: bool, 
 def has_marker(folder: Path) -> bool:
     """True when the Hub's own install marker is in the Spoolman program folder (so the Hub installed that Spoolman)."""
     try:
-        return any(f.is_file() for f in Path(folder).glob(MARKER_GLOB))
+        return (Path(folder) / MARKER_NAME).is_file()
     except OSError:
         return False
 
@@ -569,12 +643,102 @@ def classify(st: Settings, marker_dir: Path) -> str:
     return "B" if (urlsplit(choice.url).hostname or "") in LOOPBACK_NAMES else "C"
 
 
-def tree_bytes(path: Path) -> int:
-    """Bytes of every file under `path` (0 when it is not a folder)."""
+def default_source_db() -> str:
+    """The managed Spoolman's database file as the Hub's own backup code names it (backup.policy.spoolman_db): the
+    environment (the new variable name, then the old one), else the default path."""
+    for name in ("SPOOLWARDEN_SPOOLMAN_DB", "FK_SPOOLMAN_DB"):
+        if os.environ.get(name) is not None:
+            return os.environ[name]
+    return DEFAULT_SOURCE_DB
+
+
+def main_pid(unit: str) -> int:
+    """The main process id systemd holds for `unit` (0 when it does not run or systemd cannot say)."""
     try:
-        return sum(f.stat().st_size for f in Path(path).rglob("*") if f.is_file()) if Path(path).is_dir() else 0
+        out = subprocess.run(["systemctl", "show", "--property=MainPID", "--value", unit], stdin=subprocess.DEVNULL,
+                             capture_output=True, text=True, timeout=30).stdout.strip()
+        return int(out)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return 0
+
+
+def owns_file(pid: int, info: os.stat_result) -> bool:
+    """True when process `pid` holds the file described by `info` open (what `_owns_source` checks, from /proc)."""
+    try:
+        for fd in Path(f"/proc/{pid}/fd").iterdir():
+            try:
+                if os.path.samestat(info, fd.stat()):
+                    return True
+            except OSError:
+                continue
+    except OSError:
+        return False
+    return False
+
+
+def managed_checks(db: Path) -> tuple[int, list[Refusal]]:
+    """Everything `_capture_managed` demands of the managed Spoolman before it freezes it: its unit enabled, its database
+    a regular file that is not a link, owned by root, the Spoolman user or this process, and openable, and the process
+    systemd holds for the unit running and holding that very file (a second Spoolman, or a database path that is not
+    the Hub's, is refused here). (the database size, the refusals); the check name is `freeze`."""
+    out: list[Refusal] = []
+    size = 0
+    if not unit_is_enabled(SOURCE_UNIT):
+        out.append(Refusal("freeze", f"The managed Spoolman service ({SOURCE_UNIT}) is not enabled, which the update needs for "
+                           "its recovery. Enable it (sudo systemctl enable spoolman), then run the line again."))
+    info = None
+    try:
+        fd = os.open(db, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+        try:
+            info = os.fstat(fd)
+        finally:
+            os.close(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise OSError("not a regular file")
+        size = info.st_size
+        try:
+            size += os.stat(f"{db}-wal").st_size  # a copy or a backup carries what the write-ahead log holds
+        except OSError:
+            pass
+        owners = {0, os.getuid() if hasattr(os, "getuid") else 0}
+        try:
+            import pwd
+            owners.add(pwd.getpwnam(SPOOLMAN_USER).pw_uid)
+        except (ImportError, KeyError):
+            pass
+        if info.st_uid not in owners:
+            raise OSError("owned by another user")
+        for mode in ("ro", "rw"):  # the capture opens it rw to freeze the writers
+            with closing(sqlite3.connect(f"file:{db}?mode={mode}", uri=True, timeout=5)) as con:
+                con.execute("SELECT count(*) FROM sqlite_master").fetchone()
+    except (OSError, sqlite3.Error):
+        info = None
+        out.append(Refusal("freeze", f"The managed Spoolman's database file {db} cannot be opened safely, so its writers "
+                           "cannot be paused for the copy. Nothing was changed."))
+    pid = main_pid(SOURCE_UNIT)
+    if not pid:
+        out.append(Refusal("freeze", f"The managed Spoolman service ({SOURCE_UNIT}) is not running. Start it, then run the line again."))
+    elif info is not None and not owns_file(pid, info):
+        out.append(Refusal("freeze", f"The Spoolman that runs ({SOURCE_UNIT}, process {pid}) does not hold {db}, so that file is not "
+                           "the one it serves. Nothing was changed."))
+    return size, out
+
+
+def tree_bytes(path: Path) -> int:
+    """Bytes of every file under `path` (0 when it is not a folder); a file that goes away or cannot be read while the
+    tree is walked is skipped, never the whole tree."""
+    total = 0
+    try:
+        files = list(Path(path).rglob("*")) if Path(path).is_dir() else []
     except OSError:
         return 0
+    for f in files:
+        try:
+            if f.is_file():
+                total += f.stat().st_size
+        except OSError:
+            continue
+    return total
 
 
 def wheel_bytes(release_dir: Path | None) -> int:
@@ -681,20 +845,13 @@ def preflight(args, *, get=moonraker, sleep=time.sleep) -> list[Refusal]:
         info, bad = probe(src)
         refusals += bad
         if info is not None and case == "A":
-            db = Path(args.source_db)
-            if not unit_is_enabled(SOURCE_UNIT):  # the capture needs it enabled, for the recovery that restarts it
-                refusals.append(Refusal("freeze", f"The managed Spoolman service ({SOURCE_UNIT}) is not enabled, which the update "
-                                        "needs for its recovery. Enable it (sudo systemctl enable spoolman), then run the line again."))
-            try:
-                info_db = db.stat()
-                if not stat.S_ISREG(info_db.st_mode):
-                    raise OSError("not a regular file")
-                db_bytes = info_db.st_size
-                with closing(sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5)) as con:
-                    con.execute("SELECT count(*) FROM sqlite_master").fetchone()
-            except (OSError, sqlite3.Error):
-                refusals.append(Refusal("freeze", f"The managed Spoolman's database file {db} cannot be opened, so its writers "
-                                        "cannot be paused for the copy. Nothing was changed."))
+            db_bytes, bad = managed_checks(Path(args.source_db or default_source_db()))
+            refusals += bad
+            try:  # the capture reads the managed Spoolman's pages through its port too, under the freeze
+                read_snapshot(src)
+            except READ_ERRORS as exc:
+                why = _printable(exc, 120) if isinstance(exc, SourceAnswer) else type(exc).__name__
+                refusals.append(Refusal("read", f"Spoolman at {src.url} could not be read in full ({why}). Nothing was changed."))
         elif info is not None:
             db_bytes, bad = compare_reads(src, anyway=bool(args.import_anyway), sleep=sleep)
             refusals += bad
@@ -763,7 +920,7 @@ def main(argv: list[str] | None = None) -> int:
         if name == "check":
             p.add_argument("--state", required=True)  # the Hub's data folder
             p.add_argument("--lib", required=True)  # the folder whose free space is checked
-            p.add_argument("--source-db", default=DEFAULT_SOURCE_DB)
+            p.add_argument("--source-db", default="")  # the managed database file ('' = the Hub's own rule, default_source_db)
             p.add_argument("--source-marker-dir", default=DEFAULT_SOURCE_MARKER_DIR)
             p.add_argument("--import-anyway", action="store_true")
             p.add_argument("--repoint-printers", action="store_true")
