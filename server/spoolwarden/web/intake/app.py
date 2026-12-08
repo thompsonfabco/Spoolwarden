@@ -250,7 +250,7 @@ class IntakeApp(IntakeStateMixin, IntakeUploadMixin, IntakeRoutesMixin):
         async def route(request: Request):
             if not self._lan(request):
                 return JSONResponse({"error": "home network only"}, 403)
-            if request.method in ("POST", "PATCH") and not self._origin_ok(request):
+            if request.method in ("POST", "PATCH", "PUT", "DELETE") and not self._origin_ok(request):
                 return JSONResponse({"error": "bad origin"}, 403)
             user = None
             try:

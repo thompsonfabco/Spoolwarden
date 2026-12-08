@@ -40,7 +40,7 @@ def _family_build(env) -> str:
     gone = TG.sunlu(TG.H2D, "0.8")
     cfg = json.loads((TB.profiles_dir() / "builds" / b1 / "base" / f"{name}.json").read_text(encoding="utf-8"))
     flow = ["0.91"] * len(cfg["filament_flow_ratio"])
-    notes = cfg["filament_notes"].replace("Spoolman filament ids", "dry 8 h first\nSpoolman filament ids")
+    notes = cfg["filament_notes"].replace("Inventory filament ids", "dry 8 h first\nInventory filament ids")
     data = TB._live_zip_of(b1, edit={name: {"filament_flow_ratio": flow, "filament_notes": notes}})
     import zipfile
     src = zipfile.ZipFile(io.BytesIO(data))

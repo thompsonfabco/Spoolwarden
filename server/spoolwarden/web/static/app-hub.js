@@ -18,9 +18,6 @@ export function whenText(v) {
 }
 
 export const gettingStartedText = (g) => (g && !g.hidden && !g.finished && g.total > g.done) ? tt("hub_getting_started_line", { done: g.done, total: g.total }) : "";
-export function spoolmanLink(url, cls) {
-  return url ? h("a", { class: cls || "btn btn--ghost", href: url, target: "_blank", rel: "noopener", "data-action": "open-spoolman" }, tt("hub_open_spoolman")) : null;
-}
 
 export function hubSheet(opener, reuse) {
   const body = h("div", { class: "hubglance" });
@@ -50,7 +47,7 @@ export function hubSheet(opener, reuse) {
       group(tt("hub_group_devices"), list((d.devices || []).map(dev))),
       ...historyGroup(),
       d.records_kept != null ? group(tt("hub_group_recent"), h("p", {}, tt("hub_records_kept", { count: d.records_kept }))) : null,
-      h("p", { class: "hubglance__links" }, h("a", { class: "btn", href: HUB_PAGE }, SW.t("common_open_hub_page")), " ", spoolmanLink(d.spoolman_url)),
+      h("p", { class: "hubglance__links" }, h("a", { class: "btn", href: HUB_PAGE }, SW.t("common_open_hub_page"))),
     ];
   });
 }

@@ -8,7 +8,7 @@ What lives here & how to add a route:
     - ``router.py``: Declarative ``RouteSpec`` mounter (``route()``, ``mount_routes()``).
     - ``routes_*.py``: Pure top-level route handlers grouped by domain (``routes_core``,
       ``routes_spools``, ``routes_printers``, ``routes_bridge``, ``routes_alerts``,
-      ``routes_intake``, ``routes_enterprise``).
+      ``routes_intake``, ``routes_enterprise``, ``routes_inventory``).
 
     To add a route:
     1. Write a top-level ``async def`` handler (<= 60 LOC) in the appropriate ``routes_*.py``
@@ -36,6 +36,7 @@ from . import (
     routes_core,
     routes_enterprise,
     routes_intake,
+    routes_inventory,
     routes_printers,
     routes_spools,
 )
@@ -127,6 +128,7 @@ def create_app(
         *mount_routes(routes_core.ROUTES),
         *mount_routes(routes_enterprise.ROUTES),
         *mount_routes(routes_spools.ROUTES),
+        *mount_routes(routes_inventory.ROUTES),
         *mount_routes(routes_alerts.ROUTES),
         *routes_intake.intake_routes(ctx),
         *voice_tab.kit_routes(_authed),

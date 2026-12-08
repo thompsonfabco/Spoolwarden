@@ -298,7 +298,7 @@ COUNT | N4 | server/spoolwarden/ | 103
 COUNT | N5 | server/spoolwarden/ | 29
 COUNT | N6 | server/spoolwarden/ | 406
 COUNT | N7 | server/spoolwarden/ | 665
-COUNT | N7 | server/spoolwarden/api/ | 20
+COUNT | N7 | server/spoolwarden/api/ | 19
 COUNT | N7 | server/spoolwarden/backup/ | 13
 COUNT | N1 | server/spoolwarden/bridge/klipper/ | 3
 COUNT | N4 | server/spoolwarden/bridge/klipper/ | 8
@@ -314,14 +314,14 @@ COUNT | N7 | server/spoolwarden/setup_console/ | 98
 COUNT | N7 | server/spoolwarden/setup_static/ | 24
 COUNT | N7 | server/spoolwarden/shared_static/strings.js | 57
 COUNT | N7 | server/spoolwarden/update_migration.py | 0
-COUNT | N7 | server/spoolwarden/web/ | 49
+COUNT | N7 | server/spoolwarden/web/ | 41
 COUNT | N1 | server/tests/ | 832
 COUNT | N2 | server/tests/ | 32
 COUNT | N3 | server/tests/ | 19
 COUNT | N4 | server/tests/ | 1150
 COUNT | N5 | server/tests/ | 42
 COUNT | N6 | server/tests/ | 299
-COUNT | N7 | server/tests/ | 2235
+COUNT | N7 | server/tests/ | 2220
 COUNT | N7 | server/tests/test_inventory_capture.py | 5
 COUNT | N7 | server/tests/test_inventory_migration.py | 14
 COUNT | N7 | server/tests/test_moonraker_takeover.py | 0

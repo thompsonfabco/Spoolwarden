@@ -111,7 +111,7 @@ def _hold(src: Path, dest: Path, gen, now) -> None:
     if isinstance(gen, dict):
         lines = inapp_mod.notes_text(gen.get("filament_notes")).splitlines()
         if inapp_mod.MARK in lines:
-            mine = [x for x in lines[lines.index(inapp_mod.MARK) + 1:] if not x.startswith(inapp_mod.IDS_PREFIX)]
+            mine = [x for x in lines[lines.index(inapp_mod.MARK) + 1:] if not x.startswith(inapp_mod.IDS_PREFIXES)]
     from .. import pairing
     if not mine or not isinstance(now, dict):
         pairing._write_atomic(dest, src.read_bytes(), 0o644)

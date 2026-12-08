@@ -14,17 +14,27 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from spoolwarden import (alerts_api, analytics, backup, backup_crypt, csv_io, event_sink, events, health,
+from spoolwarden import (alerts_api, analytics, backup, backup_crypt, config, csv_io, event_sink, events, health,
                           inventory, report, storage, undo, updates)
 from spoolwarden.bridge import usage as busage
 from spoolwarden.spoolman import Spoolman
-from test_backup_crypt import kit  # noqa: F401  (the fixture: a kit's folders in a temporary directory)
+from test_backup_crypt import kit as _crypt_kit  # noqa: F401  (the fixture: a kit's folders in a temporary directory)
 
 RULES = {"pla_location": "Rack 1", "box_prefix": "Storage box ", "box_count": 2, "overflow": "Overflow",
          "sealed_location": "Sealed stock"}
 NOW = datetime(2026, 11, 20, 12, 0, tzinfo=timezone.utc)
 SPOOL = {"type": "spool", "id": "1"}
 HUB = {"type": "hub"}
+
+
+@pytest.fixture
+def kit(_crypt_kit):
+    """The crypt tests' kit with the native module set: the old fixture still switches the removed spoolman module on,
+    and a restore then refuses to go on without its recovery line."""
+    cfg = config.load()
+    cfg["modules"] = {"server": True, "printers": True}
+    config.save(cfg)
+    return _crypt_kit
 
 
 @pytest.fixture

@@ -89,7 +89,8 @@ def parse_slot(slot) -> tuple[int, int]:
 
 def _http_json(req: urllib.request.Request | str, timeout: float, context: ssl.SSLContext | None = None):
     with urllib.request.urlopen(req, timeout=timeout, context=context) as r:
-        return json.loads(r.read())
+        raw = r.read()
+        return None if getattr(r, "status", None) == 204 and not raw else json.loads(raw)     # 204: a delete's empty answer
 
 
 # ---------- the kit's own bridge (through the kit server's API) ----------
@@ -191,7 +192,7 @@ class KitApi:
                 message, code = message or code, err["code"]
             raise SlotError(message or f"the kit server answered {e.code}", code=code,
                             http=e.code, field=err.get("field") if isinstance(err.get("field"), str) else None,
-                            body=err if e.code == 400 and err.get("error") == "invalid_entry" else None) from None
+                            body=err if (e.code == 400 and err.get("error") == "invalid_entry") or (e.code == 409 and "used_by" in err) else None) from None
         except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as e:
             raise SlotError(f"the kit server ({self.base}) is not reachable: {e}", code="unreachable") from None
 
@@ -225,6 +226,9 @@ class KitApi:
 
     def patch(self, path: str, body: dict):
         return self._call("PATCH", path, body)
+
+    def put(self, path: str, body: dict):
+        return self._call("PUT", path, body)
 
     def delete(self, path: str):
         return self._call("DELETE", path)

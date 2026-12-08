@@ -88,6 +88,11 @@ class IntakeRoutesMixin:
             ("/intake/api/strings/{name}", self.strings_twin, ["GET"]),
             ("/intake/api/spools/{id:int}/label.svg", self.label_twin, ["GET"]),
             ("/intake/api/demo/leave", self.demo_leave, ["POST"]),
+            ("/intake/api/inventory/state", self.inventory_state, ["GET"]),
+            ("/intake/api/inventory/report", self.inventory_report, ["GET"]),
+            ("/intake/api/inventory/fields/{entity}", self.inventory_fields, ["GET"]),
+            ("/intake/api/inventory/currency", self.inventory_currency, ["GET"]),
+            ("/intake/api/vendors/{id:int}", self.vendor_edit, ["PATCH"]),
             ("/intake/api/library/local", self.library_list, ["GET"]),
             ("/intake/api/library/local", self.library_add, ["POST"]),
             ("/intake/api/library/local/{id}/remove", self.library_remove, ["POST"]),
@@ -222,6 +227,31 @@ class IntakeRoutesMixin:
         finally:
             self._kit_cache.pop("hub", None)
 
+    async def _kit_send(self, send, path: str, body: dict | None = None):
+        """One write to the Hub; its refusal as the Hub gave it; a 204 (a delete) as a 204."""
+        try:
+            res = await anyio.to_thread.run_sync(*(send, path) if body is None else (send, path, body))
+        except SlotError as e:
+            return self._kit_refusal(e)
+        return Response(status_code=204) if res is None else res
+
+    async def inventory_state(self, request: Request):
+        return await self._hub_get("/api/inventory/state")
+
+    async def inventory_report(self, request: Request):
+        return await self._hub_get("/api/inventory/report")
+
+    async def inventory_fields(self, request: Request):
+        entity = quote(request.path_params["entity"], safe="")
+        return await self._hub_get(f"/api/inventory/fields/{entity}")
+
+    async def inventory_currency(self, request: Request):
+        return await self._hub_get("/api/inventory/currency")
+
+    async def vendor_edit(self, request: Request):
+        ident, b = request.path_params["id"], await self._body(request)
+        return await self._kit_send(self.kit.patch, f"/api/vendors/{ident}", b)
+
     async def asset(self, request: Request):
         name = request.url.path.rsplit("/", 1)[-1]
         return Response(
@@ -284,6 +314,9 @@ class IntakeRoutesMixin:
         st = e.http
         answered = isinstance(st, int) and 400 <= st < 600 and st != 401
         extra = {"field": e.field} if getattr(e, "field", None) else {}
+        used = (getattr(e, "body", None) or {}).get("used_by")
+        if isinstance(used, int) and not isinstance(used, bool):
+            extra["used_by"] = used                                  # a delete refused as still in use says by how many
         return JSONResponse(
             {"error": e.code or ("refused" if answered else "unreachable"), "message": str(e), **extra},
             st if answered else 502,

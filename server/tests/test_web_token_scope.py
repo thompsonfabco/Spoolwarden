@@ -110,7 +110,8 @@ def test_every_path_the_web_unit_writes_is_listed():
             path = "/api/export/1.csv"
         if any(rx.fullmatch(path) for rx in _CALLED_BEFORE_THE_HUB_MOUNTS_THEM_RX):
             continue                # refused until the Hub mounts the route: the tests below hold that
-        assert (api._web_may("GET", path) or api._web_may("POST", path) or api._web_may("DELETE", path)), path
+        assert (api._web_may("GET", path) or api._web_may("POST", path) or api._web_may("DELETE", path)
+            or api._web_may("PATCH", path)), path
 
 
 def test_the_slot_paths_are_listed():

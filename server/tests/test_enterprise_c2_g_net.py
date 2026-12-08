@@ -308,8 +308,8 @@ OUTSIDE = {
     "helper/ops_certs.py": "the root helper's ACME/certificate checks",
     "helper/protocol.py": "the root helper's unix socket",
     "helper/server.py": "the root helper's unix socket",
+    "inventory_client.py": "the inventory service",      # the client moved here from spoolman.py
     "setup_page/proxy.py": "this machine",
-    "spoolman.py": "Spoolman",
     "station/__main__.py": "the Weigh Station",
     "station/flow.py": "the Weigh Station",
     "station/http.py": "the Weigh Station",

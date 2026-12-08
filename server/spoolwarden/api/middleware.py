@@ -352,6 +352,11 @@ WEB_ROUTES = (
     ("GET", "/api/voice"),
     ("GET", "/api/spools/{id:int}/label.svg"),
     ("POST", "/api/spools/{id}/return"),
+    ("GET", "/api/inventory/state"),
+    ("GET", "/api/inventory/report"),
+    ("GET", "/api/inventory/fields/{entity}"),
+    ("GET", "/api/inventory/currency"),
+    ("PATCH", "/api/vendors/{id:int}"),
 )
 def _compile_route_index(routes) -> dict[str, tuple[re.Pattern[str], ...]]:
     by_method: dict[str, list[re.Pattern[str]]] = {}

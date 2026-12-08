@@ -85,12 +85,15 @@ server/spoolwarden/web/static/printers.js
 server/spoolwarden/web/static/signin.js
 server/spoolwarden/web/static/sw.js
 server/tests/conftest.py
+server/tests/data/golden/family/build.zip
+server/tests/data/golden/family/current.json
 server/tests/fakes/spoolman_fake.py
 server/tests/test_alerts_api.py
 server/tests/test_builds.py
 server/tests/test_builds_orca.py
 server/tests/test_csv_io.py
 server/tests/test_generate.py
+server/tests/test_generate_orca.py
 server/tests/test_hub_view.py
 server/tests/test_inapp.py
 server/tests/test_inventory.py
@@ -99,3 +102,6 @@ server/tests/test_pcsync_e2e.py
 server/tests/test_print_management_stage6_analytics_metering.py
 server/tests/test_spoolman.py
 server/tests/test_wave1_history_data.py
+server/spoolwarden/enterprise/rbac.py
+server/tests/test_web_token_scope.py
+server/tests/test_enterprise_c2_g_net.py
