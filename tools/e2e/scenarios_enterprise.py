@@ -163,6 +163,7 @@ class EnterpriseScenariosMixin:
         modules_before = cfg.get("modules")
         rel.publish(self.v2, repo=repo)
         fk = "/usr/local/bin/filament-kit"
+        self._retained_backup(sc, "backup-before-cross-tag-update")        # the update refuses without a verified backup
         r = self._update(name="cross-tag-update", timeout=3600)
         run.check(sc, f"{old}'s own updater installs {self.v2}", r.returncode == 0 and fx.installed_version() == self.v2,
                   r.stdout[-1500:] + r.stderr[-800:])
