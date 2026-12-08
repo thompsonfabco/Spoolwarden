@@ -138,7 +138,7 @@ class CoreScenariosMixin:
         # what `spoolwarden config` -> Printers -> add printer does (registry.upsert of a fresh, configured entry)
         r = fx.kit_python("import os\nfrom spoolwarden.bridge import registry\n"
                           f"registry.upsert(registry.Printer({fx.SERIAL!r}, 'E2E H2D', 'O1D', '127.0.0.1', "
-                          "os.environ['FK_E2E_CODE'], True))", env_extra={"FK_E2E_CODE": code})
+                          "os.environ['SPOOLWARDEN_E2E_CODE'], True))", env_extra={"SPOOLWARDEN_E2E_CODE": code})
         if r.returncode:
             raise fx.Fail(f"cannot add the printer: {r.stderr[-400:]}")
         # the reader token, made as the docs say: sudo spoolwarden reader token

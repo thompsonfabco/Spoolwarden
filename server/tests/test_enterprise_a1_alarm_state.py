@@ -7,7 +7,7 @@ Each test names in its docstring what it saw before the change."""
 from __future__ import annotations
 
 import enterprise_seal
-import fk_pg
+import sw_pg
 import pytest
 
 from spoolwarden import audit_read, config, event_sink, events, pairing, helper as setup_helper, status
@@ -29,7 +29,7 @@ def enterprise_env(tmp_path, monkeypatch, pg_cluster, pg_db, pg_store):
         d.mkdir(exist_ok=True)
         monkeypatch.setenv(f"FK_{name.upper()}", str(d))
     # the maintenance pass opens the owner's connection from database.xml
-    fk_pg.write_database_xml(tmp_path / "etc", pg_cluster, pg_db)
+    sw_pg.write_database_xml(tmp_path / "etc", pg_cluster, pg_db)
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
     pairing.make_cert("fkhost", [], tmp_path / "etc")
     config.save({"placement": {"box_count": 2}, "modules": {"enterprise": True}})

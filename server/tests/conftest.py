@@ -18,11 +18,11 @@ from enterprise_no_skip import (  # noqa: F401
     pytest_runtest_setup,
 )
 
-# Throwaway PostgreSQL fixtures (tools/testenv_plugin/fk_pg.py); psycopg is imported lazily inside fixtures only
+# Throwaway PostgreSQL fixtures (tools/testenv_plugin/sw_pg.py); psycopg is imported lazily inside fixtures only
 _TESTENV_PLUGIN_DIR = str(Path(__file__).resolve().parents[2] / "tools" / "testenv_plugin")
 if _TESTENV_PLUGIN_DIR not in sys.path:
     sys.path.insert(0, _TESTENV_PLUGIN_DIR)
-from fk_pg import (  # noqa: E402, F401
+from sw_pg import (  # noqa: E402, F401
     pg_cluster,
     pg_db,
     pg_ident_db,
@@ -31,12 +31,12 @@ from fk_pg import (  # noqa: E402, F401
     pg_store,
     pg_template_db,
 )
-from fk_lanes import is_browser_file  # noqa: E402
+from sw_lanes import is_browser_file  # noqa: E402
 
 
 @pytest.hookimpl(tryfirst=True)
 def pytest_collection_modifyitems(config, items):
-    """Every test of a browser lane file (tools/testenv_plugin/fk_lanes.py) gets the browser_audit mark before `-m`
+    """Every test of a browser lane file (tools/testenv_plugin/sw_lanes.py) gets the browser_audit mark before `-m`
     selects: the recipes run it on the browser workers, never in the big non-browser run."""
     for item in items:
         if is_browser_file(item.path.name):

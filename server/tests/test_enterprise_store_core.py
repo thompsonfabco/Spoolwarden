@@ -3,7 +3,7 @@
 Covers lazy psycopg import, shared frozen row types, error translation, database.xml
 parsing & remote validation delegation, pool specs, §7.7 start-up self-check,
 ReadHandle/WriteHandle contexts, Tx commit-time event queue (§8.4), AST SQL lint,
-and live PostgreSQL integration via fk_pg fixtures.
+and live PostgreSQL integration via sw_pg fixtures.
 """
 from __future__ import annotations
 
@@ -917,7 +917,7 @@ def test_tx_event_validation_sanitization_and_commit_rules(monkeypatch: pytest.M
 
 
 # ---------------------------------------------------------------------------
-# 6. Live PostgreSQL integration tests (Linux / fk_pg fixtures)
+# 6. Live PostgreSQL integration tests (Linux / sw_pg fixtures)
 # ---------------------------------------------------------------------------
 
 

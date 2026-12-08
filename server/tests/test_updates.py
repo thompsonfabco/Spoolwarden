@@ -143,7 +143,8 @@ def test_unit_files_ship():
 
 def test_release_workflow_signs_sums_with_the_secret():
     text = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
-    assert "FK_RELEASE_KEY: ${{ secrets.FK_RELEASE_KEY }}" in text
+    # the secret under its new name first, the old one while the owner has not entered the new one
+    assert "FK_RELEASE_KEY: ${{ secrets.SPOOLWARDEN_RELEASE_KEY || secrets.FK_RELEASE_KEY }}" in text
     assert "python tools/sign_release.py sign dist/SHA256SUMS" in text
     for f in ("dist/get.sh", "dist/SHA256SUMS", "dist/SHA256SUMS.sig"):
         assert f in text

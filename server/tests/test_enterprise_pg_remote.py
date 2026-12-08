@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-import fk_pg
+import sw_pg
 from fakes import serving
 from spoolwarden.enterprise.store import remote
 from spoolwarden.enterprise.store.errors import RoleCheckError
@@ -694,7 +694,7 @@ def test_tls_cluster_dba_script_cert_scram_and_drop(pg_cluster: Any, tmp_path: P
 
     bin_dir = Path(pg_cluster.bin_dir)
     is_windows = sys.platform.startswith("win")
-    data_root = fk_pg.pg_data_root("tls", tmp_path)
+    data_root = sw_pg.pg_data_root("tls", tmp_path)
     data_dir = data_root / "pgdata"
     if is_windows:
         sock_dir = tmp_path / "sock"
@@ -774,7 +774,7 @@ def test_tls_cluster_dba_script_cert_scram_and_drop(pg_cluster: Any, tmp_path: P
     )
 
     try:
-        # no pipes, as fk_pg's PgCluster.start: the server pg_ctl leaves running inherits pg_ctl's handles, so a captured
+        # no pipes, as sw_pg's PgCluster.start: the server pg_ctl leaves running inherits pg_ctl's handles, so a captured
         # start waits for an end of file that never comes (on Windows even past the timeout); its output goes to log_file
         started = subprocess.run(
             [str(bin_dir / "pg_ctl"), "-D", str(data_dir), "-l", str(log_file), "-w", "-t", "60", "start"],

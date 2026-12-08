@@ -4,6 +4,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -50,8 +51,8 @@ def recipe(tmp_path):
         for name, text in tests.items():
             (root / "server/tests" / name).write_text(text)
         env = {k: v for k, v in os.environ.items() if not k.startswith(("PYTEST_", "PYTHONPATH"))}
-        env.update(FK_TEST_VENV=str(venv), HOME=str(tmp_path), FK_TESTENV_CACHE=str(tmp_path / "cache"),
-                   FK_TESTENV_MIN_FREE_MIB="0", FK_TESTENV_MIN_FREE_INODES="0")
+        env.update(SPOOLWARDEN_TEST_VENV=str(venv), HOME=str(tmp_path), SPOOLWARDEN_TESTENV_CACHE=str(tmp_path / "cache"),
+                   SPOOLWARDEN_TESTENV_MIN_FREE_MIB="0", SPOOLWARDEN_TESTENV_MIN_FREE_INODES="0")
         env.update(extra_env or {})
         return subprocess.run(
             ["bash", str(root / "tools/testenv.sh"), "--only", "server", "--workers", "2", *args],
@@ -175,13 +176,93 @@ def test_an_audit_group_with_nothing_selected_is_accepted_with_a_selector(recipe
 
 
 def test_disk_reserve_fails_before_tests_start(recipe):
-    r = recipe({"test_a.py": GOOD}, extra_env={"FK_TESTENV_MIN_FREE_MIB": "1000000000000000"})
+    r = recipe({"test_a.py": GOOD}, extra_env={"SPOOLWARDEN_TESTENV_MIN_FREE_MIB": "1000000000000000"})
     assert r.returncode == 2, r.stdout + r.stderr
     assert "insufficient test storage" in r.stderr
     assert "server start" not in r.stdout
 
 
 def test_negative_storage_reserve_is_invalid(recipe):
-    r = recipe({"test_a.py": GOOD}, extra_env={"FK_TESTENV_MIN_FREE_INODES": "-1"})
+    r = recipe({"test_a.py": GOOD}, extra_env={"SPOOLWARDEN_TESTENV_MIN_FREE_INODES": "-1"})
     assert r.returncode == 2
     assert "invalid test storage reserve" in r.stderr
+
+
+DAY = 24 * 3600  # seconds in a day, for back-dating folders the recipe prunes by age
+
+
+def _age(path, days):
+    then = time.time() - days * DAY
+    os.utime(path, (then, then))
+
+
+def test_a_killed_runs_temp_folder_is_pruned_but_not_a_live_ones(recipe, tmp_path):
+    import fcntl                                   # POSIX only, like the recipe
+    tmp = tmp_path / "t"
+    tmp.mkdir()
+    dead, live, fresh, other = (tmp / n for n in ("sw-run.AAAAAA", "sw-run.BBBBBB", "sw-run.CCCCCC", "sw-run.not-a-run"))
+    for d in (dead, live, fresh, other):
+        (d / "x").mkdir(parents=True)
+    (live / ".lease").touch()
+    for d in (dead, live, other):
+        _age(d, 3)
+    with open(live / ".lease") as held:         # a run still going holds its lease
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        r = recipe({"test_a.py": GOOD}, extra_env={"TMPDIR": str(tmp)})
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert not dead.exists()
+    assert live.exists() and fresh.exists() and other.exists()
+    assert sorted(p.name for p in tmp.iterdir()) == sorted(p.name for p in (live, fresh, other))  # its own one went too
+
+
+def test_a_venv_no_run_used_for_two_weeks_is_pruned(recipe, tmp_path):
+    cache = tmp_path / "cache"
+    stale, used, odd = cache / ("venv-" + "a" * 16), cache / ("venv-" + "b" * 16), cache / "venv-mine"
+    for v in (stale, used, odd):
+        v.mkdir(parents=True)
+        (v / ".done").touch()
+        _age(v / ".done", 20)
+    (used / ".used").touch()                       # a run used it lately
+    r = recipe({"test_a.py": GOOD})
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert not stale.exists()
+    assert used.exists() and odd.exists()
+
+
+def test_an_old_venv_in_use_is_never_pruned(recipe, tmp_path):
+    import fcntl                                   # POSIX only, like the recipe
+    cache = tmp_path / "cache"
+    locked, running = cache / ("venv-" + "c" * 16), cache / ("venv-" + "d" * 16)
+    for v in (locked, running):
+        (v / "bin").mkdir(parents=True)
+        (v / ".done").touch()
+        _age(v / ".done", 20)
+    # a tool on the box running from it without the recipe: a process whose command line names its python
+    proc = subprocess.Popen(["bash", "-c", f'exec -a "{running}/bin/python" sleep 60'])
+    try:
+        with open(locked / ".done") as held:       # another run holds it shared for its whole run
+            fcntl.flock(held, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            r = recipe({"test_a.py": GOOD})
+    finally:
+        proc.kill()
+        proc.wait()
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert locked.exists() and running.exists()
+
+
+def test_an_old_harness_setting_is_named_not_silently_ignored(recipe):
+    r = recipe({"test_a.py": GOOD}, extra_env={"FK_TESTENV_OTHER_WORKERS": "3", "FK_PG_BIN": "/nowhere"})
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "warning: FK_TESTENV_OTHER_WORKERS is an old name and is ignored; set SPOOLWARDEN_TESTENV_OTHER_WORKERS" in r.stderr
+    assert "FK_PG_BIN is an old name" not in r.stderr   # still read, after the new name
+
+
+def test_the_cleanup_trap_is_set_before_the_runs_temp_folder_is_made():
+    text = (REPO / "tools/testenv.sh").read_text(encoding="utf-8")
+    assert text.index("trap cleanup EXIT") < text.index("mktemp -d -t sw-run.XXXXXX")
+    assert text.index('exec 7>"$RUN_TMP/.lease"') < text.index("export TMPDIR=$RUN_TMP")
+
+
+def test_the_windows_recipe_names_old_settings_too():
+    text = (REPO / "tools/testenv.ps1").read_text(encoding="utf-8")
+    assert "is an old name and is ignored; set SPOOLWARDEN_" in text

@@ -20,7 +20,7 @@ import ast
 from pathlib import Path
 
 import pytest
-from fk_pg import pg_ident_db  # noqa: F401 - the production pg_ident fixture (tools/testenv_plugin/fk_pg.py)
+from sw_pg import pg_ident_db  # noqa: F401 - the production pg_ident fixture (tools/testenv_plugin/sw_pg.py)
 
 PKG = Path(__file__).resolve().parents[1] / "spoolwarden"
 

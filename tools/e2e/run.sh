@@ -10,7 +10,7 @@
 # updater, Spoolman, kit server, web unit and a fake 16-unit Bambu printer (MQTT over TLS on 127.0.0.1:8883).
 # --previous adds scenario f: that tag, built from its own files, updated to this checkout and rolled back to.
 # --storage-previous adds scenario h, once per tag: that tag with its old storage settings set, updated to this
-# checkout; the same fixed spool list must go to the same places (FK_E2E_GIT_DIR names the .git to read tags from
+# checkout; the same fixed spool list must go to the same places (SPOOLWARDEN_E2E_GIT_DIR names the .git to read tags from
 # when this checkout is a git worktree).
 # Needs: root, internet (apt, PyPI, the Spoolman release on GitHub), python3 with python3-cryptography, a host
 # with no Spoolwarden on it (it refuses otherwise) and ports 443, 7912, 8101, 8710, 8883 free. The run holds

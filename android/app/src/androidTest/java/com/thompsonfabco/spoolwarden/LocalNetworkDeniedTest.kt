@@ -22,7 +22,7 @@ import org.junit.runner.RunWith
 /**
  * API 37: without `ACCESS_LOCAL_NETWORK` the app must not browse, probe or pair, and must explain the permission
  * instead of saying the server is unreachable. Runs with the permission NOT granted: connectedAndroidTest installs
- * the app fresh and nothing in the default run grants it (EndToEndTest grants it only when `fkPhase` is passed). To
+ * the app fresh and nothing in the default run grants it (EndToEndTest grants it only when `swPhase` is passed). To
  * rerun by hand after granting it: `adb shell pm revoke com.thompsonfabco.filamentkit android.permission.ACCESS_LOCAL_NETWORK`.
  */
 @RunWith(AndroidJUnit4::class)

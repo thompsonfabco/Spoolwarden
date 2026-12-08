@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-import fk_pg
+import sw_pg
 from spoolwarden.enterprise.store import drill, restore
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -113,7 +113,7 @@ def test_run_drill_end_to_end_never_wider_and_failure_counter(
     # not below tmp_path: the drill cluster's Unix socket path (<base>/spoolwarden-drill-<id>/sock/.s.PGSQL.5432)
     # must stay under 108 bytes, and on Windows initdb's restricted token cannot enter pytest's basetemp
     if sys.platform.startswith("win"):
-        drill_tmp = fk_pg.pg_data_root("drill", tmp_path)
+        drill_tmp = sw_pg.pg_data_root("drill", tmp_path)
     else:
         drill_tmp = Path(tempfile.mkdtemp(prefix="fkdrill-"))
     request.addfinalizer(lambda: shutil.rmtree(drill_tmp, ignore_errors=True))

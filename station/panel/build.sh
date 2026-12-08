@@ -14,7 +14,7 @@ set -e
 cd "$(dirname "$0")"
 ${PIO:-py -3 -m platformio} run -e esp32-c3-supermini  # PIO: another PlatformIO command if py -3 has none
 build=.pio/build/esp32-c3-supermini
-# Fails the build when the program fills more than FK_PANEL_MAX_PERCENT (default 95) of the app slot, and prints the
+# Fails the build when the program fills more than SPOOLWARDEN_PANEL_MAX_PERCENT (default 95) of the app slot, and prints the
 # percentage every time; the slot size is read from the partition table the build made (PYTHON: default python).
 ${PYTHON:-python} size_check.py "$build/firmware.bin" "$build/partitions.bin"
 boot_app0="${PLATFORMIO_CORE_DIR:-$HOME/.platformio}/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin"

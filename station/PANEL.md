@@ -272,7 +272,7 @@ on later) installs piper-tts (the `[station-tts]` extra) and the Piper voice whe
 `/opt/filament-kit/resources/voice` (60-80 MB), from one pinned piper-voices commit and checked against the pinned
 hashes, skipped when offline (run `sudo spoolwarden modules apply` again later). A file that doesn't match is a
 warning, never a failed install: espeak-ng speaks. Nothing is downloaded with `station.speech` off, with `station.tts`
-set to `espeak` (`sudo spoolwarden config`, then **7) Station voice**), or with `FK_STATION_TTS=espeak`. It also
+set to `espeak` (`sudo spoolwarden config`, then **7) Station voice**), or with `SPOOLWARDEN_STATION_TTS=espeak` (the old name `FK_STATION_TTS` works too). It also
 installs espeak-ng and ffmpeg and gives the service the `video` group for the webcam.
 
 Offline tests (Linux / WSL):

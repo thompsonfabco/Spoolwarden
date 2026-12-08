@@ -180,7 +180,7 @@ async function main() {
   const linux = process.platform === "linux" ? ["--no-sandbox", "--disable-dev-shm-usage"] : [];
   const proc = spawn(exe, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run",
     "--no-default-browser-check", "--disable-extensions", "--disable-gpu", ...linux, "about:blank"],
-    { stdio: ["ignore", "ignore", "pipe"] });
+    { stdio: ["ignore", "ignore", "pipe"], env: { ...process.env, TMPDIR: profile } });
   let browserErr = "";
   proc.stderr.on("data", (d) => { browserErr = (browserErr + d).slice(-2000); });
   let browserExit = null;

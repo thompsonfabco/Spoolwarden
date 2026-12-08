@@ -10,7 +10,7 @@ import pytest
 REPO = Path(__file__).resolve().parents[2]
 TESTS = REPO / "server/tests"
 sys.path.insert(0, str(REPO / "tools/testenv_plugin"))
-import fk_shard  # noqa: E402
+import sw_shard  # noqa: E402
 
 FLOW = (REPO / ".github/workflows/server.yml").read_text(encoding="utf-8")
 
@@ -44,26 +44,26 @@ def _recipe_runs():
 
 def test_the_shards_are_the_whole_set_with_no_file_twice():
     n, _ = _flow_shards()
-    whole = fk_shard.all_files(TESTS)
+    whole = sw_shard.all_files(TESTS)
     assert len(whole) > 200, "the glob found almost nothing: is this the repo's server/tests?"
-    taken = [f for i in range(1, n + 1) for f in fk_shard.shard(TESTS, i, n)]
+    taken = [f for i in range(1, n + 1) for f in sw_shard.shard(TESTS, i, n)]
     assert sorted(taken) == whole, (set(whole) - set(taken), sorted({f for f in taken if taken.count(f) > 1}))
-    assert all(fk_shard.shard(TESTS, i, n) for i in range(1, n + 1)), "an empty shard is a job that proves nothing"
+    assert all(sw_shard.shard(TESTS, i, n) for i in range(1, n + 1)), "an empty shard is a job that proves nothing"
 
 
 @pytest.mark.parametrize("n", [1, 2, 3, 4, 5, 7])
 def test_any_shard_count_covers_every_file_once(n):
-    shards = fk_shard.shards(TESTS, n)
+    shards = sw_shard.shards(TESTS, n)
     assert len(shards) == n
-    assert sorted(f for s in shards for f in s) == fk_shard.all_files(TESTS)
+    assert sorted(f for s in shards for f in s) == sw_shard.all_files(TESTS)
 
 
 def test_a_new_test_file_is_taken_by_exactly_one_shard(tmp_path):
     for name in ("test_a.py", "test_b.py", "test_c.py"):
         (tmp_path / name).write_text("def test_x():\n    pass\n" * 3)
-    before = fk_shard.shards(tmp_path, 2)
+    before = sw_shard.shards(tmp_path, 2)
     (tmp_path / "test_new.py").write_text("def test_y():\n    pass\n")
-    after = fk_shard.shards(tmp_path, 2)
+    after = sw_shard.shards(tmp_path, 2)
     assert sorted(f for s in before for f in s) == ["test_a.py", "test_b.py", "test_c.py"]
     assert sorted(f for s in after for f in s) == ["test_a.py", "test_b.py", "test_c.py", "test_new.py"]
 
@@ -76,13 +76,13 @@ def test_the_shards_do_not_depend_on_the_line_endings(tmp_path):
         text = "def test_x():\n    pass\n" * (i + 1)
         (lf / f"test_{i}.py").write_bytes(text.encode())
         (crlf / f"test_{i}.py").write_bytes(text.replace("\n", "\r\n").encode())
-    assert fk_shard.shards(lf, 3) == fk_shard.shards(crlf, 3)
+    assert sw_shard.shards(lf, 3) == sw_shard.shards(crlf, 3)
 
 
 def test_the_audit_files_weigh_nothing_in_the_shards():
     """Their tests are the audit job's, so a shard holding them has the same work as one that doesn't."""
     for name in ("test_web_app_audit.py", "test_hub_page_audit.py"):
-        assert fk_shard._weight((TESTS / name).read_bytes()) == 0, name
+        assert sw_shard._weight((TESTS / name).read_bytes()) == 0, name
 
 
 @pytest.mark.skipif(sys.platform == "win32" or not shutil.which("bash"), reason="the recipe is a Linux script")
@@ -92,7 +92,7 @@ def test_the_recipe_lists_the_files_the_shard_function_gives():
         r = subprocess.run(["bash", str(REPO / "tools/testenv.sh"), "--shard", f"{i}/{n}", "--list"], capture_output=True, text=True,
                            timeout=60)
         assert r.returncode == 0, r.stdout + r.stderr
-        assert r.stdout.split() == [f"tests/{f}" for f in fk_shard.shard(TESTS, i, n)]
+        assert r.stdout.split() == [f"tests/{f}" for f in sw_shard.shard(TESTS, i, n)]
 
 
 @pytest.mark.skipif(sys.platform == "win32" or not shutil.which("bash"), reason="the recipe is a Linux script")
@@ -138,28 +138,28 @@ def test_a_job_that_fails_is_not_allowed_to_pass():
 
 
 def test_the_four_shards_are_balanced_and_exact():
-    shards = fk_shard.shards(TESTS, 4)
-    whole = fk_shard.all_files(TESTS)
+    shards = sw_shard.shards(TESTS, 4)
+    whole = sw_shard.all_files(TESTS)
     flat = [f for s in shards for f in s]
     assert sorted(flat) == whole and len(flat) == len(set(flat)) == len(whole)
     loads = [
-        sum(fk_shard._weight((TESTS / f).read_bytes().replace(b"\r\n", b"\n"), f) for f in s)
+        sum(sw_shard._weight((TESTS / f).read_bytes().replace(b"\r\n", b"\n"), f) for f in s)
         for s in shards
     ]
     assert max(loads) < 2 * min(loads), f"shard imbalance: {loads}"
     demo_shard = next(i for i, s in enumerate(shards) if "test_demo_sealed.py" in s)
-    assert not any(fk_shard._is_browser(f) for f in shards[demo_shard])
+    assert not any(sw_shard._is_browser(f) for f in shards[demo_shard])
 
 
 def test_audit_shards_cover_every_file_once():
-    groups = fk_shard.audit_shards(TESTS, 4)
+    groups = sw_shard.audit_shards(TESTS, 4)
     assert all(groups)
-    assert sorted(f for group in groups for f in group) == fk_shard.all_files(TESTS)
+    assert sorted(f for group in groups for f in group) == sw_shard.all_files(TESTS)
 
 
 @pytest.mark.skipif(sys.platform == "win32" or not shutil.which("bash"), reason="Linux recipe")
 def test_audit_recipe_lists_exact_partition():
-    for i, group in enumerate(fk_shard.audit_shards(TESTS, 4), 1):
+    for i, group in enumerate(sw_shard.audit_shards(TESTS, 4), 1):
         r = subprocess.run(["bash", str(REPO / "tools/testenv.sh"), "--shard", f"audit:{i}/4", "--list"], capture_output=True, text=True, timeout=60)
         assert r.returncode == 0, r.stderr
         assert r.stdout.split() == [f"tests/{f}" for f in group]

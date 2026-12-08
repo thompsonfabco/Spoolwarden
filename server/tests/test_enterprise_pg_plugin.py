@@ -1,4 +1,4 @@
-"""Proving tests for the PostgreSQL test cluster plugin (fk_pg), dependency pinning, and no-skip guard."""
+"""Proving tests for the PostgreSQL test cluster plugin (sw_pg), dependency pinning, and no-skip guard."""
 from __future__ import annotations
 
 import os
@@ -21,22 +21,22 @@ if str(PLUGIN_DIR) not in sys.path:
     sys.path.insert(0, str(PLUGIN_DIR))
 
 import enterprise_no_skip  # noqa: E402
-import fk_pg  # noqa: E402
+import sw_pg  # noqa: E402
 
 
 # ---------------------------------------------------------------- Lazy import & discovery (cross-platform)
 
-def test_importing_fk_pg_and_conftest_does_not_load_psycopg():
+def test_importing_sw_pg_and_conftest_does_not_load_psycopg():
     """Importing the plugin or conftest must never eagerly import psycopg (Invariant 12)."""
     code = (
         "import sys\n"
         f"sys.path.insert(0, {str(PLUGIN_DIR)!r})\n"
         f"sys.path.insert(0, {str(REPO / 'server')!r})\n"
         f"sys.path.insert(0, {str(REPO / 'server' / 'tests')!r})\n"
-        "import fk_pg\n"
+        "import sw_pg\n"
         "import conftest\n"
-        "assert 'psycopg' not in sys.modules, 'fk_pg or conftest eagerly imported psycopg'\n"
-        "assert 'psycopg_pool' not in sys.modules, 'fk_pg or conftest eagerly imported psycopg_pool'\n"
+        "assert 'psycopg' not in sys.modules, 'sw_pg or conftest eagerly imported psycopg'\n"
+        "assert 'psycopg_pool' not in sys.modules, 'sw_pg or conftest eagerly imported psycopg_pool'\n"
         "print('lazy-ok')\n"
     )
     proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=30)
@@ -44,13 +44,13 @@ def test_importing_fk_pg_and_conftest_does_not_load_psycopg():
 
 
 def test_find_pg_bin_windows_without_override_returns_none():
-    assert fk_pg.find_pg_bin(env={}, platform="win32") is None
+    assert sw_pg.find_pg_bin(env={}, platform="win32") is None
 
 
 def test_find_pg_bin_linux_missing_fails_hard(tmp_path, monkeypatch):
-    monkeypatch.setattr(fk_pg.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(sw_pg.shutil, "which", lambda _name: None)
     with pytest.raises(RuntimeError, match="PostgreSQL 16-18 binaries"):
-        fk_pg.find_pg_bin(env={}, platform="linux", pg_root=tmp_path)
+        sw_pg.find_pg_bin(env={}, platform="linux", pg_root=tmp_path)
 
 
 def test_find_pg_bin_picks_highest_supported_major(tmp_path, monkeypatch):
@@ -60,39 +60,39 @@ def test_find_pg_bin_picks_highest_supported_major(tmp_path, monkeypatch):
         for tool in ("initdb", "pg_ctl", "psql"):
             (bdir / tool).write_text("", encoding="utf-8")
             (bdir / f"{tool}.exe").write_text("", encoding="utf-8")
-    monkeypatch.setattr(fk_pg, "probe_pg_major", lambda d: int(d.parent.name))
-    found = fk_pg.find_pg_bin(env={}, platform="linux", pg_root=tmp_path)
+    monkeypatch.setattr(sw_pg, "probe_pg_major", lambda d: int(d.parent.name))
+    found = sw_pg.find_pg_bin(env={}, platform="linux", pg_root=tmp_path)
     assert found == (tmp_path / "18" / "bin", 18)
 
 
 def test_find_pg_bin_env_override_validates_directory_and_version(tmp_path, monkeypatch):
     bad_dir = tmp_path / "empty"
     bad_dir.mkdir()
-    with pytest.raises(RuntimeError, match="FK_PG_BIN"):
-        fk_pg.find_pg_bin(env={"FK_PG_BIN": str(bad_dir)}, platform="win32")
+    with pytest.raises(RuntimeError, match="SPOOLWARDEN_PG_BIN"):
+        sw_pg.find_pg_bin(env={"SPOOLWARDEN_PG_BIN": str(bad_dir)}, platform="win32")
 
     good_dir = tmp_path / "pg16"
     good_dir.mkdir()
     for tool in ("initdb", "pg_ctl", "psql"):
         (good_dir / tool).write_text("", encoding="utf-8")
         (good_dir / f"{tool}.exe").write_text("", encoding="utf-8")
-    monkeypatch.setattr(fk_pg, "probe_pg_major", lambda _d: 16)
-    assert fk_pg.find_pg_bin(env={"FK_PG_BIN": str(good_dir)}, platform="win32") == (good_dir, 16)
+    monkeypatch.setattr(sw_pg, "probe_pg_major", lambda _d: 16)
+    assert sw_pg.find_pg_bin(env={"SPOOLWARDEN_PG_BIN": str(good_dir)}, platform="win32") == (good_dir, 16)
 
-    monkeypatch.setattr(fk_pg, "probe_pg_major", lambda _d: 15)
+    monkeypatch.setattr(sw_pg, "probe_pg_major", lambda _d: 15)
     with pytest.raises(RuntimeError, match="version 16\\+"):
-        fk_pg.find_pg_bin(env={"FK_PG_BIN": str(good_dir)}, platform="linux")
+        sw_pg.find_pg_bin(env={"SPOOLWARDEN_PG_BIN": str(good_dir)}, platform="linux")
 
 
 def test_render_and_write_database_xml(tmp_path):
-    cluster = fk_pg.PgCluster(
+    cluster = sw_pg.PgCluster(
         socket_dir=tmp_path / "sock",
         port=54399,
         bin_dir=tmp_path / "bin",
         major=16,
         log_path=tmp_path / "pg.log",
     )
-    out = fk_pg.write_database_xml(tmp_path / "etc", cluster, "t_42")
+    out = sw_pg.write_database_xml(tmp_path / "etc", cluster, "t_42")
     assert out == tmp_path / "etc" / "enterprise" / "database.xml"
     root = ET.fromstring(out.read_text(encoding="utf-8"))
     assert root.tag == "enterprise-database"
@@ -106,14 +106,14 @@ def test_render_and_write_database_xml(tmp_path):
     assert srv.attrib["socket_dir"] == str(cluster.socket_dir)
     roles = root.find("roles")
     assert roles is not None
-    assert set(roles.attrib.values()) == set(fk_pg.ALL_ROLES)
+    assert set(roles.attrib.values()) == set(sw_pg.ALL_ROLES)
 
 
 # ---------------------------------------------------------------- No-skip extension & F-083 (cross-platform)
 
 def test_enterprise_no_skip_psycopg_and_postgresql_rules():
     node = "tests/test_enterprise_pg_plugin.py::test_example"
-    win_reason = fk_pg.WINDOWS_SKIP_REASON
+    win_reason = sw_pg.WINDOWS_SKIP_REASON
     assert not enterprise_no_skip.must_fail(win_reason, node, platform="win32")
     assert not enterprise_no_skip.must_fail(f"Skipped: {win_reason}", node, platform="win32")
     assert enterprise_no_skip.must_fail(win_reason, node, platform="linux")
@@ -228,7 +228,7 @@ def test_pyproject_package_data_includes_store_assets():
 
 def test_testenv_scripts_and_workflow_wire_pg_plugin_and_root_tests():
     sh = (REPO / "tools" / "testenv.sh").read_text(encoding="utf-8")
-    assert "-p fk_pg" in sh
+    assert "-p sw_pg" in sh
     for node_id in (
         "tests/test_enterprise_c2_a_rootfs.py::test_f062_root_written_alerts_files_keep_the_state_folders_owner",
         "tests/test_enterprise_c2_a_rootfs.py::test_f062_a_folder_of_another_owner_renamed_in_as_events_is_refused",
@@ -240,7 +240,7 @@ def test_testenv_scripts_and_workflow_wire_pg_plugin_and_root_tests():
 
     ps1 = (REPO / "tools" / "testenv.ps1").read_text(encoding="utf-8")
     assert "testenv_plugin" in ps1
-    assert "-p fk_pg" in ps1
+    assert "-p sw_pg" in ps1
 
     yml = (REPO / ".github" / "workflows" / "server.yml").read_text(encoding="utf-8")
     assert "postgresql-16" in yml
@@ -273,15 +273,15 @@ def test_pg_template_db_bootstraps_11_roles_and_schema(pg_cluster, pg_template_d
         rows = conn.execute(
             "SELECT rolname, rolcanlogin, rolsuper, rolcreaterole, rolcreatedb, rolreplication, rolbypassrls "
             "FROM pg_catalog.pg_roles WHERE rolname = ANY(%s)",
-            (list(fk_pg.ALL_ROLES),),
+            (list(sw_pg.ALL_ROLES),),
         ).fetchall()
     by_name = {r[0]: r[1:] for r in rows}
-    assert set(by_name) == set(fk_pg.ALL_ROLES)
-    for role in fk_pg.LOGIN_ROLES:
+    assert set(by_name) == set(sw_pg.ALL_ROLES)
+    for role in sw_pg.LOGIN_ROLES:
         can_login, *privs = by_name[role]
         assert can_login is True, role
         assert not any(privs), (role, privs)
-    for role in fk_pg.NOLOGIN_ROLES:
+    for role in sw_pg.NOLOGIN_ROLES:
         can_login, *privs = by_name[role]
         assert can_login is False, role
         assert not any(privs), (role, privs)
@@ -299,7 +299,7 @@ def test_pg_db_isolates_database_and_writes_database_xml(pg_cluster, pg_db):
 
 
 def test_pg_role_conn_supports_all_11_roles(pg_role_conn):
-    for role in fk_pg.ALL_ROLES:
+    for role in sw_pg.ALL_ROLES:
         conn = pg_role_conn(role)
         who = conn.execute("SELECT current_user").fetchone()[0]
         assert who == role, (role, who)
@@ -324,18 +324,18 @@ def test_pg_db_clone_and_drop_lifecycle(pg_cluster, pg_template_db):
     from psycopg import sql
 
     scratch = "t_plugin_drop_check"
-    fk_pg._clone_database(pg_cluster, pg_template_db, scratch, psycopg, sql)
+    sw_pg._clone_database(pg_cluster, pg_template_db, scratch, psycopg, sql)
     with psycopg.connect(pg_cluster.conninfo(dbname="postgres", user="postgres"), autocommit=True) as conn:
         exists = conn.execute("SELECT 1 FROM pg_catalog.pg_database WHERE datname = %s", (scratch,)).fetchone()
     assert exists is not None
-    fk_pg._drop_database(pg_cluster, scratch, psycopg, sql)
+    sw_pg._drop_database(pg_cluster, scratch, psycopg, sql)
     with psycopg.connect(pg_cluster.conninfo(dbname="postgres", user="postgres"), autocommit=True) as conn:
         gone = conn.execute("SELECT 1 FROM pg_catalog.pg_database WHERE datname = %s", (scratch,)).fetchone()
     assert gone is None
 
 
 def test_pg_store_provides_all_five_process_handles(pg_store):
-    assert set(pg_store) == set(fk_pg.PROCESS_NAMES)
+    assert set(pg_store) == set(sw_pg.PROCESS_NAMES)
     assert pg_store["service"].read is not None and pg_store["service"].write is not None
     assert pg_store["helper"].read is not None and pg_store["helper"].write is not None
     assert pg_store["owner"].read is not None and pg_store["owner"].write is not None

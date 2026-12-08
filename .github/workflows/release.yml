@@ -3,12 +3,13 @@ name: release
 # the signed APK on its own, the PC sync installer (Windows) and tarball (Linux), get.sh, bambu_hardware.xml (the updater's hardware
 # data feed) and SHA256SUMS of all of them with its signature SHA256SUMS.sig. The tag must equal
 # __version__ of both the server and pc-sync. The APK is
-# signed from the repository secrets FK_KEYSTORE_B64 (the keystore, base64) and FK_KEYSTORE_PASSWORD;
-# SHA256SUMS is signed (ed25519) with the secret FK_RELEASE_KEY, the private key the owner made with
+# signed from the repository secrets SPOOLWARDEN_KEYSTORE_B64 (the keystore, base64) and SPOOLWARDEN_KEYSTORE_PASSWORD;
+# SHA256SUMS is signed (ed25519) with the secret SPOOLWARDEN_RELEASE_KEY, the private key the owner made with
 # tools/sign_release.py keygen, whose public half is in release.py and get.sh. Without these secrets
 # the release fails (never an unsigned APK or SHA256SUMS).
 # library.tar.gz (the filament library, spec R 2.6) is built from the public thompsonfabco/filament-library repo
-# and signed in SHA256SUMS like the rest; the secret FK_LIBRARY_TOKEN (a read-only token) is used when set.
+# and signed in SHA256SUMS like the rest; the secret SPOOLWARDEN_LIBRARY_TOKEN (a read-only token) is used when set.
+# Each secret and the variable SPOOLWARDEN_RELEASE_ANY_BRANCH fall back to their old FK_ names while those are still set.
 # Every job runs on the self-hosted runners of the test boxes (as the other workflows do). Those machines keep their
 # tool cache between jobs, so whatever a job installs goes into a virtual environment under RUNNER_TEMP, which the
 # runner empties for every job: nothing is installed into the shared interpreter.
@@ -30,14 +31,15 @@ jobs:
         with:
           fetch-depth: 0
       # In-workflow guard against accidental mis-tagging (stops a v* tag on a branch commit before the signing
-      # jobs run; FK_RELEASE_ANY_BRANCH=1 switches it off). Protecting signing secrets against an unauthorized
-      # branch or tag push requires GitHub Actions environment protection rules or a tag ruleset.
+      # jobs run; SPOOLWARDEN_RELEASE_ANY_BRANCH=1, or the old FK_RELEASE_ANY_BRANCH=1, switches it off).
+      # Protecting signing secrets against an unauthorized branch or tag push requires GitHub Actions environment
+      # protection rules or a tag ruleset.
       - name: Check the tagged commit is on main
         env:
-          ANY_BRANCH: ${{ vars.FK_RELEASE_ANY_BRANCH }}
+          ANY_BRANCH: ${{ vars.SPOOLWARDEN_RELEASE_ANY_BRANCH || vars.FK_RELEASE_ANY_BRANCH }}
         run: |
           if [ "$ANY_BRANCH" = "1" ]; then
-            echo "FK_RELEASE_ANY_BRANCH=1: the tagged commit is not checked against main"
+            echo "SPOOLWARDEN_RELEASE_ANY_BRANCH=1 (or the old FK_RELEASE_ANY_BRANCH=1): the tagged commit is not checked against main"
             exit 0
           fi
           if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
@@ -49,7 +51,7 @@ jobs:
         run: |
           version="${GITHUB_REF_NAME#v}"
           server=$(sed -n 's/^__version__ = "\(.*\)"\r\{0,1\}$/\1/p' server/spoolwarden/__init__.py)
-          sync=$(sed -n 's/^__version__ = "\(.*\)"\r\{0,1\}$/\1/p' pc-sync/fksync/__init__.py)
+          sync=$(sed -n 's/^__version__ = "\(.*\)"\r\{0,1\}$/\1/p' pc-sync/sw_sync/__init__.py)
           if [ "$version" != "$server" ] || [ "$version" != "$sync" ]; then
             echo "::error::tag $GITHUB_REF_NAME does not match __version__ (server $server, pc-sync $sync)"
             exit 1
@@ -114,17 +116,17 @@ jobs:
 
       - name: Keystore
         env:
-          FK_KEYSTORE_B64: ${{ secrets.FK_KEYSTORE_B64 }}
-          FK_KEYSTORE_PASSWORD: ${{ secrets.FK_KEYSTORE_PASSWORD }}
+          FK_KEYSTORE_B64: ${{ secrets.SPOOLWARDEN_KEYSTORE_B64 || secrets.FK_KEYSTORE_B64 }}
+          FK_KEYSTORE_PASSWORD: ${{ secrets.SPOOLWARDEN_KEYSTORE_PASSWORD || secrets.FK_KEYSTORE_PASSWORD }}
         run: |
           if [ -z "$FK_KEYSTORE_B64" ] || [ -z "$FK_KEYSTORE_PASSWORD" ]; then
-            echo "::error::the secrets FK_KEYSTORE_B64 and FK_KEYSTORE_PASSWORD are required; no unsigned release is built"
+            echo "::error::the secrets SPOOLWARDEN_KEYSTORE_B64 and SPOOLWARDEN_KEYSTORE_PASSWORD (or the old FK_KEYSTORE_B64 and FK_KEYSTORE_PASSWORD) are required; no unsigned release is built"
             exit 1
           fi
           ks="$RUNNER_TEMP/filament-kit-release.jks"
           (umask 077 && printf '%s' "$FK_KEYSTORE_B64" | base64 -d > "$ks")
           if [ ! -s "$ks" ]; then
-            echo "::error::FK_KEYSTORE_B64 did not decode to a keystore"
+            echo "::error::the secret SPOOLWARDEN_KEYSTORE_B64 (or the old FK_KEYSTORE_B64) did not decode to a keystore"
             exit 1
           fi
           echo "FK_KEYSTORE=$ks" >> "$GITHUB_ENV"
@@ -135,13 +137,13 @@ jobs:
           # the data this signed release carries, by commit: raising it is a choice made for a release, not whatever is
           # on that repository's main at tag time
           ref: 219fb461b1191a238c4849dd5719d64b38690c22
-          token: ${{ secrets.FK_LIBRARY_TOKEN || github.token }}
+          token: ${{ secrets.SPOOLWARDEN_LIBRARY_TOKEN || secrets.FK_LIBRARY_TOKEN || github.token }}
           path: filament-library
           persist-credentials: false
 
       - name: Build the tarball and the signed APK
         env:
-          FK_KEYSTORE_PASSWORD: ${{ secrets.FK_KEYSTORE_PASSWORD }}
+          FK_KEYSTORE_PASSWORD: ${{ secrets.SPOOLWARDEN_KEYSTORE_PASSWORD || secrets.FK_KEYSTORE_PASSWORD }}
           FK_VERSION_CODE: ${{ needs.version.outputs.code }}
           # make_release.sh builds dist/library.tar.gz from this checkout when it is there, and skips it when not
           FK_LIBRARY_SRC: ${{ github.workspace }}/filament-library
@@ -206,12 +208,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & "$env:RUNNER_TEMP\venv-build\Scripts\python.exe" -m pip install --require-hashes --only-binary :all: -r tools/release-sync-requirements.txt
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & "$env:RUNNER_TEMP\venv-build\Scripts\pyinstaller.exe" --noconfirm pc-sync/fksync.spec
+          & "$env:RUNNER_TEMP\venv-build\Scripts\pyinstaller.exe" --noconfirm pc-sync/sw_sync.spec
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $out = ./dist/filament-kit-sync/filament-kit-sync.exe --version
+          $out = ./dist/spoolwarden-sync/spoolwarden-sync.exe --version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if ($out -ne "filament-kit-sync $env:VERSION") {
-            Write-Output "::error::the built exe reports '$out', expected filament-kit-sync $env:VERSION"
+          if ($out -ne "spoolwarden-sync $env:VERSION") {
+            Write-Output "::error::the built exe reports '$out', expected spoolwarden-sync $env:VERSION"
             exit 1
           }
 
@@ -232,7 +234,7 @@ jobs:
             Write-Output "::error::ISCC.exe not found after installing Inno Setup"
             exit 1
           }
-          & $iscc "/DAppVersion=$env:VERSION" pc-sync/installer/filament-kit-sync.iss
+          & $iscc "/DAppVersion=$env:VERSION" pc-sync/installer/spoolwarden-sync.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not (Test-Path -LiteralPath "dist/spoolwarden-sync-setup-$env:VERSION.exe")) {
             Write-Output "::error::dist/spoolwarden-sync-setup-$env:VERSION.exe was not built"
@@ -319,11 +321,11 @@ jobs:
       - name: SHA256SUMS and its signature
         id: sums
         env:
-          FK_RELEASE_KEY: ${{ secrets.FK_RELEASE_KEY }}
+          FK_RELEASE_KEY: ${{ secrets.SPOOLWARDEN_RELEASE_KEY || secrets.FK_RELEASE_KEY }}
           VERSION: ${{ needs.version.outputs.version }}
         run: |
           if [ -z "$FK_RELEASE_KEY" ]; then
-            echo "::error::the secret FK_RELEASE_KEY is required; no unsigned release is published"
+            echo "::error::the secret SPOOLWARDEN_RELEASE_KEY (or the old FK_RELEASE_KEY) is required; no unsigned release is published"
             exit 1
           fi
           cp get.sh dist/get.sh
@@ -334,9 +336,9 @@ jobs:
           cat dist/SHA256SUMS
           # the publish list is exactly what was signed, plus SHA256SUMS and its signature
           {
-            echo "files<<FK_FILES_EOF"
+            echo "files<<SW_FILES_EOF"
             for a in $assets SHA256SUMS SHA256SUMS.sig; do echo "dist/$a"; done
-            echo "FK_FILES_EOF"
+            echo "SW_FILES_EOF"
           } >> "$GITHUB_OUTPUT"
 
       # release-notes/v<version>.prerelease in the tagged tree publishes the release as a pre-release, not Latest

@@ -1,16 +1,16 @@
 """Which server test files one CI shard runs (tools/testenv.sh --shard I/N), the same answer wherever it is asked.
 
-    fk_shard.py I N TESTDIR    the file names of shard I of N (1-based), one per line, sorted
+    sw_shard.py I N TESTDIR    the file names of shard I of N (1-based), one per line, sorted
 
 Every test_*.py in TESTDIR lands in exactly one shard. The split is greedy by line count (largest file first, into the lightest
 shard so far), with the name as the tie-break: line count, not bytes, so CRLF and LF checkouts agree. A file marked browser_audit
-as a whole, or in the browser lane (fk_lanes.py), weighs nothing: the audit job runs its tests. The weight is a rough stand-in for run time; it only has to keep the shards in
+as a whole, or in the browser lane (sw_lanes.py), weighs nothing: the audit job runs its tests. The weight is a rough stand-in for run time; it only has to keep the shards in
 the same ballpark, and a file that grows moves to another shard by itself.
 """
 import sys
 from pathlib import Path
 
-from fk_lanes import is_browser_file
+from sw_lanes import is_browser_file
 
 
 def all_files(test_dir):

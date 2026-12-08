@@ -541,7 +541,7 @@ def test_manifest_xml_completeness_and_security_invariants():
 
 
 # ============================================================================
-# Live PostgreSQL schema and trigger tests (run via fk_pg plugin on Linux)
+# Live PostgreSQL schema and trigger tests (run via sw_pg plugin on Linux)
 # ============================================================================
 
 def _insert_policy_doc(cur, *, admins_local_only: bool = False) -> int:

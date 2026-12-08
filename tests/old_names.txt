@@ -44,7 +44,6 @@ ROW | R16
 ROW | R17
 
 PATHS | on
-PENDING | tools/testenv_plugin/fk_*.py | C7
 
 # KEEP: names that stay forever.
 KEEP | android/app/build.gradle.kts | applicationId = "com.thompsonfabco.filamentkit" | 1 | K1 | app identity
