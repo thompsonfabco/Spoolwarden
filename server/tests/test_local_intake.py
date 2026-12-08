@@ -78,8 +78,8 @@ class Cap:
 # ---------- the module entry ----------
 
 def test_the_module_is_opt_in_last_and_newer():
-    order = list(modules.MODULES)
-    assert order[order.index("klipper"):][:3] == ["klipper", "local_intake", "enterprise"]
+    # positions 11:14: the canonical order lost its first entry (modules.py `_CANONICAL_ORDER`), so klipper moved from 12 to 11
+    assert list(modules.MODULES)[11:14] == ["klipper", "local_intake", "enterprise"]
     assert "local_intake" in modules.OPT_IN and modules.NEWER["local_intake"] == (0, 5, 3)
     assert "enterprise" in modules.OPT_IN and modules.NEWER["enterprise"] == (0, 7, 0)
     assert all("local_intake" not in s for s in modules.MODES.values())

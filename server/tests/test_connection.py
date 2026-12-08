@@ -506,6 +506,26 @@ def test_status_join_uses_the_serial_for_an_unnamed_printer(clients):
         m.stop()
 
 
+def test_a_spool_list_the_inventory_changed_under_is_an_empty_list_not_a_crash(clients, caplog):
+    class Drifting:
+        def list_spools(self, *, archived=False):
+            raise ValueError("Inventory generation changed during the read.")
+
+        def _unused(self, *a, **kw):
+            raise AssertionError("not called by the slot join")
+
+        get_spool = list_filaments = get_filament = record_usage = list_vendors = _unused      # provider methods the join never calls
+        create_spool = create_filament = create_vendor = update_spool = update_filament = _unused      # same
+
+    m = Manager(lambda cid: clients.append(FakeClient(cid)) or clients[-1], Drifting())
+    try:
+        with caplog.at_level("WARNING"):
+            assert m._spool_list() == []
+        assert "Inventory generation changed during the read." in caplog.text
+    finally:
+        m.stop()
+
+
 def test_sequence_ids_start_at_a_random_value(monkeypatch):
     seen = []
     monkeypatch.setattr(connection.secrets, "randbelow", lambda n: seen.append(n) or 4242)

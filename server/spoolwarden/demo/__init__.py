@@ -226,6 +226,8 @@ def real_data(spoolman=None, registry_load=None) -> str | None:
         if e.status is not None:
             return "spools"
         raise CannotTell() from None
+    except ValueError:      # the inventory changed during the read: it cannot be told
+        raise CannotTell() from None
     return None
 
 

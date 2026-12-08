@@ -288,7 +288,7 @@ def run_spools(args, sm_factory=None) -> int:
         sm = (sm_factory or cli._default_spoolman)()
         view = alerts_api.low_view(sm)
     except InventoryError as e:
-        output.error(f"The inventory did not answer: {e}", "check that the Hub is running, then run it again.")
+        output.error(f"The inventory did not answer: {e}", "check that the Hub and the inventory service are running, then try again.")
         return output.FAILED
     output.emit(view)
     rows, grams = view["spools"], view["threshold_g"]

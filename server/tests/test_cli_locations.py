@@ -633,7 +633,7 @@ def test_locations_mutations_refuse_cleanly_when_inventory_is_down(capsys, argv)
     assert rc == 1 and out == ""
     assert err.splitlines() == [
         "Error: The inventory did not answer: connection refused",
-        "Fix: check that the Hub is running, then run it again.",
+        "Fix: check that the Hub and the inventory service are running, then try again.",
     ]
 
 

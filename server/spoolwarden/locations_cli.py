@@ -151,7 +151,7 @@ def cmd_list(sm_factory) -> int:
     try:
         view = _view(_sm(sm_factory))
     except InventoryError as e:
-        output.error(f"The inventory did not answer: {e}", "check that the Hub is running, then run it again.")
+        output.error(f"The inventory did not answer: {e}", "check that the Hub and the inventory service are running, then try again.")
         return output.FAILED
     except storage.StorageError as e:
         output.error(*error_text(str(e)))
@@ -206,7 +206,7 @@ def _open_plan(sm_factory) -> "_Plan | int":
     try:
         return _Plan(_sm(sm_factory))
     except InventoryError as e:
-        output.error(f"The inventory did not answer: {e}", "check that the Hub is running, then run it again.")
+        output.error(f"The inventory did not answer: {e}", "check that the Hub and the inventory service are running, then try again.")
         return output.FAILED
 
 

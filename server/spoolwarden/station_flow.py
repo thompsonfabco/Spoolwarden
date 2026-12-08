@@ -23,6 +23,7 @@ import textwrap
 import unicodedata
 
 from . import intake, inventory, spoken, tags
+from .inventory_client import InventoryError
 from .inventory_port import inventory_provider
 from .station.page import catalogue_text as _t
 
@@ -73,6 +74,15 @@ SOURCE = {"local": "local", "cloud": "claude"}       # the station's names for t
 def recognizers(cfg: dict) -> list[str]:
     """The recognisers this server would try, in order ("local", "claude")."""
     return [SOURCE[r] for r in intake.reader_order(cfg)]
+
+
+def _read_spool(sm, spool_id) -> dict:
+    """One spool through the inventory provider. A read the provider drops because the inventory changed under it
+    (`ValueError`) is an inventory that failed (`InventoryError`), never a weight problem (422 `weight_out_of_range`)."""
+    try:
+        return inventory_provider(sm).get_spool(spool_id)
+    except ValueError as e:
+        raise InventoryError(str(e)) from e
 
 
 def _spool_view(s: dict) -> dict:
@@ -248,7 +258,7 @@ def save(sm, rules: dict, body: dict, returner=None) -> dict:
             if not isinstance(sid, int) or isinstance(sid, bool):
                 raise FlowError(400, "bad_request", "spool_id must be a whole number", lines("Bad request"))
             try:
-                target = inventory_provider(sm).get_spool(sid)
+                target = _read_spool(sm, sid)
                 sealed_now = inventory.SEALED_COMMENT in (target.get("comment") or "")
                 inventory.link_tag(sm, sid, uid, force=False, dry=dry, keep_sealed=sealed_now)  # opened: first_used
             except inventory.TagConflict as e:
@@ -261,7 +271,7 @@ def save(sm, rules: dict, body: dict, returner=None) -> dict:
             # only checked here (dry); the return writes it under its own lock, after its checked-out check and before its
             # event, so the return's Undo stays possible and a spool that stopped being checked out between the check above
             # and the lock is refused with nothing written
-            s = inventory_provider(sm).get_spool(sid) if sealed_now else inventory.update_spool(sm, sid, gross=gross, dry=dry or bool(back))
+            s = _read_spool(sm, sid) if sealed_now else inventory.update_spool(sm, sid, gross=gross, dry=dry or bool(back))
         except ValueError as e:
             raise FlowError(422, "weight_out_of_range", str(e), lines("Weight too low", "check the scale")) from e
         v = _spool_view(s)
@@ -310,7 +320,7 @@ def save(sm, rules: dict, body: dict, returner=None) -> dict:
     from . import intake_history
     intake_history.record_save(r.saved, source="station", device="intake station", read_id=item.get("read_id"),
                                tag=uid, weight=gross)
-    v = _spool_view(inventory_provider(sm).get_spool(r.spool_ids[0]))
+    v = _spool_view(_read_spool(sm, r.spool_ids[0]))
     return {"spool_id": v["id"], "created": True, "dry": False, "sealed": sealed, "remaining_g": v["remaining_g"],
             "location": v["location"], "speak": spoken.speak("Saved", v["name"], mat=v["material"]),
             "display": lines("Saved", v["name"] or "",

@@ -672,7 +672,7 @@ class Manager:
             if time.monotonic() - self._spools_at > SPOOL_TTL or not self._spools_at:
                 try:
                     self._spools = inventory_provider(self._sm).list_spools() or []
-                except InventoryError as e:
+                except (InventoryError, ValueError) as e:     # ValueError: the inventory changed during the read
                     log.warning("inventory: cannot list spools for printer slots: %s", e)
                 self._spools_at = time.monotonic()
             return self._spools

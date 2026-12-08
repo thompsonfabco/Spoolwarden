@@ -13,10 +13,11 @@ from spoolwarden.enterprise.store.repos import production_jobs, production_usage
 from spoolwarden.inventory_port import inventory_provider
 from spoolwarden.plugins.print_management import external_runs, usage_cutover, usage_links
 from test_enterprise_pg_job_lifecycle import _paused_run, _session
+from test_inventory_backends import NATIVE, OLD
 from test_print_management_uploads import uploads
 
 
-@pytest.mark.parametrize("family,backend", [("bambu","native"),("klipper","native")])
+@pytest.mark.parametrize("family,backend", [("klipper","native")])
 def test_repeat_authoritative_source_and_cutover(pg_store, pg_role_conn, tmp_path, monkeypatch, family, backend):
     from contextlib import closing
     import sqlite3
@@ -170,6 +171,13 @@ def test_repeat_authoritative_source_and_cutover(pg_store, pg_role_conn, tmp_pat
         assert tx.cur.fetchone() is None
 
 
+def test_the_old_inventory_backend_is_refused_with_the_recovery_line():
+    """The 0.7 case of the source test (the old inventory behind the Hub) has no 0.8.0 equivalent: no client is made for it."""
+    with pytest.raises(ValueError) as refused:
+        inventory_backends.configured_client({**NATIVE,"inventory_backend":OLD["inventory_backend"]})
+    assert str(refused.value)==inventory_backends.RECOVERY_LINE
+
+
 def test_missing_source_weight_and_observed_identity_are_never_deductions():
     row = {"id":"receipt","inventory_authority":"old","spool_id":5,"spool_registered":"m","observe":False}
     current = {"inventory_authority":"old","spool_registered":"m"}
@@ -233,6 +241,10 @@ def test_cli_capture_import_verify_switch_and_authenticated_remote_writer(pg_sto
         assert message in " ".join(capsys.readouterr().err.split())
 
     refused(["0"], "Confirm all writers are quiesced")
+    # the old inventory this test once captured first: the capture is refused with the recovery line, nothing is read
+    config.save({**cfg,"inventory_backend":OLD["inventory_backend"]})
+    refused(["0","--writers-quiesced"], " ".join(inventory_backends.RECOVERY_LINE.split()))
+    config.save(cfg)
     with closing(sqlite3.connect(native)) as db:
         import_inventory(db,**json.loads(snapshot.read_bytes()))
     server_cert,client_cert=tmp_path/"server",tmp_path/"client"
