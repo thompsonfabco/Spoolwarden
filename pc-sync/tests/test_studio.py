@@ -7,7 +7,7 @@ import pytest
 
 import studio_fixture
 from conftest import REAL_ENV
-from fksync import studio
+from sw_sync import studio
 
 
 def _age(path: Path, seconds_ago: float) -> None:

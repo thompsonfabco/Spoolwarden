@@ -398,7 +398,7 @@ def test_pkce_create_local_and_exchange_real_first_factor_method(pg_helper_env):
         code_verifier="wrong-verifier-" + ("x" * 35),
         redirect_uri=redirect_uri,
         client_ip="127.0.0.1",
-        user_agent="fksync/1",
+        user_agent="sw_sync/1",
     )
     assert r_bad["ok"] is False and r_bad["status"] == 401 and r_bad.get("code") == "invalid_code"
 
@@ -417,7 +417,7 @@ def test_pkce_create_local_and_exchange_real_first_factor_method(pg_helper_env):
         code_verifier=verifier,
         redirect_uri=redirect_uri,
         client_ip="127.0.0.1",
-        user_agent="fksync/1",
+        user_agent="sw_sync/1",
     )
     assert r_ex["ok"] is True, r_ex
     assert r_ex["user_id"] == uid
@@ -433,7 +433,7 @@ def test_pkce_create_local_and_exchange_real_first_factor_method(pg_helper_env):
         code_verifier=verifier,
         redirect_uri=redirect_uri,
         client_ip="127.0.0.1",
-        user_agent="fksync/1",
+        user_agent="sw_sync/1",
     )
     assert r_ex2["ok"] is False and r_ex2["status"] == 401
 

@@ -3,7 +3,7 @@ import json
 import shutil
 from pathlib import Path
 
-from fksync.studio import StudioFolders
+from sw_sync.studio import StudioFolders
 
 MINIMAL_SYSTEM = {
     "Generic PLA @BBL H2D.json": {

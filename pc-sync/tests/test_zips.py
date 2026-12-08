@@ -5,7 +5,7 @@ import zipfile
 
 import pytest
 
-from fksync import zips
+from sw_sync import zips
 
 
 def _write(root, files):

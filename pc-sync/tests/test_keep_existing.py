@@ -8,8 +8,8 @@ import pytest
 
 import orca_fixture
 import studio_fixture
-from fksync import installer, studio, sync, sync_io
-from fksync.store import AppDirs
+from sw_sync import installer, studio, sync, sync_io
+from sw_sync.store import AppDirs, data_dirs
 
 A, B = "Acme PLA @BBL H2D", "Acme PLA @BBL H2D 0.6 nozzle"
 OA, OB = "Acme PLA @SV08 MAX 0.4", "Acme PLA @SV08 MAX 0.6"
@@ -59,7 +59,7 @@ class Env:
     def __init__(self, tmp_path, layout, base=None, orca=None):
         self.tmp = tmp_path
         self.f, self.o = _folders(tmp_path, layout, base or {}, orca or {})
-        self.dirs = AppDirs(tmp_path / "local" / "filament-kit-sync")
+        self.dirs = data_dirs(tmp_path / "local")
         self.dirs.ensure()
         self.n = 0
 
@@ -178,7 +178,7 @@ def test_stale_presets_are_never_removed(tmp_path):
 
 # --- the sync run: nothing over an existing preset until the owner accepts its update --------------------------
 
-from fksync import store, sync, treehash  # noqa: E402
+from sw_sync import store, sync, treehash  # noqa: E402
 from test_sync import INFO, PRESET, STAMP, T0, FakeClient, _build_zip, _synced_state  # noqa: E402
 from test_orca_sync import N as ON, OPRESET, OINFO, OrcaClient, _state as _ostate, _zip as _ozip  # noqa: E402
 
@@ -188,7 +188,7 @@ LIVE_NAME = PRESET["name"]
 @pytest.fixture
 def senv(tmp_path):
     folders = studio_fixture.make(tmp_path / "appdata", base={LIVE_NAME: (PRESET, INFO)})
-    dirs = store.AppDirs(tmp_path / "local" / "filament-kit-sync")
+    dirs = store.data_dirs(tmp_path / "local")
     dirs.ensure()
     return folders, dirs
 
@@ -270,7 +270,7 @@ def test_orca_accepted_update_of_the_installed_build(tmp_path):
     orca = orca_fixture.make(tmp_path / "appdata", presets={ON: (OPRESET, OINFO)},
                              install=tmp_path / "pf" / "OrcaSlicer 2.5.0",
                              opc=orca_fixture.opc_blob(orca_fixture.LIBRARY))
-    dirs = store.AppDirs(tmp_path / "local" / "filament-kit-sync")
+    dirs = store.data_dirs(tmp_path / "local")
     dirs.ensure()
     ofile = orca.user_filament / f"{ON}.json"
     before = ofile.read_bytes()
@@ -297,7 +297,7 @@ def test_accepted_orca_update_that_cannot_go_in_does_not_reinstall_every_run(tmp
     orca = orca_fixture.make(tmp_path / "appdata", presets={ON: (OPRESET, OINFO)},
                              install=tmp_path / "pf" / "OrcaSlicer 2.5.0",
                              opc=orca_fixture.opc_blob(orca_fixture.LIBRARY))
-    dirs = store.AppDirs(tmp_path / "local" / "filament-kit-sync")
+    dirs = store.data_dirs(tmp_path / "local")
     dirs.ensure()
     st = _ostate(folders, orca)
     st["build"] = {"stamp": STAMP, "live_hash": st["live_hash"], "orca_live_hash": "older"}

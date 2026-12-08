@@ -101,7 +101,7 @@ def test_tree_hash_contract(tmp_path):
 
 
 def test_tree_hash_matches_pc_sync(tmp_path):
-    spec = importlib.util.spec_from_file_location("fksync_treehash", REPO / "pc-sync" / "fksync" / "treehash.py")
+    spec = importlib.util.spec_from_file_location("sw_sync_treehash", REPO / "pc-sync" / "sw_sync" / "treehash.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     root = tmp_path / "t"

@@ -151,7 +151,7 @@ def load_pc_sync(name):
     pkg = str(TB.REPO / "pc-sync")
     if pkg not in sys.path:
         sys.path.insert(0, pkg)
-    return importlib.import_module(f"fksync.{name}")
+    return importlib.import_module(f"sw_sync.{name}")
 
 
 def test_two_tree_build_zip_and_build_json(orca_cfg, tmp_path):

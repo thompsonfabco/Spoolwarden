@@ -44,9 +44,6 @@ ROW | R16
 ROW | R17
 
 PATHS | on
-PENDING | pc-sync/fksync/** | C6
-PENDING | pc-sync/fksync.spec | C6
-PENDING | pc-sync/installer/filament-kit-sync.iss | C6
 PENDING | tools/testenv_plugin/fk_*.py | C7
 
 # KEEP: names that stay forever.
@@ -68,9 +65,9 @@ KEEP | reader/lib/reader_core/src/ota_digest.h | fk-reader-ota | 2 | K7 | instal
 KEEP | reader/src/ota_updater.cpp | fk-reader-ota | 1 | K7 | installed readers: OTA signing domain
 KEEP | reader/tools/ota_publish.py | fk-reader-ota | 1 | K7 | installed readers: OTA signing domain
 KEEP | reader/src/nvs_store.cpp | fk-r?cfg | 6 | K7 | installed readers: NVS namespaces
-KEEP | pc-sync/fksync/store.py | ENTROPY = b"filament-kit-sync" | 1 | K8 | stored tokens: DPAPI entropy
-KEEP | pc-sync/fksync/submit_store.py | SUBMIT_ENTROPY = b"filament-kit-submit" | 1 | K8 | stored tokens: DPAPI entropy
-KEEP | pc-sync/installer/filament-kit-sync.iss | AppId= | 0 | K8 | installer upgrades: fixed AppId
+KEEP | pc-sync/sw_sync/store.py | ENTROPY = b"filament-kit-sync" | 1 | K8 | stored tokens: DPAPI entropy
+KEEP | pc-sync/sw_sync/submit_store.py | SUBMIT_ENTROPY = b"filament-kit-submit" | 1 | K8 | stored tokens: DPAPI entropy
+KEEP | pc-sync/installer/spoolwarden-sync.iss | AppId= | 0 | K8 | installer upgrades: fixed AppId
 KEEP | get.sh | PUBKEY|filament-kit-(?:\{(?:version|target)\}|<version>) | 5 | K9 | installed updaters: public key, old tarball and folder names
 KEEP | server/spoolwarden/release.py | PUBKEY|filament-kit-(?:\{(?:version|target)\}|<version>) | 5 | K9 | installed updaters: public key, old tarball and folder names
 KEEP | server/spoolwarden/updates.py | filament-kit-\{target\} | 1 | K9 | installed updaters: old top folder
@@ -103,6 +100,7 @@ BRIDGE | printer-pack/scripts/fk_* | ^printer-pack/scripts/fk_ | 0 | R9 | never
 BRIDGE | printer-pack/fk-printer-pack.sh | ^printer-pack/fk-printer-pack\.sh$ | 0 | R10 | never
 BRIDGE | server/spoolwarden/klipper_cli.py | fk-printer-pack/fk-printer-pack\.sh | 1 | R10 | never
 BRIDGE | android/app/src/main/AndroidManifest.xml | com.thompsonfabco.filamentkit.MainActivity | 1 | R15 | never
+BRIDGE | pc-sync/installer/filament-kit-sync.cmd | ^pc-sync/installer/filament-kit-sync\.cmd$ | 0 | R13 | never
 
 # Work-package ownership of raising a COUNT (the gate reads these from the merge base).
 OWNS | B0 | N1 | server/

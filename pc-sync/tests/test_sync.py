@@ -6,8 +6,8 @@ import zipfile
 import pytest
 
 import studio_fixture
-from fksync import statexml
-from fksync import client, installer, store, sync, sync_io, treehash
+from sw_sync import statexml
+from sw_sync import client, installer, store, sync, sync_io, treehash
 
 STAMP = "20261102-010203"
 T0 = 1_800_000_000.0
@@ -90,7 +90,7 @@ class FakeClient:
 @pytest.fixture
 def env(tmp_path):
     folders = studio_fixture.make(tmp_path / "appdata", base={"Acme PLA @BBL H2D": (PRESET, INFO)})
-    dirs = store.AppDirs(tmp_path / "local" / "filament-kit-sync")
+    dirs = store.data_dirs(tmp_path / "local")
     dirs.ensure()
     return folders, dirs
 

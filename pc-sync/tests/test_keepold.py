@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from fksync import installer, statexml, store, sync, sync_io, zips
+from sw_sync import installer, statexml, store, sync, sync_io, zips
 
 POSIX = sys.platform != "win32"
 

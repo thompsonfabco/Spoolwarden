@@ -7,8 +7,8 @@ import pytest
 
 import orca_fixture
 import studio_fixture
-from fksync import statexml
-from fksync import client, installer, store, sync, sync_io, treehash
+from sw_sync import statexml
+from sw_sync import client, installer, store, sync, sync_io, treehash
 from test_sync import INFO, PRESET, STAMP, T0, FakeClient
 
 N = "Acme PLA @SV08 MAX 0.4"
@@ -40,7 +40,7 @@ def env(tmp_path):
     orca = orca_fixture.make(tmp_path / "appdata", presets={N: (OPRESET, OINFO)},
                              install=tmp_path / "pf" / "OrcaSlicer 2.5.0",
                              opc=orca_fixture.opc_blob(orca_fixture.LIBRARY))
-    dirs = store.AppDirs(tmp_path / "local" / "filament-kit-sync")
+    dirs = store.data_dirs(tmp_path / "local")
     dirs.ensure()
     return folders, orca, dirs
 

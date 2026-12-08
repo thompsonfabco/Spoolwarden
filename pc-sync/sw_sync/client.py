@@ -37,7 +37,7 @@ class CertChanged(Exception):
 
     def __init__(self, expected: str, actual: str):
         super().__init__(f"the Hub's certificate changed (pinned {expected}, now {actual}); if the Hub was "
-                         "reinstalled, run 'filament-kit-sync pair' again")
+                         "reinstalled, run 'spoolwarden-sync pair' again")
         self.expected = expected
         self.actual = actual
 
@@ -189,7 +189,7 @@ class Client:
         self.fp = str(cfg["fp"]).lower()
         self.ips = [ip for ip in (cfg.get("ips") or []) if ip]
         if token is not None and not _TOKEN.match(token):
-            raise ValueError("the stored token is not valid; run 'filament-kit-sync pair' again")
+            raise ValueError("the stored token is not valid; run 'spoolwarden-sync pair' again")
         self._token = token
         self.timeout = timeout
         self._good: str | None = None
@@ -286,7 +286,7 @@ class Client:
     def login_required(self) -> bool:
         return bool(self.enterprise_info().get("login_required"))
 
-    def login_password(self, username: str, password: str, client: str = "fksync",
+    def login_password(self, username: str, password: str, client: str = "spoolwarden-sync",
                        mfa_token: str | None = None) -> dict:
         payload: dict[str, object] = {"username": username, "password": password, "client": client}
         if mfa_token:

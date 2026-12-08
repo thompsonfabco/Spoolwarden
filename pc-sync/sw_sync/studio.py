@@ -24,7 +24,7 @@ the old io.github.softfever one); its install is the resources folder (<share>/O
 the Flatpak, <prefix>/resources from a tarball) and the library is `<install>/profiles/OrcaFilamentLibrary.opc`,
 else the same `<root>/system` copy. "Running" is read from /proc, and when /proc cannot be read it is "running".
 
-The caller passes `appdata` (and the Program Files folders) or a LinuxLayout; only fksync.__main__ reads the real
+The caller passes `appdata` (and the Program Files folders) or a LinuxLayout; only sw_sync.__main__ reads the real
 environment.
 """
 import json

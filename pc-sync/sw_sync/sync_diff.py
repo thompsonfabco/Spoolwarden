@@ -1,4 +1,4 @@
-"""Preset/profile diffing, snapshot matching, and accepted-update filtering for fksync."""
+"""Preset/profile diffing, snapshot matching, and accepted-update filtering for sw_sync."""
 
 from pathlib import Path
 

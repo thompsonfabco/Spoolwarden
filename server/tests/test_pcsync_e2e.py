@@ -30,7 +30,7 @@ from test_builds import FakeSm, SUNLU
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "pc-sync"))
 
-from fksync import __main__ as fkmain, client as fkclient, installer, store, studio, sync, sync_io  # noqa: E402
+from sw_sync import __main__ as fkmain, client as fkclient, installer, store, studio, sync, sync_io  # noqa: E402
 
 _spec = importlib.util.spec_from_file_location("pcsync_studio_fixture", REPO / "pc-sync" / "tests" / "studio_fixture.py")
 studio_fixture = importlib.util.module_from_spec(_spec)
@@ -79,14 +79,14 @@ class Pc:
     """One Windows PC: its fixture Bambu Studio folder, the sync's own files and a paired client."""
 
     def __init__(self, root: Path, port: int, system_src: Path):
-        self.appdata, self.dirs = root / "appdata", store.AppDirs(root / "local" / "filament-kit-sync")
+        self.appdata, self.dirs = root / "appdata", store.data_dirs(root / "local")
         self.folders = studio_fixture.make(self.appdata, system_src=system_src)
         self.port = port
         self.now = time.time()
         self.client = None
 
     def pair(self, monkeypatch, code: str) -> int:
-        """The real `filament-kit-sync pair` dialogue: address, confirm the fingerprint, 6-digit code."""
+        """The real `spoolwarden-sync pair` dialogue: address, confirm the fingerprint, 6-digit code."""
         self.dirs.ensure()
         monkeypatch.setattr(sys, "stdin", io.StringIO(f"127.0.0.1:{self.port}\ny\n{code}\n"))
         rc = fkmain.cmd_pair(self.dirs)

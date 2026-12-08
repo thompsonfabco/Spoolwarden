@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 import orca_fixture
-from fksync import studio
+from sw_sync import studio
 
 OTHER = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
 

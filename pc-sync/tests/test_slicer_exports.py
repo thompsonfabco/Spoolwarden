@@ -9,7 +9,7 @@ import sys
 import zipfile
 
 import pytest
-from fksync.slicer_exports import read_archive
+from sw_sync.slicer_exports import read_archive
 
 
 def archive(name="PLA.ini", data=b"temperature = 205\n", target="prusa", version=1, lineage=None):
@@ -44,8 +44,8 @@ def test_digest_mismatch():
 
 @pytest.mark.parametrize("target", ["prusa", "superslicer"])
 def test_per_pc_build_lineage_survives_offline_restore(tmp_path, target):
-    from fksync import store
-    from fksync.export_install import NativeAdapter, install, local_status, restore_previous, stage
+    from sw_sync import store
+    from sw_sync.export_install import NativeAdapter, install, local_status, restore_previous, stage
     live = tmp_path / "filament"
     live.mkdir()
     dirs = store.AppDirs(tmp_path / "pc")
@@ -72,13 +72,13 @@ def test_per_pc_build_lineage_survives_offline_restore(tmp_path, target):
 def test_packaged_exports_status_reads_real_pc_receipts(tmp_path, monkeypatch, target):
     """Invoke the frozen client in an unpaired home, using receipts created by the managed writers."""
     from dataclasses import replace
-    from fksync import __version__, store
-    from fksync.export_install import install, restore_previous, stage
-    from fksync.sync_slicers import native_adapters
+    from sw_sync import __version__, store
+    from sw_sync.export_install import install, restore_previous, stage
+    from sw_sync.sync_slicers import native_adapters
 
-    supplied = os.environ.get("FK_TEST_PACKAGED_SYNC")
+    supplied = os.environ.get("SPOOLWARDEN_TEST_PACKAGED_SYNC")
     if not supplied:
-        pytest.skip("Set FK_TEST_PACKAGED_SYNC to the packaged console executable")
+        pytest.skip("Set SPOOLWARDEN_TEST_PACKAGED_SYNC to the packaged console executable")
     binary = Path(supplied).resolve(strict=True)
     with binary.open("rb") as f:
         magic = f.read(4)
@@ -93,8 +93,7 @@ def test_packaged_exports_status_reads_real_pc_receipts(tmp_path, monkeypatch, t
     live = adapter.destination()
     assert live.resolve().is_relative_to(tmp_path.resolve())
     live.mkdir(parents=True)
-    base = store.linux_data_dir(os.environ) if sys.platform.startswith("linux") else tmp_path / "local" / "filament-kit-sync"
-    dirs = store.AppDirs(base)
+    dirs = store.data_dirs(store.linux_data_dir(os.environ) if sys.platform.startswith("linux") else tmp_path / "local")
     state = dirs.base / "native-installs"
 
     def run(*args):
@@ -106,7 +105,7 @@ def test_packaged_exports_status_reads_real_pc_receipts(tmp_path, monkeypatch, t
     def status():
         return run("exports", "--status", "--target", target)
 
-    assert run("--version") == ["filament-kit-sync " + __version__]
+    assert run("--version") == ["spoolwarden-sync " + __version__]
     assert status() == ["No local receipts for this target."]
     first, second = "20261205-120000", "20261205-130000"
     for temperature, stamp in [(205, first), (210, second)]:

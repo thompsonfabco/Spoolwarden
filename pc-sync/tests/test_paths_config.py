@@ -7,9 +7,9 @@ from pathlib import Path
 
 import pytest
 
-from fksync import __main__ as cli_main
-from fksync import client, paths_config, store, studio
-from fksync.paths_config import (
+from sw_sync import __main__ as cli_main
+from sw_sync import client, paths_config, store, studio
+from sw_sync.paths_config import (
     SlicerEntry,
     detect_slicer_paths,
     load_slicer_paths,
@@ -129,7 +129,7 @@ def test_save_and_load_slicer_paths_round_trip_and_orca_install_sync(tmp_path):
 
 
 def test_config_controller_crud_and_persistence(tmp_path):
-    from fksync.config_gui import ConfigController
+    from sw_sync.config_gui import ConfigController
 
     dirs = store.AppDirs(tmp_path / "local")
     appdata = tmp_path / "roaming"
@@ -173,7 +173,7 @@ def test_config_controller_crud_and_persistence(tmp_path):
 
 
 def test_config_gui_cli_apply_paths_and_detect_json(tmp_path, capsys):
-    from fksync import config_gui
+    from sw_sync import config_gui
 
     local = tmp_path / "local"
     appdata = tmp_path / "roaming"
@@ -206,7 +206,7 @@ def test_config_gui_cli_apply_paths_and_detect_json(tmp_path, capsys):
         "--apply-paths", str(payload_file),
     ])
     assert rc2 == 0
-    saved = load_slicer_paths(store.AppDirs(local / "filament-kit-sync"))
+    saved = load_slicer_paths(store.data_dirs(local))
     assert len(saved) == 2
     assert saved[0].enabled is True
     assert saved[1].enabled is False and saved[1].custom is True

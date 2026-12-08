@@ -1,10 +1,10 @@
-"""filament-kit-sync: pair this PC with a Hub, run one sync, show status, unpair.
+"""spoolwarden-sync: pair this PC with a Hub, run one sync, show status, unpair.
 
 The only module that reads the real environment (%APPDATA% for Bambu Studio and Orca Slicer, %LOCALAPPDATA% for
 the sync's own files, %ProgramFiles% and the uninstall registry for the Orca Slicer install); the hidden
 --appdata / --localappdata options override the first two. On Linux it reads $HOME and the XDG folders instead
 (studio.LinuxLayout, store.linux_data_dir), unless --appdata / --localappdata are given (the tests' Windows-style
-trees), and has two more commands: install-timer / uninstall-timer (the systemd user timer, fksync.timer). The pairing token is
+trees), and has two more commands: install-timer / uninstall-timer (the systemd user timer, sw_sync.timer). The pairing token is
 read from stdin (inside the pasted link, or from the Hub after the 6-digit code), never from the
 command line, and is never printed or logged.
 """
@@ -15,15 +15,18 @@ import ipaddress
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
 from pathlib import Path
 
-from fksync import __version__, client, statexml, store, studio, sync, sync_io, timer  # absolute: PyInstaller runs this file as a script
+from sw_sync import __version__, client, statexml, store, studio, sync, sync_io, timer  # absolute: PyInstaller runs this file as a script
 
 BUSY_PAIR = "A sync run is in progress; try again in a minute. Nothing was changed."
-APP = "filament-kit-sync"
+APP = "spoolwarden-sync"  # the program's name (its command and exe)
+OLD_APP = "filament-kit-sync"  # the program's name before the rename: its exe, or its folder in ~/.local/opt
+ROLLED_BACK_LOCK = ".rolled-back.lock"  # in this build's folder: held while it decides to stand aside (POSIX)
 SHOW_LINK_ENV = ("SPOOLWARDEN_SYNC_SHOW_LINK", "FKSYNC_SHOW_LINK")  # either set to 1 shows the pasted link (new name, old)
 _HOST = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,252})$")
 
@@ -175,7 +178,7 @@ def _finish_pair(dirs: store.AppDirs, cfg: dict, token: str, appdata: Path | Non
                     f"(device {cfg['device']})")
     _out(f"Paired with {info.get('name', 'the Hub')} ({_at(cfg['host'], cfg['port'])}). "
          "The sync runs every 10 minutes and waits while Bambu Studio (or Orca Slicer) is open "
-         "('filament-kit-sync status' shows a wait).")
+         "('spoolwarden-sync status' shows a wait).")
     owner = st.get("owner")
     if cfg.get("role") == "secondary":
         _out("Role:            secondary (pull-only; will not upload or request rebuilds).")
@@ -426,7 +429,7 @@ def _fail(dirs: store.AppDirs, echo, msg: str, kind: str, cfg: dict | None = Non
     return 1
 
 
-TASK_NAME = "filament-kit sync"     # the scheduled task installer/install_task.ps1 registers
+TASK_NAME = "Spoolwarden sync"     # the scheduled task installer/install_task.ps1 registers
 
 
 def _task_registered() -> bool | None:
@@ -551,7 +554,7 @@ def cmd_status(dirs: store.AppDirs, appdata: Path | None,
         _out("Last run:        none yet")
     if _task_registered() is False:
         _out(f"Scheduled task:  '{TASK_NAME}' is not registered, so nothing runs the sync by itself; run "
-             f"powershell -ExecutionPolicy Bypass -File install_task.ps1 -ExePath <install-folder>\\filament-kit-sync-task.exe "
+             f"powershell -ExecutionPolicy Bypass -File install_task.ps1 -ExePath <install-folder>\\spoolwarden-sync-task.exe "
              f"from the install folder (or install again)")
     stamp = None
     stamp = (statexml.read(dirs.installed / "BUILD.json") or {}).get("stamp")
@@ -623,16 +626,25 @@ def _self_exe() -> Path:
     return Path(sys.argv[0]).resolve()
 
 
-def cmd_timer(on: bool) -> int:
-    """The units go where the user manager reads them and its stamp is where the manager writes it (the manager's
-    XDG folders, which may differ from this shell's); the service gets this shell's XDG folders (timer.XDG_VARS)."""
+def _timer_places():
+    """(systemctl, the user manager's HOME and XDG folders, its units folder); the shell's when it cannot be asked."""
     sc = timer.systemctl_user
     mgr = timer.manager_env(sc)
     where = os.environ if mgr is None else {"HOME": mgr.get("HOME") or os.environ.get("HOME", ""),
                                             **{v: mgr[v] for v in timer.XDG_VARS if mgr.get(v)}}
-    units = timer.units_dir(where)
+    return sc, where, timer.units_dir(where)
+
+
+def cmd_timer(on: bool) -> int:
+    """The units go where the user manager reads them and its stamp is where the manager writes it (the manager's
+    XDG folders, which may differ from this shell's); the service gets this shell's XDG folders (timer.XDG_VARS)."""
+    sc, where, units = _timer_places()
     if on:
-        return timer.install(units, _self_exe(), env=os.environ, systemctl=sc, echo=_out)
+        rc = timer.install(units, _self_exe(), env=os.environ, old_stamp=timer.stamp_file(where, timer.OLD_UNITS[0]),
+                           systemctl=sc, echo=_out)
+        if rc == 0:
+            _retire_old_program()
+        return rc
     return timer.uninstall(units, stamp=timer.stamp_file(where), systemctl=sc, echo=_out)
 
 
@@ -793,8 +805,8 @@ def cmd_login(dirs: store.AppDirs, username: str | None = None, sso: bool = Fals
 
 def cmd_exports(dirs: store.AppDirs, target: str | None, *, native=False, apply=False, status=False) -> int:
     """List negotiated export targets, or stage one for explicit native import."""
-    from fksync.export_install import install, local_status, negotiate, stage
-    from fksync.sync_slicers import native_adapters
+    from sw_sync.export_install import install, local_status, negotiate, stage
+    from sw_sync.sync_slicers import native_adapters
 
     dirs.ensure()
     adapter = native_adapters().get(target)
@@ -845,8 +857,8 @@ def cmd_exports(dirs: store.AppDirs, target: str | None, *, native=False, apply=
 
 def cmd_recover(dirs, target, name, *, apply=False):
     """Recover local managed presets using the same lock as the installer."""
-    from fksync.export_install import reconcile, restore_previous
-    from fksync.sync_slicers import native_adapters
+    from sw_sync.export_install import reconcile, restore_previous
+    from sw_sync.sync_slicers import native_adapters
 
     adapter = native_adapters().get(target)
     if adapter is None:
@@ -881,7 +893,7 @@ def _read_submit_token(*, token_stdin: bool = False) -> str:
 
 
 def _build_submit_client(dirs: store.AppDirs):
-    from fksync import submit_client, submit_store
+    from sw_sync import submit_client, submit_store
 
     sdirs = submit_store.SubmitDirs.from_base(dirs)
     cfg = submit_store.load_submit_config(sdirs)
@@ -901,7 +913,7 @@ def cmd_submit_enroll(
     token_stdin: bool = False,
 ) -> int:
     """Enroll a separate companion submit service-account token without touching preset sync."""
-    from fksync import submit_store
+    from sw_sync import submit_store
 
     try:
         host, port = _parse_address(address, bare=client.DEFAULT_PORT)
@@ -934,7 +946,7 @@ def cmd_submit(
     queue_offline: bool = False,
 ) -> int:
     """Upload and submit a printable artifact, or enqueue it in the opt-in offline queue."""
-    from fksync import submit_queue, submit_store
+    from sw_sync import submit_queue, submit_store
 
     sdirs, sc = _build_submit_client(dirs)
     if sc is None:
@@ -969,7 +981,7 @@ def cmd_submit(
 
 def cmd_submit_queue(dirs: store.AppDirs, args) -> int:
     """Manage the opt-in companion offline submission queue."""
-    from fksync import submit_queue, submit_store
+    from sw_sync import submit_queue, submit_store
 
     sdirs = submit_store.SubmitDirs.from_base(dirs)
     if args.queue_cmd == "list":
@@ -1053,7 +1065,7 @@ def _parser() -> argparse.ArgumentParser:
     which.add_argument("--all", action="store_true", help="every listed preset of that folder")
     au.add_argument("--dry-run", action="store_true", help="only show what would be written")
     recovery = sub.add_parser("recover", help="preview or apply local slicer preset recovery")
-    from fksync.sync_slicers import native_adapters
+    from sw_sync.sync_slicers import native_adapters
     recovery.add_argument("--target", required=True, choices=sorted(native_adapters()))
     operation = recovery.add_mutually_exclusive_group(required=True)
     operation.add_argument("--reconcile", action="store_true", help="inspect the interrupted installation receipt")
@@ -1098,21 +1110,141 @@ def _parser() -> argparse.ArgumentParser:
     return p
 
 
+def _old_program(exe_dir: Path | None) -> Path | None:
+    """The program of a release from before the rename that was installed after this frozen build, if there is one.
+
+    Installing such a release over this one (a rollback) puts its program and its scheduled task or timer back, but
+    leaves this build and its task or timer in place: this build then stands aside, so that only the release the owner
+    went back to runs. Installing this release again removes the old program (the Windows installer's [InstallDelete],
+    linux/install.sh). Windows: the old exe beside this one. Linux: ~/.local/opt/filament-kit-sync beside this
+    build's own folder."""
+    if exe_dir is None:
+        return None
+    old = exe_dir / f"{OLD_APP}.exe" if sys.platform == "win32" else exe_dir.parent / OLD_APP / OLD_APP
+    return old if old.is_file() else None
+
+
+def _retire_old_program() -> None:
+    """Once this build's timer is on, remove the program folder of a release from before the rename (Linux; kept
+    until then so its timer goes on syncing) and point the old command's symlink at this build. This build takes
+    over, so it no longer stands aside: store.ROLLED_BACK goes. All of it runs under ROLLED_BACK_LOCK, which a run
+    of the timer just switched on also takes before it decides to stand aside (_stands_aside)."""
+    exe_dir = Path(sys.executable).parent if getattr(sys, "frozen", False) else None
+    if exe_dir is None:
+        return
+    with _rolled_back_lock(exe_dir):
+        _retire_locked(exe_dir, store.linux_data_dir(os.environ))
+
+
+def _retire_locked(exe_dir: Path, data_parent: Path) -> None:
+    old = _old_program(exe_dir)
+    if old is not None and sys.platform != "win32":
+        gone = old.parent.with_name(f"{OLD_APP}.retired-{os.getpid()}")
+        try:
+            os.replace(old.parent, gone)
+        except OSError:
+            gone = old.parent
+        link = Path(os.environ.get("HOME") or Path.home()) / ".local" / "bin" / OLD_APP
+        if link.is_symlink() and Path(os.readlink(link)).parent == old.parent:
+            link.unlink()
+            link.symlink_to(_self_exe())
+        shutil.rmtree(gone, ignore_errors=True)
+    (data_parent / store.DATA_NAME / store.ROLLED_BACK).unlink(missing_ok=True)
+
+
+@contextlib.contextmanager
+def _rolled_back_lock(exe_dir: Path):
+    """Serialise a run deciding whether to stand aside with install-timer retiring the old program: the new timer
+    fires at once when it is switched on, and its run must see either the old program and the mark, or neither.
+    POSIX only (install-timer is Linux only); without a lock file (a read-only folder) it goes on unlocked."""
+    try:
+        import fcntl
+        f = open(exe_dir / ROLLED_BACK_LOCK, "a")
+    except (ImportError, OSError):
+        yield
+        return
+    with f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield
+
+
+def _drop_schedule() -> None:
+    """Remove this build's scheduled task (Windows) or timer (Linux): it was left behind by the uninstall of the
+    release it had been rolled back to. Installing this release again puts it back."""
+    if sys.platform == "win32":
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            subprocess.run(["schtasks", "/delete", "/tn", TASK_NAME, "/f"], capture_output=True, timeout=60,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    elif _linux():
+        sc, where, units = _timer_places()
+        timer.uninstall(units, stamp=timer.stamp_file(where), systemctl=sc, echo=lambda line: None)
+
+
+def _stands_aside(exe_dir: Path | None, data_parent: Path, *, quiet: bool) -> bool:
+    """True when this frozen build must do nothing: a release from before the rename was installed over it (a
+    rollback), or was and has been uninstalled since (store.ROLLED_BACK, left in the new-named data folder by the
+    first case, says so). In the second case its data folder may have been deleted with it; then the new-named copy
+    goes too, so that the data the owner deleted is not copied back (store.data_dirs), and this build's own task or
+    timer, left behind, is removed. The mark is kept out of this build's folder, which the old release's uninstaller
+    empties on Windows; installing this release again acts on it (the installer's ClearRolledBackMark, install.sh).
+    Decided under ROLLED_BACK_LOCK, so install-timer retiring the old program (_retire_old_program) is never seen
+    half done; without the lock, the mark is checked once more."""
+    if exe_dir is None:
+        return False
+    with _rolled_back_lock(exe_dir):
+        return _stands_aside_locked(exe_dir, data_parent, quiet=quiet)
+
+
+def _stands_aside_locked(exe_dir: Path, data_parent: Path, *, quiet: bool) -> bool:
+    mark = data_parent / store.DATA_NAME / store.ROLLED_BACK
+    old = _old_program(exe_dir)
+    if old is not None:
+        if mark.parent.is_dir():                # no copy, nothing for a later uninstall to leave behind
+            with contextlib.suppress(OSError):
+                mark.touch()
+        if _old_program(exe_dir) is None:       # install-timer retired the old program meanwhile: not rolled back
+            mark.unlink(missing_ok=True)
+        if not quiet:
+            _out(f"An older Slicer Sync ({old}) is installed and is the one in use; this one does nothing.")
+        return True
+    if not mark.exists():
+        return False
+    if not (data_parent / store.OLD_DATA_NAME).exists():
+        shutil.rmtree(data_parent / store.DATA_NAME, ignore_errors=True)
+    _drop_schedule()
+    if not quiet:
+        _out("This Slicer Sync was replaced by an older release that has since been uninstalled; it does nothing, "
+             "and its schedule is removed, until it is installed again.")
+    return True
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
-    if args.cmd in ("install-timer", "uninstall-timer"):
-        return cmd_timer(args.cmd == "install-timer")
     layout = None
     if _linux() and not args.appdata and not args.localappdata:
         layout = studio.LinuxLayout.from_env(os.environ)
-        appdata, dirs = None, store.AppDirs(store.linux_data_dir(os.environ))
+        appdata, parent = None, store.linux_data_dir(os.environ)
     elif _macos() and not args.appdata and not args.localappdata:
         layout = studio.MacLayout.from_env(os.environ)
-        appdata, dirs = None, store.AppDirs(store.mac_data_dir(os.environ))
+        appdata, parent = None, store.mac_data_dir(os.environ)
     else:
         appdata = Path(args.appdata or os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming")
-        local = Path(args.localappdata or os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
-        dirs = store.AppDirs(local / APP)
+        parent = Path(args.localappdata or os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
+    exe_dir = Path(sys.executable).parent if getattr(sys, "frozen", False) else None
+    # install-timer takes over from the old release, so it runs even while this build stands aside
+    if args.cmd != "install-timer" and _stands_aside(exe_dir, parent, quiet=getattr(args, "quiet", False)):
+        return 0
+    if args.cmd in ("install-timer", "uninstall-timer"):
+        return cmd_timer(args.cmd == "install-timer")
+    dirs = store.data_dirs(parent)
+    try:
+        return _dispatch(args, dirs, appdata, layout)
+    finally:
+        store.mirror(dirs)
+
+
+def _dispatch(args: argparse.Namespace, dirs: store.AppDirs, appdata: Path | None, layout) -> int:
+    """Run the command `args` names against the sync's folders."""
     if args.cmd == "pair":
         dirs.ensure()
         return cmd_pair(dirs, appdata, layout, secondary=args.secondary)
@@ -1140,7 +1272,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "submit-queue":
         return cmd_submit_queue(dirs, args)
     if args.cmd == "config":
-        from fksync import config_gui
+        from sw_sync import config_gui
         gui_argv = []
         if args.appdata:
             gui_argv.extend(["--appdata", args.appdata])

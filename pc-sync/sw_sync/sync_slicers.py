@@ -1,4 +1,4 @@
-"""Declarative slicer adapter registry and path/format helpers for fksync."""
+"""Declarative slicer adapter registry and path/format helpers for sw_sync."""
 
 import hashlib
 import re

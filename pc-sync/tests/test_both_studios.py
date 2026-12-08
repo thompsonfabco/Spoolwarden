@@ -9,8 +9,8 @@ import time
 import pytest
 
 import studio_fixture
-from fksync import statexml
-from fksync import client, installer, store, studio, sync, sync_io, treehash
+from sw_sync import statexml
+from sw_sync import client, installer, store, studio, sync, sync_io, treehash
 from test_sync import INFO, PRESET, STAMP, T0, FakeClient, _build_zip
 
 UID = "1234567890"
@@ -58,7 +58,7 @@ def two(tmp_path):
     beta = studio_fixture.make(appdata, variant="BambuStudioBeta", user_id=UID,
                                base={A: (_p(A, nozzle_temperature=["230"]), INFO)})
     _older(beta.root / "BambuStudio.conf")
-    dirs = store.AppDirs(tmp_path / "local" / "filament-kit-sync")
+    dirs = store.data_dirs(tmp_path / "local")
     dirs.ensure()
     return stable, beta, dirs
 
@@ -346,7 +346,7 @@ def test_without_secondaries_only_the_primary_is_written(two):
 
 
 def test_main_passes_no_secondaries_when_switched_off(tmp_path):
-    from fksync import __main__ as cli
+    from sw_sync import __main__ as cli
     appdata = tmp_path / "appdata"
     stable = studio_fixture.make(appdata, variant="BambuStudio", user_id=UID)
     beta = studio_fixture.make(appdata, variant="BambuStudioBeta", user_id=UID)
@@ -356,7 +356,7 @@ def test_main_passes_no_secondaries_when_switched_off(tmp_path):
 
 
 def test_a_run_with_secondaries_off_hands_the_sync_no_installs(two, monkeypatch):
-    from fksync import __main__ as cli
+    from sw_sync import __main__ as cli
     stable, beta, dirs = two
     seen = {}
     monkeypatch.setattr(store, "load_config", lambda d: {"host": "h", "fp": "f", "secondaries": False})
@@ -519,7 +519,7 @@ def test_orca_open_is_named_in_the_wait(two):
 # --- status ----------------------------------------------------------------------------------------
 
 def test_status_shows_the_wait_and_every_folder(two, capsys):
-    from fksync import __main__ as cli
+    from sw_sync import __main__ as cli
     stable, beta, dirs = two
     c = Client2(_state(stable, build=_build(STAMP, stable)), _zip(live_hash=_live(stable)))
     assert _run(c, stable, dirs, [beta]) == "installed"
@@ -537,7 +537,7 @@ def test_status_shows_the_wait_and_every_folder(two, capsys):
 
 
 def test_status_with_secondaries_off(two, capsys):
-    from fksync import __main__ as cli
+    from sw_sync import __main__ as cli
     stable, beta, dirs = two
     store.save_config(dirs, {"secondaries": False})
     cli.cmd_status(dirs, stable.root.parent)
@@ -546,7 +546,7 @@ def test_status_with_secondaries_off(two, capsys):
 
 
 def test_linux_status_lists_the_other_roots(tmp_path, capsys):
-    from fksync import __main__ as cli
+    from sw_sync import __main__ as cli
     home = tmp_path / "home"
     lay = studio.LinuxLayout.from_env({"HOME": str(home)})
     studio_fixture.make(home / ".config", variant="BambuStudio", user_id=UID)
@@ -595,7 +595,7 @@ def test_a_pinned_change_is_logged_with_its_reason(two):
 
 
 def test_status_names_the_primary_and_how_to_change_it(two, capsys):
-    from fksync import __main__ as cli
+    from sw_sync import __main__ as cli
     stable, beta, dirs = two
     _installed_into_beta(two)                                  # Beta recorded; stable's conf is newer
     cli.cmd_status(dirs, stable.root.parent)
@@ -648,7 +648,7 @@ def test_legacy_snapshot_matching_no_folder_is_kept_apart(two):
 # --- apply-updates --folder: take the build's copy of a listed preset in one folder ----------------
 
 def _cli(two, *args):
-    from fksync import __main__ as cli
+    from sw_sync import __main__ as cli
     stable, beta, dirs = two
     return cli.main(["--appdata", str(stable.root.parent), "--localappdata", str(dirs.base.parent), *args])
 

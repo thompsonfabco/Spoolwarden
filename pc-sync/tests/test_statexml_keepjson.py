@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from fksync import statexml
+from sw_sync import statexml
 
 DATA = {"zeta": 1, "alpha": "é", "name": "n&<>\"", "nested": {"b": [1, 2], "a": None}}
 

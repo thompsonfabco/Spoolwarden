@@ -631,7 +631,7 @@ def test_the_hub_checks_the_approving_administrator(sm, spoolman_url):
 
 # ---------- each device's default role allows exactly what that device's client calls ----------
 
-# Read from each client's code: android/.../net/Api.kt (the phone app), pc-sync/fksync/client.py (the PC sync), the
+# Read from each client's code: android/.../net/Api.kt (the phone app), pc-sync/sw_sync/client.py (the PC sync), the
 # command line's own kit calls (cli.py, spools_cli, history_cli, klipper_cli, voice_cli), the Weigh Station
 # (station/server_api.py, pair_apply.py); the web unit and the phone web app are api.WEB_ROUTES (+ HOME_WEB_ROUTES).
 PHONE_CALLS = """GET /api/hub|POST /api/intake/read|POST /api/intake/retry/1|POST /api/intake/add|GET /api/intake/history
