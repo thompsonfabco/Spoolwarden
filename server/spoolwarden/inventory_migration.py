@@ -1405,7 +1405,8 @@ FOLLOW_SETTLE_S = 3         # seconds the follow job waits before it reads the q
 
 
 def follow_queue_path() -> Path:
-    return config.paths().state / "klipper-follow-queue"
+    """The queue file, in the root-only backups folder: the page helper may write only there and in the settings folder."""
+    return config.paths().backups / "klipper-follow-queue"
 
 
 def queue_follow(pid: str, change: str) -> None:

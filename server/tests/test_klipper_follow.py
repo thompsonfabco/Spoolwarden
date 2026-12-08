@@ -470,3 +470,9 @@ def test_registry_changes_tell_the_listener_once_per_registration(monkeypatch):
         registry.configure_klipper(other.serial, "Other")
         registry.set_address(other.serial, "third-follow.example.com", 7125)
     assert seen == [(other.serial, True)]
+
+
+def test_the_follow_queue_lives_where_the_page_helper_can_write(tmp_path, monkeypatch):
+    # the helper's unit may write only the settings folder and the backups folder: a queue in the state folder is refused
+    monkeypatch.setattr(config, "paths", lambda: types.SimpleNamespace(backups=tmp_path / "bk", state=tmp_path / "st"))
+    assert mig.follow_queue_path() == tmp_path / "bk" / "klipper-follow-queue"
