@@ -39,7 +39,7 @@ def get_json(url):
 
 
 def inventory_url():
-    """Moonraker's own [spoolman] server (so this always asks the Spoolman that Moonraker reports to)."""
+    """Moonraker's own [spoolman] server (so this always asks the inventory that Moonraker reports to)."""
     cfg = get_json(MOONRAKER + "/server/config")["result"]["config"]
     return cfg["spoolman"]["server"].rstrip("/")
 
@@ -127,8 +127,10 @@ def main(argv=None):
     spool = spool if isinstance(spool, dict) else {}
     filament = spool.get("filament") if isinstance(spool.get("filament"), dict) else {}
     vendor = filament.get("vendor")
-    loaded_type = str(filament.get("material") or "")
-    loaded_vendor = str((vendor.get("name") if isinstance(vendor, dict) else vendor) or "")
+    material = filament.get("material")
+    loaded_type = material if isinstance(material, str) else ""     # a number or list says nothing usable
+    name = vendor.get("name") if isinstance(vendor, dict) else vendor
+    loaded_vendor = name if isinstance(name, str) else ""
     loaded = "spool {}: {} {} {}".format(spool_id, loaded_vendor, loaded_type, filament.get("name") or "").strip()
 
     problems = []

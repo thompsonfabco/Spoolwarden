@@ -285,3 +285,17 @@ def test_no_active_spool_and_a_hub_404_both_say_unknown(sc, monkeypatch, capsys)
     assert sc.main(["warn", "PLA", "SUNLU"]) == 0
     out = capsys.readouterr().out
     assert "unknown" in out and "404" in out and "OK" not in out
+
+
+@pytest.mark.parametrize("filament", [
+    {"material": 12, "vendor": {"name": "SUNLU"}},            # material that is not text
+    {"material": ["PLA"], "vendor": {"name": "SUNLU"}},
+    {"material": "PLA", "vendor": 7},                         # vendor that is neither a record nor text
+    {"material": "PLA", "vendor": {"name": 7}},
+])
+def test_a_material_or_vendor_of_the_wrong_kind_is_unknown(sc, monkeypatch, capsys, filament):
+    _never_cancels(sc, monkeypatch)
+    _fake_get(sc, monkeypatch, {"filament": filament})
+    assert sc.main(["cancel", "PLA", "SUNLU"]) == 0
+    out = capsys.readouterr().out
+    assert "unknown" in out and "OK" not in out and "mismatch" not in out

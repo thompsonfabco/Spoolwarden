@@ -12,7 +12,7 @@ Parts (install asks for each; --parts picks them without asking which):
   nfc        nfc2klipper (bofh69) at the pinned commit + the kit's patches; an existing ~/nfc2klipper is ADOPTED
              (compared, never changed)
   lasttag    the read-only :5002 last-tag service the kit's tag sources read (needs nfc)
-  moonraker  moonraker.conf: [spoolman] server -> the kit's Spoolman, [zeroconf] on (each its own question)
+  moonraker  moonraker.conf: [spoolman] server -> the Hub's inventory address, [zeroconf] on (each its own question)
 
 Macro names: the pack's macros start with SW_ / _SW_; each name of an earlier pack (FK_ / _FK_) stays as a thin
 alias, and the tool spools and the spool-check setting are kept under both names (macro variables and save_variables),
@@ -565,7 +565,7 @@ class Pack:
         with open(target, "w", encoding="utf-8") as f:
             f.write(nfc_config(upstream, device, spoolman, self.moonraker, web))
         if not spoolman:
-            self.out("  no Spoolman URL given, so {} keeps the example's spoolman-url and tag lookups won't reach the "
+            self.out("  no inventory address given, so {} keeps the example's spoolman-url and tag lookups won't reach the "
                      "kit; set it there (--inventory sets it on an install)".format(target))
         self.install_services(m, d, services)
         m["nfc"]["state"] = "done"
@@ -718,12 +718,12 @@ class Pack:
             text = f.read()
         if spoolman:
             new = set_section(text, "spoolman", {"server": spoolman})
-            if self.edit(path, new, "moonraker.conf: report filament usage to the kit's Spoolman"):
+            if self.edit(path, new, "moonraker.conf: report filament usage to the Hub's inventory"):
                 self._add(m["moonraker"], "[spoolman] server: " + spoolman)
                 self.moonraker_changed = True
                 text = new
         else:
-            self.out("  no Spoolman URL given, so [spoolman] is left as it is; usage only reaches the kit if it already "
+            self.out("  no inventory address given, so [spoolman] is left as it is; usage only reaches the kit if it already "
                      "points there (--inventory sets it)")
         if not has_section(text, "zeroconf"):
             new = text.rstrip("\n") + "\n\n[zeroconf]\n"
@@ -732,10 +732,10 @@ class Pack:
                 self.moonraker_changed = True
 
     def ask_spoolman(self):
-        """The kit's Spoolman URL from the person installing, "" to leave it (--yes answers nothing: also ""). A wrong
+        """The Hub's inventory address from the person installing, "" to leave it (--yes answers nothing: also ""). A wrong
         answer is asked again, not written into a config file."""
         for _ in range(3):
-            url = self.prompt("The kit's Spoolman URL as this printer reaches it, e.g. "
+            url = self.prompt("The Hub's inventory address as this printer reaches it, e.g. "
                               "http://filament.home.arpa:7912 (empty: leave it)").strip()
             if not url or SPOOLMAN_URL.fullmatch(url):
                 return url
@@ -746,7 +746,7 @@ class Pack:
     def install(self, parts, scan_ok="", scan_unknown="", nfc_device="tty:USB0:pn532", spoolman="", web=False,
                 allow=(), managed_updates=False):
         if spoolman and not SPOOLMAN_URL.fullmatch(spoolman):
-            raise PackError("the Spoolman URL must be one http:// or https:// address")
+            raise PackError("the inventory address must be one http:// or https:// address")
         for a in allow:
             try:
                 ipaddress.ip_address(a)
@@ -1005,7 +1005,7 @@ def _set_key(text, section, key, value):
 
 
 def nfc_config(upstream, device, spoolman, moonraker, web):
-    """nfc2klipper.cfg from the upstream example: the reader, Spoolman, Moonraker and the kit's gcode."""
+    """nfc2klipper.cfg from the upstream example: the reader, the inventory address, Moonraker and the kit's gcode."""
     t = upstream
     t = _set_key(t, "webserver", "disable_web_server", "false" if web else "true")
     t = _set_key(t, "nfc", "nfc-device", json.dumps(device))

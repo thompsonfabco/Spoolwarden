@@ -261,10 +261,10 @@ def _asking(data, moon, answers):
     return p
 
 
-def test_interactive_asks_for_the_spoolman_url(data, moon):
+def test_interactive_asks_for_the_inventory_address(data, moon):
     p = _asking(data, moon, [KIT])
     p.install(["moonraker"])
-    assert len(p.asked) == 1 and "Spoolman" in p.asked[0]
+    assert len(p.asked) == 1 and "inventory" in p.asked[0]
     assert f"server: {KIT}" in (data / "config" / "moonraker.conf").read_text()
 
 
@@ -311,7 +311,7 @@ def test_a_bad_answer_is_asked_again_then_left(data, moon, bad):
 @pytest.mark.parametrize("bad", ["not a url", "http://a b", "http://kit.example.com\n[evil]"])
 def test_a_bad_spoolman_option_is_refused(data, moon, bad):
     (data / "config" / "moonraker.conf").write_text(MOONRAKER_CONF, encoding="utf-8")
-    with pytest.raises(sw_pack.PackError, match="Spoolman URL"):
+    with pytest.raises(sw_pack.PackError, match="inventory address"):
         pack(data, moon).install(["moonraker"], spoolman=bad)
     assert (data / "config" / "moonraker.conf").read_text() == MOONRAKER_CONF
 
@@ -674,7 +674,7 @@ def test_a_reader_with_no_url_says_its_config_keeps_the_example(data, moon, tmp_
     p = _reader_pack(data, moon, tmp_path, monkeypatch, answer="")
     monkeypatch.setattr(p, "nfc_status", lambda: (False, []))
     p.install(["nfc"])
-    line = [s for s in p.said if "no Spoolman URL" in s]
+    line = [s for s in p.said if "no inventory address" in s]
     assert len(line) == 1 and str(p.reader_cfg) in line[0] and "spoolman-url" in line[0]
 
 
@@ -682,7 +682,7 @@ def test_a_reader_with_a_url_says_nothing_about_it(data, moon, tmp_path, monkeyp
     p = _reader_pack(data, moon, tmp_path, monkeypatch)
     monkeypatch.setattr(p, "nfc_status", lambda: (False, []))
     p.install(["nfc"])
-    assert not any("no Spoolman URL" in s for s in p.said)
+    assert not any("no inventory address" in s for s in p.said)
 
 
 def test_finishing_a_started_install_asks_for_the_url(data, moon, tmp_path, monkeypatch):
@@ -856,7 +856,7 @@ def test_inventory_flag_and_its_earlier_name_give_the_same_url(tmp_path, monkeyp
 
 def test_load_temp_macro_says_unknown_when_no_temperature_is_known():
     """Render _SW_SPOOL_TEMP's gcode with Klipper's Jinja delimiters, for TEMP=0 and TEMP>0."""
-    jinja2 = pytest.importorskip("jinja2")
+    import jinja2     # a printer-pack test requirement (tests/requirements.txt), so this never skips
     text = next((PACK / "cfg").glob("*load_temp.cfg")).read_text()
     section = text.split("[gcode_macro _SW_SPOOL_TEMP]")[1].split("\n\n\n")[0]
     body = "\n".join(line[2:] for line in section.split("gcode:\n", 1)[1].splitlines())
