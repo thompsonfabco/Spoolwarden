@@ -59,7 +59,10 @@ _NEEDS_SHOWN = {"ai_intake": ["API key"]}  # needs shown beside a feature that a
 def _with_modules(cfg: dict, on) -> dict:
     out = copy.deepcopy(cfg)
     out["modules"] = modules.module_map(on, cfg)
-    modules.choose_inventory(out, on)
+    try:
+        modules.choose_inventory(out, on, cfg)
+    except modules.ModuleError:
+        pass  # settings that name Spoolman stay as they are: the caller's `modules.validate` refuses them with the recovery line
     return out
 
 

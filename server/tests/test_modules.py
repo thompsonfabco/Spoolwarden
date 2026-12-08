@@ -1,5 +1,6 @@
 import pytest
 
+from fakes.hub_settings import NATIVE
 from spoolwarden import config
 from spoolwarden.modules import (
     LEGACY, MODES, MODULES, ModuleError, dependents, enabled, mode_of, set_mode, validate,
@@ -28,7 +29,7 @@ def test_mode_of_custom():
 
 
 def test_set_mode_all_in_one_points_station_at_localhost():
-    cfg = set_mode({"port": 1}, "all-in-one")
+    cfg = set_mode({**NATIVE, "port": 1}, "all-in-one")
     assert cfg["station"]["url"] == "http://127.0.0.1:5003"
     assert cfg["station"]["allow"] == ["127.0.0.1"]
     assert enabled(cfg) == MODES["all-in-one"] | {"ai_intake", "library"}  # a filled config without modules: legacy, both kept
@@ -99,7 +100,10 @@ def test_set_mode_on_an_empty_config_writes_native_with_both_address_keys():
     assert "inventory_backend" not in set_mode({}, "station")           # a Weigh Station alone has no inventory
     back = set_mode(set_mode(cfg, "station", say=None), "server")        # and a Hub again gets it back
     assert back["inventory_backend"] == "native"
-    assert set_mode({"inventory_backend": "spoolman"}, "server")["inventory_backend"] == "spoolman"  # never rewritten
+    from spoolwarden.inventory_backends import RECOVERY_LINE
+    with pytest.raises(ModuleError) as refused:                          # never rewritten: a Hub that names the old inventory is refused
+        set_mode({"inventory_backend": "spoolman"}, "server")
+    assert str(refused.value) == RECOVERY_LINE
 
 
 def test_validate_unknown_module():
@@ -110,12 +114,12 @@ def test_validate_unknown_module():
 @pytest.mark.parametrize("bad", ["192.168.1.0/24", "0.0.0.0", "::", "*"])
 def test_station_allow_rejects_ranges(bad):
     with pytest.raises(ModuleError, match="station.allow"):
-        validate({"station": {"allow": ["127.0.0.1", bad]}})
+        validate({**NATIVE, "station": {"allow": ["127.0.0.1", bad]}})
 
 
 @pytest.mark.parametrize("ok", ["192.0.2.10", "spoolman.example.lan"])
 def test_station_allow_accepts_single_hosts(ok):
-    validate({"station": {"allow": [ok]}})
+    validate({**NATIVE, "station": {"allow": [ok]}})
 
 
 def test_default_config_validates():
@@ -145,7 +149,7 @@ def test_leaving_all_in_one_drops_the_local_station_link(mode):
 
 
 def test_set_mode_keeps_a_remote_station_url():
-    cfg = set_mode({"station": {"url": "http://station.example.lan:5003"}}, "server")
+    cfg = set_mode({**NATIVE, "station": {"url": "http://station.example.lan:5003"}}, "server")
     assert cfg["station"]["url"] == "http://station.example.lan:5003"
 
 
@@ -172,13 +176,13 @@ def test_new_modules_off_by_default():
 
 def test_new_modules_dependencies():
     with pytest.raises(ModuleError, match="web needs server"):
-        validate({"modules": {"web": True}})
+        validate({**NATIVE, "modules": {"web": True}})
     with pytest.raises(ModuleError, match="orders needs ai_intake"):
-        validate({"modules": {"server": True, "orders": True}, "orders": {"file": "/x"}})
+        validate({**NATIVE, "modules": {"server": True, "orders": True}, "orders": {"file": "/x"}})
 
 
 def test_remote_needs_https_public_url():
-    cfg = config._merge(config.DEFAULTS, {})
+    cfg = config._merge(config.DEFAULTS, NATIVE)
     cfg["modules"] = {"server": True, "web": True, "remote": True}
     for url in (None, "", "http://x.example/", "not a url"):
         cfg["web"]["public_url"] = url
@@ -194,7 +198,7 @@ def test_remote_needs_https_public_url():
 
 def test_web_needs_https_public_url():
     # the web unit is the OAuth issuer, so it needs its public address even without remote
-    cfg = config._merge(config.DEFAULTS, {})
+    cfg = config._merge(config.DEFAULTS, NATIVE)
     cfg["modules"] = {"server": True, "web": True}
     for url in (None, "", "http://x.example/", "not a url", "https://"):
         cfg["web"]["public_url"] = url
@@ -205,7 +209,7 @@ def test_web_needs_https_public_url():
 
 
 def test_orders_needs_file():
-    cfg = config._merge(config.DEFAULTS, {})
+    cfg = config._merge(config.DEFAULTS, NATIVE)
     cfg["modules"] = {"server": True, "ai_intake": True, "orders": True}
     with pytest.raises(ModuleError, match="orders.file"):
         validate(cfg)

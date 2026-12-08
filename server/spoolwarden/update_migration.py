@@ -35,13 +35,12 @@ class Flags:
 
 
 def names_spoolman(raw: dict) -> bool:
-    """True when saved settings select Spoolman as the inventory (the same rule as install/migrate_preflight.py; `raw` is
-    config.load_raw(), config.xml first and config.json only when it is newer, which the preflight reads the same way)."""
-    if raw.get("inventory_backend", "spoolman") != "spoolman":
-        return False
-    mods = raw.get("modules") if isinstance(raw.get("modules"), dict) else {}  # the saved feature switches, as written
-    # the old `spoolman` feature is read from the saved switches: since 0.8.0 `modules.enabled` no longer knows it
-    return "server" in modules.enabled(raw) or mods.get("spoolman") is True
+    """True when saved settings name Spoolman: the one rule of `inventory_backends.names_spoolman` (and the same as
+    install/migrate_preflight.py); `raw` is config.load_raw(), config.xml first and config.json only when it is newer,
+    which the preflight reads the same way."""
+    from .inventory_backends import names_spoolman as rule
+
+    return rule(raw)
 
 
 def failure_line(raw: dict) -> str:
@@ -107,6 +106,31 @@ def listener_policy(cfg: dict, source, flags: Flags):
     return takeover.for_printers(cfg, klipper)[0]
 
 
+def repoint_printers(policy, *, out=print) -> None:
+    """After the commit, with the listener up: set every registered Klipper printer that reports to another Spoolman to
+    report to this Hub (`--repoint-printers`, plan 2.7). A printer that cannot be written is named with the line to set by
+    hand; nothing here fails the finished update. Only a real run calls it: the preflight changes nothing."""
+    if policy is None:
+        return
+    from . import moonraker_takeover as takeover
+    from .bridge import registry
+
+    try:
+        elsewhere = {o.printer_id for o in takeover.printers_off_hub(config.load()) if o.reason == "elsewhere"}
+        chosen = {k: p for k, p in registry.load().items() if p.family == "klipper" and k in elsewhere}
+        if not chosen:
+            return
+        written, instructions = takeover.point_at_hub(chosen, policy, write=True)
+        _migration().refresh_printers_pending()
+    except (OSError, ValueError, registry.RegistryError, takeover.TakeoverError) as exc:
+        out(f"The printers could not be pointed at this Hub ({type(exc).__name__}); set them by hand from the Klipper page.")
+        return
+    if written:
+        out(f"{len(written)} printers now report to this Hub.")
+    for line in instructions:
+        out(f"On {line.name}, set: {line.line}")
+
+
 def leases():
     """The printer and inventory leases the run holds from the cleanup to the end of the cutover."""
     from .backup.policy import native_db
@@ -144,6 +168,8 @@ def run(flags: Flags, *, out=print) -> None:
             units = [im.HUB] + ([im.WEB] if "web" in modules.enabled(cfg) else [])
             step("Switching the Hub to the new inventory")
             im.cutover(staged, raw, candidate(raw, cfg, policy), units=units, policy=policy, step=step)
+        if flags.repoint_printers:
+            repoint_printers(policy, out=out)
     except UpdateMigrationError:
         raise
     except _errors() as exc:

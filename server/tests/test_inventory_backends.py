@@ -9,7 +9,7 @@ from spoolwarden.spoolman import Spoolman, SpoolmanError
 
 
 def test_default_and_unknown():
-    cfg = {"spoolman_url": "http://inventory"}
+    cfg = {"spoolman_url": "http://inventory", "modules": {"server": False, "station": True}}   # a Weigh Station: no inventory settings to refuse
     assert type(backends.configured_client(cfg)) is Spoolman
     with pytest.raises(ValueError):
         backends.configured_client({**cfg, "inventory_backend": None})
@@ -146,7 +146,8 @@ def test_the_recovery_line_is_exactly_the_documented_text():
 
 
 @pytest.mark.parametrize("cfg", [OLD, {"modules": {"server": True, "spoolman": True}}, {"inventory_backend": "spoolman"},
-                                 dict(modules={"server": True}, **{"spoolman_url": "http://sm.example.lan:7912"})])
+                                 dict(modules={"server": True}, **{"spoolman_url": "http://sm.example.lan:7912"}),
+                                 {"modules": {"server": True}, "inventory_url": backends.NATIVE_URL}])   # no backend with the Hub on: a 0.7.x file, whatever the address
 def test_a_legacy_config_is_refused_by_selection_and_client(cfg):
     assert backends.names_spoolman(cfg)
     with pytest.raises(ValueError, match="0.8 program"):
@@ -156,8 +157,7 @@ def test_a_legacy_config_is_refused_by_selection_and_client(cfg):
             backends.configured_client({**NATIVE, **cfg})
 
 
-@pytest.mark.parametrize("cfg", [{}, NATIVE, {**NATIVE, "modules": {"server": True, "spoolman": False}},
-                                 {"modules": {"server": True}, "inventory_url": backends.NATIVE_URL}])
+@pytest.mark.parametrize("cfg", [{}, NATIVE, {**NATIVE, "modules": {"server": True, "spoolman": False}}])
 def test_settings_that_name_no_old_inventory(cfg):
     assert not backends.names_spoolman(cfg)
 

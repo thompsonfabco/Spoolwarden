@@ -946,8 +946,9 @@ def test_eligible_only_managed_spoolman():
     cfg = {"modules": {"server": True, "spoolman": True}, "spoolman_url": mig.SOURCE_URL}
     assert mig.eligible(cfg)
     assert not mig.eligible({**cfg, "spoolman_url": "http://192.0.2.22:7912"})
-    assert not mig.eligible({**cfg, "inventory_backend": "native"})
-    assert not mig.eligible({**cfg, "modules": {"server": True}})
+    assert not mig.eligible({**cfg, "inventory_backend": "native", "modules": {"server": True}})   # no old feature left on a native Hub
+    assert mig.eligible({"modules": {"server": True}, "spoolman_url": mig.SOURCE_URL})        # the rule: no backend, the Hub on
+    assert mig.eligible({"spoolman_url": mig.SOURCE_URL, "port": 9000})                       # a file from before modules
 
 
 # ---------------------------------------------------------------- rework: failures half-way through a swap

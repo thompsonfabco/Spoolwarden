@@ -318,12 +318,10 @@ class FailedUsage:
 
 
 def eligible(cfg: dict) -> bool:
-    return (
-        cfg.get("inventory_backend", "spoolman") == "spoolman"
-        and cfg.get("spoolman_url") == SOURCE_URL
-        and "server" in modules.enabled(cfg)
-        and bool((cfg.get("modules") or {}).get("spoolman"))  # the name is no longer a module of this program
-    )
+    """The settings name Spoolman (the one rule) and its address is the Hub's own managed one on this machine."""
+    from .inventory_backends import names_spoolman
+
+    return names_spoolman(cfg) and cfg.get("spoolman_url") == SOURCE_URL and "server" in modules.enabled(cfg)
 
 
 def sources(cfg: dict) -> list[Source]:
@@ -1419,6 +1417,13 @@ def _printers_pending(cfg: dict) -> tuple:
         return tuple(takeover.printers_off_hub(cfg))
     except (AttributeError, OSError, ValueError):
         return ()
+
+
+def refresh_printers_pending() -> None:
+    """Write the report again with the printers that still do not report to this Hub (none when there is no report)."""
+    report = read_report()
+    if report is not None:
+        _write_report(dataclasses.replace(report, printers_pending=_printers_pending(config.load())))
 
 
 def _store_state(target: Path) -> str:

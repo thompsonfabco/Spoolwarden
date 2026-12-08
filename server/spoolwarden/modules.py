@@ -197,7 +197,7 @@ def set_mode(cfg: dict, mode: str, say: Callable[[str], None] | None = print) ->
             else:
                 dropped.append(n)
     out["modules"] = module_map(on, cfg)
-    choose_inventory(out, on)
+    choose_inventory(out, on, cfg)
     if dropped and say is not None:
         say(f"Mode {mode}: turned off {', '.join(dropped)} (they need features this mode does not have).")
     if mode == "all-in-one":
@@ -209,14 +209,18 @@ def set_mode(cfg: dict, mode: str, say: Callable[[str], None] | None = print) ->
     return out
 
 
-def choose_inventory(cfg: dict, on) -> None:
+def choose_inventory(cfg: dict, on, before: dict | None = None) -> None:
     """Set (in place) the inventory the settings need for the features `on`: a Hub with none chosen gets the built-in
-    one (a new install, or a Weigh Station that gains the Hub service; Spoolman settings are never rewritten), and a
-    Weigh Station alone drops it, so the settings stay valid."""
-    from .inventory_backends import names_spoolman
+    one (a new install, or a Weigh Station that gains the Hub service), and a Weigh Station alone drops it, so the
+    settings stay valid. `before` is the settings as they were before the features changed (`cfg` itself when not
+    given): settings that name Spoolman are never rewritten to the built-in inventory (nothing would import the stock),
+    the change is refused with the recovery line."""
+    from .inventory_backends import RECOVERY_LINE, names_spoolman
 
     if "server" in on:
-        if cfg.get("inventory_backend") is None and not names_spoolman(cfg):
+        if names_spoolman(cfg if before is None else before):
+            raise ModuleError(RECOVERY_LINE)
+        if cfg.get("inventory_backend") is None:
             native_settings(cfg)
     elif cfg.get("inventory_backend") == "native":
         del cfg["inventory_backend"]
@@ -394,7 +398,7 @@ def preset(on, mode: str) -> tuple[frozenset[str], list[str]]:
     """The module set of install mode `mode`, keeping opt-ins already on (as set_mode does)."""
     mode = canonical_mode(mode)
     notes: list[str] = []
-    cfg = set_mode({"modules": {n: True for n in on}}, mode, say=notes.append)
+    cfg = set_mode({"inventory_backend": "native", "modules": {n: True for n in on}}, mode, say=notes.append)
     result = enabled(cfg)
     if mode == "station" and frozenset(on) == LEGACY:     # set_mode's rule for a legacy config going to station
         result = result - {"library"}

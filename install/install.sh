@@ -99,13 +99,18 @@ shell_refuses() {
     # the value of inventory_backend (config.json) or inventory-backend (config.xml), whichever form the file has
     backend=$(tr '\n' ' ' < "$f" 2>/dev/null | grep -Eo 'inventory[-_]backend"?[[:space:]]*[=:][[:space:]]*"[^"]*"' | head -n 1 | sed 's/.*"\([^"]*\)"$/\1/') || backend=""
     [ -r "$f" ] || backend=""                               # cannot be read: refuse
+    [ -s "$f" ] || return 1                                 # an empty file: a first install
     case "$backend" in "" | spoolman) ;; *) return 1 ;; esac    # no key: the old default
     printf '%s\n' "This update moves the Hub from Spoolman to the built-in inventory. Run it yourself: curl -fsSL https://github.com/thompsonfabco/Spoolwarden/releases/download/v0.8.0/get.sh | sudo bash -s -- --version 0.8.0 --migrate" >&2
     return 0
 }
-# This update moves a Hub off Spoolman and cannot run unattended: with no arguments on such a Hub (the 0.7.x updater, or
-# get.sh alone) it refuses before anything else happens and prints the line to run by hand.
-if [ $# -eq 0 ]; then
+# This update moves a Hub off Spoolman and cannot run unattended: on such a Hub, with or without arguments (the 0.7.x
+# updater passes none; --mode and --modules would otherwise switch the settings to an empty inventory), it refuses before
+# anything else happens and prints the line to run by hand. Only --migrate and its two inner steps go on; a host with no
+# saved settings is a first install and is never refused.
+migrating=0
+for a in "$@"; do case "$a" in --migrate | --migrate-run | --migrate-steps) migrating=1 ;; esac; done
+if [ "$migrating" -eq 0 ]; then
     refused=-1                                              # -1: the preflight did not run
     if [ -f "$MIGRATE_PREFLIGHT" ] && command -v python3 >/dev/null 2>&1; then
         refused=0
@@ -624,7 +629,7 @@ fi
 if [ -z "$MODE" ] && [ "$FIRST_INSTALL" -eq 1 ] && [ -t 0 ]; then
     ASKED="features"
     say "Install mode"
-    echo "  server      Hub with Spoolman, printers, presets and backup (AI label reading and library on request)"
+    echo "  server      Hub with the built-in inventory, printers, presets and backup (AI label reading and library on request)"
     echo "  station     only the USB scale and NFC reader, for a Hub on another machine"
     echo "  all-in-one  server and station on this machine"
     echo "  custom      choose each feature"
@@ -778,8 +783,12 @@ if mode == "custom":
     for note in notes:
         print(note)
     on = set(chosen)
+    before = dict(cfg)
     cfg["modules"] = modules.module_map(on, cfg)
-    modules.choose_inventory(cfg, on)       # a Hub with no inventory chosen gets the built-in one
+    try:
+        modules.choose_inventory(cfg, on, before)       # a Hub with no inventory chosen gets the built-in one; Spoolman settings refuse
+    except modules.ModuleError as e:
+        sys.exit(f"error: {e}")
     if {"station", "server"} <= on:
         # station and server on one machine: as all-in-one, the server reads the local station
         st = cfg.setdefault("station", {})

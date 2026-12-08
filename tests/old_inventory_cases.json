@@ -1,0 +1,151 @@
+[
+ {
+  "id": "explicit-\u0073poolman-local-hub-on",
+  "cfg": {
+   "inventory_backend": "\u0073poolman",
+   "\u0073poolman_url": "http://127.0.0.1:7\u003912",
+   "modules": {
+    "server": true,
+    "\u0073poolman": true
+   }
+  },
+  "names": true
+ },
+ {
+  "id": "explicit-\u0073poolman-hub-off",
+  "cfg": {
+   "inventory_backend": "\u0073poolman",
+   "\u0073poolman_url": "http://192.0.2.50:7\u003912",
+   "modules": {
+    "server": false,
+    "station": true
+   }
+  },
+  "names": true
+ },
+ {
+  "id": "old-feature-on-no-backend",
+  "cfg": {
+   "\u0073poolman_url": "http://127.0.0.1:7\u003912",
+   "modules": {
+    "server": true,
+    "\u0073poolman": true
+   }
+  },
+  "names": true
+ },
+ {
+  "id": "no-backend-local-hub-on",
+  "cfg": {
+   "\u0073poolman_url": "http://127.0.0.1:7\u003912",
+   "modules": {
+    "server": true,
+    "printers": true
+   }
+  },
+  "names": true
+ },
+ {
+  "id": "no-backend-remote-hub-on",
+  "cfg": {
+   "\u0073poolman_url": "http://192.0.2.50:7\u003912",
+   "modules": {
+    "server": true,
+    "printers": true
+   }
+  },
+  "names": true
+ },
+ {
+  "id": "pre-modules-local",
+  "cfg": {
+   "\u0073poolman_url": "http://127.0.0.1:7\u003912",
+   "port": 9000
+  },
+  "names": true
+ },
+ {
+  "id": "pre-modules-remote",
+  "cfg": {
+   "\u0073poolman_url": "http://192.0.2.50:7\u003912",
+   "port": 9000
+  },
+  "names": true
+ },
+ {
+  "id": "pre-modules-no-address",
+  "cfg": {
+   "port": 9000
+  },
+  "names": true
+ },
+ {
+  "id": "weigh-station-local",
+  "cfg": {
+   "\u0073poolman_url": "http://127.0.0.1:7\u003912",
+   "modules": {
+    "server": false,
+    "station": true
+   }
+  },
+  "names": false
+ },
+ {
+  "id": "weigh-station-remote",
+  "cfg": {
+   "\u0073poolman_url": "http://192.0.2.50:7\u003912",
+   "modules": {
+    "server": false,
+    "station": true
+   }
+  },
+  "names": false
+ },
+ {
+  "id": "empty-modules-map",
+  "cfg": {
+   "\u0073poolman_url": "http://192.0.2.50:7\u003912",
+   "modules": {}
+  },
+  "names": false
+ },
+ {
+  "id": "native-hub",
+  "cfg": {
+   "inventory_backend": "native",
+   "\u0073poolman_url": "http://127.0.0.1:7913",
+   "inventory_url": "http://127.0.0.1:7913",
+   "modules": {
+    "server": true,
+    "printers": true
+   }
+  },
+  "names": false
+ },
+ {
+  "id": "native-no-modules",
+  "cfg": {
+   "inventory_backend": "native",
+   "\u0073poolman_url": "http://127.0.0.1:7913",
+   "inventory_url": "http://127.0.0.1:7913"
+  },
+  "names": false
+ },
+ {
+  "id": "native-with-old-feature-left-on",
+  "cfg": {
+   "inventory_backend": "native",
+   "\u0073poolman_url": "http://127.0.0.1:7913",
+   "modules": {
+    "server": true,
+    "\u0073poolman": true
+   }
+  },
+  "names": true
+ },
+ {
+  "id": "empty-file",
+  "cfg": {},
+  "names": false
+ }
+]

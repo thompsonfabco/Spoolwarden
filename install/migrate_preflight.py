@@ -71,10 +71,11 @@ LOOPBACK_NAMES = frozenset({"", "127.0.0.1", "localhost", "::1"})  # hosts that 
 class Settings:
     """The parts of the saved settings the checks read."""
 
-    backend: str = "spoolman"  # inventory_backend (an absent key means Spoolman)
+    backend: str | None = None  # inventory_backend as saved (None: no such key)
     url: str = ""  # spoolman_url
     modules: dict = field(default_factory=dict)  # module name -> on, as saved ({} when the file has no modules)
     has_modules: bool = False  # False: a file from before modules (the server mode)
+    empty: bool = False  # True: the file holds no settings at all (a new install)
 
     def enabled(self) -> set[str]:
         """Names switched on."""
@@ -83,9 +84,11 @@ class Settings:
         return {n for n, v in self.modules.items() if v}
 
     def names_spoolman(self) -> bool:
-        """True when this Hub's settings select Spoolman as the inventory (a server with the old backend)."""
-        on = self.enabled()
-        return self.backend == "spoolman" and ("server" in on or "spoolman" in on)
+        """True when this Hub's settings name Spoolman: the one rule of inventory_backends.names_spoolman, copied here
+        because this file runs without the program (tests/test_update_migration.py pins both on one table of cases)."""
+        if self.backend == "spoolman" or self.modules.get("spoolman") is True:
+            return True
+        return not self.empty and self.backend is None and "server" in self.enabled()
 
 
 def _literal(v: str):
@@ -104,8 +107,9 @@ def _json_settings(js: Path) -> Settings | None:
     if not isinstance(data, dict):
         return None
     mods = data.get("modules")
-    return Settings(backend=str(data.get("inventory_backend", "spoolman")), url=str(data.get("spoolman_url") or ""),
-                    modules=mods if isinstance(mods, dict) else {}, has_modules=isinstance(mods, dict))
+    backend = data.get("inventory_backend")
+    return Settings(backend=None if backend is None else str(backend), url=str(data.get("spoolman_url") or ""),
+                    modules=mods if isinstance(mods, dict) else {}, has_modules=isinstance(mods, dict), empty=not data)
 
 
 def read_settings(etc: Path) -> Settings | None:
@@ -129,9 +133,9 @@ def read_settings(etc: Path) -> Settings | None:
                 if other is not None:
                     return other
             mods = root.find("modules")
-            return Settings(backend=str(root.get("inventory-backend", "spoolman")), url=str(root.get("spoolman-url") or ""),
+            return Settings(backend=root.get("inventory-backend"), url=str(root.get("spoolman-url") or ""),
                             modules={k.replace("-", "_"): _literal(v) for k, v in mods.attrib.items()} if mods is not None else {},
-                            has_modules=mods is not None)
+                            has_modules=mods is not None, empty=not set(root.attrib) - {"version", "json-sha256"} and len(root) == 0)
     return _json_settings(js) if js.is_file() else None
 
 
@@ -464,7 +468,8 @@ def classify(st: Settings, marker_dir: Path) -> str:
     """A (the Hub's own managed Spoolman), B (another Spoolman on this computer) or C (one reached by address)."""
     host = urlsplit(st.url if "://" in st.url else "http://" + st.url).hostname or ""
     if host in LOOPBACK_NAMES:
-        return "A" if st.url.rstrip("/") == SOURCE_URL and "spoolman" in st.enabled() and has_marker(marker_dir) else "B"
+        managed = not st.has_modules or "spoolman" in st.enabled()  # a pre-modules file always ran the Hub's own Spoolman
+        return "A" if st.url.rstrip("/") == SOURCE_URL and managed and has_marker(marker_dir) else "B"
     return "C"
 
 

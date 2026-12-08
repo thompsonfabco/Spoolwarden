@@ -17,7 +17,6 @@ import os
 import re
 import subprocess
 from typing import Any, Callable
-from urllib.parse import urlparse
 
 from .core.registry import ContributionRegistry
 from .release import REPO
@@ -71,16 +70,27 @@ def _explicit_spoolman(cfg: dict) -> bool:
     return bool(isinstance(mods, dict) and mods.get("spoolman")) or cfg.get("inventory_backend") == "spoolman"
 
 
+def _no_saved_settings(cfg: dict) -> bool:
+    """True for an empty settings file, or settings that hold only the defaults (`config.load` of no file)."""
+    from .config import DEFAULTS
+
+    return all(k == "server_name" or k in DEFAULTS and DEFAULTS[k] == v for k, v in cfg.items())
+
+
 def names_spoolman(cfg: dict, *, remote_counts: bool = True) -> bool:
-    """The settings still name Spoolman: explicitly, or by being a 0.7.x file with no backend that holds the address
-    of a Spoolman on another machine (only when `remote_counts`: a Weigh Station never reads that address). A new
-    install always writes `native` (`modules.set_mode`)."""
+    """The one rule for "these settings name Spoolman" (install/migrate_preflight.py keeps a pinned copy that must run
+    without this package; `cfg` is the saved settings, raw or as `config.load` merges them). It counts: `inventory_backend`
+    `spoolman`; the old `spoolman` feature on; no backend with the Hub feature on, whatever the address (a pre-modules
+    file has the Hub on); `remote_counts` False leaves out the last case (a Weigh Station never reads the inventory).
+    A new install (an empty file, or `native`) never names it: `modules.set_mode` writes `native`. No saved settings
+    at all (what `config.load` gives for no file: the defaults alone) is a new install too."""
     if _explicit_spoolman(cfg):
         return True
-    if not remote_counts:
+    if not remote_counts or cfg.get("inventory_backend") is not None or _no_saved_settings(cfg):
         return False
-    host = urlparse(str(cfg.get("spoolman_url") or "")).hostname or ""
-    return cfg.get("inventory_backend") is None and host not in ("", "127.0.0.1", "localhost", "::1")
+    from .modules import enabled
+
+    return "server" in enabled(cfg)
 
 
 def _registry(cfg: dict) -> ContributionRegistry[InventoryBackend]:
@@ -158,7 +168,7 @@ def configured_client(cfg: dict, *, timeout: float | None = None, default=Spoolm
     """
     name = _selected(cfg)
     url = cfg["spoolman_url"]
-    if _explicit_spoolman(cfg):
+    if names_spoolman(cfg):
         raise ValueError(RECOVERY_LINE)  # the Hub fails closed; nothing here may reach a Spoolman
     if name in ("spoolman", "native"):
         if name == "native":

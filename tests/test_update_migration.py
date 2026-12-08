@@ -215,8 +215,8 @@ def test_refuse_prints_the_tag_url_line_for_a_spoolman_config(tmp_path, capsys):
 ])
 def test_refuse_by_the_settings_on_disk(tmp_path, settings):
     write_settings(tmp_path, **settings)
-    # a config with no `modules` is the server mode of before modules, on the old backend: it names Spoolman
-    expected = 10 if settings["modules"] is None else 0
+    # the old backend named, or a config with no `modules` (the server mode of before modules): it names the old inventory
+    expected = 10 if settings["modules"] is None or settings["backend"] == OLD_BACKEND else 0
     assert pf.main(["refuse", "--etc", str(tmp_path)]) == expected
 
 
@@ -601,9 +601,32 @@ def test_the_refusal_comes_before_the_root_check(box):
 
 
 @unix
-def test_arguments_skip_the_refusal(box):
-    rc, out, err = sh(box, "--mode", "server")
-    assert "Run it yourself" not in err
+@pytest.mark.parametrize("args", [("--mode", "server"), ("--mode", "all-in-one"), ("--modules", "server,printers"),
+                                  ("--modules", "server", "--set", "web.public_url=https://hub.test")])
+def test_arguments_do_not_skip_the_refusal_on_a_hub_that_has_not_moved(box, args):
+    """--mode and --modules would switch the settings to an empty built-in inventory: refused before anything runs."""
+    rc, out, err = sh(box, *args)
+    assert rc == 1 and "--version 0.8.0 --migrate" in err
+    assert calls(box) == [] and not (box.etc / "config.xml").exists()
+    assert json.loads((box.etc / "config.json").read_text())["inventory_backend"] == OLD_BACKEND
+
+
+@unix
+@pytest.mark.parametrize("args", [("--mode", "server"), ("--modules", "server,printers")])
+def test_arguments_on_a_native_config_or_a_first_install_go_on(box, args):
+    write_settings(box.etc, backend="native", modules={"server": True})
+    rc, out, err = sh(box, *args)
+    assert "Run it yourself" not in err and (args[0] != "--mode" or any(c.startswith("apt-get") for c in calls(box)))
+    (box.etc / "config.json").unlink()                                                       # no saved settings: a first install
+    box.log.unlink(missing_ok=True)
+    rc, out, err = sh(box, *args)
+    assert "Run it yourself" not in err and (args[0] != "--mode" or any(c.startswith("apt-get") for c in calls(box)))
+
+
+def test_the_install_menu_names_no_old_inventory_for_server_mode():
+    """A-S2: the first-install question describes the Hub by what it has now."""
+    lines = [ln for ln in INSTALL_SH.read_text(encoding="utf-8").splitlines() if ln.lstrip().startswith('echo "  server ')]
+    assert len(lines) == 1 and OLD_BACKEND not in lines[0].lower() and "built-in inventory" in lines[0]
 
 
 def _break_preflight(box, how: str) -> dict:
@@ -728,6 +751,8 @@ def test_migrate_without_a_kept_copy_refuses(box):
     (["--migrate", "--mode", "server"], "no other install option"),
 ])
 def test_answer_flags_belong_to_migrate_and_are_checked(box, args, text):
+    if "--migrate" not in args:
+        write_settings(box.etc, backend="native", modules={"server": True})      # a Hub that has moved: the refusal has nothing to say, the flag check does
     rc, out, err = sh(box, *args)
     assert rc != 0 and text in err and not any(c.startswith("systemd-run") for c in calls(box))
 
@@ -1073,6 +1098,78 @@ def test_a_url_source_gets_the_policy_only_with_repoint_printers(server_env, mon
     assert next(c for c in e.calls if c[0] == "cutover")[2]["policy"] is policy
 
 
+def _klipper_off_hub(monkeypatch, *, reasons):
+    """Two registered Klipper printers; `reasons` says what each reports (elsewhere / none / unreachable). The writes are recorded."""
+    from spoolwarden import moonraker_takeover as takeover
+    from spoolwarden.bridge import registry
+    printers = {pid: registry.Printer(serial=pid, name=pid.upper(), family="klipper", host="10.0.0.5", configured=True) for pid in reasons}
+    monkeypatch.setattr(registry, "load", lambda: printers)
+    monkeypatch.setattr(takeover, "printers_off_hub",
+                        lambda cfg, **kw: [takeover.OffHub(pid, pid.upper(), None, why) for pid, why in reasons.items()])
+    written = []
+
+    def point(chosen, policy, *, write):
+        written.append((sorted(chosen), write))
+        return tuple(chosen), ()
+
+    monkeypatch.setattr(takeover, "point_at_hub", point)
+    return written
+
+
+def test_repoint_printers_writes_the_address_of_the_printers_on_another_inventory_only_when_asked(server_env, monkeypatch):
+    """B-S5: the plan has the update repoint the printers of a separate inventory (NATIVE-INSTALL-PLAN.md:7, :614, :847)."""
+    e = server_env
+    e.results["sources"] = [e.Source("url", url=SEPARATE_URL)]
+    save_settings(e, url=SEPARATE_URL)
+    written = _klipper_off_hub(monkeypatch, reasons={"v1": "elsewhere", "v2": "unreachable", "v3": "none"})
+    policy = argparse.Namespace(config=lambda: {})
+    monkeypatch.setattr(e.um, "listener_policy", lambda cfg, source, flags: policy)
+    monkeypatch.setattr(e.im, "refresh_printers_pending", lambda: e.calls.append(("refresh", None, None)), raising=False)
+    said = []
+    e.um.run(e.um.Flags(), out=said.append)
+    assert written == [] and not any(c[0] == "refresh" for c in e.calls)
+    e.um.run(e.um.Flags(repoint_printers=True), out=said.append)
+    assert written == [(["v1"], True)] and ("refresh", None, None) in e.calls
+    assert "1 printers now report to this Hub." in said
+    cut = [i for i, c in enumerate(e.calls) if c[0] == "cutover"][-1]
+    assert [i for i, c in enumerate(e.calls) if c[0] == "refresh"][-1] > cut          # only after the commit
+
+
+def test_a_printer_that_cannot_be_written_is_named_with_the_line_to_set_and_the_update_still_ends_well(server_env, monkeypatch):
+    e = server_env
+    save_settings(e)
+    from spoolwarden import moonraker_takeover as takeover
+    _klipper_off_hub(monkeypatch, reasons={"v1": "elsewhere"})
+    monkeypatch.setattr(takeover, "point_at_hub",
+                        lambda chosen, policy, *, write: ((), (takeover.Instruction("v1", "V1", "[section] server: http://10.0.0.2:7000"),)))
+    monkeypatch.setattr(e.um, "listener_policy", lambda cfg, source, flags: argparse.Namespace(config=lambda: {}))
+    monkeypatch.setattr(e.im, "refresh_printers_pending", lambda: None, raising=False)
+    said = []
+    e.um.run(e.um.Flags(repoint_printers=True), out=said.append)
+    assert "On V1, set: [section] server: http://10.0.0.2:7000" in said and said[-1] == "The settings now select the built-in inventory."
+
+
+def test_the_preflight_with_repoint_printers_changes_no_printer(hub, source, monkeypatch):
+    """A rehearsal (the preflight) never writes a printer's configuration, flag or no flag."""
+    from spoolwarden import moonraker_takeover as takeover
+    monkeypatch.setattr(takeover, "point_at_hub", lambda *a, **k: pytest.fail("the preflight wrote a printer"), raising=False)
+    monkeypatch.setattr(takeover, "_write_printer", lambda *a, **k: pytest.fail("the preflight wrote a printer"), raising=False)
+    point_at(hub, source.url)
+    add_printer(hub)
+    hub.repoint_printers = True
+    assert run_pf(hub, get=idle_printers({"10.0.0.5": SEPARATE_URL})) == []
+
+
+def test_a_pre_modules_file_is_the_managed_inventory_and_goes_to_case_a(hub, local_source):
+    """B1: a settings file from before modules named no old feature; the Hub's own marker and address make it case A."""
+    write_settings(hub.etc, backend=None, modules=None, url=MANAGED_URL)
+    (Path(hub.source_marker_dir) / ".x-installed").write_text("")
+    st = pf.read_settings(hub.etc)
+    assert st.names_spoolman() and pf.classify(st, Path(hub.source_marker_dir)) == "A"
+    write_settings(hub.etc, backend=None, modules={"server": True}, url=MANAGED_URL)     # 0.7.x with a modules map but not the old feature
+    assert pf.classify(pf.read_settings(hub.etc), Path(hub.source_marker_dir)) == "B"
+
+
 def test_a_failing_importer_becomes_one_sentence_and_the_leases_are_released(server_env, monkeypatch):
     e = server_env
     save_settings(e)
@@ -1106,19 +1203,28 @@ def test_failure_line_is_read_from_the_settings_on_disk(server_env, monkeypatch)
     assert e.um.failure_line({"inventory_backend": "native", "modules": {"server": True}}) == "sudo spoolwarden modules apply"
 
 
-@pytest.mark.parametrize("cfg", [
-    {"inventory_backend": "native", "modules": {"server": True}},
-    {"inventory_backend": "spoolman", "modules": {"server": True}},
-    {"inventory_backend": "spoolman", "modules": {"server": False, "spoolman": True}},
-    {"inventory_backend": "spoolman", "modules": {"station": True}},
-    {"modules": None},
-    {},
-])
-def test_both_sides_read_the_settings_the_same_way(server_env, cfg):
-    cfg = {k: v for k, v in cfg.items() if v is not None}
-    settings = pf.Settings(backend=cfg.get("inventory_backend", "spoolman"), modules=cfg.get("modules") or {},
-                           has_modules="modules" in cfg)
-    assert server_env.um.names_spoolman(cfg) == settings.names_spoolman()
+NAMES_TABLE = json.loads((ROOT / "tests" / "old_inventory_cases.json").read_text(encoding="utf-8"))  # settings and whether they name the old inventory
+MANAGED_URL = "http://127.0.0.1:7912"  # the address of the Hub's own managed inventory in a 0.7.x file
+SEPARATE_URL = "http://192.0.2.5:7000"  # an inventory on another machine
+
+
+@pytest.mark.parametrize("case", NAMES_TABLE, ids=[c["id"] for c in NAMES_TABLE])
+@pytest.mark.parametrize("form", ["json", "xml"])
+def test_the_preflight_and_the_program_read_the_settings_the_same_way(server_env, case, form):
+    """The preflight keeps its own copy of the rule (it runs without the program): one table pins it, as read from a
+    config.json and from a config.xml, to the program's one rule and to the update's reader of the saved settings."""
+    cfg = case["cfg"]
+    etc = server_env.tmp / "etc"
+    if form == "json":
+        (etc / "config.json").write_text(json.dumps(cfg), encoding="utf-8")
+    else:
+        server_env.config.save(dict(cfg))
+    from spoolwarden import inventory_backends
+    settings = pf.read_settings(etc)
+    assert settings is not None
+    raw = server_env.config.load_raw() if form == "xml" else cfg
+    answers = {"preflight": settings.names_spoolman(), "rule": inventory_backends.names_spoolman(cfg), "update": server_env.um.names_spoolman(raw)}
+    assert answers == dict.fromkeys(answers, case["names"])
 
 
 def test_finish_clears_previous_and_failed_but_nothing_else(server_env, monkeypatch):
