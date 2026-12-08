@@ -8016,7 +8016,6 @@
     <string name="start_line_inventory_open">The inventory has no spools yet.</string>
     <string name="first_run_add">Add your first spool</string>
     <string name="first_run_sample">Try with sample data</string>
-    <string name="first_run_import">Import from Spoolman</string>
     <string name="inv_import_title">Import from Spoolman</string>
     <string name="inv_import_url">Import from a Spoolman address</string>
     <string name="inv_import_url_button">Import from this address</string>

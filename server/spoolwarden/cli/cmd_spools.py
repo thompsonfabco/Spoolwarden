@@ -52,13 +52,13 @@ def cmd_ensure_fields() -> int:
     try:
         created = configured_client(config.load(), default=Spoolman).ensure_fields()
     except (SpoolmanError, ValueError) as e:     # ValueError: a config that still names the old backend
-        _err_line(f"Spoolman: {e}")
+        _err_line(f"Inventory: {e}")
         return 1
     output.emit({"ok": True, "made": list(created)})
     output.result(
-        "Spoolman: added the kit's extra fields: " + ", ".join(created) + "."
+        "Inventory: added the kit's extra fields: " + ", ".join(created) + "."
         if created
-        else "Spoolman: the kit's extra fields are in place."
+        else "Inventory: the kit's extra fields are in place."
     )
     return 0
 

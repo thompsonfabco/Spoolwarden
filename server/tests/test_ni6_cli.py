@@ -206,8 +206,15 @@ def _status(capsys, monkeypatch, *, has_spools, fail=None):
 def test_status_of_a_fresh_hub_prints_the_ways_to_start(capsys, monkeypatch):
     out = _status(capsys, monkeypatch, has_spools=False)
     assert "Add your first spool: spoolwarden add" in out
-    assert "Try with sample data: sudo spoolwarden demo start" in out and "inventory import --from-url" in out
-    assert not ni6_fakes.names_the_old_backend(out.split("Add your first spool")[0])          # the checks name no old backend
+    assert "Try with sample data: sudo spoolwarden demo start" in out
+    assert not ni6_fakes.names_the_old_backend(out.split("\nHub\n")[0])          # the Getting started block names no old backend and offers no import
+    assert "inventory import" not in out
+
+
+def test_the_first_run_texts_name_no_old_backend_in_any_language():
+    for path in sorted((Path(__file__).resolve().parents[2] / "strings").glob("*.json")):
+        texts = json.loads(path.read_text(encoding="utf-8"))
+        assert not [k for k in texts if k.startswith("first_run_") and ni6_fakes.names_the_old_backend(texts[k])], path.name
 
 
 def test_status_of_a_migrated_hub_prints_the_recovery_line(capsys, monkeypatch):

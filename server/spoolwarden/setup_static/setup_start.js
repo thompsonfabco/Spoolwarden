@@ -328,7 +328,7 @@ const ACTION_KEYS = {
       return el("div", { class: "start__demo" }, el("span", { class: "muted", textContent: t("start_demo_lead") }), go, box);
     }
 
-    // the empty-inventory first run (plan 5.1(5)): the Hub names the three ways to start in `first_run.options`, with their texts
+    // the empty-inventory first run (plan 5.1(5)): the Hub names the ways to start in `first_run.options`, with their texts
     function firstRunRow(data) {
       const f = data.first_run;
       if (!f || !Array.isArray(f.options) || !f.options.length) return null;
@@ -337,7 +337,7 @@ const ACTION_KEYS = {
       const kids = f.options.map((o) => {
         if (o.id === "add") return el("a", { class: "btn btn--primary btn--small", "data-action": "first-run-add", href: webAppHref(o.target, options), textContent: o.line });
         if (o.id === "sample") return S && S.demo ? null : button(o.line, { cls: "btn--ghost btn--small", action: "first-run-sample", run: sampleRun(box) });
-        return button(o.line, { cls: "btn--ghost btn--small", action: "first-run-import", run: () => { location.hash = o.target; } });
+        return null;
       });
       return el("div", { class: "start__first" }, ...kids, box);
     }

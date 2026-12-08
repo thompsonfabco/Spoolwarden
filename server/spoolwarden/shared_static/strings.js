@@ -6029,7 +6029,6 @@ window.SW_TEXT = Object.freeze({
   "start_line_inventory_open": "The inventory has no spools yet.",
   "first_run_add": "Add your first spool",
   "first_run_sample": "Try with sample data",
-  "first_run_import": "Import from Spoolman",
   "inv_import_title": "Import from Spoolman",
   "inv_import_url": "Import from a Spoolman address",
   "inv_import_url_button": "Import from this address",

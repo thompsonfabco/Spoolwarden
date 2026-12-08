@@ -6748,7 +6748,6 @@
   "start_line_inventory_open": "В инвентаре пока нет катушек.",
   "first_run_add": "Добавить первую катушку",
   "first_run_sample": "Попробовать на примере данных",
-  "first_run_import": "Импорт из Spoolman",
   "inv_import_title": "Импорт из Spoolman",
   "inv_import_url": "Импорт с адреса Spoolman",
   "inv_import_url_button": "Импортировать с этого адреса",

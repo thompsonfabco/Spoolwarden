@@ -10,8 +10,8 @@ route `GET start` serves (calls `view()`; the route adds nothing but the HTTP).
 
     {show, hidden, finished, restore_offer, done, total, steps: [{id, state: done|next|open, line, target}], first_run}
 
-`first_run` is null while the inventory holds a spool (or cannot be asked), and while it is empty the three ways to start:
-`{options: [{id: add|sample|import, line, target, command}]}`. `target` is where the console's button goes (`web:add` is the
+`first_run` is null while the inventory holds a spool (or cannot be asked), and while it is empty the two ways to start:
+`{options: [{id: add|sample, line, target, command}]}`. `target` is where the console's button goes (`web:add` is the
 phone web app); `command` is what the command line does.
 
 `show` is true while the panel is drawn: the first-run file says shown and not finished (a file that is missing or
@@ -203,7 +203,7 @@ def _spools(cfg: dict) -> bool | None:
 
 
 def first_run(cfg: dict) -> dict | None:
-    """The empty-inventory first run (plan 5.1(5)): the three ways to start, or None while the inventory holds a spool or
+    """The empty-inventory first run (plan 5.1(5)): the two ways to start, or None while the inventory holds a spool or
     cannot be asked. The console shows them as buttons, the command line as lines under the Next step."""
     if _spools(cfg) is not False:
         return None
@@ -212,8 +212,6 @@ def first_run(cfg: dict) -> dict | None:
          "command": "{command} add"},
         {"id": "sample", "line": catalogue_text("first_run_sample", "Try with sample data"), "target": "#start/sample",
          "command": "sudo {command} demo start"},
-        {"id": "import", "line": catalogue_text("first_run_import", "Import from Spoolman"), "target": "#inventory/import",
-         "command": "sudo {command} inventory import --from-url URL --yes"},
     ]}
 
 
