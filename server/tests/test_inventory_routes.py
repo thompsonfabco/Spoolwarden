@@ -287,3 +287,13 @@ def test_the_report_is_cleaned_inside_tuples_too(c, auth, monkeypatch):
         body = c.get(path, headers=auth).json()
         assert "10.9.8" not in str(body), path
     assert isinstance(c.get("/api/inventory/report", headers=auth).json()["notes"], list)
+
+
+def test_a_missing_vendor_or_filament_is_a_404_with_its_own_message_not_the_bare_not_found(c, auth):
+    for method, path, what in (("PATCH", "/api/vendors/999", "no vendor 999"), ("DELETE", "/api/vendors/999", "no vendor 999"),
+                               ("DELETE", "/api/filaments/999", "no filament 999")):
+        r = c.request(method, path, headers=auth, json={"name": "x"} if method == "PATCH" else None)
+        assert r.status_code == 404 and r.json()["error"] == "not_found", path
+        assert r.json()["message"] == what and r.json()["message"] != "Not Found", path
+    r = c.get("/api/nothing-here", headers=auth)                                        # a path nobody routes
+    assert r.status_code == 404 and r.json()["message"] == "Not Found"
