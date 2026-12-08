@@ -830,6 +830,7 @@ def _listener_on(monkeypatch, addresses):
     from spoolwarden import inventory_migration as mig
     monkeypatch.setattr(mig, "ROOT_UID", os.getuid() if hasattr(os, "getuid") else 0)       # the queue is the test user's here
     monkeypatch.setattr(mig, "FOLLOW_SETTLE_S", 0)
+    monkeypatch.setattr(mig, "follow_queue_path", lambda: config.paths().state / "klipper-follow-queue")      # not the system backups folder
 
     def helper(req):        # the op answers, then the job unit it started runs
         reply = {"ok": True, "status": 200, **ops_printers._klipper_listener(protocol.normalise(req))}
