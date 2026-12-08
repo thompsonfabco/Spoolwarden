@@ -104,3 +104,4 @@ server/tests/test_spoolman.py
 server/tests/test_wave1_history_data.py
 server/spoolwarden/enterprise/rbac.py
 server/tests/test_web_token_scope.py
+server/tests/test_enterprise_c2_g_net.py
