@@ -96,10 +96,12 @@ def _calls_in_web() -> set[str]:
 ADMIN_SIGN_IN_CALLS = {"/api/auth/login", "/api/auth/mfa/verify", "/api/auth/me", "/api/auth/logout"}
 # the connector's spool writes through the Hub: the web token reaches them only with the Enterprise module on
 ENTERPRISE_CALLS = {"/api/intake/add", "/api/spools/1/link"}
+# the phone web app's admin-only inventory twins: the web unit's token is refused them (system.settings, D-B2-15)
+ADMIN_ONLY_CALLS = {"/api/inventory/fields/1/1", "/api/filaments/1", "/api/demo/start"}
 
 
 def test_every_path_the_web_unit_writes_is_listed():
-    calls = _calls_in_web() - ADMIN_SIGN_IN_CALLS - ENTERPRISE_CALLS
+    calls = _calls_in_web() - ADMIN_SIGN_IN_CALLS - ENTERPRISE_CALLS - ADMIN_ONLY_CALLS
     assert "/api/intake/orders" in calls and "/api/printers/1/map" in calls       # the scan does find them
     for path in calls:
         if path.endswith("/"):      # slots.printer_path's start: its routes are named below
@@ -110,7 +112,8 @@ def test_every_path_the_web_unit_writes_is_listed():
             path = "/api/export/1.csv"
         if any(rx.fullmatch(path) for rx in _CALLED_BEFORE_THE_HUB_MOUNTS_THEM_RX):
             continue                # refused until the Hub mounts the route: the tests below hold that
-        assert (api._web_may("GET", path) or api._web_may("POST", path) or api._web_may("DELETE", path)), path
+        assert (api._web_may("GET", path) or api._web_may("POST", path) or api._web_may("DELETE", path)
+            or api._web_may("PATCH", path)), path
 
 
 def test_the_slot_paths_are_listed():

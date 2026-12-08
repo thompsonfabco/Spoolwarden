@@ -482,7 +482,7 @@ def is_admin_permissions(perms: dict) -> bool:
     )
 
 
-_EXACT_OR_PREFIX_ROUTES: tuple[tuple[str, str], ...] = (
+_EXACT_OR_PREFIX_ROUTES: tuple[tuple[str, str], ...] = (    # path prefix -> the function key its calls need
     ("/setup/api/enterprise/toggles", "enterprise.toggles"),
     ("/setup/api/enterprise/policy", "enterprise.toggles"),
     ("/setup/api/enterprise/network", "enterprise.toggles"),
@@ -545,6 +545,7 @@ _EXACT_OR_PREFIX_ROUTES: tuple[tuple[str, str], ...] = (
     ("/api/tags", "spools.inventory"),
     ("/api/filaments", "spools.inventory"),
     ("/api/vendors", "spools.inventory"),
+    ("/api/inventory", "spools.inventory"),
     ("/api/import", "spools.import_export"),
     ("/api/export", "spools.import_export"),
     ("/api/labels", "spools.labels"),
@@ -566,6 +567,7 @@ _EXACT_OR_PREFIX_ROUTES: tuple[tuple[str, str], ...] = (
     ("/intake/api/find", "spools.inventory"),
     ("/intake/api/filaments", "spools.inventory"),
     ("/intake/api/vendors", "spools.inventory"),
+    ("/intake/api/inventory", "spools.inventory"),
     ("/intake/api/parents", "spools.inventory"),
     ("/intake/api/updates", "system.updates"),
     ("/intake/api/share-corrections", "recent.intake"),
@@ -700,6 +702,17 @@ def route_permission(method: str, path: str) -> tuple[str, int] | None:
         ("/api/events/", "/setup/api/events/", "/intake/api/events/")
     ):
         return ("analytics.view", need)
+
+    # No 0.7.7 equivalent: the inventory's field definitions, its currency and the vendor and filament deletes were
+    # only in the inventory service's own page. They take the right of the other settings writes (the write fallback
+    # below, 0.7.7 rbac.py:788-793), so a device role without system.settings is refused.
+    if need == RW and (
+        clean_path.startswith(("/api/inventory/fields", "/api/inventory/currency",
+                               "/intake/api/inventory/fields", "/intake/api/inventory/currency"))
+        or (upper_method == "DELETE" and clean_path.startswith(("/api/vendors/", "/api/filaments/",
+                                                                "/intake/api/vendors/", "/intake/api/filaments/")))
+    ):
+        return ("system.settings", RW)
 
     for prefix, fn_key in _EXACT_OR_PREFIX_ROUTES:
         if clean_path == prefix or clean_path.startswith(prefix + "/"):

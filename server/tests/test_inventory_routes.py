@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 from starlette.testclient import TestClient
 
+from spoolwarden.enterprise import rbac
 from spoolwarden import config, demo, hub_view, inventory_migration, pairing
 from spoolwarden.api import WEB_ROUTES, create_app
 from spoolwarden.api import routes_inventory
@@ -201,13 +202,13 @@ def test_no_route_module_reaches_the_root_helper():
 
 
 def test_the_web_unit_may_reach_exactly_the_new_routes():
-    new = {("GET", "/api/inventory/state"), ("GET", "/api/inventory/report"), ("GET", "/api/inventory/fields/{entity}"),
-           ("POST", "/api/inventory/fields/{entity}/{key}"), ("GET", "/api/inventory/currency"),
-           ("PUT", "/api/inventory/currency"), ("PATCH", "/api/vendors/{id:int}"),
-           ("DELETE", "/api/filaments/{id:int}"), ("DELETE", "/api/vendors/{id:int}"), ("POST", "/api/demo/start")}
-    assert new <= set(WEB_ROUTES)
+    reached = {("GET", "/api/inventory/state"), ("GET", "/api/inventory/report"), ("GET", "/api/inventory/fields/{entity}"),
+               ("GET", "/api/inventory/currency"), ("PATCH", "/api/vendors/{id:int}")}
+    admin_only = {("POST", "/api/inventory/fields/{entity}/{key}"), ("PUT", "/api/inventory/currency"),
+                  ("DELETE", "/api/filaments/{id:int}"), ("DELETE", "/api/vendors/{id:int}"), ("POST", "/api/demo/start")}
+    assert reached <= set(WEB_ROUTES) and not admin_only & set(WEB_ROUTES)
     declared = {(s.method, s.path) for s in routes_inventory.ROUTES}
-    assert declared == new
+    assert declared == reached | admin_only
 
 
 def test_spoolman_url_is_not_in_the_spools_answer(c, auth, sm):
@@ -297,3 +298,39 @@ def test_a_missing_vendor_or_filament_is_a_404_with_its_own_message_not_the_bare
         assert r.json()["message"] == what and r.json()["message"] != "Not Found", path
     r = c.get("/api/nothing-here", headers=auth)                                        # a path nobody routes
     assert r.status_code == 404 and r.json()["message"] == "Not Found"
+
+
+# ---------------------------------------------------------------- the role decision of the new routes (D-B2-15)
+
+def _device_may(role, method, path):
+    fn_key, level = rbac.route_permission(method, path)
+    return rbac.allows(role, fn_key, level)
+
+
+@pytest.mark.parametrize("twin", ["", "/intake"])
+def test_the_device_roles_read_and_edit_but_cannot_do_the_admin_only_inventory_writes(twin):
+    for role in ("device-web", "device-intake"):
+        for method, path in (("GET", "/api/inventory/state"), ("GET", "/api/inventory/report"),
+                             ("GET", "/api/inventory/fields/spool"), ("GET", "/api/inventory/currency"),
+                             ("PATCH", "/api/vendors/1"), ("PATCH", "/api/filaments/1")):
+            assert _device_may(role, method, twin + path), (role, method, path)
+        for method, path in (("POST", "/api/inventory/fields/spool/x"), ("PUT", "/api/inventory/currency"),
+                             ("DELETE", "/api/vendors/1"), ("DELETE", "/api/filaments/1"),
+                             ("POST", "/api/demo/start")):
+            assert not _device_may(role, method, twin + path), (role, method, path)
+
+
+def test_the_admin_only_writes_take_the_right_of_the_other_settings_writes():
+    for method, path in (("POST", "/api/inventory/fields/spool/x"), ("PUT", "/api/inventory/currency"),
+                         ("DELETE", "/api/vendors/1"), ("DELETE", "/api/filaments/1")):
+        assert rbac.route_permission(method, path) == ("system.settings", rbac.RW), path
+    assert rbac.route_permission("PATCH", "/api/vendors/1") == ("spools.inventory", rbac.RW)
+    assert rbac.route_permission("GET", "/api/inventory/currency") == ("spools.inventory", rbac.RO)
+
+
+def test_a_device_token_reaches_the_edits_but_not_the_admin_only_routes_or_the_demo_start():
+    assert ("PATCH", "/api/vendors/{id:int}") in WEB_ROUTES and ("GET", "/api/inventory/state") in WEB_ROUTES
+    for gone in (("POST", "/api/inventory/fields/{entity}/{key}"), ("PUT", "/api/inventory/currency"),
+                 ("DELETE", "/api/vendors/{id:int}"), ("DELETE", "/api/filaments/{id:int}"),
+                 ("POST", "/api/demo/start")):
+        assert gone not in WEB_ROUTES, gone
