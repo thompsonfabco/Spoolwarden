@@ -1368,6 +1368,20 @@ def test_recover_sets_a_stray_store_aside_only_while_the_settings_name_spoolman(
     assert not any(c[0] == "cleanup_at_start" for c in e.calls)
 
 
+def test_every_update_migrate_command_stops_the_demo_first_and_the_help_row_names_each(server_env):
+    import inspect
+    from spoolwarden.cli import cmd_update_migrate as cmd, help_text
+
+    handlers = [c for c in cmd.COMMANDS if c.handler is not None]
+    assert {c.path[-1] for c in handlers} == {"run", "finish", "recover", "failing"}
+    for c in handlers:
+        body = inspect.getsource(c.handler).split(chr(10))
+        first = next(i for i, ln in enumerate(body) if ln.startswith("    ") and not ln.strip().startswith(('"""', "#")) and "def " not in ln)
+        assert body[first].strip().startswith("demo.stop()"), c.path
+    row = next(r for r in help_text._COMMAND_TABLE if "update-migrate" in r[0])
+    assert all(f"`update-migrate {n}`" in row[0] for n in ("run", "finish", "recover", "failing")) and "|" not in row[0]
+
+
 def test_the_cli_command_prints_the_one_way_back_line_last_when_the_run_fails(server_env, monkeypatch, capsys):
     e = server_env
     save_settings(e)

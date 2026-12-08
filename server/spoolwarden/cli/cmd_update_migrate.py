@@ -54,6 +54,7 @@ def _handle_recover(args, **_kw) -> int:
 
 
 def _handle_failing(args, **_kw) -> int:
+    demo.stop()  # the update changes the host, never the demo's folder
     from .. import update_migration as um
 
     print(um.failing_units())
