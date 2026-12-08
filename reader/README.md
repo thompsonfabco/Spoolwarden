@@ -2,7 +2,7 @@ This project will forever be free - but if you want to give me money, I'll take 
 
 # Spoolwarden Printer Station (ESP32-C3)
 
-The Printer Station identifies NFC-tagged spools and assigns them to printer slots. Select a printer and slot with the rotary encoder, then scan the spool's tag. The Hub updates the Spoolman location and the printer's filament setting. The reader
+The Printer Station identifies NFC-tagged spools and assigns them to printer slots. Select a printer and slot with the rotary encoder, then scan the spool's tag. The Hub updates the spool's location and the printer's filament setting. The reader
 works with any printer and any AMS layout the server knows: the printer list and the slot list come from the
 server, so a new printer or an added AMS unit needs no firmware change.
 
@@ -88,7 +88,7 @@ This contract is fixed; the server side is `server/spoolwarden/reader_api.py`.
 - `status` is one of `set | queued | unknown_tag | unknown_spool | archived_spool | no_preset | offline | error`.
   `set` and `queued` count only with a 2xx code; the others are read from any reply. Anything else is an error.
 - `message` (optional) is shown on the screen; `filament` (optional) is shown after `set` / `queued`.
-- `uid` is lowercase hex, no leading zeros, colon separated (the nfc2klipper / Spoolman `extra.nfc_id` form).
+- `uid` is lowercase hex, no leading zeros, colon separated (the nfc2klipper `extra.nfc_id` form).
 - `printer` is the id from the printer list, always sent as a string (a numeric id `7` comes back as `"7"`);
   `slot` is the slot's `label`.
 

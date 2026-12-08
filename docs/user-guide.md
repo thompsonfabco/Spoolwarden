@@ -44,23 +44,23 @@ Running it again later (an update) asks no questions, keeps the Setup you have a
 <a id="install-modes"></a>
 ## Setups
 
-Spoolwarden is made of parts called **Features** (Spoolman, the Hub service, the Label Reader, printers, Slicer presets, the Filament
+Spoolwarden is made of parts called **Features** (the Hub service with its built-in inventory, the Label Reader, printers, Slicer presets, the Filament
 Catalog, the nightly backup and the Weigh Station). A **Setup** is a ready-made set of them. The installer asks
 for the Setup on the first install (it calls the question "Install mode"):
 
 | Setup | What it installs | Use it when |
 |---|---|---|
-| **Hub** (1, the default) | Spoolman, the Hub service, printers, Slicer presets, backup (the Label Reader and the Filament Catalog are switched on when you want them) | One computer runs Spoolwarden. |
+| **Hub** (1, the default) | The Hub service with its built-in inventory, printers, Slicer presets, backup (the Label Reader and the Filament Catalog are switched on when you want them) | One computer runs Spoolwarden. |
 | **Weigh Station only** (2) | Only the Weigh Station (USB scale and tag reader) | The Weigh Station is a second computer and the Hub runs on another one. It asks for the **Hub's address**. |
 | **Hub with Weigh Station** (3) | Everything, Weigh Station included | The scale and reader are plugged into the Hub computer. |
 | **custom** (4) | One checklist of Features: type a number to switch one, and what it needs goes on too (what depends on it is listed when you switch it off). The same checklist is in `sudo spoolwarden features menu` | You know which parts you want. |
 
 The Label Reader's Cloud engine (the `ai_intake` Feature) is in no Setup: the installer asks about it on the first install, and
 `sudo spoolwarden features on label-reader` turns it on later. Without it, spools are added by hand in the
-app and the web app, unless you use the [Label Reader on this Hub](#local-label-reading) instead. A Weigh Station only computer needs no API key, certificate or Spoolman.
+app and the web app, unless you use the [Label Reader on this Hub](#local-label-reading) instead. A Weigh Station only computer needs no API key or certificate, and no inventory.
 
 You can also give the Setup on the command line, so the installer asks no Setup question. `--mode` takes
-`hub`, `weigh-station` or `hub-with-weigh-station`; for `custom`, answer 4 at the question, give `--modules spoolman,server,printers` (what they need is added; for web, orders or a Weigh Station add the setting they need with `--set web.public_url=https://...`, `--set orders.file=PATH` or `--set station.allow=ADDRESS`), or switch Features afterwards with
+`hub`, `weigh-station` or `hub-with-weigh-station`; for `custom`, answer 4 at the question, give `--modules server,printers` (what they need is added; for web, orders or a Weigh Station add the setting they need with `--set web.public_url=https://...`, `--set orders.file=PATH` or `--set station.allow=ADDRESS`), or switch Features afterwards with
 `sudo spoolwarden features on <feature>` and `sudo spoolwarden features off <feature>`:
 
 ```
@@ -116,7 +116,7 @@ Use the feature menu, setup command or individual feature commands. The Hub inst
   which are on. At a terminal, turning one off offers to turn off what needs it too, and turning one on offers to turn
   on what it needs and asks for any setting those need; it says what else changed. A script gets a refusal that names them.
 
-Turning a Feature off **never deletes its data**. Spoolman's spools, settings and paired phones stay where they
+Turning a Feature off **never deletes its data**. The inventory's spools, settings and paired phones stay where they
 are and come back when you turn the Feature on again. Only `sudo spoolwarden uninstall --purge` deletes data. While a
 Feature is off, the app gets the message that it is turned off for anything that needs it.
 
@@ -329,7 +329,7 @@ setup code keeps trusted computers trusted; `sudo spoolwarden setup-code --revok
 with `--new`.
 
 **Security.** **Settings > Security** holds the Hub's safeguards in one place: trusted computers, the home network
-ranges, the names for this page, who may reach Spoolman, the web passphrase, and what is always on. What each one does
+ranges, the names for this page, who may reach the inventory port, the web passphrase, and what is always on. What each one does
 and what off means: [Security settings](security-settings.md).
 
 **Light, dark or system.** The page header has a switch with three choices: Light, Dark and System (the default, which follows your device). The choice is kept in that browser only.
@@ -455,7 +455,7 @@ Run these in a Terminal on the Ubuntu computer, after `spoolwarden` (for example
 | `certificate` | Make the Hub's certificate if missing; print its fingerprint | (none) |
 | `certificate --renew` | Make a new certificate for this Hub: every paired phone, PC and Weigh Station must trust it again or be paired again (root; asks) | (none) |
 | `spoolman fields` | Make Spoolwarden's extra fields in Spoolman | Overview, Make the fields |
-| `spoolman address [<url>]` | Show or change the Spoolman in use (checked before saving) | Settings > General, Spoolman address |
+| `spoolman address [<url>]` | Show or change the Spoolman in use (checked before saving) | Settings > General, Inventory address |
 | `update [--check \| --rollback] [--scheduled]` | Updates | Updates |
 | `uninstall [--purge]` | Remove Spoolwarden (asks) | Updates, footer line |
 | `logs [<service>] [--lines 50\|100\|200]` | The end of a service's log | Logs |
@@ -520,7 +520,7 @@ Run these in a Terminal on the Ubuntu computer, after `spoolwarden` (for example
 - **`weigh-station pairing-state`** prints one line: `paired with <address>:<port>`, `not paired`, or `not checked yet`
   (when you are not root, so it can't read the pairing).
 
-Your spool inventory (Spoolman) is also in a web browser on any computer at home:
+Your spool inventory is also in a web browser on any computer at home:
 `http://<computer name>.local:7912`, where `<computer name>` is the Ubuntu computer's own name (type
 `hostname` in a Terminal to see it). The installer prints this address at the end.
 
@@ -528,7 +528,7 @@ Your spool inventory (Spoolman) is also in a web browser on any computer at home
 
 A **location** is a place where spools are kept: a shelf, a rack, a drawer, a row of boxes. Spoolwarden keeps one
 ordered list of them. When you add a spool and do not say where it goes, the Hub walks that list and puts the spool in
-the first place that suits it and has room. The name of the place is saved as the spool's location in Spoolman.
+the first place that suits it and has room. The name of the place is saved as the spool's location in the inventory.
 
 Each location has:
 
@@ -618,8 +618,8 @@ material** (it already takes any material when the other places are full). **Rem
 there keep that location until you move them, and the place is no longer offered for new spools. You cannot remove the
 default overflow or the location for sealed spools; name another one first.
 
-Renaming a location renames it on its spools in Spoolman (`Renamed Rack 1 to Shelf A. 3 spools updated.`); a large
-rename runs as a short job. Spoolman has to be running for that.
+Renaming a location renames it on its spools in the inventory (`Renamed Rack 1 to Shelf A. 3 spools updated.`); a large
+rename runs as a short job. The inventory has to be running for that.
 
 ### Edit the list on the command line
 
@@ -967,7 +967,7 @@ Then run **Map slots** (next section), and load spools into the printer from the
 
 ### Map slots
 
-Before the Hub takes filament off your spools in Spoolman, it has to learn how the printer numbers its AMS
+Before the Hub takes filament off your spools in the inventory, it has to learn how the printer numbers its AMS
 slots. **Map slots** in the app (or `sudo spoolwarden printer map <printer>` on the Ubuntu computer) does that:
 
 - It briefly changes the colour of each AMS slot that holds filament, and of each external holder, to a test colour,
@@ -1010,9 +1010,9 @@ When a print ends, its filament is taken off the spools in its slots. An entry i
 could not be: for example the printer didn't say which slots it used (`no_mapping`), or a slot isn't in the slot
 map (`unmapped_slot`, run **Map slots** again).
 
-Spools in a printer's slots have the location "<printer name> – AMS <slot>" in Spoolman (the printer's serial
+Spools in a printer's slots have the location "<printer name> – AMS <slot>" in the inventory (the printer's serial
 number when it has no name). If you rename a printer, the spools already in its slots keep the old location
-text: load them again (or fix their location in Spoolman) so filament use finds them.
+text: load them again (or fix their location in the inventory) so filament use finds them.
 
 #### When mapping fails: map by loading filament (v0.5.0)
 
@@ -1056,7 +1056,7 @@ kept, unless you change that on the Hub page).
 
 A backup is **one zip file** with everything Spoolwarden keeps, so a new machine can be brought back to how this one was:
 
-- the Spoolman database (your spools and filaments);
+- the inventory database (your spools and filaments);
 - the settings, the setup code, the trusted computers, the printers and their slot maps, the Hub's certificate;
 - the paired phones and Slicer Sync, the Tag Readers' tokens, the web unit's sign-ins, the Weigh Station's pairing;
 - `manifest.xml`, which lists every file with its checksum, and the Spoolwarden version and Features it came from.
@@ -1116,7 +1116,7 @@ for example one brand's PLA, without the colour), for each of your printers and 
 then installs them in every Bambu Studio folder on the PC ([Stable and Beta Bambu Studio](#stable-and-beta-bambu-studio-v040)); Slicer presets already there are never replaced unless you accept an update.
 
 - Names look like `<brand> <line> @Bambu Lab <printer> <nozzle> nozzle`.
-- Spoolman data for your filaments wins over the Filament Catalog, and the Filament Catalog wins over Bambu's own starting preset
+- Inventory data for your filaments wins over the Filament Catalog, and the Filament Catalog wins over Bambu's own starting preset
   (the "Bambu Studio parent").
 - **Your edits are kept.** If you change a preset in Bambu Studio, the Hub keeps those values the next
   time it builds.
@@ -1177,7 +1177,7 @@ Then run `sudo spoolwarden presets build` (or wait for the next sync).
 ## Filament Catalog updates
 
 The Filament Catalog holds published filament specs (temperatures, speeds). It is optional and is not part of the
-program: Slicer presets work without it, from your Spoolman values and Bambu's or Orca's own starting Slicer presets. Ask for it
+program: Slicer presets work without it, from your inventory values and Bambu's or Orca's own starting Slicer presets. Ask for it
 with `sudo spoolwarden catalog update`, or switch the **Filament Catalog** Feature on (it then also checks every day). A
 copy you downloaded earlier keeps being used when Spoolwarden is upgraded.
 
@@ -1448,7 +1448,7 @@ the values before and after. Nothing is written until you press **Accept**. If y
 add, accepting applies to all of them. A cloud revision counts as one label read toward the daily limit. With the Label
 Reader off on this Hub, the note box is greyed.
 
-**What a correction does to Spoolman.** A filament that other spools also use is never edited: the spools are moved to
+**What a correction does to the inventory.** A filament that other spools also use is never edited: the spools are moved to
 a filament with the new values, found if one exists and created if not. A filament only this record's spools use is
 edited in place. A filament left with no spools is reported, not deleted. Each spool keeps its NFC tag, its opened
 state, its location and its used weight.
@@ -1778,6 +1778,10 @@ only says whether there is a newer release. It does nothing while a printer is m
 If an update fails, the previous version is put back and the daily timer does not try the failed version again until
 a newer release appears; `sudo spoolwarden update` by hand tries it again.
 
+A Hub that still runs Spoolman is moved to the built-in inventory by an update you start yourself:
+[Update a Hub that still runs Spoolman (0.8.0)](update-from-spoolman.md). The way back to Spoolman afterwards is manual:
+[Going back to Spoolman after a migration (0.8.x)](going-back-to-spoolman.md).
+
 Automatic updates: `sudo spoolwarden features on updates` (off by default) checks once a day and installs a
 new release on its own; it never reinstalls a version you rolled back from. For a weekly check, set
 `"updates": {"schedule": "weekly"}` in `/etc/filament-kit/config.json`. For a private repository, put a GitHub
@@ -1807,8 +1811,8 @@ Use `--dry-run` first to see what would be written. New Slicer presets still arr
 By hand: download the newer `spoolwarden-<version>.tar.gz`, unpack it and run `sudo ./install.sh` again.
 
 **Going back from v0.4.1 to v0.4.0.** `sudo spoolwarden update --rollback` goes back to the release it replaced. The
-Spoolman allow-list (`/etc/systemd/system/spoolman.service.d/kit.conf`) stays in place after the rollback, and v0.4.0
-cannot change it: edit it by hand if a range needs adding, then restart Spoolman.
+inventory allow-list (`/etc/systemd/system/spoolman.service.d/kit.conf`) stays in place after the rollback, and v0.4.0
+cannot change it: edit it by hand if a range needs adding, then restart the inventory service.
 
 **Going back from v0.4.0 to v0.3.0.** `sudo spoolwarden update --rollback` goes back to the release it replaced.
 
@@ -1854,7 +1858,7 @@ sudo spoolwarden uninstall
 This runs the uninstaller of the release copy Spoolwarden kept. With no kept copy it says where to download the release
 file, and you run `sudo ./uninstall.sh` from the unpacked folder.
 
-This removes the programs (Spoolman and the Weigh Station too, with its user and udev rule) but
+This removes the programs (the Weigh Station too, with its user and udev rule) but
 **keeps** your spools, settings and backups, so a later install picks up where you left off, in the same Setup.
 The Weigh Station's computer changes (brltty, ModemManager, sleep, audio) stay; see
 [What the installer changes on the computer](#what-the-installer-changes-on-the-computer) to undo them. With

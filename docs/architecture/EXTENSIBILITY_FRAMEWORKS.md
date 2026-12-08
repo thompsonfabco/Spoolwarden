@@ -34,7 +34,7 @@ All contribution declarations are stripped from external entry-point descriptors
 
 ## Compatibility
 
-Spoolman remains the default and is adapted by the semantic inventory port. Existing locks and event emission remain in domain operations. Do not enable a replacement backend until all writers and readers, including independent service processes, use it consistently.
+The built-in native inventory is the only backend and is adapted by the semantic inventory port. Existing locks and event emission remain in domain operations. Do not enable a replacement backend until all writers and readers, including independent service processes, use it consistently.
 
 Unknown printer family identifiers are retained and cannot be silently interpreted as Bambu on this branch. Older releases may interpret them differently; remove extension-family records or restore a compatible registry backup before rollback. Legacy Bambu JSON excludes other families. Provider-specific credentials and discovery must not mutate records belonging to another family.
 
@@ -63,9 +63,9 @@ The export generator must produce valid native presets, including native materia
 
 ## Compatible inventory backend selection
 
-The optional config key inventory_backend defaults to spoolman when absent. An alternative must be a trusted installed and enabled module-owned InventoryBackend, declared through HubPlugin.inventory_backends. Its factory receives only the configured spoolman_url and timeout, and returns a request callable supporting the existing Spoolman REST operations and error contract. The compatibility client preserves existing usage deduction, extra-field operations, demo routing and caller-side locking and auditing. Unknown or disabled selections are rejected, never silently redirected to another backend.
+The optional config key inventory_backend is `native` on 0.8.0 and later (only 0.7.x wrote another value). An alternative must be a trusted installed and enabled module-owned InventoryBackend, declared through HubPlugin.inventory_backends. Its factory receives only the configured spoolman_url and timeout, and returns a request callable supporting the existing Spoolman REST operations and error contract. The compatibility client preserves existing usage deduction, extra-field operations, demo routing and caller-side locking and auditing. Unknown or disabled selections are rejected, never silently redirected to another backend.
 
-A compatible backend must use the same authoritative inventory service as the configured URL. Moonraker, external clients, direct CSV exports, and backup/restore continue to use Spoolman-compatible interfaces. This is not permission to route to an independent datastore. Changing backend selection requires a coordinated service restart; do not enable an alternative until it passes the full inventory, demo, printer usage, backup and independent-process conformance suite. Explicit endpoint connectivity probes retain the concrete Spoolman transport. No alternative backend is enabled by default.
+A compatible backend must use the same authoritative inventory service as the configured URL. Moonraker, external clients, direct CSV exports, and backup/restore continue to use Spoolman-compatible interfaces served by the Hub. This is not permission to route to an independent datastore. Changing backend selection requires a coordinated service restart; do not enable an alternative until it passes the full inventory, demo, printer usage, backup and independent-process conformance suite. Explicit endpoint connectivity probes retain the concrete Spoolman transport. No alternative backend is enabled by default.
 
 ## Operational history and intent journal
 
@@ -269,7 +269,7 @@ To roll back an existing native database, stop its writers, retain a backup of i
 
 For a managed installation, quiesce inventory writers and stage the verified migrated database at `/var/lib/spoolwarden-inventory/inventory.db`. Give the system account and group `spoolwarden-inventory` ownership of the directory and database, with directory mode 0700 and file mode 0600. Provision the account before staging on a new host.
 
-Set `inventory_backend` to `native` and `spoolman_url` to `http://127.0.0.1:7913`, with the server feature enabled and the local Spoolman feature disabled. Run `sudo spoolwarden features apply`. Apply installs and starts the dedicated systemd unit, checks that the migrated tables answer, and then retires the old local Spoolman service. Selecting another backend on a later apply disables the native service and retains its database. Reconcile writes before changing authorities again.
+On 0.8.0 and later a new install is already native. Settings of the move from 0.7.x: `inventory_backend` is `native` and `spoolman_url` (written for a rollback to 0.7.x) is `http://127.0.0.1:7913`, with the server feature enabled. Run `sudo spoolwarden features apply`. Apply installs and starts the dedicated systemd unit, checks that the migrated tables answer, and then retires the old local Spoolman service. Selecting another backend on a later apply disables the native service and retains its database. Reconcile writes before changing authorities again.
 
 Hub ZIP backups and nightly archives capture the selected native database through SQLite's online backup operation. A missing native database fails the backup. Restore checks the snapshot schema and integrity before stopping services. Restore to a host with the managed inventory unit and its private data directory provisioned. Stop independent writers before restoring. If SQLite journal files remain after service shutdown, recover the live database through SQLite before retrying.
 

@@ -51,7 +51,7 @@ Red cancels at any step (except in `camera` with photos taken, where a short red
 | done | nothing: back to idle after 10 s | three blinks | off | "Saved" and the server's text |
 | phone (recognition unavailable or unsuccessful) | use the phone app; red starts over | off | on | "Use phone" and why |
 
-- A linked tag (already on a spool in Spoolman) skips the camera, from lookup straight to weigh.
+- A linked tag (already on a spool in the inventory) skips the camera, from lookup straight to weigh.
 - A linked tag whose spool is checked out (loaded into a printer, not yet returned) is returned instead: where it waits to
   be weighed the display reads "Returning", a short press of yellow weighs it and a long press returns it. See
   [Checked-out spools](../docs/user-guide.md#at-the-weigh-station).
@@ -281,7 +281,7 @@ Offline tests (Linux / WSL):
   compensation against the datasheet example, and the AHT20 CRC and decoding (`pio test -d station/panel -e native`).
 - `server/tests/test_station_flow_panel.py` drives the flow and the panel relay against a fake
   server and a recording serial port; `test_station_flow_e2e.py` runs the flow against the real kit API (TLS, fake
-  Spoolman, fake Claude); `test_station_panel.py` covers speech framing and timing, the photo and AIR; and
+  inventory, fake Claude); `test_station_panel.py` covers speech framing and timing, the photo and AIR; and
   `test_station_voice.py` the Piper voice and its download.
 
 ## Third-party notices

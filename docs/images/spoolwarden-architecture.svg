@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 612" width="960" height="612" role="img" aria-labelledby="sw-title sw-desc">
   <title id="sw-title">Spoolwarden system architecture</title>
-  <desc id="sw-desc">Diagram of Spoolwarden showing the Hub at the centre (Hub service, Spoolman, Slicer presets, and Web access) connected to the App on Android, Web app, Hub page, CLI, Slicer Sync, Home Assistant, Label Reader, Weigh Station, Tag Reader, Bambu Lab printers, and Klipper printers.</desc>
+  <desc id="sw-desc">Diagram of Spoolwarden showing the Hub at the centre (Hub service, inventory, Slicer presets, and Web access) connected to the App on Android, Web app, Hub page, CLI, Slicer Sync, Home Assistant, Label Reader, Weigh Station, Tag Reader, Bambu Lab printers, and Klipper printers.</desc>
   <rect x="0.5" y="0.5" width="959" height="611" rx="12" fill="#f3f5f6" stroke="#d6dce1" stroke-width="1"/>
 
   <!-- Header -->
@@ -62,7 +62,7 @@
   <text x="385" y="193.5" font-family="system-ui, -apple-system, &quot;Segoe UI&quot;, Roboto, &quot;Helvetica Neue&quot;, Arial, sans-serif" font-size="10.6" fill="#545e68">Usage, alerts, undo, backups &amp; updates</text>
   <rect x="374" y="218" width="212" height="64" rx="5" fill="#eef1f3" stroke="#d6dce1" stroke-width="1"/>
   <rect x="374" y="218" width="3.5" height="64" rx="1.8" fill="#1a7a3c"/>
-  <text x="385" y="236.5" font-family="system-ui, -apple-system, &quot;Segoe UI&quot;, Roboto, &quot;Helvetica Neue&quot;, Arial, sans-serif" font-size="12" font-weight="650" fill="#10161b">Spoolman</text>
+  <text x="385" y="236.5" font-family="system-ui, -apple-system, &quot;Segoe UI&quot;, Roboto, &quot;Helvetica Neue&quot;, Arial, sans-serif" font-size="12" font-weight="650" fill="#10161b">Inventory</text>
   <text x="578" y="236" text-anchor="end" font-family="ui-monospace, &quot;Cascadia Mono&quot;, &quot;SF Mono&quot;, Menlo, Consolas, monospace" font-size="9.8" font-weight="600" fill="#545e68">:7912</text>
   <text x="385" y="254.0" font-family="system-ui, -apple-system, &quot;Segoe UI&quot;, Roboto, &quot;Helvetica Neue&quot;, Arial, sans-serif" font-size="10.6" fill="#545e68">Local spool &amp; filament database</text>
   <text x="385" y="269.5" font-family="system-ui, -apple-system, &quot;Segoe UI&quot;, Roboto, &quot;Helvetica Neue&quot;, Arial, sans-serif" font-size="10.6" fill="#545e68">Weights, NFC tags &amp; storage shelves</text>

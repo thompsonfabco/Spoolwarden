@@ -25,8 +25,8 @@ and the **Web passphrase** group are now here; an old link to the Web passphrase
   computer you are using is refused, and the list cannot be empty or allow everyone.
 - **Names for this page.** Other names under which the Hub page may be opened. The Hub's own names and addresses always
   work.
-- **Spoolman allowed ranges.** Spoolman has no sign-in, so only these addresses can reach it. Empty means your local
-  ranges.
+- **Inventory port allowed ranges.** The inventory port (7912) has no sign-in, so only these addresses can reach it.
+  Empty means your local ranges.
 
 ### Paired devices
 

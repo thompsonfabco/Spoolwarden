@@ -10,7 +10,7 @@ Install the Spoolwarden Hub on a Linux computer on your local network. The Hub m
 - **A computer running Ubuntu 24.04 or newer** (desktop or server edition), on your home network, that stays
   on. An old laptop or a mini PC is fine. Other Linux systems (Debian, Fedora, Raspberry Pi OS) are refused.
 - **A user account that can use `sudo`.** That is the account you made when you installed Ubuntu.
-- **Internet access** during the install. It downloads Ubuntu packages, Python packages and Spoolman.
+- **Internet access** during the install. It downloads Ubuntu packages, and Python packages.
 - Optional: an **Anthropic API key** (it starts with `sk-ant-`), only for cloud label recognition.
   Manual entry and local recognition do not require a cloud API key. You can configure the key later.
 - Good to know: some Bambu printers accept Spoolwarden's commands only in **LAN Only** mode with **Developer Mode** on,
@@ -109,7 +109,7 @@ time. For a first install, pressing **Enter** at every question is fine.
    free, so most installs never see it. See [The Hub's port](#the-hubs-port) and
    [The Weigh Station's port and HTTPS](#the-weigh-stations-port-and-https).
 
-   The installer installs packages and Spoolman. Check the final status list for failures.
+   The installer installs packages and the Hub with its built-in inventory. Check the final status list for failures.
 
 5. **Display name**
 
@@ -183,7 +183,7 @@ release):
 |---|---|
 | `--mode hub`, `--mode weigh-station`, `--mode hub-with-weigh-station` | Installs that Setup (Hub, Weigh Station only, Hub with Weigh Station) without asking. |
 | `--hub <name or IP>` | For `--mode weigh-station`: the address of the computer the Hub runs on. |
-| `--modules a,b` | A custom set of Features, for example `--modules spoolman,server,printers`. What they need is added. |
+| `--modules a,b` | A custom set of Features, for example `--modules server,printers`. What they need is added. |
 | `--set key=value` | A setting a Feature in `--modules` needs, for example `--set web.public_url=https://my-server.local/filament`. |
 | `--version 0.3.0` | `get.sh` only: that release instead of the newest. |
 
@@ -201,10 +201,9 @@ The installer finishes with a status list, a QR code to download the app (Androi
 
 ```
 ==> Status
-OK   service spoolman active
 OK   service filament-kit active
 OK   Spoolwarden API answering at https://127.0.0.1:443/api/info
-OK   Spoolman reachable at http://127.0.0.1:7912 (v0.27.0)
+OK   inventory answering at http://127.0.0.1:7912
 OK   certificate present, fingerprint 7616...2eb8
 --   display name: my-server
 --   paired devices: 0
@@ -225,7 +224,7 @@ Certificate fingerprint (the phone asks for two groups of it):
 Pairing code: 123456
 Expires at 10:07:30 (in 9 min)
 
-Done.   Spoolman: http://my-server.local:7912   Pair another phone: sudo spoolwarden pair
+Done.   Inventory: http://my-server.local:7912   Pair another phone: sudo spoolwarden pair
 
 Open https://my-server.local/setup  (setup code: 1234-5678)
 ```
@@ -242,7 +241,7 @@ shorter: `Done.`, then `Open https://my-server.local/  (setup code: 1234-5678)`,
   or with `sudo spoolwarden pair`, which gives new ones. Without a terminal (a script) the app link is printed as text and
   nothing waits; pair later with `sudo spoolwarden pair`.
 - Typing a secret (the Access Code, the Anthropic key, the web passphrase) shows a `*` for each character.
-- **Spoolman**, where your spool list lives, opens in any web browser at home at the address on the `Done` line
+- **The inventory**, where your spool list lives, opens in any web browser at home at the address on the `Done` line
   (`http://<computer name>.local:7912`).
 
 You can run the installer again at any time. It never deletes your spools or settings.
@@ -303,7 +302,7 @@ The Hub page contains **Overview**, **Features**, **Printers**, **Devices**, **S
 
 - **Overview.** The installed version and Setup, with a note and a link to **Updates** when a newer release exists. Under
   it are the same checks as `sudo spoolwarden status`, each marked **OK**, **needs a look** or **note**, with a
-  `Fix:` line for the ones that need a look and a **Make the fields** button where Spoolman is missing fields the
+  `Fix:` line for the ones that need a look and a **Make the fields** button where the inventory is missing fields the
   Hub needs. **Still to do** lists what is missing: a setup code, printers, a paired phone, the Anthropic key (when the Label Reader's Cloud engine is on), the web passphrase (when Web access is on), each with a link to its tab. Addresses and
   serial numbers are hidden. Type the setup code to see them, and the Weigh Station's
   pairing when the Weigh Station is on this computer (without the code it says "not checked").
@@ -321,7 +320,7 @@ The Hub page contains **Overview**, **Features**, **Printers**, **Devices**, **S
   else here replaces a preset in your slicers. Each of these needs the setup code.
 - **Settings** (v0.5.0). **General** changes the display name, the Claude model, the reads per day and
   the Weigh Station's voice, each with the setup code. Changing the model or the reads per day restarts the Hub. With an
-  external Spoolman it changes that address too, once the new one has answered. **Remote access**, with the remote Feature
+  external inventory it changes that address too, once the new one has answered. **Remote access**, with the remote Feature
   on, shows the firewall rules and gets the certificate.
   **Storage locations** edits the list of places spools are kept in (the setup code is asked when you save).
   **Filament Catalog** shows its version and last check, with **Update now**, a button to go back
@@ -368,13 +367,12 @@ sudo spoolwarden features menu
 A checklist appears. Each line says what the Feature needs:
 
 ```
- [x]  1 spoolman   Spoolman filament database, run on this machine
- [x]  2 server     App server: pairing, inventory, API, avahi announcement    needs: Spoolman (this machine or a remote one)
- [ ]  3 ai_intake  Claude reads spool labels from photos ...                  needs: server, an Anthropic API key   OPTIONAL AI
- [x]  4 printers   Bambu bridge: discovery, usage, slot mapping, camera       needs: server
+ [x]  1 server     App server: pairing, inventory, API, avahi announcement    needs: nothing
+ [ ]  2 ai_intake  Claude reads spool labels from photos ...                  needs: server, an Anthropic API key   OPTIONAL AI
+ [x]  3 printers   Bambu bridge: discovery, usage, slot mapping, camera       needs: server
  ...
- [ ]  9 web        Browser UI and the MCP endpoint, on top of the server      needs: server
- [ ] 10 remote     Public https name for the web UI (nginx, certbot)          needs: web
+ [ ]  8 web        Browser UI and the MCP endpoint, on top of the server      needs: server
+ [ ]  9 remote     Public https name for the web UI (nginx, certbot)          needs: web
 ```
 
 Move with **Up/Down** (or `k`/`j`; **Home**, **End**, **PgUp**, **PgDn** too) and press **Space** or **Enter** to
@@ -419,7 +417,7 @@ can't connect to it either. Two networking options:
 
   Then, in PowerShell, `wsl --shutdown`, and start Ubuntu again. The Linux side now shares the PC's network
   address: printers are discovered, and phones reach the Hub at the PC's name or IP address. If Windows
-  Firewall is on, allow Spoolwarden's ports through it (443 for the app, or 8710 on a Hub that kept it, 7912 for Spoolman, 5353 for
+  Firewall is on, allow Spoolwarden's ports through it (443 for the app, or 8710 on a Hub that kept it, 7912 for the inventory page, 5353 for
   `.local` names).
 - **Stay in NAT mode and add printers by hand**: `sudo spoolwarden printer add`.
   Phones still can't reach a NAT-mode Hub, so this only suits testing on the PC itself.
@@ -449,13 +447,9 @@ Either way, the PC must stay on and awake for the Hub to answer.
 - **The phone can't find the Hub**: the phone and the computer must be on the same Wi-Fi network. Type
   `hostname -I` on the computer to see its address. If you
   turned on Ubuntu's firewall (`ufw`), allow the app's port and name lookups:
-  `sudo ufw allow 443/tcp` (the Hub's port: 8710 on a Hub that kept it) and `sudo ufw allow 5353/udp`. For Spoolman in a browser, also `sudo ufw allow 7912/tcp`.
+  `sudo ufw allow 443/tcp` (the Hub's port: 8710 on a Hub that kept it) and `sudo ufw allow 5353/udp`. For the inventory in a browser, also `sudo ufw allow 7912/tcp`.
 - **`sudo spoolwarden update` says a printer is mapping or loading**: it does nothing then. Try again when the
   mapping or loading is done.
-- **`a Spoolman the kit did not install is in /opt/spoolman`**: Spoolwarden never replaces a Spoolman
-  it did not put there, and nothing was changed. To keep using that one, run `sudo spoolwarden features off spoolman` and set `spoolman_url` in `/etc/filament-kit/config.json` to its address. To let Spoolwarden replace the
-  Spoolman program (its database is not touched), run `sudo touch /opt/spoolman/.fk-installed` and the same command
-  again.
 - **Printers don't show up**: the computer must be on the same network as the printers, and a firewall must allow
   UDP ports 2021 and 1990. A Hub inside WSL or a virtual machine with NAT networking can't see printers (see
   [Running the Hub in WSL](#running-the-server-in-wsl)): add them by hand with `sudo spoolwarden printer add`, with the name, IP address, serial number and Access Code from the printer's

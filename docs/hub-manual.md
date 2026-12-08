@@ -82,11 +82,11 @@ The **Printers** page manages both **Bambu Lab** (MQTT over TLS, FTPS, and camer
 
 ![Spoolwarden Hub — Spools](images/hub/03-spools.png)
 
-The **Spools** page provides a searchable, filterable view of your entire Spoolman inventory without leaving the Hub console.
+The **Spools** page provides a searchable, filterable view of your entire spool inventory without leaving the Hub console.
 
 - **Find a spool**: Instant search box matching brand, filament name, material, storage place, spool number, or NFC/RFID tag ID.
 - **Filters**: One-click filters for `Sealed`, `Opened`, `In a printer`, `Checked out (0)`, `Running low`, and `Reorder`.
-- **Open Spoolman**: Top-right link that opens the underlying Spoolman web interface directly when you need bulk database edits.
+- **Open inventory**: Top-right link that opens the inventory's web page on port 7912 directly when you need bulk edits.
 - Spool table:
   - Columns: selection checkbox, expand toggle (`>`), color swatch, `Number` (`#1`, `#2`, ...), `Spool`, `Material`, `Left` (remaining grams), `Where` (storage location), and `State` (`Opened`, `Running low`, and tag status such as `No tag`).
   - Expanding a row reveals full spool metadata, tag association, weight history, and quick actions.
@@ -155,12 +155,11 @@ The **Slicer presets** page builds filament preset bundles for **Bambu Studio** 
 The **Features** page controls the Hub's operating mode and enables or disables optional Spoolwarden modules.
 
 - Setup modes: Choose a setup:
-  - **Hub**: Runs Spoolman, inventory, printers, Slicer presets, and the Hub console.
+  - **Hub**: Runs the built-in inventory, printers, Slicer presets, and the Hub console.
   - **Hub with Weigh Station**: Runs the Hub plus a directly attached USB scale and PN532 tag reader.
   - **Weigh Station only**: Runs only the scale and tag reader, connecting to a Hub on another machine (configured via `sudo spoolwarden features setup weigh-station --hub <address>`).
   - **Custom**: Enables individual features one by one.
 - Features table: Filter by `On`, `Off`, or `All` to inspect each module's `STATE`, `WHAT IT DOES`, and `NEEDS` dependencies, and toggle modules such as:
-  - **Spoolman** (local filament database)
   - **Hub service** (always on while this page is open)
   - **Label Reader: Cloud (Claude)** and local Label Reader engines
   - **Printers**, **Slicer presets**, **Filament Catalog**, **Web Access**, **Remote Access**, **Automatic Updates**, and **Enterprise**.
