@@ -338,32 +338,12 @@ class ImportScenariosMixin:
 
     # ---- V7b) a foreign process on the listener port
     def v7b_foreign_listener(self, sc="v7b") -> None:
-        run = self.run
-        ips = self._lan_ips()
-        if not ips:
-            raise fx.Skip("no private IPv4 address on this host for a printer")
-        fake = self._fake_printer(ips[0], "E2E Printer F", None)
-        holder = socket.socket()
-        holder.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        try:
-            self._fresh_native(sc, "v7b-install")
-            self._add_printer(sc, "E2E Printer F", ips[0], fake.port)
-            holder.bind(("0.0.0.0", LISTENER_PORT))      # a foreign process (not the listener) holds the port
-            holder.listen(1)
-            ok, text = refusal(self._cli("klipper", "compat", "on", "--yes", name="v7b-compat-held"), r"7912|port")
-            run.check(sc, "turning the Klipper listener on is refused (exit 1) while another process holds port 7912", ok, text)
-            c, spools = fx.inventory("GET", "/spool?allow_archived=true")
-            run.check(sc, "the Hub's inventory still answers while the switch is refused", c == 200, str(c))
-            holder.close()
-            r = self._cli("klipper", "compat", "on", "--yes", name="v7b-compat-free")
-            held = re.search(r"held|another process", (r.stdout + r.stderr).lower())
-            run.check(sc, "once the port is free the refusal no longer names a foreign holder", not held, r.stdout[-400:] + r.stderr[-400:])
-            self._config_names_native(sc, "after the refused switch")
-        finally:
-            holder.close()
-            fake.close()
-        run.skip(sc, "V7b import from a foreign Spoolman on this host", "covered by V7's import by address; a second Spoolman "
-                 "instance on 7912 would not be a foreign process the Hub can tell apart in this harness")
+        """The Klipper listener is switched by the console's `klipper_compat` helper request (action enable), which the root
+        helper runs as `sudo spoolwarden klipper-compat --pending --yes`. The request needs the console's fresh-proof session
+        on the Hub under test, which this harness cannot open, and `--pending` has no request to read without it."""
+        self.run.skip(sc, "the Klipper listener switch refused while a foreign process holds port 7912",
+                      "the switch is a console helper request (op klipper_compat) behind a fresh-proof session the harness "
+                      "cannot open; move to the console/browser tests")
 
     # ---- V8) file import against API import, and restore-with-import with printers
     def _wal_copy(self, src: Path, dest: Path) -> list[Path]:
