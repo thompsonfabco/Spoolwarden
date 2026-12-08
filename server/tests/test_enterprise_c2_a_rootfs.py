@@ -1278,8 +1278,6 @@ TOOL = 'release and build tooling, run by a developer or CI on their own checkou
 READ = 'a read only (O_NOFOLLOW where it matters), nothing is changed'
 
 MODULE_REASON: dict[str, str] = {      # why each package module is safe from root, by path under the package
-    "inventory_database.py": "the native store: opened as its service user; files made by link, never through a link",
-    "inventory_meta.py": "the native meta file: opened as its service user, never through a link",
     "inventory_api_clients.py": "the API client list: root replaces it atomically in the settings folder (a temporary file beside it, then os.replace); readers only open it",
     'backup/archive.py': GROUP_F,
     'backup/policy.py': GROUP_F,
@@ -2080,3 +2078,11 @@ def test_p1_the_wrappers_never_follow_a_link_through_a_folder_descriptor():
                 if not (isinstance(fs, ast.Constant) and fs.value is False):
                     bad.append(f"{mod}:{n.lineno} os.{n.func.attr} follows a link")
     assert bad == []
+
+
+def test_module_reason_names_each_module_once():
+    """A repeated key in the MODULE_REASON literal would let the later reason silently replace the earlier one."""
+    tree = ast.parse(Path(__file__).read_text(encoding="utf-8"))
+    literal = next(n.value for n in ast.walk(tree) if isinstance(n, ast.AnnAssign) and getattr(n.target, "id", "") == "MODULE_REASON")
+    keys = [k.value for k in literal.keys if isinstance(k, ast.Constant)]
+    assert sorted(k for k in set(keys) if keys.count(k) > 1) == []
