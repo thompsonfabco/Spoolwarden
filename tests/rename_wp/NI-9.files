@@ -1,4 +1,4 @@
-STATE | merged
+STATE | open
 # NI-9: plan 6.2 and the Wave 1 brief; generated test lists expanded at 567194edd
 README.md
 android/app/src/main/res/values/strings.xml
@@ -331,3 +331,32 @@ tests/test_design_tokens.py
 tests/test_no_absent_references.py
 tests/test_rename_move.py
 tests/test_security_table.py
+# Wave 2 pass A: the files that mirror reworded catalogue texts (ruling D-B2-13, OWNERSHIP-wave1.md); only the mirrored lines change
+android/app/src/main/res/values/strings_pending_ni7.xml
+server/spoolwarden/address_texts.py
+server/spoolwarden/alerts_api.py
+server/spoolwarden/cli/cmd_catalog_presets.py
+server/spoolwarden/cli/config_items.py
+server/spoolwarden/cli/help_text.py
+server/spoolwarden/reader_api.py
+server/spoolwarden/setup_console/intake_tab.py
+server/spoolwarden/setup_console/printer_live_tab.py
+server/spoolwarden/setup_console/spools_tab.py
+server/spoolwarden/spools_cli.py
+server/spoolwarden/storage_api.py
+server/spoolwarden/web/mcp_tools.py
+server/tests/test_cli_modules.py
+server/tests/test_cli_presets.py
+server/tests/test_hub_spools.py
+server/tests/test_hub_undo_history.py
+server/tests/test_intake_history_pages.py
+server/tests/test_setup_history_rework.py
+android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/add/AddFlows.kt
+android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/add/PreviewScreen.kt
+android/app/src/test/java/com/thompsonfabco/spoolwarden/ui/ScreenSemanticsTest.kt
+android/app/src/test/java/com/thompsonfabco/spoolwarden/ui/add/AddedBeforeTextTest.kt
+android/app/src/test/java/com/thompsonfabco/spoolwarden/ui/presets/PresetsScreenTest.kt
+android/app/src/test/java/com/thompsonfabco/spoolwarden/ui/search/SearchViewModelTest.kt
+android/app/src/test/java/com/thompsonfabco/spoolwarden/ui/spool/SpoolModelTest.kt
+android/app/src/test/java/com/thompsonfabco/spoolwarden/ui/spool/SpoolViewModelTest.kt
+android/app/src/test/java/com/thompsonfabco/spoolwarden/ui/spool/TagViewModelTest.kt
