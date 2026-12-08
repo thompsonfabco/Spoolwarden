@@ -251,8 +251,8 @@ COUNT | N2 | android/ | 26
 COUNT | N4 | android/ | 26
 COUNT | N5 | android/ | 21
 COUNT | N6 | android/ | 3
-COUNT | N7 | android/ | 80
-COUNT | N7 | android/app/src/main/ | 64
+COUNT | N7 | android/ | 68
+COUNT | N7 | android/app/src/main/ | 44
 COUNT | N7 | android/app/src/main/res/values/strings.xml | 59
 COUNT | N1 | docs/ | 189
 COUNT | N2 | docs/ | 1
