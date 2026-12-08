@@ -1,6 +1,6 @@
 // Only shipped public check codes select instructions. Free-form diagnostic text never selects a command or URL.
 const checks = new Map([
-  ["spoolman.reachable", "guide_inventory"],
+  ["hub.inventory", "guide_inventory"],
   ["spoolman.fields", "guide_fields"],
   ["hub.storage", "guide_storage"],
   ["hub.certificate", "guide_certificate"],
