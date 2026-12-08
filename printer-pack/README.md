@@ -54,4 +54,4 @@ without removing your `[spoolman]` settings or unrelated updaters. The payload s
 on disk in case a service you kept still uses it.
 
 Options: `--data <printer_data>`, `--klipper <klipper folder>`, `--moonraker <url>`,
-`--parts`, `--spoolman <url>`, `--allow <IP addresses>` (lasttag), `--yes`.
+`--parts`, `--inventory <url>` (`--spoolman` still works), `--allow <IP addresses>` (lasttag), `--yes`.

@@ -566,7 +566,7 @@ class Pack:
             f.write(nfc_config(upstream, device, spoolman, self.moonraker, web))
         if not spoolman:
             self.out("  no Spoolman URL given, so {} keeps the example's spoolman-url and tag lookups won't reach the "
-                     "kit; set it there (--spoolman sets it on an install)".format(target))
+                     "kit; set it there (--inventory sets it on an install)".format(target))
         self.install_services(m, d, services)
         m["nfc"]["state"] = "done"
 
@@ -724,7 +724,7 @@ class Pack:
                 text = new
         else:
             self.out("  no Spoolman URL given, so [spoolman] is left as it is; usage only reaches the kit if it already "
-                     "points there (--spoolman sets it)")
+                     "points there (--inventory sets it)")
         if not has_section(text, "zeroconf"):
             new = text.rstrip("\n") + "\n\n[zeroconf]\n"
             if self.edit(path, new, "moonraker.conf: announce Moonraker on the LAN so Spoolwarden finds it"):
@@ -1032,7 +1032,8 @@ def main(argv=None):
     ap.add_argument("--scan-ok", default="", help="gcode for a known tag (e.g. your LED macro, {params.ID} = spool)")
     ap.add_argument("--scan-unknown", default="", help="gcode for an unknown tag")
     ap.add_argument("--nfc-device", default="tty:USB0:pn532", help="nfcpy device of the reader")
-    ap.add_argument("--spoolman", default="", help="the kit's Spoolman URL, e.g. http://filament.home.arpa:7912")
+    ap.add_argument("--inventory", "--spoolman", dest="inventory", default="",
+                    help="the Hub's inventory URL, e.g. http://filament.home.arpa:7912 (--spoolman is the earlier name)")
     ap.add_argument("--web", action="store_true", help="turn on nfc2klipper's web page (port 5001, no password)")
     ap.add_argument("--allow", default="", help="lasttag: comma list of IP addresses that may read it (the kit server)")
     ap.add_argument("--managed-updates", action="store_true", help="register verified release assets with Moonraker")
@@ -1059,7 +1060,7 @@ def main(argv=None):
             parts = [p for p in PARTS if pack.ask("Install part '{}'?".format(p))]
         managed = a.managed_updates or (release_metadata(HERE) and pack.ask(
             "Manage the printer pack through Moonraker's software updates?"))
-        return pack.install(parts, a.scan_ok, a.scan_unknown, a.nfc_device, a.spoolman, a.web,
+        return pack.install(parts, a.scan_ok, a.scan_unknown, a.nfc_device, a.inventory, a.web,
                             [x.strip() for x in a.allow.split(",") if x.strip()], managed_updates=managed)
     except PackError as e:
         print("error: {}".format(e), file=sys.stderr)

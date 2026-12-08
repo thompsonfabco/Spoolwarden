@@ -29,7 +29,7 @@ def get_json(url, timeout=HTTP_TIMEOUT_S):
         return json.load(resp)
 
 
-def spoolman_url():
+def inventory_url():
     cfg = get_json(MOONRAKER + "/server/config", CONFIG_TIMEOUT_S)["result"]["config"]
     return cfg["spoolman"]["server"].rstrip("/")
 
@@ -66,7 +66,7 @@ def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     spool_id = int(argv[0])
     try:
-        filament = get_json("{}/api/v1/spool/{}".format(spoolman_url(), spool_id)).get("filament") or {}
+        filament = get_json("{}/api/v1/spool/{}".format(inventory_url(), spool_id)).get("filament") or {}
         temp = temp_for(filament)
     except Exception:  # Spoolman down: unknown, the load macro asks
         temp = 0

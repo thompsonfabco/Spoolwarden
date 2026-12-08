@@ -451,6 +451,21 @@ def test_load_temp_rules():
     assert lt.temp_for({"material": "PA12"}) == 0
 
 
+def test_load_temp_reads_the_nested_spool_and_posts_unknown_as_zero(monkeypatch):
+    sys.path.insert(0, str(PACK / "scripts"))
+    import fk_load_temp as lt
+    posted = []
+    monkeypatch.setattr(lt, "inventory_url", lambda: "http://hub:7912")
+    monkeypatch.setattr(lt, "post_gcode", posted.append)
+    spools = {5: {"filament": {"material": "PETG", "vendor": {"name": "SUNLU"}, "settings_extruder_temp": 240}},
+              6: {"filament": None}, 7: {}, 8: {"filament": {"vendor": {"name": "SUNLU"}}}}
+    monkeypatch.setattr(lt, "get_json", lambda url, timeout=0: spools[int(url.rsplit("/", 1)[1])])
+    for sid in (5, 6, 7, 8):
+        assert lt.main([str(sid)]) == 0
+    assert posted == ["_SW_SPOOL_TEMP ID=5 TEMP=240", "_SW_SPOOL_TEMP ID=6 TEMP=0", "_SW_SPOOL_TEMP ID=7 TEMP=0",
+                      "_SW_SPOOL_TEMP ID=8 TEMP=0"]
+
+
 PY39_FILES = ["sw_pack.py", "scripts/fk_spool_check.py", "scripts/fk_load_temp.py", "lasttag/lasttag.py"]  # runs on the printer
 NEWER_MODULES = {"tomllib", "wsgiref.types"}                       # stdlib modules that 3.9 lacks
 NEWER_NAMES = {"pairwise", "bit_count", "TaskGroup", "ExceptionGroup", "stdlib_module_names", "TypeAlias", "ParamSpec",
@@ -827,3 +842,13 @@ def test_set_key_appends_missing_section():
     cfg = "[nfc]\nnfc-device = \"tty:USB0:pn532\"\n"
     out = sw_pack._set_key(cfg, "moonraker", "always-send", "true")
     assert out == cfg + "[moonraker]\nalways-send = true\n"
+
+
+@pytest.mark.parametrize("flag", ["--inventory", "--spoolman"])
+def test_inventory_flag_and_its_earlier_name_give_the_same_url(tmp_path, monkeypatch, flag):
+    got = []
+    monkeypatch.setattr(sw_pack.Pack, "install", lambda self, parts, ok, unknown, dev, url, *a, **kw: got.append(url) or 0)
+    monkeypatch.setattr(sw_pack.os, "geteuid", lambda: 1000, raising=False)
+    assert sw_pack.main(["install", "--data", str(tmp_path), "--parts", "nfc", "--yes",
+                         flag, "http://hub.example:7912"]) == 0
+    assert got == ["http://hub.example:7912"]

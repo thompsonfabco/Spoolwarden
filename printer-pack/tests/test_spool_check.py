@@ -193,3 +193,42 @@ def test_the_print_is_still_cancelled_when_the_message_cannot_be_posted(sc, monk
     assert sc.cancel("Spool mismatch") == 0
     assert calls == ["/printer/gcode/script", "/printer/print/cancel"]
     assert "mismatch message not shown" in Path(sc.LOG).read_text()
+
+
+def _nested(vendor, material, name, temp=None):
+    """A Hub spool reply: the filament nested under the spool, the vendor nested under the filament."""
+    fil = {"id": 3, "name": name, "material": material, "vendor": {"id": 2, "name": vendor}}
+    if temp:
+        fil["settings_extruder_temp"] = temp
+    return {"id": 7, "filament": fil}
+
+
+def test_a_mismatch_is_detected_on_a_nested_spool_reply(sc, monkeypatch, capsys):
+    _fake_get(sc, monkeypatch, _nested("SUNLU", "PETG", "Grey"))
+    started = []
+    monkeypatch.setattr(sc, "start_cancel", lambda msg: started.append(msg))
+    assert sc.main(["cancel", "PLA", "Polymaker"]) == 0
+    out = capsys.readouterr().out
+    assert "type PLA vs PETG" in out and "vendor Polymaker vs SUNLU" in out and "OK" not in out
+    assert len(started) == 1
+
+
+@pytest.mark.parametrize("spool", [
+    {"id": 7},                                      # no filament at all
+    {"id": 7, "filament": None},
+    {"id": 7, "filament": {"name": "Grey"}},        # no material, no vendor
+    {"id": 7, "filament": {"material": "PLA", "vendor": None}},   # no vendor
+    {"id": 7, "filament": {"material": "", "vendor": {"name": "SUNLU"}}},   # no material
+])
+def test_missing_data_warns_unknown_and_never_says_ok(sc, monkeypatch, capsys, spool):
+    _never_cancels(sc, monkeypatch)
+    _fake_get(sc, monkeypatch, spool)
+    assert sc.main(["cancel", "PLA", "SUNLU"]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("!! ") and "unknown" in out and "OK" not in out
+
+
+def test_a_known_vendor_is_not_needed_when_none_was_sliced(sc, monkeypatch, capsys):
+    _fake_get(sc, monkeypatch, {"id": 7, "filament": {"material": "PLA"}})
+    assert sc.main(["warn", "PLA", "_"]) == 0
+    assert "Spool check OK" in capsys.readouterr().out
