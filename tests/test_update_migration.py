@@ -360,6 +360,17 @@ def test_a_unit_that_does_not_start_after_the_save_is_named_with_data_intact_and
     assert pf.main(["outcome", "--etc", str(tmp_path), "--phase", "6", "--rc", "1", "--failing", "x.service (failed)"]) == 1
 
 
+def test_a_unit_the_run_stopped_and_never_started_is_not_named_for_its_journal(tmp_path):
+    """A-N5: `filament-kit.service (inactive)` was stopped by the run; its journal says nothing about the failed step."""
+    write_settings(tmp_path, backend="native", modules={"server": True})
+    _, line = pf.outcome(pf.read_settings(tmp_path), 6, 1, "filament-kit.service (inactive)")
+    assert "journalctl -u filament-kit.service" not in line and f"journalctl -u {pf.MIGRATE_UNIT}" in line
+    assert line.endswith("then run: sudo spoolwarden modules apply")
+    _, line = pf.outcome(pf.read_settings(tmp_path), 6, 1, "filament-kit.service (inactive), inventory.service (failed)")
+    assert "journalctl -u inventory.service" in line and "journalctl -u filament-kit.service" not in line
+    assert re.search(r'MIGRATE_UNIT=(\S+)', INSTALL_SH.read_text(encoding="utf-8")).group(1) == pf.MIGRATE_UNIT
+
+
 def test_success_line_starts_with_the_prefix_install_sh_reads(tmp_path):
     finished, line = pf.outcome(pf.read_settings(tmp_path), 6, 0)
     assert finished and line.startswith(pf.OK_PREFIX) and pf.OK_PREFIX == "Migration finished"

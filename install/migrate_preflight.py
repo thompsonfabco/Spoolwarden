@@ -46,6 +46,7 @@ MIGRATE_VERSION = "0.8.0"  # the release whose update moves the Hub to the built
 FROM_VERSION = "0.7.7"  # the only version the migration starts from, and the way back
 OK_PREFIX = "Migration finished"  # the last log line of a run that worked; install.sh --migrate exits 0 on it
 FAIL_PREFIX = "Migration failed"  # the last log line of a run that did not
+MIGRATE_UNIT = "spoolwarden-migrate"  # the transient unit that runs the update (install.sh MIGRATE_UNIT); its journal holds the failed step's output
 REPAIR_LINE = "sudo spoolwarden modules apply"  # what finishes a switch that was committed but not completed
 # the line the 0.7.x updater cannot run for the owner: the 0.8.0 tag URL, never releases/latest (plan 2.7, F58)
 MIGRATE_LINE = (f"curl -fsSL https://github.com/{REPO}/releases/download/v{MIGRATE_VERSION}/get.sh"
@@ -903,10 +904,13 @@ def outcome(st: Settings | None, phase: int, rc: int, failing: str = "") -> tupl
         return True, f"{OK_PREFIX}. The Hub runs the built-in inventory now; the old Spoolman data was left in place. Nothing to run next."
     if st is not None and not st.names_spoolman():
         which = f" {failing} did not start." if failing else ""
+        # a unit the run stopped and never started again says nothing in its own journal: only one that was tried is named
+        tried = next((u.split(" ")[0] for u in failing.split(", ") if u and not u.endswith("(inactive)")), "")
+        where = f"journalctl -u {tried}" if tried else (f"journalctl -u {MIGRATE_UNIT}" if failing else "journalctl -xe")
         # after the settings were saved there is no way back (owner decision): the data is whole, the switch is finished
         return False, (f"{FAIL_PREFIX}: the Hub's settings already use the built-in inventory, but the switch did not finish.{which} "
                        "Your data is intact and is not reverted; the old Spoolman data was left in place. "
-                       f"Fix the cause ({'journalctl -u ' + failing.split(' ')[0] if failing else 'journalctl -xe'}), then run: {REPAIR_LINE}")
+                       f"Fix the cause ({where}), then run: {REPAIR_LINE}")
     if phase >= 4:
         return False, f"{FAIL_PREFIX}. {RECOVERY_LINE}"
     return False, (f"{FAIL_PREFIX}: nothing was changed; the Hub is on {FROM_VERSION} with Spoolman and its services were started "
