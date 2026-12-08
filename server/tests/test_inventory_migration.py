@@ -340,6 +340,29 @@ def test_cutover_order_ends_with_the_config_save(cut, native):
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX ownership")
+def test_a_managed_source_is_off_before_the_listener_starts_on_its_port(cut, native, monkeypatch):
+    """The same-port order of a managed migration: the cutover disables the old unit before the commit, and only
+    `finish` (after native answers) starts the listener on the port the old unit held."""
+    import dataclasses
+
+    staged, state, events = cut
+    staged = dataclasses.replace(staged, report=dataclasses.replace(staged.report, kind="managed"))
+    raw = dict(state["cfg"])
+    policy = mig.takeover.Policy.parse({"bind": "0.0.0.0", "clients": ["192.168.50.18"]})
+    mig.cutover(staged, raw, {**raw, "inventory_backend": "native"}, units=["hub.service"], policy=policy,
+                step=lambda s: None)
+    source_off = events.index(("disable", "--now", mig.SOURCE_UNIT))
+    assert source_off < events.index(("save", "native"))
+    assert ("start", mig.takeover.UNIT) not in events                      # the cutover never starts the listener
+    monkeypatch.setattr(mig, "_wait_native", lambda: events.append("native answered"))
+    monkeypatch.setattr(mig, "_wait_takeover", lambda: events.append("listener answered"))
+    mig.finish(raw, ["hub.service"], policy, lambda s: None, reenable_source=True)
+    listener_on = events.index(("start", mig.takeover.UNIT))
+    assert source_off < events.index("native answered") < listener_on < events.index("listener answered")
+    assert not [e for e in events[source_off + 1:] if isinstance(e, tuple) and mig.SOURCE_UNIT in e]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX ownership")
 def test_a_failed_save_reverts_everything_before_the_commit(cut, native):
     staged, state, events = cut
     raw = dict(state["cfg"])
