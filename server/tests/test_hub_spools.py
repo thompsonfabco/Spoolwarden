@@ -7,7 +7,6 @@ same skip rules as the page audit: no Node 22 or no browser is a skip (a failure
 from __future__ import annotations
 
 import json
-from urllib.parse import urlparse
 
 import httpx
 import pytest
@@ -90,11 +89,10 @@ def _go(hub, tmp_path, body, width=1280, look="console"):
     return _drive(hub, tmp_path, script, width=width)
 
 
-def test_the_list_has_the_count_the_spoolman_link_and_fifty_rows_then_show_more(hub, stock, tmp_path):
-    port = urlparse(stock).port
+def test_the_list_has_the_count_no_inventory_link_and_fifty_rows_then_show_more(hub, stock, tmp_path):
     page = _go(hub, tmp_path, r"""
 out.count = text($(".spools-count"));
-out.link = $(".spools-link") && { text: text($(".spools-link")), href: $(".spools-link").getAttribute("href"), target: $(".spools-link").target, rel: $(".spools-link").rel };
+out.link = !!$(".spools-link");
 out.title = text($("h1"));
 out.nav = $$(".nav__group").map((g) => $$(".nav__item", g).map((a) => a.getAttribute("href")));
 out.rows = rows().length;
@@ -115,7 +113,7 @@ out.moreGone = !$$(".spools-foot .btn").length;
 out.rowcount = $(".coll--spools").getAttribute("aria-rowcount");
 """)
     assert page["count"] == f"{TOTAL} spools" and page["title"] == T("nav_spools")
-    assert page["link"] == {"text": "Open inventory", "href": f"http://127.0.0.1:{port}", "target": "_blank", "rel": "noopener"}
+    assert page["link"] is False                 # a native Hub shows no Open inventory link
     assert page["nav"][0][:3] == ["#overview", "#printers", "#spools"] and "#spools" not in page["nav"][1]
     assert page["rows"] == 50 and page["more"] and page["shownLine"] == f"Showing 50 of {TOTAL}"
     assert page["ids"] == [str(n) for n in (*range(1, EMPTY), *range(EMPTY + 1, EMPTY + 4))]       # the empty spool is not listed
@@ -191,7 +189,7 @@ out.noCode = await fetch("/setup/api/spools/2", { method: "POST", headers: { "Co
     assert page["qlow"]["ids"] == LOW and page["qlow"]["pressed"] == ["low"] and page["rack2low"]["ids"] == LOW
     assert page["none"] == {"title": T("spools_empty_filtered"), "clear": "Clear the search and filter", "count": "0 spools", "rows": 0}
     assert page["back"]["count"] == f"{TOTAL} spools" and page["back"]["pressed"] == [] and page["back"]["field"] == ""
-    assert page["page"] == {"n": 2, "total": TOTAL, "offset": 3, "more": True, "url": True, "keys": sorted(
+    assert page["page"] == {"n": 2, "total": TOTAL, "offset": 3, "more": True, "url": False, "keys": sorted(
         ["id", "location", "remaining_g", "net_g", "tare_g", "tag", "state", "filament_id", "vendor", "name", "material", "color_hex", "lot", "loaded", "low",
         "checked_out", "home", "checked_out_since"])}   # the view's three new keys
     assert page["one"] == {"low": True, "loaded": None, "state": "opened", "use": None} and page["loadedView"]["printer"] == "Workshop X1" and page["loadedView"]["slot"] == "A1"
@@ -200,13 +198,13 @@ out.noCode = await fetch("/setup/api/spools/2", { method: "POST", headers: { "Co
     assert page["noCode"]["status"] == 403                                    # a change needs the page unlocked
 
 
-def test_the_empty_state_says_what_to_do_and_the_spoolman_link_stays(hub, spoolman_url, tmp_path):
+def test_the_empty_state_says_what_to_do_and_there_is_no_inventory_link(hub, spoolman_url, tmp_path):
     httpx.patch(spoolman_url + "/api/v1/spool/1", json={"archived": True}).raise_for_status()
     page = _go(hub, tmp_path, r"""
 out.title = text($(".spools-listbox .empty__title")); out.text = text($(".spools-listbox .empty__text"));
 out.count = text($(".spools-count")); out.link = !!$(".spools-link"); out.rows = rows().length; out.foot = !!$(".spools-foot .btn");
 """)
-    assert page == {"title": "No spools yet.", "text": "Add your first one from your phone.", "count": "0 spools", "link": True, "rows": 0, "foot": False}
+    assert page == {"title": "No spools yet.", "text": "Add your first one from your phone.", "count": "0 spools", "link": False, "rows": 0, "foot": False}
 
 
 TAGS = [None, "4:de:ad:be", "4:a1:b2:c3", "4:77:90:0e"]          # what the readers have last seen, one answer for each press of Link the last tapped tag
@@ -393,7 +391,7 @@ def test_the_section_reads_in_every_look_without_sideways_scrolling_or_clipping(
 const vw = document.documentElement.clientWidth;
 const wide = (root) => $$("*", root).filter((el) => shown(el) && el.getBoundingClientRect().right > vw + 1 && !el.closest(".sr, [aria-hidden=true], .tooltip")).slice(0, 5).map((el) => el.tagName + "." + el.className);
 out.vw = vw;
-out.list = { overflow: document.documentElement.scrollWidth > vw, wide: wide($(".spools")), rows: rows().length, title: shown($(".coll__title", rowOf(1))), search: shown($(".spools-toolbar input")), chips: $$(".spools-chip").every(shown), link: shown($(".spools-link")) };
+out.list = { overflow: document.documentElement.scrollWidth > vw, wide: wide($(".spools")), rows: rows().length, title: shown($(".coll__title", rowOf(1))), search: shown($(".spools-toolbar input")), chips: $$(".spools-chip").every(shown), link: !!$(".spools-link") };
 out.nav = { item: !!$('.nav__item[href="#spools"]'), inBar: !!$('.nav__item[href="#spools"][data-tab]') };
 out.cols = $$(":scope > .coll__row:first-child > .coll__cell", rowOf(1)).filter(shown).map((c) => c.dataset.col);
 $(".coll__title", rowOf(1)).click();
@@ -403,7 +401,7 @@ const d = $("#spool-detail-1");
 out.detail = { overflow: document.documentElement.scrollWidth > vw, wide: wide(d), buttons: $$(".spools-act .btn", d).map((b) => shown(b)), inDialog: !!d.closest("dialog"), facts: $$(".kv__row", d).length, field: shown($('[name="gross"]', d)) };
 """, width=width, look=look)
     assert page["list"]["overflow"] is False and page["list"]["wide"] == [], page["list"]
-    assert page["list"]["rows"] == 50 and page["list"]["title"] and page["list"]["search"] and page["list"]["chips"] and page["list"]["link"]
+    assert page["list"]["rows"] == 50 and page["list"]["title"] and page["list"]["search"] and page["list"]["chips"] and page["list"]["link"] is False
     assert page["nav"]["item"] and not page["nav"]["inBar"]                     # Spools is in the More sheet on a phone, never in the bar
     assert page["detail"]["overflow"] is False and page["detail"]["wide"] == [], page["detail"]
     assert page["detail"]["buttons"] == [True] * 5 and page["detail"]["field"] and page["detail"]["facts"] == 11
