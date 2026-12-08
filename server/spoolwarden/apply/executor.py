@@ -149,12 +149,9 @@ def _repair_locks(ex: _Exec, folder: str) -> None:
     """Give the service user any admission lock in its state folder that root owns, so the service can take it (F-06).
     The folder is the service's, so each lock is opened without following a link and only as a regular file with one
     name (safe_fs), checked on the descriptor, and handed over by that descriptor: a swapped-in link or a hard link to
-    a file of root's is refused, never chowned."""
+    a file of root's is refused, never chowned, and said in one line. A dry run only names the locks it would hand over."""
     from .. import safe_fs
 
-    if ex.dry:
-        print(f"would give a root-owned admission lock in {folder} to {NATIVE_USER}")
-        return
     here = _under(ex.root, folder)
     if not here.is_dir() or not safe_fs.supported():
         return
@@ -165,10 +162,18 @@ def _repair_locks(ex: _Exec, folder: str) -> None:
                 continue
             try:
                 fd = safe_fs.open_file(dfd, name, os.O_RDONLY, where=here / name)
+            except FileNotFoundError:
+                continue  # gone since the listing
             except (OSError, safe_fs.Refused):
-                continue  # a link, a device or a file with a second name is not a lock of ours: left as it is
+                print(f"{folder}/{name} was left as it is: it is a link, an extra name or not a plain file. "
+                      f"Fix: remove it, then run sudo spoolwarden modules apply again.")
+                continue
             try:
-                if os.fstat(fd).st_uid == ROOT_UID:
+                if os.fstat(fd).st_uid != ROOT_UID:
+                    continue
+                if ex.dry:
+                    print(f"would give the root-owned admission lock {folder}/{name} to {NATIVE_USER}")
+                else:
                     os.fchown(fd, *_native_ids())
             finally:
                 os.close(fd)

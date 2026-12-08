@@ -259,11 +259,38 @@ def test_the_repair_never_follows_a_symbolic_link_or_takes_a_hard_link(tmp_path,
     assert seen == []
 
 
-def test_the_repair_shows_in_a_dry_run_plan(tmp_path, capsys):
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX links and ownership")
+def test_the_repair_shows_in_a_dry_run_plan_only_when_a_lock_needs_it(tmp_path, lock_folder, capsys):
+    """RR-A2: no root-owned lock, no line; with one, its name."""
+    folder, seen = lock_folder
     ex = apply_systemd_units._Exec(_Cmds(), ROOT / "install", tmp_path)
     ex.dry = True
     apply_executor._repair_locks(ex, "/var/lib/spoolwarden-inventory")
-    assert "would give a root-owned admission lock in /var/lib/spoolwarden-inventory to spoolwarden-inventory" in capsys.readouterr().out
+    assert capsys.readouterr().out == ""
+    (folder / "inventory.db.admission-lock").write_bytes(b"")
+    apply_executor._repair_locks(ex, "/var/lib/spoolwarden-inventory")
+    assert capsys.readouterr().out == ("would give the root-owned admission lock "
+                                       "/var/lib/spoolwarden-inventory/inventory.db.admission-lock to spoolwarden-inventory
+")
+    assert seen == []                                                       # a dry run changes nothing
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX links and ownership")
+def test_a_lock_the_repair_refuses_is_named_with_what_to_do(tmp_path, lock_folder, capsys):
+    """RR-A1: a link, a hard link or a non-file is left as it is, and one line says which and what to do."""
+    folder, seen = lock_folder
+    (folder / "inventory.db").write_bytes(b"the store")
+    (tmp_path / "victim").write_bytes(b"x")
+    (folder / "a.admission-lock").symlink_to(tmp_path / "victim")
+    (tmp_path / "second-name").write_bytes(b"")
+    (folder / "b.admission-lock").hardlink_to(tmp_path / "second-name")
+    (folder / "c.admission-lock").mkdir()
+    _repair(tmp_path)
+    lines = capsys.readouterr().out.splitlines()
+    for name in ("a", "b", "c"):
+        assert any(l.startswith(f"/var/lib/spoolwarden-inventory/{name}.admission-lock was left as it is")
+                   and "Fix: remove it, then run sudo spoolwarden modules apply again." in l for l in lines), name
+    assert seen == []
 
 
 def _kit_spoolman(tmp_path, *, marker=True, data=True):
