@@ -562,7 +562,7 @@ def test_a_removal_while_another_printer_cannot_be_found_says_the_address_was_ke
     said = capsys.readouterr().out
     assert hub.saved == []                          # nothing could be dropped safely
     assert "needed no change" not in said
-    assert takeover.KEPT_NOTE in said and takeover.FOLLOW_COMMAND in said
+    assert takeover.kept_note(["c"]) in said and takeover.FOLLOW_COMMAND in said
     assert takeover.FOLLOW_COMMAND in reply["notes"][0]     # the helper's first answer does not promise more than the job does
 
 
@@ -571,17 +571,18 @@ def test_a_removal_with_every_address_known_still_drops_the_address_and_keeps_qu
     hub.names = {"b.test": ["192.168.50.19"]}
     hub.printers = {"b": _klipper("b", "b.test")}
     _op({"id": "a", "change": "remove"})
-    assert _admitted(hub) == ["192.168.50.19"] and takeover.KEPT_NOTE not in capsys.readouterr().out
+    assert _admitted(hub) == ["192.168.50.19"] and "could not be reached" not in capsys.readouterr().out
 
 
-def test_an_add_while_another_printer_cannot_be_found_does_not_say_an_address_was_kept(hub, capsys):
-    """D-N1: nothing was removed or moved, so no address of the batch's own is left behind."""
-    hub.raw = {**LAN_CFG, "native_moonraker": {"bind": "0.0.0.0", "clients": ["192.168.50.19"]}}
+@pytest.mark.parametrize("change, printer", [("add", "a"), ("move", "a"), ("remove", "z")])
+def test_every_kind_of_batch_names_the_unreachable_printer_when_the_list_is_kept(hub, capsys, change, printer):
+    """ruling (c): add, move (queued as an add of the moved printer) and remove all get the note, naming "c"."""
+    hub.raw = {**LAN_CFG, "native_moonraker": {"bind": "0.0.0.0", "clients": ["192.168.50.19", "192.168.50.20"]}}
     hub.names = {"b.test": ["192.168.50.19"], "a.test": ["192.168.50.18"]}
     hub.printers = {"a": _klipper("a", "a.test"), "b": _klipper("b", "b.test"), "c": _klipper("c", "c.local")}     # "c" is switched off
-    _op({"id": "a", "change": "add"})
+    _op({"id": printer, "change": "remove" if change == "remove" else "add"})
     said = capsys.readouterr().out
-    assert takeover.KEPT_NOTE not in said and "192.168.50.18" in _admitted(hub)
+    assert takeover.kept_note(["c"]) in said and "c could not be reached" in said and "needed no change" not in said
 
 
 def test_a_batch_a_failed_job_did_not_apply_stays_for_the_next_job(hub, monkeypatch, capsys):

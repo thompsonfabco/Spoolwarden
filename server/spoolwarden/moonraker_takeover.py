@@ -37,9 +37,6 @@ FOLLOWING_NOTE = ("The Klipper compatibility listener is being changed to admit 
                   f"To see what to set on the printer, run: {FOLLOW_COMMAND}")        # the answer when the root job does the work
 UNFOLLOWING_NOTE = ("The Klipper compatibility listener is being changed to stop admitting this printer; it takes a few seconds. "
                     f"If another printer cannot be found just then, the address stays admitted until you run: {FOLLOW_COMMAND}")   # the answer when the root job stops admitting the printer
-KEPT_NOTE = ("The Klipper compatibility listener kept every address it had: a registered printer could not be found just now, so the "
-             "Hub cannot tell which addresses are stale. The address of a printer you removed or moved is still admitted. "
-             f"When every printer answers, run: {FOLLOW_COMMAND}")   # what the follow job says when it dropped nothing for that reason
 LOCAL = ipaddress.IPv4Address("127.0.0.1")
 _NOTES = threading.local()      # the sentences follow_registration left for the interface that is registering or removing
 # This legacy HTTP ingress is not an internet-facing authentication mechanism.
@@ -308,6 +305,14 @@ def _klipper_printers(printers: Mapping) -> dict:
 
 def _name(pid: str, printer) -> str:
     return printer.name or pid
+
+
+def kept_note(names: Sequence[str]) -> str:
+    """What the follow job says when it dropped nothing because a registered printer could not be reached: true for an add,
+    a move and a remove alike."""
+    return (f"The Klipper compatibility listener kept every address it had: {', '.join(names)} could not be reached just now, so "
+            "the Hub cannot tell which addresses are stale. An address that no printer uses any more may still be admitted. "
+            f"When that printer is on, run: {FOLLOW_COMMAND}")
 
 
 def _lan_networks(cfg: dict) -> list:
@@ -679,8 +684,7 @@ def follow_printers(cfg: dict, changes: Sequence[tuple[str, bool]], *, offer: bo
     unknown = any(ip is None for ip in seen.values())
     if unknown:
         kept = list(current)        # an address that cannot be compared drops nothing; the stale one waits for --follow
-        if any(not added for _, added in changes):      # a batch of adds only has no address of its own left behind
-            notes.append(KEPT_NOTE)     # never "no change": the removed printer's own address may still be admitted
+        notes.append(kept_note([_name(pid, known[pid]) for pid, ip in seen.items() if ip is None]))     # never "no change"
     else:
         kept = [c for c in current if c in set(seen.values()) or c in readers]
     admitted = []       # the printers whose address the policy now holds
