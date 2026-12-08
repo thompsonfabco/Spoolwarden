@@ -45,7 +45,12 @@ def hub(monkeypatch, tmp_path):
     monkeypatch.setattr(mig, "follow_queue_path", lambda: tmp_path / "queue")       # the helper's queue, as its own user here
     monkeypatch.setattr(mig, "ROOT_UID", os.getuid() if hasattr(os, "getuid") else 0)
     monkeypatch.setattr(mig, "FOLLOW_SETTLE_S", 0)
-    monkeypatch.setattr(mig.bio, "write_file", lambda path, data, mode=0o600, *, owner_root=False: Path(path).write_bytes(data))
+
+    def write(path, data, mode=0o600, *, owner_root=False):      # as bio.write_file, without the chown to root (this is no root)
+        Path(path).write_bytes(data)
+        os.chmod(path, mode)
+
+    monkeypatch.setattr(mig.bio, "write_file", write)
     real = socket.getaddrinfo
 
     def lookup(host, port, *args, **kw):
