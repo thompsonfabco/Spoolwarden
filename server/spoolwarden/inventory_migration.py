@@ -915,12 +915,29 @@ def _sha_file(path: Path) -> str:
     return h.hexdigest()
 
 
-def _flatten(db, scratch: Path, into: Path) -> None:
-    """Write what `db` reads (the -wal included) as one self-contained rollback-journal file `into` (new, mode 0600)."""
-    flat = scratch / "flat.db"
-    with closing(sqlite3.connect(flat)) as out:
-        db.backup(out)
-        out.execute("PRAGMA journal_mode=DELETE")
+WAL_ALONE_NOTE = ("The file is in WAL mode and came without its -wal and -shm files, so it may miss the newest "
+                  "changes. Stop the old inventory program, or use its backup.")  # report note for such a file
+
+
+def _wal_alone(path: Path) -> bool:
+    """True when the file's header says WAL mode and neither a -wal nor a -shm file lies beside it."""
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(20)
+    except OSError:
+        return False
+    return (head[:16] == b"SQLite format 3\0" and len(head) == 20 and head[18] == 2
+            and not any(path.with_name(path.name + suffix).is_file() for suffix in ("-wal", "-shm")))
+
+
+def _flatten(db, scratch: Path, into: Path, as_is: bool) -> None:
+    """Write what `db` reads (the -wal included) as one self-contained rollback-journal file `into` (new, mode 0600).
+    A WAL-mode file that came without sidecars (`as_is`) is written as it is, so the report can still warn about it."""
+    flat = scratch / ("spoolman.db" if as_is else "flat.db")
+    if not as_is:
+        with closing(sqlite3.connect(flat)) as out:
+            db.backup(out)
+            out.execute("PRAGMA journal_mode=DELETE")
     with flat.open("rb") as fin, bio.create_excl(into) as fout:
         shutil.copyfileobj(fin, fout)
 
@@ -946,7 +963,7 @@ def read_database_file(path: Path, scratch: Path, *, rows: bool = True, into: Pa
             if not rows:
                 _check_schema(db)
                 if into is not None:
-                    _flatten(db, scratch, into)
+                    _flatten(db, scratch, into, _wal_alone(path))
                 return None, sha
             return _file_rows(db), sha
     except sqlite3.Error:
@@ -972,6 +989,8 @@ def _capture_file(path: Path) -> Snapshot:
     finally:
         shutil.rmtree(folder, ignore_errors=True)
     notes = (f"{rows['tags']} tag rows in the file were not imported",) if rows["tags"] else ()
+    if _wal_alone(Path(path)):
+        notes += (WAL_ALONE_NOTE,)
     return Snapshot(rows["vendors"], rows["filaments"], rows["spools"], rows["fields"], rows["settings"],
                     SourceIdentity("file", None, SUPPORTED_VERSIONS[0], None, sha), None, notes)
 

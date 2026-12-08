@@ -27,7 +27,7 @@ SETTINGS = {"currency": {"value": '"EUR"', "is_set": True}}  # what GET /setting
 
 
 def _spoolman_db(path: Path, *, tags: int = 0) -> Path:
-    """An old-inventory v0.27.0 database file holding the records above (schema as recorded on the pinned fixture)."""
+    """A Spoolman v0.27.0 database file holding the records above (schema as recorded on the pinned fixture)."""
     with closing(sqlite3.connect(path)) as db:
         db.executescript("""
             CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL);
@@ -796,6 +796,43 @@ def test_cli_import_prints_the_fingerprint_for_a_self_signed_source_and_a_change
     assert "spools: 1 then 2" in mig.read_report().to_dict()["difference"]
 
 
+def _wal_header_only(path: Path) -> Path:
+    """`_odd_db` as a closed WAL-mode file: its header says WAL, no -wal or -shm lies beside it."""
+    src = _odd_db(path)
+    with closing(sqlite3.connect(src)) as db:
+        db.execute("PRAGMA journal_mode=WAL")
+    assert src.read_bytes()[18:20] == b"" and not list(path.parent.glob(path.name + "-*"))
+    return src
+
+
+def test_a_wal_mode_file_without_its_sidecars_is_imported_with_a_warning(tmp_path):
+    alone = mig.capture(mig.Source("file", "", str(_wal_header_only(tmp_path / "alone.db"))), mig.Answers())
+    assert len(alone.spools) == 2 and mig.WAL_ALONE_NOTE in alone.notes                   # imported, not refused
+    assert mig.WAL_ALONE_NOTE not in mig.capture(mig.Source("file", "", str(_odd_db(tmp_path / "plain.db"))), mig.Answers()).notes
+    live = tmp_path / "live.db"
+    with closing(sqlite3.connect(_odd_db(live))) as db:
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("UPDATE spool SET used_weight = 11.0")
+        db.commit()
+        assert (tmp_path / "live.db-wal").exists()                                          # sidecars came with it
+        assert mig.WAL_ALONE_NOTE not in mig.capture(mig.Source("file", "", str(live)), mig.Answers()).notes
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX ownership")
+def test_the_warning_is_in_the_import_report(native, tmp_path):
+    snap = mig.capture(mig.Source("file", "", str(_wal_header_only(tmp_path / "alone.db"))), mig.Answers())
+    report = mig.stage(snap).report
+    assert mig.WAL_ALONE_NOTE in report.notes and mig.WAL_ALONE_NOTE in mig.report_lines(report)
+    assert mig.WAL_ALONE_NOTE in mig.ImportReport.from_xml(report.to_xml()).notes
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX ownership")
+def test_cli_import_of_a_lone_wal_mode_file_warns_in_the_report(native, tmp_path, monkeypatch, capsys):
+    _cli_env(native, monkeypatch)
+    assert mig.run_cli_import(path=str(_wal_header_only(tmp_path / "alone.db")), yes=True) == 0, capsys.readouterr().out
+    assert mig.WAL_ALONE_NOTE in mig.read_report().notes and mig.read_report().counts == mig.Counts(1, 1, 2)
+
+
 @pytest.mark.skipif(os.name != "posix", reason="POSIX ownership")
 def test_cli_import_from_a_wal_mode_file_reads_what_it_checked(native, tmp_path, monkeypatch, capsys):
     """An old inventory in WAL mode keeps its records in the -wal: the pinned copy has to hold them (no sidecar is pinned)."""
@@ -813,6 +850,7 @@ def test_cli_import_from_a_wal_mode_file_reads_what_it_checked(native, tmp_path,
         assert mig.run_cli_import(path=str(src), yes=True) == 0, capsys.readouterr().out
     assert mig.read_report().counts == mig.Counts(1, 1, 2)
     assert mig.read_report().anomalies.null_initial_weight == (19,)
+    assert mig.WAL_ALONE_NOTE not in mig.read_report().notes                # its -wal came with it: nothing may be missing
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX ownership")
