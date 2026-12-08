@@ -2,16 +2,19 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import hashlib
 import tempfile
 import ipaddress
 import ssl
 import csv
 from contextlib import asynccontextmanager, closing
+from datetime import datetime, timezone
 import io
 import json
 import logging
 import math
+import re
 import time
 from pathlib import Path
 import sqlite3
@@ -24,8 +27,10 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route, WebSocketRoute
 
-from .inventory_database import InventoryInUse, NativeInventory, create_empty, verify_snapshot
-from . import http_body, inventory_meta, moonraker_takeover as takeover, tags
+from .inventory_database import (LIST_FILTERS, InventoryInUse, NativeInventory, compat_record, create_empty,
+                                 verify_snapshot)
+from . import http_body, inventory_api_clients, inventory_meta, moonraker_takeover as takeover, tags
+from .inventory_client import InventoryError
 from .spoolman import EXTRA_FIELDS, SpoolmanError
 
 DEFAULT_DATABASE = Path("/var/lib/spoolwarden-inventory/inventory.db")    # where --init-empty puts the store
@@ -33,6 +38,23 @@ LIST_KINDS = ("spool", "filament", "vendor")    # the record kinds that have lis
 PRINTER_PATCH_CAP = 16384    # largest body a printer address may PATCH (usage reports stay at 1024)
 SWITCH_TTL = 5.0    # seconds the printer-edits switch read from the policy file is reused
 POLICY_READ_CAP = 65536    # largest policy file the switch reader accepts
+CLIENT_WRITE_CAP = 65536    # largest body a read-write client may send
+EVENT_LISTENERS = 64    # most event sockets open at once
+EVENT_SEND_SECONDS = 2.0    # how long one event may take to reach one socket before that socket is dropped
+LOOKUP_ROUTES = ("location", "material", "lot-number")    # the lookup lists a client may read
+_NUMBER, _WHOLE, _TEXT, _FLAG, _MAP = "number", "whole number", "text", "true or false", "object"    # the value kinds a client may send
+# What a client may write on each kind, and the kind of each value. Any other key is ignored.
+CLIENT_FIELDS = {
+    "vendor": {"name": _TEXT, "comment": _TEXT, "empty_spool_weight": _NUMBER, "external_id": _TEXT, "extra": _MAP},
+    "filament": {"name": _TEXT, "vendor_id": _WHOLE, "material": _TEXT, "price": _NUMBER, "density": _NUMBER,
+                 "diameter": _NUMBER, "weight": _NUMBER, "spool_weight": _NUMBER, "article_number": _TEXT,
+                 "comment": _TEXT, "settings_extruder_temp": _WHOLE, "settings_bed_temp": _WHOLE, "color_hex": _TEXT,
+                 "external_id": _TEXT, "multi_color_hexes": _TEXT, "multi_color_direction": _TEXT, "extra": _MAP},
+    "spool": {"first_used": _TEXT, "last_used": _TEXT, "filament_id": _WHOLE, "price": _NUMBER,
+              "initial_weight": _NUMBER, "spool_weight": _NUMBER, "remaining_weight": _NUMBER, "used_weight": _NUMBER,
+              "location": _TEXT, "lot_nr": _TEXT, "comment": _TEXT, "archived": _FLAG, "extra": _MAP},
+}
+CLIENT_REQUIRED = {"vendor": ("name",), "filament": ("density", "diameter"), "spool": ("filament_id",)}    # what a new record needs
 
 
 def _export_csv(inventory, kind):
@@ -124,8 +146,98 @@ def printer_allows(method, operation, edits_on):
     return method == "PATCH" and spool and len(operation) == 2 and edits_on()
 
 
+def clients_from_file(path):
+    """A reader of the client list file, reused for SWITCH_TTL seconds; EMPTY (nobody admitted) when there is no file."""
+    seen = [-SWITCH_TTL, inventory_api_clients.EMPTY]     # [when it was read, what it said]
+
+    def read():
+        now = time.monotonic()
+        if now - seen[0] >= SWITCH_TTL:
+            seen[:] = [now, inventory_api_clients.EMPTY if path is None else inventory_api_clients.read(path)]
+        return seen[1]
+
+    return read
+
+
+def client_route(method, operation):
+    """How the full scope of the compatible API treats a request: "ok" (served), "method" (a route that does not take
+    this method) or "none" (not part of the scope, answered like an unknown path)."""
+    count, first = len(operation), operation[0] if operation else ""
+    if count == 1 and first in LIST_KINDS:
+        allowed = ("GET", "POST")
+    elif count == 1 and (first in LOOKUP_ROUTES or first in ("info", "health")):
+        allowed = ("GET",)
+    elif count == 2 and first in LIST_KINDS:
+        allowed = ("GET", "PATCH", "DELETE")
+    elif count == 3 and first == "spool" and operation[2] in ("use", "measure"):
+        allowed = ("PUT",)
+    elif method == "GET" and count == 2 and first in ("field", "setting"):
+        allowed = ("GET",)
+    elif method == "POST" and (count == 3 and first == "field" or operation == ["setting", "currency"]):
+        allowed = ("POST",)
+    else:
+        return "none"
+    return "ok" if method in allowed else "method"
+
+
+def _kind_ok(value, kind):
+    if kind == _FLAG:
+        return type(value) is bool
+    if kind == _MAP:
+        return isinstance(value, dict) and all(isinstance(k, str) and isinstance(v, str) for k, v in value.items())
+    if kind == _TEXT:
+        return isinstance(value, str)
+    if kind == _WHOLE:
+        return type(value) is int
+    return type(value) in (int, float) and math.isfinite(value)
+
+
+def clean_client_body(kind, body, *, creating):
+    """What a client may write of `body`: the known keys of the kind, each of the right kind (null clears one).
+    InventoryError (422) for a wrong value, or a missing one on a new record."""
+    allowed = CLIENT_FIELDS[kind]
+    clean = {key: value for key, value in body.items() if key in allowed}
+    for key, value in clean.items():
+        if value is not None and not _kind_ok(value, allowed[key]):
+            raise InventoryError(f"{key} must be a {allowed[key]}", 422)
+    if creating:
+        for key in CLIENT_REQUIRED[kind]:
+            if clean.get(key) is None:
+                raise InventoryError(f"{key} is required", 422)
+        for key in ("density", "diameter"):
+            if kind == "filament" and not clean[key] > 0:
+                raise InventoryError(f"{key} must be above 0", 422)
+    return clean
+
+
+def _client_id(text):
+    if not re.fullmatch(r"-?[0-9]{1,19}", text):
+        raise InventoryError("the id must be a whole number", 422)
+    value = int(text)
+    if not 1 <= value < 2**63:
+        raise InventoryError("missing inventory record", 404)
+    return value
+
+
+def _client_flag(text):
+    lowered = text.lower()
+    if lowered in ("1", "on", "t", "true", "y", "yes"):
+        return True
+    if lowered in ("0", "off", "f", "false", "n", "no"):
+        return False
+    raise InventoryError("allow_archived must be true or false", 422)
+
+
+def _client_number(text, name):
+    try:
+        return int(text)
+    except ValueError:
+        raise InventoryError(f"{name} must be a whole number", 422) from None
+
+
 def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | None = None,
-               nfc_read_only=False, writer_ca=None, meta: Path | None = None, printer_edits=False):
+               nfc_read_only=False, writer_ca=None, meta: Path | None = None, printer_edits=False,
+               api_clients=None):
     if nfc_read_only and (moonraker_only or legacy_policy is not None):
         raise ValueError("NFC-only TLS service cannot share stock Moonraker routes")
     if legacy_policy is not None:
@@ -144,26 +256,37 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
     meta_path = meta if meta is not None else database.with_name(inventory_meta.PATH.name)
     legacy = legacy_policy is not None
     edits_on = printer_edits if callable(printer_edits) else (lambda: bool(printer_edits))
+    clients_now = api_clients if callable(api_clients) else clients_from_file(api_clients)    # the client list, as of a few seconds ago
 
     path_uri = database.resolve().as_uri()
     uri = path_uri + "?mode=rw"
 
     reports: dict[str, tuple[int, int]] = {}
     nfc_reads: dict[str, tuple[int, int]] = {}
+    listeners: dict[str, set] = {kind: set() for kind in LIST_KINDS}    # the open event sockets of each kind
     log = logging.getLogger("uvicorn.error")
 
-    def admission(connection, *, nfc=False) -> int:
+    def standing(connection, *, nfc=False):
+        """(status, is a registered printer, client role) of a peer on the listener; 200 when it may be served."""
         if (nfc or legacy_policy is not None) and "origin" in connection.headers:
-            return 403
+            return 403, False, None
         if legacy_policy is None:
-            return 200
+            return 200, False, None
         try:
-            policy, armed = takeover.read_policy(legacy_policy)
+            policy, armed = takeover.read_admission(legacy_policy)
         except (OSError, ValueError):
-            return 503
-        if connection.client is None or connection.client.host not in (policy.nfc_readers if nfc else policy.clients):
-            return 403
-        return 200 if armed else 503
+            return 503, False, None
+        host = connection.client.host if connection.client is not None else None
+        if nfc:
+            return (200 if armed else 503) if policy is not None and host in policy.nfc_readers else 403, False, None
+        printer = policy is not None and host in policy.clients
+        role = clients_now().role_for(host) if host is not None else None
+        if not printer and role is None:
+            return 403, False, None
+        return (200 if armed else 503), printer, role
+
+    def admission(connection, *, nfc=False) -> int:
+        return standing(connection, nfc=nfc)[0]
 
     def rate_ok(peer: str, *, nfc=False) -> bool:
         reads = nfc_reads if nfc else reports
@@ -213,7 +336,7 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
         if request.client is None or request.client.host != "127.0.0.1" or "origin" in request.headers:
             return JSONResponse({"message": "not authorized"}, status_code=403)
         try:
-            takeover.read_policy(legacy_policy)
+            takeover.read_admission(legacy_policy)
             await run_in_threadpool(probe)
         except (OSError, ValueError, sqlite3.Error):
             return JSONResponse({"message": "not ready"}, status_code=503)
@@ -355,15 +478,195 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
         except work_admission.WorkBusy:
             raise SpoolmanError("Inventory maintenance is in progress", 503) from None
 
+    def client_fields(entity, rows):
+        return [{**{key: value for key, value in row.items() if value is not None}, "entity_type": entity} for row in rows]
+
+    def client_meta(operation, method, body):
+        """The field and setting routes for a client: lists as fields, a currency posted as a JSON text."""
+        if operation[0] == "field":
+            if operation[1] not in inventory_meta.ENTITIES:
+                raise InventoryError("the field entity must be vendor, filament or spool", 422)
+            entity = operation[1]
+            if method == "GET":
+                return client_fields(entity, meta_call(lambda db: inventory_meta.list_fields(db, entity),
+                                                       fallback=lambda: static_fields(entity)))
+            try:
+                return client_fields(entity, meta_call(
+                    lambda db: (inventory_meta.set_field(db, entity, operation[2], body),
+                                inventory_meta.list_fields(db, entity))[1], write=True))
+            except InventoryError as exc:
+                if "cannot be changed" in str(exc):
+                    raise InventoryError("Field type cannot be changed.", 400) from None
+                raise
+        if method == "GET":
+            return meta_operation(operation, method, {})
+        if not isinstance(body, str):
+            raise InventoryError("the value must be text", 422)
+        try:
+            value = json.loads(body)
+        except ValueError as exc:
+            raise InventoryError(str(exc), 400) from None
+        return meta_call(lambda db: inventory_meta.set_currency(db, value), write=True)
+
+    def client_dispatch(method, operation, query, body):
+        """Serve a request of the full scope. Returns (answer, events); an event is (kind, type, record)."""
+        first = operation[0]
+        if first in ("field", "setting"):
+            return client_meta(operation, method, body), []
+        with closing(sqlite3.connect(uri, uri=True, timeout=10)) as db:
+            inventory = NativeInventory(db, compat=True)
+            if first == "health":
+                return {"status": "healthy"}, []
+            if first == "info":
+                db.execute("SELECT s.payload, f.payload, v.payload FROM spool s "
+                           "JOIN filament f ON f.id=s.filament_id LEFT JOIN vendor v ON v.id=f.vendor_id LIMIT 0")
+                return {"version": "1.0", "name": "Spoolwarden inventory"}, []
+            if first in LOOKUP_ROUTES:
+                return inventory.lookup(first), []
+            kind = first
+            events = []
+
+            def event(what, record):
+                events.append((kind, what, compat_record(kind, record)))
+                return events[-1][2]
+
+            if len(operation) == 1 and method == "POST":
+                return event("added", getattr(inventory, "create_" + kind)(clean_client_body(kind, body, creating=True))), events
+            if len(operation) == 1:
+                names = {name: query[name] for name in LIST_FILTERS[kind] if name in query}
+                limit = query.get("limit")
+                try:
+                    found, total = inventory.page(
+                        kind, allow_archived=_client_flag(query.get("allow_archived", "false")),
+                        limit=None if limit is None else _client_number(limit, "limit"),
+                        offset=_client_number(query.get("offset", "0"), "offset"), sort=query.get("sort", "id:asc"),
+                        filters=names)
+                except ValueError as exc:
+                    raise InventoryError(str(exc), 422) from None
+                return JSONResponse([compat_record(kind, doc) for doc in found],
+                                    headers={"X-Total-Count": str(total)}), []
+            key = _client_id(operation[1])
+            try:
+                if len(operation) == 2 and method == "GET":
+                    return compat_record(kind, getattr(inventory, "get_" + kind)(key)), []
+                if len(operation) == 2 and method == "PATCH":
+                    return event("updated", getattr(inventory, "update_" + kind)(
+                        key, clean_client_body(kind, body, creating=False))), events
+                if len(operation) == 2:
+                    if kind == "spool":
+                        event("deleted", inventory.archive_spool(key))
+                    else:
+                        record = getattr(inventory, "get_" + kind)(key)
+                        try:
+                            getattr(inventory, "delete_" + kind)(key)
+                        except InventoryInUse as exc:
+                            return JSONResponse({"message": str(exc), "used_by": exc.used_by}, status_code=409), []
+                        event("deleted", record)
+                    return {"message": "Success!"}, events
+                if operation[2] == "measure":
+                    if not isinstance(body.get("weight"), (int, float)) or isinstance(body.get("weight"), bool):
+                        raise InventoryError("weight must be a number", 422)
+                    try:
+                        return event("updated", inventory.measure(key, body["weight"])), events
+                    except InventoryError as exc:
+                        if exc.status == 404:
+                            raise InventoryError("Spool not found.", 400) from None
+                        raise
+                if ("use_weight" in body) == ("use_length" in body):
+                    raise InventoryError("Only specify either use_weight or use_length." if body else
+                                        "Either use_weight or use_length must be specified.", 400)
+                name = "use_weight" if "use_weight" in body else "use_length"
+                if not _kind_ok(body[name], _NUMBER):
+                    raise InventoryError(f"{name} must be a number", 422)
+                return event("updated", inventory.record_usage(
+                    key, body[name]) if name == "use_weight" else inventory.record_usage(key, length_mm=body[name])), events
+            except InventoryError as exc:
+                if exc.status == 404 and str(exc).startswith("missing inventory"):
+                    raise InventoryError(f"No {kind} with ID {key} found.", 404) from None
+                raise
+
+    def client_dispatch_admitted(method, operation, query, body):
+        if method == "GET":
+            return client_dispatch(method, operation, query, body)
+        from . import work_admission
+        try:
+            with work_admission.lease(work_admission.inventory_lock(database)):
+                return client_dispatch(method, operation, query, body)
+        except work_admission.WorkBusy:
+            raise InventoryError("Inventory maintenance is in progress", 503) from None
+
+    async def publish(events):
+        """Tell the open event sockets of each kind what a write changed."""
+        for kind, what, record in events:
+            message = {"type": what, "resource": kind, "payload": record,
+                       "date": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")}
+            for socket in list(listeners[kind]):
+                try:
+                    await asyncio.wait_for(socket.send_json(message), EVENT_SEND_SECONDS)
+                except Exception:   # a socket that cannot take the event is dropped; the write itself has succeeded
+                    listeners[kind].discard(socket)
+
+    def client_failure(exc):
+        """The answer to a failed client request, worded as the other inventory servers word theirs."""
+        if isinstance(exc, InventoryError):
+            status, text = exc.status or 503, str(exc)
+            if text.startswith("missing inventory"):
+                text = "No " + text[len("missing inventory "):] + " found."
+        elif isinstance(exc, http_body.BodyTooLarge):
+            return JSONResponse({"message": "inventory request too large"}, status_code=413)
+        elif isinstance(exc, sqlite3.Error) and not isinstance(exc, sqlite3.IntegrityError):
+            return JSONResponse({"message": "inventory database unavailable"}, status_code=503)
+        else:
+            status, text = 422, "invalid inventory record"
+        if status == 422:
+            return JSONResponse({"detail": [{"loc": ["body"], "msg": text, "type": "value_error"}]}, status_code=422)
+        return JSONResponse({"message": text}, status_code=status)
+
+    async def client_endpoint(request, method, operation):
+        """The full scope of the compatible API, for a listed client."""
+        route = client_route(method, operation)
+        if route != "ok":
+            return JSONResponse({"detail": "Not Found" if route == "none" else "Method Not Allowed"},
+                                status_code=404 if route == "none" else 405)
+        write = method != "GET"
+        if write and not rate_ok(request.client.host):
+            return JSONResponse({"message": "inventory write rate exceeded"}, status_code=429)
+        try:
+            body = {}
+            if method in ("POST", "PUT", "PATCH"):
+                if request.headers.get("origin") or request.headers.get("content-type", "").split(";")[0] != "application/json":
+                    return JSONResponse({"message": "expected a local JSON client"}, status_code=415)
+                if operation[:2] == ["setting", "currency"]:
+                    try:
+                        body = json.loads(await http_body.read_bytes(request, CLIENT_WRITE_CAP))
+                    except ValueError:
+                        raise InventoryError("the body must be JSON", 422) from None
+                else:
+                    body = await http_body.read_json_object(request, cap=CLIENT_WRITE_CAP)
+            answer, events = await run_in_threadpool(client_dispatch_admitted, method, operation,
+                                                     dict(request.query_params), body)
+            if write:
+                log.info("Inventory write accepted: peer=%s %s %s", request.client.host, method, "/".join(operation))
+            await publish(events)
+            return answer if isinstance(answer, Response) else JSONResponse(answer)
+        except (InventoryError, http_body.BodyTooLarge, http_body.BadBody, ValueError, TypeError, OverflowError,
+                sqlite3.Error) as exc:
+            return client_failure(exc)
+
     async def endpoint(request):
-        status = admission(request)
+        status, printer, role = standing(request)
         if status != 200:
             return JSONResponse({"message": "printer not allowed or inventory not ready"}, status_code=status)
         if legacy:
-            # A printer address reads, reports usage and, with the switch, edits a spool: nothing else (3.1(3)).
+            # A printer address reads, reports usage and, with the switch, edits a spool: nothing else (3.1(3)). A listed
+            # client reads the full scope and, when it may write, writes it.
             method = "GET" if request.method == "HEAD" else request.method
             operation = request.path_params["operation"].strip("/").split("/")
-            if not printer_allows(method, operation, edits_on):
+            if role is not None and (method == "GET" or role == inventory_api_clients.READ_WRITE):
+                return await client_endpoint(request, method, operation)
+            if role is not None and method != "GET" and client_route(method, operation) == "none":
+                return JSONResponse({"detail": "Not Found"}, status_code=404)
+            if not printer or not printer_allows(method, operation, edits_on):
                 if method == "GET":
                     return JSONResponse({"message": "unknown inventory operation"}, status_code=404)
                 return JSONResponse({"message": "not allowed from a printer address"}, status_code=403)
@@ -377,6 +680,8 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
                 cap = (PRINTER_PATCH_CAP if request.method == "PATCH" else 1024) if legacy else 1 << 20
                 body = await http_body.read_json_object(request, cap=cap)
             result = await run_in_threadpool(dispatch_admitted, request, body)
+            if legacy and request.method in ("PUT", "PATCH"):
+                await publish([("spool", "updated", compat_record("spool", result))])
             if legacy and request.method == "PUT":
                 log.info("Moonraker inventory usage accepted: peer=%s spool=%s", request.client.host, result["id"])
                 return JSONResponse({"id": result["id"]})
@@ -392,21 +697,28 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
         except sqlite3.Error:
             return JSONResponse({"message": "inventory database unavailable"}, status_code=503)
 
-    async def spool_socket(socket):
-        # Moonraker gates extrusion reporting on this connection. The native
-        # store retains archived spools and has no delete operation to announce.
-        if "origin" in socket.headers or admission(socket) != 200:
-            await socket.close(code=1008)
-            return
-        await socket.accept()
-        if (await socket.receive())["type"] != "websocket.disconnect":
-            await socket.close(code=1003)
+    def event_socket(kind):
+        async def serve(socket):
+            # Moonraker gates extrusion reporting on the spool connection; clients follow every kind through it.
+            # Events come from writes made through this listener.
+            if "origin" in socket.headers or admission(socket) != 200 or sum(map(len, listeners.values())) >= EVENT_LISTENERS:
+                await socket.close(code=1008)
+                return
+            await socket.accept()
+            listeners[kind].add(socket)
+            try:
+                if (await socket.receive())["type"] != "websocket.disconnect":
+                    await socket.close(code=1003)
+            finally:
+                listeners[kind].discard(socket)
+        return serve
 
     nfc_route = Route("/api/v1/nfc/{uid}", nfc_lookup, methods=["GET"])
     if nfc_read_only:
         # main() serves this application only on a listener that requires a client certificate.
         return _legacy_app([nfc_route], lifespan=lifespan)
-    routes = [WebSocketRoute("/api/v1/spool", spool_socket)]
+    # Only the listener announces writes, so only it serves the filament and vendor sockets.
+    routes = [WebSocketRoute(f"/api/v1/{kind}", event_socket(kind)) for kind in (LIST_KINDS if legacy else ("spool",))]
     if legacy:
         # Legacy Moonraker may address the Hub by an existing DNS name. Drop proxy headers and enforce the peer
         # allowlist on HTTP and WebSocket. nfc and readiness first; the catch-all answers (and refuses) the rest.
@@ -464,6 +776,8 @@ def main():
                         help="serve only remote Moonraker spool checks and extrusion over mutual TLS")
     parser.add_argument("--nfc-read-only", action="store_true", help="only tag lookup; requires mutual TLS")
     parser.add_argument("--legacy-policy", type=Path, help="managed same-port stock Moonraker compatibility")
+    parser.add_argument("--api-clients", type=Path,
+                        help="the client list file (default: the credential the service manager hands over)")
     parser.add_argument("--server-cert", type=Path)
     parser.add_argument("--server-key", type=Path)
     parser.add_argument("--client-ca", type=Path, help="dedicated CA for authorized Moonraker clients")
@@ -484,10 +798,15 @@ def main():
     if args.legacy_policy is not None:
         if args.moonraker_bind is not None or any(credentials):
             parser.error("legacy takeovers and mutual TLS listeners are separate services")
-        policy, _ = takeover.read_policy(args.legacy_policy)
+        policy, _ = takeover.read_admission(args.legacy_policy)
+        clients_file = args.api_clients if args.api_clients is not None else inventory_api_clients.listener_path()
+        clients = inventory_api_clients.EMPTY if clients_file is None else inventory_api_clients.read(clients_file)
+        bind = takeover.listener_bind(policy, clients)
+        if bind is None:
+            parser.error("the listener needs a printer address or a listed client")
         uvicorn.run(create_app(args.database, legacy_policy=args.legacy_policy, meta=args.meta,
-                               printer_edits=printer_edits_from_policy(args.legacy_policy)), host=policy.bind,
-                    port=takeover.PORT, proxy_headers=False, access_log=False, limit_concurrency=128,
+                               printer_edits=printer_edits_from_policy(args.legacy_policy), api_clients=clients_file),
+                    host=bind, port=takeover.PORT, proxy_headers=False, access_log=False, limit_concurrency=128,
                     ws_max_size=4096)
         return
     if args.moonraker_bind is not None:
