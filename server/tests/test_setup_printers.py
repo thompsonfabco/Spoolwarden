@@ -879,7 +879,7 @@ def test_forgetting_a_klipper_printer_in_the_console_removes_it_from_the_listene
 
 
 def test_putting_a_scanned_klipper_printer_into_use_in_the_console_admits_it_when_the_listener_is_on(both, names, monkeypatch):
-    """A-RC3: `connect` goes through the same registration as `add` and `address`: the helper is asked with the code."""
+    """`connect` goes through the same registration as `add` and `address`: the helper is asked with the code."""
     from spoolwarden import config
     from spoolwarden import moonraker_takeover as takeover
     from spoolwarden.enterprise.auth import helper_client

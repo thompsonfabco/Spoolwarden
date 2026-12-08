@@ -361,13 +361,13 @@ def test_a_unit_that_does_not_start_after_the_save_is_named_with_data_intact_and
 
 
 def test_a_unit_the_run_stopped_and_never_started_is_not_named_for_its_journal(tmp_path):
-    """A-N5: `filament-kit.service (inactive)` was stopped by the run; its journal says nothing about the failed step."""
+    """`hub-main.service (inactive)` was stopped by the run; its journal says nothing about the failed step."""
     write_settings(tmp_path, backend="native", modules={"server": True})
-    _, line = pf.outcome(pf.read_settings(tmp_path), 6, 1, "filament-kit.service (inactive)")
-    assert "journalctl -u filament-kit.service" not in line and f"journalctl -u {pf.MIGRATE_UNIT}" in line
+    _, line = pf.outcome(pf.read_settings(tmp_path), 6, 1, "hub-main.service (inactive)")
+    assert "journalctl -u hub-main.service" not in line and f"journalctl -u {pf.MIGRATE_UNIT}" in line
     assert line.endswith("then run: sudo spoolwarden modules apply")
-    _, line = pf.outcome(pf.read_settings(tmp_path), 6, 1, "filament-kit.service (inactive), inventory.service (failed)")
-    assert "journalctl -u inventory.service" in line and "journalctl -u filament-kit.service" not in line
+    _, line = pf.outcome(pf.read_settings(tmp_path), 6, 1, "hub-main.service (inactive), inventory.service (failed)")
+    assert "journalctl -u inventory.service" in line and "journalctl -u hub-main.service" not in line
     assert re.search(r'MIGRATE_UNIT=(\S+)', INSTALL_SH.read_text(encoding="utf-8")).group(1) == pf.MIGRATE_UNIT
 
 
@@ -439,7 +439,7 @@ def test_plain_http_to_a_public_address_is_refused(hub):
 
 
 def test_plain_http_is_accepted_for_a_vpn_overlay_address_as_the_command_accepts_it():
-    """A-RC6: the preflight and the capture make the one decision (inventory_migration._private_host)."""
+    """the preflight and the capture make the one decision (inventory_migration._private_host)."""
     assert pf._private("100.101.102.103") and pf._private("192.168.1.5") and pf._private("127.0.0.1")
     assert not pf._private("100.128.0.1") and not pf._private("8.8.8.8")
     pytest.importorskip("spoolwarden.inventory_migration")
@@ -1026,7 +1026,7 @@ def test_steps_before_the_install_run_in_order_and_stop_at_the_first_refusal(box
     assert f"--release-dir {box.mroot}/0.8.0" in log[0]      # F-06b-4: the space check sizes the program install from the release
     assert log[1] == "cli backup create"
     assert log[2:] == ["systemctl stop t.timer", "systemctl stop hub.service web.service"]       # spoolman.service stays up
-    assert (box.mroot / "0.8.0" / ".phase").read_text().strip() == "3"      # A-RC1: phase 4 is written later, see the order test
+    assert (box.mroot / "0.8.0" / ".phase").read_text().strip() == "3"      # phase 4 is written later, see the order test
     # F-07-1: the installed version is recorded as `previous` before the program install (phase 4), so a cut in it prints
     # the `get.sh --version 0.7.7` line; the same state the wrapper and `updates.half_install` read
     assert (box.root / "state-written").read_text().splitlines() == ["{'previous': '0.7.7'}"]
@@ -1040,7 +1040,7 @@ def test_steps_before_the_install_run_in_order_and_stop_at_the_first_refusal(box
 
 
 def test_phase_4_is_written_just_before_the_first_step_that_replaces_program_files():
-    """A-RC1: a failure in `apt-get` (the dpkg lock) or `pip install --upgrade pip` happens with the 0.7.7 program untouched, so
+    """a failure in `apt-get` (the dpkg lock) or `pip install --upgrade pip` happens with the 0.7.7 program untouched, so
     the failure rule must still see a phase below 4: it starts the stopped units again and says that nothing was changed."""
     text = INSTALL_SH.read_text(encoding="utf-8")
     before = text[text.index("migrate_before_install() {"):text.index("# `--migrate-steps` after")]
@@ -1056,7 +1056,7 @@ def test_phase_4_is_written_just_before_the_first_step_that_replaces_program_fil
 
 @unix
 def test_a_failure_in_the_package_install_restarts_the_stopped_units_and_names_the_rerun_line(box, harness):
-    """A-RC1: the steps end at phase 3 (what `migrate_before_install` now leaves) when `apt-get` or `pip` fails."""
+    """the steps end at phase 3 (what `migrate_before_install` now leaves) when `apt-get` or `pip` fails."""
     p, log = _wrapper(box, harness, phase=3, rc=1)
     assert p.returncode == 1 and log[-1].startswith("Migration failed: nothing was changed") and pf.MIGRATE_LINE in log[-1]
     assert [c for c in calls(box) if c.startswith("systemctl start")] == ["systemctl start a.service", "systemctl start b.service", "systemctl start t.timer"]
@@ -1835,7 +1835,7 @@ def test_the_update_output_names_the_printers_and_the_one_way_to_switch_the_list
 
 
 def test_the_report_reads_the_listener_as_it_is_when_it_reports_not_as_it_was_at_the_cutover(server_env, monkeypatch):
-    """A-RC2: the cutover only installs the listener's unit; `modules apply` starts it. Cutover, then apply, then finish, with
+    """the cutover only installs the listener's unit; `modules apply` starts it. Cutover, then apply, then finish, with
     no fixed `takeover.state`: the finish line, the console's inventory state and the API answer must not warn about a listener
     that is on, and must still warn while it is off."""
     from types import SimpleNamespace
@@ -1843,7 +1843,9 @@ def test_the_report_reads_the_listener_as_it_is_when_it_reports_not_as_it_was_at
     from spoolwarden.api import routes_inventory
     from spoolwarden.setup_console import inventory_state
     e = server_env
-    takeover, _ = _klipper_on_this_hub(monkeypatch, server="http://127.0.0.1:7912", listener_on=False)
+    from spoolwarden import moonraker_takeover as mt
+    port = mt.PORT      # the compatibility listener's port, as the code has it
+    takeover, _ = _klipper_on_this_hub(monkeypatch, server=f"http://127.0.0.1:{port}", listener_on=False)
     live = {"on": False}        # the unit's state: only installed after the cutover, enabled by `modules apply`
     monkeypatch.setattr(takeover, "state", lambda cfg: SimpleNamespace(on=live["on"]))
     pending = e.im._printers_pending({})                                        # the cutover records the printers
@@ -1855,14 +1857,14 @@ def test_the_report_reads_the_listener_as_it_is_when_it_reports_not_as_it_was_at
     e.results["read_report"] = report
     said = []
     e.um.finish(out=said.append)                                                # `modules apply` has not run yet
-    assert any("Voron reports to this Hub's port 7912" in line for line in said)
+    assert any(f"Voron reports to this Hub's port {port}" in line for line in said)
     assert [p["reason"] for p in inventory_state.printers_pending(report)] == ["listener_off"]
     live["on"] = True                                                           # `modules apply` started the listener
     said.clear()
     e.um.finish(out=said.append)
-    assert not any("7912" in line or "listener" in line.lower() or "klipper-compat" in line for line in said)
+    assert not any(str(port) in line or "listener" in line.lower() or "klipper-compat" in line for line in said)
     assert inventory_state.printers_pending(report) == [] and routes_inventory._pending(report) == []
-    other = SimpleNamespace(printer_id="v2", name="Prusa", server="192.0.2.9:7912", reason="elsewhere")
+    other = SimpleNamespace(printer_id="v2", name="Prusa", server=f"192.0.2.9:{port}", reason="elsewhere")
     report.printers_pending = (*pending, other)                                 # another printer's own reason is never dropped
     assert [p["printer_id"] for p in inventory_state.printers_pending(report)] == ["v2"]
 

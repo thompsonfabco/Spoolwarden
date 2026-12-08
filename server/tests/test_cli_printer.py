@@ -634,7 +634,7 @@ def test_use_puts_a_found_klipper_printer_into_use(capsys):
 
 
 def test_use_says_what_the_klipper_listener_did(capsys, monkeypatch):
-    """A-RC3: the note of the listener (or its offer) is printed after the printer is put into use."""
+    """the note of the listener (or its offer) is printed after the printer is put into use."""
     import os
     from spoolwarden import moonraker_takeover as takeover
     seed()

@@ -247,7 +247,7 @@ def test_run_apply_writes_the_import_report_a_cut_update_left_unwritten(monkeypa
 
 
 def test_a_repair_through_modules_apply_clears_the_updaters_record_of_the_failed_install(monkeypatch):
-    """A-N6: after `update-migrate finish` did not run, the 0.7.7 updater's `failed=0.8.0` must not outlive the repair."""
+    """after `update-migrate finish` did not run, the 0.7.7 updater's `failed=0.8.0` must not outlive the repair."""
     from spoolwarden import updates
 
     monkeypatch.setattr(cli.context, "_require_root", lambda: True)

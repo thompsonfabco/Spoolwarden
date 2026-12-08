@@ -554,7 +554,7 @@ def test_a_full_queue_refuses_the_next_change_and_cuts_no_line(hub, monkeypatch)
 
 
 def test_a_removal_while_another_printer_cannot_be_found_says_the_address_was_kept_and_names_the_command(hub, capsys):
-    """A-RC4: the job keeps the list when it cannot compare every address; it must never report "needed no change"."""
+    """the job keeps the list when it cannot compare every address; it must never report "needed no change"."""
     hub.raw = {**LAN_CFG, "native_moonraker": {"bind": "0.0.0.0", "clients": ["192.168.50.18", "192.168.50.19"]}}
     hub.names = {"b.test": ["192.168.50.19"]}       # "c" is switched off with a name that does not resolve now
     hub.printers = {"b": _klipper("b", "b.test"), "c": _klipper("c", "c.local")}       # "a" (192.168.50.18) was removed
@@ -575,7 +575,7 @@ def test_a_removal_with_every_address_known_still_drops_the_address_and_keeps_qu
 
 
 def test_a_batch_a_failed_job_did_not_apply_stays_for_the_next_job(hub, monkeypatch, capsys):
-    """A-RC5: the work file goes only after the change was applied."""
+    """the work file goes only after the change was applied."""
     _one_printer(hub)
     ops_printers._klipper_listener({"op": "klipper_listener", "id": "a", "change": "add"})
     real = takeover.follow_printers
@@ -612,7 +612,7 @@ def test_a_killed_job_leaves_its_batch_and_a_later_change_is_applied_with_it(hub
 
 
 def test_a_console_klipper_job_that_is_running_drains_a_change_queued_while_it_ran(hub, monkeypatch, tmp_path):
-    """A-RC5: the queue op's start of `klipper_compat` is a no-op while that unit runs; the running job drains the queue."""
+    """the queue op's start of `klipper_compat` is a no-op while that unit runs; the running job drains the queue."""
     _one_printer(hub)
     request = tmp_path / "request"
     request.write_text("x", encoding="utf-8")

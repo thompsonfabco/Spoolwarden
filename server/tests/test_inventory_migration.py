@@ -136,18 +136,18 @@ def test_a_changed_record_with_equal_counts_is_still_a_difference(api):
 
 def test_plain_http_is_for_private_addresses_only(api):
     with pytest.raises(mig.MigrationError, match="private network"):
-        mig.capture(mig.Source("url", "", "http://8.8.8.8:7912"), mig.Answers())
+        mig.capture(mig.Source("url", "", "http://8.8.8.8:7000"), mig.Answers())
     assert not api.calls
 
 
 def test_plain_http_is_accepted_on_a_vpn_overlay_address_as_on_a_private_one(api):
-    """A-RC6: 100.64.0.0/10 (Tailscale and other overlays) is neither private nor loopback to Python's `ipaddress`; the owner
+    """100.64.0.0/10 (Tailscale and other overlays) is neither private nor loopback to Python's `ipaddress`; the owner
     types the command himself, so the command takes it."""
-    snap = mig.capture(mig.Source("url", "", "http://100.101.102.103:7912"), mig.Answers())
+    snap = mig.capture(mig.Source("url", "", "http://100.101.102.103:7000"), mig.Answers())
     assert snap.spools
-    assert mig.plain_http_allowed("http://100.101.102.103:7912") and mig.plain_http_allowed("http://192.168.1.5:7912")
-    assert mig.plain_http_allowed("https://8.8.8.8:7912") and not mig.plain_http_allowed("http://8.8.8.8:7912")
-    assert not mig.plain_http_allowed("http://100.128.0.1:7912")        # just above the range
+    assert mig.plain_http_allowed("http://100.101.102.103:7000") and mig.plain_http_allowed("http://192.168.1.5:7000")
+    assert mig.plain_http_allowed("https://8.8.8.8:7000") and not mig.plain_http_allowed("http://8.8.8.8:7000")
+    assert not mig.plain_http_allowed("http://100.128.0.1:7000")        # just above the range
 
 
 def test_a_spoolwarden_inventory_is_not_a_source(monkeypatch):
@@ -1594,7 +1594,7 @@ def test_the_sweep_removes_only_the_imports_own_old_scratch_from_the_backups_fol
 
 
 def test_the_sweep_also_removes_an_old_read_folder_a_stopped_cli_check_left_beside_the_hubs_data(native):
-    """A-N9: the root CLI's file check reads a full copy of the source in `.import-read-<hex>` beside the Hub's data."""
+    """the root CLI's file check reads a full copy of the source in `.import-read-<hex>` beside the Hub's data."""
     root = mig._scratch_root()
     old, new, other = root / ".import-read-cc", root / ".import-read-dd", root / "not-ours"
     for d in (old, new, other):
@@ -1665,18 +1665,19 @@ def test_the_import_jobs_run_in_the_job_unit_which_has_no_run_time_limit_of_the_
 REPO_ROOT = Path(__file__).resolve().parents[2]  # the checkout the docs and the unit file are read from
 
 
-def test_the_api_doc_says_info_answers_with_the_spoolman_api_version_not_the_hubs():
-    """B-RC1: `GET /info` returns COMPAT_INFO, the Spoolman API version the Hub implements."""
+def test_the_api_doc_says_info_answers_with_the_api_version_it_implements_not_the_hubs():
+    """`GET /info` returns COMPAT_INFO, the API version the Hub implements."""
     service = pytest.importorskip("spoolwarden.native_inventory_service", reason="the server dependencies are not installed here")
     doc = (REPO_ROOT / "docs" / "compatible-inventory-api.md").read_text(encoding="utf-8")
     line = next(ln for ln in doc.splitlines() if "GET /info" in ln)
-    assert service.COMPAT_INFO["version"] in line and service.COMPAT_INFO["name"].split()[0] in line
-    assert "not Spoolman's" not in line
+    assert service.COMPAT_INFO["version"] in line and "own name" in line
+    assert "own name and version" not in line
 
 
 def test_the_import_docs_name_the_networks_the_unit_really_allows():
-    """B-RC2: the page's filter is the unit's `IPAddressAllow` line; the doc and the OutsideNetwork docstring list those entries."""
-    unit = (REPO_ROOT / "install" / "systemd" / "filament-kit.service").read_text(encoding="utf-8")
+    """the page's filter is the unit's `IPAddressAllow` line; the doc and the OutsideNetwork docstring list those entries."""
+    units = [p.read_text(encoding="utf-8") for p in (REPO_ROOT / "install" / "systemd").glob("*.service")]
+    unit = next(text for text in units if "IPAddressAllow=localhost 10.0.0.0/8" in text)
     allowed = next(ln for ln in unit.splitlines() if ln.startswith("IPAddressAllow=")).split("=", 1)[1].split()
     doc = (REPO_ROOT / "docs" / "architecture" / "EXTENSIBILITY_FRAMEWORKS.md").read_text(encoding="utf-8")
     page = doc[doc.index("The page reads the source's certificate"):].split("Who may reach it", 1)[0]

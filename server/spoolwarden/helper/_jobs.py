@@ -218,7 +218,7 @@ def _kick_later(name: str, queue: Path) -> None:
         return
     try:
         r = subprocess.run(["systemd-run", "--collect", f"--on-active={KICK_AFTER_S}s", f"--unit=spoolwarden-follow-kick-{time.time_ns()}", "/bin/sh",
-                            "-c", 'if [ -e "$1" ] || [ -e "$1.work" ]; then exec systemctl start --no-block "$2"; fi', "sh", str(queue), job_unit(name)],
+                            "-c", 'if [ -e "$1" -o -e "$1.work" ]; then exec systemctl start --no-block "$2"; fi', "sh", str(queue), job_unit(name)],
                            capture_output=True, text=True, timeout=60, check=False)
         if r.returncode != 0:
             log.warning("setup helper: the second start of %s was refused: %s", name, r.stderr.strip()[:200])
