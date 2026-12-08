@@ -660,7 +660,7 @@ def test_overview_is_remembered_briefly(app, owned, monkeypatch):
 
 
 def test_the_overview_has_no_fields_fix_any_more(app, owned):
-    """The built-in inventory has the kit's fields from the start: no row offers `fields`, and the route is gone."""
+    """The built-in inventory has its own fields from the start: no row offers `fields`, and the route is gone."""
     c = client(app)
     assert not any(x["action"] == "ensure_fields" for x in c.get("/setup/api/overview").json()["rows"])
     assert post(c, "fields", {}).status_code in (404, 405)

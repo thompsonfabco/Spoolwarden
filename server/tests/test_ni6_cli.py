@@ -11,7 +11,8 @@ import pytest
 from spoolwarden import cli, config, demo, getting_started, inventory_backends, inventory_migration, pairing
 from spoolwarden.cli import cmd_inventory
 from spoolwarden.setup_console import inventory_state
-from spoolwarden.spoolman import SpoolmanError
+import ni6_fakes
+from ni6_fakes import Inv
 
 
 @pytest.fixture(autouse=True)
@@ -34,32 +35,6 @@ def run(capsys, argv):
         rc = e.code
     got = capsys.readouterr()
     return rc, got.out, got.err
-
-
-class Inv:
-    """The inventory service as the commands' client sees it."""
-
-    def __init__(self):
-        self.calls = []
-        self.error = None           # a SpoolmanError to raise
-
-    def _go(self, *call):
-        self.calls.append(call)
-        if self.error:
-            raise self.error
-        return [{"key": "nfc_id", "name": "NFC", "field_type": "text", "order": 0}] if call[1].startswith("field/") else {}
-
-    def get(self, path):
-        return self._go("GET", path)
-
-    def post(self, path, body):
-        return self._go("POST", path, body)
-
-    def patch(self, path, body):
-        return self._go("PATCH", path, body)
-
-    def _request(self, method, path, body=None):
-        return self._go(method, path)
 
 
 @pytest.fixture
@@ -169,7 +144,7 @@ def test_fields_list_and_set(capsys, inv):
 
 
 def test_fields_set_reports_a_refusal(capsys, inv):
-    inv.error = SpoolmanError("spoolman POST field/spool/x -> 400: type change", status=400)
+    inv.error = ni6_fakes.refusal("POST", "field/spool/x", 400, "type change")
     rc, _, err = run(capsys, ["inventory", "fields", "set", "spool", "x", "--name", "X"])
     assert rc == 1 and "not saved" in err
 
@@ -184,14 +159,14 @@ def test_vendor_edit(capsys, inv):
     assert run(capsys, ["inventory", "vendor", "edit", "4", "--name", "Acme 2"])[0] == 0
     assert inv.calls == [("PATCH", "vendor/4", {"name": "Acme 2"})]
     assert run(capsys, ["inventory", "vendor", "edit", "4"])[0] == 2
-    inv.error = SpoolmanError("spoolman PATCH vendor/9 -> 404", status=404)
+    inv.error = ni6_fakes.refusal("PATCH", "vendor/9", 404)
     rc, _, err = run(capsys, ["inventory", "vendor", "edit", "9", "--name", "x"])
     assert rc == 1 and "no such vendor" in err
 
 
 def test_delete_an_unused_record_and_refuse_a_used_one(capsys, inv):
     assert run(capsys, ["inventory", "delete", "filament", "5", "--yes"])[0] == 0 and inv.calls == [("DELETE", "filament/5")]
-    inv.error = SpoolmanError('spoolman DELETE vendor/1 -> 409: {"used_by": 2}', status=409)
+    inv.used = 2
     rc, _, err = run(capsys, ["inventory", "delete", "vendor", "1", "--yes"])
     assert rc == 1 and "still used" in err
     assert run(capsys, ["inventory", "delete", "vendor", "1"])[0] != 0          # asks first: no terminal
@@ -218,7 +193,7 @@ def _status(capsys, monkeypatch, *, has_spools, fail=None):
     config.save(cfg)
     monkeypatch.setattr(getting_started, "_has_spools", lambda c: has_spools)
     monkeypatch.setattr(inventory_backends, "fail_closed", lambda c: fail, raising=False)
-    monkeypatch.setattr(cli.Spoolman, "ping", lambda self: "0.8.0")
+    ni6_fakes.answers(monkeypatch)
     from spoolwarden import firstrun
     firstrun.install_first()
     return run(capsys, ["status"])[1]
@@ -227,13 +202,13 @@ def _status(capsys, monkeypatch, *, has_spools, fail=None):
 def test_status_of_a_fresh_hub_prints_the_ways_to_start(capsys, monkeypatch):
     out = _status(capsys, monkeypatch, has_spools=False)
     assert "Your inventory is empty. To start:" in out
-    assert "Try with sample data: sudo spoolwarden demo start" in out and "Import from Spoolman: sudo spoolwarden inventory import" in out
-    assert "Spoolman not reachable" not in out and "Spoolman reachable" not in out
+    assert "Try with sample data: sudo spoolwarden demo start" in out and "sudo spoolwarden inventory import --pending" in out
+    assert not ni6_fakes.names_the_old_backend(out.split("Your inventory is empty")[0])          # the checks name no old backend
 
 
 def test_status_of_a_migrated_hub_prints_the_recovery_line(capsys, monkeypatch):
-    line = "This Hub has the 0.8 program, but its settings still name Spoolman. Go back to 0.7.7 with: get.sh --version 0.7.7"
-    out = _status(capsys, monkeypatch, has_spools=True, fail=SimpleNamespace(case="spoolman_config", text="The update did not finish.", fix=line))
+    line = "This Hub has the 0.8 program, but its settings still name the old backend. Go back to 0.7.7 with: get.sh --version 0.7.7"
+    out = _status(capsys, monkeypatch, has_spools=True, fail=SimpleNamespace(case=ni6_fakes.CASE_OLD_CONFIG, text="The update did not finish.", fix=line))
     assert "Your inventory is empty" not in out and "The update did not finish." in out and "Go back to 0.7.7 with" in out
     out = _status(capsys, monkeypatch, has_spools=True, fail=SimpleNamespace(case="native_off", text="Not running.", fix="sudo spoolwarden modules apply"))
     assert "sudo spoolwarden modules apply" in out

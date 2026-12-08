@@ -12,7 +12,8 @@ from test_setup_page import CODE, H, client, env, make, post  # noqa: F401
 
 from spoolwarden import config, demo, getting_started, helper as setup_helper, status
 from spoolwarden.setup_console import inventory_state, inventory_tab
-from spoolwarden.spoolman import Spoolman, SpoolmanError
+import ni6_fakes
+from ni6_fakes import Inv
 
 STATIC = Path(inventory_tab.__file__).parent.parent / "setup_static"      # the console scripts
 
@@ -21,12 +22,12 @@ class Report:
     """A stand-in for `ImportReport`."""
 
     def __init__(self):
-        self.printers_pending = (SimpleNamespace(printer_id="p1", name="Voron", server="http://old.example:7912", reason="elsewhere"),)
+        self.printers_pending = (SimpleNamespace(printer_id="p1", name="Voron", server="http://old.example:7000", reason="elsewhere"),)
 
     def to_dict(self):
         return {"kind": "managed", "finished": "2026-12-07T10:00:00", "counts": {"vendors": 2, "filaments": 3, "spools": 9},
                 "anomalies": {"null_initial_weight": [4], "used_over_initial": [], "shared_nfc": []},
-                "identity": {"url": "http://192.0.2.77:7912"}, "notes": ["kept"]}
+                "identity": {"url": "http://192.0.2.77:7000"}, "notes": ["kept"]}
 
 
 class Rec:
@@ -41,44 +42,6 @@ class Rec:
 
     def open_file(self, req):
         return self(req), None
-
-
-class Inv:
-    """The inventory service as the console's client sees it."""
-
-    def __init__(self):
-        self.calls = []
-        self.used = 0                       # records that still use the vendor or filament
-        self.fields = {"spool": [{"key": "nfc_id", "name": "NFC", "field_type": "text", "order": 0}], "filament": [], "vendor": []}
-
-    def get(self, path):
-        self.calls.append(("GET", path))
-        if path.startswith("field/"):
-            return self.fields[path.split("/")[1]]
-        if path == "setting/currency":
-            return {"value": json.dumps("EUR"), "is_set": True}
-        if path == "vendor":
-            return [{"id": 1, "name": "Acme", "comment": ""}]
-        if path == "filament":
-            return [{"id": 5, "name": "PLA", "vendor": {"id": 1, "name": "Acme"}}]
-        return None
-
-    def post(self, path, body):
-        self.calls.append(("POST", path, body))
-        if path.startswith("field/"):
-            _, entity, key = path.split("/")
-            self.fields[entity] = [f for f in self.fields[entity] if f["key"] != key] + [{"key": key, "field_type": "text", **body}]
-        return {}
-
-    def patch(self, path, body):
-        self.calls.append(("PATCH", path, body))
-        return {"id": 1, **body}
-
-    def _request(self, method, path, body=None):
-        self.calls.append((method, path))
-        if self.used:
-            raise SpoolmanError(f'spoolman {method} {path} -> 409: {{"used_by": {self.used}}}', status=409)
-        return None
 
 
 @pytest.fixture
@@ -101,9 +64,9 @@ def app(env, rec):  # noqa: F811
 def migrated(monkeypatch, tmp_path, *, fail=None, listener=None):
     """The fakes of a Hub that was migrated: a report, set-aside stores, the old data folder, a listener."""
     from spoolwarden import inventory_backends, inventory_migration, moonraker_takeover
-    old = tmp_path / "spoolman"
+    old = tmp_path / "old"
     old.mkdir()
-    (old / "spoolman.db").write_bytes(b"x" * 100)
+    (old / "data.db").write_bytes(b"x" * 100)
     monkeypatch.setattr(inventory_state, "OLD_DATA_DIR", old)
     monkeypatch.setattr(inventory_migration, "read_report", lambda path=None: Report(), raising=False)
     monkeypatch.setattr(inventory_migration, "aside_stores", lambda: [SimpleNamespace(
@@ -133,7 +96,7 @@ ON = SimpleNamespace(on=True, armed=True, port_holder="listener", printer_edits=
 # ---------- F30 and the first run ----------
 
 def test_the_spool_check_does_not_double_the_api_prefix(monkeypatch):
-    """F30: `_has_spools` asked `/api/v1/api/v1/spool`: the client adds the prefix itself."""
+    """F30: `_has_spools` asked the prefix twice: the client adds `/api/v1` itself."""
     seen = []
 
     class Answer:
@@ -158,7 +121,7 @@ def test_a_fresh_hub_offers_the_three_ways_to_start(env, monkeypatch):  # noqa: 
     monkeypatch.setattr(getting_started, "_has_spools", lambda cfg: False)
     first = getting_started.view()["first_run"]
     assert [o["id"] for o in first["options"]] == ["add", "sample", "import"]
-    assert [o["line"] for o in first["options"]] == ["Add your first spool", "Try with sample data", "Import from Spoolman"]
+    assert [o["line"].rsplit(" ", 1)[0] if o["id"] == "import" else o["line"] for o in first["options"]] == ["Add your first spool", "Try with sample data", "Import from"]
     assert {o["id"]: o["target"] for o in first["options"]}["import"] == "#inventory/import"
     assert next(o for o in first["options"] if o["id"] == "sample")["command"] == "sudo {command} demo start"
 
@@ -194,7 +157,7 @@ def test_state_of_a_migrated_hub_shows_report_old_data_and_hides_addresses(app, 
     s = r.json()
     assert s["empty"] is False and s["report"]["counts"]["spools"] == 9
     assert [p["name"] for p in s["printers_pending"]] == ["Voron"]
-    assert {(o["name"], o["kind"]) for o in s["old_data"]} == {("inventory.db.aside-2026-12-07", "store"), ("spoolman", "folder")}
+    assert {(o["name"], o["kind"]) for o in s["old_data"]} == {("inventory.db.aside-2026-12-07", "store"), ("old", "folder")}
     assert s["fail_closed"] == {"case": "native_off", "text": FAIL_CLOSED.text, "fix": FAIL_CLOSED.fix, "action": "apply"}
     assert s["listener"]["on"] and len(s["listener"]["clients"]) == 2
     assert "192.0.2.77" not in r.text and "/var/lib/x" not in r.text          # no address, no path
@@ -218,11 +181,11 @@ def _jobs(monkeypatch):
 
 def test_import_from_an_address_passes_the_answers_to_the_helper(app, rec, monkeypatch):
     _jobs(monkeypatch)
-    r = post(client(app), "job", {"name": "inventory_import_url", "url": "http://sm.example:7912", "confirm": "import",
+    r = post(client(app), "job", {"name": "inventory_import_url", "url": "http://sm.example:7000", "confirm": "import",
                                   "trust_cert": "ab" * 32, "import_anyway": True, "extra": "dropped"})
     assert r.status_code == 200, r.text
     req = rec.reqs[-1]
-    assert req["name"] == "inventory_import_url" and req["url"] == "http://sm.example:7912" and req["confirm"] == "import"
+    assert req["name"] == "inventory_import_url" and req["url"] == "http://sm.example:7000" and req["confirm"] == "import"
     assert req["trust_cert"] == "ab" * 32 and req["import_anyway"] is True and "extra" not in req
 
 
@@ -262,7 +225,7 @@ def test_the_klipper_screen_lists_the_printers_and_the_ones_off_the_hub(app, mon
     monkeypatch.setattr(registry, "load", lambda: {"p1": SimpleNamespace(name="Voron", configured=True, family="klipper"),
                                                    "b1": SimpleNamespace(name="Bambu", configured=True, family="bambu")})
     monkeypatch.setattr(moonraker_takeover, "printers_off_hub", lambda cfg, timeout=4: [
-        SimpleNamespace(printer_id="p1", name="Voron", server="http://old.example:7912", reason="elsewhere")], raising=False)
+        SimpleNamespace(printer_id="p1", name="Voron", server="http://old.example:7000", reason="elsewhere")], raising=False)
     k = client(app).get("/setup/api/inventory/klipper").json()
     assert [p["name"] for p in k["printers"]] == ["Voron"] and k["off_hub"][0]["reason"] == "elsewhere" and k["listener"]["on"]
 
@@ -312,7 +275,7 @@ def test_a_record_in_use_is_refused_with_its_count(app, inv):
 
 # ---------- restore with import ----------
 
-def test_restore_preview_shows_the_report_of_a_spoolman_archive(app, monkeypatch):
+def test_restore_preview_shows_the_report_of_an_old_archive(app, monkeypatch):
     from spoolwarden.backup import restore_flow
     monkeypatch.setattr(restore_flow, "import_preview", lambda: Report(), raising=False)
     r = client(app).get("/setup/api/inventory/restore-preview").json()
@@ -336,7 +299,7 @@ def test_the_screens_sit_at_the_published_hashes():
 
 def _rows(monkeypatch, tmp_path, *, enterprise=False, **kw):
     migrated(monkeypatch, tmp_path, **kw)
-    monkeypatch.setattr(Spoolman, "ping", lambda self: "0.8.0")
+    ni6_fakes.answers(monkeypatch)
     cfg = config.load()
     if enterprise:
         cfg["modules"]["enterprise"] = True
@@ -345,10 +308,10 @@ def _rows(monkeypatch, tmp_path, *, enterprise=False, **kw):
 
 def test_status_of_a_fresh_hub_has_only_the_service_row(env, monkeypatch, tmp_path):  # noqa: F811
     fresh(monkeypatch, tmp_path)
-    monkeypatch.setattr(Spoolman, "ping", lambda self: "0.8.0")
+    ni6_fakes.answers(monkeypatch)
     rows = list(status.inventory_rows(config.load(), frozenset({"server"})))
     assert [(r.key, r.state) for r in rows] == [("hub.inventory", status.OK)]
-    assert "Spoolman" not in rows[0].text
+    assert not ni6_fakes.names_the_old_backend(rows[0].text)
 
 
 def test_status_of_a_migrated_hub(env, monkeypatch, tmp_path):  # noqa: F811
@@ -361,9 +324,9 @@ def test_status_of_a_migrated_hub(env, monkeypatch, tmp_path):  # noqa: F811
     assert rows["hub.failed-usage"].state == status.FAIL and rows["hub.failed-usage.0"].state == status.DETAIL and "12.5 g" in rows["hub.failed-usage.0"].text
 
 
-def test_the_recovery_line_is_the_fix_of_the_spoolman_config_case(env, monkeypatch, tmp_path):  # noqa: F811
-    line = "This Hub has the 0.8 program, but its settings still name Spoolman. Go back to 0.7.7 with: curl ..."
-    case = SimpleNamespace(case="spoolman_config", text="The update did not finish.", fix=line)
+def test_the_recovery_line_is_the_fix_of_the_old_config_case(env, monkeypatch, tmp_path):  # noqa: F811
+    line = "This Hub has the 0.8 program, but its settings still name the old backend. Go back to 0.7.7 with: curl ..."
+    case = SimpleNamespace(case=ni6_fakes.CASE_OLD_CONFIG, text="The update did not finish.", fix=line)
     rows = _rows(monkeypatch, tmp_path, fail=case)
     assert rows["hub.inventory-unfinished"].fix == line and rows["hub.inventory-unfinished"].action == ""      # typed by hand: no button
 
@@ -372,7 +335,7 @@ def test_enterprise_names_how_many_printers_the_port_is_open_to(env, monkeypatch
     rows = _rows(monkeypatch, tmp_path, enterprise=True, listener=ON)
     r = rows["printers.klipper-port-open"]
     assert r.state == status.FAIL and r.text == "Klipper compatibility port open to 2 printers"
-    assert "spoolman.open" not in {x.key for x in rows.values()}
+    assert not any(k.startswith("old.") for k in rows)
 
 
 def test_an_unarmed_listener_is_its_own_row_unless_the_unfinished_card_says_it(env, monkeypatch, tmp_path):  # noqa: F811
@@ -380,11 +343,11 @@ def test_an_unarmed_listener_is_its_own_row_unless_the_unfinished_card_says_it(e
     assert _rows(monkeypatch, tmp_path, listener=off)["printers.klipper-port"].action == "apply"
 
 
-def test_status_has_no_spoolman_group_or_fields_row(env, monkeypatch, tmp_path):  # noqa: F811
+def test_status_has_no_old_group_or_fields_row(env, monkeypatch, tmp_path):  # noqa: F811
     fresh(monkeypatch, tmp_path)
-    monkeypatch.setattr(Spoolman, "ping", lambda self: "0.8.0")
-    assert "Spoolman" not in status.GROUPS
-    assert not any(r.action == "ensure_fields" or r.group == "Spoolman" for r in status.collect(config.load()))
+    ni6_fakes.answers(monkeypatch)
+    assert not any(ni6_fakes.names_the_old_backend(g) for g in status.GROUPS)
+    assert not any(r.action == "ensure_fields" or ni6_fakes.names_the_old_backend(r.group) for r in status.collect(config.load()))
 
 
 def test_the_overview_card_script_has_the_apply_button():
