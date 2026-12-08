@@ -79,6 +79,9 @@ KEEP | server/spoolwarden/helper/server.py | "filament_kit\.helper" | 1 | K13 | 
 KEEP | server/spoolwarden/bridge/klipper/lanes.py | "filament-kit" | 1 | K14 | lane source recognition: data on printers
 KEEP | server/spoolwarden/bridge/usage.py | CALIB_PREFIX | 1 | K14 | calibration prefix match: data from older runs
 KEEP | server/spoolwarden/local_intake_install.py | filament-kit-vision | 5 | K15 | vision legacy cleanup
+KEEP | services/vision/install/spoolwarden-vision.sh | ^LEGACY_SERVICE_NAME="filament-kit-vision"$ | 1 | K15 | locate previous reader service and state
+KEEP | services/vision/src/spoolwarden_vision/service/cli.py | ^_LEGACY_JSON_FORMAT = "filament-kit"$ | 1 | K20 | keep the accepted reader command option
+KEEP | services/vision/src/spoolwarden_vision/xml_io.py | ^    to_filament_kit_(?:item|dict) = to_intake_(?:item|response) | 2 | K15 | keep reader serialization aliases
 KEEP | install/uninstall.sh | filament-kit-vision|written by filament-kit mcp-route | 5 | K15 | uninstall handles both name sets
 KEEP | install/remote/mcp-route | written by filament-kit mcp-route | 1 | K15 | nginx marker recognition
 KEEP | server/spoolwarden/remote.py | written by filament-kit mcp-route | 1 | K15 | nginx marker recognition

@@ -1,6 +1,7 @@
 """Install, upgrade and remove the local label reader (the `local_intake` module) from its own signed releases.
 
-The reader is a separate program in its own repository (spoolwarden-vision). The kit ships none of its code: this
+The reader source is in services/vision, but its signed packages remain in the spoolwarden-vision release
+repository. The Hub ships none of its code: this
 file downloads a release, checks it the way the kit checks its own (`release.py`: ed25519 over SHA256SUMS, the key
 pinned here), unpacks it and runs that release's installer. The release layout this file expects:
 
