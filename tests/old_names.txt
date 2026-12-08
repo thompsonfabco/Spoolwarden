@@ -221,6 +221,7 @@ OWNS | NI-9 | N7 | strings/
 OWNS | NI-9 | N7 | server/spoolwarden/shared_static/strings.js
 OWNS | NI-9 | N7 | android/app/src/main/res/values/strings.xml
 OWNS | NI-9 | N7 | docs/
+OWNS | NI-9 | N7 | release-notes/
 OWNS | NI-10 | N7 | tools/e2e/
 OWNS | NI-13 | N7 | install/install.sh
 OWNS | NI-13 | N7 | install/migrate_preflight.py
