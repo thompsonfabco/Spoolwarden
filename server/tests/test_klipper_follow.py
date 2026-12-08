@@ -574,6 +574,16 @@ def test_a_removal_with_every_address_known_still_drops_the_address_and_keeps_qu
     assert _admitted(hub) == ["192.168.50.19"] and takeover.KEPT_NOTE not in capsys.readouterr().out
 
 
+def test_an_add_while_another_printer_cannot_be_found_does_not_say_an_address_was_kept(hub, capsys):
+    """D-N1: nothing was removed or moved, so no address of the batch's own is left behind."""
+    hub.raw = {**LAN_CFG, "native_moonraker": {"bind": "0.0.0.0", "clients": ["192.168.50.19"]}}
+    hub.names = {"b.test": ["192.168.50.19"], "a.test": ["192.168.50.18"]}
+    hub.printers = {"a": _klipper("a", "a.test"), "b": _klipper("b", "b.test"), "c": _klipper("c", "c.local")}     # "c" is switched off
+    _op({"id": "a", "change": "add"})
+    said = capsys.readouterr().out
+    assert takeover.KEPT_NOTE not in said and "192.168.50.18" in _admitted(hub)
+
+
 def test_a_batch_a_failed_job_did_not_apply_stays_for_the_next_job(hub, monkeypatch, capsys):
     """the work file goes only after the change was applied."""
     _one_printer(hub)

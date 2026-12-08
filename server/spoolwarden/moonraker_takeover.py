@@ -679,7 +679,8 @@ def follow_printers(cfg: dict, changes: Sequence[tuple[str, bool]], *, offer: bo
     unknown = any(ip is None for ip in seen.values())
     if unknown:
         kept = list(current)        # an address that cannot be compared drops nothing; the stale one waits for --follow
-        notes.append(KEPT_NOTE)     # never "no change": the removed or moved printer's own address may still be admitted
+        if any(not added for _, added in changes):      # a batch of adds only has no address of its own left behind
+            notes.append(KEPT_NOTE)     # never "no change": the removed printer's own address may still be admitted
     else:
         kept = [c for c in current if c in set(seen.values()) or c in readers]
     admitted = []       # the printers whose address the policy now holds
