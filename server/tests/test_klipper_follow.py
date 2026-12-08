@@ -500,6 +500,7 @@ def test_the_second_start_is_collected_so_a_failed_unit_never_blocks_the_next_ki
 @pytest.mark.skipif(not os.path.exists("/bin/sh"), reason="needs a POSIX shell")
 def test_the_second_start_script_exits_0_when_the_queue_is_gone_and_starts_the_job_while_it_is_there(monkeypatch, tmp_path):
     import subprocess
+    run = subprocess.run        # the real one: `_kick_argv` replaces it for the helper's call
     argv = _kick_argv(monkeypatch, tmp_path)
     script = argv[argv.index("-c") + 1]
     fake = tmp_path / "bin"       # a `systemctl` that only says it was called, so no real unit is started
@@ -508,10 +509,10 @@ def test_the_second_start_script_exits_0_when_the_queue_is_gone_and_starts_the_j
     (fake / "systemctl").chmod(0o755)
     monkeypatch.setenv("PATH", f"{fake}{os.pathsep}{os.environ['PATH']}")
     queue = str(tmp_path / "queue")
-    gone = subprocess.run(["/bin/sh", "-c", script, "sh", queue, "the.service"], capture_output=True, text=True, check=False)
+    gone = run(["/bin/sh", "-c", script, "sh", queue, "the.service"], capture_output=True, text=True, check=False)
     assert gone.returncode == 0 and gone.stderr == ""
     (tmp_path / "queue").write_text("add a" + chr(10), encoding="utf-8")
-    here = subprocess.run(["/bin/sh", "-c", script, "sh", queue, "the.service"], capture_output=True, text=True, check=False)
+    here = run(["/bin/sh", "-c", script, "sh", queue, "the.service"], capture_output=True, text=True, check=False)
     assert here.returncode == 7 and "started start --no-block the.service" in here.stderr
 
 
