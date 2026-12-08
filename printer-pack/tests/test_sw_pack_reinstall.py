@@ -8,9 +8,9 @@ from pathlib import Path
 
 import pytest
 
-from test_fkpack import UPSTREAM, data, moon  # noqa: F401  (fixtures; it also puts the pack on sys.path)
+from test_sw_pack import UPSTREAM, data, moon  # noqa: F401  (fixtures; it also puts the pack on sys.path)
 
-import fkpack  # noqa: E402
+import sw_pack  # noqa: E402
 
 
 class Systemd:
@@ -49,7 +49,7 @@ def env(data, tmp_path):
 def mk(data, moon, home, units, sd, answers=None):
     said = []
     ask = answers if answers is not None else (lambda q: True)
-    p = fkpack.Pack(str(data), moon.url, home=str(home), ask=ask, out=said.append, run=sd, units_dir=str(units),
+    p = sw_pack.Pack(str(data), moon.url, home=str(home), ask=ask, out=said.append, run=sd, units_dir=str(units),
                     klipper_dir=str(data.parent / "klipper"))
     p.said = said
     return p

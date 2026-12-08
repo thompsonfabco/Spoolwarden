@@ -10,7 +10,7 @@ import zipfile
 
 import pytest
 
-from test_fkpack import data, fkpack, moon, pack, shell_command
+from test_sw_pack import data, sw_pack, moon, pack, shell_command
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -32,7 +32,7 @@ def bootstrap(tmp_path, monkeypatch):
     with tarfile.open(out / "fk-printer-pack.tar.gz") as archive:
         archive.extractall(extract, filter="data")
     source = extract / "fk-printer-pack"
-    monkeypatch.setattr(fkpack, "HERE", str(source))
+    monkeypatch.setattr(sw_pack, "HERE", str(source))
     return out, source
 
 
@@ -81,8 +81,11 @@ def test_managed_legacy_upgrade_updates_live_payload_but_preserves_settings(data
                 "scripts/fk_spool_check.py", "scripts/fk_load_temp.py", "scripts/fk_load_temp.sh"):
         assert (local / rel).is_symlink(), rel
     assert "MY_LED_GREEN" in (local / "fk_scan_feedback.cfg").read_text()
-    assert "[gcode_macro _FK_SCAN_OK]" not in (local / "fk_spool.cfg").read_text()
+    for name in ("_SW_SCAN_OK", "_FK_SCAN_OK"):     # the feedback (and the earlier names of its macros) lives apart
+        assert "[gcode_macro {}]".format(name) not in (local / "fk_spool.cfg").read_text()
     assert installer.moonraker in (local / "fk_load_temp_command.cfg").read_text()
+    for name in ("SPOOLWARDEN_PACK_MOONRAKER=", "FK_PACK_MOONRAKER="):   # an earlier pack's scripts read the old name
+        assert name in (local / "fk_load_temp_command.cfg").read_text(), name
     assert installer.manifest()["managed_updates"]
 
     # Simulate Moonraker swapping the entire managed directory to a later zip.
@@ -91,19 +94,19 @@ def test_managed_legacy_upgrade_updates_live_payload_but_preserves_settings(data
     shutil.rmtree(payload)
     with zipfile.ZipFile(release / "spoolwarden-printer-pack.zip") as archive:
         archive.extractall(payload)
-    assert fkpack.release_metadata(payload)["version"] == "v0.7.7"
+    assert sw_pack.release_metadata(payload)["version"] == "v0.7.7"
     with (payload / "runtime/fk_spool.cfg").open("a") as file:
         file.write("\n# updated macro payload\n")
     assert "updated macro payload" in (local / "fk_spool.cfg").read_text()
     assert "MY_LED_GREEN" in (local / "fk_scan_feedback.cfg").read_text()
     installer.install([], managed_updates=True)
-    assert fkpack.release_metadata(payload)["version"] == "v0.7.7"
+    assert sw_pack.release_metadata(payload)["version"] == "v0.7.7"
     assert "updated macro payload" in (local / "fk_spool.cfg").read_text()
     assert "MY_LED_GREEN" in (local / "fk_scan_feedback.cfg").read_text()
     assert moon_conf.read_text().count("[update_manager spoolwarden-printer-pack]") == 1
 
     assert installer.uninstall() == 0
-    assert fkpack.UPDATE_SECTION not in moon_conf.read_text()
+    assert sw_pack.UPDATE_SECTION not in moon_conf.read_text()
     assert "[spoolman]" in moon_conf.read_text()
     assert payload.is_dir()  # uninstall doesn't delete a release payload or another user's files
 
@@ -111,17 +114,17 @@ def test_managed_legacy_upgrade_updates_live_payload_but_preserves_settings(data
 def test_refuses_managed_setup_during_print(data, moon, monkeypatch, bootstrap):
     moon.status["print_stats"]["state"] = "printing"
     installer = setup_installer(data, moon, monkeypatch)
-    with pytest.raises(fkpack.PackError, match="confirm Klipper is idle"):
+    with pytest.raises(sw_pack.PackError, match="confirm Klipper is idle"):
         installer.install(["spool"], managed_updates=True)
     assert not Path(installer.update_dir).exists()
     assert not Path(installer.dest).exists()
 
 
 def test_refuses_foreign_nested_updater(data, moon, monkeypatch, bootstrap):
-    installer = setup_installer(data, moon, monkeypatch, {fkpack.UPDATE_SECTION: {"path": "/another/install"}})
+    installer = setup_installer(data, moon, monkeypatch, {sw_pack.UPDATE_SECTION: {"path": "/another/install"}})
     moon_conf = data / "config/moonraker.conf"
     before = moon_conf.read_text()
-    with pytest.raises(fkpack.PackError, match="already configured"):
+    with pytest.raises(sw_pack.PackError, match="already configured"):
         installer.install(["spool"], managed_updates=True)
     assert moon_conf.read_text() == before
     assert not Path(installer.dest).exists() and not Path(installer.update_dir).exists()

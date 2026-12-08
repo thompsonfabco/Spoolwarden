@@ -8,7 +8,9 @@
 
   filament systems (adapter = the code that reads the printer):
     single       Moonraker's one active spool (SET_ACTIVE_SPOOL / CLEAR_ACTIVE_SPOOL)
-    toolchanger  one spool per tool, kept by the Spoolwarden printer pack's _FK_TOOL_SPOOLS macro
+    toolchanger  one spool per tool, kept by the Spoolwarden printer pack's _SW_TOOL_SPOOLS macro (an earlier
+                 pack names it _FK_TOOL_SPOOLS and its gcode FK_SET_TOOL_SPOOL: the bridge reads both and sends
+                 the old name to a printer that shows only the old macro)
     afc          AFC-Klipper-Add-On (Box Turtle ...): AFC_lane objects
     happyhare    Happy Hare: the mmu object's gate arrays
     lanedata     Moonraker's lane_data database namespace (read only)
@@ -21,9 +23,9 @@
       <clear-gcode>CLEAR_ACTIVE_SPOOL</clear-gcode>
     </system>
     <system key="tool-macros" adapter="toolchanger">
-      <spool-var macro="_FK_TOOL_SPOOLS" var="t{tool}"/>
-      <set-gcode>FK_SET_TOOL_SPOOL TOOL={tool} ID={spool}</set-gcode>
-      <clear-gcode>FK_SET_TOOL_SPOOL TOOL={tool} ID=0</clear-gcode>
+      <spool-var macro="_SW_TOOL_SPOOLS" var="t{tool}"/>
+      <set-gcode>SW_SET_TOOL_SPOOL TOOL={tool} ID={spool}</set-gcode>
+      <clear-gcode>SW_SET_TOOL_SPOOL TOOL={tool} ID=0</clear-gcode>
     </system>
     <system key="afc" adapter="afc" detect-object="AFC">
       <set-gcode>SET_SPOOL_ID LANE={lane} SPOOL_ID={spool}</set-gcode>

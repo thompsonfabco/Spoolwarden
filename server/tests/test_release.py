@@ -614,7 +614,7 @@ def test_make_release_tarball_passes_extract_and_the_sums_check(tmp_path, key):
     import tarfile
     with tarfile.open(dist / "fk-printer-pack.tar.gz") as pack:   # the Klipper printer pack asset
         names = pack.getnames()
-        assert "fk-printer-pack/fkpack.py" in names and "fk-printer-pack/cfg/fk_spool.cfg" in names
+        assert "fk-printer-pack/sw_pack.py" in names and "fk-printer-pack/cfg/fk_spool.cfg" in names
         assert not any("/tests" in n or "__pycache__" in n for n in names), names
         assert b"\r\n" not in pack.extractfile("fk-printer-pack/fk-printer-pack.sh").read()
     import zipfile

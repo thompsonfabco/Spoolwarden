@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Spoolwarden printer pack: compare the sliced filament with the active Spoolman spool (print start).
 
-Run by Klipper (RUN_SHELL_COMMAND CMD=fk_spool_check) from _FK_SPOOL_CHECK. Klipper waits for this script, so it
+Run by Klipper (RUN_SHELL_COMMAND CMD=fk_spool_check) from _SW_SPOOL_CHECK. Klipper waits for this script, so it
 only reads and prints. In cancel mode it starts a detached copy of itself (`--cancel MSG`) that, once the start macro
 has released the gcode queue, posts the mismatch message and then asks Moonraker to cancel the print
 (/printer/print/cancel), checking each reply; a failure is logged to printer_data/logs/fk_spool_check.log. Only
@@ -21,7 +21,7 @@ import time
 import urllib.request
 
 MOONRAKER = "http://localhost:7125"
-MOONRAKER = os.environ.get("FK_PACK_MOONRAKER", MOONRAKER)
+MOONRAKER = os.environ.get("SPOOLWARDEN_PACK_MOONRAKER") or os.environ.get("FK_PACK_MOONRAKER", MOONRAKER)  # new name, then old
 SAFE = re.compile(r"[^A-Za-z0-9 .,:()+/_-]")     # what a gcode message may hold (no quote, ; # * { } or newline)
 LOG = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))),
                    "logs", "fk_spool_check.log")   # <printer_data>/config/filament-kit/scripts/this -> <printer_data>/logs
@@ -85,7 +85,7 @@ def start_cancel(msg):
 def cancel(msg, tries=CANCEL_TRIES, wait=CANCEL_WAIT_S):
     """Post the message, then cancel through Moonraker; every reply is checked, failures are logged."""
     try:
-        post_json("/printer/gcode/script", {"script": '_FK_SPOOL_MISMATCH MSG="{}"'.format(safe(msg))})
+        post_json("/printer/gcode/script", {"script": '_SW_SPOOL_MISMATCH MSG="{}"'.format(safe(msg))})
     except Exception as exc:  # noqa: BLE001 - the cancel matters more than the message
         log("mismatch message not shown: {}".format(exc))
     for n in range(tries):
