@@ -230,6 +230,7 @@ class NativeScenariosMixin:
         run.check(sc, "the old inventory's program and unit are gone after the update", not left, ", ".join(left))
         run.check(sc, "its data folder is kept until the owner removes it (D16)", fx.OLD_SPOOLMAN_PATHS[1].is_dir(),
                   str(fx.OLD_SPOOLMAN_PATHS[1]))
+        self._v6_going_back(sc, tree, old, repo)
 
     # ---- V6b) a previous native release updated by a release whose install.sh fails
     def v6b_update_fails(self, sc="v6b") -> None:

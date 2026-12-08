@@ -396,6 +396,61 @@ class ImportScenariosMixin:
         finally:
             inc.close()
 
+    # ---- V6 leg "going back": the listener policy of 0.8.0 with the D7 switch on, then 0.7.7 put back over it
+    def _v6_going_back(self, sc: str, tree: Path, old: str, repo: str) -> None:
+        """Rollback leg of V6: the listener is enabled with the D7 switch on (so 0.8.0 writes `printer_edits` into its policy
+        file), then the previous release's own get.sh reinstalls `old` and its `modules apply` runs. The policy file must come
+        out rewritten without `printer_edits` (0.7.7's Policy.parse accepts that file) and the listener must be active: the
+        unit is active and the port answers. The printer is a fake Moonraker."""
+        run = self.run
+        ips = self._lan_ips()
+        if not ips:
+            run.skip(sc, "going back to the previous release with the listener on", "no private IPv4 address on this host")
+            return
+        fake = self._fake_printer(ips[0], "E2E Printer G", None)
+        try:
+            self._add_printer(sc, "E2E Printer G", ips[0], fake.port)
+            cfg = fx.read_cfg()
+            cfg["inventory_printer_edits"] = True       # the D7 switch
+            fx.write_cfg(cfg)
+            res = self._takeover("enable", ["E2E Printer G"])
+            run.check(sc, "before going back: the listener is on and its policy file carries printer_edits",
+                      res["error"] is None and res["state"].get("on") is True and self._policy_edits(res["policy"]) is True,
+                      str(res))
+            r = run.sh(["bash", str(tree / "get.sh"), "--api", self.rel.api, "--repo", repo, "--version", old],
+                       name="v6-go-back", timeout=3600)
+            run.check(sc, f"{old}'s own get.sh puts {old} back", r.returncode == 0 and fx.installed_version() == old,
+                      r.stdout[-800:] + r.stderr[-800:])
+            r = run.sh(["/usr/local/bin/spoolwarden", "modules", "apply"], name="v6-go-back-apply", timeout=1800)
+            run.check(sc, f"{old}'s modules apply succeeds", r.returncode == 0, r.stdout[-400:] + r.stderr[-400:])
+            after = fx.root_python("from spoolwarden import moonraker_takeover as t\nprint(t.POLICY.read_text() if t.POLICY.exists() else '')")
+            run.check(sc, "the policy file was rewritten without printer_edits and still names the printer's address",
+                      self._policy_edits(after.stdout) is False and ips[0] in after.stdout, after.stdout[-300:])
+            name = fx.root_python("from spoolwarden import moonraker_takeover as t\nprint(t.UNIT)").stdout.strip()
+            unit = subprocess.run(["systemctl", "is-active", name], capture_output=True, text=True).stdout.strip()
+            run.check(sc, "the listener unit is active after going back", unit == "active", unit)
+            run.check(sc, "the listener port answers after going back", self._port_answers(LISTENER_PORT))
+        finally:
+            fake.close()
+
+    @staticmethod
+    def _policy_edits(text: str) -> bool | None:
+        """Whether a listener policy file's text carries `printer_edits: true` (None when it is not a policy file)."""
+        try:
+            info = json.loads(text or "")
+        except ValueError:
+            return None
+        return info.get("printer_edits") is True if isinstance(info, dict) and "clients" in info else None
+
+    @staticmethod
+    def _port_answers(port: int) -> bool:
+        """True when something accepts a TCP connection on this host's `port`."""
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=5):
+                return True
+        except OSError:
+            return False
+
     # ---- V7b) a foreign process on the listener port
     def v7b_foreign_listener(self, sc="v7b") -> None:
         """Plan V7b: with another process holding 7912 the import works and the listener switch is refused until it is freed.

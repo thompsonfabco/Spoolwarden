@@ -271,3 +271,21 @@ def test_the_fake_moonraker_satisfies_the_hubs_write_printer_and_its_included_fi
                 assert f"server: {url}" in fake.files["moonraker.conf"]
         finally:
             fake.close()
+
+
+def test_the_going_back_leg_reads_printer_edits_from_a_policy_file_and_probes_a_port():
+    import socket
+    imp = _load("tools.e2e.scenarios_import")
+    mixin = imp.ImportScenariosMixin
+    on = json.dumps({"armed": True, "printer_edits": True, "bind": "0.0.0.0", "clients": ["192.0.2.4"]})
+    off = json.dumps({"armed": True, "bind": "0.0.0.0", "clients": ["192.0.2.4"]})
+    assert mixin._policy_edits(on) is True and mixin._policy_edits(off) is False
+    assert mixin._policy_edits("") is None and mixin._policy_edits(None) is None and mixin._policy_edits("{}") is None
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        s.listen(1)
+        assert mixin._port_answers(s.getsockname()[1]) is True
+    assert mixin._port_answers(s.getsockname()[1]) is False
+    # V6 runs the leg after its update checks
+    text = (E2E / "scenarios_native.py").read_text(encoding="utf-8")
+    assert text.index("self._v6_going_back(sc, tree, old, repo)") > text.index("def v6_native_update")
