@@ -1,4 +1,4 @@
-STATE | open
+STATE | merged
 # NI-14: plan 3.3 and BUILD-BRIEF-wave2-builder1.md; written at the start commit, updated to the files changed (rebased on 8d1dbb09c)
 android/app/src/main/java/com/thompsonfabco/spoolwarden/net/ApiInventory.kt
 android/app/src/main/java/com/thompsonfabco/spoolwarden/net/InventoryModels.kt
