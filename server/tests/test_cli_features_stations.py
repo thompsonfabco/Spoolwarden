@@ -216,6 +216,20 @@ def test_run_apply_names_the_setup_and_its_features(monkeypatch, capsys):
     assert "Weigh Station answers at: 127.0.0.1 192.0.2.10" in capsys.readouterr().out
 
 
+def test_run_apply_leaves_a_legitimate_rollback_target_and_failed_release_alone(monkeypatch):
+    """R-A2: a Hub that was native on 0.7.x keeps its `previous` through any later apply; `failed` stays too."""
+    from spoolwarden import updates
+
+    monkeypatch.setattr(cli.context, "_require_root", lambda: True)
+    monkeypatch.setattr(apply, "plan", lambda cfg, **kw: [])
+    monkeypatch.setattr(apply, "execute", lambda actions, **kw: None)
+    monkeypatch.setattr(apply, "finish", lambda cfg, **kw: None)
+    updates._write_state(previous="0.7.6", failed="0.8.1")
+    assert context._run_apply(pairing=False) == 0
+    st = updates._read_state()
+    assert st.get("previous") == "0.7.6" and st.get("failed") == "0.8.1"
+
+
 def test_run_apply_writes_the_import_report_a_cut_update_left_unwritten(monkeypatch, capsys):
     from spoolwarden import inventory_migration
 

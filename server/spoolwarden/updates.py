@@ -493,6 +493,26 @@ def idle_problem() -> str | None:
         return None
 
 
+def _migrated_refusal(target: str) -> str | None:
+    """Why `target` cannot be installed over the built-in inventory that the update to 0.8.0 moved this Hub to, or None:
+    a version older than 0.8.0 cannot read it, and the way back is the going-back page (the update moved the data, and
+    there is no undo after the settings were saved). A Hub that was native on 0.7.x has no import report and goes back."""
+    from . import inventory_migration
+    from .inventory_backends import names_spoolman
+
+    try:
+        if release.parse_version(target) >= (0, 8, 0) or names_spoolman(config.load_raw()):
+            return None
+        migrated = (config.paths().state / inventory_migration.REPORT_NAME).exists()
+    except (ReleaseError, OSError, ValueError):
+        return None
+    if not migrated:
+        return None
+    return (f"Spoolwarden {target} cannot read the built-in inventory this Hub moved to when it was updated to 0.8.0, "
+            "so it is not installed. To go back to Spoolman, follow docs/going-back-to-spoolman.md "
+            "(the 0.7.7 get.sh line, then restore the pre-update backup).")
+
+
 def job_refusal(name: str, *, verified: str | None = None) -> str | None:
     """Why the setup console's job `name` (update, rollback) would be refused now, or None; the job checks again, and
     the commands' own guards are the ones that hold. `verified`: the rollback target, already checked by `_kept` (the
@@ -505,6 +525,9 @@ def job_refusal(name: str, *, verified: str | None = None) -> str | None:
     target = verified or _read_state().get("previous")
     if not isinstance(target, str):
         return "no verified earlier version is kept; nothing to roll back to"
+    migrated = _migrated_refusal(target)
+    if migrated:
+        return migrated
     try:
         on = _modules_unfit(target)
     except (OSError, ValueError, ReleaseError) as e:
@@ -958,6 +981,10 @@ def rollback(cfg: dict, *, run: Callable[[list[str]], int] = default_run) -> int
     if not isinstance(target, str) or not _kept(target):
         output.error("no earlier version is kept, so there is nothing to roll back to.")
         return output.FAILED
+    migrated = _migrated_refusal(target)
+    if migrated:
+        output.err(f"error: {migrated}")
+        return 1
     if not _modules_fit(target):
         return 1
     if not _schema_fits(target):

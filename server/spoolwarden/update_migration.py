@@ -153,6 +153,8 @@ def leases(*, prepare: bool = True):
 
 def run(flags: Flags, *, out=print) -> None:
     """Step 5: capture, stage, cutover. Raises UpdateMigrationError with one sentence when the run stops."""
+    from . import updates
+
     im = _migration()
     try:
         raw, cfg = config.load_raw(), config.load()
@@ -172,6 +174,9 @@ def run(flags: Flags, *, out=print) -> None:
             staged = im.stage(snapshot)
             policy = listener_policy(cfg, source, flags)
             units = [im.HUB] + ([im.WEB] if "web" in modules.enabled(cfg) else [])
+            # the 0.7.7 the installer recorded for a half install is needed only until here: cleared BEFORE the settings are
+            # saved, so no stop leaves a native Hub with a rollback target that cannot read its data
+            updates._write_state(previous=None)
             step("Switching the Hub to the new inventory")
             im.cutover(staged, raw, candidate(raw, cfg, policy), units=units, policy=policy, step=step)
         if flags.repoint_printers:
@@ -196,24 +201,6 @@ def finish(*, out=print) -> None:
     report = _migration().read_report()
     for line in report_lines(report):
         out(line)
-
-
-def clear_old_rollback() -> bool:
-    """Settings native and the updater's `previous` older than 0.8.0 (what the update records before the program install):
-    after the switch it is no rollback target, so clear it as `finish` does. For a switch finished by `modules apply` after
-    a stop between the save and `finish`. True when it was cleared."""
-    from . import release, updates
-
-    prev = updates._read_state().get("previous")
-    if not isinstance(prev, str) or names_spoolman(config.load_raw()):
-        return False
-    try:
-        if release.parse_version(prev) >= (0, 8, 0):
-            return False
-    except release.ReleaseError:
-        return False
-    updates._write_state(previous=None, failed=None)
-    return True
 
 
 def report_lines(report) -> list[str]:

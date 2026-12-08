@@ -401,6 +401,20 @@ def test_a_cut_between_the_save_and_the_report_is_finished_by_write_missing_repo
     assert mig.write_missing_report() is False            # nothing left to do
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX ownership")
+def test_a_pending_report_newer_than_the_existing_report_replaces_it(cut, native, monkeypatch):
+    """R-A3: a Hub that migrated, went back and migrated again keeps the counts of the latest run."""
+    staged, state, events = cut
+    old = mig.ImportReport.from_xml(staged.report.to_xml())
+    mig._write_report(old)
+    os.utime(mig.report_path(), (1, 1))                                            # the first migration's report, long ago
+    mig.bio.write_file(staged.folder / mig.PENDING_REPORT, staged.report.to_xml(), 0o600, owner_root=True)
+    state["cfg"] = {"inventory_backend": "native", "modules": {"server": True}}
+    monkeypatch.setattr(mig.config, "load", lambda: dict(state["cfg"]))
+    assert mig.write_missing_report() is True and mig.report_path().stat().st_mtime > 1000
+    assert not staged.folder.exists()
+
+
 def test_write_missing_report_does_nothing_while_the_settings_name_the_old_inventory_or_a_report_exists(cut, native, monkeypatch):
     staged, state, events = cut
     (staged.folder / mig.PENDING_REPORT).write_bytes(staged.report.to_xml())

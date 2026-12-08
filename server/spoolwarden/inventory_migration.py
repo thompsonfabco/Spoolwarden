@@ -1316,7 +1316,7 @@ def write_missing_report() -> bool:
         if folder.is_symlink() or not pending.exists():
             continue
         try:
-            if not report_path().exists():
+            if not report_path().exists() or pending.stat().st_mtime > report_path().stat().st_mtime:  # a newer run's report wins
                 with os.fdopen(_open_root_file(pending, "pending import report"), "rb") as fh:
                     report = ImportReport.from_xml(fh.read())
                 _write_report(dataclasses.replace(report, finished=_now_iso(), printers_pending=_printers_pending(config.load())))

@@ -870,6 +870,7 @@ def test_wrapper_failure_with_native_in_the_settings_is_never_reverted(box, harn
     write_settings(box.etc, backend="native", modules={"server": True})
     p, log = _wrapper(box, harness, phase=6, rc=1)
     assert p.returncode == 1 and log[-1].endswith("sudo spoolwarden modules apply") and "0.7.7" not in log[-1]
+    assert "journalctl -xe" in log[-1]                      # R-A5: the stub program has no `update-migrate failing`: no unit is named
     assert not any(c.startswith(("systemctl start", "systemctl stop", "systemctl enable", "systemctl disable")) for c in calls(box))
 
 
@@ -1303,20 +1304,29 @@ def test_failing_units_names_the_enabled_units_that_are_not_active(server_env, m
     assert e.um.failing_units() == ""
 
 
-def test_apply_clears_the_pre_0_8_rollback_target_only_once_the_settings_are_native(server_env):
+def test_run_clears_previous_before_the_cutover_saves_the_settings(server_env, monkeypatch):
+    """R-A1: no stop between the settings save and a later step may leave a native Hub with a pre-0.8 rollback target."""
     e = server_env
     save_settings(e)
-    e.updates._write_state(previous="0.7.7", failed="0.8.0")
-    assert e.um.clear_old_rollback() is False and e.updates._read_state().get("previous") == "0.7.7"   # settings name the old inventory
-    cfg = e.config.load()
-    cfg["inventory_backend"] = "native"
-    cfg["spoolman_url"] = "http://127.0.0.1:7913"
-    e.config.save(cfg)
-    assert e.um.clear_old_rollback() is True
-    st = e.updates._read_state()
-    assert st.get("previous") is None and st.get("failed") is None
-    e.updates._write_state(previous="0.8.0")                                                           # a real 0.8 rollback copy stays
-    assert e.um.clear_old_rollback() is False and e.updates._read_state().get("previous") == "0.8.0"
+    e.updates._write_state(previous="0.7.7", failed="0.8.1")
+    seen = []
+    monkeypatch.setattr(e.im, "cutover", lambda *a, **kw: seen.append(e.updates._read_state()), raising=False)
+    e.um.run(e.um.Flags(), out=lambda t: None)
+    assert seen and seen[0].get("previous") is None and seen[0].get("failed") == "0.8.1"      # `failed` is not this run's to clear
+
+
+def test_a_failed_capture_keeps_previous_for_the_half_install_line(server_env, monkeypatch):
+    e = server_env
+    save_settings(e)
+    e.updates._write_state(previous="0.7.7")
+
+    def boom(*a, **kw):
+        raise e.im.MigrationError("The source changed.")
+
+    monkeypatch.setattr(e.im, "capture", boom)
+    with pytest.raises(e.um.UpdateMigrationError):
+        e.um.run(e.um.Flags(), out=lambda t: None)
+    assert e.updates._read_state().get("previous") == "0.7.7"
 
 
 def test_finish_writes_the_report_a_cut_left_unwritten_before_it_reads_it(server_env, monkeypatch):
