@@ -27,7 +27,7 @@ SETTINGS = {"currency": {"value": '"EUR"', "is_set": True}}  # what GET /setting
 
 
 def _spoolman_db(path: Path, *, tags: int = 0) -> Path:
-    """A Spoolman v0.27.0 database file holding the records above (schema as recorded on the pinned fixture)."""
+    """An old-inventory v0.27.0 database file holding the records above (schema as recorded on the pinned fixture)."""
     with closing(sqlite3.connect(path)) as db:
         db.executescript("""
             CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL);
@@ -171,6 +171,54 @@ def test_file_import_copies_the_sidecars_too(tmp_path):
         assert wal.exists()
         snap = mig.capture(mig.Source("file", "", str(src)), mig.Answers())   # the change sits in the -wal only
     assert snap.spools[0]["used_weight"] == 11.0
+
+
+def _odd_db(path: Path) -> Path:
+    """An old-inventory database with the cases the file reader once got wrong: a lower-case colour, a spool with no initial
+    weight (its filament has one) and a spool used beyond its initial weight."""
+    src = _spoolman_db(path)
+    with closing(sqlite3.connect(src)) as db:
+        db.execute("UPDATE filament SET color_hex = 'cc0000', multi_color_hexes = '#aa0000,zz,00ff00'")
+        db.execute("UPDATE filament SET spool_weight = 140.0")
+        db.execute("UPDATE spool SET initial_weight = NULL, used_weight = 10.0")
+        db.execute("INSERT INTO spool (id, registered, filament_id, used_weight, archived, initial_weight) "
+                   "VALUES (20, '2026-01-03 00:00:00.000000', 8, 1150.0, 0, 1000.0)")
+        db.commit()
+    return src
+
+
+def test_file_rows_show_what_the_api_shows(tmp_path):
+    snap = mig.capture(mig.Source("file", "", str(_odd_db(tmp_path / "in.db"))), mig.Answers())
+    fil = snap.filaments[0]
+    assert fil["color_hex"] == "CC0000" and fil["multi_color_hexes"] == "AA0000,00FF00"   # API: models.py _sanitize_*
+    nulled, over = snap.spools
+    assert "initial_weight" not in nulled and "spool_weight" not in nulled                 # stored NULL stays absent
+    assert nulled["remaining_weight"] == 990.0                                              # API: from the filament's 1000
+    assert over["remaining_weight"] == 0                                                    # API: max(initial - used, 0)
+    assert mig._anomalies(snap.spools).null_initial_weight == (19,)
+    assert mig._anomalies(snap.spools).used_over_initial == (20,)
+
+
+def test_file_and_api_imports_of_the_same_data_are_equal(tmp_path, api):
+    """The API source is written the way v0.27.0 answers for `_odd_db`'s rows."""
+    vendor = {"id": 4, "registered": "2026-01-01T00:00:00Z", "name": "V", "extra": {}}
+    fil = {"id": 8, "registered": "2026-01-01T00:00:00Z", "name": "F", "vendor": vendor, "weight": 1000.0,
+           "spool_weight": 140.0, "color_hex": "CC0000", "multi_color_hexes": "AA0000,00FF00", "extra": {}}
+    api.data = {"vendor": [vendor], "filament": [fil], "spool": [
+        {"id": 19, "registered": "2026-01-02T00:00:00Z", "filament": fil, "used_weight": 10.0,
+         "remaining_weight": 990.0, "archived": True, "extra": {"tag": '"123"'}},
+        {"id": 20, "registered": "2026-01-03T00:00:00Z", "filament": fil, "used_weight": 1150.0, "initial_weight": 1000.0,
+         "remaining_weight": 0, "archived": False, "extra": {}}]}
+    from_api = mig.capture(mig.Source("url", "", mig.SOURCE_URL), mig.Answers())
+    from_file = mig.capture(mig.Source("file", "", str(_odd_db(tmp_path / "in.db"))), mig.Answers())
+    assert (from_file.vendors, from_file.filaments, from_file.spools) == (from_api.vendors, from_api.filaments, from_api.spools)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX ownership")
+def test_a_staged_file_import_keeps_a_null_initial_weight_and_a_used_up_spool(native, tmp_path):
+    staged = mig.stage(mig.capture(mig.Source("file", "", str(_odd_db(tmp_path / "in.db"))), mig.Answers()))
+    assert staged.report.anomalies.null_initial_weight == (19,) and staged.report.anomalies.used_over_initial == (20,)
+    assert staged.report.counts == mig.Counts(1, 1, 2)
 
 
 def test_a_file_that_is_not_a_spoolman_is_refused(tmp_path):
@@ -746,6 +794,25 @@ def test_cli_import_prints_the_fingerprint_for_a_self_signed_source_and_a_change
     api.data["spool"] = copy.deepcopy(SPOOLS)
     assert mig.run_cli_import(url="http://192.0.2.7:7912", import_anyway=True, yes=True) == 0
     assert "spools: 1 then 2" in mig.read_report().to_dict()["difference"]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX ownership")
+def test_cli_import_from_a_wal_mode_file_reads_what_it_checked(native, tmp_path, monkeypatch, capsys):
+    """An old inventory in WAL mode keeps its records in the -wal: the pinned copy has to hold them (no sidecar is pinned)."""
+    _cli_env(native, monkeypatch)
+    plain = _odd_db(tmp_path / "plain.db")
+    src = tmp_path / "given.db"
+    with closing(sqlite3.connect(plain)) as old, closing(sqlite3.connect(src)) as db:
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("PRAGMA wal_autocheckpoint=0")
+        old.backup(db)
+        db.commit()
+        assert (tmp_path / "given.db-wal").stat().st_size > 0
+        with closing(sqlite3.connect(f"file:{src}?mode=ro&immutable=1", uri=True)) as main_only:
+            assert main_only.execute("SELECT count(*) FROM sqlite_master").fetchone()[0] == 0   # all of it is in the -wal
+        assert mig.run_cli_import(path=str(src), yes=True) == 0, capsys.readouterr().out
+    assert mig.read_report().counts == mig.Counts(1, 1, 2)
+    assert mig.read_report().anomalies.null_initial_weight == (19,)
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX ownership")

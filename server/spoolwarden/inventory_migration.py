@@ -821,6 +821,22 @@ def _check_schema(db) -> set:
     return tables
 
 
+def _color_hex(value) -> str | None:
+    """A stored colour as the v0.27.0 API shows it: upper case, no leading `#`, 6 or 8 hex digits, else none."""
+    if not value:
+        return None
+    clr = value.upper().removeprefix("#")
+    return clr if len(clr) in (6, 8) and all(c in "0123456789ABCDEF" for c in clr) else None
+
+
+def _multi_color_hexes(value) -> str | None:
+    """A stored comma-separated colour list as the API shows it: each part cleaned, the list kept at 2 or more."""
+    if not value:
+        return None
+    colors = [c for c in map(_color_hex, value.split(",")) if c is not None]
+    return ",".join(colors) if len(colors) >= 2 else None
+
+
 def _file_rows(db) -> dict:
     """Records, fields and settings of a v0.27.0 database, built as the API shows them (computed values included)."""
     tables = _check_schema(db)
@@ -840,9 +856,10 @@ def _file_rows(db) -> dict:
         if r["vendor_id"] is not None:
             f["vendor"] = by_vendor[r["vendor_id"]]
         for key in ("name", "material", "price", "density", "diameter", "weight", "spool_weight", "article_number",
-                    "comment", "settings_extruder_temp", "settings_bed_temp", "color_hex", "external_id",
-                    "multi_color_hexes", "multi_color_direction"):
+                    "comment", "settings_extruder_temp", "settings_bed_temp", "external_id", "multi_color_direction"):
             _put(f, key, r[key])
+        _put(f, "color_hex", _color_hex(r["color_hex"]))
+        _put(f, "multi_color_hexes", _multi_color_hexes(r["multi_color_hexes"]))
         f["extra"] = extra["filament"].get(r["id"], {})
         filaments.append(f)
         by_filament[r["id"]] = f
@@ -852,13 +869,14 @@ def _file_rows(db) -> dict:
         s = {"id": r["id"], "registered": _iso(r["registered"]), "filament": fil}
         _put(s, "first_used", _iso(r["first_used"]))
         _put(s, "last_used", _iso(r["last_used"]))
-        # A spool without its own weights shows the filament's (not verified for v0.27.0 rows written before them).
-        initial = r["initial_weight"] if r["initial_weight"] is not None else fil.get("weight")
-        _put(s, "initial_weight", initial)
-        _put(s, "spool_weight", r["spool_weight"] if r["spool_weight"] is not None else fil.get("spool_weight"))
+        # As the v0.27.0 API shows a row: the stored weights as they are (NULL stays absent, so F26 lists it), and the
+        # remaining weight from the spool's initial weight, else the filament's, never below zero.
+        _put(s, "initial_weight", r["initial_weight"])
+        _put(s, "spool_weight", r["spool_weight"])
         s["used_weight"] = r["used_weight"]
-        if initial is not None:
-            s["remaining_weight"] = initial - r["used_weight"]
+        base = r["initial_weight"] if r["initial_weight"] is not None else fil.get("weight")
+        if base is not None:
+            s["remaining_weight"] = max(base - r["used_weight"], 0)
         for key in ("location", "lot_nr", "comment", "price"):
             _put(s, key, r[key])
         s["archived"] = bool(r["archived"])
@@ -897,9 +915,20 @@ def _sha_file(path: Path) -> str:
     return h.hexdigest()
 
 
-def read_database_file(path: Path, scratch: Path, *, rows: bool = True) -> tuple[dict | None, str]:
+def _flatten(db, scratch: Path, into: Path) -> None:
+    """Write what `db` reads (the -wal included) as one self-contained rollback-journal file `into` (new, mode 0600)."""
+    flat = scratch / "flat.db"
+    with closing(sqlite3.connect(flat)) as out:
+        db.backup(out)
+        out.execute("PRAGMA journal_mode=DELETE")
+    with flat.open("rb") as fin, bio.create_excl(into) as fout:
+        shutil.copyfileobj(fin, fout)
+
+
+def read_database_file(path: Path, scratch: Path, *, rows: bool = True, into: Path | None = None) -> tuple[dict | None, str]:
     """Read a Spoolman database file through a private copy (with any -wal/-shm beside it); returns (rows, sha256),
-    rows None when only the schema is asked for. The source is only read. Refuses while a writer holds it."""
+    rows None when only the schema is asked for. The source is only read. Refuses while a writer holds it. With
+    `into`, the file as read is also written there as one self-contained file (a later read needs no sidecar)."""
     if not path.is_file():
         raise MigrationError("The Spoolman file is not there.")
     if _writer_holds(path):
@@ -916,18 +945,21 @@ def read_database_file(path: Path, scratch: Path, *, rows: bool = True) -> tuple
                 raise MigrationError("The Spoolman file is damaged.")
             if not rows:
                 _check_schema(db)
+                if into is not None:
+                    _flatten(db, scratch, into)
                 return None, sha
             return _file_rows(db), sha
     except sqlite3.Error:
         raise MigrationError("This file is not a Spoolman v0.27.0 database.") from None
 
 
-def check_file(path: Path) -> str:
-    """The SHA-256 of a Spoolman v0.27.0 database file, MigrationError when it is not one."""
+def check_file(path: Path, into: Path | None = None) -> str:
+    """The SHA-256 of a Spoolman v0.27.0 database file, MigrationError when it is not one. With `into`, the checked
+    content (the -wal merged in) is also written there as one self-contained file."""
     folder = _scratch_root() / (".import-read-" + secrets.token_hex(6))
     folder.mkdir(mode=0o700)
     try:
-        return read_database_file(path, folder, rows=False)[1]
+        return read_database_file(path, folder, rows=False, into=into)[1]
     finally:
         shutil.rmtree(folder, ignore_errors=True)
 
@@ -1533,12 +1565,14 @@ def run_cli_import(*, url: str | None = None, path: str | None = None, trust_cer
             src = Path(path)
             if not src.is_file():
                 return refuse(f"{path}: no such file")
-            check_file(src)
             dest = inventory_file_path()
             part = dest.with_name(dest.name + ".part")
             bio.unlink(part)
-            with src.open("rb") as fin, bio.create_excl(part) as fout:
-                shutil.copyfileobj(fin, fout)
+            try:
+                check_file(src, into=part)   # the pinned file is what was checked: one file, no sidecar needed
+            except BaseException:
+                bio.unlink(part)
+                raise
             os.replace(part, dest)
             write_request("inventory_import_file")
     except (MigrationError, OSError, ValueError) as exc:
