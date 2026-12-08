@@ -1,4 +1,4 @@
-STATE | open
+STATE | merged
 .github/workflows/android.yml
 .github/workflows/e2e.yml
 .github/workflows/panel.yml

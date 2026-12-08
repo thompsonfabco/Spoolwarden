@@ -1,4 +1,4 @@
-STATE | open
+STATE | merged
 printer-pack/README.md
 printer-pack/cfg/fk_load_temp.cfg
 printer-pack/cfg/fk_spool.cfg

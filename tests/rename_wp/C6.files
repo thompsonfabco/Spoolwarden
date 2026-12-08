@@ -1,4 +1,4 @@
-STATE | open
+STATE | merged
 # frozen when the package started: the pc-sync rename (sw_sync, spoolwarden-sync, SPOOLWARDEN_SYNC_*), its tests and the data-folder bridge
 pc-sync/README.md
 pc-sync/installer/filament-kit-sync.cmd
