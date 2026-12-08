@@ -22,7 +22,6 @@ UNIT_FILE_MODES: dict[str, FileMode] = {
     "private_dir": FileMode.PRIVATE_DIR,
 }
 
-SPOOLMAN_INFO = "http://127.0.0.1:7912/api/v1/info"
 STATION_UNIT = "filament-kit-station.service"
 WEB_UNIT = "filament-kit-web.service"
 # the setup page's run folder exists from boot (the helper socket and the apply log live there), 750 root:filament-kit
@@ -97,29 +96,10 @@ def _voice_path(name: str | None) -> str:
         raise ModuleError(f"station.voice: {e}; fix: pick one of those, or unset it for the default") from None
 
 
-SPOOLMAN_HOST_DEFAULT = "0.0.0.0"
-# the one value that keeps Spoolman to this machine: apply accepts only it besides the default, and the status warning
-# (spoolman_open) treats only it as closed, read back from the unit apply wrote (spoolman_bind)
-SPOOLMAN_LOCAL_HOST = "127.0.0.1"
-SPOOLMAN_HOSTS = (SPOOLMAN_HOST_DEFAULT, SPOOLMAN_LOCAL_HOST)
-SPOOLMAN_EXEC = "/opt/spoolman/venv/bin/python -m uvicorn spoolman.main:app --host {host} --port 7912"
+# Until the listener (moonraker_takeover) and the status page stop asking: what Spoolman's old unit drop-in said.
+SPOOLMAN_HOST_DEFAULT = "0.0.0.0"  # the address the retired Spoolman unit listened on without a drop-in
+SPOOLMAN_LOCAL_HOST = "127.0.0.1"  # the one value that kept it to this machine
 UNIT_ROOT = Path("/")       # where spoolman_bind reads the unit files (tests point it at a folder)
-
-
-def spoolman_host(cfg: dict) -> str:
-    """`spoolman.host`, else SPOOLMAN_HOST_DEFAULT; refuses any other value (the Hub calls Spoolman on 127.0.0.1)."""
-    host = (cfg.get("spoolman") or {}).get("host")
-    if host is None:
-        return SPOOLMAN_HOST_DEFAULT
-    if host not in SPOOLMAN_HOSTS:
-        raise modules.ModuleError(f"spoolman.host: {host!r} is not one of {', '.join(SPOOLMAN_HOSTS)} "
-                                  "(0.0.0.0: every address; 127.0.0.1: this machine only)")
-    return host
-
-
-def _spoolman_local(cfg: dict) -> bool:
-    """spoolman.host keeps Spoolman to this machine."""
-    return (cfg.get("spoolman") or {}).get("host") == SPOOLMAN_LOCAL_HOST
 
 
 def spoolman_bind() -> str:
@@ -135,18 +115,6 @@ def spoolman_bind() -> str:
 def spoolman_open() -> bool:
     """Spoolman answers beyond this machine: the status warning's one rule."""
     return spoolman_bind() != SPOOLMAN_LOCAL_HOST
-
-
-def spoolman_dropin(cfg: dict) -> str:
-    """Spoolman's listener has no sign-in, so the unit answers only these. The same rule covers what Spoolman sends, so
-    its external filament database (not used by the kit) needs its address in `spoolman.allow`. A spoolman.host other
-    than the unit's own 0.0.0.0 replaces the unit's listen address."""
-    text = f"[Service]\nIPAddressDeny=any\nIPAddressAllow={' '.join(['localhost', *spoolman_allow(cfg)])}\n"
-    host = spoolman_host(cfg)
-    if host != SPOOLMAN_HOST_DEFAULT:
-        text += f"Environment=SPOOLMAN_HOST={host}\nExecStart=\nExecStart={SPOOLMAN_EXEC.format(host=host)}\n"
-    _check_unit_text(text)
-    return text
 
 
 def _read_text(path: Path) -> str | None:
@@ -174,8 +142,9 @@ _HINTS = {
     "apt": f"check the network and run `sudo apt-get update`, then {_AGAIN}",
     "apt_lean": f"check the network and run `sudo apt-get update`, then {_AGAIN}",
     "user": f"see the useradd message above, then {_AGAIN}",
-    "spoolman_fetch": f"see the Spoolman messages above, then {_AGAIN}",
-    "spoolman_allow": f"check the disk is writable, then {_AGAIN}",
+    "native_init": f"check /var/lib/spoolwarden-inventory is writable and its disk is not full, then {_AGAIN}",
+    "native_meta_init": f"check /var/lib/spoolwarden-inventory is writable and its disk is not full, then {_AGAIN}",
+    "retire_spoolman": f"see the messages above, then {_AGAIN}",
     "install_unit": f"run the install command again: {config.GET_COMMAND} (the unit files live in {hostlayout.OPT_RESOURCES_DIR})",
     "install_file": f"check the disk is writable, then {_AGAIN}",
     "station_pairing_owner": f"check the station's user exists (id {hostlayout.STATION_USER}), then {_AGAIN}",
@@ -186,13 +155,13 @@ _HINTS = {
     "remove_pkg": "remove it by hand: sudo apt-get remove <arg>",
     "disable_ext": "disable it by hand: sudo systemctl disable --now <arg>",
     "mask_sleep": "mask them by hand: sudo systemctl mask " + " ".join(SLEEP_TARGETS),
-    "wait_http": "Spoolman did not answer on port 7912; see: journalctl -u spoolman",
+    "wait_http": "a service did not answer in time; see: journalctl -b",
     "remote_install": f"see the messages above (nginx -t shows config errors), then {_AGAIN}",
     "remote_route": "see: nginx -t and journalctl -u nginx; list routes with: sudo /usr/local/sbin/mcp-route ls",
     "remote_unpin": "remove it by hand: sudo rm /etc/systemd/system/certbot.timer.d/acme-window.conf",
     "remote_off": ("remove the kit's files by hand: sudo /usr/local/sbin/mcp-route rm <arg>; sudo rm "
                    "/etc/nginx/conf.d/filament-kit-router.conf /etc/letsencrypt/renewal-hooks/deploy/filament-kit"),
-    "ensure_fields": "check Spoolman answers, then: sudo spoolwarden ensure-fields",
+    "ensure_fields": "check the inventory answers, then: sudo spoolwarden ensure-fields",
     "enterprise_db_prep": f"check /etc/postgresql-common/createcluster.d is writable, then {_AGAIN}",
     "enterprise_db": f"check the database service with `sudo spoolwarden enterprise db status`, then {_AGAIN}",
 }

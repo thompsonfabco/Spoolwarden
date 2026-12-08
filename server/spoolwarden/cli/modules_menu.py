@@ -9,7 +9,7 @@ from .. import address_cli, config, menu_ui, modules, output, secret_input
 from . import common, context
 from .common import _Ended, _and_list, _changes_word, _titles
 
-_FEATURE_ASKS = {
+_FEATURE_ASKS = {  # per setting: why it is needed, the prompt, and the retry hint
     "web.public_url": (
         "{who} needs the address people use.",
         "Public https address of the web app (e.g. https://hub.example/filament): ",
@@ -20,11 +20,6 @@ _FEATURE_ASKS = {
         "Path of the order history file: ",
         "give the path of the order history file.",
     ),
-    "spoolman_url": (
-        "The Hub service needs a Spoolman: none runs on this machine.",
-        "Address of your Spoolman (e.g. http://spoolman.example:7912): ",
-        "give the address of a Spoolman on another machine, e.g. http://spoolman.example:7912.",
-    ),
     "station.allow": (
         "Weigh Station only needs the Hub's address.",
         "The Hub's address (IP address or name): ",
@@ -32,16 +27,14 @@ _FEATURE_ASKS = {
     ),
 }
 _FEATURES_HINT = "Type numbers to switch (several: 2 5 7); h, w, b choose a setup; s applies; q leaves; ? help."
-_SETTING_OWNERS = {
+_SETTING_OWNERS = {  # per setting: the feature that needs it
     "web.public_url": "web",
     "orders.file": "orders",
-    "spoolman_url": "server",
     "station.allow": "station",
 }
 
 # Public feature keys and their corresponding module registry names, in CLI display order.
 _FEATURE_KEYS = {
-    "spoolman": "spoolman",
     "hub": "server",
     "label-reader": "ai_intake",
     "label-reader-local": "local_intake",
@@ -60,12 +53,13 @@ _FEATURE_KEYS = {
     "print-management": "print_management",
 }
 _KEY_OF = {old: new for new, old in _FEATURE_KEYS.items()}
-_NEEDS_SHOWN = {"server": ["Spoolman"], "ai_intake": ["API key"]}
+_NEEDS_SHOWN = {"ai_intake": ["API key"]}  # needs shown beside a feature that are not other features
 
 
 def _with_modules(cfg: dict, on) -> dict:
     out = copy.deepcopy(cfg)
     out["modules"] = modules.module_map(on, cfg)
+    modules.choose_inventory(out, on)
     return out
 
 
@@ -198,7 +192,6 @@ def _ask_setting(key: str, owner: str) -> str | None:
 def _ask_feature_settings(on, new: dict) -> tuple[dict | None, str]:
     need = modules.missing_settings(on, new)
     keys = [k for k in ("web.public_url", "orders.file") if k in need]
-    keys += ["spoolman_url"] if modules.needs_spoolman_url(on, new) else []
     keys += ["station.allow"] if "station.allow" in need else []
     got: dict[str, str] = {}
     owners = {**_SETTING_OWNERS, "web.public_url": "web" if "web" in on else "remote"}

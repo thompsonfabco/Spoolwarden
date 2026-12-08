@@ -89,3 +89,118 @@ def test_compatible_csv_transport_does_not_connect_in_demo(monkeypatch):
     with pytest.raises(SpoolmanError):
         client.export_csv("spools")
     assert len(calls) == 1
+
+
+# ---------- native is the only backend; the fail-closed states of plan 2.5 and 2.7 ----------
+
+NATIVE = {"inventory_backend": "native", "spoolman_url": backends.NATIVE_URL, "inventory_url": backends.NATIVE_URL,
+          "modules": {"server": True}}  # a committed native config
+OLD = {"inventory_backend": "spoolman", "modules": {"server": True, "spoolman": True}}  # a 0.7.x config on Spoolman
+RETIRE = ("retire_spoolman", "spoolman.service")  # the apply action that removes the old program and unit this installer made
+POLICY = {"bind": "0.0.0.0", "clients": ["192.168.1.20"]}  # the listener policy a native config may carry
+
+
+def _units(monkeypatch, **state):
+    """Pretend systemd says `state` (unit name to enabled or not); an unnamed unit counts as enabled."""
+    monkeypatch.setattr(backends, "_unit_enabled", lambda unit: state.get(unit, True))
+
+
+def test_the_recovery_line_is_exactly_the_documented_text():
+    assert backends.RECOVERY_LINE == (
+        "This Hub has the 0.8 program, but its settings still name Spoolman. Go back to 0.7.7 with: "
+        "curl -fsSL https://github.com/thompsonfabco/Spoolwarden/releases/download/v0.7.7/get.sh | "
+        "sudo bash -s -- --version 0.7.7 ; then run the update again with --migrate.")
+    assert backends.REPAIR_LINE == "sudo spoolwarden modules apply"
+
+
+@pytest.mark.parametrize("cfg", [OLD, {"modules": {"server": True, "spoolman": True}}, {"inventory_backend": "spoolman"},
+                                 dict(modules={"server": True}, **{"spoolman_url": "http://sm.example.lan:7912"})])
+def test_a_legacy_config_is_refused_by_selection_and_client(cfg):
+    assert backends.names_spoolman(cfg)
+    with pytest.raises(ValueError, match="0.8 program"):
+        backends.validate_selection(cfg)
+    if cfg.get("inventory_backend") or cfg["modules"].get("spoolman"):
+        with pytest.raises(ValueError, match="0.8 program"):
+            backends.configured_client({**NATIVE, **cfg})
+
+
+@pytest.mark.parametrize("cfg", [{}, NATIVE, {**NATIVE, "modules": {"server": True, "spoolman": False}},
+                                 {"modules": {"server": True}, "inventory_url": backends.NATIVE_URL}])
+def test_settings_that_name_no_old_inventory(cfg):
+    assert not backends.names_spoolman(cfg)
+
+
+def test_fail_closed_is_none_when_all_is_well(monkeypatch):
+    _units(monkeypatch)
+    assert backends.fail_closed(NATIVE) is None
+    assert backends.fail_closed({**NATIVE, "native_moonraker": POLICY}) is None
+    assert backends.fail_closed({}) is None
+
+
+def test_fail_closed_legacy_config_names_the_recovery_line(monkeypatch):
+    _units(monkeypatch)
+    got = backends.fail_closed(OLD)
+    assert (got.case, got.fix) == ("spoolman_config", backends.RECOVERY_LINE) and got.text.endswith(".")
+
+
+def test_fail_closed_native_off_and_listener_off(monkeypatch):
+    _units(monkeypatch, **{backends.NATIVE_UNIT: False})
+    got = backends.fail_closed(NATIVE)
+    assert (got.case, got.fix) == ("native_off", backends.REPAIR_LINE)
+    from spoolwarden.moonraker_takeover import UNIT
+    _units(monkeypatch, **{UNIT: False})
+    assert backends.fail_closed(NATIVE) is None                    # no policy in the settings: nothing to arm
+    got = backends.fail_closed({**NATIVE, "native_moonraker": POLICY})
+    assert (got.case, got.fix) == ("listener_off", backends.REPAIR_LINE)
+
+
+def test_fail_closed_reads_no_unit_state_when_systemd_cannot_be_asked(monkeypatch):
+    monkeypatch.setattr(backends.os.path, "isdir", lambda path: False)
+    assert backends.fail_closed(NATIVE) is None
+
+
+# The power-cut table of plan 2.5, rows 2 to 5: what status names and what `modules apply` does.
+
+def test_cut_after_step_2_and_3_apply_refuses_and_prints_the_line(monkeypatch):
+    """Config still on the old inventory (its program disabled, or a store already renamed in): 0.8 cannot repair it."""
+    from spoolwarden import apply, modules
+
+    _units(monkeypatch, **{backends.NATIVE_UNIT: False})
+    with pytest.raises(modules.ModuleError) as err:
+        apply.plan(OLD)
+    assert str(err.value) == backends.RECOVERY_LINE
+    assert backends.fail_closed(OLD).case == "spoolman_config"
+
+
+def test_cut_after_step_4_status_names_it_and_apply_enables_native_retires_the_old_one_and_arms_the_listener(monkeypatch):
+    from spoolwarden import apply
+    from spoolwarden import moonraker_takeover as takeover
+
+    cfg = {**NATIVE, "native_moonraker": POLICY}
+    _units(monkeypatch, **{backends.NATIVE_UNIT: False, takeover.UNIT: False})
+    assert backends.fail_closed(cfg).case == "native_off"
+    kinds = [(a.kind, a.arg) for a in apply.plan(cfg)]
+    at = {k: kinds.index(k) for k in (("enable", backends.NATIVE_UNIT), RETIRE, ("enable", takeover.UNIT))}
+    assert at[("enable", backends.NATIVE_UNIT)] < at[RETIRE] < at[("enable", takeover.UNIT)]
+    armed = [a for a in apply.plan(cfg) if a.kind == "install_file" and a.arg[0] == str(takeover.POLICY)]
+    assert armed and '"armed": true' in armed[-1].arg[1]           # the last write of the policy arms it
+    assert ("wait_http", backends.NATIVE_URL + "/api/v1/info") in kinds
+
+
+def test_cut_during_step_5_native_up_listener_not(monkeypatch):
+    from spoolwarden import apply
+    from spoolwarden import moonraker_takeover as takeover
+
+    cfg = {**NATIVE, "native_moonraker": POLICY}
+    _units(monkeypatch, **{takeover.UNIT: False})
+    assert backends.fail_closed(cfg).case == "listener_off"
+    assert ("enable", takeover.UNIT) in [(a.kind, a.arg) for a in apply.plan(cfg)]
+
+
+def test_the_plan_makes_both_files_before_the_unit_exists_and_leases_nothing():
+    from spoolwarden import apply
+
+    kinds = [a.kind for a in apply.plan(NATIVE)]
+    assert kinds.index("native_init") < kinds.index("native_meta_init") < kinds.index("install_unit")
+    meta = next(a.arg for a in apply.plan(NATIVE) if a.kind == "native_meta_init")
+    assert meta.endswith("inventory-meta.db")

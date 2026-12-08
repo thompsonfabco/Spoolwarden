@@ -49,9 +49,13 @@ def _upgraded_host(tmp_path):
     etc.mkdir(parents=True)
     for name, desc in V068.items():
         (etc / name).write_text(f"[Unit]\nDescription={desc}\n", encoding="utf-8")
-    apply.execute([Action("install_unit", n) for n in V068], run=lambda cmd: None, resources=ROOT / "install", root=root)
+    apply.execute([Action("install_unit", n) for n in SHIPPED], run=lambda cmd: None, resources=ROOT / "install", root=root)
     return etc
 
+
+# Units v0.6.8 shipped that this release does not: the built-in inventory replaced Spoolman, and `retire_spoolman` removes it.
+REMOVED = {"spoolman.service"}
+SHIPPED = [n for n in V068 if n not in REMOVED]  # the v0.6.8 units this release still ships, so the upgrade replaces them
 
 # Units added after v0.6.8 (they have no old name to replace).
 ADDED = {"filament-kit-inventory.service", "filament-kit-moonraker-inventory.service", "filament-kit-egress.service", "filament-kit-egress.timer",
@@ -60,7 +64,8 @@ ADDED = {"filament-kit-inventory.service", "filament-kit-moonraker-inventory.ser
 
 
 def test_no_unit_is_renamed_or_dropped_so_the_upgrade_keeps_working():
-    assert sorted(p.name for p in UNITS.iterdir()) == sorted(set(V068) | ADDED)
+    assert sorted(p.name for p in UNITS.iterdir()) == sorted(set(SHIPPED) | ADDED)
+    assert not (UNITS / "spoolman.service").exists()  # no Spoolman unit is shipped
 
 
 def test_the_v068_list_is_what_it_was():
@@ -70,7 +75,8 @@ def test_the_v068_list_is_what_it_was():
 
 def test_an_upgraded_host_shows_spoolwarden_in_every_unit_that_named_the_old_product(tmp_path):
     etc = _upgraded_host(tmp_path)
-    for name, old in V068.items():
+    for name in SHIPPED:
+        old = V068[name]
         new = _description(etc / name)
         assert not PRODUCT.search(new), f"{name}: {new}"
         assert not OLD_WORDS.search(new), f"{name}: {new}"
@@ -83,7 +89,7 @@ def test_an_upgraded_host_shows_spoolwarden_in_every_unit_that_named_the_old_pro
 
 def test_the_installed_unit_is_the_shipped_unit(tmp_path):
     etc = _upgraded_host(tmp_path)
-    for name in V068:
+    for name in SHIPPED:
         assert (etc / name).read_bytes() == (UNITS / name).read_bytes(), name
 
 

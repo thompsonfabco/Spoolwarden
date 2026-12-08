@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Remove Spoolwarden, its Spoolman and its station. Run as root: sudo ./uninstall.sh
+# Remove Spoolwarden, its inventory and its station (and a Spoolman the kit installed before 0.8). Run as root: sudo ./uninstall.sh
 # Keeps settings (/etc/filament-kit), data (/var/lib/filament-kit, /var/lib/spoolman),
 # any local Enterprise PostgreSQL cluster (`spoolwarden`) and backups (/var/backups/filament-kit) unless --purge.
 set -euo pipefail
@@ -41,10 +41,9 @@ fi
 
 # BEGIN foreign-spoolman check
 # A Spoolman the kit did not install is someone's, wherever its program is: its program, unit, data and user all stay. The
-# kit's own has the marker (from its first release), or, if an install stopped between the swap and the marker, the kit's unit.
+# kit's own has the marker (from its first release); a unit's Description= line is not proof, as in executor._retire_spoolman.
 KIT_SPOOLMAN=1
-if [ ! -f "$SPOOLMAN_OPT/.fk-installed" ] && { [ -d "$SPOOLMAN_OPT" ] || [ -f "$SPOOLMAN_UNIT" ]; } \
-        && ! grep -qs '^Description=Spoolman filament inventory' "$SPOOLMAN_UNIT"; then
+if [ ! -f "$SPOOLMAN_OPT/.fk-installed" ] && { [ -d "$SPOOLMAN_OPT" ] || [ -f "$SPOOLMAN_UNIT" ]; }; then
     KIT_SPOOLMAN=0
 fi
 # END foreign-spoolman check

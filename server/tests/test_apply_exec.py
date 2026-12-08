@@ -9,6 +9,7 @@ import pytest
 from spoolwarden import apply, cli, config, modules, secret_input
 from spoolwarden.apply import Action
 from spoolwarden.apply import executor as apply_executor, station_sync as apply_station_sync, systemd_units as apply_systemd_units
+from spoolwarden.inventory_backends import NATIVE_URL, RECOVERY_LINE
 from step_lines import sentences
 
 INSTALL = Path(__file__).resolve().parents[2] / "install"
@@ -82,7 +83,7 @@ def test_no_systemd_prints_instead_of_running(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
     run = Recorder()
     acts = [Action("apt", "unzip"), Action("enable", "x.service"), Action("udev_reload"),
-            Action("wait_http", apply_systemd_units.SPOOLMAN_INFO)]
+            Action("wait_http", NATIVE_URL + "/api/v1/info")]
     apply.execute(acts, run=run, resources=_res(tmp_path), root=tmp_path / "root")
     assert run.calls == []
     out = capsys.readouterr().out
@@ -116,19 +117,25 @@ def test_enable_kinds(tmp_path):
                            "systemctl enable b.path", "systemctl restart b.path"]
 
 
-def test_native_cutover_retires_only_managed_spoolman_and_reports_stop_failure(tmp_path):
+def test_retire_spoolman_removes_only_the_managed_program_and_keeps_its_data(tmp_path, capsys):
     root = tmp_path / "root"
     unit = root / "etc/systemd/system/spoolman.service"
     unit.parent.mkdir(parents=True)
     unit.write_text("[Unit]\nDescription=My own inventory\n")
-    res, run = _res(tmp_path), Recorder(fail=("disable",))
+    (root / "opt/spoolman").mkdir(parents=True)  # no marker: not this installer's
+    data = root / "var/lib/spoolman"
+    data.mkdir(parents=True)
+    (data / "spoolman.db").write_text("rows")
+    res, run = _res(tmp_path), Recorder()
     action = Action("retire_spoolman", "spoolman.service")
     apply.execute([action], run=run, resources=res, root=root)
-    assert run.calls == []
-    unit.write_text((INSTALL / "systemd/spoolman.service").read_text())
-    with pytest.raises(apply.ApplyError):
-        apply.execute([action], run=run, resources=res, root=root)
-    assert run.texts() == ["systemctl disable --now spoolman.service"]
+    assert run.calls == [] and unit.exists() and (root / "opt/spoolman").exists()
+    assert "Retained the independently installed Spoolman service." in capsys.readouterr().out
+    (root / "opt/spoolman/.fk-installed").write_text("")  # the marker is the proof
+    apply.execute([action], run=run, resources=res, root=root)
+    assert run.texts() == ["systemctl disable --now spoolman.service", "systemctl daemon-reload"]
+    assert not unit.exists() and not (root / "opt/spoolman").exists()
+    assert (data / "spoolman.db").read_text() == "rows"  # the data stays (D16)
 
 
 def test_disable_missing_unit_runs_nothing(tmp_path):
@@ -151,10 +158,10 @@ def test_disable_present_unit_runs_and_failure_is_harmless(tmp_path):
 
 def test_user_created_only_when_missing(tmp_path):
     run = Recorder(fail=("id -u filament-kit-station",))
-    apply.execute([Action("user", "spoolman"), Action("user", ("filament-kit-station", "dialout,audio"))],
+    apply.execute([Action("user", "spoolwarden-inventory"), Action("user", ("filament-kit-station", "dialout,audio"))],
                   run=run, resources=_res(tmp_path), root=tmp_path)
     assert run.texts() == [
-        "id -u spoolman",
+        "id -u spoolwarden-inventory",
         "id -u filament-kit-station",
         "useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin"
         " --groups dialout,audio filament-kit-station"]
@@ -195,22 +202,15 @@ def test_install_unit_copies_resource(tmp_path):
     assert dest.read_text(encoding="utf-8") == "[Unit]\nDescription=filament-kit-backup.timer\n"
 
 
-def test_spoolman_fetch_runs_script(tmp_path):
-    run = Recorder()
-    res = _res(tmp_path)
-    apply.execute([Action("spoolman_fetch")], run=run, resources=res, root=tmp_path)
-    assert run.calls == [["bash", str(res / "spoolman.sh")]]
-
-
 def test_wait_http_gives_up_with_fix(tmp_path, monkeypatch, capsys):
     tries = []
     monkeypatch.setattr(apply_executor, "_http_ok", lambda url: tries.append(url) or False)
     with pytest.raises(apply.ApplyError):
-        apply.execute([Action("wait_http", apply_systemd_units.SPOOLMAN_INFO)], run=Recorder(),
+        apply.execute([Action("wait_http", NATIVE_URL + "/api/v1/info")], run=Recorder(),
                       resources=_res(tmp_path), root=tmp_path)
     assert len(tries) == 90
     out = capsys.readouterr().out
-    assert "FAIL" in out and "journalctl -u spoolman" in out
+    assert "FAIL" in out and "journalctl -b" in out
 
 
 def test_first_build_never_fatal(tmp_path):
@@ -372,17 +372,18 @@ def test_full_plan_runs_with_fakes(tmp_path, monkeypatch):
     root = tmp_path / "root"
     apply.execute(acts, run=run, resources=INSTALL, root=root)
     texts = run.texts()
-    for unit in ("filament-kit-station.service", "filament-kit-build.service", "spoolman.service"):
-        if unit != "spoolman.service":  # spoolman.sh installs its own unit
-            assert (root / "etc/systemd/system" / unit).exists(), unit
-    assert texts.index("systemctl daemon-reload") < texts.index("systemctl enable spoolman.service")
+    for unit in ("filament-kit-station.service", "filament-kit-build.service", "filament-kit-inventory.service"):
+        assert (root / "etc/systemd/system" / unit).exists(), unit
+    assert not (root / "etc/systemd/system/spoolman.service").exists()  # no Spoolman unit is installed
+    assert not any("spoolman" in t and "enable" in t for t in texts)
+    assert texts.index("systemctl daemon-reload") < texts.index("systemctl enable filament-kit-inventory.service")
     assert "systemctl enable filament-kit-station.service" in texts
 
 
 def test_cli_modules_units(capsys):
     assert cli.main(["modules", "units"]) == 0
     units = capsys.readouterr().out.split()
-    assert units[0] == "spoolman.service"
+    assert "spoolman.service" not in units
     for u in ("filament-kit-moonraker-inventory.service", "filament-kit-inventory.service", "filament-kit.service", "filament-kit-build.path", "filament-kit-build.service",
               "filament-kit-library.timer", "filament-kit-library.service", "filament-kit-backup.timer",
               "filament-kit-backup.service", "filament-kit-station.service", "filament-kit-web.service",
@@ -393,7 +394,7 @@ def test_cli_modules_units(capsys):
               "filament-kit-db-maint.timer", "filament-kit-db-maint.service",   # Enterprise's database upkeep
               "filament-kit-ldap-sync.timer", "filament-kit-ldap-sync.service"):  # Enterprise's root LDAP pass
         assert u in units
-    assert len(units) == len(set(units)) == 25
+    assert len(units) == len(set(units)) == 24
 
 
 def test_cli_modules_apply_dry(tmp_path, monkeypatch, capsys):
@@ -411,9 +412,9 @@ def test_cli_modules_apply_invalid_config(monkeypatch, capsys):
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
     config.paths().etc.mkdir(parents=True)
     (config.paths().etc / "config.json").write_text(
-        json.dumps({"modules": {"server": True, "spoolman": False}}), encoding="utf-8")
+        json.dumps({"modules": {"server": True}, "inventory_backend": "spoolman"}), encoding="utf-8")
     assert cli.main(["modules", "apply"]) == 1
-    assert "Error:" in capsys.readouterr().err
+    assert " ".join(RECOVERY_LINE.split()) in " ".join(capsys.readouterr().err.split())  # the error wraps long lines
 
 
 def test_prints_reach_the_output_before_each_command(tmp_path, monkeypatch):
@@ -444,13 +445,13 @@ def test_prints_reach_the_output_before_each_command(tmp_path, monkeypatch):
 
 def test_execute_tells_one_step_where_the_sentence_changes(tmp_path, monkeypatch):
     told = []
-    acts = [Action("apt", "a"), Action("apt_lean", "b"), Action("daemon_reload"), Action("enable", "spoolman.service"),
-            Action("wait_http", apply_systemd_units.SPOOLMAN_INFO), Action("enable", "filament-kit.service"),
+    acts = [Action("apt", "a"), Action("apt_lean", "b"), Action("daemon_reload"), Action("enable", "filament-kit-inventory.service"),
+            Action("wait_http", NATIVE_URL + "/api/v1/info"), Action("enable", "filament-kit.service"),
             Action("enable", "filament-kit-backup.timer"), Action("enable", "filament-kit-station.service")]
     monkeypatch.setattr(apply_executor, "_http_ok", lambda url: True)
     apply.execute(acts, run=Recorder(), resources=_res(tmp_path), root=tmp_path / "root", step=told.append)
     assert told == ["Installing the packages the features need", "Writing the service files and settings",
-                    "Starting Spoolman", "Restarting the Hub service", "Starting the other services"]
+                    "Starting native inventory", "Restarting the Hub service", "Starting the other services"]
     assert told == apply.step_names(acts)
 
 

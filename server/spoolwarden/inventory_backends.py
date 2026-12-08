@@ -1,18 +1,26 @@
-"""Explicit inventory transport selection with the existing Spoolman authority.
+"""Explicit inventory transport selection: the native inventory, or a contributed compatible transport.
 
 A trusted built-in module may contribute a compatible transport factory. The
 configured endpoint remains authoritative, including for Moonraker and CSV
-clients that still use its HTTP API directly. This is not a native-database
-switch or a migration mechanism. Factories must honor the same endpoint,
-timeouts, errors, operations and privilege boundaries as the default client.
+clients that still use its HTTP API directly. This is not a migration
+mechanism. Factories must honor the same endpoint, timeouts, errors,
+operations and privilege boundaries as the default client.
+
+Native is the only built-in backend. A config that still names Spoolman is a
+fail-closed state (`fail_closed`): the 0.8 program cannot run Spoolman, and
+`modules apply` refuses with `RECOVERY_LINE`.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
+import os
 import re
+import subprocess
 from typing import Any, Callable
+from urllib.parse import urlparse
 
 from .core.registry import ContributionRegistry
+from .release import REPO
 from .spoolman import Spoolman, SpoolmanError
 
 Request = Callable[[str, str, Any], Any]
@@ -22,6 +30,12 @@ MAX_CSV_BYTES = 64 << 20
 NATIVE_URL = "http://127.0.0.1:7913"
 NATIVE_UNIT = "filament-kit-inventory.service"
 _KEY = re.compile(r"[a-z][a-z0-9_.-]{0,63}")
+# The one line printed when the settings still name Spoolman (plan 2.7, "Failure rule"): back to 0.7.7, then migrate again.
+RECOVERY_LINE = (
+    "This Hub has the 0.8 program, but its settings still name Spoolman. Go back to 0.7.7 with: "
+    f"curl -fsSL https://github.com/{REPO}/releases/download/v0.7.7/get.sh | sudo bash -s -- --version 0.7.7 ; "
+    "then run the update again with --migrate.")
+REPAIR_LINE = "sudo spoolwarden modules apply"  # the one existing command that finishes the steps after the commit
 
 
 @dataclass(frozen=True)
@@ -51,6 +65,24 @@ def _selected(cfg: dict) -> str:
     return name
 
 
+def _explicit_spoolman(cfg: dict) -> bool:
+    """The backend says `spoolman`, or the old `spoolman` feature is switched on."""
+    mods = cfg.get("modules")
+    return bool(isinstance(mods, dict) and mods.get("spoolman")) or cfg.get("inventory_backend") == "spoolman"
+
+
+def names_spoolman(cfg: dict, *, remote_counts: bool = True) -> bool:
+    """The settings still name Spoolman: explicitly, or by being a 0.7.x file with no backend that holds the address
+    of a Spoolman on another machine (only when `remote_counts`: a Weigh Station never reads that address). A new
+    install always writes `native` (`modules.set_mode`)."""
+    if _explicit_spoolman(cfg):
+        return True
+    if not remote_counts:
+        return False
+    host = urlparse(str(cfg.get("spoolman_url") or "")).hostname or ""
+    return cfg.get("inventory_backend") is None and host not in ("", "127.0.0.1", "localhost", "::1")
+
+
 def _registry(cfg: dict) -> ContributionRegistry[InventoryBackend]:
     from .core.plugins import enabled_trusted_plugins
 
@@ -63,8 +95,10 @@ def _registry(cfg: dict) -> ContributionRegistry[InventoryBackend]:
     return build_registry(tuple(specs))
 
 
-def validate_selection(cfg: dict) -> None:
+def validate_selection(cfg: dict, *, remote_counts: bool = True) -> None:
     """Validate configuration without constructing a transport or connecting."""
+    if names_spoolman(cfg, remote_counts=remote_counts):
+        raise ValueError(RECOVERY_LINE)
     name = _selected(cfg)
     if name == "native":
         if cfg.get("spoolman_url") != NATIVE_URL:
@@ -124,6 +158,8 @@ def configured_client(cfg: dict, *, timeout: float | None = None, default=Spoolm
     """
     name = _selected(cfg)
     url = cfg["spoolman_url"]
+    if _explicit_spoolman(cfg):
+        raise ValueError(RECOVERY_LINE)  # the Hub fails closed; nothing here may reach a Spoolman
     if name in ("spoolman", "native"):
         if name == "native":
             validate_selection(cfg)
@@ -161,3 +197,42 @@ def configured_client(cfg: dict, *, timeout: float | None = None, default=Spoolm
     if hub_owned:
         client.inventory_backend_key = name  # Preserve contributed authority identity on semantic reads.
     return client
+
+
+@dataclass(frozen=True)
+class FailClosed:
+    case: str  # spoolman_config, native_off or listener_off
+    text: str  # one sentence for a status row
+    fix: str  # the command that repairs it (RECOVERY_LINE or REPAIR_LINE)
+
+
+def _unit_enabled(unit: str) -> bool | None:
+    """Whether systemd has the unit enabled; None when systemd cannot be asked (not booted with it, no systemctl)."""
+    if not os.path.isdir("/run/systemd/system"):
+        return None
+    try:
+        done = subprocess.run(["systemctl", "is-enabled", unit], capture_output=True, text=True, timeout=10, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return done.stdout.strip() in ("enabled", "enabled-runtime", "static", "alias", "linked")
+
+
+def fail_closed(cfg: dict) -> FailClosed | None:
+    """The fail-closed state of plan 2.5 and 2.7 the Hub is in, from the settings and the unit states only (nothing
+    is contacted): the settings name Spoolman, the commit was made but native is not enabled, or the listener policy
+    is in the settings but its unit is not enabled. None when none applies (or the unit states cannot be read)."""
+    if names_spoolman(cfg):
+        return FailClosed("spoolman_config", "The settings still name Spoolman, which this program cannot run.",
+                          RECOVERY_LINE)
+    if cfg.get("inventory_backend") != "native":
+        return None
+    if _unit_enabled(NATIVE_UNIT) is False:
+        return FailClosed("native_off", "The built-in inventory is not switched on, so the Hub cannot reach its stock.",
+                          REPAIR_LINE)
+    if cfg.get("native_moonraker") is not None:
+        from .moonraker_takeover import UNIT
+
+        if _unit_enabled(UNIT) is False:
+            return FailClosed("listener_off", "Klipper printers cannot report filament use: the listener is not "
+                                              "switched on.", REPAIR_LINE)
+    return None

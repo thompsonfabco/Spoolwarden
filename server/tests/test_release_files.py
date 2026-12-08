@@ -184,7 +184,7 @@ def test_server_and_pc_sync_versions_match():
     assert 'dynamic = ["version"]' in server and 'version = {attr = "spoolwarden.__version__"}' in server
 
 
-SPOOLMAN_SHA = "bcc961af4c20d7ad7f1740f5609cd3efd94c4556baafaeba5036122dd7e46704"
+SPOOLMAN_SHA = "bcc961af4c20d7ad7f1740f5609cd3efd94c4556baafaeba5036122dd7e46704"  # the pinned v0.27.0 download no release file may carry
 
 
 def test_release_no_grep_q_after_a_pipe():
@@ -216,10 +216,26 @@ def test_release_version_code_defaults_to_the_workflows_formula():
         assert "sparse-checkout" not in text and "actions/checkout@" in text, wf
 
 
-def test_release_copies_spoolman_script():
+def test_release_carries_no_spoolman():
+    """From 0.8.0 nothing installs, downloads or ships Spoolman (plan 1.1): no script, no unit, no pin, no licence row."""
     text = _read("tools/make_release.sh")
-    assert "install/spoolman.sh" in text
-    assert '"$stage/install/spoolman.sh"' in text  # made executable in the stage
+    assert "spoolman" not in text.lower()
+    assert not (ROOT / "install" / "spoolman.sh").exists()
+    assert not (ROOT / "install" / "systemd" / "spoolman.service").exists()
+    for unit in sorted((ROOT / "install" / "systemd").iterdir()):
+        assert "spoolman.service" not in unit.read_text(encoding="utf-8"), unit.name
+    assert "Spoolman" not in _read("THIRD-PARTY.md")
+    for wf in sorted((ROOT / ".github" / "workflows").glob("*.yml")):
+        assert SPOOLMAN_SHA not in wf.read_text(encoding="utf-8"), wf.name
+
+
+def test_the_release_stage_copies_the_inventory_unit_and_no_spoolman_file(tmp_path):
+    """The units are copied by glob, so the stage holds the native inventory unit and nothing named for Spoolman."""
+    text = _read("tools/make_release.sh")
+    assert 'cp install/systemd/*.service' in text
+    assert 'cp install/migrate_preflight.py "$stage/install/"' in text      # the update-time migration runs it from the kept release
+    assert (ROOT / "install" / "systemd" / "filament-kit-inventory.service").is_file()
+    assert not [p for p in (ROOT / "install").rglob("*") if "spoolman" in p.name.lower()]
 
 
 def test_release_ships_no_ops_export_script():
@@ -236,25 +252,6 @@ def test_install_hands_over_to_modules_apply():
     assert "Server address (name or IP): " in text
     assert '"${WHEEL}[station,web]"' in text
     assert "modules.set_mode" in text
-
-
-def test_spoolman_sha_only_in_spoolman_script():
-    assert SPOOLMAN_SHA not in _read("install/install.sh")
-    text = _read("install/spoolman.sh")
-    assert f"SPOOLMAN_SHA256={SPOOLMAN_SHA}" in text
-    assert "SPOOLMAN_VERSION=v0.27.0" in text
-    assert "sha256sum -c" in text
-    assert '/etc/systemd/system/spoolman.service' in text
-
-
-def test_a_spoolman_pin_bump_brings_its_database_copy():
-    """The first bump migrates the database, and a rollback's older spoolman.sh would then reinstall the old Spoolman on it:
-    it fails to start, and with it the kit's trusted rollback. So the release that raises the pin must also copy the database
-    before the swap and put it back on a downgrade (with this pin nothing has migrated yet)."""
-    text = _read("install/spoolman.sh")
-    if "SPOOLMAN_VERSION=v0.27.0" not in text:
-        assert "pre-swap copy" in text and "alembic_version" in text, (
-            "raising the Spoolman pin needs the pre-swap database copy and the downgrade path (see this test's docstring)")
 
 
 def test_station_extra_in_pyproject():
@@ -395,7 +392,7 @@ def test_install_save_custom_station_without_server_takes_address(tmp_path):
 
 
 def test_install_save_custom_station_with_server_is_local(tmp_path):
-    cfg = _run_save(tmp_path, "custom", ",spoolman,server,station")
+    cfg = _run_save(tmp_path, "custom", ",server,station")
     assert cfg["station"]["allow"] == ["127.0.0.1"]
     assert cfg["station"]["url"] == "http://127.0.0.1:5003"
 
@@ -414,7 +411,7 @@ def test_install_apt_waits_for_the_dpkg_lock():
 
 
 def test_install_save_custom_adds_what_modules_need(tmp_path):
-    cfg = _run_save(tmp_path, "custom", ",spoolman,printers")
+    cfg = _run_save(tmp_path, "custom", ",printers")
     assert cfg["modules"]["server"] and cfg["modules"]["printers"]
 
 
@@ -494,7 +491,7 @@ def test_install_mode_custom_is_rejected():
 
 @pytest.mark.skipif(not _bash(), reason="needs bash")
 @pytest.mark.parametrize("body, rc, expect", [
-    ('echo "spoolman,server,backup"', 0, "CUSTOM=,spoolman,server,backup SETS= ADDR="),
+    ('echo "server,backup"', 0, "CUSTOM=,server,backup SETS= ADDR="),
     ('printf "web,server\\nset web.public_url=https://a.example.com/f\\nset orders.file=/o=1.json\\n"', 0,
      "CUSTOM=,web,server SETS=set web.public_url=https://a.example.com/f|set orders.file=/o=1.json ADDR="),
     ('printf "station\\nset station.allow=srv.example.lan\\n"', 0,
@@ -516,7 +513,7 @@ def test_install_menu_wrapper_cancel_and_choice(tmp_path, body, rc, expect):
 
 def test_install_save_applies_menu_settings(tmp_path):
     sets = "set web.public_url=https://mcp.example.com/filament" + chr(10) + "set orders.file=/srv/o.json"
-    cfg = _run_save(tmp_path, "custom", ",spoolman,server,ai_intake,web,orders", sets=sets)
+    cfg = _run_save(tmp_path, "custom", ",server,ai_intake,web,orders", sets=sets)
     assert cfg["web"]["public_url"] == "https://mcp.example.com/filament"
     assert cfg["web"]["lan"] and cfg["orders"]["file"] == "/srv/o.json"
     assert cfg["modules"]["web"] and cfg["modules"]["orders"]
@@ -573,7 +570,7 @@ def test_install_save_rejects_bad_set_value(tmp_path):
     import sys
     etc = tmp_path / "etc"
     etc.mkdir()
-    env = dict(os.environ, FK_ETC=str(etc), FK_MODE="custom", FK_MODULES=",spoolman,server,ai_intake,web",
+    env = dict(os.environ, FK_ETC=str(etc), FK_MODE="custom", FK_MODULES=",server,ai_intake,web",
                FK_SERVER="", FK_AI="", FK_SETS="set web.public_url=http://nope", FK_NO_SYSTEMD="1",
                PYTHONPATH=str(ROOT / "server"))
     r = subprocess.run([sys.executable, "-c", _save_snippet()], env=env, capture_output=True, text=True, timeout=60)
@@ -607,7 +604,7 @@ def test_install_unknown_module_name_is_caught_before_packages(tmp_path):
     whl_arg = str(whl).replace(chr(92), "/")
     expected = {
         "printers", "klipper", "presets", "backup", "library", "station", "enterprise",
-        "spoolman", "server", "web", "ai_intake", "local_intake", "remote", "orders", "updates",
+        "server", "web", "ai_intake", "local_intake", "remote", "orders", "updates",
     }
     assert expected <= set(modules.MODULES)
     all_mods = "," + ",".join(modules.MODULES)
@@ -626,7 +623,7 @@ def test_install_unknown_module_name_is_caught_before_packages(tmp_path):
     with zipfile.ZipFile(minimal_whl, "w") as z:
         z.writestr("spoolwarden/modules.py", (pkg_root / "modules.py").read_text("utf-8"))
     min_arg = str(minimal_whl).replace(chr(92), "/")
-    min_ok = subprocess.run([_bash(), str(f), min_arg, ",spoolman,server"], capture_output=True, text=True, timeout=30, env=env)
+    min_ok = subprocess.run([_bash(), str(f), min_arg, ",server"], capture_output=True, text=True, timeout=30, env=env)
     min_bad = subprocess.run([_bash(), str(f), min_arg, ",server,bogus"], capture_output=True, text=True, timeout=30, env=env)
     assert min_ok.returncode == 0 and "passed" in min_ok.stdout, min_ok.stderr
     assert min_bad.returncode != 0 and "unknown feature bogus" in min_bad.stderr and "passed" not in min_bad.stdout

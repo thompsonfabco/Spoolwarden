@@ -452,6 +452,17 @@ def print_management_activation() -> bytes | None:
         return None
 
 
+def _with_inventory_urls(cfg: dict, before: dict) -> dict:
+    """`cfg` with `inventory_url` and `spoolman_url` holding one value (D10: 0.8.x writes both, so a rollback to 0.7.x
+    reads its own key). The key that changed against the saved file wins; neither or both: `inventory_url`."""
+    if "inventory_url" not in cfg and "spoolman_url" not in cfg:
+        return cfg
+    new, old = cfg.get("inventory_url"), cfg.get("spoolman_url")
+    only_old_changed = old != before.get("spoolman_url") and new == before.get("inventory_url")
+    value = old if (only_old_changed or new is None) else new
+    return {**cfg, "inventory_url": value, "spoolman_url": value}
+
+
 def save(cfg: dict, *, reconcile_print_policy: bool = False) -> None:
     """Both forms (the JSON form stays for one release, for `update --rollback`)."""
     from .profiles import statexml
@@ -475,6 +486,7 @@ def save(cfg: dict, *, reconcile_print_policy: bool = False) -> None:
         if activation is not None or old_managed or new_managed:
             from .plugins.print_management.service import next_approval
             next_record = next_approval(before, cfg, activation, reconcile=reconcile_print_policy)
+        cfg = _with_inventory_urls(cfg, before if isinstance(before, dict) else {})
         _audit_module_off(cfg)
         if any(x.startswith(f"{xf} (") for x in statexml.problems()) and xf.exists() and _parses_broken(xf):
             _set_aside(xf)                  # never write over what could not be read (a passing read error keeps the file)

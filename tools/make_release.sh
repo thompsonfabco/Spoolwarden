@@ -91,7 +91,8 @@ cp install/install.sh install/uninstall.sh "$stage/"
 # when no wheel carries it, and the two-wheel release's program wheel does not hold the old package path.
 cp "server/$pkg/enterprise/store/schema.xml" "$stage/schema.xml"     || { echo "error: no server/$pkg/enterprise/store/schema.xml for the release" >&2; exit 1; }
 cp LICENSE THIRD-PARTY.md "$stage/"    # the GPL text and the third-party notices travel with every release
-cp install/backup.sh install/spoolwarden-cli.sh install/filament-kit-wrapper.sh install/spoolman.sh "$stage/install/"
+cp install/backup.sh install/spoolwarden-cli.sh install/filament-kit-wrapper.sh "$stage/install/"
+cp install/migrate_preflight.py "$stage/install/"   # the update-time migration unpacks this release and runs it with the system python3
 cp install/systemd/*.service install/systemd/*.timer install/systemd/*.path install/systemd/*.socket "$stage/install/systemd/"
 cp install/avahi/filament-kit.service "$stage/install/avahi/"
 cp install/remote/* "$stage/install/remote/"
@@ -101,7 +102,7 @@ cp reader/firmware/printer-station.bin reader/firmware/VERSION "$stage/install/r
 find "$stage" -type f \( -name '*.sh' -o -name '*.service' -o -name '*.timer' -o -name '*.path' -o -name '*.socket' -o -path '*/install/remote/*' \) \
     -exec sed -i 's/\r$//' {} +
 chmod 755 "$stage/install.sh" "$stage/uninstall.sh" "$stage/install/backup.sh" \
-    "$stage/install/spoolwarden-cli.sh" "$stage/install/filament-kit-wrapper.sh" "$stage/install/spoolman.sh"
+    "$stage/install/spoolwarden-cli.sh" "$stage/install/filament-kit-wrapper.sh"
 
 # ---------- Android app (optional) ----------
 # versionCode: FK_VERSION_CODE is passed to the Gradle build AND written to app/version.txt, so the update check on
