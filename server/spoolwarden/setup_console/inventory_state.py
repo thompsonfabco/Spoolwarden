@@ -8,12 +8,11 @@ never raises, as the Hub's GET inventory/state never fails for one part.
 from __future__ import annotations
 
 import datetime as dt
-import importlib
+import stat
 import logging
-import os
 from pathlib import Path
 
-from .. import config, demo
+from .. import config, demo, safe_fs
 
 log = logging.getLogger("spoolwarden.inventory_state")
 
@@ -26,13 +25,27 @@ SCREENS = {                                 # deep-link key -> console hash (INT
 ENTITIES = ("spool", "filament", "vendor")  # the field-definition owners
 
 
+def _part(module: str):
+    """The module `spoolwarden.<module>` of builder 1's interfaces, or None when it cannot be loaded (a part that cannot be
+    loaded is a part that is not shown). Each is a plain import, named here."""
+    try:
+        if module == "inventory_migration":
+            from .. import inventory_migration as m
+        elif module == "moonraker_takeover":
+            from .. import moonraker_takeover as m
+        elif module == "inventory_backends":
+            from .. import inventory_backends as m
+        else:
+            return None
+        return m
+    except Exception as e:      # noqa: BLE001
+        log.warning("%s not available: %s", module, e)
+        return None
+
+
 def _attr(module: str, name: str):
     """`spoolwarden.<module>.<name>`, or None when the module or the name is not there (builder 1's code may not be)."""
-    try:
-        return getattr(importlib.import_module(f"spoolwarden.{module}"), name, None)
-    except Exception as e:      # noqa: BLE001 - a part that cannot be loaded is a part that is not shown
-        log.warning("%s.%s not available: %s", module, name, e)
-        return None
+    return getattr(_part(module), name, None)
 
 
 def _plain(value):
@@ -100,13 +113,17 @@ def _iso(unix: float) -> str:
 
 
 def _tree_size(root: Path) -> int:
+    """The bytes under `root` (links counted as themselves, never followed), read through safe_fs."""
     total = 0
-    for base, _dirs, files in os.walk(root):
-        for name in files:
-            try:
-                total += (Path(base) / name).lstat().st_size
-            except OSError:
-                pass
+    try:
+        names = safe_fs.listdir(root)
+    except OSError:
+        return 0
+    for name in names:
+        st = safe_fs.lstat(root / name)
+        if st is None:
+            continue
+        total += _tree_size(root / name) if stat.S_ISDIR(st.st_mode) else st.st_size
     return total
 
 

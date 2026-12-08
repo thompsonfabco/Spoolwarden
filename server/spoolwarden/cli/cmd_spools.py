@@ -3,10 +3,7 @@ from __future__ import annotations
 
 from spoolwarden.inventory_backends import configured_client
 
-import copy
-import shlex
-
-from .. import config, hubport, library, modules, output, pairing, spools_cli
+from .. import config, hubport, library, output, pairing, spools_cli
 from ..spoolman import Spoolman, SpoolmanError
 from . import context
 from .cmd_catalog_presets import (
@@ -23,9 +20,7 @@ from .cmd_catalog_presets import (
     cmd_profiles_status,
     cmd_profiles_updates,
 )
-from .common import GroupMissing, _Sentence, _cli_text, _err_line
-from .config_items import _ITEMS
-from .config_menu import _ConfigMenu
+from .common import _cli_text, _err_line
 from .registry import ArgSpec, CommandSpec
 
 

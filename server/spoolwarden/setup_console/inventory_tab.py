@@ -26,7 +26,7 @@ import shutil
 
 import anyio
 
-from .. import config, demo, redact
+from .. import config, demo, redact, safe_fs
 from . import inventory_state as state
 from .texts import say  # noqa: F401 - the page's own sentences, as the other tabs
 
@@ -137,7 +137,7 @@ def routes(page) -> list[tuple]:
 
         def drop():
             for f in (part, dest):
-                f.unlink(missing_ok=True)       # only our own two files, never the pinned copy
+                safe_fs.unlink(f, missing_ok=True)       # only our own two files, never the pinned copy
 
         declared = request.headers.get("content-length")
         if declared and declared.isdigit() and int(declared) > MAX_UPLOAD:
@@ -149,13 +149,13 @@ def routes(page) -> list[tuple]:
             if dest.parent.is_symlink():
                 raise Refused(500, "the upload folder is not a plain folder")
             pairing.make_state_dir(dest.parent)
-            os.chmod(dest.parent, 0o700)
+            safe_fs.chmod(dest.parent, 0o700)
 
         await anyio.to_thread.run_sync(stage_folder)
         await anyio.to_thread.run_sync(drop)        # a file or link left there goes (a link is removed, never followed)
         n = 0
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
-        fd = await anyio.to_thread.run_sync(lambda: os.open(part, flags, 0o600))     # 0600, new, never through a link
+        fd = await anyio.to_thread.run_sync(lambda: safe_fs.open_path(part, flags, 0o600))     # 0600, new, never through a link
         try:
             with os.fdopen(fd, "wb") as fh:
                 async for chunk in request.stream():
@@ -163,7 +163,7 @@ def routes(page) -> list[tuple]:
                     if n > MAX_UPLOAD:
                         raise Refused(413, "the file is larger than the page takes; copy it to the Hub and use the command line")
                     await anyio.to_thread.run_sync(fh.write, chunk)
-            await anyio.to_thread.run_sync(lambda: os.replace(part, dest))
+            await anyio.to_thread.run_sync(lambda: safe_fs.rename(part, dest))
             r = await page._helper({"op": "inventory_file_upload", "code": body.get("code", "")})
             await anyio.to_thread.run_sync(drop)     # the helper pinned its own checked copy: this one is of no further use
         except BaseException:
