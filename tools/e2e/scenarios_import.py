@@ -244,10 +244,10 @@ class ImportScenariosMixin:
         after = self._hub_snapshot()
         diff = fixture.differences(before, after)
         run.check(sc, "records, ids, archived spools, extra values, fields and currency match the fixture", not diff, str(diff[:12]))
-        run.check(sc, "the archived spool is archived, the over-used spool keeps its used weight, the currency is EUR",
+        run.check(sc, "the archived spool is archived, the over-used spool keeps its used weight, the currency is the fixture's",
                   any(s["archived"] for s in after["spools"].values())
                   and after["spools"][ids["spools"][2]]["used_weight"] == fixture.DATASET["spools"][2]["used_weight"]
-                  and after["currency"] == "EUR")
+                  and after["currency"] == fixture.DATASET["currency"])
         rep = self._report()
         anomalies = ((rep or {}).get("report") or {}).get("anomalies") or {}
         run.check(sc, "the report lists the three F26 anomalies the fixture holds",
@@ -441,9 +441,22 @@ class ImportScenariosMixin:
             run.check(sc, "the listener unit is active after going back", unit == "active", unit)
             status = self._http_status(f"http://{ips[0]}:{LISTENER_PORT}{INFO_PATH}")
             run.check(sc, "an allowed client request is served by the listener with a 200 (503 means it refused its policy)",
-                      self._listener_serves(status), str(status))
+                      self._listener_serves(status), f"{status} {self._listener_diag(ips[0])}")
         finally:
             fake.close()
+
+    @staticmethod
+    def _listener_diag(ip: str) -> str:
+        """What answers on the listener port: the answer's body and the processes holding the port (for a failed check)."""
+        try:
+            with urllib.request.urlopen(f"http://{ip}:{LISTENER_PORT}{INFO_PATH}", timeout=10) as r:
+                body = r.read(300)
+        except urllib.error.HTTPError as e:
+            body = e.read(300)
+        except OSError as e:
+            body = str(e).encode()
+        holders = subprocess.run(["ss", "-Hltnp", f"sport = :{LISTENER_PORT}"], capture_output=True, text=True).stdout.strip()
+        return f"body={body!r} holders={holders!r}"
 
     @staticmethod
     def _policy_edits(text: str) -> bool | None:

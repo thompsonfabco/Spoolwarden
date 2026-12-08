@@ -325,12 +325,6 @@ def test_run_sh_needs_unzip_and_venv_and_upgrades_before_its_before_snapshot():
     assert text.index("apt-get -y -qq upgrade") < text.index('snapshot "$KEEP/before.txt"')
 
 
-def test_the_guided_install_names_its_modules_with_its_settings():
-    text = (E2E / "scenarios_native.py").read_text(encoding="utf-8")
-    leg = text.split("def v1_fresh_guided", 1)[1].split("def v2_", 1)[0]
-    assert leg.index('"--modules", fx.NATIVE_MODULES') < leg.index('"--set"')      # install.sh refuses --set alone
-
-
 def test_the_scenarios_that_add_a_klipper_printer_install_with_the_klipper_module():
     fx = _load("tools.e2e.fixtures")
     assert fx.NATIVE_KLIPPER_MODULES.split(",") == fx.NATIVE_MODULES.split(",") + ["klipper"]
@@ -361,7 +355,7 @@ def test_the_fixture_is_filled_with_a_json_string_currency_and_an_empty_initial_
         return 200, {"id": len(calls)}
     monkeypatch.setattr(fx, "_call", fake_call)
     fx.fill()
-    assert ("POST", "/setting/currency", '"EUR"') in calls          # the JSON text of the value, as one string
+    assert ("POST", "/setting/currency", '"USD"') in calls          # the JSON text of the value, as one string
     patched = [c for c in calls if c[0] == "PATCH"]
     assert [c[2] for c in patched] == [{"initial_weight": None}] and patched[0][1].startswith("/spool/")
     assert calls.index(patched[0]) > calls.index(next(c for c in calls if c[:2] == ("POST", "/spool")))     # after the create
@@ -424,3 +418,22 @@ def test_the_previous_release_made_native_is_waited_for_before_the_next_request(
     text = (E2E / "scenarios_enterprise.py").read_text(encoding="utf-8")
     body = text.split("def _previous_native", 1)[1].split("\n    def ", 1)[0]
     assert body.index("make_previous_native") < body.index("self._wait_kit()")
+
+
+def test_the_cross_tag_update_makes_its_retained_backup_first():
+    text = (E2E / "scenarios_enterprise.py").read_text(encoding="utf-8")
+    assert text.index('self._retained_backup(sc, "backup-before-cross-tag-update")') < text.index('name="cross-tag-update"')
+
+
+def test_the_guided_install_leg_passes_neither_modules_nor_set():
+    scen = _load("tools.e2e.scenarios_native")
+    args = scen.guided_args("http://127.0.0.1:1", "0.8.0")
+    assert "--modules" not in args and "--set" not in args and "--mode" not in args      # the installer must ask
+    leg = (E2E / "scenarios_native.py").read_text(encoding="utf-8").split("def v1_fresh_guided", 1)[1].split("def v2_", 1)[0]
+    assert "guided_args(" in leg and "--modules" not in leg
+
+
+def test_the_fixture_currency_differs_from_the_native_default():
+    fx = _fixture_module()
+    meta = _load("spoolwarden.inventory_meta")
+    assert fx.DATASET["currency"] != meta.DEFAULT_CURRENCY

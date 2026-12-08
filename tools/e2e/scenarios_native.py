@@ -83,6 +83,12 @@ def break_install(copy: Path) -> None:
                     encoding="utf-8", newline="\n")
 
 
+def guided_args(api: str, version: str) -> list[str]:
+    """The get.sh arguments of V1's main leg: no --modules and no --set (either one makes install.sh skip its questions), so
+    the installer asks and GUIDED_ANSWERS answers: the browser question, the install mode, the port, name, storage, app step."""
+    return ["--api", api, "--repo", fx.OWNER_REPO, "--version", version]
+
+
 class NativeScenariosMixin:
     """V1-V3, V6 and V6b with the helpers the import scenarios share, mixed into E2E."""
 
@@ -137,9 +143,7 @@ class NativeScenariosMixin:
             fx.uninstall(run, self.rel, "v1-uninstall")
         self.foreign_install = False
         env = dict(run.env, PATH=os.environ.get("PATH", "/usr/bin:/bin"))
-        code, text = run_in_pty(["bash", str(self.rel.tree / "get.sh"), "--api", self.rel.api, "--repo", fx.OWNER_REPO,
-                                 "--version", self.v1, "--modules", fx.NATIVE_MODULES, "--set", f"web.public_url={fx.PUBLIC_URL}"],
-                                env=env, timeout=3600)
+        code, text = run_in_pty(["bash", str(self.rel.tree / "get.sh"), *guided_args(self.rel.api, self.v1)], env=env, timeout=3600)
         (run.logs / "v1-guided-install.log").write_text(text, encoding="utf-8")
         run.check(sc, "the guided install on a terminal finishes", code == 0, text[-1500:])
         run.check(sc, "the guided install's transcript never names the old inventory",

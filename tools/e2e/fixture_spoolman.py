@@ -84,7 +84,7 @@ DATASET = {
     ],
     "fields": [("spool", "nfc_id", {"name": "NFC id", "field_type": "text"}),
                ("spool", "e2e_note", {"name": "E2E note", "field_type": "text", "default_value": '"x"'})],
-    "currency": "EUR",
+    "currency": "USD",       # not the native default (EUR), so a currency that was not imported shows as a difference
 }       # the fixed content the fixture is filled with
 
 
