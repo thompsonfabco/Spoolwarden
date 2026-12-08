@@ -906,6 +906,24 @@ def test_the_import_command_prints_the_report_notes(native, tmp_path, monkeypatc
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX ownership")
+def test_the_header_check_neither_hangs_on_a_fifo_nor_follows_a_link(tmp_path):
+    """The pin lies where the Hub user can write: a FIFO or a link put in its place is not opened for a wait or followed."""
+    import threading
+    real = _wal_header_only(tmp_path / "real.db")
+    assert mig._wal_alone(real, beside=False)
+    link = tmp_path / "link.db"
+    link.symlink_to(real)
+    assert not mig._wal_alone(link, beside=False)                            # the link is not followed
+    fifo = tmp_path / "fifo.db"
+    os.mkfifo(fifo)
+    seen = []
+    worker = threading.Thread(target=lambda: seen.append(mig._wal_alone(fifo, beside=False)), daemon=True)
+    worker.start()
+    worker.join(5)
+    assert not worker.is_alive() and seen == [False]                         # no wait for a writer
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX ownership")
 def test_cli_import_from_a_wal_mode_file_reads_what_it_checked(native, tmp_path, monkeypatch, capsys):
     """An old inventory in WAL mode keeps its records in the -wal: the pinned copy has to hold them (no sidecar is pinned)."""
     _cli_env(native, monkeypatch)

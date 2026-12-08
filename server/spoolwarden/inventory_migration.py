@@ -915,17 +915,22 @@ def _sha_file(path: Path) -> str:
     return h.hexdigest()
 
 
-WAL_ALONE_NOTE = ("The file is in WAL mode and came without its -wal and -shm files. If the old inventory program "
-                  "was running when it was copied, its newest changes may be missing; stop it and copy the file "
-                  "again, or use its backup.")  # report note for such a file (English on every interface, like the other notes)
+WAL_ALONE_NOTE = ("The file is in WAL mode and came without its -wal and -shm files. If Spoolman was running when it "
+                  "was copied, its newest changes may be missing; stop Spoolman and copy the file again, or use "
+                  "its backup.")  # report note for such a file (English on every interface, like the other notes)
 
 
 def _wal_alone(path: Path, beside: bool = True) -> bool:
     """True when the file's header says WAL mode and neither a -wal nor a -shm file lies beside it (`beside` False:
     the header alone decides, for a pinned file whose neighbours the Hub user could have put there)."""
     try:
-        with open(path, "rb") as fh:
-            head = fh.read(20)
+        fd = bio.open_read(path)   # no link followed, no wait on a FIFO; the header is read on this descriptor
+        try:
+            if not stat.S_ISREG(bio.fstat(fd).st_mode):
+                return False
+            head = os.read(fd, 20)
+        finally:
+            bio.close(fd)
     except OSError:
         return False
     return (head[:16] == b"SQLite format 3\0" and len(head) == 20 and head[18] == 2

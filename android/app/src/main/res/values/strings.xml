@@ -8032,7 +8032,7 @@
     <string name="inv_import_cert_button">Trust this certificate and import</string>
     <string name="inv_import_started">The import is running.</string>
     <string name="inv_import_uploading">Uploading the file...</string>
-    <string name="inv_import_file_wal">If the old inventory program was running when this file was copied, its newest changes may be missing. Stop that program and copy the file again, or use its backup.</string>
+    <string name="inv_import_file_wal">If Spoolman was running when this file was copied, its newest changes may be missing. Stop Spoolman and copy the file again, or use its backup.</string>
     <string name="inv_report_title">Import report</string>
     <string name="inv_report_none">Nothing was imported on this Hub.</string>
     <!-- 1=vendors 2=filaments 3=spools -->
