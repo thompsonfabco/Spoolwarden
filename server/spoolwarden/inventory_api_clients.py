@@ -1,4 +1,4 @@
-"""The compatible inventory API's client list (plan 3.3, D12): `/etc/filament-kit/inventory-api-clients.xml`.
+"""The compatible inventory API's client list (plan 3.3, D12): `inventory-api-clients.xml` in the Hub settings folder.
 
 Other tools on the home network that speak the v1 inventory API (Home Assistant, OctoPrint, label tools) reach the printer
 listener only from an address or private network listed here. Those tools send no credentials, so this list is
@@ -22,7 +22,7 @@ from pathlib import Path
 import tempfile
 import xml.etree.ElementTree as ET
 
-FILE_NAME = "inventory-api-clients.xml"    # the file's name in the Hub's settings folder (/etc/filament-kit)
+FILE_NAME = "inventory-api-clients.xml"    # the file's name in the Hub's settings folder
 ROLES = ("read", "read-write")             # what a client may do; the first is the default for a new entry (N3)
 READ, READ_WRITE = ROLES                   # the two roles by name
 BIND = "0.0.0.0"                           # the only bind a client list asks for: clients are on the home network
@@ -85,7 +85,7 @@ EMPTY = ClientList(None, ())    # no file, or a file with no entries
 
 
 def path() -> Path:
-    """Where the file lives: the Hub's settings folder (`config.paths().etc`, /etc/filament-kit on a Hub)."""
+    """Where the file lives: the Hub's settings folder (`config.paths().etc`)."""
     from . import config
 
     return config.paths().etc / FILE_NAME
