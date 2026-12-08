@@ -102,3 +102,5 @@ server/tests/test_pcsync_e2e.py
 server/tests/test_print_management_stage6_analytics_metering.py
 server/tests/test_spoolman.py
 server/tests/test_wave1_history_data.py
+server/spoolwarden/enterprise/rbac.py
+server/tests/test_web_token_scope.py
