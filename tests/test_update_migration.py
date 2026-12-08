@@ -2277,6 +2277,41 @@ def _fingerprint(folder: Path, db: Path) -> dict:
             for n in sorted(os.listdir(folder))}
 
 
+class _OpensOnFirstRead(dict):
+    """The fake source's records: serving the vendor list is the first database request, and it opens the file then."""
+
+    def __init__(self, rows: dict, path: str, held: list, opens: bool):
+        super().__init__(rows)
+        self.path = path  # the database file the fake source holds open once it served a read
+        self.held = held  # the open file objects (closed by the test)
+        self.opens = opens  # False: a source that never opens the file
+
+    def get(self, key, default=None):
+        if key == "vendor" and self.opens and not self.held:
+            self.held.append(open(self.path, "rb"))
+        return super().get(key, default)
+
+
+_REAL_OWNS_FILE = pf.owns_file  # the /proc check itself, before the autouse fixture replaces it
+
+
+@pytest.mark.skipif(os.name == "nt", reason="/proc file descriptors (Linux)")
+@pytest.mark.parametrize("opens, refused", [(True, False), (False, True)])
+def test_a_managed_source_that_opens_its_database_at_the_first_request_passes_the_preflight(hub, local_source, monkeypatch, opens, refused):
+    """F-RC-b1: a source that has served nothing holds no file yet; the preflight makes one read, then looks again."""
+    _managed_hub(hub, local_source, monkeypatch)
+    held: list = []
+    local_source.data = _OpensOnFirstRead(local_source.data, hub.source_db, held, opens)
+    monkeypatch.setattr(pf, "owns_file", _REAL_OWNS_FILE)
+    monkeypatch.setattr(pf, "main_pid", lambda unit: os.getpid())       # this process stands for the source
+    try:
+        found = run_pf(hub)
+    finally:
+        for fh in held:
+            fh.close()
+    assert (names(found) == ["freeze"] and "does not hold" in found[0].message) if refused else found == []
+
+
 def test_the_managed_checks_open_the_database_read_only_and_last(tmp_path, monkeypatch):
     """PF2-A2: a root connection must not create -wal/-shm files the spoolman user cannot write: no rw open, and no open
     at all unless the process systemd holds is running and holds that file."""

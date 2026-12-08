@@ -348,6 +348,11 @@ def probe(src: Source) -> tuple[dict | None, list[Refusal]]:
     return info, []
 
 
+def listing_path(kind: str, query: dict) -> str:
+    """The path of one page of `kind` records."""
+    return f"/api/v1/{kind}?{urlencode(query)}"
+
+
 def read_all(src: Source) -> dict:
     """Every vendor, filament and spool (archived included) as the source lists them: {kind: [rows]}, read as
     `inventory_migration._capture` reads them (same query, same stops): a record count on every page that does not
@@ -363,7 +368,7 @@ def read_all(src: Source) -> dict:
             query = {"sort": "id:asc", "limit": PAGE, "offset": len(rows)}
             if kind == "spool":
                 query["allow_archived"] = "true"
-            page, headers = src.get(f"/api/v1/{kind}?{urlencode(query)}")
+            page, headers = src.get(listing_path(kind, query))
             size += src.last_length
             count = int(headers.get("X-Total-Count") or "-1")
             if size > MAX_CAPTURE_BYTES or not 0 <= count <= MAX_ROWS:
@@ -680,7 +685,30 @@ def owns_file(pid: int, info: os.stat_result) -> bool:
     return False
 
 
-def managed_checks(db: Path) -> tuple[int, list[Refusal]]:
+HOLD_CHECKS = 5  # how many times the preflight looks again for the open database file after its one read request
+HOLD_GAP = 0.5  # seconds between those looks (at most 2.5 s in all)
+
+
+def holds_database(pid: int, info: os.stat_result, src: Source | None, sleep=time.sleep) -> bool:
+    """`owns_file`, for a source that opens its database file only at its first request: when the file is not open yet, make
+    ONE read-only request to the local source (one vendor), then look again up to HOLD_CHECKS times, HOLD_GAP apart. A
+    source that does not answer, or never opens the file, stays refused. Without `src` there is no request."""
+    if owns_file(pid, info):
+        return True
+    if src is None:
+        return False
+    try:
+        src.get(listing_path("vendor", {"limit": 1}))
+    except READ_ERRORS:
+        return False
+    for _ in range(HOLD_CHECKS):
+        sleep(HOLD_GAP)
+        if owns_file(pid, info):
+            return True
+    return False
+
+
+def managed_checks(db: Path, src: Source | None = None, sleep=time.sleep) -> tuple[int, list[Refusal]]:
     """Everything `_capture_managed` demands of the managed Spoolman before it freezes it: its unit enabled, its database
     a regular file that is not a link, owned by root, the Spoolman user or this process, the process systemd holds for the
     unit running and holding that very file (a second Spoolman, or a database path that is not the Hub's, is refused here),
@@ -721,7 +749,7 @@ def managed_checks(db: Path) -> tuple[int, list[Refusal]]:
     pid = main_pid(SOURCE_UNIT)
     if not pid:
         out.append(Refusal("freeze", f"The managed Spoolman service ({SOURCE_UNIT}) is not running. Start it, then run the line again."))
-    elif info is not None and not owns_file(pid, info):
+    elif info is not None and not holds_database(pid, info, src, sleep):
         out.append(Refusal("freeze", f"The Spoolman that runs ({SOURCE_UNIT}, process {pid}) does not hold {db}, so that file is not "
                            "the one it serves. Nothing was changed."))
     if info is not None and not out:
@@ -855,7 +883,7 @@ def preflight(args, *, get=moonraker, sleep=time.sleep) -> list[Refusal]:
         info, bad = probe(src)
         refusals += bad
         if info is not None and case == "A":
-            db_bytes, bad = managed_checks(Path(args.source_db or default_source_db()))
+            db_bytes, bad = managed_checks(Path(args.source_db or default_source_db()), src, sleep)
             refusals += bad
             try:  # the capture reads the managed Spoolman's pages through its port too, under the freeze
                 read_snapshot(src)
