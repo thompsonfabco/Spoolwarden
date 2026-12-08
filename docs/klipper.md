@@ -85,7 +85,7 @@ support). The Hub only records each finished job in the printer's usage log; tho
 Hub (correct the spool in Spoolman instead). The printer status warns when Moonraker reports usage to another
 Spoolman, or to none.
 
-On a multi-tool printer Moonraker charges only one spool at a time, so the active spool must follow the tool: the Klipper add-on's `_SW_TOOL_CHANGED T=<n>` does that; add it to the end of your tool-change macro (one set up for an earlier add-on keeps working: the add-on's earlier macro names stay as aliases). A tag read by the Tag Reader the add-on installs goes in the active tool. AFC and Happy Hare do
+On a multi-tool printer Moonraker charges only one spool at a time, so the active spool must follow the tool: the Klipper add-on's `_FK_TOOL_CHANGED T=<n>` does that (an alias of `_SW_TOOL_CHANGED`); add it to the end of your tool-change macro. Your own macros use this earlier name, which every version of the add-on defines, so going back to an earlier add-on keeps working. A tag read by the Tag Reader the add-on installs goes in the active tool. AFC and Happy Hare do
 this themselves.
 
 ## Slicer presets
