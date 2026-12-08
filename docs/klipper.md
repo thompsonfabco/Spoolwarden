@@ -51,7 +51,7 @@ A Klipper printer's slots are its tools or lanes:
 | Filament system | Slots | How the Hub sets a slot's spool |
 |---|---|---|
 | One extruder | `T0` | `SET_ACTIVE_SPOOL ID=<spool>` |
-| Toolchanger / IDEX (needs the Klipper add-on) | one per tool, e.g. `L`, `C1` … `C6` | `SW_SET_TOOL_SPOOL TOOL=<n> ID=<spool>` |
+| Toolchanger / IDEX (needs the Klipper add-on) | one per tool, e.g. `L`, `C1` … `C6` | `SW_SET_TOOL_SPOOL TOOL=<n> ID=<spool>` (`FK_SET_TOOL_SPOOL` with an earlier add-on) |
 | AFC (Box Turtle …) | one per lane | `SET_SPOOL_ID LANE=<lane> SPOOL_ID=<spool>` |
 | Happy Hare | `G0`, `G1` … | `MMU_GATE_MAP GATE=<n> SPOOLID=<spool>` |
 

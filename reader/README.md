@@ -156,7 +156,7 @@ firmware with the example secrets.
 ## Updates over Wi-Fi (OTA)
 
 A reader set up with `sudo spoolwarden reader setup` and no `--ota-pubkey` refuses every update over Wi-Fi: to update
-it, run `reader setup` again with it plugged into the server (it keeps its settings and writes the newer reader
+it, run `reader setup` again with it plugged into the Hub's USB port (it keeps its settings and writes the newer reader
 firmware the Hub ships). A reader built with a `secrets.h` copies those settings into its flash on its first start with this
 firmware (and again after a build whose compiled settings changed), so a later image without them keeps working; one still on firmware from before that needs `reader setup`
 once before it takes such an image, or it starts as "Not set up yet".
