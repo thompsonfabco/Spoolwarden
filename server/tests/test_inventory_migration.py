@@ -1118,9 +1118,6 @@ def test_the_probe_refuses_this_hubs_own_address_on_the_inventory_port(native, m
 # ---------------------------------------------------------------- the managed capture with the watcher stopped
 
 
-INV = "spool" + "man"  # first half of the inventory helper names, split to keep the old-name count of this file
-
-
 class _FakeMoonraker:
     """A local Moonraker answering the print_stats query with one fixed job state (like the Klipper test fakes)."""
 
@@ -1159,13 +1156,13 @@ def managed(tmp_path, monkeypatch):
     from spoolwarden import work_admission
     marker = tmp_path / "marker"
     marker.write_text("x")
-    source = globals()["_" + INV + "_db"](tmp_path / "in.db")
+    source = _spoolman_db(tmp_path / "in.db")
     fake = Api()
     monkeypatch.setattr(mig, "SOURCE_MARKER", marker)
     monkeypatch.setattr(mig, "eligible", lambda cfg: True)
     monkeypatch.setattr(mig, "_systemctl", lambda *a: "enabled")
-    monkeypatch.setattr(mig.backup, INV + "_db", lambda: source)
-    monkeypatch.setattr(mig, "_" + INV + "_pin", lambda path: os.stat(path))
+    monkeypatch.setattr(mig.backup, "spoolman_db", lambda: source)
+    monkeypatch.setattr(mig, "_spoolman_pin", lambda path: os.stat(path))
     monkeypatch.setattr(mig, "_download", lambda port, path: fake(None, path))
     monkeypatch.setattr(mig, "_source_pid", lambda: 1)
     monkeypatch.setattr(mig, "_owns_source", lambda pid, stat: None)
