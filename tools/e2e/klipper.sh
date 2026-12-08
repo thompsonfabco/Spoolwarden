@@ -10,17 +10,21 @@
 #      confirmed -> Spoolman location), a tap (SET_ACTIVE_SPOOL sent to Moonraker -> follow mode), a short
 #      virtual-sdcard print -> a usage entry; the spool check with a quote in the vendor (Klipper stays up) and in
 #      cancel mode during a print (cancelled; the Spoolman names never reach gcode); then the M1D-like toolchanger
-#      variant -> FK_SET_TOOL_SPOOL on real
+#      variant -> SW_SET_TOOL_SPOOL on real
 #      Klipper -> lane_data in Moonraker's database
+#   4. toolchanger variant, a rollback and back (klipper_e2e.py rollback): the earlier pack (the release
+#      $SPOOLWARDEN_E2E_EARLIER_REF, default v0.7.6, from this checkout's git; or a folder holding that release's
+#      printer-pack in $SPOOLWARDEN_E2E_EARLIER_PACK) is installed over the current one and must read what the current
+#      pack saved; a spool change under it must be what the current pack, installed again, restores
 # Last line on success: "klipper e2e: all checks passed". Usage: bash tools/e2e/klipper.sh  (from the repo root)
 #
 # Two runs on one machine don't meet: each has its own run folder under $WORK (kept only when the run fails), its own
-# MCU path and its own ports. FK_E2E_MOONRAKER_PORT and FK_E2E_SPOOLMAN_PORT choose the ports; by default each run
-# takes free ones. $WORK holds what they share (Klipper, Moonraker, the venvs), set up under a lock. The kit's code
+# MCU path and its own ports. SPOOLWARDEN_E2E_MOONRAKER_PORT and SPOOLWARDEN_E2E_SPOOLMAN_PORT choose the ports; by
+# default each run takes free ones. $WORK holds what they share (Klipper, Moonraker, the venvs), set up under a lock. The kit's code
 # always comes from this tree, whatever kit-env was first installed from.
 set -euo pipefail
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
-WORK=${FK_E2E_WORK:-$HOME/fk-klipper-e2e}
+WORK=${SPOOLWARDEN_E2E_WORK:-$HOME/fk-klipper-e2e}
 KLIPPER_REF=${KLIPPER_REF:-v0.13.0}
 MOONRAKER_REF=${MOONRAKER_REF:-v0.9.3}
 # Klipper's and Moonraker's pinned requirements need Python <= 3.12; uv's managed 3.12 is used when present
@@ -52,11 +56,19 @@ import socket
 a, b = socket.socket(), socket.socket()
 a.bind(("127.0.0.1", 0)); b.bind(("127.0.0.1", 0))
 print(a.getsockname()[1], b.getsockname()[1])')
-MR_PORT=${FK_E2E_MOONRAKER_PORT:-$FREE_A}
-SM_PORT=${FK_E2E_SPOOLMAN_PORT:-$FREE_B}
+MR_PORT=${SPOOLWARDEN_E2E_MOONRAKER_PORT:-$FREE_A}
+SM_PORT=${SPOOLWARDEN_E2E_SPOOLMAN_PORT:-$FREE_B}
 MR=http://127.0.0.1:$MR_PORT
 SM=http://127.0.0.1:$SM_PORT
 log "run folder $RUN, Moonraker on :$MR_PORT, fake Spoolman on :$SM_PORT"
+EARLIER=${SPOOLWARDEN_E2E_EARLIER_PACK:-}
+if [ -z "$EARLIER" ]; then   # never skipped: without git and without the folder the run fails here
+    EARLIER=$RUN/earlier/printer-pack
+    mkdir -p "$RUN/earlier"
+    git -C "$REPO" archive "${SPOOLWARDEN_E2E_EARLIER_REF:-v0.7.6}" printer-pack | tar -x -C "$RUN/earlier" || {
+        echo "FAILED: no earlier pack: set SPOOLWARDEN_E2E_EARLIER_PACK or run from a git checkout" >&2; exit 1; }
+fi
+[ -f "$EARLIER/fk-printer-pack.sh" ] || { echo "FAILED: $EARLIER holds no printer pack" >&2; exit 1; }
 
 exec 9>"$WORK/.setup.lock"   # a second run waits here: git and the venvs below aren't safe to run side by side
 flock 9
@@ -220,18 +232,28 @@ for variant in single toolchanger; do
     done
     wait_ready
     for _ in $(seq 60); do   # the pack restarted Klipper: wait until its macros are loaded
-        curl -fs "$MR/printer/objects/list" 2>/dev/null | grep -q "FK_SET_TOOL_SPOOL" && break; sleep 1
+        curl -fs "$MR/printer/objects/list" 2>/dev/null | grep -q "gcode_macro SW_SET_TOOL_SPOOL" && break; sleep 1
     done
     pack status | tee "$RUN/status-$variant.txt"
-    grep -q "FK_SET_TOOL_SPOOL: present" "$RUN/status-$variant.txt"
-    grep -q "FK_SPOOL_CHECK: present" "$RUN/status-$variant.txt"
+    grep -q "SW_SET_TOOL_SPOOL: present" "$RUN/status-$variant.txt"
+    grep -q "SW_SPOOL_CHECK: present" "$RUN/status-$variant.txt"
     "$PY" -c 'import json, sys; f = json.load(open(sys.argv[1]))["files"]; sys.exit(len(f) != len(set(f)))' \
         "$DATA/config/filament-kit/.manifest"
     log "variant $variant: the kit's bridge"
     mkdir -p "$RUN/state-$variant" "$RUN/etc-$variant"
-    FK_STATE=$RUN/state-$variant FK_ETC=$RUN/etc-$variant FK_E2E_MOONRAKER_PORT=$MR_PORT FK_E2E_SPOOLMAN_PORT=$SM_PORT \
+    FK_STATE=$RUN/state-$variant FK_ETC=$RUN/etc-$variant SPOOLWARDEN_E2E_MOONRAKER_PORT=$MR_PORT \
+        SPOOLWARDEN_E2E_SPOOLMAN_PORT=$SM_PORT \
         PYTHONPATH=$REPO/server "$WORK/kit-env/bin/python" "$REPO/tools/e2e/klipper_e2e.py" "$variant" "$DATA"
         "$WORK/klippy-env/bin/python" "$REPO/tools/e2e/render_tag_macro.py" "$DATA/config/filament-kit/fk_spool.cfg"
+    if [ "$variant" = toolchanger ]; then
+        log "variant $variant: the earlier pack over the current one, and back"
+        mkdir -p "$RUN/state-rollback" "$RUN/etc-rollback"
+        FK_STATE=$RUN/state-rollback FK_ETC=$RUN/etc-rollback SPOOLWARDEN_E2E_MOONRAKER_PORT=$MR_PORT \
+            SPOOLWARDEN_E2E_SPOOLMAN_PORT=$SM_PORT SPOOLWARDEN_E2E_KLIPPER=$WORK/klipper \
+            PYTHONPATH=$REPO/server "$WORK/kit-env/bin/python" "$REPO/tools/e2e/klipper_e2e.py" rollback "$DATA" \
+            "$REPO/printer-pack" "$EARLIER"
+        wait_ready
+    fi
     log "variant $variant: printer pack uninstall"
     pack uninstall --yes
     if grep -q "include filament-kit" "$DATA/config/printer.cfg"; then

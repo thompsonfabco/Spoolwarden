@@ -36,12 +36,12 @@ def build(source: Path, output: Path, version: str) -> None:
         runtime.mkdir()
         source_cfg = pack / "cfg"
         spool = (source_cfg / "fk_spool.cfg").read_text(encoding="utf-8")
-        before, feedback = _split(spool, "[gcode_macro _FK_SCAN_OK]")
-        feedback, after = _split(feedback, "[gcode_macro _FK_ON_SPOOL_SET]")
+        before, feedback = _split(spool, "[gcode_macro _SW_SCAN_OK]")
+        feedback, after = _split(feedback, "[gcode_macro _SW_ON_SPOOL_SET]")
         (runtime / "fk_spool.cfg").write_text(before + after, encoding="utf-8")
         (runtime / "fk_scan_feedback.cfg").write_text(feedback, encoding="utf-8")
-        for name, header in (("fk_spool_check", "[gcode_macro FK_SPOOL_CHECK]"),
-                             ("fk_load_temp", "[gcode_macro _FK_LOAD_LOOKUP]")):
+        for name, header in (("fk_spool_check", "[gcode_macro SW_SPOOL_CHECK]"),
+                             ("fk_load_temp", "[gcode_macro _SW_LOAD_LOOKUP]")):
             glue, macros = _split((source_cfg / (name + ".cfg")).read_text(encoding="utf-8"), header)
             (runtime / (name + ".cfg")).write_text(macros, encoding="utf-8")
             (runtime / (name + "_command.cfg")).write_text(glue, encoding="utf-8")

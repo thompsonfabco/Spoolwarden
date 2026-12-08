@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Spoolwarden printer pack: post a spool's load temperature back to Klipper as _FK_SPOOL_TEMP ID= TEMP=.
+"""Spoolwarden printer pack: post a spool's load temperature back to Klipper as _SW_SPOOL_TEMP ID= TEMP=.
 
-Started in the background by fk_load_temp.sh (RUN_SHELL_COMMAND CMD=fk_load_temp from _FK_LOAD_LOOKUP), so Klipper
+Started in the background by fk_load_temp.sh (RUN_SHELL_COMMAND CMD=fk_load_temp from _SW_LOAD_LOOKUP), so Klipper
 never waits on the network. The temperature is, in order: the filament's Spoolwarden `nozzle_range` extra field (its
 middle), Spoolman's `settings_extruder_temp`, a material default (PLA 220, PETG/PCTG/TPU 235, ABS/ASA 250), else 0
 (unknown: the load macro asks). Python 3.9+, standard library only.
@@ -15,7 +15,7 @@ import sys
 import urllib.request
 
 MOONRAKER = "http://localhost:7125"
-MOONRAKER = os.environ.get("FK_PACK_MOONRAKER", MOONRAKER)
+MOONRAKER = os.environ.get("SPOOLWARDEN_PACK_MOONRAKER") or os.environ.get("FK_PACK_MOONRAKER", MOONRAKER)  # new name, then old
 DEFAULTS = (("PLA", 220), ("PETG", 235), ("PCTG", 235), ("TPU", 235), ("ABS", 250), ("ASA", 250))
 MIN_EXTRUDER_TEMP = 150
 MAX_EXTRUDER_TEMP = 400
@@ -70,7 +70,7 @@ def main(argv=None):
         temp = temp_for(filament)
     except Exception:  # Spoolman down: unknown, the load macro asks
         temp = 0
-    post_gcode("_FK_SPOOL_TEMP ID={} TEMP={}".format(spool_id, temp))
+    post_gcode("_SW_SPOOL_TEMP ID={} TEMP={}".format(spool_id, temp))
     return 0
 
 

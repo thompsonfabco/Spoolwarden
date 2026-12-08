@@ -172,6 +172,8 @@ class _Conn:
         with self.lock:
             spool = self.spool_id if changes != self.spool_changes else spool   # a tap since that read wins
             self.objects, self.detected, self.webcams, self.spool_id, self.lane_db = objs, d, cams, spool, lane_db
+            for gone in [o for o in self.status if o.startswith("gcode_macro ") and o not in objs]:
+                del self.status[gone]     # a macro this Klipper no longer has (a pack rolled back) must not look present
             self.spoolman_warning, self.spoolman_connected = warn, connected
             self.nozzle = nozzle
         # set before the websocket starts: a Klipper event arriving on it afterwards must win over this

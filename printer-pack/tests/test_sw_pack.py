@@ -1,4 +1,4 @@
-"""The printer pack installer (printer-pack/fkpack.py), against a temporary printer_data and a fake Moonraker.
+"""The printer pack installer (printer-pack/sw_pack.py), against a temporary printer_data and a fake Moonraker.
 
 Run with the server's test environment: `server/.venv/Scripts/python -m pytest printer-pack/tests` (it borrows the
 server tests' FakeMoonraker).
@@ -19,7 +19,7 @@ PACK = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PACK))
 sys.path.insert(0, str(PACK.parent / "server" / "tests"))
 
-import fkpack  # noqa: E402
+import sw_pack  # noqa: E402
 from fakes.fake_moonraker import FakeMoonraker  # noqa: E402
 
 PRINTER_CFG = "[printer]\nkinematics: corexy\n\n#*# <---------------------- SAVE_CONFIG ---------------------->\n#*# x\n"
@@ -47,7 +47,7 @@ def data(tmp_path):
 
 def pack(data, moon, answers=True, home=None, runs=None):
     said = []
-    p = fkpack.Pack(str(data), moon.url, home=str(home or data.parent), ask=lambda q: answers,
+    p = sw_pack.Pack(str(data), moon.url, home=str(home or data.parent), ask=lambda q: answers,
                     out=said.append, run=(lambda cmd, **kw: runs.append(cmd)) if runs is not None else None,
                     klipper_dir=str(data.parent / "klipper"))
     p.said = said
@@ -69,7 +69,7 @@ def test_install_writes_cfg_and_include(data, moon):
     cfg = (dest / "fk_spool.cfg").read_text()
     assert "@SCAN_OK@" not in cfg and "M118 Spool" in cfg
     text = (data / "config" / "printer.cfg").read_text()
-    assert text.index(fkpack.INCLUDE) < text.index(fkpack.SAVE_CONFIG)          # before SAVE_CONFIG
+    assert text.index(sw_pack.INCLUDE) < text.index(sw_pack.SAVE_CONFIG)          # before SAVE_CONFIG
     assert list((data / "config").glob("printer.cfg.bak-fk-*"))                  # backup kept
     assert moon.actions == ["restart"]                                           # standby + yes
 
@@ -109,7 +109,7 @@ def test_refuses_to_overwrite_a_foreign_file(data, moon):
     dest = data / "config" / "filament-kit"
     dest.mkdir()
     (dest / "fk_spool.cfg").write_text("# mine")
-    with pytest.raises(fkpack.PackError, match="not written by the pack"):
+    with pytest.raises(sw_pack.PackError, match="not written by the pack"):
         pack(data, moon).install(["spool"])
     assert (dest / "fk_spool.cfg").read_text() == "# mine"
 
@@ -119,7 +119,7 @@ def test_reinstall_is_idempotent(data, moon):
     moon.actions.clear()
     p = pack(data, moon)
     p.install(["spool"])
-    assert (data / "config" / "printer.cfg").read_text().count(fkpack.INCLUDE) == 1
+    assert (data / "config" / "printer.cfg").read_text().count(sw_pack.INCLUDE) == 1
     assert moon.actions == []                         # nothing new: no restart offered
 
 
@@ -175,7 +175,7 @@ def test_klipper_restarts_first_and_both_use_one_idle_check(data, moon):
 
 def test_moonraker_restart_is_its_own_question(data, moon):
     asked = []
-    p = fkpack.Pack(str(data), moon.url, home=str(data.parent), out=lambda s: None,
+    p = sw_pack.Pack(str(data), moon.url, home=str(data.parent), out=lambda s: None,
                     ask=lambda q: asked.append(q) or "Restart Moonraker" not in q)
     p.install(["spool", "moonraker"], spoolman=KIT)
     assert moon.actions == ["restart"]
@@ -192,7 +192,7 @@ def test_no_moonraker_restart_when_nothing_changed(data, moon):
 
 def test_no_moonraker_restart_when_the_edit_is_declined(data, moon):
     asked = []
-    p = fkpack.Pack(str(data), moon.url, home=str(data.parent), out=lambda s: None,
+    p = sw_pack.Pack(str(data), moon.url, home=str(data.parent), out=lambda s: None,
                     ask=lambda q: asked.append(q) or False)
     p.install(["moonraker"], spoolman=KIT)
     assert moon.actions == [] and not any("Restart" in q for q in asked)
@@ -208,13 +208,13 @@ def test_no_moonraker_restart_while_printing(data, moon):
 
 
 def _restart_raises(monkeypatch, error, path="/server/restart"):
-    real = fkpack.urllib.request.urlopen
+    real = sw_pack.urllib.request.urlopen
 
     def fail_restart(req, *a, **kw):
         if getattr(req, "full_url", "").endswith(path):
             raise error
         return real(req, *a, **kw)
-    monkeypatch.setattr(fkpack.urllib.request, "urlopen", fail_restart)
+    monkeypatch.setattr(sw_pack.urllib.request, "urlopen", fail_restart)
 
 
 @pytest.mark.parametrize("error", [urllib.error.URLError("connection refused"),
@@ -256,7 +256,7 @@ def _asking(data, moon, answers):
     def prompt(q):
         asked.append(q)
         return left.pop(0) if left else ""
-    p = fkpack.Pack(str(data), moon.url, home=str(data.parent), ask=lambda q: True, out=said.append, prompt=prompt)
+    p = sw_pack.Pack(str(data), moon.url, home=str(data.parent), ask=lambda q: True, out=said.append, prompt=prompt)
     p.said, p.asked = said, asked
     return p
 
@@ -311,7 +311,7 @@ def test_a_bad_answer_is_asked_again_then_left(data, moon, bad):
 @pytest.mark.parametrize("bad", ["not a url", "http://a b", "http://kit.example.com\n[evil]"])
 def test_a_bad_spoolman_option_is_refused(data, moon, bad):
     (data / "config" / "moonraker.conf").write_text(MOONRAKER_CONF, encoding="utf-8")
-    with pytest.raises(fkpack.PackError, match="Spoolman URL"):
+    with pytest.raises(sw_pack.PackError, match="Spoolman URL"):
         pack(data, moon).install(["moonraker"], spoolman=bad)
     assert (data / "config" / "moonraker.conf").read_text() == MOONRAKER_CONF
 
@@ -319,9 +319,9 @@ def test_a_bad_spoolman_option_is_refused(data, moon, bad):
 def test_set_section_finds_a_header_with_a_comment():
     """It used to add a second [spoolman] section beside `[spoolman] # mine`."""
     text = "[spoolman] # mine\nserver: http://old:1\n\n[history]\n"
-    out = fkpack.set_section(text, "spoolman", {"server": "http://new:2"})
+    out = sw_pack.set_section(text, "spoolman", {"server": "http://new:2"})
     assert out.count("[spoolman]") == 1 and "server: http://new:2" in out and "http://old:1" not in out
-    assert fkpack.set_section("[spoolman]; x\nserver: a\n", "spoolman", {"server": "b"}).count("[spoolman]") == 1
+    assert sw_pack.set_section("[spoolman]; x\nserver: a\n", "spoolman", {"server": "b"}).count("[spoolman]") == 1
 
 
 def test_a_commented_out_zeroconf_is_not_a_zeroconf(data, moon):
@@ -336,7 +336,7 @@ def test_a_commented_out_zeroconf_is_not_a_zeroconf(data, moon):
 
 
 def test_set_section_adds_missing():
-    out = fkpack.set_section("[server]\nhost: x\n", "spoolman", {"server": "http://a:1"})
+    out = sw_pack.set_section("[server]\nhost: x\n", "spoolman", {"server": "http://a:1"})
     assert out.endswith("[spoolman]\nserver: http://a:1\n")
 
 
@@ -348,7 +348,7 @@ def test_uninstall_removes_only_manifest(data, moon):
     p = pack(data, moon)
     assert p.uninstall() == 0
     assert sorted(os.listdir(dest)) == ["mine.cfg"]
-    assert fkpack.INCLUDE not in (data / "config" / "printer.cfg").read_text()
+    assert sw_pack.INCLUDE not in (data / "config" / "printer.cfg").read_text()
 
 
 def _git(d, *a):
@@ -370,7 +370,7 @@ def test_adopt_existing_nfc2klipper_no_changes(data, moon, tmp_path, monkeypatch
     patch.write_text(subprocess.run(["git", "-C", str(nfc), "diff"], capture_output=True, text=True).stdout)
     other = tmp_path / "0002-b.patch"
     other.write_text("diff --git a/b.txt b/b.txt\n--- a/b.txt\n+++ b/b.txt\n@@ -1 +1 @@\n-x\n+y\n")
-    monkeypatch.setattr(fkpack.Pack, "patches", lambda self: [str(patch), str(other)])
+    monkeypatch.setattr(sw_pack.Pack, "patches", lambda self: [str(patch), str(other)])
     runs = []
     p = pack(data, moon, home=home, runs=runs)
     p.install(["nfc"])
@@ -393,7 +393,7 @@ def test_fresh_nfc_install_commands(data, moon, tmp_path, monkeypatch):
             (d / "nfc2klipper.cfg").write_text(UPSTREAM)
             for s in ("nfc2klipper_backend", "nfc2klipper_api"):
                 (d / f"{s}.service").write_text("[Service]\nUser=pi\nExecStart=/home/pi/nfc2klipper/x\n")
-    p = fkpack.Pack(str(data), moon.url, home=str(home), ask=lambda q: True, out=lambda s: None, run=fake_run)
+    p = sw_pack.Pack(str(data), moon.url, home=str(home), ask=lambda q: True, out=lambda s: None, run=fake_run)
     p.install(["nfc"], nfc_device="tty:USB0:pn532", spoolman="http://kit.example.com:7912")
     assert ["git", "-C", str(home / "nfc2klipper"), "checkout", "-q", p.pin()] in runs
     assert [Path(c[4]).name for c in runs
@@ -405,7 +405,7 @@ def test_fresh_nfc_install_commands(data, moon, tmp_path, monkeypatch):
     assert not any(c[-1] == "nfc2klipper_api" for c in runs if c[:2] == ["sudo", "systemctl"])   # web off
     cfg = (home / ".config" / "nfc2klipper" / "nfc2klipper.cfg").read_text()
     assert 'nfc-device = "tty:USB0:pn532"' in cfg and 'spoolman-url = "http://kit.example.com:7912"' in cfg
-    assert "_FK_SCAN_OK ID={spool}" in cfg and "disable_web_server = true" in cfg
+    assert "_SW_SCAN_OK ID={spool}" in cfg and "disable_web_server = true" in cfg
     assert "nfc2klipper_backend" in (data / "moonraker.asvc").read_text().split()
 
 
@@ -436,7 +436,7 @@ CLEAR_ACTIVE_SPOOL
 
 
 def test_nfc_config_from_upstream():
-    out = fkpack.nfc_config(UPSTREAM, "tty:USB0:pn532", "http://kit.example.com:7912", "http://localhost:7125", True)
+    out = sw_pack.nfc_config(UPSTREAM, "tty:USB0:pn532", "http://kit.example.com:7912", "http://localhost:7125", True)
     assert 'disable_web_server = false' in out and 'moonraker-url = "http://localhost:7125"' in out
     assert "always-send = true" in out and "SET_ACTIVE_FILAMENT" not in out
     assert 'clearing_gcode = """\n"""' in out
@@ -451,7 +451,7 @@ def test_load_temp_rules():
     assert lt.temp_for({"material": "PA12"}) == 0
 
 
-PY39_FILES = ["fkpack.py", "scripts/fk_spool_check.py", "scripts/fk_load_temp.py", "lasttag/lasttag.py"]
+PY39_FILES = ["sw_pack.py", "scripts/fk_spool_check.py", "scripts/fk_load_temp.py", "lasttag/lasttag.py"]  # runs on the printer
 NEWER_MODULES = {"tomllib", "wsgiref.types"}                       # stdlib modules that 3.9 lacks
 NEWER_NAMES = {"pairwise", "bit_count", "TaskGroup", "ExceptionGroup", "stdlib_module_names", "TypeAlias", "ParamSpec",
                "Self", "StrEnum", "aiter", "anext"}                  # names that 3.9 lacks (builtins, itertools, typing, ...)
@@ -536,7 +536,7 @@ def test_restart_offered_when_printer_cfg_was_replaced(data, moon):
     (data / "config" / "printer.cfg").write_text(PRINTER_CFG, encoding="utf-8")
     moon.actions.clear()
     pack(data, moon).install(["spool"])
-    assert fkpack.INCLUDE in (data / "config" / "printer.cfg").read_text()
+    assert sw_pack.INCLUDE in (data / "config" / "printer.cfg").read_text()
     assert moon.actions == ["restart"]
 
 
@@ -549,7 +549,7 @@ def test_existing_units_are_adopted_not_replaced(data, moon, tmp_path, monkeypat
     units.mkdir()
     (units / "lasttag.service").write_text("[Service]\nExecStart=/the/owners/lasttag\n")
     runs = []
-    p = fkpack.Pack(str(data), moon.url, home=str(home), ask=lambda q: True, out=lambda s: None,
+    p = sw_pack.Pack(str(data), moon.url, home=str(home), ask=lambda q: True, out=lambda s: None,
                     run=lambda cmd, **kw: runs.append(cmd), units_dir=str(units))
     said = []
     p.out = said.append
@@ -576,18 +576,18 @@ def test_existing_nfc2klipper_config_is_never_overwritten(data, moon, tmp_path):
             d.mkdir()
             (d / "nfc2klipper.cfg").write_text(UPSTREAM)
             (d / "nfc2klipper_backend.service").write_text("[Service]\nUser=pi\n")
-    p = fkpack.Pack(str(data), moon.url, home=str(home), ask=lambda q: True, out=lambda s: None, run=fake_run,
+    p = sw_pack.Pack(str(data), moon.url, home=str(home), ask=lambda q: True, out=lambda s: None, run=fake_run,
                     units_dir=str(tmp_path / "units"))
     p.install(["nfc"])
     assert (cfg / "nfc2klipper.cfg").read_text() == "# the owner's config\n"
-    assert (cfg / "nfc2klipper.cfg.fk-new").exists()
+    assert (cfg / "nfc2klipper.cfg.sw-new").exists()
 
 
 def test_nfc_folder_without_git_is_refused(data, moon, tmp_path):
     home = tmp_path / "home"
     (home / "nfc2klipper").mkdir(parents=True)
     runs = []
-    p = fkpack.Pack(str(data), moon.url, home=str(home), ask=lambda q: True, out=lambda s: None,
+    p = sw_pack.Pack(str(data), moon.url, home=str(home), ask=lambda q: True, out=lambda s: None,
                     run=lambda cmd, **kw: runs.append(cmd), units_dir=str(tmp_path / "units"))
     p.install(["nfc"])
     assert runs == []                                                  # nothing cloned over the owner's folder
@@ -605,11 +605,11 @@ def _fake_nfc_run(home):
 
 
 def test_a_reader_the_pack_installs_brings_the_spool_macros_its_gcode_calls(data, moon, tmp_path, monkeypatch):
-    """nfc2klipper's setting_gcode calls _FK_SCAN_OK, and only fk_spool.cfg defines it."""
+    """nfc2klipper's setting_gcode calls _SW_SCAN_OK, and only fk_spool.cfg defines it."""
     home = tmp_path / "home"
     home.mkdir()
     said = []
-    p = fkpack.Pack(str(data), moon.url, home=str(home), ask=lambda q: True, out=said.append, run=_fake_nfc_run(home),
+    p = sw_pack.Pack(str(data), moon.url, home=str(home), ask=lambda q: True, out=said.append, run=_fake_nfc_run(home),
                     units_dir=str(tmp_path / "units"), prompt=lambda q: KIT)
     monkeypatch.setattr(p, "install_services", lambda *a: None)
     monkeypatch.setattr(p, "patches", lambda: [])
@@ -621,7 +621,7 @@ def test_a_reader_the_pack_installs_brings_the_spool_macros_its_gcode_calls(data
 
 
 def test_an_adopted_reader_brings_nothing(data, moon, tmp_path, monkeypatch):
-    p = fkpack.Pack(str(data), moon.url, home=str(tmp_path), ask=lambda q: True, out=lambda s: None,
+    p = sw_pack.Pack(str(data), moon.url, home=str(tmp_path), ask=lambda q: True, out=lambda s: None,
                     prompt=lambda q: pytest.fail("asked for a URL it can't use"))
     monkeypatch.setattr(p, "nfc_status", lambda: (True, ["adopted"]))
     p.install(["nfc"])
@@ -636,7 +636,7 @@ def _reader_pack(data, moon, tmp_path, monkeypatch, answer=KIT):
     def prompt(q):
         asked.append(q)
         return answer
-    p = fkpack.Pack(str(data), moon.url, home=str(home), ask=lambda q: True, out=said.append, run=_fake_nfc_run(home),
+    p = sw_pack.Pack(str(data), moon.url, home=str(home), ask=lambda q: True, out=said.append, run=_fake_nfc_run(home),
                     units_dir=str(tmp_path / "units"), prompt=prompt)
     monkeypatch.setattr(p, "install_services", lambda *a: None)
     monkeypatch.setattr(p, "patches", lambda: [])
@@ -708,7 +708,7 @@ def test_a_foreign_macro_file_still_records_the_reader(data, moon, tmp_path, mon
     monkeypatch.setattr(p, "nfc_status", lambda: (False, []))
     (data / "config" / "filament-kit").mkdir(parents=True, exist_ok=True)
     (data / "config" / "filament-kit" / "fk_spool.cfg").write_text("# the owner's own\n")
-    with pytest.raises(fkpack.PackError):
+    with pytest.raises(sw_pack.PackError):
         p.install(["nfc"])
     assert p.manifest()["nfc"]["state"] == "done"
 
@@ -716,7 +716,7 @@ def test_a_foreign_macro_file_still_records_the_reader(data, moon, tmp_path, mon
 def test_the_checks_come_before_the_question(data, moon):
     (data / "config" / "printer.cfg").unlink()
     p = _asking(data, moon, [KIT])
-    with pytest.raises(fkpack.PackError):
+    with pytest.raises(sw_pack.PackError):
         p.install(["moonraker"])
     assert p.asked == []
 
@@ -725,25 +725,25 @@ def test_the_checks_come_before_the_question(data, moon):
 def test_lasttag_allow_refuses_a_name(data, moon, name):
     """lasttag compares the caller's address with the list as text: a name would lock the kit out, with no word."""
     p = pack(data, moon)
-    with pytest.raises(fkpack.PackError, match="IP address"):
+    with pytest.raises(sw_pack.PackError, match="IP address"):
         p.install(["lasttag"], allow=[name])
     assert not (data / "config" / "filament-kit" / "lasttag" / "allow").exists()
 
 
 def test_the_readers_gcode_records_the_spool_against_the_active_tool():
-    """Only SET_ACTIVE_SPOOL would be undone by the next _FK_TOOL_CHANGED, which reads the tool table."""
-    out = fkpack.nfc_config(UPSTREAM, "tty:USB0:pn532", "", "http://localhost:7125", False)
-    assert "_FK_TAG_SPOOL ID={spool}" in out and "_FK_SCAN_OK ID={spool}" in out
+    """Only SET_ACTIVE_SPOOL would be undone by the next _SW_TOOL_CHANGED, which reads the tool table."""
+    out = sw_pack.nfc_config(UPSTREAM, "tty:USB0:pn532", "", "http://localhost:7125", False)
+    assert "_SW_TAG_SPOOL ID={spool}" in out and "_SW_SCAN_OK ID={spool}" in out
     assert "\nSET_ACTIVE_SPOOL" not in out
 
 
 def test_the_tag_macro_is_in_the_spool_part(data, moon):
     pack(data, moon).install(["spool"])
     cfg = (data / "config" / "filament-kit" / "fk_spool.cfg").read_text()
-    assert "[gcode_macro _FK_TAG_SPOOL]" in cfg
+    assert "[gcode_macro _SW_TAG_SPOOL]" in cfg
 
 
-LOOKUP_LINE = "_FK_ON_SPOOL_SET"
+LOOKUP_LINE = "_SW_ON_SPOOL_SET"   # the line the pack asks the owner to add to their own SET_ACTIVE_SPOOL
 
 
 def _own_macro(moon, gcode):
@@ -761,9 +761,11 @@ def test_load_temp_says_when_the_printers_own_macro_will_not_trigger_it(data, mo
     assert "gcode_macro" not in (data / "config" / "printer.cfg").read_text()      # its macro is the owner's
 
 
-def test_load_temp_says_nothing_when_the_owner_added_the_hook(data, moon):
+@pytest.mark.parametrize("hook", ["_SW_ON_SPOOL_SET", "_FK_ON_SPOOL_SET"])
+def test_load_temp_says_nothing_when_the_owner_added_the_hook(data, moon, hook):
+    """The hook an owner added under an earlier pack's name still counts."""
     shell_command(data)
-    _own_macro(moon, "_FK_ON_SPOOL_SET ID={params.ID}")
+    _own_macro(moon, hook + " ID={params.ID}")
     p = pack(data, moon)
     p.install(["spool", "loadtemp"])
     assert not any(LOOKUP_LINE in s for s in p.said)
@@ -787,8 +789,8 @@ def test_load_temp_alone_says_it_needs_the_spool_part(data, moon):
 def test_a_failed_step_ends_with_one_line_and_says_to_run_install_again(tmp_path, monkeypatch, capsys):
     def boom(self, *a, **kw):
         raise subprocess.CalledProcessError(128, ["git", "clone", "-q", "https://example.invalid/x.git", "/tmp/x"])
-    monkeypatch.setattr(fkpack.Pack, "install", boom)
-    assert fkpack.main(["install", "--data", str(tmp_path), "--parts", "nfc", "--yes"]) == 1
+    monkeypatch.setattr(sw_pack.Pack, "install", boom)
+    assert sw_pack.main(["install", "--data", str(tmp_path), "--parts", "nfc", "--yes"]) == 1
     err = capsys.readouterr().err
     assert "error: git clone -q https://example.invalid/x.git failed (exit 128); run install again to finish" in err
     assert "Traceback" not in err
@@ -796,13 +798,13 @@ def test_a_failed_step_ends_with_one_line_and_says_to_run_install_again(tmp_path
 
 def test_set_key_handles_header_comments():
     cfg = "[moonraker] # trailing comment\nalways-send = false\n"
-    assert fkpack._set_key(cfg, "moonraker", "always-send", "true") == "[moonraker] # trailing comment\nalways-send = true\n"
+    assert sw_pack._set_key(cfg, "moonraker", "always-send", "true") == "[moonraker] # trailing comment\nalways-send = true\n"
 
 
 def test_set_key_preserves_crlf():
     cfg = "[moonraker]\r\nalways-send = false\r\n"
-    assert fkpack._set_key(cfg, "moonraker", "always-send", "true") == "[moonraker]\r\nalways-send = true\r\n"
-    inserted = fkpack._set_key(cfg, "moonraker", "new-key", "1")
+    assert sw_pack._set_key(cfg, "moonraker", "always-send", "true") == "[moonraker]\r\nalways-send = true\r\n"
+    inserted = sw_pack._set_key(cfg, "moonraker", "new-key", "1")
     assert inserted == "[moonraker]\r\nnew-key = 1\r\nalways-send = false\r\n"
 
 
@@ -816,12 +818,12 @@ def test_set_key_ignores_fake_headers_and_keys_inside_triple_quotes():
         '[moonraker]\n'
         'always-send = false\n'
     )
-    out = fkpack._set_key(cfg, "moonraker", "always-send", "true")
+    out = sw_pack._set_key(cfg, "moonraker", "always-send", "true")
     assert '"""\n[moonraker]\nalways-send = false\n"""' in out
     assert out.endswith("[moonraker]\nalways-send = true\n")
 
 
 def test_set_key_appends_missing_section():
     cfg = "[nfc]\nnfc-device = \"tty:USB0:pn532\"\n"
-    out = fkpack._set_key(cfg, "moonraker", "always-send", "true")
+    out = sw_pack._set_key(cfg, "moonraker", "always-send", "true")
     assert out == cfg + "[moonraker]\nalways-send = true\n"

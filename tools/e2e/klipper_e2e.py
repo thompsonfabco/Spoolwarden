@@ -1,12 +1,22 @@
 """The kit-side half of tools/e2e/klipper.sh: drive the Klipper bridge against a real Klipper + Moonraker.
 
-usage: klipper_e2e.py single|toolchanger PRINTER_DATA   (FK_STATE / FK_ETC point at scratch folders; Moonraker on
-127.0.0.1:$FK_E2E_MOONRAKER_PORT and a fake Spoolman on 127.0.0.1:$FK_E2E_SPOOLMAN_PORT are running, by default 7125
-and 7912). Exits non-zero on the first failed check.
+usage: klipper_e2e.py single|toolchanger PRINTER_DATA
+       klipper_e2e.py rollback PRINTER_DATA CURRENT_PACK_DIR EARLIER_PACK_DIR
+(FK_STATE / FK_ETC point at scratch folders; Moonraker on 127.0.0.1:$SPOOLWARDEN_E2E_MOONRAKER_PORT and a fake Spoolman
+on 127.0.0.1:$SPOOLWARDEN_E2E_SPOOLMAN_PORT are running, by default 7125 and 7912; rollback also needs
+$SPOOLWARDEN_E2E_KLIPPER, the Klipper checkout). Exits non-zero on the first failed check.
+
+rollback: with the current pack installed on the toolchanger variant, the tool spools and the spool-check setting are
+set under both macro families; the earlier pack is installed over it (a rollback) and must read them; a spool change
+under the earlier pack (and a load from this Hub, which must send the old gcode) must then be what the current pack,
+installed again, restores.
 """
+import ast
+import configparser
 import json
 import logging
 import os
+import subprocess
 import sys
 import time
 import urllib.request
@@ -16,8 +26,8 @@ from spoolwarden.bridge import registry
 from spoolwarden.bridge.klipper.manager import KlipperFamily
 from spoolwarden.spoolman import Spoolman
 
-MR_PORT = int(os.environ.get("FK_E2E_MOONRAKER_PORT") or 7125)
-SM_PORT = int(os.environ.get("FK_E2E_SPOOLMAN_PORT") or 7912)
+MR_PORT = int(os.environ.get("SPOOLWARDEN_E2E_MOONRAKER_PORT") or 7125)   # the scratch Moonraker's port
+SM_PORT = int(os.environ.get("SPOOLWARDEN_E2E_SPOOLMAN_PORT") or 7912)    # the fake Spoolman's port
 MR = f"http://127.0.0.1:{MR_PORT}"
 
 
@@ -62,19 +72,21 @@ def spool_check(sm, data, pid, fam):
     odd = sm.post("spool", {"filament_id": f["id"], "location": "Shelf C"})
     gcode(f"SET_ACTIVE_SPOOL ID={odd['id']}")
     wait_for(lambda: mr("/server/spoolman/spool_id")["spool_id"] == odd["id"], what="the odd spool active")
-    gcode("FK_SPOOL_CHECK MODE=warn")
+    gcode("SW_SPOOL_CHECK MODE=warn")
     t = time.time()
     canary = Path(data) / "fk-e2e-pwn"        # in this run's folder: a file left by an earlier run cannot fail the check
     canary.unlink(missing_ok=True)
     # a quote, $( ) and backticks in the sliced vendor: before the fix shlex raised and Klipper shut down
-    gcode(f'_FK_SPOOL_CHECK FILAMENT="PLA" VENDOR="Jayo\'s $(touch {canary}) `id`"')
+    gcode(f'_SW_SPOOL_CHECK FILAMENT="PLA" VENDOR="Jayo\'s $(touch {canary}) `id`"')
     assert klippy_ready(), mr("/printer/info")
     out = console(t)
     assert any("Spool mismatch" in m for m in out), out
     assert not canary.exists()
     ok("spool check, warn: a vendor with a quote, $( ) and backticks; Klipper stays ready, the mismatch is shown")
-    gcode("FK_SPOOL_CHECK MODE=cancel")
+    gcode("FK_SPOOL_CHECK MODE=cancel")            # the earlier name: an alias that keeps both settings equal
+    assert macro("SW_SPOOL_CHECK")["mode"] == "cancel", macro("SW_SPOOL_CHECK")
     gcodes = Path(data) / "gcodes"
+    # a slicer start gcode written for an earlier pack calls the earlier name
     (gcodes / "check.gcode").write_text('_FK_SPOOL_CHECK FILAMENT="PLA" VENDOR="SUNLU"\n' + "G4 P1000\n" * 30)
     t = time.time()
     mr("/printer/print/start?filename=check.gcode", {})
@@ -85,8 +97,9 @@ def spool_check(sm, data, pid, fam):
     err = [m for m in out if m.startswith("!! Spool mismatch")]
     assert err, out
     assert not any("Red;M112" in m or '"Co"' in m for m in out), out      # the Spoolman names, never raw
-    ok("spool check, cancel: the print was cancelled through Moonraker; only safe characters reached gcode")
-    gcode("FK_SPOOL_CHECK MODE=warn")
+    ok("spool check, cancel: the print was cancelled through Moonraker; only safe characters reached gcode "
+       "(set and called under the earlier names)")
+    gcode("SW_SPOOL_CHECK MODE=warn")
     gcode("CLEAR_ACTIVE_SPOOL")
 
 
@@ -147,31 +160,111 @@ def main(variant, data):
         else:
             r = fam.load(sm, pid, "C1", a["id"], False, sealed_location="Sealed stock")
             assert r["confirmed"] is True, r["problems"]
-            tools = mr("/printer/objects/query?gcode_macro%20_FK_TOOL_SPOOLS")["status"]["gcode_macro _FK_TOOL_SPOOLS"]
-            assert tools["t1"] == a["id"], tools
-            ok("load C1: FK_SET_TOOL_SPOOL ran on real Klipper, tool 1 holds the spool")
+            assert macro("_SW_TOOL_SPOOLS")["t1"] == a["id"] == macro("_FK_TOOL_SPOOLS")["t1"]
+            ok("load C1: SW_SET_TOOL_SPOOL ran on real Klipper, tool 1 holds the spool under both names")
             wait_for(lambda: (mr("/server/database/item?namespace=lane_data")["value"].get("lane1") or {})
                      .get("spool_id") == a["id"], what="lane_data")
             ok("lane_data lane1 published to Moonraker's database")
-            sv = (Path(data) / "config" / "variables.cfg").read_text()
-            assert "fk_t1" in sv, sv
-            ok("the tool spool is saved in save_variables")
+            sv = saved(data)
+            assert sv.get("sw_t1") == a["id"] == sv.get("fk_t1"), sv
+            ok("the tool spool is saved in save_variables under both names")
             # a tag scan. This printer has no extruder, so no tool is active: the spool just becomes the active one
-            gcode(f"_FK_TAG_SPOOL ID={b['id']}")
+            gcode(f"_SW_TAG_SPOOL ID={b['id']}")
             wait_for(lambda: mr("/server/spoolman/spool_id")["spool_id"] == b["id"], what="the tagged spool active")
             ok("a tag scan with no active tool sets the active spool")
             # what it sends when a tool is active (render_tag_macro.py, in klipper.sh), and that it lasts a tool change
             c = sm.post("spool", {"filament_id": f["id"], "location": "Shelf C"})
-            gcode(f"FK_SET_TOOL_SPOOL TOOL=2 ID={c['id']}")
-            gcode("_FK_TOOL_CHANGED T=2")
+            gcode(f"FK_SET_TOOL_SPOOL TOOL=2 ID={c['id']}")     # an earlier Hub's gcode: the alias
+            assert macro("_SW_TOOL_SPOOLS")["t2"] == c["id"] == macro("_FK_TOOL_SPOOLS")["t2"]
+            gcode("_SW_TOOL_CHANGED T=2")
             wait_for(lambda: mr("/server/spoolman/spool_id")["spool_id"] == c["id"], what="tool 2's spool active")
-            gcode("_FK_TOOL_CHANGED T=2")
+            gcode("_FK_TOOL_CHANGED T=2")                        # a tool-change macro written for an earlier pack
             time.sleep(1)
             assert mr("/server/spoolman/spool_id")["spool_id"] == c["id"], "a tool change lost the spool"
-            ok("a spool in the tool table lasts a tool change")
+            ok("a spool in the tool table lasts a tool change (and the earlier names work as aliases)")
     finally:
         fam.stop()
 
 
+def install(pack_dir, data):
+    """Install a pack from pack_dir as klipper.sh does; it restarts Klipper and Moonraker."""
+    subprocess.run(["sh", str(Path(pack_dir) / "fk-printer-pack.sh"), "install", "--data", data, "--moonraker", MR,
+                    "--klipper", os.environ["SPOOLWARDEN_E2E_KLIPPER"], "--parts", "spool,check,moonraker",
+                    "--spoolman", f"http://127.0.0.1:{SM_PORT}", "--yes"], check=True)
+
+
+def has_macros(present, absent):
+    try:
+        objs = set(mr("/printer/objects/list")["objects"]) if klippy_ready() else set()
+    except OSError:
+        return False
+    return {f"gcode_macro {m}" for m in present} <= objs and not {f"gcode_macro {m}" for m in absent} & objs
+
+
+def rollback(data, current, earlier):
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    sm = Spoolman(f"http://127.0.0.1:{SM_PORT}")
+    sm.ensure_fields()
+    v = sm.post("vendor", {"name": "SUNLU"})
+    f = sm.post("filament", {"name": "PLA+ Grey", "vendor_id": v["id"], "material": "PLA", "color_hex": "8a8c8e"})
+    x, y, z = (sm.post("spool", {"filament_id": f["id"], "location": "Shelf R"})["id"] for _ in range(3))
+    gcode(f"SW_SET_TOOL_SPOOL TOOL=3 ID={x}")
+    gcode(f"FK_SET_TOOL_SPOOL TOOL=4 ID={y}")
+    gcode("SW_SPOOL_CHECK MODE=cancel")
+    for table in ("_SW_TOOL_SPOOLS", "_FK_TOOL_SPOOLS"):
+        assert (macro(table)["t3"], macro(table)["t4"]) == (x, y), macro(table)
+    assert macro("FK_SPOOL_CHECK")["mode"] == "cancel"
+    sv = saved(data)
+    assert (sv.get("sw_t3"), sv.get("fk_t3"), sv.get("sw_t4"), sv.get("fk_t4")) == (x, x, y, y), sv
+    assert sv.get("sw_spool_check") == "cancel" == sv.get("fk_spool_check"), sv
+    ok("current pack: tool spools and the spool check are kept under both names, in the macros and save_variables")
+
+    install(earlier, data)
+    wait_for(lambda: has_macros(["_FK_TOOL_SPOOLS"], ["_SW_TOOL_SPOOLS"]), 120, "the earlier pack's macros")
+    wait_for(lambda: macro("_FK_TOOL_SPOOLS")["t3"] == x and macro("_FK_TOOL_SPOOLS")["t4"] == y, 10,
+             "the earlier pack to restore the tool spools")
+    wait_for(lambda: macro("FK_SPOOL_CHECK")["mode"] == "cancel", 10, "the earlier pack to restore the spool check")
+    ok("rollback: the earlier pack restores the tool spools and the spool check that the current pack set")
+
+    gcode(f"FK_SET_TOOL_SPOOL TOOL=3 ID={z}")
+    gcode("FK_SPOOL_CHECK MODE=off")
+    pid = registry.add_klipper("E2E-R", "127.0.0.1", MR_PORT).serial
+    fam = KlipperFamily(sm, backoff=(0.5, 4.0))
+    fam.start()
+    try:
+        assert fam.wait_settled(pid, 30) == "connected"
+        r = fam.load(sm, pid, "C5", z, False, sealed_location="Sealed stock")
+        assert r["confirmed"] is True, r["problems"]
+        assert macro("_FK_TOOL_SPOOLS")["t5"] == z, macro("_FK_TOOL_SPOOLS")
+    finally:
+        fam.stop()
+    ok("earlier pack: a spool change on the printer, and a load from this Hub (sent under the old name) both land")
+
+    install(current, data)
+    wait_for(lambda: has_macros(["_FK_TOOL_SPOOLS", "_SW_TOOL_SPOOLS"], []), 120, "the current pack's macros")
+    want = {"t3": z, "t4": y, "t5": z}
+    for table in ("_SW_TOOL_SPOOLS", "_FK_TOOL_SPOOLS"):
+        wait_for(lambda: {k: macro(table)[k] for k in want} == want, 10, f"{table} restored")
+    for check in ("SW_SPOOL_CHECK", "FK_SPOOL_CHECK"):
+        wait_for(lambda: macro(check)["mode"] == "off", 10, f"{check} restored")
+    ok("roll forward: the current pack restores what was changed under the earlier pack, under both names")
+    gcode("SW_SPOOL_CHECK MODE=warn")
+
+
+def macro(name):
+    """A gcode macro's variables on the printer (None when Klipper has no such macro)."""
+    return mr(f"/printer/objects/query?gcode_macro%20{name}")["status"].get(f"gcode_macro {name}")
+
+
+def saved(data):
+    """save_variables' file, read as Klipper reads it."""
+    cfg = configparser.ConfigParser()
+    cfg.read(Path(data) / "config" / "variables.cfg")
+    return {k: ast.literal_eval(v) for k, v in (cfg["Variables"].items() if cfg.has_section("Variables") else [])}
+
+
 if __name__ == "__main__":
-    main(sys.argv[1], sys.argv[2])
+    if sys.argv[1] == "rollback":
+        rollback(sys.argv[2], sys.argv[3], sys.argv[4])
+    else:
+        main(sys.argv[1], sys.argv[2])

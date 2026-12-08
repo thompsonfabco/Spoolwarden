@@ -77,7 +77,7 @@ def test_cancel_posts_message_then_cancel_and_checks_the_reply(sc, monkeypatch):
     assert sc.cancel('bad "name"; M112\nG28') == 0
     assert [c[0] for c in calls] == ["/printer/gcode/script", "/printer/print/cancel"]
     script = calls[0][1]["script"]
-    assert script.startswith('_FK_SPOOL_MISMATCH MSG="') and script.count('"') == 2 and "\n" not in script
+    assert script.startswith('_SW_SPOOL_MISMATCH MSG="') and script.count('"') == 2 and "\n" not in script
     assert ";" not in script
 
 

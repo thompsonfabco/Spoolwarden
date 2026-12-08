@@ -48,8 +48,6 @@ PENDING | pc-sync/fksync/** | C6
 PENDING | pc-sync/fksync.spec | C6
 PENDING | pc-sync/installer/filament-kit-sync.iss | C6
 PENDING | tools/testenv_plugin/fk_*.py | C7
-PENDING | printer-pack/fkpack.py | D3
-PENDING | printer-pack/tests/test_fkpack* | D3
 
 # KEEP: names that stay forever.
 KEEP | android/app/build.gradle.kts | applicationId = "com.thompsonfabco.filamentkit" | 1 | K1 | app identity
