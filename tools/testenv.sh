@@ -33,8 +33,9 @@
 # one) fails, with no second try. --no-retry turns the second try off.
 #
 # Linux or WSL, from a tree on a Linux file system: on /mnt/c every test's file work goes through the Windows bridge. It reuses a
-# venv in ~/.cache/filament-kit while server/pyproject.toml, pc-sync/pyproject.toml and the Python version stay the same, and the
-# program under test is always this tree's (PYTHONPATH), never the copy in that venv, so clones can share one.
+# venv in ~/.cache/filament-kit while server/pyproject.toml, pc-sync/pyproject.toml and the interpreter (its version, resolved
+# path and base prefix) stay the same, and the program under test is always this tree's (PYTHONPATH), never the copy in that
+# venv, so clones can share one.
 #
 # Enterprise PostgreSQL tests require PostgreSQL 16-18 binaries (initdb, pg_ctl, psql) in /usr/lib/postgresql/16..18/bin,
 # PATH, or FK_PG_BIN. On Ubuntu/Debian, write create_main_cluster = false to
@@ -177,7 +178,11 @@ sys.exit(2 if bad else 0)
 PY
 }
 disk_guard "$CACHE" || exit 2
-key=$( { cat "$ROOT/server/pyproject.toml" "$ROOT/server/spoolwarden/enterprise-requirements.txt" "$ROOT/pc-sync/pyproject.toml"; python3 --version; } | sha256sum | cut -c1-16)
+# The key holds the interpreter itself (resolved path and base prefix), not only its version: a venv built by another
+# python3 of the same version (CI's, or one only reachable on another login) can lack the libpython this one needs.
+key=$( { cat "$ROOT/server/pyproject.toml" "$ROOT/server/spoolwarden/enterprise-requirements.txt" "$ROOT/pc-sync/pyproject.toml"
+         python3 -c 'import os, sys; print(sys.version); print(os.path.realpath(sys.executable)); print(sys.base_prefix)'
+       } | sha256sum | cut -c1-16)
 VENV=${FK_TEST_VENV:-$CACHE/venv-$key}   # FK_TEST_VENV: the recipe's own tests, which have one already
 export PIP_CACHE_DIR=$CACHE/pip
 (
@@ -218,6 +223,15 @@ if [ -n "${FK_TEST_RAMDIR:-}" ]; then
         echo "note: FK_TEST_RAMDIR=$FK_TEST_RAMDIR is not a writable folder; the run stays in $CACHE" >&2
     fi
 fi
+# Every run has a TMPDIR of its own, which the trap below removes: what the tests and the browsers they start leave in the
+# temp folder (Chrome's org.chromium.Chromium.* folders, the profile of a killed browser) goes with it. Outside a ramdisk
+# run it is a folder in the temp folder the run would use anyway, so storage stays where it was and the path stays short:
+# Chrome's SingletonSocket is a Unix socket in it, and a socket path may not pass 107 bytes.
+RUN_TMP=                                    # the run's own TMPDIR when it is not $RUN/temp; removed by cleanup
+if [ "${TMPDIR:-}" != "$RUN/temp" ]; then
+    RUN_TMP=$(mktemp -d -t sw-run.XXXXXX) || exit 2    # -t: in $TMPDIR, else the system temp folder
+    export TMPDIR=$RUN_TMP
+fi
 RESULTS=${FK_TESTENV_RESULTS:-$KEEP/results}
 mkdir -p "$RESULTS" || exit 2
 # shellcheck disable=SC2317,SC2329  # the trap below calls it (SC2317 is what shellcheck before 0.10 says)
@@ -225,6 +239,7 @@ cleanup() {
     if [ "$WITH_ROOT" -eq 1 ] && [ "$(id -u)" -ne 0 ]; then sudo -n rm -rf "$RUN/t-root"; fi
     # the junit XML stays; the rest of the run folder goes
     if [ "$RUN" != "$KEEP" ]; then rm -rf "$RUN"; fi
+    if [ -n "$RUN_TMP" ]; then rm -rf "$RUN_TMP"; fi
     find "$KEEP" -mindepth 1 -maxdepth 1 ! -name results ! -name .lease -exec rm -rf {} +
     # Keep the lease alongside the retained result files for safe age pruning.
     rmdir "$KEEP/results" 2>/dev/null || true
