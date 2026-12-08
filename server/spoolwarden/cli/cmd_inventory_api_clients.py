@@ -15,8 +15,12 @@ ADDRESS_ARG = ArgSpec(("address",), {"help": "an IPv4 address or a private netwo
 
 
 def cmd_list() -> int:
-    """Print the entries (any user)."""
-    current = clients.read()
+    """Print the entries (any user). A list that cannot be read or is broken is said, never shown as empty."""
+    try:
+        current = clients.load()
+    except (OSError, clients.ClientsError) as e:
+        output.error(f"The client list could not be read ({e}). Run it with sudo.")
+        return output.FAILED
     output.emit(current.as_json())
     if not current.clients:
         output.out("No tools are listed. Add one with: sudo spoolwarden inventory api-clients add ADDRESS --name NAME")

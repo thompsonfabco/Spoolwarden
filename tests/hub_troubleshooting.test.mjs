@@ -3,7 +3,8 @@ import test from "node:test";
 import { troubleshootingGuide, guidedSteps } from "../server/spoolwarden/setup_static/setup_troubleshooting.js";
 
 test("failed checks use a fixed diagnostic guide while healthy and disabled checks add no instructions", () => {
-  assert.equal(troubleshootingGuide("spoolman.reachable", "fail", true).step, "guide_inventory");
+  assert.equal(troubleshootingGuide("hub.inventory", "fail", true).step, "guide_inventory");
+  assert.equal(troubleshootingGuide("spoolman.reachable", "fail", true).step, "guide_unknown");
   assert.equal(troubleshootingGuide("label-reader.local", "info", true), null);
   assert.equal(troubleshootingGuide("hub.storage", "ok", true), null);
 });
