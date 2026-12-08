@@ -1,7 +1,17 @@
 package com.thompsonfabco.spoolwarden.ui.app.nav
 
 import android.content.Context
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
+import com.thompsonfabco.spoolwarden.R
+import com.thompsonfabco.spoolwarden.ui.components.SwButton
+import com.thompsonfabco.spoolwarden.ui.theme.SpoolwardenTheme
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -47,8 +57,12 @@ import com.thompsonfabco.spoolwarden.ui.hub.HubGlanceRoute
 import com.thompsonfabco.spoolwarden.ui.hub.HubScreen
 import com.thompsonfabco.spoolwarden.ui.hub.HubUi
 import com.thompsonfabco.spoolwarden.ui.hub.HubViewModel
+import com.thompsonfabco.spoolwarden.ui.inventory.ApiClientsBackend
+import com.thompsonfabco.spoolwarden.ui.inventory.ApiClientsScreen
+import com.thompsonfabco.spoolwarden.ui.inventory.ApiClientsViewModel
 import com.thompsonfabco.spoolwarden.ui.inventory.FieldsScreen
 import com.thompsonfabco.spoolwarden.ui.inventory.FieldsViewModel
+import com.thompsonfabco.spoolwarden.ui.inventory.InventoryApiClientsRoute
 import com.thompsonfabco.spoolwarden.ui.inventory.InventoryBackend
 import com.thompsonfabco.spoolwarden.ui.inventory.InventoryFieldsRoute
 import com.thompsonfabco.spoolwarden.ui.inventory.InventoryRoute
@@ -185,17 +199,40 @@ private fun NavGraphBuilder.inventoryRoutes(env: NavGraphEnv) {
         })
         val ui by vm.state.collectAsStateWithLifecycle()
         LaunchedEffect(env.api, env.online) { if (env.online) vm.refresh() }
-        InventoryScreen(
-            ui, env.online, lanConsoleAddress(env.config),
-            onTryAgain = vm::refresh,
-            onAddSpool = { env.nav.openAddOnce { AddPhotosRoute(env.app.addFlows.start(manual = false)) } },
-            onSample = { vm.startSample { env.hubVm.refresh() } },
-            onSaveCurrency = vm::saveCurrency,
-            onNoteShown = vm::noteShown,
-            onFields = { env.nav.navigate(InventoryFieldsRoute) },
-            onVendors = { env.nav.navigate(InventoryVendorsRoute) },
-            handOffFor = { key -> consoleHandOff(key, env.hubUi.hub ?: ui.hub, lanConsoleAddress(env.config)) },
-        )
+        // the entry to the read-only client list sits under the screen: the screen itself lists only what it reads
+        Column(Modifier.fillMaxSize()) {
+            Box(Modifier.weight(1f)) {
+                InventoryScreen(
+                    ui, env.online, lanConsoleAddress(env.config),
+                    onTryAgain = vm::refresh,
+                    onAddSpool = { env.nav.openAddOnce { AddPhotosRoute(env.app.addFlows.start(manual = false)) } },
+                    onSample = { vm.startSample { env.hubVm.refresh() } },
+                    onSaveCurrency = vm::saveCurrency,
+                    onNoteShown = vm::noteShown,
+                    onFields = { env.nav.navigate(InventoryFieldsRoute) },
+                    onVendors = { env.nav.navigate(InventoryVendorsRoute) },
+                    handOffFor = { key -> consoleHandOff(key, env.hubUi.hub ?: ui.hub, lanConsoleAddress(env.config)) },
+                )
+            }
+            if (ui.state != null && !ui.unavailable) {
+                SwButton(
+                    stringResource(R.string.inventory_api_clients_open), { env.nav.navigate(InventoryApiClientsRoute) },
+                    Modifier.fillMaxWidth().padding(horizontal = SpoolwardenTheme.space.s4, vertical = SpoolwardenTheme.space.s2),
+                )
+            }
+        }
+    }
+    composable<InventoryApiClientsRoute> {
+        if (env.api == null) {
+            HubNoticePage(env.pushPairing)
+            return@composable
+        }
+        val vm: ApiClientsViewModel = viewModel(factory = viewModelFactory {
+            initializer { ApiClientsViewModel(ApiClientsBackend.of(env.currentApi)) }
+        })
+        val ui by vm.state.collectAsStateWithLifecycle()
+        LaunchedEffect(env.api, env.online) { if (env.online) vm.refresh() }
+        ApiClientsScreen(ui, env.online, env.hubUi.hub, lanConsoleAddress(env.config), onTryAgain = vm::refresh)
     }
     composable<InventoryFieldsRoute> {
         if (env.api == null) {
