@@ -217,6 +217,37 @@ def test_stage_builds_beside_the_target_and_links_nothing(native, tmp_path):
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX ownership")
+def test_stage_needs_no_service_user_that_apply_creates_later(native, tmp_path, monkeypatch):
+    """F-03: a Hub on Spoolman has no spoolwarden-inventory user while the new store is staged (the cutover makes it)."""
+    import pwd
+
+    monkeypatch.undo()  # the fixture's mapping of the service user to the test user goes
+    monkeypatch.setenv("FK_NATIVE_INVENTORY_DB", str(native))
+    monkeypatch.setenv("FK_NO_SYSTEMD", "1")
+
+    def no_such_user(name):
+        raise KeyError(f"getpwnam(): name not found: {name!r}")
+
+    monkeypatch.setattr(pwd, "getpwnam", no_such_user)
+    staged = mig.stage(_snapshot(tmp_path))
+    assert staged.store.is_file() and staged.meta.is_file()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX ownership")
+def test_cutover_hands_both_staged_files_to_the_service_user_before_they_move(cut, native, monkeypatch):
+    """F-03: the files are root's while staged; the cutover gives them to the user it has just made, then renames."""
+    staged, state, events = cut
+    monkeypatch.setattr(mig, "_service_ids", lambda: (4242, 4343))
+    monkeypatch.setattr(mig.os, "chown", lambda path, uid, gid: events.append(("chown", Path(path).name, uid, gid)))
+    raw = dict(state["cfg"])
+    mig.cutover(staged, raw, {**raw, "inventory_backend": "native"}, units=["hub.service"], policy=None, step=lambda s: None)
+    given = [e for e in events if isinstance(e, tuple) and e[0] == "chown"]
+    assert {(n, u, g) for _, n, u, g in given if n != native.parent.name} >= {(mig.META_NAME, 4242, 4343), (native.name, 4242, 4343)}
+    first_rename = min(i for i, e in enumerate(events) if isinstance(e, tuple) and e[0] == "rename")
+    assert all(events.index(e) < first_rename for e in given if e[1] in (mig.META_NAME, native.name))
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX ownership")
 def test_stage_refuses_a_staging_folder_on_another_filesystem(native, tmp_path, monkeypatch):
     snap = _snapshot(tmp_path)
     real = os.stat

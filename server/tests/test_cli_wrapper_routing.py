@@ -28,12 +28,15 @@ ROOT_COMMANDS = [
     ["catalog", "token", "--remove"], ["backup", "keep", "21"], ["remote", "get-certificate"], ["config", "set", "model", "x"],
     ["locations", "add", "x"], ["locations", "edit", "x", "--limit", "3"], ["locations", "move", "x", "--first"],
     ["locations", "remove", "x"], ["locations", "default-overflow", "x"], ["locations", "sealed", "x"],
+    ["update-migrate", "run"], ["update-migrate", "finish"], ["update-migrate", "recover"],
+    ["inventory", "import", "--pending"], ["inventory", "old-data", "remove", "--yes"], ["klipper-compat", "--pending"],
 ]
 USER_COMMANDS = [
     ["local-intake", "status"], ["local-intake", "test", "a.jpg"], ["web", "status"], ["reader", "tokens"],
     ["port"], ["port", "--yes"], ["port", "--help"], ["printer", "list"], ["recent"], ["label-reader", "status"], ["label-reader", "test", "a.jpg"], ["catalog", "status"],
     ["catalog", "update"], ["spoolman", "fields"], ["spoolman", "address"], ["add"], ["spool"], ["help", "aliases"],
     ["locations"], ["locations", "list"], ["locations", "--json"],
+    ["inventory", "report"], ["inventory", "old-data"], ["inventory", "fields", "list"],
 ]
 
 
