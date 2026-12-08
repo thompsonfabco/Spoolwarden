@@ -85,3 +85,4 @@ server/tests/test_enterprise_scoped_stock_history.py
 server/tests/test_enterprise_store_core.py
 server/tests/test_testenv_lanes.py
 server/tests/test_testenv_shards.py
+server/tests/test_updates.py
