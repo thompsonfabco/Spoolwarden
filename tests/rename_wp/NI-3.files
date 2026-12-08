@@ -1,4 +1,4 @@
-STATE | open
+STATE | merged
 # NI-3: plan 6.2 and the Wave 1 brief; generated test lists expanded at 567194edd
 printer-pack/README.md
 printer-pack/cfg/fk_active_spool.cfg
