@@ -21,6 +21,7 @@ const WORDS = {
   inv_import_cert_button: "Trust this certificate and import",
   inv_import_started: "The import is running.",
   inv_import_uploading: "Uploading the file...",
+  inv_import_file_wal: "If Spoolman was running when this file was copied, its newest changes may be missing. Stop Spoolman and copy the file again, or use its backup.",
   inv_report_title: "Import report",
   inv_report_none: "Nothing was imported on this Hub.",
   inv_report_counts: "Imported {vendors} vendors, {filaments} filaments and {spools} spools.",
@@ -130,7 +131,7 @@ function importScreen(state) {
     });
   } });
   return block("import", T("inv_import_title"), url, anyway, h("div", { class: "actions" }, SW.btn(T("inv_import_url_button"), { cls: "btn--primary", action: "import-url", run: go })),
-    certBox, file, h("div", { class: "actions" }, send), box);
+    certBox, file, line(T("inv_import_file_wal")), h("div", { class: "actions" }, send), box);
 }
 
 function reportScreen(state) {

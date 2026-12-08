@@ -418,6 +418,14 @@ def test_the_overview_card_script_has_the_apply_button():
     assert 'r.action === "apply"' in js and "finish-update" in js
 
 
+def test_the_import_screen_warns_about_a_file_that_may_miss_its_newest_changes():
+    js = (Path(inventory_tab.__file__).parent.parent / "setup_static" / "setup_inventory_screens.js").read_text(encoding="utf-8")
+    assert 'file, line(T("inv_import_file_wal"))' in js                                       # printed under the upload field
+    words = [json.loads((Path(__file__).parents[2] / "strings" / f"{lang}.json").read_text(encoding="utf-8"))["inv_import_file_wal"]
+             for lang in ("en", "de", "ru")]
+    assert len(set(words)) == 3 and all("Spoolman" in w for w in words)                       # one text per language
+
+
 def test_the_import_screen_probes_before_it_starts_and_the_field_form_has_a_type():
     js = (Path(inventory_tab.__file__).parent.parent / "setup_static" / "setup_inventory_screens.js").read_text(encoding="utf-8")
     assert 'api("inventory/probe"' in js and "r.cert_sha256" in js and "trust_cert" in js          # the fingerprint comes from the probe, not from a refusal

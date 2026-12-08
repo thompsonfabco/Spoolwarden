@@ -173,6 +173,54 @@ def test_file_import_copies_the_sidecars_too(tmp_path):
     assert snap.spools[0]["used_weight"] == 11.0
 
 
+def _odd_db(path: Path) -> Path:
+    """An old-inventory database with the cases the file reader once got wrong: a lower-case colour, a spool with no initial
+    weight (its filament has one) and a spool used beyond its initial weight."""
+    src = _spoolman_db(path)
+    with closing(sqlite3.connect(src)) as db:
+        db.execute("UPDATE filament SET color_hex = 'cc0000', multi_color_hexes = '#aa0000,zz,00ff00'")
+        db.execute("UPDATE filament SET spool_weight = 140.0")
+        db.execute("UPDATE spool SET initial_weight = NULL, used_weight = 10.0")
+        db.execute("INSERT INTO spool (id, registered, filament_id, used_weight, archived, initial_weight) "
+                   "VALUES (20, '2026-01-03 00:00:00.000000', 8, 1150.0, 0, 1000.0)")
+        db.commit()
+    return src
+
+
+def test_file_rows_show_what_the_api_shows(tmp_path):
+    snap = mig.capture(mig.Source("file", "", str(_odd_db(tmp_path / "in.db"))), mig.Answers())
+    fil = snap.filaments[0]
+    assert fil["color_hex"] == "CC0000" and fil["multi_color_hexes"] == "AA0000,00FF00"   # API: models.py _sanitize_*
+    nulled, over = snap.spools
+    assert "initial_weight" not in nulled and "spool_weight" not in nulled                 # stored NULL stays absent
+    assert nulled["remaining_weight"] == 990.0                                              # API: from the filament's 1000
+    assert over["remaining_weight"] == 0                                                    # API: max(initial - used, 0)
+    assert mig._anomalies(snap.spools).null_initial_weight == (19,)
+    assert mig._anomalies(snap.spools).used_over_initial == (20,)
+
+
+def test_file_and_api_imports_of_the_same_data_are_equal(tmp_path, api):
+    """The API source is written the way v0.27.0 answers for `_odd_db`'s rows."""
+    vendor = {"id": 4, "registered": "2026-01-01T00:00:00Z", "name": "V", "extra": {}}
+    fil = {"id": 8, "registered": "2026-01-01T00:00:00Z", "name": "F", "vendor": vendor, "weight": 1000.0,
+           "spool_weight": 140.0, "color_hex": "CC0000", "multi_color_hexes": "AA0000,00FF00", "extra": {}}
+    api.data = {"vendor": [vendor], "filament": [fil], "spool": [
+        {"id": 19, "registered": "2026-01-02T00:00:00Z", "filament": fil, "used_weight": 10.0,
+         "remaining_weight": 990.0, "archived": True, "extra": {"tag": '"123"'}},
+        {"id": 20, "registered": "2026-01-03T00:00:00Z", "filament": fil, "used_weight": 1150.0, "initial_weight": 1000.0,
+         "remaining_weight": 0, "archived": False, "extra": {}}]}
+    from_api = mig.capture(mig.Source("url", "", mig.SOURCE_URL), mig.Answers())
+    from_file = mig.capture(mig.Source("file", "", str(_odd_db(tmp_path / "in.db"))), mig.Answers())
+    assert (from_file.vendors, from_file.filaments, from_file.spools) == (from_api.vendors, from_api.filaments, from_api.spools)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX ownership")
+def test_a_staged_file_import_keeps_a_null_initial_weight_and_a_used_up_spool(native, tmp_path):
+    staged = mig.stage(mig.capture(mig.Source("file", "", str(_odd_db(tmp_path / "in.db"))), mig.Answers()))
+    assert staged.report.anomalies.null_initial_weight == (19,) and staged.report.anomalies.used_over_initial == (20,)
+    assert staged.report.counts == mig.Counts(1, 1, 2)
+
+
 def test_a_file_that_is_not_a_spoolman_is_refused(tmp_path):
     other = tmp_path / "other.db"
     with closing(sqlite3.connect(other)) as db:
@@ -879,6 +927,153 @@ def test_cli_import_prints_the_fingerprint_for_a_self_signed_source_and_a_change
     api.data["spool"] = copy.deepcopy(SPOOLS)
     assert mig.run_cli_import(url="http://192.0.2.7:7912", import_anyway=True, yes=True) == 0
     assert "spools: 1 then 2" in mig.read_report().to_dict()["difference"]
+
+
+def _wal_header_only(path: Path) -> Path:
+    """`_odd_db` as a closed WAL-mode file: its header says WAL, no -wal or -shm lies beside it."""
+    src = _odd_db(path)
+    with closing(sqlite3.connect(src)) as db:
+        db.execute("PRAGMA journal_mode=WAL")
+    assert src.read_bytes()[18:20] == b"\x02\x02" and not list(path.parent.glob(path.name + "-*"))
+    return src
+
+
+def test_a_wal_mode_file_without_its_sidecars_is_imported_with_a_warning(tmp_path):
+    alone = mig.capture(mig.Source("file", "", str(_wal_header_only(tmp_path / "alone.db"))), mig.Answers())
+    assert len(alone.spools) == 2 and mig.WAL_ALONE_NOTE in alone.notes                   # imported, not refused
+    assert mig.WAL_ALONE_NOTE not in mig.capture(mig.Source("file", "", str(_odd_db(tmp_path / "plain.db"))), mig.Answers()).notes
+    live = tmp_path / "live.db"
+    with closing(sqlite3.connect(_odd_db(live))) as db:
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("UPDATE spool SET used_weight = 11.0")
+        db.commit()
+        assert (tmp_path / "live.db-wal").exists()                                          # sidecars came with it
+        assert mig.WAL_ALONE_NOTE not in mig.capture(mig.Source("file", "", str(live)), mig.Answers()).notes
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX ownership")
+def test_the_warning_is_in_the_import_report(native, tmp_path):
+    snap = mig.capture(mig.Source("file", "", str(_wal_header_only(tmp_path / "alone.db"))), mig.Answers())
+    report = mig.stage(snap).report
+    assert mig.WAL_ALONE_NOTE in report.notes and mig.WAL_ALONE_NOTE in mig.report_lines(report)
+    assert mig.WAL_ALONE_NOTE in mig.ImportReport.from_xml(report.to_xml()).notes
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX ownership")
+def test_cli_import_of_a_lone_wal_mode_file_warns_in_the_report(native, tmp_path, monkeypatch, capsys):
+    _cli_env(native, monkeypatch)
+    assert mig.run_cli_import(path=str(_wal_header_only(tmp_path / "alone.db")), yes=True) == 0, capsys.readouterr().out
+    assert mig.WAL_ALONE_NOTE in mig.read_report().notes and mig.read_report().counts == mig.Counts(1, 1, 2)
+
+
+def _imported_used_weights() -> set:
+    """The used weights of the spools now in the native inventory."""
+    with closing(sqlite3.connect(mig.native_db())) as db:
+        return {json.loads(r[0])["used_weight"] for r in db.execute("SELECT payload FROM spool")}
+
+
+def _donor_wal(pin: Path, tmp_path: Path) -> Path:
+    """A valid -wal for a copy of `pin` whose spools all read used_weight 77: it is made by a donor copy that is kept
+    open (so SQLite does not fold it back) and copied away."""
+    donor = tmp_path / "donor.db"
+    donor.write_bytes(pin.read_bytes())
+    with closing(sqlite3.connect(donor)) as db:
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("PRAGMA wal_autocheckpoint=0")
+        db.execute("UPDATE spool SET used_weight = 77.0")
+        db.commit()
+        wal = tmp_path / "planted.wal"
+        wal.write_bytes((tmp_path / "donor.db-wal").read_bytes())
+    return wal
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX ownership")
+def test_a_wal_planted_beside_the_pin_is_not_read_and_does_not_hide_the_warning(native, tmp_path, monkeypatch, capsys):
+    """The Hub user can write the state folder: a -wal or -shm it puts beside the pinned upload must change nothing."""
+    _cli_env(native, monkeypatch)
+    given = _wal_header_only(tmp_path / "given.db")
+    wal = _donor_wal(given, tmp_path)
+    control = tmp_path / "control.db"                                   # the same bytes with the donor's -wal: it does change them
+    control.write_bytes(given.read_bytes())
+    (tmp_path / "control.db-wal").write_bytes(wal.read_bytes())
+    assert {s["used_weight"] for s in mig.capture(mig.Source("file", "", str(control)), mig.Answers()).spools} == {77.0}
+    # the console's pin is the uploaded file as it came (a lone WAL-mode file); the check wrote nothing beside it
+    pin = mig.inventory_file_path()
+    pin.write_bytes(given.read_bytes())
+    pin.chmod(0o600)
+    for suffix in ("-wal", "-shm"):
+        (pin.parent / (pin.name + suffix)).write_bytes(wal.read_bytes() if suffix == "-wal" else b"\0" * 32768)
+    mig.write_request("inventory_import_file")
+    assert mig.run_pending() == 0, capsys.readouterr().out
+    report = mig.read_report()
+    assert report.counts == mig.Counts(1, 1, 2) and mig.WAL_ALONE_NOTE in report.notes   # warning shown, nothing read from the -wal
+    assert 77.0 not in _imported_used_weights()                          # the planted -wal changed nothing
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX ownership")
+def test_cli_import_pins_a_lone_wal_mode_file_flattened_and_ignores_a_planted_wal(native, tmp_path, monkeypatch, capsys):
+    _cli_env(native, monkeypatch)
+    given = _wal_header_only(tmp_path / "given.db")
+    wal = _donor_wal(given, tmp_path)
+    pin = mig.inventory_file_path()
+    real_run = mig.run_pending
+
+    def plant_then_run():
+        assert pin.read_bytes()[18:20] == b"\x01\x01"                      # rollback mode: it holds no WAL header
+        (pin.parent / (pin.name + "-wal")).write_bytes(wal.read_bytes())
+        return real_run()
+
+    monkeypatch.setattr(mig, "run_pending", plant_then_run)
+    assert mig.run_cli_import(path=str(given), yes=True) == 0, capsys.readouterr().out
+    assert mig.WAL_ALONE_NOTE in mig.read_report().notes                   # decided from the given file, carried in the request
+    assert 77.0 not in _imported_used_weights()                          # the planted -wal changed nothing
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX ownership")
+def test_the_import_command_prints_the_report_notes(native, tmp_path, monkeypatch, capsys):
+    """`inventory import --from-file` (and so the console's job output) ends with the report's notes, the warning included."""
+    _cli_env(native, monkeypatch)
+    assert mig.run_cli_import(path=str(_wal_header_only(tmp_path / "alone.db")), yes=True) == 0
+    assert mig.WAL_ALONE_NOTE in capsys.readouterr().out.splitlines()
+    assert not mig.inventory_file_path().exists()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX ownership")
+def test_the_header_check_neither_hangs_on_a_fifo_nor_follows_a_link(tmp_path):
+    """The pin lies where the Hub user can write: a FIFO or a link put in its place is not opened for a wait or followed."""
+    import threading
+    real = _wal_header_only(tmp_path / "real.db")
+    assert mig._wal_alone(real, beside=False)
+    link = tmp_path / "link.db"
+    link.symlink_to(real)
+    assert not mig._wal_alone(link, beside=False)                            # the link is not followed
+    fifo = tmp_path / "fifo.db"
+    os.mkfifo(fifo)
+    seen = []
+    worker = threading.Thread(target=lambda: seen.append(mig._wal_alone(fifo, beside=False)), daemon=True)
+    worker.start()
+    worker.join(5)
+    assert not worker.is_alive() and seen == [False]                         # no wait for a writer
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX ownership")
+def test_cli_import_from_a_wal_mode_file_reads_what_it_checked(native, tmp_path, monkeypatch, capsys):
+    """An old inventory in WAL mode keeps its records in the -wal: the pinned copy has to hold them (no sidecar is pinned)."""
+    _cli_env(native, monkeypatch)
+    plain = _odd_db(tmp_path / "plain.db")
+    src = tmp_path / "given.db"
+    with closing(sqlite3.connect(plain)) as old, closing(sqlite3.connect(src)) as db:
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("PRAGMA wal_autocheckpoint=0")
+        old.backup(db)
+        db.commit()
+        assert (tmp_path / "given.db-wal").stat().st_size > 0
+        with closing(sqlite3.connect(f"file:{src}?mode=ro&immutable=1", uri=True)) as main_only:
+            assert main_only.execute("SELECT count(*) FROM sqlite_master").fetchone()[0] == 0   # all of it is in the -wal
+        assert mig.run_cli_import(path=str(src), yes=True) == 0, capsys.readouterr().out
+    assert mig.read_report().counts == mig.Counts(1, 1, 2)
+    assert mig.read_report().anomalies.null_initial_weight == (19,)
+    assert mig.WAL_ALONE_NOTE not in mig.read_report().notes                # its -wal came with it: nothing may be missing
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX ownership")
