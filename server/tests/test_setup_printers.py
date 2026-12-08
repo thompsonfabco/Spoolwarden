@@ -523,9 +523,9 @@ def test_detect_never_returns_the_key(both, kl, monkeypatch):
 def mapped(env, helper, manager, names, monkeypatch):
     fake = FakeMapper()
     import spoolwarden.api as api
-    from test_setup_page import Spoolman
+    from spoolwarden.inventory_client import InventoryClient
     on = modules.enabled(__import__("spoolwarden.config", fromlist=["load"]).load()) | {"klipper"}
-    app = api.create_app(Spoolman("http://127.0.0.1:9"), printers=manager, camera_hub=object(), mapper=fake, enabled_modules=on,
+    app = api.create_app(InventoryClient("http://127.0.0.1:9"), printers=manager, camera_hub=object(), mapper=fake, enabled_modules=on,
                          setup={"helper": helper, "hosts": lambda: {HOSTNAME}})
     return app, fake
 
