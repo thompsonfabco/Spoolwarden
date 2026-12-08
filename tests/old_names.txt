@@ -316,7 +316,7 @@ COUNT | N3 | server/tests/ | 19
 COUNT | N4 | server/tests/ | 1150
 COUNT | N5 | server/tests/ | 42
 COUNT | N6 | server/tests/ | 299
-COUNT | N7 | server/tests/ | 2304
+COUNT | N7 | server/tests/ | 2305
 COUNT | N7 | server/tests/test_inventory_capture.py | 5
 COUNT | N7 | server/tests/test_inventory_migration.py | 14
 COUNT | N7 | server/tests/test_moonraker_takeover.py | 0
