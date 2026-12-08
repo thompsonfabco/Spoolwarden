@@ -709,6 +709,57 @@ def test_the_import_file_job_needs_the_pinned_upload_to_be_a_spoolman_file(jobs,
     assert jobs == ["inventory_import_file"] and mig.read_request()["job"] == "inventory_import_file"
 
 
+@pytest.fixture
+def staged(native, monkeypatch, tmp_path):
+    """The folder the console stages the upload in, a good file ready to stage, and the Hub user as this process's user."""
+    if os.name != "posix":
+        pytest.skip("the pin step needs a POSIX file system")
+    folder = config.paths().state / "inventory-upload"
+    folder.mkdir(parents=True, exist_ok=True)
+    _spoolman_db(tmp_path / "good.db")
+    monkeypatch.setattr(config, "uid_of", lambda user: os.getuid())
+    return folder, (tmp_path / "good.db").read_bytes()
+
+
+def test_the_upload_op_pins_the_staged_file_and_removes_the_staged_copy(staged):
+    import hashlib
+    folder, good = staged
+    (folder / "import.bin").write_bytes(good)
+    assert ops_system._inventory_file_upload({}) == {"sha256": hashlib.sha256(good).hexdigest(), "size": len(good)}
+    dest = mig.inventory_file_path()
+    assert dest.read_bytes() == good and dest.stat().st_mode & 0o777 == 0o600
+    assert not (folder / "import.bin").exists() and not dest.with_name(dest.name + ".tmp").exists()
+
+
+@pytest.mark.parametrize("what", ["missing", "link", "folder_link", "other_owner", "fifo", "too_large", "not_spoolman"])
+def test_the_upload_op_refuses_with_one_sentence_and_pins_nothing(staged, tmp_path, monkeypatch, what):
+    folder, good = staged
+    staged_file = folder / "import.bin"
+    outside = tmp_path / "outside.db"
+    outside.write_bytes(good)
+    if what == "link":
+        staged_file.symlink_to(outside)
+    elif what == "folder_link":
+        folder.rename(tmp_path / "real-upload")
+        folder.symlink_to(tmp_path / "real-upload")
+        (tmp_path / "real-upload" / "import.bin").write_bytes(good)
+    elif what == "other_owner":
+        staged_file.write_bytes(good)
+        monkeypatch.setattr(config, "uid_of", lambda user: os.getuid() + 1)
+    elif what == "fifo":
+        os.mkfifo(staged_file)
+    elif what == "too_large":
+        staged_file.write_bytes(good)
+        monkeypatch.setattr(mig, "MAX_IMPORT_FILE_BYTES", len(good) - 1)
+    elif what == "not_spoolman":
+        staged_file.write_bytes(b"not a database")
+    with pytest.raises(ops_system.Refused) as bad:
+        ops_system._inventory_file_upload({})
+    assert bad.value.status == 409 and str(bad.value).count(". ") == 0
+    assert not mig.inventory_file_path().exists()
+    assert outside.read_bytes() == good   # nothing was done through a link
+
+
 def test_the_klipper_and_old_data_jobs_refuse_what_they_cannot_do(jobs, old):
     with pytest.raises(ops_system.Refused, match="enable or disable"):
         ops_system._job({"name": "klipper_compat", "action": "maybe"})

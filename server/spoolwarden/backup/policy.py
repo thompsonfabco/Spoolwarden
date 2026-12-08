@@ -46,7 +46,7 @@ EXCLUDE = {
         "enterprise/audit-spool", ROOT_MFA,
     ),
     "var/lib/filament-kit": ("profiles/live/system", "library/versions", "production/quarantine", UPLOAD, "enterprise/audit-spool",
-                             "inventory-upload", "inventory-import-pending.db", "inventory-import-request.xml"),
+                             "inventory-upload", "inventory-file.db", "inventory-import-request.xml"),
 }
 # The master key's, key-mode switch's, and restore marker's files in every form a writer leaves them (`.new`, a crash's
 # `<name>.<pid>.<hex>.tmp`, the `.lock`): the key moves only by key-export, the switch changes only by the root

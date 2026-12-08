@@ -63,6 +63,7 @@ ASIDE = ".aside-"  # a set-aside store: `<name>.aside-<date>`
 DIFF_WAIT = 10  # seconds between the two reads of the D4 compare
 REQUEST_NAME = "inventory-import-request.xml"  # the pending job request in the state folder
 REPORT_NAME = "inventory-import-report.xml"  # the import report in the state folder
+MAX_IMPORT_FILE_BYTES = 256 * 2**20  # the largest uploaded old-inventory file the pin step copies
 PENDING_FILE = "inventory-file.db"  # the pinned uploaded Spoolman file in the state folder
 FAILED_CODES = ("spoolman_unreachable", "spoolman_error")  # usage entry errors that mean "nothing was written"
 SPOOLMAN_DATA = Path("/var/lib/spoolman")  # the old Spoolman data kept after a migration (D16)

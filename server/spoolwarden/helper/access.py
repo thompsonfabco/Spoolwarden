@@ -68,7 +68,7 @@ _CODE_GRANT_TTL_S = 60
 _BREAK_GLASS_OPS = frozenset({
     "trust_add", "trust_enabled", "trust_revoke", "trust_revoke_all",
     "key_set", "key_remove", "passphrase_set",
-    "restore_pin", "restore_password", "restore_forget", "inventory_file_upload",
+    "restore_pin", "restore_password", "restore_forget", "inventory_file_upload", "inventory_source_probe",
 })
 # Operations that require a fresh setup code even when the session already grants access.
 _CODE_ALWAYS_OPS = frozenset({"backup_password_set", "backup_password_remove", "backup_open", "backup_assurance",

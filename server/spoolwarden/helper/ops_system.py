@@ -330,20 +330,45 @@ def _inventory_source_probe(req: dict) -> dict:
 
 
 def _inventory_file_upload(req: dict) -> dict:
-    """Pin the file the setup page received (as the restore upload is pinned) and check it is an old inventory file."""
-    from spoolwarden import backup, backup_io as bio, inventory_migration as mig
-    src = config.paths().state / "inventory-upload" / "import.bin"  # where the console streams the upload (NI-6)
+    """Pin the file the console staged (as the Hub user) to inventory_file_path() and check it is an old inventory
+    file. Root reads what the Hub user wrote, so: no link in the folder or the file, a plain file owned by the Hub
+    user (checked on the open descriptor), at most MAX_IMPORT_FILE_BYTES, copied through a temporary file and renamed."""
+    import hashlib
+    import stat
+    from spoolwarden import backup_io as bio, inventory_migration as mig, safe_fs
+    src = config.paths().state / "inventory-upload" / "import.bin"  # where the console stages the upload
     try:
         fd = bio.open_read(src)
     except FileNotFoundError:
-        raise Refused(400, "no file was uploaded on the Hub page") from None
+        raise Refused(409, "no uploaded inventory file is waiting; upload it again") from None
+    except safe_fs.Refused:
+        raise Refused(409, "the uploaded file or its folder is a link or not a plain file, so it was not used") from None
     except OSError as e:
-        raise Refused(400, f"the uploaded file cannot be opened safely ({type(e).__name__})") from None
+        raise Refused(409, f"the uploaded file cannot be opened safely ({type(e).__name__})") from None
     dest = mig.inventory_file_path()
+    tmp = dest.with_name(dest.name + ".tmp")
     try:
-        sha = bio.pin_copy(fd, dest)
-    except ValueError:
-        raise Refused(400, "the upload is not a plain file") from None
+        st = bio.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise Refused(409, "the uploaded file is not a plain file")
+        if st.st_uid != config.uid_of(config.KIT_USER):
+            raise Refused(409, "the uploaded file is not owned by the Hub service user")
+        if st.st_size > mig.MAX_IMPORT_FILE_BYTES:
+            raise Refused(409, f"the uploaded file is larger than {mig.MAX_IMPORT_FILE_BYTES // 2**20} MiB")
+        h = hashlib.sha256()
+        size = 0
+        bio.unlink(tmp)
+        try:
+            with bio.create_excl(tmp) as w:
+                while chunk := os.read(fd, 1 << 20):
+                    size += len(chunk)
+                    if size > mig.MAX_IMPORT_FILE_BYTES:   # it grew while it was copied
+                        raise Refused(409, f"the uploaded file is larger than {mig.MAX_IMPORT_FILE_BYTES // 2**20} MiB")
+                    h.update(chunk)
+                    w.write(chunk)
+            bio.replace(tmp, dest)
+        finally:
+            bio.unlink(tmp)
     finally:
         bio.close(fd)
         bio.unlink(src)
@@ -351,8 +376,8 @@ def _inventory_file_upload(req: dict) -> dict:
         mig.check_file(dest)
     except mig.MigrationError as e:
         bio.unlink(dest)
-        raise Refused(400, str(e)) from None
-    return {"sha256": sha, "size": dest.stat().st_size}
+        raise Refused(409, str(e)) from None
+    return {"sha256": h.hexdigest(), "size": size}
 
 
 def _job(req: dict) -> dict:
