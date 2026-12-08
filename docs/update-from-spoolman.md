@@ -9,7 +9,7 @@ inventory updates by the timer as always; this page is not for it.
 What the update does to your data: it reads your Spoolman once (a running one, or its database file) and writes a
 new inventory from it. Spoolman's own database is never changed or deleted. Printers keep their numbers: the new
 inventory continues after the highest number Spoolman used. Moonraker keeps working on port 7912 without a change on
-the printer. The program of the kit's own Spoolman is removed, its data stays under `/var/lib/spoolman`.
+the printer. The Spoolman program Spoolwarden installed is removed, its data stays under `/var/lib/spoolman`.
 
 ## Before you start
 
@@ -48,7 +48,7 @@ come back here.
      with one plain message per failed check, with nothing changed;
    - makes a backup with the installed 0.7.7 (the way back below restores it);
    - installs 0.8.0, copies your spools into the new inventory, switches over and starts the new Hub;
-   - removes the kit's Spoolman program and service, and keeps `/var/lib/spoolman`;
+   - removes the Spoolman program and service Spoolwarden installed, and keeps `/var/lib/spoolman`;
    - prints a report: counts, fields, anything unusual, and for a Spoolman on another computer that it keeps
      running and will drift from the Hub.
 

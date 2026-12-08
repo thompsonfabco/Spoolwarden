@@ -6,8 +6,8 @@ printers' active spools, slot maps, saved tool variables, loads, usage entries y
 and slicer presets already on your PCs. Putting Spoolman back **under** the Hub's newer state would make a stale number
 point at a different, real spool and take filament off it without any error. So the Hub never does it for you.
 
-What is kept: the move never changes or deletes Spoolman's database, and the update removes only the kit's Spoolman
-program. The way back below uses the **backup the update made first**, so the Hub and Spoolman return from the same
+What is kept: the move never changes or deletes Spoolman's database, and the update removes only the Spoolman
+program Spoolwarden installed. The way back below uses the **backup the update made first**, so the Hub and Spoolman return from the same
 moment.
 
 ## What it costs
