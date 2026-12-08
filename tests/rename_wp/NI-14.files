@@ -39,3 +39,5 @@ server/tests/test_inventory_routes.py
 server/tests/test_spoolman_api_compat.py
 server/tests/test_web_app_audit.py
 server/tests/test_web_token_scope.py
+server/spoolwarden/web/intake/routes.py
+server/tests/test_inventory_web_twins.py
