@@ -200,15 +200,17 @@ def test_the_sidecar_copy_is_made_in_wal_mode_with_both_files(tmp_path):
     imp = _load("tools.e2e.scenarios_import")
     src = tmp_path / "src.db"
     con = sqlite3.connect(src)
-    con.execute("create table t (x)")
-    con.execute("insert into t values (1)")
+    con.execute("create table spool (x)")
+    con.execute("insert into spool values (1)")
     con.commit()
     con.close()
     made = imp.ImportScenariosMixin._wal_copy(None, src, tmp_path / "copy.db")
     assert len(made) == 3 and made[1].stat().st_size > 0 and made[2].exists()
     # the records live in the -wal: the main file alone has none, the three together have them
     assert imp.ImportScenariosMixin._spool_rows_in_main_file_alone(made[0], tmp_path / "alone") == 0
-    assert sqlite3.connect(made[0]).execute("select x from t").fetchall() == [(1,)]
+    # the check is not vacuous: the same function counts the row in a plain copy of the source
+    assert imp.ImportScenariosMixin._spool_rows_in_main_file_alone(src, tmp_path / "plain") == 1
+    assert sqlite3.connect(made[0]).execute("select x from spool").fetchall() == [(1,)]
 
 
 def test_the_fake_moonraker_takes_a_config_upload_reads_it_back_and_counts_restarts():
@@ -219,7 +221,8 @@ def test_the_fake_moonraker_takes_a_config_upload_reads_it_back_and_counts_resta
         port = s.getsockname()[1]
     fake = fm.FakeMoonraker("127.0.0.1", port)
     try:
-        text = f"[{fm.SECTION}]\nserver: http://192.0.2.5:7912\n"
+        hub = f"http://192.0.2.5:{_load('tools.e2e.scenarios_import').LISTENER_PORT}"
+        text = f"[{fm.SECTION}]\nserver: {hub}\n"
         body = "\r\n".join(["--bnd", 'Content-Disposition: form-data; name="root"', "", "config",
                             "--bnd", 'Content-Disposition: form-data; name="file"; filename="moonraker.conf"',
                             "Content-Type: application/octet-stream", "", text, "--bnd--", ""]).encode()
@@ -229,8 +232,42 @@ def test_the_fake_moonraker_takes_a_config_upload_reads_it_back_and_counts_resta
         assert urllib.request.urlopen(req, timeout=5).status == 200
         assert urllib.request.urlopen(f"{base}/server/files/config/moonraker.conf", timeout=5).read().decode() == text
         cfg = json.loads(urllib.request.urlopen(f"{base}/server/config", timeout=5).read())["result"]["config"]
-        assert cfg[fm.SECTION]["server"] == "http://192.0.2.5:7912" and fake.spoolman_server == "http://192.0.2.5:7912"
+        assert cfg[fm.SECTION]["server"] == hub and fake.spoolman_server == hub
         urllib.request.urlopen(urllib.request.Request(f"{base}/server/restart", data=b"", method="POST"), timeout=5)
         assert fake.restarts == 1
     finally:
         fake.close()
+
+
+def _takeover_or_skip():
+    sys.path.insert(0, str(ROOT / "server"))
+    try:
+        return importlib.import_module("spoolwarden.moonraker_takeover")
+    except Exception as e:  # noqa: BLE001 - the Hub's code is not importable here
+        pytest.skip(f"spoolwarden.moonraker_takeover does not load here ({type(e).__name__}: {e})")
+
+
+def test_the_fake_moonraker_satisfies_the_hubs_write_printer_and_its_included_file_refusal():
+    import ipaddress
+    import socket
+    import types
+    t = _takeover_or_skip()
+    fm = _load("tools.e2e.fake_moonraker")
+    url = f"http://192.0.2.1:{_load('tools.e2e.scenarios_import').LISTENER_PORT}"
+    for included in (False, True):
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        fake = fm.FakeMoonraker("127.0.0.1", port)
+        try:
+            fake.seed_conf(url.replace("192.0.2.1:", "192.0.2.99:"), included=included)
+            printer = types.SimpleNamespace(port=port, api_key=None)
+            done = t._write_printer(printer, ipaddress.IPv4Address("127.0.0.1"), url)
+            uploads = [r for r in fake.requests if r == ("POST", "/server/files/upload")]
+            if included:
+                assert done is False and not uploads and fake.restarts == 0       # the included file's setting is not edited
+            else:
+                assert done is True and len(uploads) == 1 and fake.restarts == 1
+                assert f"server: {url}" in fake.files["moonraker.conf"]
+        finally:
+            fake.close()

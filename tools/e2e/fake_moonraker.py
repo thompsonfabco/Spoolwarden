@@ -42,7 +42,7 @@ class FakeMoonraker:
         self.host, self.port, self.hostname = host, port, hostname       # where it listens and what the printer calls itself
         self.spoolman_server: str | None = None       # the server its config's settings section reports (None: no such section)
         self.requests: list[tuple[str, str]] = []     # (method, path) of every request, for the scenario's checks
-        self.files: dict[str, str] = {}               # config-root files uploaded through the file API: name -> text
+        self.files: dict[str, str] = {"moonraker.conf": "[server]\nhost: 0.0.0.0\n"}       # config-root files: name -> text
         self.restarts = 0                             # how many restarts were asked for (server or service restart)
         fake = self
 
@@ -128,6 +128,15 @@ class FakeMoonraker:
         self._server = http.server.ThreadingHTTPServer((host, port), Handler)
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
         self._thread.start()
+
+    def seed_conf(self, server: str | None, included: bool = False) -> None:
+        """Make the printer's moonraker.conf and its reported config agree on `server`. With `included` the settings section
+        is in the reported config only, as when Moonraker reads it from an included file (moonraker.conf has no section)."""
+        text = "[server]\nhost: 0.0.0.0\n"
+        if server is not None and not included:
+            text += f"\n[{SECTION}]\nserver: {server}\n"
+        self.files["moonraker.conf"] = text
+        self.spoolman_server = server
 
     def close(self) -> None:
         """Stop answering and free the port."""

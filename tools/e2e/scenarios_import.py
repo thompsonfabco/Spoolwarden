@@ -179,7 +179,7 @@ class ImportScenariosMixin:
 
     def _fake_printer(self, ip: str, name: str, spoolman_server: str | None) -> FakeMoonraker:
         fake = FakeMoonraker(ip, fx.free_port(), hostname=name.lower().replace(" ", ""))
-        fake.spoolman_server = spoolman_server
+        fake.seed_conf(spoolman_server)
         return fake
 
     def _add_printer(self, sc: str, name: str, address: str, port: int):
@@ -202,23 +202,24 @@ class ImportScenariosMixin:
 
     def _takeover(self, action: str, names: list[str] | None = None, write_printer_config: bool = False) -> dict:
         """NI-2's `moonraker_takeover` as root (INTERFACES-wave1.md, NI-2): `enable` for the printers called `names` or `disable`.
-        Returns {'error': TakeoverError text or None, 'written', 'skipped', 'instructions', 'state': {...}}. Coded against the
-        interface; NI-2 is not on the integration branch when this was written, so the calls are unverified until a run."""
+        (action 'state' only reads.) Returns {'error': TakeoverError text or None, 'ids' (the printer ids asked for), 'written' (printer ids), 'skipped',
+        'instructions' (lines), 'instruction_ids', 'policy' (the policy file's text or None), 'state': {...}}."""
         ids = [o[3] for o in self._listener_state().get("off", []) if o[0] in (names or [])]
         code = ("import json\nfrom spoolwarden import config, moonraker_takeover as t\n"
-                "out = {'error': None, 'written': [], 'skipped': [], 'instructions': []}\ntry:\n"
+                "out = {'error': None, 'written': [], 'skipped': [], 'instructions': [], 'instruction_ids': []}\ntry:\n"
                 f"    if {action!r} == 'enable':\n"
                 f"        r = t.enable(config.load(), {ids!r}, write_printer_config={write_printer_config!r})\n"
                 "        out.update(written=list(r.written), skipped=[s.name for s in r.skipped], "
-                "instructions=[i.line for i in r.instructions])\n"
-                "    else:\n        t.disable(config.load())\nexcept t.TakeoverError as e:\n    out['error'] = str(e)\n"
+                "instructions=[i.line for i in r.instructions], instruction_ids=[i.printer_id for i in r.instructions])\n"
+                f"    elif {action!r} == 'disable':\n        t.disable(config.load())\nexcept t.TakeoverError as e:\n    out['error'] = str(e)\n"
+                "out['policy'] = t.POLICY.read_text() if t.POLICY.exists() else None\n"
                 "s = t.state(config.load())\nout['state'] = {'on': s.on, 'armed': s.armed, 'port_holder': s.port_holder, "
                 "'clients': sorted(s.clients), 'printer_edits': s.printer_edits}\nprint(json.dumps(out))")
         r = fx.root_python(code)
         try:
-            return json.loads(r.stdout.strip().splitlines()[-1])
+            return {**json.loads(r.stdout.strip().splitlines()[-1]), "ids": ids}
         except (ValueError, IndexError):
-            return {"error": "no result: " + (r.stdout + r.stderr)[-400:], "state": {}}
+            return {"error": "no result: " + (r.stdout + r.stderr)[-400:], "state": {}, "ids": ids}
 
     # ---- V5) import content check
     def v5_import_content(self, sc="v5") -> None:
@@ -368,7 +369,7 @@ class ImportScenariosMixin:
         before = len(fake.requests)
         res = self._takeover("enable", ["E2E Printer R"], write_printer_config=True)
         run.check(sc, "enable with write_printer_config succeeds and reports the printer as written",
-                  res["error"] is None and "E2E Printer R" in " ".join(res["written"]), str(res))
+                  res["error"] is None and bool(res["ids"]) and res["written"] == res["ids"], str(res))
         calls = fake.requests[before:]
         run.check(sc, "the Hub uploaded the printer's config through the file API and restarted its Moonraker",
                   ("POST", "/server/files/upload") in calls and fake.restarts >= 1, str(calls))
@@ -380,6 +381,20 @@ class ImportScenariosMixin:
         run.check(sc, "the Hub no longer lists the printer as pointing elsewhere",
                   not any(o[0] == "E2E Printer R" for o in st.get("off", [])) and st.get("on") is True, str(st))
         self._takeover("disable")
+        # the setting that comes only from an included file is not this file's to edit: instructions, nothing uploaded
+        inc = self._fake_printer(ips[0], "E2E Printer I", fake.spoolman_server)
+        try:
+            inc.seed_conf(f"http://192.0.2.88:{LISTENER_PORT}", included=True)
+            self._add_printer(sc, "E2E Printer I", ips[0], inc.port)
+            res = self._takeover("enable", ["E2E Printer I"], write_printer_config=True)
+            run.check(sc, "a printer whose setting comes from an included file ends in the instructions, not in written",
+                      res["error"] is None and bool(res["ids"]) and res["instruction_ids"] == res["ids"] and not res["written"],
+                      str(res))
+            run.check(sc, "nothing was uploaded to it and it was not restarted",
+                      ("POST", "/server/files/upload") not in inc.requests and inc.restarts == 0, str(inc.requests))
+            self._takeover("disable")
+        finally:
+            inc.close()
 
     # ---- V7b) a foreign process on the listener port
     def v7b_foreign_listener(self, sc="v7b") -> None:
@@ -398,6 +413,7 @@ class ImportScenariosMixin:
         def body(ids, base):
             self._fresh_native(sc, "v7b-install")
             self._add_printer(sc, "E2E Printer L", ips[0], fake.port)
+            res_before = self._takeover("state")
             holder.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             holder.bind(("0.0.0.0", LISTENER_PORT))
             holder.listen(4)
@@ -405,12 +421,14 @@ class ImportScenariosMixin:
             run.check(sc, "the import works while another process holds the listener port", r.returncode == 0,
                       r.stdout[-600:] + r.stderr[-400:])
             res = self._takeover("enable", ["E2E Printer L"])
-            run.check(sc, "enable is refused with a TakeoverError while the port is held", bool(res["error"]), str(res))
+            policy_before = res_before["policy"]
+            run.check(sc, "enable is refused while the port is held, with the port sentence",
+                      f"Another program is using port {LISTENER_PORT}" in (res["error"] or ""), str(res))
             st = res["state"]
             run.check(sc, "the port holder is reported as 'other' and the listener is off",
                       st.get("port_holder") == "other" and st.get("on") is False and st.get("armed") is False, str(st))
-            run.check(sc, "no listener policy was written", not fx.read_cfg().get("native_moonraker"),
-                      str(fx.read_cfg().get("native_moonraker")))
+            run.check(sc, "no listener policy was written: no config key, and the policy file is absent or unchanged",
+                      not fx.read_cfg().get("native_moonraker") and res["policy"] == policy_before, str(res["policy"]))
             holder.close()
             res = self._takeover("enable", ["E2E Printer L"])
             run.check(sc, "after the port is freed enable succeeds and the Hub's listener holds it",
@@ -593,7 +611,7 @@ class ImportScenariosMixin:
             # between the check and the restore: printer C stops resolving (it was already unresolvable by name) and
             # printer B's Moonraker setting changes to another address
             hosts.write_text(hosts.read_text(encoding="utf-8").replace(marker, ""), encoding="utf-8")
-            fakes["B"].spoolman_server = f"http://192.0.2.77:{LISTENER_PORT}"
+            fakes["B"].seed_conf(f"http://192.0.2.77:{LISTENER_PORT}")
             r = self._cli("restore", "--import", str(archive), "--yes", name="v8-restore", timeout=3600)
             text = r.stdout + r.stderr
             run.check(sc, "the restore with import is not refused", r.returncode == 0, text[-1200:])
@@ -649,6 +667,12 @@ class ImportScenariosMixin:
         run.check(sc, "the previous settings are back: the config is the one from before the failed restore",
                   cfg_after == cfg_before, str(sorted(k for k in set(cfg_before) | set(cfg_after) if cfg_before.get(k) != cfg_after.get(k))))
         self._config_names_native(sc, "after the failed restore")
+        # before this harness runs apply itself: the restore's own failure path must have run it (its output says so; the exact
+        # wording is NI-5's, so any mention of apply counts) and the Hub's units must already be active
+        run.check(sc, "the restore's own output shows its apply ran", "apply" in text.lower(), text[-800:])
+        inactive = [u for u in fx.HUB_UNITS
+                    if subprocess.run(["systemctl", "is-active", "--quiet", u]).returncode != 0]
+        run.check(sc, "the inventory and Hub units are active before any apply of this harness", not inactive, ", ".join(inactive))
         r = run.sh(["/usr/local/bin/spoolwarden", "modules", "apply"], name="v8-modules-apply", timeout=1800)
         run.check(sc, "`modules apply` runs after the failed restore", r.returncode == 0, r.stdout[-400:] + r.stderr[-400:])
         r = self._cli("printer", "list", name="v8-printer-list-after-fault")
