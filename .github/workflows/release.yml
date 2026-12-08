@@ -120,13 +120,13 @@ jobs:
           FK_KEYSTORE_PASSWORD: ${{ secrets.SPOOLWARDEN_KEYSTORE_PASSWORD || secrets.FK_KEYSTORE_PASSWORD }}
         run: |
           if [ -z "$FK_KEYSTORE_B64" ] || [ -z "$FK_KEYSTORE_PASSWORD" ]; then
-            echo "::error::the secrets FK_KEYSTORE_B64 and FK_KEYSTORE_PASSWORD are required; no unsigned release is built"
+            echo "::error::the secrets SPOOLWARDEN_KEYSTORE_B64 and SPOOLWARDEN_KEYSTORE_PASSWORD (or the old FK_KEYSTORE_B64 and FK_KEYSTORE_PASSWORD) are required; no unsigned release is built"
             exit 1
           fi
           ks="$RUNNER_TEMP/filament-kit-release.jks"
           (umask 077 && printf '%s' "$FK_KEYSTORE_B64" | base64 -d > "$ks")
           if [ ! -s "$ks" ]; then
-            echo "::error::FK_KEYSTORE_B64 did not decode to a keystore"
+            echo "::error::the secret SPOOLWARDEN_KEYSTORE_B64 (or the old FK_KEYSTORE_B64) did not decode to a keystore"
             exit 1
           fi
           echo "FK_KEYSTORE=$ks" >> "$GITHUB_ENV"
@@ -325,7 +325,7 @@ jobs:
           VERSION: ${{ needs.version.outputs.version }}
         run: |
           if [ -z "$FK_RELEASE_KEY" ]; then
-            echo "::error::the secret FK_RELEASE_KEY is required; no unsigned release is published"
+            echo "::error::the secret SPOOLWARDEN_RELEASE_KEY (or the old FK_RELEASE_KEY) is required; no unsigned release is published"
             exit 1
           fi
           cp get.sh dist/get.sh
