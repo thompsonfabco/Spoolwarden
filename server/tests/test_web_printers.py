@@ -121,8 +121,8 @@ def make_app(env, kit, **web_cfg):
     cfg = config.load()
     cfg["web"] = {**cfg["web"], **web_cfg}
     config.save(cfg)
-    from spoolwarden.spoolman import Spoolman
-    return web_app.build_app(cfg, sm=Spoolman("http://127.0.0.1:9"), store=auth.Store(web_app.oauth_file()),
+    from spoolwarden.inventory_client import InventoryClient
+    return web_app.build_app(cfg, sm=InventoryClient("http://127.0.0.1:9"), store=auth.Store(web_app.oauth_file()),
                              lockout=auth.Lockout(), kit_api=kit)
 
 

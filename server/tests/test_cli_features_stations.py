@@ -35,12 +35,12 @@ def flat(text: str) -> str:
 # ---------------------------------------------------------------- the keys
 
 def test_every_feature_has_one_key_and_the_titles_are_the_hub_pages():
-    assert list(modules_menu._FEATURE_KEYS) == ["spoolman", "hub", "label-reader", "label-reader-local", "printers", "klipper",
+    assert list(modules_menu._FEATURE_KEYS) == ["hub", "label-reader", "label-reader-local", "printers", "klipper",
                                        "presets", "catalog", "backups", "weigh-station", "web", "remote", "orders",
                                        "updates", "enterprise", "environment-monitoring", "print-management"]
     assert sorted(modules_menu._FEATURE_KEYS.values()) == sorted(modules.MODULES)             # each module has exactly one key
     assert [modules.MODULES[old].title for old in modules_menu._FEATURE_KEYS.values()] == [
-        "Spoolman", "Hub service", "Label Reader: Cloud (Claude)", "Label Reader: On this Hub", "Bambu Lab printers",
+        "Hub service", "Label Reader: Cloud (Claude)", "Label Reader: On this Hub", "Bambu Lab printers",
         "Klipper printers", "Slicer presets", "Filament Catalog", "Nightly backup", "Weigh Station", "Web access",
         "Remote access", "Order history", "Automatic updates", "Enterprise", "Environment monitoring", "Print management"]
 
@@ -61,7 +61,7 @@ def test_features_json_is_the_hubs_modules_state_plus_the_setup(capsys):
     assert rc == 0 and out.count("\n") == 1 and got["setup"] == "server"
     row = next(m for m in got["modules"] if m["name"] == "server")
     assert row == {"name": "server", "key": "hub", "title": "Hub service",
-                   "description": modules.MODULES["server"].description, "needs": ["Spoolman (this machine or a remote one)"],
+                   "description": modules.MODULES["server"].description, "needs": [],
                    "optional_ai": False, "on": True}
     assert {m["name"] for m in got["modules"]} == set(modules.MODULES)
 
@@ -77,9 +77,6 @@ def test_features_in_a_custom_setup_says_custom(applied, capsys):
 
 def test_on_asks_one_question_for_each_feature_it_needs_then_the_plan_then_applies(applied, capsys, monkeypatch):
     config.save(modules.set_mode(config.load(), "station"))
-    cfg = config.load()
-    cfg["spoolman_url"] = "http://spoolman.example:7912"
-    config.save(cfg)
     asked = []
     monkeypatch.setattr(context.apply, "_tty", lambda: True)
     monkeypatch.setattr(cli.context, "_tty_confirm", lambda q: asked.append(q) or True)
@@ -108,15 +105,12 @@ def test_without_a_terminal_a_cascade_stops_with_exit_2_and_yes_answers_it(appli
     assert rc == 2 and out == ""
     assert "Fix: add --yes to accept the cascade, or switch the others first." in err and applied == []
     assert "modules" not in config.load()
-    cfg = config.load()
-    cfg["spoolman_url"] = "http://spoolman.example:7912"
-    config.save(cfg)
     rc, out, _ = run(capsys, "features", "off", "hub", "--yes")
     assert rc == 0 and "Hub service off" in flat(out) and config.load()["modules"]["server"] is False
 
 
 def test_on_for_a_feature_already_on_says_unchanged(applied, capsys):
-    rc, out, _ = run(capsys, "features", "on", "spoolman")
+    rc, out, _ = run(capsys, "features", "on", "hub")
     assert rc == 0 and out.strip().endswith("Unchanged.") and "Turns" not in out and "Features applied" not in out
 
 
@@ -214,7 +208,7 @@ def test_run_apply_names_the_setup_and_its_features(monkeypatch, capsys):
     monkeypatch.setattr(apply, "finish", lambda cfg, **kw: None)
     assert context._run_apply(pairing=False) == 0
     out = flat(capsys.readouterr().out)
-    assert out.startswith("Setup: Hub (Spoolman, Hub service, ") and "Slicer presets" in out
+    assert out.startswith("Setup: Hub (Hub service, ") and "Slicer presets" in out
     drop = types.SimpleNamespace(kind="install_file", arg=(apply.DROPIN, "[Service]\nIPAddressAllow=127.0.0.1 192.0.2.10\n"))
     monkeypatch.setattr(apply, "plan", lambda cfg, **kw: [drop])
     assert context._run_apply(pairing=False) == 0
@@ -230,7 +224,7 @@ def test_units_prints_one_service_file_per_line_under_both_names(capsys):
 def test_menu_is_the_checklist_and_takes_no_json(capsys, monkeypatch):
     _stdin(monkeypatch, "q\n")
     assert cli.main(["features", "menu", "--numbered"]) == 0
-    assert "Spoolman" in capsys.readouterr().out
+    assert "Hub service" in capsys.readouterr().out
     rc, out, err = run(capsys, "features", "menu", "--json")
     assert rc == 2 and json.loads(out)["fix"] == "use spoolwarden features --json"
 

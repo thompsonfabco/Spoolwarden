@@ -280,8 +280,8 @@ def test_the_command_line_as_root_writes_the_hubs_events_and_leaves_the_sink_as_
 # ---------------------------------------------------------------- spools low
 
 def test_spools_low_lists_the_least_filament_first_with_stock_and_the_last_one(capsys, spoolman_url, monkeypatch):
-    from spoolwarden.spoolman import Spoolman
-    sm = Spoolman(spoolman_url)
+    from spoolwarden.inventory_client import InventoryClient
+    sm = InventoryClient(spoolman_url)
     sm.ensure_fields()
     ids = spools(sm, 96, 140, 600)
     monkeypatch.setattr(cli.context, "_default_spoolman", lambda: sm)
@@ -297,8 +297,8 @@ def test_spools_low_lists_the_least_filament_first_with_stock_and_the_last_one(c
 
 
 def test_spools_low_with_none_low_says_so_with_the_limit(capsys, spoolman_url, monkeypatch):
-    from spoolwarden.spoolman import Spoolman
-    sm = Spoolman(spoolman_url)
+    from spoolwarden.inventory_client import InventoryClient
+    sm = InventoryClient(spoolman_url)
     sm.ensure_fields()
     spools(sm, 600)
     monkeypatch.setattr(cli.context, "_default_spoolman", lambda: sm)
@@ -307,8 +307,8 @@ def test_spools_low_with_none_low_says_so_with_the_limit(capsys, spoolman_url, m
 
 
 def test_the_last_one_is_marked_and_the_stock_counts_other_spools(capsys, spoolman_url, monkeypatch):
-    from spoolwarden.spoolman import Spoolman
-    sm = Spoolman(spoolman_url)
+    from spoolwarden.inventory_client import InventoryClient
+    sm = InventoryClient(spoolman_url)
     sm.ensure_fields()
     spools(sm, 90)
     monkeypatch.setattr(cli.context, "_default_spoolman", lambda: sm)

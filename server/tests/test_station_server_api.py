@@ -17,7 +17,7 @@ from spoolwarden import cli, config, inventory, modules, pairing
 from spoolwarden.cli import cmd_station
 from spoolwarden.api import create_app
 from spoolwarden.inventory import mutations as inventory_mutations
-from spoolwarden.spoolman import Spoolman
+from spoolwarden.inventory_client import InventoryClient
 from spoolwarden.profiles import statexml
 from spoolwarden.station import server_api
 from spoolwarden.apply import systemd_units as apply_systemd_units
@@ -76,7 +76,7 @@ def test_not_paired_answers_without_a_call():
 
 @pytest.fixture
 def server(spoolman_url, tmp_path):
-    sm = Spoolman(spoolman_url)
+    sm = InventoryClient(spoolman_url)
     sm.ensure_fields()
     from fakes import serving
     etc = tmp_path / "etc"

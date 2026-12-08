@@ -155,23 +155,6 @@ def test_a_native_health_failure_restores_the_old_source_with_the_listener_never
     assert "saved" in seen and "aside" in seen
 
 
-def test_preflight_pins_registered_printer_and_verifies_existing_endpoint(monkeypatch):
-    from spoolwarden.apply import systemd_units
-    from spoolwarden.bridge.klipper import moonraker, usage
-
-    monkeypatch.setattr(systemd_units, "spoolman_bind", lambda: "0.0.0.0")
-    monkeypatch.setattr(socket, "getaddrinfo", lambda *args: [(2, 1, 6, "", (PRINTER, 7125))])
-    monkeypatch.setattr(usage, "compare_spoolman", lambda *args: "same")
-    monkeypatch.setattr(usage, "spoolman_connected", lambda *args: True)
-    monkeypatch.setattr(moonraker.Moonraker, "server_config", lambda self: {"spoolman": {"server": OLD}})
-    printers = {"kl": Printer("kl", family="klipper", host="voron.home.arpa", configured=True)}
-    assert takeover.for_migration({"spoolman": {"allow": ["192.168.50.0/24"]}}, printers).config() == SPEC
-    monkeypatch.setattr(moonraker.Moonraker, "server_config", lambda self: {"spoolman": {
-        "server": "https://print-hub.home.arpa:7912"}})
-    with pytest.raises(ValueError, match="direct Spoolman port"):
-        takeover.for_migration({"spoolman": {"allow": ["192.168.50.0/24"]}}, printers)
-
-
 def test_linked_nfc_uid_returns_only_identity_to_opted_in_printer(bridge):
     dbfile, app, arm = bridge
     with closing(sqlite3.connect(dbfile)) as db:

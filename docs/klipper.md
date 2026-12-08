@@ -213,12 +213,9 @@ Use a name present in the Hub server certificate and keep the reader key private
 and readable only by the reader service account. A failed certificate check does
 not fall back to plain HTTP or the full inventory list.
 
-**Trusted private network without certificates.** Before migration, use
-`sudo spoolwarden inventory-migrate --yes --legacy-nfc-reader <printer-ip>` on
-the Hub. The IP must be the registered printer's stable private address; this option
-is off by default and does not admit any new network peers. In the reader config,
-set only `nfc-lookup-url` to the unchanged HTTP origin, such as
-`http://inventory.example.lan:7912`. IP filtering is not authentication.
+**Trusted private network without certificates.** The `inventory-migrate --legacy-nfc-reader`
+option that admitted a printer's IP for tag lookups on the old port was removed with the
+guided migration; use the certificate setup above. IP filtering is not authentication.
 Use a trusted printer network and never forward this port to the internet.
 
 Restart only the Tag Reader service, after configuring both ends and while idle.

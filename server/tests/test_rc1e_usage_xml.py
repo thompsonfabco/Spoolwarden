@@ -17,7 +17,7 @@ import pytest
 from spoolwarden import config, event_sink
 from spoolwarden.bridge import usage
 from spoolwarden.profiles import statexml
-from spoolwarden.spoolman import SpoolmanError
+from spoolwarden.inventory_client import InventoryError
 
 SERIAL = "0948ZZ0A0000001"
 NOW = 1_795_000_000.0       # 2026-11-18T10:26:40Z
@@ -43,7 +43,7 @@ E2 = "1" * 32       # all digits: must come back as text
 E3 = "c" * 32
 
 
-class FakeSpoolman:
+class FakeInventory:
     def __init__(self, fail=False):
         self.fail, self.used = fail, []
 
@@ -52,7 +52,7 @@ class FakeSpoolman:
 
     def use(self, spool_id, grams):
         if self.fail:
-            raise SpoolmanError("down", 503)
+            raise InventoryError("down", 503)
         self.used.append((spool_id, grams))
 
 
@@ -134,7 +134,7 @@ def test_undo_goes_to_the_entry_month_and_emits_the_event(monkeypatch):
     seen = []
     monkeypatch.setattr(event_sink, "emit", lambda *a, **k: seen.append((a, k)))
     usage._write_line(SERIAL, _entry(E1, "2026-11-14T10:00:00Z"))
-    sm = FakeSpoolman()
+    sm = FakeInventory()
     e = usage.undo(E1, sm)
     assert e["undone"] and sm.used == [(7, -12.5)]
     assert seen and seen[0][0][0] == "usage.undone"
@@ -145,10 +145,10 @@ def test_undo_goes_to_the_entry_month_and_emits_the_event(monkeypatch):
 
 def test_a_failed_credit_takes_the_undo_back():
     usage._write_line(SERIAL, _entry(E1, "2026-11-14T10:00:00Z"))
-    with pytest.raises(SpoolmanError):
-        usage.undo(E1, FakeSpoolman(fail=True))
+    with pytest.raises(InventoryError):
+        usage.undo(E1, FakeInventory(fail=True))
     assert [x["undone"] for x in usage.entries(SERIAL)] == [False]
-    usage.undo(E1, FakeSpoolman())
+    usage.undo(E1, FakeInventory())
     assert [x["undone"] for x in usage.entries(SERIAL)] == [True]
 
 
@@ -287,12 +287,12 @@ def test_the_old_log_is_kept_current_for_a_rollback():
     r = usage.append(SERIAL, {"job": "a", "grams": 4.0, "spool_id": 7, "slot": "A1", "observe": False})
     recs, undone = _v062_read(SERIAL)
     assert [x["id"] for x in recs] == [r["id"]] and recs[0]["grams"] == 4.0 and undone == {}
-    usage.undo(r["id"], FakeSpoolman())
+    usage.undo(r["id"], FakeInventory())
     recs, undone = _v062_read(SERIAL)
     assert list(undone) == [r["id"]]                       # an older release shows it undone, and cannot debit twice
-    with pytest.raises(SpoolmanError):
+    with pytest.raises(InventoryError):
         r2 = usage.append(SERIAL, {"job": "b", "grams": 1.0, "spool_id": 7, "slot": "A1", "observe": False})
-        usage.undo(r2["id"], FakeSpoolman(fail=True))
+        usage.undo(r2["id"], FakeInventory(fail=True))
     recs, undone = _v062_read(SERIAL)
     assert [x["job"] for x in recs] == ["a", "b"] and list(undone) == [r["id"]]      # the failed credit took its undo back
 
@@ -320,7 +320,7 @@ def _new_entry_and_undo_by_the_older_release():
 
 def test_an_undo_made_by_the_older_release_is_seen_after_updating_again():
     r = _new_entry_and_undo_by_the_older_release()
-    sm = FakeSpoolman()
+    sm = FakeInventory()
     with pytest.raises(usage.AlreadyUndone):
         usage.undo(r["id"], sm)
     assert sm.used == []
@@ -339,7 +339,7 @@ def test_entries_and_undo_marks_the_older_release_wrote_after_a_rollback_are_tak
     assert sum(1 for e in usage.entries(SERIAL, days=30) if e["id"] == E1) == 1
     usage.append(SERIAL, {"job": "b"})                     # our own line after theirs: not read back as new
     assert len(usage.entries(SERIAL, days=30)) == 3
-    assert usage.undo(E1, FakeSpoolman())["undone"]
+    assert usage.undo(E1, FakeInventory())["undone"]
     assert [e["undone"] for e in usage.entries(SERIAL, days=30) if e["id"] == E1] == [True]
 
 
@@ -475,7 +475,7 @@ def test_an_undo_made_while_the_lock_was_busy_reaches_usage_jsonl_and_the_note_s
     r = usage.append(SERIAL, {"job": "a", "grams": 4.0, "spool_id": 7, "slot": "A1", "observe": False})
     monkeypatch.setattr(usage, "LOCK_WAIT", 0.3, raising=False)
     holder = _holder(_dir())
-    sm = FakeSpoolman()
+    sm = FakeInventory()
     try:
         t, out = _in_thread(usage.undo, r["id"], sm)
         t.join(5)

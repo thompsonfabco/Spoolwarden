@@ -21,7 +21,7 @@ def env(tmp_path, monkeypatch):
     return tmp_path
 
 
-class SlowFakeSpoolman:
+class SlowFakeInventory:
     def __init__(self):
         self._lock = threading.Lock()
         self.spool = {
@@ -59,7 +59,7 @@ class SlowFakeSpoolman:
 
 
 def test_p4_1_concurrent_update_spool_serializes_extra_rmw(env):
-    sm = SlowFakeSpoolman()
+    sm = SlowFakeInventory()
 
     def call_home():
         return inventory.update_spool(sm, 7, home="Box 2", dry=False, locations=["Box 1", "Box 2"])

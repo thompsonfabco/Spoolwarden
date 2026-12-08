@@ -8,7 +8,7 @@ from starlette.testclient import TestClient
 from spoolwarden import config, inventory, pairing, station_flow, tags
 from spoolwarden.api import create_app
 from spoolwarden.inventory import mutations as inventory_mutations
-from spoolwarden.spoolman import Spoolman
+from spoolwarden.inventory_client import InventoryClient, InventoryError
 
 JPEG = b"\xff\xd8\xff\xe0" + b"x" * 100
 UID = "a:b:c:d:e:f:1"
@@ -39,7 +39,7 @@ def no_lines(monkeypatch):  # recording product lines needs the library and a bu
 
 @pytest.fixture
 def sm(spoolman_url):
-    s = Spoolman(spoolman_url)
+    s = InventoryClient(spoolman_url)
     s.ensure_fields()
     return s
 
@@ -401,7 +401,7 @@ def test_the_retry_takes_only_a_whole_number_spool_id(sm, sid):
     assert r.status_code == 400 and r.json()["error"] == "bad_request"
 
 
-def test_spoolman_failing_before_any_spool_exists_is_a_502_without_a_spool_id(sm, monkeypatch):
+def test_inventory_failing_before_any_spool_exists_is_a_502_without_a_spool_id(sm, monkeypatch):
     def fail(*a, **kw):
         raise inventory.AddFailed("spoolman said no", inventory.AddResult())
     monkeypatch.setattr(inventory, "add_and_link", fail)
@@ -420,3 +420,50 @@ def test_a_rejected_item_is_a_422(sm, monkeypatch):
 def test_dry_run_save_speaks_what_it_would_save(sm):
     b = save(client(sm), auth(), gross_g=900, item=ITEM, dry_run=True).json()
     assert b["speak"] == "Would save OVERTURE P E T G Black"
+
+
+# ---------- the inventory changing under a read is an inventory that failed, never a weight problem
+
+CHANGED = "Inventory generation changed during the read."      # what the inventory provider raises for a read it drops
+
+
+class DriftingInventory:
+    """An InventoryProvider whose `get_spool` answers `answers` in turn, then raises the generation-changed ValueError."""
+
+    def __init__(self, *answers):
+        self.answers = list(answers)
+
+    def get_spool(self, spool_id):
+        if not self.answers:
+            raise ValueError(CHANGED)
+        return self.answers.pop(0)
+
+    def _unused(self, *a, **kw):
+        raise AssertionError("not called by the save")
+
+    list_spools = list_filaments = get_filament = record_usage = list_vendors = _unused      # provider methods the save never calls
+    create_spool = create_filament = create_vendor = update_spool = update_filament = _unused      # same
+
+
+def test_a_retry_save_whose_spool_read_is_dropped_is_an_inventory_error_not_a_422(monkeypatch):
+    monkeypatch.setattr(inventory, "by_tag", lambda sm, uid: None)
+    with pytest.raises(InventoryError, match=CHANGED):
+        station_flow.save(DriftingInventory(), {}, {"uid": UID, "gross_g": 500, "spool_id": 3})
+
+
+def test_a_sealed_retry_save_whose_second_read_is_dropped_is_not_weight_out_of_range(monkeypatch):
+    monkeypatch.setattr(inventory, "by_tag", lambda sm, uid: None)
+    monkeypatch.setattr(inventory, "link_tag", lambda *a, **kw: None)
+    sealed = {"id": 3, "comment": inventory.SEALED_COMMENT}
+    with pytest.raises(InventoryError, match=CHANGED):      # not a FlowError 422 weight_out_of_range
+        station_flow.save(DriftingInventory(sealed), {}, {"uid": UID, "gross_g": 500, "spool_id": 3})
+
+
+def test_a_new_spool_whose_read_back_is_dropped_is_an_inventory_error(monkeypatch):
+    from types import SimpleNamespace
+    from spoolwarden import intake_history
+    monkeypatch.setattr(inventory, "by_tag", lambda sm, uid: None)
+    monkeypatch.setattr(inventory, "add_and_link", lambda *a, **kw: SimpleNamespace(saved=[], spool_ids=[5], lines=[]))
+    monkeypatch.setattr(intake_history, "record_save", lambda *a, **kw: None)
+    with pytest.raises(InventoryError, match=CHANGED):
+        station_flow.save(DriftingInventory(), {}, {"uid": UID, "gross_g": 500, "item": {**ITEM, "sealed": True}})

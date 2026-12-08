@@ -13,16 +13,17 @@ from spoolwarden.enterprise.store.repos import production_jobs, production_usage
 from spoolwarden.inventory_port import inventory_provider
 from spoolwarden.plugins.print_management import external_runs, usage_cutover, usage_links
 from test_enterprise_pg_job_lifecycle import _paused_run, _session
+from test_inventory_backends import NATIVE, OLD
 from test_print_management_uploads import uploads
 
 
-@pytest.mark.parametrize("family,backend", [("bambu","spoolman"),("klipper","native")])
+@pytest.mark.parametrize("family,backend", [("bambu","native"),("klipper","native")])
 def test_repeat_authoritative_source_and_cutover(pg_store, pg_role_conn, tmp_path, monkeypatch, family, backend):
     from contextlib import closing
     import sqlite3
 
     from spoolwarden.inventory_database import NativeInventory, import_inventory
-    from spoolwarden.spoolman import Spoolman
+    from spoolwarden.inventory_client import InventoryClient
 
     monkeypatch.setenv("FK_STATE", str(tmp_path/"state"))
     cfg = {"inventory_backend":backend,"spoolman_url":inventory_backends.NATIVE_URL if backend=="native" else "http://writer.invalid"}
@@ -81,7 +82,7 @@ def test_repeat_authoritative_source_and_cutover(pg_store, pg_role_conn, tmp_pat
         source["remaining_weight"]-=body["use_weight"]
         return dict(source)
 
-    monkeypatch.setattr(Spoolman,"_request",request)
+    monkeypatch.setattr(InventoryClient,"_request",request)
     port = inventory_provider(inventory_backends.configured_client(cfg))
     spool = port.get_spool(7)
     if family=="bambu":
@@ -170,6 +171,13 @@ def test_repeat_authoritative_source_and_cutover(pg_store, pg_role_conn, tmp_pat
         assert tx.cur.fetchone() is None
 
 
+def test_the_old_inventory_backend_is_refused_with_the_recovery_line():
+    """The 0.7 case of the source test (the old inventory behind the Hub) has no 0.8.0 equivalent: no client is made for it."""
+    with pytest.raises(ValueError) as refused:
+        inventory_backends.configured_client({**NATIVE,"inventory_backend":OLD["inventory_backend"]})
+    assert str(refused.value)==inventory_backends.RECOVERY_LINE
+
+
 def test_missing_source_weight_and_observed_identity_are_never_deductions():
     row = {"id":"receipt","inventory_authority":"old","spool_id":5,"spool_registered":"m","observe":False}
     current = {"inventory_authority":"old","spool_registered":"m"}
@@ -194,11 +202,11 @@ def test_cli_capture_import_verify_switch_and_authenticated_remote_writer(pg_sto
     from spoolwarden import cli, native_inventory_service, pairing
     from spoolwarden.cli import context
     from spoolwarden.inventory_database import NativeInventory, import_inventory
-    from spoolwarden.spoolman import Spoolman
+    from spoolwarden.inventory_client import InventoryClient
 
     owner = pg_role_conn("sw_owner",autocommit=True)
     cfg = {"modules":{"server":True,"enterprise":True,"print_management":True},"print_management":{"profile":"manual_core"},
-           "spoolman_url":"http://spoolman.invalid","inventory_backend":"spoolman"}
+           "spoolman_url":inventory_backends.NATIVE_URL,"inventory_backend":"native"}
     config.save(cfg)
     monkeypatch.setattr(context,"_require_root",lambda:True)
     seed = {"vendors":[],"filaments":[{"id":1,"diameter":1.75,"density":1.24}],
@@ -219,15 +227,13 @@ def test_cli_capture_import_verify_switch_and_authenticated_remote_writer(pg_sto
     wrong_projection=False
     def query(client,method,path,body=None):
         assert method=="GET"
-        if client.inventory_backend_key=="spoolman":
-            return seed[path.split("?")[0]+"s"]
         from starlette.testclient import TestClient
         served = alternate if wrong_projection and path.startswith("spool") else native
         with TestClient(native_inventory_service.create_app(served),base_url="http://localhost") as selected_client:
             response=selected_client.get("/api/v1/"+path)
             response.raise_for_status()
             return response.json()
-    monkeypatch.setattr(Spoolman,"_request",query)
+    monkeypatch.setattr(InventoryClient,"_request",query)
     cmd=["print-management","inventory-authority","--snapshot",str(snapshot),"--expected-generation"]
     def refused(args, message):
         capsys.readouterr()
@@ -235,26 +241,18 @@ def test_cli_capture_import_verify_switch_and_authenticated_remote_writer(pg_sto
         assert message in " ".join(capsys.readouterr().err.split())
 
     refused(["0"], "Confirm all writers are quiesced")
-    assert cli.main(cmd+["0","--writers-quiesced"])==0
-    first=owner.execute("SELECT authority_id FROM production.inventory_authority").fetchone()[0]
-    uid,_ = _session(owner,"cutover-operator")
-    _,attempt,_,_,_,_ = _paused_run(owner,pg_store,uid)
-    owner.execute("INSERT INTO production.spool_guard VALUES(%s,'7','birth-7')",(first,))
-    owner.execute("INSERT INTO production.material_reservation(attempt_id,owner_id,project_key,channel,authority_id,spool_id,"
-                  "registration_marker,authority_generation,mapping_revision,source_revision,remaining_lower_g,reserved_g,"
-                  "expires_at,state) VALUES(%s,%s,'',0,%s,'7','birth-7',1,1,'cutover-original',100,10,now()+interval '1 hour','held')",
-                  (attempt,uid,first))
+    # the old inventory this test once captured first: the capture is refused with the recovery line, nothing is read
+    config.save({**cfg,"inventory_backend":OLD["inventory_backend"]})
+    refused(["0","--writers-quiesced"], " ".join(inventory_backends.RECOVERY_LINE.split()))
+    config.save(cfg)
     with closing(sqlite3.connect(native)) as db:
         import_inventory(db,**json.loads(snapshot.read_bytes()))
-    cfg.update(inventory_backend="native",spoolman_url=inventory_backends.NATIVE_URL)
-    config.save(cfg)
     server_cert,client_cert=tmp_path/"server",tmp_path/"client"
     pairing.make_cert("inventory",[],server_cert)
     pairing.make_cert("trusted-writer",[],client_cert)
     proof=["--accept-all-spool-ca","--client-ca",str(client_cert/"cert.pem"),"--custody-reference","lab writer certificate register"]
-    refused(["1","--writers-quiesced"], "Supply the dedicated client CA")
-    refused(["1","--writers-quiesced"]+proof, "does not attest the reviewed database and running remote writer CA")
-    assert owner.execute("SELECT state FROM production.material_reservation WHERE attempt_id=%s",(attempt,)).fetchone()==("held",)
+    refused(["0","--writers-quiesced"], "Supply the dedicated client CA")
+    refused(["0","--writers-quiesced"]+proof, "does not attest the reviewed database and running remote writer CA")
     listeners=[]
     monkeypatch.setattr(uvicorn,"run",lambda app,host,port,**options:listeners.append(serving.start(app,**options)))
     monkeypatch.setattr(sys,"argv",["native-inventory",str(native),"--moonraker-bind","127.0.0.1",
@@ -262,6 +260,17 @@ def test_cli_capture_import_verify_switch_and_authenticated_remote_writer(pg_sto
     native_inventory_service.main()
     listener,=listeners
     try:
+        assert cli.main(cmd+["0","--writers-quiesced"]+proof)==0
+        first=owner.execute("SELECT authority_id FROM production.inventory_authority").fetchone()[0]
+        uid,_ = _session(owner,"cutover-operator")
+        _,attempt,_,_,_,_ = _paused_run(owner,pg_store,uid)
+        owner.execute("INSERT INTO production.spool_guard VALUES(%s,'7','birth-7')",(first,))
+        owner.execute("INSERT INTO production.material_reservation(attempt_id,owner_id,project_key,channel,authority_id,spool_id,"
+                      "registration_marker,authority_generation,mapping_revision,source_revision,remaining_lower_g,reserved_g,"
+                      "expires_at,state) VALUES(%s,%s,'',0,%s,'7','birth-7',1,1,'cutover-original',100,10,now()+interval '1 hour','held')",
+                      (attempt,uid,first))
+        assert owner.execute("SELECT state FROM production.material_reservation WHERE attempt_id=%s",(attempt,)).fetchone()==("held",)
+        inventory_identity.rotate(cfg)      # a replacement database at the same endpoint: a new dataset selection
         refused(["0","--writers-quiesced"]+proof, "Inventory generation changed")
         bad=proof.copy()
         bad[2]=str(server_cert/"cert.pem")
@@ -271,6 +280,7 @@ def test_cli_capture_import_verify_switch_and_authenticated_remote_writer(pg_sto
             NativeInventory(db).record_usage(7,30)
         wrong_projection=True
         refused(["1","--writers-quiesced"]+proof, "selected inventory differs from the quiesced capture")
+        assert owner.execute("SELECT state FROM production.material_reservation WHERE attempt_id=%s",(attempt,)).fetchone()==("held",)
         assert owner.execute("SELECT generation FROM production.inventory_authority").fetchone()==(1,)
         wrong_projection=False
         assert cli.main(cmd+["1","--writers-quiesced"]+proof)==0

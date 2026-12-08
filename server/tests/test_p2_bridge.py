@@ -174,8 +174,8 @@ def test_slot_test_confirms_every_slot_of_16_units_ht_and_two_externals():
 
 
 def test_load_into_the_right_external_holder(spoolman_url):
-    from spoolwarden.spoolman import Spoolman
-    sm = Spoolman(spoolman_url)
+    from spoolwarden.inventory_client import InventoryClient
+    sm = InventoryClient(spoolman_url)
     sm.ensure_fields()
     v = sm.post("vendor", {"name": "Acme"})
     f = sm.post("filament", {"name": "TPU", "material": "TPU", "vendor_id": v["id"], "color_hex": "00ff00",
@@ -251,8 +251,8 @@ def test_get_version_rate_limited_with_a_trailing_ask(monkeypatch):
 
 
 def test_old_ext_location_shows_on_ext_l_and_is_moved_back(spoolman_url):
-    from spoolwarden.spoolman import Spoolman
-    sm = Spoolman(spoolman_url)
+    from spoolwarden.inventory_client import InventoryClient
+    sm = InventoryClient(spoolman_url)
     sm.ensure_fields()
     v = sm.post("vendor", {"name": "Acme"})
     f = sm.post("filament", {"name": "TPU", "material": "TPU", "vendor_id": v["id"], "color_hex": "00ff00",
@@ -262,7 +262,7 @@ def test_old_ext_location_shows_on_ext_l_and_is_moved_back(spoolman_url):
     new = sm.post("spool", {"filament_id": f["id"], "location": "Rack 2"})
     rep = {"gcode_state": "IDLE", "ams": {"ams": []}, "vt_tray": dict(tray(0, 254), id="254")}
     m, printer, c = make_rig(rep)
-    m._spoolman = sm
+    m._sm = sm
     try:
         st = m.status(SERIAL)
         (u,) = st["ams"]

@@ -355,8 +355,8 @@ def test_a_number_the_hub_does_not_know_is_named_in_its_place():
 
 
 def test_the_error_state_replaces_the_labels():
-    doc = page([], error="Spoolman is not reachable.")
-    assert 'role="alert"' in doc and "Could not draw the labels. Spoolman is not reachable." in doc and "Try again" in doc
+    doc = page([], error="The inventory is not reachable.")
+    assert 'role="alert"' in doc and "Could not draw the labels. The inventory is not reachable." in doc and "Try again" in doc
     assert "<svg" not in doc
 
 
@@ -401,7 +401,7 @@ def test_print_page_for_names_unknown_numbers_and_reports_spoolman_down():
     doc, status = labels.print_page_for(FakeSm(spool(214)), [214, 999], "50x30", {"port": 8710})
     assert status == 200 and doc.count("<svg") == 1 and "Spool 999 was not found." in doc and "size=50x30" in doc
     doc, status = labels.print_page_for(FakeSm(down=True), [214], "62x29", {"port": 8710})
-    assert status == 502 and "Could not draw the labels. Spoolman is not reachable." in doc and "<svg" not in doc
+    assert status == 502 and "Could not draw the labels. The inventory is not reachable." in doc and "<svg" not in doc
 
 
 # ---- the kit routes (6.1)

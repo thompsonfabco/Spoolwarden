@@ -11,6 +11,7 @@ from conftest import old_rows
 from spoolwarden import cli, config, modules, updates
 
 from spoolwarden.inventory_backends import NATIVE_URL
+from spoolwarden.inventory_client import InventoryClient, InventoryError
 
 
 
@@ -22,7 +23,7 @@ def cfg(monkeypatch):
     c["spoolman_url"], c["inventory_backend"] = NATIVE_URL, "native"      # the built-in inventory: a config naming the old backend fails closed
     c["modules"] = {n: n in {"server", "library"} for n in modules.MODULES}
     config.save(c)
-    monkeypatch.setattr(cli.Spoolman, "ping", lambda self: "1.2.3")
+    monkeypatch.setattr(InventoryClient, "ping", lambda self: "1.2.3")
     monkeypatch.setattr(cli.library, "status", lambda: {"source": "bundled", "version": 7, "local": 1,
                                                         "last_check": None})
     return c
@@ -50,8 +51,8 @@ def test_status_lines_on_a_server(cfg, capsys, monkeypatch):
 
 def test_status_lines_when_things_fail(cfg, capsys, monkeypatch):
     def down(self):
-        raise cli.SpoolmanError("no answer")
-    monkeypatch.setattr(cli.Spoolman, "ping", down)
+        raise InventoryError("no answer")
+    monkeypatch.setattr(InventoryClient, "ping", down)
 
     class Station:      # no real request to a made-up address: it only has to be unreachable
         def __init__(self, url, backoff=0):

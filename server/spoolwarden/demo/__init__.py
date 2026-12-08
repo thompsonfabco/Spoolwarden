@@ -5,7 +5,7 @@ the events, the usage log, the storage locations, Recently added: `recorded(name
 leaving deletes that folder, so the Hub is the empty Hub it was. Nothing the demo does reaches a printer or Spoolman
 or the outside: the pieces that would answer `NotInDemo` (message "Not in the demo.") through `stop()`.
 
-Pieces: `inventory` (the demo's Spoolman, which `spoolman.Spoolman` calls while the demo is on), `printers` (the
+Pieces: `inventory` (the demo's Spoolman, which `inventory_client.InventoryClient` calls while the demo is on), `printers` (the
 pretend printers and the scripted alert), `routes` (the route list mounts). The sample set is `sample.xml`
 (docs/the example-data rules, "Workshop hub": 64 spools of 23 filaments, three printers and one found).
 No JSON is stored.
@@ -211,19 +211,22 @@ def real_data(spoolman=None, registry_load=None) -> str | None:
     cannot be reached is not an empty Hub: `CannotTell`, as is one that answers with an error it is not known to be
     empty ("spools"). A found printer nobody added is not a printer yet."""
     from ..bridge import registry
-    from ..spoolman import Spoolman, SpoolmanError
+    from ..inventory_client import InventoryClient, InventoryError
+    from ..inventory_port import inventory_provider
     try:
         if any(p.configured for p in (registry_load or registry.load)().values()):
             return "printers"
     except registry.RegistryError:
         return "printers"
     try:
-        sm = spoolman if spoolman is not None else configured_client(config.load(), timeout=5, default=Spoolman)
-        if sm.get("spool?allow_archived=true"):
+        sm = spoolman if spoolman is not None else configured_client(config.load(), timeout=5, default=InventoryClient)
+        if inventory_provider(sm).list_spools(archived=True):
             return "spools"
-    except SpoolmanError as e:
+    except InventoryError as e:
         if e.status is not None:
             return "spools"
+        raise CannotTell() from None
+    except ValueError:      # the inventory changed during the read: it cannot be told
         raise CannotTell() from None
     return None
 

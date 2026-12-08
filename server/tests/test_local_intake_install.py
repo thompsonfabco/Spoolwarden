@@ -24,7 +24,7 @@ def fk_env(tmp_path, monkeypatch):
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
     monkeypatch.setenv("FK_LOCAL_INTAKE_STORE", str(tmp_path / "store"))
     cfg = config.load()
-    cfg["modules"] = {"spoolman": True, "server": True}
+    cfg["modules"] = {"server": True}
     config.save(cfg)
 
 

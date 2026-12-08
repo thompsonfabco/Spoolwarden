@@ -9,7 +9,7 @@ from typing import Any
 
 from . import alerts, analytics, shopping_list
 from .inventory_visibility import public_row
-from .spoolman import Spoolman
+from .inventory_client import InventoryClient
 
 WINDOW_DAYS = 90
 
@@ -206,7 +206,7 @@ def build_reorder_list(
     }
 
 
-def for_spoolman(sm: Spoolman, settings: dict | None = None, *, authority: str | None = None) -> dict:
+def for_spoolman(sm: InventoryClient, settings: dict | None = None, *, authority: str | None = None) -> dict:
     """Fetch spools from `sm` and build the reorder list."""
     provider = inventory_provider(sm)
     return build_reorder_list(provider.list_spools(), settings=settings,

@@ -12,7 +12,7 @@ from spoolwarden.intake import (RULES, SCHEMA, CapReached, PhotoError, ReadCap, 
                                  read_labels, retry)
 from spoolwarden import intake
 from spoolwarden.profiles import statexml
-from spoolwarden.spoolman import Spoolman
+from spoolwarden.inventory_client import InventoryClient
 
 JPEG = b"\xff\xd8\xff\xe0" + b"x" * 100
 DATA = Path(__file__).parent / "data" / "read_response.json"
@@ -36,7 +36,7 @@ def sm(spoolman_fake_store, spoolman_url):
     st["vendors"][1] = {"id": 1, "name": "SUNLU", "empty_spool_weight": 213}
     st["filaments"][1] = {"id": 1, "name": "PETG Grey", "vendor_id": 1, "material": "PETG", "weight": 1000,
                           "spool_weight": 213, "density": 1.27, "color_hex": "8A8D8F"}
-    return Spoolman(spoolman_url)
+    return InventoryClient(spoolman_url)
 
 
 def test_rejects_png_and_large():

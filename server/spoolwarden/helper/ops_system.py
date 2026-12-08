@@ -425,12 +425,6 @@ def _job(req: dict) -> dict:
     if name == "restore_host_files":
         raise Refused(400, "ask the restore job with with_host_files")
     _jobs._not_applying()
-    if name == "inventory_migrate":
-        from spoolwarden import inventory_migration
-        if req.get("confirm") != "migrate":
-            raise Refused(400, "confirm migration after pausing printers and direct inventory clients")
-        if not inventory_migration.eligible(config.load()):
-            raise Refused(409, "automatic migration requires the Hub-managed local Spoolman service")
     if name in ("inventory_import_url", "inventory_import_file", "klipper_compat", "inventory_old_data_remove"):
         _inventory_job(name, req)
     if name in ("update", "rollback"):

@@ -83,8 +83,8 @@ def test_second_process_waits_for_the_lock(tmp_path):
 def _add_one(url, state, barrier, out):
     os.environ["FK_STATE"] = state
     from spoolwarden import inventory as inv
-    from spoolwarden.spoolman import Spoolman
-    sm = Spoolman(url)
+    from spoolwarden.inventory_client import InventoryClient
+    sm = InventoryClient(url)
     real_post = sm.post
 
     def slow_post(path, body):          # widen the window between reading free boxes and writing the spool
@@ -102,8 +102,8 @@ def _add_one(url, state, barrier, out):
 @needs_fcntl
 def test_two_processes_adding_never_pick_the_same_box(tmp_path, spoolman_url, spoolman_fake_store):
     """Review focus 3: `web` and `server` adding spools at once never pick the same storage box."""
-    from spoolwarden.spoolman import Spoolman
-    Spoolman(spoolman_url).ensure_fields()
+    from spoolwarden.inventory_client import InventoryClient
+    InventoryClient(spoolman_url).ensure_fields()
     ctx = mp.get_context("spawn")
     barrier, out = ctx.Barrier(2), ctx.Queue()
     state = str(tmp_path / "shared-state")

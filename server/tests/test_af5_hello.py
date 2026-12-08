@@ -4,7 +4,7 @@ from starlette.testclient import TestClient
 
 from spoolwarden import pairing
 from spoolwarden.api import create_app
-from spoolwarden.spoolman import Spoolman
+from spoolwarden.inventory_client import InventoryClient
 
 FP = "ab" * 32
 
@@ -19,7 +19,7 @@ def env(tmp_path, monkeypatch):
 
 @pytest.fixture
 def hub(spoolman_url):
-    sm = Spoolman(spoolman_url)
+    sm = InventoryClient(spoolman_url)
     sm.ensure_fields()
     return TestClient(create_app(sm=sm))
 

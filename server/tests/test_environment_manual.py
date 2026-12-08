@@ -76,9 +76,9 @@ def test_restore_disarmed_history_to_separate_destination(kit, monkeypatch):  # 
     archive = backup.create()
     destination = kit / "isolated-destination"
     for env, leaf in (("ETC", "etc"), ("STATE", "state"), ("OPT", "opt"), ("WEB_STATE", "state-web"),
-                      ("BACKUPS", "backups"), ("SPOOLMAN_DB", "spoolman/spoolman.db"),
-                      ("NATIVE_INVENTORY_DB", "native/inventory.db")):
+                      ("BACKUPS", "backups"), ("NATIVE_INVENTORY_DB", "native/inventory.db")):
         monkeypatch.setenv("FK_" + env, str(destination / leaf))
+    (destination / "native").mkdir(parents=True)        # restore never makes the native folder (restore_flow.py:85, no make_dirs for it); the service's StateDirectory does
     run = Runner()
     assert backup.restore(archive, yes=True, run=run) == 0
     restored = manual.path_for("workshop", "authority")

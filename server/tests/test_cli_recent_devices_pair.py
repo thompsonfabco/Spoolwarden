@@ -20,7 +20,7 @@ from spoolwarden import cli, config, intake, intake_history, inventory, modules,
 from spoolwarden.cli import intake_recent
 from spoolwarden.profiles import statexml
 from spoolwarden.intake import read_labels
-from spoolwarden.spoolman import Spoolman
+from spoolwarden.inventory_client import InventoryClient
 
 ESC = "\x1b"
 
@@ -37,7 +37,7 @@ def hub(tmp_path, monkeypatch, spoolman_url):
     config.save({"placement": {"box_count": 2}})
     for mod in (cli, cli.context):
         monkeypatch.setattr(mod, "_is_root", lambda: True)
-    sm = Spoolman(spoolman_url)
+    sm = InventoryClient(spoolman_url)
     sm.ensure_fields()
     monkeypatch.setattr(intake_recent, "Spoolman", lambda url: sm)
     monkeypatch.setattr(cli.context, "Spoolman", lambda url: sm)

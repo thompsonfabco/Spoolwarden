@@ -22,7 +22,7 @@ def exercise_drying_visibility(selected_workshop, monkeypatch):
     backend, endpoint = selected_workshop
     cfg = config.load()
     cfg.update(inventory_backend=backend, spoolman_url=endpoint)
-    cfg["modules"].update(server=True, spoolman=True, environment_monitoring=True)
+    cfg["modules"].update(server=True, environment_monitoring=True)
     monkeypatch.setattr(config, "load", lambda: cfg.copy())
     rule = policy.load_policy()
     rule["toggles"].update(multiuser_login=True, local_accounts=True, rbac=True, setup_code_fallback=False)

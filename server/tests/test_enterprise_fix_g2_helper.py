@@ -889,11 +889,11 @@ def test_n2b_the_helper_reply_carries_its_security_events_and_the_kit_takes_only
 
 def test_r1_kit_api_sign_out_of_a_console_session_ends_root_access(spoolman_url):
     from spoolwarden.api import create_app
-    from spoolwarden.spoolman import Spoolman
+    from spoolwarden.inventory_client import InventoryClient
     users.create_user("boss", "administrator", password=ADMIN_PW)
     _multiuser()
     tok = _sealed("boss", ADMIN_PW)
-    sm = Spoolman(spoolman_url)
+    sm = InventoryClient(spoolman_url)
     sm.ensure_fields()
     c = TestClient(create_app(sm=sm))
     out = c.post("/api/auth/logout", headers={"Authorization": f"Bearer {tok}"})

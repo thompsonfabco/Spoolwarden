@@ -39,7 +39,7 @@ def test_history_pages_follow_captured_head_and_fresh_grants(enterprise_env, sel
     name, endpoint = selected_workshop
     cfg = config.load()
     cfg.update(inventory_backend=name, spoolman_url=endpoint)
-    cfg["modules"].update(server=True, spoolman=True)
+    cfg["modules"].update(server=True)
     monkeypatch.setattr(config, "load", lambda: cfg.copy())
     monkeypatch.setattr(events, "_is_root", lambda: False)
     monkeypatch.setattr(sink, "_is_root", lambda: False)

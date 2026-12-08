@@ -14,7 +14,7 @@ from starlette.testclient import TestClient
 
 from spoolwarden import api, config, intake, modules, pairing, web_access
 from spoolwarden.profiles import statexml
-from spoolwarden.spoolman import Spoolman
+from spoolwarden.inventory_client import InventoryClient
 from spoolwarden.apply import executor as apply_executor
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -34,7 +34,7 @@ def kit(tmp_path, monkeypatch):
 
 
 def _client(**kw):
-    app = api.create_app(Spoolman("http://127.0.0.1:9"), printers=object(), camera_hub=object(), mapper=object(),
+    app = api.create_app(InventoryClient("http://127.0.0.1:9"), printers=object(), camera_hub=object(), mapper=object(),
                          enabled_modules=frozenset(modules.enabled(config.load())) - {"printers"}, **kw)
     tok = pairing.redeem_code(pairing.issue("web (MCP)", role="web").code)
     return TestClient(app), {"Authorization": f"Bearer {tok}"}
@@ -425,8 +425,7 @@ def test_backup_keeps_the_acls(monkeypatch):
 
 
 @LINUX
-@pytest.mark.parametrize("backend", ["spoolman", "native"])
-def test_standalone_selected_inventory_with_distinct_service_uids(backend, monkeypatch):
+def test_standalone_selected_inventory_with_distinct_service_uids(monkeypatch):
     import pwd
     import shutil
     import subprocess
@@ -437,8 +436,8 @@ def test_standalone_selected_inventory_with_distinct_service_uids(backend, monke
     from spoolwarden.web import mcp_tools
 
     other = pwd.getpwnam("nobody")
-    cfg = {"spoolman_url": inventory_backends.NATIVE_URL, "inventory_backend": backend}
-    class TestTransport(Spoolman):
+    cfg = {"spoolman_url": inventory_backends.NATIVE_URL, "inventory_backend": "native"}
+    class TestTransport(InventoryClient):
         def get(self, path):
             row = {"id": 1, "filament": {"id": 2, "name": "Blue", "vendor": {"name": "Mill"}}}
             return [row] if path == "spool" else row
@@ -453,7 +452,7 @@ def test_standalone_selected_inventory_with_distinct_service_uids(backend, monke
         state = root / "state"
         state.mkdir(mode=0o755)
         monkeypatch.setenv("FK_STATE", str(state))
-        epoch = inventory_identity._epoch_path(backend, cfg["spoolman_url"], False)
+        epoch = inventory_identity._epoch_path("native", cfg["spoolman_url"], False)
         epoch.parent.mkdir(mode=0o700)
         epoch.write_text("a" * 64)
         epoch.chmod(0o600)

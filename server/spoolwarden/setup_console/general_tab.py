@@ -22,7 +22,6 @@ from __future__ import annotations
 import anyio
 
 from .. import config, demo, getting_started, helper, hubport, local_intake_install, local_reader, logging_cfg, modules, moonraker_takeover, redact, remote, share_corrections
-from ..inventory_migration import eligible as migration_eligible
 from . import voice_tab
 from .texts import say
 
@@ -57,7 +56,6 @@ def _view() -> dict:
             "reader_install_pending": getting_started.reader_install_pending(cfg),
             "port": int(cfg.get("port") or hubport.FALLBACK_PORT),
             "native_inventory": cfg.get("inventory_backend") == "native",
-            "inventory_migration_available": migration_eligible(cfg) and not demo.is_on(),
             "intake_history": _history_use()}
 
 

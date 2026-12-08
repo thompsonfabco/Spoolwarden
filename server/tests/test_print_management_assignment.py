@@ -183,7 +183,7 @@ def test_at082_circuit_completeness_and_allowance_guards_hold(uploads, pg_store,
 def test_color_and_material_mismatch_hold_while_normalized_hex_succeeds(uploads, pg_store, monkeypatch):
     from datetime import datetime, timedelta, timezone
     from spoolwarden.plugins.print_management import reservations
-    from spoolwarden.spoolman import Spoolman
+    from spoolwarden.inventory_client import InventoryClient
     from test_enterprise_pg_reservations import _ready_assignment
     from test_print_management_ownership import _login
 
@@ -201,7 +201,7 @@ def test_color_and_material_mismatch_hold_while_normalized_hex_succeeds(uploads,
     def pla_fetch(client, method, path, req_body=None):
         return [{"id": 7, "registered": "birth", "location": "A1", "remaining_weight": 300, "initial_weight": 1000,
                  "used_weight": 700, "archived": False, "filament": {"material": "PLA", "color_hex": "000000"}}]
-    monkeypatch.setattr(Spoolman, "_request", pla_fetch)
+    monkeypatch.setattr(InventoryClient, "_request", pla_fetch)
     res_mat = call(op, "POST", f"plates/{plate}/assign", json=body)
     assert res_mat.status_code == 409, res_mat.text
     assert res_mat.json() == {"error": "held", "reason_code": "material_unavailable"}
@@ -210,7 +210,7 @@ def test_color_and_material_mismatch_hold_while_normalized_hex_succeeds(uploads,
     def green_fetch(client, method, path, req_body=None):
         return [{"id": 7, "registered": "birth", "location": "A1", "remaining_weight": 300, "initial_weight": 1000,
                  "used_weight": 700, "archived": False, "filament": {"material": "PETG", "color_hex": "#00ff00"}}]
-    monkeypatch.setattr(Spoolman, "_request", green_fetch)
+    monkeypatch.setattr(InventoryClient, "_request", green_fetch)
     row = db.execute("SELECT qualification_id,artifact_id,source_index,authority_id,authority_generation,snapshot,requirements "
                      "FROM production.material_load_review ORDER BY revision DESC LIMIT 1").fetchone()
     doc = {
@@ -227,7 +227,7 @@ def test_color_and_material_mismatch_hold_while_normalized_hex_succeeds(uploads,
 
 
 def test_color_optional_hex_and_hex_only_channel_validation(uploads, pg_store, monkeypatch):
-    from spoolwarden.spoolman import Spoolman
+    from spoolwarden.inventory_client import InventoryClient
     from test_enterprise_pg_reservations import _ready_assignment
     from test_print_management_ownership import _login
 
@@ -267,7 +267,7 @@ def test_color_optional_hex_and_hex_only_channel_validation(uploads, pg_store, m
     def black_fetch(client, method, path, req_body=None):
         return [{"id": 7, "registered": "birth", "location": "A1", "remaining_weight": 300, "initial_weight": 1000,
                  "used_weight": 700, "archived": False, "filament": {"material": "PETG", "color_hex": "#000000"}}]
-    monkeypatch.setattr(Spoolman, "_request", black_fetch)
+    monkeypatch.setattr(InventoryClient, "_request", black_fetch)
     resp = call(op, "POST", f"plates/{plate_b}/assign", json=body_b)
     assert resp.status_code == 200, resp.text
 

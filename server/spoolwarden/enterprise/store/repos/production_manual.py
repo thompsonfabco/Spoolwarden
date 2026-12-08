@@ -6,7 +6,7 @@ import json
 import re
 
 from ....inventory_identity import observation
-from ....spoolman import SpoolmanError
+from ....inventory_client import InventoryError
 
 
 def _digest(value):
@@ -60,7 +60,7 @@ def capture_material_basis(provider, *, authority, spool_id, marker, currency, c
                     for k in ("tariff", "labor", "machine", "overhead")}}
     try:
         row = provider.get_spool(spool_id)
-    except (SpoolmanError, OSError, TimeoutError):
+    except (InventoryError, OSError, TimeoutError):
         return {**evidence, "missing_reason": "authority_unavailable"}
     except ValueError:
         return {**evidence, "missing_reason": "unverified_revision"}

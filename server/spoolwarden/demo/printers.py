@@ -28,8 +28,20 @@ from datetime import datetime, timedelta, timezone
 from ..bridge import loading, registry, status, xmlfile
 from .inventory import _children
 from ..bridge.connection import PrinterOffline, UnknownPrinter
+from ..inventory_client import InventoryError
+from ..inventory_port import inventory_provider
 
 log = logging.getLogger(__name__)
+
+
+def _read(sm, name: str, *args):
+    """One inventory read through the provider. A read it drops because the inventory changed under it (`ValueError`)
+    is an inventory that failed (`InventoryError`), as for every other read here."""
+    try:
+        return getattr(inventory_provider(sm), name)(*args)
+    except ValueError as e:
+        raise InventoryError(str(e)) from e
+
 
 ALERT_AT = 120.0            # seconds after the demo starts (or restarts): the scripted alert
 KLIPPER_PRINT_AT = 20.0     # seconds after the start: the Garage Voron starts its print
@@ -156,8 +168,8 @@ class NoManualMaps:
 class Family:
     """One pretend family: the printers of `family` ("bambu" or "klipper") of the sample set."""
 
-    def __init__(self, family: str, spoolman=None, clock=time.monotonic, sample=None):
-        self.family, self.spoolman, self.clock = family, spoolman, clock
+    def __init__(self, family: str, sm=None, clock=time.monotonic, sample=None):
+        self.family, self.sm, self.clock = family, sm, clock
         self._lock = threading.RLock()
         self._listeners: list = []
         self._sample = sample
@@ -307,11 +319,11 @@ class Family:
         return max(0, int(round(p.total_min * (100 - p.percent) / 100)))
 
     def _spools(self) -> list[dict]:
-        sm = self.spoolman
+        sm = self.sm
         if sm is None:
-            from ..spoolman import Spoolman
-            sm = Spoolman("http://demo.invalid")
-        return sm.get("spool") or []
+            from ..inventory_client import InventoryClient
+            sm = InventoryClient("http://demo.invalid")
+        return _read(sm, "list_spools") or []
 
     def _slot_spool(self, p: Pretend, label: str, by_loc: dict) -> dict | None:
         return by_loc.get(status.location(p.name, label, p.family))
@@ -422,8 +434,8 @@ class Family:
         try:
             sp = self._slot_spool(p, slot, {s.get("location"): s for s in self._spools()})
             if sp and grams > 0:
-                from ..spoolman import Spoolman
-                (self.spoolman or Spoolman("http://demo.invalid")).use(sp["id"], grams)
+                from ..inventory_client import InventoryClient
+                (self.sm or InventoryClient("http://demo.invalid")).use(sp["id"], grams)
             record_usage(p.pid, p.job, grams, sp["id"] if sp else None, slot)
         except Exception:  # noqa: BLE001 - recording must not break the print's end
             import logging
@@ -451,7 +463,7 @@ class Family:
         final = spool
         if not dry:
             if patch:
-                final = sm.patch(f"spool/{spool['id']}", patch)
+                final = inventory_provider(sm).update_spool(spool['id'], patch)
             loading.report_loaded(spool, patch, label)
             if p.runout is False and p.slots[0].label == label:
                 p.runout = True
@@ -474,7 +486,7 @@ class Family:
             raise loading.NotFound(f"no spool is in {p.name} slot {label}")
         moved = loading.send_back(sm, here, dry)
         first = min(here, key=lambda s: s["id"])
-        spool = {**first, "location": moved[0]["location"]} if dry else sm.get(f"spool/{first['id']}")
+        spool = {**first, "location": moved[0]["location"]} if dry else _read(sm, "get_spool", first['id'])
         return {"spool": spool, "slot": {"label": label, "location": loc}, "preset": None, "dry_run": bool(dry),
                 "moved_back": moved, "problems": []}
 
@@ -491,7 +503,7 @@ class Family:
         here = loading.occupants(sm, loc)
         moved = loading.send_back(sm, here, dry) if here else []
         first = min(here, key=lambda s: s["id"]) if here else None
-        spool = None if first is None else ({**first, "location": moved[0]["location"]} if dry else sm.get(f"spool/{first['id']}"))
+        spool = None if first is None else ({**first, "location": moved[0]["location"]} if dry else _read(sm, "get_spool", first['id']))
         return loading.clear_view({"slot": {"label": label, "location": loc}, "spool": spool, "moved_back": moved,
                                    "printer_cleared": False, "dry_run": bool(dry)}, False)
 

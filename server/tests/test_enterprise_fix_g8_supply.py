@@ -2,9 +2,8 @@
 
 F-012: the test environment has the enterprise extra, no enterprise test can skip on a missing module, and SAML
 signatures are checked with the real signxml. F-013: the extra comes from a hashed, == pinned requirements file inside
-the release, installed with --require-hashes and wheels only. F-023: Spoolman's bind address is a
-setting whose default stays 0.0.0.0, and with the module on every status and health view warns while it listens
-beyond localhost. F-029: the kit service's egress drop-in lists the configured endpoints'
+the release, installed with --require-hashes and wheels only. F-023: 0.8.0 runs no Spoolman service, so no
+status or health view carries a Spoolman "open" check. F-029: the kit service's egress drop-in lists the configured endpoints'
 addresses, never `any`, or only an egress proxy's.
 """
 from __future__ import annotations
@@ -24,8 +23,7 @@ import pytest
 from test_console_core import owned  # noqa: F401
 from test_setup_page import env  # noqa: F401
 
-from spoolwarden import apply, cli, config, event_sink, events, health, hub_view, helper as setup_helper, status, watch
-from spoolwarden.cli import cmd_core
+from spoolwarden import apply, cli, config, helper as setup_helper, status
 from spoolwarden.helper import ops_enterprise_policy
 from spoolwarden.enterprise import acme_client, oidc_auth, policy, saml_auth, siem, users
 from spoolwarden.enterprise.siem import transport as siem_transport
@@ -548,110 +546,27 @@ def test_a_failed_hashed_install_is_a_warning_not_an_unpinned_retry(tmp_path, mo
     assert len(ran) == 1 and "warning" in capsys.readouterr().out
 
 
-# ---------------------------------------------------------------- F-023 / I6: Spoolman's bind address
+# ---------------------------------------------------------------- F-023 / I6: no Spoolman service, so no bind address to warn about
 
-def _plan_cfg(**spoolman):
-    cfg = config._merge(config.DEFAULTS, {})
-    cfg["spoolman"] = {**cfg.get("spoolman", {}), **spoolman}
-    return cfg
-
-
-def test_spoolman_host_127_renders_host_127_into_the_unit():
-    text = apply_systemd_units.spoolman_dropin(_plan_cfg(host="127.0.0.1"))
-    assert "--host 127.0.0.1" in text and "ExecStart=\n" in text and "Environment=SPOOLMAN_HOST=127.0.0.1" in text
-    (allow,) = [a.arg for a in apply.plan(_plan_cfg(host="127.0.0.1")) if a.kind == "spoolman_allow"]
-    assert "--host 127.0.0.1 --port 7912" in allow
-
-
-def test_the_default_bind_address_does_not_change():
-    assert apply_systemd_units.SPOOLMAN_HOST_DEFAULT == "0.0.0.0"
-    text = apply_systemd_units.spoolman_dropin(_plan_cfg())
-    assert "ExecStart" not in text and "SPOOLMAN_HOST" not in text     # the unit's own line stays in force
-    unit = (ROOT / "install/systemd/spoolman.service").read_text(encoding="utf-8")
-    assert f"ExecStart={apply_systemd_units.SPOOLMAN_EXEC.format(host='0.0.0.0')}\n" in unit     # the drop-in overrides this line
-
-
-def test_another_spoolman_host_is_refused():
-    with pytest.raises(apply_systemd_units.ModuleError, match="spoolman.host"):
-        apply.plan(_plan_cfg(host="192.168.1.5"))
-
-
-@pytest.fixture
-def units(tmp_path, monkeypatch):
-    """Where apply_systemd_units.spoolman_bind reads the unit as apply wrote it (raising=False: the test still runs, and fails on its
-    assertion, on a tree without it)."""
-    root = tmp_path / "units"
-    monkeypatch.setattr(apply_systemd_units, "UNIT_ROOT", root, raising=False)
-    return root
-
-
-def _applied(root, cfg) -> None:
-    """What `modules apply` writes for Spoolman: apply_systemd_units.spoolman_dropin into the drop-in."""
-    dest = root / apply_systemd_units.SPOOLMAN_DROPIN.lstrip("/")
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    dest.write_text(apply_systemd_units.spoolman_dropin(cfg), encoding="utf-8")
-
-
-def _enterprise_on(host=None):
+def _enterprise_on():
     c = config.load()
     c["modules"]["enterprise"] = True
-    c["modules"]["spoolman"] = True
-    if host is not None:
-        c["spoolman"] = {**(c.get("spoolman") or {}), "host": host}
     config.save(c)
     return config.load()
 
 
-def _open_rows(cfg):
-    return [r for r in status.collect(cfg) if r.key == "spoolman.open"]
-
-
-def test_module_on_and_the_default_bind_warns_in_every_view(owned, units, monkeypatch, capsys):  # noqa: F811
+def test_there_is_no_open_inventory_service_check_and_no_unit_helper(owned):  # noqa: F811
+    """0.8.0 runs no Spoolman service: no `spoolman.open` check row in any view, and apply has no Spoolman drop-in."""
     cfg = _enterprise_on()
-    _applied(units, cfg)
-    text = status.address_texts.say("check_spoolman_open")
-    rows = status.collect(cfg)                       # the Hub page's Overview and the kit API's checks
-    (row,) = [r for r in rows if r.key == "spoolman.open"]
-    assert row.state == status.FAIL and row.text == text and "spoolman.host" in row.fix
-    assert any(c["text"] == text and c["state"] == "look" for c in hub_view.checks(cfg))   # the apps' checks
-    cmd_core.cmd_status(None)                             # spoolwarden status
-    assert text in " ".join(capsys.readouterr().out.split())       # wrapped to the terminal's width
-    store = events.EventStore()                      # the health history, fed by the watcher's check rows
-    watch.check_rows(event_sink.StoreSink(store), rows)
-    assert any(c["key"] == "spoolman.open" and c["now"] == "look" for c in health.health_view(store=store)["checks"])
+    assert not [r for r in status.collect(cfg) if r.key == "spoolman.open"]
+    assert not hasattr(apply_systemd_units, "spoolman_dropin")
 
 
-@pytest.mark.parametrize("host", ["127.0.0.2", "::1", "localhost", "0.0.0.0"])
-def test_a_value_apply_refuses_or_keeps_open_does_not_hide_the_warning(owned, units, host):  # noqa: F811
-    """apply accepts only 127.0.0.1 as closed; any other loopback spelling leaves the unit on 0.0.0.0 (before: the
-    warning took every loopback address as closed)."""
-    cfg = _enterprise_on(host=host)
-    if host != "0.0.0.0":
-        with pytest.raises(apply_systemd_units.ModuleError, match="spoolman.host"):
-            apply.plan(cfg)
-    assert _open_rows(cfg)
-
-
-def test_a_setting_not_applied_yet_does_not_hide_the_warning(owned, units):  # noqa: F811
-    """127.0.0.1 saved but `modules apply` not run: the unit still listens on 0.0.0.0."""
-    cfg = _enterprise_on()
-    _applied(units, cfg)
-    cfg = _enterprise_on(host="127.0.0.1")
-    assert _open_rows(cfg)
-
-
-def test_no_warning_once_apply_has_kept_spoolman_to_this_machine(owned, units):  # noqa: F811
-    cfg = _enterprise_on(host="127.0.0.1")
-    _applied(units, cfg)
-    assert apply_systemd_units.spoolman_bind() == "127.0.0.1"
-    assert not _open_rows(cfg)
-
-
-def test_no_warning_with_the_module_off(owned, units):  # noqa: F811
+def test_no_warning_with_the_module_off(owned):  # noqa: F811
     c = config.load()
     c["modules"]["enterprise"] = False
     config.save(c)
-    assert not _open_rows(config.load())
+    assert not [r for r in status.collect(config.load()) if r.key == "spoolman.open"]
 
 
 # ---------------------------------------------------------------- F-029 / I8: egress to the endpoints only
@@ -921,7 +836,7 @@ def test_a_unit_line_with_a_control_character_is_refused():
     for bad in ("[Service]\nIPAddressAllow=1.2.3.4\x00\n", "[Service]\r\nX=1\n", "IPAddressAllow=\x1b\n"):
         with pytest.raises(apply.ApplyError, match="control character"):
             apply_systemd_units._check_unit_text(bad)
-    apply_systemd_units._check_unit_text(apply_systemd_units.spoolman_dropin(_plan_cfg(host="127.0.0.1")))
+    apply_systemd_units._check_unit_text("[Service]\nIPAddressAllow=1.2.3.4\n")
 
 
 def test_an_egress_proxy_with_a_control_character_is_refused():

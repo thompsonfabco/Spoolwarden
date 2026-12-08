@@ -33,7 +33,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, RedirectResponse, Response
 
 from . import config, hubport, modules, pairing, qr
-from .spoolman import Spoolman, SpoolmanError
+from .inventory_client import InventoryClient, InventoryError
 
 DEFAULT_SIZE = "62x29"
 # size -> (width mm, height mm, side of the square the code is drawn in, quiet zone included)
@@ -94,7 +94,7 @@ TEXT_BAD_IDS = "Give the spool numbers as ids=<n,n,...>, whole numbers of 1 or m
 TEXT_TOO_MANY = "Ask for at most {limit} labels at a time."
 TEXT_SHEET_FULL = "A sheet of this size holds {count} labels. Ask for fewer, or choose another size."
 TEXT_NO_CODE = "The Hub's address is too long for a QR code."
-TEXT_SPOOLMAN_DOWN = "Spoolman is not reachable."
+TEXT_INVENTORY_DOWN = "The inventory is not reachable."   # the print page and the label route when the inventory does not answer
 # the command line's lines, for the registry step
 TEXT_CLI_WROTE = "Wrote {count} {noun} ({size}) to {file}."
 TEXT_CLI_NOTE = ("Note: the codes hold this Hub's address ({example}). If the Hub is renamed or moves to another port, old "
@@ -491,22 +491,22 @@ def print_page(items: list, size: str, ids: list[int], address: str, error: str 
 
 # ---------------------------------------------------------------- reading spools, and the route handlers
 
-def fetch(sm: Spoolman, number: int) -> dict | None:
+def fetch(sm: InventoryClient, number: int) -> dict | None:
     """One spool from Spoolman, None when there is no such number; Spoolman being down is a LabelError."""
     try:
         from .inventory_port import inventory_provider
         return inventory_provider(sm).get_spool(int(number))
-    except SpoolmanError as e:
+    except InventoryError as e:
         if e.status == 404:
             return None
-        raise LabelError("spoolman_unreachable", TEXT_SPOOLMAN_DOWN, 502) from None
+        raise LabelError("spoolman_unreachable", TEXT_INVENTORY_DOWN, 502) from None
 
 
 def not_found(number: int) -> LabelError:
     return LabelError("not_found", TEXT_LABELS_NOT_FOUND.format(number=number), 404)
 
 
-def label_svg_for(sm: Spoolman, number: int, size: str, cfg: dict | None = None) -> str:
+def label_svg_for(sm: InventoryClient, number: int, size: str, cfg: dict | None = None) -> str:
     authority = _generation(cfg)
     spool = fetch(sm, number)
     if spool is None:
@@ -519,7 +519,7 @@ def label_svg_for(sm: Spoolman, number: int, size: str, cfg: dict | None = None)
     return one_svg(data, size, _address(home_address(cfg), data))
 
 
-def print_page_for(sm: Spoolman, ids: list[int], size: str, cfg: dict | None = None) -> tuple[str, int]:
+def print_page_for(sm: InventoryClient, ids: list[int], size: str, cfg: dict | None = None) -> tuple[str, int]:
     """The print page and its status: 200 even when a number is unknown (its place says so), 502 when Spoolman is down."""
     from .setup_console.inventory_report_tab import public_row
     authority = _generation(cfg)

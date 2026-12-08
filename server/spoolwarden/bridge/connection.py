@@ -26,7 +26,8 @@ from typing import Any, Callable
 
 from . import hardware, layout, registry, status, tlspin
 from .. import demo
-from ..spoolman import SpoolmanError
+from ..inventory_client import InventoryError
+from ..inventory_port import inventory_provider
 
 log = logging.getLogger(__name__)
 
@@ -557,7 +558,7 @@ class Manager:
         """`only`: connect just these serials (the CLI's short-lived Manager for one printer); None = all."""
         self._factory = client_factory
         self._only = set(only) if only is not None else None
-        self._spoolman = spoolman
+        self._sm = spoolman
         self.port = port
         self._conns: dict[str, PrinterConnection] = {}
         self._printers: dict[str, registry.Printer] = {}
@@ -665,14 +666,14 @@ class Manager:
         return self.state(serial)
 
     def _spool_list(self) -> list[dict]:
-        if self._spoolman is None:
+        if self._sm is None:
             return []
         with self._spools_lock:
             if time.monotonic() - self._spools_at > SPOOL_TTL or not self._spools_at:
                 try:
-                    self._spools = self._spoolman.get('spool') or []
-                except SpoolmanError as e:
-                    log.warning("spoolman: cannot list spools for printer slots: %s", e)
+                    self._spools = inventory_provider(self._sm).list_spools() or []
+                except (InventoryError, ValueError) as e:     # ValueError: the inventory changed during the read
+                    log.warning("inventory: cannot list spools for printer slots: %s", e)
                 self._spools_at = time.monotonic()
             return self._spools
 

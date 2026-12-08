@@ -18,7 +18,7 @@ from spoolwarden.enterprise.auth import helper_client, password_hash, pending as
 from spoolwarden.enterprise.auth.types import ClientContext
 from spoolwarden.enterprise.store import get as get_store
 from spoolwarden.enterprise.store.repos import signin as signin_repos
-from spoolwarden.spoolman import Spoolman
+from spoolwarden.inventory_client import InventoryClient
 
 ORIGIN = {"Origin": "https://workshop-hub:8710"}  # Same-origin header the browser-login posts carry.
 DN = "uid=alice,ou=people,dc=example,dc=test"  # Directory entry of the LDAP test user.
@@ -94,7 +94,7 @@ def _setup_client(ip: str = "127.0.0.1", helper=None) -> TestClient:
 
 @pytest.fixture
 def api_app(spoolman_url):
-    sm = Spoolman(spoolman_url)
+    sm = InventoryClient(spoolman_url)
     sm.ensure_fields()
     return api.create_app(sm=sm)
 

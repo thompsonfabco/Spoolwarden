@@ -25,7 +25,7 @@ from spoolwarden import api, pairing
 from spoolwarden.helper import _access_floors, _auth_scim
 from spoolwarden.enterprise import rbac, service_accounts, users
 from spoolwarden.enterprise.auth import policy_eval
-from spoolwarden.spoolman import Spoolman
+from spoolwarden.inventory_client import InventoryClient
 
 # ---------------------------------------------------------------- A1-12: the Kit API's step-up check for a key
 
@@ -34,7 +34,7 @@ def test_a1_12_a_key_short_of_a_floor_gets_step_up_unavailable_from_the_kit_api(
     """Before: the Kit API asked `step_up_requirement` only for a user's session; a key holding devices.paired RW
     reached the route (DELETE /api/pair answered 200) though `step_up.service_accounts_exempt` was off and the
     administrator floor was 2."""
-    sm = Spoolman(spoolman_url)
+    sm = InventoryClient(spoolman_url)
     sm.ensure_fields()
     client = TestClient(api.create_app(sm=sm), client=("127.0.0.1", 1234), base_url="https://workshop-hub:8710")
     rbac.create_role("pairkey", "Pair key", sections={}, functions={"devices.paired": rbac.RW})
@@ -109,7 +109,7 @@ def test_a1_17_the_kit_route_and_the_web_unit_carry_the_stamp(env, spoolman_url,
     users.create_user("boss", "administrator", password=ADMIN_PW)
     pairer = _pairer()
     _policy(sessions_={"admin_min_aal": 2})
-    sm = Spoolman(spoolman_url)
+    sm = InventoryClient(spoolman_url)
     sm.ensure_fields()
     client = TestClient(api.create_app(sm=sm), client=("127.0.0.1", 1234), base_url="https://workshop-hub:8710")
     web = pairing.redeem_code(pairing.issue("web (MCP)", role=pairing.WEB_ROLE).code)

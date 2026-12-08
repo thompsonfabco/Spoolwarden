@@ -148,18 +148,18 @@ def test_reports_merge_into_status(manager, clients):
                                       "job": "bracket_v3"}
 
 
-def test_status_joins_spools_from_spoolman(clients):
-    class FakeSpoolman:
+def test_status_joins_spools_from_inventory(clients):
+    class FakeInventory:
         calls = 0
 
         def get(self, path):
-            FakeSpoolman.calls += 1
+            FakeInventory.calls += 1
             assert path == "spool"
             return [{"id": 5, "location": "Office H2D – AMS A1", "remaining_weight": 100,
                      "filament": {"name": "Red", "material": "PLA", "vendor": {"name": "Acme"}}}]
 
     m = Manager(client_factory=lambda cid: clients.append(FakeClient(cid)) or clients[-1],
-                spoolman=FakeSpoolman())
+                spoolman=FakeInventory())
     try:
         add()
         m.sync()
@@ -167,7 +167,7 @@ def test_status_joins_spools_from_spoolman(clients):
         clients[0].deliver(json.loads((DATA / "h2d_pushall.json").read_text()))
         assert m.status("S1")["ams"][0]["slots"][0]["spool"]["id"] == 5
         m.status("S1")
-        assert FakeSpoolman.calls == 1                 # cached between polls
+        assert FakeInventory.calls == 1                 # cached between polls
     finally:
         m.stop()
 
@@ -490,18 +490,38 @@ def test_publish_offline_or_unknown_raises(manager, clients):
 # ---------------------------------------------------------------- M2 / M5 (final review)
 
 def test_status_join_uses_the_serial_for_an_unnamed_printer(clients):
-    class FakeSpoolman:
+    class FakeInventory:
         def get(self, path):
             return [{"id": 7, "location": "S1 – AMS A1", "remaining_weight": 100,
                      "filament": {"name": "Red", "material": "PLA", "vendor": {"name": "Acme"}}}]
 
-    m = Manager(client_factory=lambda cid: clients.append(FakeClient(cid)) or clients[-1], spoolman=FakeSpoolman())
+    m = Manager(client_factory=lambda cid: clients.append(FakeClient(cid)) or clients[-1], spoolman=FakeInventory())
     try:
         add(name="")
         m.sync()
         clients[0].connected(0)
         clients[0].deliver(json.loads((DATA / "h2d_pushall.json").read_text()))
         assert m.status("S1")["ams"][0]["slots"][0]["spool"]["id"] == 7
+    finally:
+        m.stop()
+
+
+def test_a_spool_list_the_inventory_changed_under_is_an_empty_list_not_a_crash(clients, caplog):
+    class Drifting:
+        def list_spools(self, *, archived=False):
+            raise ValueError("Inventory generation changed during the read.")
+
+        def _unused(self, *a, **kw):
+            raise AssertionError("not called by the slot join")
+
+        get_spool = list_filaments = get_filament = record_usage = list_vendors = _unused      # provider methods the join never calls
+        create_spool = create_filament = create_vendor = update_spool = update_filament = _unused      # same
+
+    m = Manager(lambda cid: clients.append(FakeClient(cid)) or clients[-1], Drifting())
+    try:
+        with caplog.at_level("WARNING"):
+            assert m._spool_list() == []
+        assert "Inventory generation changed during the read." in caplog.text
     finally:
         m.stop()
 

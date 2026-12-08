@@ -15,7 +15,7 @@ from spoolwarden.bridge.connection import PrinterOffline
 from spoolwarden.demo import inventory, printers, routes
 from spoolwarden.event_sink import StoreSink
 from spoolwarden.events import EventStore
-from spoolwarden.spoolman import Spoolman, SpoolmanError
+from spoolwarden.inventory_client import InventoryClient, InventoryError
 
 DASH = "–"
 
@@ -65,7 +65,7 @@ class Broken:
         self.status = status
 
     def get(self, path):
-        raise SpoolmanError("x", status=self.status)
+        raise InventoryError("x", status=self.status)
 
 
 def on():
@@ -131,7 +131,7 @@ def test_leave_deletes_the_folder_and_brings_the_hub_back(env):
 
 def test_stopped_switch_does_not_touch_state_on_leave(env):
     from spoolwarden.bridge.connection import Manager
-    sw = printers.Switch(Manager(port=1), printers.Family("bambu", Spoolman("http://127.0.0.1:1")))
+    sw = printers.Switch(Manager(port=1), printers.Family("bambu", InventoryClient("http://127.0.0.1:1")))
     sw.stop()
     on()
     assert demo.leave() == {"demo": False}
@@ -151,13 +151,39 @@ def test_only_on_an_empty_hub(env, spoolman, printers_, why):
     assert not demo.is_on() and not (env / "state" / "demo").exists()
 
 
-def test_a_found_printer_or_no_spoolman_does_not_count(env):
+def test_a_found_printer_or_no_inventory_does_not_count(env):
     found = {"S1": registry.Printer("S1", configured=False)}
     assert demo.real_data(Empty(), lambda: found) is None
     assert demo.start(spoolman=Empty(), registry_load=lambda: found) == {"demo": True}
 
 
-def test_an_unreachable_spoolman_is_not_an_empty_hub(env, monkeypatch, capsys):
+class Drifting:
+    """An InventoryProvider whose reads in `fail` raise the ValueError the real one raises when the inventory changed
+    during the read; every other call goes to `real` (a client), so a pretend printer can still move its spools."""
+
+    def __init__(self, real, fail):
+        self.real, self.fail = printers.inventory_provider(real), fail      # the wrapped provider; the reads that drift
+
+    def _call(name):
+        def call(self, *a, **kw):
+            if name in self.fail:
+                raise ValueError("Inventory generation changed during the read.")
+            return getattr(self.real, name)(*a, **kw)
+        return call
+
+    for _name in ("list_spools", "get_spool", "list_filaments", "get_filament", "record_usage", "list_vendors",
+                  "create_spool", "create_filament", "create_vendor", "update_spool", "update_filament"):
+        locals()[_name] = _call(_name)
+    del _name, _call
+
+
+def test_an_inventory_that_changed_during_the_read_is_not_an_empty_hub(env):
+    with pytest.raises(demo.CannotTell) as e:
+        demo.real_data(Drifting(InventoryClient("http://127.0.0.1:1"), {"list_spools"}), lambda: {})
+    assert e.value.code == "cannot_tell_if_empty"
+
+
+def test_an_unreachable_inventory_is_not_an_empty_hub(env, monkeypatch, capsys):
     with pytest.raises(demo.CannotTell) as e:
         demo.real_data(Broken(None), lambda: {})
     assert e.value.code == "cannot_tell_if_empty" and e.value.message == demo.CANNOT_TELL
@@ -239,7 +265,7 @@ def test_where_gives_the_demos_own_place(env):
 
 def test_the_client_answers_from_the_demo_and_never_the_network(env, no_network):
     on()
-    sm = Spoolman("http://127.0.0.1:1")
+    sm = InventoryClient("http://127.0.0.1:1")
     assert sm.ping() == "demo"
     spools = sm.get("spool")
     assert len(spools) == 64 and spools[0]["filament"]["vendor"]["name"]
@@ -265,12 +291,12 @@ def test_the_client_is_the_real_one_while_the_demo_is_off(env, monkeypatch):
         def read(self):
             return b'{"version": "1.2"}'
     monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout=None: seen.append(req.full_url) or Resp())
-    assert Spoolman("http://spoolman.test:7912").ping() == "1.2" and seen == ["http://spoolman.test:7912/api/v1/info"]
+    assert InventoryClient("http://spoolman.test:7912").ping() == "1.2" and seen == ["http://spoolman.test:7912/api/v1/info"]
 
 
 def test_writes_go_to_the_demo_inventory(env, no_network):
     on()
-    sm = Spoolman("http://127.0.0.1:1")
+    sm = InventoryClient("http://127.0.0.1:1")
     v = sm.post("vendor", {"name": "Acme", "empty_spool_weight": 120})
     f = sm.post("filament", {"name": "PLA Red", "vendor_id": v["id"], "material": "PLA", "color_hex": "FF0000",
                              "weight": 1000, "spool_weight": 120, "extra": {"line": json.dumps("Acme PLA")}})
@@ -293,11 +319,11 @@ def test_writes_go_to_the_demo_inventory(env, no_network):
 
 def test_errors_have_spoolmans_shapes(env, no_network):
     on()
-    sm = Spoolman("http://127.0.0.1:1")
+    sm = InventoryClient("http://127.0.0.1:1")
     for call, status in ((lambda: sm.get("spool/9999"), 404), (lambda: sm.get("nothing"), 404),
                          (lambda: sm.post("spool", {"filament_id": 999}), 422),
                          (lambda: sm.patch("spool/151", {"remaining_weight": "x"}), 422)):
-        with pytest.raises(SpoolmanError) as e:
+        with pytest.raises(InventoryError) as e:
             call()
         assert e.value.status == status
 
@@ -306,16 +332,16 @@ def test_a_client_made_after_leaving_is_the_real_one_again(env, monkeypatch):
     on()
     demo.leave()
     monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **k: (_ for _ in ()).throw(OSError("down")))
-    with pytest.raises(SpoolmanError) as e:
-        Spoolman("http://127.0.0.1:1").get("spool")
+    with pytest.raises(InventoryError) as e:
+        InventoryClient("http://127.0.0.1:1").get("spool")
     assert str(e.value) == "spoolman_unreachable"
 
 
 def test_a_vanished_folder_reads_as_unreachable_not_a_crash(env):
     on()
     (env / "state" / "demo" / "inventory.xml").unlink()
-    with pytest.raises(SpoolmanError) as e:
-        Spoolman("http://x").get("spool")
+    with pytest.raises(InventoryError) as e:
+        InventoryClient("http://x").get("spool")
     assert e.value.status is None
 
 
@@ -325,7 +351,7 @@ def test_a_vanished_folder_reads_as_unreachable_not_a_crash(env):
 def fams(env):
     on()
     clock = Clock()
-    sm = Spoolman("http://127.0.0.1:1")
+    sm = InventoryClient("http://127.0.0.1:1")
     return printers.Family("bambu", sm, clock), printers.Family("klipper", sm, clock), clock, sm
 
 
@@ -475,7 +501,7 @@ def test_the_switch_is_the_real_family_until_the_demo_is_on(env):
         def state(self, pid):
             return "real"
     real = Real()
-    pretend = printers.Family("klipper", Spoolman("http://x"), Clock())
+    pretend = printers.Family("klipper", InventoryClient("http://x"), Clock())
     sw = printers.Switch(real, pretend)
     heard = []
     sw.add_listener(heard.append)
@@ -494,7 +520,7 @@ def test_the_switch_is_the_real_family_until_the_demo_is_on(env):
 
 def test_the_pretend_printers_tell_nobody_while_the_demo_is_off(env):
     clock = Clock()
-    f = printers.Family("klipper", Spoolman("http://x"), clock)
+    f = printers.Family("klipper", InventoryClient("http://x"), clock)
     heard = []
     f.add_listener(lambda *a: heard.append(a))
     clock.to(printers.ALERT_AT + 1)
@@ -504,7 +530,7 @@ def test_the_pretend_printers_tell_nobody_while_the_demo_is_off(env):
 
 def test_the_thread_moves_time_and_stops(env):
     on()
-    f = printers.Family("klipper", Spoolman("http://x"))
+    f = printers.Family("klipper", InventoryClient("http://x"))
     f.start()
     f.stop()
     assert f._thread is None
@@ -606,3 +632,17 @@ def test_demo_generation_is_read_only_until_explicit_rotation_and_expires_on_lea
     demo.leave()
     on()
     assert inventory_identity.authority_id(cfg) not in (first, changed)
+
+
+def test_pretend_printers_read_a_changed_inventory_as_a_failed_one(fams):
+    b, k, clock, sm = fams
+    pid = "00M00A000000001"
+    with pytest.raises(InventoryError, match="Inventory generation changed"):      # the slot join's list of spools
+        printers.Family("bambu", Drifting(sm, {"list_spools"}), clock)._spools()
+    assert b.command(pid, "pause")["ok"]
+    b.load(sm, pid, "A4", 152, False)
+    with pytest.raises(InventoryError, match="Inventory generation changed"):      # unload's read of the moved spool
+        b.unload(Drifting(sm, {"get_spool"}), pid, "A4", False)
+    b.load(sm, pid, "A4", 152, False)
+    with pytest.raises(InventoryError, match="Inventory generation changed"):      # clear's read of the moved spool
+        b.clear(Drifting(sm, {"get_spool"}), pid, "A4", False)

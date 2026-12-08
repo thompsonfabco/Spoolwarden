@@ -571,11 +571,11 @@ def test_cli_on_off_need_root(monkeypatch, capsys):
 
 def test_the_apps_can_read_the_state(fake_reader, tmp_path):
     from spoolwarden.api import create_app
-    from spoolwarden.spoolman import Spoolman
+    from spoolwarden.inventory_client import InventoryClient
     url, data = reader(fake_reader)
     set_up(url, tmp_path=tmp_path, saved=False)
     pairing.make_cert("fkhost", [], config.paths().etc)
-    c = TestClient(create_app(sm=Spoolman("http://127.0.0.1:9")))
+    c = TestClient(create_app(sm=InventoryClient("http://127.0.0.1:9")))
     assert c.get("/api/intake/share-corrections").status_code == 401
     c.headers["Authorization"] = "Bearer " + pairing.redeem_code(pairing.issue("Pixel").code)
     assert c.get("/api/intake/share-corrections").json() == {"saved": False, "actual": True, "differs": True,

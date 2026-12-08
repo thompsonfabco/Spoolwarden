@@ -1,6 +1,6 @@
 """The demo's Spoolman: the REST paths the Hub uses, answered from `<state>/demo/inventory.xml` (no JSON is stored).
 
-`spoolman.Spoolman._request` calls `request()` while the demo is on, so every client the Hub makes (the Hub, the
+`inventory_client.InventoryClient._request` calls `request()` while the demo is on, so every client the Hub makes (the Hub, the
 command line, the web unit's own client reads the same file) talks to this inventory and never to the real Spoolman.
 The answers have Spoolman's shapes (a spool with its filament and the filament's vendor nested; extra fields as JSON
 text, as Spoolman keeps them). A path the Hub does not use answers 404.
@@ -234,7 +234,7 @@ def request(method: str, path: str, body=None):
             return {"version": "demo"}
         if seg[:1] == ["field"] and len(seg) in (2, 3):
             if method == "GET" and len(seg) == 2:
-                from ..spoolman import EXTRA_FIELDS
+                from ..inventory_client import EXTRA_FIELDS
                 return [{"key": k, "name": k, "field_type": t} for e, k, t in EXTRA_FIELDS if e == seg[1]]
             return {}                                 # the fields are all there already: making one changes nothing
         if seg and seg[0] in ("vendor", "filament", "spool"):

@@ -19,13 +19,13 @@ from pathlib import Path
 import pytest
 from starlette.testclient import TestClient
 
-from spoolwarden import (api, apply, cli, config, inventory_migration, modules, pairing, reader_tokens, setup_code,
+from spoolwarden import (api, apply, cli, config, modules, pairing, reader_tokens, setup_code,
                           helper as setup_helper, setup_page)
 import shutil
 from spoolwarden.helper import _jobs as helper_jobs, access as helper_access, ops_storage, ops_system, protocol as helper_protocol
 from spoolwarden.bridge import registry
 from spoolwarden.setup_page import CSS_SECTIONS, SHELL_SCRIPTS
-from spoolwarden.spoolman import Spoolman
+from spoolwarden.inventory_client import InventoryClient
 from spoolwarden.apply import executor as apply_executor
 from test_shared_files import SETUP_CSP, check_files, check_sprite_first
 
@@ -102,7 +102,7 @@ def make(env, helper, manager=None, client_factory=None, add=frozenset(), drop=f
     on = (modules.enabled(config.load()) | add) - drop
     if manager is None:
         on = on - {"printers", "klipper"}
-    return api.create_app(Spoolman("http://127.0.0.1:9"), printers=manager or object(), camera_hub=object(),
+    return api.create_app(InventoryClient("http://127.0.0.1:9"), printers=manager or object(), camera_hub=object(),
                           mapper=object(), enabled_modules=on,
                           setup={"helper": helper, "hosts": lambda: {HOSTNAME}, "client_factory": client_factory})
 
@@ -1463,18 +1463,3 @@ def test_job_name_of_reads_the_old_and_the_new_header():
         assert setup_helper.job_name_of("==> filament-kit " + " ".join(argv)) == name   # a log from before the rename
     assert setup_helper.header("update").startswith("==> spoolwarden ")
     assert setup_helper.job_name_of("==> something else") is None
-
-
-def test_managed_inventory_migration_uses_guarded_background_job(app, monkeypatch):
-    events = []
-    monkeypatch.setattr(helper_jobs, "_start_job", lambda name, **kw: events.append(name))
-    # No config can name the old managed inventory module any more (NI-4), so eligibility is set aside: this test is about
-    # the confirm guard and the background job, not about which installs qualify.
-    monkeypatch.setattr(inventory_migration, "eligible", lambda cfg: True)
-    c = client(app)
-    stale = post(c, "job", {"code": CODE, "name": "inventory_migrate"})
-    assert stale.status_code == 400
-    assert not events
-    started = post(c, "job", {"code": CODE, "name": "inventory_migrate", "confirm": "migrate"})
-    assert started.status_code == 200, started.text
-    assert events == ["inventory_migrate"]
