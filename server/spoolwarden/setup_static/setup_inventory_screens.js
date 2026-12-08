@@ -239,7 +239,9 @@ export function inventoryScreens(state) {
 export function openScreen(root) {
   const want = globalThis.__swScreen;
   if (!want) return;
-  globalThis.__swScreen = "";
   const el = root.querySelector(`[data-screen="${want}"]`);
-  if (el) { el.scrollIntoView({ block: "start" }); el.querySelector(".settings__subtitle")?.focus({ preventScroll: true }); }
+  if (!el) return;       // kept for the group that holds the screen, drawn later
+  globalThis.__swScreen = "";
+  el.scrollIntoView({ block: "start" });
+  el.querySelector(".settings__subtitle")?.focus({ preventScroll: true });
 }
