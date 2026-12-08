@@ -7,7 +7,6 @@ scenarios_import.py. The commands used are the ones of INTERFACES-wave1.md and I
 from __future__ import annotations
 
 import os
-import pty
 import re
 import select
 import signal
@@ -38,6 +37,7 @@ DUMP_TABLES = (
 
 def run_in_pty(cmd: list[str], answers=GUIDED_ANSWERS, timeout: float = 1800, env: dict | None = None) -> tuple[int, str]:
     """Run `cmd` on a pseudo terminal, answering each prompt by the first matching entry of `answers`; (exit code, transcript)."""
+    import pty      # here, not at the top: pty needs termios (POSIX), and tools.e2e is also loaded on Windows by tests
     pid, fd = pty.fork()
     if pid == 0:
         os.execvpe(cmd[0], cmd, env or os.environ)
