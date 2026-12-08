@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from . import config, modules, steps, work_admission
 
 REPAIR_LINE = "sudo spoolwarden modules apply"  # finishes a switch the settings already name (NI-4 holds the same text)
+FROM_VERSION = "0.7.7"  # the only version the update to 0.8.0 starts from, recorded as the updater's `migrated_from`
 STEP_COUNT = 5  # steps counted on the progress lines of one `update-migrate run`
 
 
@@ -179,6 +180,10 @@ def run(flags: Flags, *, out=print) -> None:
             updates._write_state(previous=None)
             step("Switching the Hub to the new inventory")
             im.cutover(staged, raw, candidate(raw, cfg, policy), units=units, policy=policy, step=step)
+            try:
+                updates._write_state(**{updates.MIGRATED: FROM_VERSION})   # the update's own record, for the rollback check
+            except OSError:
+                pass  # `finish` writes it again; nothing here may fail a committed switch
         if flags.repoint_printers:
             repoint_printers(policy, out=out)
     except UpdateMigrationError:
@@ -193,7 +198,7 @@ def finish(*, out=print) -> None:
     is nothing to roll back to, plan 2.4(1)) and print the report (step 7)."""
     from . import updates
 
-    updates._write_state(previous=None, failed=None)
+    updates._write_state(previous=None, failed=None, **{updates.MIGRATED: FROM_VERSION})
     try:
         _migration().write_missing_report()  # a cut between the save and the report write left no report (F-07-2)
     except _errors():
