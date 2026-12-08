@@ -334,6 +334,7 @@ tests/test_rename_move.py
 tests/test_security_table.py
 # Wave 2 pass A: the files that mirror reworded catalogue texts; only the mirrored lines change
 android/app/src/main/res/values/strings_pending_ni7.xml
+android/app/src/main/res/values/strings_pending_ni14.xml
 server/spoolwarden/address_texts.py
 server/spoolwarden/alerts_api.py
 server/spoolwarden/cli/cmd_catalog_presets.py
@@ -354,6 +355,7 @@ server/tests/test_intake_history_pages.py
 server/tests/test_setup_history_rework.py
 server/tests/test_spools_cli.py
 server/tests/test_web_app.py
+server/tests/test_web_app_audit.py
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/add/AddFlows.kt
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/add/PreviewScreen.kt
 android/app/src/test/java/com/thompsonfabco/spoolwarden/ui/ScreenSemanticsTest.kt
