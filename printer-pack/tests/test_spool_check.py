@@ -130,7 +130,7 @@ def test_cancel_mode_does_not_cancel_without_an_active_spool(sc, monkeypatch, ca
     _never_cancels(sc, monkeypatch)
     monkeypatch.setattr(sc, "get_json", lambda url: {"result": {"spool_id": spool_id}})
     assert sc.main(["cancel", "PLA", "SUNLU"]) == 0
-    assert "No active spool" in capsys.readouterr().out
+    assert "no active spool" in capsys.readouterr().out
 
 
 def test_cancel_mode_does_not_cancel_when_spoolman_cannot_be_asked(sc, monkeypatch, capsys):
@@ -232,3 +232,56 @@ def test_a_known_vendor_is_not_needed_when_none_was_sliced(sc, monkeypatch, caps
     _fake_get(sc, monkeypatch, {"id": 7, "filament": {"material": "PLA"}})
     assert sc.main(["warn", "PLA", "_"]) == 0
     assert "Spool check OK" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("material,vendor", [(" ", "SUNLU"), ("-", "SUNLU"), ("PLA", " "), ("PLA", "-"), ("", "")])
+def test_blank_or_placeholder_data_is_unknown_not_a_mismatch(sc, monkeypatch, capsys, material, vendor):
+    _never_cancels(sc, monkeypatch)
+    _fake_get(sc, monkeypatch, _nested(vendor, material, "Grey"))
+    assert sc.main(["cancel", "PLA", "SUNLU"]) == 0
+    out = capsys.readouterr().out
+    assert "unknown" in out and "mismatch" not in out and "OK" not in out
+
+
+@pytest.mark.parametrize("sliced", [("_", "_"), ("PLA", "Generic"), ("", "")])
+def test_a_spool_without_a_filament_record_is_never_ok(sc, monkeypatch, capsys, sliced):
+    _never_cancels(sc, monkeypatch)
+    _fake_get(sc, monkeypatch, {"id": 7})
+    assert sc.main(["cancel", *sliced]) == 0
+    out = capsys.readouterr().out
+    assert "unknown" in out and "OK" not in out
+
+
+@pytest.mark.parametrize("reply", [None, [], "x", {"filament": "x"}, {"filament": {"material": "PLA", "vendor": "SUNLU"}}])
+def test_an_odd_reply_shape_does_not_crash(sc, monkeypatch, capsys, reply):
+    _never_cancels(sc, monkeypatch)
+    _fake_get(sc, monkeypatch, reply)
+    assert sc.main(["cancel", "PLA", "SUNLU"]) == 0
+    out = capsys.readouterr().out
+    if reply == {"filament": {"material": "PLA", "vendor": "SUNLU"}}:
+        assert out.startswith("Spool check OK")
+    else:
+        assert "unknown" in out and "OK" not in out
+
+
+def test_a_string_vendor_is_compared_by_name(sc, monkeypatch, capsys):
+    _fake_get(sc, monkeypatch, {"filament": {"material": "PLA", "vendor": "SUNLU"}})
+    assert sc.main(["warn", "PLA", "SUNLU"]) == 0
+    assert "Spool check OK" in capsys.readouterr().out
+
+
+def test_no_active_spool_and_a_hub_404_both_say_unknown(sc, monkeypatch, capsys):
+    monkeypatch.setattr(sc, "get_json", lambda url: {"result": {"spool_id": 0}})
+    assert sc.main(["warn", "PLA", "SUNLU"]) == 0
+    assert "unknown" in capsys.readouterr().out
+
+    def get_json(url):
+        if url.endswith("/server/spoolman/spool_id"):
+            return {"result": {"spool_id": 7}}
+        if url.endswith("/server/config"):
+            return {"result": {"config": {"spoolman": {"server": "http://sm:7912"}}}}
+        raise OSError("HTTP Error 404: Not Found")
+    monkeypatch.setattr(sc, "get_json", get_json)
+    assert sc.main(["warn", "PLA", "SUNLU"]) == 0
+    out = capsys.readouterr().out
+    assert "unknown" in out and "404" in out and "OK" not in out

@@ -113,29 +113,33 @@ def main(argv=None):
     try:
         spool_id = get_json(MOONRAKER + "/server/spoolman/spool_id")["result"]["spool_id"]
     except Exception as exc:
-        print("Spool check skipped: Moonraker spool lookup failed ({})".format(exc))
+        print("!! Spool check unknown - Moonraker spool lookup failed ({}), skipped".format(exc))
         return 0
     if not spool_id:
-        print("!! No active spool - this print's filament will not be tracked. "
+        print("!! Spool check unknown - no active spool, so this print's filament will not be tracked. "
               "Scan the spool tag or run SET_ACTIVE_SPOOL ID=n.")
         return 0
     try:
         spool = get_json("{}/api/v1/spool/{}".format(inventory_url(), spool_id))
     except Exception as exc:
-        print("!! Spool check skipped: inventory lookup for spool {} failed ({})".format(spool_id, exc))
+        print("!! Spool check unknown - inventory lookup for spool {} failed ({}), skipped".format(spool_id, exc))
         return 0
-    filament = spool.get("filament") or {}
-    loaded_type = filament.get("material") or ""
-    loaded_vendor = (filament.get("vendor") or {}).get("name") or ""
+    spool = spool if isinstance(spool, dict) else {}
+    filament = spool.get("filament") if isinstance(spool.get("filament"), dict) else {}
+    vendor = filament.get("vendor")
+    loaded_type = str(filament.get("material") or "")
+    loaded_vendor = str((vendor.get("name") if isinstance(vendor, dict) else vendor) or "")
     loaded = "spool {}: {} {} {}".format(spool_id, loaded_vendor, loaded_type, filament.get("name") or "").strip()
 
     problems = []
     unknown = []   # what the spool record does not say, so it cannot be compared (never reported as OK)
-    if sliced_type and not loaded_type:
+    if not filament:
+        unknown.append("filament")
+    if sliced_type and not norm(loaded_type):      # blank or placeholder text ("-", " ") says nothing either
         unknown.append("type")
     elif sliced_type and not same(sliced_type, loaded_type):
         problems.append("type {} vs {}".format(sliced_type, loaded_type))
-    if sliced_vendor and not loaded_vendor:
+    if sliced_vendor and not norm(loaded_vendor):
         unknown.append("vendor")
     elif sliced_vendor and not same(sliced_vendor, loaded_vendor):
         problems.append("vendor {} vs {}".format(sliced_vendor, loaded_vendor))

@@ -852,3 +852,20 @@ def test_inventory_flag_and_its_earlier_name_give_the_same_url(tmp_path, monkeyp
     assert sw_pack.main(["install", "--data", str(tmp_path), "--parts", "nfc", "--yes",
                          flag, "http://hub.example:7912"]) == 0
     assert got == ["http://hub.example:7912"]
+
+
+def test_load_temp_macro_says_unknown_when_no_temperature_is_known():
+    """Render _SW_SPOOL_TEMP's gcode with Jinja, as Klipper does, for TEMP=0 and TEMP>0."""
+    jinja2 = pytest.importorskip("jinja2")
+    text = (PACK / "cfg" / "fk_load_temp.cfg").read_text()
+    section = text.split("[gcode_macro _SW_SPOOL_TEMP]")[1].split("\n\n\n")[0]
+    body = "\n".join(line[2:] for line in section.split("gcode:\n", 1)[1].splitlines())
+    ctx = {"printer": {"gcode_macro _SW_LOAD_LOOKUP": {"pending": 5}}}
+    for temp, expect in (("0", "Spool 5: load temperature unknown"), ("230", "Spool 5: loads at 230")):
+        out = jinja2.Environment().from_string(body).render(params={"ID": "5", "TEMP": temp}, **ctx)
+        assert 'RESPOND MSG="{}'.format(expect) in out
+        assert ("unknown" in out) is (temp == "0")
+
+
+def test_load_temp_cfg_has_the_unknown_branch():
+    assert "load temperature unknown" in (PACK / "cfg" / "fk_load_temp.cfg").read_text()
