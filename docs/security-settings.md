@@ -33,8 +33,8 @@ and the **Web passphrase** group are now here; an old link to the Web passphrase
   **Change role** ask for the setup code; the apps show the names and roles only. What the tools may do:
   [the compatible inventory API](compatible-inventory-api.md).
 - **Allow spool edits from printer web pages.** Printer edits through the compatible inventory API: a registered Klipper
-  printer's web page may change a spool. On (the default), printers can read the inventory and change a spool. Off,
-  printers can read the inventory but not change it. Set it in the Hub console under **Settings**, **Inventory**,
+  printer's web page may change a spool. On (the default), printers can read the inventory, report usage and edit a spool. Off,
+  printers read and report usage but cannot edit a spool. Set it in the Hub console under **Settings**, **Inventory**,
   **Klipper compatibility** (`#inventory/klipper`), or with `sudo spoolwarden config set printer_edits off` (or `on`).
 
 ### Paired devices

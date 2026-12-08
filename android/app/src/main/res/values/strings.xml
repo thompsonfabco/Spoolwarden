@@ -8195,7 +8195,7 @@
     <string name="inv_clients_title">API clients</string>
     <string name="inv_clients_text">These tools send no credentials, so this address list is the access control.</string>
     <string name="inv_clients_read_first">A new client can only read until its role is changed.</string>
-    <string name="inv_clients_printer_rule">A network entry never lets a registered printer write; a printer writes only through a read-write entry for its exact address.</string>
+    <string name="inv_clients_printer_rule">A network entry never lets a registered printer write; a printer gets full write only through a read-write entry for its exact address.</string>
     <string name="inv_clients_pending">The list is saved; it takes effect once the Hub uses the built-in inventory.</string>
     <string name="inv_clients_show">Show the list</string>
     <string name="inv_clients_none">No tools are listed.</string>
@@ -8211,14 +8211,14 @@
     <string name="inv_clients_listener">The list is saved, but the listener could not follow: %1$s</string>
     <string name="inv_api_clients_title">API clients</string>
     <string name="inv_api_clients_text">These tools send no credentials, so this address list is the access control.</string>
-    <string name="inv_api_clients_printers">A network entry never lets a registered printer write; a printer writes only through a read-write entry for its exact address.</string>
+    <string name="inv_api_clients_printers">A network entry never lets a registered printer write; a printer gets full write only through a read-write entry for its exact address.</string>
     <string name="inv_api_clients_empty">No other tools are listed. The list is changed in the Hub console.</string>
     <string name="inv_api_role_read">Read only</string>
     <string name="inv_api_role_read_write">Read and write</string>
     <string name="inventory_api_clients_title">API clients</string>
     <string name="inventory_api_clients_open">API clients</string>
     <string name="inventory_api_clients_text">These tools send no credentials, so this address list is the access control.</string>
-    <string name="inventory_api_clients_printers">A network entry never lets a registered printer write; a printer writes only through a read-write entry for its exact address.</string>
+    <string name="inventory_api_clients_printers">A network entry never lets a registered printer write; a printer gets full write only through a read-write entry for its exact address.</string>
     <string name="inventory_api_clients_empty">No other tools are listed. The list is changed in the Hub console.</string>
     <string name="inventory_api_role_read">Read only</string>
     <string name="inventory_api_role_read_write">Read and write</string>

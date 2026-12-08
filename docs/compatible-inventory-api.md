@@ -11,7 +11,7 @@ can use the API, whatever program sends the request, so list only addresses you 
 
 ## Who may use it
 
-- A tool listed as **Read only** can read everything in the table below and change nothing: any write is refused (403)
+- A tool listed as **Read only** can read everything in the table below and change nothing: any write is refused
   and nothing is stored.
 - A tool listed as **Read and write** can also write everything in the table.
 - Every new tool starts as **Read only**, and each needs a name. Changing a tool to **Read and write** is a separate
@@ -20,8 +20,8 @@ can use the API, whatever program sends the request, so list only addresses you 
 - A printer's address keeps its own rules: it may read, report usage, and (when you allow printer edits) change a
   spool. If the same address is also listed as a client, the client role adds to that: a read entry lets it read all
   of the table, and a read-write entry lets it write all of it, but only when the entry is for the printer's exact
-  address. A network entry never lets a registered printer write; a printer writes only through a read-write entry for
-  its exact address. Other tools inside a read-write network entry may write.
+  address. A network entry never lets a registered printer write; a printer gets full write only through a read-write
+  entry for its exact address. Other tools inside a read-write network entry may write.
 - The phone app and the web app show the names and roles on the list, not the addresses, and open the Hub console to
   change it.
 
