@@ -80,14 +80,18 @@ def _errors() -> tuple[type[BaseException], ...]:
             sqlite3.Error, subprocess.SubprocessError, work_admission.WorkBusy)
 
 
-def pick_source(cfg: dict):
-    """The Spoolman to read: the Hub-managed one when there is one, else the configured address."""
-    found = _migration().sources(cfg)
-    for kind in ("managed", "url"):
-        for s in found:
-            if s.kind == kind and (kind == "managed" or s.url):
-                return s
-    raise UpdateMigrationError("No Spoolman to read was found in this Hub's settings.")
+def pick_source(raw: dict):
+    """The Spoolman to read, by the decision the preflight makes (`inventory_migration.choose_source`): the Hub-managed one,
+    else the saved address, a foreign Spoolman on this computer included (F-06b-2). `raw` is config.load_raw()."""
+    im = _migration()
+    saved = raw.get("modules")
+    choice = im.choose_source(raw.get("spoolman_url"), saved if isinstance(saved, dict) else {}, isinstance(saved, dict),
+                              im.SOURCE_MARKER.is_file())
+    if choice.kind == "none":
+        raise UpdateMigrationError(choice.why)
+    if choice.kind == "managed":
+        return im.Source("managed", "The Spoolman this Hub installed", choice.url)
+    return im.Source("url", "The configured Spoolman address", choice.url)
 
 
 def candidate(raw: dict, cfg: dict, policy) -> dict:
@@ -208,7 +212,7 @@ def run(flags: Flags, *, out=print) -> None:
             step("Removing what an earlier run left behind")
             for note in im.cleanup_at_start(cfg):
                 out(note)
-            source = pick_source(cfg)
+            source = pick_source(raw)
             step("Reading the inventory")
             snapshot = im.capture(source, answers)
             step("Building and checking the new inventory")
@@ -267,8 +271,10 @@ def report_lines(report) -> list[str]:
     if getattr(report.identity, "kind", "") != "managed":
         lines.append("The source Spoolman was left running and untouched; it keeps its own data and will diverge from this Hub.")
     pending = getattr(report, "printers_pending", ())
-    if pending:
-        lines.append(f"{len(pending)} printers still need their Spoolman address set to this Hub.")
+    lines.extend(_migration().listener_off_lines(pending))  # printers on this Hub's 7912 with the listener off (F-06b-3)
+    other = [p for p in pending if getattr(p, "reason", "") != "listener_off"]
+    if other:
+        lines.append(f"{len(other)} printers still need their Spoolman address set to this Hub.")
     lines += [note for note in getattr(report, "notes", ()) if note.startswith(HAND_NOTE)]
     return lines
 

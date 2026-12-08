@@ -637,10 +637,15 @@ def test_printers_off_hub_lists_elsewhere_none_and_unreachable_and_never_raises(
                 ("here", "else", "none", "empty", "down", "odd")}
     printers["unset"] = _klipper("unset", "unset.test", configured=False)
     monkeypatch.setattr(registry, "load", lambda: printers)
-    assert takeover.printers_off_hub({}) == [
-        takeover.OffHub("else", "Else", "other.test:7912", "elsewhere"), takeover.OffHub("none", "None", None, "none"),
-        takeover.OffHub("empty", "Empty", None, "none"), takeover.OffHub("down", "Down", None, "unreachable"),
-        takeover.OffHub("odd", "Odd", None, "unreachable")]
+    monkeypatch.setattr(takeover, "state", lambda cfg: types.SimpleNamespace(on=True))     # the listener serves the printers
+    rest = [takeover.OffHub("else", "Else", "other.test:7912", "elsewhere"), takeover.OffHub("none", "None", None, "none"),
+            takeover.OffHub("empty", "Empty", None, "none"), takeover.OffHub("down", "Down", None, "unreachable"),
+            takeover.OffHub("odd", "Odd", None, "unreachable")]
+    assert takeover.printers_off_hub({}) == rest
+    monkeypatch.setattr(takeover, "state", lambda cfg: types.SimpleNamespace(on=False))    # nothing serves 7912: that printer is listed
+    assert takeover.printers_off_hub({}) == [takeover.OffHub("here", "Here", "hub.test:7912", "listener_off"), *rest]
+    monkeypatch.setattr(takeover, "state", lambda cfg: 1 / 0)                              # an unreadable state names nobody wrongly
+    assert takeover.printers_off_hub({}) == rest
 
     def broken():
         raise OSError("no registry")
