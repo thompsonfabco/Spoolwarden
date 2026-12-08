@@ -8,6 +8,7 @@ import socket
 
 import anthropic
 import pytest
+from fakes.hub_settings import NATIVE
 from fakes import local_reader_fake as lrf
 from fakes.claude_fake import FakeClaude
 from starlette.testclient import TestClient
@@ -90,9 +91,9 @@ def test_orders_needs_the_claude_reader():
     """The order history goes only into Claude's prompt, so orders needs ai_intake
     even with the local reader on, and every place that refuses or adds it says why."""
     base = {"server": True, "orders": True}
-    modules.validate({"modules": {**base, "ai_intake": True}, "orders": {"file": "/x.json"}})
+    modules.validate({**NATIVE, "modules": {**base, "ai_intake": True}, "orders": {"file": "/x.json"}})
     with pytest.raises(modules.ModuleError, match=r"orders needs ai_intake \(order matching needs the Claude reader\)"):
-        modules.validate({"modules": {**base, "local_intake": True}, "orders": {"file": "/x.json"}})
+        modules.validate({**NATIVE, "modules": {**base, "local_intake": True}, "orders": {"file": "/x.json"}})
     on, notes = modules.toggle(frozenset({"server", "local_intake"}), "orders")
     assert "ai_intake" in on and "it needs ai_intake, now on too" in notes[0]
     assert modules.needs_of("orders") == ["ai_intake", "order matching needs the Claude reader"]
@@ -358,7 +359,7 @@ def test_api_with_no_reader_is_module_off(sm, dead_url):
 
 
 def test_a_mode_change_keeps_the_local_reader():
-    cfg = {"modules": {"server": True, "local_intake": True}}
+    cfg = {**NATIVE, "modules": {"server": True, "local_intake": True}}
     assert "local_intake" in modules.enabled(modules.set_mode(cfg, "all-in-one", say=None))
 
 
@@ -400,7 +401,7 @@ def test_cli_status_and_test(sm, spoolman_url, fake_reader, dead_url, capsys, tm
     url, data = fake_reader
     setup(url, {"server": True, "local_intake": True})
     cfg = config.load()
-    cfg["spoolman_url"] = spoolman_url
+    cfg.update(inventory_backend="native", spoolman_url=spoolman_url)   # the fake answers as the built-in inventory (conftest.spoolman_url)
     config.save(cfg)
     assert cli.main(["local-intake", "status"]) == 0
     assert "answering at" in capsys.readouterr().out

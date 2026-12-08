@@ -9,6 +9,7 @@ from uuid import uuid4
 import pytest
 from starlette.testclient import TestClient
 
+from fakes.hub_settings import NATIVE
 from spoolwarden import config
 from spoolwarden.api import create_app
 from spoolwarden.plugins.print_management import artifact_store
@@ -28,7 +29,7 @@ def uploads(pg_store, pg_role_conn, tmp_path, monkeypatch, request):
     root = tmp_path / "state"
     root.mkdir(exist_ok=True)
     monkeypatch.setenv("FK_STATE", str(root))
-    config.save({"modules": {"server": True, "enterprise": True, "print_management": True},
+    config.save({**NATIVE, "modules": {"server": True, "enterprise": True, "print_management": True},
                  "print_management": {"profile": getattr(request, "param", "manual_core")}})
     with TestClient(create_app(sm=object(), printers=object())) as client:
         def call(token, method, path, **kwargs):

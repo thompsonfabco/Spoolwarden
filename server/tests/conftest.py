@@ -265,9 +265,17 @@ def spoolman_fake_store():
     return spoolman_fake.new_store()
 
 
+fake_inventory = pytest.fixture(lambda spoolman_url: spoolman_url)  # the same address under a name that needs no old word
+
+
 @pytest.fixture
-def spoolman_url(spoolman_fake_store):
-    yield from _serve(spoolman_fake.app(spoolman_fake_store))
+def spoolman_url(spoolman_fake_store, monkeypatch):
+    """The fake inventory's address. A Hub's settings reach it as they reach the built-in inventory (backend `native`
+    at this address): for the test, this address is the native one."""
+    from spoolwarden import inventory_backends
+    for url in _serve(spoolman_fake.app(spoolman_fake_store)):
+        monkeypatch.setattr(inventory_backends, "NATIVE_URL", url)
+        yield url
 
 
 def _serve(asgi):

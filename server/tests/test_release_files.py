@@ -531,7 +531,8 @@ def test_install_save_new_server_has_ai_intake_off_unless_chosen(tmp_path):
 
 def test_install_save_mode_on_a_legacy_install_keeps_ai_intake(tmp_path):
     """An install from before modules (no `modules` key) had AI intake: `--mode` on its upgrade keeps it."""
-    cfg = _run_save(tmp_path, "server", existing={"server_name": "fk", "port": 8443})
+    from fakes.hub_settings import NATIVE      # a Hub that names the old inventory is refused (`modules.set_mode`)
+    cfg = _run_save(tmp_path, "server", existing={**NATIVE, "server_name": "fk", "port": 8443})
     assert cfg["modules"]["ai_intake"] is True and cfg["server_name"] == "fk"
 
 

@@ -13,7 +13,7 @@ from spoolwarden.telemetry_history import TelemetryHistory
 def sensor(monkeypatch, tmp_path):
     monkeypatch.setenv("FK_STATE", str(tmp_path))
     monkeypatch.setenv("FK_ETC", str(tmp_path / "etc"))
-    monkeypatch.setattr(config, "load", lambda: {"spoolman_url": "http://127.0.0.1:7912", "modules": {"server": True, "environment_monitoring": True}})
+    monkeypatch.setattr(config, "load", lambda: {"inventory_backend": "native", "spoolman_url": "http://127.0.0.1:7913", "modules": {"server": True, "environment_monitoring": True}})
     at = datetime.now(timezone.utc) - timedelta(hours=1)
     form = {"revision": 0, "location": "Cabinet", "firmware": "1.2", "model": "AHT20", "reference": "fixture",
             "calibrated_at": (at - timedelta(days=1)).isoformat(), "min_c": 0, "max_c": 60, "min_rh": 0, "max_rh": 100}

@@ -8,6 +8,7 @@ import xml.etree.ElementTree as ET
 import pytest
 from starlette.testclient import TestClient
 
+from fakes.hub_settings import hub_modules, native_at
 from spoolwarden import cli, config, inventory, modules, output, pairing
 from spoolwarden.api import create_app
 from spoolwarden.spoolman import Spoolman
@@ -15,13 +16,13 @@ from test_inventory import RULES, item
 
 
 @pytest.fixture(autouse=True)
-def env(tmp_path, monkeypatch):
+def env(tmp_path, monkeypatch, fake_inventory):
     for name in ("etc", "state", "opt"):
         (tmp_path / name).mkdir(exist_ok=True)
         monkeypatch.setenv(f"FK_{name.upper()}", str(tmp_path / name))
     pairing.make_cert("fkhost", [], tmp_path / "etc")
-    config.save({"modules": {n: True for n in modules.MODES["server"]},
-                 "server_name": "Workshop", "spoolman_url": "http://127.0.0.1:7912",
+    config.save({"modules": hub_modules(modules.MODES["server"]),
+                 "server_name": "Workshop", **native_at(fake_inventory),
                  "placement": {"box_count": 2}})
     return tmp_path
 

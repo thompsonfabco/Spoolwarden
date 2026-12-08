@@ -201,6 +201,7 @@ def test_a_listener_that_cannot_follow_is_answered_with_the_saved_list(root_env,
 # ---------- console ----------
 
 def test_the_console_routes_go_through_the_helper_with_the_code(wide, app, helper, synced):
+    config.save({k: v for k, v in config.load_raw().items() if k not in ("inventory_backend", "inventory_url")})   # a Hub not on the built-in inventory yet
     c = client(app)
     r = post(c, "inventory/api-clients/add", {"address": HOME_ADDR, "name": "HA"})
     assert r.status_code == 200, r.text

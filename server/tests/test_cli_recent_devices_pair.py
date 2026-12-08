@@ -16,6 +16,7 @@ import pytest
 from fakes.claude_fake import FakeClaude
 from test_intake_history import ITEM, JPEG, JPEG2, READ, RULES  # noqa: F401  (the same example label as the history tests)
 
+from fakes.hub_settings import native_at
 from spoolwarden import cli, config, intake, intake_history, inventory, modules, output, pairing
 from spoolwarden.cli import intake_recent
 from spoolwarden.profiles import statexml
@@ -26,7 +27,7 @@ ESC = "\x1b"
 
 
 @pytest.fixture(autouse=True)
-def hub(tmp_path, monkeypatch, spoolman_url):
+def hub(tmp_path, monkeypatch, spoolman_url, fake_inventory):
     for name in ("etc", "state", "opt"):
         (tmp_path / name).mkdir()
         monkeypatch.setenv(f"FK_{name.upper()}", str(tmp_path / name))
@@ -34,7 +35,7 @@ def hub(tmp_path, monkeypatch, spoolman_url):
     (tmp_path / "etc" / "anthropic_key").write_text("sk-test\n")
     pairing.make_cert("fkhost", ["192.0.2.5"], tmp_path / "etc")
     monkeypatch.setattr(pairing, "short_hostname", lambda: "fkhost")        # a runner's own host name is long and wraps the link
-    config.save({"placement": {"box_count": 2}})
+    config.save({**native_at(fake_inventory), "placement": {"box_count": 2}})
     for mod in (cli, cli.context):
         monkeypatch.setattr(mod, "_is_root", lambda: True)
     sm = InventoryClient(spoolman_url)
@@ -115,7 +116,7 @@ def test_an_empty_history_says_so_and_a_reader_that_is_off_is_a_note(sm, capsys,
 
 def test_a_history_that_keeps_nothing_says_where_to_change_it(sm, capsys, monkeypatch):
     reading_on(monkeypatch)
-    config.save({"placement": {"box_count": 2}, "intake": {"history_keep": 0}})
+    config.save({**config.load_raw(), "placement": {"box_count": 2}, "intake": {"history_keep": 0}})
     out = run(capsys, "recent")[1]
     assert out.startswith("Recently added keeps no records.") and "spoolwarden config (Records kept)" in " ".join(out.split())
     assert "No spool has been added" not in out
@@ -720,7 +721,7 @@ def test_pair_prints_the_qr_the_instruction_the_code_the_fingerprint_and_the_exp
 ])
 def test_home_assistant_pairing_prints_a_copyable_address(capsys, monkeypatch, ips, host):
     monkeypatch.setattr(pairing, "local_ips", lambda: ips)
-    config.save({"port": 9443})
+    config.save({**config.load_raw(), "port": 9443})
     rc, out, err = run(capsys, "pair", "--home-assistant", "--text", "--no-wait")
     assert rc == 0 and not err
     lines = out.splitlines()

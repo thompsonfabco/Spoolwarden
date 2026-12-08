@@ -1,5 +1,6 @@
 import pytest
 
+from fakes.hub_settings import NATIVE
 from spoolwarden import apply, config, modules
 from spoolwarden.modules import ModuleError, set_mode
 from spoolwarden.station import voice
@@ -8,7 +9,7 @@ from spoolwarden.inventory_backends import RECOVERY_LINE
 
 
 def _cfg(**over):
-    return config._merge(config.DEFAULTS, over)
+    return config._merge(config.DEFAULTS, {**NATIVE, **over})
 
 
 def _mode(mode):
@@ -163,8 +164,8 @@ def test_station_udev_rule_sorts_after_the_ops_rule_and_replaces_the_old_name():
 
 
 def test_remote_spoolman_server_is_refused():
-    cfg = _cfg(spoolman_url="http://spoolman.example.lan:7912",
-               modules={"server": True})
+    cfg = config._merge(config.DEFAULTS, {"spoolman_url": "http://spoolman.example.lan:7912",
+                                          "modules": {"server": True}})      # a 0.7.x file: no backend, an address of another machine
     with pytest.raises(ModuleError) as e:  # apply refuses a Spoolman config, remote or not
         apply.plan(cfg)
     assert str(e.value) == RECOVERY_LINE

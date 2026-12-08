@@ -10,7 +10,7 @@ from test_enterprise_users_sessions import enterprise_env, sm  # noqa: F401 -- u
 
 def test_personal_preferences_recheck_live_grants(enterprise_env, sm, spoolman_url):  # noqa: F811
     cfg = config.load()
-    cfg["spoolman_url"] = spoolman_url
+    cfg.update(inventory_backend="native", spoolman_url=spoolman_url)   # the fake answers as the built-in inventory (conftest.spoolman_url)
     cfg["modules"].update(server=True)
     config.save(cfg)
     rule = policy.load_policy()

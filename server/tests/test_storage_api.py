@@ -238,7 +238,7 @@ def test_the_web_app_twin_gives_the_same_data_under_its_own_base(fk_env):
 @pytest.fixture
 def hub(env, saved, spoolman_url):  # noqa: F811
     cfg = config.load()
-    cfg["spoolman_url"] = spoolman_url
+    cfg.update(inventory_backend="native", spoolman_url=spoolman_url)   # the fake answers as the built-in inventory (conftest.spoolman_url)
     config.save(cfg)
     return client(make(env, Helper()))
 

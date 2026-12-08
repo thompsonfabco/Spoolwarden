@@ -8,6 +8,7 @@ import pytest
 from fakes.claude_fake import FakeClaude
 from starlette.testclient import TestClient
 
+from fakes.hub_settings import native_at
 from spoolwarden import config, intake_history, inventory, pairing
 from spoolwarden.api import create_app
 from spoolwarden.intake import read_labels
@@ -26,13 +27,13 @@ READ = {"questions": [], "items": [ITEM]}
 
 
 @pytest.fixture(autouse=True)
-def fk_env(tmp_path, monkeypatch):
+def fk_env(tmp_path, monkeypatch, fake_inventory):
     for name in ("etc", "state", "opt"):
         (tmp_path / name).mkdir()
         monkeypatch.setenv(f"FK_{name.upper()}", str(tmp_path / name))
     (tmp_path / "etc" / "anthropic_key").write_text("sk-test\n")
     pairing.make_cert("fkhost", [], tmp_path / "etc")
-    config.save({"placement": {"box_count": 2}})
+    config.save({**native_at(fake_inventory), "placement": {"box_count": 2}})
 
 
 @pytest.fixture
@@ -79,7 +80,7 @@ def test_a_save_by_hand_is_a_record_with_no_photo(sm):
 
 
 def test_retention_keeps_the_newest_and_deletes_old_photos(sm):
-    config.save({"placement": {"box_count": 2}, "intake": {"history_keep": 2}})
+    config.save({**config.load_raw(), "placement": {"box_count": 2}, "intake": {"history_keep": 2}})
     ids = []
     for _ in range(3):
         ids.append(add(sm, read_id=read(sm)["read_id"])[1])
@@ -90,7 +91,7 @@ def test_retention_keeps_the_newest_and_deletes_old_photos(sm):
 
 
 def test_retention_zero_keeps_nothing_not_even_the_read(sm):
-    config.save({"placement": {"box_count": 2}, "intake": {"history_keep": 0}})
+    config.save({**config.load_raw(), "placement": {"box_count": 2}, "intake": {"history_keep": 0}})
     rid = read(sm)["read_id"]
     assert not (config.paths().state / "intake-history" / "pending" / rid).exists()
     assert add(sm, read_id=rid)[1] is None and intake_history.list_records(True)["count"] == 0
@@ -386,7 +387,7 @@ def test_the_api_records_an_add_with_its_read_and_serves_history(sm):
 
 
 def test_the_api_refuses_a_revision_when_ai_is_off(sm):
-    config.save({"placement": {"box_count": 2}, "modules": {"server": True, "spoolman": True}})
+    config.save({**config.load_raw(), "placement": {"box_count": 2}, "modules": {"server": True}})
     c = _client(sm)
     _, hid = add(sm)
     r = c.post(f"/api/intake/history/{hid}/revise", json={"note": "brand is X"})

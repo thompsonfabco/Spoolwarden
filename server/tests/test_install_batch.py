@@ -37,6 +37,7 @@ def _stdin(monkeypatch, text, tty=False):
 
 def _save(on, **extra):
     cfg = config.load()
+    modules.native_settings(cfg)      # the settings a 0.8.0 Hub has: the built-in inventory
     cfg["modules"] = {n: n in on for n in modules.MODULES}
     cfg.update(extra)
     config.save(cfg)

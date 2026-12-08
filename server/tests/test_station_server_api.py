@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 
 import pytest
+from fakes.hub_settings import NATIVE
 from fakes.claude_fake import FakeClaude
 
 from conftest import free_port, old_rows
@@ -37,7 +38,7 @@ def fk_env(tmp_path, monkeypatch):
         (tmp_path / name).mkdir()
         monkeypatch.setenv(f"FK_{name.upper()}", str(tmp_path / name))
     pairing.make_cert("fkhost", ["127.0.0.1"], tmp_path / "etc")
-    config.save({"placement": {"box_count": 2}})
+    config.save({**NATIVE, "placement": {"box_count": 2}})
     monkeypatch.setattr(inventory_mutations, "_record_lines", lambda items: None)
     monkeypatch.setattr(inventory_mutations, "_check_parents", lambda items: None)
 
@@ -359,7 +360,7 @@ def _pair_cli(monkeypatch, mode, link_ips, refresh):
     from spoolwarden import modules
     if hasattr(os, "geteuid"):
         monkeypatch.setattr(os, "geteuid", lambda: 0)
-    cfg = modules.set_mode({"placement": {"box_count": 2}}, mode, say=None)
+    cfg = modules.set_mode({**NATIVE, "placement": {"box_count": 2}}, mode, say=None)
     if mode == "station":
         cfg.setdefault("station", {})["allow"] = ["192.0.2.10"]
     config.save(cfg)
@@ -688,7 +689,7 @@ def test_pair_with_link_needs_no_prompt(monkeypatch):
     from spoolwarden import apply, modules
     refreshed = []
     monkeypatch.setattr(apply, "refresh_station", lambda cfg, **kw: refreshed.append(cfg) or "restarted")
-    config.save(modules.set_mode({"placement": {"box_count": 2}}, "all-in-one", say=None))
+    config.save(modules.set_mode({**NATIVE, "placement": {"box_count": 2}}, "all-in-one", say=None))
     result = server_api.pair_with_link(_link())
     assert result.status == "paired" and "restarted" in result.message
     assert server_api.ServerApi().ips == ["127.0.0.1", "192.0.2.5"]
@@ -707,7 +708,7 @@ def test_pair_with_link_says_what_happened_to_the_station(monkeypatch, outcome, 
     _as_root(monkeypatch)
     _pair_fakes(monkeypatch)
     monkeypatch.setattr(apply, "refresh_station", lambda cfg, **kw: outcome)
-    config.save(modules.set_mode({"placement": {"box_count": 2}}, "all-in-one", say=None))
+    config.save(modules.set_mode({**NATIVE, "placement": {"box_count": 2}}, "all-in-one", say=None))
     result = server_api.pair_with_link(_link())
     assert result.status == "paired" and result.message == message
 
@@ -751,7 +752,7 @@ def test_pair_with_link_says_when_the_restart_failed(monkeypatch):
     from spoolwarden import apply, modules
     _as_root(monkeypatch)
     _pair_fakes(monkeypatch)
-    config.save(modules.set_mode({"placement": {"box_count": 2}}, "all-in-one", say=None))
+    config.save(modules.set_mode({**NATIVE, "placement": {"box_count": 2}}, "all-in-one", say=None))
 
     def boom(cfg, **kw):
         raise apply.ApplyError("install_file: read-only")

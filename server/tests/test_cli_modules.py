@@ -5,6 +5,7 @@ import sys
 
 import pytest
 
+from fakes.hub_settings import NATIVE
 from spoolwarden.cli import common as cli_common, context, modules_menu
 from spoolwarden import apply, cli, config, modules
 from spoolwarden.apply import station_sync as apply_station_sync
@@ -19,6 +20,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
     (tmp_path / "etc").mkdir()
     (tmp_path / "state").mkdir()
+    config.save(dict(NATIVE))      # a 0.8.0 Hub: its settings name the built-in inventory
     return tmp_path
 
 
@@ -498,6 +500,8 @@ def test_config_menu_web_and_orders_ask_settings_and_store_them(applied, monkeyp
 
 
 def test_raw_menu_first_install_starts_without_ai_and_library(monkeypatch, capsys):
+    for f in config.paths().etc.glob("config.*"):    # no config file at all (the fixture's settings are removed): a first install
+        f.unlink()
     _stdin(monkeypatch, "s\n")                      # no config file at all: apply the untouched list
     assert cli.main(["modules", "menu", "--raw", "--numbered"]) == 0
     cap = capsys.readouterr()

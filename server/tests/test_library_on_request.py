@@ -13,6 +13,7 @@ import pytest
 import test_generate as tg
 import test_library as tl
 from test_library import served  # noqa: F401  (fixture)
+from fakes.hub_settings import NATIVE
 from spoolwarden import cli, library, modules
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -87,10 +88,10 @@ def test_library_module_is_off_for_new_installs():
     assert modules.mode_of(modules.enabled({})) == "server"
     new = modules.set_mode({}, "server", say=None)               # an empty config is a new install
     assert new["modules"]["library"] is False and new["modules"]["ai_intake"] is False
-    old = modules.set_mode({"port": 1}, "server", say=None)      # a filled config without modules is legacy
+    old = modules.set_mode({**NATIVE, "port": 1}, "server", say=None)      # a filled config without modules is legacy
     assert old["modules"]["library"] is True and old["modules"]["ai_intake"] is True
-    assert modules.set_mode({"port": 1}, "station", say=None)["modules"]["library"] is False
-    assert modules.set_mode({"modules": {"server": True}}, "server", say=None)["modules"]["library"] is False
+    assert modules.set_mode({**NATIVE, "port": 1}, "station", say=None)["modules"]["library"] is False
+    assert modules.set_mode({**NATIVE, "modules": {"server": True}}, "server", say=None)["modules"]["library"] is False
     assert "library" not in modules.MODES["server"]
     assert "library" not in modules.MODES["all-in-one"]
     assert "library" in modules.OPT_IN

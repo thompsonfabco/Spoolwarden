@@ -11,7 +11,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric import ed25519
 from fakes import module_release_fake as mrf
 
-from spoolwarden import cli, config, local_intake_install as lii, release, helper as setup_helper
+from spoolwarden import cli, config, local_intake_install as lii, modules, release, helper as setup_helper
 from spoolwarden.cli import cmd_intake, common as cli_common
 from spoolwarden.profiles import statexml
 
@@ -24,6 +24,7 @@ def fk_env(tmp_path, monkeypatch):
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
     monkeypatch.setenv("FK_LOCAL_INTAKE_STORE", str(tmp_path / "store"))
     cfg = config.load()
+    modules.native_settings(cfg)      # the settings a 0.8.0 Hub has: the built-in inventory
     cfg["modules"] = {"server": True}
     config.save(cfg)
 

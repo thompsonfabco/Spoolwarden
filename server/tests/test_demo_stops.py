@@ -179,11 +179,13 @@ def test_the_presets_cannot_be_changed_in_the_demo(env):
 def test_main_wires_the_real_and_the_pretend_family_through_a_switch(env, monkeypatch):
     """`main()` itself (the server not served): the printers' family is a Switch that follows the demo's marker at each call
     (real Manager off, pretend family on), the camera hub is the one app and lifespan share."""
+    from fakes.hub_settings import hub_modules
     from spoolwarden import config, modules
     from spoolwarden.bridge import camera
     from spoolwarden.demo import printers as demo_printers
     cfg = config.load()
-    cfg["modules"] = {n: n in {*modules.MODES["server"], "klipper"} for n in modules.MODULES}
+    modules.native_settings(cfg)      # the settings a 0.8.0 Hub has: the built-in inventory
+    cfg["modules"] = hub_modules({*modules.MODES["server"], "klipper"})
     config.save(cfg)
     seen = {}
     real_create = main_mod.create_app

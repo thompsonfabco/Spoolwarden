@@ -5,6 +5,7 @@ from uuid import UUID, uuid4
 import pytest
 from starlette.testclient import TestClient
 
+from fakes.hub_settings import NATIVE
 from spoolwarden import config
 from spoolwarden.api import create_app
 from spoolwarden.enterprise import rbac
@@ -78,7 +79,7 @@ def test_private_job_artifact_and_stream_through_http(pg_store, pg_role_conn, tm
         b, tb = _login(cur, "bob-print", "viewer")
         _, tm = _login(cur, "manager-print", "pm-manager")
     monkeypatch.setenv("FK_STATE", str(tmp_path / "state"))
-    config.save({"modules": {"server": True, "enterprise": True, "print_management": True}})
+    config.save({**NATIVE, "modules": {"server": True, "enterprise": True, "print_management": True}})
     path = config.paths().state / "production" / "artifacts"
     aa, ja = _artifact(owner, a, b"alice private bytes", path)
     ab, jb = _artifact(owner, b, b"bob private bytes", path)

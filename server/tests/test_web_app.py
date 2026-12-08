@@ -1415,7 +1415,7 @@ def test_standalone_intake_uses_paired_draft_evidence_and_keeps_ordinary_add_ava
     item, _ = _preview_items(sm)
     sid = next(row["id"] for row in sm.get("spool") if row["filament"]["name"] == item["name"]
                and row["filament"]["vendor"]["name"] == item["vendor"])
-    cfg = {**config.load(), "spoolman_url": sm.base_url}
+    cfg = {**config.load(), "inventory_backend": "native", "spoolman_url": sm.base_url}      # the fake answers as the built-in inventory (conftest.spoolman_url)
     generation = ["a" * 64]
     class PairedKit(CapKit):
         def get(self, path):
@@ -1423,7 +1423,7 @@ def test_standalone_intake_uses_paired_draft_evidence_and_keeps_ordinary_add_ava
                 return super().get(path)
             if not generation:
                 raise SlotError("unpaired", http=403)
-            return {"selection": inventory_identity.selection_key("spoolman", sm.base_url, False),
+            return {"selection": inventory_identity.selection_key(cfg["inventory_backend"], sm.base_url, False),
                     "authority": generation[0]}
 
     web = web_app.build_app(cfg, store=store, lockout=lockout, claude=fake, kit_api=PairedKit())

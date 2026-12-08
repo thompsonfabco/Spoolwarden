@@ -29,7 +29,7 @@ def kit(tmp_path, monkeypatch, spoolman_url):
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
     monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     cfg = config.load()
-    cfg["spoolman_url"] = spoolman_url
+    cfg.update(inventory_backend="native", spoolman_url=spoolman_url)   # the fake answers as the built-in inventory (conftest.spoolman_url)
     config.save(cfg)
     pairing.make_cert("fk-test", ["127.0.0.1"], config.paths().etc)
     cli.Spoolman(spoolman_url).ensure_fields()
@@ -106,9 +106,10 @@ def test_status_json_is_the_overviews_rows_and_a_summary(capsys):
     assert rc == (1 if got["summary"]["needs_a_look"] else 0)
 
 
-def test_a_status_that_needs_a_look_keeps_its_exit_code_with_json(capsys):
+def test_a_status_that_needs_a_look_keeps_its_exit_code_with_json(capsys, monkeypatch):
     cfg = config.load()
-    cfg["spoolman_url"] = "http://127.0.0.1:1"
+    monkeypatch.setattr("spoolwarden.inventory_backends.NATIVE_URL", "http://127.0.0.1:1")    # the built-in inventory's address, with nothing listening
+    cfg.update(inventory_backend="native", spoolman_url="http://127.0.0.1:1")
     config.save(cfg)
     rc, out, _ = run(capsys, ["--json", "status"])
     got = doc(out)
@@ -386,9 +387,10 @@ def test_the_switches_are_taken_out_wherever_they_stand():
 
 # ---------- --quiet ----------
 
-def test_status_quiet_prints_only_the_rows_that_need_a_look(capsys):
+def test_status_quiet_prints_only_the_rows_that_need_a_look(capsys, monkeypatch):
     cfg = config.load()
-    cfg["spoolman_url"] = "http://127.0.0.1:1"
+    monkeypatch.setattr("spoolwarden.inventory_backends.NATIVE_URL", "http://127.0.0.1:1")    # the built-in inventory's address, with nothing listening
+    cfg.update(inventory_backend="native", spoolman_url="http://127.0.0.1:1")
     config.save(cfg)
     rc, out, _ = run(capsys, ["status", "--quiet"])
     assert rc == 1                                             # the exit code still says there was one
@@ -421,7 +423,10 @@ def test_a_list_that_was_asked_for_is_kept(capsys, monkeypatch):
     assert "Shop phone" in out and out == run(capsys, ["unpair"])[1]
 
 
-def test_quiet_drops_a_commands_other_result_lines(capsys, monkeypatch, tmp_path):
+def test_quiet_drops_a_commands_other_result_lines(capsys, monkeypatch, tmp_path, fake_inventory):
+    import test_backup
+    monkeypatch.setattr(test_backup, "NATIVE_URL", fake_inventory)      # the fake answers as the built-in inventory
+    test_backup.native_inventory(tmp_path, monkeypatch)                # a 0.8.0 Hub has a store of its own to back up
     rc, out, err = run(capsys, ["ensure-fields"])
     assert out.startswith("Spoolman:") and "Backup written" in run(capsys, ["backup", "create"])[1]
     assert run(capsys, ["backup", "create", "--quiet"])[1:] == ("", "")

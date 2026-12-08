@@ -1181,7 +1181,7 @@ def test_every_extra_the_kit_writes_matches_its_registered_type():
 def test_duplicate_draft_creates_new_identity_and_requires_original_authority(spoolman_url):
     from spoolwarden.inventory_backends import configured_client
     from spoolwarden.inventory_identity import authority_id
-    cfg = {"spoolman_url": spoolman_url}
+    cfg = {"inventory_backend": "native", "spoolman_url": spoolman_url}   # the fake answers as the built-in inventory (conftest.spoolman_url)
     sm = configured_client(cfg)
     sm.ensure_fields()
     original, = inventory.add_spools(sm, [item()], RULES, dry=False).spool_ids

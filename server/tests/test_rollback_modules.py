@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from fakes.hub_settings import NATIVE
 from spoolwarden import apply, cli, config, modules, updates
 from spoolwarden.cli import modules_menu
 from test_updates import Runner, _cfg, _state, env, key, srv  # noqa: F401  (fixtures)
@@ -58,7 +59,7 @@ def test_the_only_module_0_3_0_lacks_is_listed_for_the_rollback(old):
 
 @pytest.mark.parametrize("mode", sorted(modules.MODES))
 def test_every_mode_written_here_passes_0_3_0(old, mode):
-    cfg = modules.set_mode({"station": {"allow": ["192.0.2.10"]}}, mode, say=None)   # station: the server's address
+    cfg = modules.set_mode({**NATIVE, "station": {"allow": ["192.0.2.10"]}}, mode, say=None)   # station: the server's address
     assert "klipper" not in cfg["modules"]
     old.validate(_for_0_3_0(cfg))
 
@@ -127,7 +128,9 @@ def test_rollback_to_0_3_0_stops_before_installing_when_klipper_is_on(env, srv, 
     srv.add("0.3.0")
     srv.add("0.4.0")
     monkeypatch.setattr(updates, "current_version", lambda: "0.3.0")
-    cfg = _cfg(env)
+    _cfg(env, on=("updates",))
+    config.save({k: v for k, v in config.load_raw().items() if k not in ("inventory_backend", "inventory_url")})      # settings from before the built-in inventory (no Hub service, so no old inventory is named): only such a Hub can go back to 0.3.0
+    cfg = config.load()
     assert updates.update(cfg, fetcher=srv.fetcher(), run=Runner()) == 0
     monkeypatch.setattr(updates, "current_version", lambda: "0.4.0")
     raw = _read(env)

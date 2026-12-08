@@ -28,6 +28,7 @@ def kit(tmp_path, monkeypatch):
         monkeypatch.setenv(f"FK_{name.upper()}", str(tmp_path / name))
     pairing.make_cert("fkhost", [], tmp_path / "etc")
     cfg = config.load()
+    modules.native_settings(cfg)      # the settings a 0.8.0 Hub has: the built-in inventory
     cfg["modules"] = {n: True for n in modules.MODES["server"] | {"ai_intake", "orders"}}
     config.save(cfg)
     return tmp_path
@@ -501,6 +502,6 @@ def test_paired_web_inventory_origin_does_not_disclose_endpoint_or_grant_viewers
         assert hub.get(route, headers=_bearer("viewer", role=pairing.VIEWER_ROLE)).status_code == 403
         reply = hub.get(route, headers=_bearer("web (MCP)", role="web"))
         assert reply.status_code == 200, reply.text
-        assert reply.json() == {"selection": selection_key("spoolman", cfg["spoolman_url"], False),
-                                "authority": web_draft_authority("spoolman", cfg["spoolman_url"], False)}
+        assert reply.json() == {"selection": selection_key(cfg["inventory_backend"], cfg["spoolman_url"], False),
+                                "authority": web_draft_authority(cfg["inventory_backend"], cfg["spoolman_url"], False)}
         assert authority_id(cfg) not in reply.text

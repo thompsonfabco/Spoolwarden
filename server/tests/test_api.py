@@ -4,6 +4,7 @@ import pytest
 from fakes.claude_fake import FakeClaude
 from starlette.testclient import TestClient
 
+from fakes.hub_settings import native_at
 from spoolwarden import config, inventory, pairing
 from spoolwarden.profiles import statexml
 from spoolwarden.api import create_app
@@ -22,12 +23,12 @@ READ = {"questions": [], "items": [{
 
 
 @pytest.fixture(autouse=True)
-def fk_env(tmp_path, monkeypatch):
+def fk_env(tmp_path, monkeypatch, fake_inventory):
     for name in ("etc", "state", "opt"):
         (tmp_path / name).mkdir()
         monkeypatch.setenv(f"FK_{name.upper()}", str(tmp_path / name))
     pairing.make_cert("fkhost", [], tmp_path / "etc")
-    config.save({"placement": {"box_count": 2}})
+    config.save({**native_at(fake_inventory), "placement": {"box_count": 2}})
 
 
 @pytest.fixture

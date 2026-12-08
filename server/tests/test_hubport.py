@@ -144,8 +144,9 @@ def test_the_address_has_no_port_for_443():
 
 def test_remote_access_is_refused_while_the_hub_holds_443():
     cfg = config.load()
+    modules.native_settings(cfg)      # the settings a 0.8.0 Hub has: the built-in inventory
     cfg["port"] = 443
-    cfg["modules"] = {n: n in {"server", "spoolman", "web", "remote"} for n in modules.MODULES}
+    cfg["modules"] = {n: n in {"server", "web", "remote"} for n in modules.MODULES}
     cfg["web"]["public_url"] = "https://x.example.com/f"
     with pytest.raises(modules.ModuleError) as e:
         modules.validate(cfg)
@@ -190,6 +191,7 @@ def test_the_station_drop_in_gets_the_capability_for_a_low_port():
 
 def _hub(port=8710, modules_on=("server", "spoolman")):
     cfg = config.load()
+    modules.native_settings(cfg)      # the settings a 0.8.0 Hub has: the built-in inventory
     cfg["port"] = port
     cfg["modules"] = {n: n in modules_on for n in modules.MODULES}
     config.save(cfg)

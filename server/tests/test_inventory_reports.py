@@ -9,7 +9,7 @@ import pytest
 from starlette.testclient import TestClient
 
 from spoolwarden import config
-from spoolwarden.inventory_backends import NATIVE_URL
+from spoolwarden import inventory_backends
 from spoolwarden.inventory_database import import_inventory
 from spoolwarden.native_inventory_service import create_app
 from spoolwarden.setup_console import inventory_report_tab, spools_tab
@@ -52,12 +52,12 @@ def test_selected_native_report_and_unavailable_authority(hub_app, tmp_path, mon
                          spools=[{"id": 11, "filament_id": 9, "initial_weight": 1000, "used_weight": 750,
                                   "location": "@Native"}])
     cfg = config.load()
-    cfg.update(spoolman_url=NATIVE_URL, inventory_backend="native")
+    cfg.update(spoolman_url=inventory_backends.NATIVE_URL, inventory_backend="native")   # the address the hub_app fake answers on
     monkeypatch.setattr(config, "load", lambda: cfg.copy())
     with TestClient(create_app(path), base_url="http://localhost") as native:
         class Client:
             def __init__(self, url):
-                assert url == NATIVE_URL
+                assert url == inventory_backends.NATIVE_URL
 
             def get(self, path):
                 response = native.get("/api/v1/" + path)

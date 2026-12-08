@@ -7,6 +7,7 @@ import socket
 
 import pytest
 
+from fakes.hub_settings import NATIVE
 from spoolwarden import cli, config, firstrun, getting_started, hubport, output, pairing
 from spoolwarden.cli import cmd_spools
 
@@ -161,6 +162,7 @@ def test_the_addresses_of_the_commands_have_no_port_on_443():
 
 def hub_on():
     cfg = config.load()
+    cfg.update(NATIVE)      # the settings a 0.8.0 Hub has: the built-in inventory
     cfg["modules"] = {n: True for n in ("spoolman", "server", "printers")}
     config.save(cfg)
 

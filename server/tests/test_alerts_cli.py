@@ -363,7 +363,7 @@ def test_status_says_when_the_alert_settings_cannot_be_saved_or_read(capsys, env
 def test_status_json_carries_the_numbers(capsys, store, spoolman_url, monkeypatch):
     write(store, "spool.low", {"spool": "1"}, {"type": "spool", "id": "1", "name": "x"})
     cfg = config.load()
-    cfg["spoolman_url"] = spoolman_url
+    cfg.update(inventory_backend="native", spoolman_url=spoolman_url)   # the fake answers as the built-in inventory (conftest.spoolman_url)
     config.save(cfg)
     rc, out, _ = run(capsys, "status", "--json")
     doc = json.loads(out)

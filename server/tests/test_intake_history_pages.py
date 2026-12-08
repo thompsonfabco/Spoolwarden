@@ -17,7 +17,7 @@ ITEM = {"vendor": "SUNLU", "name": "PLA+ Grey", "material": "PLA", "color_hex": 
 @pytest.fixture
 def setup(env, spoolman_url):  # noqa: F811
     cfg = config.load()
-    cfg["spoolman_url"] = spoolman_url
+    cfg.update(inventory_backend="native", spoolman_url=spoolman_url)   # the fake answers as the built-in inventory (conftest.spoolman_url)
     config.save(cfg)
     sm = Spoolman(spoolman_url)
     sm.ensure_fields()

@@ -8,6 +8,7 @@ from starlette.routing import Route
 from starlette.testclient import TestClient
 
 from fakes import serving
+from fakes.hub_settings import NATIVE
 from spoolwarden import config, pairing
 from spoolwarden import __main__ as m
 from spoolwarden.api import create_app
@@ -159,7 +160,7 @@ def test_station_client_errors_and_recovery():
 
 
 def test_main_without_printers_builds_no_bridge(monkeypatch):
-    config.save({"modules": {"server": True, "ai_intake": True}})
+    config.save({**NATIVE, "modules": {"server": True, "ai_intake": True}})      # the settings a 0.8.0 Hub has
     served = {}
 
     def boom(*a, **k):

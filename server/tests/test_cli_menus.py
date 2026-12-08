@@ -8,6 +8,7 @@ import sys
 
 import pytest
 
+from fakes.hub_settings import NATIVE
 from spoolwarden.cli import cmd_config, common as cli_common, context, modules_menu
 from spoolwarden import cli, config, inventory_backends, menu_ui, modules, output, secret_input, storage
 from spoolwarden.cli import printer_map, printer_menu
@@ -26,6 +27,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("FK_BACKUPS", str(tmp_path / "bk"))
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
     monkeypatch.setattr(config.socket, "gethostname", lambda: "workshop")  # the Hub's own name is a placeholder here
+    config.save(dict(NATIVE))      # a 0.8.0 Hub: its settings name the built-in inventory
     return tmp_path
 
 

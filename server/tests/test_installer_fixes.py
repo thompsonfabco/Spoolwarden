@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from fakes.hub_settings import hub_modules
 from spoolwarden import apply, cli, config, modules, release, updates
 from spoolwarden.cli import cmd_core
 from spoolwarden.apply import Action
@@ -38,7 +39,8 @@ def _stdin(monkeypatch, text, tty=False):
 
 def _save(on, **extra):
     cfg = config.load()
-    cfg["modules"] = {n: n in on for n in modules.MODULES}
+    modules.native_settings(cfg)      # the settings a 0.8.0 Hub has: the built-in inventory
+    cfg["modules"] = hub_modules(on)
     cfg.update(extra)
     config.save(cfg)
 
@@ -153,7 +155,7 @@ def test_probes_print_nothing(tmp_path, monkeypatch):
 
 def test_ensure_fields_says_what_it_checked(capsys, spoolman_url):
     cfg = config.load()
-    cfg["spoolman_url"] = spoolman_url
+    cfg.update(inventory_backend="native", spoolman_url=spoolman_url)   # the fake answers as the built-in inventory (conftest.spoolman_url)
     config.save(cfg)
     assert cli.main(["ensure-fields"]) == 0
     assert cli.main(["ensure-fields"]) == 0

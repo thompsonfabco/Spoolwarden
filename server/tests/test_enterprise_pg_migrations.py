@@ -15,7 +15,8 @@ import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519
 
-from spoolwarden import config, modules, release, updates
+from fakes.hub_settings import hub_modules
+from spoolwarden import config, modules, release, update_preflight, updates
 from spoolwarden.enterprise.store import errors as store_errors, migrate
 
 
@@ -90,7 +91,8 @@ def release_env(tmp_path, monkeypatch):
 
 def _save_cfg(on: tuple[str, ...]) -> dict:
     cfg = config.load()
-    cfg["modules"] = {n: n in on for n in modules.MODULES}
+    modules.native_settings(cfg)      # the settings a 0.8.0 Hub has: the built-in inventory
+    cfg["modules"] = hub_modules(on)
     config.save(cfg)
     return config.load()
 
@@ -303,7 +305,10 @@ def test_lint_forbids_same_release_expand_and_contract(tmp_path):
 
 def test_updates_schema_fits_untouched_when_enterprise_off(release_env, monkeypatch):
     tmp_path, priv = release_env
-    cfg = _save_cfg(("spoolman", "server", "updates"))
+    monkeypatch.setenv("SPOOLWARDEN_NATIVE_INVENTORY_DB", str(tmp_path / "state" / "inventory.db"))
+    (tmp_path / "state" / "inventory.db").touch()       # the store of the 0.8.0 Hub this rolls back (`_save_cfg` names it)
+    monkeypatch.setattr(update_preflight, "require_backup", lambda cfg, target: None)  # the schema check is tested here; the backup evidence has its own tests (test_backup_assurance.py)
+    cfg = _save_cfg(("server", "updates"))
     _write_kept_release(updates.store(), priv, "1.0.0", schema_xml=None)
     updates._write_state(previous="1.0.0")
 

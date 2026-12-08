@@ -52,7 +52,8 @@ def owned(env, monkeypatch):  # noqa: F811
     from spoolwarden import cli
     registry.upsert(Printer(SERIAL, "Bench", "O1D", PRINTER_IP, "12345678", True))
     c = config.load()
-    c["spoolman_url"] = SPOOLMAN
+    monkeypatch.setattr("spoolwarden.inventory_backends.NATIVE_URL", SPOOLMAN)     # the built-in inventory answers at this address here
+    c.update(inventory_backend="native", spoolman_url=SPOOLMAN)
     c["station"] = {**c["station"], "url": STATION}
     c["web"] = {**c["web"], "public_url": PUBLIC}
     c["modules"]["web"] = True
@@ -877,6 +878,8 @@ def test_updates_route_reads_no_network_and_says_what_would_be_refused(app, monk
 
 
 def test_a_kept_version_is_offered_and_one_that_fails_its_check_is_not(app, monkeypatch):
+    raw = {k: v for k, v in config.load_raw().items() if k not in ("inventory_backend", "inventory_url")}   # settings from before the built-in inventory: only such a Hub can go back to 0.3.0
+    config.save({**raw, "modules": {**raw.get("modules", {}), "server": False}})      # without the Hub service, so no old inventory is named
     updates._write_state(previous="0.3.0")
     monkeypatch.setattr(updates, "_kept", lambda v: True)
     v = client(app).get("/setup/api/updates").json()

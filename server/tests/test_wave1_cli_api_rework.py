@@ -220,7 +220,7 @@ def test_sudo_export_printers_keeps_the_slot_columns(capsys, spoolman_url):
     still lists a slot's spool, read from the spools' Spoolman locations."""
     from spoolwarden import spoolman
     from spoolwarden.bridge import registry
-    config.save({"spoolman_url": spoolman_url})
+    config.save({"inventory_backend": "native", "spoolman_url": spoolman_url})   # the fake answers as the built-in inventory (conftest.spoolman_url)
     registry.add_klipper("Voron", "voron.local", 7125)
     sm = spoolman.Spoolman(spoolman_url)
     fil = sm.post("filament", {"name": "Red PLA", "material": "PLA"})

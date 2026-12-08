@@ -30,7 +30,8 @@ def _cert():
 
 def test_status_reports_the_inventory_service_down(capsys, monkeypatch):
     cfg = config.load()
-    cfg["spoolman_url"] = "http://127.0.0.1:1"
+    monkeypatch.setattr("spoolwarden.inventory_backends.NATIVE_URL", "http://127.0.0.1:1")    # the built-in inventory's address, with nothing listening
+    cfg.update(inventory_backend="native", spoolman_url="http://127.0.0.1:1")
     config.save(cfg)
     assert cli.main(["status"]) == 1
     out = capsys.readouterr().out
@@ -40,7 +41,7 @@ def test_status_reports_the_inventory_service_down(capsys, monkeypatch):
 
 def test_status_all_ok(capsys, spoolman_url):
     cfg = config.load()
-    cfg["spoolman_url"] = spoolman_url
+    cfg.update(inventory_backend="native", spoolman_url=spoolman_url)   # the fake answers as the built-in inventory (conftest.spoolman_url)
     config.save(cfg)
     fp = _cert()
     (config.paths().etc / "anthropic_key").write_text("sk-ant-secret", encoding="utf-8")
@@ -70,7 +71,7 @@ def test_status_all_ok(capsys, spoolman_url):
 
 def test_status_rejected_key(capsys, spoolman_url):
     cfg = config.load()
-    cfg["spoolman_url"] = spoolman_url
+    cfg.update(inventory_backend="native", spoolman_url=spoolman_url)   # the fake answers as the built-in inventory (conftest.spoolman_url)
     config.save(cfg)
     _cert()
     (config.paths().etc / "anthropic_key").write_text("sk-bad", encoding="utf-8")
@@ -86,7 +87,7 @@ def test_status_rejected_key(capsys, spoolman_url):
 def test_status_counts_reads_today(capsys, spoolman_url):
     import time
     cfg = config.load()
-    cfg["spoolman_url"] = spoolman_url
+    cfg.update(inventory_backend="native", spoolman_url=spoolman_url)   # the fake answers as the built-in inventory (conftest.spoolman_url)
     config.save(cfg)
     now = time.time()
     (config.paths().state / "reads.json").write_text(json.dumps([now - 10, now - 20, now - 90000]))
@@ -163,16 +164,17 @@ def test_cert_force_not_offered():
 
 def test_ensure_fields(capsys, spoolman_url):
     cfg = config.load()
-    cfg["spoolman_url"] = spoolman_url
+    cfg.update(inventory_backend="native", spoolman_url=spoolman_url)   # the fake answers as the built-in inventory (conftest.spoolman_url)
     config.save(cfg)
     assert cli.main(["ensure-fields"]) == 0
     assert "nfc_id" in capsys.readouterr().out
     assert cli.main(["ensure-fields"]) == 0
 
 
-def test_ensure_fields_unreachable(capsys):
+def test_ensure_fields_unreachable(capsys, monkeypatch):
     cfg = config.load()
-    cfg["spoolman_url"] = "http://127.0.0.1:1"
+    monkeypatch.setattr("spoolwarden.inventory_backends.NATIVE_URL", "http://127.0.0.1:1")    # the built-in inventory's address, with nothing listening
+    cfg.update(inventory_backend="native", spoolman_url="http://127.0.0.1:1")
     config.save(cfg)
     assert cli.main(["ensure-fields"]) == 1
 
@@ -420,7 +422,7 @@ def _ensure_saved(vendor, product, material, *, bambu_parent, library, store):
 
 def _spoolman_cfg(url):
     cfg = config.load()
-    cfg["spoolman_url"] = url
+    cfg.update(inventory_backend="native", spoolman_url=url)   # the fake answers as the built-in inventory (conftest.spoolman_url)
     config.save(cfg)
 
 

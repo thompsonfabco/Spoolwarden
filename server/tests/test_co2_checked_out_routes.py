@@ -11,6 +11,7 @@ import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
+from fakes.hub_settings import native_at
 from spoolwarden import config, inventory, pairing, station_flow, storage, web_access
 from spoolwarden.api import create_app
 from spoolwarden.api import middleware as api
@@ -31,12 +32,12 @@ def NEW() -> str:
 
 
 @pytest.fixture(autouse=True)
-def fk_env(tmp_path, monkeypatch):
+def fk_env(tmp_path, monkeypatch, fake_inventory):
     for name in ("etc", "state", "opt"):
         (tmp_path / name).mkdir(exist_ok=True)
         monkeypatch.setenv(f"FK_{name.upper()}", str(tmp_path / name))
     pairing.make_cert("fkhost", [], tmp_path / "etc")
-    config.save({"placement": {"box_count": 2}})
+    config.save({**native_at(fake_inventory), "placement": {"box_count": 2}})
 
 
 @pytest.fixture(autouse=True)

@@ -29,6 +29,7 @@ from starlette.testclient import TestClient
 from test_console_core import owned  # noqa: F401
 from test_setup_page import env  # noqa: F401
 
+from fakes.hub_settings import NATIVE
 from spoolwarden import apply, cli, config, event_sink, hub_view, modules, pairing, helper as setup_helper, status
 from spoolwarden.cli import context, enterprise_ops
 from spoolwarden.api import create_app
@@ -154,12 +155,12 @@ def test_the_drop_in_is_refreshed_hourly_by_a_root_timer_of_the_enterprise_modul
     assert apply._unit_files("filament-kit-egress.timer") == ["filament-kit-egress.timer",
                                                               "filament-kit-egress.service"]
     hub = {n: n in modules.MODES["server"] for n in modules.MODULES}
-    cfg = config._merge(config.DEFAULTS, {"modules": {**hub, "enterprise": True}})
+    cfg = config._merge(config.DEFAULTS, {**NATIVE, "modules": {**hub, "enterprise": True}})
     acts = [(a.kind, a.arg) for a in apply.plan(cfg)]
     assert ("install_unit", "filament-kit-egress.timer") in acts and ("install_unit", "filament-kit-egress.service") in acts
     assert ("enable", "filament-kit-egress.timer") in acts
     assert acts.index(("enable", "filament-kit-egress.timer")) > acts.index(("daemon_reload", ""))
-    off = [(a.kind, a.arg) for a in apply.plan(config._merge(config.DEFAULTS, {"modules": {**hub, "enterprise": False}}))]
+    off = [(a.kind, a.arg) for a in apply.plan(config._merge(config.DEFAULTS, {**NATIVE, "modules": {**hub, "enterprise": False}}))]
     assert ("disable", "filament-kit-egress.timer") in off
     units_line = next(ln for ln in (ROOT / "install/uninstall.sh").read_text(encoding="utf-8").splitlines()
                       if ln.strip().startswith('UNITS="filament-kit'))

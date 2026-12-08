@@ -149,6 +149,7 @@ def test_off_takes_hub_too_and_the_old_server_switch(applied, capsys):
 @pytest.mark.parametrize("new,old", [("hub", "server"), ("weigh-station", "station"),
                                      ("hub-with-weigh-station", "all-in-one")])
 def test_the_new_setup_names_select_the_same_setup_as_the_old_words(new, old, applied, capsys):
+    config.save({})                                  # a new install: no saved settings, for both words
     rc, out, _ = run(capsys, "features", "setup", new, "--hub", "192.0.2.10")
     first = config.load()
     assert rc == 0 and modules.mode_of(modules.enabled(first)) == old

@@ -39,7 +39,7 @@ def hub_app(tmp_path, monkeypatch, spoolman_url):
     cfg["modules"].update(printers=True, klipper=True)
     cfg["web"] = {**cfg["web"], "lan": ["127.0.0.0/8"]}
     cfg["server_name"] = "Workshop hub"
-    cfg["spoolman_url"] = spoolman_url
+    cfg.update(inventory_backend="native", spoolman_url=spoolman_url)   # the fake answers as the built-in inventory (conftest.spoolman_url)
     config.save(cfg)
     setup_code.write(CODE)
     sm = InventoryClient(spoolman_url)

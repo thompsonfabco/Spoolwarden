@@ -10,6 +10,7 @@ from uuid import uuid4
 
 import pytest
 
+from fakes.hub_settings import NATIVE
 from spoolwarden.enterprise.store.repos import production_assignment, production_gateway_status
 from spoolwarden.plugins.print_management import (
     assignment_api,
@@ -739,6 +740,7 @@ def _setup_pg_app(pg_role_conn, tmp_path, monkeypatch, *, profile="full_producti
     root.mkdir(parents=True, exist_ok=True)
     monkeypatch.setenv("FK_STATE", str(root))
     config.save({
+        **NATIVE,
         "modules": {"server": True, "enterprise": True, "print_management": True},
         "print_management": {"profile": profile},
     })

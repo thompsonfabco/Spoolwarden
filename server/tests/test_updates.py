@@ -11,7 +11,7 @@ import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519
 
-from spoolwarden import apply, cli, config, modules, release, updates
+from spoolwarden import apply, cli, config, modules, release, update_preflight, updates
 from spoolwarden.profiles import statexml
 from step_lines import sentences
 from test_release import FakeRelease, make_tarball
@@ -33,6 +33,9 @@ def env(tmp_path, monkeypatch):
         (tmp_path / name).mkdir()
         monkeypatch.setenv(f"FK_{name.upper()}", str(tmp_path / name))
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
+    monkeypatch.setenv("SPOOLWARDEN_NATIVE_INVENTORY_DB", str(tmp_path / "state" / "inventory.db"))
+    (tmp_path / "state" / "inventory.db").touch()       # the store of the 0.8.0 Hub these tests update (`_cfg` names it)
+    monkeypatch.setattr(update_preflight, "require_backup", lambda cfg, target: None)  # the update steps are tested here; the backup evidence has its own tests (test_backup_assurance.py)
     monkeypatch.setattr(updates, "current_version", lambda: "1.0.0")
     return tmp_path
 
@@ -79,6 +82,7 @@ def srv(key):
 
 def _cfg(env, on=("server", "updates"), **extra):
     cfg = config.load()
+    modules.native_settings(cfg)      # the settings a 0.8.0 Hub has: the built-in inventory
     cfg["modules"] = {n: n in on for n in modules.MODULES}
     cfg.update(extra)
     config.save(cfg)

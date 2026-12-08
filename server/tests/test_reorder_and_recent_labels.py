@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import pytest
 from starlette.testclient import TestClient
 
+from fakes.hub_settings import native_at
 from spoolwarden import alerts, reorder
 from spoolwarden.setup_console import spools_tab
 
@@ -219,9 +220,11 @@ def test_shopping_preferences_bind_authority_and_reject_stale_edit(tmp_path, mon
 
     monkeypatch.setenv("FK_STATE", str(tmp_path))
     monkeypatch.setattr(demo, "is_on", lambda: False)
-    cfg = {"spoolman_url": NATIVE_URL}
+    cfg = native_at(NATIVE_URL)
     first = authority_id(cfg)
-    second = authority_id({**cfg, "inventory_backend": "native"})
+    other = "http://127.0.0.1:7999"                                  # the built-in inventory moved: another dataset
+    monkeypatch.setattr("spoolwarden.inventory_backends.NATIVE_URL", other)
+    second = authority_id(native_at(other))
     assert first != second
     filament = _spool(1)["filament"]
     settings = dict(unit="spools", pending=2, quantity=5)

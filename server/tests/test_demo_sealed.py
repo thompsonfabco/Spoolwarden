@@ -44,6 +44,7 @@ from starlette.testclient import TestClient
 from spoolwarden import __main__ as hub_main
 import shutil
 from spoolwarden.cli import registry as cli_registry
+from fakes.hub_settings import hub_modules
 from spoolwarden import cli, config, csv_io, demo, event_sink, events, intake, local_reader, modules, pairing, setup_code, helper as setup_helper, setup_page, status, web_access
 from spoolwarden.helper import _jobs as helper_jobs
 from spoolwarden.api import create_app
@@ -159,7 +160,8 @@ def fk_env(tmp_path, monkeypatch):
     monkeypatch.setenv("FK_SETUP_RUN", str(tmp_path / "run"))
     pairing.make_cert("fkhost", [], tmp_path / "etc")
     cfg = config.load()
-    cfg["modules"] = {n: n in modules.MODES["server"] for n in modules.MODULES}
+    modules.native_settings(cfg)      # the settings a 0.8.0 Hub has: the built-in inventory
+    cfg["modules"] = hub_modules(modules.MODES["server"])
     cfg["modules"]["ai_intake"] = True                     # a label read (and the key check) would reach Claude
     cfg["modules"]["local_intake"] = True                  # the local reader's health, Test and corrections would probe it:
     cfg["local_intake"] = {**cfg.get("local_intake", {}), "url": READER_URL, "tier": "auto"}   # an address no socket may reach
