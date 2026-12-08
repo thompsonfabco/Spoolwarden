@@ -394,13 +394,16 @@ def choose_major(*, root: Path = Path("/"), os_release: Path = Path("/etc/os-rel
     return default
 
 
-def list_clusters_checked(*, run: Callable[..., Any] | None = None) -> list[dict[str, Any]] | None:
+def list_clusters_checked(*, run: Callable[..., Any] | None = None,
+                          missing_is_empty: bool = True) -> list[dict[str, Any]] | None:
     """Parse `pg_lsclusters --no-header` into cluster records; None when the listing failed (it exited non-zero or
-    raised), which is not the same as "no clusters". A host without the command has none: the list is empty."""
+    raised), which is not the same as "no clusters". A host without the command has none: the list is empty, unless
+    `missing_is_empty` is False (the snapshot before the package step: without postgresql-common no config of ours
+    is in force yet, so a cluster listed afterwards is an owner's leftover and nothing can be said about it)."""
     try:
         res = _call_run(run, ["pg_lsclusters", "--no-header"], check=False, capture=True)
     except FileNotFoundError:
-        return []
+        return [] if missing_is_empty else None
     except (subprocess.CalledProcessError, OSError):
         return None
     stdout = getattr(res, "stdout", "") or ""
@@ -431,7 +434,8 @@ def list_clusters(*, run: Callable[..., Any] | None = None) -> list[dict[str, An
 
 def snapshot_preexisting_pg(*, run: Callable[..., Any] | None = None) -> dict[str, Any]:
     """Record pre-existing PostgreSQL packages and `main` clusters (every major) before apt installs PostgreSQL.
-    `preexisting_main_clusters` is None when the listing failed: nothing can then be said about what is new."""
+    `preexisting_main_clusters` is None when the listing failed or the command was missing: nothing can then be
+    said about what is new."""
     pre_pkgs: list[str] = []
     for pkg in PG_APT_PACKAGES:
         try:
@@ -440,7 +444,7 @@ def snapshot_preexisting_pg(*, run: Callable[..., Any] | None = None) -> dict[st
                 pre_pkgs.append(pkg)
         except (FileNotFoundError, subprocess.CalledProcessError, OSError):
             pass
-    listed = list_clusters_checked(run=run)
+    listed = list_clusters_checked(run=run, missing_is_empty=False)
     pre_mains = None if listed is None else sorted({(c["major"], c["name"]) for c in listed if c["name"] == "main"})
     return {
         "preexisting_packages": pre_pkgs,
@@ -479,7 +483,8 @@ def warn_stray_main_clusters(
     run: Callable[..., Any] | None = None,
 ) -> list[tuple[int, str]]:
     """Name each `main` cluster (any major) that appeared since the snapshot taken before the package step, say the
-    Hub does not use it and give the command the owner may run to remove it. The installer never drops a cluster.
+    Hub does not use it and that it may hold the owner's data, give the check command first and only then the
+    command that removes it. The text never says the install made it. The installer never drops a cluster.
     With no snapshot (None: it was not taken, or `pg_lsclusters` failed) nothing shows the cluster came from this
     install, so nothing is printed. Returns the (major, name) pairs it warned about."""
     if preexisting_main_clusters is None:
@@ -488,9 +493,10 @@ def warn_stray_main_clusters(
     stray = [c for c in list_clusters(run=run) if c["name"] == "main" and (c["major"], "main") not in pre]
     for c in stray:
         print(
-            f"warning: PostgreSQL made its own cluster {c['major']}/{c['name']} (port {c['port']}) while this install "
-            f"added its packages. The Hub does not use it; it has its own cluster, {CLUSTER_NAME}. If nothing of "
-            f"yours is in it, you can remove it with: sudo pg_dropcluster --stop {c['major']} {c['name']}"
+            f"warning: a PostgreSQL cluster {c['major']}/{c['name']} (port {c['port']}) appeared while this install "
+            f"added its packages. The Hub does not use it; it has its own cluster, {CLUSTER_NAME}. The cluster may "
+            f"hold your own data: check what is in it first with: sudo -u postgres psql -p {c['port']} -l   "
+            f"If it is not needed, you can remove it with: sudo pg_dropcluster --stop {c['major']} {c['name']}"
         )
     return [(c["major"], c["name"]) for c in stray]
 
