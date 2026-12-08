@@ -511,6 +511,17 @@ def test_every_enterprise_requirement_is_pinned_with_hashes():
         assert tuple(map(int, reqs[name][0].split(".")[:2])) >= tuple(map(int, floor.split(".")[:2])), spec
 
 
+def test_the_pins_the_base_install_is_held_to_satisfy_the_base_requirements():
+    """install.sh installs the base program with the lock's pins as constraints; a pin outside a base range
+    (pyproject dependencies) would make that install fail, so the pin and the range are checked against each other."""
+    from packaging.requirements import Requirement
+    reqs = _requirements()
+    base = tomllib.loads((ROOT / "server/pyproject.toml").read_text(encoding="utf-8"))["project"]["dependencies"]
+    for spec in map(Requirement, base):
+        if spec.name.lower() in reqs:
+            assert spec.specifier.contains(reqs[spec.name.lower()][0]), f"{spec.name}: pin outside {spec.specifier}"
+
+
 def test_the_requirements_file_is_package_data_so_the_signed_release_carries_it():
     """The wheel is inside the tarball whose hash SHA256SUMS.sig signs (tools/make_release.sh, release.py)."""
     assert apply_egress.ENTERPRISE_REQUIREMENTS.samefile(REQS)

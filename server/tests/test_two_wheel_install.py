@@ -56,9 +56,10 @@ def _function(name: str) -> str:
     return m.group(0)
 
 
-def _wheels(gen, work: Path, program_requires=(), stub_scripts=("filament-kit", "spoolwarden")):
+def _wheels(gen, work: Path, program_requires=(), stub_scripts=("filament-kit", "spoolwarden"), program_extra=None):
     """(old wheel 1.0.0, program wheel 2.0.0, stub wheel 2.0.0) written under work/house. `program_requires` are extra
-    requirements of the program wheel (an unmeetable one makes pip fail); `stub_scripts` are the scripts the stub owns."""
+    requirements of the program wheel (an unmeetable one makes pip fail); `stub_scripts` are the scripts the stub owns;
+    `program_extra` are more files of the program wheel (path in the wheel -> bytes)."""
     house = work / "house"
     src = work / "newsrc" / "newpkg"
     (src / "enterprise" / "store").mkdir(parents=True)
@@ -75,7 +76,8 @@ def _wheels(gen, work: Path, program_requires=(), stub_scripts=("filament-kit", 
         [], {"filament-kit": "oldpkg.cli:main", "spoolwarden": "oldpkg.cli:main"}, "oldpkg")
     program_files = {f"newpkg/{p.relative_to(src).as_posix()}": p.read_bytes()
                      for p in sorted(src.rglob("*")) if p.is_file()}
-    program = gen.write_wheel(house, "spoolwarden", "2.0.0", program_files, list(program_requires), {}, "newpkg")
+    program_files.update(program_extra or {})
+    program =gen.write_wheel(house, "spoolwarden", "2.0.0", program_files, list(program_requires), {}, "newpkg")
     stub_files = gen.build_files(src, "oldpkg", "newpkg", "enterprise/store/schema.xml")
     stub = gen.write_wheel(house, "filament-kit", "2.0.0", stub_files, ["spoolwarden==2.0.0"],
                            {n: "newpkg.cli:main" for n in stub_scripts}, "oldpkg")
@@ -207,6 +209,38 @@ def test_one_wheel_release_still_installs_and_checks_both_scripts(gen, work):
     assert (_says(venv, "filament-kit"), _says(venv, "spoolwarden")) == ("old-cli", "old-cli")
 
 
+def _shared_lib_installed(gen, work: Path, lock: bytes | None) -> str:
+    """The version of the shared library `sharedlib` (1.0 and 2.0 both on offer) after install_program of a program
+    wheel that needs it, whose Enterprise lock is `lock` (None: the wheel carries no lock)."""
+    for version in ("1.0", "2.0"):
+        gen.write_wheel(work / "house", "sharedlib", version, {"sharedlib/__init__.py": f'V = "{version}"\n'.encode()},
+                        [], {}, "sharedlib")
+    extra = {"newpkg/enterprise-requirements.txt": lock} if lock is not None else None
+    old, program, stub = _wheels(gen, work, program_requires=["sharedlib>=1"], program_extra=extra)
+    venv = _venv(work)
+    r = _install_program(work, venv, program, stub)
+    assert r.returncode == 0, r.stdout + r.stderr
+    code = "import importlib.metadata as m\nprint(m.version('sharedlib'))\n"
+    seen = subprocess.run([str(venv / "bin" / "python"), "-I", "-c", code], capture_output=True, text=True, timeout=60)
+    assert seen.returncode == 0, seen.stderr
+    return seen.stdout.strip()
+
+
+@linux_only
+def test_the_base_install_takes_the_versions_the_enterprise_lock_pins(gen, work):
+    """`modules apply` refuses to downgrade, so a base install that took the newest copy of a package the lock pins
+    (cryptography 51.0.1 against the pin 50.0.2) made every fresh Enterprise install fail. With the lock in the wheel
+    the base install stays on the pin; without one it takes the newest (the control)."""
+    lock = (b"sharedlib==1.0 ; python_version >= '3.8' \\\n    --hash=sha256:" + b"0" * 64 + b"\n"
+            b"other==9.9 \\\n    --hash=sha256:" + b"1" * 64 + b"\n")
+    assert _shared_lib_installed(gen, work, lock) == "1.0"
+
+
+@linux_only
+def test_a_wheel_without_an_enterprise_lock_installs_the_newest(gen, work):
+    assert _shared_lib_installed(gen, work, None) == "2.0"
+
+
 def _discovery(work: Path, names: list[str]) -> subprocess.CompletedProcess:
     """install.sh's wheel discovery and its first check, run in a folder holding empty files called `names`."""
     here = work / "release"
@@ -242,7 +276,7 @@ def test_wheel_discovery_picks_the_program_and_the_stub(work):
 def test_install_sh_has_the_one_command_shape_and_no_pip_uninstall():
     text = INSTALL_SH.read_text(encoding="utf-8")
     body = _function("install_program")
-    assert '"$py" -m pip install -q --upgrade "${WHEEL}[station,web]" "$STUB_WHEEL"' in body
+    assert '"$py" -m pip install -q --upgrade -c "$cons" "${WHEEL}[station,web]" "$STUB_WHEEL"' in body
     assert '"$py" -m pip install -q --force-reinstall --no-deps "$WHEEL" "$STUB_WHEEL"' in body
     assert "for script in filament-kit spoolwarden; do" in body and '[ -x "$VENV/bin/$script" ] || die' in body
     assert "pip uninstall" not in re.sub(r"(?m)^\s*#.*$", "", text)             # no separate uninstall step
