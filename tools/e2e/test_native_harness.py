@@ -408,3 +408,13 @@ def test_the_guided_answers_take_the_offered_port_when_the_run_holds_443():
                        ("Use the default storage locations? [Y/n]: ", ""),
                        ("Press Enter when the app is installed and you're ready to pair (or s to skip) ", "s")):
         assert next(reply for pattern, reply in scen.GUIDED_ANSWERS if re.search(pattern, text, re.S)) == want, text
+
+
+def test_the_forced_install_failure_goes_in_before_the_final_exec(tmp_path):
+    scen = _load("tools.e2e.scenarios_native")
+    (tmp_path / "install").mkdir()
+    script = tmp_path / "install" / "install.sh"
+    script.write_text("echo one\nexec /usr/local/bin/spoolwarden modules apply\n", encoding="utf-8", newline="\n")
+    scen.break_install(tmp_path)
+    lines = script.read_text(encoding="utf-8").splitlines()
+    assert lines.index("exit 1") < lines.index("exec /usr/local/bin/spoolwarden modules apply") and lines[0] == "echo one"

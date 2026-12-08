@@ -71,6 +71,18 @@ def run_in_pty(cmd: list[str], answers=GUIDED_ANSWERS, timeout: float = 1800, en
     return os.waitstatus_to_exitcode(status), out
 
 
+FINAL_EXEC = "\nexec /usr/local/bin/spoolwarden modules apply"     # install.sh's last command: it replaces the shell, so nothing after it runs
+
+
+def break_install(copy: Path) -> None:
+    """Make the install.sh of the release tree `copy` fail after the program install: the failure goes in before its final
+    exec (a line appended after the exec would never run)."""
+    path = copy / "install" / "install.sh"
+    head, tail = path.read_text(encoding="utf-8").rsplit(FINAL_EXEC, 1)
+    path.write_text(head + '\necho "e2e: forced failure after the program install" >&2\nexit 1' + FINAL_EXEC + tail,
+                    encoding="utf-8", newline="\n")
+
+
 class NativeScenariosMixin:
     """V1-V3, V6 and V6b with the helpers the import scenarios share, mixed into E2E."""
 
@@ -251,9 +263,6 @@ class NativeScenariosMixin:
         major, minor, patch = (int(x) for x in self.v2.split("."))
         bad = f"{major}.{minor}.{patch + 1}"          # a release newer than v2, built with an install.sh that fails at its end
 
-        def break_install(copy: Path) -> None:
-            with open(copy / "install" / "install.sh", "a", encoding="utf-8", newline="\n") as f:
-                f.write('\necho "e2e: forced failure after the program install" >&2\nexit 1\n')
         rel.build(bad, mutate=break_install)
         repo = "e2e/native-update-fails"
         rel.publish(old, repo=repo, dist=dist)
