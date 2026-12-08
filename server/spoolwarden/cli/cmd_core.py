@@ -321,7 +321,7 @@ def _handle_update(args, **_kw) -> int:
 COMMANDS: tuple[CommandSpec, ...] = (
     CommandSpec(
         path=("status",),
-        help="check services, Spoolman, key, certificate",
+        help="check services, the built-in inventory, key, certificate",
         args=(
             ArgSpec(("--station-pairing",), {"help": _argparse.SUPPRESS}),
             ArgSpec(("--history",), {"action": "store_true", "help": "show check changes in the last 7 or 30 days"}),

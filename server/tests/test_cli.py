@@ -695,6 +695,16 @@ def test_profiles_help_mentions_orca(capsys):
     assert "or with --orca the Orca Slicer library preset" in out
 
 
+def test_status_help_names_the_built_in_inventory():
+    import argparse
+
+    ap, _, _ = cli._build_parser()
+    sub = next(a for a in ap._actions if isinstance(a, argparse._SubParsersAction))
+    status_help = next(c.help for c in sub._choices_actions if c.dest == "status")
+    assert status_help == "check services, the built-in inventory, key, certificate"
+    assert "spoolman" not in status_help.lower()
+
+
 # ---------- C-M7: a root-only file read as another user ----------
 
 @pytest.mark.parametrize("argv", [["modules", "list"], ["remote", "firewall"]])
