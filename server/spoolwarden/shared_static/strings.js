@@ -6088,7 +6088,7 @@ window.SW_TEXT = Object.freeze({
   "inv_open_vendors": "Delete vendors and filaments in the Hub console",
   "inv_try_sample": "Try with sample data",
   "inv_first_run_title": "Your inventory is empty",
-  "inv_first_run_text": "Add your first spool, try the sample data, or bring your inventory over from Spoolman.",
+  "inv_first_run_text": "Add your first spool or try the sample data.",
   "inv_add_first_spool": "Add your first spool",
   "inv_printer_elsewhere": "points to another address",
   "inv_printer_none": "has no inventory setting",

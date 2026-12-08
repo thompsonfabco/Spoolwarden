@@ -6519,7 +6519,7 @@
   "inv_open_vendors": "Hersteller und Filamente in der Hub-Konsole löschen",
   "inv_try_sample": "Mit Beispieldaten ausprobieren",
   "inv_first_run_title": "Ihr Inventar ist leer",
-  "inv_first_run_text": "Fügen Sie Ihre erste Spule hinzu, probieren Sie die Beispieldaten aus oder übernehmen Sie Ihr Inventar aus Spoolman.",
+  "inv_first_run_text": "Fügen Sie Ihre erste Spule hinzu oder probieren Sie die Beispieldaten aus.",
   "inv_add_first_spool": "Erste Spule hinzufügen",
   "inv_printer_elsewhere": "verweist auf eine andere Adresse",
   "inv_printer_none": "hat keine Inventareinstellung",

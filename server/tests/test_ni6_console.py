@@ -150,6 +150,12 @@ def test_the_start_card_script_draws_the_first_run():
     assert "function firstRunRow(" in js and "first-run-import" not in js and "first-run-sample" in js
 
 
+def test_the_web_app_first_run_card_offers_no_import():
+    js = (STATIC.parent / "web" / "static" / "app-inventory.js").read_text(encoding="utf-8")
+    card = js[js.index("export function firstRun("):js.index("const sizeText")]
+    assert '"import"' not in card and "Spoolman" not in card
+
+
 # ---------- GET inventory/state ----------
 
 def test_state_of_a_fresh_hub(app, monkeypatch, tmp_path):

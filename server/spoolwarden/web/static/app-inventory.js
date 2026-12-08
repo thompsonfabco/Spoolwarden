@@ -37,9 +37,8 @@ export function firstRun(state, again) {
   if (!state || !state.empty || state.demo) return null;
   const line = resultLine(), sample = adminHandoffs(state).sample;
   return h("section", { class: "inventory__first" }, h("h2", { class: "settings__title" }, ft("inv_first_run_title", "Your inventory is empty")),
-    h("p", { class: "muted" }, ft("inv_first_run_text", "Add your first spool, try the sample data, or bring your inventory over from Spoolman.")),
-    h("p", { class: "inventory__actions" }, h("a", { class: "btn btn--primary", href: "#add", "data-action": "add-first-spool" }, ft("inv_add_first_spool", "Add your first spool")), " ", sample,
-      " ", handoff(state, "import", ft("inv_import_url", "Import from a Spoolman address")), " ", handoff(state, "import", ft("inv_import_file", "Import from a file"))), line);
+    h("p", { class: "muted" }, ft("inv_first_run_text", "Add your first spool or try the sample data.")),
+    h("p", { class: "inventory__actions" }, h("a", { class: "btn btn--primary", href: "#add", "data-action": "add-first-spool" }, ft("inv_add_first_spool", "Add your first spool")), " ", sample), line);
 }
 
 const sizeText = (n) => (typeof n === "number" ? (n >= 1048576 ? (n / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1024)) + " KB") : "");
