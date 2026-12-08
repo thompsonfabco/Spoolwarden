@@ -12,7 +12,7 @@ hooks it in (`add_parser`, `run`).
 
 The web console calls the data-returning halves; the CLI prints from them, with the same text as before:
     detect(p) -> dict           what `klipper add` / `detect` show, plus the Spoolman Moonraker reports to
-    pack_info(version, cfg, spoolman_url=, allow=) -> {version, sha256, url, lines}   the checked command (raises
+    pack_info(version, cfg, inventory_url=, allow=) -> {version, sha256, url, lines}   the checked command (raises
                                 ReleaseError); the two values, when given, are written into its install line
     pack_spoolman(kit_url, printer_host) -> {url, choices, allow, problem}   what to give pack_info for this printer
 """
@@ -108,20 +108,20 @@ def _is_ip(value) -> bool:
 
 
 def pack_info(version: str, cfg: dict | None = None, *, fetcher: release.Fetcher | None = None,
-              spoolman_url: str | None = None, allow=()) -> dict:
+              inventory_url: str | None = None, allow=()) -> dict:
     """The printer-pack install command for release `version`, pinned to the pack's SHA-256 from that release's
     signed SHA256SUMS (the signature is checked here): {version, sha256, url, lines} with `lines` the commands
-    to run on the printer, one per line. `spoolman_url` and `allow` (see pack_spoolman), when given, go into the install
+    to run on the printer, one per line. `inventory_url` and `allow` (see pack_spoolman), when given, go into the install
     line; it never carries --yes or --parts: the pack still asks about each part and shows each edit. Raises ReleaseError
     (a development build, no signed release, a bad signature, the pack not listed, no network, a value that isn't a plain
     address): then there is no command at all."""
-    if spoolman_url and not PACK_URL.fullmatch(spoolman_url):       # the value may hold a password: never in the error
+    if inventory_url and not PACK_URL.fullmatch(inventory_url):       # the value may hold a password: never in the error
         raise ReleaseError("the Spoolman URL for the printer must be a plain http:// or https:// address, with no "
                            "user or password")
     if any(not _is_ip(h) for h in allow):
         raise ReleaseError("each address lasttag allows must be an IP address: it compares them as text, so a name "
                            "would lock the kit out")
-    options = (f" --spoolman {shlex.quote(spoolman_url)}" if spoolman_url else "") + (
+    options = (f" --inventory {shlex.quote(inventory_url)}" if inventory_url else "") + (
         f" --allow {shlex.quote(','.join(allow))}" if allow else "")
     try:
         release.parse_version(version)

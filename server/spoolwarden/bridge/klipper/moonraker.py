@@ -27,6 +27,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from typing import Callable
 
 from ... import demo
@@ -98,12 +99,24 @@ class Moonraker:
         return getattr(self, "_direct_opener", _OPENER).open(req, timeout=self.timeout)
 
     def _call(self, method: str, path: str, *, query: dict | None = None, body: dict | None = None):
+        data = json.dumps(body).encode() if body is not None else None
+        raw = self._send(method, path, query=query, data=data,
+                         content_type="application/json" if data is not None else None)
+        try:
+            return json.loads(raw)["result"]
+        except (ValueError, KeyError, TypeError) as e:
+            log.debug("moonraker %s:%s %s %s -> invalid JSON (%s)",
+                      self.host, self.port, method, path, type(e).__name__)
+            raise MoonrakerError(f"{method} {path}: not a Moonraker answer ({type(e).__name__})") from None
+
+    def _send(self, method: str, path: str, *, query: dict | None = None, data: bytes | None = None,
+              content_type: str | None = None) -> bytes:
+        """One request; the answer's bytes (`_call` reads them as JSON, a file download keeps them as they are)."""
         demo.stop()                  # no call to a printer in the demo
         url = self.base + path + (("?" + urllib.parse.urlencode(query, safe=",")) if query else "")
-        data = json.dumps(body).encode() if body is not None else None
         headers = self._headers()
-        if data is not None:
-            headers["Content-Type"] = "application/json"
+        if content_type is not None:
+            headers["Content-Type"] = content_type
         req = urllib.request.Request(url, data=data, method=method, headers=headers)
         log.debug("moonraker %s:%s %s %s", self.host, self.port, method, path)
         try:
@@ -131,12 +144,7 @@ class Moonraker:
             log.debug("moonraker %s:%s %s %s -> answer larger than %d bytes",
                       self.host, self.port, method, path, MAX_BODY)
             raise MoonrakerError(f"{method} {path}: answer larger than {MAX_BODY} bytes")
-        try:
-            return json.loads(raw)["result"]
-        except (ValueError, KeyError, TypeError) as e:
-            log.debug("moonraker %s:%s %s %s -> invalid JSON (%s)",
-                      self.host, self.port, method, path, type(e).__name__)
-            raise MoonrakerError(f"{method} {path}: not a Moonraker answer ({type(e).__name__})") from None
+        return raw
 
     # --- reads ---------------------------------------------------------------------------------------------------
     def info(self) -> dict:
@@ -195,6 +203,28 @@ class Moonraker:
             self._call("DELETE", "/server/database/item", query={"namespace": ns, "key": key})
         except NotFound:
             pass        # already gone
+
+    def read_config_file(self, name: str) -> str:
+        """A file of Moonraker's `config` root as text (Moonraker's file API)."""
+        raw = self._send("GET", "/server/files/config/" + urllib.parse.quote(name))
+        try:
+            return raw.decode("utf-8")
+        except UnicodeDecodeError:
+            raise MoonrakerError(f"{name}: not text") from None
+
+    def write_config_file(self, name: str, text: str) -> None:
+        """Replace a file of Moonraker's `config` root (an upload); the caller reads it back to check it."""
+        boundary, crlf = "spoolwarden" + uuid.uuid4().hex, bytes((13, 10))
+        lines = [b"--" + boundary.encode()]
+        for key, value in (("root", "config"), ("path", "")):
+            lines += [f'Content-Disposition: form-data; name="{key}"'.encode(), b"", value.encode(), b"--" + boundary.encode()]
+        lines += [f'Content-Disposition: form-data; name="file"; filename="{name}"'.encode(),
+                  b"Content-Type: application/octet-stream", b"", text.encode("utf-8"), b"--" + boundary.encode() + b"--", b""]
+        self._send("POST", "/server/files/upload", data=crlf.join(lines),
+                   content_type=f"multipart/form-data; boundary={boundary}")
+
+    def restart_service(self, name: str = "moonraker") -> None:
+        self._call("POST", "/machine/services/restart", query={"service": name})
 
     # --- websocket -----------------------------------------------------------------------------------------------
     def ws_url(self) -> str:
