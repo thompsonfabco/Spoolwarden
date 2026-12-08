@@ -341,7 +341,10 @@ def _inventory_api_clients(req: dict) -> dict:
     if op not in ("list", "add", "remove", "role"):
         raise Refused(400, "the change is list, add, remove or role", field="change")
     if op == "list":
-        return clients.read().as_json()
+        try:
+            return clients.load().as_json()      # a list that cannot be read is said, never shown as empty
+        except (OSError, clients.ClientsError) as e:
+            raise Refused(500, f"{clients.UNREADABLE} ({e}).") from None
     address, name, role = req.get("address") or "", req.get("name") or "", req.get("role") or None
     if not address:
         raise Refused(400, "give the address of the tool", field="address")
