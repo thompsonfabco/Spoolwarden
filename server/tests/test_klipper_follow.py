@@ -501,17 +501,13 @@ def test_the_second_start_script_exits_0_when_the_queue_is_gone_and_starts_the_j
     script = argv[argv.index("-c") + 1]
     fake = tmp_path / "bin"       # a `systemctl` that only says it was called, so no real unit is started
     fake.mkdir()
-    (fake / "systemctl").write_text("#!/bin/sh
-echo started \"$@\" >&2
-exit 7
-", encoding="utf-8")
+    (fake / "systemctl").write_text(chr(10).join(["#!/bin/sh", 'echo started "$@" >&2', "exit 7", ""]), encoding="utf-8")
     (fake / "systemctl").chmod(0o755)
     monkeypatch.setenv("PATH", f"{fake}{os.pathsep}{os.environ['PATH']}")
     queue = str(tmp_path / "queue")
     gone = subprocess.run(["/bin/sh", "-c", script, "sh", queue, "the.service"], capture_output=True, text=True, check=False)
     assert gone.returncode == 0 and gone.stderr == ""
-    (tmp_path / "queue").write_text("add a
-", encoding="utf-8")
+    (tmp_path / "queue").write_text("add a" + chr(10), encoding="utf-8")
     here = subprocess.run(["/bin/sh", "-c", script, "sh", queue, "the.service"], capture_output=True, text=True, check=False)
     assert here.returncode == 7 and "started start --no-block the.service" in here.stderr
 
@@ -547,8 +543,7 @@ def test_a_full_queue_refuses_the_next_change_and_cuts_no_line(hub, monkeypatch)
     before = mig.follow_queue_path().read_bytes()
     with pytest.raises(mig.MigrationError, match="many changes waiting"):
         mig.queue_follow("a", "remove")
-    assert mig.follow_queue_path().read_bytes() == before and before == b"add a
-" * 3
+    assert mig.follow_queue_path().read_bytes() == before and before == (b"add a" + bytes([10])) * 3
     with pytest.raises(protocol.Refused) as refused:
         ops_printers._klipper_listener({"op": "klipper_listener", "id": "a", "change": "remove"})
     assert refused.value.status == 409 and "many changes waiting" in refused.value.message
