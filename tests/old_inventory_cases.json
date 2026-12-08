@@ -1,21 +1,21 @@
 [
  {
-  "id": "explicit-\u0073poolman-local-hub-on",
+  "id": "explicit-spoolman-local-hub-on",
   "cfg": {
-   "inventory_backend": "\u0073poolman",
-   "\u0073poolman_url": "http://127.0.0.1:7\u003912",
+   "inventory_backend": "spoolman",
+   "spoolman_url": "http://127.0.0.1:7912",
    "modules": {
     "server": true,
-    "\u0073poolman": true
+    "spoolman": true
    }
   },
   "names": true
  },
  {
-  "id": "explicit-\u0073poolman-hub-off",
+  "id": "explicit-spoolman-hub-off",
   "cfg": {
-   "inventory_backend": "\u0073poolman",
-   "\u0073poolman_url": "http://192.0.2.50:7\u003912",
+   "inventory_backend": "spoolman",
+   "spoolman_url": "http://192.0.2.50:7912",
    "modules": {
     "server": false,
     "station": true
@@ -26,10 +26,10 @@
  {
   "id": "old-feature-on-no-backend",
   "cfg": {
-   "\u0073poolman_url": "http://127.0.0.1:7\u003912",
+   "spoolman_url": "http://127.0.0.1:7912",
    "modules": {
     "server": true,
-    "\u0073poolman": true
+    "spoolman": true
    }
   },
   "names": true
@@ -37,7 +37,7 @@
  {
   "id": "no-backend-local-hub-on",
   "cfg": {
-   "\u0073poolman_url": "http://127.0.0.1:7\u003912",
+   "spoolman_url": "http://127.0.0.1:7912",
    "modules": {
     "server": true,
     "printers": true
@@ -48,7 +48,7 @@
  {
   "id": "no-backend-remote-hub-on",
   "cfg": {
-   "\u0073poolman_url": "http://192.0.2.50:7\u003912",
+   "spoolman_url": "http://192.0.2.50:7912",
    "modules": {
     "server": true,
     "printers": true
@@ -59,7 +59,7 @@
  {
   "id": "pre-modules-local",
   "cfg": {
-   "\u0073poolman_url": "http://127.0.0.1:7\u003912",
+   "spoolman_url": "http://127.0.0.1:7912",
    "port": 9000
   },
   "names": true
@@ -67,7 +67,7 @@
  {
   "id": "pre-modules-remote",
   "cfg": {
-   "\u0073poolman_url": "http://192.0.2.50:7\u003912",
+   "spoolman_url": "http://192.0.2.50:7912",
    "port": 9000
   },
   "names": true
@@ -82,7 +82,7 @@
  {
   "id": "weigh-station-local",
   "cfg": {
-   "\u0073poolman_url": "http://127.0.0.1:7\u003912",
+   "spoolman_url": "http://127.0.0.1:7912",
    "modules": {
     "server": false,
     "station": true
@@ -93,7 +93,7 @@
  {
   "id": "weigh-station-remote",
   "cfg": {
-   "\u0073poolman_url": "http://192.0.2.50:7\u003912",
+   "spoolman_url": "http://192.0.2.50:7912",
    "modules": {
     "server": false,
     "station": true
@@ -104,7 +104,7 @@
  {
   "id": "empty-modules-map",
   "cfg": {
-   "\u0073poolman_url": "http://192.0.2.50:7\u003912",
+   "spoolman_url": "http://192.0.2.50:7912",
    "modules": {}
   },
   "names": false
@@ -113,7 +113,7 @@
   "id": "native-hub",
   "cfg": {
    "inventory_backend": "native",
-   "\u0073poolman_url": "http://127.0.0.1:7913",
+   "spoolman_url": "http://127.0.0.1:7913",
    "inventory_url": "http://127.0.0.1:7913",
    "modules": {
     "server": true,
@@ -126,7 +126,7 @@
   "id": "native-no-modules",
   "cfg": {
    "inventory_backend": "native",
-   "\u0073poolman_url": "http://127.0.0.1:7913",
+   "spoolman_url": "http://127.0.0.1:7913",
    "inventory_url": "http://127.0.0.1:7913"
   },
   "names": false
@@ -135,10 +135,10 @@
   "id": "native-with-old-feature-left-on",
   "cfg": {
    "inventory_backend": "native",
-   "\u0073poolman_url": "http://127.0.0.1:7913",
+   "spoolman_url": "http://127.0.0.1:7913",
    "modules": {
     "server": true,
-    "\u0073poolman": true
+    "spoolman": true
    }
   },
   "names": true

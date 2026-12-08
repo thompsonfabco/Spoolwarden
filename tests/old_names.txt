@@ -134,6 +134,7 @@ KEEP | server/spoolwarden/backup/archive.py | (?i)spoolman|7912|/api/v1/ | 26 | 
 KEEP | server/spoolwarden/backup/verifier.py | (?i)spoolman|7912|/api/v1/ | 12 | S4 | Spoolman archives are imported, retire 0.9.0
 KEEP | server/spoolwarden/backup/policy.py | (?i)spoolman|7912|/api/v1/ | 5 | S4 | Spoolman archives are imported, retire 0.9.0
 KEEP | server/tests/test_inventory_migration.py | (?i)spoolman|7912|/api/v1/ | 98 | S4 | importer tests, retire 0.9.0
+KEEP | tests/old_inventory_cases.json | (?i)spoolman|7912|/api/v1/ | 20 | S4 | the shared old-inventory rule cases (install preflight and server), retire 0.9.0
 BRIDGE | get.sh | move a Hub that still runs on Spoolman | 1 | S10 | 0.9.0
 BRIDGE | install/install.sh | moves a Hub off Spoolman|Spoolman keeps running for the copy|u != "spoolman\.service" | 3 | S10 | 0.9.0
 BRIDGE | install/migrate_preflight.py | (?i)spoolman|7912|/api/v1/ | 50 | S10 | 0.9.0
