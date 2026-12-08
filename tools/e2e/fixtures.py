@@ -38,7 +38,12 @@ ETC, STATE, OPT = Path("/etc/filament-kit"), Path("/var/lib/filament-kit"), Path
 VENV_PY = OPT / "venv" / "bin" / "python"
 KIT = "https://127.0.0.1:8710"
 WEB = "http://127.0.0.1:8101"
-SPOOLMAN = "http://127.0.0.1:7912/api/v1"
+NATIVE_MODULES = "server,printers,web"      # the modules every e2e install names: native inventory only, no Spoolman module
+NATIVE_SINCE = (0, 7, 7)      # the first release whose fresh install is native: an older tag would install Spoolman
+INVENTORY_UNIT = "filament-kit-inventory.service"       # the native inventory service's unit
+HUB_UNITS = (INVENTORY_UNIT, "filament-kit.service", "filament-kit-web.service")      # what a running e2e Hub has active
+# Where Spoolman used to live on a Hub: none of these may exist after any native install (V1-V3, V13).
+OLD_SPOOLMAN_PATHS = (Path("/opt/spoolman"), Path("/var/lib/spoolman"), Path("/etc/systemd/system/spoolman.service"))
 TREE_PARTS = (
     "get.sh",
     "install",
@@ -240,6 +245,50 @@ def _user_name(uid: int) -> str | None:
         return pwd.getpwuid(uid).pw_name
     except KeyError:
         return None
+
+
+_INVENTORY_CALL = """
+import json, sys
+from spoolwarden import config
+from spoolwarden.spoolman import Spoolman, SpoolmanError
+try:
+    from spoolwarden.inventory_backends import configured_client
+except ImportError:                      # an older release: the plain client on the configured address
+    configured_client = None
+method, path, body = json.loads(sys.argv[1])
+cfg = config.load()
+client = configured_client(cfg, default=Spoolman) if configured_client else Spoolman(cfg["spoolman_url"])
+try:
+    print(json.dumps([200, client._request(method, path, body)]))
+except SpoolmanError as e:
+    print(json.dumps([e.status or 0, str(e)]))
+"""        # runs in the Hub's venv as the service user: the inventory is reached as the Hub reaches it, never by a raw port
+
+
+def inventory(method: str, path: str, body=None) -> tuple[int, object]:
+    """One request to the Hub's inventory as the Hub makes it (path under /api/v1, e.g. "/spool/3"): (status, answer)."""
+    r = subprocess.run(
+        ["runuser", "-u", "filament-kit", "--", str(VENV_PY), "-I", "-c", _INVENTORY_CALL, json.dumps([method, path, body])],
+        capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL,
+        env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LANG": "C.UTF-8"},
+    )
+    try:
+        code, answer = json.loads(r.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        return 0, (r.stdout + r.stderr)[-600:]
+    return code, answer
+
+
+def spoolman_leftovers() -> list[str]:
+    """What of the old Spoolman is on this host: its program, data, unit file and system user (empty on a native Hub)."""
+    import pwd
+    left = [str(p) for p in OLD_SPOOLMAN_PATHS if p.exists()]
+    try:
+        pwd.getpwnam("spoolman")
+        left.append("user spoolman")
+    except KeyError:
+        pass
+    return left
 
 
 def units_active(*units: str) -> dict[str, str]:

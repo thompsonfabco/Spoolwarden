@@ -12,9 +12,10 @@ from tools.e2e import fixtures as fx
 from tools.e2e.registry import NEEDS, SCENARIOS
 from tools.e2e.scenarios_core import CoreScenariosMixin
 from tools.e2e.scenarios_enterprise import EnterpriseScenariosMixin
+from tools.e2e.scenarios_native import NativeScenariosMixin
 
 
-class E2E(CoreScenariosMixin, EnterpriseScenariosMixin):
+class E2E(CoreScenariosMixin, EnterpriseScenariosMixin, NativeScenariosMixin):
     """End-to-end scenario runner coordinating host state and scenario execution."""
 
     def __init__(self, run: fx.Run, rel: fx.Releases, previous: str | None = None,
@@ -88,7 +89,7 @@ class E2E(CoreScenariosMixin, EnterpriseScenariosMixin):
             mods = fx.read_cfg().get("modules") or {}
         except (OSError, ValueError):
             return False
-        return bool(mods.get("server")) and bool(mods.get("spoolman"))
+        return bool(mods.get("server"))
 
     def _token_works(self) -> bool:
         if self.token is None or self.spool is None:
@@ -115,11 +116,11 @@ class E2E(CoreScenariosMixin, EnterpriseScenariosMixin):
                   flush=True)
             if fx.nothing_installed():
                 fx.uninstall(run, rel, f"known-state-{key}-uninstall")
-            r = rel.get_sh(["--repo", fx.OWNER_REPO, "--version", self.v1, "--modules", "spoolman,server,printers,web",
+            r = rel.get_sh(["--repo", fx.OWNER_REPO, "--version", self.v1, "--modules", fx.NATIVE_MODULES,
                             "--set", f"web.public_url={fx.PUBLIC_URL}"], f"known-state-{key}-install")
             if r.returncode == 0:
                 self.foreign_install = False        # v1 is what is installed now: the check below may say so
-            run.check(key, f"known state: get.sh installs {self.v1} (spoolman,server,printers,web)",
+            run.check(key, f"known state: get.sh installs {self.v1} (server,printers,web)",
                       r.returncode == 0 and self._is_server_v1(), r.stdout[-1500:] + r.stderr[-800:])
             if r.returncode:
                 raise fx.Fail("could not bring the host to the known state; see the log")
@@ -128,7 +129,7 @@ class E2E(CoreScenariosMixin, EnterpriseScenariosMixin):
             if self.printer is not None:            # and the printer entry: g then has none to compare
                 self.printer.close()
                 self.printer = None
-            fx.wait_for(lambda: fx.http("GET", f"{fx.SPOOLMAN}/info")[0] == 200 or None, 120, 2)
+            fx.wait_for(lambda: fx.inventory("GET", f"/info")[0] == 200 or None, 120, 2)
             fx.wait_for(lambda: fx.jhttp("GET", f"{fx.KIT}/api/info")[0] == 200 or None, 90, 2)
         if need == "seeded" and not self._token_works():
             print("  (known state: pairing the e2e phone and adding its spool with the tag)", flush=True)
@@ -146,7 +147,7 @@ class E2E(CoreScenariosMixin, EnterpriseScenariosMixin):
                                body={"items": [fx.SEED_ITEM], "dry_run": False, "tag": fx.UID})
         if code != 200 or not isinstance(added, dict) or len(added.get("spool_ids") or []) != 1:
             raise fx.Fail(f"known state: adding the spool failed: {code} {added}")
-        code, sp = fx.jhttp("GET", f"{fx.SPOOLMAN}/spool/{added['spool_ids'][0]}")
+        code, sp = fx.inventory("GET", f"/spool/{added['spool_ids'][0]}")
         self.spool = sp if code == 200 and isinstance(sp, dict) else None
         self.run.check(sc, "known state: paired, one spool with the tag", self._token_works(), f"{code}")
 
@@ -181,7 +182,7 @@ def main() -> int:
         for key in want:
             title, meth = SCENARIOS[key]
             print(f"\n==> {title}", flush=True)
-            if key not in ("a", "f", "h", "i") and "a" in want and not e2e.installed:     # f and h install their own
+            if key not in ("a", "f", "h", "i") and not key.startswith("v") and "a" in want and not e2e.installed:     # f and h install their own
                 status[key] = "skip: the install (a) failed"
                 print(f"  SKIP {status[key]}")
                 continue

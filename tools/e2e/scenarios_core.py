@@ -29,15 +29,15 @@ class CoreScenariosMixin:
                       r.stderr)
             left = fx.nothing_installed()
             run.check(sc, f"{what}: nothing installed", not left, ", ".join(left))
-        r = rel.get_sh(["--repo", fx.OWNER_REPO, "--modules", "spoolman,server,printers,web",
+        r = rel.get_sh(["--repo", fx.OWNER_REPO, "--modules", fx.NATIVE_MODULES,
                         "--set", f"web.public_url={fx.PUBLIC_URL}"], "get-install")
-        run.check(sc, f"get.sh installs {self.v1} (spoolman,server,printers,web, no terminal)",
+        run.check(sc, f"get.sh installs {self.v1} (server,printers,web, no terminal)",
                   r.returncode == 0 and f"verified Spoolwarden {self.v1}" in r.stderr, r.stdout[-1500:] + r.stderr)
         if r.returncode:
             raise fx.Fail("install failed; see the log")
         self.installed = True
-        act = fx.units_active("spoolman.service", "filament-kit.service", "filament-kit-web.service")
-        run.check(sc, "spoolman, filament-kit and filament-kit-web active", set(act.values()) == {"active"}, str(act))
+        act = fx.units_active(*fx.HUB_UNITS)
+        run.check(sc, "inventory, filament-kit and filament-kit-web active", set(act.values()) == {"active"}, str(act))
         # the services may still be binding their ports right after get.sh: a refused connection is retried
         code, info = fx.wait_for(
             lambda: (lambda c: c if c[0] == 200 else None)(fx.jhttp("GET", f"{fx.KIT}/api/info")),
@@ -48,12 +48,14 @@ class CoreScenariosMixin:
         run.check(sc, "kit API answers with the installed version",
                   code == 200 and isinstance(info, dict) and info.get("version") == self.v1, str(info))
         code, _ = fx.wait_for(
-            lambda: (lambda c: c if c[0] == 200 else None)(fx.http("GET", f"{fx.SPOOLMAN}/info")),
+            lambda: (lambda c: c if c[0] == 200 else None)(fx.inventory("GET", f"/info")),
             120,
             2,
-            "Spoolman",
+            "the inventory",
         ) or (0, b"")
-        run.check(sc, "Spoolman answers (real Spoolman 0.27, downloaded by the spoolman module)", code == 200)
+        run.check(sc, "the native inventory answers", code == 200)
+        left = fx.spoolman_leftovers()
+        run.check(sc, "no Spoolman user, program, data or unit is on the host", not left, ", ".join(left))
         # active isn't listening yet: the web unit takes a moment to bind its port
         code, body = fx.wait_for(
             lambda: (lambda c: c if c[0] == 200 else None)(fx.http("GET", f"{fx.WEB}/health")),
@@ -99,15 +101,15 @@ class CoreScenariosMixin:
         item = fx.SEED_ITEM
 
         def spool_count() -> int:
-            c, spools = fx.jhttp("GET", f"{fx.SPOOLMAN}/spool?allow_archived=true")
+            c, spools = fx.inventory("GET", f"/spool?allow_archived=true")
             if c != 200 or not isinstance(spools, list):
-                raise fx.Fail(f"cannot list Spoolman's spools: {c}")
+                raise fx.Fail(f"cannot list the inventory's spools: {c}")
             return len(spools)
 
         n_before = spool_count()
         code, dry = fx.jhttp("POST", f"{fx.KIT}/api/intake/add", headers=auth, body={"items": [item], "dry_run": True})
         n_after = spool_count()
-        run.check(sc, "dry run answers dry and adds no spool to Spoolman",
+        run.check(sc, "dry run answers dry and adds no spool to the inventory",
                   code == 200 and isinstance(dry, dict) and dry.get("dry") is True and n_after == n_before,
                   f"{code} {dry} spools {n_before} -> {n_after}")
         code, added = fx.jhttp("POST", f"{fx.KIT}/api/intake/add", headers=auth,
@@ -119,9 +121,9 @@ class CoreScenariosMixin:
         if not ok:
             raise fx.Fail("manual add failed")
         sid = added["spool_ids"][0]
-        code, sp = fx.jhttp("GET", f"{fx.SPOOLMAN}/spool/{sid}")
+        code, sp = fx.inventory("GET", f"/spool/{sid}")
         f = (sp or {}).get("filament") or {} if isinstance(sp, dict) else {}
-        run.check(sc, "the spool is in Spoolman with its filament, vendor and tag",
+        run.check(sc, "the spool is in the inventory with its filament, vendor and tag",
                   code == 200 and f.get("name") == "E2E PLA Red" and (f.get("vendor") or {}).get("name") ==
                   "E2E Test Co" and json.loads(((sp.get("extra") or {}).get("nfc_id")) or "null") == fx.UID,
                   json.dumps(sp)[:600])
@@ -191,8 +193,8 @@ class CoreScenariosMixin:
             run.check(sc, f"... for AMS {fx.SLOT_ADDR[0]} tray {fx.SLOT_ADDR[1]} with the preset's filament id",
                       (int(w["ams_id"]), int(w["tray_id"])) == fx.SLOT_ADDR and w.get("tray_info_idx") == self.fid,
                       json.dumps(w))
-        code, sp = fx.jhttp("GET", f"{fx.SPOOLMAN}/spool/{self.spool['id']}")
-        run.check(sc, f"Spoolman shows the spool in the printer's {fx.SLOT}",
+        code, sp = fx.inventory("GET", f"/spool/{self.spool['id']}")
+        run.check(sc, f"the inventory shows the spool in the printer's {fx.SLOT}",
                   code == 200 and str((sp or {}).get("location") or "").endswith(f"AMS {fx.SLOT}"),
                   str((sp or {}).get("location")))
         # the CLI asks the running server, which holds the printer (a live bug: its own second connection got nothing)
@@ -272,7 +274,7 @@ class CoreScenariosMixin:
                   r.stdout[-1500:] + r.stderr[-800:])
         act = fx.wait_for(
             lambda: (lambda a: a if set(a.values()) == {"active"} else None)(
-                fx.units_active("spoolman.service", "filament-kit.service", "filament-kit-web.service")
+                fx.units_active(*fx.HUB_UNITS)
             ),
             60,
             2,

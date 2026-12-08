@@ -23,7 +23,7 @@ on its own thread: begin_update() hands the selection to the UI thread and
 blocks only that thread, and HTTP never stalls the UI.
 
 Matching, per compatible and visible filament preset:
-  ids     filament_notes line "Spoolman filament ids: 1, 13, 14" naming this spool's
+  ids     filament_notes line "Inventory filament ids: 1, 13, 14" (or the older "Spoolman filament ids:") naming this spool's
           filament (one preset per brand + product line, printer and nozzle) wins outright
   type    filament_type equal to the Spoolman material (or one contains the other)
   vendor  filament_vendor equal to / containing the Spoolman vendor
@@ -171,14 +171,15 @@ def candidates(bundle):
             "vendor": first_value(preset.config_value("filament_vendor")),
             "type": first_value(preset.config_value("filament_type")),
             "is_user": preset.is_user(),
-            "spoolman_ids": spoolman_ids(preset.config_value("filament_notes")),
+            "inventory_ids": inventory_ids(preset.config_value("filament_notes")),
         })
     return found
 
 
-def spoolman_ids(notes):
-    """Spoolman filament ids a preset claims in its notes: 'Spoolman filament ids: 1, 13' -> {1, 13}."""
-    found = re.search(r"Spoolman filament ids?:\s*([\d,\s]+)", str(notes or ""))
+def inventory_ids(notes):
+    """Filament ids a preset claims in its notes, in either spelling: 'Inventory filament ids: 1, 13' (written now)
+    or 'Spoolman filament ids: 1, 13' (older presets, read forever) -> {1, 13}."""
+    found = re.search(r"(?:Inventory|Spoolman) filament ids?:\s*([\d,\s]+)", str(notes or ""))
     return {int(n) for n in re.findall(r"\d+", found.group(1))} if found else set()
 
 
@@ -203,9 +204,9 @@ def choose(presets, spool, current, remembered, slot=SLOT, published=None):
     """Return (preset name, how it was chosen); raise with the candidates on a tie."""
     if published and published in {p["name"] for p in presets}:
         return published, "preset Spoolwarden published"
-    listed = [p for p in presets if spool["filament_id"] in p["spoolman_ids"]]
+    listed = [p for p in presets if spool["filament_id"] in p["inventory_ids"]]
     if len(listed) == 1:
-        return listed[0]["name"], "Spoolman filament id in preset notes"
+        return listed[0]["name"], "filament id in preset notes"
     if listed:       # two or more presets list this filament id: the pick is among them, as the module notes say
         presets = listed
     names = {p["name"] for p in presets}
