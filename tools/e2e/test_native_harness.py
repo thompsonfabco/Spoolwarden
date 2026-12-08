@@ -401,3 +401,7 @@ def test_the_guided_answers_take_the_offered_port_when_the_run_holds_443():
     prompt = "Port for the Hub [8710]: "
     first = next(reply for pattern, reply in scen.GUIDED_ANSWERS if re.search(pattern, prompt, re.S))
     assert first == ""          # an empty answer takes the offered port
+    for text, want in (("Display name shown in the phone app (any text) [pp-host]: ", ""),
+                       ("Use the default storage locations? [Y/n]: ", ""),
+                       ("Press Enter when the app is installed and you're ready to pair (or s to skip) ", "s")):
+        assert next(reply for pattern, reply in scen.GUIDED_ANSWERS if re.search(pattern, text, re.S)) == want, text
