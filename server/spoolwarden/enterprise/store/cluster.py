@@ -468,20 +468,36 @@ def ensure_createcluster_conf(
     return True
 
 
+def _keep_main(major: int, why: str) -> bool:
+    """Say that a `<major>/main` cluster is left alone and why (it may be somebody's); always False (nothing dropped)."""
+    print(f"warning: the PostgreSQL cluster {major}/main was not dropped: {why}")
+    return False
+
+
 def drop_accidental_main_cluster(
     major: int,
-    preexisting_main_clusters: set[tuple[int, str]] | list[tuple[int, str]],
+    preexisting_main_clusters: set[tuple[int, str]] | list[tuple[int, str]] | None,
     *,
+    preexisting_packages: list[str] | tuple[str, ...] = (),
     run: Callable[..., Any] | None = None,
 ) -> bool:
-    """Fallback (§7.2#1): drop `<major>/main` ONLY if this run created it and it holds only default databases."""
-    pre = {(int(m), str(n)) for m, n in preexisting_main_clusters}
-    if (major, "main") in pre:
-        return False
+    """Fallback (§7.2#1): drop `<major>/main` ONLY on positive evidence that this apply's package step created it:
+    a `pg_lsclusters` snapshot was taken before that step (`preexisting_main_clusters` is not None) and had no such
+    cluster, `postgresql-<major>` was not installed before it, and the cluster is running and holds nothing but the
+    default databases. Anything else leaves it alone, with a warning when a `main` is there."""
     mains = [c for c in list_clusters(run=run) if c["major"] == major and c["name"] == "main"]
     if not mains:
         return False
     main = mains[0]
+    if preexisting_main_clusters is None:
+        return _keep_main(major, "no cluster list was taken before the package step, so it cannot be shown to be new")
+    pre = {(int(m), str(n)) for m, n in preexisting_main_clusters}
+    if (major, "main") in pre:
+        return _keep_main(major, "it existed before this install")
+    if f"postgresql-{major}" in set(preexisting_packages):
+        return _keep_main(major, f"postgresql-{major} was installed before this install, so it did not create it")
+    if main["status"] != "online":
+        return _keep_main(major, f"it is not running ({main['status']}), so its databases cannot be read")
     try:
         res = _call_run(
             run,
@@ -504,10 +520,10 @@ def drop_accidental_main_cluster(
             capture=True,
         )
     except (FileNotFoundError, subprocess.CalledProcessError, OSError):
-        return False
+        return _keep_main(major, "its databases could not be read")
     dbs = {line.strip() for line in (getattr(res, "stdout", "") or "").splitlines() if line.strip()}
     if not dbs or not dbs.issubset(_DEFAULT_DATABASES):
-        return False
+        return _keep_main(major, "it holds a database of its own" if dbs else "its databases could not be read")
     _call_run(run, ["pg_dropcluster", "--stop", str(major), "main"], check=True)
     return True
 
@@ -925,7 +941,7 @@ def provision_local_cluster(
     root: Path = Path("/"),
     run: Callable[..., Any] | None = None,
     preexisting_packages: list[str] | tuple[str, ...] = (),
-    preexisting_main_clusters: list[tuple[int, str]] | set[tuple[int, str]] = (),
+    preexisting_main_clusters: list[tuple[int, str]] | set[tuple[int, str]] | None = None,
     socket_dir: Path | str = SOCKET_DIR,
     bootstrap_sql: Path = BOOTSTRAP_SQL,
     db_xml_path: Path | None = None,
@@ -941,7 +957,8 @@ def provision_local_cluster(
     if info is None:
         major = choose_major(root=root)
         # Fallback (§7.2#1): drop an empty `main` cluster created by apt during this run.
-        drop_accidental_main_cluster(major, preexisting_main_clusters, run=run)
+        drop_accidental_main_cluster(major, preexisting_main_clusters, preexisting_packages=preexisting_packages,
+                                     run=run)
         _call_run(
             run,
             [

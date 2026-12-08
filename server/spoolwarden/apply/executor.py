@@ -432,7 +432,7 @@ def _enterprise_db(ex: _Exec, state: str | bool, *, resolve: Callable[[str], lis
             root=ex.root,
             run=ex._run,
             preexisting_packages=ex.pg_prep.get("preexisting_packages", ()),
-            preexisting_main_clusters=ex.pg_prep.get("preexisting_main_clusters", ()),
+            preexisting_main_clusters=ex.pg_prep.get("preexisting_main_clusters"),   # None: prep did not run, no drop
         )
         cluster.migrate_and_import_events(end_sessions=was_off)
         _write_enterprise_db_dropins(ex, on=True, major=info.major, local=True)

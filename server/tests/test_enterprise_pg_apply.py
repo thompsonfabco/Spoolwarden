@@ -347,6 +347,94 @@ def test_a_runner_that_cannot_capture_output_fails_loudly():
         cluster._call_run(plain, ["true"], check=False, capture=True)
 
 
+MAIN_16 = "16 main 5432 online postgres /var/lib/postgresql/16/main /var/log/pg.log"   # the cluster apt makes by default
+
+
+class _AptMakesMain(FakeRunner):
+    """A FakeRunner whose apt-get run creates the `16 main` cluster (what the package step does without our config)."""
+
+    def __init__(self, *, main_line: str = MAIN_16, **kw):
+        super().__init__(**kw)
+        self.main_line = main_line                # how pg_lsclusters shows the cluster apt creates
+
+    def __call__(self, cmd, **kw):
+        if cmd[0] == "apt-get":
+            self.calls.append(list(cmd))
+            self.lsclusters.append(self.main_line)
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+        return super().__call__(cmd, **kw)
+
+
+def _db_on_real_runner(tmp_path, monkeypatch, runner, actions):
+    """apply.execute(actions) with its own run_checked; only subprocess.run is replaced. Returns the pg_dropcluster calls."""
+    monkeypatch.setattr(apply_systemd_units, "_no_systemd", lambda: False)
+    monkeypatch.setattr(subprocess, "run", _subprocess_run_of(runner))
+    monkeypatch.setattr(cluster, "distro_default_major", lambda **kw: 16)
+    monkeypatch.setattr(cluster, "run_bootstrap", lambda port, **kw: None)
+    monkeypatch.setattr(cluster, "migrate_and_import_events", lambda **kw: (4, 12))
+    apply.execute(actions, resources=INSTALL, root=tmp_path / "root")
+    return [c for c in runner.calls if c[0] == "pg_dropcluster"]
+
+
+PREP_APT_DB = [Action("enterprise_db_prep"), Action("apt", "postgresql-16"), Action("enterprise_db", "on")]
+
+
+def test_a_main_cluster_that_existed_before_the_install_is_never_dropped(tmp_path, monkeypatch, capsys):
+    runner = FakeRunner(lsclusters=[MAIN_16])
+    assert _db_on_real_runner(tmp_path, monkeypatch, runner, PREP_APT_DB) == []
+    assert "16/main was not dropped: it existed before this install" in capsys.readouterr().out
+
+
+def test_the_main_cluster_apt_created_during_this_apply_is_dropped_once(tmp_path, monkeypatch):
+    runner = _AptMakesMain()
+    drops = _db_on_real_runner(tmp_path, monkeypatch, runner, PREP_APT_DB)
+    assert drops == [["pg_dropcluster", "--stop", "16", "main"]]
+    assert sum(c[0] == "pg_createcluster" for c in runner.calls) == 1
+
+
+def test_a_main_cluster_that_existed_before_and_holds_a_database_is_kept_with_a_warning(tmp_path, monkeypatch, capsys):
+    runner = FakeRunner(lsclusters=[MAIN_16], dbs=["postgres", "template0", "template1", "shop"])
+    assert _db_on_real_runner(tmp_path, monkeypatch, runner, PREP_APT_DB) == []
+    assert "16/main was not dropped" in capsys.readouterr().out
+    assert not any(c[0] == "pg_dropcluster" for c in runner.calls)
+
+
+def test_a_new_main_cluster_that_holds_a_database_is_kept_with_a_warning(tmp_path, monkeypatch, capsys):
+    runner = _AptMakesMain(dbs=["postgres", "template0", "template1", "shop"])
+    assert _db_on_real_runner(tmp_path, monkeypatch, runner, PREP_APT_DB) == []
+    assert "holds a database of its own" in capsys.readouterr().out
+
+
+def test_a_stopped_new_main_cluster_is_not_dropped(tmp_path, monkeypatch, capsys):
+    runner = _AptMakesMain(main_line="16 main 5432 down postgres /var/lib/postgresql/16/main /var/log/pg.log")
+    assert _db_on_real_runner(tmp_path, monkeypatch, runner, PREP_APT_DB) == []
+    assert "it is not running (down)" in capsys.readouterr().out
+
+
+def test_a_new_main_cluster_whose_databases_cannot_be_read_is_not_dropped(tmp_path, monkeypatch, capsys):
+    class Unreadable(_AptMakesMain):
+        def __call__(self, cmd, **kw):
+            if cmd[:4] == ["runuser", "-u", "postgres", "--"] and "-c" in cmd:
+                raise subprocess.CalledProcessError(2, cmd)
+            return super().__call__(cmd, **kw)
+    assert _db_on_real_runner(tmp_path, monkeypatch, Unreadable(), PREP_APT_DB) == []
+    assert "its databases could not be read" in capsys.readouterr().out
+
+
+def test_no_snapshot_before_the_package_step_means_no_drop(tmp_path, monkeypatch, capsys):
+    """Without the prep action nothing shows the cluster is new: it stays, and the output says why."""
+    runner = FakeRunner(lsclusters=[MAIN_16])
+    assert _db_on_real_runner(tmp_path, monkeypatch, runner, [Action("enterprise_db", "on")]) == []
+    assert "no cluster list was taken before the package step" in capsys.readouterr().out
+
+
+def test_a_main_cluster_is_kept_when_the_server_package_was_there_before(tmp_path, monkeypatch, capsys):
+    """postgresql-16 was installed before this apply, so the package step cannot have created a cluster."""
+    runner = _AptMakesMain(installed_pkgs={"postgresql-16"})
+    assert _db_on_real_runner(tmp_path, monkeypatch, runner, PREP_APT_DB) == []
+    assert "postgresql-16 was installed before this install" in capsys.readouterr().out
+
+
 # ---------------------------------------------------------------- cluster.py unit tests
 
 
