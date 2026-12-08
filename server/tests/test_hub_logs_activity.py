@@ -15,6 +15,10 @@ from test_hub_page_audit import _serve, hub_app  # noqa: F401
 from test_hub_presets_ui import AsHttps, T, _drive
 from test_setup_page import CODE
 
+from spoolwarden import modules
+
+UNIT = modules.MODULES["server"].units[0]     # the Hub's own service: listed whenever the Hub runs, not the first in the list
+
 UNDONE_NOTE = "The printer still shows what it was set to."
 CHANGED = "This changed again since, so it cannot be undone."
 
@@ -395,11 +399,11 @@ def test_an_address_naming_a_service_opens_service_logs(stubbed, tmp_path):
     url, _ = stubbed
     page = _drive(url, tmp_path, PRELUDE + r"""
 document.documentElement.setAttribute("data-look", "console");
-location.hash = "#logs/spoolman.service";
+location.hash = "#logs/__UNIT__";
 await until(() => $(".logs .logs__controls .field select"), "the service controls");
 return { choice: $('input[name="logs-view"]:checked').value, unit: $(".logs .logs__controls .field select").value };
-""")
-    assert page == {"choice": "service", "unit": "spoolman.service"}
+""".replace("__UNIT__", UNIT))
+    assert page == {"choice": "service", "unit": UNIT}
 
 
 LOOKS = r"""
