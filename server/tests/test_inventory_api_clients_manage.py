@@ -71,6 +71,15 @@ def test_list_on_an_empty_hub_says_so_and_states_the_two_rules(root_env, capsys)
     assert "send no credentials" in out and "only read" in out
     assert clients.PRINTER_RULE in flat(out)
 
+def test_list_says_when_the_file_cannot_be_read_or_is_broken(root_env, capsys, monkeypatch):
+    clients.path().parent.mkdir(parents=True, exist_ok=True)
+    clients.path().write_bytes(b"<not the list")
+    rc, out, err = run(capsys, ["inventory", "api-clients", "list"])
+    assert rc == 1 and "could not be read" in err and "No tools are listed" not in out
+    monkeypatch.setattr(clients, "load", lambda file=None: (_ for _ in ()).throw(PermissionError("denied")))
+    rc, out, err = run(capsys, ["inventory", "api-clients", "list"])
+    assert rc == 1 and "could not be read" in err and "denied" in err and "No tools are listed" not in out
+
 
 def test_add_list_role_remove_round_trip(root_env, synced, capsys):
     rc, out, _ = run(capsys, ["inventory", "api-clients", "add", HOME_ADDR, "--name", "Home Assistant"])
