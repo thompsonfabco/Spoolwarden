@@ -1052,6 +1052,30 @@ def test_phase_4_is_written_just_before_the_first_step_that_replaces_program_fil
     for later in ('rm -rf "$VENV"', 'pip install -q --upgrade pip', "install_program" + chr(10)):
         assert at < main.index(later), later
     assert main.count("migrate_phase 4") == 1
+    probe = main.index('[ "$MIGRATE" -ne 3 ] || migrate_pip_probe')       # the first pip step: before phase 4 and the marker
+    assert main.index('install -y python3-venv curl') < probe < at
+    assert main.count("migrate_pip_probe") == 1
+
+
+@unix
+@pytest.mark.parametrize("pip_rc", [0, 1])
+def test_the_first_pip_step_runs_in_a_scratch_venv_and_a_failure_changes_nothing(box, harness, pip_rc):
+    """with the package index out of reach the run ends before phase 4; the scratch folder is gone either way."""
+    scratch = box.root / "scratch"
+    scratch.mkdir()
+    fake = box.root / "fake-venv-python"       # what `python3 -m venv DIR` leaves as DIR/bin/python: it logs and exits as told
+    fake.write_text("#!/bin/bash" + chr(10) + 'echo "pip $*" >> "$BOX_LOG"' + chr(10) + 'exit "${BOX_PIP_RC:-0}"' + chr(10))
+    fake.chmod(0o755)
+    _stub(box, "python3", 'if [ "$1 $2" = "-m venv" ]; then mkdir -p "$3/bin"; cp "$BOX_ROOT/fake-venv-python" "$3/bin/python"; fi')
+    f = harness("migrate_pip_probe")
+    p = subprocess.run([BASH, str(f)], capture_output=True, text=True, timeout=60,
+                       env={**box.env, "TMPDIR": str(scratch), "BOX_PIP_RC": str(pip_rc)})
+    assert any(c.startswith("pip -m pip install -q --upgrade pip") for c in calls(box)), (p.stderr, calls(box))
+    assert list(scratch.iterdir()) == [] and not (box.mroot / "0.8.0" / ".phase").exists()
+    if pip_rc:
+        assert p.returncode == 1 and "nothing was changed" in p.stderr
+    else:
+        assert p.returncode == 0, p.stderr
 
 
 @unix
