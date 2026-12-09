@@ -459,14 +459,17 @@ def test_f059d_the_setup_job_unit_is_hardened_without_breaking_its_root_work():
     # a job installs packages (setuid files), writes /etc, /opt and the state folders, and runs udevadm trigger (/sys)
     for k in ("RestrictSUIDSGID", "ProtectKernelTunables", "ProtectKernelModules", "PrivateTmp", "User"):
         assert k not in d, k
-    assert d["ProtectSystem"] == "true" and d["ReadWritePaths"] == "/usr"       # F-107: /etc stays writable, /boot and /efi read-only
+    assert "ProtectSystem" not in d and "ReadWritePaths" not in d       # F-107: /etc and /usr stay writable
+    assert d["ReadOnlyPaths"] == "-/boot -/efi"                          # F-107: /boot and /efi read-only
     assert d["ExecStart"].endswith("-m spoolwarden.helper job-run %i")
 
 
 def test_the_setup_job_unit_leaves_etc_writable_for_the_jobs_that_save_settings():
-    """`ProtectSystem=full` makes /etc read-only and systemd 255 does not lift it for a ReadWritePaths=/etc: the two lines."""
+    """ProtectSystem=true|full makes /usr (and /etc) read-only and systemd 255 does not lift it for a ReadWritePaths entry
+    equal to that mount: neither line is set, /boot and /efi are read-only by ReadOnlyPaths."""
     d = _directives("filament-kit-setup-job@.service")
-    assert d["ProtectSystem"] == "true" and d["ReadWritePaths"] == "/usr"
+    assert "ProtectSystem" not in d and "ReadWritePaths" not in d
+    assert d["ReadOnlyPaths"] == "-/boot -/efi"
 
 
 def test_f059d_the_backup_unit_is_hardened():

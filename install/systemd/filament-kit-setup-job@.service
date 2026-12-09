@@ -12,16 +12,15 @@ TimeoutStartSec=60min
 ExecStart=/opt/filament-kit/venv/bin/python -I -m spoolwarden.helper job-run %i
 # Hardening that leaves a job's root work alone (F-059, F-107): it installs packages (apt writes /usr, /var/lib/apt,
 # /var/lib/dpkg, /var/cache), writes /etc (units, nginx, avahi, users), /opt (the venv, pip) and the state folders,
-# reloads udev (udevadm trigger writes /sys) and restarts units. ProtectSystem=strict cannot hold such an installer
-# (its ReadWritePaths would be /usr, /etc, /opt and /var: everything), so it is `true` (/usr, /boot and /efi read-only)
-# with /usr given back: /etc stays writable, /boot and /efi read-only. It is not `full`: that also makes /etc read-only,
-# and systemd 255 does not lift that for a ReadWritePaths=/etc (a job's config save lock failed there). The state folders
-# are protected by root working through descriptors there (F-062).
+# reloads udev (udevadm trigger writes /sys) and restarts units. No ProtectSystem and no ReadWritePaths: ProtectSystem=
+# true|full makes /usr (and /etc for `full`) read-only, and on systemd 255 a ReadWritePaths entry equal to such a mount
+# does not reopen it (/etc: the config save lock failed; /usr: the update job could not write /usr/local/bin). So
+# /boot and /efi, the folders `full` minus /etc and /usr would have kept, are made read-only by ReadOnlyPaths (a missing
+# one is skipped). The state folders are protected by root working through descriptors there (F-062).
 # The home folders are read-only (pip's cache in /root is skipped, not needed). No ProtectKernelTunables/
 # ProtectKernelModules (/sys, /usr/lib/modules) and no RestrictSUIDSGID (packages hold setuid files); no PrivateTmp is
 # needed any more for the settings' save lock (it is in /etc/filament-kit: F-102), but apt and pip keep the host /tmp.
-ProtectSystem=true
-ReadWritePaths=/usr
+ReadOnlyPaths=-/boot -/efi
 ProtectHome=read-only
 NoNewPrivileges=yes
 ProtectHostname=yes
