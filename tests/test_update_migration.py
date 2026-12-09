@@ -1060,7 +1060,7 @@ def test_phase_4_is_written_just_before_the_first_step_that_replaces_program_fil
 @unix
 @pytest.mark.parametrize("pip_rc", [0, 1])
 def test_the_first_pip_step_runs_in_a_scratch_venv_and_a_failure_changes_nothing(box, harness, pip_rc):
-    """F-RC3-a1: with the package index out of reach the run ends before phase 4; the scratch folder is gone either way."""
+    """with the package index out of reach the run ends before phase 4; the scratch folder is gone either way."""
     scratch = box.root / "scratch"
     scratch.mkdir()
     fake = box.root / "fake-venv-python"       # what `python3 -m venv DIR` leaves as DIR/bin/python: it logs and exits as told
