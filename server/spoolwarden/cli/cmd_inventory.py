@@ -59,6 +59,15 @@ def cmd_klipper_compat(args) -> int:
     return _run_pending("klipper-compat", args.yes)
 
 
+def _refresh_report() -> None:
+    """Write the report's printers list again, so the status row and the report stop naming a printer `--follow` resolved."""
+    from .. import inventory_migration
+    try:
+        inventory_migration.refresh_printers_pending()
+    except (OSError, ValueError):
+        pass  # an unreadable or unwritable report must not fail a follow that worked; the next job writes it again
+
+
 def _follow_registry(yes: bool) -> int:
     """Admit every registered Klipper printer that qualifies to the listener and drop the ones that are gone (root)."""
     from .. import moonraker_takeover as takeover
@@ -73,6 +82,7 @@ def _follow_registry(yes: bool) -> int:
     except takeover.TakeoverError as e:
         output.error(str(e))
         return 1
+    _refresh_report()
     if result is None:
         output.result("No Klipper printer is registered: the listener keeps no printer.")
         return 0
