@@ -51,7 +51,7 @@ then come back here.
    curl -fsSL https://github.com/thompsonfabco/Spoolwarden/releases/download/v0.8.0/get.sh | sudo bash -s -- --version 0.8.0 --migrate
    ```
 
-   A Hub that uses Spoolman never starts this move from its page; use the line above.
+   A Hub that has not been moved yet never starts this move from its page; use the line above.
 
    A Hub that already uses the built-in inventory, on a host where the 0.7.x console jobs cannot write `/etc` (systemd 255,
    such as Ubuntu 24.04), is updated from the terminal with `sudo spoolwarden update`, not from the Hub page.
