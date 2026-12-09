@@ -284,6 +284,36 @@ def test_a_public_address_over_plain_http_is_told_to_use_tls_instead_of_a_comman
     assert "--from-url http://100.64.0.9:7000 --yes" in r.json()["error"]
 
 
+@pytest.mark.parametrize("url, code, line", [
+    ("http://8.8.8.8:7000", "outside_network_tls", False),         # public, plain http: use TLS
+    ("https://8.8.8.8:7000", "outside_network", True),            # public, https: the command line
+    ("http://169.254.1.2:7000", "outside_network", True),         # IPv4 link-local: not in the unit's list
+    ("http://100.64.0.9:7000", "outside_network", True),          # VPN overlay: the command only
+])
+def test_an_address_the_filter_would_time_out_on_is_classified_before_it_is_probed(app, rec, monkeypatch, url, code, line):
+    """with the kernel filter the connect times out (no PermissionError), so the page decides by the address itself."""
+    import socket
+
+    def timeout(*a, **kw):
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(socket, "create_connection", timeout)
+    r = post(client(app), "inventory/probe", {"url": url})
+    assert r.status_code == 409 and r.json()["code"] == code and r.json()["field"] == "url"
+    assert (f"--from-url {url} --yes" in r.json()["error"]) is line
+
+
+def test_an_address_on_the_reachable_networks_is_still_probed(app, rec, monkeypatch):
+    import socket
+
+    def timeout(*a, **kw):
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(socket, "create_connection", timeout)
+    r = post(client(app), "inventory/probe", {"url": "http://192.168.1.50:7000"})
+    assert r.status_code == 502 and "could not be reached" in r.json()["error"]
+
+
 # ---------- Klipper switch ----------
 
 def test_the_klipper_screen_lists_the_printers_and_the_ones_off_the_hub(app, monkeypatch, tmp_path):

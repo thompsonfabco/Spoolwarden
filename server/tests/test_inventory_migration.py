@@ -1674,6 +1674,19 @@ def test_the_api_doc_says_info_answers_with_the_api_version_it_implements_not_th
     assert "own name and version" not in line
 
 
+def test_the_networks_the_console_classifies_by_are_the_ones_the_unit_allows():
+    """one list: the unit's `IPAddressAllow` entries, and `console_can_reach` decides by them."""
+    units = [p.read_text(encoding="utf-8") for p in (REPO_ROOT / "install" / "systemd").glob("*.service")]
+    unit = next(text for text in units if "IPAddressAllow=localhost 10.0.0.0/8" in text)
+    allowed = next(ln for ln in unit.splitlines() if ln.startswith("IPAddressAllow=")).split("=", 1)[1].split()
+    assert list(mig.CONSOLE_REACH) == allowed
+    for inside in ("http://127.0.0.1:1", "http://10.1.2.3:1", "http://172.20.0.1:1", "http://192.168.0.7:1", "http://[fe80::1]:1",
+                   "http://[fd00::5]:1", "http://160.79.104.9:1", "http://[::1]:1"):
+        assert mig.console_can_reach(inside), inside
+    for outside in ("http://8.8.8.8:1", "http://169.254.1.2:1", "http://100.64.0.9:1", "http://172.32.0.1:1", "http://[2001:db8::1]:1"):
+        assert not mig.console_can_reach(outside), outside
+
+
 def test_the_import_docs_name_the_networks_the_unit_really_allows():
     """the page's filter is the unit's `IPAddressAllow` line; the doc and the OutsideNetwork docstring list those entries."""
     units = [p.read_text(encoding="utf-8") for p in (REPO_ROOT / "install" / "systemd").glob("*.service")]

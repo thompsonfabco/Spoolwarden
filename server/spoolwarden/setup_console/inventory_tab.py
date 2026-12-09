@@ -132,22 +132,28 @@ def routes(page) -> list[tuple]:
         if not isinstance(url, str) or not url.strip():
             raise Refused(400, "give the address of the other inventory", field="url")
         r = await page._helper({"op": "inventory_source_probe", "code": body.get("code", ""), "url": url.strip()})
-        try:
-            got = await anyio.to_thread.run_sync(inventory_migration.probe_source, r.get("url") or url.strip())
-        except ValueError as e:
-            raise Refused(400, str(e), field="url") from None
-        except inventory_migration.OutsideNetwork:
-            # the Hub's kernel IP filter refuses this address (public, CGNAT, link-local): the page says so and the
-            # screen shows the command to run on the Hub instead (the command has no such filter). The command refuses
-            # plain http for a public address, so that one is told to use TLS instead of being given a line that fails
+
+        async def outside():
+            """The Hub's kernel IP filter refuses this address (public, CGNAT, link-local): the page says so and the screen
+            shows the command to run on the Hub instead (the command has no such filter). The command refuses plain http
+            for a public address, so that one is told to use TLS instead of being given a line that fails."""
             if not await anyio.to_thread.run_sync(inventory_migration.plain_http_allowed, url.strip()):
                 raise Refused(409, "this page can reach only addresses on this network, and plain http is accepted only for addresses "
                               "on a private network or a VPN overlay: this address needs https (TLS) in front of it. Then run on the Hub: "
                               "sudo spoolwarden inventory import --from-url https://<its address> --yes",
-                              code="outside_network_tls", field="url") from None
+                              code="outside_network_tls", field="url")
             raise Refused(409, "this page can reach only addresses on this network; to import from this address run on "
                           f"the Hub: sudo spoolwarden inventory import --from-url {shlex.quote(url.strip())} --yes",
-                          code="outside_network", field="url") from None
+                          code="outside_network", field="url")
+
+        try:
+            if not await anyio.to_thread.run_sync(inventory_migration.console_can_reach, r.get("url") or url.strip()):
+                await outside()         # the filter would give a timeout, not an error: the address is classified here
+            got = await anyio.to_thread.run_sync(inventory_migration.probe_source, r.get("url") or url.strip())
+        except ValueError as e:
+            raise Refused(400, str(e), field="url") from None
+        except inventory_migration.OutsideNetwork:
+            await outside()
         except inventory_migration.MigrationError as e:
             raise Refused(409 if "own inventory" in str(e) else 502, str(e)) from None
         return {"url": got.url, "tls": got.tls, "cert_sha256": got.cert_sha256, "trusted": got.trusted,
