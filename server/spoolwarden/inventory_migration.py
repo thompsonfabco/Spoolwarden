@@ -586,7 +586,7 @@ def _private_host(host: str) -> bool:
     return bool(addrs) and all(a.is_private or a.is_loopback or a.is_link_local or a in CGNAT for a in addrs)
 
 
-# The networks the console's own process may reach: the `IPAddressAllow` entries of install/systemd/filament-kit.service, as
+# The networks the console's own process may reach: the `IPAddressAllow` entries of the Hub service unit, as
 # written there (a test reads both). The kernel filter answers an address outside them with a timeout, not an error, so the
 # console classifies an address itself before it probes.
 CONSOLE_REACH = ("localhost", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fe80::/10", "fc00::/7", "160.79.104.0/21",
