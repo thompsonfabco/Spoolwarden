@@ -64,6 +64,7 @@ def _bash_runs() -> bool:
         return False
 
 
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="runs uninstall.sh as on Linux (it makes a symlink)")
 @pytest.mark.skipif(not _bash_runs(), reason="needs a bash that can run uninstall.sh")
 def test_uninstall_run_keeps_the_data_unless_purge(tmp_path):
     """The text checks above cannot see where `rm -rf "$data"` sits; run the script against a temp HOME."""
