@@ -20,6 +20,7 @@ import subprocess
 import sys
 import re
 import tarfile
+import zipfile
 import hashlib
 import signal
 import threading
@@ -1057,25 +1058,91 @@ def test_phase_4_is_written_just_before_the_first_step_that_replaces_program_fil
     assert main.count("migrate_pip_probe") == 1
 
 
+def _wheel(path: Path, name: str, version: str, requires: str = "", lock: str = "") -> Path:
+    """A real pure-Python wheel at `path`: `requires` is the dependency of its `station` extra, `lock` the pins file of the release."""
+    dist = f"{name}-{version}.dist-info"
+    meta = f"Metadata-Version: 2.1{chr(10)}Name: {name}{chr(10)}Version: {version}{chr(10)}"
+    if requires:
+        meta += f"Provides-Extra: station{chr(10)}Requires-Dist: {requires} ; extra == 'station'{chr(10)}"
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr(f"{dist}/METADATA", meta)
+        z.writestr(f"{dist}/WHEEL", f"Wheel-Version: 1.0{chr(10)}Generator: test{chr(10)}Root-Is-Purelib: true{chr(10)}Tag: py3-none-any{chr(10)}")
+        z.writestr(f"{dist}/RECORD", "")
+        z.writestr(f"{name}/__init__.py", "")
+        if lock:
+            z.writestr(f"{name}-{version}/enterprise-requirements.txt", lock)
+    return path
+
+
+def _probe_run(box, tmp_path, *, pins: str = "", index: dict | None = None):
+    """`migrate_pip_probe` cut out of install.sh (with the pin reader when the script has one) and run against a real pip:
+    the release wheel needs `probedep` for its `station` extra, which only the given environment can supply."""
+    wheel = _wheel(tmp_path / "spoolwarden-0.8.0-py3-none-any.whl", "spoolwarden", "0.8.0", "probedep", pins)
+    text = INSTALL_SH.read_text(encoding="utf-8")
+    funcs = [_function("program_pins", "install_program() {")] if "program_pins() {" in text else []
+    funcs.append(_function("migrate_pip_probe", "# `--migrate`, the terminal side"))
+    script = tmp_path / "probe.sh"
+    script.write_text("#!/bin/bash" + chr(10) + "set -euo pipefail" + chr(10)
+                      + "die() { printf 'error: %s' \"$*\" >&2; exit 1; }" + chr(10)
+                      + f"OPT_DIR={box.opt}; WHEEL={wheel}; STUB_WHEEL=''" + chr(10) + chr(10).join(funcs) + chr(10) + "migrate_pip_probe" + chr(10))
+    env = {**box.env, "PIP_RETRIES": "0", "PIP_TIMEOUT": "5", "PIP_DISABLE_PIP_VERSION_CHECK": "1", "PIP_CACHE_DIR": str(tmp_path / "cache"), **(index or {})}
+    box.opt.mkdir(parents=True, exist_ok=True)
+    proc = subprocess.Popen([BASH, str(script)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env, start_new_session=True)
+    return proc, wheel
+
+
+def _left_over(box) -> list[str]:
+    """The scratch folders the probe left in the program folder."""
+    return sorted(n.name for n in box.opt.glob(".probe.*"))
+
+
 @unix
-@pytest.mark.parametrize("pip_rc", [0, 1])
-def test_the_first_pip_step_runs_in_a_scratch_venv_and_a_failure_changes_nothing(box, harness, pip_rc):
-    """with the package index out of reach the run ends before phase 4; the scratch folder is gone either way."""
-    scratch = box.root / "scratch"
-    scratch.mkdir()
-    fake = box.root / "fake-venv-python"       # what `python3 -m venv DIR` leaves as DIR/bin/python: it logs and exits as told
-    fake.write_text("#!/bin/bash" + chr(10) + 'echo "pip $*" >> "$BOX_LOG"' + chr(10) + 'exit "${BOX_PIP_RC:-0}"' + chr(10))
-    fake.chmod(0o755)
-    _stub(box, "python3", 'if [ "$1 $2" = "-m venv" ]; then mkdir -p "$3/bin"; cp "$BOX_ROOT/fake-venv-python" "$3/bin/python"; fi')
-    f = harness("migrate_pip_probe")
-    p = subprocess.run([BASH, str(f)], capture_output=True, text=True, timeout=60,
-                       env={**box.env, "TMPDIR": str(scratch), "BOX_PIP_RC": str(pip_rc)})
-    assert any(c.startswith("pip -m pip install -q --upgrade pip") for c in calls(box)), (p.stderr, calls(box))
-    assert list(scratch.iterdir()) == [] and not (box.mroot / "0.8.0" / ".phase").exists()
-    if pip_rc:
-        assert p.returncode == 1 and "nothing was changed" in p.stderr
-    else:
-        assert p.returncode == 0, p.stderr
+def test_the_download_probe_fails_with_the_package_index_out_of_reach(box, tmp_path):
+    """a real pip against a closed port: the run ends before phase 4 with nothing changed and no scratch folder left."""
+    import socket
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        closed = s.getsockname()[1]
+    proc, _ = _probe_run(box, tmp_path, index={"PIP_INDEX_URL": f"http://127.0.0.1:{closed}/simple/"})
+    out, err = proc.communicate(timeout=120)
+    assert proc.returncode == 1 and "nothing was changed" in err, (out, err)
+    assert _left_over(box) == [] and not list(tmp_path.rglob(".phase"))
+
+
+@unix
+def test_the_download_probe_passes_with_every_package_at_hand_and_holds_to_the_pins(box, tmp_path):
+    """the dependency of the extra is fetched at the version the release's lock pins, not the newest; the folder is gone."""
+    links = tmp_path / "links"
+    links.mkdir()
+    _wheel(links / "probedep-1.0-py3-none-any.whl", "probedep", "1.0")
+    _wheel(links / "probedep-2.0-py3-none-any.whl", "probedep", "2.0")
+    held = {"PIP_NO_INDEX": "1", "PIP_FIND_LINKS": str(links)}
+    proc, _ = _probe_run(box, tmp_path, pins=f"probedep==1.0{chr(10)}", index=held)
+    out, err = proc.communicate(timeout=120)
+    assert proc.returncode == 0, (out, err)
+    assert _left_over(box) == []
+
+
+@unix
+def test_the_download_probe_leaves_no_scratch_folder_when_it_is_killed(box, tmp_path):
+    """a TERM to the run (the unit stops it) while pip waits on the index: the folder is removed."""
+    import socket
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(5)
+    srv.settimeout(90)
+    proc, _ = _probe_run(box, tmp_path, index={"PIP_INDEX_URL": f"http://127.0.0.1:{srv.getsockname()[1]}/simple/", "PIP_TIMEOUT": "60"})
+    try:
+        conn, _ = srv.accept()                      # pip is downloading now and gets no answer
+        assert _left_over(box) != []
+        os.killpg(proc.pid, signal.SIGTERM)         # the tree, as the migration's own kill does
+        proc.communicate(timeout=60)
+        conn.close()
+    finally:
+        srv.close()
+        if proc.poll() is None:
+            os.killpg(proc.pid, signal.SIGKILL)
+    assert _left_over(box) == []
 
 
 @unix

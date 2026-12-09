@@ -52,10 +52,10 @@ renamed_note() { printf '\nfilament-kit is now called Spoolwarden. The command i
 # The base install is held (-c) to the versions the Enterprise lock pins: the lock is hashed and exact, and `modules
 # apply` refuses to downgrade a package the base install already has, so a base install that took the newest
 # cryptography, cffi or certifi would make every later Enterprise install fail. A wheel without the lock adds no pins.
-install_program() {
-    local py="$VENV/bin/python" script cons
-    cons=$(mktemp)
-    if ! "$py" - "$WHEEL" "$cons" <<'PY'
+# The Enterprise lock's pins in the program wheel, one requirement per line, written to file $2 by python $1 (the pins
+# the base install is held to; `install_program` and the migration's download probe both read them here).
+program_pins() {
+    "$1" - "$WHEEL" "$2" <<'PY'
 import re, sys, zipfile
 with zipfile.ZipFile(sys.argv[1]) as z:
     name = next((n for n in z.namelist() if n.endswith("/enterprise-requirements.txt")), None)
@@ -63,6 +63,12 @@ with zipfile.ZipFile(sys.argv[1]) as z:
 pins = re.findall(r"^([A-Za-z0-9][A-Za-z0-9._-]*==[^\s;\\]+(?:\s*;[^\\\n]*)?)", text, re.M)
 open(sys.argv[2], "w", encoding="utf-8").write("\n".join(pins) + "\n")
 PY
+}
+
+install_program() {
+    local py="$VENV/bin/python" script cons
+    cons=$(mktemp)
+    if ! program_pins "$py" "$cons"
     then
         # No pins: the base install would take the newest shared packages, and the Enterprise install would refuse them.
         rm -f "$cons"
@@ -159,16 +165,22 @@ pf_check() {               # the preflight of plan 2.7 step 1 (after the program
 }
 migrate_phase() { printf '%s\n' "$1" > "$SELF_DIR/.phase"; }   # the last step the run started; read by the failure rule
 
-# `--migrate` only: the first pip call of the program install (`pip install --upgrade pip`) tried in a scratch venv, before
-# phase 4 and before anything of the 0.7.7 program is touched. With the package index out of reach the run ends here as
-# "nothing was changed" (the units it stopped are started again) instead of after the program was replaced.
+# `--migrate` only, before phase 4 and before anything of the 0.7.x program is touched: download the program wheel and
+# everything `install_program` installs with it (the same extras, the same Enterprise-lock pins, the second wheel of a
+# two-wheel release) into a scratch folder, with a pip of a scratch venv. With the package index out of reach pip fails
+# here and the run ends as "nothing was changed" (the units it stopped are started again) instead of after the program
+# was replaced. The folder is removed on a pass, a failure and a kill.
 migrate_pip_probe() {
-    local probe
-    probe=$(mktemp -d) || die "no scratch folder could be made; nothing was changed"
-    if ! { python3 -m venv "$probe/venv" && "$probe/venv/bin/python" -m pip install -q --upgrade pip; }; then
-        rm -rf "$probe"
-        die "pip could not install from the package index (is the network up?); nothing was changed"
-    fi
+    local probe py
+    probe=$(mktemp -d "$OPT_DIR/.probe.XXXXXX") || die "no scratch folder could be made; nothing was changed"
+    trap 'rm -rf "$probe"' EXIT
+    trap 'exit 143' TERM HUP INT
+    program_pins python3 "$probe/pins" || : > "$probe/pins"         # no pins: install_program says so and goes on
+    py="$probe/venv/bin/python"
+    python3 -m venv "$probe/venv" || die "no scratch venv could be made; nothing was changed"
+    "$py" -m pip download -q -d "$probe/files" -c "$probe/pins" "${WHEEL}[station,web]" ${STUB_WHEEL:+"$STUB_WHEEL"} ||
+        die "pip could not download the program and its packages from the package index (is the network up?); nothing was changed"
+    trap - EXIT TERM HUP INT
     rm -rf "$probe"
 }
 
