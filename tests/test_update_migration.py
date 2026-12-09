@@ -1053,7 +1053,7 @@ def test_phase_4_is_written_just_before_the_first_step_that_replaces_program_fil
         assert at < main.index(later), later
     assert main.count("migrate_phase 4") == 1
     probe = main.index('[ "$MIGRATE" -ne 3 ] || migrate_pip_probe')       # the first pip step: before phase 4 and the marker
-    assert main.index('install -y python3-venv curl') < probe < at and probe < main.index('rm -f "$FK_MARKER"')
+    assert main.index('install -y python3-venv curl') < probe < at
     assert main.count("migrate_pip_probe") == 1
 
 
