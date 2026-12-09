@@ -51,7 +51,10 @@ then come back here.
    curl -fsSL https://github.com/thompsonfabco/Spoolwarden/releases/download/v0.8.0/get.sh | sudo bash -s -- --version 0.8.0 --migrate
    ```
 
-   Start it from the terminal with this line, not from the Hub page: on a host where the 0.7.x console jobs cannot write `/etc`, a job started from the page fails.
+   A Hub that has not been moved yet never starts this move from its page; use the line above.
+
+   A Hub that already uses the built-in inventory, on a host where the 0.7.x console jobs cannot write `/etc` (systemd 255,
+   such as Ubuntu 24.04), is updated from the terminal with `sudo spoolwarden update`, not from the Hub page.
 
    The line names the 0.8.0 release on purpose: never use `releases/latest/download/get.sh` for this. The work runs
    in its own service (`spoolwarden-migrate`), so it goes on if your SSH session ends. Follow it with

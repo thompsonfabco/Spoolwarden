@@ -151,6 +151,28 @@ def test_report_lists_a_listener_off_printer_only_while_the_listener_is_off(caps
     assert ("Klippy" in out and "klipper-compat --follow --yes" in out) is shown
 
 
+@pytest.mark.parametrize("registered", [True, False])
+def test_follow_refreshes_the_report_so_the_status_row_clears(capsys, monkeypatch, registered):
+    """D5-B2: `klipper-compat --follow --yes` rewrites the report's printers list, so status stops failing on a printer it resolved."""
+    import dataclasses
+    from spoolwarden import moonraker_takeover as takeover
+
+    @dataclasses.dataclass(frozen=True)
+    class Stored:       # the report as the file holds it
+        printers_pending: tuple
+
+    held = {"report": Stored((SimpleNamespace(printer_id="v", name="Voron", server=None, reason="elsewhere"),))}
+    resolved = []       # set once --follow ran: the printer now reports to this Hub
+    monkeypatch.setattr(inventory_migration, "read_report", lambda path=None: held["report"], raising=False)
+    monkeypatch.setattr(inventory_migration, "_write_report", lambda r: held.update(report=r))
+    monkeypatch.setattr(inventory_migration, "_printers_pending", lambda cfg: () if resolved else held["report"].printers_pending)
+    monkeypatch.setattr(takeover, "follow_now", lambda cfg: resolved.append(1) or (
+        SimpleNamespace(policy=SimpleNamespace(clients=["v"]), skipped=[], instructions=[]) if registered else None))
+    assert len(inventory_state.printers_pending()) == 1
+    assert run(capsys, ["klipper-compat", "--follow", "--yes"])[0] == 0
+    assert inventory_state.printers_pending() == []
+
+
 # ---------- fields, currency, vendor, delete ----------
 
 def test_fields_list_and_set(capsys, inv):
