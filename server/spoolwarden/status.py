@@ -511,7 +511,7 @@ def inventory_rows(cfg: dict, on: frozenset | set) -> Iterator[Row]:
     pending = inv.printers_pending()
     if pending:
         yield Row(FAIL, catalogue_text("check_klipper_pending", "{count} Klipper printers still report to another address", count=str(len(pending))),
-                  f"sudo {address_texts.COMMAND} klipper-compat --pending", group="Printers", key="printers.klipper-pending")
+                  f"sudo {address_texts.COMMAND} klipper-compat --follow --yes", group="Printers", key="printers.klipper-pending")
     aside = inv.old_data()
     if aside:
         yield Row(INFO, catalogue_text("check_old_data", "{count} old inventory data items are kept on this machine", count=str(len(aside))),

@@ -586,6 +586,28 @@ def _private_host(host: str) -> bool:
     return bool(addrs) and all(a.is_private or a.is_loopback or a.is_link_local or a in CGNAT for a in addrs)
 
 
+# The networks the console's own process may reach: the `IPAddressAllow` entries of the Hub service unit, as
+# written there (a test reads both). The kernel filter answers an address outside them with a timeout, not an error, so the
+# console classifies an address itself before it probes.
+CONSOLE_REACH = ("localhost", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fe80::/10", "fc00::/7", "160.79.104.0/21",
+                 "2607:6bc0::/48")
+_REACH_NETWORKS = tuple(ipaddress.ip_network(n) for n in ("127.0.0.0/8", "::1/128") + CONSOLE_REACH[1:])  # `localhost` spelled out
+
+
+def console_can_reach(url: str) -> bool:
+    """True when every address of `url`'s host lies in CONSOLE_REACH, or the host cannot be resolved here (the probe then says
+    "could not be reached"). False means the kernel filter of the console's process would refuse it."""
+    host = split_source(url)[0].hostname
+    try:
+        addrs = {ipaddress.ip_address(host)}
+    except ValueError:
+        try:
+            addrs = {ipaddress.ip_address(a[4][0].split("%")[0]) for a in socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)}
+        except OSError:
+            return True
+    return all(any(a in net for net in _REACH_NETWORKS if a.version == net.version) for a in addrs)
+
+
 def plain_http_allowed(url: str) -> bool:
     """True when `url` may be read over plain http (a private, loopback, link-local or overlay address) or is https."""
     parts = split_source(url)[0]
@@ -1695,8 +1717,8 @@ def _flag(req: dict, key: str) -> bool:
 # ---------------------------------------------------------------- the pending jobs
 
 
-LISTENER_SWITCH = ("Switch the listener on from the Hub console (Klipper page), then run: "
-                   "sudo spoolwarden klipper-compat --pending")  # the one way to start it for the printers that report here
+LISTENER_SWITCH = ("Switch the listener on for these printers: "
+                   "sudo spoolwarden klipper-compat --follow --yes")  # the command that starts it for the printers that report here
 
 
 def listener_off_lines(pending) -> list[str]:

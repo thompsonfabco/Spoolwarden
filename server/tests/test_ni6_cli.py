@@ -131,7 +131,7 @@ def test_report_of_a_migrated_hub(capsys, monkeypatch):
     monkeypatch.setattr(inventory_migration, "read_report", lambda path=None: Report(), raising=False)
     rc, out, _ = run(capsys, ["inventory", "report"])
     assert rc == 0 and "2 vendors, 3 filaments, 9 spools" in out and "no starting weight: 2" in out
-    assert "Voron" in out and "klipper-compat --pending" in out and "deleted ids" in out
+    assert "Voron" in out and "klipper-compat --follow --yes" in out and "--pending" not in out and "deleted ids" in out
 
 
 @pytest.mark.parametrize("listener_on, shown", [(True, False), (False, True)])
@@ -148,7 +148,7 @@ def test_report_lists_a_listener_off_printer_only_while_the_listener_is_off(caps
     monkeypatch.setattr(inventory_migration, "read_report", lambda path=None: Later(), raising=False)
     monkeypatch.setattr(moonraker_takeover, "_listener_is_on", lambda cfg: listener_on)
     out = run(capsys, ["inventory", "report"])[1]
-    assert ("Klippy" in out and "klipper-compat --pending" in out) is shown
+    assert ("Klippy" in out and "klipper-compat --follow --yes" in out) is shown
 
 
 # ---------- fields, currency, vendor, delete ----------

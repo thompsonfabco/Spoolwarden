@@ -51,6 +51,8 @@ then come back here.
    curl -fsSL https://github.com/thompsonfabco/Spoolwarden/releases/download/v0.8.0/get.sh | sudo bash -s -- --version 0.8.0 --migrate
    ```
 
+   Start it from the terminal with this line, not from the Hub page: on a host where the 0.7.x console jobs cannot write `/etc`, a job started from the page fails.
+
    The line names the 0.8.0 release on purpose: never use `releases/latest/download/get.sh` for this. The work runs
    in its own service (`spoolwarden-migrate`), so it goes on if your SSH session ends. Follow it with
    `journalctl -fu spoolwarden-migrate`. Its log is `/var/log/spoolwarden-migrate.log`, and the **last line of the log
