@@ -18,6 +18,7 @@ from spoolwarden.helper import access as helper_access, dispatch, ops_printers, 
 
 LAN_CFG = {"inventory_backend": "native", "web": {"lan": ["192.168.50.0/24"]}}    # a native Hub whose local network holds the test printers
 ON_CFG = {**LAN_CFG, "native_moonraker": {"bind": "0.0.0.0", "clients": ["192.168.50.18"]}}    # the same Hub with the listener on for one printer
+POSIX_QUEUE = pytest.mark.skipif(os.name != "posix", reason="the job reads a queue root wrote: root owner and mode checks are POSIX")    # the tests whose job reads the follow queue
 
 
 def _klipper(pid, host):
@@ -178,6 +179,7 @@ def _no_helper_left_behind():
     helper_client.set_transport(None)
 
 
+@POSIX_QUEUE
 def test_without_root_the_hub_asks_the_helper_for_that_printer_only(hub, monkeypatch):
     sent = _through_the_helper(monkeypatch)
     hub.names = {"a.test": ["192.168.50.18"], "b.test": ["192.168.50.19"]}
@@ -238,6 +240,7 @@ def test_the_op_refuses_an_unknown_id_a_printer_that_is_not_klipper_and_a_bad_ch
     assert hub.saved == [] and hub.actions == []
 
 
+@POSIX_QUEUE
 def test_the_op_reads_the_address_from_the_registry_not_from_the_caller(hub):
     _one_printer(hub)
     _op({"id": "a", "change": "add"})
@@ -299,6 +302,7 @@ def test_the_op_is_denied_without_the_code_a_trusted_computer_or_an_enterprise_s
     assert hub.saved == [] and hub.actions == []
 
 
+@POSIX_QUEUE
 def test_the_op_is_done_for_the_setup_code_and_for_a_trusted_computers_code(env, hub, monkeypatch):  # noqa: F811
     monkeypatch.setattr(os, "geteuid", lambda: 1000, raising=False)
     _one_printer(hub)
@@ -310,6 +314,7 @@ def test_the_op_is_done_for_the_setup_code_and_for_a_trusted_computers_code(env,
     assert reply["ok"] is True and _admitted(hub) == ["192.168.50.19"]
 
 
+@POSIX_QUEUE
 def test_the_op_is_done_for_an_enterprise_session_that_may_manage_printers(env, hub, monkeypatch):  # noqa: F811
     """A signed-in session (sealed, with the printers right) stands in for the code; one without the right does not."""
     monkeypatch.setattr(os, "geteuid", lambda: 1000, raising=False)
@@ -359,6 +364,7 @@ def test_moving_a_printer_with_the_listener_off_offers_nothing_but_adding_one_do
     assert takeover.FOLLOW_COMMAND in " ".join(takeover.take_notes())
 
 
+@POSIX_QUEUE
 def test_a_burst_of_changes_admits_every_printer_with_one_policy_write_and_one_restart(hub):
     """No refusal: every change is queued, and the job that the first one started drains them together."""
     hub.raw = dict(LAN_CFG, native_moonraker={"bind": "0.0.0.0", "clients": ["192.168.50.99"]})
@@ -377,6 +383,7 @@ def test_a_burst_of_changes_admits_every_printer_with_one_policy_write_and_one_r
     assert mig.take_follow_queue() == []
 
 
+@POSIX_QUEUE
 def test_a_single_change_is_one_restart_and_a_change_queued_before_the_helper_exits_is_not_lost(hub):
     _one_printer(hub)
     ops_printers._klipper_listener({"op": "klipper_listener", "id": "a", "change": "add"})
@@ -387,6 +394,7 @@ def test_a_single_change_is_one_restart_and_a_change_queued_before_the_helper_ex
     assert not mig.follow_queue_path().exists()
 
 
+@POSIX_QUEUE
 def test_a_change_queued_while_the_job_works_is_picked_up_by_its_next_read(hub, monkeypatch):
     _one_printer(hub)
     hub.names["b.test"] = ["192.168.50.19"]
@@ -406,6 +414,7 @@ def test_a_change_queued_while_the_job_works_is_picked_up_by_its_next_read(hub, 
     assert rounds == [[("a", True)], [("b", True)]] and _admitted(hub) == ["192.168.50.18", "192.168.50.19"]
 
 
+@POSIX_QUEUE
 def test_a_printer_registered_by_a_name_is_admitted_though_the_helper_cannot_look_names_up(hub, monkeypatch):
     """The helper has no network: it never resolves; the job does, from the registry."""
     _one_printer(hub)
@@ -424,6 +433,7 @@ def test_a_printer_registered_by_a_name_is_admitted_though_the_helper_cannot_loo
     assert _admitted(hub) == ["192.168.50.18"]
 
 
+@POSIX_QUEUE
 def test_a_legacy_nfc_reader_address_stays_when_a_printer_is_added_removed_or_moved(hub):
     hub.raw = dict(LAN_CFG, native_moonraker={"bind": "0.0.0.0", "clients": ["192.168.50.18", "192.168.50.77"], "nfc_readers": ["192.168.50.77"]})
     hub.names = {"a.test": ["192.168.50.18"], "b.test": ["192.168.50.19"]}
@@ -523,6 +533,7 @@ def test_a_refused_second_start_is_logged(monkeypatch, tmp_path, caplog):
     assert "second start of klipper_compat was refused" in caplog.text and "already loaded" in caplog.text
 
 
+@POSIX_QUEUE
 def test_a_stale_id_in_the_batch_is_skipped_with_a_note_and_the_others_are_admitted(hub):
     hub.names = {"a.test": ["192.168.50.18"], "b.test": ["192.168.50.19"]}
     hub.printers = {"a": _klipper("a", "a.test"), "b": _klipper("b", "b.test")}
@@ -539,6 +550,7 @@ def test_a_stale_id_is_noted(hub):
     assert any("not registered any more" in n for n in notes) and any("admits this printer" in n for n in notes)
 
 
+@POSIX_QUEUE
 def test_a_full_queue_refuses_the_next_change_and_cuts_no_line(hub, monkeypatch):
     _one_printer(hub)
     monkeypatch.setattr(mig, "FOLLOW_QUEUE_LINES", 3)
@@ -553,6 +565,7 @@ def test_a_full_queue_refuses_the_next_change_and_cuts_no_line(hub, monkeypatch)
     assert refused.value.status == 409 and "many changes waiting" in refused.value.message
 
 
+@POSIX_QUEUE
 def test_a_removal_while_another_printer_cannot_be_found_says_the_address_was_kept_and_names_the_command(hub, capsys):
     """the job keeps the list when it cannot compare every address; it must never report "needed no change"."""
     hub.raw = {**LAN_CFG, "native_moonraker": {"bind": "0.0.0.0", "clients": ["192.168.50.18", "192.168.50.19"]}}
@@ -566,6 +579,7 @@ def test_a_removal_while_another_printer_cannot_be_found_says_the_address_was_ke
     assert takeover.FOLLOW_COMMAND in reply["notes"][0]     # the helper's first answer does not promise more than the job does
 
 
+@POSIX_QUEUE
 def test_a_removal_with_every_address_known_still_drops_the_address_and_keeps_quiet_about_it(hub, capsys):
     hub.raw = {**LAN_CFG, "native_moonraker": {"bind": "0.0.0.0", "clients": ["192.168.50.18", "192.168.50.19"]}}
     hub.names = {"b.test": ["192.168.50.19"]}
@@ -574,6 +588,7 @@ def test_a_removal_with_every_address_known_still_drops_the_address_and_keeps_qu
     assert _admitted(hub) == ["192.168.50.19"] and "could not be reached" not in capsys.readouterr().out
 
 
+@POSIX_QUEUE
 @pytest.mark.parametrize("change, printer", [("add", "a"), ("move", "a"), ("remove", "z")])
 def test_every_kind_of_batch_names_the_unreachable_printer_when_the_list_is_kept(hub, capsys, change, printer):
     """add, move (queued as an add of the moved printer) and remove all get the note, naming "c"."""
@@ -585,6 +600,7 @@ def test_every_kind_of_batch_names_the_unreachable_printer_when_the_list_is_kept
     assert takeover.kept_note(["c"]) in said and "c could not be reached" in said and "needed no change" not in said
 
 
+@POSIX_QUEUE
 def test_a_batch_a_failed_job_did_not_apply_stays_for_the_next_job(hub, monkeypatch, capsys):
     """the work file goes only after the change was applied."""
     _one_printer(hub)
@@ -602,6 +618,7 @@ def test_a_batch_a_failed_job_did_not_apply_stays_for_the_next_job(hub, monkeypa
     assert _admitted(hub) == ["192.168.50.18"] and not mig.follow_work_path().exists() and not mig.follow_queue_path().exists()
 
 
+@POSIX_QUEUE
 def test_a_killed_job_leaves_its_batch_and_a_later_change_is_applied_with_it(hub, monkeypatch):
     _one_printer(hub)
     hub.names["b.test"] = ["192.168.50.19"]
@@ -622,6 +639,7 @@ def test_a_killed_job_leaves_its_batch_and_a_later_change_is_applied_with_it(hub
     assert not mig.follow_work_path().exists() and not mig.follow_queue_path().exists()
 
 
+@POSIX_QUEUE
 def test_a_console_klipper_job_that_is_running_drains_a_change_queued_while_it_ran(hub, monkeypatch, tmp_path):
     """the queue op's start of `klipper_compat` is a no-op while that unit runs; the running job drains the queue."""
     _one_printer(hub)

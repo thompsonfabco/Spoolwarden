@@ -2193,6 +2193,8 @@ def test_the_managed_checks_of_the_capture_are_made_by_the_preflight(hub, local_
     hub.source_db = str(tmp_path / "a-folder")           # not a regular file
     (tmp_path / "a-folder").mkdir()
     assert names(run_pf(hub)) == ["freeze"]
+    if not hasattr(os, "O_NOFOLLOW"):                   # Windows has no O_NOFOLLOW: the link refusal is the Linux Hub's
+        return
     link = tmp_path / "link.db"
     link.symlink_to(Path(hub.state) / "x.db")
     (Path(hub.state) / "x.db").write_bytes(b"")
@@ -2251,7 +2253,7 @@ def test_the_marker_is_one_name_in_both_copies_and_read_from_disk(server_env, mo
     """P-A3: the preflight took any `.*-installed` file, the capture only the Hub's own marker; both read the same folder and
     the same settings files here (json and xml), as install.sh and `update-migrate run` do."""
     e = server_env
-    assert e.real_marker.name == pf.MARKER_NAME and str(e.real_marker.parent) == pf.DEFAULT_SOURCE_MARKER_DIR
+    assert e.real_marker.name == pf.MARKER_NAME and e.real_marker.parent == Path(pf.DEFAULT_SOURCE_MARKER_DIR)
     real_config = e.config
     etc = e.tmp / "etc"
     mdir = e.tmp / "marker-dir"
