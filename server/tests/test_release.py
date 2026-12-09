@@ -634,12 +634,13 @@ def test_make_release_tarball_passes_extract_and_the_sums_check(tmp_path, key):
     assert len(list(root.glob(f"filament_kit-{version}-*.whl"))) == 1
     assert (root / "LICENSE").is_file() and (root / "THIRD-PARTY.md").is_file()
     for rel in ("install.sh", "uninstall.sh", "install/backup.sh", "install/spoolwarden-cli.sh", "install/filament-kit-wrapper.sh",
-                "install/spoolman.sh", "install/avahi/filament-kit.service",
+                "install/migrate_preflight.py", "install/avahi/filament-kit.service",
                 "install/remote/route.template", "install/remote/mcp-proxy.conf", "install/panel/VERSION",
                 "install/panel/intake-panel.bin", "install/panel/intake-panel-program.bin",
                 "install/reader/VERSION", "install/reader/printer-station.bin"):
         assert (root / rel).is_file(), rel
     assert not (root / "install" / "export_ops.sh").exists()     # the filament-ops export is gone (no ops installs)
+    assert not (root / "install" / "spoolman.sh").exists()       # the native release ships no installer for the dropped inventory module
     units = {p.name for p in (ROOT / "install/systemd").iterdir()}
     assert {p.name for p in (root / "install/systemd").iterdir()} == units
     assert b"\r\n" not in (root / "install.sh").read_bytes()

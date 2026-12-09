@@ -4,6 +4,7 @@ write-only; the scan is bounded; slot mapping runs on the server's own Mapper.""
 from __future__ import annotations
 
 import logging
+import os
 import socket
 from pathlib import Path
 
@@ -22,6 +23,7 @@ from test_setup_page import (CODE, H, HOSTNAME, SERIAL, STATIC, FakeManager, cli
 
 KEY = "abcdef0123456789abcdef0123456789"
 NAME = "printer.example.com"
+POSIX_QUEUE = pytest.mark.skipif(os.name != "posix", reason="the job reads a queue root wrote: root owner and mode checks are POSIX")    # the console tests whose follow job reads the queue
 
 
 @pytest.fixture
@@ -843,6 +845,7 @@ def _listener_on(monkeypatch, addresses):
     return applied
 
 
+@POSIX_QUEUE
 def test_registering_a_klipper_printer_in_the_console_admits_it_when_the_listener_is_on(both, names, monkeypatch):
     from spoolwarden import config
     from spoolwarden import moonraker_takeover as takeover
@@ -861,6 +864,7 @@ def test_registering_a_klipper_printer_in_the_console_admits_it_when_the_listene
     assert any(a.kind == "install_file" and "IPAddressAllow=192.168.50.18/32" in str(a.arg) for a in applied)
 
 
+@POSIX_QUEUE
 def test_forgetting_a_klipper_printer_in_the_console_removes_it_from_the_listener(both, names, monkeypatch):
     from spoolwarden import config
     from spoolwarden import moonraker_takeover as takeover
@@ -878,6 +882,7 @@ def test_forgetting_a_klipper_printer_in_the_console_removes_it_from_the_listene
     assert near.serial in registry.load()
 
 
+@POSIX_QUEUE
 def test_putting_a_scanned_klipper_printer_into_use_in_the_console_admits_it_when_the_listener_is_on(both, names, monkeypatch):
     """`connect` goes through the same registration as `add` and `address`: the helper is asked with the code."""
     from spoolwarden import config
