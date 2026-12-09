@@ -3,8 +3,8 @@ from dataclasses import replace
 
 import pytest
 
-from filament_kit import modules
-from filament_kit.core.plugins import HubPlugin, ModuleMeta, _clone_with_trust
+from spoolwarden import modules
+from spoolwarden.core.plugins import HubPlugin, ModuleMeta, _clone_with_trust
 
 
 def test_validator_runs_only_for_enabled_trusted_module(monkeypatch):
@@ -36,6 +36,6 @@ def test_untrusted_descriptor_cannot_contribute_validators():
 
 
 def test_orders_validation_is_contributed():
-    from filament_kit.plugins.orders.plugin import PLUGIN
+    from spoolwarden.plugins.orders.plugin import PLUGIN
     with pytest.raises(modules.ModuleError, match="orders.file"):
         PLUGIN.config_validators[0]({})

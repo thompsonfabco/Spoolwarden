@@ -1,0 +1,15 @@
+STATE | merged
+android/app/src/androidTest/java/com/thompsonfabco/filamentkit/ui/pair/QrDecoderComparisonTest.kt
+android/app/src/main/java/com/thompsonfabco/filamentkit/alerts/AlertNotifier.kt
+android/app/src/main/java/com/thompsonfabco/filamentkit/net/Discovery.kt
+android/app/src/main/java/com/thompsonfabco/filamentkit/pairing/PairingPayload.kt
+android/app/src/main/java/com/thompsonfabco/filamentkit/ui/pair/PairViewModel.kt
+android/app/src/main/java/com/thompsonfabco/filamentkit/ui/pair/QrDecoder.kt
+android/app/src/test/java/com/thompsonfabco/filamentkit/alerts/AlertNotifierTest.kt
+android/app/src/test/java/com/thompsonfabco/filamentkit/pairing/PairingPayloadTest.kt
+android/app/src/test/java/com/thompsonfabco/filamentkit/ui/pair/PairViewModelTest.kt
+android/app/src/test/java/com/thompsonfabco/filamentkit/ui/pair/QrDecoderTest.kt
+tests/allowlists/strings/android__app__src__main__java__com__thompsonfabco__filamentkit__alerts__AlertNotifier.kt.txt
+tests/allowlists/strings/android__app__src__main__java__com__thompsonfabco__filamentkit__net__Discovery.kt.txt
+tests/allowlists/strings/android__app__src__main__java__com__thompsonfabco__filamentkit__pairing__PairingPayload.kt.txt
+android/app/src/test/java/com/thompsonfabco/filamentkit/net/DiscoveryTest.kt

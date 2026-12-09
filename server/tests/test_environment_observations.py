@@ -4,16 +4,16 @@ from types import SimpleNamespace
 
 import pytest
 
-from filament_kit import config, telemetry, telemetry_ingress
-from filament_kit.plugins.environment_monitoring import observations as obs
-from filament_kit.telemetry_history import TelemetryHistory
+from spoolwarden import config, telemetry, telemetry_ingress
+from spoolwarden.plugins.environment_monitoring import observations as obs
+from spoolwarden.telemetry_history import TelemetryHistory
 
 
 @pytest.fixture
 def sensor(monkeypatch, tmp_path):
     monkeypatch.setenv("FK_STATE", str(tmp_path))
     monkeypatch.setenv("FK_ETC", str(tmp_path / "etc"))
-    monkeypatch.setattr(config, "load", lambda: {"spoolman_url": "http://127.0.0.1:7912", "modules": {"server": True, "environment_monitoring": True}})
+    monkeypatch.setattr(config, "load", lambda: {"inventory_backend": "native", "spoolman_url": "http://127.0.0.1:7913", "modules": {"server": True, "environment_monitoring": True}})
     at = datetime.now(timezone.utc) - timedelta(hours=1)
     form = {"revision": 0, "location": "Cabinet", "firmware": "1.2", "model": "AHT20", "reference": "fixture",
             "calibrated_at": (at - timedelta(days=1)).isoformat(), "min_c": 0, "max_c": 60, "min_rh": 0, "max_rh": 100}
@@ -68,7 +68,7 @@ def test_scoped_revision_dedup_after_prune_restart_and_eviction(sensor, tmp_path
 def test_legacy_panel_cannot_assert_quality_or_refresh_repeated_measurements(monkeypatch):
     import threading
     import time
-    from filament_kit.station import air
+    from spoolwarden.station import air
     state = SimpleNamespace(lock=threading.Lock(), state={})
     monkeypatch.setattr(air, "st", state)
     air.on_air(b"AIR 20 50 -")
@@ -83,7 +83,7 @@ def test_legacy_panel_cannot_assert_quality_or_refresh_repeated_measurements(mon
 @pytest.mark.parametrize(("nodes", "metrics", "expected_daily_rows", "expected_seconds"), [
     (50, 2, 28800, 30000), (100, 1, 28800, 30000), (100, 2, 57600, 15000)])
 def test_fixture_retained_raw_windows(nodes, metrics, expected_daily_rows, expected_seconds, monkeypatch, tmp_path, sensor):
-    from filament_kit import telemetry_history
+    from spoolwarden import telemetry_history
     clock = [1_800_000_000]
     monkeypatch.setattr(telemetry_history, "time", SimpleNamespace(time=lambda: clock[0]))
     keys = ["fixture.humidity", "fixture.temperature"][:metrics]
@@ -115,7 +115,7 @@ def test_aggregate_keeps_quality_counts_across_raw_eviction_and_restart(sensor, 
 
 
 def test_selected_source_frame_preserves_conversion_and_binary_power_evidence():
-    from filament_kit.plugins.environment_monitoring.source_fixture import decode_battery, decode_sht40
+    from spoolwarden.plugins.environment_monitoring.source_fixture import decode_battery, decode_sht40
     # Sensirion's BE EF example has CRC 92. Zero and full-scale words have CRC 81 and AC.
     for frame, raw, display in (("beef92000081", -6, 0), ("beef92ffffac", 119, 100)):
         value = decode_sht40(bytes.fromhex(frame), "off")
@@ -132,8 +132,8 @@ def test_selected_source_frame_preserves_conversion_and_binary_power_evidence():
 
 
 def test_explicitly_bound_local_switch_uses_its_own_delivery_cursor(sensor, tmp_path):
-    from filament_kit.plugins.environment_monitoring import contact
-    from filament_kit.plugins.environment_monitoring.metrics import CONTACT
+    from spoolwarden.plugins.environment_monitoring import contact
+    from spoolwarden.plugins.environment_monitoring.metrics import CONTACT
     binding, form, _, _ = sensor
     pair = {"epoch": binding["epoch"], "firmware": binding["firmware"], "sequence": 3,
             "sample_age_s": 0, "transition": "closed"}
@@ -153,8 +153,8 @@ def test_explicitly_bound_local_switch_uses_its_own_delivery_cursor(sensor, tmp_
 
 def test_versioned_exposure_and_excursions_survive_eviction(sensor, tmp_path, monkeypatch):
     import time
-    from filament_kit.inventory_identity import authority_id
-    from filament_kit.plugins.environment_monitoring import policies, projection
+    from spoolwarden.inventory_identity import authority_id
+    from spoolwarden.plugins.environment_monitoring import policies, projection
     from test_environment_projection import policy
     binding, _, sample, registry = sensor
     start = int(time.time()) - 600

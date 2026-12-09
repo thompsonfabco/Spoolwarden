@@ -1,7 +1,7 @@
 """Shared contribution registry contracts."""
 import pytest
 
-from filament_kit.core.registry import ContributionRegistry
+from spoolwarden.core.registry import ContributionRegistry
 
 
 def test_order_and_duplicate_rejection():

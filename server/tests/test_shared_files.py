@@ -6,7 +6,7 @@ import re
 import tomllib
 from pathlib import Path
 
-from filament_kit import shared_files
+from spoolwarden import shared_files
 
 ROOT = Path(__file__).resolve().parents[2]
 SERVER = ROOT / "server"
@@ -64,7 +64,7 @@ def test_the_copies_the_hub_serves_equal_the_repository_sources():
 
 def test_the_wheel_ships_shared_static():
     cfg = tomllib.loads((SERVER / "pyproject.toml").read_text(encoding="utf-8"))
-    assert "shared_static/*" in cfg["tool"]["setuptools"]["package-data"]["filament_kit"]
+    assert "shared_static/*" in cfg["tool"]["setuptools"]["package-data"]["spoolwarden"]
 
 
 def test_missing_folder_is_no_files_and_no_sprite(tmp_path, monkeypatch):
@@ -77,9 +77,9 @@ def test_the_inline_sprite_takes_no_room_on_either_page():
     """A zero-size inline <svg> still makes a line box: each page's own stylesheet takes it out of the flow
     until the page links components.css (for the Hub page, for the web app)."""
     rule = re.compile(r"svg\.sprite\s*\{[^}]*position:\s*absolute[^}]*\}")
-    for css in (SERVER / "filament_kit" / "setup_static" / "setup.css",):
+    for css in (SERVER / "spoolwarden" / "setup_static" / "setup.css",):
         assert rule.search(css.read_text(encoding="utf-8")), css.name
     # the web app links components.css since whose .sprite rule takes the sprite out of the flow
-    shared = (SERVER / "filament_kit" / "shared_static" / "components.css").read_text(encoding="utf-8")
+    shared = (SERVER / "spoolwarden" / "shared_static" / "components.css").read_text(encoding="utf-8")
     assert re.search(r"(?<![\w.-])\.sprite\{[^}]*position:absolute[^}]*\}", shared)
-    assert "/shared/components.css" in (SERVER / "filament_kit" / "web" / "intake" / "app.py").read_text(encoding="utf-8")
+    assert "/shared/components.css" in (SERVER / "spoolwarden" / "web" / "intake" / "app.py").read_text(encoding="utf-8")

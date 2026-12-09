@@ -150,7 +150,7 @@ def test_profile_choices(name, t):
 
 # ---- Test 4: every token a component uses is a token ----
 
-SERVER = ROOT / "server" / "filament_kit"
+SERVER = ROOT / "server" / "spoolwarden"
 SHARED = ROOT / "web-shared"
 KOTLIN_DIR = ROOT / "android" / "app" / "src" / "main" / "java"
 ALLOWLIST = ROOT / "tests" / "allowlists" / "design_source"

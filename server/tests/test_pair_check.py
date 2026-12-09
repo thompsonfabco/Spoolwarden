@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit import remote
+from spoolwarden import remote
 
 SCRIPT = Path(__file__).resolve().parents[2] / "install" / "remote" / "acme-hooks.sh"
 SH = shutil.which("bash") or shutil.which("sh")

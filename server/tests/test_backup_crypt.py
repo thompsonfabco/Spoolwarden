@@ -13,7 +13,9 @@ import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
-from filament_kit import backup, backup_crypt, config, setup_code, helper as setup_helper, setup_page
+from spoolwarden.inventory_backends import NATIVE_URL
+from spoolwarden.inventory_database import import_inventory
+from spoolwarden import backup, backup_crypt, config, setup_code, helper as setup_helper, setup_page
 
 
 @pytest.fixture
@@ -22,21 +24,25 @@ def kit(tmp_path, monkeypatch):
         (tmp_path / name).mkdir()
         monkeypatch.setenv(f"FK_{name.upper()}", str(tmp_path / name))
     monkeypatch.setenv("FK_BACKUPS", str(tmp_path / "backups"))
-    monkeypatch.setenv("FK_SPOOLMAN_DB", str(tmp_path / "spoolman" / "spoolman.db"))
+    monkeypatch.setenv("FK_NATIVE_INVENTORY_DB", str(tmp_path / "native" / "inventory.db"))
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
     for mod in (backup, backup.archive, backup.policy, backup.restore_flow):
         monkeypatch.setattr(mod, "host", lambda: "kitbox")
     cfg = config.load()
-    cfg["modules"] = {"spoolman": True, "server": True, "printers": True}
+    cfg["modules"] = {"server": True, "printers": True}
+    cfg.update(spoolman_url=NATIVE_URL, inventory_backend="native")
     config.save(cfg)
     (tmp_path / "etc" / "cert.pem").write_text("CERT\n")
     (tmp_path / "state" / "devices.json").write_text('[{"id": "d1"}]\n')
-    (tmp_path / "spoolman").mkdir()
-    db = sqlite3.connect(tmp_path / "spoolman" / "spoolman.db")
-    db.execute("create table spool (id integer, name text)")
-    db.execute("insert into spool values (1, 'PLA')")
-    db.commit()
+    (tmp_path / "native").mkdir()
+    db = sqlite3.connect(tmp_path / "native" / "inventory.db")
+    import_inventory(db, vendors=[], filaments=[{"id": 1, "name": "PLA", "weight": 1000}],
+                     spools=[{"id": 1, "filament_id": 1, "initial_weight": 1000, "used_weight": 0}])
     db.close()
+    meta = sqlite3.connect(tmp_path / "native" / "inventory-meta.db")
+    meta.execute("create table setting (key text primary key, value text)")
+    meta.commit()
+    meta.close()
     return tmp_path
 
 

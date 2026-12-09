@@ -1,0 +1,6 @@
+android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/add/AddViewModel.kt | AddViewModel | log tag, never shown on screen
+android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/add/AddViewModel.kt | Failed to save draft | log message, never shown on screen
+android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/add/AddViewModel.kt | app_filament_id | wire identifier (item key, error code or Hub field name), never shown; the screen's texts are in the catalogue (S4.7)
+android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/add/AddViewModel.kt | app_filament_spools | wire identifier (item key, error code or Hub field name), never shown; the screen's texts are in the catalogue (S4.7)
+android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/add/AddViewModel.kt | app_parent_picked | wire identifier (item key, error code or Hub field name), never shown; the screen's texts are in the catalogue (S4.7)
+android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/add/AddViewModel.kt | app_touched | wire identifier (item key, error code or Hub field name), never shown; the screen's texts are in the catalogue (S4.7)

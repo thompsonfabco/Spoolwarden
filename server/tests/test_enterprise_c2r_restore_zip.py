@@ -13,9 +13,10 @@ import enterprise_seal
 import pytest
 from test_enterprise_pg_backup_restore import _release
 
-from filament_kit import backup, backup_io, config
-from filament_kit.enterprise.store import audit_spool, break_glass
-from filament_kit.enterprise.store import restore as pg_restore
+from test_backup import native_inventory
+from spoolwarden import backup, backup_io, config
+from spoolwarden.enterprise.store import audit_spool, break_glass
+from spoolwarden.enterprise.store import restore as pg_restore
 
 PASSWORD = "a-long-backup-password"
 LKG = b'<?xml version="1.0" encoding="utf-8"?>\n<network-lkg version="1"><admin-allowlist/></network-lkg>\n'
@@ -34,7 +35,6 @@ def kit(tmp_path, monkeypatch, pg_store):
     (tmp_path / "etc" / "cert.pem").write_bytes(b"CERT OF THE BACKUP\n")
     (tmp_path / "etc" / "key.pem").write_bytes(b"KEY OF THE BACKUP\n")
     monkeypatch.setenv("FK_BACKUPS", str(tmp_path / "backups"))
-    monkeypatch.setenv("FK_SPOOLMAN_DB", str(tmp_path / "spoolman" / "spoolman.db"))
     monkeypatch.setenv("FK_CREDSTORE", str(tmp_path / "credstore"))
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
     for var in ("CREDENTIALS_DIRECTORY", "SPOOLWARDEN_SECRETS_KEY", "SPOOLWARDEN_KEY_MODE"):
@@ -43,16 +43,11 @@ def kit(tmp_path, monkeypatch, pg_store):
         monkeypatch.setattr(mod, "host", lambda: "kitbox")
     enterprise_seal.fast_scrypt(monkeypatch)
     cfg = config.load()
-    cfg["modules"] = {"spoolman": True, "server": True, "enterprise": True}
+    cfg["modules"] = {"server": True, "enterprise": True}
     config.save(cfg)
     backup.write_password(PASSWORD)
     (tmp_path / "state" / "devices.json").write_text('[{"id": "d1"}]\n')
-    (tmp_path / "spoolman").mkdir()
-    db = sqlite3.connect(tmp_path / "spoolman" / "spoolman.db")
-    db.execute("create table spool (id integer, name text)")
-    db.execute("insert into spool values (1, 'E2E PLA')")
-    db.commit()
-    db.close()
+    native_inventory(tmp_path, monkeypatch)
     return tmp_path
 
 
@@ -208,8 +203,8 @@ def test_rg041_the_last_admin_check_records_a_refusal_when_it_cannot_decide(kit,
         dump = tmp_path / "check.dump"
         dump.write_bytes(zf.read("enterprise/spoolwarden.dump"))
 
-    from filament_kit.enterprise.store import errors as store_errors
-    from filament_kit.enterprise.store.restore import steps as restore_steps
+    from spoolwarden.enterprise.store import errors as store_errors
+    from spoolwarden.enterprise.store.restore import steps as restore_steps
 
     def no_live(*_a, **_k):
         raise store_errors.StoreUnavailable("the live database cannot be read")
@@ -222,7 +217,7 @@ def test_rg041_the_last_admin_check_records_a_refusal_when_it_cannot_decide(kit,
 
 
 def _plain(z: Path, tmp_path: Path) -> Path:
-    from filament_kit import backup_crypt
+    from spoolwarden import backup_crypt
     if not backup_crypt.is_encrypted(z):
         return z
     out = tmp_path / "plain.zip"

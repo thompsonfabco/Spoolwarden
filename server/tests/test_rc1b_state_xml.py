@@ -11,8 +11,8 @@ import time
 
 import pytest
 
-from filament_kit import config, intake, reader_flash as rf
-from filament_kit.profiles import statexml
+from spoolwarden import config, intake, reader_flash as rf
+from spoolwarden.profiles import statexml
 
 ANSWERS = {"ssid": "Home & <Net>", "pass": "12345678", "buzzer": "high", "port": "/dev/ttyACM0", "name": "bench"}
 
@@ -70,7 +70,7 @@ def test_old_answers_are_dropped():
 
 def test_damaged_answers_never_crash_log_the_reason_not_the_password_and_are_deleted(caplog):
     rf.pending_path().write_text("<reader-setup pass='12345678'><oops", encoding="utf-8")
-    with caplog.at_level(logging.WARNING, logger="filament_kit.reader_flash"):
+    with caplog.at_level(logging.WARNING, logger="spoolwarden.reader_flash"):
         assert rf.take_pending() is None
     assert "reader-setup.xml could not be read" in caplog.text and "12345678" not in caplog.text
     assert not rf.pending_path().exists()
@@ -119,7 +119,7 @@ def test_the_answers_are_deleted_in_one_place_only():
 def test_a_damaged_typed_value_logs_the_field_not_the_value(caplog):
     rf.pending_path().write_bytes(
         b'<reader-setup version="1"><ssid>Home</ssid><port as="int">zq-secret-77</port><pass>12345678</pass></reader-setup>')
-    with caplog.at_level(logging.WARNING, logger="filament_kit.reader_flash"):
+    with caplog.at_level(logging.WARNING, logger="spoolwarden.reader_flash"):
         assert rf.take_pending() is None
     assert "reader-setup.xml could not be read" in caplog.text and "port" in caplog.text
     assert "zq-secret-77" not in caplog.text and "12345678" not in caplog.text
@@ -169,7 +169,7 @@ def test_a_damaged_note_logs_and_falls_back_to_the_json_one_then_to_nothing(tmp_
     d = _kept(tmp_path, monkeypatch)
     (d / "meta.xml").write_text("<meta><broken", encoding="utf-8")
     (d / "meta.json").write_text(json.dumps({"hint": "old"}), encoding="utf-8")
-    with caplog.at_level(logging.WARNING, logger="filament_kit.intake"):
+    with caplog.at_level(logging.WARNING, logger="spoolwarden.intake"):
         assert intake._kept_meta(d) == {"hint": "old"}
         (d / "meta.json").write_text("{nope", encoding="utf-8")
         assert intake._kept_meta(d) == {}
@@ -195,7 +195,7 @@ def test_one_file_that_will_not_go_does_not_keep_the_rest(monkeypatch, caplog):
             raise PermissionError("locked")
         return real(self, missing_ok=missing_ok)
     monkeypatch.setattr(pathlib.Path, "unlink", unlink)
-    with caplog.at_level(logging.WARNING, logger="filament_kit.reader_flash"):
+    with caplog.at_level(logging.WARNING, logger="spoolwarden.reader_flash"):
         with pytest.raises(OSError, match="reader-setup.json"):
             rf.drop_pending()
     assert sorted(x.name for x in etc.glob("reader-setup*")) == ["reader-setup.json"]      # all the others were removed

@@ -1,7 +1,7 @@
 """Unknown printer families must survive storage without becoming Bambu printers."""
 import json
 
-from filament_kit.bridge import registry, family
+from spoolwarden.bridge import registry, family
 
 
 def test_future_family_roundtrip():
@@ -17,7 +17,7 @@ def test_unknown_provider_is_disabled():
 
 
 def test_provider_slot_snapshot():
-    from filament_kit.bridge.provider_status import normalize
+    from spoolwarden.bridge.provider_status import normalize
 
     report = {"slots": [{"label": "External", "present": True, "material": "PLA", "native": "private"},
                         {"label": "Rear", "present": False, "material": "stale"}]}

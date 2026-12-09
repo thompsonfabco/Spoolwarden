@@ -11,11 +11,11 @@ import sys
 import pytest
 from starlette.testclient import TestClient
 
-from filament_kit import config
-from filament_kit.api import create_app
-from filament_kit.bridge import registry
-from filament_kit.bridge.family import Printers
-from filament_kit.enterprise import policy
+from spoolwarden import config
+from spoolwarden.api import create_app
+from spoolwarden.bridge import registry
+from spoolwarden.bridge.family import Printers
+from spoolwarden.enterprise import policy
 from test_print_management_ownership import _login
 
 

@@ -1,7 +1,9 @@
-"""The kit never replaces a Spoolman it did not install; Spoolman's listener answers only the home network, by a list its
-owner can edit; after an update the new program installs the hardware data."""
+"""A Spoolman this installer did not make is never removed (uninstall, apply); nothing installs or configures Spoolman any
+more; the allow-list setting `spoolman.allow` is gone (access is the printer policy and the API client list); after an update the
+new program installs the hardware data."""
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
 import sys
@@ -9,75 +11,19 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit import apply, cli, config, modules, updates
-from filament_kit.apply import executor as apply_executor, systemd_units as apply_systemd_units
+from spoolwarden import apply, cli, config, modules, updates
+from spoolwarden.helper import ops_storage
+from spoolwarden.apply import executor as apply_executor, station_sync as apply_station_sync, systemd_units as apply_systemd_units
 
-ROOT = Path(__file__).resolve().parents[2]
-SCRIPT = (ROOT / "install" / "spoolman.sh").read_text(encoding="utf-8")
-
-
-def _check(tmp_path, *, opt=True, marker=False, unit=None):
-    """Run only the script's check, as the installer would reach it."""
-    block = SCRIPT[SCRIPT.index("# BEGIN foreign-spoolman check"):SCRIPT.index("# END foreign-spoolman check")]
-    o = tmp_path / "opt-spoolman"
-    if opt:
-        o.mkdir()
-    if marker:
-        (o / ".fk-installed").write_text("old\n")
-    u = tmp_path / "spoolman.service"
-    if unit:
-        u.write_text(unit)
-    script = tmp_path / "check.sh"
-    script.write_text(f"""set -euo pipefail
-die() {{ printf 'error: %s\\n' "$*" >&2; exit 1; }}
-SPOOLMAN_OPT={o.as_posix()}
-SPOOLMAN_MARKER=$SPOOLMAN_OPT/.fk-installed
-SPOOLMAN_UNIT={u.as_posix()}
-{block}
-echo went-on
-""", newline="\n")
-    return subprocess.run(["bash", str(script)], capture_output=True, text=True, check=False)
+ROOT = Path(__file__).resolve().parents[2]  # the repository root
+needs_bash = pytest.mark.skipif(sys.platform == "win32" or not shutil.which("bash"), reason="a POSIX shell")  # marks tests that run shell code
 
 
-needs_bash = pytest.mark.skipif(sys.platform == "win32" or not shutil.which("bash"), reason="a POSIX shell")
-
-
-@needs_bash
-def test_a_fresh_machine_goes_on(tmp_path):
-    assert "went-on" in _check(tmp_path, opt=False).stdout
-
-
-@needs_bash
-def test_a_spoolman_the_kit_did_not_install_is_refused_and_says_what_to_do(tmp_path):
-    r = _check(tmp_path)
-    assert r.returncode == 1 and "went-on" not in r.stdout
-    assert "modules disable spoolman" in r.stderr and ".fk-installed" in r.stderr
-    assert "Your Spoolman was not changed" in r.stderr
-    assert r.stderr.index("set spoolman_url") < r.stderr.index("modules disable spoolman")
-
-
-@needs_bash
-def test_its_own_unit_with_another_description_is_refused(tmp_path):
-    assert _check(tmp_path, unit="[Unit]\nDescription=Spoolman\n").returncode == 1
-
-
-@needs_bash
-def test_someone_elses_unit_with_no_folder_is_refused_and_says_what_to_do(tmp_path):
-    r = _check(tmp_path, opt=False, unit="[Unit]\nDescription=My Spoolman\n")
-    assert r.returncode == 1 and "went-on" not in r.stdout
-    assert "Your Spoolman was not changed" in r.stderr and "spoolman.service" in r.stderr
-    assert "modules disable spoolman" in r.stderr and ".fk-installed" not in r.stderr
-
-
-@needs_bash
-def test_an_upgrade_never_refuses(tmp_path):
-    assert "went-on" in _check(tmp_path, marker=True).stdout
-
-
-@needs_bash
-def test_an_install_stopped_before_the_marker_is_still_the_kits(tmp_path):
-    unit = (ROOT / "install" / "systemd" / "spoolman.service").read_text(encoding="utf-8")
-    assert "went-on" in _check(tmp_path, unit=unit).stdout
+def test_no_script_or_unit_installs_spoolman():
+    assert not (ROOT / "install" / "spoolman.sh").exists()
+    assert not (ROOT / "install" / "systemd" / "spoolman.service").exists()
+    for unit in (ROOT / "install" / "systemd").iterdir():
+        assert "spoolman.service" not in unit.read_text(encoding="utf-8"), unit.name
 
 
 UNINSTALL = (ROOT / "install" / "uninstall.sh").read_text(encoding="utf-8")
@@ -107,8 +53,9 @@ echo "kit=$KIT_SPOOLMAN"
 @pytest.mark.parametrize("kw,want", [({"opt": False}, "kit=1"), ({"marker": True}, "kit=1"), ({}, "kit=0"),
                                      ({"unit": "Description=Spoolman\n"}, "kit=0"),
                                      ({"opt": False, "unit": "Description=Spoolman\n"}, "kit=0"),
-                                     ({"opt": False, "unit": "Description=Spoolman filament inventory (v0.27.0)\n"}, "kit=1"),
-                                     ({"unit": "Description=Spoolman filament inventory (v0.27.0)\n"}, "kit=1")])
+                                     ({"opt": False, "unit": "Description=Spoolman filament inventory (v0.27.0)\n"}, "kit=0"),
+                                     ({"unit": "Description=Spoolman filament inventory (v0.27.0)\n"}, "kit=0"),
+                                     ({"marker": True, "unit": "Description=Spoolman\n"}, "kit=1")])
 def test_uninstall_tells_the_same_way_whose_spoolman_it_is(tmp_path, kw, want):
     assert _uninstall_says(tmp_path, **kw) == want
 
@@ -130,70 +77,41 @@ def test_uninstalls_last_lines_name_what_really_went():
     assert "web$KEPT_SPOOLMAN /var/backups" in part and "/var/lib/spoolman /var/backups" not in part
 
 
-def test_the_step_line_names_the_file_not_its_text(capsys):
-    act = apply.Action("spoolman_allow", apply_systemd_units.spoolman_dropin({}))
-    assert apply_executor._label(act) == f"spoolman_allow {apply_systemd_units.SPOOLMAN_DROPIN}"
-    with pytest.raises(apply.ApplyError) as e:
-        apply_executor._fail(act, OSError("disk"))
-    assert "IPAddressDeny" not in str(e.value) and "IPAddressDeny" not in capsys.readouterr().out
+# ---------- the allow-list is gone: access to 7912 is the printer policy and the API client list only (B-S2) ----------
+
+def test_the_spoolman_allow_setting_and_its_reader_are_gone():
+    assert not hasattr(apply_systemd_units, "spoolman_allow")
+    assert not hasattr(apply_station_sync, "spoolman_allow")
+    assert "spoolman.allow" not in ops_storage.GENERAL
+    assert 'key="spoolman.allow"' not in (ROOT / "server" / "spoolwarden" / "security_table.xml").read_text(encoding="utf-8")
+    assert "spoolman.allow" not in (ROOT / "server" / "spoolwarden" / "shared_static" / "security_table.js").read_text(encoding="utf-8")
+    assert "spoolman.allow" not in (ROOT / "server" / "spoolwarden" / "setup_static" / "setup_settings_system.js").read_text(encoding="utf-8")
+    assert "spoolman.allow" not in next((ROOT / "android" / "app" / "src" / "main" / "java").rglob("SecurityTable.kt")).read_text(encoding="utf-8")
+    for lang in ("en", "de", "ru"):
+        keys = json.loads((ROOT / "strings" / f"{lang}.json").read_text(encoding="utf-8"))
+        assert not [k for k in keys if "spoolman_allow" in k], lang
 
 
-def test_the_check_comes_before_anything_is_replaced():
-    assert SCRIPT.index("# BEGIN foreign-spoolman check") < SCRIPT.index('mv "$SPOOLMAN_OPT"')
-    assert SCRIPT.index("# BEGIN foreign-spoolman check") < SCRIPT.index("curl -fsSL")
+def test_the_retired_actions_and_their_helpers_are_gone(tmp_path):
+    for name in ("spoolman_dropin", "spoolman_host", "_spoolman_local", "SPOOLMAN_INFO", "SPOOLMAN_EXEC"):
+        assert not hasattr(apply_systemd_units, name), name
+    for kind in ("spoolman_fetch", "spoolman_allow"):
+        with pytest.raises(apply.ApplyError):
+            apply.execute([apply.Action(kind, "x")], run=lambda cmd: None, resources=ROOT / "install", root=tmp_path)
 
 
-def test_the_units_description_is_what_the_check_looks_for():
-    assert "\nDescription=Spoolman filament inventory" in (ROOT / "install/systemd/spoolman.service").read_text(encoding="utf-8")
-
-
-# ---------- the allow-list ----------
-
-def test_the_default_comes_from_web_lan():
-    assert apply_systemd_units.spoolman_dropin({}) == ("[Service]\nIPAddressDeny=any\n"
-                                         "IPAddressAllow=localhost 192.168.0.0/16 10.0.0.0/8\n")
-
-
-def test_a_custom_web_lan_carries_over_and_its_own_setting_wins():
-    assert "198.51.100.0/24" in apply_systemd_units.spoolman_dropin({"web": {"lan": ["198.51.100.0/24"]}})
-    d = apply_systemd_units.spoolman_dropin({"web": {"lan": ["198.51.100.0/24"]}, "spoolman": {"allow": ["100.64.0.0/10", "fd7a::/48"]}})
-    assert "IPAddressAllow=localhost 100.64.0.0/10 fd7a::/48\n" in d and "198.51" not in d
-
-
-def test_an_empty_list_means_this_machine_only():
-    assert "IPAddressAllow=localhost\n" in apply_systemd_units.spoolman_dropin({"spoolman": {"allow": []}})
-
-
-@pytest.mark.parametrize("bad,word", [(["nope"], "not a network"), (["0.0.0.0/0"], "every address"), (["::/0"], "every address"),
-                                      ("10.0.0.0/8", "must be a list"), (["10.0.0.0/8\nExecStart=/bin/sh"], "not a network")])
-def test_a_bad_list_is_refused_naming_the_setting(bad, word):
-    with pytest.raises(modules.ModuleError) as e:
-        apply_systemd_units.spoolman_dropin({"spoolman": {"allow": bad}})
-    assert "spoolman.allow" in str(e.value) and word in str(e.value)
-
-
-def test_the_plan_installs_it_only_with_the_module_on():
-    on = {"modules": {n: n in {"spoolman"} for n in modules.MODULES}, "spoolman_url": "http://127.0.0.1:7912"}
-    assert [a.arg for a in apply.plan(on) if a.kind == "spoolman_allow"] == [apply_systemd_units.spoolman_dropin(on)]
-    off = {"modules": {n: n in {"server"} for n in modules.MODULES}, "spoolman_url": "http://192.0.2.31:7912"}
-    assert not any(a.kind == "spoolman_allow" for a in apply.plan(off))
-
-
-def test_the_dropin_goes_in_before_the_unit_is_started():
-    on = {"modules": {n: n in {"spoolman"} for n in modules.MODULES}, "spoolman_url": "http://127.0.0.1:7912"}
-    kinds = [(a.kind, a.arg) for a in apply.plan(on)]
-    at = next(i for i, (k, x) in enumerate(kinds) if k == "spoolman_allow")
-    assert at < kinds.index(("daemon_reload", "")) < kinds.index(("enable", "spoolman.service"))
-
-
-def test_the_first_time_it_appears_it_says_who_was_cut_off(tmp_path, capsys):
-    act = apply.Action("spoolman_allow", apply_systemd_units.spoolman_dropin({}))
-    apply.execute([act], run=lambda cmd: None, resources=ROOT / "install", root=tmp_path)
-    out = capsys.readouterr().out
-    assert "192.168.0.0/16 10.0.0.0/8" in out and "spoolman.allow" in out and "Tailscale" in out
-    assert (tmp_path / apply_systemd_units.SPOOLMAN_DROPIN.lstrip("/")).read_text() == apply_systemd_units.spoolman_dropin({})
-    apply.execute([act], run=lambda cmd: None, resources=ROOT / "install", root=tmp_path)
-    assert "spoolman.allow" not in capsys.readouterr().out      # an apply after that says nothing
+@pytest.mark.parametrize("on,stale", [({"server"}, False), ({"station"}, False), ({"server"}, True)])  # Hub, Weigh Station alone, Hub with a stale off entry
+def test_the_plan_never_names_spoolman_whatever_the_settings_hold(on, stale):
+    native = {"spoolman_url": "http://127.0.0.1:7913", "modules": {n: n in on for n in modules.MODULES}}
+    if "server" in on:
+        native["inventory_backend"] = "native"
+    else:
+        native["station"] = {"allow": ["192.168.1.5"]}  # a Weigh Station alone has no inventory of its own, and names its Hub
+    if stale:
+        native["modules"]["spoolman"] = False  # an old settings file names it as off
+    kinds = {a.kind for a in apply.plan(native)}
+    assert not kinds & {"spoolman_fetch", "spoolman_allow"}
+    assert all("spoolman.service" not in str(a.arg) or a.kind == "retire_spoolman" for a in apply.plan(native))
 
 
 def test_uninstall_removes_it():
@@ -250,3 +168,166 @@ def test_feed_now_says_a_release_it_cannot_read(capsys):
             raise updates.ReleaseError("cannot reach api.github.com")
     assert updates.feed_now({}, fetcher=Down()) == 1
     assert "hardware data: cannot reach" in capsys.readouterr().err
+
+
+# ---------- apply: the native files, and the retirement of the installer's own Spoolman (D16) ----------
+
+class _Cmds:
+    """A run that records the commands apply would run."""
+
+    def __init__(self):
+        self.cmds = []  # every command, in order
+
+    def __call__(self, cmd):
+        self.cmds.append(list(cmd))
+
+
+def _native_file(tmp_path, name):
+    folder = tmp_path / "var/lib/spoolwarden-inventory"
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder / name
+
+
+def test_native_init_makes_a_missing_store_as_the_service_user_and_takes_no_lease(tmp_path):
+    run = _Cmds()
+    store, meta = "/var/lib/spoolwarden-inventory/inventory.db", "/var/lib/spoolwarden-inventory/inventory-meta.db"
+    apply.execute([apply.Action("native_init", store), apply.Action("native_meta_init", meta)], run=run,
+                  resources=ROOT / "install", root=tmp_path)
+    inits = [c for c in run.cmds if "--init-empty" in c]
+    assert [c[-4:] for c in inits] == [["--db", store, "--meta", meta]] * 2     # both paths every time
+    assert all(c[:4] == ["runuser", "-u", "spoolwarden-inventory", "--"] for c in inits)
+    assert not any("flock" in " ".join(c) or "lock" in " ".join(c) for c in run.cmds)    # no inventory lease
+
+
+@pytest.mark.parametrize("kind,name", [("native_init", "inventory.db"), ("native_meta_init", "inventory-meta.db")])
+def test_native_init_never_touches_an_existing_file(tmp_path, kind, name):
+    present = _native_file(tmp_path, name)
+    present.write_bytes(b"whatever is there")
+    run = _Cmds()
+    apply.execute([apply.Action(kind, f"/var/lib/spoolwarden-inventory/{name}")], run=run,
+                  resources=ROOT / "install", root=tmp_path)
+    assert run.cmds == [] and present.read_bytes() == b"whatever is there"
+
+
+@pytest.fixture
+def lock_folder(tmp_path, monkeypatch):
+    """The service's state folder with real files (a lock, a symbolic link, a hard link) and the owner checks aimed at the
+    test user: `ROOT_UID` is the user running the test, `fchown` is recorded by inode (a real change of owner needs root)."""
+    import os
+
+    folder = _native_file(tmp_path, "inventory.db").parent
+    seen: list[int] = []  # inode of every file handed over
+    real = os.fchown
+    monkeypatch.setattr(apply_executor, "ROOT_UID", os.getuid())
+    monkeypatch.setattr(apply_executor, "_native_ids", lambda: (os.getuid(), os.getgid()))
+    monkeypatch.setattr(apply_executor.os, "fchown", lambda fd, uid, gid: (seen.append(os.fstat(fd).st_ino), real(fd, uid, gid))[1])
+    return folder, seen
+
+
+def _repair(tmp_path):
+    run = _Cmds()
+    apply.execute([apply.Action("native_init", "/var/lib/spoolwarden-inventory/inventory.db")], run=run,
+                  resources=ROOT / "install", root=tmp_path)
+    return run
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX links and ownership")
+def test_native_init_hands_a_root_owned_admission_lock_to_the_service_user_by_descriptor(tmp_path, lock_folder):
+    """F-06: a Hub migrated by an affected build has the lock root's; `modules apply` repairs it."""
+    folder, seen = lock_folder
+    (folder / "inventory.db").write_bytes(b"the store")
+    lock = folder / "inventory.db.admission-lock"
+    lock.write_bytes(b"")
+    other = folder / "inventory.db.not-a-lock"
+    other.write_bytes(b"")
+    run = _repair(tmp_path)
+    assert seen == [lock.stat().st_ino] and run.cmds == []        # that file only, with no command run by path
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX links and ownership")
+def test_the_repair_never_follows_a_symbolic_link_or_takes_a_hard_link(tmp_path, lock_folder):
+    """U-A2: the service user owns the folder and may swap a lock for a link to a file of root's."""
+    folder, seen = lock_folder
+    (folder / "inventory.db").write_bytes(b"the store")
+    victim = tmp_path / "victim"
+    victim.write_bytes(b"root's file")
+    (folder / "a.admission-lock").symlink_to(victim)
+    (tmp_path / "second-name").write_bytes(b"")
+    (folder / "b.admission-lock").hardlink_to(tmp_path / "second-name")
+    (folder / "c.admission-lock").mkdir()
+    _repair(tmp_path)
+    assert seen == []
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX links and ownership")
+def test_the_repair_shows_in_a_dry_run_plan_only_when_a_lock_needs_it(tmp_path, lock_folder, capsys):
+    """RR-A2: no root-owned lock, no line; with one, its name."""
+    folder, seen = lock_folder
+    ex = apply_systemd_units._Exec(_Cmds(), ROOT / "install", tmp_path)
+    ex.dry = True
+    apply_executor._repair_locks(ex, "/var/lib/spoolwarden-inventory")
+    assert capsys.readouterr().out == ""
+    (folder / "inventory.db.admission-lock").write_bytes(b"")
+    apply_executor._repair_locks(ex, "/var/lib/spoolwarden-inventory")
+    assert capsys.readouterr().out == ("would give the root-owned admission lock "
+                                       "/var/lib/spoolwarden-inventory/inventory.db.admission-lock to spoolwarden-inventory\n")
+    assert seen == []                                                       # a dry run changes nothing
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX links and ownership")
+def test_a_lock_the_repair_refuses_is_named_with_what_to_do(tmp_path, lock_folder, capsys):
+    """RR-A1: a link, a hard link or a non-file is left as it is, and one line says which and what to do."""
+    folder, seen = lock_folder
+    (folder / "inventory.db").write_bytes(b"the store")
+    (tmp_path / "victim").write_bytes(b"x")
+    (folder / "a.admission-lock").symlink_to(tmp_path / "victim")
+    (tmp_path / "second-name").write_bytes(b"")
+    (folder / "b.admission-lock").hardlink_to(tmp_path / "second-name")
+    (folder / "c.admission-lock").mkdir()
+    _repair(tmp_path)
+    lines = capsys.readouterr().out.splitlines()
+    for name in ("a", "b", "c"):
+        assert any(l.startswith(f"/var/lib/spoolwarden-inventory/{name}.admission-lock was left as it is")
+                   and "Fix: remove it, then run sudo spoolwarden modules apply again." in l for l in lines), name
+    assert seen == []
+
+
+def _kit_spoolman(tmp_path, *, marker=True, data=True):
+    """A Spoolman as the 0.7 installer left it, under a root folder."""
+    opt = tmp_path / "opt/spoolman"
+    (opt / "venv").mkdir(parents=True)
+    if marker:
+        (opt / ".fk-installed").write_text("v0.27.0 3.12\n")
+    unit = tmp_path / "etc/systemd/system/spoolman.service"
+    unit.parent.mkdir(parents=True)
+    unit.write_text("[Unit]\nDescription=Spoolman filament inventory (v0.27.0)\n")
+    (unit.parent / "spoolman.service.d").mkdir()
+    (unit.parent / "spoolman.service.d/kit.conf").write_text("[Service]\n")
+    if data:
+        (tmp_path / "var/lib/spoolman").mkdir(parents=True)
+        (tmp_path / "var/lib/spoolman/spoolman.db").write_text("the old data")
+    return opt, unit
+
+
+def test_retire_spoolman_removes_the_kits_program_and_unit_and_keeps_its_data(tmp_path, capsys):
+    opt, unit = _kit_spoolman(tmp_path)
+    run = _Cmds()
+    apply.execute([apply.Action("retire_spoolman", "spoolman.service")], run=run, resources=ROOT / "install", root=tmp_path)
+    assert not opt.exists() and not unit.exists() and not (unit.parent / "spoolman.service.d").exists()
+    assert (tmp_path / "var/lib/spoolman/spoolman.db").read_text() == "the old data"        # D16: the data stays
+    assert ["systemctl", "disable", "--now", "spoolman.service"] in run.cmds and ["systemctl", "daemon-reload"] in run.cmds
+    assert "stays" in capsys.readouterr().out
+
+
+def test_retire_spoolman_leaves_one_without_the_marker_whatever_its_unit_says(tmp_path, capsys):
+    opt, unit = _kit_spoolman(tmp_path, marker=False)           # the unit's description is no longer proof
+    run = _Cmds()
+    apply.execute([apply.Action("retire_spoolman", "spoolman.service")], run=run, resources=ROOT / "install", root=tmp_path)
+    assert opt.is_dir() and unit.is_file() and run.cmds == []
+    assert "Retained the independently installed Spoolman service" in capsys.readouterr().out
+
+
+def test_retire_spoolman_on_a_machine_without_one_does_nothing(tmp_path):
+    run = _Cmds()
+    apply.execute([apply.Action("retire_spoolman", "spoolman.service")], run=run, resources=ROOT / "install", root=tmp_path)
+    assert run.cmds == []

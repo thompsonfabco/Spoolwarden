@@ -5,9 +5,10 @@ import sys
 
 import pytest
 
-from filament_kit.cli import common as cli_common, context, modules_menu
-from filament_kit import apply, cli, config, modules
-from filament_kit.apply import station_sync as apply_station_sync
+from fakes.hub_settings import NATIVE
+from spoolwarden.cli import common as cli_common, context, modules_menu
+from spoolwarden import apply, cli, config, modules
+from spoolwarden.apply import station_sync as apply_station_sync
 
 
 @pytest.fixture(autouse=True)
@@ -19,6 +20,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
     (tmp_path / "etc").mkdir()
     (tmp_path / "state").mkdir()
+    config.save(dict(NATIVE))      # a 0.8.0 Hub: its settings name the built-in inventory
     return tmp_path
 
 
@@ -47,8 +49,8 @@ def test_features_lists_the_setup_and_every_feature_with_its_key_state_and_needs
     assert lines[2].split() == ["FEATURE", "KEY", "STATE", "NEEDS"]
     cells = [re.split(r"\s{2,}", ln.strip()) for ln in lines[3:3 + len(modules_menu._FEATURE_KEYS)]]
     rows = {c[0]: c for c in cells}
-    assert rows["Spoolman"][:3] == ["Spoolman", "spoolman", "● on"]
-    assert rows["Hub service"] == ["Hub service", "hub", "● on", "Spoolman"]
+    assert "Spoolman" not in rows and "spoolman" not in [c[1] for c in cells]
+    assert rows["Hub service"] == ["Hub service", "hub", "● on"]
     assert rows["Label Reader: Cloud (Claude)"][1:3] == ["label-reader", "● on"]          # an older install keeps it
     assert rows["Label Reader: On this Hub"][1:3] == ["label-reader-local", "○ off"]
     assert rows["Weigh Station"][1:3] == ["weigh-station", "○ off"]
@@ -103,21 +105,16 @@ def test_json_stops_with_exit_2_where_it_would_ask(applied, capsys, monkeypatch)
 
 
 def test_disable_with_dependents_tty_asks(applied, monkeypatch):
-    # server-less needs a remote Spoolman (validate)
-    cfg = config.load()
-    cfg["spoolman_url"] = "http://spoolman.example:7912"
-    config.save(cfg)
     _stdin(monkeypatch, "y\n" * 5, tty=True)          # one question for each Feature that goes with it
     assert cli.main(["modules", "disable", "server"]) == 0
     mods = config.load()["modules"]
     assert mods["server"] is False and mods["printers"] is False and mods["ai_intake"] is False
-    assert mods["spoolman"] is True and set(mods) == set(modules.MODULES) - set(modules.NEWER)
+    assert "spoolman" not in mods and set(mods) == set(modules.MODULES) - set(modules.NEWER)
 
 
 def _deep():
     """Server, with what hangs off it two and three levels down."""
     cfg = config.load()
-    cfg["spoolman_url"] = "http://spoolman.example:7912"
     for n in ("ai_intake", "orders", "web", "remote"):
         cfg.setdefault("modules", {n2: n2 in modules.MODES["server"] for n2 in modules.MODULES})[n] = True
     cfg["web"] = {**cfg["web"], "public_url": "https://printer.example.com/filament"}
@@ -150,9 +147,6 @@ def test_disable_after_a_yes_does_what_it_said(applied, capsys, monkeypatch):
 
 def test_enable_at_a_terminal_offers_what_it_needs_all_the_way_down(applied, monkeypatch):
     config.save(modules.set_mode(config.load(), "station"))
-    cfg = config.load()
-    cfg["spoolman_url"] = "http://spoolman.example:7912"
-    config.save(cfg)
     asked = []
     monkeypatch.setattr(context.apply, "_tty", lambda: True)
     monkeypatch.setattr(cli.context, "_tty_confirm", lambda q: asked.append(q) or True)
@@ -192,16 +186,18 @@ def test_the_offer_asks_for_the_order_file_too(applied, capsys, monkeypatch):
     assert after["orders"]["file"] == "/data/orders.csv" and "order" in asked[0]
 
 
-def test_the_offer_on_a_station_asks_for_the_spoolman_to_use(applied, capsys, monkeypatch):
+def test_the_offer_on_a_station_asks_for_no_inventory_address_and_chooses_the_built_in_one(applied, capsys, monkeypatch):
     cfg = modules.set_mode(config.load(), "station")
     cfg["station"]["allow"] = ["printer.example.com"]
-    cfg.pop("spoolman_url", None)
     config.save(cfg)
-    asked = _terminal(monkeypatch, "not an address", "http://spoolman.example:7912")
+    assert "inventory_backend" not in config.load_raw()
+    asked = _terminal(monkeypatch)
     assert cli.main(["modules", "enable", "printers"]) == 0, capsys.readouterr().err
     after = config.load()
     assert after["modules"]["printers"] is True and after["modules"]["server"] is True
-    assert after["spoolman_url"] == "http://spoolman.example:7912" and "Spoolman" in asked[0] and len(asked) == 2
+    assert asked == [] and "Spoolman" not in capsys.readouterr().err
+    assert (after["inventory_backend"], after["spoolman_url"], after["inventory_url"]) == (
+        "native", "http://127.0.0.1:7913", "http://127.0.0.1:7913")
 
 
 def test_a_blank_answer_changes_nothing_and_says_nothing_was_turned_on(applied, capsys, monkeypatch):
@@ -285,8 +281,8 @@ def _features(monkeypatch, script, *args):
 
 
 def test_config_menu_toggle_printers_then_apply(applied, monkeypatch):
-    # 12 Features, 4 = printers (server mode has it on), s applies the checklist, q leaves config
-    assert _features(monkeypatch, "12\n4\ns\nq\n") == 0
+    # 12 Features, then printers (server mode has it on), s applies the checklist, q leaves config
+    assert _features(monkeypatch, f"12\n{_n('printers')}\ns\nq\n") == 0
     assert config.load()["modules"]["printers"] is False
     assert set(config.load()["modules"]) == set(modules.MODULES) - set(modules.NEWER)
     assert applied[0]["modules"]["printers"] is False
@@ -301,13 +297,13 @@ def test_config_menu_no_module_change_does_not_apply(applied, monkeypatch):
 
 def test_config_menu_station_on_asks_address_and_refuses_range(applied, monkeypatch, capsys):
     config.save(modules.set_mode(config.load(), "station"))
-    # custom: station on, server off -> turn spoolman on (1) is irrelevant; use station-only then toggle backup
+    # custom: station on, server off; use station-only then toggle backup
     cfg = config.load()
     cfg["modules"]["station"] = False
     cfg["modules"]["backup"] = True
     config.save(cfg)
-    # 8 = station: s applies; the Hub's address: a range is refused, then a single address accepted
-    assert _features(monkeypatch, "12\n8\ns\n192.168.1.0/24\n192.168.1.5\nq\n") == 0
+    # station: s applies; the Hub's address: a range is refused, then a single address accepted
+    assert _features(monkeypatch, f"12\n{_n('station')}\ns\n192.168.1.0/24\n192.168.1.5\nq\n") == 0
     cap = capsys.readouterr()
     assert "Weigh Station only needs the Hub's address." in cap.out
     assert "Error: enter one address or name, not a range or wildcard." in cap.err
@@ -324,10 +320,10 @@ def test_config_menu_choose_mode(applied, monkeypatch):
 
 
 def test_modules_menu_raw_prints_choice_only_on_stdout(monkeypatch, capsys):
-    _stdin(monkeypatch, "w\n1\ns\n192.168.1.5\n")   # Weigh Station setup, spoolman on, apply, the Hub's address
+    _stdin(monkeypatch, "w\ns\n192.168.1.5\n")   # Weigh Station setup, apply, the Hub's address
     assert cli.main(["modules", "menu", "--raw", "--numbered"]) == 0
     cap = capsys.readouterr()
-    assert cap.out.splitlines() == ["spoolman,station", "set station.allow=192.168.1.5"]
+    assert cap.out.splitlines() == ["station", "set station.allow=192.168.1.5"]
     assert "[x]" in cap.err and "needs: Hub service" in cap.err
     assert "modules" not in config.load()          # --raw changes nothing
 
@@ -459,15 +455,13 @@ def test_config_menu_refused_by_plan_leaves_config_untouched(monkeypatch, capsys
     assert (config.paths().etc / "config.json").read_bytes() == before and ran == []
 
 
-def test_modules_menu_raw_revalidates_and_reshows(monkeypatch, capsys):
-    # default server mode: 1 = spoolman off leaves a server with no Spoolman: its address is asked, an empty answer
-    # goes back to the checklist, 1 switches it on again, s applies
-    _stdin(monkeypatch, "1\ns\n\n1\ns\n")
+def test_modules_menu_raw_server_off_asks_for_no_inventory_address(monkeypatch, capsys):
+    # default server mode: 1 = the Hub service; with it off nothing needs an inventory address any more
+    _stdin(monkeypatch, "1\ns\n")
     assert cli.main(["modules", "menu", "--raw", "--numbered"]) == 0
     cap = capsys.readouterr()
-    assert "The Hub service needs a Spoolman: none runs on this machine." in cap.err
-    assert "Not applied: Hub service needs that setting." in cap.err
-    assert "spoolman" in cap.out.split(",")
+    assert "Address of your inventory" not in cap.err and "Not applied" not in cap.err
+    assert "server" not in cap.out.split(",")
 
 
 def _n(name):
@@ -506,6 +500,8 @@ def test_config_menu_web_and_orders_ask_settings_and_store_them(applied, monkeyp
 
 
 def test_raw_menu_first_install_starts_without_ai_and_library(monkeypatch, capsys):
+    for f in config.paths().etc.glob("config.*"):    # no config file at all (the fixture's settings are removed): a first install
+        f.unlink()
     _stdin(monkeypatch, "s\n")                      # no config file at all: apply the untouched list
     assert cli.main(["modules", "menu", "--raw", "--numbered"]) == 0
     cap = capsys.readouterr()

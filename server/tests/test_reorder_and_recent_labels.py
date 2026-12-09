@@ -11,8 +11,9 @@ from types import SimpleNamespace
 import pytest
 from starlette.testclient import TestClient
 
-from filament_kit import alerts, reorder
-from filament_kit.setup_console import spools_tab
+from fakes.hub_settings import native_at
+from spoolwarden import alerts, reorder
+from spoolwarden.setup_console import spools_tab
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -97,19 +98,19 @@ def test_reorder_combines_running_low_burn_rate_and_orders():
 
 
 def test_reorder_guards_when_orders_import_missing_or_fails(monkeypatch):
-    monkeypatch.delitem(sys.modules, "filament_kit.orders_import", raising=False)
+    monkeypatch.delitem(sys.modules, "spoolwarden.orders_import", raising=False)
     # Force ImportError even if orders_import exists in workspace
-    monkeypatch.setitem(sys.modules, "filament_kit.orders_import", None)
+    monkeypatch.setitem(sys.modules, "spoolwarden.orders_import", None)
     assert reorder._load_orders() == []
 
     # Now provide a fake orders_import whose load_orders raises FileNotFoundError
-    fake_mod = types.ModuleType("filament_kit.orders_import")
+    fake_mod = types.ModuleType("spoolwarden.orders_import")
 
     def _boom():
         raise FileNotFoundError("orders.json")
 
     fake_mod.load_orders = _boom
-    monkeypatch.setitem(sys.modules, "filament_kit.orders_import", fake_mod)
+    monkeypatch.setitem(sys.modules, "spoolwarden.orders_import", fake_mod)
     assert reorder._load_orders() == []
 
     # Fallback to filament.price when no orders are available
@@ -129,11 +130,12 @@ def test_spools_tab_reorder_route(tmp_path, monkeypatch):
     monkeypatch.setenv("FK_ETC", str(tmp_path / "etc"))
     monkeypatch.setenv("FK_STATE", str(tmp_path / "state"))
 
+    from spoolwarden.inventory_backends import NATIVE_URL
     from starlette.applications import Starlette
     from starlette.responses import JSONResponse
     from starlette.routing import Route
 
-    monkeypatch.setattr(spools_tab.config, "load", lambda: {"spoolman_url": "http://spoolman.test:7912"})
+    monkeypatch.setattr(spools_tab.config, "load", lambda: {"spoolman_url": NATIVE_URL, "inventory_backend": "native"})
     monkeypatch.setattr(alerts, "load", lambda: {"running_low_g": 200})
 
     class FakeSm:
@@ -185,11 +187,11 @@ def test_strings_catalogue_and_ui_hooks():
     for key in expected_keys:
         assert key in catalogue, f"missing catalogue key: {key}"
 
-    spools_js = (ROOT / "server" / "filament_kit" / "setup_static" / "setup_spools.js").read_text(encoding="utf-8")
+    spools_js = (ROOT / "server" / "spoolwarden" / "setup_static" / "setup_spools.js").read_text(encoding="utf-8")
     assert "spools/reorder" in spools_js
     assert "paintReorder" in spools_js
 
-    intake_js = (ROOT / "server" / "filament_kit" / "setup_static" / "setup_intake.js").read_text(encoding="utf-8")
+    intake_js = (ROOT / "server" / "spoolwarden" / "setup_static" / "setup_intake.js").read_text(encoding="utf-8")
     assert "REC_LABEL_SIZES" in intake_js
     assert "recSizePicker" in intake_js
     assert "recSelectedSpoolIds" in intake_js
@@ -212,15 +214,17 @@ def test_shopping_consolidates_exact_stock_and_preserves_unknowns():
 
 
 def test_shopping_preferences_bind_authority_and_reject_stale_edit(tmp_path, monkeypatch):
-    from filament_kit import demo, shopping_list
-    from filament_kit.inventory_identity import authority_id
-    from filament_kit.inventory_backends import NATIVE_URL
+    from spoolwarden import demo, shopping_list
+    from spoolwarden.inventory_identity import authority_id
+    from spoolwarden.inventory_backends import NATIVE_URL
 
     monkeypatch.setenv("FK_STATE", str(tmp_path))
     monkeypatch.setattr(demo, "is_on", lambda: False)
-    cfg = {"spoolman_url": NATIVE_URL}
+    cfg = native_at(NATIVE_URL)
     first = authority_id(cfg)
-    second = authority_id({**cfg, "inventory_backend": "native"})
+    other = "http://127.0.0.1:7999"                                  # the built-in inventory moved: another dataset
+    monkeypatch.setattr("spoolwarden.inventory_backends.NATIVE_URL", other)
+    second = authority_id(native_at(other))
     assert first != second
     filament = _spool(1)["filament"]
     settings = dict(unit="spools", pending=2, quantity=5)
@@ -240,9 +244,9 @@ def test_shopping_preferences_bind_authority_and_reject_stale_edit(tmp_path, mon
 def test_shopping_from_native_inventory(tmp_path, monkeypatch):
     import sqlite3
     from contextlib import closing
-    from filament_kit.inventory_database import import_inventory
-    from filament_kit.native_inventory_service import create_app
-    from filament_kit.inventory_backends import configured_client, NATIVE_URL
+    from spoolwarden.inventory_database import import_inventory
+    from spoolwarden.native_inventory_service import create_app
+    from spoolwarden.inventory_backends import configured_client, NATIVE_URL
 
     path = tmp_path / "inventory.db"
     with closing(sqlite3.connect(path)) as db:
@@ -274,11 +278,11 @@ def test_shopping_hub_edit_export_and_cutover(tmp_path, monkeypatch):
     from starlette.responses import JSONResponse, Response
     from starlette.routing import Route
 
-    from filament_kit.inventory_backends import NATIVE_URL
-    from filament_kit.setup_page import Refused
+    from spoolwarden.inventory_backends import NATIVE_URL
+    from spoolwarden.setup_page import Refused
 
     monkeypatch.setenv("FK_STATE", str(tmp_path))
-    cfg = {"spoolman_url": "http://shop.test:7912"}
+    cfg = {"spoolman_url": NATIVE_URL, "inventory_backend": "native"}
     monkeypatch.setattr(spools_tab.config, "load", lambda: cfg.copy())
     monkeypatch.setattr(alerts, "load", lambda: {"running_low_g": 200})
     monkeypatch.setattr(reorder, "_collect_usage", lambda days: [])
@@ -335,7 +339,8 @@ def test_shopping_hub_edit_export_and_cutover(tmp_path, monkeypatch):
         assert http.post(f"/spools/reorder/{empty_sku['filament_id']}", json=policy).is_success
         updated = http.get("/spools/reorder").json()["shopping"]
         assert next(r for r in updated if r["filament_id"] == 81)["quantity"] == 4
-        cfg.update(inventory_backend="native", spoolman_url=NATIVE_URL)
+        from spoolwarden.inventory_identity import rotate
+        rotate(cfg)       # the database at the same address was replaced: the old revision no longer applies
         assert http.post(endpoint, json={**policy, "revision": 1}).status_code == 409
         assert http.get("/spools/reorder").json()["shopping"][0]["quantity"] == 1
     assert audit == ["shopping list updated for filament 10", "shopping list CSV downloaded", "shopping list updated for filament 81"]

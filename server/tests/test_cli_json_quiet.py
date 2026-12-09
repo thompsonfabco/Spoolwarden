@@ -14,10 +14,10 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit import apply, cli, config, modules, output, pairing, reader_tokens, status, updates
-from filament_kit.cli import cmd_config, cmd_features, cmd_reader, cmd_station, context, intake_recent, reader_usb
-from filament_kit.setup_console import overview
-from filament_kit.apply import executor as apply_executor
+from spoolwarden import apply, cli, config, modules, output, pairing, reader_tokens, status, updates
+from spoolwarden.cli import cmd_config, cmd_features, cmd_reader, cmd_station, context, intake_recent, reader_usb
+from spoolwarden.setup_console import overview
+from spoolwarden.apply import executor as apply_executor
 
 
 @pytest.fixture(autouse=True)
@@ -29,7 +29,7 @@ def kit(tmp_path, monkeypatch, spoolman_url):
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
     monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     cfg = config.load()
-    cfg["spoolman_url"] = spoolman_url
+    cfg.update(inventory_backend="native", spoolman_url=spoolman_url)   # the fake answers as the built-in inventory (conftest.spoolman_url)
     config.save(cfg)
     pairing.make_cert("fk-test", ["127.0.0.1"], config.paths().etc)
     cli.Spoolman(spoolman_url).ensure_fields()
@@ -106,14 +106,15 @@ def test_status_json_is_the_overviews_rows_and_a_summary(capsys):
     assert rc == (1 if got["summary"]["needs_a_look"] else 0)
 
 
-def test_a_status_that_needs_a_look_keeps_its_exit_code_with_json(capsys):
+def test_a_status_that_needs_a_look_keeps_its_exit_code_with_json(capsys, monkeypatch):
     cfg = config.load()
-    cfg["spoolman_url"] = "http://127.0.0.1:1"
+    monkeypatch.setattr("spoolwarden.inventory_backends.NATIVE_URL", "http://127.0.0.1:1")    # the built-in inventory's address, with nothing listening
+    cfg.update(inventory_backend="native", spoolman_url="http://127.0.0.1:1")
     config.save(cfg)
     rc, out, _ = run(capsys, ["--json", "status"])
     got = doc(out)
     assert rc == 1 and got["summary"]["needs_a_look"] >= 1
-    assert any(r["state"] == "fail" and r["group"] == "Spoolman" and r["fix"] for r in got["rows"])
+    assert any(r["state"] == "fail" and r["key"] == "hub.inventory" and r["fix"] for r in got["rows"])
 
 
 def test_reader_tokens_json_is_the_hubs_list(capsys):
@@ -156,7 +157,7 @@ def test_a_stored_secret_is_set_true(capsys):
 
 
 def test_a_code_the_command_was_asked_to_make_is_printed(capsys):
-    from filament_kit import setup_code
+    from spoolwarden import setup_code
     got = doc(run(capsys, ["setup-code", "--new", "--yes", "--json"])[1])
     assert got == {"ok": True, "address": got["address"], "code": setup_code.shown(setup_code.ensure())}
     assert doc(run(capsys, ["setup-code", "--json"])[1])["code"] == {"set": True}      # later it is stored: not shown
@@ -386,13 +387,14 @@ def test_the_switches_are_taken_out_wherever_they_stand():
 
 # ---------- --quiet ----------
 
-def test_status_quiet_prints_only_the_rows_that_need_a_look(capsys):
+def test_status_quiet_prints_only_the_rows_that_need_a_look(capsys, monkeypatch):
     cfg = config.load()
-    cfg["spoolman_url"] = "http://127.0.0.1:1"
+    monkeypatch.setattr("spoolwarden.inventory_backends.NATIVE_URL", "http://127.0.0.1:1")    # the built-in inventory's address, with nothing listening
+    cfg.update(inventory_backend="native", spoolman_url="http://127.0.0.1:1")
     config.save(cfg)
     rc, out, _ = run(capsys, ["status", "--quiet"])
     assert rc == 1                                             # the exit code still says there was one
-    assert "Spoolman" in out and "needs a look" in out and "Fix:" in out
+    assert "inventory service not answering" in out and "needs a look" in out and "Fix:" in out
     assert "Spoolwarden " not in out.splitlines()[0]          # no header
     assert "OK" not in out and "note" not in out and "need a look" not in out and "need" not in out.splitlines()[-1][:5]
     assert not any(ln.strip().startswith(("+", "o ")) for ln in out.splitlines())      # no row that is fine
@@ -421,9 +423,12 @@ def test_a_list_that_was_asked_for_is_kept(capsys, monkeypatch):
     assert "Shop phone" in out and out == run(capsys, ["unpair"])[1]
 
 
-def test_quiet_drops_a_commands_other_result_lines(capsys, monkeypatch, tmp_path):
+def test_quiet_drops_a_commands_other_result_lines(capsys, monkeypatch, tmp_path, fake_inventory):
+    import test_backup
+    monkeypatch.setattr(test_backup, "NATIVE_URL", fake_inventory)      # the fake answers as the built-in inventory
+    test_backup.native_inventory(tmp_path, monkeypatch)                # a 0.8.0 Hub has a store of its own to back up
     rc, out, err = run(capsys, ["ensure-fields"])
-    assert out.startswith("Spoolman:") and "Backup written" in run(capsys, ["backup", "create"])[1]
+    assert out.startswith("Inventory:") and "Backup written" in run(capsys, ["backup", "create"])[1]
     assert run(capsys, ["backup", "create", "--quiet"])[1:] == ("", "")
     assert run(capsys, ["profiles", "restore-deleted", "-q"])[1:] == ("", "")
 
@@ -456,7 +461,7 @@ def test_quiet_setup_code_new_prints_the_code_and_no_other_line(capsys, monkeypa
 
 
 def test_a_new_setup_code_is_printed_without_a_terminal_too(capsys, monkeypatch):
-    from filament_kit import setup_code
+    from spoolwarden import setup_code
     monkeypatch.setattr(context.apply, "_tty", lambda: False)
     out = run(capsys, ["setup-code", "--new", "--yes"])[1]
     assert f"setup code: {setup_code.shown(setup_code.ensure())}" in out
@@ -464,7 +469,7 @@ def test_a_new_setup_code_is_printed_without_a_terminal_too(capsys, monkeypatch)
 
 
 def test_quiet_drops_the_station_pair_result(capsys, monkeypatch):
-    from filament_kit.station import server_api
+    from spoolwarden.station import server_api
     monkeypatch.setattr(cmd_station.os, "geteuid", lambda: 0, raising=False)
     monkeypatch.setattr(server_api, "parse_link", lambda text: server_api.Link("kit.example", 8710, "t", "fp", []))
     monkeypatch.setattr(server_api, "pair_with_link",
@@ -477,7 +482,7 @@ def test_quiet_drops_the_station_pair_result(capsys, monkeypatch):
 
 
 def test_a_failed_or_stopped_flash_prints_no_result_line_with_quiet(capsys, monkeypatch, tmp_path):
-    from filament_kit import reader_setup as rs
+    from spoolwarden import reader_setup as rs
     monkeypatch.setattr(rs, "find_pio", lambda who=None: "/usr/bin/pio")
     monkeypatch.setattr(rs, "owner", lambda: None)
     monkeypatch.setattr(rs, "is_source", lambda p: True)
@@ -553,8 +558,8 @@ def test_a_progress_line_is_not_drawn_with_quiet(capsys, monkeypatch):
 _CHILD = """
 import subprocess, sys
 sys.path.insert(0, sys.argv[1])
-from filament_kit.cli import cmd_config, cmd_reader, cmd_station, context, intake_recent
-from filament_kit import cli, output
+from spoolwarden.cli import cmd_config, cmd_reader, cmd_station, context, intake_recent
+from spoolwarden import cli, output
 
 def dispatch(args, **k):
     subprocess.run([sys.executable, "-c", "print('from the child')"], check=True)
@@ -565,7 +570,7 @@ def dispatch(args, **k):
             print("what was asked for")
     return 0
 
-from filament_kit.cli import registry
+from spoolwarden.cli import registry
 registry.dispatch_spec = lambda args, **_kw: dispatch(args)
 raise SystemExit(cli.main(sys.argv[2:]))
 """

@@ -6,7 +6,7 @@ import zipfile
 
 import pytest
 
-from filament_kit.plugins.print_management import artifact_parser
+from spoolwarden.plugins.print_management import artifact_parser
 
 
 def _bundle(extra=None):
@@ -100,7 +100,7 @@ def test_unsupported_format_or_platform_fails_closed(monkeypatch):
 
 
 def test_unsupported_intake_host_refuses_before_disk_and_database(monkeypatch):
-    from filament_kit.plugins.print_management import artifact_store
+    from spoolwarden.plugins.print_management import artifact_store
 
     monkeypatch.setattr(sys, "platform", "win32")
     def unexpected(*args, **kwargs):

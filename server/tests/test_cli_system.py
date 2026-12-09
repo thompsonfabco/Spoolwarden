@@ -12,14 +12,16 @@ from types import SimpleNamespace
 
 import pytest
 
-from filament_kit.cli import cmd_backup, cmd_core, cmd_spools, config_save, context, help_text
-from filament_kit import apply, backup, cli, config, intake, library, modules, output, remote, secret_input, helper as setup_helper
-from filament_kit import firstrun
-from filament_kit.cli import intake_recent
-from filament_kit.helper import ops_system
-from filament_kit import status as status_rows
-from filament_kit.spoolman import SpoolmanError
+from spoolwarden.cli import cmd_backup, cmd_core, cmd_spools, context, help_text
+from spoolwarden import apply, backup, cli, config, intake, library, modules, output, remote, secret_input, helper as setup_helper
+from spoolwarden import firstrun, inventory_backends
+from spoolwarden.cli import intake_recent
+from spoolwarden.helper import ops_system
+from spoolwarden import status as status_rows
+from spoolwarden.spoolman import SpoolmanError
 
+NATIVE_CFG = {"inventory_backend": "native", "spoolman_url": inventory_backends.NATIVE_URL,
+              "inventory_url": inventory_backends.NATIVE_URL}  # the settings a 0.8.0 install writes: built-in inventory, no Spoolman
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -260,7 +262,7 @@ def _read(reader="local", **item):
 
 
 def test_label_reader_test_prints_the_fields_with_their_confidence_and_adds_nothing(capsys, monkeypatch, tmp_path):
-    modules_on("spoolman", "server", "local_intake")
+    modules_on("server", "local_intake", **NATIVE_CFG)
     photo = tmp_path / "a.jpg"
     photo.write_bytes(b"x")
     monkeypatch.setattr(intake, "check_photos", lambda photos: [b"x"])
@@ -276,7 +278,7 @@ def test_label_reader_test_prints_the_fields_with_their_confidence_and_adds_noth
 
 
 def test_a_cloud_read_says_how_many_of_the_days_reads_it_used(capsys, monkeypatch, tmp_path):
-    modules_on("spoolman", "server", "ai_intake")
+    modules_on("server", "ai_intake", **NATIVE_CFG)
     photo = tmp_path / "a.jpg"
     photo.write_bytes(b"x")
     monkeypatch.setattr(intake, "check_photos", lambda photos: [b"x"])
@@ -430,7 +432,7 @@ def test_setup_code_without_a_terminal_shows_the_address_and_says_where_the_code
 
 
 def test_setup_code_revoke_trusted_says_how_many_and_what_each_needs(capsys, monkeypatch):
-    from filament_kit import trusted
+    from spoolwarden import trusted
     monkeypatch.setattr(trusted, "revoke_all", lambda: 2)
     rc, out, _ = run(capsys, ["setup-code", "--revoke-trusted", "--yes"])
     assert "2 trusted computers revoked. Each needs the setup code again." in out
@@ -469,31 +471,23 @@ class _Spoolman:
 def test_spoolman_fields_says_which_fields_it_added(capsys, monkeypatch):
     monkeypatch.setattr(cmd_spools, "Spoolman", _Spoolman)
     rc, out, _ = run(capsys, ["spoolman", "fields"])
-    assert (rc, out) == (0, "Spoolman: added the kit's extra fields: nfc_id, tag_uid.\n")
+    assert (rc, out) == (0, "Inventory: added the kit's extra fields: nfc_id, tag_uid.\n")
     assert run(capsys, ["ensure-fields"])[:2] == (0, out)                # the old spelling
 
 
 def test_spoolman_address_shows_the_one_in_use(capsys):
-    cfg = config.load()
     rc, out, _ = run(capsys, ["spoolman", "address"])
-    assert (rc, out) == (0, f"Spoolman in use: {cfg['spoolman_url']}.\n")
+    assert (rc, out) == (0, "The inventory is built into the Hub; it has no address to set.\n")
 
 
-def test_spoolman_address_checks_the_address_first_and_changes_nothing_when_nothing_answers(capsys, monkeypatch):
-    modules_on("server")
-    monkeypatch.setattr(config_save, "Spoolman", _Spoolman)
-    monkeypatch.setattr(cli.context, "_run_apply", lambda **k: 0)
+def test_spoolman_address_with_an_address_is_refused_with_the_import_hint_and_changes_nothing(capsys):
+    modules_on("server", **NATIVE_CFG)
     before = config.load()
-    _Spoolman.answers = False
-    try:
-        rc, out, err = run(capsys, ["spoolman", "address", "http://spoolman.example:7912"])
-    finally:
-        _Spoolman.answers = True
-    assert rc == 1 and "nothing was changed: no Spoolman answered at that address" in words(err)
+    rc, out, err = run(capsys, ["spoolman", "address", "http://spoolman.example:7912"])
+    assert rc == 1 and out == ""
+    assert "the inventory is built into the Hub, so its address is not set." in words(err)
+    assert "inventory import --from-url URL --yes" in words(err)
     assert config.load() == before
-    rc, out, _ = run(capsys, ["spoolman", "address", "http://spoolman.example:7912"])
-    assert rc == 0 and "Saved. The kit now uses the Spoolman at http://spoolman.example:7912." in out
-    assert config.load()["spoolman_url"] == "http://spoolman.example:7912"
 
 
 def test_web_passphrase_ends_with_one_short_line(capsys, monkeypatch):
@@ -517,7 +511,7 @@ def test_the_removal_runs_with_its_lines_indented_and_reports_its_last_line(caps
 
 
 def test_uninstall_ends_with_one_sentence_or_a_failed_row_naming_the_last_line(capsys, monkeypatch, tmp_path):
-    from filament_kit import release, updates
+    from spoolwarden import release, updates
     kept = tmp_path / "kept"
     kept.mkdir()
     (kept / "uninstall.sh").write_text("# x\n")
@@ -733,7 +727,7 @@ def audit(monkeypatch):
     monkeypatch.setattr(cli.context, "_hub_audit", REAL_AUDIT)
     monkeypatch.setattr(cli.context, "_journal_address", lambda: "/dev/log")
     monkeypatch.setattr(logging.handlers, "SysLogHandler", _Journal)
-    logging.getLogger("filament_kit").handlers[:] = []
+    logging.getLogger("spoolwarden").handlers[:] = []
     return lambda: [ln for h in _Journal.made for ln in h.lines]
 
 
@@ -746,14 +740,6 @@ def test_config_set_writes_the_hubs_audit_line_and_an_unchanged_value_none(capsy
     assert len(_heard(audit(), "setting server_name changed")) == 1
     run(capsys, ["config", "set", "server_name", "Shelf B"])
     assert len(audit()) == 1
-
-
-def test_spoolman_address_writes_the_hubs_audit_line(capsys, monkeypatch, audit):
-    modules_on("server")
-    monkeypatch.setattr(config_save, "Spoolman", _Spoolman)
-    monkeypatch.setattr(cli.context, "_run_apply", lambda **k: 0)
-    run(capsys, ["spoolman", "address", "http://spoolman.example:7912"])
-    assert len(_heard(audit(), "Spoolman address changed")) == 1
 
 
 def test_catalog_token_writes_the_hubs_audit_lines_set_replaced_and_removed(capsys, monkeypatch, audit):
@@ -774,7 +760,7 @@ def test_catalog_token_remove_says_so_when_none_was_set(capsys):
 
 
 def test_config_show_json_is_the_hubs_general_values(capsys):
-    from filament_kit.setup_console import general_tab
+    from spoolwarden.setup_console import general_tab
     modules_on("spoolman", "server")                         # the menu hides the reader and voice rows; the Hub's values stay
     cfg = config.load()
     cfg["appearance"] = {"theme": "no-such-theme"}
@@ -794,7 +780,7 @@ def test_config_show_still_prints_the_number_of_records_the_hub_keeps(capsys):
 
 
 def test_the_old_local_intake_test_reads_with_the_local_reader_only(capsys, monkeypatch, tmp_path):
-    modules_on("spoolman", "server", "local_intake", "ai_intake")
+    modules_on("server", "local_intake", "ai_intake", **NATIVE_CFG)
     photo = tmp_path / "a.jpg"
     photo.write_bytes(b"x")
     seen = []
@@ -811,7 +797,7 @@ def test_the_old_local_intake_test_help_still_says_no_claude(capsys):
 
 def test_quiet_spoolman_address_without_an_address_still_shows_the_one_in_use(capsys):
     rc, out, _ = run(capsys, ["--quiet", "spoolman", "address"])
-    assert rc == 0 and out == f"Spoolman in use: {config.load()['spoolman_url']}.\n"
+    assert rc == 0 and out == "The inventory is built into the Hub; it has no address to set.\n"
 
 
 def test_help_under_json_is_ok_and_the_help_text(capsys):
@@ -831,18 +817,6 @@ def test_config_set_the_weigh_station_address_with_the_feature_off_is_refused(ca
     rc, out, err = run(capsys, ["config", "set", "station.url", "http://station.example:7913"])
     assert rc == 1 and 'the "Weigh Station" Feature is off.' in err and "features on weigh-station" in words(err)
     assert config.load() == before
-
-
-def test_spoolman_address_a_save_error_is_an_error_line_not_a_traceback(capsys, monkeypatch):
-    modules_on("server")
-    monkeypatch.setattr(config_save, "Spoolman", _Spoolman)
-    monkeypatch.setattr(cli.context, "_run_apply", lambda **k: 0)
-
-    def refuse(cfg):
-        raise PermissionError("read-only")
-    monkeypatch.setattr(config, "save", refuse)
-    rc, out, err = run(capsys, ["spoolman", "address", "http://spoolman.example:7912"])
-    assert rc == 1 and err.startswith("Error: nothing was changed: read-only.")
 
 
 def test_logs_with_no_service_of_the_hub_running_says_it_in_one_sentence(capsys, monkeypatch):
@@ -928,7 +902,7 @@ def test_restore_password_file_is_passed_to_backup_restore(capsys, monkeypatch, 
         seen.update(kw)
         return 0
 
-    from filament_kit import backup
+    from spoolwarden import backup
     for mod in (cli, cli.context):
         monkeypatch.setattr(mod, "_is_root", lambda: True)
     for mod in (backup, backup.restore_flow):
@@ -940,7 +914,7 @@ def test_restore_password_file_is_passed_to_backup_restore(capsys, monkeypatch, 
 
 
 def test_printer_load_auto_calls_auto_slot_route(capsys, monkeypatch):
-    from filament_kit import klipper_cli
+    from spoolwarden import klipper_cli
     seen = []
 
     class _Api:

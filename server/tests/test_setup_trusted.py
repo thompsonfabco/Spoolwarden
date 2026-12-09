@@ -8,7 +8,7 @@ import sys
 
 import pytest
 
-from filament_kit import config, helper as setup_helper, trusted
+from spoolwarden import config, helper as setup_helper, trusted
 from test_setup_page import BASE, CODE, H, HOME, STATIC, client, env, helper, make, manager, post  # noqa: F401
 
 SET_COOKIE = "set-cookie"
@@ -176,7 +176,7 @@ def test_rename(app):
 
 
 def test_a_new_address_is_kept_and_logged_and_still_accepted(app, caplog):
-    caplog.set_level(logging.INFO, logger="filament_kit")
+    caplog.set_level(logging.INFO, logger="spoolwarden")
     c = client(app)
     did = _trust(c).json()["id"]
     token = c.cookies[trusted.COOKIE]
@@ -272,7 +272,7 @@ def test_the_first_name_comes_from_the_browser(agent, name):
 
 def _root_at_a_terminal(monkeypatch):
     import io
-    from filament_kit import cli
+    from spoolwarden import cli
     monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     s = io.StringIO("")
     s.isatty = lambda: True

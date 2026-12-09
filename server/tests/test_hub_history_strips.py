@@ -13,7 +13,7 @@ from urllib.parse import parse_qs
 import httpx
 import pytest
 
-from filament_kit import events
+from spoolwarden import events
 
 from test_hub_corrections import _add, _drive_corr, _reader, _rid
 from test_hub_page_audit import _serve, hub_app  # noqa: F401
@@ -457,7 +457,7 @@ out.second = await second;
 def test_setup_api_health_redacts_addresses_when_locked(tmp_path, monkeypatch):
     from starlette.applications import Starlette
     from starlette.testclient import TestClient
-    from filament_kit import health as health_mod, setup_page
+    from spoolwarden import health as health_mod, setup_page
 
     for name in ("etc", "state", "opt"):
         (tmp_path / name).mkdir(exist_ok=True)

@@ -14,12 +14,14 @@ import pytest
 
 from fakes.fake_certs import Leaf
 from fakes.fake_ftps import FakeFtps
-from filament_kit.bridge import ams, calib3mf, ftps, registry, status
-from filament_kit.bridge.registry import Printer
+from spoolwarden import newnames
+from spoolwarden.bridge import ams, calib3mf, ftps, registry, status, usage
+from spoolwarden.bridge.registry import Printer
 
 CODE = "13572468"
 SERIAL = "0948AB123456789"
-FILE = f"fk-calib-{SERIAL}.gcode.3mf"
+FILE = f"sw-calib-{SERIAL}.gcode.3mf"          # the job file under the new prefix (D4)
+OLD_FILE = f"{calib3mf.LEGACY_CALIB_PREFIX}{SERIAL}.gcode.3mf"   # the same file as a release before the rename named it
 FORBIDDEN = re.compile(r"^\s*(G0|G1|G28|M104|M109|M140|M190|T\d*)\b", re.I)
 
 
@@ -155,7 +157,7 @@ class FakeManager:
         return {"command": "project_file", "result": "success"}
 
     def _native(self, pr):
-        from filament_kit.bridge import hardware
+        from spoolwarden.bridge import hardware
         hw = hardware.load()
         reads, native = hw.scheme(self.reads), hw.scheme(self.native)
         exts = {254, 255}
@@ -250,7 +252,7 @@ def test_payload_flags():
     assert p["use_ams"] is True and p["ams_mapping"] == [0, 1, 128]
     for k in ("bed_levelling", "flow_cali", "vibration_cali", "layer_inspect", "timelapse"):
         assert p[k] is False, k
-    assert p["subtask_name"] == f"fk-calib-{SERIAL}"
+    assert p["subtask_name"] == f"sw-calib-{SERIAL}"
 
 
 # ---------------------------------------------------------------- the job
@@ -505,7 +507,8 @@ def commands(m):
     return [p["print"]["command"] for p in m.published]
 
 
-PREVIOUS_RUNS = [f"fk-calib-{SERIAL}", f"fk-calib-{SERIAL}-0a0b0c"]     # the old fixed name, an earlier run
+PREVIOUS_RUNS = [f"{p}{SERIAL}{run}" for p in calib3mf.CALIB_PREFIXES   # the fixed name, an earlier run: either prefix
+                 for run in ("", "-0a0b0c")]
 
 
 def earlier_calibration_report(name):
@@ -520,7 +523,7 @@ def test_each_run_sends_its_own_subtask_name(fake_ftp, printer):
         m = FakeManager(fake_ftp.root)
         r = calib3mf.run(m, SERIAL, slotmap_for(m.report))
         sent = m.published[0]["print"]["subtask_name"]
-        assert re.fullmatch(rf"fk-calib-{SERIAL}-[0-9a-f]{{6}}", sent) and r.job == sent
+        assert re.fullmatch(rf"sw-calib-{SERIAL}-[0-9a-f]{{6}}", sent) and r.job == sent
         assert m.published[0]["print"]["url"] == f"ftp:///cache/{FILE}"     # the file keeps the fixed name
         names.append(sent)
     assert names[0] != names[1]
@@ -676,13 +679,40 @@ def test_delete_leftover_removes_a_killed_jobs_file(fake_ftp, printer):
     assert calib3mf.delete_leftover(SERIAL) == []   # nothing there: no problem, no exception
 
 
+def test_delete_leftover_removes_the_file_an_older_release_left(fake_ftp, printer):
+    """D4: a calibration killed under a release before the rename left the old-prefix file; both names are deleted."""
+    cache = fake_ftp.root / "cache"
+    cache.mkdir(parents=True, exist_ok=True)
+    for name in (FILE, OLD_FILE):
+        (cache / name).write_bytes(b"left over")
+    assert calib3mf.delete_leftover(SERIAL) == []
+    assert not (cache / FILE).exists() and not (cache / OLD_FILE).exists()
+
+
+def test_new_job_name_and_both_prefixes():
+    """D4: new jobs use `newnames.CALIB_PREFIX`; the old prefix is still recognised as ours."""
+    assert calib3mf.job_name(SERIAL) == newnames.CALIB_PREFIX + SERIAL
+    assert calib3mf.job_names(SERIAL) == (newnames.CALIB_PREFIX + SERIAL, calib3mf.LEGACY_CALIB_PREFIX + SERIAL)
+    assert calib3mf.remote_path(SERIAL) == f"/cache/{FILE}"
+    assert set(calib3mf.CALIB_PREFIXES) <= set(usage.CALIB_PREFIXES)   # usage skips every job we may start
+    # one value, two names: calib3mf cannot import usage (usage -> mapping -> calib3mf), so the test ties them
+    assert calib3mf.LEGACY_CALIB_PREFIX == usage.CALIB_PREFIX
+
+
+@pytest.mark.parametrize("name", [FILE, OLD_FILE])
+def test_scrub_redacts_either_prefix(name):
+    """D4: the log redaction hides the job file under the new and the old prefix."""
+    out = calib3mf.scrub_problems("", [f"could not delete /cache/{name}: timeout"])
+    assert SERIAL not in out[0] and out[0].endswith("-calib-<redacted>: timeout"), out
+
+
 def test_should_stop_stops_the_job(fake_ftp, printer):
     m = WatchManager(fake_ftp.root, {})
     calls = {"n": 0}
 
     def stop():
         calls["n"] += 1
-        return calls["n"] > 3          # once the printer reports our job (PREPARE, fk-calib-<serial>)
+        return calls["n"] > 3          # once the printer reports our job (PREPARE, sw-calib-<serial>)
     r = calib3mf.run(m, SERIAL, slotmap_for(m.report), should_stop=stop)
     assert stopped_before_the_end(m), m.published
     assert any("interrupted" in p and "was stopped" in p for p in r.problems), r.problems
@@ -1056,7 +1086,7 @@ def test_the_job_is_traced_in_the_log_with_codes_only(fake_ftp, printer, caplog)
     m = FakeManager(fake_ftp.root, "native", report=owner_h2d_report())
     m.report["fail_reason"] = SERIAL                       # a serial-shaped value in a traced field is left out
     m.report["hms"] = [{"attr": 0x07008000, "code": 0x00020001}]
-    with caplog.at_level(logging.INFO, logger="filament_kit.bridge.calib3mf"):
+    with caplog.at_level(logging.INFO, logger="spoolwarden.bridge.calib3mf"):
         calib3mf.run(m, SERIAL, slotmap_for(m.report))
     lines = [r.getMessage() for r in caplog.records if "calibration trace" in r.getMessage()]
     assert any("sent legacy [0, 2, 128, 129], reply" in x and '"result": "success"' in x for x in lines), lines
@@ -1064,7 +1094,7 @@ def test_the_job_is_traced_in_the_log_with_codes_only(fake_ftp, printer, caplog)
                for x in lines), lines
     assert any('"gcode_state": "FINISH"' in x for x in lines) and any("07008000_00020001" in x for x in lines)
     text = chr(10).join(x.split(": calibration trace", 1)[1] for x in lines)    # what the trace adds after the prefix
-    assert SERIAL not in text and FILE not in text and "fk-calib" not in text and "127.0.0.1" not in text
+    assert SERIAL not in text and FILE not in text and "-calib" not in text and "127.0.0.1" not in text
     every = chr(10).join(r.getMessage() for r in caplog.records)    # no line names the printer by serial or name
     assert SERIAL not in every and all(x.startswith("printer 1 (H2D): calibration trace") for x in lines), lines
 
@@ -1103,7 +1133,7 @@ def test_a_log_names_a_printer_by_place_and_model_only():
 def test_trace_keeps_only_shaped_values():
     t = calib3mf.trace({"gcode_state": "FAILED", "subtask_name": "someone else's print", "print_error": "50364437",
                         "fail_reason": "a sentence with spaces", "mapping": [0, "x"], "mc_print_stage": "2"},
-                       "fk-calib-SERIAL-1")
+                       "sw-calib-SERIAL-1")
     assert t == {"ours": False, "gcode_state": "FAILED", "print_error": 50364437, "mapping": [0, None],
                  "mc_print_stage": 2}
 
@@ -1222,7 +1252,7 @@ def test_both_files_failing_ends_after_two_jobs(fake_ftp, printer):
 
 
 def test_the_job_file_ladder_order():
-    from filament_kit.bridge import hardware
+    from spoolwarden.bridge import hardware
     hw = hardware.load()
     assert calib3mf.job_files(hw.model("N7")) == ["project", "minimal"]      # the model's hint first
     assert calib3mf.job_files(hw.model("O1D")) == ["minimal", "project"]     # the H2D keeps minimal until it refuses
@@ -1232,8 +1262,8 @@ def test_the_job_file_ladder_order():
 
 def test_the_slot_map_keeps_the_file_the_printer_answered(fake_ftp, printer, monkeypatch):
     """Through the mapping job: the answered file is saved in the printer's map and starts the next run."""
-    from filament_kit.bridge import mapping, slottest
-    from filament_kit.bridge.slottest import SlotTestResult
+    from spoolwarden.bridge import mapping, slottest
+    from spoolwarden.bridge.slottest import SlotTestResult
     _model_printer("N7")
     m = FakeManager(fake_ftp.root, "native", report=one_unit_report())
     m.file_says = {"project": "failed"}

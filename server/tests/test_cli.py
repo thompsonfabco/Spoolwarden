@@ -7,7 +7,7 @@ import sys
 
 import pytest
 
-from filament_kit import cli, config, modules, pairing
+from spoolwarden import cli, config, modules, pairing
 from conftest import old_rows
 
 
@@ -28,19 +28,20 @@ def _cert():
     return pairing.make_cert("fk-test", ["127.0.0.1"], config.paths().etc)
 
 
-def test_status_reports_spoolman_down(capsys, monkeypatch):
+def test_status_reports_the_inventory_service_down(capsys, monkeypatch):
     cfg = config.load()
-    cfg["spoolman_url"] = "http://127.0.0.1:1"
+    monkeypatch.setattr("spoolwarden.inventory_backends.NATIVE_URL", "http://127.0.0.1:1")    # the built-in inventory's address, with nothing listening
+    cfg.update(inventory_backend="native", spoolman_url="http://127.0.0.1:1")
     config.save(cfg)
     assert cli.main(["status"]) == 1
     out = capsys.readouterr().out
     assert "needs a look" in out
-    assert "sudo systemctl start spoolman" in out
+    assert "inventory service not answering" in out and "sudo systemctl start" in out
 
 
 def test_status_all_ok(capsys, spoolman_url):
     cfg = config.load()
-    cfg["spoolman_url"] = spoolman_url
+    cfg.update(inventory_backend="native", spoolman_url=spoolman_url)   # the fake answers as the built-in inventory (conftest.spoolman_url)
     config.save(cfg)
     fp = _cert()
     (config.paths().etc / "anthropic_key").write_text("sk-ant-secret", encoding="utf-8")
@@ -70,7 +71,7 @@ def test_status_all_ok(capsys, spoolman_url):
 
 def test_status_rejected_key(capsys, spoolman_url):
     cfg = config.load()
-    cfg["spoolman_url"] = spoolman_url
+    cfg.update(inventory_backend="native", spoolman_url=spoolman_url)   # the fake answers as the built-in inventory (conftest.spoolman_url)
     config.save(cfg)
     _cert()
     (config.paths().etc / "anthropic_key").write_text("sk-bad", encoding="utf-8")
@@ -86,7 +87,7 @@ def test_status_rejected_key(capsys, spoolman_url):
 def test_status_counts_reads_today(capsys, spoolman_url):
     import time
     cfg = config.load()
-    cfg["spoolman_url"] = spoolman_url
+    cfg.update(inventory_backend="native", spoolman_url=spoolman_url)   # the fake answers as the built-in inventory (conftest.spoolman_url)
     config.save(cfg)
     now = time.time()
     (config.paths().state / "reads.json").write_text(json.dumps([now - 10, now - 20, now - 90000]))
@@ -163,16 +164,17 @@ def test_cert_force_not_offered():
 
 def test_ensure_fields(capsys, spoolman_url):
     cfg = config.load()
-    cfg["spoolman_url"] = spoolman_url
+    cfg.update(inventory_backend="native", spoolman_url=spoolman_url)   # the fake answers as the built-in inventory (conftest.spoolman_url)
     config.save(cfg)
     assert cli.main(["ensure-fields"]) == 0
     assert "nfc_id" in capsys.readouterr().out
     assert cli.main(["ensure-fields"]) == 0
 
 
-def test_ensure_fields_unreachable(capsys):
+def test_ensure_fields_unreachable(capsys, monkeypatch):
     cfg = config.load()
-    cfg["spoolman_url"] = "http://127.0.0.1:1"
+    monkeypatch.setattr("spoolwarden.inventory_backends.NATIVE_URL", "http://127.0.0.1:1")    # the built-in inventory's address, with nothing listening
+    cfg.update(inventory_backend="native", spoolman_url="http://127.0.0.1:1")
     config.save(cfg)
     assert cli.main(["ensure-fields"]) == 1
 
@@ -287,7 +289,7 @@ def test_status_api_check_skipped_without_systemd(capsys):
 # ---------- printers menu ----------
 
 def _printers_session(monkeypatch, lines, code="ACCESS1234"):
-    monkeypatch.setattr("filament_kit.secret_input._isatty", lambda s: s is sys.stdin)
+    monkeypatch.setattr("spoolwarden.secret_input._isatty", lambda s: s is sys.stdin)
     monkeypatch.setattr("getpass.getpass", lambda prompt="": code)
     return _menu(monkeypatch, lines)
 
@@ -296,7 +298,7 @@ ADD = "a\nb\n"           # the Printers screen's add, a Bambu Lab printer
 
 
 def test_printers_add_rename_remove(capsys, monkeypatch):
-    from filament_kit.bridge import registry
+    from spoolwarden.bridge import registry
     # 11 Printers; a add, b Bambu: address, (Access Code), name, serial, model
     assert _printers_session(monkeypatch, "11\n" + ADD + "10.0.0.5\nOffice\nSER1\n\nq\nq\n") == 0
     p = registry.load()["SER1"]
@@ -319,7 +321,7 @@ def test_printers_add_rename_remove(capsys, monkeypatch):
 
 
 def test_printers_add_under_a_taken_name_gets_a_free_one(capsys, monkeypatch):
-    from filament_kit.bridge import registry
+    from spoolwarden.bridge import registry
     assert _printers_session(monkeypatch, "11\n" + ADD + "10.0.0.5\nOffice\nSER1\n\nq\nq\n") == 0
     assert _printers_session(monkeypatch, "11\n" + ADD + "10.0.0.6\nOffice\nSER2\n\nq\nq\n") == 0
     assert _printers_session(monkeypatch, "11\n" + ADD + "10.0.0.5\nOffice\nSER1\n\nq\nq\n") == 0   # SER1 again
@@ -329,7 +331,7 @@ def test_printers_add_under_a_taken_name_gets_a_free_one(capsys, monkeypatch):
 
 
 def test_printers_list_shows_detected_without_code(capsys, monkeypatch):
-    from filament_kit.bridge import registry
+    from spoolwarden.bridge import registry
     registry.detected("DET1", "10.0.0.9", "C11", "Found one")
     registry.upsert(registry.Printer("CFG1", "Mine", "O1D", "10.0.0.2", "SECRETCODE", True))
     assert _printers_session(monkeypatch, "11\nq\nq\n") == 0
@@ -339,7 +341,7 @@ def test_printers_list_shows_detected_without_code(capsys, monkeypatch):
 
 
 def test_printers_add_rejects_blank_fields(capsys, monkeypatch):
-    from filament_kit.bridge import registry
+    from spoolwarden.bridge import registry
     assert _printers_session(monkeypatch, "11\n" + ADD + "\n\n10.0.0.5\n\n\nq\nq\n") == 0
     assert registry.load() == {}
     assert "an address is needed" in capsys.readouterr().err
@@ -352,7 +354,7 @@ def test_config_menu_lists_printers_entry(capsys, monkeypatch):
 
 
 def test_printers_bad_number_is_an_error_and_asks_again(capsys, monkeypatch):
-    from filament_kit.bridge import registry
+    from spoolwarden.bridge import registry
     registry.upsert(registry.Printer("S1", "A", configured=True))
     assert _printers_session(monkeypatch, "11\n9\n0\nq\nq\n") == 0
     assert capsys.readouterr().err.count('is not a number or letter on this screen.') == 2
@@ -370,7 +372,7 @@ def test_printers_corrupt_file_reports_error_and_keeps_it(capsys, monkeypatch, e
 # ---------- final review ----------
 
 def test_printers_add_rejects_bad_serial(capsys, monkeypatch):
-    from filament_kit.bridge import registry
+    from spoolwarden.bridge import registry
     assert _printers_session(monkeypatch, "11\n" + ADD + "10.0.0.5\nOffice\nbad serial!\n\nq\nq\n") == 0
     assert registry.load() == {}
     assert "serial" in capsys.readouterr().err.lower()
@@ -378,7 +380,7 @@ def test_printers_add_rejects_bad_serial(capsys, monkeypatch):
 
 @pytest.mark.parametrize("code", ["1234-5678", "x" * 33, "côde12"])
 def test_printers_add_rejects_bad_access_code(capsys, monkeypatch, code):
-    from filament_kit.bridge import registry
+    from spoolwarden.bridge import registry
     assert _printers_session(monkeypatch, "11\n" + ADD + "10.0.0.5\nOffice\nSER1\n\nq\nq\n", code=code) == 0
     assert registry.load() == {}
     cap = capsys.readouterr()
@@ -387,7 +389,7 @@ def test_printers_add_rejects_bad_access_code(capsys, monkeypatch, code):
 
 def test_printers_add_records_the_model_for_the_camera(capsys, monkeypatch):
     # A printer added by hand never announces itself, so its model (which picks the camera kind) is asked for.
-    from filament_kit.bridge import models, registry
+    from spoolwarden.bridge import models, registry
     assert _printers_session(monkeypatch, "11\n" + ADD + "10.0.0.6\nWorkshop\nSER2\nH2D\nq\nq\n") == 0
     p = registry.load()["SER2"]
     assert p.model == "H2D" and models.camera_kind(p.model) == "hls"
@@ -408,8 +410,8 @@ def test_pair_prints_grouped_certificate_fingerprint(capsys):
 
 import time  # noqa: E402
 
-from filament_kit import library as library_mod  # noqa: E402
-from filament_kit.profiles import builds, lines as lines_mod  # noqa: E402
+from spoolwarden import library as library_mod  # noqa: E402
+from spoolwarden.profiles import builds, lines as lines_mod  # noqa: E402
 
 
 def _ensure_saved(vendor, product, material, *, bambu_parent, library, store):
@@ -420,7 +422,7 @@ def _ensure_saved(vendor, product, material, *, bambu_parent, library, store):
 
 def _spoolman_cfg(url):
     cfg = config.load()
-    cfg["spoolman_url"] = url
+    cfg.update(inventory_backend="native", spoolman_url=url)   # the fake answers as the built-in inventory (conftest.spoolman_url)
     config.save(cfg)
 
 
@@ -464,7 +466,7 @@ def test_pair_pc_prints_link_not_qr(capsys, monkeypatch):
     def no_qr(link):
         raise AssertionError("pair --pc must not make a QR code")
 
-    from filament_kit import qr as _qr
+    from spoolwarden import qr as _qr
     monkeypatch.setattr(_qr, "text", no_qr)
     assert cli.main(["pair", "--pc", "--no-wait"]) == 0
     out = capsys.readouterr().out
@@ -575,7 +577,7 @@ def test_status_failed_build_and_library_update_warning(capsys, monkeypatch, spo
 
 def _parents_reported(monkeypatch):
     """The Slicer Sync has reported its parents (what the Hub's parents route says before a dialog opens)."""
-    from filament_kit.setup_console import presets_tab
+    from spoolwarden.setup_console import presets_tab
     monkeypatch.setattr(presets_tab, "_parents", lambda material, target: {"parents": [], "synced": True})
 
 
@@ -624,7 +626,7 @@ def test_profiles_status_and_restore_deleted(capsys, monkeypatch):
 
 def test_import_guard_removed():
     import inspect
-    assert "ImportError" not in inspect.getsource(__import__("filament_kit.cli.cmd_catalog_presets", fromlist=["_request_rebuild"])._request_rebuild)
+    assert "ImportError" not in inspect.getsource(__import__("spoolwarden.cli.cmd_catalog_presets", fromlist=["_request_rebuild"])._request_rebuild)
 
 
 def test_presets_set_parent_waits_for_the_slicer_sync_to_report_parents(capsys, monkeypatch):
@@ -691,6 +693,16 @@ def test_profiles_help_mentions_orca(capsys):
     out = " ".join(capsys.readouterr().out.split())
     assert "Bambu Studio and Orca Slicer presets" in out
     assert "or with --orca the Orca Slicer library preset" in out
+
+
+def test_status_help_names_the_built_in_inventory():
+    import argparse
+
+    ap, _, _ = cli._build_parser()
+    sub = next(a for a in ap._actions if isinstance(a, argparse._SubParsersAction))
+    status_help = next(c.help for c in sub._choices_actions if c.dest == "status")
+    assert status_help == "check services, the built-in inventory, key, certificate"
+    assert "spoolman" not in status_help.lower()
 
 
 # ---------- C-M7: a root-only file read as another user ----------

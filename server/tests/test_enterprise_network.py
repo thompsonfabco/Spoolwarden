@@ -8,8 +8,8 @@ from starlette.applications import Starlette
 from starlette.datastructures import Headers
 from starlette.testclient import TestClient
 
-from filament_kit import config, pairing, setup_page
-from filament_kit.enterprise import policy
+from spoolwarden import config, pairing, setup_page
+from spoolwarden.enterprise import policy
 
 
 @pytest.fixture(autouse=True)

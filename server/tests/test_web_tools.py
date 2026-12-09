@@ -11,11 +11,11 @@ pytest.importorskip("mcp")
 
 from fakes import readers_fake  # noqa: E402
 
-from filament_kit import config, inventory, modules, pairing, tags, tagsources  # noqa: E402
-from filament_kit.profiles import bbl, builds, lines as lines_mod  # noqa: E402
-from filament_kit.spoolman import Spoolman  # noqa: E402
-from filament_kit.web import mcp_tools, slots  # noqa: E402
-from filament_kit.web.mcp_tools import Problem  # noqa: E402
+from spoolwarden import config, inventory, modules, pairing, tags, tagsources  # noqa: E402
+from spoolwarden.profiles import bbl, builds, lines as lines_mod  # noqa: E402
+from spoolwarden.inventory_client import InventoryClient  # noqa: E402
+from spoolwarden.web import mcp_tools, slots  # noqa: E402
+from spoolwarden.web.mcp_tools import Problem  # noqa: E402
 
 
 def _ensure_saved(vendor, product, material, *, bambu_parent, library, store):
@@ -60,7 +60,7 @@ def env(tmp_path, monkeypatch, readers):
 
 @pytest.fixture
 def sm(spoolman_url, env):
-    s = Spoolman(spoolman_url)
+    s = InventoryClient(spoolman_url)
     s.ensure_fields()
     return s
 
@@ -200,7 +200,7 @@ def test_preset_status_lists_uncovered(tools, sm):
 
 
 def _lib():
-    from filament_kit import library
+    from spoolwarden import library
     return library.load()
 
 
@@ -234,7 +234,7 @@ def test_add_line_and_find_parents(tools, sm, store):
     assert line.filaments == [fid]
     with pytest.raises(Problem, match="exists"):
         tools.add_line("Acme Silk", "Acme", [fid], "Generic PLA", "Bambu PLA Basic")
-    from filament_kit.profiles.errors import ProfileError
+    from spoolwarden.profiles.errors import ProfileError
     with pytest.raises(ProfileError):
         tools.add_line("Acme Other", "Acme", [fid], "Generic PLA", "Not A Preset")
 
@@ -253,8 +253,8 @@ def test_preset_tools_need_the_presets_module(tools):
             call()
 
 
-def test_add_filaments_to_line_rolls_back_extra_line_on_spoolman_error(tools, sm, spoolman_fake_store, monkeypatch):
-    from filament_kit.spoolman import SpoolmanError
+def test_add_filaments_to_line_rolls_back_extra_line_on_inventory_error(tools, sm, spoolman_fake_store, monkeypatch):
+    from spoolwarden.inventory_client import InventoryError
 
     (a, b, c) = add(
         sm,
@@ -272,12 +272,12 @@ def test_add_filaments_to_line_rolls_back_extra_line_on_spoolman_error(tools, sm
     def flaky_patch(path, data):
         calls.append((path, data))
         if path == f"filament/{fids[2]}":
-            raise SpoolmanError("boom", status=500)
+            raise InventoryError("boom", status=500)
         return orig_patch(path, data)
 
     monkeypatch.setattr(sm, "patch", flaky_patch)
 
-    with pytest.raises(SpoolmanError, match="boom"):
+    with pytest.raises(InventoryError, match="boom"):
         tools.add_filaments_to_line("SUNLU PLA+", fids)
 
     # First filament had extra.line="OldLine" -> restored to "OldLine"
@@ -422,7 +422,7 @@ def test_kit_api_pairs_once_and_an_unpair_is_loud_until_the_next_start(env, capl
         assert len(pairing.devices()) == 1
         # the owner unpairs it: a clear error (logged and shown), no silent re-pair while running
         pairing.revoke(pairing.devices()[0]["id"])
-        with caplog.at_level(logging.ERROR, logger="filament_kit"):
+        with caplog.at_level(logging.ERROR, logger="spoolwarden"):
             with pytest.raises(Problem, match="unpaired"):
                 kit.get("/api/printers")
         assert any("web (MCP)" in r.getMessage() and "modules apply" in r.getMessage() for r in caplog.records)
@@ -440,7 +440,7 @@ def test_kit_api_pairs_once_and_an_unpair_is_loud_until_the_next_start(env, capl
 # ---------- Orca parents (Task 3's data model) ----------
 
 def _orca_store(monkeypatch):
-    from filament_kit.profiles.orca import OrcaStore
+    from spoolwarden.profiles.orca import OrcaStore
     s = OrcaStore(library={"Generic PLA @System": {"filament_type": "PLA"},
                            "Generic PLA Silk @System": {"filament_type": "PLA"},
                            "Generic PETG @System": {"filament_type": "PETG"}})
@@ -465,7 +465,7 @@ def test_add_line_sets_the_orca_parent(tools, sm, store, monkeypatch):
     assert out["orca_parent"] == "Generic PLA Silk"
     (ln,) = tools.list_lines("acme")["lines"]
     assert ln["orca_parent"] == "Generic PLA Silk"
-    from filament_kit.profiles.errors import ProfileError
+    from spoolwarden.profiles.errors import ProfileError
     (b,) = add(sm, item(vendor="Acme", name="Matte Red", material="PLA"))
     fid2 = sm.get(f"spool/{b}")["filament"]["id"]
     with pytest.raises(ProfileError):
@@ -512,7 +512,7 @@ def test_mcp_add_of_an_existing_filament_keeps_its_line(tools, sm, spoolman_fake
 
 
 def test_tool_texts_round_1():
-    from filament_kit.web.mcp_tools import SpoolItem
+    from spoolwarden.web.mcp_tools import SpoolItem
     assert "only for a new filament" in SpoolItem.model_fields["line"].description
     assert "only for a new filament" in SpoolItem.model_fields["bambu_parent"].description
     assert "only for a new filament" in mcp_tools.instructions(config._merge(config.DEFAULTS, {}))

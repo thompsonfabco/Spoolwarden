@@ -1,0 +1,7 @@
+pytest
+pytest-xdist>=3.6
+jinja2>=3      # test_sw_pack.py renders the load-temperature macro
+starlette       # server/tests/fakes/fake_moonraker.py, used by test_sw_pack.py
+uvicorn
+httpx
+websockets

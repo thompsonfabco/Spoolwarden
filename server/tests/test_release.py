@@ -20,8 +20,8 @@ from fakes.shells import git_bash
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519
 
-from filament_kit import release
-from filament_kit.release import ReleaseError
+from spoolwarden import release
+from spoolwarden.release import ReleaseError
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
@@ -473,15 +473,15 @@ def test_cli_bad_signature_exit_1(serve, key, tmp_path, monkeypatch, capsys):
 
 def _tree(tmp_path) -> Path:
     root = tmp_path / "repo"
-    (root / "server" / "filament_kit").mkdir(parents=True)
-    shutil.copy(ROOT / "server" / "filament_kit" / "release.py", root / "server" / "filament_kit" / "release.py")
+    (root / "server" / "spoolwarden").mkdir(parents=True)
+    shutil.copy(ROOT / "server" / "spoolwarden" / "release.py", root / "server" / "spoolwarden" / "release.py")
     shutil.copy(ROOT / "get.sh", root / "get.sh")
     return root
 
 
 def test_get_sh_carries_release_py_verbatim():
     text = (ROOT / "get.sh").read_text(encoding="utf-8")
-    assert sign_release.embedded(text) == (ROOT / "server/filament_kit/release.py").read_text(encoding="utf-8")
+    assert sign_release.embedded(text) == (ROOT / "server/spoolwarden/release.py").read_text(encoding="utf-8")
 
 
 def test_keygen_prints_only_the_public_key(tmp_path, capsys):
@@ -510,7 +510,7 @@ def test_set_pubkey_then_sign_round_trip(tmp_path, monkeypatch):
     assert sign_release.main(["--root", str(root), "set-pubkey", _pub(priv)]) == 0
     assert f'PUBKEY = "{_pub(priv)}"' in (root / "get.sh").read_text(encoding="utf-8")
     assert sign_release.embedded((root / "get.sh").read_text(encoding="utf-8")) == \
-        (root / "server/filament_kit/release.py").read_text(encoding="utf-8")
+        (root / "server/spoolwarden/release.py").read_text(encoding="utf-8")
     sums = tmp_path / "SHA256SUMS"
     sums.write_bytes(f"{'c' * 64}  get.sh\n".encode())
     monkeypatch.setenv("FK_RELEASE_KEY", pem.decode())
@@ -606,7 +606,7 @@ def test_make_release_tarball_passes_extract_and_the_sums_check(tmp_path, key):
         marker.unlink(missing_ok=True)
         if made_build:
             shutil.rmtree(marker.parent, ignore_errors=True)
-    version = re.search(r'^__version__ = "(.*)"', (ROOT / "server/filament_kit/__init__.py").read_text(), re.M)[1]
+    version = re.search(r'^__version__ = "(.*)"', (ROOT / "server/spoolwarden/__init__.py").read_text(), re.M)[1]
     tarball = dist / release.tarball_name(version)
     hw = dist / "bambu_hardware.xml"
     assert tarball.is_file() and hw.is_file()
@@ -614,7 +614,7 @@ def test_make_release_tarball_passes_extract_and_the_sums_check(tmp_path, key):
     import tarfile
     with tarfile.open(dist / "fk-printer-pack.tar.gz") as pack:   # the Klipper printer pack asset
         names = pack.getnames()
-        assert "fk-printer-pack/fkpack.py" in names and "fk-printer-pack/cfg/fk_spool.cfg" in names
+        assert "fk-printer-pack/sw_pack.py" in names and "fk-printer-pack/cfg/fk_spool.cfg" in names
         assert not any("/tests" in n or "__pycache__" in n for n in names), names
         assert b"\r\n" not in pack.extractfile("fk-printer-pack/fk-printer-pack.sh").read()
     import zipfile
@@ -634,17 +634,18 @@ def test_make_release_tarball_passes_extract_and_the_sums_check(tmp_path, key):
     assert len(list(root.glob(f"filament_kit-{version}-*.whl"))) == 1
     assert (root / "LICENSE").is_file() and (root / "THIRD-PARTY.md").is_file()
     for rel in ("install.sh", "uninstall.sh", "install/backup.sh", "install/spoolwarden-cli.sh", "install/filament-kit-wrapper.sh",
-                "install/spoolman.sh", "install/avahi/filament-kit.service",
+                "install/migrate_preflight.py", "install/avahi/filament-kit.service",
                 "install/remote/route.template", "install/remote/mcp-proxy.conf", "install/panel/VERSION",
                 "install/panel/intake-panel.bin", "install/panel/intake-panel-program.bin",
                 "install/reader/VERSION", "install/reader/printer-station.bin"):
         assert (root / rel).is_file(), rel
     assert not (root / "install" / "export_ops.sh").exists()     # the filament-ops export is gone (no ops installs)
+    assert not (root / "install" / "spoolman.sh").exists()       # the native release ships no installer for the dropped inventory module
     units = {p.name for p in (ROOT / "install/systemd").iterdir()}
     assert {p.name for p in (root / "install/systemd").iterdir()} == units
     assert b"\r\n" not in (root / "install.sh").read_bytes()
     assert not (root / "app").exists()
-    from filament_kit.bridge import hardware
+    from spoolwarden.bridge import hardware
     assert hw.read_bytes() == hardware.BUNDLED.read_bytes() and hardware.validate(hw.read_bytes()) == []
 
 

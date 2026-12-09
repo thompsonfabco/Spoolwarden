@@ -1,8 +1,8 @@
 """Diagnostic contributions must respect module activation and trust."""
 from types import SimpleNamespace
 
-from filament_kit import modules, report
-from filament_kit.core import plugins
+from spoolwarden import modules, report
+from spoolwarden.core import plugins
 
 
 def test_module_report_contributions(monkeypatch):

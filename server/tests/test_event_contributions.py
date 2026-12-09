@@ -3,8 +3,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from filament_kit import event_kinds as events
-from filament_kit.core import plugins
+from spoolwarden import event_kinds as events
+from spoolwarden.core import plugins
 
 
 def install(monkeypatch, *specs, trusted=True):
@@ -34,7 +34,7 @@ def test_untrusted_schema_ignored(monkeypatch):
 
 
 def test_extension_prefix_keeps_historical_kinds_visible():
-    from filament_kit.events.sink import _expand_sql_kinds
+    from spoolwarden.events.sink import _expand_sql_kinds
     assert _expand_sql_kinds(("extension.extra.",)) == ("extension.extra.",)
     assert _expand_sql_kinds(("extension.", "print.finished")) == ("extension.", "print.finished")
     assert "print.finished" in _expand_sql_kinds(("print.",))

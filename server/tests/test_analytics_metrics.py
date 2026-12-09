@@ -2,8 +2,8 @@
 from types import SimpleNamespace
 
 import pytest
-from filament_kit import analytics, analytics_metrics as metrics
-from filament_kit.core import plugins
+from spoolwarden import analytics, analytics_metrics as metrics
+from spoolwarden.core import plugins
 
 
 def test_series_missing_and_zero():

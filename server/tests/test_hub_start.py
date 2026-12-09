@@ -11,7 +11,7 @@ from starlette.applications import Starlette
 from starlette.routing import Route
 from starlette.testclient import TestClient
 
-from filament_kit import (
+from spoolwarden import (
     config,
     firstrun,
     getting_started,
@@ -21,9 +21,9 @@ from filament_kit import (
     modules,
     helper as setup_helper,
 )
-from filament_kit.helper import _jobs as helper_jobs
-from filament_kit.setup_console import start_tab
-from filament_kit.setup_page import SetupPage
+from spoolwarden.helper import _jobs as helper_jobs
+from spoolwarden.setup_console import start_tab
+from spoolwarden.setup_page import SetupPage
 from test_setup_page import AWAY, BASE, CODE, H, HOME, HOSTNAME, STATIC, Helper, client, env, helper, make, post  # noqa: F401
 
 

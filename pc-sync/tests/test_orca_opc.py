@@ -4,10 +4,10 @@ from pathlib import Path
 import pytest
 
 import orca_fixture
-from fksync import orca_opc
+from sw_sync import orca_opc
 
 # read-only; the test is skipped on a PC without this Orca install
-REAL_OPC = Path(os.environ.get("FKSYNC_REAL_OPC")
+REAL_OPC = Path(os.environ.get("SPOOLWARDEN_SYNC_REAL_OPC")
                 or "G:/Program Files/OrcaSlicer 2.5.0/resources/profiles/OrcaFilamentLibrary.opc")
 
 

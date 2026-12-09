@@ -4,9 +4,9 @@ from __future__ import annotations
 import logging
 from types import SimpleNamespace
 
-from filament_kit.bridge import ams, calib3mf, mapping, registry
-from filament_kit.bridge.ams import SlotMap
-from filament_kit.bridge.registry import Printer
+from spoolwarden.bridge import ams, calib3mf, mapping, registry
+from spoolwarden.bridge.ams import SlotMap
+from spoolwarden.bridge.registry import Printer
 
 
 SERIAL = "01P00A350100001"

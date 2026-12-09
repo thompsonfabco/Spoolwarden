@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import uuid
 
-from filament_kit.enterprise import ldap_auth
+from spoolwarden.enterprise import ldap_auth
 
 
 class _Attr:

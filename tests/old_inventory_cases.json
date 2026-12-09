@@ -1,0 +1,175 @@
+[
+ {
+  "id": "explicit-spoolman-local-hub-on",
+  "cfg": {
+   "inventory_backend": "spoolman",
+   "spoolman_url": "http://127.0.0.1:7912",
+   "modules": {
+    "server": true,
+    "spoolman": true
+   }
+  },
+  "names": true
+ },
+ {
+  "id": "explicit-spoolman-hub-off",
+  "cfg": {
+   "inventory_backend": "spoolman",
+   "spoolman_url": "http://192.0.2.50:7912",
+   "modules": {
+    "server": false,
+    "station": true
+   }
+  },
+  "names": true
+ },
+ {
+  "id": "old-feature-on-no-backend",
+  "cfg": {
+   "spoolman_url": "http://127.0.0.1:7912",
+   "modules": {
+    "server": true,
+    "spoolman": true
+   }
+  },
+  "names": true
+ },
+ {
+  "id": "no-backend-local-hub-on",
+  "cfg": {
+   "spoolman_url": "http://127.0.0.1:7912",
+   "modules": {
+    "server": true,
+    "printers": true
+   }
+  },
+  "names": true
+ },
+ {
+  "id": "no-backend-remote-hub-on",
+  "cfg": {
+   "spoolman_url": "http://192.0.2.50:7912",
+   "modules": {
+    "server": true,
+    "printers": true
+   }
+  },
+  "names": true
+ },
+ {
+  "id": "pre-modules-local",
+  "cfg": {
+   "spoolman_url": "http://127.0.0.1:7912",
+   "port": 9000
+  },
+  "names": true
+ },
+ {
+  "id": "pre-modules-remote",
+  "cfg": {
+   "spoolman_url": "http://192.0.2.50:7912",
+   "port": 9000
+  },
+  "names": true
+ },
+ {
+  "id": "pre-modules-no-address",
+  "cfg": {
+   "port": 9000
+  },
+  "names": true
+ },
+ {
+  "id": "pre-modules-defaults-only-address",
+  "cfg": {
+   "spoolman_url": "http://127.0.0.1:7912"
+  },
+  "names": true
+ },
+ {
+  "id": "pre-modules-defaults-only-name-address",
+  "cfg": {
+   "server_name": "hub",
+   "spoolman_url": "http://127.0.0.1:7912"
+  },
+  "names": true
+ },
+ {
+  "id": "pre-modules-defaults-only-name-address-printers",
+  "cfg": {
+   "server_name": "hub",
+   "spoolman_url": "http://127.0.0.1:7912",
+   "printers": []
+  },
+  "names": true
+ },
+ {
+  "id": "weigh-station-local",
+  "cfg": {
+   "spoolman_url": "http://127.0.0.1:7912",
+   "modules": {
+    "server": false,
+    "station": true
+   }
+  },
+  "names": false
+ },
+ {
+  "id": "weigh-station-remote",
+  "cfg": {
+   "spoolman_url": "http://192.0.2.50:7912",
+   "modules": {
+    "server": false,
+    "station": true
+   }
+  },
+  "names": false
+ },
+ {
+  "id": "empty-modules-map",
+  "cfg": {
+   "spoolman_url": "http://192.0.2.50:7912",
+   "modules": {}
+  },
+  "names": false
+ },
+ {
+  "id": "native-hub",
+  "cfg": {
+   "inventory_backend": "native",
+   "spoolman_url": "http://127.0.0.1:7913",
+   "inventory_url": "http://127.0.0.1:7913",
+   "modules": {
+    "server": true,
+    "printers": true
+   }
+  },
+  "names": false
+ },
+ {
+  "id": "native-no-modules",
+  "cfg": {
+   "inventory_backend": "native",
+   "spoolman_url": "http://127.0.0.1:7913",
+   "inventory_url": "http://127.0.0.1:7913"
+  },
+  "names": false
+ },
+ {
+  "id": "native-with-old-feature-left-on",
+  "cfg": {
+   "inventory_backend": "native",
+   "spoolman_url": "http://127.0.0.1:7913",
+   "modules": {
+    "server": true,
+    "spoolman": true
+   }
+  },
+  "names": true
+ },
+ {
+  "id": "empty-file",
+  "cfg": {},
+  "names": false
+ }
+]

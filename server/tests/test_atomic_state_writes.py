@@ -7,10 +7,10 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit import config, intake_history
-from filament_kit.bridge import manual
-from filament_kit.profiles import inapp as inapp_mod, statexml, updates
-from filament_kit.station import server_api
+from spoolwarden import config, intake_history
+from spoolwarden.bridge import manual
+from spoolwarden.profiles import inapp as inapp_mod, statexml, updates
+from spoolwarden.station import server_api
 
 
 @pytest.fixture

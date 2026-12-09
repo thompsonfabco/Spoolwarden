@@ -178,7 +178,7 @@ number, address, name or account id. Read it before you attach it to an issue. M
 ### A. By hand
 
 1. On the home screen tap **Add spools**.
-2. Under **Find a filament in Spoolman**, type a few words (for example `sunlu petg`). Tap a match to start from a
+2. Under **Find a filament you already have**, type a few words (for example `sunlu petg`). Tap a match to start from a
    filament you already have, or tap **New filament** for one that's new.
 3. Fill in the card (fields marked in red need attention):
 
@@ -204,7 +204,7 @@ number, address, name or account id. Read it before you attach it to an issue. M
 5. If the preview looks right, tap **Add 1 spool** (or the number). **Spools added** shows the new spool numbers; tap
    **Add more** or **Done**. Any change after a preview needs a new preview.
 
-<img src="images/android-add-spool.png" width="240" alt="The Add spool form for a filament picked from Spoolman">
+<img src="images/android-add-spool.png" width="240" alt="The Add spool form for a filament picked from your inventory">
 
 ### B. From label photos (needs the Label Reader)
 
@@ -219,7 +219,7 @@ This needs an enabled Label Reader engine: `local_intake` for local recognition,
 4. Tap **Read labels**. The Hub's Label Reader reads the photos: Cloud (Claude), or On this Hub when the Hub
    has that engine turned on. It can take up to a minute.
 5. **Check the spools** shows what was read, one card per spool, with a badge saying whether the filament is
-   already in Spoolman. A line under the title says which engine answered; for On this Hub also its tier,
+   already in the inventory. A line under the title says which engine answered; for On this Hub also its tier,
    how sure it was, and on each card the colour name and family and the least sure fields. If the reader was
    unsure it lists **Claude asks** (or **The local reader asks**) questions at the top. **Correct anything
    that's wrong**: the card's fields are the same as in the table above, and **Remove** drops a spool. Photos and
@@ -227,7 +227,7 @@ This needs an enabled Label Reader engine: `local_intake` for local recognition,
 6. Tap **Preview** (nothing is saved), then **Add n spools**, and check **Spools added**.
 
 If the Hub says the photos were already added, the app asks before adding them again, because that can create
-duplicates: check Spoolman first.
+duplicates: check the inventory first.
 
 <img src="images/android-label-capture.png" width="240" alt="Add spools: photograph the label"> <img src="images/android-label-review.png" width="240" alt="Check the spools: the fields read from the label">
 

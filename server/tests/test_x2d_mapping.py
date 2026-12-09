@@ -14,11 +14,11 @@ import zipfile
 import pytest
 
 from fakes.fake_paho import FakeClient, FakePrinter
-from filament_kit import cli, config
-from filament_kit.bridge import ams, calib3mf, connection, hardware, mapping, printer_report, registry, slottest
-from filament_kit.bridge.connection import Manager
-from filament_kit.profiles import statexml
-from filament_kit.bridge.registry import Printer
+from spoolwarden import cli, config
+from spoolwarden.bridge import ams, calib3mf, connection, hardware, mapping, printer_report, registry, slottest
+from spoolwarden.bridge.connection import Manager
+from spoolwarden.profiles import statexml
+from spoolwarden.bridge.registry import Printer
 from test_calib3mf import (CODE, FORBIDDEN, SERIAL, FakeManager, base_report, fake_ftp, jobs, leaf,  # noqa: F401
                            slotmap_for, tray)
 from test_slottest import REPORT
@@ -588,7 +588,7 @@ def test_a_short_list_says_so(fake_ftp, x2d):
 
 
 def test_the_map_view_says_which_kit_ran_the_job():
-    from filament_kit import __version__
+    from spoolwarden import __version__
     assert mapping.Mapper(_NoManager()).view(SERIAL)["kit"] is None
     mapping._save_status(SERIAL, mapping._Job(id="j1", state="done", step="done", problems=[], finished=1.0))
     assert mapping.Mapper(_NoManager()).view(SERIAL)["kit"] == __version__

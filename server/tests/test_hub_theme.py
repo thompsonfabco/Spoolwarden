@@ -14,9 +14,9 @@ from starlette.applications import Starlette  # noqa: E402
 from starlette.testclient import TestClient  # noqa: E402
 from test_setup_page import Helper, client, env, make, post  # noqa: E402, F401
 
-from filament_kit import config  # noqa: E402
-from filament_kit.web import mcp_tools  # noqa: E402
-from filament_kit.web.intake import IntakeApp  # noqa: E402
+from spoolwarden import config  # noqa: E402
+from spoolwarden.web import mcp_tools  # noqa: E402
+from spoolwarden.web.intake import IntakeApp  # noqa: E402
 
 LOOKS = ["console", "workbench", "palette", "panes"]
 HOME = ("192.168.1.20", 50000)
@@ -175,7 +175,7 @@ def test_web_app_falls_back_to_console_for_an_unknown_stored_theme(stored):
 def test_a_device_that_has_chosen_keeps_its_choice():
     """Static: the head script (not driven in a browser) reads `spoolwarden.look` from localStorage and sets `data-look`
     from it, so it wins over the Hub's default in the served `<html>`; both shells load it before any stylesheet."""
-    root = Path(__file__).resolve().parents[1] / "filament_kit"
+    root = Path(__file__).resolve().parents[1] / "spoolwarden"
     js = (root / "shared_static" / "theme-init.js").read_text(encoding="utf-8")
     assert 'getItem("spoolwarden.look")' in js and 'r.setAttribute("data-look", l)' in js
     assert js.index("setAttribute(\"data-look\"") > js.index("indexOf(l) >= 0")      # only a known look is applied

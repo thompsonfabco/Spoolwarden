@@ -13,9 +13,9 @@ import pytest
 from starlette.testclient import TestClient
 from test_setup_page import Helper, client, env, make, post  # noqa: F401
 
-from filament_kit import cli, pairing, station_requests as sr
-from filament_kit.api import create_app
-from filament_kit.spoolman import Spoolman
+from spoolwarden import cli, pairing, station_requests as sr
+from spoolwarden.api import create_app
+from spoolwarden.spoolman import Spoolman
 
 STATIC = Path(cli.__file__).parent.parent / "setup_static"
 

@@ -3,15 +3,15 @@ import enterprise_seal
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
-from filament_kit import config, helper, setup_page
-from filament_kit.enterprise import policy, rbac, sessions, users
+from spoolwarden import config, helper, setup_page
+from spoolwarden.enterprise import policy, rbac, sessions, users
 from test_enterprise_users_sessions import enterprise_env, sm  # noqa: F401 -- uses the real isolated PostgreSQL role/session authority
 
 
 def test_personal_preferences_recheck_live_grants(enterprise_env, sm, spoolman_url):  # noqa: F811
     cfg = config.load()
-    cfg["spoolman_url"] = spoolman_url
-    cfg["modules"].update(server=True, spoolman=True)
+    cfg.update(inventory_backend="native", spoolman_url=spoolman_url)   # the fake answers as the built-in inventory (conftest.spoolman_url)
+    cfg["modules"].update(server=True)
     config.save(cfg)
     rule = policy.load_policy()
     rule["toggles"].update(multiuser_login=True, local_accounts=True, rbac=True, setup_code_fallback=False)
@@ -57,7 +57,7 @@ def test_personal_preferences_recheck_live_grants(enterprise_env, sm, spoolman_u
 
 
 def test_postgresql_growth_uses_the_real_database_and_remote_free_space_is_unknown(enterprise_env, monkeypatch):
-    from filament_kit.enterprise.store.repos import capacity
+    from spoolwarden.enterprise.store.repos import capacity
     monkeypatch.setattr(capacity.probes, "_read_database_xml", lambda: {"mode": "remote", "server": {"host": "private-host"}})
     evidence = capacity.snapshot()
     assert evidence["pg_bytes"] > 0 and evidence["pg_free"] is None

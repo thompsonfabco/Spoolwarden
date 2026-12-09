@@ -17,10 +17,10 @@ from types import SimpleNamespace
 import enterprise_seal
 import pytest
 
-from filament_kit import config, event_sink, pairing, helper as setup_helper
-from filament_kit.helper import _auth_scim
-from filament_kit.enterprise import ldap_auth, policy, scheduler, sessions, users
-from filament_kit.enterprise.auth import helper_client
+from spoolwarden import config, event_sink, pairing, helper as setup_helper
+from spoolwarden.helper import _auth_scim
+from spoolwarden.enterprise import ldap_auth, policy, scheduler, sessions, users
+from spoolwarden.enterprise.auth import helper_client
 
 ADMIN_PW = "Tq7-zebra-lantern-91"
 LDAP_CFG = {"url": "ldaps://dir.example.test:636", "bind_dn": "cn=svc,dc=example,dc=test",

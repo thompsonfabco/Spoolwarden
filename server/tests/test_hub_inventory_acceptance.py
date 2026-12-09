@@ -6,10 +6,10 @@ import zipfile
 import httpx
 import pytest
 
-from filament_kit import config, event_sink, events, tags, tagsources
-from filament_kit.inventory import observations
-from filament_kit.inventory_identity import authority_id
-from filament_kit.profiles import builds
+from spoolwarden import config, event_sink, events, tags, tagsources
+from spoolwarden.inventory import observations
+from spoolwarden.inventory_identity import authority_id
+from spoolwarden.profiles import builds
 from test_hub_inventory_panels import PRELUDE, _drive, hub, hub_app  # noqa: F401 -- disposable Hub and browser
 from test_hub_spools import stock  # noqa: F401 -- persisted HTTP inventory records
 
@@ -59,7 +59,7 @@ return {swatch: recorded.getAttribute("aria-hidden"), recorded: text(recorded.pa
 def test_hub_field_sources_displays_an_uploaded_slicer_edit(hub, tmp_path):
     import test_builds as tb
     import test_generate as tg
-    from filament_kit.bridge import registry
+    from spoolwarden.bridge import registry
     from test_presets_updates import N04, _rebuild
 
     # The uploaded test system catalog has H2D parents. Register that exact model in this disposable Hub.

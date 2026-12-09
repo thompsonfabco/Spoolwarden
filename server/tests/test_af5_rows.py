@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from filament_kit import config, local_reader, pairing, station_client, status, tagsources
+from spoolwarden import config, local_reader, pairing, station_client, status, tagsources
 
 STATION = "http://station.local:5003"
 

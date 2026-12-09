@@ -1,7 +1,8 @@
 import pytest
 
-from filament_kit import config
-from filament_kit.modules import (
+from fakes.hub_settings import NATIVE
+from spoolwarden import config
+from spoolwarden.modules import (
     LEGACY, MODES, MODULES, ModuleError, dependents, enabled, mode_of, set_mode, validate,
 )
 
@@ -13,7 +14,7 @@ def test_missing_modules_is_server_mode():
 
 
 def test_registry_order_and_modes():
-    assert list(MODULES) == ["spoolman", "server", "ai_intake", "printers",
+    assert list(MODULES) == ["server", "ai_intake", "printers",
                              "presets", "library", "backup", "station", "web", "remote", "orders",
                              "updates", "klipper", "local_intake", "enterprise", "environment_monitoring", "print_management"]
     assert MODES["station"] == frozenset({"station"})
@@ -28,7 +29,7 @@ def test_mode_of_custom():
 
 
 def test_set_mode_all_in_one_points_station_at_localhost():
-    cfg = set_mode({"port": 1}, "all-in-one")
+    cfg = set_mode({**NATIVE, "port": 1}, "all-in-one")
     assert cfg["station"]["url"] == "http://127.0.0.1:5003"
     assert cfg["station"]["allow"] == ["127.0.0.1"]
     assert enabled(cfg) == MODES["all-in-one"] | {"ai_intake", "library"}  # a filled config without modules: legacy, both kept
@@ -47,16 +48,62 @@ def test_set_mode_unknown():
 
 
 def test_validate_dependency_off():
-    cfg = {"modules": {"presets": True, "server": False, "spoolman": True}}
+    cfg = {"modules": {"presets": True, "server": False}}
     with pytest.raises(ModuleError, match="presets needs server"):
         validate(cfg)
 
 
-def test_validate_remote_spoolman_required():
-    mods = {"server": True, "spoolman": False}
-    with pytest.raises(ModuleError, match="spoolman_url"):
-        validate({"modules": mods, "spoolman_url": "http://127.0.0.1:7912"})
-    validate({"modules": mods, "spoolman_url": "http://spoolman.example.lan:7912"})
+def test_validate_refuses_a_config_that_names_spoolman_with_the_recovery_line():
+    from spoolwarden.inventory_backends import RECOVERY_LINE
+    for cfg in ({"inventory_backend": "spoolman", "modules": {"server": True}},
+                {"modules": {"server": True, "spoolman": True}},
+                {"modules": {"server": True}, "spoolman_url": "http://spoolman.example.lan:7912"}):
+        with pytest.raises(ModuleError) as err:
+            validate(cfg)
+        assert str(err.value) == RECOVERY_LINE
+
+
+REMOTE_URL = "http://spoolman.example.lan:7912"  # a Spoolman on another machine, as a 0.7.x file names it
+
+
+def test_a_weigh_station_config_with_a_remote_spoolman_url_validates():
+    validate({"modules": {"station": True, "server": False}, "station": {"allow": ["192.168.1.5"]},
+              "spoolman_url": REMOTE_URL})
+
+
+def test_a_hub_config_with_a_remote_spoolman_url_refuses_with_the_recovery_line():
+    from spoolwarden.inventory_backends import RECOVERY_LINE
+    with pytest.raises(ModuleError) as err:
+        validate({"modules": {"server": True, "station": False}, "spoolman_url": REMOTE_URL})
+    assert str(err.value) == RECOVERY_LINE
+
+
+@pytest.mark.parametrize("on", [{"server": True}, {"station": True, "server": False}])
+def test_an_explicit_spoolman_backend_refuses_whatever_the_features_are(on):
+    from spoolwarden.inventory_backends import RECOVERY_LINE
+    with pytest.raises(ModuleError) as err:
+        validate({"inventory_backend": "spoolman", "modules": on, "spoolman_url": "http://127.0.0.1:7912"})
+    assert str(err.value) == RECOVERY_LINE
+
+
+def test_validate_accepts_an_old_native_config_that_names_spoolman_as_off():
+    validate({"inventory_backend": "native", "spoolman_url": "http://127.0.0.1:7913",
+              "modules": {"server": True, "spoolman": False}})
+
+
+def test_set_mode_on_an_empty_config_writes_native_with_both_address_keys():
+    cfg = set_mode({}, "server")
+    assert (cfg["inventory_backend"], cfg["spoolman_url"], cfg["inventory_url"]) == (
+        "native", "http://127.0.0.1:7913", "http://127.0.0.1:7913")
+    assert "spoolman" not in cfg["modules"]
+    validate(cfg)
+    assert "inventory_backend" not in set_mode({}, "station")           # a Weigh Station alone has no inventory
+    back = set_mode(set_mode(cfg, "station", say=None), "server")        # and a Hub again gets it back
+    assert back["inventory_backend"] == "native"
+    from spoolwarden.inventory_backends import RECOVERY_LINE
+    with pytest.raises(ModuleError) as refused:                          # never rewritten: a Hub that names the old inventory is refused
+        set_mode({"inventory_backend": "spoolman"}, "server")
+    assert str(refused.value) == RECOVERY_LINE
 
 
 def test_validate_unknown_module():
@@ -67,12 +114,12 @@ def test_validate_unknown_module():
 @pytest.mark.parametrize("bad", ["192.168.1.0/24", "0.0.0.0", "::", "*"])
 def test_station_allow_rejects_ranges(bad):
     with pytest.raises(ModuleError, match="station.allow"):
-        validate({"station": {"allow": ["127.0.0.1", bad]}})
+        validate({**NATIVE, "station": {"allow": ["127.0.0.1", bad]}})
 
 
 @pytest.mark.parametrize("ok", ["192.0.2.10", "spoolman.example.lan"])
 def test_station_allow_accepts_single_hosts(ok):
-    validate({"station": {"allow": [ok]}})
+    validate({**NATIVE, "station": {"allow": [ok]}})
 
 
 def test_default_config_validates():
@@ -102,7 +149,7 @@ def test_leaving_all_in_one_drops_the_local_station_link(mode):
 
 
 def test_set_mode_keeps_a_remote_station_url():
-    cfg = set_mode({"station": {"url": "http://station.example.lan:5003"}}, "server")
+    cfg = set_mode({**NATIVE, "station": {"url": "http://station.example.lan:5003"}}, "server")
     assert cfg["station"]["url"] == "http://station.example.lan:5003"
 
 
@@ -129,15 +176,14 @@ def test_new_modules_off_by_default():
 
 def test_new_modules_dependencies():
     with pytest.raises(ModuleError, match="web needs server"):
-        validate({"modules": {"web": True}, "spoolman_url": "http://sm.lan:7912"})
+        validate({**NATIVE, "modules": {"web": True}})
     with pytest.raises(ModuleError, match="orders needs ai_intake"):
-        validate({"modules": {"server": True, "orders": True}, "spoolman_url": "http://sm.lan:7912",
-                  "orders": {"file": "/x"}})
+        validate({**NATIVE, "modules": {"server": True, "orders": True}, "orders": {"file": "/x"}})
 
 
 def test_remote_needs_https_public_url():
-    cfg = config._merge(config.DEFAULTS, {})
-    cfg["modules"] = {"spoolman": True, "server": True, "web": True, "remote": True}
+    cfg = config._merge(config.DEFAULTS, NATIVE)
+    cfg["modules"] = {"server": True, "web": True, "remote": True}
     for url in (None, "", "http://x.example/", "not a url"):
         cfg["web"]["public_url"] = url
         with pytest.raises(ModuleError, match="web.public_url"):
@@ -152,8 +198,8 @@ def test_remote_needs_https_public_url():
 
 def test_web_needs_https_public_url():
     # the web unit is the OAuth issuer, so it needs its public address even without remote
-    cfg = config._merge(config.DEFAULTS, {})
-    cfg["modules"] = {"spoolman": True, "server": True, "web": True}
+    cfg = config._merge(config.DEFAULTS, NATIVE)
+    cfg["modules"] = {"server": True, "web": True}
     for url in (None, "", "http://x.example/", "not a url", "https://"):
         cfg["web"]["public_url"] = url
         with pytest.raises(ModuleError, match="web needs web.public_url"):
@@ -163,8 +209,8 @@ def test_web_needs_https_public_url():
 
 
 def test_orders_needs_file():
-    cfg = config._merge(config.DEFAULTS, {})
-    cfg["modules"] = {"spoolman": True, "server": True, "ai_intake": True, "orders": True}
+    cfg = config._merge(config.DEFAULTS, NATIVE)
+    cfg["modules"] = {"server": True, "ai_intake": True, "orders": True}
     with pytest.raises(ModuleError, match="orders.file"):
         validate(cfg)
     cfg["orders"]["file"] = "/var/lib/filament-kit/orders.json"
@@ -233,7 +279,7 @@ def test_validate_checks_web_lan_entries_are_networks():
 # ---------- checklist menu ----------
 
 def test_menu_lines_generic_and_marks_needs():
-    from filament_kit import modules
+    from spoolwarden import modules
     lines = modules.menu_lines({})
     assert len(lines) == len(MODULES)
     for i, (n, m) in enumerate(MODULES.items(), 1):
@@ -249,27 +295,27 @@ def test_menu_lines_generic_and_marks_needs():
 
 
 def test_toggle_on_pulls_needs_and_says_so():
-    from filament_kit import modules
+    from spoolwarden import modules
     on, notes = modules.toggle(frozenset(), "remote")
     assert on == {"remote", "web", "server"}
     assert "web" in notes[0] and "server" in notes[0]
 
 
 def test_toggle_off_lists_transitive_dependents():
-    from filament_kit import modules
+    from spoolwarden import modules
     on, notes = modules.toggle(MODES["server"] | {"web", "remote"}, "server")
     assert not ({"server", "web", "remote", "ai_intake", "printers", "presets"} & on)
     assert "web" in notes[0] and "remote" in notes[0]
 
 
 def test_toggle_unknown():
-    from filament_kit import modules
+    from spoolwarden import modules
     with pytest.raises(ModuleError):
         modules.toggle(frozenset(), "nope")
 
 
 def test_preset_keeps_opt_ins():
-    from filament_kit import modules
+    from spoolwarden import modules
     on, _ = modules.preset(MODES["server"] | {"web"}, "server")
     assert "web" in on
     on, _ = modules.preset(MODES["server"] | {"web"}, "station")
@@ -277,15 +323,15 @@ def test_preset_keeps_opt_ins():
 
 
 def test_close_selection():
-    from filament_kit import modules
-    on, notes = modules.close_selection(["spoolman", "printers"])
-    assert on == {"spoolman", "printers", "server"} and notes
+    from spoolwarden import modules
+    on, notes = modules.close_selection(["presets", "printers"])
+    assert on == {"presets", "printers", "server"} and notes
     with pytest.raises(ModuleError):
         modules.close_selection(["x"])
 
 
 def test_missing_and_collect_settings():
-    from filament_kit import config, modules
+    from spoolwarden import config, modules
     cfg = config.DEFAULTS
     assert modules.missing_settings(frozenset({"server"}), cfg) == []
     assert modules.missing_settings(frozenset({"web", "orders", "station"}), cfg) == [
@@ -317,7 +363,7 @@ def test_config_without_modules_keeps_ai_intake():
 
 
 def test_set_mode_keeps_ai_intake_that_was_on():
-    legacy = {"server_name": "fk"}                      # an existing install's config, no modules key
+    legacy = {"server_name": "fk", **NATIVE}            # an existing 0.8.0 install's config, no modules key
     assert "ai_intake" in enabled(set_mode(legacy, "all-in-one", say=None))
     cfg = set_mode({}, "server", say=None)
     cfg["modules"]["ai_intake"] = True
@@ -325,11 +371,15 @@ def test_set_mode_keeps_ai_intake_that_was_on():
     cfg["modules"]["ai_intake"] = False
     assert "ai_intake" not in enabled(set_mode(cfg, "server", say=None))
     assert "ai_intake" not in enabled(set_mode(legacy, "station", say=None))  # station has no server
+    from spoolwarden.inventory_backends import RECOVERY_LINE
+    with pytest.raises(ModuleError) as err:             # a 0.7.x file (settings, no modules key, no backend) is refused
+        set_mode({"server_name": "fk"}, "all-in-one", say=None)
+    assert str(err.value) == RECOVERY_LINE
 
 
 def test_klipper_module_is_opt_in_and_survives_enabled():
     """__main__ starts the Klipper bridge only when enabled() returns "klipper": an unknown name is dropped there."""
-    from filament_kit.modules import enabled
+    from spoolwarden.modules import enabled
     assert MODULES["klipper"].depends == ("server",) and MODULES["klipper"].units == ()
     assert "klipper" not in MODES["server"] and "klipper" not in MODES["all-in-one"]
     assert "klipper" in enabled({"modules": {"server": True, "klipper": True}})

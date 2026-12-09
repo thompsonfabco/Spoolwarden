@@ -25,13 +25,13 @@ from urllib.parse import parse_qs, urlsplit
 import enterprise_seal
 import pytest
 
-from filament_kit import config, event_sink, pairing, setup_code, helper as setup_helper
-from filament_kit.enterprise import oidc_auth, policy, saml_auth, secrets_store, sessions, users
-from filament_kit.enterprise.auth import helper_client, signin
-from filament_kit.enterprise.auth.types import Assurance, ClientContext, Principal
-from filament_kit.enterprise.store import get as get_store
-from filament_kit.enterprise.store.repos import credentials as cred_repo
-from filament_kit.enterprise.store.repos import sessions as sessions_repo
+from spoolwarden import config, event_sink, pairing, setup_code, helper as setup_helper
+from spoolwarden.enterprise import oidc_auth, policy, saml_auth, secrets_store, sessions, users
+from spoolwarden.enterprise.auth import helper_client, signin
+from spoolwarden.enterprise.auth.types import Assurance, ClientContext, Principal
+from spoolwarden.enterprise.store import get as get_store
+from spoolwarden.enterprise.store.repos import credentials as cred_repo
+from spoolwarden.enterprise.store.repos import sessions as sessions_repo
 
 ISS = "https://oidc.example.test"
 CLIENT_ID = "spoolwarden"

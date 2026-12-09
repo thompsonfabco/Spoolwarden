@@ -3,7 +3,7 @@ This project will forever be free - but if you want to give me money, I'll take 
 # Spoolwarden
 
 Spoolwarden keeps track of your 3D printer filament. It runs on a small computer at home, keeps every spool you
-own in [Spoolman](https://github.com/Donkie/Spoolman), and connects those spools to your printers: add
+own in its built-in inventory, and connects those spools to your printers: add
 a spool from your phone, load it into a printer slot, and the printer gets the right filament setting while the
 filament it uses comes off that spool. It also builds Slicer presets for every filament you own.
 
@@ -72,12 +72,14 @@ Optional afterwards: Slicer Sync for Slicer presets in Bambu Studio ([Pair your 
 a scale and a tag reader ([Weigh Station](docs/user-guide.md#intake-station)), and a
 [Tag Reader](#tag-reader).
 
-Your spool list is also in any web browser at home, at `http://<computer name>.local:7912` (the installer prints
-the address). Spoolman has no sign-in, so it answers only this computer and your home network (by default
-`localhost`, `192.168.0.0/16` and `10.0.0.0/8`): anyone on those can open and edit it. The list is `spoolman.allow` in
-`/etc/filament-kit/config.json` (a list of networks; empty means this computer only). If you use Tailscale or Docker,
-or Spoolman runs on another machine, you may need to add that network, then run `sudo spoolwarden features apply`. If something doesn't work, `sudo spoolwarden status` on the Hub checks everything and says
+Your spools are managed in the app, the web app and the Hub page. Port 7912 is not a web page: it is the
+Klipper and Spoolman-compatible API port, which has no sign-in and answers only the Klipper printers you register and the
+clients you list, never the rest of the network. If something doesn't work, `sudo spoolwarden status` on the Hub checks everything and says
 what to do about a failing line.
+
+A Hub that still runs Spoolman is moved to the built-in inventory by an update you start yourself; turn its automatic
+updates off first (`sudo spoolwarden features off updates`):
+[Update a Hub that still runs Spoolman](docs/update-from-spoolman.md), and [Going back to Spoolman after a migration](docs/going-back-to-spoolman.md).
 
 Everything else (every command, printers and slot mapping, Slicer presets, the Weigh Station, the Claude connector, remote
 access) is in the **[user guide](docs/user-guide.md)**.
@@ -87,7 +89,7 @@ access) is in the **[user guide](docs/user-guide.md)**.
 - **Add spools** from the app (Android) or the web app: type them in, or pick a filament you already have.
   The optional **Label Reader** identifies filament from photos using a local reader or the cloud reader (which requires an Anthropic API key). Manual entry works without either.
 - **Load a spool into a printer slot** from the app, or tap its NFC tag on a Tag Reader: the printer gets the
-  right filament setting and Spoolman the spool's new location. Filament used in a print comes off the right
+  right filament setting and the inventory the spool's new location. Filament used in a print comes off the right
   spools, after a one-time slot mapping.
 - **Build Slicer presets**: a Bambu Studio (and, if you like, OrcaSlicer) preset for every filament line you own
   (a line is a brand's product, without the colour);
@@ -98,20 +100,19 @@ access) is in the **[user guide](docs/user-guide.md)**.
 <a id="modules"></a>
 ## Features
 
-Spoolwarden is made of Features. A **Setup** is a ready-made set: **Hub** (the default) is Spoolman, the Hub service,
+Spoolwarden is made of Features. A **Setup** is a ready-made set: **Hub** (the default) is the Hub service with its built-in inventory,
 printers, Slicer presets and backup; **Weigh Station only** is only the Weigh Station; **Hub with Weigh Station** is both. AI, web access,
 remote access, orders, the Filament Catalog and automatic updates are off until you turn them on. Change them any time with
 `sudo spoolwarden features menu`: a checklist where each Feature says what it needs. Turning a Feature off never deletes its data.
 
 | Feature | What it is | Needs |
 |---|---|---|
-| `spoolman` | Spoolman filament database, run on this machine | nothing |
-| `server` | Hub service: pairing, inventory, API, Hub page, avahi announcement | Spoolman (this machine or a remote one) |
+| `server` | Hub service: pairing, inventory, API, Hub page, avahi announcement | nothing |
 | `ai_intake` | **Optional AI**: Label Reader: Cloud (Claude) reads spool labels from photos | `server`, an Anthropic API key |
 | `printers` | Bambu Lab printers: discovery, usage, slot mapping, camera | `server` |
 | `presets` | Slicer presets: builds for Bambu Studio and OrcaSlicer, and Slicer Sync | `server`, a Windows PC with Bambu Studio |
 | `library` | Filament Catalog: downloaded on request, then a daily update | nothing |
-| `backup` | Nightly backup of the Spoolman database, settings and state | nothing |
+| `backup` | Nightly backup of the inventory database, settings and state | nothing |
 | `station` | Weigh Station: USB scale and PN532 reader, read-only HTTP | a DYMO M10 USB scale and a PN532 tag reader |
 | `web` | Web access: the web app and the Claude connector (MCP), on top of the Hub service | `server`, an https address (`web.public_url`) |
 | `remote` | Remote access: nginx in front of web access, and a public https name (certbot) | `web`; for a public name: DNS, ports 443 and 80 |
@@ -196,9 +197,9 @@ with `sudo spoolwarden catalog update`, or turn on the `library` Feature to also
 | `/etc/filament-kit` | Settings (`config.json`), the Hub's certificate, the API key, the web passphrase, your hardware file |
 | `/var/lib/filament-kit` | Paired phones, printers, slot maps, usage, the Hub's events and alert settings, Slicer presets, the Filament Catalog, Tag Reader tokens |
 | `/var/lib/filament-kit-web` | The web app's own state (v0.4.0): Claude connector sign-ins, its token, push keys |
-| `/var/lib/spoolman` | Spoolman's database (your spools) |
+| `/var/lib/spoolwarden-inventory` | The inventory database (your spools) |
 | `/var/backups/filament-kit` | Nightly backups (14 days) |
-| `/opt/filament-kit`, `/opt/spoolman` | The programs; `/opt/filament-kit/releases` keeps the verified releases for rollback |
+| `/opt/filament-kit` | The program; `/opt/filament-kit/releases` keeps the verified releases for rollback |
 
 ## Uninstall
 
@@ -212,9 +213,11 @@ with `sudo spoolwarden catalog update`, or turn on the `library` Feature to also
 - [docs/user-guide.md](docs/user-guide.md): Setups, every command, printers and slot mapping, Slicer presets,
   the Weigh Station, the Claude connector and the web app, remote access, order history, troubleshooting.
 - [docs/klipper.md](docs/klipper.md): Klipper printers (Moonraker), the Klipper add-on and Spool Sync.
+- [docs/compatible-inventory-api.md](docs/compatible-inventory-api.md): the compatible inventory API for your other tools, and who may use it.
 - [Hub manual](docs/hub-manual.md): browser-based Hub operation and administration.
 - [Workshop operations guide](docs/workshop-operations.md) covers spool history, stock planning, reports, maintenance, storage monitoring, alert delivery, backups and update checks.
 - [Known limitations](docs/known-gaps.md): limitations and outstanding validation.
+- [The Filament Catalog](#the-filament-catalog): the Hub's own library is the catalogue; SpoolmanDB is not used.
 
 Spoolwarden is GPL-3.0 (see [LICENSE](LICENSE)). What else a release contains or installs, and under what
 terms: [THIRD-PARTY.md](THIRD-PARTY.md).

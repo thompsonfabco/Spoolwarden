@@ -12,10 +12,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from filament_kit import config, demo, pairing
-from filament_kit.enterprise import ldap_auth, policy, saml_auth, users
-from filament_kit.enterprise.store import get as get_store
-from filament_kit.enterprise.store.repos import federation as fed_repos
+from spoolwarden import config, demo, pairing
+from spoolwarden.enterprise import ldap_auth, policy, saml_auth, users
+from spoolwarden.enterprise.store import get as get_store
+from spoolwarden.enterprise.store.repos import federation as fed_repos
 
 
 @pytest.fixture

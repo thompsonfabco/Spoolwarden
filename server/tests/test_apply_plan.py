@@ -1,13 +1,15 @@
 import pytest
 
-from filament_kit import apply, config, modules
-from filament_kit.modules import ModuleError, set_mode
-from filament_kit.station import voice
-from filament_kit.apply import systemd_units as apply_systemd_units
+from fakes.hub_settings import NATIVE
+from spoolwarden import apply, config, modules
+from spoolwarden.modules import ModuleError, set_mode
+from spoolwarden.station import voice
+from spoolwarden.apply import systemd_units as apply_systemd_units
+from spoolwarden.inventory_backends import RECOVERY_LINE
 
 
 def _cfg(**over):
-    return config._merge(config.DEFAULTS, over)
+    return config._merge(config.DEFAULTS, {**NATIVE, **over})
 
 
 def _mode(mode):
@@ -25,8 +27,9 @@ def _of(actions, kind):
 def test_legacy_config_plans_todays_install():
     acts = apply.plan({})
     assert _of(acts, "enable") == [
-        "spoolman.service", "filament-kit.service", "filament-kit-setup.socket", "filament-kit-build.path",
+        "filament-kit.service", "filament-kit-setup.socket", "filament-kit-build.path",
         "filament-kit-library.timer", "filament-kit-backup.timer"]
+    assert not [a for a in acts if "spoolman" in str(a.arg) and a.kind != "retire_spoolman"]  # none is installed or listed
     kinds = {a.kind for a in acts}
     assert not kinds & {"remove_pkg", "mask_sleep", "alsa_unmute", "udev_reload"}
     assert _of(acts, "disable") == ["filament-kit-moonraker-inventory.service", "filament-kit-inventory.service", "filament-kit-station.service", "filament-kit-station-pair.path",
@@ -35,19 +38,17 @@ def test_legacy_config_plans_todays_install():
 
 
 def test_native_inventory_switch_checks_readiness_before_retiring_spoolman():
-    from filament_kit.inventory_backends import NATIVE_URL, NATIVE_UNIT, configured_client
+    from spoolwarden.inventory_backends import NATIVE_URL, NATIVE_UNIT, configured_client
     cfg = _cfg(inventory_backend="native", spoolman_url=NATIVE_URL,
-               modules={"spoolman": False, "server": True})
+               modules={"server": True})
     actions = [(a.kind, a.arg) for a in apply.plan(cfg)]
     ordered = [("install_unit", NATIVE_UNIT), ("daemon_reload", ""), ("enable", NATIVE_UNIT),
                ("wait_http", NATIVE_URL + "/api/v1/info"), ("retire_spoolman", "spoolman.service"), ("ensure_fields", "")]
     positions = [actions.index(action) for action in ordered]
     assert positions == sorted(positions)
     assert configured_client(cfg).base_url == NATIVE_URL
-    with pytest.raises(ModuleError, match="Spoolman feature off"):
+    with pytest.raises(ModuleError, match="still name Spoolman"):  # a Spoolman feature in the settings is refused
         apply.plan({**cfg, "modules": {"spoolman": True, "server": True}})
-    with pytest.raises(ModuleError, match="requires spoolman_url"):
-        apply.plan({**cfg, "spoolman_url": "http://other"})
 
 
 def test_all_in_one_station_localhost_only():
@@ -74,7 +75,7 @@ def test_station_mode_resolves_server_name():
     assert "IPAddressAllow=localhost 192.0.2.10" in content
     assert "STATION_ALLOW=127.0.0.1 192.0.2.10" in content
     dis = _of(acts, "disable")
-    assert "spoolman.service" in dis and "filament-kit.service" in dis
+    assert "filament-kit.service" in dis and "spoolman.service" not in dis
     assert not any(a.kind == "server_setup" for a in acts)
     assert "avahi-daemon" not in _of(acts, "apt")
     assert "filament-kit-station.service" in _of(acts, "enable")
@@ -93,8 +94,9 @@ def test_station_unresolvable_server_fails_before_writing():
 
 
 def test_validation_error_propagates():
-    with pytest.raises(ModuleError):
-        apply.plan({"modules": {"server": True, "spoolman": False}})
+    with pytest.raises(ModuleError) as e:
+        apply.plan({"modules": {"server": True}, "inventory_backend": "spoolman"})
+    assert str(e.value) == RECOVERY_LINE
 
 
 # plan() sees only the target configuration, never the previous mode, so one pass over the modes covers every switch.
@@ -161,13 +163,12 @@ def test_station_udev_rule_sorts_after_the_ops_rule_and_replaces_the_old_name():
     assert gone < pairs.index(("install_file", apply_systemd_units.UDEV_RULE)) < kinds.index("udev_reload")
 
 
-def test_remote_spoolman_server():
-    cfg = _cfg(spoolman_url="http://spoolman.example.lan:7912",
-               modules={"server": True})
-    acts = apply.plan(cfg)
-    assert "ensure_fields" in [a.kind for a in acts]
-    assert "wait_http" not in [a.kind for a in acts]
-    assert "first_build" not in [a.kind for a in acts]
+def test_remote_spoolman_server_is_refused():
+    cfg = config._merge(config.DEFAULTS, {"spoolman_url": "http://spoolman.example.lan:7912",
+                                          "modules": {"server": True}})      # a 0.7.x file: no backend, an address of another machine
+    with pytest.raises(ModuleError) as e:  # apply refuses a Spoolman config, remote or not
+        apply.plan(cfg)
+    assert str(e.value) == RECOVERY_LINE
 
 
 def test_dropin_beep_device_and_off():
@@ -298,3 +299,14 @@ def test_dropin_clamps_the_speaker_volume(monkeypatch, value, expected):
     cfg["station"]["speaker_volume"] = value
     tokens = apply.station_dropin(cfg, ["127.0.0.1"]).split()
     assert f"STATION_SPEAKER_VOLUME={expected}" in tokens
+
+
+@pytest.mark.parametrize("over,written", [({"inventory_printer_edits": True}, True), ({"inventory_printer_edits": False}, False), ({}, True)])
+def test_the_policy_files_carry_printer_edits_unless_the_switch_is_off(over, written):
+    import json
+    from spoolwarden import moonraker_takeover as takeover
+    cfg = _cfg(inventory_backend="native", spoolman_url="http://127.0.0.1:7913", modules={"server": True},
+               native_moonraker={"bind": "0.0.0.0", "clients": ["192.168.1.50"]}, **over)  # a takeover bridge, so the policy files exist
+    policies = [json.loads(a.arg[1]) for a in apply.plan(cfg) if a.kind == "install_file" and a.arg[0] == str(takeover.POLICY)]
+    assert [p["armed"] for p in policies] == [False, True]  # the install writes it unarmed, the start arms it
+    assert all(("printer_edits" in p) is written and p.get("printer_edits", True) is True for p in policies)

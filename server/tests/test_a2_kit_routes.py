@@ -9,17 +9,17 @@ import pytest
 from starlette.routing import Route
 from starlette.testclient import TestClient
 
-from filament_kit import __version__, config, firstrun, hub_view, inventory, modules, pairing, reader_tokens, storage
-from filament_kit.api import create_app
-from filament_kit.bridge import ams, loading, pending, registry, status as bridge_status
-from filament_kit.bridge.registry import Printer
-from filament_kit.setup_console import device_tab
-from filament_kit.spoolman import Spoolman
+from spoolwarden import __version__, config, firstrun, hub_view, inventory, modules, pairing, reader_tokens, storage
+from spoolwarden.api import create_app
+from spoolwarden.bridge import ams, loading, pending, registry, status as bridge_status
+from spoolwarden.bridge.registry import Printer
+from spoolwarden.setup_console import device_tab
+from spoolwarden.inventory_client import InventoryClient
 from test_inventory import RULES, item
 
 ROOT = Path(__file__).resolve().parents[2]
-API_KT = ROOT / "android/app/src/main/java/com/thompsonfabco/filamentkit/net/Api.kt"
-SERVER_FK = ROOT / "server" / "filament_kit"
+API_KT = ROOT / "android/app/src/main/java/com/thompsonfabco/spoolwarden/net/Api.kt"
+SERVER_FK = ROOT / "server" / "spoolwarden"
 
 # Routes intentionally not mounted yet (A4 labels / Wave H demo & languages).
 DEFERRED_CLIENT_ROUTES = {
@@ -68,7 +68,7 @@ def env(tmp_path, monkeypatch):
 
 @pytest.fixture
 def sm(spoolman_url):
-    s = Spoolman(spoolman_url)
+    s = InventoryClient(spoolman_url)
     s.ensure_fields()
     return s
 
@@ -77,7 +77,7 @@ def _auth(name="Phone", role=None, scope=None) -> dict:
     return {"Authorization": "Bearer " + pairing.redeem_code(pairing.issue(name, role=role, scope=scope).code)}
 
 
-def _seed_spool(sm: Spoolman, *, location: str = "", comment: str = "") -> int:
+def _seed_spool(sm: InventoryClient, *, location: str = "", comment: str = "") -> int:
     sid = inventory.add_spools(sm, [item()], RULES, dry=False).spool_ids[0]
     sm.patch(f"spool/{sid}", {"location": location, "comment": comment})
     return sid
@@ -162,10 +162,10 @@ def test_local_library_routes_list_create_from_form_delete_and_enforce_scopes(sm
 
 # ---------- d: auto_location, spoolman_url in GET /api/spools, getting_started in GET /api/hub ----------
 
-def test_auto_location_spoolman_url_and_getting_started_counts(sm, monkeypatch):
+def test_auto_location_no_inventory_address_and_getting_started_counts(sm, monkeypatch):
     sid = _seed_spool(sm, location="", comment="")
     firstrun.set_hidden(False)
-    from filament_kit import backup
+    from spoolwarden import backup
     for mod in (backup, backup.archive):
         monkeypatch.setattr(mod, "listing", lambda *a, **k: (_ for _ in ()).throw(AssertionError("must not list backups")))
 
@@ -178,7 +178,7 @@ def test_auto_location_spoolman_url_and_getting_started_counts(sm, monkeypatch):
     assert r_move.json()["view"]["location"] == "Rack 1" and r_move.json()["placed_by"]
 
     r_spools = c.get("/api/spools", headers={**phone, "Host": "hub.local:8710"})
-    assert r_spools.status_code == 200 and r_spools.json()["spoolman_url"] == "http://hub.local:7912"
+    assert r_spools.status_code == 200 and "spoolman_url" not in r_spools.json()   # 0.8.0 sends no inventory address (the app has no "open" link)
 
     r_hub = c.get("/api/hub", headers={**phone, "Host": "hub.local:8710"})
     assert r_hub.status_code == 200

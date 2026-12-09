@@ -8,9 +8,9 @@ from starlette.applications import Starlette
 from starlette.routing import Route
 from starlette.testclient import TestClient
 
-from filament_kit import config, events, redact, report
-from filament_kit.setup_console import history_tab
-from filament_kit.setup_page import SetupPage
+from spoolwarden import config, events, redact, report
+from spoolwarden.setup_console import history_tab
+from spoolwarden.setup_page import SetupPage
 from test_setup_page import BASE, CODE, H, HOME, HOSTNAME, env, helper, post  # noqa: F401
 
 
@@ -46,10 +46,10 @@ def test_report_build_redacts_secrets_and_anonymizes_names(monkeypatch, env):
     monkeypatch.setattr(report.socket, "gethostname", lambda: "my-secret-hub-host")
     monkeypatch.setattr(report.platform, "node", lambda: "my-secret-hub-host")
 
-    from filament_kit.bridge import registry          # a real registry entry (D11: no fake with fields Printer lacks)
+    from spoolwarden.bridge import registry          # a real registry entry (D11: no fake with fields Printer lacks)
     registry.upsert(registry.Printer("00M09A123456789", "Studio X1C", "X1C", "10.20.30.11", "12345678", True))
 
-    from filament_kit import pairing
+    from spoolwarden import pairing
     monkeypatch.setattr(pairing, "devices", lambda: [{"name": "Kitchen Phone", "type": "android", "version": "1.4.0"}])
 
     cfg = {
@@ -130,13 +130,13 @@ def test_activity_route_open_and_validates_params(env, helper):
 
 
 def test_undo_route_code_gated_and_conflict_shape(env, helper, monkeypatch, spoolman_url):
-    from filament_kit.spoolman import Spoolman
+    from spoolwarden.spoolman import Spoolman
     sm = Spoolman(spoolman_url)
     sm.ensure_fields()
     st = _seed_moves(2)
     monkeypatch.setattr(history_tab, "_spoolman", lambda page: sm)
     # a real spool 1 for the undone event to act on
-    from filament_kit import inventory
+    from spoolwarden import inventory
     sid = inventory.add_spools(sm, [{"vendor": "SUNLU", "name": "PLA+ Grey", "material": "PLA", "net": 1000, "tare": 213,
                                      "density": 1.27, "count": 1, "sealed": False}],
                                {"pla_location": "Rack 1", "box_prefix": "Box ", "box_count": 1, "overflow": "Overflow",
@@ -179,7 +179,7 @@ def test_health_route_open_and_validates_days(env, helper):
 
 
 def test_export_and_import_routes_code_gated(env, helper, monkeypatch, spoolman_url):
-    from filament_kit.spoolman import Spoolman
+    from spoolwarden.spoolman import Spoolman
     sm = Spoolman(spoolman_url)
     sm.ensure_fields()
     monkeypatch.setattr(history_tab, "_spoolman", lambda page: sm)

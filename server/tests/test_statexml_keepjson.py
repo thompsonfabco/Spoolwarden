@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit.profiles import statexml
+from spoolwarden.profiles import statexml
 
 REPO = Path(__file__).resolve().parents[2]
 DATA = {"zeta": 1, "alpha": "é", "name": "n&<>\"", "nested": {"b": [1, 2], "a": None}}
@@ -217,8 +217,8 @@ def test_the_shared_block_is_the_same_in_both_copies():
         t = p.read_text(encoding="utf-8").replace("\r\n", "\n")
         return t[t.index("# ---- shared block"):t.index("# ---- end of the shared block")]
 
-    hub = block(REPO / "server" / "filament_kit" / "profiles" / "statexml.py")
-    assert hub == block(REPO / "pc-sync" / "fksync" / "statexml.py") and "def _keep_old" in hub
+    hub = block(REPO / "server" / "spoolwarden" / "profiles" / "statexml.py")
+    assert hub == block(REPO / "pc-sync" / "sw_sync" / "statexml.py") and "def _keep_old" in hub
 
 
 def test_a_json_an_older_release_deleted_takes_the_xml_with_it(tmp_path):

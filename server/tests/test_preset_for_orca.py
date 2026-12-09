@@ -4,9 +4,9 @@ import os
 
 import pytest
 
-from filament_kit.profiles import statexml
-from filament_kit import config, profiles
-from filament_kit.profiles import builds
+from spoolwarden.profiles import statexml
+from spoolwarden import config, profiles
+from spoolwarden.profiles import builds
 
 import test_generate as TG
 from test_builds import SUNLU, env, synced  # noqa: F401  (env is a fixture)

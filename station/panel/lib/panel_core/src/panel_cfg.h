@@ -1,7 +1,7 @@
 // Wi-Fi set-up of the intake panel (firmware 14): the line reader, the three set-up lines the station writes over USB
 // (CFG WIFI, CFG LINK, CFG CLEAR), the settings they carry and the first line the panel says to the station service.
 // No Arduino headers, so it runs in the host tests (test/test_cfg). The station's side of the same lines is
-// server/filament_kit/station/panel_setup.py.
+// server/spoolwarden/station/panel_setup.py.
 #pragma once
 #include <stddef.h>
 #include <stdint.h>

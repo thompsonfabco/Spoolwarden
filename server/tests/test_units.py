@@ -109,7 +109,7 @@ def test_uninstall_fallback_lists_every_unit():
 
 STATION = {"User": "filament-kit-station", "Group": "filament-kit-station",
            "SupplementaryGroups": "dialout audio video",
-           "ExecStart": "/opt/filament-kit/venv/bin/python -I -m filament_kit.station",
+           "ExecStart": "/opt/filament-kit/venv/bin/python -I -m spoolwarden.station",
            "Restart": "always", "ProtectSystem": "strict", "ProtectHome": "yes", "PrivateTmp": "yes",
            "NoNewPrivileges": "yes", "CapabilityBoundingSet": "", "IPAddressDeny": "any"}
 
@@ -124,10 +124,10 @@ def test_station_service():
 
 
 def test_backup_excludes():
-    # the nightly is written by filament_kit/backup.py (nightly-tar), with the zip's own exclusion list (F-098, F-099)
-    from filament_kit import backup
+    # the nightly is written by spoolwarden/backup.py (nightly-tar), with the zip's own exclusion list (F-098, F-099)
+    from spoolwarden import backup
     text = _text(INSTALL / "backup.sh")
-    assert "filament_kit.backup nightly-tar" in text and "--exclude" not in text
+    assert "spoolwarden.backup nightly-tar" in text and "--exclude" not in text
     for root, rel in (("var/lib/filament-kit", "profiles/live/system"), ("var/lib/filament-kit", "library/versions"),
                       ("var/lib/filament-kit", "profiles/builds/b1.tmp")):
         assert backup._excluded(root, rel), rel
@@ -138,7 +138,7 @@ def test_cli_wrapper_library_add_uses_stdin():
     assert 'add ${rest[@]+"${rest[@]}"} - < "$file"' in text  # root opens the file; the service user reads it on stdin
     # the new name and the old spelling both read from stdin
     assert '{ [ "${1:-}" = catalog ] || [ "${1:-}" = library ]; } && [ "${2:-}" = add ]' in text
-    assert 'run_as_user() { exec runuser -u filament-kit -- "$BIN" ' in text
+    assert 'exec runuser -u "$svc" ${groups[@]+"${groups[@]}"} -- "$BIN" ' in text  # the service user, plus its group when there is one
     assert '[ ! -f "$file" ] || [ ! -r "$file" ]' in text  # a missing file is refused with a message
     refusal = text[text.index('[ ! -f "$file" ] || [ ! -r "$file" ]'):text.index('add ${rest[@]+"${rest[@]}"} - < "$file"')]
     assert "exit 2" in refusal                                # a usage error
@@ -147,8 +147,8 @@ def test_cli_wrapper_library_add_uses_stdin():
 def test_release_packages_path_units_and_keeps_library_out_of_the_wheel():
     text = _text(ROOT / "tools" / "make_release.sh")
     assert "install/systemd/*.path" in text
-    assert "filament_kit/library_data/index.json" not in text     # no bundled-index check any more
-    assert "filament_kit/library_data/library/" in text           # the wheel must not carry entries
+    assert "spoolwarden/library_data/index.json" not in text     # no bundled-index check any more
+    assert "spoolwarden/library_data/library/" in text           # the wheel must not carry entries
     assert "build_library_asset.py" in text
 
 
@@ -168,8 +168,8 @@ def test_readme_final_review_points():
     assert '"schedule": "off"' in lib and "rollback" in lib and "next" in lib
 
 
-def test_server_unit_does_not_pull_in_spoolman():
-    # final review: with the spoolman module off, a local Spoolman must stay stopped; order only
+def test_server_unit_does_not_name_spoolman():
+    # the built-in inventory is the only backend: the Hub unit neither pulls in nor orders itself after spoolman.service
     unit = _unit("filament-kit.service")["Unit"]
-    assert "spoolman.service" not in unit["Wants"].split()
-    assert "spoolman.service" in unit["After"].split()
+    assert "spoolman.service" not in unit.get("Wants", "").split()
+    assert "spoolman.service" not in unit.get("After", "").split()

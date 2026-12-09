@@ -2,11 +2,11 @@
 import pytest
 from starlette.testclient import TestClient
 
-from filament_kit import config, hostaddr, pairing
-from filament_kit.api import create_app
-from filament_kit.bridge import family, registry
-from filament_kit.bridge.klipper import discovery
-from filament_kit.bridge.klipper.manager import KlipperFamily
+from spoolwarden import config, hostaddr, pairing
+from spoolwarden.api import create_app
+from spoolwarden.bridge import family, registry
+from spoolwarden.bridge.klipper import discovery
+from spoolwarden.bridge.klipper.manager import KlipperFamily
 
 ON = frozenset({"server", "printers", "klipper"})
 
@@ -94,7 +94,7 @@ def test_api_list_has_family():
 
 def test_api_list_klipper_model_name():
     """model_name (the app session's field) comes from klipper_hardware.xml; generic falls back to the model text."""
-    from filament_kit.bridge.klipper import hardware as kh
+    from spoolwarden.bridge.klipper import hardware as kh
 
     class Named(FakeKlipper):
         key = "SOVOL-SV08-MAX"
@@ -120,6 +120,43 @@ def test_add_klipper_printer():
     assert (p["id"], p["family"]) == ("sv08-max", "klipper")
     assert kf.synced == 1
     assert "api_key" not in r.text
+
+
+def test_a_paired_device_adding_a_klipper_printer_is_handed_to_the_console_and_the_listener_is_left_alone(monkeypatch):
+    """The base Hub: a device token is no proof for the root helper, so the printer is registered and the listener is not
+    changed; the answer carries the Hub's sentence (with the command line) and the console's Klipper screen."""
+    import os
+
+    from spoolwarden import moonraker_takeover as takeover
+    from spoolwarden.enterprise.auth import helper_client
+
+    policy = {"bind": "0.0.0.0", "clients": ["192.168.50.40"]}        # the listener as it is, on for one other printer
+    config.save({"inventory_backend": "native", "native_moonraker": policy})
+    monkeypatch.setattr(os, "geteuid", lambda: 1000, raising=False)
+    helper_client.set_transport(lambda req: pytest.fail("a device token must not reach the helper"))
+    try:
+        r = _client(FakeKlipper()).post("/api/printers", json={"family": "klipper", "host": "sv08.home.arpa", "name": "SV08 MAX"})
+    finally:
+        helper_client.set_transport(None)
+    body = r.json()
+    assert r.status_code == 200 and body["printer"]["id"] == "sv08-max", r.text
+    assert body["console_path"] == "#inventory/klipper" and takeover.FOLLOW_COMMAND in body["listener"], body
+    assert config.load()["native_moonraker"] == policy
+
+
+def test_only_an_enterprise_user_session_is_a_proof_for_the_listener():
+    import types
+
+    from spoolwarden.api import routes_printers
+
+    def request(token, device="user:7"):
+        state = {"device": device, **({"token": token} if token else {})}
+        return types.SimpleNamespace(state=types.SimpleNamespace(**state), client=types.SimpleNamespace(host="192.0.2.5"))
+
+    assert routes_printers._proof(request("")) is None
+    assert routes_printers._proof(request("a-session")) == {"enterprise_session": "a-session", "client": "192.0.2.5"}
+    assert routes_printers._proof(request("a-service-token", device="service:3")) is None       # not a helper session
+    assert routes_printers._proof(request("a-device-token", device="phone")) is None
 
 
 @pytest.mark.parametrize("body", [{"family": "klipper"}, {"family": "klipper", "host": "a b"},
@@ -227,7 +264,7 @@ def test_scan_route_refuses_a_public_range_on_the_real_family():
 
 
 def test_printer_get_reports_a_refused_klipper_override(tmp_path):
-    from filament_kit.bridge.klipper import hardware as kh
+    from spoolwarden.bridge.klipper import hardware as kh
     kh._reset_cache()
     try:
         c = _client()
@@ -270,7 +307,7 @@ def test_add_klipper_twice_is_refused_and_says_which():
 
 def test_manual_map_on_klipper_is_the_klipper_session():
     """Map by loading filament: a Klipper printer has its own session behind the same routes (was 409)."""
-    from filament_kit.bridge.klipper import manual as kmanual
+    from spoolwarden.bridge.klipper import manual as kmanual
     from test_klipper_manual_map import StubFamily
     registry.add_klipper("SV08 MAX", "h")
     k = FakeKlipper()

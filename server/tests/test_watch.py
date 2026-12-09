@@ -5,12 +5,12 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit import event_sink, watch
-from filament_kit.bridge import registry, status
-from filament_kit.bridge.klipper import hardware as kh
-from filament_kit.bridge.klipper.manager import KlipperFamily
-from filament_kit.event_sink import StoreSink
-from filament_kit.events import EventStore
+from spoolwarden import event_sink, watch
+from spoolwarden.bridge import registry, status
+from spoolwarden.bridge.klipper import hardware as kh
+from spoolwarden.bridge.klipper.manager import KlipperFamily
+from spoolwarden.event_sink import StoreSink
+from spoolwarden.events import EventStore
 
 DATA = Path(__file__).parent / "data" / "klipper"
 

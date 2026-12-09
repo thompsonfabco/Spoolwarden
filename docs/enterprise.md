@@ -119,7 +119,7 @@ Root commands refuse to follow symbolic links or hard links in Enterprise folder
 - Consider enabling `admins_local_only` once you have verified a local administrator with MFA (see "The access model").
 - Set `sessions.root_op_max_age_s` to 300 or lower where administrators use the Hub page from shared or exposed networks.
 - Set a strong backup password. A backup password is required while Enterprise is on because dumps contain password hashes, personal data and the audit trail. Keep an offline copy of the master key (`key-export`).
-- Keep Spoolman bound to `127.0.0.1` if no external printer or tool needs direct port 7912 access, and configure an admin IP allow-list.
+- Register only the Klipper printers and list only the API clients that need port 7912: with none of either the port is not served, and whenever it is served it binds every interface (`0.0.0.0`). Configure an admin IP allow-list.
 - Configure trusted proxies only for reverse proxies actually in front of the Hub, and **include `127.0.0.1/32` (and `::1/128`) if a reverse proxy runs on the Hub host itself** (see "Network").
 - Prefer SAML or OIDC with IdP-enforced MFA over LDAP. Leave `verify_tls` on for LDAP (plain `ldap://` outside loopback and AES-CBC SAML assertions are always refused). Leave `allow_private_ip` off unless the endpoint is genuinely on your private network.
 - Enable SIEM forwarding and retain `siem.anchor` events in your SIEM. Without forwarding, the audit trail has no tamper evidence.
@@ -156,7 +156,7 @@ whether a phishing-resistant factor was used (`phishing_resistant`), and `auth_t
   `aal` or freshness window, the Hub returns HTTP `403` with `{"error": "step_up_required", ...}` and the user completes
   an in-session second-factor check through the root helper (`enterprise_factor_step_up`), which can only raise assurance
   upward.
-- Directory and SSO accounts meet the same floors on the Kit API, the Hub page, the phone web app and the clients'
+- Directory and SSO accounts meet the same floors on the Hub API, the Hub page, the phone web app and the clients'
   sign-in hand-off. A SAML or OIDC session is `aal 2` when the identity provider reports a multi-factor method (`amr`
   `mfa`, `otp`, `hwk`, `swk` or `sc`) or its `acr` / `AuthnContextClassRef` is listed in policy `sso.mfa_contexts`
   (the database decides, at sign-in); otherwise `aal 1`. An LDAP password session is `aal 1`.
@@ -373,7 +373,7 @@ per-request `auth.code_grant` held strictly in that single request's memory and 
 
 - **Trusted proxies and same-host reverse proxies:** only connections from listed proxy CIDRs have `X-Forwarded-For` parsed (rightmost non-proxy address wins; missing header counts as non-LAN). **If a reverse proxy runs on the Hub host itself, add `127.0.0.1/32` (and `::1/128`) to trusted proxies** under Enterprise > Network Posture; otherwise loopback traffic is treated as local. The Hub raises status check `hub.proxy-untrusted` for 7 days whenever an unlisted loopback request carries `X-Forwarded-For`. Do **not** put `127.0.0.1` in the admin IP allow-list.
 - **Admin allow-list:** restricts administrator actions and unauthenticated setup-code requests to listed CIDRs. Clear with `sudo spoolwarden enterprise clear-allowlist`.
-- **Spoolman on port 7912:** listens on all interfaces by default and raises a warning while Enterprise is on. To bind locally, set `"spoolman": {"host": "127.0.0.1"}` in `/etc/filament-kit/config.json` and run `sudo spoolwarden features apply`.
+- **Inventory on port 7912:** served only while a registered Klipper printer or a listed API client needs it. Whenever it is served, it binds all interfaces (`0.0.0.0`), for printers and for API clients alike. Access is the printer registry plus the API client list, nothing else. While Enterprise is on, the status row "Klipper compatibility port open to N printers and clients" fails. To close the port, remove the printers (Hub console, `#inventory/klipper`, then `sudo spoolwarden klipper-compat --pending`) and the API clients (Settings > Inventory > API clients or `sudo spoolwarden inventory api-clients`).
 - **Outbound firewall:** `20-enterprise-egress.conf` restricts `filament-kit.service` to private ranges plus resolved IPs of enabled LDAP, OIDC, ACME and SIEM endpoints (never "any"). DNS changes are not detected automatically; refresh with `sudo spoolwarden enterprise egress`. Use `--proxy host:port` (`--no-proxy` to clear) to route OIDC, ACME and SIEM through an HTTP CONNECT proxy (LDAP still connects directly; literal private/loopback/link-local addresses remain refused).
 - **Enterprise packages:** `features apply` installs PostgreSQL packages via `apt` (`postgresql-common`, `postgresql-16`, `postgresql-client-16`, `libpq5`) and hash-pinned Python wheels (`psycopg`, `psycopg-pool`, `PyJWT`, `signxml`, `ldap3`, `cryptography`, etc.) from `enterprise-requirements.txt` with `--require-hashes`.
 
@@ -478,7 +478,7 @@ If PostgreSQL is stopped or unreachable, Enterprise **fails closed**:
 
 - Every Enterprise sign-in (local, LDAP, SAML, OIDC, PKCE, service accounts, SCIM) and session check returns HTTP `503` (`ent_db_unavailable`), never `401`, so clients keep their tokens across transient outages.
 - `ctx.public_policy()` fails closed (login assumed required, administrator assumed to exist, legacy device tokens refused).
-- Base Hub functions that need no Enterprise user (Spoolman sync, printer bridges, TLS listener, `/api/hub`) keep running, and the Hub page shows a read-only status banner and the `enterprise_db` Checks row.
+- Base Hub functions that need no Enterprise user (inventory sync, printer bridges, TLS listener, `/api/hub`) keep running, and the Hub page shows a read-only status banner and the `enterprise_db` Checks row.
 
 ### Using `/etc/filament-kit/enterprise/break-glass.xml`
 

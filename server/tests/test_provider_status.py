@@ -1,9 +1,9 @@
 """Extension printer status uses a bounded normalized read contract."""
 from types import SimpleNamespace
 
-from filament_kit import demo
-from filament_kit.bridge import family, registry
-from filament_kit.bridge.provider_status import normalize
+from spoolwarden import demo
+from spoolwarden.bridge import family, registry
+from spoolwarden.bridge.provider_status import normalize
 
 
 def test_extension_status_drops_native_fields_and_invalid_values(monkeypatch):

@@ -6,8 +6,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from filament_kit import operations_assurance as ops
-from filament_kit.setting_changes import setting_changes
+from spoolwarden import operations_assurance as ops
+from spoolwarden.inventory_backends import NATIVE_URL
+from spoolwarden.setting_changes import setting_changes
 from fakes.workshop_hub import hub_app  # noqa: F401 - disposable Hub and local code authority
 
 
@@ -23,7 +24,8 @@ def test_config_values_require_typed_public_vocabulary():
 def enabled(monkeypatch, tmp_path):
     monkeypatch.setenv("FK_STATE", str(tmp_path))
     monkeypatch.setenv("FK_ETC", str(tmp_path / "etc"))
-    monkeypatch.setattr(ops.config, "load", lambda: {"modules": {"server": True}, "spoolman_url": "https://inventory.example"})
+    monkeypatch.setattr(ops.config, "load", lambda: {"modules": {"server": True}, "inventory_backend": "native", "spoolman_url": NATIVE_URL})
+    monkeypatch.setattr(ops, "native_db", lambda: tmp_path / "inventory.db")      # the inventory file is not there: no size to report
     ops.activate(True)
     return tmp_path
 
@@ -47,7 +49,7 @@ def test_observed_disk_range_device_gaps_and_expiry(enabled, monkeypatch):
     assert ops.report()["telemetry_forecast"] is None
 
 
-def test_storage_includes_index_and_page_and_unknown_external_database(enabled):
+def test_storage_includes_index_and_page_and_a_missing_inventory_database(enabled):
     (enabled / "telemetry-history.json").write_bytes(b"known")
     (enabled / "telemetry-history.json.page-00").write_bytes(b"data")
     (enabled / ("telemetry-history.json.projection-20001-" + "a" * 64 + "-0")).write_bytes(b"edge")
@@ -60,7 +62,7 @@ def test_storage_includes_index_and_page_and_unknown_external_database(enabled):
                          (ssl.SSLCertVerificationError("sensitive endpoint"), "invalid_tls"), (OSError(), "unreachable")])
 def test_probe_only_uses_configured_transport_and_returns_public_code(enabled, monkeypatch, exc, expected):
     def fail(address, timeout):
-        assert address == ("inventory.example", 443)
+        assert address == ("127.0.0.1", 7913)      # the built-in inventory's own address, nothing a caller names
         raise exc
     monkeypatch.setattr(ops.socket, "create_connection", fail)
     assert ops.probe() == expected
@@ -85,7 +87,7 @@ def test_hub_restricts_operational_evidence_and_forbids_caller_targets(hub_app, 
 
 
 def test_general_save_and_dry_run_emit_only_safe_changes(enabled, monkeypatch):
-    from filament_kit.helper import ops_storage
+    from spoolwarden.helper import ops_storage
     cfg = {"appearance": {"theme": "console"}, "server_name": "private value"}
     written = []
     emitted = []
@@ -103,7 +105,7 @@ def test_general_save_and_dry_run_emit_only_safe_changes(enabled, monkeypatch):
 
 
 def test_only_growth_check_uses_the_existing_disk_warning_switch(enabled):
-    from filament_kit import alerts
+    from spoolwarden import alerts
     settings = alerts.load()
     event = {"kind": "check.failed", "condition": {"key": "check:extension.server.inventory-growth"}}
     assert alerts.is_alert(event, settings)
@@ -117,7 +119,7 @@ def test_exported_settings_diff_contains_only_typed_public_changes(hub_app):
     import csv
     import io
     from starlette.testclient import TestClient
-    from filament_kit.helper import ops_storage
+    from spoolwarden.helper import ops_storage
     from test_setup_page import CODE
 
     canaries = {"password": "fixture-password-do-not-export", "token": "fixture-token-do-not-export",
@@ -138,8 +140,8 @@ def test_exported_settings_diff_contains_only_typed_public_changes(hub_app):
 
 
 def test_forecast_crossing_warns_once_clears_and_rearms(enabled, monkeypatch):
-    from filament_kit import alerts, events, event_sink, watch
-    from filament_kit.core import maintenance
+    from spoolwarden import alerts, events, event_sink, watch
+    from spoolwarden.core import maintenance
 
     clock = [time.time()]
     free = [2 * 86400]

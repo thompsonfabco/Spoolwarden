@@ -4,10 +4,10 @@ import hashlib
 
 import enterprise_seal
 
-from filament_kit import audit_read, events, operating_report, spool_passport
-from filament_kit.enterprise import policy, rbac, store, users
-from filament_kit.enterprise.store.repos.events import append_via_api
-from filament_kit.inventory import stock_views
+from spoolwarden import audit_read, events, operating_report, spool_passport
+from spoolwarden.enterprise import policy, rbac, store, users
+from spoolwarden.enterprise.store.repos.events import append_via_api
+from spoolwarden.inventory import stock_views
 from test_enterprise_users_sessions import enterprise_env  # noqa: F401 -- isolated real PostgreSQL store
 
 
@@ -28,7 +28,7 @@ def test_verified_usage_is_visible_only_to_checkout_owner_and_administrator(ente
     facts = {"inventory_authority": "dataset", "spool": "17", "spool_registered": birth, "printer": "P"}
     database = store.get("service")
     # Use the service role even when the disposable test runner has a privileged OS account.
-    from filament_kit.events import sink as event_backend
+    from spoolwarden.events import sink as event_backend
     monkeypatch.setattr(events, "_is_root", lambda: False)
     monkeypatch.setattr(event_backend, "_is_root", lambda: False)
     monkeypatch.setattr(operating_report.analytics, "_collect_entries", lambda *a, **kw: [])
@@ -61,8 +61,8 @@ def test_verified_usage_is_visible_only_to_checkout_owner_and_administrator(ente
 
 def test_delayed_usage_follows_original_checkout_and_survives_scoped_restore(
         enterprise_env, pg_cluster, pg_db, pg_role_conn, tmp_path, monkeypatch):
-    from filament_kit.events import sink as event_backend
-    from fk_pg import write_database_xml
+    from spoolwarden.events import sink as event_backend
+    from sw_pg import write_database_xml
     from test_enterprise_pg_restore_scope import _dump, _run
 
     write_database_xml(tmp_path / "etc", pg_cluster, pg_db)

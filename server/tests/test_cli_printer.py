@@ -13,12 +13,12 @@ import sys
 
 import pytest
 
-from filament_kit.cli import context
-from filament_kit import cli, config, output, setup_page
-from filament_kit import menu_ui, secret_input
-from filament_kit.cli import common as cli_common, printer_map, printer_menu, printer_ops
-from filament_kit.bridge import registry, tlspin
-from filament_kit.bridge.klipper import discovery
+from spoolwarden.cli import context
+from spoolwarden import cli, config, output, setup_page
+from spoolwarden import menu_ui, secret_input
+from spoolwarden.cli import common as cli_common, printer_map, printer_menu, printer_ops
+from spoolwarden.bridge import registry, tlspin
+from spoolwarden.bridge.klipper import discovery
 
 X1 = "00M00A000000001"
 A1 = "03000A000000002"
@@ -633,6 +633,18 @@ def test_use_puts_a_found_klipper_printer_into_use(capsys):
     assert registry.load()["mainsailos"].configured is True
 
 
+def test_use_says_what_the_klipper_listener_did(capsys, monkeypatch):
+    """the note of the listener (or its offer) is printed after the printer is put into use."""
+    import os
+    from spoolwarden import moonraker_takeover as takeover
+    seed()
+    config.save({**config.load(), "inventory_backend": "native"})
+    monkeypatch.setattr(os, "geteuid", lambda: 0, raising=False)
+    monkeypatch.setattr(takeover, "follow_printer", lambda cfg, pid, *, added, offer=True: ["The listener note for this printer."])
+    rc, out, err = run(capsys, "printer", "use", "mainsail")
+    assert rc == 0 and "The listener note for this printer." in out + err
+
+
 def test_use_keeps_the_api_key_from_standard_input(capsys, monkeypatch):
     seed()
     stdin(monkeypatch, "s3cretkey\n")
@@ -866,7 +878,7 @@ def test_scan_of_too_big_a_network_is_exit_2(capsys):
 
 def test_reports(capsys, monkeypatch):
     seed()
-    from filament_kit.bridge import printer_report
+    from spoolwarden.bridge import printer_report
     assert run(capsys, "printer", "reports", "workshop")[1] == "No report kept for this printer yet.\n"
     kept = [{"name": "printer-report-1.xml", "size": 4096, "at": 1762000000.0}]
     monkeypatch.setattr(printer_report, "saved", lambda serial: kept)
@@ -956,7 +968,7 @@ def test_menu_opens_the_printers_screen_and_refuses_json(capsys, monkeypatch):
 
 
 def test_the_klipper_add_on_has_both_spellings(capsys, monkeypatch):
-    from filament_kit import klipper_cli
+    from spoolwarden import klipper_cli
     monkeypatch.setattr(klipper_cli, "pack", lambda *a, **k: print("the add-on") or 0)
     assert run(capsys, "klipper", "add-on")[1] == "the add-on\n"
     assert run(capsys, "klipper", "pack")[1] == "the add-on\n"

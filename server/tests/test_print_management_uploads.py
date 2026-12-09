@@ -2,16 +2,21 @@
 import hashlib
 import io
 import stat
+import sys
 import zipfile
 from uuid import uuid4
 
 import pytest
 from starlette.testclient import TestClient
 
-from filament_kit import config
-from filament_kit.api import create_app
-from filament_kit.plugins.print_management import artifact_store
+from fakes.hub_settings import NATIVE
+from spoolwarden import config
+from spoolwarden.api import create_app
+from spoolwarden.plugins.print_management import artifact_store
 from test_print_management_ownership import _login
+
+_LINUX_INTAKE = pytest.mark.skipif(  # Matches the intake's Linux-only gate in artifact_store._write_tx (503 elsewhere).
+    sys.platform != "linux", reason="upload intake runs only on Linux")
 
 
 @pytest.fixture
@@ -24,7 +29,7 @@ def uploads(pg_store, pg_role_conn, tmp_path, monkeypatch, request):
     root = tmp_path / "state"
     root.mkdir(exist_ok=True)
     monkeypatch.setenv("FK_STATE", str(root))
-    config.save({"modules": {"server": True, "enterprise": True, "print_management": True},
+    config.save({**NATIVE, "modules": {"server": True, "enterprise": True, "print_management": True},
                  "print_management": {"profile": getattr(request, "param", "manual_core")}})
     with TestClient(create_app(sm=object(), printers=object())) as client:
         def call(token, method, path, **kwargs):
@@ -39,6 +44,7 @@ def declaration(data):
     return {"filename": "fixture.gcode", "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
 
 
+@_LINUX_INTAKE
 def test_upload_resume_and_audited_private_download(uploads):
     call, db, alice, bob, viewer = uploads
     data = b"; reference only\n; spool A\n"
@@ -78,6 +84,7 @@ def test_upload_resume_and_audited_private_download(uploads):
         assert db.execute("SELECT count(*) FROM production." + table).fetchone() == (0,)
 
 
+@_LINUX_INTAKE
 def test_cancel_incomplete_upload_is_owned_idempotent_and_never_a_job_command(uploads):
     call, db, alice, bob, viewer = uploads
     data = b"; cancel this reference"
@@ -107,6 +114,7 @@ def test_cancel_incomplete_upload_is_owned_idempotent_and_never_a_job_command(up
         assert db.execute("SELECT count(*) FROM production."+table).fetchone() == (0,)
 
 
+@_LINUX_INTAKE
 def test_drain_freezes_owner_upload_cancellation_until_manual_intake_resumes(uploads):
     call,db,alice,_,_ = uploads
     opened = call(alice,"POST","uploads",json=declaration(b"; incomplete"))
@@ -121,6 +129,7 @@ def test_drain_freezes_owner_upload_cancellation_until_manual_intake_resumes(upl
                       (ident,)).fetchone() == ("open",0)
 
 
+@_LINUX_INTAKE
 def test_upload_rejects_invalid_or_oversize_payloads(uploads):
     call, db, alice, _, viewer = uploads
     data = b"; private\n"
@@ -143,6 +152,7 @@ def test_upload_rejects_invalid_or_oversize_payloads(uploads):
     assert db.execute("SELECT count(*) FROM production.artifact").fetchone() == (0,)
 
 
+@_LINUX_INTAKE
 def test_upload_reservations_follow_owner_quota_and_profile(uploads):
     call, db, alice, bob, _ = uploads
     body = declaration(b"; sample\n")
@@ -185,6 +195,7 @@ def _package(case):
 
 
 @pytest.mark.parametrize("case", ["traversal", "expansion", "xml-entity", "link", "unknown-macro"])
+@_LINUX_INTAKE
 def test_archive_policy_through_upload(uploads, case, tmp_path):
     call, db, alice, _, _ = uploads
     data = _package(case)
@@ -206,6 +217,7 @@ def test_archive_policy_through_upload(uploads, case, tmp_path):
     assert not list(tmp_path.rglob("outside.model"))
 
 
+@_LINUX_INTAKE
 def test_quarantine_io_failure_returns_private_service_error(uploads, monkeypatch):
     call, db, alice, _, _ = uploads
 

@@ -12,9 +12,9 @@ import httpx
 import pytest
 from starlette.testclient import TestClient
 
-from filament_kit import config, inventory_backends
-from filament_kit.inventory_database import import_inventory
-from filament_kit.native_inventory_service import create_app
+from spoolwarden import config, inventory_backends
+from spoolwarden.inventory_database import import_inventory
+from spoolwarden.native_inventory_service import create_app
 from fakes import serving
 from fakes.workshop_hub import hub_app  # noqa: F401
 from test_setup_page import CODE
@@ -22,10 +22,10 @@ from test_setup_page import CODE
 
 @pytest.fixture
 def upstream_workshop():
-    image = os.environ.get("FK_TEST_SPOOLMAN_IMAGE")
+    image = os.environ.get("SPOOLWARDEN_TEST_SPOOLMAN_IMAGE")
     if not image:
-        pytest.skip("Set FK_TEST_SPOOLMAN_IMAGE to run upstream Spoolman v0.27.0 in a disposable container")
-    docker = ["sudo", "-n", "docker"] if os.environ.get("FK_TEST_SPOOLMAN_SUDO") == "1" else ["docker"]
+        pytest.skip("Set SPOOLWARDEN_TEST_SPOOLMAN_IMAGE to run upstream Spoolman v0.27.0 in a disposable container")
+    docker = ["sudo", "-n", "docker"] if os.environ.get("SPOOLWARDEN_TEST_SPOOLMAN_SUDO") == "1" else ["docker"]
     # The container has its own blank SQLite volume and a random published loopback port.
     cid = subprocess.check_output([*docker, "run", "--detach", "--rm", "--pull=never", "--publish",
                                    "127.0.0.1::8000", "--env", "SPOOLMAN_PORT=8000", image],

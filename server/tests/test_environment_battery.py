@@ -3,8 +3,8 @@ import time
 
 import pytest
 
-from filament_kit import alerts, event_kinds, telemetry_ingress
-from filament_kit.plugins.environment_monitoring import battery, observations
+from spoolwarden import alerts, event_kinds, telemetry_ingress
+from spoolwarden.plugins.environment_monitoring import battery, observations
 from test_environment_observations import sensor  # noqa: F401 - fixture provisions the real scoped enrollment
 
 

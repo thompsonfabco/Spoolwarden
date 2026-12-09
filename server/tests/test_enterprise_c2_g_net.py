@@ -29,19 +29,20 @@ from starlette.testclient import TestClient
 from test_console_core import owned  # noqa: F401
 from test_setup_page import env  # noqa: F401
 
-from filament_kit import apply, cli, config, event_sink, hub_view, modules, pairing, helper as setup_helper, status
-from filament_kit.cli import context, enterprise_ops
-from filament_kit.api import create_app
-from filament_kit.apply import egress as apply_egress
-from filament_kit.enterprise import egress, policy, rbac, sessions, users
-from filament_kit.enterprise.auth import helper_client
-from filament_kit.enterprise.store.errors import ConstraintViolation
-from filament_kit.setup_page import SetupPage
-from filament_kit.spoolman import Spoolman
-from filament_kit.apply import egress as apply_egress, systemd_units as apply_systemd_units
+from fakes.hub_settings import NATIVE
+from spoolwarden import apply, cli, config, event_sink, hub_view, modules, pairing, helper as setup_helper, status
+from spoolwarden.cli import context, enterprise_ops
+from spoolwarden.api import create_app
+from spoolwarden.apply import egress as apply_egress
+from spoolwarden.enterprise import egress, policy, rbac, sessions, users
+from spoolwarden.enterprise.auth import helper_client
+from spoolwarden.enterprise.store.errors import ConstraintViolation
+from spoolwarden.setup_page import SetupPage
+from spoolwarden.spoolman import Spoolman
+from spoolwarden.apply import egress as apply_egress, systemd_units as apply_systemd_units
 
 ROOT = Path(__file__).resolve().parents[2]
-PKG = ROOT / "server" / "filament_kit"
+PKG = ROOT / "server" / "spoolwarden"
 ADMIN_PW = "Tq7-zebra-lantern-91"
 
 
@@ -154,12 +155,12 @@ def test_the_drop_in_is_refreshed_hourly_by_a_root_timer_of_the_enterprise_modul
     assert apply._unit_files("filament-kit-egress.timer") == ["filament-kit-egress.timer",
                                                               "filament-kit-egress.service"]
     hub = {n: n in modules.MODES["server"] for n in modules.MODULES}
-    cfg = config._merge(config.DEFAULTS, {"modules": {**hub, "enterprise": True}})
+    cfg = config._merge(config.DEFAULTS, {**NATIVE, "modules": {**hub, "enterprise": True}})
     acts = [(a.kind, a.arg) for a in apply.plan(cfg)]
     assert ("install_unit", "filament-kit-egress.timer") in acts and ("install_unit", "filament-kit-egress.service") in acts
     assert ("enable", "filament-kit-egress.timer") in acts
     assert acts.index(("enable", "filament-kit-egress.timer")) > acts.index(("daemon_reload", ""))
-    off = [(a.kind, a.arg) for a in apply.plan(config._merge(config.DEFAULTS, {"modules": {**hub, "enterprise": False}}))]
+    off = [(a.kind, a.arg) for a in apply.plan(config._merge(config.DEFAULTS, {**NATIVE, "modules": {**hub, "enterprise": False}}))]
     assert ("disable", "filament-kit-egress.timer") in off
     units_line = next(ln for ln in (ROOT / "install/uninstall.sh").read_text(encoding="utf-8").splitlines()
                       if ln.strip().startswith('UNITS="filament-kit'))
@@ -204,7 +205,7 @@ def test_the_timer_run_says_nothing_when_nothing_changed(monkeypatch, capsys):
 NET = ("socket", "ssl", "asyncio", "smtplib", "ftplib", "poplib", "imaplib", "telnetlib", "http.client",
        "urllib.request", "xmlrpc.client", "httpx", "requests", "aiohttp", "ldap3", "websockets", "paho", "selectors",
        "urllib3", "anthropic", "mcp", "pywebpush", "uvicorn", "zeroconf")
-# Every third-party package filament_kit imports, with what it is; a new one fails until it is placed here (the
+# Every third-party package spoolwarden imports, with what it is; a new one fails until it is placed here (the
 # network-capable ones are in NET as well, so they meet the rules below)
 THIRD_PARTY = {
     "httpx": "network: HTTP Digest authentication for the configured LAN PrusaLink printer",
@@ -308,8 +309,8 @@ OUTSIDE = {
     "helper/ops_certs.py": "the root helper's ACME/certificate checks",
     "helper/protocol.py": "the root helper's unix socket",
     "helper/server.py": "the root helper's unix socket",
+    "inventory_client.py": "the inventory service",      # the client moved here from spoolman.py
     "setup_page/proxy.py": "this machine",
-    "spoolman.py": "Spoolman",
     "station/__main__.py": "the Weigh Station",
     "station/flow.py": "the Weigh Station",
     "station/http.py": "the Weigh Station",
@@ -418,7 +419,7 @@ def third_party_reports(rel: str, source: str) -> list[str]:
                 [node.module] if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module else [])
         for m in mods:
             top = m.split(".")[0]
-            if top not in sys.stdlib_module_names and top != "filament_kit" and top not in THIRD_PARTY:
+            if top not in sys.stdlib_module_names and top != "spoolwarden" and top not in THIRD_PARTY:
                 bad.append(f"{rel}:{node.lineno} import {m} (not in THIRD_PARTY)")
     return bad
 
@@ -492,7 +493,7 @@ def test_every_outbound_form_in_an_enterprise_module_is_reported(form):
 
 
 def test_outbound_network_access_is_only_in_the_egress_wrapper():
-    """E15: every file of filament_kit is walked. In the Enterprise module only egress.py (the wrapper) opens, resolves
+    """E15: every file of spoolwarden is walked. In the Enterprise module only egress.py (the wrapper) opens, resolves
     or wraps; the other modules use only the harmless names of ENTERPRISE_ALLOWED; every other file that uses a
     network module is listed in OUTSIDE with what it talks to. A new use anywhere fails here until it is placed."""
     bad = []
@@ -620,8 +621,8 @@ def _paths():
     """Every Enterprise outbound path (E19), each as host -> a call that reaches it: OIDC discovery, the token and
     JWKS fetches (the back-channel key fetch, when merged, is the same _fetch_json), ACME, SIEM webhook and syslog,
     LDAP, and the egress proxy by name. SCIM makes no outbound connection."""
-    from filament_kit.enterprise import acme_client, ldap_auth, oidc_auth
-    from filament_kit.enterprise.siem import transport as siem_transport
+    from spoolwarden.enterprise import acme_client, ldap_auth, oidc_auth
+    from spoolwarden.enterprise.siem import transport as siem_transport
 
     def web(h):
         return f"[{h}]" if ":" in h else h
@@ -751,7 +752,7 @@ LDAP_ATTACKS = ["ldap://127.0.0.1:7912", "ldaps://[fd00:ec2::254]:80", "ldaps://
 @pytest.mark.parametrize("url", LDAP_ATTACKS)
 def test_ldap_to_a_refused_address_opens_no_socket(url, monkeypatch):
     """The refuter's attack: ldap_auth.test_connection opened sockets to each of these (ldap3 connects by itself)."""
-    from filament_kit.enterprise import ldap_auth
+    from spoolwarden.enterprise import ldap_auth
     seen = []
     real = socket.socket.connect
 
@@ -768,7 +769,7 @@ def test_ldap_to_a_refused_address_opens_no_socket(url, monkeypatch):
 
 def test_an_ldap_name_answering_a_refused_address_is_never_connected(monkeypatch):
     """A DNS answer of 127.0.0.1 for the directory's name: ldap3's own lookup is filtered, so nothing connects."""
-    from filament_kit.enterprise import ldap_auth
+    from spoolwarden.enterprise import ldap_auth
     import threading
     srv = socket.create_server(("127.0.0.1", 0))
     srv.settimeout(3)
@@ -848,7 +849,7 @@ def _request(peer: str, **headers):
 
 @pytest.fixture
 def note_reset(monkeypatch):
-    from filament_kit.enterprise import forwarded
+    from spoolwarden.enterprise import forwarded
     monkeypatch.setattr(forwarded, "_last_note", 0.0)
 
 
@@ -919,7 +920,7 @@ def test_no_device_role_is_administrator_class():
 
 @pytest.fixture
 def sm(spoolman_url, monkeypatch, pg_store):
-    from filament_kit.enterprise.users import passwords as users_passwords
+    from spoolwarden.enterprise.users import passwords as users_passwords
     monkeypatch.setattr(users_passwords, "SCRYPT", {"n": 2 ** 10, "r": 8, "p": 1, "maxmem": 2 ** 26})
     config.save({"placement": {"box_count": 2}, "modules": {"enterprise": True}})
     pairing.make_cert("fkhost", [], config.paths().etc)
@@ -943,7 +944,7 @@ def test_an_administrator_class_device_role_meets_the_admin_allow_list_for_every
     """Device roles (and every kind but legacy and Home Assistant) skipped the admin allow-list. No device kind may
     hold an administrator-class role (all seven are policy.NO_ADMIN_DEVICE_ROLE_KEYS): making the role so is refused
     for every kind, and a role that reads administrator-class anyway is refused at use, before any allow-list."""
-    from filament_kit.web.slots import CLI_DEVICE
+    from spoolwarden.web.slots import CLI_DEVICE
     users.create_user("boss", "administrator", password=ADMIN_PW)
     rbac.create_role("helper", "Helper", {}, {"spools.inventory": rbac.RO})
     pol = policy.load_policy()
@@ -1005,8 +1006,8 @@ def _multiuser_legacy(allowlist=None):
 def test_a_device_cannot_switch_off_the_security_alerts(sm, who):
     """The refuter (E8a): a legacy phone (and the web unit's and phone web app's roles, X-g3-02) switched off the
     setup_code and admin_login_lost alerts with `PATCH /api/alerts` (200), the I4 detection control included."""
-    from filament_kit import alerts_api
-    from filament_kit.web.slots import INTAKE_DEVICE
+    from spoolwarden import alerts_api
+    from spoolwarden.web.slots import INTAKE_DEVICE
     assert set(alerts_api.security_types()) == {"setup_code", "admin_login_lost"}
     tok = _device("Pixel") if who == "phone" else _device(INTAKE_DEVICE, role=pairing.WEB_ROLE)
     _multiuser_legacy(["10.99.0.0/16"])
@@ -1076,7 +1077,7 @@ def test_an_unknown_device_role_is_refused_and_cannot_be_created_admin_class_lat
 def test_an_administrator_class_role_on_a_cli_token_is_refused_at_use(sm, monkeypatch):
     """The refuter's R4 at request time: the CLI token's `DELETE /api/pair` went 403 -> 200 with the default empty
     allow-list once its role was made administrator-class. Whatever made it so, the kind refuses it (E8b)."""
-    from filament_kit.web.slots import CLI_DEVICE
+    from spoolwarden.web.slots import CLI_DEVICE
     _multiuser_legacy()
     rbac.create_role("helper", "Helper", {}, {"printers.manage": rbac.RW})
     pol = policy.load_policy()
@@ -1208,6 +1209,8 @@ def test_the_guard_fails_both_skips_in_a_real_run(tmp_path):
 IMPORT_GUARDS_ALLOWED = {
     ("test_enterprise_c2_g_net.py", "test_a_skip_raised_while_an_import_error_is_handled_fails_whatever_its_reason"):
         "a probe of the guard itself: the skip it raises is caught and checked",
+    ("test_enterprise_fix_g8_supply.py", "test_the_pins_the_base_install_is_held_to_satisfy_the_base_requirements"):
+        "reads the installed distributions' Requires-Dist to check the lock's pins; no import is skipped or swallowed",
     ("test_enterprise_fix_g2_helper.py", "test_f002_a_sealed_administrator_session_reaches_root_operations"):
         "__import__('os') asks whether the platform has geteuid; os is always there",
     ("test_enterprise_fix_g2_helper.py", "test_f035_acme_install_takes_only_a_cert_for_roots_pending_key"):
@@ -1327,9 +1330,25 @@ def test_apply_refuses_to_install_a_lock_that_would_downgrade(tmp_path, monkeypa
     monkeypatch.setattr(ex, "dry", False)
     monkeypatch.setattr(apply, "enterprise_downgrades", lambda *a, **k: [("cryptography", "51.0.0", "50.0.2")],
                         raising=False)
-    apply_egress._enterprise_deps(ex)
-    out = capsys.readouterr().out
-    assert ran == [] and "error" in out and "cryptography 51.0.0 (pinned 50.0.2)" in out, (ran, out)
+    with pytest.raises(apply.ApplyError) as e:        # the step stops apply: Enterprise cannot work without the pins
+        apply_egress._enterprise_deps(ex)
+    assert ran == [] and "cryptography 51.0.0 (pinned 50.0.2)" in str(e.value), (ran, str(e.value))
+
+
+def test_apply_stops_with_the_error_and_installs_nothing_when_the_base_took_newer_than_the_pins(tmp_path, monkeypatch,
+                                                                                                capsys):
+    """Brief 22: Enterprise on (saved config or the menu, both reach this action) but the base install could not read
+    the lock's pins and took the newest: `modules apply` stops at the dependency step, with the reason, before any pip
+    or database command. Before, the step printed an error and apply went on to the database."""
+    ran: list[list[str]] = []
+    monkeypatch.setattr(apply, "enterprise_downgrades", lambda *a, **k: [("cryptography", "51.0.1", "50.0.2")],
+                        raising=False)
+    acts = [apply.Action("enterprise_deps", ""), apply.Action("enterprise_db", "on")]
+    with pytest.raises(apply.ApplyError) as e:
+        apply.execute(acts, run=ran.append, root=tmp_path, resources=tmp_path)
+    assert ran == [], ran
+    assert "enterprise_deps" in str(e.value) and "cryptography 51.0.1 (pinned 50.0.2)" in str(e.value)
+    assert "FAIL enterprise_deps" in capsys.readouterr().out
 
 
 # ---------------------------------------------------------------- F-119: the release needs the server tests

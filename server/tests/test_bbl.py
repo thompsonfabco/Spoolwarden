@@ -3,8 +3,8 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit.profiles import bbl
-from filament_kit.profiles.errors import ProfileError
+from spoolwarden.profiles import bbl
+from spoolwarden.profiles.errors import ProfileError
 
 DATA = Path(__file__).parent / "data" / "bbl"
 
@@ -131,7 +131,7 @@ def test_profile_error_fields():
 
 
 def test_profiles_package_keeps_interface():
-    from filament_kit import profiles
+    from spoolwarden import profiles
     assert profiles.preset_for({}, "H2D", 0.4) is None
     assert profiles.PresetRef
 

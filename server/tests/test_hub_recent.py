@@ -12,8 +12,8 @@ import time
 
 import pytest
 
-from filament_kit import config, intake, intake_history, inventory, pairing
-from filament_kit.spoolman import Spoolman
+from spoolwarden import config, intake, intake_history, inventory, pairing
+from spoolwarden.inventory_client import InventoryClient
 
 from test_hub_page_audit import CODE, ITEM, ROOT, _missing, _node, _run, _serve, hub_app  # noqa: F401  (hub_app is a fixture)
 
@@ -57,7 +57,7 @@ def recent_hub(hub_app, spoolman_url, monkeypatch):
     cfg = config.load()
     cfg["modules"]["ai_intake"] = True                 # the Label Reader is on
     config.save(cfg)
-    sm = Spoolman(spoolman_url)
+    sm = InventoryClient(spoolman_url)
     for h in intake_history.list_records(False)["records"]:        # the audit fixture's own record has no spool in Spoolman
         shutil.rmtree(intake_history._dir(h["id"]))
     base = {"count": 1, "sealed": False, "density": 1.24, "tare": 200, "net": 1000, "nozzle": 220, "bed": 55, "material": "PLA"}

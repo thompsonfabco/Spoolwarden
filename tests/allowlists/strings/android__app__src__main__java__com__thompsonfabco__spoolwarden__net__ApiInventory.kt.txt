@@ -1,0 +1,13 @@
+android/app/src/main/java/com/thompsonfabco/spoolwarden/net/ApiInventory.kt | Not Found | the bare message a 0.7.7 Hub sends for a path it lacks, compared and never shown
+android/app/src/main/java/com/thompsonfabco/spoolwarden/net/ApiInventory.kt | api | a key, route or value of the Hub's JSON, never shown (NI-14 API clients)
+android/app/src/main/java/com/thompsonfabco/spoolwarden/net/ApiInventory.kt | api-clients | a key, route or value of the Hub's JSON, never shown (NI-14 API clients)
+android/app/src/main/java/com/thompsonfabco/spoolwarden/net/ApiInventory.kt | choices | a key, route or value of the Hub's JSON, never shown (NI-7 inventory screens)
+android/app/src/main/java/com/thompsonfabco/spoolwarden/net/ApiInventory.kt | currency | a key, route or value of the Hub's JSON, never shown (NI-7 inventory screens)
+android/app/src/main/java/com/thompsonfabco/spoolwarden/net/ApiInventory.kt | demo | a key, route or value of the Hub's JSON, never shown (NI-7 inventory screens)
+android/app/src/main/java/com/thompsonfabco/spoolwarden/net/ApiInventory.kt | field_type | a key, route or value of the Hub's JSON, never shown (NI-7 inventory screens)
+android/app/src/main/java/com/thompsonfabco/spoolwarden/net/ApiInventory.kt | in_use | a key, route or value of the Hub's JSON, never shown (NI-7 inventory screens)
+android/app/src/main/java/com/thompsonfabco/spoolwarden/net/ApiInventory.kt | inventory | a key, route or value of the Hub's JSON, never shown (NI-14 API clients)
+android/app/src/main/java/com/thompsonfabco/spoolwarden/net/ApiInventory.kt | name | a key, route or value of the Hub's JSON, never shown (NI-7 inventory screens)
+android/app/src/main/java/com/thompsonfabco/spoolwarden/net/ApiInventory.kt | not_found | a key, route or value of the Hub's JSON, never shown (NI-7 inventory screens)
+android/app/src/main/java/com/thompsonfabco/spoolwarden/net/ApiInventory.kt | order | a key, route or value of the Hub's JSON, never shown (NI-7 inventory screens)
+android/app/src/main/java/com/thompsonfabco/spoolwarden/net/ApiInventory.kt | used_by | a key, route or value of the Hub's JSON, never shown (NI-7 inventory screens)

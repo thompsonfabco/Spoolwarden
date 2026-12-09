@@ -13,8 +13,10 @@ from pathlib import Path
 import pytest
 from test_setup_page import CODE, H, Helper, client, env, make, post  # noqa: F401
 
-from filament_kit import backup, cli, config, helper as setup_helper
-from filament_kit.helper import _jobs as helper_jobs, ops_system, protocol as helper_protocol, server as helper_server
+from spoolwarden.inventory_backends import NATIVE_URL
+from spoolwarden.inventory_database import import_inventory
+from spoolwarden import backup, cli, config, helper as setup_helper
+from spoolwarden.helper import _jobs as helper_jobs, ops_system, protocol as helper_protocol, server as helper_server
 
 STATIC = Path(cli.__file__).parent.parent / "setup_static"
 
@@ -30,11 +32,18 @@ class Mgr:
 @pytest.fixture
 def app(env, tmp_path, monkeypatch):  # noqa: F811
     monkeypatch.setenv("FK_BACKUPS", str(tmp_path / "backups"))
-    monkeypatch.setenv("FK_SPOOLMAN_DB", str(tmp_path / "spoolman.db"))
-    db = sqlite3.connect(tmp_path / "spoolman.db")
-    db.execute("create table t (x)")
-    db.commit()
+    monkeypatch.setenv("FK_NATIVE_INVENTORY_DB", str(tmp_path / "native" / "inventory.db"))
+    cfg = config.load()
+    cfg.update(spoolman_url=NATIVE_URL, inventory_backend="native")
+    config.save(cfg)
+    (tmp_path / "native").mkdir()
+    db = sqlite3.connect(tmp_path / "native" / "inventory.db")
+    import_inventory(db, vendors=[], filaments=[], spools=[])
     db.close()
+    meta = sqlite3.connect(tmp_path / "native" / "inventory-meta.db")
+    meta.execute("create table setting (key text primary key, value text)")
+    meta.commit()
+    meta.close()
     return make(env, Helper(), Mgr())
 
 
@@ -90,7 +99,7 @@ def test_upload_checks_the_zip_and_says_what_it_holds(app):
     r = _upload(app, z.read_bytes())
     assert r.status_code == 200, r.text
     body = r.json()
-    assert body["kit"] and body["files"] >= 1 and body["spoolman"] is True and body["replaces_data"] is True
+    assert body["kit"] and body["files"] >= 1 and body["spoolman"] is False and body["replaces_data"] is True
     assert body["sha256"] == hashlib.sha256(z.read_bytes()).hexdigest()
     assert backup.pending().read_bytes() == z.read_bytes() and not backup.uploaded().exists()   # pinned by root
 
@@ -115,7 +124,7 @@ def test_a_bad_upload_is_refused_and_removed(app, tmp_path):
 
 
 def test_an_upload_over_the_limit_is_refused_by_its_declared_size(app, monkeypatch):
-    from filament_kit.setup_console import backup_tab
+    from spoolwarden.setup_console import backup_tab
     monkeypatch.setattr(backup_tab, "MAX_UPLOAD", 100)
     r = _upload(app, b"x" * 101)
     assert r.status_code == 413 and "spoolwarden restore" in r.json()["error"]
@@ -123,7 +132,7 @@ def test_an_upload_over_the_limit_is_refused_by_its_declared_size(app, monkeypat
 
 
 def test_an_upload_over_the_limit_is_cut_off_while_streaming_and_removed(app, monkeypatch):
-    from filament_kit.setup_console import backup_tab
+    from spoolwarden.setup_console import backup_tab
     monkeypatch.setattr(backup_tab, "MAX_UPLOAD", 100)
 
     def chunks():       # no Content-Length: the size is only known as it arrives
@@ -135,7 +144,7 @@ def test_an_upload_over_the_limit_is_cut_off_while_streaming_and_removed(app, mo
 
 
 def test_a_newer_kits_upload_is_refused(app, monkeypatch):
-    from filament_kit.backup import verifier as backup_verifier
+    from spoolwarden.backup import verifier as backup_verifier
     z = backup.create()
     for mod in (backup.archive, backup_verifier):
         monkeypatch.setattr(mod, "__version__", "0.0.1")
@@ -145,7 +154,7 @@ def test_a_newer_kits_upload_is_refused(app, monkeypatch):
 
 def test_the_restore_job_takes_the_typed_word(app, monkeypatch):
     started = []
-    from filament_kit import helper as setup_helper
+    from spoolwarden import helper as setup_helper
     for mod in (helper_jobs, helper_server):
         monkeypatch.setattr(mod, "_start_job", lambda name, why="", checked=False: started.append(name))
     sha = _upload(app, backup.create().read_bytes()).json()["sha256"]
@@ -183,7 +192,7 @@ def test_the_helper_hands_the_backup_over_its_socket_as_an_open_file(app, monkey
     import tempfile
     import threading
 
-    from filament_kit import helper as setup_helper, setup_page
+    from spoolwarden import helper as setup_helper, setup_page
     z = backup.create()
     where = Path(tempfile.mkdtemp(prefix="fk-sock-", dir="/tmp"))
     path = str(where / "s.sock")
@@ -218,7 +227,7 @@ def test_the_helper_hands_the_backup_over_its_socket_as_an_open_file(app, monkey
 def test_a_file_that_comes_with_a_broken_reply_is_closed(tmp_path):
     """Audit v0.5.0 finding 2: open_file used to leave the received descriptor open when the reply was not JSON."""
     import threading
-    from filament_kit import setup_page
+    from spoolwarden import setup_page
     path = str(tmp_path / "h.sock")
     srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     srv.bind(path)
@@ -263,7 +272,7 @@ def test_the_last_backup_time_needs_no_code_and_shows_nothing_else(app):
 
 
 def test_restore_upload_refuses_oversized_content_length_and_midstream_cutoff(app, monkeypatch):
-    from filament_kit.setup_console import backup_tab
+    from spoolwarden.setup_console import backup_tab
 
     monkeypatch.setattr(backup_tab, "MAX_UPLOAD", 64)
     # 1) Declared Content-Length above MAX_UPLOAD is refused before touching disk

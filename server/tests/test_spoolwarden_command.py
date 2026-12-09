@@ -9,11 +9,11 @@ from pathlib import Path
 import pytest
 
 from fakes.shells import git_bash
-from filament_kit import __version__, cli
-from filament_kit.apply import systemd_units as apply_systemd_units
+from spoolwarden import __version__, cli
+from spoolwarden.apply import systemd_units as apply_systemd_units
 
 ROOT = Path(__file__).resolve().parents[2]
-SRC = ROOT / "server" / "filament_kit"
+SRC = ROOT / "server" / "spoolwarden"
 NOTE = "Note: filament-kit is now called spoolwarden; the old name will be removed."
 BASH = git_bash()
 needs_bash = pytest.mark.skipif(not BASH, reason="needs bash")
@@ -72,7 +72,7 @@ def test_the_wrapper_note_is_one_line_and_the_command_script_has_none(tmp_path):
 def _stub_over_the_program(tmp_path: Path) -> dict:
     """`spoolwarden` runs the real command line in this checkout (state kept in the temp folder)."""
     py = Path(sys.executable).as_posix()
-    body = f'export PYTHONPATH="{(ROOT / "server").as_posix()}"\nexec "{py}" -I -c \'import sys; sys.path.insert(0, "{(ROOT / "server").as_posix()}"); from filament_kit import cli; sys.exit(cli.main())\' "$@"'
+    body = f'export PYTHONPATH="{(ROOT / "server").as_posix()}"\nexec "{py}" -I -c \'import sys; sys.path.insert(0, "{(ROOT / "server").as_posix()}"); from spoolwarden import cli; sys.exit(cli.main())\' "$@"'
     return _tools(tmp_path, body)
 
 
@@ -142,12 +142,14 @@ def test_help_usage_and_errors_name_spoolwarden(capsys):
 
 def test_the_python_package_has_both_console_scripts():
     text = _text("server/pyproject.toml")
-    assert re.search(r'^spoolwarden = "filament_kit\.cli:main"', text, re.M)
-    assert re.search(r'^filament-kit = "filament_kit\.cli:main"', text, re.M)
+    assert "[project.scripts]" not in text and re.search(r'^name = "spoolwarden"', text, re.M)
+    release = _text("tools/make_release.sh")
+    assert '--script "$OLD_DIST=$pkg.cli:main"' in release and '--script "$prog_dist=$pkg.cli:main"' in release
+    assert "OLD_DIST=filament-kit" in release
 
 
 def test_the_programs_internal_callers_run_spoolwarden():
-    from filament_kit import apply, backup, helper as setup_helper
+    from spoolwarden import apply, backup, helper as setup_helper
     assert apply_systemd_units.WRAPPER == backup.WRAPPER == setup_helper.WRAPPER == "/usr/local/bin/spoolwarden"
 
 

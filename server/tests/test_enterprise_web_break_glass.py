@@ -10,13 +10,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from filament_kit import config, web_access
-from filament_kit.enterprise import store as ent_store
-from filament_kit.enterprise.store import break_glass
-from filament_kit.enterprise.store.errors import StoreUnavailable
-from filament_kit.enterprise.store.types import PublicPolicyRow
+from spoolwarden import config, web_access
+from spoolwarden.enterprise import store as ent_store
+from spoolwarden.enterprise.store import break_glass
+from spoolwarden.enterprise.store.errors import StoreUnavailable
+from spoolwarden.enterprise.store.types import PublicPolicyRow
 
-PKG = Path(__file__).resolve().parents[1] / "filament_kit"
+PKG = Path(__file__).resolve().parents[1] / "spoolwarden"
 
 
 class _Read:
@@ -49,7 +49,7 @@ def _enterprise_on() -> dict:
 
 def test_the_web_units_login_check_ignores_break_glass_and_fails_closed(monkeypatch):
     pytest.importorskip("mcp")
-    from filament_kit.web import app as web_app
+    from spoolwarden.web import app as web_app
     _enterprise_on()
     monkeypatch.setattr(break_glass, "is_active", lambda: True)
     read = _Read(error=StoreUnavailable("db down"))
@@ -62,7 +62,7 @@ def test_the_web_units_login_check_ignores_break_glass_and_fails_closed(monkeypa
 
 
 def test_the_intake_apps_policy_read_in_the_web_unit_ignores_break_glass(monkeypatch):
-    from filament_kit.web.intake import IntakeApp
+    from spoolwarden.web.intake import IntakeApp
     cfg = _enterprise_on()
     monkeypatch.setattr(break_glass, "is_active", lambda: True)
     read = _Read(error=StoreUnavailable("db down"))

@@ -2,9 +2,8 @@
 
 F-012: the test environment has the enterprise extra, no enterprise test can skip on a missing module, and SAML
 signatures are checked with the real signxml. F-013: the extra comes from a hashed, == pinned requirements file inside
-the release, installed with --require-hashes and wheels only. F-023: Spoolman's bind address is a
-setting whose default stays 0.0.0.0, and with the module on every status and health view warns while it listens
-beyond localhost. F-029: the kit service's egress drop-in lists the configured endpoints'
+the release, installed with --require-hashes and wheels only. F-023: 0.8.0 runs no Spoolman service, so no
+status or health view carries a Spoolman "open" check. F-029: the kit service's egress drop-in lists the configured endpoints'
 addresses, never `any`, or only an egress proxy's.
 """
 from __future__ import annotations
@@ -24,21 +23,20 @@ import pytest
 from test_console_core import owned  # noqa: F401
 from test_setup_page import env  # noqa: F401
 
-from filament_kit import apply, cli, config, event_sink, events, health, hub_view, helper as setup_helper, status, watch
-from filament_kit.cli import cmd_core
-from filament_kit.helper import ops_enterprise_policy
-from filament_kit.enterprise import acme_client, oidc_auth, policy, saml_auth, siem, users
-from filament_kit.enterprise.siem import transport as siem_transport
-from filament_kit.apply import egress as apply_egress, station_sync as apply_station_sync, systemd_units as apply_systemd_units
+from spoolwarden import apply, cli, config, helper as setup_helper, status
+from spoolwarden.helper import ops_enterprise_policy
+from spoolwarden.enterprise import acme_client, oidc_auth, policy, saml_auth, siem, users
+from spoolwarden.enterprise.siem import transport as siem_transport
+from spoolwarden.apply import egress as apply_egress, station_sync as apply_station_sync, systemd_units as apply_systemd_units
 
 ROOT = Path(__file__).resolve().parents[2]
-REQS = ROOT / "server" / "filament_kit" / "enterprise-requirements.txt"
+REQS = ROOT / "server" / "spoolwarden" / "enterprise-requirements.txt"
 
 
 def _egress():
     """enterprise/egress.py is new with this fix: imported in the tests that use it, so the file still runs on
     the tree before it and each test fails there for its own reason."""
-    from filament_kit.enterprise import egress
+    from spoolwarden.enterprise import egress
     return egress
 
 
@@ -396,7 +394,7 @@ def real_ldap(monkeypatch):
 
 
 def test_ldap_service_bind_search_and_user_bind_with_the_real_library(real_ldap):
-    from filament_kit.enterprise import ldap_auth
+    from spoolwarden.enterprise import ldap_auth
     info = ldap_auth.authenticate_ldap("alice", "alice-pw", dict(LDAP_CFG), bind_pw="svc-pw")
     # keyed on the directory plus the entry's stable id (F-120, ldap.id_attribute auto); the DN is the bind hint
     assert info["issuer"] == "ldap:dc.corp.example"
@@ -409,7 +407,7 @@ def test_ldap_service_bind_search_and_user_bind_with_the_real_library(real_ldap)
 
 
 def test_ldap_a_wrong_password_a_wrong_service_password_or_a_filter_injection_is_refused(real_ldap):
-    from filament_kit.enterprise import ldap_auth
+    from spoolwarden.enterprise import ldap_auth
     with pytest.raises(ldap_auth.LdapError, match="Invalid username or password"):
         ldap_auth.authenticate_ldap("alice", "nope", dict(LDAP_CFG), bind_pw="svc-pw")
     with pytest.raises(ldap_auth.LdapError, match="bind failed"):
@@ -421,7 +419,7 @@ def test_ldap_a_wrong_password_a_wrong_service_password_or_a_filter_injection_is
 
 def test_ldap_connections_never_follow_referrals(real_ldap):
     """A referral would carry the bind to a server the directory names; before, ldap3's default (follow) was kept."""
-    from filament_kit.enterprise import ldap_auth
+    from spoolwarden.enterprise import ldap_auth
     ldap_auth.authenticate_ldap("bob", "bob-pw", dict(LDAP_CFG), bind_pw="svc-pw")
     assert real_ldap and all(c.auto_referrals is False for c in real_ldap)
 
@@ -470,7 +468,7 @@ def test_ldaps_checks_the_server_name_against_its_certificate(tmp_path, monkeypa
     the TLS step (and then fails at the bind, there being no LDAP server behind it). The listener is on this machine,
     which enterprise egress refuses (F-082): the egress filter is lifted here, the name check is what is tested."""
     from cryptography import x509
-    from filament_kit.enterprise import egress, ldap_auth
+    from spoolwarden.enterprise import egress, ldap_auth
     monkeypatch.setattr(ldap_auth, "_check_host", lambda host: None)
     monkeypatch.setattr(egress, "refused_address", lambda ip: None)
     wrong_cert, wrong_key = _tls_cert(x509.DNSName("other.example"))
@@ -513,11 +511,79 @@ def test_every_enterprise_requirement_is_pinned_with_hashes():
         assert tuple(map(int, reqs[name][0].split(".")[:2])) >= tuple(map(int, floor.split(".")[:2])), spec
 
 
+def test_the_pins_the_base_install_is_held_to_satisfy_the_base_requirements():
+    """install.sh installs `[station,web]` with the lock's pins as constraints; a pin outside a range anywhere in that
+    tree (the program's own, or an installed dependency's Requires-Dist, followed to any depth and through the extras a
+    requirement asks for, as mcp -> pyjwt[crypto] -> cryptography) would make that install fail in every mode, so each
+    pin is checked against every range that names it. Offline: the test venv's metadata. The test venv has no
+    `[station]` extra; nothing else may be missing, so the station packages are the only subtrees not followed (the
+    release checklist's network `pip install --dry-run -c <pins>` covers them)."""
+    import importlib.metadata as md
+    from packaging.requirements import Requirement
+    from packaging.utils import canonicalize_name
+    pins = {canonicalize_name(n): v for n, (v, _) in _requirements().items()}   # PEP 503 names: `_` and `-` match
+    project = tomllib.loads((ROOT / "server/pyproject.toml").read_text(encoding="utf-8"))["project"]
+    extras = project["optional-dependencies"]
+    station = {canonicalize_name(Requirement(r).name) for r in extras["station"]}   # not installed in the test venv
+    todo = [Requirement(r) for r in project["dependencies"]]
+    todo += [Requirement(r) for e in ("station", "web") for r in extras[e]]
+    installed = {canonicalize_name(d.metadata["Name"]): d for d in md.distributions()}   # the venv's distributions
+    followed: set[tuple[str, frozenset]] = set()                                # (distribution, extras) already followed
+    checked: set[str] = set()                                                   # pinned names some range was tested on
+    absent: set[str] = set()                                                    # required here but not installed
+    while todo:
+        req = todo.pop()
+        name = canonicalize_name(req.name)
+        if req.marker is not None and not req.marker.evaluate({"extra": ""}):
+            continue
+        if name in pins:
+            assert req.specifier.contains(pins[name], prereleases=True), f"{req}: the lock pins {name}=={pins[name]}"
+            checked.add(name)
+        key = (name, frozenset(canonicalize_name(x) for x in req.extras))
+        if key in followed:
+            continue
+        followed.add(key)
+        dist = installed.get(name)
+        if dist is None:
+            absent.add(name)
+            continue
+        for line in dist.requires or []:
+            dep = Requirement(line)
+            wanted = ["", *req.extras]                                          # the extras this requirement asks for
+            if dep.marker is None or any(dep.marker.evaluate({"extra": x}) for x in wanted):
+                dep.marker = None                                               # its own markers are settled above
+                todo.append(dep)
+    assert absent <= station, f"required but not installed, and not a station package: {sorted(absent - station)}"
+    assert {"cryptography", "certifi", "pyjwt"} <= checked, checked            # certifi: httpx; pyjwt[crypto]: mcp
+
+
+PREVIOUS_LOCK = Path(__file__).resolve().parent / "enterprise_lock_previous_release.txt"   # the last release's pins
+
+
+def test_the_new_lock_never_lowers_a_pin_of_the_previous_release():
+    """B-EP6: `modules apply` refuses a lock whose pin is below what a Hub already has, so a release whose lock lowers
+    a pin stops apply on every Enterprise Hub that took the earlier lock. The previous lock is a committed copy (names
+    and versions, from the v0.7.7 tag), not `git show`: the test boxes stage the tree without .git. Refresh the copy
+    at each release; an empty or missing copy fails, it never passes vacuously."""
+    from packaging.utils import canonicalize_name
+    from packaging.version import Version
+    assert PREVIOUS_LOCK.is_file(), f"{PREVIOUS_LOCK.name} is missing: commit the previous release's pins"
+    previous = {}
+    for line in PREVIOUS_LOCK.read_text(encoding="utf-8").splitlines():
+        if line.strip() and not line.startswith("#"):
+            name, _, version = line.strip().partition("==")
+            previous[canonicalize_name(name)] = version
+    assert len(previous) >= 10, f"the previous lock copy holds {len(previous)} pins; expected the whole lock"
+    current = {canonicalize_name(n): v for n, (v, _) in _requirements().items()}
+    lowered = {n: (v, current[n]) for n, v in previous.items() if n in current and Version(current[n]) < Version(v)}
+    assert not lowered, f"the lock lowers pins of the previous release (previous, now): {lowered}"
+
+
 def test_the_requirements_file_is_package_data_so_the_signed_release_carries_it():
     """The wheel is inside the tarball whose hash SHA256SUMS.sig signs (tools/make_release.sh, release.py)."""
     assert apply_egress.ENTERPRISE_REQUIREMENTS.samefile(REQS)
     data = tomllib.loads((ROOT / "server/pyproject.toml").read_text(encoding="utf-8"))
-    assert "enterprise-requirements.txt" in data["tool"]["setuptools"]["package-data"]["filament_kit"]
+    assert "enterprise-requirements.txt" in data["tool"]["setuptools"]["package-data"]["spoolwarden"]
     assert "uv build --wheel server" in (ROOT / "tools/make_release.sh").read_text(encoding="utf-8")
 
 
@@ -548,110 +614,27 @@ def test_a_failed_hashed_install_is_a_warning_not_an_unpinned_retry(tmp_path, mo
     assert len(ran) == 1 and "warning" in capsys.readouterr().out
 
 
-# ---------------------------------------------------------------- F-023 / I6: Spoolman's bind address
+# ---------------------------------------------------------------- F-023 / I6: no Spoolman service, so no bind address to warn about
 
-def _plan_cfg(**spoolman):
-    cfg = config._merge(config.DEFAULTS, {})
-    cfg["spoolman"] = {**cfg.get("spoolman", {}), **spoolman}
-    return cfg
-
-
-def test_spoolman_host_127_renders_host_127_into_the_unit():
-    text = apply_systemd_units.spoolman_dropin(_plan_cfg(host="127.0.0.1"))
-    assert "--host 127.0.0.1" in text and "ExecStart=\n" in text and "Environment=SPOOLMAN_HOST=127.0.0.1" in text
-    (allow,) = [a.arg for a in apply.plan(_plan_cfg(host="127.0.0.1")) if a.kind == "spoolman_allow"]
-    assert "--host 127.0.0.1 --port 7912" in allow
-
-
-def test_the_default_bind_address_does_not_change():
-    assert apply_systemd_units.SPOOLMAN_HOST_DEFAULT == "0.0.0.0"
-    text = apply_systemd_units.spoolman_dropin(_plan_cfg())
-    assert "ExecStart" not in text and "SPOOLMAN_HOST" not in text     # the unit's own line stays in force
-    unit = (ROOT / "install/systemd/spoolman.service").read_text(encoding="utf-8")
-    assert f"ExecStart={apply_systemd_units.SPOOLMAN_EXEC.format(host='0.0.0.0')}\n" in unit     # the drop-in overrides this line
-
-
-def test_another_spoolman_host_is_refused():
-    with pytest.raises(apply_systemd_units.ModuleError, match="spoolman.host"):
-        apply.plan(_plan_cfg(host="192.168.1.5"))
-
-
-@pytest.fixture
-def units(tmp_path, monkeypatch):
-    """Where apply_systemd_units.spoolman_bind reads the unit as apply wrote it (raising=False: the test still runs, and fails on its
-    assertion, on a tree without it)."""
-    root = tmp_path / "units"
-    monkeypatch.setattr(apply_systemd_units, "UNIT_ROOT", root, raising=False)
-    return root
-
-
-def _applied(root, cfg) -> None:
-    """What `modules apply` writes for Spoolman: apply_systemd_units.spoolman_dropin into the drop-in."""
-    dest = root / apply_systemd_units.SPOOLMAN_DROPIN.lstrip("/")
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    dest.write_text(apply_systemd_units.spoolman_dropin(cfg), encoding="utf-8")
-
-
-def _enterprise_on(host=None):
+def _enterprise_on():
     c = config.load()
     c["modules"]["enterprise"] = True
-    c["modules"]["spoolman"] = True
-    if host is not None:
-        c["spoolman"] = {**(c.get("spoolman") or {}), "host": host}
     config.save(c)
     return config.load()
 
 
-def _open_rows(cfg):
-    return [r for r in status.collect(cfg) if r.key == "spoolman.open"]
-
-
-def test_module_on_and_the_default_bind_warns_in_every_view(owned, units, monkeypatch, capsys):  # noqa: F811
+def test_there_is_no_open_inventory_service_check_and_no_unit_helper(owned):  # noqa: F811
+    """0.8.0 runs no Spoolman service: no `spoolman.open` check row in any view, and apply has no Spoolman drop-in."""
     cfg = _enterprise_on()
-    _applied(units, cfg)
-    text = status.address_texts.say("check_spoolman_open")
-    rows = status.collect(cfg)                       # the Hub page's Overview and the kit API's checks
-    (row,) = [r for r in rows if r.key == "spoolman.open"]
-    assert row.state == status.FAIL and row.text == text and "spoolman.host" in row.fix
-    assert any(c["text"] == text and c["state"] == "look" for c in hub_view.checks(cfg))   # the apps' checks
-    cmd_core.cmd_status(None)                             # spoolwarden status
-    assert text in " ".join(capsys.readouterr().out.split())       # wrapped to the terminal's width
-    store = events.EventStore()                      # the health history, fed by the watcher's check rows
-    watch.check_rows(event_sink.StoreSink(store), rows)
-    assert any(c["key"] == "spoolman.open" and c["now"] == "look" for c in health.health_view(store=store)["checks"])
+    assert not [r for r in status.collect(cfg) if r.key == "spoolman.open"]
+    assert not hasattr(apply_systemd_units, "spoolman_dropin")
 
 
-@pytest.mark.parametrize("host", ["127.0.0.2", "::1", "localhost", "0.0.0.0"])
-def test_a_value_apply_refuses_or_keeps_open_does_not_hide_the_warning(owned, units, host):  # noqa: F811
-    """apply accepts only 127.0.0.1 as closed; any other loopback spelling leaves the unit on 0.0.0.0 (before: the
-    warning took every loopback address as closed)."""
-    cfg = _enterprise_on(host=host)
-    if host != "0.0.0.0":
-        with pytest.raises(apply_systemd_units.ModuleError, match="spoolman.host"):
-            apply.plan(cfg)
-    assert _open_rows(cfg)
-
-
-def test_a_setting_not_applied_yet_does_not_hide_the_warning(owned, units):  # noqa: F811
-    """127.0.0.1 saved but `modules apply` not run: the unit still listens on 0.0.0.0."""
-    cfg = _enterprise_on()
-    _applied(units, cfg)
-    cfg = _enterprise_on(host="127.0.0.1")
-    assert _open_rows(cfg)
-
-
-def test_no_warning_once_apply_has_kept_spoolman_to_this_machine(owned, units):  # noqa: F811
-    cfg = _enterprise_on(host="127.0.0.1")
-    _applied(units, cfg)
-    assert apply_systemd_units.spoolman_bind() == "127.0.0.1"
-    assert not _open_rows(cfg)
-
-
-def test_no_warning_with_the_module_off(owned, units):  # noqa: F811
+def test_no_warning_with_the_module_off(owned):  # noqa: F811
     c = config.load()
     c["modules"]["enterprise"] = False
     config.save(c)
-    assert not _open_rows(config.load())
+    assert not [r for r in status.collect(config.load()) if r.key == "spoolman.open"]
 
 
 # ---------------------------------------------------------------- F-029 / I8: egress to the endpoints only
@@ -888,7 +871,7 @@ def test_a_host_with_control_characters_never_reaches_the_connect_line():
 
 def test_apply_time_discovery_uses_the_enterprise_ca_bundle(monkeypatch):
     """Before: discovery ran without the CA bundle the sign-in uses, so an IdP behind a private CA failed at apply."""
-    from filament_kit.enterprise import users
+    from spoolwarden.enterprise import users
     seen = []
     monkeypatch.setattr(users, "get_secret", lambda name: "-----PEM-----" if name == "ca_bundle" else None)
     monkeypatch.setattr(oidc_auth, "discover", lambda issuer, ca_pem="", **k: seen.append(ca_pem) or {})
@@ -921,7 +904,7 @@ def test_a_unit_line_with_a_control_character_is_refused():
     for bad in ("[Service]\nIPAddressAllow=1.2.3.4\x00\n", "[Service]\r\nX=1\n", "IPAddressAllow=\x1b\n"):
         with pytest.raises(apply.ApplyError, match="control character"):
             apply_systemd_units._check_unit_text(bad)
-    apply_systemd_units._check_unit_text(apply_systemd_units.spoolman_dropin(_plan_cfg(host="127.0.0.1")))
+    apply_systemd_units._check_unit_text("[Service]\nIPAddressAllow=1.2.3.4\n")
 
 
 def test_an_egress_proxy_with_a_control_character_is_refused():

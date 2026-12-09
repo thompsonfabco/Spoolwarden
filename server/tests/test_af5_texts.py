@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit import address_texts
-from filament_kit.address_texts import MESSAGES, MIRRORED, say
+from spoolwarden import address_texts
+from spoolwarden.address_texts import MESSAGES, MIRRORED, say
 
 ROOT = Path(__file__).resolve().parents[2]
 CATALOGUE = json.loads((ROOT / "strings" / "en.json").read_text(encoding="utf-8"))
@@ -43,7 +43,7 @@ def test_a_plural_text_has_both_forms_and_the_count():
 @pytest.mark.parametrize("key", sorted(MIRRORED))
 def test_the_constant_of_af1_and_af2_is_its_catalogue_text(key):
     module, name = MIRRORED[key]
-    constant = getattr(importlib.import_module(f"filament_kit.{module}"), name)
+    constant = getattr(importlib.import_module(f"spoolwarden.{module}"), name)
     assert key in CATALOGUE, key
     # `{text!r}` (a typed word shown with its quotes) is `'{text}'` in the catalogue, which has no conversions
     assert _named(MESSAGES[key]) == constant.replace("{text!r}", "'{text}'"), f"{module}.{name}"
@@ -66,7 +66,7 @@ def test_every_say_in_the_code_names_a_text():
 
 def test_the_fields_of_a_text_are_known():
     known = {"port", "text", "address", "name", "family", "number", "count", "done", "total", "version", "reason",
-             "step", "command", "product"}
+             "step", "command", "product", "unit", "path"}
     for key, text in MESSAGES.items():
         for part in (text.values() if isinstance(text, dict) else [text]):
             assert set(re.findall(r"\{(\w+)\}", part)) <= known, key

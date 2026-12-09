@@ -1,0 +1,9 @@
+STATE | merged
+# NI-1: plan 6.2 and the Wave 1 brief; generated test lists expanded at 567194edd
+server/spoolwarden/inventory_database.py
+server/spoolwarden/inventory_meta.py
+server/spoolwarden/native_inventory_service.py
+server/tests/test_inventory_database.py
+server/tests/test_inventory_meta.py
+server/tests/test_native_inventory_service.py
+server/tests/test_native_slicer_roundtrip.py

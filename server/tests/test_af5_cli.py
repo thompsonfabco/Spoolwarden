@@ -7,8 +7,9 @@ import socket
 
 import pytest
 
-from filament_kit import cli, config, firstrun, getting_started, hubport, output, pairing
-from filament_kit.cli import cmd_spools
+from fakes.hub_settings import NATIVE
+from spoolwarden import cli, config, firstrun, getting_started, hubport, output, pairing
+from spoolwarden.cli import cmd_spools
 
 
 @pytest.fixture(autouse=True)
@@ -161,6 +162,7 @@ def test_the_addresses_of_the_commands_have_no_port_on_443():
 
 def hub_on():
     cfg = config.load()
+    cfg.update(NATIVE)      # the settings a 0.8.0 Hub has: the built-in inventory
     cfg["modules"] = {n: True for n in ("spoolman", "server", "printers")}
     config.save(cfg)
 
@@ -210,7 +212,7 @@ def test_json_carries_the_contract_object(capsys, monkeypatch):
     firstrun.install_first(["name", "storage", "features"])
     monkeypatch.setattr(getting_started, "_has_spools", lambda cfg: False)
     g = json.loads(status_out(capsys, "--json"))["getting_started"]
-    assert set(g) == {"show", "hidden", "finished", "restore_offer", "done", "total", "steps"}
+    assert set(g) == {"show", "hidden", "finished", "restore_offer", "done", "total", "steps", "first_run"}
     assert g["show"] and not g["hidden"] and not g["restore_offer"] and g["done"] == 3
     assert [s["id"] for s in g["steps"]] == ["name", "storage", "features", "printer", "slots", "phone", "spool",
                                               "backup"]
@@ -240,7 +242,7 @@ def test_a_view_never_raises_and_a_step_that_cannot_be_read_is_open(monkeypatch)
 # ---------- restore hides the list (carry 1) ----------
 
 def test_a_restore_that_worked_hides_getting_started(capsys, monkeypatch, tmp_path):
-    from filament_kit import backup
+    from spoolwarden import backup
     firstrun.install_first()
     z = tmp_path / "b.zip"
     z.write_bytes(b"x")
@@ -251,7 +253,7 @@ def test_a_restore_that_worked_hides_getting_started(capsys, monkeypatch, tmp_pa
 
 
 def test_a_restore_from_a_backup_without_the_file_makes_a_hidden_one(capsys, monkeypatch, tmp_path):
-    from filament_kit import backup
+    from spoolwarden import backup
     z = tmp_path / "b.zip"
     z.write_bytes(b"x")
     for mod in (backup, backup.restore_flow):
@@ -262,7 +264,7 @@ def test_a_restore_from_a_backup_without_the_file_makes_a_hidden_one(capsys, mon
 
 
 def test_a_restore_that_failed_or_was_declined_changes_nothing(capsys, monkeypatch, tmp_path):
-    from filament_kit import backup
+    from spoolwarden import backup
     firstrun.install_first()
     z = tmp_path / "b.zip"
     z.write_bytes(b"x")
@@ -279,7 +281,7 @@ READER_CMD = "sudo spoolwarden local-intake install"
 
 
 def test_switching_the_local_reader_on_ends_with_next_and_the_install_command(capsys, monkeypatch):
-    from filament_kit import apply, local_intake_install
+    from spoolwarden import apply, local_intake_install
     hub_on()
     monkeypatch.setattr(local_intake_install, "installed", lambda: None)
     monkeypatch.setattr(cli.context, "_save_and_apply", lambda cfg, notes=(): config.save(cfg) or 0)
@@ -290,7 +292,7 @@ def test_switching_the_local_reader_on_ends_with_next_and_the_install_command(ca
 
 
 def test_no_next_line_when_the_reader_is_installed_or_was_already_on(capsys, monkeypatch):
-    from filament_kit import local_intake_install
+    from spoolwarden import local_intake_install
     hub_on()
     monkeypatch.setattr(cli.context, "_save_and_apply", lambda cfg, notes=(): config.save(cfg) or 0)
     monkeypatch.setattr(local_intake_install, "installed", lambda: {"version": "1.0.0", "tier": "cpu"})
@@ -298,11 +300,11 @@ def test_no_next_line_when_the_reader_is_installed_or_was_already_on(capsys, mon
 
 
 def test_the_checks_row_says_switched_on_but_not_installed_with_the_same_command(monkeypatch):
-    from filament_kit import local_intake_install, status
+    from spoolwarden import local_intake_install, status
     cfg = config.load()
     cfg["modules"] = {n: True for n in ("spoolman", "server", "local_intake")}
     monkeypatch.setattr(local_intake_install, "installed", lambda: None)
-    monkeypatch.setattr("filament_kit.local_reader.health", lambda c: {"ok": False, "url": "u", "error": "down"})
+    monkeypatch.setattr("spoolwarden.local_reader.health", lambda c: {"ok": False, "url": "u", "error": "down"})
     rows = list(status.local_reader_rows(cfg))
     row = next(r for r in rows if r.key == "label-reader.not-installed")
     assert (row.state, row.group, row.text, row.fix) == (
@@ -311,22 +313,22 @@ def test_the_checks_row_says_switched_on_but_not_installed_with_the_same_command
 
 
 def test_no_not_installed_row_for_a_reader_on_another_machine_or_one_that_is_off(monkeypatch):
-    from filament_kit import local_intake_install, status
+    from spoolwarden import local_intake_install, status
     monkeypatch.setattr(local_intake_install, "installed", lambda: None)
     cfg = config.load()
     cfg["modules"] = {n: True for n in ("spoolman", "server", "local_intake")}
     cfg["local_intake"] = {"url": "https://reader.example:7915"}
-    monkeypatch.setattr("filament_kit.local_reader.health", lambda c: {"ok": False, "url": "u", "error": "down"})
+    monkeypatch.setattr("spoolwarden.local_reader.health", lambda c: {"ok": False, "url": "u", "error": "down"})
     assert not any(r.key == "label-reader.not-installed" for r in status.local_reader_rows(cfg))
     cfg["modules"] = {n: True for n in ("spoolman", "server")}
     assert not getting_started.reader_install_pending(cfg)
 
 
 def test_a_reader_that_answers_is_not_called_not_installed_even_when_nothing_was_installed_here(monkeypatch):
-    from filament_kit import local_intake_install, status
+    from spoolwarden import local_intake_install, status
     cfg = config.load()
     cfg["modules"] = {n: True for n in ("spoolman", "server", "local_intake")}
     monkeypatch.setattr(local_intake_install, "installed", lambda: None)
-    monkeypatch.setattr("filament_kit.local_reader.health", lambda c: {
+    monkeypatch.setattr("spoolwarden.local_reader.health", lambda c: {
         "ok": True, "url": "u", "version": "1", "api_version": "1.0", "tiers": {}, "degraded": False, "last_read_at": None})
     assert not any(r.key == "label-reader.not-installed" for r in status.local_reader_rows(cfg))

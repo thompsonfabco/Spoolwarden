@@ -15,10 +15,10 @@ import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
 
-from filament_kit.enterprise import oidc_auth, policy
-from filament_kit.enterprise.oidc_auth import OidcError
-from filament_kit.enterprise.store.repos import roles as roles_repo
-from filament_kit.enterprise.store.repos import users as users_repo
+from spoolwarden.enterprise import oidc_auth, policy
+from spoolwarden.enterprise.oidc_auth import OidcError
+from spoolwarden.enterprise.store.repos import roles as roles_repo
+from spoolwarden.enterprise.store.repos import users as users_repo
 
 
 def _b64u(data: bytes) -> str:

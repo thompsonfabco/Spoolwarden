@@ -3,8 +3,8 @@ import json
 import httpx
 import pytest
 
-from filament_kit import __main__ as hub, demo
-from filament_kit.bridge import family, onboarding, prusalink, registry
+from spoolwarden import __main__ as hub, demo
+from spoolwarden.bridge import family, onboarding, prusalink, registry
 
 
 def test_configured_core_one_l_through_printer_dispatch(monkeypatch):

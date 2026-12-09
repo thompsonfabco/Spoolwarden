@@ -1,9 +1,9 @@
-"""Tests for filament_kit.iso_time."""
+"""Tests for spoolwarden.iso_time."""
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
-from filament_kit import iso_time
+from spoolwarden import iso_time
 
 
 def test_utc_now_handles_none_naive_and_aware():

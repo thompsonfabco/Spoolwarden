@@ -10,7 +10,7 @@ import time
 
 import pytest
 
-from filament_kit.station import guard, page
+from spoolwarden.station import guard, page
 from test_ev3_station_page import OPEN_FROM_HUB, Station  # noqa: F401  (the same real listener and clock)
 
 
@@ -361,7 +361,7 @@ def test_empty_or_invalid_page_networks_allow_only_listed_peers():
 
 
 def test_installed_home_and_subnets_include_loopback():
-    from filament_kit import apply
+    from spoolwarden import apply
 
     for mode in ("home", "subnets"):
         _, installed = apply.page_ranges({"station": {"page_from": mode}}, lambda: ["192.0.2.0/24"])
@@ -373,7 +373,7 @@ def test_installed_home_and_subnets_include_loopback():
 @pytest.mark.skipif(not socket.has_dualstack_ipv6(), reason="the host has no dual-stack IPv6 listener")
 def test_the_station_listener_accepts_both_ipv4_and_ipv6(monkeypatch):
     from http.server import BaseHTTPRequestHandler
-    from filament_kit.station import __main__ as station_main
+    from spoolwarden.station import __main__ as station_main
 
     def no_cert():
         raise OSError("test certificate unavailable")

@@ -15,7 +15,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from filament_kit.setup_console import analytics_tab
+from spoolwarden.setup_console import analytics_tab
 from test_hub_page_audit import _missing, _node, _serve, hub_app  # noqa: F401
 from test_hub_presets_ui import AsHttps
 from test_hub_settings import PRELUDE

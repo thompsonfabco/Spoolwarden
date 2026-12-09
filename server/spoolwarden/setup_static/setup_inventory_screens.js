@@ -1,0 +1,254 @@
+// The inventory screens of Settings > Inventory (plan 5.2), at the hashes #inventory/<screen> and #backup/restore: import,
+// import report and printers pending, old data, Klipper compatibility, field definitions, currency, vendors.
+import { h, api, say, theCode, needCode, hubText } from "./setup_core.js";
+import { followApply } from "./setup_tabs.js";
+import { confirmed, sbox, settingAct } from "./setup_settings_ui.js";
+import { apiClientsScreen } from "./setup_inventory_api_clients.js";
+
+const SW = globalThis.SW;
+
+// The texts of the screens by catalogue key, with the English words used until NI-9 adds the keys (wave 2).
+const WORDS = {
+  inv_import_title: "Import from Spoolman",
+  inv_import_url_label: "Address of the Spoolman",
+  inv_import_url_button: "Import from this address",
+  inv_import_url_placeholder: "http://",
+  inv_import_file_label: "Spoolman database file",
+  inv_import_file_button: "Upload and import the file",
+  inv_import_confirm: "Import the inventory? This Hub's inventory must be empty. The source is not changed.",
+  inv_import_anyway: "Import even if the source changed while it was read",
+  inv_import_cert: "The address uses a certificate this Hub does not know. Its fingerprint is {fingerprint}. Trust it only if you know it is right.",
+  inv_import_cert_button: "Trust this certificate and import",
+  inv_import_outside: "This page can reach only addresses on this network. To import from this address, run this on the Hub: `sudo spoolwarden inventory import --from-url {url} --yes`.",
+  inv_import_started: "The import is running.",
+  inv_import_uploading: "Uploading the file...",
+  inv_import_file_wal: "If Spoolman was running when this file was copied, its newest changes may be missing. Stop Spoolman and copy the file again, or use its backup.",
+  inv_report_title: "Import report",
+  inv_report_none: "Nothing was imported on this Hub.",
+  inv_report_counts: "Imported {vendors} vendors, {filaments} filaments and {spools} spools.",
+  inv_report_anomalies: "Worth a look: {nulls} spools with no starting weight, {over} used beyond their starting weight, {shared} tags shared by several spools.",
+  inv_report_pending: "Klipper printers still on another address",
+  inv_report_pending_none: "No Klipper printer is waiting.",
+  inv_report_pending_open: "Set them up",
+  inv_old_title: "Old inventory data",
+  inv_old_none: "No old inventory data is kept on this machine.",
+  inv_old_remove: "Remove old Spoolman data",
+  inv_old_text: "A final archive of this data is made and checked first, then the data is deleted. Type remove to go on.",
+  inv_old_started: "The removal is running.",
+  inv_klipper_title: "Klipper compatibility",
+  inv_klipper_text: "Printers with stock Moonraker read their spools from this Hub's port 7912 when it is on.",
+  inv_klipper_none: "No Klipper printer is registered.",
+  inv_klipper_enable: "Turn on for the chosen printers",
+  inv_klipper_disable: "Turn off",
+  inv_klipper_write: "Set it on the printer for me",
+  inv_klipper_edits: "Allow spool edits from printer web pages",
+  inv_klipper_started: "The change is running.",
+  inv_fields_title: "Field definitions",
+  inv_fields_key: "Key",
+  inv_fields_name: "Name",
+  inv_fields_order: "Order",
+  inv_fields_type: "Type",
+  inv_currency_save: "Save",
+  inv_size_unknown: "size unknown",
+  inv_fields_type_keep: "Type (needed for a new field)",
+  inv_fields_add: "Add or save",
+  inv_currency_title: "Currency",
+  inv_currency_label: "Currency code",
+  inv_vendors_screen_title: "Vendors and filaments",
+  inv_vendors_save: "Save vendor",
+  inv_vendors_delete: "Delete",
+  inv_vendors_in_use: "Still used by {count} filaments",
+  inv_vendors_deleted: "Deleted.",
+  inv_none: "None",
+};
+
+// `key`'s catalogue text, or its English words while the key is not in the catalogue yet; {name} fields filled from `vars`.
+const T = (key, vars) => {
+  let v = SW.t(key, vars);
+  if (v === key) v = WORDS[key].replace(/\{(\w+)\}/g, (_, n) => (vars && n in vars ? vars[n] : `{${n}}`));
+  return v;
+};
+const block = (screen, title, ...kids) => h("section", { class: "settings__block", "data-screen": screen, id: "inv-" + screen },
+  h("h3", { class: "settings__subtitle", tabindex: "-1", textContent: title }), ...kids);
+const shellQuote = (v) => "'" + String(v).replace(/'/g, "'\\''") + "'";   // one word for a shell
+const mono = (text) => h("code", { class: "mono", textContent: text });
+const line = (text) => h("p", { textContent: text });
+
+function upload(file, code, onDone) {
+  return new Promise((resolve, reject) => {
+    const x = new XMLHttpRequest();
+    x.open("POST", "/setup/api/inventory/upload");
+    x.withCredentials = true;
+    x.setRequestHeader("Content-Type", "application/octet-stream");
+    x.setRequestHeader("X-Setup-Code", code);
+    x.onload = () => {
+      let d;
+      try { d = JSON.parse(x.responseText); } catch { d = { error: `HTTP ${x.status}` }; }
+      if (x.status < 200 || x.status >= 300 || d.error) reject(Object.assign(new Error(d.error || `HTTP ${x.status}`), { status: x.status })); else { onDone?.(); resolve(d); }
+    };
+    x.onerror = () => reject(new Error(SW.t("common_hub_no_answer")));
+    x.send(file);
+  });
+}
+
+function startJob(box, name, body, question, opener) {
+  const started = (text) => () => { say(box, text, true); followApply(true); };
+  return confirmed({ kind: question.word ? "typed" : "destructive", word: question.word, opener, title: question.title, confirm: question.confirm,
+    text: question.text }, "job", { name, ...body }, started(question.started));
+}
+
+function importScreen(state) {
+  const box = sbox(), certBox = h("div");
+  const url = SW.field({ label: T("inv_import_url_label"), name: "import_url", attrs: { autocomplete: "off", placeholder: T("inv_import_url_placeholder") } });
+  const anyway = SW.check ? SW.check({ label: T("inv_import_anyway"), checked: false }) : null;
+  const question = { title: T("inv_import_title"), confirm: T("inv_import_url_button"), text: T("inv_import_confirm"), started: T("inv_import_started") };
+  const start = (trust) => (e) => startJob(box, "inventory_import_url", {
+    url: url._control.value.trim(), confirm: "import", import_anyway: !!(anyway && anyway._control.checked), ...(trust ? { trust_cert: trust } : {}),
+  }, question, e.currentTarget).catch((x) => say(box, hubText(x.message), false));
+  // the address is read first (the helper's probe): a certificate the system does not trust is shown by its fingerprint and the owner confirms it
+  const go = (e) => {
+    const opener = e.currentTarget;
+    certBox.replaceChildren();
+    needCode(async () => {
+      let r;
+      try { r = await api("inventory/probe", { url: url._control.value.trim(), code: theCode() }); } catch (x) {
+        // an address outside the networks the Hub's page may reach: say so, and show the command that has no such limit
+        say(box, x.data && x.data.code === "outside_network" ? T("inv_import_outside", { url: shellQuote(url._control.value.trim()) }) : hubText(x.message), false);
+        return;
+      }
+      if (r.tls && !r.trusted && r.cert_sha256) {
+        certBox.replaceChildren(line(T("inv_import_cert", { fingerprint: r.cert_sha256 })),
+          SW.btn(T("inv_import_cert_button"), { cls: "btn--ghost", action: "trust-cert", run: start(r.cert_sha256) }));
+        return;
+      }
+      await start(null)({ currentTarget: opener });
+    });
+  };
+  const file = SW.field({ type: "file", label: T("inv_import_file_label"), name: "import_file", attrs: { "aria-required": "false" } });
+  const send = SW.btn(T("inv_import_file_button"), { cls: "btn--ghost", action: "import-file", run: (e) => {
+    const f = file._control.files[0];
+    if (!f) return;
+    const opener = e.currentTarget;
+    needCode(async () => {
+      say(box, T("inv_import_uploading"), "run");
+      try { await upload(f, theCode()); } catch (x) { say(box, hubText(x.message), false); return; }
+      say(box, "", true);
+      await startJob(box, "inventory_import_file", { confirm: "import" }, { ...question, confirm: T("inv_import_file_button") }, opener);
+    });
+  } });
+  return block("import", T("inv_import_title"), url, anyway, h("div", { class: "actions" }, SW.btn(T("inv_import_url_button"), { cls: "btn--primary", action: "import-url", run: go })),
+    certBox, file, line(T("inv_import_file_wal")), h("div", { class: "actions" }, send), box);
+}
+
+function reportScreen(state) {
+  const r = state.report, kids = [];
+  if (!r) kids.push(line(T("inv_report_none")));
+  else {
+    const c = r.counts || {}, a = r.anomalies || {};
+    kids.push(line(T("inv_report_counts", { vendors: c.vendors ?? 0, filaments: c.filaments ?? 0, spools: c.spools ?? 0 })));
+    const nulls = (a.null_initial_weight || []).length, over = (a.used_over_initial || []).length, shared = (a.shared_nfc || []).length;
+    if (nulls || over || shared) kids.push(line(T("inv_report_anomalies", { nulls, over, shared })));
+    if (r.difference) kids.push(line(String(r.difference)));
+    for (const n of r.notes || []) kids.push(h("p", { class: "muted", textContent: String(n) }));
+  }
+  kids.push(h("h4", { textContent: T("inv_report_pending") }));
+  const p = state.printers_pending || [];
+  if (!p.length) kids.push(line(T("inv_report_pending_none")));
+  else {
+    kids.push(h("ul", {}, ...p.map((x) => h("li", { textContent: x.name + (x.server ? " (" + x.server + ")" : "") }))),
+      h("div", { class: "actions" }, SW.btn(T("inv_report_pending_open"), { cls: "btn--ghost", action: "pending-open", run: () => { location.hash = "#inventory/klipper"; } })));
+  }
+  return block("report", T("inv_report_title"), ...kids);
+}
+
+function oldDataScreen(state) {
+  const box = sbox(), items = state.old_data || [];
+  const size = (n) => (typeof n !== "number" ? T("inv_size_unknown") : n >= 1e6 ? (n / 1e6).toFixed(1) + " MB" : n >= 1e3 ? (n / 1e3).toFixed(1) + " kB" : n + " B");
+  const kids = items.length ? [h("ul", {}, ...items.map((i) => h("li", { textContent: [i.name, i.date, size(i.size)].join(", ") })))] : [line(T("inv_old_none"))];
+  if (items.length) kids.push(h("div", { class: "actions" }, SW.btn(T("inv_old_remove"), { cls: "btn--danger", action: "remove-old-data", run: (e) => startJob(box, "inventory_old_data_remove",
+    { confirm: "remove" }, { word: "remove", title: T("inv_old_remove"), confirm: T("inv_old_remove"), text: T("inv_old_text"), started: T("inv_old_started") }, e.currentTarget) })));
+  return block("old-data", T("inv_old_title"), ...kids, box);
+}
+
+function klipperScreen(data) {
+  const box = sbox(), list = h("div"), edits = h("div");
+  const chosen = [];
+  const write = SW.check ? SW.check({ label: T("inv_klipper_write"), checked: false }) : null;
+  const ask = (action) => (e) => startJob(box, "klipper_compat", { action, printers: chosen.map((c) => c.id).filter((_, i) => chosen[i].box._control.checked),
+    write_printer_config: !!(write && write._control.checked) }, { title: T("inv_klipper_title"), confirm: T(action === "enable" ? "inv_klipper_enable" : "inv_klipper_disable"),
+    text: T("inv_klipper_text"), started: T("inv_klipper_started") }, e.currentTarget);
+  const paint = (k) => {
+    chosen.length = 0;
+    const rows = (k.printers || []).map((p) => {
+      const cb = SW.check({ label: p.name + ((k.off_hub || []).some((o) => o.printer_id === p.printer_id) ? " *" : ""), checked: true });
+      chosen.push({ id: p.printer_id, box: cb });
+      return cb;
+    });
+    list.replaceChildren(...(rows.length ? rows : [line(T("inv_klipper_none"))]));
+    const l = k.listener;
+    const sw = SW.check ? SW.check({ label: T("inv_klipper_edits"), checked: !!(l && l.printer_edits) }) : null;
+    if (sw) sw._control.addEventListener("change", () => settingAct(box, "inventory/printer-edits", { on: sw._control.checked }));
+    edits.replaceChildren(...(sw ? [sw] : []));
+  };
+  api("inventory/klipper").then(paint).catch((e) => say(box, hubText(e.message), false));
+  return block("klipper", T("inv_klipper_title"), line(T("inv_klipper_text")), list, write,
+    h("div", { class: "actions" }, SW.btn(T("inv_klipper_enable"), { cls: "btn--primary", action: "klipper-enable", run: ask("enable") }),
+      SW.btn(T("inv_klipper_disable"), { cls: "btn--ghost", action: "klipper-disable", run: ask("disable") })), edits, box);
+}
+
+const FIELD_TYPES = ["text", "integer", "float", "boolean", "datetime", "choice"];   // the types a new field may have
+
+function fieldsScreen() {
+  const kids = [];
+  for (const entity of ["spool", "filament", "vendor"]) {
+    const box = sbox(), table = h("div"), key = SW.field({ label: T("inv_fields_key"), name: entity + "_key" }), name = SW.field({ label: T("inv_fields_name"), name: entity + "_name" }),
+      order = SW.field({ label: T("inv_fields_order"), name: entity + "_order", type: "number" }),
+      type = SW.field({ label: T("inv_fields_type"), type: "select", name: entity + "_type", value: "", options: [{ value: "", label: T("inv_fields_type_keep") }, ...FIELD_TYPES.map((t) => ({ value: t, label: t }))] });
+    const paint = (r) => table.replaceChildren(h("ul", {}, ...(r.fields || []).map((f) => h("li", { textContent: f.key + ": " + f.name + " (" + [f.field_type, f.order ?? 0].join(", ") + ")" }))));
+    api("inventory/fields/" + entity).then(paint).catch((e) => say(box, hubText(e.message), false));
+    const save = SW.btn(T("inv_fields_add"), { cls: "btn--ghost", action: "save-field-" + entity, run: () => settingAct(box, `inventory/fields/${entity}/${encodeURIComponent(key._control.value.trim())}`,
+      { name: name._control.value.trim(), ...(order._control.value !== "" ? { order: Number(order._control.value) } : {}), ...(type._control.value ? { field_type: type._control.value } : {}) }, (r) => { paint(r); say(box, SW.t("common_saved"), true); }) });
+    kids.push(h("div", { "data-entity": entity }, h("h4", { textContent: entity }), table, key, name, order, type, h("div", { class: "actions" }, save), box));
+  }
+  return block("fields", T("inv_fields_title"), ...kids);
+}
+
+function currencyScreen() {
+  const box = sbox(), code = SW.field({ label: T("inv_currency_label"), name: "currency", attrs: { maxlength: "3" } });
+  api("inventory/currency").then((r) => { if (r.currency) code._control.value = r.currency; }).catch((e) => say(box, hubText(e.message), false));
+  return block("currency", T("inv_currency_title"), code, h("div", { class: "actions" }, SW.btn(T("inv_currency_save"), { cls: "btn--primary", action: "save-currency",
+    run: () => settingAct(box, "inventory/currency", { currency: code._control.value.trim() }, (r) => { code._control.value = r.currency; say(box, SW.t("common_saved"), true); }) })), box);
+}
+
+function vendorsScreen() {
+  const box = sbox(), list = h("div");
+  const paint = (r) => {
+    list.replaceChildren(...(r.vendors || []).map((v) => {
+      const name = SW.field({ label: T("inv_fields_name"), name: "vendor_name_" + v.id, value: v.name });
+      const del = SW.btn(T("inv_vendors_delete"), { cls: "btn--danger", action: "delete-vendor-" + v.id, run: () => settingAct(box, `inventory/vendors/${v.id}/delete`, {}, () => { say(box, T("inv_vendors_deleted"), true); load(); }) });
+      if (v.filaments) SW.disable(del, T("inv_vendors_in_use", { count: v.filaments }));
+      return h("div", { "data-vendor": v.id }, name, SW.btn(T("inv_vendors_save"), { cls: "btn--ghost", action: "save-vendor-" + v.id,
+        run: () => settingAct(box, "inventory/vendors/" + v.id, { name: name._control.value.trim() }, () => say(box, SW.t("common_saved"), true)) }), del);
+    }), ...(r.filaments || []).map((f) => h("div", { "data-filament": f.id }, h("span", { textContent: [f.vendor, f.name].join(" ") }),
+      SW.btn(T("inv_vendors_delete"), { cls: "btn--danger", action: "delete-filament-" + f.id, run: () => settingAct(box, `inventory/filaments/${f.id}/delete`, {}, () => { say(box, T("inv_vendors_deleted"), true); load(); }) }))));
+  };
+  const load = () => api("inventory/vendors").then(paint).catch((e) => say(box, hubText(e.message), false));
+  load();
+  return block("vendors", T("inv_vendors_screen_title"), list, box);
+}
+
+// The screens, in the order of the group; `state` is the reply of GET inventory/state.
+export function inventoryScreens(state) {
+  return [importScreen(state), reportScreen(state), oldDataScreen(state), klipperScreen(state), fieldsScreen(), currencyScreen(), vendorsScreen(), apiClientsScreen()];
+}
+
+// The screen a hash like #inventory/import named, scrolled to once the group is drawn
+export function openScreen(root) {
+  const want = globalThis.__swScreen;
+  if (!want) return;
+  const el = root.querySelector(`[data-screen="${want}"]`);
+  if (!el) return;       // kept for the group that holds the screen, drawn later
+  globalThis.__swScreen = "";
+  el.scrollIntoView({ block: "start" });
+  el.querySelector(".settings__subtitle")?.focus({ preventScroll: true });
+}

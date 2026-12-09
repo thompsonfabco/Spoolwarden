@@ -7,10 +7,10 @@ from datetime import datetime, timezone
 import pytest
 from starlette.testclient import TestClient
 
-from filament_kit import inventory, inventory_health as health
-from filament_kit.inventory_backends import NATIVE_URL, configured_client
-from filament_kit.inventory_database import import_inventory
-from filament_kit.native_inventory_service import create_app
+from spoolwarden import inventory, inventory_health as health
+from spoolwarden.inventory_backends import NATIVE_URL, configured_client
+from spoolwarden.inventory_database import import_inventory
+from spoolwarden.native_inventory_service import create_app
 from fakes.workshop_hub import hub_app  # noqa: F401 -- setup console with disposable Spoolman
 from test_setup_page import CODE
 

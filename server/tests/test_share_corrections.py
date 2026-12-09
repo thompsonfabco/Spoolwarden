@@ -11,10 +11,10 @@ from test_setup_page import Helper, client, env, make, post  # noqa: F401
 
 from starlette.testclient import TestClient
 
-from filament_kit import cli, config, output, pairing, local_intake_install as lii, local_reader, helper as setup_helper, share_corrections as sc
+from spoolwarden import cli, config, output, pairing, local_intake_install as lii, local_reader, helper as setup_helper, share_corrections as sc
 import os
-from filament_kit.cli import cmd_intake
-from filament_kit.helper import _jobs as helper_jobs, ops_storage, ops_system, server as helper_server
+from spoolwarden.cli import cmd_intake
+from spoolwarden.helper import _jobs as helper_jobs, ops_storage, ops_system, server as helper_server
 
 KEY = "label_reader.share_corrections"
 
@@ -570,12 +570,12 @@ def test_cli_on_off_need_root(monkeypatch, capsys):
 # ---------------------------------------------------------------- the apps' read
 
 def test_the_apps_can_read_the_state(fake_reader, tmp_path):
-    from filament_kit.api import create_app
-    from filament_kit.spoolman import Spoolman
+    from spoolwarden.api import create_app
+    from spoolwarden.inventory_client import InventoryClient
     url, data = reader(fake_reader)
     set_up(url, tmp_path=tmp_path, saved=False)
     pairing.make_cert("fkhost", [], config.paths().etc)
-    c = TestClient(create_app(sm=Spoolman("http://127.0.0.1:9")))
+    c = TestClient(create_app(sm=InventoryClient("http://127.0.0.1:9")))
     assert c.get("/api/intake/share-corrections").status_code == 401
     c.headers["Authorization"] = "Bearer " + pairing.redeem_code(pairing.issue("Pixel").code)
     assert c.get("/api/intake/share-corrections").json() == {"saved": False, "actual": True, "differs": True,

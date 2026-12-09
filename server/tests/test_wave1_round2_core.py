@@ -8,10 +8,10 @@ from pathlib import Path
 import pytest
 from starlette.testclient import TestClient
 
-from filament_kit import alerts_api, backup, config, event_sink, events, hub_view, inventory, modules, pairing, reader_api, station_client, undo
-from filament_kit.api import create_app
-from filament_kit.bridge import auto_slot
-from filament_kit.spoolman import Spoolman
+from spoolwarden import alerts_api, backup, config, event_sink, events, hub_view, inventory, modules, pairing, reader_api, station_client, undo
+from spoolwarden.api import create_app
+from spoolwarden.bridge import auto_slot
+from spoolwarden.inventory_client import InventoryClient
 
 
 @pytest.fixture
@@ -30,12 +30,12 @@ def env(tmp_path, monkeypatch):
 
 @pytest.fixture
 def sm(env, spoolman_url):
-    s = Spoolman(spoolman_url)
+    s = InventoryClient(spoolman_url)
     s.ensure_fields()
     return s
 
 
-def _make_spool(sm: Spoolman, *, tag: str = "", comment: str = "", first_used: str | None = None,
+def _make_spool(sm: InventoryClient, *, tag: str = "", comment: str = "", first_used: str | None = None,
                 location: str = "Dry box 1") -> int:
     fil = sm.post("filament", {"name": "PLA Test", "material": "PLA", "color_hex": "112233", "weight": 1000})
     body = {"filament_id": fil["id"], "remaining_weight": 1000, "location": location, "comment": comment}

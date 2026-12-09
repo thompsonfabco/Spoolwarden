@@ -7,8 +7,8 @@ import sys
 
 import pytest
 
-from filament_kit import config, intake_history, library, pairing, share_queue
-from filament_kit.profiles import statexml
+from spoolwarden import config, intake_history, library, pairing, share_queue
+from spoolwarden.profiles import statexml
 
 POSIX = pytest.mark.skipif(sys.platform == "win32", reason="file modes are POSIX only")
 RID = "0123456789ab"

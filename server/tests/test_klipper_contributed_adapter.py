@@ -2,8 +2,8 @@
 from types import SimpleNamespace
 
 import pytest
-from filament_kit.bridge.klipper import adapters, hardware
-from filament_kit.core import plugins
+from spoolwarden.bridge.klipper import adapters, hardware
+from spoolwarden.core import plugins
 
 
 def test_configured_adapter(monkeypatch):

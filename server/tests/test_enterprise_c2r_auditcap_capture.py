@@ -12,17 +12,17 @@ import enterprise_seal
 import pytest
 from starlette.testclient import TestClient
 
-from filament_kit import alerts_api, api, config, event_sink, events, pairing, setup_code, helper as setup_helper
-from filament_kit.events import sink as events_sink
-from filament_kit.helper import ops_enterprise_policy
-from filament_kit.api import create_app, middleware as api_middleware
-from filament_kit.enterprise import policy, secrets_store, users
-from filament_kit.enterprise.auth import helper_client
-from filament_kit.enterprise.store import audit_spool, health, render, restore
-from filament_kit.enterprise.store import errors as store_errors
-from filament_kit.enterprise.store.repos import events as events_repo
-from filament_kit.spoolman import Spoolman
-from filament_kit.web.slots import CLI_DEVICE
+from spoolwarden import alerts_api, api, config, event_sink, events, pairing, setup_code, helper as setup_helper
+from spoolwarden.events import sink as events_sink
+from spoolwarden.helper import ops_enterprise_policy
+from spoolwarden.api import create_app, middleware as api_middleware
+from spoolwarden.enterprise import policy, secrets_store, users
+from spoolwarden.enterprise.auth import helper_client
+from spoolwarden.enterprise.store import audit_spool, health, render, restore
+from spoolwarden.enterprise.store import errors as store_errors
+from spoolwarden.enterprise.store.repos import events as events_repo
+from spoolwarden.inventory_client import InventoryClient
+from spoolwarden.web.slots import CLI_DEVICE
 
 CODE = "24681357"
 DUMP_SHA = "ab" * 32
@@ -95,7 +95,7 @@ def _month_name(dt: datetime) -> str:
 
 @pytest.fixture
 def sm(spoolman_url):
-    s = Spoolman(spoolman_url)
+    s = InventoryClient(spoolman_url)
     s.ensure_fields()
     v = s.post("vendor", {"name": "SUNLU"})
     f = s.post("filament", {"name": "PLA+ Grey", "vendor_id": v["id"], "material": "PLA", "color_hex": "8a8c8e"})
@@ -133,7 +133,7 @@ def test_with_enterprise_off_the_command_line_pairing_still_writes_as_cli(monkey
 def test_a_refused_restore_reaches_the_chained_trail_with_its_dump_hash_and_outcome(ent, pg_role_conn):
     """B-147: the refused restore's audit.restored went to the root spool, and the helper's drain could not append an
     owner-only kind (42501), so it was set aside at every drain. The drain now writes it through the owner connection."""
-    from filament_kit.enterprise.store.restore import steps as restore_steps
+    from spoolwarden.enterprise.store.restore import steps as restore_steps
     restore_steps._record_refused_restore("the dump would widen access", DUMP_SHA)
     assert len(_spool_files("root")) == 1
     health.run_maintenance(include_drill=False)

@@ -196,7 +196,7 @@ class FakePrinter:
         sent = list(pr.get('ams_mapping') or [])
         if not self.native:
             return sent
-        from filament_kit.bridge import hardware
+        from spoolwarden.bridge import hardware
         hw = hardware.load()
         legacy, native = hw.scheme('legacy'), hw.scheme(self.native)
         m2 = pr.get('ams_mapping2')

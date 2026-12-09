@@ -10,12 +10,12 @@ from uuid import uuid4
 import pytest
 from starlette.testclient import TestClient
 
-from filament_kit import cli, config, modules
-from filament_kit.api import create_app
-from filament_kit.enterprise.store.repos import production_dispatch, production_jobs
-from filament_kit.plugins.print_management import admission_anchor, dispatch
-from filament_kit.plugins.print_management.external_runs import ExternalRuns
-from filament_kit.plugins.print_management.fleet import ManagedRunEvidence, Observation, PhysicalSnapshot
+from spoolwarden import cli, config, modules
+from spoolwarden.api import create_app
+from spoolwarden.enterprise.store.repos import production_dispatch, production_jobs
+from spoolwarden.plugins.print_management import admission_anchor, dispatch
+from spoolwarden.plugins.print_management.external_runs import ExternalRuns
+from spoolwarden.plugins.print_management.fleet import ManagedRunEvidence, Observation, PhysicalSnapshot
 from test_enterprise_pg_job_lifecycle import _paused_run
 from test_print_management_admission_anchor import host  # noqa: F401 -- POSIX admission anchor fixture.
 from test_print_management_ownership import _login

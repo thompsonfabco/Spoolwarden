@@ -26,8 +26,9 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit import apply, audit_read, config, event_sink, events, pairing, setup_code, helper as setup_helper
-from filament_kit.apply import executor as apply_executor
+from fakes.hub_settings import NATIVE
+from spoolwarden import apply, audit_read, config, event_sink, events, pairing, setup_code, helper as setup_helper
+from spoolwarden.apply import executor as apply_executor
 
 SERVER_DIR = Path(__file__).resolve().parents[1]
 PROOF_APP_NAME = "fk-module-off-proof"     # libpq's default application_name in the proof's subprocess (PGAPPNAME)
@@ -70,19 +71,21 @@ def test_module_off_subprocess_never_imports_psycopg_or_connects_to_pg(tmp_path)
     pairing.make_cert("fkhost", [], tmp_path / "etc")
 
     env = dict(os.environ)
-    env["FK_ETC"] = str(tmp_path / "etc")
-    env["FK_STATE"] = str(tmp_path / "state")
-    env["FK_OPT"] = str(tmp_path / "opt")
-    env["FK_BACKUPS"] = str(tmp_path / "backups")
-    env["FK_NO_SYSTEMD"] = "1"
+    env["SPOOLWARDEN_ETC"] = str(tmp_path / "etc")
+    env["SPOOLWARDEN_STATE"] = str(tmp_path / "state")
+    env["SPOOLWARDEN_OPT"] = str(tmp_path / "opt")
+    env["SPOOLWARDEN_BACKUPS"] = str(tmp_path / "backups")
+    env["SPOOLWARDEN_NO_SYSTEMD"] = "1"
     env["PYTHONPATH"] = str(SERVER_DIR) + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
 
     script = r"""
 import json, sys
 from starlette.testclient import TestClient
-from filament_kit import api, config, events, modules, pairing
+from spoolwarden import api, config, events, modules, pairing
 
-config.save({"placement": {"box_count": 2}, "modules": {"enterprise": False}})
+hub = {"placement": {"box_count": 2}, "modules": {"enterprise": False}}
+modules.native_settings(hub)      # the settings a 0.8.0 Hub has: the built-in inventory
+config.save(hub)
 assert "enterprise" not in modules.enabled(config.load())
 
 tok = pairing.redeem_code(pairing.issue("test-hub").code)
@@ -130,7 +133,7 @@ print(json.dumps(out))
 def test_module_off_opens_zero_pg_connections_on_running_cluster(tmp_path, pg_cluster):
     """With a PostgreSQL cluster live and named by database.xml (the module was on once), a Module-OFF subprocess
     opens zero connections to it, whatever it serves or runs."""
-    from fk_pg import write_database_xml
+    from sw_pg import write_database_xml
 
     for name in ("etc", "state", "opt", "backups"):
         (tmp_path / name).mkdir(exist_ok=True)
@@ -138,24 +141,26 @@ def test_module_off_opens_zero_pg_connections_on_running_cluster(tmp_path, pg_cl
     write_database_xml(tmp_path / "etc", pg_cluster, "postgres")
 
     env = dict(os.environ)
-    env["FK_ETC"] = str(tmp_path / "etc")
-    env["FK_STATE"] = str(tmp_path / "state")
-    env["FK_OPT"] = str(tmp_path / "opt")
-    env["FK_BACKUPS"] = str(tmp_path / "backups")
-    env["FK_NO_SYSTEMD"] = "1"
+    env["SPOOLWARDEN_ETC"] = str(tmp_path / "etc")
+    env["SPOOLWARDEN_STATE"] = str(tmp_path / "state")
+    env["SPOOLWARDEN_OPT"] = str(tmp_path / "opt")
+    env["SPOOLWARDEN_BACKUPS"] = str(tmp_path / "backups")
+    env["SPOOLWARDEN_NO_SYSTEMD"] = "1"
     env["PYTHONPATH"] = str(SERVER_DIR) + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
 
-    env["FK_TEST_APPLY_ROOT"] = str(tmp_path / "root")
+    env["SPOOLWARDEN_TEST_APPLY_ROOT"] = str(tmp_path / "root")
     # libpq connects below Python's socket layer, so the proof is that its driver is never loaded: with no psycopg
     # in the process, nothing in it can have connected to the cluster that database.xml names
     script = r"""
 import json, os, sys
 from pathlib import Path
 from starlette.testclient import TestClient
-from filament_kit import api, apply, config, events, helper, pairing, setup_page
-from filament_kit.apply import executor as apply_executor
-from filament_kit.enterprise import scheduler
-config.save({"placement": {"box_count": 2}, "modules": {"enterprise": False}})
+from spoolwarden import api, apply, config, events, helper, modules, pairing, setup_page
+from spoolwarden.apply import executor as apply_executor
+from spoolwarden.enterprise import scheduler
+hub = {"placement": {"box_count": 2}, "modules": {"server": True, "enterprise": False}}
+modules.native_settings(hub)      # the settings a 0.8.0 Hub has: the built-in inventory
+config.save(hub)
 tok = pairing.redeem_code(pairing.issue("test-hub").code)
 c = TestClient(api.create_app())
 assert c.get("/api/hub", headers={"Authorization": f"Bearer {tok}"}).status_code == 200
@@ -167,7 +172,7 @@ assert s.get("/setup").status_code < 500
 events.write("hub.started", {"type": "hub"}, {"type": "hub"})
 assert scheduler.run_once() == {"skipped": "module_off"}
 assert "psycopg" not in sys.modules
-ex = apply._Exec(lambda cmd: None, Path("."), Path(os.environ["FK_TEST_APPLY_ROOT"]))
+ex = apply._Exec(lambda cmd, **kw: apply.run_checked(["true"], capture_output=True), Path("."), Path(os.environ["SPOOLWARDEN_TEST_APPLY_ROOT"]))
 ex.dry = False
 steps = [a for a in apply.plan(config.load()) if a.kind in ("enterprise_db", "enterprise_egress_dropin")]
 assert ("enterprise_db", "off") in [(a.kind, a.arg) for a in steps], steps
@@ -190,10 +195,10 @@ def test_rg060_the_connection_check_sees_a_connection_the_subprocess_holds(pg_cl
     """The check above can fail: a subprocess holding a connection shows while it runs, and a query made only after
     it exited (what the check did before) finds nothing."""
     conninfo = f"host={pg_cluster.connect_host} port={pg_cluster.port} user=postgres dbname=postgres"
-    env = dict(os.environ, FK_PROOF_CONNINFO=conninfo)
+    env = dict(os.environ, SPOOLWARDEN_PROOF_CONNINFO=conninfo)
     script = r"""
 import os, sys, psycopg
-conn = psycopg.connect(os.environ["FK_PROOF_CONNINFO"])
+conn = psycopg.connect(os.environ["SPOOLWARDEN_PROOF_CONNINFO"])
 print("held")
 """ + HOLD
     proc, during = _run_held(script, env, conninfo)
@@ -211,8 +216,8 @@ def test_module_off_apply_plan_has_zero_pg_actions_packages_or_units(tmp_path, m
         d = tmp_path / name
         d.mkdir(exist_ok=True)
         monkeypatch.setenv(f"FK_{name.upper()}", str(d))
-    monkeypatch.setenv("FK_NO_SYSTEMD", "1")
-    config.save({"placement": {"box_count": 2}, "modules": {"server": True, "spoolman": True}})
+    monkeypatch.setenv("SPOOLWARDEN_NO_SYSTEMD", "1")
+    config.save({**NATIVE, "placement": {"box_count": 2}, "modules": {"server": True}})
 
     actions = apply.plan(config.load())
     kinds = {a.kind for a in actions}
@@ -230,13 +235,13 @@ def test_module_off_apply_plan_has_zero_pg_actions_packages_or_units(tmp_path, m
 def test_module_off_explicit_false_key_plans_one_off_step_that_carries_nothing_later(tmp_path, monkeypatch):
     """`enterprise: false` (turned off once) keeps one `enterprise_db off` step in every plan; only the apply that
     turned the module off (its database drop-ins still there) carries the events."""
-    from filament_kit.enterprise.store import cluster
+    from spoolwarden.enterprise.store import cluster
     for name in ("etc", "state", "opt"):
         d = tmp_path / name
         d.mkdir(exist_ok=True)
         monkeypatch.setenv(f"FK_{name.upper()}", str(d))
-    monkeypatch.setenv("FK_NO_SYSTEMD", "1")
-    config.save({"placement": {"box_count": 2}, "modules": {"server": True, "spoolman": True, "enterprise": False}})
+    monkeypatch.setenv("SPOOLWARDEN_NO_SYSTEMD", "1")
+    config.save({**NATIVE, "placement": {"box_count": 2}, "modules": {"server": True, "enterprise": False}})
     (tmp_path / "etc" / "enterprise").mkdir()
     (tmp_path / "etc" / "enterprise" / "database.xml").write_text('<enterprise-database version="1"/>\n',
                                                                     encoding="utf-8")
@@ -257,9 +262,9 @@ def test_module_off_store_reply_events_remains_intact(tmp_path, monkeypatch):
         d = tmp_path / name
         d.mkdir(exist_ok=True)
         monkeypatch.setenv(f"FK_{name.upper()}", str(d))
-    monkeypatch.setenv("FK_NO_SYSTEMD", "1")
+    monkeypatch.setenv("SPOOLWARDEN_NO_SYSTEMD", "1")
     pairing.make_cert("fkhost", [], tmp_path / "etc")
-    config.save({"placement": {"box_count": 2}, "modules": {"enterprise": False}})
+    config.save({**NATIVE, "placement": {"box_count": 2}, "modules": {"enterprise": False}})
     setup_code.write("13572468")
     setup_helper._REPLY_EVENTS.clear()
     event_sink.set_sink(None)

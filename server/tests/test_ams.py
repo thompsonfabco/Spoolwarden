@@ -3,8 +3,8 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit import config
-from filament_kit.bridge import ams, status
+from spoolwarden import config
+from spoolwarden.bridge import ams, status
 
 DATA = Path(__file__).parent / "data" / "h2d_pushall.json"
 

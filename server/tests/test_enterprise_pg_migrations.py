@@ -15,8 +15,9 @@ import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519
 
-from filament_kit import config, modules, release, updates
-from filament_kit.enterprise.store import errors as store_errors, migrate
+from fakes.hub_settings import hub_modules
+from spoolwarden import config, modules, release, update_preflight, updates
+from spoolwarden.enterprise.store import errors as store_errors, migrate
 
 
 def _make_release_tarball(
@@ -90,7 +91,8 @@ def release_env(tmp_path, monkeypatch):
 
 def _save_cfg(on: tuple[str, ...]) -> dict:
     cfg = config.load()
-    cfg["modules"] = {n: n in on for n in modules.MODULES}
+    modules.native_settings(cfg)      # the settings a 0.8.0 Hub has: the built-in inventory
+    cfg["modules"] = hub_modules(on)
     config.save(cfg)
     return config.load()
 
@@ -124,7 +126,7 @@ def _fresh_owner_db(pg_cluster):
             ).format(sql.Identifier(db_name))
         )
     # the catalogue grants bootstrap.sql gives the spoolwarden database (the RLS gate refuses a database without them)
-    from filament_kit.enterprise.store import remote
+    from spoolwarden.enterprise.store import remote
 
     with psycopg.connect(
         host=pg_cluster.connect_host,
@@ -303,7 +305,10 @@ def test_lint_forbids_same_release_expand_and_contract(tmp_path):
 
 def test_updates_schema_fits_untouched_when_enterprise_off(release_env, monkeypatch):
     tmp_path, priv = release_env
-    cfg = _save_cfg(("spoolman", "server", "updates"))
+    monkeypatch.setenv("SPOOLWARDEN_NATIVE_INVENTORY_DB", str(tmp_path / "state" / "inventory.db"))
+    (tmp_path / "state" / "inventory.db").touch()       # the store of the 0.8.0 Hub this rolls back (`_save_cfg` names it)
+    monkeypatch.setattr(update_preflight, "require_backup", lambda cfg, target: None)  # the schema check is tested here; the backup evidence has its own tests (test_backup_assurance.py)
+    cfg = _save_cfg(("server", "updates"))
     _write_kept_release(updates.store(), priv, "1.0.0", schema_xml=None)
     updates._write_state(previous="1.0.0")
 
@@ -456,7 +461,7 @@ def test_pg_run_migrations_to_version_and_no_render(pg_cluster, pg_template_db):
 
 
 def test_pg_pre_dump_called_only_when_pending_on_existing_db(pg_db, pg_role_conn, tmp_path, monkeypatch):
-    from filament_kit.enterprise.store import restore
+    from spoolwarden.enterprise.store import restore
 
     migs_dir = tmp_path / "migrations"
     shutil.copytree(migrate.MIGRATIONS_DIR, migs_dir)
@@ -552,7 +557,7 @@ def test_pg_rls_gate_refuses_unmanaged_table_and_rolls_back(pg_db, pg_role_conn,
 
 
 def test_pg_older_release_over_newer_compatible_schema_is_additive(pg_db, pg_role_conn, monkeypatch):
-    from filament_kit.enterprise.store import render as render_mod
+    from spoolwarden.enterprise.store import render as render_mod
 
     owner_conn = pg_role_conn("sw_owner")
     # Simulate a newer release (version 31, compatible_from 4) adding a table + grant to sw_service_r.
@@ -640,7 +645,7 @@ def test_pg_updates_schema_fits_reads_real_schema_state(pg_db, pg_role_conn, rel
 
 def test_populated_workshop_upgrade_repairs_only_provable_attribution(pg_cluster, pg_template_db, pg_role_conn):
     from datetime import datetime, timezone
-    from filament_kit.enterprise.store.event_import import _ensure_event_month_partition
+    from spoolwarden.enterprise.store.event_import import _ensure_event_month_partition
 
     with _fresh_owner_db(pg_cluster) as (db_name, owner):
         assert migrate.run_migrations(owner, to_version=7, render=False, pre_dump=False) == 7

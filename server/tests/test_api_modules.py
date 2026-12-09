@@ -8,12 +8,13 @@ from starlette.routing import Route
 from starlette.testclient import TestClient
 
 from fakes import serving
-from filament_kit import config, pairing
-from filament_kit import __main__ as m
-from filament_kit.api import create_app
-from filament_kit.modules import MODES
-from filament_kit.spoolman import Spoolman
-from filament_kit.station_client import StationClient, StationUnreachable
+from fakes.hub_settings import NATIVE
+from spoolwarden import config, pairing
+from spoolwarden import __main__ as m
+from spoolwarden.api import create_app
+from spoolwarden.modules import MODES
+from spoolwarden.spoolman import Spoolman
+from spoolwarden.station_client import StationClient, StationUnreachable
 
 STATE = {"tag": {"uid": "a:b:c:d:e:f:1"}, "scale": {"name": "DYMO"}, "last_weight": {"grams": 812.0}, "held": None}
 
@@ -159,7 +160,7 @@ def test_station_client_errors_and_recovery():
 
 
 def test_main_without_printers_builds_no_bridge(monkeypatch):
-    config.save({"modules": {"server": True, "ai_intake": True}})
+    config.save({**NATIVE, "modules": {"server": True, "ai_intake": True}})      # the settings a 0.8.0 Hub has
     served = {}
 
     def boom(*a, **k):

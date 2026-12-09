@@ -8,8 +8,8 @@ import pytest
 from starlette.applications import Starlette
 
 import enterprise_seal
-from filament_kit import helper as setup_helper, setup_page
-from filament_kit.enterprise import mfa, policy, sessions, users
+from spoolwarden import helper as setup_helper, setup_page
+from spoolwarden.enterprise import mfa, policy, sessions, users
 from test_enterprise_c3_fixes import (  # noqa: F401
     ADMIN_PW,
     CODE as ENT_CODE,

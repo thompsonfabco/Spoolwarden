@@ -5,7 +5,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 
-from filament_kit import cli, config
+from spoolwarden import cli, config
 from conftest import old_rows
 
 
@@ -98,7 +98,7 @@ def test_status_station_seen(capsys):
     assert "OK   Weigh Station answering" in "\n".join(old_rows(out)) and "not seen" not in out
 
 
-# What filament_kit.station really answers (station/http.py): "tag" is always an object, "nfc_id" null until a tap.
+# What spoolwarden.station really answers (station/http.py): "tag" is always an object, "nfc_id" null until a tap.
 FRESH_STATE = {"tag": {"status": "ok", "nfc_id": None, "read_at": None, "read_at_unix": None,
                        "age_seconds": None, "held": False},
                "scale": None, "last_weight": None, "panel": None}
@@ -130,8 +130,8 @@ def test_status_real_station_after_a_tap_reader_seen(capsys):
 
 
 def test_connectors_row_reads_oauth_xml_then_the_old_json(tmp_path):
-    from filament_kit import status
-    from filament_kit.profiles import statexml
+    from spoolwarden import status
+    from spoolwarden.profiles import statexml
     old = tmp_path / "oauth.json"
     with pytest.raises(FileNotFoundError):
         status._oauth_state(old)

@@ -6,14 +6,14 @@ import sqlite3
 import pytest
 from starlette.testclient import TestClient
 
-from filament_kit.inventory import advice
-from filament_kit.inventory_backends import NATIVE_URL
-from filament_kit.inventory_identity import authority_id, rotate
-from filament_kit.inventory_database import import_inventory
-from filament_kit.native_inventory_service import create_app
-from filament_kit.setup_console import inventory_advice_tab
-from filament_kit.setup_page import Refused
-from filament_kit.spoolman import Spoolman
+from spoolwarden.inventory import advice
+from spoolwarden.inventory_backends import NATIVE_URL
+from spoolwarden.inventory_identity import authority_id, rotate
+from spoolwarden.inventory_database import import_inventory
+from spoolwarden.native_inventory_service import create_app
+from spoolwarden.setup_console import inventory_advice_tab
+from spoolwarden.setup_page import Refused
+from spoolwarden.spoolman import Spoolman
 
 
 def product(fid, material="PLA", color="343434"):
@@ -26,7 +26,7 @@ def spool(sid, fid, mass, **kwargs):
 
 
 def test_rank_uses_only_net_known_stock_and_requires_an_explicit_manual_swap():
-    from filament_kit.inventory.queries import SEALED_COMMENT
+    from spoolwarden.inventory.queries import SEALED_COMMENT
     products = {1: product(1)}
     stock = [spool(1, 1, 310, comment=SEALED_COMMENT), spool(2, 1, 300), spool(3, 1, None),
              spool(4, 1, 200), spool(5, 1, 150)]
@@ -40,7 +40,7 @@ def test_rank_uses_only_net_known_stock_and_requires_an_explicit_manual_swap():
     assert result["combined_g"] == 300 and [r["usable_g"] for r in result["manual_swap"]] == [150, 150]
 
 
-@pytest.mark.parametrize("backend", ["spoolman", "native"])
+@pytest.mark.parametrize("backend", ["native"])      # the old backend is refused now: its twin case is the recovery-line test of NI-4
 def test_selected_authority_equivalence_and_cutover(tmp_path, monkeypatch, backend):
     from contextlib import ExitStack
     cfg = {"inventory_backend": backend, "spoolman_url": NATIVE_URL if backend == "native" else "http://stock.test"}
@@ -153,8 +153,8 @@ def test_coverage_distinguishes_slot_geometry_profile_and_unknown_purge():
 
 def test_stock_age_exclusions_recent_usage_and_recorded_palette():
     from datetime import datetime, timezone
-    from filament_kit.inventory import stock_views
-    from filament_kit.inventory.queries import SEALED_COMMENT
+    from spoolwarden.inventory import stock_views
+    from spoolwarden.inventory.queries import SEALED_COMMENT
     now = datetime(2026, 12, 1, tzinfo=timezone.utc)
     stock = [spool(1, 1, 1000, registered="2026-11-25T00:00:00Z", used_weight=0, comment=SEALED_COMMENT),
              spool(2, 2, 150, registered="2025-01-01T00:00:00Z"), spool(3, 3, 200)]
@@ -174,7 +174,7 @@ def test_stock_age_exclusions_recent_usage_and_recorded_palette():
     assert stock_views.palette(stock, {"location": "unrelated"}) == []
 
 def test_storage_suggestions_obey_saved_rules_capacity_and_explicit_preference():
-    from filament_kit import placement, storage
+    from spoolwarden import placement, storage
     st = storage.Storage([
         storage.Location("Full", fill=storage.ANY, limit=1), storage.Location("Closed", fill=storage.NONE),
         storage.Location("Rack", fill=storage.ANY), storage.Location("Bin", fill=storage.ANY, limit=3),
@@ -186,7 +186,7 @@ def test_storage_suggestions_obey_saved_rules_capacity_and_explicit_preference()
     assert placement.suggestions(st, stock, "PLA", "Rack")[0]["target"] == "Rack"
 
 def test_empty_spool_samples_quarantine_outliers_and_preserve_stock():
-    from filament_kit.inventory import observations
+    from spoolwarden.inventory import observations
     spool = {"filament": {"vendor": {"id": 7, "name": "Acme"}}, "remaining_weight": 45}
     context = {"line": "Roll", "construction": "flat cardboard", "revision": "A", "confirmed_empty": True}
     for sid, grams, uncertainty in [(1, 99, 1), (2, 100, 1), (3, 101, 1), (4, 340, 1), (5, 102, 30)]:
@@ -205,8 +205,8 @@ def test_empty_spool_samples_quarantine_outliers_and_preserve_stock():
 
 def test_recent_stock_uses_exact_scoped_occurrences_and_confirmed_reversals(monkeypatch):
     from datetime import datetime, timezone
-    from filament_kit import audit_read, events
-    from filament_kit.inventory import stock_views
+    from spoolwarden import audit_read, events
+    from spoolwarden.inventory import stock_views
 
     now = datetime(2026, 12, 5, tzinfo=timezone.utc)
     birth = "2025-01-01T00:00:00Z"

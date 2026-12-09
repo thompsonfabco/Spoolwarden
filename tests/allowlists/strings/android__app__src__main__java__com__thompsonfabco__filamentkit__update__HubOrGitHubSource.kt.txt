@@ -1,2 +1,0 @@
-android/app/src/main/java/com/thompsonfabco/filamentkit/update/HubOrGitHubSource.kt | The offer came from GitHub, and GitHub is switched off. | internal ApiError diagnostic; UpdateFailure maps to strings.xml
-android/app/src/main/java/com/thompsonfabco/filamentkit/update/HubOrGitHubSource.kt | not_found | internal ApiError code (UpdateFailure.NoUpdate); not user-facing text

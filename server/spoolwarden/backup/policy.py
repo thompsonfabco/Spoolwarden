@@ -1,0 +1,414 @@
+"""Backup policy: constants, exceptions, password files, path exclusions, and ownership rules."""
+from __future__ import annotations
+
+import logging
+import re
+from pathlib import Path
+from typing import Iterable, NamedTuple
+
+from .. import backup_io as bio
+from .. import config, demo, event_sink, modules, release, safe_fs
+
+log = logging.getLogger(__name__)
+
+FORMAT = "1"
+SPOOLMAN_DB_FORMAT = "spoolman-sqlite"
+NATIVE_DB_FORMAT = "spoolwarden-sqlite-v1"
+NATIVE_MEMBER = "inventory/native.db"
+META_DB_FORMAT = "spoolwarden-meta-v1"  # storage format id of the meta file member (field definitions and settings)
+META_MEMBER = "inventory/meta.db"  # where the meta file sits in an archive
+PENDING_REPORT = ".restore-pending.import.xml"  # the import report of a pending Spoolman archive, beside the pending zip
+WRAPPER = "/usr/local/bin/spoolwarden"
+PREFIX = "filament-kit-backup"
+PRE_RESTORE = "pre-restore"
+NEW, OLD = ".fk-restore-new", ".fk-restore-old"
+MAX_MANIFEST = 16 * 2**20
+MAX_REL = 1024                 # the longest path below a root a backup holds (verify refuses longer; the walk skips it)
+MAX_TOTAL = 8 * 2**30          # what a zip may unpack to
+CHUNK = 2**20
+UPLOAD = "restore-upload"      # in the state folder: what the setup page received, until the restore job takes it
+# The root helper's own second-factor key and seed store (enterprise/root_mfa.py, group b): root only, never in a
+# backup, never brought back by a restore; this Hub's copy is kept across a restore (_carry_root_mfa).
+ROOT_MFA = "root-mfa"
+ROOT_MFA_FILES = ("mfa.key", "store.xml")
+# Relative to their root: left out of every backup (the zip and the nightly, which install/backup.sh has this module
+# write), and left out of every restore and download too, so a crafted backup cannot bring one back (F-099).
+EXCLUDE = {
+    # the root helper's session seals never go into a backup: a restore must not bring old ones back (F-002); nor do
+    # the reader's pending Wi-Fi answers (reader_flash.PENDING), per-unit DB credentials (enterprise/db/*), the
+    # restore-pending marker, local audit spools, or the enterprise master key, which moves to another host only by
+    # `enterprise key-export` (I14)
+    "etc/filament-kit": (
+        "backup_password", "reader-setup.json", "reader-setup.xml", "enterprise/session_seals.xml",
+        "enterprise/session_seals.lock", "enterprise/master.key", "enterprise/master.key.new",
+        "enterprise/key_mode", "enterprise/db", "enterprise/restore-pending.xml",
+        "enterprise/break-glass.xml", "enterprise/network-lkg.xml", "enterprise/setup_code_fallback",
+        "enterprise/audit-spool", ROOT_MFA, "test-fault",
+    ),
+    "var/lib/filament-kit": ("profiles/live/system", "library/versions", "production/quarantine", UPLOAD, "enterprise/audit-spool",
+                             "inventory-upload", "inventory-file.db", "inventory-import-request.xml"),
+}
+# The master key's, key-mode switch's, and restore marker's files in every form a writer leaves them (`.new`, a crash's
+# `<name>.<pid>.<hex>.tmp`, the `.lock`): the key moves only by key-export, the switch changes only by the root
+# command line (I13, I14), so no backup holds one and no restore brings one back.
+KEY_FILES = re.compile(
+    r"enterprise/(master\.key|key_mode|restore-pending\.xml)(\..*)?|enterprise/(master|key_mode)\.lock"
+)
+EXCLUDE_GLOB = {
+    "var/lib/filament-kit": (re.compile(r"profiles/builds/[^/]+\.tmp(/.*)?"),),
+    "etc/filament-kit": (KEY_FILES, re.compile(re.escape(config.PRINT_MANAGEMENT_MARKER) + r"(?:\..*)?"),
+                         re.compile(re.escape(config.PRINT_ADMISSION_ANCHOR) + r"(?:\..*)?")),
+}
+# This Hub's host-bound files in etc/filament-kit: a zip restore keeps the live copies and brings a backup's back only
+# with `with_host_files` (moving to a new host). The Enterprise ones always; the base install's (its certificate, the
+# setup code, trusted computers and lockout) when Enterprise is on here or in the backup, so a restore with Enterprise
+# off on both sides is as it was. enterprise/db, network-lkg.xml, break-glass.xml and the audit spools are in no
+# backup (EXCLUDE) and are kept too.
+HOST_FILES = (
+    "enterprise/database.xml", "enterprise/csr_key.pem", "enterprise/acme_csr_key.pem",
+    "enterprise/mtls_ca.pem", "enterprise/network-lkg.xml", "enterprise/break-glass.xml",
+)
+HOST_FILES_GLOB = re.compile(r"enterprise/mtls_client\.[^/]+")
+BASE_HOST_FILES = ("cert.pem", "key.pem", "setup_code", "setup_code.plain", "setup_trusted.xml", "setup_lockout.xml")
+HOST_SPOOLS = (("etc/filament-kit", "enterprise/audit-spool"), ("var/lib/filament-kit", "enterprise/audit-spool"))
+BREAK_GLASS = "enterprise/break-glass.xml"
+NAME = re.compile(
+    r"(filament-kit-backup|spoolwarden-backup|pre-restore)-[A-Za-z0-9-]{1,63}-\d{8}-\d{4}(-\d+)?-v\d+\.\d+\.\d+\.zip(\.enc)?"
+)
+DAILY = re.compile(r"\d{4}-\d{2}-\d{2}\.tar\.gz(\.enc)?")
+PASSWORD_FILE = "backup_password"
+MIN_PASSWORD_LEN = 10
+MAX_PASSWORD_LEN = 1024
+SPOOLMAN_USER = "spoolman"
+DAMAGED = bio.DAMAGED     # what a damaged or crafted zip may raise: each one is a BackupError (F-112)
+
+SERVICE_READS = {
+    "config.json": 0o640, "config.xml": 0o640, "anthropic_key": 0o640, "web_passphrase": 0o640,
+    "github_token": 0o640,
+    "key.pem": 0o640,                              # root:filament-kit, as the kit writes them
+    "local_intake_token": 0o640,                   # the local label reader's bearer token, when set
+}
+WORLD_READS = {
+    "cert.pem": 0o644, "bambu_hardware.xml": 0o644, "bambu_hardware.xml.previous": 0o644,
+    "klipper_hardware.xml": 0o644, "klipper_hardware.xml.previous": 0o644,
+}
+STATE_OWNER = {"var/lib/filament-kit": "filament-kit", "var/lib/filament-kit-web": "filament-kit-web"}
+MASTER_KEY = "enterprise/master.key"
+KEY_MODE = "enterprise/key_mode"
+ENTERPRISE_DB_DIR = "enterprise/db"
+JOB_UPLOAD = re.compile(r"\.restore-\d+\.zip")
+PENDING = ".restore-pending.zip"
+CONFIRMED = ".restore-pending.sha256"
+PENDING_PASSWORD = ".restore-pending.password"
+
+
+class BackupError(Exception):
+    """A backup that cannot be made, read or restored; the message says why, never a value from it."""
+
+
+class InDemo(BackupError):
+    """The demo makes and restores no backup: the message is the demo's "Not in the demo."."""
+
+    def __init__(self):
+        super().__init__(demo.NOT_IN_DEMO)
+
+
+class Unfit(BackupError):
+    """A sound backup this kit will not restore (refusal: a newer kit made it, say)."""
+
+
+class NeedsPassword(BackupError):
+    """An encrypted upload could not be opened with the stored password and needs one from the owner."""
+
+    def __init__(self, sha256: str = "", message: str = "this backup is encrypted; enter its password"):
+        super().__init__(message)
+        self.sha256 = sha256
+
+
+def password_path() -> Path:
+    return config.paths().etc / PASSWORD_FILE
+
+
+def password_set() -> bool:
+    return read_password() is not None
+
+
+def read_password() -> str | None:
+    try:
+        text = bio.read_bytes(password_path(), 64 * 1024).decode("utf-8").rstrip("\r\n")
+    except (OSError, UnicodeDecodeError):
+        return None
+    return text or None
+
+
+def write_password(password: str) -> Path:
+    if not isinstance(password, str) or any(c in password for c in ("\r", "\n", "\0")):
+        raise ValueError("Backup password must be plain text.")
+    if len(password) < MIN_PASSWORD_LEN:
+        raise ValueError(f"Backup password must be at least {MIN_PASSWORD_LEN} characters.")
+    if len(password) > MAX_PASSWORD_LEN:
+        raise ValueError(f"Backup password must be at most {MAX_PASSWORD_LEN} characters.")
+    return _put_password_file((password + "\n").encode("utf-8"))
+
+
+def _put_password_file(data: bytes) -> Path:
+    """The password file with exactly these bytes, owner only (a restore puts back what it found, as it was)."""
+    dest = password_path()
+    bio.write_file(dest, data, 0o600, owner_root=True)
+    return dest
+
+
+def remove_password() -> bool:
+    return bio.unlink(password_path())
+
+
+def _emit_event(kind: str, actor: str | None, data: dict[str, str]) -> None:
+    if not actor:
+        return
+    if actor == "hub":
+        actor = event_sink.current_actor()
+    event_sink.emit_stored(kind, "hub", data, actor=actor)
+
+
+def _audit_state() -> dict | None:
+    if "enterprise" not in modules.enabled(config.load()):
+        return None
+    try:
+        from ..enterprise import siem
+        return siem.audit_state()
+    except Exception:  # noqa: BLE001 - the restore goes on; the notice is a courtesy to the SIEM
+        log.warning("restore: SIEM state could not be read", exc_info=True)
+        return None
+
+
+def _audit_restore(before: dict | None) -> None:
+    if before is None:
+        return
+    try:
+        from ..enterprise import siem
+        siem.notice_restore(before)
+    except Exception:  # noqa: BLE001
+        log.warning("restore: SIEM notice failed", exc_info=True)
+
+
+def roots() -> list[tuple[str, Path]]:
+    """(name in the zip, folder on this machine)."""
+    p = config.paths()
+    return [
+        ("etc/filament-kit", p.etc),
+        ("var/lib/filament-kit", p.state),
+        ("var/lib/filament-kit-web", p.web),
+        ("etc/filament-kit-station", p.etc.with_name(p.etc.name + "-station")),
+    ]
+
+
+def _env(new: str, old: str, default: str | None = None) -> str | None:
+    """The value of a variable read through the backup seam: the `new` name first, then the `old` one, else `default`."""
+    value = bio.env(new)
+    return value if value is not None else bio.env(old, default)
+
+
+def spoolman_db() -> Path:
+    return Path(_env("SPOOLWARDEN_SPOOLMAN_DB", "FK_SPOOLMAN_DB", "/var/lib/spoolman/spoolman.db"))
+
+
+def native_db() -> Path:
+    return Path(_env("SPOOLWARDEN_NATIVE_INVENTORY_DB", "FK_NATIVE_INVENTORY_DB", "/var/lib/spoolwarden-inventory/inventory.db"))
+
+
+def meta_db() -> Path:
+    """The meta file (field definitions and settings), beside the native store."""
+    return native_db().with_name("inventory-meta.db")
+
+
+def backups_dir() -> Path:
+    return config.paths().backups
+
+
+def host() -> str:
+    """This machine's short name, as the setup page shows it, safe for a file name."""
+    import socket
+    name = socket.gethostname().split(".")[0]
+    return re.sub(r"[^A-Za-z0-9-]", "-", name).strip("-")[:63] or "kit"
+
+
+def _is_root() -> bool:
+    return bio.is_root()
+
+
+def _no_systemd() -> bool:
+    return _env("SPOOLWARDEN_NO_SYSTEMD", "FK_NO_SYSTEMD") == "1"
+
+
+def default_run(cmd: list[str]) -> int:
+    return bio.run(cmd)
+
+
+_names = bio.names
+_id_name = bio.id_name
+
+
+def _ids(owner: str, group: str) -> tuple[int, int] | None:
+    """The ids of these names here, or None when either does not exist yet (an apply makes the kit's users)."""
+    try:
+        import grp
+        import pwd
+    except ImportError:
+        return None
+    try:
+        return pwd.getpwnam(owner).pw_uid, grp.getgrnam(group).gr_gid
+    except KeyError:
+        return None
+
+
+WEBHOOK_DB = "webhook-delivery.sqlite3"  # Restored rules remain dormant until explicitly re-enabled.
+
+
+def _excluded(root: str, rel: str) -> bool:
+    if root == "var/lib/filament-kit" and rel in (WEBHOOK_DB + "-wal", WEBHOOK_DB + "-shm", WEBHOOK_DB + "-journal", "webhook-delivery.lock"):
+        return True
+    if root == "var/lib/filament-kit" and rel in (".telemetry-history.json.snapshot-lock", "production/.artifact-snapshot.lock"):
+        return True
+    if any(rel == p or rel.startswith(p + "/") for p in EXCLUDE.get(root, ())):
+        return True
+    return any(rx.fullmatch(rel) for rx in EXCLUDE_GLOB.get(root, ()))
+
+
+def _host_bound(root: str, rel: str, base_too: bool) -> bool:
+    """`rel` below `root` is one of this Hub's host-bound files (HOST_FILES; BASE_HOST_FILES when `base_too`)."""
+    if root != "etc/filament-kit":
+        return False
+    return rel in HOST_FILES or bool(HOST_FILES_GLOB.fullmatch(rel)) or (base_too and rel in BASE_HOST_FILES)
+
+
+def _modules_here() -> list[str]:
+    try:
+        return sorted(modules.enabled(config.load()))
+    except (OSError, ValueError):
+        return []
+
+
+def _units(mods: Iterable[str]) -> dict[str, str]:
+    """Each unit of the modules that are on, and what `systemctl is-enabled` says of it."""
+    if _no_systemd():
+        return {}
+    from .. import apply
+    names = sorted({
+        f for m in mods if m in modules.MODULES for u in modules.MODULES[m].units
+        for f in apply._unit_files(u) if "@" not in f
+    })
+    return {u: bio.unit_enabled(u) for u in names}
+
+
+def _base_host_files_kept(m_modules: Iterable[str]) -> bool:
+    """The base install's host-bound files are kept when Enterprise is on here or in the backup (fail closed)."""
+    if "enterprise" in m_modules:
+        return True
+    try:
+        return "enterprise" in _modules_here()
+    except Exception:  # noqa: BLE001 - unreadable settings: keep this Hub's files
+        return True
+
+
+def _octal(mode: int) -> str:
+    return f"{mode & 0o7777:04o}"
+
+
+def _scratch_parent() -> Path | None:
+    """Where the decrypted copies of a backup go: the backups folder, not memory-backed tmp."""
+    folder = backups_dir()
+    return folder if bio.is_dir(folder) else None
+
+
+def _has_data() -> bool:
+    etc = config.paths().etc
+    return bio.exists(etc / "config.xml") or bio.exists(etc / "config.json")
+
+
+def _bad_rel(rel: str) -> bool:
+    parts = rel.split("/")
+    return (
+        not rel or rel.startswith("/") or "\\" in rel or "\0" in rel or len(rel) > MAX_REL
+        or any(p in ("", ".", "..") for p in parts)
+    )
+
+
+def _policy(it, folder: tuple[int, int, int] | None = None) -> tuple[str, str, int]:
+    """(owner, group, mode) a restored item gets here."""
+    if it.kind == "root" and folder is not None:
+        return str(folder[0]), str(folder[1]), folder[2] & 0o2755
+    if it.kind != "root" and (it.path == "enterprise" or it.path.startswith("enterprise/")):
+        table_perm = bio.perms_lookup(it.root, it.path)
+        if table_perm is not None:
+            return table_perm
+    if it.root in STATE_OWNER:
+        user = STATE_OWNER[it.root]
+        return user, user, it.mode & (0o777 if it.kind != "file" else 0o666)
+    if it.kind == "root":
+        return "root", "root", 0o755
+    if it.kind == "dir":
+        if it.root == "etc/filament-kit" and (it.path == "enterprise" or it.path.startswith("enterprise/")):
+            if it.path in ("enterprise/db", "enterprise/audit-spool") or it.path.startswith("enterprise/db/"):
+                return "root", "root", 0o700
+            return "root", "filament-kit", 0o750
+        return "root", "root", 0o700
+    if it.root == "etc/filament-kit":
+        if it.path.startswith("enterprise/"):
+            if (
+                it.path in ("enterprise/csr_key.pem", "enterprise/acme_csr_key.pem")
+                or it.path.endswith(".lock")
+                or it.path.startswith("enterprise/db/")
+                or it.path.startswith("enterprise/audit-spool/")
+            ):
+                return "root", "root", 0o600
+            if it.path == "enterprise/mtls_ca.pem":
+                return "root", "filament-kit", 0o644
+            return "root", "filament-kit", 0o640
+        if "/" not in it.path:
+            if it.path in SERVICE_READS:
+                return "root", "filament-kit", SERVICE_READS[it.path]
+            if it.path in WORLD_READS:
+                return "root", "root", WORLD_READS[it.path]
+    return "root", "root", 0o600
+
+
+class _PathKey(NamedTuple):
+    item: object
+    folder: tuple[int, int, int] | None = None
+
+
+def _decide(key: _PathKey) -> tuple[int, tuple[int, int] | None, bool]:
+    it = key.item
+    owner, group, mode = _policy(it, key.folder)
+    mode &= 0o2777 if it.kind == "root" else 0o777
+    ids = None
+    missing = False
+    if _is_root():
+        if owner.isdigit() and group.isdigit():
+            ids = (int(owner), int(group))
+        else:
+            ids = _ids(owner, group) or (_ids(owner, owner) if group != owner else None)
+        missing = ids is None
+    return mode, ids, missing
+
+
+def _perms_apply(path_key: _PathKey, fd: int) -> bool:
+    mode, ids, missing = _decide(path_key)
+    bio.fchmod(fd, mode)
+    if ids is not None:
+        bio.fchown(fd, *ids)
+    return not missing
+
+
+def _own(base: Path, it, folder: tuple[int, int, int] | None = None) -> bool:
+    key = _PathKey(it, folder)
+    path = base / it.path if it.path else base
+    if not safe_fs.supported():
+        mode, ids, missing = _decide(key)
+        bio.plain_chmod_chown(path, mode, ids)
+        return not missing
+    fd = safe_fs.open_node(path, base=base, allowed=safe_fs.owners(STATE_OWNER.get(it.root)))
+    try:
+        return _perms_apply(key, fd)
+    finally:
+        bio.close(fd)

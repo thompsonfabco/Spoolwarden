@@ -5,9 +5,9 @@ import threading
 
 import pytest
 
-from filament_kit import config
-from filament_kit.bridge import ams, mapping, snapshot
-from filament_kit.profiles import statexml
+from spoolwarden import config
+from spoolwarden.bridge import ams, mapping, snapshot
+from spoolwarden.profiles import statexml
 
 SERIAL = "SER1"
 SLOTS = {"A1": {"ams_id": 0, "tray_id": 0, "global_id": 0}, "HT-A": {"ams_id": 128, "tray_id": 0, "global_id": 128}}

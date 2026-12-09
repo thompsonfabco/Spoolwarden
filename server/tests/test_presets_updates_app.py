@@ -7,9 +7,9 @@ import logging
 import pytest
 from starlette.testclient import TestClient
 
-from filament_kit import config, pairing
-from filament_kit.api import create_app
-from filament_kit.profiles import builds, updates
+from spoolwarden import config, pairing
+from spoolwarden.api import create_app
+from spoolwarden.profiles import builds, updates
 
 import test_builds as TB
 import test_generate as TG
@@ -34,7 +34,7 @@ def test_a_paired_device_accepts_exactly_what_the_list_showed(app, caplog):
     b2 = _pending(sm)
     listed = c.get("/api/profiles/updates", headers=h).json()
     names = [u["name"] for u in listed["updates"]]
-    with caplog.at_level(logging.INFO, logger="filament_kit.profiles_api"):
+    with caplog.at_level(logging.INFO, logger="spoolwarden.profiles_api"):
         r = c.post("/api/profiles/updates/accept", headers=h, json={"stamp": listed["stamp"], "names": names[:1]})
     assert r.status_code == 200, r.text
     body = r.json()
@@ -87,7 +87,7 @@ def test_the_routes_need_a_token_and_the_presets_module(app, env):  # noqa: F811
 
 
 def test_the_web_unit_routes_are_in_its_token_scope():
-    from filament_kit.api import middleware as api
+    from spoolwarden.api import middleware as api
     assert ("POST", "/api/profiles/web/updates_accept") in api.WEB_ROUTES
     assert ("POST", "/api/profiles/web/restore_deleted") in api.WEB_ROUTES
 
@@ -96,8 +96,8 @@ def test_the_phone_web_app_lists_accepts_and_restores(env, monkeypatch):  # noqa
     """The kit's own /intake page: it reads the list in-process and sends the writes through the kit API with its
     web-role token (the web unit does the same), so the web token's scope is exercised too."""
     from test_setup_page import BASE, H, HOSTNAME, Helper, client
-    from filament_kit import modules, web_access
-    from filament_kit.web import slots
+    from spoolwarden import modules, web_access
+    from spoolwarden.web import slots
     cfg = config.load()
     cfg["web"] = {**cfg["web"], "lan": ["192.0.2.0/24"]}
     config.save(cfg)

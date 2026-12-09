@@ -10,8 +10,8 @@ import time
 
 import pytest
 
-from filament_kit import config, intake, local_intake_install as lii, pairing, reader_flash as rf
-from filament_kit.profiles import statexml
+from spoolwarden import config, intake, local_intake_install as lii, pairing, reader_flash as rf
+from spoolwarden.profiles import statexml
 
 DEVICES = [{"id": "d1", "name": "Kitchen", "hash": "a" * 64, "paired": 1700000000.5, "last_seen": 1.0,
             "expires": None, "claimed": 1700000001.0}]

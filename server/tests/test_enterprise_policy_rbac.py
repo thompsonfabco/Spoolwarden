@@ -5,11 +5,11 @@ import stat
 
 import pytest
 
-from filament_kit import config, pairing
-from filament_kit.enterprise import policy, rbac
-from filament_kit.enterprise.store import get as get_store
-from filament_kit.enterprise.store.repos import policy as policy_repos
-from filament_kit.enterprise.store.repos import roles as role_repos
+from spoolwarden import config, pairing
+from spoolwarden.enterprise import policy, rbac
+from spoolwarden.enterprise.store import get as get_store
+from spoolwarden.enterprise.store.repos import policy as policy_repos
+from spoolwarden.enterprise.store.repos import roles as role_repos
 
 
 @pytest.fixture
@@ -441,8 +441,8 @@ def test_users_create_and_roles_upsert_reject_privilege_escalation(enterprise_en
     import asyncio
     from types import SimpleNamespace
 
-    from filament_kit.setup_console import enterprise as enterprise_tab
-    from filament_kit.setup_page import Refused
+    from spoolwarden.setup_console import enterprise as enterprise_tab
+    from spoolwarden.setup_page import Refused
 
     class _FakePage:
         def guard(self, fn, write=False):
@@ -473,7 +473,7 @@ def test_users_create_and_roles_upsert_reject_privilege_escalation(enterprise_en
 
 
 def test_api_rbac_denied_fail_closed(enterprise_env):
-    from filament_kit.api import middleware as api
+    from spoolwarden.api import middleware as api
 
     pol = policy.load_policy()
     pol["toggles"]["rbac"] = True
@@ -495,8 +495,8 @@ def test_api_rbac_denied_fail_closed(enterprise_env):
 
 
 def test_api_legacy_device_tokens_disabled(enterprise_env, monkeypatch):
-    from filament_kit import config, modules
-    from filament_kit.api import middleware as api
+    from spoolwarden import config, modules
+    from spoolwarden.api import middleware as api
 
     monkeypatch.setattr(config, "load", lambda: {})
     monkeypatch.setattr(modules, "enabled", lambda _cfg: {"enterprise"})

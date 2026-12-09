@@ -16,11 +16,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from filament_kit import apply, backup, backup_crypt, config
-from filament_kit.apply import Action
-from filament_kit.enterprise.store import cluster, conninfo, drill, render, restore
-from filament_kit.enterprise.store.errors import RestorePendingError, StoreError, StoreUnavailable
-from filament_kit.enterprise.store.types import BackupSpec, DrillResult, RestoreResult
+from spoolwarden import apply, backup, backup_crypt, config
+from spoolwarden.apply import Action
+from spoolwarden.enterprise.store import cluster, conninfo, drill, render, restore
+from spoolwarden.enterprise.store.errors import RestorePendingError, StoreError, StoreUnavailable
+from spoolwarden.enterprise.store.types import BackupSpec, DrillResult, RestoreResult
 
 WINDOWS = sys.platform == "win32"
 posix_only = pytest.mark.skipif(WINDOWS, reason="POSIX executables and modes")
@@ -213,7 +213,7 @@ def test_rf002_a_dump_carrying_session_data_is_refused_and_plants_no_administrat
     assert _begin_user(pg_role_conn, token_hash) is None
     assert not (tmp_path / "rf002.xml").exists()                # refused before step 0: nothing to resume
     assert not (tmp_path / "work-rf002").exists()
-    from filament_kit.enterprise.store import audit_spool
+    from spoolwarden.enterprise.store import audit_spool
 
     spooled = [audit_spool._parse_spool_xml((audit_spool.spool_dir("root") / n).read_bytes())
                for n in audit_spool._list_spool_files(audit_spool.spool_dir("root"))]
@@ -318,7 +318,7 @@ def _crafted_dump(pg_cluster, pg_db, pg_role_conn, tmp_path, name: str) -> Path:
     _seed_policy(owner)
     _seed_user(owner, f"usr_{name}00000001"[:20], "alice")
     _release(owner)
-    from filament_kit.enterprise.store.restore import pg_dump_restore as restore_pg_dump
+    from spoolwarden.enterprise.store.restore import pg_dump_restore as restore_pg_dump
     dump = tmp_path / f"{name}.dump"
     _dump(pg_role_conn, dump)
     _append_to_copy_stmt(dump, "identity", "app_user", _PLANT_GRANT)
@@ -545,7 +545,7 @@ _COPY = "COPY identity.app_user (id, username) FROM stdin;\nusr_x\tbob\n\\.\n\n"
      "INSERT INTO ops.task_grant (process, task) VALUES ('service_r', 'signin');\nusr_x\tbob\n\\.\n", False),
 ])
 def test_rf002_the_load_script_holds_only_the_listed_copies(tmp_path, script, ok):
-    from filament_kit.enterprise.store.restore import pg_dump_restore as restore_pg_dump
+    from spoolwarden.enterprise.store.restore import pg_dump_restore as restore_pg_dump
     exe = _fake_pg_restore(tmp_path, script)
     listed = {("identity", "app_user")}
     if ok:
@@ -556,7 +556,7 @@ def test_rf002_the_load_script_holds_only_the_listed_copies(tmp_path, script, ok
 
 
 def test_rf002_rows_in_a_schema_only_table_after_the_load_refuse_step_4(pg_db, pg_role_conn):
-    from filament_kit.enterprise.store.restore import steps as restore_steps
+    from spoolwarden.enterprise.store.restore import steps as restore_steps
     owner = pg_role_conn("sw_owner")
     _seed_policy(owner)
     _seed_user(owner, "usr_rf002so0000001", "alice")
@@ -854,7 +854,7 @@ def test_rf086_resume_takes_allow_wider_only_from_the_caller(pg_cluster, pg_db, 
 
 
 def test_rf086_rf020_the_cli_resume_shows_the_preview_of_the_saved_dump_again(tmp_path, monkeypatch):
-    from filament_kit.enterprise import db_cli
+    from spoolwarden.enterprise import db_cli
 
     saved = tmp_path / "restore-x" / "target.dump"
     state = {"restore_id": "x", "step": "loaded", "dump_path": saved, "work_dir": saved.parent,
@@ -1005,7 +1005,7 @@ def _mark_row(pg_role_conn) -> None:
 
 
 def test_rf062_open_pools_and_reused_connections_refuse_once_the_row_appears(pg_db, pg_role_conn):
-    from filament_kit.enterprise.store import pool
+    from spoolwarden.enterprise.store import pool
 
     cfg = conninfo.load_config()
     pooled = pool._PooledConnector(cfg, "service_r", pool.PoolSpec(pooled=True, max_size=2, timeout=2.0))
@@ -1036,7 +1036,7 @@ def test_rf066_a_marker_path_that_cannot_be_searched_counts_as_present(tmp_path)
     locked.mkdir()
     (locked / "restore-pending.xml").write_text("<restore-pending step='schema'/>", encoding="utf-8")
     locked.chmod(0)
-    from filament_kit.enterprise.store.restore import models as restore_models
+    from spoolwarden.enterprise.store.restore import models as restore_models
     try:
         assert conninfo.read_restore_pending_file(locked / "restore-pending.xml") == ("", "unknown")
         assert restore_models._marker_present(locked / "restore-pending.xml")
@@ -1049,7 +1049,7 @@ def test_rf066_a_marker_path_that_cannot_be_searched_counts_as_present(tmp_path)
 
 
 def test_rf067_owner_jobs_and_the_drill_refuse_on_the_row_alone(pg_db, pg_role_conn):
-    from filament_kit.enterprise.store import admin_ops
+    from spoolwarden.enterprise.store import admin_ops
 
     conn = admin_ops.open_owner_connection()
     conn.close()
@@ -1134,10 +1134,10 @@ def test_rf065_only_the_off_to_on_apply_ends_sessions(tmp_path, monkeypatch):
         'dbname="sw" sslmode="verify-full" auth="cert"/>\n</enterprise-database>\n',
         encoding="utf-8",
     )
-    import filament_kit.enterprise.store as ent_store
+    import spoolwarden.enterprise.store as ent_store
 
     fake_remote = SimpleNamespace(render_remote_dropins=lambda cfg: {})
-    monkeypatch.setitem(sys.modules, "filament_kit.enterprise.store.remote", fake_remote)
+    monkeypatch.setitem(sys.modules, "spoolwarden.enterprise.store.remote", fake_remote)
     monkeypatch.setattr(ent_store, "remote", fake_remote, raising=False)
     calls: list[dict] = []
     monkeypatch.setattr(cluster, "migrate_and_import_events", lambda **kw: calls.append(kw) or (4, 0))

@@ -3,7 +3,7 @@ section header's buttons (as Overview and Slicer presets have theirs), and the F
 inline text link. Served with the data of test_hub_page_audit.py. The same skip rules as the page audit."""
 from __future__ import annotations
 
-from filament_kit import updates
+from spoolwarden import updates
 
 from test_hub_page_audit import UPDATES, hub_app  # noqa: F401
 from test_hub_presets_ui import _drive, hub  # noqa: F401
@@ -32,7 +32,7 @@ def test_check_now_and_update_are_the_section_header_buttons_and_features_is_an_
 
 
 def test_label_reader_updates_card_shows_installed_and_newer_and_starts_update(hub, monkeypatch, tmp_path):
-    from filament_kit import local_intake_install as lii
+    from spoolwarden import local_intake_install as lii
     monkeypatch.setattr(updates, "view", lambda cfg: {**UPDATES, "module_on": False})
     monkeypatch.setattr(lii, "installed", lambda: {"version": "0.1.0", "tier": "cpu", "port": 9091, "at": 1700000000, "previous": None})
     monkeypatch.setattr(lii, "saved_plan", lambda now=None: {

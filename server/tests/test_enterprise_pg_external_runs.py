@@ -4,8 +4,8 @@ from uuid import uuid4
 
 import pytest
 
-from filament_kit.enterprise.store.repos import production_gateway_status, production_runs
-from filament_kit.plugins.print_management.fleet import Observation
+from spoolwarden.enterprise.store.repos import production_gateway_status, production_runs
+from spoolwarden.plugins.print_management.fleet import Observation
 
 
 def _profile(owner, printer, operator):
@@ -54,8 +54,8 @@ def test_first_reconnect_restart_replay_and_recovery(pg_store, pg_role_conn):
 
 
 def test_projection_consumers_replay_and_scope(pg_store, pg_role_conn):
-    from filament_kit import alerts_api, config, events, rules
-    from filament_kit.setup_console.history_tab import _export_enterprise_activity
+    from spoolwarden import alerts_api, config, events, rules
+    from spoolwarden.setup_console.history_tab import _export_enterprise_activity
 
     config.save({"modules": {"enterprise": True}})
     owner = pg_role_conn("sw_owner", autocommit=True)
@@ -93,7 +93,7 @@ def test_projection_consumers_replay_and_scope(pg_store, pg_role_conn):
 def test_fresh_collector_during_known_run_closes_observation_as_indeterminate(pg_store, pg_role_conn, monkeypatch):
     from types import SimpleNamespace
 
-    from filament_kit.plugins.print_management import external_runs as ingest
+    from spoolwarden.plugins.print_management import external_runs as ingest
 
     owner = pg_role_conn("sw_owner", autocommit=True)
     _profile(owner, "printer", "original-owner")
@@ -132,8 +132,8 @@ def test_fresh_collector_during_known_run_closes_observation_as_indeterminate(pg
 def test_family_free_hub_schedules_only_service_health(pg_store, pg_role_conn, monkeypatch):
     from types import SimpleNamespace
 
-    from filament_kit import __main__ as hub
-    from filament_kit.plugins.print_management import external_runs as ingest
+    from spoolwarden import __main__ as hub
+    from spoolwarden.plugins.print_management import external_runs as ingest
 
     cfg = {"modules": {"server": True, "enterprise": True, "print_management": True}}
     monkeypatch.setattr(hub.config, "load", lambda: cfg)
@@ -160,7 +160,7 @@ def test_family_free_hub_schedules_only_service_health(pg_store, pg_role_conn, m
 
 
 def test_restored_health_mapping_keeps_one_rule_intent(pg_cluster, pg_db, pg_store, pg_role_conn, tmp_path, monkeypatch):
-    from filament_kit import config, rule_journal, rules
+    from spoolwarden import config, rule_journal, rules
     from test_enterprise_pg_restore_scope import _dump, _release, _run, _seed_policy
 
     owner = pg_role_conn("sw_owner")

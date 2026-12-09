@@ -20,13 +20,13 @@ from pathlib import Path
 import enterprise_seal
 import pytest
 
-from filament_kit import config, event_sink, pairing, helper as setup_helper
-from filament_kit.helper import _auth_factors, ops_enterprise_policy
-from filament_kit.enterprise import policy, rbac, service_accounts, sessions, users
-from filament_kit.enterprise.auth import helper_client
+from spoolwarden import config, event_sink, pairing, helper as setup_helper
+from spoolwarden.helper import _auth_factors, ops_enterprise_policy
+from spoolwarden.enterprise import policy, rbac, service_accounts, sessions, users
+from spoolwarden.enterprise.auth import helper_client
 
 ROOT = Path(__file__).resolve().parents[2]
-PKG = ROOT / "server" / "filament_kit"
+PKG = ROOT / "server" / "spoolwarden"
 STORE_DIR = PKG / "enterprise" / "store"
 MIGRATIONS_DIR = STORE_DIR / "migrations"
 AUTH_CORE_FILES = (
@@ -195,8 +195,8 @@ def test_invariant_9_core_files_hold_no_closed_provider_list():
 def test_invariant_9_helper_accepts_registered_helper_providers_only(monkeypatch):
     """The helper resolves a provider through the registry: any provider with verifier == "helper" is accepted and
     its kind comes from the provider; a kit-verified or unknown id is refused."""
-    from filament_kit.enterprise.auth import registry
-    from filament_kit.enterprise.auth.types import Kind
+    from spoolwarden.enterprise.auth import registry
+    from spoolwarden.enterprise.auth.types import Kind
 
     class _Prov:
         def __init__(self, pid, verifier, kind):
@@ -566,7 +566,7 @@ def test_invariant_13_zero_enterprise_xml_state_files_when_enabled(tmp_path, mon
 def test_phishing_resistant_toggles_are_refused_while_no_provider_is_phishing_resistant(monkeypatch):
     """require_phishing_resistant_* is refused at save (policy and the helper's
     policy_set) while no registered provider is phishing-resistant; one registered provider lifts the refusal."""
-    from filament_kit.enterprise.auth import registry
+    from spoolwarden.enterprise.auth import registry
 
     from types import SimpleNamespace
 

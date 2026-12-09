@@ -10,12 +10,13 @@ from unittest.mock import MagicMock, patch
 import pytest
 from starlette.testclient import TestClient
 
-from filament_kit import api, config, modules, pairing, helper as setup_helper, setup_page, trusted
-from filament_kit.helper import tx as helper_tx
-from filament_kit.enterprise import rbac
-from filament_kit.enterprise.auth import helper_client, registry, signin
-from filament_kit.enterprise.auth.signin import factor_dispatch as signin_fd
-from filament_kit.enterprise.auth.types import (
+from spoolwarden import newnames
+from spoolwarden import api, config, modules, pairing, helper as setup_helper, setup_page, trusted
+from spoolwarden.helper import tx as helper_tx
+from spoolwarden.enterprise import rbac
+from spoolwarden.enterprise.auth import helper_client, registry, signin
+from spoolwarden.enterprise.auth.signin import factor_dispatch as signin_fd
+from spoolwarden.enterprise.auth.types import (
     AccountRef,
     Assurance,
     Challenge,
@@ -28,11 +29,11 @@ from filament_kit.enterprise.auth.types import (
     Principal,
     UiDescriptor,
 )
-from filament_kit.enterprise.store.errors import PermissionDenied, RestorePendingError, StoreUnavailable
-from filament_kit.enterprise.store.types import PublicPolicyRow
+from spoolwarden.enterprise.store.errors import PermissionDenied, RestorePendingError, StoreUnavailable
+from spoolwarden.enterprise.store.types import PublicPolicyRow
 
 ROOT = Path(__file__).resolve().parents[2]
-SERVER_PKG = ROOT / "server" / "filament_kit"
+SERVER_PKG = ROOT / "server" / "spoolwarden"
 
 
 def _make_session_dict(
@@ -259,12 +260,12 @@ def test_setup_page_pre_signin_unlock_gate_uses_public_policy_active_admin_exist
         return {"ok": True, "users": [], "roles": [], "sessions": []}
 
     app = _build_app(monkeypatch, helper_fn=fake_helper)
-    monkeypatch.setattr("filament_kit.enterprise.policy.load_policy", lambda *a, **kw: {"toggles": {"multiuser_login": True}, "network": {}})
-    monkeypatch.setattr("filament_kit.enterprise.policy.setup_code_fallback_break_glass", lambda: None)
+    monkeypatch.setattr("spoolwarden.enterprise.policy.load_policy", lambda *a, **kw: {"toggles": {"multiuser_login": True}, "network": {}})
+    monkeypatch.setattr("spoolwarden.enterprise.policy.setup_code_fallback_break_glass", lambda: None)
 
     # No active admin exists yet -> explicit X-Setup-Code unlocks
     pub_no_admin = _make_pub_policy(active_admin_exists=False)
-    monkeypatch.setattr("filament_kit.enterprise.store.get", lambda proc="service": _fake_store(pub_no_admin))
+    monkeypatch.setattr("spoolwarden.enterprise.store.get", lambda proc="service": _fake_store(pub_no_admin))
     with TestClient(app) as client:
         r = client.get("/setup/api/enterprise/overview", headers={"X-Setup-Code": "12345678"})
         assert r.status_code == 200
@@ -273,7 +274,7 @@ def test_setup_page_pre_signin_unlock_gate_uses_public_policy_active_admin_exist
     # Active admin exists and no break-glass -> X-Setup-Code fallback refused (401 login_required)
     helper_calls.clear()
     pub_has_admin = _make_pub_policy(active_admin_exists=True)
-    monkeypatch.setattr("filament_kit.enterprise.store.get", lambda proc="service": _fake_store(pub_has_admin))
+    monkeypatch.setattr("spoolwarden.enterprise.store.get", lambda proc="service": _fake_store(pub_has_admin))
     with TestClient(app) as client:
         r = client.get("/setup/api/enterprise/overview", headers={"X-Setup-Code": "12345678"})
         assert r.status_code == 401
@@ -301,10 +302,10 @@ def test_setup_code_grant_ref_captured_and_dropped_on_explicit_code_and_trusted_
         "modules": {"server": True, "enterprise": True},
         "web": {"lan": ["127.0.0.0/8"]},
     })
-    monkeypatch.setattr("filament_kit.setup_code.is_set", lambda: True)
-    monkeypatch.setattr("filament_kit.enterprise.policy.load_policy", lambda *a, **kw: {"toggles": {"multiuser_login": False}, "network": {}})
+    monkeypatch.setattr("spoolwarden.setup_code.is_set", lambda: True)
+    monkeypatch.setattr("spoolwarden.enterprise.policy.load_policy", lambda *a, **kw: {"toggles": {"multiuser_login": False}, "network": {}})
     pub = _make_pub_policy(toggles=("local_accounts", "setup_code_fallback"), active_admin_exists=True)
-    monkeypatch.setattr("filament_kit.enterprise.store.get", lambda proc="service": _fake_store(pub))
+    monkeypatch.setattr("spoolwarden.enterprise.store.get", lambda proc="service": _fake_store(pub))
 
     async def probe(request, body):
         prin = getattr(request.state, "principal", None)
@@ -359,13 +360,13 @@ def test_setup_page_helper_calls_store_reply_events_when_enterprise_off(monkeypa
 def test_client_login_redirect_and_consent_flow_local_and_federated(monkeypatch):
     app = _build_app(monkeypatch, helper_fn=lambda req: {"ok": True})
     pub = _make_pub_policy(admins_local_only=False)
-    monkeypatch.setattr("filament_kit.enterprise.store.get", lambda proc="service": _fake_store(pub))
-    monkeypatch.setattr("filament_kit.enterprise.policy.load_policy", lambda *a, **kw: {"toggles": {"multiuser_login": True}, "network": {}})
+    monkeypatch.setattr("spoolwarden.enterprise.store.get", lambda proc="service": _fake_store(pub))
+    monkeypatch.setattr("spoolwarden.enterprise.policy.load_policy", lambda *a, **kw: {"toggles": {"multiuser_login": True}, "network": {}})
     challenge = "A" * 43
     q = f"redirect_uri=http://127.0.0.1:43210/cb&code_challenge={challenge}&code_challenge_method=S256&state=st1&client_type=pc-sync"
 
     # Unauthenticated -> 302 /auth/login?<query>
-    monkeypatch.setattr("filament_kit.enterprise.sessions.validate_session", lambda tok, **kw: None)
+    monkeypatch.setattr("spoolwarden.enterprise.sessions.validate_session", lambda tok, **kw: None)
     with TestClient(app, follow_redirects=False) as client:
         r0 = client.get(f"/auth/client-login?{q}")
         assert r0.status_code == 302
@@ -374,7 +375,7 @@ def test_client_login_redirect_and_consent_flow_local_and_federated(monkeypatch)
 
     # Authenticated local browser session -> 302 consent -> GET consent ("desktop sync") -> POST consent (enterprise_pkce_create_local)
     sess = _make_session_dict(source="local", auth_method="local")
-    monkeypatch.setattr("filament_kit.enterprise.sessions.validate_session", lambda tok, **kw: sess)
+    monkeypatch.setattr("spoolwarden.enterprise.sessions.validate_session", lambda tok, **kw: sess)
     helper_ops = []
 
     def fake_transport(req):
@@ -391,7 +392,7 @@ def test_client_login_redirect_and_consent_flow_local_and_federated(monkeypatch)
             loc = r1.headers["location"]
             assert loc.startswith("/auth/client-login/consent?id=")
             rec_id = loc.split("id=", 1)[1]
-            consent_cookie = r1.cookies.get("__Host-fk_consent")
+            consent_cookie = r1.cookies.get(newnames.CONSENT_COOKIE)
             assert consent_cookie
 
             r2 = client.get(loc, cookies={"__Host-fk_consent": consent_cookie})
@@ -411,9 +412,9 @@ def test_client_login_redirect_and_consent_flow_local_and_federated(monkeypatch)
 
     # admins_local_only blocks non-local admin on /auth/client-login
     pub_local_only = _make_pub_policy(admins_local_only=True)
-    monkeypatch.setattr("filament_kit.enterprise.store.get", lambda proc="service": _fake_store(pub_local_only))
+    monkeypatch.setattr("spoolwarden.enterprise.store.get", lambda proc="service": _fake_store(pub_local_only))
     fed_admin_sess = _make_session_dict(source="oidc", auth_method="oidc", role="administrator", role_admin_class=True, aal=1, amr=["fed"])
-    monkeypatch.setattr("filament_kit.enterprise.sessions.validate_session", lambda tok, **kw: fed_admin_sess)
+    monkeypatch.setattr("spoolwarden.enterprise.sessions.validate_session", lambda tok, **kw: fed_admin_sess)
     with TestClient(app, follow_redirects=False) as client:
         r4 = client.get(f"/auth/client-login?{q}", cookies={setup_page.sessions.SESSION_COOKIE: "fks_fed"})
         assert r4.status_code == 403
@@ -422,7 +423,7 @@ def test_client_login_redirect_and_consent_flow_local_and_federated(monkeypatch)
 
 def test_client_login_json_consent_form_on_login_and_mfa_verify(monkeypatch):
     app = _build_app(monkeypatch, helper_fn=lambda req: {"ok": True})
-    monkeypatch.setattr("filament_kit.enterprise.store.get", lambda proc="service": _fake_store(_make_pub_policy()))
+    monkeypatch.setattr("spoolwarden.enterprise.store.get", lambda proc="service": _fake_store(_make_pub_policy()))
     sess = _make_session_dict()
     prin = _make_principal()
     challenge = "B" * 43
@@ -458,7 +459,7 @@ def test_client_login_json_consent_form_on_login_and_mfa_verify(monkeypatch):
         assert body["ok"] is True
         assert body["user"]["username"] == "alice"
         assert body["redirect_uri"].startswith("/auth/client-login/consent?id=")
-        assert r.cookies.get("__Host-fk_consent")
+        assert r.cookies.get(newnames.CONSENT_COOKIE)
 
     # 2) POST /auth/mfa/verify serves BOTH 200 JSON form (Accept: application/json) AND 302 redirect form
     monkeypatch.setattr(
@@ -479,7 +480,7 @@ def test_client_login_json_consent_form_on_login_and_mfa_verify(monkeypatch):
         )
         assert r_json.status_code == 200
         assert r_json.json()["redirect_uri"].startswith("/auth/client-login/consent?id=")
-        assert r_json.cookies.get("__Host-fk_consent")
+        assert r_json.cookies.get(newnames.CONSENT_COOKIE)
 
         r_redir = client.post(
             "/auth/mfa/verify",
@@ -488,7 +489,7 @@ def test_client_login_json_consent_form_on_login_and_mfa_verify(monkeypatch):
         )
         assert r_redir.status_code == 302
         assert r_redir.headers["location"].startswith("/auth/client-login/consent?id=")
-        assert r_redir.cookies.get("__Host-fk_consent")
+        assert r_redir.cookies.get(newnames.CONSENT_COOKIE)
 
 
 def test_api_auth_exchange_frozen_wire_shape_and_errors(monkeypatch):
@@ -512,7 +513,7 @@ def test_api_auth_exchange_frozen_wire_shape_and_errors(monkeypatch):
 
     monkeypatch.setattr(signin, "exchange_pkce", fake_exchange)
     # the route's store check reads the public policy before the exchange: a store that answers it
-    monkeypatch.setattr("filament_kit.enterprise.store.get", lambda proc="service": _fake_store())
+    monkeypatch.setattr("spoolwarden.enterprise.store.get", lambda proc="service": _fake_store())
     cb = "http://127.0.0.1:43210/cb"
     with TestClient(app) as client:
         # every code is minted for a redirect: an exchange that names none is refused before any code is tried
@@ -545,7 +546,7 @@ def test_api_auth_exchange_frozen_wire_shape_and_errors(monkeypatch):
 
         # a store that does not answer the policy read: 503 before any code is exchanged
         tries = len(seen_args)
-        monkeypatch.setattr("filament_kit.enterprise.store.get",
+        monkeypatch.setattr("spoolwarden.enterprise.store.get",
                             lambda proc="service": _fake_store(read_error=StoreUnavailable("pg down")))
         r_unread = client.post("/api/auth/exchange", json={"code": "good", "code_verifier": "ver_123",
                                                            "redirect_uri": cb})
@@ -607,11 +608,11 @@ def test_generic_factor_routes_serve_newly_registered_provider_on_api_and_hub(mo
     registry.register(dummy)
     try:
         app = _build_app(monkeypatch, helper_fn=lambda req: {"ok": True})
-        monkeypatch.setattr("filament_kit.enterprise.store.get", lambda proc="service": _fake_store(_make_pub_policy()))
-        monkeypatch.setattr("filament_kit.enterprise.policy.load_policy", lambda *a, **kw: {"toggles": {"local_accounts": True}, "network": {}})
+        monkeypatch.setattr("spoolwarden.enterprise.store.get", lambda proc="service": _fake_store(_make_pub_policy()))
+        monkeypatch.setattr("spoolwarden.enterprise.policy.load_policy", lambda *a, **kw: {"toggles": {"local_accounts": True}, "network": {}})
         sess = _make_session_dict()
         prin = _make_principal()
-        monkeypatch.setattr("filament_kit.enterprise.sessions.validate_session", lambda tok, **kw: sess)
+        monkeypatch.setattr("spoolwarden.enterprise.sessions.validate_session", lambda tok, **kw: sess)
         # the engine is faked below, so a try waits in no account gate (the gate reads the store this fake lacks)
         monkeypatch.setattr(signin, "gate_place", lambda ctx, **kw: signin.GatePlace())
         monkeypatch.setattr(
@@ -720,16 +721,16 @@ def test_b02_mfa_disable_enrol_code_op_and_ldap_directory_url_text(monkeypatch):
         return {"ok": True}
 
     app = _build_app(monkeypatch, helper_fn=fake_helper)
-    monkeypatch.setattr("filament_kit.enterprise.store.get", lambda proc="service": _fake_store(_make_pub_policy()))
+    monkeypatch.setattr("spoolwarden.enterprise.store.get", lambda proc="service": _fake_store(_make_pub_policy()))
     sess = _make_session_dict()
-    monkeypatch.setattr("filament_kit.enterprise.sessions.validate_session", lambda tok, **kw: sess)
-    monkeypatch.setattr("filament_kit.enterprise.policy.load_policy", lambda *a, **kw: {
+    monkeypatch.setattr("spoolwarden.enterprise.sessions.validate_session", lambda tok, **kw: sess)
+    monkeypatch.setattr("spoolwarden.enterprise.policy.load_policy", lambda *a, **kw: {
         "toggles": {"multiuser_login": True, "rbac": True},
         "network": {},
         "ldap": {"url": "ldaps://old.example:636", "bind_dn": "cn=bind", "verify_tls": True, "starttls": False},
     })
-    monkeypatch.setattr("filament_kit.enterprise.users.get_user", lambda uid, **kw: {"id": uid, "username": "bob", "role": "viewer", "active": True})
-    monkeypatch.setattr("filament_kit.enterprise.users.get_secret", lambda name: "saved_pw" if name == "ldap_bind_pw" else "")
+    monkeypatch.setattr("spoolwarden.enterprise.users.get_user", lambda uid, **kw: {"id": uid, "username": "bob", "role": "viewer", "active": True})
+    monkeypatch.setattr("spoolwarden.enterprise.users.get_secret", lambda name: "saved_pw" if name == "ldap_bind_pw" else "")
     monkeypatch.setattr(signin, "step_up_requirement", lambda *a, **kw: None)
 
     revoked = []
@@ -762,8 +763,8 @@ def test_b02_mfa_disable_enrol_code_op_and_ldap_directory_url_text(monkeypatch):
 def test_store_unavailable_and_restore_pending_map_to_503_never_401(monkeypatch, exc_cls):
     app = _build_app(monkeypatch, helper_fn=lambda req: {"ok": True})
     err = exc_cls("database offline")
-    monkeypatch.setattr("filament_kit.enterprise.store.get", lambda proc="service": _fake_store(read_error=err))
-    monkeypatch.setattr("filament_kit.enterprise.sessions.validate_session", lambda tok, **kw: (_ for _ in ()).throw(err))
+    monkeypatch.setattr("spoolwarden.enterprise.store.get", lambda proc="service": _fake_store(read_error=err))
+    monkeypatch.setattr("spoolwarden.enterprise.sessions.validate_session", lambda tok, **kw: (_ for _ in ()).throw(err))
     monkeypatch.setattr(signin, "begin", lambda *a, **kw: (_ for _ in ()).throw(err))
     monkeypatch.setattr(signin, "exchange_pkce", lambda *a, **kw: (_ for _ in ()).throw(err))
 
@@ -784,7 +785,7 @@ def test_store_unavailable_and_restore_pending_map_to_503_never_401(monkeypatch,
 
 def test_permission_denied_maps_to_401(monkeypatch):
     app = _build_app(monkeypatch, helper_fn=lambda req: {"ok": True})
-    monkeypatch.setattr("filament_kit.enterprise.sessions.validate_session", lambda tok, **kw: (_ for _ in ()).throw(PermissionDenied("session ended")))
+    monkeypatch.setattr("spoolwarden.enterprise.sessions.validate_session", lambda tok, **kw: (_ for _ in ()).throw(PermissionDenied("session ended")))
     with TestClient(app) as client:
         r = client.get("/api/auth/me", headers={"Authorization": "Bearer fks_revoked"})
         assert r.status_code == 401
@@ -796,9 +797,9 @@ def test_permission_denied_maps_to_401(monkeypatch):
 
 def test_non_interactive_tokens_resolve_to_principal_and_step_up_enforced(monkeypatch):
     app = _build_app(monkeypatch, helper_fn=lambda req: {"ok": True})
-    monkeypatch.setattr("filament_kit.enterprise.store.get", lambda proc="service": _fake_store(_make_pub_policy(), device_role="device"))
-    monkeypatch.setattr("filament_kit.enterprise.policy.load_policy", lambda *a, **kw: {"toggles": {"multiuser_login": True, "rbac": True, "allow_legacy_device_tokens": True}, "network": {}})
-    monkeypatch.setattr("filament_kit.enterprise.policy.get_toggles", lambda *a, **kw: {"multiuser_login": True, "rbac": True, "allow_legacy_device_tokens": True})
+    monkeypatch.setattr("spoolwarden.enterprise.store.get", lambda proc="service": _fake_store(_make_pub_policy(), device_role="device"))
+    monkeypatch.setattr("spoolwarden.enterprise.policy.load_policy", lambda *a, **kw: {"toggles": {"multiuser_login": True, "rbac": True, "allow_legacy_device_tokens": True}, "network": {}})
+    monkeypatch.setattr("spoolwarden.enterprise.policy.get_toggles", lambda *a, **kw: {"multiuser_login": True, "rbac": True, "allow_legacy_device_tokens": True})
 
     # Device token resolves via ctx.begin_device
     monkeypatch.setattr(pairing, "authorize", lambda tok, client=None: ("dev_1", None) if tok == "dev_tok" else None)
@@ -810,7 +811,7 @@ def test_non_interactive_tokens_resolve_to_principal_and_step_up_enforced(monkey
         assert r_dev.json()["device"] == "dev_1"
 
     # Service account token resolves to Principal(type="service")
-    monkeypatch.setattr("filament_kit.enterprise.service_accounts.verify_token", lambda tok, client_ip="": {"id": "sa_1111222233334444", "name": "ci", "role": "operator"} if tok == "fka_tok" else None)
+    monkeypatch.setattr("spoolwarden.enterprise.service_accounts.verify_token", lambda tok, client_ip="": {"id": "sa_1111222233334444", "name": "ci", "role": "operator"} if tok == "fka_tok" else None)
     with TestClient(app) as client:
         r_sa = client.get("/api/auth/me", headers={"Authorization": "Bearer fka_tok"})
         assert r_sa.status_code == 200
@@ -818,7 +819,7 @@ def test_non_interactive_tokens_resolve_to_principal_and_step_up_enforced(monkey
 
     # RBAC step-up returns 403 step_up_required on Kit API, Hub, and POST /setup/api/job
     sess = _make_session_dict(aal=1, amr=["pwd"])
-    monkeypatch.setattr("filament_kit.enterprise.sessions.validate_session", lambda tok, **kw: sess)
+    monkeypatch.setattr("spoolwarden.enterprise.sessions.validate_session", lambda tok, **kw: sess)
     monkeypatch.setattr(
         signin,
         "step_up_requirement",
@@ -851,12 +852,12 @@ def test_non_interactive_tokens_resolve_to_principal_and_step_up_enforced(monkey
 
 def test_restrictions_enforced_via_auth_restrictions_module(monkeypatch):
     app = _build_app(monkeypatch, helper_fn=lambda req: {"ok": True})
-    monkeypatch.setattr("filament_kit.enterprise.store.get", lambda proc="service": _fake_store(_make_pub_policy()))
-    monkeypatch.setattr("filament_kit.enterprise.policy.load_policy", lambda *a, **kw: {"toggles": {"multiuser_login": True, "rbac": True}, "network": {}})
+    monkeypatch.setattr("spoolwarden.enterprise.store.get", lambda proc="service": _fake_store(_make_pub_policy()))
+    monkeypatch.setattr("spoolwarden.enterprise.policy.load_policy", lambda *a, **kw: {"toggles": {"multiuser_login": True, "rbac": True}, "network": {}})
 
     # enrol_factor restriction blocks normal routes, allows /api/auth/me and /api/auth/mfa/enroll
     sess_mfa = _make_session_dict(restrictions=["enrol_factor"])
-    monkeypatch.setattr("filament_kit.enterprise.sessions.validate_session", lambda tok, **kw: sess_mfa)
+    monkeypatch.setattr("spoolwarden.enterprise.sessions.validate_session", lambda tok, **kw: sess_mfa)
     with TestClient(app) as client:
         r_blocked = client.get("/api/spools", headers={"Authorization": "Bearer fks_r"})
         assert r_blocked.status_code == 403
@@ -880,9 +881,9 @@ def test_enterprise_overview_includes_database_panel_and_toggles_admins_local_on
         return {"ok": True, "users": [], "roles": [], "sessions": []}
 
     app = _build_app(monkeypatch, helper_fn=fake_helper)
-    monkeypatch.setattr("filament_kit.enterprise.store.get", lambda proc="service": _fake_store(_make_pub_policy()))
-    monkeypatch.setattr("filament_kit.enterprise.policy.load_policy", lambda *a, **kw: {"toggles": {"multiuser_login": True, "rbac": True}, "network": {}})
-    monkeypatch.setattr("filament_kit.enterprise.policy.get_toggles", lambda *a, **kw: {"multiuser_login": True, "rbac": True, "admins_local_only": False})
+    monkeypatch.setattr("spoolwarden.enterprise.store.get", lambda proc="service": _fake_store(_make_pub_policy()))
+    monkeypatch.setattr("spoolwarden.enterprise.policy.load_policy", lambda *a, **kw: {"toggles": {"multiuser_login": True, "rbac": True}, "network": {}})
+    monkeypatch.setattr("spoolwarden.enterprise.policy.get_toggles", lambda *a, **kw: {"multiuser_login": True, "rbac": True, "admins_local_only": False})
     monkeypatch.setattr(signin, "step_up_requirement", lambda *a, **kw: None)
 
     db_summary = {
@@ -897,10 +898,10 @@ def test_enterprise_overview_includes_database_panel_and_toggles_admins_local_on
         "restore_incomplete": None,
         "break_glass": False,
     }
-    monkeypatch.setattr("filament_kit.enterprise.store.health.db_panel_summary", lambda: db_summary)
+    monkeypatch.setattr("spoolwarden.enterprise.store.health.db_panel_summary", lambda: db_summary)
 
     admin_sess = _make_session_dict(role="administrator", role_admin_class=True)
-    monkeypatch.setattr("filament_kit.enterprise.sessions.validate_session", lambda tok, **kw: admin_sess)
+    monkeypatch.setattr("spoolwarden.enterprise.sessions.validate_session", lambda tok, **kw: admin_sess)
     with TestClient(app) as client:
         r_ov = client.get("/setup/api/enterprise/overview", cookies={setup_page.sessions.SESSION_COOKIE: "fks_admin"})
         assert r_ov.status_code == 200
@@ -916,8 +917,8 @@ def test_enterprise_overview_includes_database_panel_and_toggles_admins_local_on
 
     # Non-administrator role cannot change admins_local_only
     non_admin_sess = _make_session_dict(role="toggles_mgr", role_admin_class=False)
-    monkeypatch.setattr("filament_kit.enterprise.sessions.validate_session", lambda tok, **kw: non_admin_sess)
-    monkeypatch.setattr("filament_kit.enterprise.rbac.allows", lambda role, fn_key, need, **kw: True)
+    monkeypatch.setattr("spoolwarden.enterprise.sessions.validate_session", lambda tok, **kw: non_admin_sess)
+    monkeypatch.setattr("spoolwarden.enterprise.rbac.allows", lambda role, fn_key, need, **kw: True)
     # a custom role is read from the store; the fake store has none, so the session's role is given here
     real_get_role = rbac.get_role
     monkeypatch.setattr(rbac, "get_role", lambda rid, **kw: (

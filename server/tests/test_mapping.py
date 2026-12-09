@@ -5,13 +5,13 @@ import time
 
 import pytest
 
-from filament_kit import cli, config, secret_input
-from filament_kit.cli import printer_map
-from filament_kit.bridge import ams, calib3mf, connection, mapping, registry, slottest
-from filament_kit.bridge.calib3mf import CalibResult
-from filament_kit.bridge.connection import Manager, PrinterOffline, UnknownPrinter
-from filament_kit.bridge.slottest import PrinterBusy, SlotTestResult
-from filament_kit.profiles import statexml
+from spoolwarden import cli, config, secret_input
+from spoolwarden.cli import printer_map
+from spoolwarden.bridge import ams, calib3mf, connection, mapping, registry, slottest
+from spoolwarden.bridge.calib3mf import CalibResult
+from spoolwarden.bridge.connection import Manager, PrinterOffline, UnknownPrinter
+from spoolwarden.bridge.slottest import PrinterBusy, SlotTestResult
+from spoolwarden.profiles import statexml
 from fakes.fake_paho import FakeClient
 
 SERIAL = "01P00A111111111"

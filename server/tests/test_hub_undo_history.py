@@ -286,8 +286,8 @@ out.toasts = t.length;
     assert page["more"] == "More actions for spools"
     assert page["heading"] == "Download as CSV"
     assert page["spools"]["items"] == [
-        "Print inventory sheet", "Export filtered inventory", "Spools (Spoolman's file)",
-        "Filaments (Spoolman's file)", "Import from CSV", "Record a replacement inventory database",
+        "Print inventory sheet", "Export filtered inventory", "Spools (inventory file)",
+        "Filaments (inventory file)", "Import from CSV", "Record a replacement inventory database",
     ]
     assert page["spools"]["lockedAsks"] and page["spools"]["lockedCalls"] == 0 and page["filaments"]["lockedCalls"] == 0
     assert page["spools"]["calls"] == [f"GET export/spoolman-spools.csv {code}"] and page["spools"]["files"] == ["spoolman-spools.csv"]

@@ -10,12 +10,12 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit.profiles import statexml
-from filament_kit import config, library, pairing, profiles
-from filament_kit.profiles import inapp as inapp_mod
-from filament_kit.bridge import registry
-from filament_kit.bridge.registry import Printer
-from filament_kit.profiles import builds, errors, generate as G
+from spoolwarden.profiles import statexml
+from spoolwarden import config, library, pairing, profiles
+from spoolwarden.profiles import inapp as inapp_mod
+from spoolwarden.bridge import registry
+from spoolwarden.bridge.registry import Printer
+from spoolwarden.profiles import builds, errors, generate as G
 
 import test_generate as TG
 
@@ -101,7 +101,7 @@ def test_tree_hash_contract(tmp_path):
 
 
 def test_tree_hash_matches_pc_sync(tmp_path):
-    spec = importlib.util.spec_from_file_location("fksync_treehash", REPO / "pc-sync" / "fksync" / "treehash.py")
+    spec = importlib.util.spec_from_file_location("sw_sync_treehash", REPO / "pc-sync" / "sw_sync" / "treehash.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     root = tmp_path / "t"
@@ -477,7 +477,7 @@ def test_empty_system_upload_is_refused_and_keeps_the_old_store():
 def test_system_store_parses_outside_the_live_lock(monkeypatch):
     pair("a")
     builds.store_upload("system", io.BytesIO(system_zip()), device_id="a")
-    from filament_kit.profiles import bbl
+    from spoolwarden.profiles import bbl
     held = []
     real = bbl.Store.parse
 
@@ -640,7 +640,7 @@ def test_set_state_is_one_locked_read_modify_write(env, monkeypatch):
 
 
 def test_status_says_the_pc_must_sync_while_waiting_on_live(env, capsys):
-    from filament_kit import cli
+    from spoolwarden import cli
     synced(env)
     b1 = builds.run_build(env, now=TG.NOW)["stamp"]
     builds.store_upload("live", io.BytesIO(_live_zip_of(b1)), device_id="a", user_id="1")
@@ -734,7 +734,7 @@ def test_repaired_pc_keeps_the_owners_inapp_edits_and_notes(env):
     name = TG.sunlu(TG.H2D, "0.4")
     cfg = json.loads((profiles_dir() / "builds" / b1 / "base" / f"{name}.json").read_text(encoding="utf-8"))
     flow = ["0.91"] * len(cfg["filament_flow_ratio"])
-    notes = cfg["filament_notes"].replace("Spoolman filament ids", "dry 8 h first\nSpoolman filament ids")
+    notes = cfg["filament_notes"].replace("Inventory filament ids", "dry 8 h first\nInventory filament ids")
     builds.store_upload("live", io.BytesIO(_live_zip_of(b1, edit={name: {"filament_flow_ratio": flow,
                                                                         "filament_notes": notes}})),
                         device_id="a", user_id="1")
@@ -753,7 +753,7 @@ def test_repaired_pc_keeps_the_owners_inapp_edits_and_notes(env):
     got = json.loads((profiles_dir() / "builds" / b3["stamp"] / "base" / f"{name}.json").read_text(encoding="utf-8"))
     assert got["filament_flow_ratio"] == flow
     lines_ = got["filament_notes"].splitlines()
-    assert lines_[-3:-1] == [inapp_mod.MARK, "dry 8 h first"] and lines_[-1].startswith("Spoolman filament ids:")
+    assert lines_[-3:-1] == [inapp_mod.MARK, "dry 8 h first"] and lines_[-1].startswith("Inventory filament ids:")
     # once the new PC installs that build, its record carries them on (owner-edits.json is no longer needed)
     builds.record_installed(b3["stamp"], "b")
     assert not statexml.exists(profiles_dir() / "owner-edits.json")

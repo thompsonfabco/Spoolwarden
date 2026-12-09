@@ -12,8 +12,8 @@ import wave
 
 import pytest
 
-from filament_kit.station import server_api, speech, wire
-from filament_kit.station import state as st
+from spoolwarden.station import server_api, speech, wire
+from spoolwarden.station import state as st
 from test_ev3_station_page import Station  # noqa: F401  (the same real listener)
 
 
@@ -485,14 +485,14 @@ def test_the_station_says_the_test_sentence_end_to_end(hub, piper):
 def _state_copy():
     """A second copy of station/state.py, read fresh, so its texts are resolved again against the page's catalogue."""
     import importlib.util
-    spec = importlib.util.spec_from_file_location("filament_kit.station.state_copy", st.__file__)
+    spec = importlib.util.spec_from_file_location("spoolwarden.station.state_copy", st.__file__)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
 
 
 def test_the_voice_refusal_sentences_come_from_the_catalogue_with_the_english_as_fallback(monkeypatch):
-    from filament_kit.station import page
+    from spoolwarden.station import page
     english = {"bad_speech": "speech must be true or false.",
                "bad_speaker": "speaker must be a whole number from 0 to 903.",
                "bad_speed": "speed must be a whole number from 50 to 200, in steps of 10.",
@@ -562,7 +562,7 @@ def test_the_voice_routes_refuse_a_listed_address_with_no_proof(hub, path):
 
 @pytest.mark.parametrize("path", ["/voice", "/voice/test"])
 def test_the_voice_routes_refuse_a_proof_for_another_purpose_body_or_key(hub, path):
-    from filament_kit.station import page
+    from spoolwarden.station import page
     body = {"speed": 100}
     raw = json.dumps(body).encode()
     other_body = json.dumps({"speed": 90}).encode()
@@ -576,7 +576,7 @@ def test_the_voice_routes_refuse_a_proof_for_another_purpose_body_or_key(hub, pa
 
 @pytest.mark.parametrize("path", ["/voice", "/voice/test"])
 def test_the_voice_routes_refuse_a_replayed_or_stale_proof(hub, path):
-    from filament_kit.station import page
+    from spoolwarden.station import page
     raw = json.dumps({"speed": 100}).encode()
     h = hub.proof("voice", raw)
     assert hub.json("POST", path, {"speed": 100}, h)[0] == 200

@@ -13,16 +13,16 @@ import httpx
 import pytest
 from starlette.testclient import TestClient
 
-from filament_kit import cli, config, demo
-from filament_kit.api import create_app
-from filament_kit.bridge import registry
-from filament_kit.bridge.family import Printers
-from filament_kit.cli import context
-from filament_kit.enterprise import policy
-from filament_kit.enterprise.store.repos import production_dispatch, production_gateway_status
-from filament_kit.plugins.print_management import admission_anchor, dispatch
-from filament_kit.plugins.print_management.external_runs import ExternalRuns
-from filament_kit.plugins.print_management.gateway_status import MAX_SOURCES
+from spoolwarden import cli, config, demo
+from spoolwarden.api import create_app
+from spoolwarden.bridge import registry
+from spoolwarden.bridge.family import Printers
+from spoolwarden.cli import context
+from spoolwarden.enterprise import policy
+from spoolwarden.enterprise.store.repos import production_dispatch, production_gateway_status
+from spoolwarden.plugins.print_management import admission_anchor, dispatch
+from spoolwarden.plugins.print_management.external_runs import ExternalRuns
+from spoolwarden.plugins.print_management.gateway_status import MAX_SOURCES
 from test_print_management_admission_anchor import host  # noqa: F401 -- POSIX admission anchor fixture.
 from test_print_management_dispatch import _make_fake_printers, _seed_dispatch_station
 from test_print_management_ownership import _login
@@ -236,7 +236,7 @@ def test_at027_load_soak_bounded_resources_and_scope(pg_store, pg_role_conn, tmp
         "print_management": {"profile": "manual_core", "draining": False},
     }
     config.save(cfg)
-    from filament_kit.plugins.print_management import service
+    from spoolwarden.plugins.print_management import service
 
     (config.paths().etc / config.PRINT_MANAGEMENT_MARKER).write_bytes(service.policy_record(cfg))
     assert cli.main(["print-management", "admission-anchor", "--open-intake"]) == 0

@@ -12,9 +12,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from filament_kit.enterprise import policy
-from filament_kit.enterprise.auth import signin
-from filament_kit.enterprise.auth.types import Assurance, Principal
+from spoolwarden.enterprise import policy
+from spoolwarden.enterprise.auth import signin
+from spoolwarden.enterprise.auth.types import Assurance, Principal
 
 
 def _user(age_s: int, aal: int = 2):

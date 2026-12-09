@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from fksync import __main__ as cli, client, store, submit_client, submit_queue, submit_store
+from sw_sync import __main__ as cli, client, store, submit_client, submit_queue, submit_store
 from tls_helper import make_cert
 
 
@@ -215,7 +215,7 @@ def test_at016_offline_enqueue_reconnect_and_idempotent_retry(tmp_path: Path) ->
 
 def test_at074_disjoint_store_from_preset_sync(tmp_path: Path) -> None:
     """AT-074: Submit store/credentials/queue are completely disjoint from preset sync token.bin/state.json."""
-    app_dirs = store.AppDirs(tmp_path / "fksync-data")
+    app_dirs = store.AppDirs(tmp_path / "sw_sync-data")
     app_dirs.ensure()
     preset_token = "preset_device_token_abc"
     store.save_token(app_dirs, preset_token)

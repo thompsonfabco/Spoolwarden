@@ -8,12 +8,12 @@ from uuid import UUID
 
 import pytest
 
-from filament_kit.bridge import connection as bambu_connection
-from filament_kit.bridge import tlspin
-from filament_kit.bridge.family import Printers
-from filament_kit.bridge.klipper.manager import KlipperFamily
-from filament_kit.bridge.registry import Printer
-from filament_kit.plugins.print_management import dispatch_ports as ports
+from spoolwarden.bridge import connection as bambu_connection
+from spoolwarden.bridge import tlspin
+from spoolwarden.bridge.family import Printers
+from spoolwarden.bridge.klipper.manager import KlipperFamily
+from spoolwarden.bridge.registry import Printer
+from spoolwarden.plugins.print_management import dispatch_ports as ports
 
 
 class Client:

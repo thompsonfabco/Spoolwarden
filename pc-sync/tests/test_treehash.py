@@ -1,6 +1,6 @@
 import hashlib
 
-from fksync.treehash import tree_hash
+from sw_sync.treehash import tree_hash
 
 FILES = {"a.json": b"{}", "base/b.info": b"x", "c.txt": b"y"}
 # sha256 of the contract formula over {"a.json": b"{}", "base/b.info": b"x"} (c.txt is not .json/.info)

@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 import uvicorn
 
-from filament_kit import __main__ as kit_main
+from spoolwarden import __main__ as kit_main
 
 PKG = Path(kit_main.__file__).parent
 
@@ -34,7 +34,7 @@ def test_the_kit_server_has_no_access_log():
 
 def test_the_web_unit_has_no_access_log():
     pytest.importorskip("mcp")          # the web extra
-    from filament_kit.web import __main__ as web_main
+    from spoolwarden.web import __main__ as web_main
     _check(web_main.uvicorn_options({"web": {"port": 8101}}))
 
 
@@ -52,7 +52,7 @@ def test_no_other_uvicorn_server_starts_with_its_default_access_log():
 
 def test_native_inventory_service_starts_on_loopback_without_access_logs(monkeypatch, tmp_path):
     import sys
-    from filament_kit import native_inventory_service
+    from spoolwarden import native_inventory_service
 
     seen = {}
     monkeypatch.setattr(sys, "argv", ["native_inventory_service", str(tmp_path / "inventory.db")])

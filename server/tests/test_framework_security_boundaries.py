@@ -1,9 +1,9 @@
 """Cross-framework security and compatibility regressions."""
 import pytest
 
-from filament_kit import alerts
-from filament_kit.bridge import registry
-from filament_kit.core.registry import ContributionRegistry
+from spoolwarden import alerts
+from spoolwarden.bridge import registry
+from spoolwarden.core.registry import ContributionRegistry
 
 
 def test_security_alert_cannot_be_suppressed_by_injected_predicate():

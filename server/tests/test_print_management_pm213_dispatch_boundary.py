@@ -14,13 +14,13 @@ from uuid import UUID, uuid4
 import pytest
 from starlette.testclient import TestClient
 
-from filament_kit import config, native_inventory_service, pairing, rule_execution
-from filament_kit.api import create_app
-from filament_kit.bridge.family import Printers
-from filament_kit.bridge.klipper import moonraker
-from filament_kit.bridge.klipper.manager import KlipperFamily
-from filament_kit.cli import printer_map as cli_printer_map
-from filament_kit.plugins.print_management import admission_anchor, control_gate, dispatch, dispatch_ports, service
+from spoolwarden import config, native_inventory_service, pairing, rule_execution
+from spoolwarden.api import create_app
+from spoolwarden.bridge.family import Printers
+from spoolwarden.bridge.klipper import moonraker
+from spoolwarden.bridge.klipper.manager import KlipperFamily
+from spoolwarden.cli import printer_map as cli_printer_map
+from spoolwarden.plugins.print_management import admission_anchor, control_gate, dispatch, dispatch_ports, service
 from test_print_management_control_gate import _DummyBambuManager, _activate_pm, _seed_managed_printer
 from test_print_management_dispatch import _seed_dispatch_station
 
@@ -371,15 +371,15 @@ def test_pm213_legacy_cli_ha_rules_and_native_listener_refusal_while_managed(pg_
     device_token = pairing.redeem_code(pairing.issue().code)
     ha_token = pairing.redeem_code(pairing.issue(role=pairing.HA_CONTROL_ROLE).code)
     monkeypatch.setattr(
-        "filament_kit.api.routes_printers._known",
+        "spoolwarden.api.routes_printers._known",
         lambda pid: SimpleNamespace(serial=pid, family="bambu", configured=True),
     )
     monkeypatch.setattr(
-        "filament_kit.api.routes_bridge._known",
+        "spoolwarden.api.routes_bridge._known",
         lambda pid: SimpleNamespace(serial=pid, family="bambu", configured=True),
     )
     monkeypatch.setattr(
-        "filament_kit.bridge.registry.load",
+        "spoolwarden.bridge.registry.load",
         lambda: {printer: SimpleNamespace(serial=printer, name=printer, family="bambu", configured=True)},
     )
 
@@ -418,8 +418,8 @@ def test_pm213_legacy_cli_ha_rules_and_native_listener_refusal_while_managed(pg_
                 return {}
 
     p_info = SimpleNamespace(serial=printer, family="bambu", configured=True, ip=None)
-    monkeypatch.setattr("filament_kit.cli.printer_map.registry.load", lambda: {printer: p_info})
-    monkeypatch.setattr("filament_kit.cli.printer_map.registry.display_name", lambda p: p.serial)
+    monkeypatch.setattr("spoolwarden.cli.printer_map.registry.load", lambda: {printer: p_info})
+    monkeypatch.setattr("spoolwarden.cli.printer_map.registry.display_name", lambda p: p.serial)
     mapping_stub = SimpleNamespace(
         Mapper=lambda *a, **kw: _GatedMapper(),
         LoadRunning=type("LoadRunning", (Exception,), {}),
@@ -490,7 +490,7 @@ def test_pm213_isolated_manual_dispatch_strict_route_mediation(pg_store, pg_role
     _activate_pm(tmp_path, monkeypatch)
     artifact = b"; pm213 mediated manual dispatch\n"
     with _MockMoonrakerServer() as srv:
-        from filament_kit.plugins.print_management.fleet import PhysicalSnapshot as _PhysicalSnapshot
+        from spoolwarden.plugins.print_management.fleet import PhysicalSnapshot as _PhysicalSnapshot
 
         cfg_digest = _canonical_digest(srv.state.settings, srv.state.backend)
         monkeypatch.setattr("test_print_management_dispatch._CONFIG_DIGEST", cfg_digest)

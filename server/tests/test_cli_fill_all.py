@@ -3,7 +3,7 @@ goes in with output.fill (which replaces only the named {tokens}). Source scan; 
 import ast
 from pathlib import Path
 
-PKG = Path(__file__).resolve().parent.parent / "filament_kit"
+PKG = Path(__file__).resolve().parent.parent / "spoolwarden"
 
 
 def _format_command_calls(path: Path):

@@ -293,8 +293,8 @@ def reserved_arg_problems(text, raw):
 def test_a_reserved_name_is_not_passed_to_a_text_at_run_time():
     raw = json.loads(SOURCE.read_text(encoding="utf-8"))
     # the web app passes the product name where the build-time fill already gives the same one: harmless, S3.x drops them
-    same = {("server/filament_kit/web/static/app.js", k) for k in ("recent_public_text", "nav_more_home_screen_summary", "install_title")}
-    same.add(("server/filament_kit/web/static/printers.js", "settings_alerts_unsupported"))
+    same = {("server/spoolwarden/web/static/app.js", k) for k in ("recent_public_text", "nav_more_home_screen_summary", "install_title")}
+    same.add(("server/spoolwarden/web/static/printers.js", "settings_alerts_unsupported"))
     problems = [f"{_rel(f)}:{p}" for f in _script_sources() for p in reserved_arg_problems(f.read_text(encoding="utf-8"), raw)
                 if (_rel(f), p.split(": ")[1].split(" ")[0]) not in same]
     assert not problems, "\n".join(problems)

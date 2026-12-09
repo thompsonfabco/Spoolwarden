@@ -4,7 +4,7 @@ import sys
 
 import pytest
 
-from fksync import statexml, store
+from sw_sync import statexml, store
 
 TOKEN = "fk_test_" + "q" * 40  # a made-up test value, not a real token
 

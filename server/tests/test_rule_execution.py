@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from filament_kit import rule_execution as execution, rules
+from spoolwarden import rule_execution as execution, rules
 
 
 def test_explicit_execution_refuses_unacknowledged_claim(monkeypatch):

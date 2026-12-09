@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import pytest
 
-from filament_kit import cli
+from spoolwarden import cli
 import os
 import time
-from filament_kit.cli import cmd_station
-from filament_kit.station import panel, panel_flash
-from filament_kit.station import state as st
+from spoolwarden.cli import cmd_station
+from spoolwarden.station import panel, panel_flash
+from spoolwarden.station import state as st
 
 
 def _result(flash):

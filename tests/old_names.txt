@@ -1,0 +1,362 @@
+# Old-name guard data (tools/check_old_names.py, tests/test_old_names.py). The format and the hit model are in the
+# tool's docstring. A KEEP/BRIDGE line separates its fields with ' | ' (space, bar, space); the regex may hold a bare '|'.
+# Regexes are tried on the text of a line and on the repository path of a matching file.
+
+# Row ids of the rename plan that KEEP/BRIDGE lines cite (K12, K19's other homes and R1-R8, R11-R17 have no line here:
+# their names are not in this repository's files today, or are still to be renamed).
+ROW | K1
+ROW | K2
+ROW | K3
+ROW | K4
+ROW | K5
+ROW | K6
+ROW | K7
+ROW | K8
+ROW | K9
+ROW | K10
+ROW | K11
+ROW | K12
+ROW | K13
+ROW | K14
+ROW | K15
+ROW | K16
+ROW | K17
+ROW | K18
+ROW | K19
+ROW | K20
+ROW | H1
+ROW | R1
+ROW | R2
+ROW | R3
+ROW | R4
+ROW | R5
+ROW | R6
+ROW | R7
+ROW | R8
+ROW | R9
+ROW | R10
+ROW | R11
+ROW | R12
+ROW | R13
+ROW | R14
+ROW | R15
+ROW | R16
+ROW | R17
+
+# Row ids of the native-install plan (spoolman-touchpoints.md, "Guard rows"); S lines take class N7 only. S1 Moonraker
+# names, S2 7912 listener protocol, S3 internal 7913 protocol and client re-export, S4 importers (retire 0.9.0), S5 legacy
+# cleanup and return, S6 history and stored values, S7 false positives, S8 bridges with a retire version (0.9.0),
+# S9 test-fixture Spoolman, S10 update-time migration code (retire 0.9.0). No KEEP line cites an S row yet: each package
+# adds its own for the code it writes, under the OWNS lines below.
+ROW | S1
+ROW | S2
+ROW | S3
+ROW | S4
+ROW | S5
+ROW | S6
+ROW | S7
+ROW | S8
+ROW | S9
+ROW | S10
+
+PATHS | on
+
+# KEEP: names that stay forever.
+KEEP | android/app/build.gradle.kts | applicationId = "com.thompsonfabco.filamentkit" | 1 | K1 | app identity
+KEEP | tools/android_keystore.ps1 | filament-kit|FKKS[12] | 4 | K2 | release signing alias, keystore folder, backup magic
+KEEP | android/app/build.gradle.kts | keyAlias = "filament-kit" | 1 | K2 | release signing alias
+KEEP | tools/make_release.sh | filament-kit.release\.jks | 1 | K2 | keystore folder
+KEEP | android/app/src/main/java/com/thompsonfabco/spoolwarden/data/Settings.kt | filament_kit_server_config | 1 | K3 | stored pairing key alias
+KEEP | server/spoolwarden/enterprise/service_accounts.py | \bfk(?:a|s|cam)_|"fk_" | 0 | K4 | issued token prefixes
+KEEP | server/spoolwarden/enterprise/sessions.py | \bfk(?:a|s|cam)_|"fk_" | 0 | K4 | issued token prefixes
+KEEP | server/spoolwarden/api/middleware.py | \bfk(?:a|s|cam)_|"fk_" | 0 | K4 | issued token prefixes
+KEEP | server/spoolwarden/plugins/print_management/gateway/media_relay.py | \bfk(?:a|s|cam)_|"fk_" | 0 | K4 | issued token prefixes
+KEEP | server/spoolwarden/station_requests.py | filament-kit station pairing | 2 | K5 | pairing domain strings, hashed on both ends
+KEEP | server/spoolwarden/backup_crypt.py | FKENC1 | 0 | K6 | encrypted backup magic
+KEEP | server/spoolwarden/backup/archive.py | filament-kit-backup|(?:etc|var/lib)/filament-kit | 6 | K6 | old backup names and roots restore forever
+KEEP | server/spoolwarden/backup/policy.py | filament-kit-backup|(?:etc|var/lib)/filament-kit | 18 | K6 | old backup names and roots restore forever
+KEEP | server/spoolwarden/backup/verifier.py | filament-kit-backup|etc/filament-kit | 4 | K6 | old backup names and roots restore forever
+KEEP | reader/lib/reader_core/src/ota_digest.h | fk-reader-ota | 2 | K7 | installed readers: OTA signing domain
+KEEP | reader/src/ota_updater.cpp | fk-reader-ota | 1 | K7 | installed readers: OTA signing domain
+KEEP | reader/tools/ota_publish.py | fk-reader-ota | 1 | K7 | installed readers: OTA signing domain
+KEEP | reader/src/nvs_store.cpp | fk-r?cfg | 6 | K7 | installed readers: NVS namespaces
+KEEP | pc-sync/sw_sync/store.py | ENTROPY = b"filament-kit-sync" | 1 | K8 | stored tokens: DPAPI entropy
+KEEP | pc-sync/sw_sync/submit_store.py | SUBMIT_ENTROPY = b"filament-kit-submit" | 1 | K8 | stored tokens: DPAPI entropy
+KEEP | pc-sync/installer/spoolwarden-sync.iss | AppId= | 0 | K8 | installer upgrades: fixed AppId
+KEEP | get.sh | PUBKEY|filament-kit-(?:\{(?:version|target)\}|<version>) | 5 | K9 | installed updaters: public key, old tarball and folder names
+KEEP | server/spoolwarden/release.py | PUBKEY|filament-kit-(?:\{(?:version|target)\}|<version>) | 5 | K9 | installed updaters: public key, old tarball and folder names
+KEEP | server/spoolwarden/updates.py | filament-kit-\{target\} | 1 | K9 | installed updaters: old top folder
+KEEP | install/migrate_preflight.py | ^PROGRAM_DISTS = | 1 | K9 | installed 0.7.6 and older: the program's old dist name, so the version check names it
+KEEP | install/migrate_preflight.py | \.fk-installed|"FK_SPOOLMAN_DB" | 2 | K9 | installed Hubs: the marker file the old installer wrote and the old environment name of the database path, both read as they are
+KEEP | tests/test_update_migration.py | FK_SPOOLMAN_DB | 2 | K9 | the old environment name of the database path, read by the preflight
+KEEP | tests/test_update_migration.py | filament[-_]kit | 1 | K9 | a 0.7.6 Hub's old dist-info name in the version check test
+KEEP | server/spoolwarden/update_preflight.py | "spoolwarden","filament-kit" | 1 | K9 | installed updaters: old top folder
+KEEP | .github/workflows/release.yml | assets="spoolwarden- | 1 | K10 | old per-release get.sh and uninstall.sh assets are immutable
+KEEP | server/spoolwarden/remote.py | filament-kit-acme-hook | 1 | K11 | path stored in certbot renewal configs
+KEEP | install/remote/acme-hooks.sh | filament-kit-acme-hook | 1 | K11 | path stored in certbot renewal configs
+KEEP | server/spoolwarden/helper/tx.py | "filament_kit\.helper" | 1 | K13 | stored audit event ids
+KEEP | server/spoolwarden/helper/server.py | "filament_kit\.helper" | 1 | K13 | stored audit event ids
+KEEP | server/spoolwarden/bridge/klipper/lanes.py | "filament-kit" | 1 | K14 | lane source recognition: data on printers
+KEEP | server/spoolwarden/bridge/usage.py | CALIB_PREFIX | 1 | K14 | calibration prefix match: data from older runs
+KEEP | server/spoolwarden/local_intake_install.py | filament-kit-vision | 5 | K15 | vision legacy cleanup
+KEEP | services/vision/install/spoolwarden-vision.sh | ^LEGACY_SERVICE_NAME="filament-kit-vision"$ | 1 | K15 | locate previous reader service and state
+KEEP | services/vision/src/spoolwarden_vision/service/cli.py | ^_LEGACY_JSON_FORMAT = "filament-kit"$ | 1 | K20 | keep the accepted reader command option
+KEEP | services/vision/src/spoolwarden_vision/xml_io.py | ^    to_filament_kit_(?:item|dict) = to_intake_(?:item|response) | 2 | K15 | keep reader serialization aliases
+KEEP | install/uninstall.sh | filament-kit-vision|written by filament-kit mcp-route | 5 | K15 | uninstall handles both name sets
+KEEP | install/remote/mcp-route | written by filament-kit mcp-route | 1 | K15 | nginx marker recognition
+KEEP | server/spoolwarden/remote.py | written by filament-kit mcp-route | 1 | K15 | nginx marker recognition
+KEEP | android/app/src/main/java/com/thompsonfabco/spoolwarden/update/GitHubUpdateSource.kt | filament-kit\.apk | 2 | K16 | old release asset fallback
+KEEP | server/spoolwarden/enterprise/users/passwords.py | "filamentkit1 | 2 | K17 | password blocklist
+KEEP | server/tests/data/v0.3.0/* | . | 10 | K18 | frozen data
+KEEP | release-notes/v0.[4-7].* | . | 139 | K18 | release notes of past versions
+KEEP | server/tests/test_readme.py | thompsonfabco/filament-kit | 3 | K19 | no new repository under the old name
+KEEP | install/spoolwarden-cli.sh | venv/bin/filament-kit | 1 | K20 | console script every updater runs after an install
+KEEP | tools/make_release.sh | ^OLD_DIST=filament-kit  | 1 | K20 | console script name the stub dist declares (--script "$OLD_DIST=...")
+KEEP | install/systemd/filament-kit* | filament-kit | 70 | H1 | Hub host layout names stay in Part 1
+KEEP | install/avahi/filament-kit.service | filament-kit | 0 | H1 | Hub host layout names stay in Part 1
+KEEP | install/filament-kit-wrapper.sh | filament-kit | 2 | H1 | Hub host layout names stay in Part 1
+
+# BRIDGE: old names kept next to the new ones.
+BRIDGE | printer-pack/cfg/fk_*.cfg | ^printer-pack/cfg/fk_ | 0 | R9 | never
+BRIDGE | printer-pack/scripts/fk_* | ^printer-pack/scripts/fk_ | 0 | R9 | never
+BRIDGE | printer-pack/fk-printer-pack.sh | ^printer-pack/fk-printer-pack\.sh$ | 0 | R10 | never
+BRIDGE | server/spoolwarden/klipper_cli.py | fk-printer-pack/fk-printer-pack\.sh | 1 | R10 | never
+BRIDGE | android/app/src/main/AndroidManifest.xml | com.thompsonfabco.filamentkit.MainActivity | 1 | R15 | never
+BRIDGE | pc-sync/installer/filament-kit-sync.cmd | ^pc-sync/installer/filament-kit-sync\.cmd$ | 0 | R13 | never
+
+# Native install, S rows (class N7 only): Spoolman names that stay in files that exist today. A package that writes new
+# Spoolman-bearing code adds its own line under its OWNS line; a package that deletes a file drops its line.
+KEEP | server/spoolwarden/native_inventory_service.py | (?i)spoolman|7912|/api/v1/ | 26 | S2 | 7912 listener protocol served to Moonraker
+KEEP | server/spoolwarden/moonraker_takeover.py | (?i)spoolman|7912|/api/v1/ | 7 | S2 | 7912 listener protocol, its policy and Moonraker's own section name
+KEEP | server/tests/test_moonraker_takeover.py | (?i)spoolman|7912|/api/v1/ | 50 | S2 | 7912 listener tests: Moonraker's own section name and the 0.7.7 parser source
+KEEP | server/spoolwarden/spoolman.py | (?i)spoolman|7912|/api/v1/ | 15 | S3 | internal 7913 protocol client re-export, through 0.8.x
+KEEP | server/tests/fakes/spoolman_fake.py | (?i)spoolman|7912|/api/v1/ | 14 | S3 | test fake of the Spoolman protocol the Hub serves and reads
+KEEP | server/spoolwarden/inventory_migration.py | (?i)spoolman|7912|/api/v1/ | 123 | S4 | importer, retire 0.9.0
+KEEP | tools/capture-inventory.py | (?i)spoolman|7912|/api/v1/ | 7 | S4 | importer capture tool, retire 0.9.0
+KEEP | server/spoolwarden/backup/restore_flow.py | (?i)spoolman|7912|/api/v1/ | 27 | S4 | Spoolman archives are imported, retire 0.9.0
+KEEP | server/spoolwarden/backup/archive.py | (?i)spoolman|7912|/api/v1/ | 26 | S4 | Spoolman archives are imported, retire 0.9.0
+KEEP | server/spoolwarden/backup/verifier.py | (?i)spoolman|7912|/api/v1/ | 12 | S4 | Spoolman archives are imported, retire 0.9.0
+KEEP | server/spoolwarden/backup/policy.py | (?i)spoolman|7912|/api/v1/ | 5 | S4 | Spoolman archives are imported, retire 0.9.0
+KEEP | server/tests/test_inventory_migration.py | (?i)spoolman|7912|/api/v1/ | 99 | S4 | importer tests, retire 0.9.0
+KEEP | tests/old_inventory_cases.json | (?i)spoolman|7912|/api/v1/ | 23 | S4 | the shared old-inventory rule cases (install preflight and server), retire 0.9.0
+BRIDGE | get.sh | move a Hub that still runs on Spoolman | 1 | S10 | 0.9.0
+BRIDGE | install/install.sh | moves a Hub off Spoolman|Spoolman keeps running for the copy|u != "spoolman\.service" | 3 | S10 | 0.9.0
+BRIDGE | install/migrate_preflight.py | (?i)spoolman|7912|/api/v1/ | 78 | S10 | 0.9.0
+BRIDGE | server/spoolwarden/update_migration.py | (?i)spoolman|7912|/api/v1/ | 26 | S10 | 0.9.0
+BRIDGE | server/spoolwarden/cli/cmd_update_migrate.py | (?i)spoolman|7912|/api/v1/ | 2 | S10 | 0.9.0
+BRIDGE | tests/test_update_migration.py | (?i)spoolman|7912|/api/v1/ | 131 | S10 | 0.9.0
+KEEP | release-notes/* | (?i)spoolman|7912|/api/v1/ | 29 | S6 | release notes are history
+KEEP | docs/compatible-inventory-api.md | (?i)spoolman|7912|/api/v1/ | 8 | S6 | the page that names the Spoolman API the Hub serves
+KEEP | server/spoolwarden/setup_static/setup_inventory_screens.js | (?i)spoolman|7912|/api/v1/ | 6 | S4 | importer screens: Import from Spoolman, Remove old Spoolman data, port 7912
+KEEP | server/spoolwarden/setup_console/inventory_state.py | (?i)spoolman|7912|/api/v1/ | 4 | S4 | importer screens: the managed Spoolman's data folder, Import from Spoolman
+KEEP | server/spoolwarden/setup_console/inventory_tab.py | (?i)spoolman|7912|/api/v1/ | 5 | S4 | importer screens: the import upload, Remove old Spoolman data job
+KEEP | server/spoolwarden/cli/cmd_inventory.py | (?i)spoolman|7912|/api/v1/ | 8 | S4 | importer commands: import --pending, old-data remove, the client's error class
+KEEP | tools/e2e/fixture_spoolman.py | (?i)spoolman|7912|/api/v1/ | 16 | S9 | pinned fixture Spoolman v0.27.0, import source for e2e only, removed after each run
+KEEP | tools/e2e/scenarios_import.py | (?i)spoolman|7912|/api/v1/ | 15 | S9 | e2e scenarios V5, V7, V8: imports from the fixture Spoolman
+KEEP | tools/e2e/test_fixture_spoolman.py | (?i)spoolman|7912|/api/v1/ | 13 | S9 | tests of the fixture Spoolman and of the import scenarios' refusal rule
+
+# Work-package ownership of raising a COUNT (the gate reads these from the merge base).
+OWNS | B0 | N1 | server/
+OWNS | B0 | N1 | server/tests/
+OWNS | B0 | N1 | tests/allowlists/
+OWNS | B0 | N4 | server/
+OWNS | B0 | N4 | server/tests/
+OWNS | B0 | N4 | tests/allowlists/
+OWNS | B1 | N1 | android/
+OWNS | B1 | N1 | tests/allowlists/
+OWNS | B1 | N2 | android/
+OWNS | B1 | N2 | tests/allowlists/
+OWNS | B2 | N2 | pc-sync/
+OWNS | B2 | N2 | tests/allowlists/
+OWNS | B2 | N3 | pc-sync/
+OWNS | B2 | N4 | pc-sync/
+OWNS | B2 | N4 | tests/allowlists/
+OWNS | B3 | N1 | server/
+OWNS | B3 | N1 | server/tests/
+OWNS | B3 | N1 | tests/allowlists/
+OWNS | B3 | N4 | server/
+OWNS | B3 | N4 | server/spoolwarden/bridge/klipper/
+OWNS | B3 | N4 | server/tests/
+OWNS | B3 | N4 | tests/allowlists/
+OWNS | B4 | N1 | get.sh
+OWNS | B4 | N1 | install/
+OWNS | B4 | N1 | server/
+OWNS | B4 | N1 | server/tests/
+OWNS | B4 | N1 | tools/make_release.sh
+OWNS | B4 | N1 | tests/allowlists/
+OWNS | B4 | N4 | get.sh
+OWNS | B4 | N4 | install/
+OWNS | B4 | N4 | server/
+OWNS | B4 | N4 | server/tests/
+OWNS | B4 | N4 | tools/make_release.sh
+OWNS | B4 | N4 | tests/allowlists/
+OWNS | B5 | N1 | server/
+OWNS | B5 | N1 | server/tests/
+OWNS | B5 | N1 | tests/allowlists/
+OWNS | B5 | N4 | server/
+OWNS | B5 | N4 | server/tests/
+OWNS | B5 | N4 | tests/allowlists/
+OWNS | C6 | N1 | pc-sync/
+OWNS | C6 | N1 | server/tests/
+OWNS | C6 | N1 | tests/allowlists/
+OWNS | C6 | N3 | pc-sync/
+OWNS | C6 | N3 | server/tests/
+OWNS | C6 | N3 | tests/allowlists/
+OWNS | C7 | N4 | .github/
+OWNS | C7 | N4 | android/
+OWNS | C7 | N4 | server/tests/
+OWNS | C7 | N4 | station/
+OWNS | C7 | N4 | tools/
+OWNS | C7 | N4 | tests/allowlists/
+OWNS | D3 | N3 | printer-pack/
+OWNS | D3 | N3 | server/spoolwarden/bridge/klipper/
+OWNS | D3 | N3 | tests/allowlists/
+OWNS | D3 | N4 | printer-pack/
+OWNS | D3 | N4 | server/spoolwarden/bridge/klipper/
+OWNS | D3 | N4 | tests/allowlists/
+OWNS | E1 | N2 | server/
+OWNS | E1 | N2 | tests/allowlists/
+OWNS | W | N1 |
+OWNS | W | N2 |
+OWNS | W | N3 |
+OWNS | W | N4 |
+OWNS | W | N5 |
+OWNS | W | N6 |
+
+# Native install: who may add S-row KEEP/BRIDGE lines or raise N7 in an area (N7 areas are separate from N1-N6 areas).
+OWNS | NI-1 | N7 | server/spoolwarden/native_inventory_service.py
+OWNS | NI-1 | N7 | server/tests/test_native_inventory_service.py
+OWNS | NI-2 | N7 | server/spoolwarden/moonraker_takeover.py
+OWNS | NI-2 | N7 | server/tests/test_moonraker_takeover.py
+OWNS | NI-5 | N7 | server/spoolwarden/inventory_migration.py
+OWNS | NI-5 | N7 | tools/capture-inventory.py
+OWNS | NI-5 | N7 | server/spoolwarden/backup/
+OWNS | NI-5 | N7 | server/spoolwarden/helper/_jobs.py
+OWNS | NI-5 | N7 | server/tests/test_inventory_migration.py
+OWNS | NI-5 | N7 | server/tests/test_inventory_capture.py
+OWNS | NI-6 | N7 | server/spoolwarden/setup_console/
+OWNS | NI-6 | N7 | server/spoolwarden/setup_static/
+OWNS | NI-6 | N7 | server/spoolwarden/cli/
+OWNS | NI-7 | N7 | android/app/src/main/
+OWNS | NI-8 | N7 | server/spoolwarden/web/
+OWNS | NI-8 | N7 | server/spoolwarden/api/
+OWNS | NI-9 | N7 | strings/
+OWNS | NI-9 | N7 | server/spoolwarden/shared_static/strings.js
+OWNS | NI-9 | N7 | android/app/src/main/res/values/strings.xml
+OWNS | NI-9 | N7 | docs/
+OWNS | NI-9 | N7 | release-notes/
+OWNS | NI-10 | N7 | tools/e2e/
+OWNS | NI-13 | N7 | install/install.sh
+OWNS | NI-13 | N7 | install/migrate_preflight.py
+OWNS | NI-13 | N7 | get.sh
+OWNS | NI-13 | N7 | server/spoolwarden/update_migration.py
+OWNS | NI-13 | N7 | server/spoolwarden/cli/cmd_update_migrate.py
+OWNS | NI-13 | N7 | tests/test_update_migration.py
+
+# COUNT lines: generated by `tools/check_old_names.py --baseline`, lowered by `--tighten`
+COUNT | N1 |  | 16
+COUNT | N3 |  | 0
+COUNT | N4 |  | 9
+COUNT | N6 |  | 7
+COUNT | N7 |  | 62
+COUNT | N1 | .github/ | 6
+COUNT | N3 | .github/ | 0
+COUNT | N4 | .github/ | 24
+COUNT | N7 | .github/ | 0
+COUNT | N1 | android/ | 27
+COUNT | N2 | android/ | 26
+COUNT | N4 | android/ | 6
+COUNT | N5 | android/ | 21
+COUNT | N6 | android/ | 3
+COUNT | N7 | android/ | 68
+COUNT | N7 | android/app/src/main/ | 44
+COUNT | N7 | android/app/src/main/res/values/strings.xml | 52
+COUNT | N1 | docs/ | 170
+COUNT | N2 | docs/ | 1
+COUNT | N3 | docs/ | 3
+COUNT | N4 | docs/ | 15
+COUNT | N5 | docs/ | 3
+COUNT | N6 | docs/ | 1
+COUNT | N7 | docs/ | 90
+COUNT | N1 | get.sh | 5
+COUNT | N4 | get.sh | 46
+COUNT | N7 | get.sh | 0
+COUNT | N1 | install/ | 84
+COUNT | N4 | install/ | 38
+COUNT | N6 | install/ | 36
+COUNT | N7 | install/ | 27
+COUNT | N7 | install/install.sh | 4
+COUNT | N7 | install/migrate_preflight.py | 0
+COUNT | N1 | pc-sync/ | 89
+COUNT | N2 | pc-sync/ | 22
+COUNT | N3 | pc-sync/ | 6
+COUNT | N4 | pc-sync/ | 21
+COUNT | N6 | pc-sync/ | 15
+COUNT | N7 | pc-sync/ | 0
+COUNT | N1 | printer-pack/ | 30
+COUNT | N3 | printer-pack/ | 0
+COUNT | N4 | printer-pack/ | 169
+COUNT | N6 | printer-pack/ | 11
+COUNT | N7 | printer-pack/ | 104
+COUNT | N1 | release-notes/ | 10
+COUNT | N4 | release-notes/ | 1
+COUNT | N7 | release-notes/ | 0
+COUNT | N4 | server/ | 0
+COUNT | N7 | server/ | 0
+COUNT | N1 | server/spoolwarden/ | 328
+COUNT | N2 | server/spoolwarden/ | 5
+COUNT | N3 | server/spoolwarden/ | 0
+COUNT | N4 | server/spoolwarden/ | 96
+COUNT | N5 | server/spoolwarden/ | 29
+COUNT | N6 | server/spoolwarden/ | 402
+COUNT | N7 | server/spoolwarden/ | 499
+COUNT | N7 | server/spoolwarden/api/ | 19
+COUNT | N7 | server/spoolwarden/backup/ | 13
+COUNT | N1 | server/spoolwarden/bridge/klipper/ | 3
+COUNT | N4 | server/spoolwarden/bridge/klipper/ | 3
+COUNT | N6 | server/spoolwarden/bridge/klipper/ | 30
+COUNT | N7 | server/spoolwarden/bridge/klipper/ | 79
+COUNT | N7 | server/spoolwarden/cli/ | 74
+COUNT | N7 | server/spoolwarden/cli/cmd_update_migrate.py | 0
+COUNT | N7 | server/spoolwarden/helper/_jobs.py | 0
+COUNT | N7 | server/spoolwarden/inventory_migration.py | 0
+COUNT | N7 | server/spoolwarden/moonraker_takeover.py | 0
+COUNT | N7 | server/spoolwarden/native_inventory_service.py | 0
+COUNT | N7 | server/spoolwarden/setup_console/ | 78
+COUNT | N7 | server/spoolwarden/setup_static/ | 20
+COUNT | N7 | server/spoolwarden/shared_static/strings.js | 50
+COUNT | N7 | server/spoolwarden/update_migration.py | 0
+COUNT | N7 | server/spoolwarden/web/ | 41
+COUNT | N1 | server/tests/ | 832
+COUNT | N2 | server/tests/ | 32
+COUNT | N3 | server/tests/ | 0
+COUNT | N4 | server/tests/ | 999
+COUNT | N5 | server/tests/ | 42
+COUNT | N6 | server/tests/ | 295
+COUNT | N7 | server/tests/ | 1891
+COUNT | N7 | server/tests/test_inventory_capture.py | 5
+COUNT | N7 | server/tests/test_inventory_migration.py | 0
+COUNT | N7 | server/tests/test_moonraker_takeover.py | 0
+COUNT | N7 | server/tests/test_native_inventory_service.py | 79
+COUNT | N1 | station/ | 4
+COUNT | N4 | station/ | 1
+COUNT | N6 | station/ | 6
+COUNT | N7 | station/ | 0
+COUNT | N7 | strings/ | 210
+COUNT | N1 | tests/ | 17
+COUNT | N4 | tests/ | 1
+COUNT | N6 | tests/ | 2
+COUNT | N7 | tests/ | 5
+COUNT | N1 | tests/allowlists/ | 8
+COUNT | N2 | tests/allowlists/ | 1
+COUNT | N7 | tests/allowlists/ | 9
+COUNT | N7 | tests/test_update_migration.py | 0
+COUNT | N1 | tools/ | 89
+COUNT | N4 | tools/ | 100
+COUNT | N6 | tools/ | 46
+COUNT | N7 | tools/ | 4
+COUNT | N7 | tools/capture-inventory.py | 0
+COUNT | N7 | tools/e2e/ | 96
+COUNT | N1 | tools/make_release.sh | 13
+COUNT | N4 | tools/make_release.sh | 30
+COUNT | N7 | tools/make_release.sh | 0

@@ -28,20 +28,28 @@ ROOT_COMMANDS = [
     ["catalog", "token", "--remove"], ["backup", "keep", "21"], ["remote", "get-certificate"], ["config", "set", "model", "x"],
     ["locations", "add", "x"], ["locations", "edit", "x", "--limit", "3"], ["locations", "move", "x", "--first"],
     ["locations", "remove", "x"], ["locations", "default-overflow", "x"], ["locations", "sealed", "x"],
+    ["update-migrate", "run"], ["update-migrate", "finish"], ["update-migrate", "recover"],
+    ["inventory", "import", "--pending"], ["inventory", "old-data", "remove", "--yes"], ["klipper-compat", "--pending"],
 ]
 USER_COMMANDS = [
     ["local-intake", "status"], ["local-intake", "test", "a.jpg"], ["web", "status"], ["reader", "tokens"],
     ["port"], ["port", "--yes"], ["port", "--help"], ["printer", "list"], ["recent"], ["label-reader", "status"], ["label-reader", "test", "a.jpg"], ["catalog", "status"],
     ["catalog", "update"], ["spoolman", "fields"], ["spoolman", "address"], ["add"], ["spool"], ["help", "aliases"],
     ["locations"], ["locations", "list"], ["locations", "--json"],
+    ["inventory", "report"], ["inventory", "old-data"], ["inventory", "fields", "list"],
 ]
 
 
-def _route(tmp_path, args, station=False, result=False, stdin=False):
+def _route(tmp_path, args, station=False, result=False, stdin=False, db_group=False, user_groups=None):
     stubs = tmp_path / "bin"
     stubs.mkdir(exist_ok=True)
-    runuser = 'shift 3; echo "AS-USER $*"' + ('; echo "STDIN:$(cat)"' if stdin else "")
-    for name, body in (("id", 'echo 0'), ("runuser", runuser),
+    # runuser writes the options it was given before `--` to a file, and prints the command after it as the route
+    runuser = ('opts=(); while [ "$1" != -- ]; do opts+=("$1"); shift; done; shift; '
+               f'echo "${{opts[*]}}" > {tmp_path / "runuser-opts"}; echo "AS-USER $*"') + ('; echo "STDIN:$(cat)"' if stdin else "")
+    # `id -Gn` lists the service user's groups (user_groups; None makes it fail), any other `id` call says root
+    id_body = 'if [ "$1" = -Gn ]; then ' + (f'echo {user_groups}' if user_groups is not None else 'exit 1') + '; else echo 0; fi'
+    for name, body in (("id", id_body), ("runuser", runuser),
+                       ("getent", 'exit 0' if db_group else 'exit 2'),
                        ("systemctl", "exit 1"), ("pgrep", "exit 1"), ("fk", 'echo "AS-ROOT $*"')):
         p = stubs / name
         p.write_text(f"#!/usr/bin/env bash\n{body}\n", encoding="utf-8", newline="\n")
@@ -159,3 +167,47 @@ def test_catalog_add_of_a_missing_file_is_exit_2_with_options_too(tmp_path, old,
     assert r.returncode == 2 and r.stdout == ""
     assert r.stderr.startswith("Error: there is no readable file at ") and r.stderr.endswith("none.json.\nFix: give the path "
                                                                                            "of one catalog entry as a JSON file.\n")
+
+
+def _runuser_opts(tmp_path):
+    """The options the stub runuser was given before `--`."""
+    return (tmp_path / "runuser-opts").read_text(encoding="utf-8").strip()
+
+
+def test_the_service_user_is_given_the_database_group_when_it_exists(tmp_path):
+    r = _route(tmp_path, ["status"], result=True, db_group=True)
+    assert r.stdout.startswith("AS-USER ")
+    opts = _runuser_opts(tmp_path)
+    user = opts.split()[1]
+    assert opts == f"-u {user} -g {user} -G {user} -G spoolwarden-db"
+
+
+def test_the_service_user_is_run_without_the_database_group_when_it_does_not_exist(tmp_path):
+    r = _route(tmp_path, ["status"], result=True)
+    assert r.stdout.startswith("AS-USER ")
+    opts = _runuser_opts(tmp_path)
+    assert opts.startswith("-u ") and len(opts.split()) == 2
+
+
+@pytest.mark.parametrize("args", [["status"], ["printer", "list"], ["catalog", "add", "-"]], ids=" ".join)
+def test_every_user_route_carries_the_database_group(tmp_path, args):
+    _route(tmp_path, args, result=True, db_group=True)
+    assert "-G spoolwarden-db" in _runuser_opts(tmp_path)
+
+
+def test_the_users_own_groups_are_kept_and_the_database_group_is_added_once(tmp_path):
+    _route(tmp_path, ["status"], result=True, db_group=True, user_groups="svc dialout plugdev dialout")
+    opts = _runuser_opts(tmp_path).split()
+    user = opts[1]
+    assert opts == ["-u", user, "-g", user, "-G", "svc", "-G", "dialout", "-G", "plugdev", "-G", "spoolwarden-db"]
+
+
+def test_a_user_already_in_the_database_group_gets_it_once(tmp_path):
+    _route(tmp_path, ["status"], result=True, db_group=True, user_groups="svc spoolwarden-db dialout")
+    assert _runuser_opts(tmp_path).split().count("spoolwarden-db") == 1
+    assert "dialout" in _runuser_opts(tmp_path).split()
+
+
+def test_the_users_groups_are_not_listed_when_there_is_no_database_group(tmp_path):
+    _route(tmp_path, ["status"], result=True, user_groups="svc dialout")
+    assert "-G" not in _runuser_opts(tmp_path).split()

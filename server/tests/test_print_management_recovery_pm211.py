@@ -16,18 +16,18 @@ import enterprise_seal
 import pytest
 from starlette.testclient import TestClient
 
-from filament_kit import backup, cli, config, demo, inventory_backends, inventory_identity, modules
-from filament_kit.api import create_app
-from filament_kit.cli import context
-from filament_kit.backup import assurance
-from filament_kit.enterprise import store
-from filament_kit.enterprise.store.repos import (
+from spoolwarden import backup, cli, config, demo, inventory_backends, inventory_identity, modules
+from spoolwarden.api import create_app
+from spoolwarden.cli import context
+from spoolwarden.backup import assurance
+from spoolwarden.enterprise import store
+from spoolwarden.enterprise.store.repos import (
     production_dispatch,
     production_jobs,
     production_reservations,
     production_runs,
 )
-from filament_kit.plugins.print_management import (
+from spoolwarden.plugins.print_management import (
     admission_anchor,
     dispatch,
     dispatch_ports,
@@ -35,8 +35,8 @@ from filament_kit.plugins.print_management import (
     service,
     usage_cutover,
 )
-from filament_kit.plugins.print_management.fleet import Observation, PhysicalSnapshot
-from filament_kit.rule_journal import FILE as RULE_JOURNAL_FILE, RuleJournal
+from spoolwarden.plugins.print_management.fleet import Observation, PhysicalSnapshot
+from spoolwarden.rule_journal import FILE as RULE_JOURNAL_FILE, RuleJournal
 from test_enterprise_pg_job_lifecycle import _paused_run, _session, _terminal_fact
 from test_enterprise_pg_restore_scope import _ci, _release
 from test_print_management_admission_anchor import host  # noqa: F401 -- POSIX admission anchor fixture.
@@ -116,12 +116,10 @@ def _setup_backup_env(tmp_path, monkeypatch, pg_store, *, backend: str = "spoolm
     config.save(cfg)
     (tmp_path / "etc" / config.PRINT_MANAGEMENT_MARKER).write_bytes(service.policy_record(cfg))
     backup.write_password(_BACKUP_PASSWORD)
-    (tmp_path / "spoolman").mkdir(exist_ok=True)
-    sdb = sqlite3.connect(tmp_path / "spoolman" / "spoolman.db")
-    sdb.execute("CREATE TABLE IF NOT EXISTS spool (id INTEGER, name TEXT)")
-    sdb.execute("INSERT INTO spool VALUES (1, 'PM211 PLA')")
-    sdb.commit()
-    sdb.close()
+    if backend == "spoolman":
+        from test_inventory_migration import _spoolman_db
+        (tmp_path / "spoolman").mkdir(exist_ok=True)
+        _spoolman_db(tmp_path / "spoolman" / "spoolman.db")      # a real v0.27.0 file: its backup is imported on restore
     if backend == "native":
         native_db_path = tmp_path / "native-inventory.db"
         monkeypatch.setenv("FK_NATIVE_INVENTORY_DB", str(native_db_path))
@@ -644,7 +642,7 @@ def test_at012_backup_during_unresolved_send_and_missing_blob_restores_isolated_
         assert rec_c["outcome"] == "ok", rec_c
 
 
-@pytest.mark.parametrize("backend", ["spoolman", "native"])
+@pytest.mark.parametrize("backend", ["native"])      # a Spoolman backend cannot be selected by this program any more
 def test_at073_native_and_spoolman_restore_fences_rule_journal_and_production_commands(
     pg_cluster, pg_db, pg_store, pg_role_conn, tmp_path, monkeypatch, backend
 ):

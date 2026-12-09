@@ -1,9 +1,9 @@
 """bridge.klipper.lanes: publishing the kit's slots to Moonraker lane_data (multi-tool Spool Sync, spec §6)."""
 import pytest
 
-from filament_kit.bridge import registry
-from filament_kit.bridge.klipper import adapters, lanes
-from filament_kit.bridge.klipper.adapters.base import SlotState, UnitState
+from spoolwarden.bridge import registry
+from spoolwarden.bridge.klipper import adapters, lanes
+from spoolwarden.bridge.klipper.adapters.base import SlotState, UnitState
 
 
 def P(mode="auto"):
@@ -96,7 +96,7 @@ def test_the_kit_knows_its_lanes_under_either_source_name():
 
 
 def test_db_delete_removes_a_key_and_ignores_a_missing_one(moonraker):
-    from filament_kit.bridge.klipper.moonraker import Moonraker
+    from spoolwarden.bridge.klipper.moonraker import Moonraker
     moonraker.db["lane_data"] = {"lane0": {"source": "filament-kit"}}
     c = Moonraker(moonraker.host, moonraker.port)
     c.db_delete("lane_data", "lane0")
@@ -119,9 +119,9 @@ import json
 import time
 from pathlib import Path
 
-from filament_kit.bridge.klipper import hardware as kh
-from filament_kit.bridge.klipper.manager import KlipperFamily
-from filament_kit.spoolman import Spoolman
+from spoolwarden.bridge.klipper import hardware as kh
+from spoolwarden.bridge.klipper.manager import KlipperFamily
+from spoolwarden.spoolman import Spoolman
 
 DATA = Path(__file__).parent / "data" / "klipper"
 

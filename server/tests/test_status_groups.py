@@ -10,10 +10,10 @@ import pytest
 from test_console_core import PLANTED, app, helper, owned  # noqa: F401
 from test_setup_page import client, env, post  # noqa: F401
 
-from filament_kit import config, intake_history, status
-from filament_kit.setup_console import summaries
+from spoolwarden import config, intake_history, status
+from spoolwarden.setup_console import summaries
 
-GROUPS = {"Hub", "Spoolman", "Label Reader", "Weigh Station", "Devices", "Printers", "Slicer presets", "Filament Catalog"}
+GROUPS = {"Hub", "Label Reader", "Weigh Station", "Devices", "Printers", "Slicer presets", "Filament Catalog"}   # the headings the Overview may file a row under
 
 
 def _state(app) -> dict:
@@ -26,7 +26,8 @@ def test_every_overview_row_has_a_group_of_the_design(app, owned):
     rows = client(app).get("/setup/api/overview").json()["rows"]
     assert rows and all(r["group"] in GROUPS for r in rows)
     by = {r["text"].split(" ")[0]: r["group"] for r in rows}
-    assert by["Spoolman"] == "Spoolman" and by["certificate"] == "Hub"
+    assert by["inventory"] == "Hub" and by["certificate"] == "Hub"
+    assert "Spoolman" not in {r["group"] for r in rows}
     assert next(r for r in rows if r["text"].startswith("paired devices"))["group"] == "Devices"
     assert next(r for r in rows if r["text"].startswith("reads used today"))["group"] == "Label Reader"
     assert next(r for r in rows if r["text"].startswith("Weigh Station not answering"))["group"] == "Weigh Station"
@@ -38,21 +39,20 @@ def test_the_whole_overview_carries_the_groups_too(app, owned, helper):
 
 
 def test_collect_files_every_kind_of_row_under_a_group(owned, monkeypatch):
-    from filament_kit import cli
-    monkeypatch.setattr(cli.Spoolman, "missing_fields", lambda self: ["nfc_id"])
+    from spoolwarden import cli
     cfg = config.load()
     cfg["modules"].update(presets=True, library=True, printers=True, ai_intake=True, station=True)
     config.save(cfg)
     got = status.collect(config.load())
     assert got and all(r.group in GROUPS for r in got)
-    assert {r.group for r in got} >= {"Hub", "Spoolman", "Label Reader", "Devices", "Printers", "Slicer presets",
+    assert {r.group for r in got} >= {"Hub", "Label Reader", "Devices", "Printers", "Slicer presets",
                                       "Filament Catalog"}
-    assert next(r for r in got if r.action == "ensure_fields").group == "Spoolman"
+    assert not any(r.action == "ensure_fields" for r in got)          # the built-in inventory has its fields from the start
 
 
 def test_the_group_is_not_part_of_what_the_command_line_prints(capsys):
-    assert status.print_rows([status.Row("ok", "a", group="Hub"), status.Row("fail", "b", "do c", group="Spoolman")]) is False
-    assert capsys.readouterr().out == ("Hub\n  + OK            a\nSpoolman\n  ! needs a look  b\n"
+    assert status.print_rows([status.Row("ok", "a", group="Hub"), status.Row("fail", "b", "do c", group="Printers")]) is False
+    assert capsys.readouterr().out == ("Hub\n  + OK            a\nPrinters\n  ! needs a look  b\n"
                                        "                  Fix: do c\n")
 
 

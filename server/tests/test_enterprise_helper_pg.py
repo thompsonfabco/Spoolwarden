@@ -11,9 +11,9 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit import config, event_sink, helper as setup_helper, pairing, setup_code, trusted
-from filament_kit.helper import _auth_crypto, _auth_factors, access as helper_access, ops_enterprise_policy, tx as helper_tx
-from filament_kit.enterprise import mfa, policy, rbac, secrets_store
+from spoolwarden import config, event_sink, helper as setup_helper, pairing, setup_code, trusted
+from spoolwarden.helper import _auth_crypto, _auth_factors, access as helper_access, ops_enterprise_policy, tx as helper_tx
+from spoolwarden.enterprise import mfa, policy, rbac, secrets_store
 
 CODE = "24681357"
 ADMIN_PW = "Tq7-zebra-lantern-91"
@@ -80,6 +80,8 @@ def test_zero_sql_and_zero_psycopg_in_setup_helper():
     for src_path in sorted(Path(setup_helper.__file__).parent.glob("*.py")):
         src = src_path.read_text(encoding="utf-8")
         tree = ast.parse(src)
+        imports_apply = any(isinstance(n, ast.ImportFrom) and n.module == "spoolwarden"
+                            and any(a.name == "apply" for a in n.names) for n in ast.walk(tree))  # `apply` is spoolwarden.apply
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 for alias in node.names:
@@ -88,7 +90,9 @@ def test_zero_sql_and_zero_psycopg_in_setup_helper():
                 mod = node.module or ""
                 assert not mod.startswith("psycopg"), f"direct psycopg import in {src_path}"
             elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-                assert node.func.attr != "execute", f"direct SQL execute() call in {src_path}:{node.lineno}"
+                # `apply.execute([action])` runs the apply module's actions (the D7 switch rewrite): not a database cursor
+                is_apply = isinstance(node.func.value, ast.Name) and node.func.value.id == "apply" and imports_apply
+                assert node.func.attr != "execute" or is_apply, f"direct SQL execute() call in {src_path}:{node.lineno}"
         assert "psycopg" not in src
 
 
@@ -177,7 +181,7 @@ def _call(op: str, *, tok: str = "", code: str = "", client: str = "127.0.0.1", 
 
 
 def _seed_local_user(pg_store, username: str, password: str, role_id: str = "administrator") -> str:
-    from filament_kit.enterprise.store import repos
+    from spoolwarden.enterprise.store import repos
     phc = _auth_crypto._hash_password_phc(password)
     with pg_store["helper"].write.helper() as tx:
         rec = repos.users.create_local(
@@ -187,7 +191,7 @@ def _seed_local_user(pg_store, username: str, password: str, role_id: str = "adm
 
 
 def _seed_totp(pg_store, user_id: str) -> tuple[str, str, list[str]]:
-    from filament_kit.enterprise.store import repos
+    from spoolwarden.enterprise.store import repos
     secret = mfa.generate_totp_secret()
     plain, hashes = mfa.generate_recovery_codes(10)
     with pg_store["helper"].write.helper() as tx:
@@ -225,7 +229,7 @@ def _mint_sealed_browser(username: str, password: str, totp_secret: str) -> dict
 
 
 def test_enterprise_on_bypasses_reply_sink_and_writes_directly_to_pg(pg_helper_env):
-    from filament_kit.enterprise.store import repos
+    from spoolwarden.enterprise.store import repos
 
     r = _call(
         "enterprise_user_op",
@@ -244,7 +248,7 @@ def test_enterprise_on_bypasses_reply_sink_and_writes_directly_to_pg(pg_helper_e
 
 
 def test_enterprise_on_spools_root_events_when_db_unreachable(pg_helper_env, monkeypatch):
-    from filament_kit.enterprise.store import audit_spool, errors as store_errors
+    from spoolwarden.enterprise.store import audit_spool, errors as store_errors
 
     spooled: list[dict] = []
 
@@ -398,7 +402,7 @@ def test_pkce_create_local_and_exchange_real_first_factor_method(pg_helper_env):
         code_verifier="wrong-verifier-" + ("x" * 35),
         redirect_uri=redirect_uri,
         client_ip="127.0.0.1",
-        user_agent="fksync/1",
+        user_agent="sw_sync/1",
     )
     assert r_bad["ok"] is False and r_bad["status"] == 401 and r_bad.get("code") == "invalid_code"
 
@@ -417,7 +421,7 @@ def test_pkce_create_local_and_exchange_real_first_factor_method(pg_helper_env):
         code_verifier=verifier,
         redirect_uri=redirect_uri,
         client_ip="127.0.0.1",
-        user_agent="fksync/1",
+        user_agent="sw_sync/1",
     )
     assert r_ex["ok"] is True, r_ex
     assert r_ex["user_id"] == uid
@@ -433,7 +437,7 @@ def test_pkce_create_local_and_exchange_real_first_factor_method(pg_helper_env):
         code_verifier=verifier,
         redirect_uri=redirect_uri,
         client_ip="127.0.0.1",
-        user_agent="fksync/1",
+        user_agent="sw_sync/1",
     )
     assert r_ex2["ok"] is False and r_ex2["status"] == 401
 
@@ -442,7 +446,7 @@ def test_pkce_create_local_and_exchange_real_first_factor_method(pg_helper_env):
 
 
 def test_enrol_code_issue_b04_subset_enforcement_and_enrolment(pg_helper_env):
-    from filament_kit.enterprise.store import repos
+    from spoolwarden.enterprise.store import repos
 
     with pg_helper_env["helper"].write.helper() as tx:
         # the delegated manager holds everything a viewer holds plus enterprise.users RW: a viewer's role is
@@ -518,7 +522,7 @@ def test_enrol_code_issue_b04_subset_enforcement_and_enrolment(pg_helper_env):
 
 
 def test_enterprise_ldap_claim(pg_helper_env):
-    from filament_kit.enterprise.store import repos
+    from spoolwarden.enterprise.store import repos
 
     boss_id = _seed_local_user(pg_helper_env, "boss", ADMIN_PW, "administrator")
     _, boss_secret, _ = _seed_totp(pg_helper_env, boss_id)
@@ -545,7 +549,7 @@ def test_enterprise_ldap_claim(pg_helper_env):
 
 
 def test_admins_local_only_refusals_in_user_and_role_ops(pg_helper_env):
-    from filament_kit.enterprise.store import repos
+    from spoolwarden.enterprise.store import repos
 
     boss_id = _seed_local_user(pg_helper_env, "boss", ADMIN_PW, "administrator")
     _, boss_secret, _ = _seed_totp(pg_helper_env, boss_id)
@@ -596,7 +600,7 @@ def test_admins_local_only_refusals_in_user_and_role_ops(pg_helper_env):
 
 
 def test_store_unavailable_maps_to_503_ent_db_unavailable(pg_helper_env, monkeypatch):
-    from filament_kit.enterprise.store import errors as store_errors
+    from spoolwarden.enterprise.store import errors as store_errors
 
     def down():
         raise store_errors.StoreUnavailable("connection refused")
@@ -659,7 +663,7 @@ def test_rf040_helper_takes_the_account_from_the_proof_not_from_the_service(pg_h
 def test_rf040_builtin_factors_are_checked_by_their_providers(pg_helper_env, monkeypatch):
     """Before: the helper's own password, TOTP and recovery code ran and the providers were never called. Now each
     built-in factor, at sign-in and at step-up, is its registered provider's `verify`, run as root."""
-    from filament_kit.enterprise.auth.providers import PasswordProvider, RecoveryProvider, TotpProvider
+    from spoolwarden.enterprise.auth.providers import PasswordProvider, RecoveryProvider, TotpProvider
 
     calls: list[str] = []
     for cls in (PasswordProvider, TotpProvider, RecoveryProvider):
@@ -687,7 +691,7 @@ def test_rf040_builtin_factors_are_checked_by_their_providers(pg_helper_env, mon
     assert calls == ["password", "totp", "password", "recovery"], calls
 
     # a wrong code keeps its try; a refusal before any check (no code) gives it back
-    from filament_kit.enterprise.store import repos
+    from spoolwarden.enterprise.store import repos
     def _recent() -> int:
         with pg_helper_env["helper"].write.helper() as tx:
             _aid, recent = repos.credentials.helper_attempt_reserve(tx, uid, 3600, 1000, 900)

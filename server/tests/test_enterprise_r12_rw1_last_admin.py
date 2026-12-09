@@ -19,18 +19,19 @@ import pytest
 from starlette.testclient import TestClient
 from test_enterprise_pg_backup_restore import _conninfo, _dump_as_backup, _release, _seed_local_user, _seed_policy
 
-from filament_kit import api, config, event_sink, pairing, setup_code, helper as setup_helper
-from filament_kit.helper import _auth_scim, ops_enterprise_policy
-from filament_kit.enterprise import policy, rbac, scheduler, scim, sessions, users
-from filament_kit.enterprise.auth import helper_client
-from filament_kit.enterprise.store import get as get_store
-from filament_kit.enterprise.store import restore
-from filament_kit.enterprise.store.errors import StoreError
-from filament_kit.enterprise.store.repos import events as events_repo
-from filament_kit.enterprise.store.repos import sessions as sessions_repo
-from filament_kit.enterprise.store.repos import users as users_repo
-from filament_kit.enterprise.store.types import UserRow
-from filament_kit.spoolman import Spoolman
+from test_backup import native_inventory
+from spoolwarden import api, config, event_sink, pairing, setup_code, helper as setup_helper
+from spoolwarden.helper import _auth_scim, ops_enterprise_policy
+from spoolwarden.enterprise import policy, rbac, scheduler, scim, sessions, users
+from spoolwarden.enterprise.auth import helper_client
+from spoolwarden.enterprise.store import get as get_store
+from spoolwarden.enterprise.store import restore
+from spoolwarden.enterprise.store.errors import StoreError
+from spoolwarden.enterprise.store.repos import events as events_repo
+from spoolwarden.enterprise.store.repos import sessions as sessions_repo
+from spoolwarden.enterprise.store.repos import users as users_repo
+from spoolwarden.enterprise.store.types import UserRow
+from spoolwarden.spoolman import Spoolman
 
 ADMIN_PW = "Tq7-zebra-lantern-91"
 OPS_PW = "Op-long-pass-4421-x"
@@ -168,7 +169,7 @@ def test_scim_delete_of_the_last_admin_who_can_sign_in_is_a_scim_error_and_chang
     _boss, adm = _local_boss_who_cannot_sign_in(_saml_admin)
     _policy(scim_enabled=True)
     with get_store("helper").write.helper() as tx:
-        from filament_kit.enterprise.store.repos import federation as fed_repos
+        from spoolwarden.enterprise.store.repos import federation as fed_repos
         fed_repos.scim_token_set_hash(tx, hashlib.sha256(SCIM_TOKEN.encode("utf-8")).digest())
     r = setup_helper.handle({"op": "enterprise_scim_op", "auth": f"Bearer {SCIM_TOKEN}", "action": "delete",
                              "user_id": adm["id"], "client": "192.0.2.9"})
@@ -324,8 +325,8 @@ def test_the_kit_route_passes_the_approval_session_to_the_helper(env, spoolman_u
 def test_the_web_unit_sends_the_approval_session_to_the_hub(monkeypatch):
     """Before: the web unit read the floor itself through a repository module (which its unit may not import)."""
     pytest.importorskip("mcp")
-    from filament_kit.enterprise import store as ent_store
-    from filament_kit.web import app as web_app, slots
+    from spoolwarden.enterprise import store as ent_store
+    from spoolwarden.web import app as web_app, slots
 
     raw = "sess-tok-approval"
     now = datetime.now(timezone.utc)
@@ -413,7 +414,7 @@ def test_a_same_host_restore_that_would_leave_no_admin_is_refused_with_nothing_c
 
 def test_step_4_checks_the_rows_it_wrote_and_rolls_back(pg_cluster, pg_db, pg_role_conn, tmp_path, monkeypatch):
     """The check before step 2 is a forecast; step 4 makes it again (here it disagrees) and refuses."""
-    from filament_kit.enterprise.store.restore import never_wider as restore_never_wider
+    from spoolwarden.enterprise.store.restore import never_wider as restore_never_wider
     dump = _newboss_live_oldboss_in_dump(pg_role_conn, tmp_path)
     ci = _conninfo(pg_cluster, pg_db, "sw_owner")
     marker = tmp_path / "restore-pending.xml"
@@ -573,7 +574,7 @@ def kit(tmp_path, monkeypatch, pg_store):
     import sqlite3
     from pathlib import Path
 
-    from filament_kit import backup
+    from spoolwarden import backup
     db_xml = (Path(os.environ["FK_ETC"]) / "enterprise" / "database.xml").read_bytes()
     for name in ("etc", "state", "opt"):
         (tmp_path / name).mkdir()
@@ -581,7 +582,6 @@ def kit(tmp_path, monkeypatch, pg_store):
     (tmp_path / "etc" / "enterprise").mkdir()
     (tmp_path / "etc" / "enterprise" / "database.xml").write_bytes(db_xml)
     monkeypatch.setenv("FK_BACKUPS", str(tmp_path / "backups"))
-    monkeypatch.setenv("FK_SPOOLMAN_DB", str(tmp_path / "spoolman" / "spoolman.db"))
     monkeypatch.setenv("FK_CREDSTORE", str(tmp_path / "credstore"))
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
     for var in ("CREDENTIALS_DIRECTORY", "SPOOLWARDEN_SECRETS_KEY", "SPOOLWARDEN_KEY_MODE"):
@@ -590,22 +590,17 @@ def kit(tmp_path, monkeypatch, pg_store):
         monkeypatch.setattr(mod, "host", lambda: "kitbox")
     enterprise_seal.fast_scrypt(monkeypatch)
     cfg = config.load()
-    cfg["modules"] = {"spoolman": True, "server": True, "enterprise": True}
+    cfg["modules"] = {"server": True, "enterprise": True}
     config.save(cfg)
     backup.write_password(ZIP_PASSWORD)
     (tmp_path / "state" / "devices.json").write_text("[{\"id\": \"d1\"}]\n")
-    (tmp_path / "spoolman").mkdir()
-    db = sqlite3.connect(tmp_path / "spoolman" / "spoolman.db")
-    db.execute("create table spool (id integer, name text)")
-    db.execute("insert into spool values (1, 'E2E PLA')")
-    db.commit()
-    db.close()
+    native_inventory(tmp_path, monkeypatch)
     return tmp_path
 
 
 def test_a_zip_restore_refused_by_the_rule_leaves_files_and_units_as_before(kit, pg_role_conn):
     """Before: the files were swapped in and the units stopped and applied, then the database step refused."""
-    from filament_kit import backup
+    from spoolwarden import backup
 
     owner = pg_role_conn("sw_owner")
     _seed_local_user(owner, user_id="usr_oldboss000001", username="oldboss", role_id="administrator")

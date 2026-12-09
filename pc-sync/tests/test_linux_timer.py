@@ -6,22 +6,21 @@ from pathlib import Path
 
 import pytest
 
-from fksync import __main__ as cli
-from fksync import store, timer
+from sw_sync import __main__ as cli
+from sw_sync import store, timer
 
 TOKEN = "fk_test_" + "z" * 40  # a made-up test value, not a real token
 
 
 def test_linux_data_dir():
-    assert store.linux_data_dir({"HOME": "/home/u"}) == Path("/home/u/.local/share/filament-kit-sync")
-    assert store.linux_data_dir({"HOME": "/home/u", "XDG_DATA_HOME": "/d"}) == Path("/d/filament-kit-sync")
-    assert store.linux_data_dir({"HOME": "/home/u", "XDG_DATA_HOME": ""}) == Path(
-        "/home/u/.local/share/filament-kit-sync")
+    assert store.linux_data_dir({"HOME": "/home/u"}) == Path("/home/u/.local/share")
+    assert store.linux_data_dir({"HOME": "/home/u", "XDG_DATA_HOME": "/d"}) == Path("/d")
+    assert store.linux_data_dir({"HOME": "/home/u", "XDG_DATA_HOME": ""}) == Path("/home/u/.local/share")
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes")
 def test_token_file_and_folder_modes(tmp_path):
-    d = store.AppDirs(tmp_path / "share" / "filament-kit-sync")
+    d = store.data_dirs(tmp_path / "share")
     d.ensure()
     assert stat.S_IMODE(d.base.stat().st_mode) == 0o700
     store.save_token(d, TOKEN)
@@ -33,22 +32,22 @@ def test_token_file_and_folder_modes(tmp_path):
 
 
 def test_unit_text():
-    svc = timer.service_text(Path("/home/u/.local/opt/filament-kit-sync/filament-kit-sync"))
+    svc = timer.service_text(Path("/home/u/.local/opt/spoolwarden-sync/spoolwarden-sync"))
     assert "[Service]\nType=oneshot\n" in svc
-    assert 'ExecStart="/home/u/.local/opt/filament-kit-sync/filament-kit-sync" run --quiet\n' in svc
+    assert 'ExecStart="/home/u/.local/opt/spoolwarden-sync/spoolwarden-sync" run --quiet\n' in svc
     assert "[Install]" not in svc               # started by the timer only
     t = timer.timer_text()
     for line in ("[Timer]", "OnBootSec=2min", "OnUnitActiveSec=10min", "Persistent=true",
-                 "Unit=filament-kit-sync.service", "[Install]", "WantedBy=timers.target"):
+                 "Unit=spoolwarden-sync.service", "[Install]", "WantedBy=timers.target"):
         assert line + "\n" in t, line
     # systemd specifiers and quotes in the path are escaped
-    assert 'ExecStart="/home/a%%b/x\\"y/filament-kit-sync" run' in timer.service_text(Path('/home/a%b/x"y/filament-kit-sync'))
+    assert 'ExecStart="/home/a%%b/x\\"y/spoolwarden-sync" run' in timer.service_text(Path('/home/a%b/x"y/spoolwarden-sync'))
 
 
 def test_stamp_file():
-    assert timer.stamp_file({"HOME": "/h"}) == Path("/h/.local/share/systemd/timers/stamp-filament-kit-sync.timer")
+    assert timer.stamp_file({"HOME": "/h"}) == Path("/h/.local/share/systemd/timers/stamp-spoolwarden-sync.timer")
     assert timer.stamp_file({"HOME": "/h", "XDG_DATA_HOME": "/d"}) == Path(
-        "/d/systemd/timers/stamp-filament-kit-sync.timer")
+        "/d/systemd/timers/stamp-spoolwarden-sync.timer")
 
 
 def test_units_dir():
@@ -64,22 +63,22 @@ def test_install_and_uninstall_timer(tmp_path):
         return 0, ""
 
     units = tmp_path / "units"
-    exe = tmp_path / "opt" / "filament-kit-sync"
+    exe = tmp_path / "opt" / "spoolwarden-sync"
     out = []
     assert timer.install(units, exe, systemctl=systemctl, echo=out.append) == 0
-    assert (units / "filament-kit-sync.service").read_text() == timer.service_text(exe)
-    assert (units / "filament-kit-sync.timer").read_text() == timer.timer_text()
-    assert calls == [("daemon-reload",), ("enable", "--now", "filament-kit-sync.timer")]
+    assert (units / "spoolwarden-sync.service").read_text() == timer.service_text(exe)
+    assert (units / "spoolwarden-sync.timer").read_text() == timer.timer_text()
+    assert calls == [("daemon-reload",), ("enable", "--now", "spoolwarden-sync.timer")]
     text = "\n".join(out)
     assert "loginctl enable-linger" in text and "not turned on" in text
     calls.clear()
-    stamp = tmp_path / "share" / "systemd" / "timers" / "stamp-filament-kit-sync.timer"
+    stamp = tmp_path / "share" / "systemd" / "timers" / "stamp-spoolwarden-sync.timer"
     stamp.parent.mkdir(parents=True)
     stamp.write_bytes(b"")
     assert timer.uninstall(units, stamp=stamp, systemctl=systemctl, echo=out.append) == 0
     assert not stamp.exists()
-    assert calls == [("disable", "--now", "filament-kit-sync.timer"), ("daemon-reload",)]
-    assert not (units / "filament-kit-sync.service").exists() and not (units / "filament-kit-sync.timer").exists()
+    assert calls == [("disable", "--now", "spoolwarden-sync.timer"), ("daemon-reload",)]
+    assert not (units / "spoolwarden-sync.service").exists() and not (units / "spoolwarden-sync.timer").exists()
     assert timer.uninstall(units, systemctl=systemctl, echo=out.append) == 0          # twice is fine
 
 
@@ -88,7 +87,7 @@ def test_install_timer_without_user_bus(tmp_path):
         return 1, "Failed to connect to bus: No medium found"
     out = []
     assert timer.install(tmp_path / "units", tmp_path / "exe", systemctl=systemctl, echo=out.append) == 1
-    assert (tmp_path / "units" / "filament-kit-sync.timer").exists()   # the units stay, for a later session
+    assert (tmp_path / "units" / "spoolwarden-sync.timer").exists()   # the units stay, for a later session
     assert "Failed to connect to bus" in "\n".join(out)
 
 
@@ -131,12 +130,12 @@ def test_cli_status_reads_the_linux_folders(tmp_path, monkeypatch, capsys):
 
 def test_exec_start_escapes_dollar():
     """M3: systemd expands $VAR in ExecStart; a literal $ is $$."""
-    assert 'ExecStart="/home/a$$b/filament-kit-sync" run' in timer.service_text(Path("/home/a$b/filament-kit-sync"))
+    assert 'ExecStart="/home/a$$b/spoolwarden-sync" run' in timer.service_text(Path("/home/a$b/spoolwarden-sync"))
 
 
 def test_service_carries_the_installing_shells_xdg_folders():
     """M1: the user manager may not have the shell's XDG_* : the service gets them, so run reads the token pair wrote."""
-    exe = Path("/o/filament-kit-sync")
+    exe = Path("/o/spoolwarden-sync")
     plain = timer.service_text(exe, {"HOME": "/h"})
     assert "Environment=" not in plain
     assert timer.service_text(exe, {"XDG_DATA_HOME": "", "XDG_CONFIG_HOME": ""}) == plain    # empty = unset
@@ -171,12 +170,12 @@ def test_cli_install_timer_uses_the_managers_folders(tmp_path, monkeypatch, caps
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "shell-config"))
     monkeypatch.setattr(cli.sys, "platform", "linux")
     assert cli.main(["install-timer"]) == 0
-    svc = (home / ".config" / "systemd" / "user" / "filament-kit-sync.service").read_text()
+    svc = (home / ".config" / "systemd" / "user" / "spoolwarden-sync.service").read_text()
     assert f'Environment="XDG_DATA_HOME={(tmp_path / "shell-data").as_posix()}"' in svc
     assert not (tmp_path / "shell-config" / "systemd").exists()
-    stamp = home / ".local" / "share" / "systemd" / "timers" / "stamp-filament-kit-sync.timer"
+    stamp = home / ".local" / "share" / "systemd" / "timers" / "stamp-spoolwarden-sync.timer"
     stamp.parent.mkdir(parents=True)
     stamp.write_bytes(b"")
     assert cli.main(["uninstall-timer"]) == 0
     assert not stamp.exists()
-    assert not (home / ".config" / "systemd" / "user" / "filament-kit-sync.service").exists()
+    assert not (home / ".config" / "systemd" / "user" / "spoolwarden-sync.service").exists()

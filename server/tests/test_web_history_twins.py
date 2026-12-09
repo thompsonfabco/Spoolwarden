@@ -10,7 +10,7 @@ import pytest
 
 pytest.importorskip("mcp")
 
-from filament_kit.web.slots import SlotError  # noqa: E402
+from spoolwarden.web.slots import SlotError  # noqa: E402
 from test_web_printers import AWAY, SERIAL, FakeKit, H, env, make_app, signed  # noqa: E402,F401
 
 CSV = b"id,name\n1,PLA\n"

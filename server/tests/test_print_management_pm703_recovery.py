@@ -12,14 +12,14 @@ import psycopg
 import pytest
 from starlette.testclient import TestClient
 
-from filament_kit import backup, backup_crypt, cli, config, modules
-from filament_kit.api import create_app
-from filament_kit.bridge import family, registry
-from filament_kit.enterprise import store
-from filament_kit.enterprise.store import restore
-from filament_kit.enterprise.store.errors import RestorePendingError
-from filament_kit.enterprise.store.repos import production_dispatch
-from filament_kit.plugins.print_management import admission_anchor, service, usage_cutover
+from spoolwarden import backup, backup_crypt, cli, config, modules
+from spoolwarden.api import create_app
+from spoolwarden.bridge import family, registry
+from spoolwarden.enterprise import store
+from spoolwarden.enterprise.store import restore
+from spoolwarden.enterprise.store.errors import RestorePendingError
+from spoolwarden.enterprise.store.repos import production_dispatch
+from spoolwarden.plugins.print_management import admission_anchor, service, usage_cutover
 from test_enterprise_pg_restore_scope import _ci, _release
 from test_print_management_admission_anchor import host  # noqa: F401 -- POSIX admission anchor fixture.
 from test_print_management_ownership import _login
@@ -252,30 +252,29 @@ def test_pm703_interrupted_restore_resume_and_abandon_leave_store_closed_and_dis
         store.get("service").read.public_policy()
 
 
-@pytest.mark.parametrize("backend", ["spoolman", "native"])
 def test_pm703_inventory_backends_quiesce_preserve_snapshots_and_at084_retry(
-    pg_cluster, pg_db, pg_store, pg_role_conn, tmp_path, monkeypatch, backend
+    pg_cluster, pg_db, pg_store, pg_role_conn, tmp_path, monkeypatch
 ):
-    """AT-028/AT-080/AT-084: Spoolman & Native quiesce/restore without writer re-enable or duplicate debits; snapshots intact."""
+    """AT-028/AT-080/AT-084: the native inventory quiesces and restores without writer re-enable or duplicate debits; snapshots intact."""
     if os.name != "posix":
         pytest.skip("root-owned admission authority is POSIX-only")
-    cfg = _setup_backup_env(tmp_path, monkeypatch, pg_store, backend=backend)
+    cfg = _setup_backup_env(tmp_path, monkeypatch, pg_store, backend="native")
     selected = cfg["inventory_backend"]
-    from filament_kit import inventory_identity
+    from spoolwarden import inventory_identity
 
     authority = inventory_identity.authority_id(cfg)
     owner = pg_role_conn("sw_owner", autocommit=True)
     with owner.transaction(), owner.cursor() as cur:
         _seed_valid_policy(cur)
-        uid, operator = _login(cur, f"pm703-{backend}", "administrator")
+        uid, operator = _login(cur, "pm703-native", "administrator")
         assert usage_cutover.activate(
             cur,
             0,
             selected,
             authority,
             "a" * 64,
-            "d" * 64 if backend == "native" else None,
-            "pm703 custody" if backend == "native" else None,
+            "d" * 64,
+            "pm703 custody",
         ) == 1
         admission_anchor.prepare(cur)
         admission_anchor.open_intake(cur)
@@ -301,7 +300,7 @@ def test_pm703_inventory_backends_quiesce_preserve_snapshots_and_at084_retry(
 
     # Admit K after Backup B.
     with TestClient(create_app(sm=object(), printers=SimpleNamespace(state=lambda *a, **k: {}), camera_hub=object())) as client:
-        k_payload = _admit_job(client, operator, f"pm703-{backend}")
+        k_payload = _admit_job(client, operator, "pm703-native")
 
     _release(owner)
     assert backup.restore(backup_b, yes=True, run=lambda cmd: 0) == 0

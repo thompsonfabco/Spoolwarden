@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Remove Spoolwarden, its Spoolman and its station. Run as root: sudo ./uninstall.sh
+# Remove Spoolwarden, its inventory and its station (and a Spoolman the kit installed before 0.8). Run as root: sudo ./uninstall.sh
 # Keeps settings (/etc/filament-kit), data (/var/lib/filament-kit, /var/lib/spoolman),
 # any local Enterprise PostgreSQL cluster (`spoolwarden`) and backups (/var/backups/filament-kit) unless --purge.
 set -euo pipefail
@@ -41,10 +41,9 @@ fi
 
 # BEGIN foreign-spoolman check
 # A Spoolman the kit did not install is someone's, wherever its program is: its program, unit, data and user all stay. The
-# kit's own has the marker (from its first release), or, if an install stopped between the swap and the marker, the kit's unit.
+# kit's own has the marker (from its first release); a unit's Description= line is not proof, as in executor._retire_spoolman.
 KIT_SPOOLMAN=1
-if [ ! -f "$SPOOLMAN_OPT/.fk-installed" ] && { [ -d "$SPOOLMAN_OPT" ] || [ -f "$SPOOLMAN_UNIT" ]; } \
-        && ! grep -qs '^Description=Spoolman filament inventory' "$SPOOLMAN_UNIT"; then
+if [ ! -f "$SPOOLMAN_OPT/.fk-installed" ] && { [ -d "$SPOOLMAN_OPT" ] || [ -f "$SPOOLMAN_UNIT" ]; }; then
     KIT_SPOOLMAN=0
 fi
 # END foreign-spoolman check
@@ -72,7 +71,7 @@ rm -f /etc/filament-kit-moonraker-inventory.json
 # BEGIN enterprise-db check
 # Default uninstall stops and disables the local `spoolwarden` PostgreSQL cluster while keeping its data and config.
 # Remote databases are never touched; we capture the DBA drop script before /opt/filament-kit is removed.
-DB_XML="${FK_ETC:-/etc/filament-kit}/enterprise/database.xml"
+DB_XML="${SPOOLWARDEN_ETC:-${FK_ETC:-/etc/filament-kit}}/enterprise/database.xml"
 REMOTE_DBA_DROP=""
 if [ -f "$DB_XML" ] && grep -qs 'mode="remote"' "$DB_XML"; then
     PY_BIN=""
@@ -96,7 +95,10 @@ srv = dict(server.attrib) if server is not None else {}
 roles = dict(roles_el.attrib) if roles_el is not None else {}
 cfg = {**srv, "server": srv, "roles": roles}
 try:
-    from filament_kit.enterprise.store import remote as store_remote
+    try:
+        from spoolwarden.enterprise.store import remote as store_remote
+    except ImportError:
+        from filament_kit.enterprise.store import remote as store_remote
     print(store_remote.render_dba_drop_script(cfg))
 except Exception:
     ident = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")

@@ -7,8 +7,8 @@ import httpx
 import pytest
 from starlette.testclient import TestClient
 
-from filament_kit import inventory, storage
-from filament_kit.storage import MATERIALS, Location, Storage
+from spoolwarden import inventory, storage
+from spoolwarden.storage import MATERIALS, Location, Storage
 from test_hub_page_audit import hub_app  # noqa: F401
 from test_setup_page import CODE
 

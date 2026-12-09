@@ -16,9 +16,9 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.serialization import Encoding
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
-from filament_kit import apply, cli, config, lan, modules, remote
-from filament_kit.apply import Action
-from filament_kit.apply import systemd_units as apply_systemd_units
+from spoolwarden import apply, cli, config, lan, modules, remote
+from spoolwarden.apply import Action
+from spoolwarden.apply import systemd_units as apply_systemd_units
 
 HOST = "fk.example.org"
 INSTALL = Path(__file__).resolve().parents[2] / "install"
@@ -305,7 +305,7 @@ def test_the_hint_never_holds_the_clients_address():
 
 def test_only_a_refused_ipv6_client_sees_it():
     pytest.importorskip("mcp")
-    from filament_kit.web import auth
+    from spoolwarden.web import auth
     assert lan.IPV6_HINT in auth._home_only("2001:db8::5")        # the refusal paragraphs (a list)
     away = " ".join(auth._home_only("203.0.113.9"))
     assert lan.IPV6_HINT not in away and "home network" in away

@@ -72,10 +72,10 @@ def test_old_rule_counts_what_is_already_taken():
 def _old_placement_module(tmp_path):
     """v0.6.2's placement.py from the repository's own history, when the tag is here."""
     root = E2E_DIR.parents[1]
-    # FK_E2E_GIT_DIR: the repository's .git, for a worktree whose .git file names another OS's path (as run.sh)
-    where = ["--git-dir", os.environ["FK_E2E_GIT_DIR"]] if os.environ.get("FK_E2E_GIT_DIR") else ["-C", str(root)]
+    # SPOOLWARDEN_E2E_GIT_DIR: the repository's .git, for a worktree whose .git file names another OS's path (as run.sh)
+    where = ["--git-dir", os.environ["SPOOLWARDEN_E2E_GIT_DIR"]] if os.environ.get("SPOOLWARDEN_E2E_GIT_DIR") else ["-C", str(root)]
     try:
-        text = subprocess.run(["git", "-c", "safe.directory=*", *where, "show", "v0.6.2:server/filament_kit/placement.py"],
+        text = subprocess.run(["git", "-c", "safe.directory=*", *where, "show", "v0.6.2:server/spoolwarden/placement.py"],
                               capture_output=True, text=True, timeout=30).stdout
     except (OSError, subprocess.TimeoutExpired):
         text = ""

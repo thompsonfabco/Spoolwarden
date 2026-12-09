@@ -18,16 +18,16 @@ from types import SimpleNamespace
 
 import pytest
 
-from filament_kit import cli, config, event_sink, output
-from filament_kit.cli import enterprise_ops, help_text
-from filament_kit.enterprise import db_cli
-from filament_kit.enterprise.store import admin_ops
-from filament_kit.enterprise.store.errors import (
+from spoolwarden import cli, config, event_sink, output
+from spoolwarden.cli import enterprise_ops, help_text
+from spoolwarden.enterprise import db_cli
+from spoolwarden.enterprise.store import admin_ops
+from spoolwarden.enterprise.store.errors import (
     RestorePendingError,
     RoleCheckError,
     StoreUnavailable,
 )
-from filament_kit.enterprise.store.types import (
+from spoolwarden.enterprise.store.types import (
     ChainHeadRecord,
     ClusterInfo,
     DrillResult,
@@ -38,7 +38,7 @@ from filament_kit.enterprise.store.types import (
 
 
 def _run_cli(monkeypatch, capsys, argv: list[str], *, root: bool = True):
-    from filament_kit.enterprise.auth import helper_client
+    from spoolwarden.enterprise.auth import helper_client
 
     monkeypatch.setattr(cli.context, "_is_root", lambda: root)
     # the helper-role paths ask helper_client.root_process (the euid), not the command line's own check
@@ -132,7 +132,7 @@ def test_new_enterprise_commands_require_root(monkeypatch, capsys, argv):
 
 
 def test_enterprise_status_does_not_call_migrate_mfa_markers(monkeypatch, capsys):
-    from filament_kit.enterprise import policy, sessions, users
+    from spoolwarden.enterprise import policy, sessions, users
 
     called = []
     monkeypatch.setattr(users, "migrate_mfa_markers", lambda: called.append(True), raising=False)
@@ -164,8 +164,8 @@ def test_db_restore_argument_validation(monkeypatch, capsys):
 # ---------------------------------------------------------------- 2. DB-down behaviour (§10.2)
 
 def test_emergency_unlock_and_break_glass_clear_work_with_db_down(monkeypatch, capsys, tmp_path):
-    from filament_kit.enterprise import policy, sessions, store as store_mod, users
-    from filament_kit.enterprise.store import audit_spool, break_glass
+    from spoolwarden.enterprise import policy, sessions, store as store_mod, users
+    from spoolwarden.enterprise.store import audit_spool, break_glass
 
     bg_calls: list[tuple[str, dict]] = []
     spooled: list[dict] = []
@@ -224,8 +224,8 @@ def test_emergency_unlock_and_break_glass_clear_work_with_db_down(monkeypatch, c
 
 
 def test_emergency_unlock_with_db_reachable_revokes_and_clears(monkeypatch, capsys):
-    from filament_kit.enterprise import policy, sessions, users
-    from filament_kit.enterprise.store import break_glass
+    from spoolwarden.enterprise import policy, sessions, users
+    from spoolwarden.enterprise.store import break_glass
 
     actions: list[str] = []
     pol = {"toggles": {"multiuser_login": True}}
@@ -267,7 +267,7 @@ def test_emergency_unlock_with_db_reachable_revokes_and_clears(monkeypatch, caps
     ],
 )
 def test_db_dependent_commands_refuse_clearly_when_db_down(monkeypatch, capsys, argv):
-    from filament_kit.enterprise import policy, users
+    from spoolwarden.enterprise import policy, users
 
     monkeypatch.setattr(enterprise_ops, "_ask_new_password", lambda prompt="": "LongEnoughPassphrase-99!")
     monkeypatch.setattr(users, "get_by_username", lambda _u: (_ for _ in ()).throw(StoreUnavailable("pg down")))
@@ -282,7 +282,7 @@ def test_db_dependent_commands_refuse_clearly_when_db_down(monkeypatch, capsys, 
 
 
 def test_key_import_refuses_when_enterprise_db_down(monkeypatch, capsys, tmp_path):
-    from filament_kit.enterprise import store as store_mod
+    from spoolwarden.enterprise import store as store_mod
 
     etc = tmp_path / "etc"
     (etc / "enterprise").mkdir(parents=True)
@@ -299,7 +299,7 @@ def test_key_import_refuses_when_enterprise_db_down(monkeypatch, capsys, tmp_pat
 def test_restore_pending_error_gives_resume_or_abandon_message(monkeypatch, capsys):
     import contextlib
 
-    from filament_kit.enterprise import policy, store as store_mod
+    from spoolwarden.enterprise import policy, store as store_mod
 
     @contextlib.contextmanager
     def helper():
@@ -314,8 +314,8 @@ def test_restore_pending_error_gives_resume_or_abandon_message(monkeypatch, caps
 
 
 def test_setup_code_fallback_works_with_db_down_and_spools(monkeypatch, capsys):
-    from filament_kit.enterprise import policy
-    from filament_kit.enterprise.store import audit_spool
+    from spoolwarden.enterprise import policy
+    from spoolwarden.enterprise.store import audit_spool
 
     written: list[bool] = []
     spooled: list[dict] = []
@@ -333,7 +333,7 @@ def test_setup_code_fallback_works_with_db_down_and_spools(monkeypatch, capsys):
 # ---------------------------------------------------------------- 3. db {status,start,migrate,maintain,restore,drill}
 
 def test_db_status_healthy_and_fail_and_db_down(monkeypatch, capsys):
-    from filament_kit.enterprise.store import audit_spool, break_glass, cluster, health
+    from spoolwarden.enterprise.store import audit_spool, break_glass, cluster, health
 
     cinfo = ClusterInfo(
         major=16,
@@ -380,7 +380,7 @@ def test_db_status_healthy_and_fail_and_db_down(monkeypatch, capsys):
 
 
 def test_db_start_local_and_refuses_remote(monkeypatch, capsys):
-    from filament_kit.enterprise.store import cluster
+    from spoolwarden.enterprise.store import cluster
 
     started = []
     monkeypatch.setattr(admin_ops, "read_database_config", lambda path=None: {"mode": "local", "server": {}, "roles": {}})
@@ -425,7 +425,7 @@ def test_db_migrate_passes_to_and_no_render(monkeypatch, capsys):
 
 
 def test_db_maintain_and_drill_dispatch(monkeypatch, capsys):
-    from filament_kit.enterprise.store import drill, health
+    from spoolwarden.enterprise.store import drill, health
 
     now = datetime(2026, 11, 29, 12, 0, 0, tzinfo=timezone.utc)
     seen: list[bool] = []
@@ -464,7 +464,7 @@ def test_db_maintain_and_drill_dispatch(monkeypatch, capsys):
 
 
 def test_db_restore_dispatches_all_modes(monkeypatch, capsys, tmp_path):
-    from filament_kit.enterprise.store import drill, restore
+    from spoolwarden.enterprise.store import drill, restore
 
     dump_file = tmp_path / "snap.dump"
     dump_file.write_bytes(b"PGDMP")
@@ -521,8 +521,8 @@ def test_db_restore_dispatches_all_modes(monkeypatch, capsys, tmp_path):
 # ---------------------------------------------------------------- 4. db upgrade (§7.6)
 
 def test_db_upgrade_live_sequence_and_drop_old(monkeypatch, tmp_path):
-    from filament_kit.enterprise import store as store_mod
-    from filament_kit.enterprise.store import cluster, render, restore
+    from spoolwarden.enterprise import store as store_mod
+    from spoolwarden.enterprise.store import cluster, render, restore
 
     etc = tmp_path / "etc"
     (etc / "enterprise").mkdir(parents=True)
@@ -670,7 +670,7 @@ def test_rotate_context_key_real_pg(pg_db, pg_store, pg_role_conn, monkeypatch, 
 
     # Subsequent transactions open and verify contexts cleanly with the rotated key,
     # and the rotation event was recorded.
-    from filament_kit.enterprise.store.repos import events as events_repo
+    from spoolwarden.enterprise.store.repos import events as events_repo
 
     with pg_store["helper"].read.helper() as tx:
         evs = events_repo.read(tx, since_id=0, limit=100, order="asc")
@@ -680,7 +680,7 @@ def test_rotate_context_key_real_pg(pg_db, pg_store, pg_role_conn, monkeypatch, 
 # ---------------------------------------------------------------- 6. Audit export (§3.4)
 
 def test_audit_export_formats_filters_and_symlink_refusal(monkeypatch, tmp_path):
-    from filament_kit.enterprise.store.repos import events as events_repo
+    from spoolwarden.enterprise.store.repos import events as events_repo
 
     t1 = datetime(2026, 11, 29, 10, 0, 0, tzinfo=timezone.utc)
     t2 = datetime(2026, 11, 29, 10, 5, 0, tzinfo=timezone.utc)
@@ -773,7 +773,7 @@ def test_audit_export_real_pg_works_when_enterprise_module_is_off(pg_db, pg_stor
 def test_policy_set_admins_local_only_validates_and_saves(monkeypatch, capsys):
     import contextlib
 
-    from filament_kit.enterprise import policy, store as store_mod, users
+    from spoolwarden.enterprise import policy, store as store_mod, users
 
     saved_pols: list[dict] = []
     audited: list[tuple[str, dict]] = []
@@ -820,8 +820,8 @@ def test_policy_set_admins_local_only_validates_and_saves(monkeypatch, capsys):
 # ---------------------------------------------------------------- 8. ldap-claim through helper/PG
 
 def test_ldap_claim_real_pg(pg_db, pg_store, monkeypatch, capsys):
-    from filament_kit.enterprise import policy
-    from filament_kit.enterprise.store.repos import events as events_repo, users as users_repo
+    from spoolwarden.enterprise import policy
+    from spoolwarden.enterprise.store.repos import events as events_repo, users as users_repo
 
     pol = policy.load_policy()
     pol["ldap"]["url"] = "ldaps://dc2.example.test:636"

@@ -3,7 +3,7 @@ the script's source."""
 import re
 from pathlib import Path
 
-from filament_kit import cli
+from spoolwarden import cli
 
 SRC = (Path(cli.__file__).parent.parent / "setup_static" / "setup_logs.js").read_text(encoding="utf-8")
 

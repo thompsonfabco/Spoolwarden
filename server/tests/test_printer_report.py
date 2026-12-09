@@ -11,12 +11,12 @@ import pytest
 from defusedxml import ElementTree
 
 from fakes.fake_paho import FakeClient, FakePrinter
-from filament_kit import cli, config
-from filament_kit.cli import printer_map
-from filament_kit.bridge import ams, calib3mf, connection, mapping, printer_report, registry
-from filament_kit.bridge.connection import Manager, PrinterOffline
-from filament_kit.bridge.registry import Printer
-from filament_kit.profiles import statexml
+from spoolwarden import cli, config
+from spoolwarden.cli import printer_map
+from spoolwarden.bridge import ams, calib3mf, connection, mapping, printer_report, registry
+from spoolwarden.bridge.connection import Manager, PrinterOffline
+from spoolwarden.bridge.registry import Printer
+from spoolwarden.profiles import statexml
 from test_slottest import REPORT
 
 SERIAL = "0948ZZ0A0000001"
@@ -147,7 +147,7 @@ def test_a_real_module_type_and_model_still_go_in():
 
 @pytest.mark.parametrize("name", ["3DPrinter-X1-Carbon", "3DPrinter-X1"])
 def test_a_known_model_reported_by_a_long_name_keeps_its_code(name):
-    from filament_kit.bridge import hardware
+    from spoolwarden.bridge import hardware
     code = hardware.load().model(name).code
     assert code and f'model-code="{code}"' in printer_report.build({}, name).decode("utf-8")
     assert printer_report.file_name(name).startswith(f"printer-report-{code}-")
@@ -447,7 +447,7 @@ def test_the_cli_map_follows_the_servers_job(monkeypatch, capsys):
 
 
 def test_the_cli_says_what_the_server_refused(monkeypatch, capsys):
-    from filament_kit.web.slots import SlotError
+    from spoolwarden.web.slots import SlotError
     registry.upsert(registry.Printer(SERIAL, "", "N6", "192.0.2.5", "12345678", True))
 
     class Busy(ServerApi):
@@ -461,7 +461,7 @@ def test_the_cli_says_what_the_server_refused(monkeypatch, capsys):
 def test_every_interface_offers_the_report():
     """Interface parity (2026-11-10): the setup page and the phone web app offer it for every Bambu printer, not only
     when a report would help; the command line has `printer report`; the API route is what they all call."""
-    root = Path(__file__).resolve().parents[1] / "filament_kit"
+    root = Path(__file__).resolve().parents[1] / "spoolwarden"
     phone = (root / "web" / "static" / "printers-mapping.js").read_text(encoding="utf-8")
     assert 'SW.btn(t("printers_collect_report"), { action: "report"' in phone and "report_wanted" in phone      # every Bambu printer; filled when the Hub says it would help
     page = (root / "setup_static" / "setup_printers.js").read_text(encoding="utf-8")

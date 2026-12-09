@@ -1,0 +1,7 @@
+android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/inventory/InventoryModel.kt | [$host] | an IPv6 host in brackets for the console address, built not worded
+android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/inventory/InventoryModel.kt | archive | a key, route or value of the Hub's JSON, never shown (NI-7 inventory screens)
+android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/inventory/InventoryModel.kt | file | a key, route or value of the Hub's JSON, never shown (NI-7 inventory screens)
+android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/inventory/InventoryModel.kt | https://${}:${}/setup/ | the console address of the paired LAN host (shown as the address, not as a text)
+android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/inventory/InventoryModel.kt | managed | a key, route or value of the Hub's JSON, never shown (NI-7 inventory screens)
+android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/inventory/InventoryModel.kt | name | a key, route or value of the Hub's JSON, never shown (NI-7 inventory screens)
+android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/inventory/InventoryModel.kt | url | a key, route or value of the Hub's JSON, never shown (NI-7 inventory screens)

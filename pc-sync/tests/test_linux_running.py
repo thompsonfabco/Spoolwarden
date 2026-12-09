@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from fksync import studio
+from sw_sync import studio
 
 
 def _proc(tmp_path, procs: dict[int, tuple[str, list[str]]]) -> Path:
@@ -27,7 +27,7 @@ def _both(proc):
 def test_nothing_running(tmp_path):
     proc = _proc(tmp_path, {1: ("systemd", ["/sbin/init"]), 77: ("bash", ["-bash"]),
                             78: ("vim", ["vim", "/home/u/.config/BambuStudio/BambuStudio.conf"]),
-                            79: ("filament-kit-sy", ["/home/u/.local/bin/filament-kit-sync", "run", "--quiet"])})
+                            79: ("spoolwarden-syn", ["/home/u/.local/bin/spoolwarden-sync", "run", "--quiet"])})
     assert _both(proc) == (False, False)
 
 

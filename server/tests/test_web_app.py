@@ -18,11 +18,11 @@ from mcp.client.client import Client  # noqa: E402
 from mcp.client.streamable_http import streamable_http_client  # noqa: E402
 from starlette.testclient import TestClient  # noqa: E402
 
-from filament_kit import config, inventory, modules, tags, tagsources  # noqa: E402
-from filament_kit.profiles import statexml  # noqa: E402
-from filament_kit.spoolman import Spoolman  # noqa: E402
-from filament_kit.web import __main__ as web_main  # noqa: E402
-from filament_kit.web import app as web_app, auth  # noqa: E402
+from spoolwarden import config, inventory, modules, tags, tagsources  # noqa: E402
+from spoolwarden.profiles import statexml  # noqa: E402
+from spoolwarden.spoolman import Spoolman  # noqa: E402
+from spoolwarden.web import __main__ as web_main  # noqa: E402
+from spoolwarden.web import app as web_app, auth  # noqa: E402
 from test_shared_files import INTAKE_CSP, INTAKE_CSP_PRINTERS, check_files, check_sprite_first  # noqa: E402
 
 PUBLIC = "https://mcp.example.test/filament"
@@ -104,12 +104,12 @@ class CapKit:
     """The kit API's label-read cap and order routes, served from the kit's own ReadCap as api.py does."""
 
     def _cap(self):
-        from filament_kit import intake
+        from spoolwarden import intake
         return intake.ReadCap(config.paths().state / "reads.json", config.load()["reads_per_day"])
 
     def post(self, path, body):
-        from filament_kit import intake
-        from filament_kit.web.slots import SlotError
+        from spoolwarden import intake
+        from spoolwarden.web.slots import SlotError
         if path == "/api/intake/cap/take":
             try:
                 return {"ok": True, "ticket": self._cap().take("web (MCP)")}
@@ -128,7 +128,7 @@ class CapKit:
     refund_down = orders_down = False
 
     def get(self, path):
-        from filament_kit.web.slots import SlotError
+        from spoolwarden.web.slots import SlotError
         if path == "/api/intake/orders":
             if self.orders_down:
                 raise SlotError("the kit server answered 401", code="unpaired", http=401)
@@ -198,7 +198,7 @@ def test_mcp_a_slow_tool_call_still_gets_its_answer(app, store, monkeypatch):
     """The flaky test_mcp_calls_reach_kit (reproduced under load: 'SSE stream ended without a response'): a tool
     call longer than the test client's read timeout lost its answer. Real clients wait; so does the test's."""
     import time
-    from filament_kit import inventory
+    from spoolwarden import inventory
     slow = inventory.add_and_link
 
     def add_and_link(*a, **kw):
@@ -305,8 +305,8 @@ def _body_attrs(text):
 
 def _home_client(sm, host="hub.local:8710", ok=True):
     from starlette.applications import Starlette
-    from filament_kit.web import mcp_tools
-    from filament_kit.web.intake import IntakeApp
+    from spoolwarden.web import mcp_tools
+    from spoolwarden.web.intake import IntakeApp
     tools = mcp_tools.Tools(sm, kit_api=CapKit(), kit_writes=True)
     routes = IntakeApp(tools, public_url=None, lan_cidrs=["192.168.1.0/24"], push=False, host_ok=lambda r: ok).routes()
     return TestClient(Starlette(routes=routes), base_url=f"https://{host}", client=HOME)
@@ -467,8 +467,8 @@ def test_bad_inputs_are_400(app):
 
 
 def test_start_pairs_for_the_bridge_and_ignores_an_old_slot_service(env, monkeypatch):
-    from filament_kit import pairing
-    from filament_kit.web import slots
+    from spoolwarden import pairing
+    from spoolwarden.web import slots
     pairing.make_cert("fkhost", [], config.paths().etc)
     cfg = config.load()                                          # printers on, no slot_service
     kit = web_main.kit_api_at_start(cfg)
@@ -485,7 +485,7 @@ def test_start_pairs_for_the_bridge_and_ignores_an_old_slot_service(env, monkeyp
 def test_start_survives_a_pairing_failure(env, caplog):
     import logging
     # no server certificate: pairing fails; logged, the unit still starts
-    with caplog.at_level(logging.ERROR, logger="filament_kit"):
+    with caplog.at_level(logging.ERROR, logger="spoolwarden"):
         assert web_main.kit_api_at_start(config.load()) is not None
     assert any("cannot pair" in r.getMessage() for r in caplog.records)
 
@@ -507,20 +507,20 @@ def test_web_numbers_and_line_bodies_are_checked(app, sm):
 
 def test_web_unexpected_errors_are_generic(app, monkeypatch, caplog):
     import logging
-    from filament_kit.web import mcp_tools as mt
+    from spoolwarden.web import mcp_tools as mt
 
     def boom(self, *a, **kw):
         raise KeyError("secret detail")
     monkeypatch.setattr(mt.Tools, "find_spools", boom)
     with _client(app) as c:
-        with caplog.at_level(logging.ERROR, logger="filament_kit"):
+        with caplog.at_level(logging.ERROR, logger="spoolwarden"):
             r = c.get("/intake/api/find")
     assert r.status_code == 500 and "secret detail" not in r.text
     assert any("intake" in rec.getMessage() for rec in caplog.records)
 
 
 def test_web_read_refunds_only_when_claude_was_not_reached(app, sm, fake, monkeypatch):
-    from filament_kit.spoolman import SpoolmanError
+    from spoolwarden.spoolman import SpoolmanError
     reads = config.paths().state / "reads.json"
 
     def count():
@@ -566,7 +566,7 @@ def test_web_read_goes_on_without_orders_when_the_kit_cannot_give_them(sm, store
 
 
 def test_web_read_failed_refund_never_hides_the_spoolman_error(sm, store, lockout, fake, monkeypatch, caplog):
-    from filament_kit.spoolman import SpoolmanError
+    from spoolwarden.spoolman import SpoolmanError
     kit = CapKit()
     kit.refund_down = True
     app = web_app.build_app(sm=sm, store=store, lockout=lockout, claude=fake, kit_api=kit)
@@ -580,9 +580,9 @@ def test_web_read_failed_refund_never_hides_the_spoolman_error(sm, store, lockou
     with _client(app) as c:
         r = c.post("/intake/api/read", files=[("photos", ("a.jpg", JPEG, "image/jpeg"))],
                    headers={"Origin": ORIGIN})
-    assert r.status_code == 400 and "spoolman" in r.text.lower(), r.text
+    assert r.status_code == 400 and "the inventory is not reachable" in r.text.lower(), r.text
     # the cap is taken only just before a cloud read, after the catalog fetch: Spoolman down uses no read at all
-    from filament_kit import intake
+    from spoolwarden import intake
     assert intake.reads_today(config.paths().state / "reads.json") == 0
 
 
@@ -720,7 +720,7 @@ def test_router_streams_sse_under_the_public_prefix():
     location ending in a slash with proxy_pass)."""
     import re
     from pathlib import Path
-    from filament_kit.web import printers_app
+    from spoolwarden.web import printers_app
     remote = Path(__file__).resolve().parents[2] / "install" / "remote"
     route = (remote / "route.template").read_text(encoding="utf-8")
     proxy = (remote / "mcp-proxy.conf").read_text(encoding="utf-8")
@@ -748,7 +748,7 @@ def test_reader_routes_are_not_mounted_on_the_web_app(app):
     with _client(app) as c:
         assert c.get("/reader/healthz").status_code == 404
         assert c.get("/reader/printers").status_code == 404
-    pytest.raises(ModuleNotFoundError, importlib.import_module, "filament_kit.web.reader")
+    pytest.raises(ModuleNotFoundError, importlib.import_module, "spoolwarden.web.reader")
 
 
 def _app_js():
@@ -977,7 +977,7 @@ def test_every_text_key_built_from_a_prefix_in_the_page_scripts_exists():
     renamed catalogue key leaves the text missing on screen: each such prefix must start at least one key."""
     repo = Path(__file__).resolve().parents[2]
     keys = json.loads((repo / "strings" / "en.json").read_text(encoding="utf-8"))
-    pkg = repo / "server" / "filament_kit"
+    pkg = repo / "server" / "spoolwarden"
     found = []
     for folder in ("web/static", "setup_static", "shared_static"):
         for f in sorted((pkg / folder).glob("*.js")):
@@ -1084,8 +1084,8 @@ def test_web_open_with_the_tap_the_page_looked_at(app, env, sm):
 
 
 def test_open_spool_tool_asks_for_the_tap_only_when_given_one(app, env, sm):
-    from filament_kit.web import mcp_tools
-    from filament_kit.web.errors import TapChanged
+    from spoolwarden.web import mcp_tools
+    from spoolwarden.web.errors import TapChanged
     sid = _web_spool(sm)
     env["tag"] = {"status": "ok", "nfc_id": "4:1:2:3:4:5:6", "read_at_unix": 7, "age_seconds": 3}
     tools = mcp_tools.Tools(sm)
@@ -1350,8 +1350,8 @@ class LibraryKit(CapKit):
 def test_the_twins_pass_the_hub_overview_and_the_own_catalog_entries_on(sm):
     """GET hub, GET and POST library/local (the form) and library/local/<id>/remove reach the kit routes unchanged."""
     from starlette.applications import Starlette
-    from filament_kit.web import mcp_tools
-    from filament_kit.web.intake import IntakeApp
+    from spoolwarden.web import mcp_tools
+    from spoolwarden.web.intake import IntakeApp
     kit = LibraryKit()
     tools = mcp_tools.Tools(sm, kit_api=kit, kit_writes=True)
     routes = IntakeApp(tools, public_url=None, lan_cidrs=["192.168.1.0/24"], push=False, host_ok=lambda r: True, kit_api=kit).routes()
@@ -1402,20 +1402,20 @@ def test_running_low_draws_only_the_newest_answer():
 
 def test_the_spools_chips_are_drawn_in_the_ruled_order_checked_out_before_running_low():
     """Sealed, Opened, In a printer, Checked out, Running low in every interface."""
-    from filament_kit.web import app as _app   # noqa: F401  (the module exists; the order is in its script)
+    from spoolwarden.web import app as _app   # noqa: F401  (the module exists; the order is in its script)
     import pathlib
     src = (pathlib.Path(_app.__file__).parent / "static" / "app-spools.js").read_text(encoding="utf-8")
     assert 'class: "spools__chips" }, co.chip, lowBtn)' in src and "lowBtn, co.chip" not in src
 
 
 def test_standalone_intake_uses_paired_draft_evidence_and_keeps_ordinary_add_available(sm, store, lockout, fake, monkeypatch):
-    from filament_kit import inventory_identity
-    from filament_kit.web.slots import SlotError
+    from spoolwarden import inventory_identity
+    from spoolwarden.web.slots import SlotError
 
     item, _ = _preview_items(sm)
     sid = next(row["id"] for row in sm.get("spool") if row["filament"]["name"] == item["name"]
                and row["filament"]["vendor"]["name"] == item["vendor"])
-    cfg = {**config.load(), "spoolman_url": sm.base_url}
+    cfg = {**config.load(), "inventory_backend": "native", "spoolman_url": sm.base_url}      # the fake answers as the built-in inventory (conftest.spoolman_url)
     generation = ["a" * 64]
     class PairedKit(CapKit):
         def get(self, path):
@@ -1423,7 +1423,7 @@ def test_standalone_intake_uses_paired_draft_evidence_and_keeps_ordinary_add_ava
                 return super().get(path)
             if not generation:
                 raise SlotError("unpaired", http=403)
-            return {"selection": inventory_identity.selection_key("spoolman", sm.base_url, False),
+            return {"selection": inventory_identity.selection_key(cfg["inventory_backend"], sm.base_url, False),
                     "authority": generation[0]}
 
     web = web_app.build_app(cfg, store=store, lockout=lockout, claude=fake, kit_api=PairedKit())

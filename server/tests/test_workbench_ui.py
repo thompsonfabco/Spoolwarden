@@ -6,13 +6,14 @@ import subprocess
 
 import pytest
 
-from filament_kit.setup_console import kiosk, workbench_search
-from filament_kit.spoolman import Spoolman
+from spoolwarden import modules
+from spoolwarden.setup_console import kiosk, workbench_search
+from spoolwarden.spoolman import Spoolman
 from test_setup_page import H, app, client, env, helper, manager, post  # noqa: F401
 
 
 def test_live_search_filters_before_matching_or_limiting(monkeypatch):
-    cfg = {"inventory_backend": "spoolman", "spoolman_url": "https://inventory.test"}
+    cfg = modules.set_mode({}, "server", say=None)  # what a 0.8.0 Hub writes: the built-in inventory
     fil = {"id": 3, "name": "Clay", "material": "PLA"}
     private = {"id": 1, "filament": fil, "project_id": "secret", "location": "clay-closet"}
     rows = [private, {"id": 2, "filament": fil, "comment": "secret-token"}]
@@ -54,7 +55,7 @@ def test_display_units_round_trip_without_modifying_source_or_converting_currenc
     node = shutil.which("node")
     if not node:
         pytest.skip("Node required to exercise Hub rendering")
-    path = Path(__file__).parents[1] / "filament_kit" / "setup_static" / "setup_display_units.js"
+    path = Path(__file__).parents[1] / "spoolwarden" / "setup_static" / "setup_display_units.js"
     url = "data:text/javascript;base64," + base64.b64encode(path.read_bytes()).decode("ascii")
     code = """
     import assert from 'node:assert/strict';
@@ -79,7 +80,7 @@ def test_display_units_round_trip_without_modifying_source_or_converting_currenc
 
 def test_normal_analytics_month_and_period_keep_original_currencies(monkeypatch):
     import datetime as dt
-    from filament_kit import analytics
+    from spoolwarden import analytics
     inputs = [("1", "A", {"at": "2026-12-01", "grams": 200, "price_weight_g": 1000, "price_amount": 20,
                            "price_currency": code, "outcome": "failed"}) for code in ("USD", "EUR")]
     monkeypatch.setattr(analytics, "_collect_entries", lambda *a: inputs)

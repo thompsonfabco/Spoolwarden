@@ -20,11 +20,11 @@ from starlette.applications import Starlette
 from starlette.routing import Mount
 
 from fakes import serving
-from filament_kit import config, intake_history, inventory, modules
-from filament_kit.profiles import lines
-from filament_kit.spoolman import Spoolman
-from filament_kit.web import mcp_tools
-from filament_kit.web.intake import IntakeApp
+from spoolwarden import config, intake_history, inventory, modules
+from spoolwarden.profiles import lines
+from spoolwarden.spoolman import Spoolman
+from spoolwarden.web import mcp_tools
+from spoolwarden.web.intake import IntakeApp
 from test_web_printers import SERIAL, FakeKit
 
 pytestmark = pytest.mark.browser_audit      # tools/testenv runs the browser audits as a group of 2 workers
@@ -115,6 +115,20 @@ class ChangingKit(PrintersKit):
         gone = path.rsplit("/", 1)[-1]
         self.listed = [p for p in self.listed if p["id"] != gone]
         return {"ok": True, "id": gone}
+
+
+class ListenerKit(ChangingKit):
+    """ChangingKit whose Klipper add answers as a base Hub does for a paired device: the printer is in, the listener is not
+    changed, and the answer names the console's Klipper screen."""
+
+    def post(self, path, body):
+        out = super().post(path, body)
+        if path == "/api/printers" and body.get("family") == "klipper":
+            out.update(listener=LISTENER_NOTE, console_path="#inventory/klipper")
+        return out
+
+
+LISTENER_NOTE = "The Klipper compatibility listener has not followed this change: open the Hub console, Klipper screen, or run: sudo spoolwarden klipper-compat --follow"   # the note the Hub shows when the Klipper listener did not follow a change
 
 
 class GuidedKit(ChangingKit):
@@ -387,6 +401,16 @@ def test_the_page_audit_passes_on_the_printers_list_and_one_printer(served_print
 
 
 @pytest.fixture
+def served_listener(tmp_path, monkeypatch, spoolman_url):
+    """The Printers module over a kit that answers a Klipper add with the listener's hand-off."""
+    running = _serve_printers(tmp_path, monkeypatch, spoolman_url, ListenerKit)
+    try:
+        yield running.url + "/intake"
+    finally:
+        running.stop()
+
+
+@pytest.fixture
 def served_guided(tmp_path, monkeypatch, spoolman_url):
     """The Printers module over a kit that finds a Klipper printer, fails its test, and answers Clear slot."""
     running = _serve_printers(tmp_path, monkeypatch, spoolman_url, GuidedKit)
@@ -422,6 +446,12 @@ def test_a_printer_just_added_opens_with_added(served_changing, flow, width):
     assert out["opened"] and out["cardsAfter"] == out["cardsBefore"] + 1, json.dumps(out)
     assert out["hash"].startswith("#printers/") and out["events"][-1] == "hashchange:" + out["hash"], json.dumps(out)
     assert out["added"] and out["title"].startswith(out["h1"] if width <= 600 else "P1S" if flow == "add-found" else "Bench Voron"), json.dumps(out)
+
+
+def test_a_klipper_add_that_the_hub_could_not_follow_says_so_in_a_toast(served_listener):
+    """The base Hub's answer (the listener unchanged, the console's Klipper screen named) reaches the person as the Hub's own sentence."""
+    out = _flow(served_listener, "add-klipper", 375)
+    assert any(LISTENER_NOTE in t and t.startswith("Klipper compatibility: ") for t in out["toasts"]), json.dumps(out)
 
 
 @pytest.mark.parametrize("width", [375, 768])
@@ -560,13 +590,11 @@ READY = {
     getting_started: { done: 4, total: 8, hidden: false, finished: false }, features: [{ id: 'web', name: 'Web app', on: true }, { id: 'printers', name: 'Printers', on: false }],
     catalog: { version: '2026.11', checked_at: 1700000000 }, backup: { last_at: 1700000000, nightly: true }, reader: { engine: 'cloud', key_set: true },
     devices: [{ name: 'Sam phone', kind: 'phone', version: '0.6.2', last_seen: 1700000000, out_of_date: false, this: true }, { name: 'Shop PC', kind: 'slicer-sync', out_of_date: true, this: false }],
-    records_kept: 12, spoolman_url: 'http://hub.local:7912', hub_page: 'https://hub.local/setup' };
+    records_kept: 12, hub_page: 'https://hub.local/setup' };
   let asked = 0; stub('hub', () => { asked++; return reply(hub); });
   hubCache = null; moreBtn.click();
   const rows = () => $$('dialog[open] .more__row').filter((r) => !r.hidden);
   await until('the Getting started line', () => rows().some((r) => r.textContent.includes('Getting started on the Hub: 4 of 8 done')));
-  const sp = rows().find((r) => r.textContent.includes('Open Spoolman'));
-  need('Open Spoolman opens Spoolman in a new tab', !!sp && sp.getAttribute('href') === 'http://hub.local:7912' && sp.target === '_blank');
   need('the Hub is asked once for the sheet', asked === 1);
   rows().find((r) => r.querySelector('.more__name').textContent === 'Hub').click();
   await until('the Hub screen', () => $('dialog[open] .hubglance') && $('dialog[open] .hubglance').textContent.includes('Records kept: 12'));
@@ -576,23 +604,23 @@ READY = {
     need('the Hub screen shows: ' + want, t.includes(want));
   need('each group says where to change it', $$('dialog[open] .hubglance__change').length === 9 && t.includes('Change this on the Hub page.'));
   need('no address or key of the Hub is listed but the links', !t.includes('192.168') && !/sk-/.test(t));
-  need('Open the Hub page and Open Spoolman are at the end', $$('dialog[open] .hubglance__links a').length === 2 && $('dialog[open] .hubglance__links a').getAttribute('href') === HUB_PAGE);
+  need('Open the Hub page is at the end', $$('dialog[open] .hubglance__links a').length === 1 && $('dialog[open] .hubglance__links a').getAttribute('href') === HUB_PAGE);
 """,
     "hub_glance_old_hub": r"""
   await waitPage();
   stub('hub', () => reply({ error: 'not found' }, 404));
   hubCache = null; moreBtn.click();
   await sleep(400);
-  need('a Hub without the overview route shows no Getting started line and no Open Spoolman', $$('dialog[open] .more__row').filter((r) => !r.hidden).every((r) => !r.textContent.includes('Getting started') && !r.textContent.includes('Spoolman')));
+  need('a Hub without the overview route shows no Getting started line', $$('dialog[open] .more__row').filter((r) => !r.hidden).every((r) => !r.textContent.includes('Getting started') && !r.textContent.includes('Spoolman')));
   $$('dialog[open] .more__row').find((r) => r.querySelector('.more__name').textContent === 'Hub').click();
   await until('the Hub screen says so', () => $('dialog[open] .hubglance') && text('dialog[open] .hubglance').includes('does not show its overview'));
 """,
     "hub_glance_finished": r"""
   await waitPage();
-  stub('hub', () => reply({ name: 'Workshop hub', version: '0.6.2', checks: [], features: [], devices: [], getting_started: { done: 8, total: 8, hidden: false, finished: true }, spoolman_url: null }));
+  stub('hub', () => reply({ name: 'Workshop hub', version: '0.6.2', checks: [], features: [], devices: [], getting_started: { done: 8, total: 8, hidden: false, finished: true } }));
   hubCache = null; moreBtn.click();
   await sleep(400);
-  need('a finished or hidden Getting started shows no line, and no Spoolman address shows no link', $$('dialog[open] .more__row').filter((r) => !r.hidden).every((r) => !r.textContent.includes('Getting started') && !r.textContent.includes('Spoolman')));
+  need('a finished or hidden Getting started shows no line', $$('dialog[open] .more__row').filter((r) => !r.hidden).every((r) => !r.textContent.includes('Getting started') && !r.textContent.includes('Spoolman')));
 """,
     "catalog_form": r"""
   await waitPage();
@@ -1243,7 +1271,7 @@ def test_add_spools_draft_states_pass_the_audit(served_add, name):
 def test_a_brand_typed_before_the_vendor_list_arrives_still_gets_its_empty_spool_weight(served_add, monkeypatch):
     """The list of brands is asked for when the page loads; a brand typed first is filled in when the list comes (here it takes 2 s)."""
     import time
-    from filament_kit import inventory
+    from spoolwarden import inventory
     real = inventory.vendors
 
     def slow(sm):
@@ -1439,15 +1467,68 @@ const out = (s) => $$('.spools__sheet .result').find((r) => r.textContent.includ
 const FRESH = () => localStorage.removeItem('spoolwarden.sealedOnly');
 """
 
-SP_READY = {
-    "open_spoolman": r"""
+# the stubs every inventory audit state starts with (the Hub inventory routes, as the Hub answers them)
+INV_STATE = r"""
+const CLIENTS = { clients: [{ name: 'Print farm tool', role: 'read' }, { name: 'Slicer helper', role: 'read-write' }, { name: '', role: 'read' }, { name: 'Odd', role: 'admin' }], count: 4, console_path: '#inventory/api-clients' };
+const INV = { empty: __EMPTY__, demo: false, report: { counts: { vendors: 2, filaments: 3, spools: 4 }, notes: [] }, printers_pending: [], old_data: [], listener: { on: false }, fail_closed: null,
+  console: { screens: { import: '#inventory/import', restore: '#backup/restore', report: '#inventory/report', old_data: '#inventory/old-data', klipper: '#inventory/klipper',
+  fields: '#inventory/fields', currency: '#inventory/currency', vendors: '#inventory/vendors' } } };
+stub(/^inventory\/state$/, () => reply(INV));
+stub(/^inventory\/fields\//, () => reply([{ key: 'colour_note', name: 'Colour note', field_type: 'text', order: 1 }]));
+stub(/^inventory\/currency$/, () => reply({ currency: 'EUR' }));
+stub(/^inventory\/api-clients$/, () => reply(CLIENTS));
+stub(/^vendors$/, () => reply({ vendors: [{ id: 1, name: 'Acme' }] }));
+stub(/^filaments\?/, () => reply({ filaments: [{ id: 5, vendor: 'Acme', name: 'Unused', spools: 0 }] }));
+"""
+
+SP_INVENTORY = {   # the audit states for the inventory screens of the web app (first run, the Settings group)
+    "inventory_first_run": INV_STATE.replace("__EMPTY__", "true") + r"""
   await waitPage();
-  need('no link while the Hub has not told the address', $('.spools__spoolman').hidden);
-  stub(/^hub$/, () => reply({ name: 'Workshop hub', version: '0.6.2', spoolman_url: 'http://hub.local:7912', getting_started: { done: 8, total: 8, hidden: false, finished: true } }));
-  hubCache = null; tabs.spools.enter();
-  const a = await until('the link', () => $('.spools__spoolman a'));
-  need('Open Spoolman opens Spoolman in a new tab', a.textContent === 'Open Spoolman' && a.getAttribute('href') === 'http://hub.local:7912' && a.target === '_blank' && !$('.spools__spoolman').hidden);
+  tabs.spools.enter();
+  await until('the first-run box', () => $('.spools__firstrun') && !$('.spools__firstrun').hidden && $('.spools__firstrun [data-action="handoff-start"]'));
+  need('the first-run box offers adding a spool and the sample data, and no import (that is in the console)', !!$('.spools__firstrun [data-action="add-first-spool"]') && !$('.spools__firstrun [data-action="handoff-import"]'));
 """,
+    "inventory_settings": INV_STATE.replace("__EMPTY__", "false") + r"""
+  await waitPage();
+  const src = [...document.querySelectorAll('script[type=module]')].map((x) => x.src).find((u) => /app\.js/.test(u));
+  const mod = await import(new URL('app-inventory.js', src).href);      // the group is built when the page loads: build it again over the stubs
+  $('main').append(mod.inventoryGroup());
+  await until('the Inventory group', () => $('.inventory [data-action="vendor-save"]') && $('.inventory [data-action="handoff-fields"]'));
+  for (const a of ['handoff-currency', 'handoff-vendors', 'handoff-import', 'handoff-report'])
+    need('the Inventory group has ' + a, !!$('.inventory [data-action="' + a + '"]'));
+  need('no first-run card when the inventory has spools', !$('.inventory .inventory__first'));
+  for (const a of ['field-save', 'field-add', 'currency-save', 'vendor-delete', 'filament-delete', 'demo-start'])     // admin-only: hand-offs, never in the web app
+    need('the Inventory group has no ' + a, !$('.inventory [data-action="' + a + '"]'));
+""",
+    "inventory_api_clients": INV_STATE.replace("__EMPTY__", "false") + r"""
+  await waitPage();
+  const src = [...document.querySelectorAll('script[type=module]')].map((x) => x.src).find((u) => /app\.js/.test(u));
+  const mod = await import(new URL('app-inventory.js', src).href);
+  $('main').append(mod.inventoryGroup());
+  await until('the API clients list', () => $('.inventory__api-clients li'));
+  const rows = $$('.inventory__api-clients li').map((r) => r.textContent);
+  need('each client shows name and role, an empty name shows a dash, an unknown role is dropped', rows.length === 3 && rows[0] === 'Print farm tool · Read only' && rows[1] === 'Slicer helper · Read and write' && rows[2] === '— · Read only');
+  need('no address is rendered', !/\d+\.\d+\.\d+\.\d+/.test($('.inventory__api-clients-body').textContent));
+  need('the heading shows the count', $('.inventory__api-clients h2').textContent === 'API clients (4)');
+  need('the printer rule is shown', $('.inventory__api-clients').textContent.includes('A network entry never lets a registered printer write; a printer gets full write only through a read-write entry for its exact address.'));
+  need('the no-credentials sentence is shown', $('.inventory__api-clients').textContent.includes('These tools send no credentials, so this address list is the access control.'));
+  const open = $('.inventory__api-clients [data-action="handoff-api_clients"]');
+  need('the hand-off opens the console screen the Hub names', !!open && open.getAttribute('href').endsWith('#inventory/api-clients'));
+  need('no add, remove or role control (the list is changed in the console)', !$('.inventory__api-clients input, .inventory__api-clients select, .inventory__api-clients button'));
+""",
+    "inventory_api_clients_empty": INV_STATE.replace("__EMPTY__", "false") + r"""
+  await waitPage();
+  stub(/^inventory\/api-clients$/, () => reply({ clients: [], console_path: '#inventory/api-clients' }));
+  const src = [...document.querySelectorAll('script[type=module]')].map((x) => x.src).find((u) => /app\.js/.test(u));
+  const mod = await import(new URL('app-inventory.js', src).href);
+  $('main').append(mod.inventoryGroup());
+  await until('the empty line', () => $('.inventory__api-clients [data-empty="api-clients"]'));
+  need('an empty list says so and that the console changes it', $('.inventory__api-clients [data-empty]').textContent === 'No other tools are listed. The list is changed in the Hub console.' && !$('.inventory__api-clients li'));
+  need('the hand-off is still there', !!$('.inventory__api-clients [data-action="handoff-api_clients"]'));
+""",
+}
+SP_READY = {   # the Spools page states that run once the page has drawn (each is a script and the audit pass it gets)
+    **SP_INVENTORY,
     "running_low": r"""
   await waitPage();
   need('no chip while the Hub has no list', !$$('.spools__low:not([data-action="checked-out"])').some((b) => !b.classList.contains('hidden')));
@@ -2637,6 +2718,7 @@ def test_web_app_proxy_502_and_30s_timeout_mark_offline_and_use_common_timeout(s
     let e502 = null;
     try { await api("vendors"); } catch (e) { e502 = e; }
     await poll(() => document.querySelector(".offline-banner"), "502 offline banner");
+    const banner502 = !!document.querySelector(".offline-banner");   // read right after the poll: a later answer from the Hub removes the banner
     const msg502 = says(e502);
     mode = "timeout";
     window.setTimeout = (fn, ms, ...a) => (ms === 30000 ? realST(fn, 1, ...a) : realST(fn, ms, ...a));
@@ -2644,7 +2726,7 @@ def test_web_app_proxy_502_and_30s_timeout_mark_offline_and_use_common_timeout(s
     try { await api("vendors"); } catch (e) { eTo = e; }
     const msgTo = says(eTo);
     return {
-      e502: { unreachable: !!e502?.unreachable, status: e502?.status, msg: msg502, banner: !!document.querySelector(".offline-banner") },
+      e502: { unreachable: !!e502?.unreachable, status: e502?.status, msg: msg502, banner: banner502 },
       eTo: { timeout: !!eTo?.timeout, unreachable: !!eTo?.unreachable, msg: msgTo },
     };
     """

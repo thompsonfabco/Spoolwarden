@@ -1,0 +1,357 @@
+"""Configuration CLI commands: ``config``, ``config show``, ``config set``, ``config theme``."""
+from __future__ import annotations
+
+import copy
+import os
+import shlex
+import sys
+
+from .. import apply, config, library, locations_cli, menu_ui, modules, output, secret_input, storage, storage_api
+from ..spoolman import SpoolmanError
+from . import common, context
+from .common import GroupMissing, _Ended, _Sentence, _changes_word, _lower_first
+from .config_items import _APPLY_KEYS, _GROUP_ITEMS, _GROUPS, _ITEMS, _Item
+from .config_menu import _ConfigMenu
+from .registry import ArgSpec, CommandSpec
+
+_KEY_ALIASES = {"backups.keep_days": "backup.keep_days"}
+_SECRET_WHERE = {"apikey": "Label Reader", "passphrase": "Web passphrase"}
+_OLD_STORAGE_KEYS = (
+    "locations",
+    "placement.pla_location",
+    "placement.box_prefix",
+    "placement.box_count",
+    "placement.overflow",
+    "placement.sealed_location",
+)
+_THEME_WORDS = {
+    "console": "dense and technical; the default",
+    "workbench": "calm cards",
+    "palette": "colourful and roomy",
+    "panes": "simple lists",
+}
+
+
+def _storage_menu(cfg: dict) -> None:
+    """The Storage locations screen on its own, for the installer's first-run question."""
+    session = _ConfigMenu(copy.deepcopy(cfg), menu_ui.NumberedUi(common._ask, secret_input.ask))
+    session.embedded = True
+    try:
+        session.group("storage")
+    except _Ended:
+        pass
+    if "storage" in session.staged:
+        try:
+            session.storage_editor().save_rows(session.staged["storage"])
+        except (storage_api.StorageRefused, storage.StorageError, ValueError, SpoolmanError, OSError) as e:
+            output.error(
+                f"the storage locations were not saved: {locations_cli.reason(e).rstrip('.')}.",
+                "change them later with: sudo spoolwarden locations",
+            )
+
+
+def cmd_config(sm_factory=None) -> int:
+    """Interactive settings menu."""
+    if not output.numbered() and not menu_ui._stdin_tty():
+        output.error(
+            "config is a menu, and there is no terminal to ask on.",
+            "run it again with --numbered, giving the answers on standard input.",
+        )
+        return output.USAGE
+    if not context._no_systemd() and hasattr(os, "geteuid") and os.geteuid() != 0:
+        return output.need_sudo(context._sudo_command("sudo spoolwarden config"))
+    session = None
+    try:
+        with menu_ui.open_ui(common._ask, secret_input.ask) as ui:
+            session = _ConfigMenu(config.load(), ui)
+            session.sm_factory = sm_factory
+            try:
+                rc = session.run()
+            except _Ended:
+                n = len(session.staged)
+                if n:
+                    session.final.append(f"Input ended: {_changes_word(n)} not saved.")
+                rc = 5 if n else 0
+    except KeyboardInterrupt:
+        n = len(session.staged) if session else 0
+        if n:
+            output.out(f"Left without saving {_changes_word(n)}.")
+        return output.INTERRUPTED
+    for line in session.final:
+        output.out(line)
+    return rc
+
+
+def _menu_items(cfg: dict) -> list[tuple[str, list[_Item]]]:
+    on = modules.enabled(cfg)
+    out = []
+    for gid, title in _GROUPS:
+        items = []
+        for iid in _GROUP_ITEMS[gid]:
+            if iid == "spoolman" and not ("server" in on and "spoolman" not in on):
+                continue
+            if iid == "changes" and "web" not in on:
+                continue
+            if gid == "reader" and iid in ("apikey", "model", "reads") and "ai_intake" not in on:
+                continue
+            if gid == "reader" and iid in ("address", "tier") and "local_intake" not in on:
+                continue
+            if gid == "reader" and iid == "engine" and not ("ai_intake" in on and "local_intake" in on):
+                continue
+            items.append(_ITEMS[iid])
+        if gid == "voice" and "station" not in on:
+            continue
+        if items:
+            out.append((title, items))
+    return out
+
+
+def _storage_show_lines(rows: list, sm_factory) -> list[str]:
+    try:
+        view = storage_api.current_view((sm_factory or locations_cli.default_spoolman)())
+    except (SpoolmanError, OSError, KeyError):
+        view = storage_api.view(storage.current(), None)
+    rows.append({"label": "Locations", "key": None, "value": view["locations"]})
+    width = max(len(r["name"]) for r in view["locations"])
+    return [f"  {r['position']:>2}  {r['name']:<{width}}  {locations_cli.row_line(r, view['locations'])}" for r in view["locations"]]
+
+
+def cmd_config_show(sm_factory=None) -> int:
+    """Print every setting in the menu's order."""
+    from ..setup_console import general_tab
+
+    cfg = config.load()
+    menu = _ConfigMenu(cfg, None)
+    groups = _menu_items(cfg)
+    label_width = max(len(it.label) for _, items in groups for it in items)
+    doc, lines = {"values": dict(general_tab._view()["values"]), "secrets": {}, "groups": []}, []
+    for title, items in groups:
+        lines.append(output.paint(title, "bold", sys.stdout))
+        rows = []
+        for it in items:
+            if it.kind == "storage":
+                lines += _storage_show_lines(rows, sm_factory)
+                continue
+            if it.alert or it.voice:
+                if it.voice and menu.voice_view() is None:
+                    continue
+                value = menu.stored(it)
+                rows.append({"label": it.label, "key": None, "value": value})
+                lines.append(f"  {it.label}{' ' * (label_width - len(it.label) + 2)}{menu.show(it, value)}")
+                continue
+            if it.kind == "secret":
+                is_set = menu.is_set(it)
+                doc["secrets"][it.key] = {"set": is_set}
+                shown = "set" if is_set else "not set"
+            else:
+                if it.id == "printer_edits":
+                    doc["values"][it.key] = menu.stored(it)       # as the policy reads it: absent is on
+                value = doc["values"].setdefault(it.key, menu.stored(it))
+                text = value
+                if it.id == "keep" and value is None:
+                    from .. import intake_history
+                    text = intake_history.keep(cfg)
+                shown = (menu.show(it, text).split(" (")[0] if it.kind == "choice" else menu.show(it, text)) or "not set"
+            rows.append({"label": it.label, "key": it.key, "value": {"set": is_set} if it.kind == "secret" else value})
+            gap = " " * (label_width - len(it.label) + 2)
+            lines += output.wrap(f"{it.label}{gap}{shown}", indent=2 + label_width + 2, first=2)
+        doc["groups"].append({"group": title, "items": rows})
+    output.emit(doc)
+    output.out_lines(lines)
+    return 0
+
+
+def _set_keys() -> list[str]:
+    return [
+        it.key
+        for it in _ITEMS.values()
+        if it.kind not in ("secret", "storage") and not it.alert and not it.voice and it.id != "spoolman"
+    ]
+
+
+def _config_set_value(it: _Item, raw: str):
+    session = _ConfigMenu({}, None)
+    if it.kind == "choice":
+        word = raw.strip().lower()
+        by_name = {words.split(" (")[0].split(":")[0].lower(): value for value, words in it.choices}
+        value = word if word in dict(it.choices) else by_name.get(word)
+        if value is None:
+            raise _Sentence(f"{raw!r} is not a choice for {_lower_first(it.label)}.")
+        return value
+    if it.kind == "bool":
+        word = raw.strip().lower()
+        if word in ("on", "true", "yes", "1"):
+            return True
+        if word in ("off", "false", "no", "0"):
+            return False
+        raise _Sentence(f"the {_lower_first(it.label)} is on or off.")
+    return session.check(it, raw)
+
+
+def _refresh_station_policy(cfg: dict) -> bool:
+    try:
+        apply.refresh_station(cfg)
+    except (apply.ApplyError, modules.ModuleError) as e:
+        output.error(f"the saved Weigh Station policy could not be applied ({e}).", cmd="sudo spoolwarden features apply")
+        return False
+    return True
+
+
+def _validate_set_item(key: str, raw: str) -> tuple[_Item | None, int]:
+    if key in _OLD_STORAGE_KEYS:
+        output.error("storage locations are a list now.", "spoolwarden locations")
+        return None, output.USAGE
+    item = next((it for it in _ITEMS.values() if it.key == key), None)
+    keys = ", ".join("backups.keep_days" if k == "backup.keep_days" else k for k in _set_keys())
+    if item is not None and item.kind == "secret":
+        what = item.label if item.id == "apikey" else _lower_first(item.label)
+        output.error(f"the {what} is a secret.", f"sudo spoolwarden config, {_SECRET_WHERE[item.id]}.")
+        return None, output.USAGE
+    if (item is not None and item.id == "spoolman") or key == "spoolman_url":
+        output.error("the inventory is built into the Hub, so it has no address to set.",
+                     "to bring in the inventory of another machine, run:", cmd="sudo spoolwarden inventory import --from-url URL --yes")
+        return None, output.USAGE
+    if item is None:
+        output.error(f'there is no setting called "{key}".', f"the keys are {keys}.")
+        return None, output.USAGE
+    if not context._no_systemd() and not context._is_root():
+        return None, output.need_sudo(context._sudo_command("sudo spoolwarden config set " + shlex.join([key, raw])))
+    return item, 0
+
+
+def cmd_config_set(key: str, raw: str) -> int:
+    """Change one setting, checked as the menu checks it."""
+    key = _KEY_ALIASES.get(key, key)
+    item, rc = _validate_set_item(key, raw)
+    if item is None:
+        return rc
+    try:
+        value = _config_set_value(item, raw)
+    except (_Sentence, ValueError) as e:
+        output.error(str(e))
+        return output.USAGE
+    if item.id == "station" and "station" not in modules.enabled(config.load()):
+        output.error('the "Weigh Station" Feature is off.', "turn it on first:", cmd="sudo spoolwarden features on weigh-station")
+        return output.FAILED
+    session = _ConfigMenu(config.load(), None)
+    shown = session.show(item, value).split(" (")[0] if item.kind == "choice" else session.show(item, value)
+    sentence = f"Nightly backups are kept for {shown} days." if item.id == "days" else f"{item.label} is {shown}."
+    station_policy = item.key in ("station.page_from", "station.allow")
+    refresh_station = station_policy and "station" in modules.enabled(session.cfg) and not context._no_systemd()
+    if value == session.stored(item):
+        if refresh_station and not _refresh_station_policy(session.cfg):
+            return output.FAILED
+        output.emit({"ok": True, "key": item.key, "changed": False})
+        output.result(f"Unchanged: {sentence}")
+        return 0
+    return _commit_config_set(session, item, value, sentence, station_policy=station_policy, refresh_station=refresh_station)
+
+
+def _commit_config_set(session: _ConfigMenu, item: _Item, value, sentence: str, *, station_policy: bool, refresh_station: bool) -> int:
+    session.staged[item.id] = value
+    new = copy.deepcopy(session.cfg)
+    err = session.build(new)
+    if not err and station_policy:
+        err = context._plan_error(new)
+    if err:
+        output.error(f"nothing was saved: {err.rstrip('.')}.")
+        return 1
+    try:
+        config.save(new)
+    except (GroupMissing, ValueError, library.LibraryError, OSError) as e:
+        output.error(f"nothing was saved: {str(e).rstrip('.')}.")
+        return 1
+    context._hub_audit(f"setting {item.key} changed")
+    if item.key == "inventory_printer_edits":
+        from ..helper import ops_storage
+        from ..helper.protocol import Refused
+        try:
+            ops_storage._rewrite_listener_policy(new, session.cfg.get(item.key), bool(value))
+        except Refused as e:
+            output.error(str(e))
+            return output.FAILED
+    if refresh_station and not _refresh_station_policy(new):
+        return output.FAILED
+    output.result(f"Saved: {sentence}")
+    if item.key in _APPLY_KEYS:
+        rc = context._run_apply(pairing=False)
+        if rc:
+            return rc
+    if item.restarts and not context._no_systemd():
+        with output.wait("The Hub is restarting…", programs=True):
+            ok = context._restart_service()
+        if not ok:
+            return output.FAILED
+        output.result("The Hub is back.")
+    output.emit({"ok": True, "key": item.key, "changed": True, "restarts": item.restarts, "applies": item.key in _APPLY_KEYS or refresh_station})
+    return 0
+
+
+def cmd_config_theme(raw: str | None) -> int:
+    """Show or set the theme for new devices."""
+    line = lambda val: f"Theme for new devices: {val.capitalize()} ({_THEME_WORDS[val]})."
+    if raw is None:
+        value = config.look(config.load())
+        output.emit({"theme": value})
+        output.result(line(value))
+        return 0
+    value = raw.strip().lower()
+    if value not in _THEME_WORDS:
+        output.error(
+            f'there is no theme called "{raw.strip()}".',
+            "choose console, workbench, palette or panes. Light and dark are chosen on each device, in Settings > Appearance.",
+        )
+        return output.USAGE
+    if not context._no_systemd() and not context._is_root():
+        return output.need_sudo(context._sudo_command("sudo spoolwarden config theme " + shlex.join([value])))
+    session = _ConfigMenu(config.load(), None)
+    if value == config.look(session.cfg):
+        output.emit({"ok": True, "key": "appearance.theme", "changed": False})
+        output.result("Unchanged: " + line(value))
+        return 0
+    session.staged["theme"] = value
+    new = copy.deepcopy(session.cfg)
+    err = session.build(new)
+    if err:
+        output.error(f"nothing was saved: {err.rstrip('.')}.")
+        return 1
+    try:
+        config.save(new)
+    except (GroupMissing, ValueError, library.LibraryError, OSError) as e:
+        output.error(f"nothing was saved: {str(e).rstrip('.')}.")
+        return 1
+    context._hub_audit("setting appearance.theme changed")
+    output.emit({"ok": True, "key": "appearance.theme", "changed": True, "restarts": False, "applies": False})
+    output.result(line(value))
+    output.result("Devices that already chose a theme keep theirs.")
+    return 0
+
+
+COMMANDS: tuple[CommandSpec, ...] = (
+    CommandSpec(
+        path=("config",),
+        help="the settings menu; config show and config set read and change one setting",
+        handler=lambda _a, sm_factory=None, **_kw: cmd_config(sm_factory),
+    ),
+    CommandSpec(
+        path=("config", "show"),
+        help="every setting in the menu's order; secrets as set or not set",
+        handler=lambda _a, sm_factory=None, **_kw: cmd_config_show(sm_factory),
+    ),
+    CommandSpec(
+        path=("config", "theme"),
+        help="show or set the theme for new devices (setting it needs root)",
+        args=(ArgSpec(("theme",), {"nargs": "?", "help": "console, workbench, palette or panes, in any case"}),),
+        handler=lambda a, **_kw: cmd_config_theme(a.theme),
+    ),
+    CommandSpec(
+        path=("config", "set"),
+        help="change one setting, checked as the menu checks it (root)",
+        args=(
+            ArgSpec(("key",), {"help": "the setting's key, e.g. server_name"}),
+            ArgSpec(("value",), {"help": "its new value"}),
+        ),
+        requires_root=True,
+        handler=lambda a, **_kw: cmd_config_set(a.key, a.value),
+    ),
+)

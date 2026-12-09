@@ -12,12 +12,12 @@ from uuid import uuid4
 import pytest
 from starlette.testclient import TestClient
 
-from filament_kit import config, demo, modules
-from filament_kit.api import create_app
-from filament_kit.enterprise.store import StoreError
-from filament_kit.enterprise.store.repos import production_dispatch, production_runs
-from filament_kit.plugins.print_management import admission_anchor, control_gate, dispatch, dispatch_ports, service
-from filament_kit.plugins.print_management.fleet import Observation, PhysicalSnapshot
+from spoolwarden import config, demo, modules
+from spoolwarden.api import create_app
+from spoolwarden.enterprise.store import StoreError
+from spoolwarden.enterprise.store.repos import production_dispatch, production_runs
+from spoolwarden.plugins.print_management import admission_anchor, control_gate, dispatch, dispatch_ports, service
+from spoolwarden.plugins.print_management.fleet import Observation, PhysicalSnapshot
 from test_enterprise_pg_job_lifecycle import _paused_run
 from test_print_management_ownership import _login
 

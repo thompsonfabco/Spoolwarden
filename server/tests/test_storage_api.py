@@ -17,12 +17,12 @@ from starlette.applications import Starlette
 from starlette.testclient import TestClient
 from test_setup_page import CODE, H, Helper, client, env, make, post  # noqa: F401
 
-from filament_kit import config, inventory, pairing, placement, helper as setup_helper, storage, storage_api
-from filament_kit.api import create_app
-from filament_kit.spoolman import Spoolman, SpoolmanError
-from filament_kit.storage import ANY, BULK, CONTAINERS, MATERIALS, NONE, Location, Storage
-from filament_kit.web import mcp_tools
-from filament_kit.web.intake import IntakeApp
+from spoolwarden import config, inventory, pairing, placement, helper as setup_helper, storage, storage_api
+from spoolwarden.api import create_app
+from spoolwarden.spoolman import Spoolman, SpoolmanError
+from spoolwarden.storage import ANY, BULK, CONTAINERS, MATERIALS, NONE, Location, Storage
+from spoolwarden.web import mcp_tools
+from spoolwarden.web.intake import IntakeApp
 
 ROW_FIELDS = ["id", "name", "type", "limit", "count", "used", "free", "fill", "materials", "overflow",
               "default_overflow", "sealed", "position", "containers", "prefix"]
@@ -188,7 +188,7 @@ def test_the_list_is_answered_from_the_settings_when_spoolman_does_not_answer(fk
 
 def test_the_hub_page_and_the_web_twin_answer_the_list_without_spoolman(fk_env, monkeypatch, hub):
     storage.save(listing())
-    monkeypatch.setattr("filament_kit.setup_console.storage_tab.Spoolman", lambda url: DownSm())
+    monkeypatch.setattr("spoolwarden.setup_console.storage_tab.Spoolman", lambda url: DownSm())
     r = hub.get("/setup/api/settings/storage")
     assert r.status_code == 200, r.text
     _assert_counts_unknown(r.json())
@@ -202,7 +202,7 @@ def test_the_hub_page_and_the_web_twin_answer_the_list_without_spoolman(fk_env, 
 
 def test_a_save_that_needs_spoolman_still_refuses_when_it_does_not_answer(fk_env, monkeypatch, hub):
     storage.save(listing())
-    monkeypatch.setattr("filament_kit.setup_console.storage_tab.Spoolman", lambda url: DownSm())
+    monkeypatch.setattr("spoolwarden.setup_console.storage_tab.Spoolman", lambda url: DownSm())
     before = storage.current().describe({})
     body = current_body(hub)
     for call in ("settings/storage", "settings/storage/preview"):
@@ -238,7 +238,7 @@ def test_the_web_app_twin_gives_the_same_data_under_its_own_base(fk_env):
 @pytest.fixture
 def hub(env, saved, spoolman_url):  # noqa: F811
     cfg = config.load()
-    cfg["spoolman_url"] = spoolman_url
+    cfg.update(inventory_backend="native", spoolman_url=spoolman_url)   # the fake answers as the built-in inventory (conftest.spoolman_url)
     config.save(cfg)
     return client(make(env, Helper()))
 
@@ -337,7 +337,7 @@ def _item(**kw):
 
 def test_a_rename_of_more_than_20_spools_is_a_job_with_steps(hub, monkeypatch):
     sm = FakeSm([{"id": i, "location": "Rack 1"} for i in range(1, 46)])
-    monkeypatch.setattr("filament_kit.setup_console.storage_tab.Spoolman", lambda url: sm)
+    monkeypatch.setattr("spoolwarden.setup_console.storage_tab.Spoolman", lambda url: sm)
     gate = threading.Event()
     real = sm.patch
 
@@ -378,7 +378,7 @@ def _failing_once(sm, monkeypatch, after=1):
 
 def test_a_failed_rename_sent_again_resumes_the_recorded_plan(hub, monkeypatch):
     sm = FakeSm(spools("Rack 1", "Rack 1", "Rack 1"))
-    monkeypatch.setattr("filament_kit.setup_console.storage_tab.Spoolman", lambda url: sm)
+    monkeypatch.setattr("spoolwarden.setup_console.storage_tab.Spoolman", lambda url: sm)
     _failing_once(sm, monkeypatch, after=1)
     body = current_body(hub, lambda rows: rows[1].update(name="PLA rack 1"))
     r = post(hub, "settings/storage", body)
@@ -395,7 +395,7 @@ def test_a_failed_rename_sent_again_resumes_the_recorded_plan(hub, monkeypatch):
 
 def test_an_unrelated_save_after_a_half_done_rename_finishes_the_rename_first(hub, monkeypatch):
     sm = FakeSm(spools("Rack 1", "Rack 1", "Rack 2"))
-    monkeypatch.setattr("filament_kit.setup_console.storage_tab.Spoolman", lambda url: sm)
+    monkeypatch.setattr("spoolwarden.setup_console.storage_tab.Spoolman", lambda url: sm)
     _failing_once(sm, monkeypatch, after=1)
     assert post(hub, "settings/storage", current_body(hub, lambda rows: rows[1].update(name="PLA rack 1"))).status_code == 502
     shown = hub.get("/setup/api/settings/storage").json()
@@ -410,7 +410,7 @@ def test_an_unrelated_save_after_a_half_done_rename_finishes_the_rename_first(hu
 
 def test_a_swap_resumed_and_a_new_rename_in_the_same_save_say_both(hub, monkeypatch):
     sm = FakeSm(spools("Rack 1", "Rack 2", "Rack 2", "Storage box 01"))
-    monkeypatch.setattr("filament_kit.setup_console.storage_tab.Spoolman", lambda url: sm)
+    monkeypatch.setattr("spoolwarden.setup_console.storage_tab.Spoolman", lambda url: sm)
     _failing_once(sm, monkeypatch, after=1)
 
     def swap(rows):
@@ -429,7 +429,7 @@ def test_a_swap_resumed_and_a_new_rename_in_the_same_save_say_both(hub, monkeypa
 
 def test_a_failed_resume_keeps_the_plan_and_refuses_the_save_with_error_and_fix(hub, monkeypatch):
     sm = FakeSm(spools("Rack 1", "Rack 1", "Rack 2"))
-    monkeypatch.setattr("filament_kit.setup_console.storage_tab.Spoolman", lambda url: sm)
+    monkeypatch.setattr("spoolwarden.setup_console.storage_tab.Spoolman", lambda url: sm)
     _failing_once(sm, monkeypatch, after=1)
     assert post(hub, "settings/storage", current_body(hub, lambda rows: rows[1].update(name="PLA rack 1"))).status_code == 502
     plan = inventory.pending_rename()
@@ -449,7 +449,7 @@ def test_a_failed_resume_keeps_the_plan_and_refuses_the_save_with_error_and_fix(
 
 def test_after_a_restart_the_next_save_finishes_the_recorded_rename(hub, monkeypatch):
     sm = FakeSm(spools("Rack 1", "Rack 1"))
-    monkeypatch.setattr("filament_kit.setup_console.storage_tab.Spoolman", lambda url: sm)
+    monkeypatch.setattr("spoolwarden.setup_console.storage_tab.Spoolman", lambda url: sm)
     _failing_once(sm, monkeypatch, after=1)
     post(hub, "settings/storage", current_body(hub, lambda rows: rows[1].update(name="PLA rack 1")))
     monkeypatch.setattr(storage_api, "_job", None)                    # the Hub restarted: only the plan is left
@@ -462,7 +462,7 @@ def test_after_a_restart_the_next_save_finishes_the_recorded_rename(hub, monkeyp
 
 def test_a_resume_of_more_than_20_spools_is_a_job_and_a_save_during_it_is_refused(hub, monkeypatch):
     sm = FakeSm([{"id": i, "location": "Rack 1"} for i in range(1, 46)])
-    monkeypatch.setattr("filament_kit.setup_console.storage_tab.Spoolman", lambda url: sm)
+    monkeypatch.setattr("spoolwarden.setup_console.storage_tab.Spoolman", lambda url: sm)
     _failing_once(sm, monkeypatch, after=0)
     body = current_body(hub, lambda rows: rows[1].update(name="PLA rack 1"))
     assert post(hub, "settings/storage", body).json()["saved"] is False       # a job; it fails at the first spool
@@ -492,7 +492,7 @@ def test_a_resume_of_more_than_20_spools_is_a_job_and_a_save_during_it_is_refuse
 
 def test_a_swap_of_two_names_through_the_route_moves_each_spool_once(hub, monkeypatch):
     sm = FakeSm(spools("Rack 1", "Rack 2", "Rack 2"))
-    monkeypatch.setattr("filament_kit.setup_console.storage_tab.Spoolman", lambda url: sm)
+    monkeypatch.setattr("spoolwarden.setup_console.storage_tab.Spoolman", lambda url: sm)
     _failing_once(sm, monkeypatch, after=2)
 
     def swap(rows):
@@ -759,7 +759,7 @@ def test_the_storage_messages_are_the_catalogue_texts():
 
 
 def test_container_name_clash_is_in_notices_and_locations_cli_note(fk_env, capsys, monkeypatch):
-    from filament_kit import locations_cli
+    from spoolwarden import locations_cli
     st = listing()
     st.locations.insert(1, Location("Rack", type=CONTAINERS, count=2, prefix="Rack "))
     st.locations.insert(2, Location("Rack 01", type=BULK))

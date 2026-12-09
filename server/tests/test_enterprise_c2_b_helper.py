@@ -26,8 +26,8 @@ from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
-from filament_kit import backup, config, events, helper as setup_helper, pairing, setup_code, setup_page
-from filament_kit.helper import (
+from spoolwarden import backup, config, events, helper as setup_helper, pairing, setup_code, setup_page
+from spoolwarden.helper import (
     _auth_crypto,
     access as helper_access,
     ops_system,
@@ -35,10 +35,10 @@ from filament_kit.helper import (
     server as helper_server,
     tx as helper_tx,
 )
-from filament_kit.enterprise import (mfa, policy, rbac, root_mfa, secrets_store, service_accounts, sessions, siem, users)
-from filament_kit.enterprise.auth import helper_client
-from filament_kit.enterprise.store import get as get_store
-from filament_kit.enterprise.store.repos import credentials as cred_repos
+from spoolwarden.enterprise import (mfa, policy, rbac, root_mfa, secrets_store, service_accounts, sessions, siem, users)
+from spoolwarden.enterprise.auth import helper_client
+from spoolwarden.enterprise.store import get as get_store
+from spoolwarden.enterprise.store.repos import credentials as cred_repos
 
 CODE = "13572468"
 HOST = "workshop-hub"
@@ -936,7 +936,7 @@ _REVIEWED_SESSION_ENOUGH = {
     "cert_info", "cert_renew_self", "cert_csr", "cert_upload", "cert_ca_bundle", "cert_acme_renew", "module",
     "apply", "mode", "job", "setting", "general", "general_group", "spoolman_url", "port_change", "backup_keep",
     "backup_list", "journal", "report_open", "station_pairing", "reader_usb", "local_intake_token_set",
-    "local_intake_token_remove", "session_seals_drop",
+    "local_intake_token_remove", "session_seals_drop", "klipper_listener",
     # the Hub-started LDAP pass: an administrator's sealed session (or a live admin code grant) is enough; it only
     # reads accounts and applies root's own sync rules (leavers deactivated, roles as api.user_upsert_federated)
     "enterprise_ldap_sync_op",

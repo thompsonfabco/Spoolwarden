@@ -23,9 +23,9 @@ import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
-from filament_kit import audit_read, config, event_sink, events, pairing, helper as setup_helper, setup_page
-from filament_kit.helper import _auth_users, ops_certs, ops_enterprise_policy, ops_enterprise_secrets, ops_system
-from filament_kit.enterprise import (
+from spoolwarden import audit_read, config, event_sink, events, pairing, helper as setup_helper, setup_page
+from spoolwarden.helper import _auth_users, ops_certs, ops_enterprise_policy, ops_enterprise_secrets, ops_system
+from spoolwarden.enterprise import (
     ldap_auth,
     oidc_auth,
     policy,
@@ -35,16 +35,16 @@ from filament_kit.enterprise import (
     sessions,
     users,
 )
-from filament_kit.enterprise.auth import helper_client, signin
-from filament_kit.enterprise.auth.types import ClientContext
-from filament_kit.enterprise.store import get as get_store
-from filament_kit.enterprise.store.repos import federation as fed_repos
-from filament_kit.setup_console import enterprise as enterprise_tab
+from spoolwarden.enterprise.auth import helper_client, signin
+from spoolwarden.enterprise.auth.types import ClientContext
+from spoolwarden.enterprise.store import get as get_store
+from spoolwarden.enterprise.store.repos import federation as fed_repos
+from spoolwarden.setup_console import enterprise as enterprise_tab
 
 BASE = "https://workshop-hub:8710"
 ORIGIN = {"Origin": BASE}
 ADMIN_PW = "Tq7-zebra-lantern-91"
-PKG = Path(__file__).resolve().parents[1] / "filament_kit"
+PKG = Path(__file__).resolve().parents[1] / "spoolwarden"
 
 
 @pytest.fixture(autouse=True)
@@ -886,7 +886,7 @@ def test_f086_the_pkce_and_oidc_stores_key_on_the_address_too(monkeypatch):
 
 
 def test_f086_the_64_is_a_second_larger_cap():
-    from filament_kit.enterprise import pending_cap      # new with this fix
+    from spoolwarden.enterprise import pending_cap      # new with this fix
     assert pending_cap.MAX_PENDING_PER_NETWORK > pending_cap.MAX_PENDING_PER_CLIENT
     aged = [(float(i), f"k{i}", f"fd00:1::{i % 10 + 1:x}") for i in range(pending_cap.MAX_PENDING_PER_NETWORK)]
     drops = pending_cap.drops_for(aged, "fd00:1::99", 1000)
@@ -945,8 +945,8 @@ def test_f080_the_app_link_never_names_an_app():
 
 def test_f080_the_real_clients_send_their_known_type():
     root = PKG.parents[1]
-    assert '"client_type": "pc-sync"' in (root / "pc-sync" / "fksync" / "__main__.py").read_text(encoding="utf-8")
-    kt = root / "android/app/src/main/java/com/thompsonfabco/filamentkit/ui/auth/EnterpriseLoginViewModel.kt"
+    assert '"client_type": "pc-sync"' in (root / "pc-sync" / "sw_sync" / "__main__.py").read_text(encoding="utf-8")
+    kt = root / "android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/auth/EnterpriseLoginViewModel.kt"
     assert '.appendQueryParameter("client_type", "android")' in kt.read_text(encoding="utf-8")
 
 
@@ -1274,8 +1274,8 @@ def test_r2_f042_a4_keys_are_cached(idp):
 def test_r2_f042_a4_a_failed_revoke_leaves_the_token_retryable(idp, monkeypatch):
     """The revocation runs in the jti claim's own signin transaction (oidc_auth.process_backchannel_logout): when it
     fails, the claim rolls back with it, the route answers 503 and the provider's retry is no replay."""
-    from filament_kit.enterprise.store.errors import StoreUnavailable
-    from filament_kit.enterprise.store.repos import sessions as sessions_repo
+    from spoolwarden.enterprise.store.errors import StoreUnavailable
+    from spoolwarden.enterprise.store.repos import sessions as sessions_repo
     ann, b1, c1, b2 = _oidc_sessions()
     token = _logout_token(idp)
     real = sessions_repo.revoke_by_subject
@@ -1381,7 +1381,7 @@ def test_r2_f120_a6_claim_rekeys_the_accounts_so_sync_sees_them(monkeypatch):
 
 
 def test_r2_f120_a6_claim_from_the_page_and_the_command_line(monkeypatch):
-    from filament_kit import cli
+    from spoolwarden import cli
     _toggles(ldap_sso=True)
     boss = users.create_user("boss", "administrator", password=ADMIN_PW)
     viewer = users.create_user("val", "viewer", password=ADMIN_PW)
@@ -1453,7 +1453,7 @@ def test_r3_b2_directory_disabled_accounts_are_disabled_once_confirmed(monkeypat
     """Refuter B2: 2 of 4 accounts flagged disabled by the directory stopped every pass, so nobody was disabled. The
     share guard holds for "disabled" too (a lock attribute may read wrong for a moment), so the pass stops; the
     confirmed pass disables both."""
-    from filament_kit import cli
+    from spoolwarden import cli
     _ldap_on()
     made, entries = [], []
     for i in range(4):
@@ -1470,7 +1470,7 @@ def test_r3_b2_directory_disabled_accounts_are_disabled_once_confirmed(monkeypat
 
 
 def test_r3_b2_a_stopped_pass_is_applied_by_the_confirm_command(monkeypatch, emitted):
-    from filament_kit import cli
+    from spoolwarden import cli
     _ldap_on()
     made = [_ldap_user(dn=f"uid=u{i},ou=people,dc=example,dc=test", username=f"u{i}")[0] for i in range(4)]
     _fake_dir(monkeypatch, [])                        # every entry gone: more than the guard allows
@@ -1516,7 +1516,7 @@ def test_r3_b3_a_logout_naming_the_user_ends_sessions_stored_without_a_sid(idp):
 
 def test_r3_f120_a_claim_that_cannot_write_a_store_fails_visibly(monkeypatch, emitted):
     """A claim that fails against the database fails loudly and leaves existing issuer unchanged."""
-    from filament_kit.enterprise.store import errors as store_errors
+    from spoolwarden.enterprise.store import errors as store_errors
     _ldap_on()
     u, _ = _ldap_user()
     pol = policy.load_policy()
@@ -1524,7 +1524,7 @@ def test_r3_f120_a_claim_that_cannot_write_a_store_fails_visibly(monkeypatch, em
     policy.save_policy(pol)
 
     monkeypatch.setattr(
-        "filament_kit.enterprise.store.repos.users.claim_ldap_issuer",
+        "spoolwarden.enterprise.store.repos.users.claim_ldap_issuer",
         lambda *a, **k: (_ for _ in ()).throw(store_errors.StoreUnavailable("db write failed")),
     )
     with pytest.raises((users.UserError, store_errors.StoreUnavailable)):

@@ -13,10 +13,10 @@ from http.server import ThreadingHTTPServer
 
 import pytest
 
-from filament_kit import config
-from filament_kit.station import beep, camera, flow, nfc, panel, scale as station_scale, server_api, speech
-from filament_kit.station import http as station_http
-from filament_kit.station import state as st
+from spoolwarden import config
+from spoolwarden.station import beep, camera, flow, nfc, panel, scale as station_scale, server_api, speech
+from spoolwarden.station import http as station_http
+from spoolwarden.station import state as st
 
 JPEG = b"\xff\xd8\xff\xe0" + b"j" * 2000
 SPOOL = {"id": 123, "vendor": "SUNLU", "name": "PLA+ Black", "material": "PLA+", "colour_hex": "1A1A1A",
@@ -519,7 +519,7 @@ def test_the_flow_times_out_without_a_panel(rig, monkeypatch):
 
 
 def test_main_starts_the_flow_timer(monkeypatch):
-    from filament_kit.station import __main__ as station_main
+    from spoolwarden.station import __main__ as station_main
     started = []
 
     class FakeThread:

@@ -119,6 +119,7 @@
   "reason": "command table text (Markdown, escaped bars)",
   "values": [
    "`printer lane-data <printer> auto\\|on\\|off`",
+   "`inventory delete filament\\|vendor <id> [--yes]`",
    "`spools [<words>] [--sealed \\| --opened \\| --loaded \\| --low \\| --checked-out]`",
    "`spool move <n> <location\\|auto> [-y]`",
    "`spool label <number>... [--size 62x29\\|50x30\\|a4-63x34\\|a4-70x37\\|letter-66x25] --out <file.svg>`",
@@ -398,7 +399,7 @@
  "firstrun.py::_main": {
   "reason": "command-line usage text",
   "values": [
-   "usage: python -I -m filament_kit.firstrun new [name|storage|features ...] | mark name|storage|features"
+   "usage: python -I -m spoolwarden.firstrun new [name|storage|features ...] | mark name|storage|features"
   ]
  },
  "hub_view.py::<module>": {
@@ -410,7 +411,7 @@
  "hubport.py::_main": {
   "reason": "command-line usage text",
   "values": [
-   "usage: python -I -m filament_kit.hubport state PORT | check PORT [change] | next PORT | offer remote|plain | station-offer hub|alone"
+   "usage: python -I -m spoolwarden.hubport state PORT | check PORT [change] | next PORT | offer remote|plain | station-offer hub|alone"
   ]
  },
  "intake.py::<module>": {
@@ -631,6 +632,12 @@
   "reason": "24-hour clock validation",
   "values": [
    "(?:[01]\\d|2[0-3]):[0-5]\\d\\Z"
+  ]
+ },
+ "inventory_backends.py::<module>": {
+  "reason": "a shell pipeline in the recovery command shown to the owner (curl ... | sudo bash), not an external id",
+  "values": [
+   "/releases/download/v0.7.7/get.sh | sudo bash -s -- --version 0.7.7 ; then run the update again with --migrate."
   ]
  },
  "inventory/advice.py::_compatibility": {

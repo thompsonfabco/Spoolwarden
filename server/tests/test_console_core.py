@@ -13,11 +13,11 @@ from pathlib import Path
 import pytest
 from test_setup_page import (CODE, SERIAL, STATIC, Helper, client, env, make, post)  # noqa: F401
 
-from filament_kit import config, modules, redact, release, helper as setup_helper, status, updates
-from filament_kit.helper import _jobs as helper_jobs, ops_system
-from filament_kit.bridge import registry
-from filament_kit.bridge.registry import Printer
-from filament_kit.setup_console import jobs
+from spoolwarden import config, modules, redact, release, helper as setup_helper, status, updates
+from spoolwarden.helper import _jobs as helper_jobs, ops_system
+from spoolwarden.bridge import registry
+from spoolwarden.bridge.registry import Printer
+from spoolwarden.setup_console import jobs
 
 PRINTER_IP = "192.0.2.41"
 STATION = "http://192.0.2.30:5003"
@@ -49,10 +49,11 @@ def app(env, helper):  # noqa: F811
 @pytest.fixture
 def owned(env, monkeypatch):  # noqa: F811
     """A server that knows its owner's addresses, with Spoolman and the station answering in words that name them."""
-    from filament_kit import cli
+    from spoolwarden import cli
     registry.upsert(Printer(SERIAL, "Bench", "O1D", PRINTER_IP, "12345678", True))
     c = config.load()
-    c["spoolman_url"] = SPOOLMAN
+    monkeypatch.setattr("spoolwarden.inventory_backends.NATIVE_URL", SPOOLMAN)     # the built-in inventory answers at this address here
+    c.update(inventory_backend="native", spoolman_url=SPOOLMAN)
     c["station"] = {**c["station"], "url": STATION}
     c["web"] = {**c["web"], "public_url": PUBLIC}
     c["modules"]["web"] = True
@@ -108,7 +109,7 @@ def test_job_run_refuses_a_name_off_the_list(env, monkeypatch, name):  # noqa: F
 
 
 def test_a_job_writes_its_own_end_to_the_journal(env, caplog):  # noqa: F811
-    caplog.set_level("INFO", logger="filament_kit")
+    caplog.set_level("INFO", logger="spoolwarden")
     assert setup_helper.run_job("check", [sys.executable, "-c", "pass"]) == 0
     assert "setup: job check finished (exit 0)" in caplog.text
 
@@ -274,7 +275,7 @@ def test_a_job_off_the_list_is_refused_before_the_helper(app, helper, name):
 def test_a_job_that_starts_writes_one_audit_line_without_the_code(app, monkeypatch, caplog):
     started = []
     monkeypatch.setattr(helper_jobs, "_start_job", lambda n, why="", checked=False: started.append(n))
-    caplog.set_level("INFO", logger="filament_kit")
+    caplog.set_level("INFO", logger="spoolwarden")
     assert post(client(app), "job", {"name": "check"}).json() == {"ok": True, "name": "check"}
     assert started == ["check"]
     assert "setup: job check started from 192.0.2.20" in caplog.text and CODE not in caplog.text
@@ -325,6 +326,19 @@ def test_rollback_refused_with_nothing_kept_and_with_a_module_the_target_lacks(a
     assert r.status_code == 409
     assert r.json()["error"] == ("Spoolwarden 0.3.0 has no klipper module; run "
                                  "`sudo spoolwarden modules disable klipper` first")
+
+
+def test_rollback_over_the_migrated_inventory_is_refused_in_the_console(app, monkeypatch):
+    """R-A1 (b): the update's own record on a native Hub: the console's rollback job answers 409 and starts nothing."""
+    monkeypatch.setattr(helper_jobs, "_start_job", lambda n, why="", checked=False: pytest.fail("started"))
+    monkeypatch.setattr(updates, "_kept", lambda v: True)
+    updates._write_state(previous="0.7.7", **{updates.MIGRATED: "0.7.7"})
+    cfg = config.load()
+    cfg["inventory_backend"] = "native"
+    config.save(cfg)
+    r = post(client(app), "job", {"name": "rollback"})
+    assert r.status_code == 409 and "going-back-to-spoolman.md" in r.json()["error"]
+    assert "going-back-to-spoolman.md" in updates.view(config.load())["rollback_refused"]
 
 
 def test_job_view_before_any_job(app):
@@ -618,7 +632,7 @@ def test_overview_shows_the_status_rows_without_addresses(app, owned):
     r = client(app).get("/setup/api/overview").json()
     assert r["redacted"] is True and r["version"] and r["update"]["installed"] == r["version"]
     texts = [x["text"] for x in r["rows"]]
-    assert f"Spoolman reachable at {redact.HIDDEN} (v1.2.3)" in texts
+    assert "inventory service answering (v1.2.3)" in texts
     assert f"Weigh Station not answering at {redact.HIDDEN}" in texts
     assert f"public URL {redact.HIDDEN}" in texts
     bad = next(x for x in r["rows"] if x["text"].startswith("Weigh Station not"))
@@ -629,14 +643,14 @@ def test_overview_with_the_code_is_whole_and_a_wrong_code_counts(app, owned, hel
     c = client(app)
     r = post(c, "overview", {}).json()
     assert r["redacted"] is False
-    assert f"Spoolman reachable at {SPOOLMAN} (v1.2.3)" in [x["text"] for x in r["rows"]]
+    assert "inventory service answering (v1.2.3)" in [x["text"] for x in r["rows"]]
     assert helper.calls == ["station_pairing"]     # the helper checks the code in that request
     assert post(c, "overview", {}, code="00000000").status_code == 403
     assert post(c, "overview", {}, code=None).status_code == 403
 
 
 def test_overview_never_tries_the_anthropic_key(app, owned, monkeypatch):
-    from filament_kit import cli
+    from spoolwarden import cli
     cfg = config.load()
     cfg["modules"]["ai_intake"] = True
     config.save(cfg)
@@ -659,22 +673,15 @@ def test_overview_is_remembered_briefly(app, owned, monkeypatch):
     assert len(n) == 1
 
 
-def test_missing_fields_offer_the_fix_and_the_fix_needs_the_code(app, owned, monkeypatch, caplog):
-    from filament_kit import cli
-    monkeypatch.setattr(cli.Spoolman, "missing_fields", lambda self: ["nfc_id"])
-    made = []
-    monkeypatch.setattr(cli.Spoolman, "ensure_fields", lambda self: made.append(1) or ["nfc_id"])
-    caplog.set_level("INFO", logger="filament_kit")
+def test_the_overview_has_no_fields_fix_any_more(app, owned):
+    """The built-in inventory has its own fields from the start: no row offers `fields`, and the route is gone."""
     c = client(app)
-    row = next(x for x in c.get("/setup/api/overview").json()["rows"] if x["action"])
-    assert row["action"] == "ensure_fields" and "nfc_id" in row["text"]
-    assert post(c, "fields", {}, code=None).status_code == 403 and not made
-    assert post(c, "fields", {}).json() == {"ok": True, "made": ["nfc_id"]} and made == [1]
-    assert "setup: Spoolman fields made from 192.0.2.20" in caplog.text
+    assert not any(x["action"] == "ensure_fields" for x in c.get("/setup/api/overview").json()["rows"])
+    assert post(c, "fields", {}).status_code in (404, 405)
 
 
 def test_a_whole_overview_asks_the_helper_for_the_stations_pairing(app, owned, helper, monkeypatch):
-    from filament_kit.station import server_api
+    from spoolwarden.station import server_api
     cfg = config.load()
     cfg["modules"]["station"] = True
     config.save(cfg)
@@ -689,7 +696,7 @@ def test_a_whole_overview_asks_the_helper_for_the_stations_pairing(app, owned, h
 
 
 def test_cli_status_has_no_console_rows(env, monkeypatch, capsys):  # noqa: F811
-    from filament_kit import cli
+    from spoolwarden import cli
     monkeypatch.setattr(cli.Spoolman, "ping", lambda self: "1.2.3")
     monkeypatch.setattr(cli.Spoolman, "missing_fields", lambda self: pytest.fail("the CLI's status does not ask"))
     cli.main(["status"])
@@ -755,7 +762,13 @@ def test_a_mode_needs_the_code_and_applies_like_modules_set(app, env):  # noqa: 
 
 
 def test_a_mode_as_it_is_changes_nothing(app, env):  # noqa: F811
-    r = post(client(app), "modules/mode", {"mode": "server"}).json()
+    cfg = config.load()
+    from spoolwarden.inventory_backends import NATIVE_URL
+    cfg["inventory_backend"], cfg["spoolman_url"] = "native", NATIVE_URL      # a mode now also chooses the built-in inventory: a Hub that has chosen it is as it is
+    config.save(cfg)
+    resp = post(client(app), "modules/mode", {"mode": "server"})
+    r = resp.json()
+    assert "changed" in r, resp.text
     assert r["changed"] is False and not env
 
 
@@ -878,6 +891,8 @@ def test_updates_route_reads_no_network_and_says_what_would_be_refused(app, monk
 
 
 def test_a_kept_version_is_offered_and_one_that_fails_its_check_is_not(app, monkeypatch):
+    raw = {k: v for k, v in config.load_raw().items() if k not in ("inventory_backend", "inventory_url")}   # settings from before the built-in inventory: only such a Hub can go back to 0.3.0
+    config.save({**raw, "modules": {**raw.get("modules", {}), "server": False}})      # without the Hub service, so no old inventory is named
     updates._write_state(previous="0.3.0")
     monkeypatch.setattr(updates, "_kept", lambda v: True)
     v = client(app).get("/setup/api/updates").json()
@@ -941,7 +956,7 @@ def test_the_job_unit_is_nothing_an_update_stops():
 def test_the_job_unit_as_shipped():
     run = (SYSTEMD / "filament-kit-setup-job@.service").read_text(encoding="utf-8")
     assert re.findall(r"^ExecStart=.*$", run, re.M) == [
-        "ExecStart=/opt/filament-kit/venv/bin/python -I -m filament_kit.helper job-run %i"]
+        "ExecStart=/opt/filament-kit/venv/bin/python -I -m spoolwarden.helper job-run %i"]
     assert "Type=oneshot" in run and "PartOf" not in run
     timeout = int(re.search(r"TimeoutStartSec=(\d+)min", run).group(1)) * 60
     assert jobs.STALE_AFTER > timeout
@@ -1058,8 +1073,9 @@ def test_helper_ops_are_the_closed_list():
                                      "cert_info", "cert_renew_self", "cert_csr", "cert_upload", "cert_ca_bundle",
                                      "cert_acme_renew", "session_unseal", "session_seals_drop",
                                      "session_seals_forget", "acme_csr",
-                                     "acme_install"}
+                                     "acme_install", "inventory_file_upload", "inventory_source_probe", "inventory_api_clients", "klipper_listener"}
     assert set(setup_helper.JOBS) == {"apply", "update", "rollback", "check", "station_pair", "library_update",
                                       "library_rollback", "remote_issue",
-                                      "backup", "restore", "restore_host_files", "report", "local_intake_plan", "local_intake_install", "local_intake_remove", "local_intake_share", "corrections_send", "reader_setup", "port_change", "inventory_migrate"}
+                                      "backup", "restore", "restore_host_files", "report", "local_intake_plan", "local_intake_install", "local_intake_remove", "local_intake_share", "corrections_send", "reader_setup", "port_change",
+                                      "inventory_import_url", "inventory_import_file", "inventory_old_data_remove", "klipper_compat"}
     assert set(setup_helper.BUSY) == set(setup_helper.JOBS)

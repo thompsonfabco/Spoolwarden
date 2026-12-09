@@ -9,10 +9,10 @@ from fakes import readers_fake
 from fakes.claude_fake import FakeClaude
 from starlette.testclient import TestClient
 
-from filament_kit import config, intake, modules, pairing, tagsources
-from filament_kit.api import create_app
-from filament_kit.spoolman import Spoolman
-from filament_kit.station_client import StationClient
+from spoolwarden import config, intake, modules, pairing, tagsources
+from spoolwarden.api import create_app
+from spoolwarden.inventory_client import InventoryClient
+from spoolwarden.station_client import StationClient
 
 JPEG = b"\xff\xd8\xff\xe0" + b"x" * 100
 ORDERS = [{"order": "111-1", "date": "2026-10-01", "asin": "B0TEST", "title": "SUNLU PLA 1kg", "qty": 1,
@@ -36,7 +36,7 @@ def fk_env(tmp_path, monkeypatch):
 
 @pytest.fixture
 def sm(spoolman_url):
-    s = Spoolman(spoolman_url)
+    s = InventoryClient(spoolman_url)
     s.ensure_fields()
     return s
 

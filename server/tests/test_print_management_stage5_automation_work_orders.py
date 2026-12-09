@@ -12,16 +12,16 @@ import psycopg
 import pytest
 from starlette.requests import Request
 
-from filament_kit import config, demo, modules, rule_execution, rules
-from filament_kit.enterprise import store
-from filament_kit.enterprise.store.repos import (
+from spoolwarden import config, demo, modules, rule_execution, rules
+from spoolwarden.enterprise import store
+from spoolwarden.enterprise.store.repos import (
     production_automation,
     production_dispatch,
     production_jobs,
     production_shift_tasks,
     production_work_orders,
 )
-from filament_kit.plugins.print_management import (
+from spoolwarden.plugins.print_management import (
     admission_anchor,
     automation,
     automation_api,
@@ -128,7 +128,7 @@ def test_at019_two_barrier_disarm_race(monkeypatch):
     monkeypatch.setattr(admission_anchor, "read", lambda: _FAKE_EPOCH)
     monkeypatch.setattr(service, "require_capability", lambda cap, *, during_drain=False: {})
     monkeypatch.setattr(
-        "filament_kit.plugins.print_management.dispatch.store.get",
+        "spoolwarden.plugins.print_management.dispatch.store.get",
         lambda name="service": _FakeStore(),
     )
 
@@ -158,7 +158,7 @@ def test_at019_two_barrier_disarm_race(monkeypatch):
     printers = SimpleNamespace(production_dispatch_port=lambda pid: _FakePort())
 
     monkeypatch.setattr(
-        "filament_kit.plugins.print_management.dispatch.production_dispatch.claim",
+        "spoolwarden.plugins.print_management.dispatch.production_dispatch.claim",
         lambda tx, cid, w, e, l: {
             "outcome": "ok",
             "command_id": cid,
@@ -177,13 +177,13 @@ def test_at019_two_barrier_disarm_race(monkeypatch):
         },
     )
     monkeypatch.setattr(
-        "filament_kit.plugins.print_management.dispatch.production_dispatch.release_lease",
+        "spoolwarden.plugins.print_management.dispatch.production_dispatch.release_lease",
         lambda tx, cid, gen, w: {"outcome": "ok"},
     )
 
     # Barrier 1: disarm commits before admit_send -> rejected with automation_disarmed, zero socket I/O.
     monkeypatch.setattr(
-        "filament_kit.plugins.print_management.dispatch.production_dispatch.admit_send",
+        "spoolwarden.plugins.print_management.dispatch.production_dispatch.admit_send",
         lambda *a, **kw: {"outcome": "rejected", "reason_code": "automation_disarmed"},
     )
     res1 = dispatch.execute_command(printers, cmd_id, worker_id="w1")
@@ -193,11 +193,11 @@ def test_at019_two_barrier_disarm_race(monkeypatch):
 
     # Barrier 2: admit_send succeeds, but in-process disarm fires before socket write -> PreSendAborted -> rejected.
     monkeypatch.setattr(
-        "filament_kit.plugins.print_management.dispatch.production_dispatch.admit_send",
+        "spoolwarden.plugins.print_management.dispatch.production_dispatch.admit_send",
         lambda *a, **kw: {"outcome": "ok", "state": "send_admitted"},
     )
     monkeypatch.setattr(
-        "filament_kit.plugins.print_management.dispatch.production_dispatch.record_outcome",
+        "spoolwarden.plugins.print_management.dispatch.production_dispatch.record_outcome",
         lambda tx, cid, gen, w, outcome, detail: outcomes.append((outcome, detail)) or {"outcome": outcome, "detail": detail},
     )
     automation.record_disarm("pool", "pool-1", 1)
@@ -209,7 +209,7 @@ def test_at019_two_barrier_disarm_race(monkeypatch):
     # Barrier 3: new latch_generation=2 succeeds socket write; subsequent disarm returns admitted_commands intact.
     automation.clear_disarm_epochs()
     monkeypatch.setattr(
-        "filament_kit.plugins.print_management.dispatch.production_dispatch.claim",
+        "spoolwarden.plugins.print_management.dispatch.production_dispatch.claim",
         lambda tx, cid, w, e, l: {
             "outcome": "ok",
             "command_id": cid,
@@ -240,9 +240,9 @@ def test_at086_disarm_allowed_during_drain_and_records_epoch(monkeypatch):
         seen_drain.append((cap, during_drain))
 
     monkeypatch.setattr(service, "require_capability", _cap)
-    monkeypatch.setattr("filament_kit.plugins.print_management.automation.store.get", lambda name="service": _FakeStore())
+    monkeypatch.setattr("spoolwarden.plugins.print_management.automation.store.get", lambda name="service": _FakeStore())
     monkeypatch.setattr(
-        "filament_kit.plugins.print_management.automation.production_automation.disarm",
+        "spoolwarden.plugins.print_management.automation.production_automation.disarm",
         lambda tx, *, scope_kind, scope_id, reason: {
             "outcome": "ok",
             "scope_kind": scope_kind,
@@ -373,15 +373,15 @@ def test_pm504_bounded_priority_aging_and_deterministic_sort():
 
 def test_at021_jobs_api_quality_backward_compat_and_stage5_fields(monkeypatch):
     monkeypatch.setattr(service, "require_capability", lambda cap, *, during_drain=False: {})
-    monkeypatch.setattr("filament_kit.plugins.print_management.jobs_api.store.get", lambda name="service": _FakeStore())
+    monkeypatch.setattr("spoolwarden.plugins.print_management.jobs_api.store.get", lambda name="service": _FakeStore())
 
     calls = []
     monkeypatch.setattr(
-        "filament_kit.plugins.print_management.jobs_api.production_jobs.inspect_attempt",
+        "spoolwarden.plugins.print_management.jobs_api.production_jobs.inspect_attempt",
         lambda tx, att_id, **kw: calls.append(("v1", kw)) or {"outcome": "ok", "state": "accepted"},
     )
     monkeypatch.setattr(
-        "filament_kit.plugins.print_management.jobs_api.production_work_orders.inspect_attempt_v2",
+        "spoolwarden.plugins.print_management.jobs_api.production_work_orders.inspect_attempt_v2",
         lambda tx, att_id, **kw: calls.append(("v2", kw)) or {"outcome": "ok", "state": "rework_required"},
     )
 

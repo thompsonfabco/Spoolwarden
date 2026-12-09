@@ -21,7 +21,7 @@ class EnterpriseScenariosMixin:
         run = self.run
         act = fx.wait_for(
             lambda: (lambda a: a if set(a.values()) == {"active"} else None)(
-                fx.units_active("spoolman.service", "filament-kit.service", "filament-kit-web.service")
+                fx.units_active(*fx.HUB_UNITS)
             ),
             90,
             2,
@@ -35,8 +35,8 @@ class EnterpriseScenariosMixin:
         run.check(sc, f"{when}: kit API answers {version}", code == 200 and info.get("version") == version, str(info))
         code, body = fx.jhttp("GET", f"{fx.KIT}/api/printers", headers=auth)
         run.check(sc, f"{when}: the paired phone's token still works", code == 200, f"{code} {body}")
-        code = fx.wait_for(lambda: fx.http("GET", f"{fx.SPOOLMAN}/spool/{spool_id}")[0] == 200, 60, 2)
-        run.check(sc, f"{when}: the spool is still in Spoolman", bool(code))
+        code = fx.wait_for(lambda: fx.inventory("GET", f"/spool/{spool_id}")[0] == 200, 60, 2)
+        run.check(sc, f"{when}: the spool is still in the inventory", bool(code))
 
     def _owned_state(self, auth: dict) -> dict:
         """What an owner would not forgive an update for losing, as the kit's own API and config answer it
@@ -110,25 +110,29 @@ class EnterpriseScenariosMixin:
         tree, old, dist = rel.build_previous(self.previous)
         if fx.version_tuple(old) >= fx.version_tuple(self.v2):
             raise fx.Fail(f"{self.previous} is {old}, not older than this checkout's {self.v2}")
+        if fx.version_tuple(old) < fx.NATIVE_SINCE:
+            raise fx.Skip(f"{self.previous} is {old}: older than the first release with a native inventory "
+                          f"({'.'.join(map(str, fx.NATIVE_SINCE))}); this harness has no native baseline for it")
         repo = "e2e/cross-tag"
         rel.publish(old, repo=repo, dist=dist)
         if rel.server is None:
             rel.serve()
-        r = run.sh(["bash", str(tree / "get.sh"), "--api", rel.api, "--repo", repo, "--modules", "spoolman,server,printers,web",
+        r = run.sh(["bash", str(tree / "get.sh"), "--api", rel.api, "--repo", repo, "--modules", fx.PREVIOUS_MODULES,
                     "--set", f"web.public_url={fx.PUBLIC_URL}"], name="get-previous", timeout=3600)
         run.check(sc, f"{self.previous}'s own get.sh installs {old}", r.returncode == 0 and fx.installed_version() == old,
                   r.stdout[-1500:] + r.stderr[-800:])
         if r.returncode:
             raise fx.Fail("install of the previous release failed; see the log")
+        self._previous_native(sc, old)
         old_descs = self._installed_unit_descriptions()
-        r = fx.kit_python("from filament_kit import pairing; print(pairing.issue('e2e').code)")
+        r = fx.kit_python("from spoolwarden import pairing; print(pairing.issue('e2e').code)")
         code, body = fx.jhttp("POST", f"{fx.KIT}/api/pair", body={"code": r.stdout.strip()})
         if code != 200 or not isinstance(body, dict) or not body.get("token"):
             raise fx.Fail(f"pairing on {old} refused: {code}")
         auth = {"Authorization": f"Bearer {body['token']}"}
-        fx.wait_for(lambda: fx.http("GET", f"{fx.SPOOLMAN}/info")[0] == 200, 60, 2)
-        code, fil = fx.jhttp("POST", f"{fx.SPOOLMAN}/filament", body={"name": "E2E cross-tag PLA", "density": 1.24, "diameter": 1.75})
-        code2, spool = fx.jhttp("POST", f"{fx.SPOOLMAN}/spool", body={"filament_id": fil.get("id") if isinstance(fil, dict) else None})
+        fx.wait_for(lambda: fx.inventory("GET", f"/info")[0] == 200, 60, 2)
+        code, fil = fx.inventory("POST", f"/filament", body={"name": "E2E cross-tag PLA", "density": 1.24, "diameter": 1.75})
+        code2, spool = fx.inventory("POST", f"/spool", body={"filament_id": fil.get("id") if isinstance(fil, dict) else None})
         if code != 200 or code2 != 200 or not isinstance(spool, dict):
             raise fx.Fail(f"cannot add a spool on {old}: {code} {code2}")
         # what an owner has built up on the old release: a printer, a General setting, one intake-history record
@@ -138,9 +142,9 @@ class EnterpriseScenariosMixin:
         access_code = secrets.token_hex(4)
         self.printer = fake_printer.Broker(fx.CT_PRINTER_SERIAL, access_code, run.work / "cross-tag-printer-certs",
                                           host=fx.CT_PRINTER_IP)
-        r = fx.kit_python("import os\nfrom filament_kit.bridge import registry\n"
+        r = fx.kit_python("import os\nfrom spoolwarden.bridge import registry\n"
                           f"registry.add_bambu({fx.CT_PRINTER_SERIAL!r}, {fx.CT_PRINTER_NAME!r}, 'C11', "
-                          f"{fx.CT_PRINTER_IP!r}, os.environ['FK_E2E_CODE'])", env_extra={"FK_E2E_CODE": access_code})
+                          f"{fx.CT_PRINTER_IP!r}, os.environ['SPOOLWARDEN_E2E_CODE'])", env_extra={"SPOOLWARDEN_E2E_CODE": access_code})
         run.check(sc, f"{old}: a printer is added (example name, {fx.CT_PRINTER_IP})", r.returncode == 0, r.stderr[-400:])
         cfg = fx.read_cfg()
         cfg.setdefault("intake", {})["history_keep"] = fx.CT_HISTORY_KEEP      # the default is 20
@@ -159,6 +163,7 @@ class EnterpriseScenariosMixin:
         modules_before = cfg.get("modules")
         rel.publish(self.v2, repo=repo)
         fk = "/usr/local/bin/filament-kit"
+        self._retained_backup(sc, "backup-before-cross-tag-update")        # the update refuses without a verified backup
         r = self._update(name="cross-tag-update", timeout=3600)
         run.check(sc, f"{old}'s own updater installs {self.v2}", r.returncode == 0 and fx.installed_version() == self.v2,
                   r.stdout[-1500:] + r.stderr[-800:])
@@ -196,7 +201,7 @@ class EnterpriseScenariosMixin:
     def _save_cfg(self, cfg: dict) -> None:
         """config.json as the kit's own config.save writes it (mode, owner and the web unit's read ACL stay as the
         kit leaves them; write_cfg's plain replace drops that ACL)."""
-        r = fx.root_python(f"import json\nfrom filament_kit import config\nconfig.save(json.loads({json.dumps(cfg)!r}))")
+        r = fx.root_python(f"import json\nfrom spoolwarden import config\nconfig.save(json.loads({json.dumps(cfg)!r}))")
         if r.returncode:
             raise fx.Fail(f"cannot save config.json through the kit: {r.stderr[-400:]}")
 
@@ -219,16 +224,16 @@ class EnterpriseScenariosMixin:
                   se.old_keys_of(fx.read_cfg()) == want, f"{se.old_keys_of(fx.read_cfg())} != {want}")
 
     def _add_fixed(self, auth: dict, items: list[dict]) -> tuple[list[tuple[str, int, str]], list[int]]:
-        """Add the fixed list one item at a time through the kit API; (placements read back from Spoolman, spool ids)."""
+        """Add the fixed list one item at a time through the kit API; (placements read back from the inventory, spool ids)."""
         places, ids = [], []
         for it in items:
             code, added = fx.jhttp("POST", f"{fx.KIT}/api/intake/add", headers=auth, body={"items": [it], "dry_run": False})
             if code != 200 or not isinstance(added, dict) or len(added.get("spool_ids") or []) != it["count"]:
                 raise fx.Fail(f"adding {it['name']} failed: {code} {added}")
             for n, sid in enumerate(added["spool_ids"], 1):
-                c, sp = fx.jhttp("GET", f"{fx.SPOOLMAN}/spool/{sid}")
+                c, sp = fx.inventory("GET", f"/spool/{sid}")
                 if c != 200 or not isinstance(sp, dict):
-                    raise fx.Fail(f"cannot read spool {sid} from Spoolman: {c}")
+                    raise fx.Fail(f"cannot read spool {sid} from the inventory: {c}")
                 places.append((it["name"], n, sp.get("location") or ""))
                 ids.append(sid)
         return places, ids
@@ -236,9 +241,9 @@ class EnterpriseScenariosMixin:
     @staticmethod
     def _delete_spools(ids: list[int]) -> None:
         for sid in ids:
-            code, _ = fx.http("DELETE", f"{fx.SPOOLMAN}/spool/{sid}")
+            code, _ = fx.inventory("PATCH", f"/spool/{sid}", {"archived": True})
             if code != 200:
-                raise fx.Fail(f"cannot delete spool {sid} from Spoolman: {code}")
+                raise fx.Fail(f"cannot archive spool {sid} in the inventory: {code}")
 
     @staticmethod
     def _owner_mode(path: Path) -> tuple[str, str, int]:
@@ -364,6 +369,17 @@ class EnterpriseScenariosMixin:
     def _storage_view(self, auth: dict) -> tuple[int, object]:
         return fx.jhttp("GET", f"{fx.KIT}/api/storage", headers=auth)
 
+    def _previous_native(self, sc: str, old: str) -> None:
+        """An older release installs with its own inventory program (0.7.7 defaults to it); its own migration then makes the
+        inventory native, so the update under test starts from a native Hub. The migration needs the Hub up first."""
+        fx.wait_for(lambda: fx.jhttp("GET", f"{fx.KIT}/api/info")[0] == 200 or None, 120, 2, "the Hub API")
+        r = fx.make_previous_native(self.run)
+        self.run.check(sc, f"{old}: its own migration makes the inventory native", r.returncode == 0,
+                       r.stdout[-800:] + r.stderr[-800:])
+        if r.returncode:
+            raise fx.Fail("the previous release could not be made native; see the log")
+        self._wait_kit()        # the migration restarts the Hub: the next request must not meet it down
+
     def _wait_kit(self) -> None:
         fx.wait_for(lambda: fx.jhttp("GET", f"{fx.KIT}/api/info")[0] == 200 or None, 90, 2, "the kit API")
 
@@ -433,24 +449,28 @@ class EnterpriseScenariosMixin:
         tree, old, dist = rel.build_previous(tag)
         if fx.version_tuple(old) >= fx.version_tuple(self.v2):
             raise fx.Fail(f"{tag} is {old}, not older than this checkout's {self.v2}")
+        if fx.version_tuple(old) < fx.NATIVE_SINCE:
+            raise fx.Skip(f"{tag} is {old}: older than the first release with a native inventory "
+                          f"({'.'.join(map(str, fx.NATIVE_SINCE))}); this harness has no native baseline for it")
         repo = f"e2e/storage-{tag}"
         rel.publish(old, repo=repo, dist=dist)
         if rel.server is None:
             rel.serve()
         r = run.sh(["bash", str(tree / "get.sh"), "--api", rel.api, "--repo", repo, "--modules",
-                    "spoolman,server,printers,web", "--set", f"web.public_url={fx.PUBLIC_URL}"],
+                    fx.PREVIOUS_MODULES, "--set", f"web.public_url={fx.PUBLIC_URL}"],
                    name=f"get-storage-{tag}", timeout=3600)
         run.check(sc, f"{tag}'s own get.sh installs {old}", r.returncode == 0 and fx.installed_version() == old,
                   r.stdout[-1500:] + r.stderr[-800:])
         if r.returncode:
             raise fx.Fail("install of the old release failed; see the log")
+        self._previous_native(sc, old)
         fx.wait_for(lambda: fx.jhttp("GET", f"{fx.KIT}/api/info")[0] == 200 or None, 90, 2, "the kit API")
-        r = fx.kit_python("from filament_kit import pairing; print(pairing.issue('e2e').code)")
+        r = fx.kit_python("from spoolwarden import pairing; print(pairing.issue('e2e').code)")
         code, body = fx.jhttp("POST", f"{fx.KIT}/api/pair", body={"code": r.stdout.strip()})
         if code != 200 or not isinstance(body, dict) or not body.get("token"):
             raise fx.Fail(f"pairing on {old} refused: {code}")
         auth = {"Authorization": f"Bearer {body['token']}"}
-        fx.wait_for(lambda: fx.http("GET", f"{fx.SPOOLMAN}/info")[0] == 200 or None, 120, 2, "Spoolman")
+        fx.wait_for(lambda: fx.inventory("GET", f"/info")[0] == 200 or None, 120, 2, "the inventory")
         run.check(sc, f"{tag}: the old release has no storage.xml", not (fx.ETC / "storage.xml").exists())
         # the old release places the fixed list under each variant's settings; the main variant's spools stay
         items = se.fixed_spools()
@@ -483,7 +503,7 @@ class EnterpriseScenariosMixin:
             raise fx.Fail("the update failed; see the log")
         act = fx.wait_for(
             lambda: (lambda a: a if set(a.values()) == {"active"} else None)(
-                fx.units_active("spoolman.service", "filament-kit.service", "filament-kit-web.service")
+                fx.units_active(*fx.HUB_UNITS)
             ),
             90,
             2,
@@ -548,7 +568,7 @@ class EnterpriseScenariosMixin:
 
     # ---- g) a backup zip brings the kit back on a wiped, freshly installed machine
     def _kit_state(self, auth: dict) -> dict:
-        """What has to be the same after a restore, as the kit's own API, Spoolman and its files answer it."""
+        """What has to be the same after a restore, as the kit's own API, the inventory and its files answer it."""
         out: dict = {"modules": sorted(k for k, v in (fx.read_cfg().get("modules") or {}).items() if v)}
         out["cert"] = hashlib.sha256((fx.ETC / "cert.pem").read_bytes()).hexdigest() if (fx.ETC / "cert.pem").exists() else None
         code, spools = fx.jhttp("GET", f"{fx.KIT}/api/spools", headers=auth)
@@ -567,7 +587,7 @@ class EnterpriseScenariosMixin:
         auth = {"Authorization": f"Bearer {self.token}"}
         fk = "/usr/local/bin/filament-kit"
         version = fx.installed_version()
-        r = fx.root_python("from filament_kit import setup_code, trusted\n"
+        r = fx.root_python("from spoolwarden import setup_code, trusted\n"
                            "print(setup_code.ensure())\nprint(trusted.add('e2e browser', '192.0.2.20')[1])")
         lines = r.stdout.split()
         if r.returncode or len(lines) != 2:
@@ -586,16 +606,17 @@ class EnterpriseScenariosMixin:
             raise fx.Fail("no backup zip")
         with zipfile.ZipFile(zips[0]) as zf:
             names = zf.namelist()
-        run.check(sc, "the zip holds the manifest, the Spoolman database and the kit's folders",
-                  {"manifest.xml", "spoolman/spoolman.db", "files/etc/filament-kit/config.json",
-                   "files/etc/filament-kit/cert.pem", "files/var/lib/filament-kit/devices.json"} <= set(names),
+        run.check(sc, "the zip holds the manifest, the inventory store and the kit's folders",
+                  {"manifest.xml", "files/etc/filament-kit/config.json",
+                   "files/etc/filament-kit/cert.pem", "files/var/lib/filament-kit/devices.json"} <= set(names)
+                  and any(n.endswith("inventory.db") for n in names) and any(n.endswith("inventory-meta.db") for n in names),
                   str(names[:40]))
         fx.uninstall(run, rel, "uninstall-before-restore")
         left = fx.nothing_installed()
         run.check(sc, "the machine is wiped (uninstall --purge)", not left, ", ".join(left))
-        r = rel.get_sh(["--repo", fx.OWNER_REPO, "--version", version, "--modules", "spoolman,server"],
+        r = rel.get_sh(["--repo", fx.OWNER_REPO, "--version", version, "--modules", "server"],
                        "get-fresh-for-restore")
-        run.check(sc, f"a fresh install of {version} (spoolman, server)", r.returncode == 0, r.stderr[-1500:])
+        run.check(sc, f"a fresh install of {version} (server)", r.returncode == 0, r.stderr[-1500:])
         if r.returncode:
             raise fx.Fail("the fresh install failed")
         fresh = self._kit_state(auth)
@@ -605,13 +626,13 @@ class EnterpriseScenariosMixin:
                   r.stdout[-2500:] + r.stderr[-1500:])
         act = fx.wait_for(
             lambda: (lambda a: a if set(a.values()) == {"active"} else None)(
-                fx.units_active("spoolman.service", "filament-kit.service", "filament-kit-web.service")
+                fx.units_active(*fx.HUB_UNITS)
             ),
             120,
             2,
         )
-        run.check(sc, "after the restore: spoolman, filament-kit and filament-kit-web active", bool(act),
-                  str(fx.units_active("spoolman.service", "filament-kit.service", "filament-kit-web.service")))
+        run.check(sc, "after the restore: inventory, filament-kit and filament-kit-web active", bool(act),
+                  str(fx.units_active(*fx.HUB_UNITS)))
         fx.wait_for(lambda: fx.jhttp("GET", f"{fx.KIT}/api/info")[0] == 200 or None, 90, 2)
         after = fx.wait_for(lambda: (lambda s: s if s["paired"] == 200 else None)(self._kit_state(auth)), 90, 2) \
             or self._kit_state(auth)
@@ -620,7 +641,7 @@ class EnterpriseScenariosMixin:
                           ("tag", "the tag finds its spool"), ("printers", "the same printers")):
             run.check(sc, f"after the restore: {what}", after[key] == before[key],
                       f"before {before[key]!r}, after {after[key]!r}")
-        r = fx.root_python("import sys\nfrom filament_kit import setup_code, trusted\n"
+        r = fx.root_python("import sys\nfrom spoolwarden import setup_code, trusted\n"
                            f"print(bool(setup_code.check({code!r})), trusted.status({trust!r})['trusted'])")
         run.check(sc, "after the restore: the same setup code, and the trusted computer is still trusted",
                   r.stdout.split() == ["True", "True"], r.stdout + r.stderr[-400:])
@@ -643,7 +664,7 @@ class EnterpriseScenariosMixin:
     def i_install_port(self, sc="i") -> None:
         rel, run = self.rel, self.run
         self._v1_on_server()
-        args = ["--repo", fx.OWNER_REPO, "--version", self.v1, "--modules", "spoolman,server,printers"]
+        args = ["--repo", fx.OWNER_REPO, "--version", self.v1, "--modules", "server,printers"]
         dropin = Path("/etc/systemd/system/filament-kit.service.d/port.conf")
         self.release443()
         try:

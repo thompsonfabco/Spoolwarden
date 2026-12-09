@@ -6,9 +6,9 @@ from pathlib import Path
 import pytest
 from test_setup_page import Helper, client, env, make, post  # noqa: F401
 
-from filament_kit import cli, library, helper as setup_helper
-from filament_kit.profiles import builds
-from filament_kit.setup_console import library_tab
+from spoolwarden import cli, library, helper as setup_helper
+from spoolwarden.profiles import builds
+from spoolwarden.setup_console import library_tab
 
 STATIC = Path(cli.__file__).parent.parent / "setup_static"
 
@@ -96,7 +96,7 @@ def test_an_entry_over_the_size_limit_is_refused_and_nothing_is_added(app, monke
 
 
 def test_an_entry_under_the_page_body_limit_goes_to_the_library(app, monkeypatch):
-    from filament_kit import setup_page
+    from spoolwarden import setup_page
     seen = []
     monkeypatch.setattr(library, "add_local",
                         lambda data: seen.append(len(data)) or ({"vendor": "V", "product": "P"}, "v--p"))

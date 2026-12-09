@@ -7,9 +7,9 @@ import re
 
 import pytest
 
-from filament_kit import config, status
-from filament_kit.station import panel_net, panel_setup as ps
-from filament_kit.station import state as st
+from spoolwarden import config, status
+from spoolwarden.station import panel_net, panel_setup as ps
+from spoolwarden.station import state as st
 from test_wl1_panel_link import FakePanel, connect, link, net, station  # noqa: F401  (the fixture is autouse there)
 
 WIN = "C:" + chr(92) + "state"      # a Windows drive path
@@ -119,7 +119,7 @@ def test_a_w_line_sets_panel_scale_and_a_drop_clears_it():
 
 @pytest.mark.parametrize("line", [b"W", b"W 5", b"W abc 1", b"W 12 2", b"W 12 1 9", b"W nan 1", b"W 99999999 1"])
 def test_a_malformed_w_line_leaves_panel_scale_alone(line):
-    from filament_kit.station import panel
+    from spoolwarden.station import panel
     panel.on_line(line)
     assert st.state["panel_scale"] is None
     panel.on_line(b"W 20.0 1")
@@ -144,7 +144,7 @@ def test_the_write_is_not_held_up_while_a_read_waits_and_no_delay_is_set():
 
 
 def test_a_usb_search_that_finds_nothing_keeps_the_facts_of_a_wifi_panel(monkeypatch):
-    from filament_kit.station import panel, speech
+    from spoolwarden.station import panel, speech
     connect()
     assert (st.ports["panel_version"], st.ports["panel_chip"]) == ("14", "esp32c3")
     st.ports["panel_nfc"] = "pn532"
@@ -158,7 +158,7 @@ def test_a_usb_search_that_finds_nothing_keeps_the_facts_of_a_wifi_panel(monkeyp
 
 
 def test_a_usb_search_with_no_panel_at_all_still_clears_the_facts(monkeypatch):
-    from filament_kit.station import panel
+    from spoolwarden.station import panel
     st.ports["panel_version"], st.ports["panel_chip"], st.ports["panel_nfc"] = "14", "esp32c3", "pn532"
     monkeypatch.setattr(st, "panel_ttys", lambda: [])
     assert panel.find_panel() is None
@@ -175,7 +175,7 @@ def sender(hub, monkeypatch):
     """`station_client`'s real request building, the network replaced by a call to the real handler. The two sides share
     the pairing key; the station's clock follows the real time because the sender stamps its proofs with it."""
     import time as _time
-    from filament_kit import station_client
+    from spoolwarden import station_client
     sent = []
     hub.clock.t = _time.time()
     monkeypatch.setattr(station_client, "station_endpoint", lambda url: ("127.0.0.1", hub.port, "ab" * 32))
@@ -197,7 +197,7 @@ def test_the_station_accepts_the_senders_voice_call(sender):
 
 
 def test_the_station_refuses_a_tampered_body_or_the_settings_purpose(hub, sender):
-    from filament_kit.station import page
+    from spoolwarden.station import page
     client, sent = sender
     client.send_voice("http://h", {"speed": 120})
     _, path, headers, body = sent[0]
@@ -217,7 +217,7 @@ def _page_server(allow, page_from, ranges):
     import http.client
     import threading as _threading
     from http.server import ThreadingHTTPServer
-    from filament_kit.station import http as station_http
+    from spoolwarden.station import http as station_http
     from test_ev3_station_page import view
     handler = station_http.make_handler(view, allow, page_ranges=" ".join(ranges), page_from=page_from)
     server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
@@ -237,8 +237,8 @@ def _page_server(allow, page_from, ranges):
 
 @pytest.mark.parametrize("page_from", ["allowed", "home", "subnets"])   # the allow-list only / home ranges / own networks
 def test_the_page_listener_keeps_page_from_whatever_the_unit_lets_through(page_from):
-    from filament_kit import apply
-    from filament_kit.station import guard
+    from spoolwarden import apply
+    from spoolwarden.station import guard
     cfg = json.loads(json.dumps(config.DEFAULTS))
     cfg["station"].update(page_from=page_from, panel_link="wifi")
     unit = apply.station_dropin(cfg, ["127.0.0.1"], subnets=lambda: ["10.20.30.0/24"])
@@ -253,7 +253,7 @@ def test_the_page_listener_keeps_page_from_whatever_the_unit_lets_through(page_f
 
 
 def test_with_wifi_on_and_page_from_allowed_the_page_refuses_a_home_address_and_the_panel_port_still_takes_the_token():
-    from filament_kit import apply
+    from spoolwarden import apply
     cfg = json.loads(json.dumps(config.DEFAULTS))
     cfg["station"].update(page_from="allowed", panel_link="wifi")
     _, ranges = apply.page_ranges(cfg)

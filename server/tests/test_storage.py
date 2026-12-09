@@ -7,9 +7,9 @@ from collections import Counter
 
 import pytest
 
-from filament_kit import config, inventory, storage
-from filament_kit.placement import place
-from filament_kit.storage import ANY, BULK, CONTAINERS, MATERIALS, Location, Storage, StorageError
+from spoolwarden import config, inventory, storage
+from spoolwarden.placement import place
+from spoolwarden.storage import ANY, BULK, CONTAINERS, MATERIALS, Location, Storage, StorageError
 
 RULES = {"pla_location": "Rack 1", "box_prefix": "Storage box ", "box_count": 3, "overflow": "Overflow",
          "sealed_location": "Sealed stock"}
@@ -763,7 +763,7 @@ def test_migrate_at_start_writes_the_file_and_an_unreadable_one_is_logged_not_ra
     storage.migrate_at_start()
     assert (state / "storage.xml").exists()
     (state / "storage.xml").write_text("<storage", encoding="utf-8")
-    with caplog.at_level("ERROR", logger="filament_kit.storage"):
+    with caplog.at_level("ERROR", logger="spoolwarden.storage"):
         storage.migrate_at_start()
     assert any("could not be read" in r.message for r in caplog.records)
 
@@ -784,7 +784,7 @@ def test_a_start_never_fails_when_the_file_cannot_be_written(etc, state, monkeyp
         raise err
     real_write = storage._write
     monkeypatch.setattr(storage, "_write", refuse)
-    with caplog.at_level("ERROR", logger="filament_kit.storage"):
+    with caplog.at_level("ERROR", logger="spoolwarden.storage"):
         storage.migrate_at_start()
         storage.migrate_at_start()
     assert sum("could not be saved" in r.message for r in caplog.records) == 1       # said once

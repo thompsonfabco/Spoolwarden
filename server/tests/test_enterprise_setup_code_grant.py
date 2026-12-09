@@ -16,11 +16,11 @@ from starlette.applications import Starlette
 from starlette.routing import Route
 from starlette.testclient import TestClient
 
-from filament_kit import config, event_sink, setup_page, trusted
-from filament_kit.enterprise import scheduler, sessions
-from filament_kit.enterprise.store.errors import PermissionDenied
-from filament_kit.enterprise.store.types import PublicPolicyRow
-from filament_kit.setup_console import enterprise as enterprise_tab
+from spoolwarden import config, event_sink, setup_page, trusted
+from spoolwarden.enterprise import scheduler, sessions
+from spoolwarden.enterprise.store.errors import PermissionDenied
+from spoolwarden.enterprise.store.types import PublicPolicyRow
+from spoolwarden.setup_console import enterprise as enterprise_tab
 
 GRANT = "gr_" + "k" * 43
 GRANT_2 = "gr_" + "m" * 43
@@ -122,22 +122,22 @@ def env(monkeypatch):
     state.cfg = {"server_name": "Test Hub", "modules": {"server": True, "enterprise": True},
                  "web": {"lan": ["127.0.0.0/8"]}}
     monkeypatch.setattr(config, "load", lambda: state.cfg)
-    monkeypatch.setattr("filament_kit.setup_code.is_set", lambda: True)
-    monkeypatch.setattr("filament_kit.enterprise.policy.load_policy",
+    monkeypatch.setattr("spoolwarden.setup_code.is_set", lambda: True)
+    monkeypatch.setattr("spoolwarden.enterprise.policy.load_policy",
                         lambda: {"toggles": {"multiuser_login": False, "ldap_sso": True}, "network": {}, "ldap": {}})
-    monkeypatch.setattr("filament_kit.enterprise.policy.setup_code_fallback_break_glass", lambda: None)
-    monkeypatch.setattr("filament_kit.enterprise.store.get", lambda proc="service": state.store)
-    from filament_kit.enterprise.auth.types import Principal
+    monkeypatch.setattr("spoolwarden.enterprise.policy.setup_code_fallback_break_glass", lambda: None)
+    monkeypatch.setattr("spoolwarden.enterprise.store.get", lambda proc="service": state.store)
+    from spoolwarden.enterprise.auth.types import Principal
     for mod in (setup_page, setup_page.app):
         monkeypatch.setattr(mod, "_setup_code_principal",
                         lambda admin_level: Principal.from_setup_code(bool(admin_level), {}))
     monkeypatch.setattr(enterprise_tab.demo, "is_on", lambda: False)
     monkeypatch.setattr(enterprise_tab.demo, "stop", lambda: None)
 
-    from filament_kit.enterprise.store.repos import lockout as lockout_repo
-    from filament_kit.enterprise.store.repos import ops as ops_repo
-    from filament_kit.enterprise.store.repos import sessions as sessions_repo
-    from filament_kit.enterprise.store.repos import users as users_repo
+    from spoolwarden.enterprise.store.repos import lockout as lockout_repo
+    from spoolwarden.enterprise.store.repos import ops as ops_repo
+    from spoolwarden.enterprise.store.repos import sessions as sessions_repo
+    from spoolwarden.enterprise.store.repos import users as users_repo
     state.revoke_raises = None
     state.raise_on = set()                                # empty: every recorded call raises `revoke_raises`
 
@@ -208,7 +208,7 @@ LDAP_ROUTE = "/setup/api/enterprise/ldap/sync"
 
 def _ldap_change(monkeypatch) -> None:
     """The LDAP pass with a stand-in directory: its apply makes one recorded write in the transaction it is given."""
-    from filament_kit.enterprise.store.repos import sessions as sessions_repo
+    from spoolwarden.enterprise.store.repos import sessions as sessions_repo
 
     def fake_apply(pol, got, *, confirm=False, expected_gone=None, tx=None, credential=None):
         sessions_repo.revoke(tx, SID)
@@ -437,7 +437,7 @@ POL = {"toggles": {"ldap_sso": True}, "ldap": {}}
 
 
 def test_ldap_sync_apply_writes_in_the_given_tx(env, monkeypatch):
-    from filament_kit.enterprise.auth import helper_client
+    from spoolwarden.enterprise.auth import helper_client
 
     dora = _ldap_user(UID, "dora")
     monkeypatch.setattr(helper_client, "root_process", lambda: True)
@@ -454,7 +454,7 @@ def test_ldap_sync_apply_writes_in_the_given_tx(env, monkeypatch):
 
 
 def test_ldap_sync_apply_records_a_user_error_and_goes_on(env, monkeypatch, caplog):
-    from filament_kit.enterprise.auth import helper_client
+    from spoolwarden.enterprise.auth import helper_client
 
     a = _ldap_user("usr_aaaa", "anna")
     b = _ldap_user("usr_bbbb", "bert")
@@ -485,7 +485,7 @@ def test_ldap_sync_apply_records_a_user_error_and_goes_on(env, monkeypatch, capl
 
 
 def test_ldap_sync_apply_after_a_database_error_goes_on_and_raises_at_the_end(env, monkeypatch):
-    from filament_kit.enterprise.auth import helper_client
+    from spoolwarden.enterprise.auth import helper_client
 
     a = _ldap_user("usr_aaaa", "anna")
     b = _ldap_user("usr_bbbb", "bert")
@@ -596,7 +596,7 @@ CLIENT = "127.0.0.1"           # the client key the grants below are issued to
 
 
 def _issue(pg_store, ref: str, *, admin_level: bool = True, ttl_s: int = 60) -> None:
-    from filament_kit.enterprise.store import repos
+    from spoolwarden.enterprise.store import repos
     with pg_store["helper"].write.helper() as tx:
         repos.sessions.code_grant_issue(tx, ref_hash=_hash(ref), client=CLIENT, admin_level=admin_level,
                                         ttl_s=ttl_s)

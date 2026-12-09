@@ -5,7 +5,7 @@ Description=Spoolwarden Weigh Station: save a pairing the Weigh Station received
 
 [Service]
 Type=oneshot
-ExecStart=/opt/filament-kit/venv/bin/python -I -m filament_kit.station.pair_apply
+ExecStart=/opt/filament-kit/venv/bin/python -I -m spoolwarden.station.pair_apply
 TimeoutStartSec=60
 NoNewPrivileges=yes
 ProtectHome=yes

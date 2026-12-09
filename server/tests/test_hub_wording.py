@@ -8,10 +8,10 @@ import ast
 import re
 from pathlib import Path
 
-from filament_kit import modules
-from filament_kit.web import intake, printers_app
+from spoolwarden import modules
+from spoolwarden.web import intake, printers_app
 
-PKG = Path(__file__).resolve().parents[1] / "filament_kit"
+PKG = Path(__file__).resolve().parents[1] / "spoolwarden"
 FILES = [PKG / "status.py", *sorted((PKG / "helper").glob("*.py")), *sorted((PKG / "setup_console").glob("*.py")),
          PKG / "web" / "printers_app.py", *sorted((PKG / "web" / "intake").glob("*.py"))]
 
@@ -128,8 +128,8 @@ def test_the_internal_error_text_names_the_hub_and_no_server():
 
 
 def test_the_setup_refusals_name_the_new_setups(monkeypatch):
-    from filament_kit import helper
-    from filament_kit.setup_console import modes
+    from spoolwarden import helper
+    from spoolwarden.setup_console import modes
     assert helper._SETUP_NAME == modes._SETUP_NAME == {"server": "hub", "station": "weigh-station",
                                                              "all-in-one": "hub-with-weigh-station"}
     out = modes.preview("station")

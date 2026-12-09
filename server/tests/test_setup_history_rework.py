@@ -3,11 +3,11 @@ import csv
 import io
 from types import SimpleNamespace
 
-from filament_kit import events, report, helper as setup_helper, trusted
-from filament_kit.bridge import registry
-from filament_kit.setup_console.printers_tab import printers_csv
-from filament_kit.setup_page import SetupPage
-from filament_kit.spoolman import Spoolman
+from spoolwarden import events, report, helper as setup_helper, trusted
+from spoolwarden.bridge import registry
+from spoolwarden.setup_console.printers_tab import printers_csv
+from spoolwarden.setup_page import SetupPage
+from spoolwarden.spoolman import Spoolman
 from starlette.applications import Starlette
 
 from test_setup_page import CODE, H, HOSTNAME, app, client, env, helper, manager, post  # noqa: F401
@@ -59,7 +59,7 @@ def test_csv_routes_use_real_export_and_import_contract(app):
 def test_activity_takes_newest_and_refuses_it_beside_since(app):
     """D1 on the Hub page's route (asked by the page's spool events): `newest=N` is the newest N, oldest first;
     with `since` it is refused in a catalogue sentence."""
-    from filament_kit.station.page import say
+    from spoolwarden.station.page import say
     c = client(app)
     written = [events.write("spool.moved", {"type": "spool", "id": "7"}, "cli",
                             {"spool": "7", "before_location": f"A{n}", "after_location": f"B{n}"})["id"] for n in range(3)]
@@ -72,7 +72,7 @@ def test_activity_takes_newest_and_refuses_it_beside_since(app):
 
 def test_the_hub_pages_new_refusals_are_catalogue_texts(app):
     """D13: a sentence the wave added to the Hub page's routes is a catalogue text."""
-    from filament_kit.station.page import say
+    from spoolwarden.station.page import say
     c = client(app)
     assert c.get("/setup/api/health?days=9").json()["error"] == say("hub_health_days")
     assert c.get("/setup/api/activity?limit=x").json()["error"] == say("hub_number_needed", name="limit")
@@ -90,12 +90,12 @@ def test_the_hub_pages_new_refusals_are_catalogue_texts(app):
         assert say(key, count=10, name="days", minimum=1)
     import re
     from pathlib import Path
-    from filament_kit import setup_console
+    from spoolwarden import setup_console
     here = Path(setup_console.__file__).parent
     for name in ("backup_tab.py", "general_tab.py", "history_tab.py", "library_tab.py", "printer_live_tab.py",
                  "printers_tab.py", "start_tab.py"):
         source = (here / name).read_text(encoding="utf-8")
-        for sentence in ("give the port number", "no such event", "Spoolman cannot be reached for this undo",
+        for sentence in ("give the port number", "no such event", "The inventory cannot be reached for this undo",
                          "days must be 7 or 30", "the CSV file", "check the highlighted fields", "missing entry id",
                          "no such custom catalog entry", "is reserved for Automatic", "No spool is waiting",
                          "slot must be a", "Moonraker wants a valid API key", "give either hide or keep",
@@ -120,7 +120,7 @@ def test_printers_csv_preserves_owner_chosen_klipper_name_but_omits_host(env, ma
 def test_printers_csv_keeps_owner_chosen_names_with_a_dash_as_the_kit_export_does(env, manager):
     """"Ender-3", "Prusa-MK4" (Klipper) and "X1C-Garage" (Bambu Lab) are the owner's names, not addresses; the
     Hub page's export and the kit's give the same names."""
-    from filament_kit import csv_io
+    from spoolwarden import csv_io
     registry.add_klipper("Ender-3", "192.0.2.50", 7125)
     registry.add_klipper("Prusa-MK4", "192.0.2.52", 7125)
     registry.add_klipper("Voron", "station.local", 7125)

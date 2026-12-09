@@ -8,8 +8,8 @@ import builtins
 
 import pytest
 
-from filament_kit import output, spools_cli
-from filament_kit.web.slots import SlotError
+from spoolwarden import output, spools_cli
+from spoolwarden.web.slots import SlotError
 from hub_fakes import FakeApi, FakePage, run_json, spool_view
 
 
@@ -55,7 +55,7 @@ def test_spools_table_count_and_spoolman_line(capsys):
     out = capsys.readouterr().out
     assert "Acme PLA Red" in out and "640 g" in out and "Shelf A" in out
     assert "in Workshop, A1" in out and "sealed, low, tagged" in out
-    assert "2 spools." in out and out.rstrip().endswith("Spoolman: http://hub.local:7912")
+    assert "2 spools." in out and out.rstrip().endswith("Inventory: http://hub.local:7912")
 
 
 def test_spools_words_and_filter_go_in_the_query(capsys):

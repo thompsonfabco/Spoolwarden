@@ -8,8 +8,8 @@ import time
 
 import pytest
 
-from filament_kit import config, setup_code, helper as setup_helper
-from filament_kit.helper import access as helper_access
+from spoolwarden import config, setup_code, helper as setup_helper
+from spoolwarden.helper import access as helper_access
 from test_setup_page import CODE, SERIAL, client, env, helper, make, manager, post  # noqa: F401
 
 KL_NAME = "printer.example.com"
@@ -151,8 +151,6 @@ def test_helper_endpoint_errors_name_their_field(app, helper):
     _field(post(c, "settings", {"key": "station.url", "value": "ftp://x"}), "value")
     _field(post(c, "settings/general", {"key": "nope", "value": "x"}), "key")
     _field(post(c, "settings/general", {"key": "reads_per_day", "value": 100001}), "value")
-    _field(post(c, "settings/spoolman", {"url": ""}), "url")
-    _field(post(c, "settings/spoolman", {"url": "not a url"}), "url")
     _field(post(c, "backups/keep", {"days": 0}), "days")
     _field(post(c, "readers", {"name": 5}), "name")
     # a missing code names the code field (the page locks again on it)

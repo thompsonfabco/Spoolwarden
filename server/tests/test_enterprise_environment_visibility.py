@@ -7,8 +7,8 @@ import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
-from filament_kit import config, helper, setup_page
-from filament_kit.enterprise import policy, rbac, sessions, users
+from spoolwarden import config, helper, setup_page
+from spoolwarden.enterprise import policy, rbac, sessions, users
 from test_enterprise_users_sessions import enterprise_env  # noqa: F401 -- isolated PostgreSQL role authority
 from test_nested_inventory_visibility import selected_workshop, upstream_workshop  # noqa: F401 -- selected transports
 
@@ -22,7 +22,7 @@ def exercise_drying_visibility(selected_workshop, monkeypatch):
     backend, endpoint = selected_workshop
     cfg = config.load()
     cfg.update(inventory_backend=backend, spoolman_url=endpoint)
-    cfg["modules"].update(server=True, spoolman=True, environment_monitoring=True)
+    cfg["modules"].update(server=True, environment_monitoring=True)
     monkeypatch.setattr(config, "load", lambda: cfg.copy())
     rule = policy.load_policy()
     rule["toggles"].update(multiuser_login=True, local_accounts=True, rbac=True, setup_code_fallback=False)

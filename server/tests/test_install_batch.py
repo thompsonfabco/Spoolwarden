@@ -11,8 +11,8 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit import apply, cli, config, modules, pairing, secret_input
-from filament_kit.apply import executor as apply_executor, systemd_units as apply_systemd_units
+from spoolwarden import apply, cli, config, modules, pairing, secret_input
+from spoolwarden.apply import executor as apply_executor, systemd_units as apply_systemd_units
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -37,6 +37,7 @@ def _stdin(monkeypatch, text, tty=False):
 
 def _save(on, **extra):
     cfg = config.load()
+    modules.native_settings(cfg)      # the settings a 0.8.0 Hub has: the built-in inventory
     cfg["modules"] = {n: n in on for n in modules.MODULES}
     cfg.update(extra)
     config.save(cfg)
@@ -99,7 +100,7 @@ def test_a_fake_tty_without_a_file_descriptor_falls_back_to_getpass(monkeypatch)
 
 
 def test_no_getpass_left_in_the_cli_and_apply():
-    fk = ROOT / "server" / "filament_kit"
+    fk = ROOT / "server" / "spoolwarden"
     cli_text = "".join(p.read_text(encoding="utf-8") for p in (fk / "cli").glob("*.py"))
     assert "getpass" not in cli_text
     assert "secret_input.ask(" in cli_text
@@ -127,7 +128,7 @@ def test_anthropic_key_in_config_goes_through_the_masked_prompt(monkeypatch, cap
 
 
 def test_web_passphrase_asks_twice_through_the_masked_prompt(monkeypatch):
-    from filament_kit.cli import context
+    from spoolwarden.cli import context
     pytest.importorskip("mcp")  # cmd_web_passphrase imports the web extra
     asked = []
     monkeypatch.setattr(context, "_is_root", lambda: True)
@@ -163,7 +164,7 @@ def test_real_terminal_shows_stars_never_the_secret(tmp_path):
     pid, master = pty.fork()
     if pid == 0:
         os.execve(sys.executable, [sys.executable, "-c",
-                                   "import sys; from filament_kit import secret_input; "
+                                   "import sys; from spoolwarden import secret_input; "
                                    "s = secret_input.ask('Token: '); "
                                    f"open({str(result)!r}, 'w').write(s)"], dict(os.environ))
     screen = b""
@@ -330,7 +331,7 @@ def test_silent_server_at_a_terminal_only_ends_the_wait(finish_env, monkeypatch,
 
 def test_modules_apply_exits_1_when_the_server_stays_silent(finish_env, monkeypatch, capsys):
     """install.sh runs this under set -e: exit 1 fails the install, and the updater then puts the earlier version back."""
-    from filament_kit.cli import cmd_features, context
+    from spoolwarden.cli import cmd_features, context
     monkeypatch.setattr(context, "_require_root", lambda: True)
     monkeypatch.setattr(apply, "execute", lambda actions, step=None: None)
 
@@ -403,7 +404,7 @@ def test_installer_messages_name_a_command_that_exists():
     assert "install.sh again" not in text
     assert config.GET_COMMAND in text
     assert config.GET_COMMAND in (root / "README.md").read_text(encoding="utf-8")
-    for p in (*sorted((root / "server/filament_kit/apply").glob("*.py")), root / "server/filament_kit/remote.py"):
+    for p in (*sorted((root / "server/spoolwarden/apply").glob("*.py")), root / "server/spoolwarden/remote.py"):
         assert "install.sh again" not in p.read_text(encoding="utf-8"), p.name
     assert 'update -q </dev/null || die "$APT_FAILED"' in text
     assert "[ ! -d /run/systemd/system ]" in text and "is-system-running" not in text

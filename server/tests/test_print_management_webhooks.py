@@ -11,12 +11,12 @@ from types import SimpleNamespace
 import pytest
 from starlette.testclient import TestClient
 
-from filament_kit import config, modules
-from filament_kit.api import create_app
-from filament_kit.enterprise import policy
-from filament_kit.enterprise.store.repos import production_fleet
-from filament_kit.plugins.print_management import plugin, service, webhooks, webhooks_api
-from filament_kit.plugins.print_management.companion import auth as companion_auth
+from spoolwarden import config, modules
+from spoolwarden.api import create_app
+from spoolwarden.enterprise import policy
+from spoolwarden.enterprise.store.repos import production_fleet
+from spoolwarden.plugins.print_management import plugin, service, webhooks, webhooks_api
+from spoolwarden.plugins.print_management.companion import auth as companion_auth
 
 
 def _base_cfg(*, extensions: list[str] | None = None, profile: str = "full_production") -> dict:
@@ -505,9 +505,9 @@ def test_never_wider_reconcile_and_drain_strip_unapproved_extensions(tmp_path, m
     monkeypatch.setattr(config, "print_management_activation", lambda: local)
     saved: list[dict] = []
     monkeypatch.setattr(config, "save", lambda cfg, **_kw: saved.append(cfg))
-    from filament_kit.cli import context as cli_context
+    from spoolwarden.cli import context as cli_context
     monkeypatch.setattr(cli_context, "_require_root", lambda: True)
-    from filament_kit.enterprise.store import StoreError, admin_ops
+    from spoolwarden.enterprise.store import StoreError, admin_ops
 
     def _raise_store():
         raise StoreError("offline")

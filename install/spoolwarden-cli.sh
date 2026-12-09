@@ -32,7 +32,7 @@ if [ -d "$KIT_OPT" ] && [ ! -f "$KIT_OPT/.fk-installed" ] && ! kit_installing; t
         if earlier=$("$KIT_OPT/venv/bin/python" -I -c '
 import sys
 from pathlib import Path
-from filament_kit.profiles import statexml
+from spoolwarden.profiles import statexml
 p = (statexml.read(Path(sys.argv[1]), mode=0o644, state_owned=False) or {}).get("previous")
 print(p if isinstance(p, str) else "")
 ' "$KIT_OPT/releases/state.json" 2>/dev/null); then
@@ -66,7 +66,22 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 run_as_root() { exec "$BIN" ${SWITCHES[@]+"${SWITCHES[@]}"} "$@"; }
-run_as_user() { exec runuser -u filament-kit -- "$BIN" ${SWITCHES[@]+"${SWITCHES[@]}"} "$@"; }
+# The service user is not a member of `spoolwarden-db` (the Enterprise database socket folder's group; only the service
+# units are given it), so a command that opens the Enterprise database as the user is given the group for that one call.
+# `-G` replaces the user's supplementary groups, so they are listed again (once each) with `spoolwarden-db` added.
+run_as_user() {
+    local svc=filament-kit groups=() have g seen=" "
+    if getent group spoolwarden-db > /dev/null 2>&1; then
+        have=$(id -Gn "$svc" 2> /dev/null) || have=""
+        for g in ${have:-$svc} spoolwarden-db; do
+            case "$seen" in *" $g "*) continue ;; esac
+            seen+="$g "
+            groups+=(-G "$g")
+        done
+        groups=(-g "$svc" "${groups[@]}")
+    fi
+    exec runuser -u "$svc" ${groups[@]+"${groups[@]}"} -- "$BIN" ${SWITCHES[@]+"${SWITCHES[@]}"} "$@"
+}
 
 case "${1:-}" in
     config | cert | certificate | modules | features | remote | update | uninstall | station | weigh-station \
@@ -109,10 +124,10 @@ if [ "${1:-}" = reader ] && { [ "${2:-}" = token ] || [ "${2:-}" = revoke ] || [
     run_as_root "$@"
 fi
 # `local-intake install` / `remove` install or remove the local reader's service, `token` writes its root-owned token
-# file and `plan` saves what an install needs in the root-owned store for the setup page; `status` and `test` only
-# read and run as the user below.
+# file, `update` upgrades the reader's program and `plan` saves what an install needs in the root-owned store for the
+# setup page; `status` and `test` only read and run as the user below.
 if [ "${1:-}" = local-intake ] && { [ "${2:-}" = install ] || [ "${2:-}" = remove ] || [ "${2:-}" = token ] \
-        || [ "${2:-}" = plan ] || [ "${2:-}" = share-corrections ]; }; then
+        || [ "${2:-}" = plan ] || [ "${2:-}" = share-corrections ] || [ "${2:-}" = update ]; }; then
     run_as_root "$@"
 fi
 # `locations add`, `edit`, `move`, `remove`, `default-overflow` and `sealed` write the list (storage.xml in the
@@ -121,6 +136,34 @@ if [ "${1:-}" = locations ]; then
     case "${2:-}" in
         add | edit | move | remove | default-overflow | sealed) run_as_root "$@" ;;
     esac
+fi
+# `update-migrate` (run by install.sh) and `klipper-compat` (the console's pending request) are root's.
+case "${1:-}" in
+    update-migrate | klipper-compat) run_as_root "$@" ;;
+esac
+# `inventory import` and `old-data remove` write the root-owned request and the old data's archive, and `api-clients
+# add`, `remove` and `role` write the root-owned client list; the other `inventory` commands read as the user below.
+if [ "${1:-}" = inventory ]; then
+    case "${2:-}" in
+        import) run_as_root "$@" ;;
+        old-data) [ "${3:-}" = remove ] && run_as_root "$@" ;;
+        api-clients)
+            case "${3:-}" in
+                add | remove | role) run_as_root "$@" ;;
+            esac
+            ;;
+    esac
+fi
+# `demo start` fills an empty Hub; `print-management` keeps `status` for the user and runs its other commands as root;
+# `tag-reader new-token` and `revoke` are the old names of `reader token` and `revoke`.
+if [ "${1:-}" = demo ] && [ "${2:-}" = start ]; then
+    run_as_root "$@"
+fi
+if [ "${1:-}" = print-management ] && [ -n "${2:-}" ] && [ "${2:-}" != status ]; then
+    run_as_root "$@"
+fi
+if [ "${1:-}" = tag-reader ] && { [ "${2:-}" = new-token ] || [ "${2:-}" = revoke ]; }; then
+    run_as_root "$@"
 fi
 # `label-reader corrections` (list, remove, retry, package, send) uses the reader's root-owned token; `status` and
 # `test` read as the user below.

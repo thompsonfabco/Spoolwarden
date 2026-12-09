@@ -12,12 +12,12 @@ import sys
 import pytest
 from starlette.testclient import TestClient
 
-from filament_kit.cli import cmd_config
-from filament_kit import apply, cli, config, inventory, locations_cli, output, pairing, storage, storage_api
-from filament_kit.api import create_app
-from filament_kit.spoolman import SpoolmanError
-from filament_kit.storage import ANY, CONTAINERS, MATERIALS, Location, Storage
-from filament_kit.apply import executor as apply_executor
+from spoolwarden.cli import cmd_config
+from spoolwarden import apply, cli, config, inventory, locations_cli, output, pairing, storage, storage_api
+from spoolwarden.api import create_app
+from spoolwarden.inventory_client import InventoryError
+from spoolwarden.storage import ANY, CONTAINERS, MATERIALS, Location, Storage
+from spoolwarden.apply import executor as apply_executor
 
 
 class FakeSm:
@@ -33,7 +33,7 @@ class FakeSm:
         sid = int(path.split("/")[1])
         if self.fail_at == sid:
             self.fail_at = None
-            raise SpoolmanError("down", 500)
+            raise InventoryError("down", 500)
         next(s for s in self.spools if s["id"] == sid).update(body)
 
 
@@ -139,10 +139,10 @@ def test_locations_json_is_the_answer_of_get_api_storage(capsys, sm, tmp_path):
     assert "Note:" not in out
 
 
-def test_the_list_without_spoolman_is_shown_with_the_counts_unknown(capsys):
+def test_the_list_without_inventory_is_shown_with_the_counts_unknown(capsys):
     class Down(FakeSm):
         def get(self, path):
-            raise SpoolmanError("connection refused", None)
+            raise InventoryError("connection refused", None)
     rc, out, err = run(capsys, Down(), "locations")
     assert rc == 0 and "Rack 1" in out and "Storage box" in out
     assert out.count("Unknown") == 4
@@ -303,7 +303,7 @@ def test_a_different_change_while_a_rename_is_half_done_finishes_the_first_renam
     assert all(s["location"] == "Other" for s in big.spools) and "Other" in names()
 
 
-def test_a_half_done_rename_is_finished_by_any_next_change_and_a_spoolman_failure_again_says_how_to_go_on(capsys):
+def test_a_half_done_rename_is_finished_by_any_next_change_and_an_inventory_failure_again_says_how_to_go_on(capsys):
     big = FakeSm(["Rack 1"] * 45)
     big.fail_at = 30
     run(capsys, big, "locations", "edit", "Rack 1", "--name", "PLA rack 1")
@@ -606,7 +606,7 @@ def test_the_remove_question_counts_spools_as_storage_used_does(capsys):
 
 def test_the_overflow_and_any_sentence_is_said_once_by_add_edit_and_default_overflow(capsys, sm):
     from pathlib import Path
-    from filament_kit.locations_cli import text
+    from spoolwarden.locations_cli import text
     sentence = text("storage_error_overflow_any")
     assert run(capsys, sm, "locations", "add", "Shelf", "--takes", "any")[0] == 0
     seen = [run(capsys, sm, "locations", "add", "Rack 2", "--takes", "any", "--overflow")[2],
@@ -625,19 +625,19 @@ def test_the_overflow_and_any_sentence_is_said_once_by_add_edit_and_default_over
     ["locations", "move", "Rack 1", "--first"],
     ["locations", "remove", "Rack 1", "--yes"],
 ])
-def test_locations_mutations_refuse_cleanly_when_spoolman_is_down(capsys, argv):
+def test_locations_mutations_refuse_cleanly_when_inventory_is_down(capsys, argv):
     class DownSm:
         def get(self, *a, **kw):
-            raise SpoolmanError("connection refused", 0)
+            raise InventoryError("connection refused", 0)
     rc, out, err = run(capsys, DownSm(), *argv)
     assert rc == 1 and out == ""
     assert err.splitlines() == [
-        "Error: Spoolman did not answer: connection refused",
-        "Fix: start Spoolman, then run it again.",
+        "Error: The inventory did not answer: connection refused",
+        "Fix: check that the Hub and the inventory service are running, then try again.",
     ]
 
 
-def test_notes_prints_spoolman_unreachable_when_counts_unavailable(capsys):
+def test_notes_prints_inventory_unreachable_when_counts_unavailable(capsys):
     cli.locations_cli.notes({"counts_unavailable": True, "notices": []})
     got = capsys.readouterr()
     assert got.out == ""

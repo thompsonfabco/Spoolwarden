@@ -3,8 +3,8 @@ from uuid import uuid4
 
 import pytest
 
-from filament_kit.enterprise.store.repos import production_runs
-from filament_kit.plugins.print_management.fleet import Observation, PhysicalSnapshot
+from spoolwarden.enterprise.store.repos import production_runs
+from spoolwarden.plugins.print_management.fleet import Observation, PhysicalSnapshot
 from test_enterprise_pg_job_lifecycle import _paused_run
 from test_print_management_ownership import _login
 from test_print_management_uploads import uploads
@@ -104,7 +104,7 @@ def test_maintenance_lock_invalidates_and_release_requires_settled_claim(station
 
 def test_controls_require_current_matching_run_and_independent_intervention(station, pg_store):
     import hashlib
-    from filament_kit.enterprise.store.repos import production_jobs
+    from spoolwarden.enterprise.store.repos import production_jobs
 
     call, db, operator, foreign, _, path, body, _, command, epoch = station
     printer = path.split("/")[1]
@@ -210,12 +210,12 @@ def test_registered_klipper_station_signed_feed_drives_mounted_checklist(station
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     from psycopg.types.json import Jsonb
-    from filament_kit import config
-    from filament_kit.bridge import family, registry
-    from filament_kit.bridge.klipper.manager import KlipperFamily, _Conn
-    from filament_kit.bridge.klipper.adapters.happyhare import HappyHare
-    from filament_kit.plugins.print_management.external_runs import ExternalRuns
-    from filament_kit.plugins.print_management.station_feed import SIGNALS
+    from spoolwarden import config
+    from spoolwarden.bridge import family, registry
+    from spoolwarden.bridge.klipper.manager import KlipperFamily, _Conn
+    from spoolwarden.bridge.klipper.adapters.happyhare import HappyHare
+    from spoolwarden.plugins.print_management.external_runs import ExternalRuns
+    from spoolwarden.plugins.print_management.station_feed import SIGNALS
 
     call, db, operator, foreign, _, path, body, _, _, _ = station
     pid = path.split("/")[1]

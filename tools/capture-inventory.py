@@ -1,4 +1,4 @@
-"""Capture vendors, filaments and all spools from a quiesced Spoolman API."""
+"""Capture vendors, filaments and all spools (and, on request, field definitions and settings) from a quiesced Spoolman API."""
 import argparse
 import http.client
 import json
@@ -34,7 +34,30 @@ def records(origin, kind):
         offset += len(page)
 
 
-def capture(origin, destination):
+def definitions(origin):
+    """The field definitions of vendors, filaments and spools, in that order."""
+    out = []
+    for entity in ("vendor", "filament", "spool"):
+        with urlopen(f"{origin}/api/v1/field/{entity}", timeout=30) as response:
+            defs = json.load(response)
+        if not isinstance(defs, list):
+            raise ValueError(f"invalid {entity} field definitions")
+        out.extend({**d, "entity_type": entity} for d in defs)
+    return out
+
+
+def settings(origin):
+    """The settings the owner set (key -> JSON text); never the defaults Spoolman lists as not set."""
+    with urlopen(f"{origin}/api/v1/setting/", timeout=30) as response:
+        listing = json.load(response)
+    if not isinstance(listing, dict):
+        raise ValueError("invalid settings listing")
+    return {k: v["value"] for k, v in sorted(listing.items())
+            if isinstance(v, dict) and v.get("is_set") and isinstance(v.get("value"), str)
+            and not k.startswith("extra_fields_")}
+
+
+def capture(origin, destination, *, with_fields=False, with_settings=False):
     origin = origin.rstrip("/")
     url = urlsplit(origin)
     if url.scheme not in ("http", "https") or not url.hostname or url.query or url.fragment or url.username is not None:
@@ -61,8 +84,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("origin", help="Spoolman base URL with all inventory writers paused")
     parser.add_argument("destination", type=Path, help="new JSON snapshot file")
+    parser.add_argument("--fields", action="store_true", help="also capture the field definitions")
+    parser.add_argument("--settings", action="store_true", help="also capture the settings that are set")
     args = parser.parse_args()
     try:
-        capture(args.origin, args.destination)
+        capture(args.origin, args.destination, with_fields=args.fields, with_settings=args.settings)
     except (ValueError, OSError, http.client.HTTPException) as exc:
         parser.exit(1, f"Inventory capture failed: {exc}\n")

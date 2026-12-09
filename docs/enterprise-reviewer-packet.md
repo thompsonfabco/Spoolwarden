@@ -233,7 +233,7 @@ The WebAuthn provider extends the sign-in framework and PostgreSQL storage manif
 
 ### 4.2 Provider & helper implementation
 
-- [x] Hash-pin `python-fido2` (BSD-2, depends only on pinned `cryptography`) in `server/filament_kit/enterprise-requirements.txt` and import it lazily inside `enterprise/auth/providers/webauthn.py`.
+- [x] Hash-pin `python-fido2` (BSD-2, depends only on pinned `cryptography`) in `server/spoolwarden/enterprise-requirements.txt` and import it lazily inside `enterprise/auth/providers/webauthn.py`.
 - [x] Register `WebAuthnProvider` in `enterprise/auth/providers/__init__.py` implementing `AuthenticatorProvider` (`kind = Kind.POSSESSION`, `roles = frozenset({"first", "second"})`, `phishing_resistant = True`, `verifier = "helper"`, `credential_type = "webauthn"`).
 - [x] Generate and store 32-byte challenges strictly inside the root helper (`auth.challenge`, 120 s max TTL, single-use `DELETE ... RETURNING` on first verify attempt).
 - [x] Verify `clientDataJSON` (`type`, `challenge`, exact policy origin allow-list, `crossOrigin = false`), `authenticatorData` (`rpIdHash = SHA-256(policy rp_id)`, `UP`, `UV` when required), COSE signature against stored `public_key`, and per-user random `identity.app_user.webauthn_handle` for discoverable sign-ins.

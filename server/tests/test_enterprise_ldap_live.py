@@ -13,10 +13,10 @@ import enterprise_seal
 import pytest
 from starlette.applications import Starlette
 
-from filament_kit import config, pairing, setup_code, helper as setup_helper, setup_page
-from filament_kit.enterprise import ldap_auth, mfa, policy, scheduler, sessions, users
-from filament_kit.enterprise.auth import helper_client, signin
-from filament_kit.enterprise.auth.types import ClientContext
+from spoolwarden import config, pairing, setup_code, helper as setup_helper, setup_page
+from spoolwarden.enterprise import ldap_auth, mfa, policy, scheduler, sessions, users
+from spoolwarden.enterprise.auth import helper_client, signin
+from spoolwarden.enterprise.auth.types import ClientContext
 from test_hub_enterprise_lock import PRELUDE, _WithCookie
 from test_hub_page_audit import _serve
 from test_hub_presets_ui import AsHttps, _drive

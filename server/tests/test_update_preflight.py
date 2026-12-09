@@ -8,7 +8,7 @@ import time
 
 import pytest
 
-from filament_kit import release, update_preflight as pre, work_admission as work
+from spoolwarden import release, update_preflight as pre, work_admission as work
 
 
 @pytest.fixture
@@ -44,8 +44,8 @@ def test_genuine_idle_observation_and_matching_family_required(state):
 
 def test_either_native_writer_is_excluded_during_maintenance(state):
     from starlette.testclient import TestClient
-    from filament_kit.inventory_database import import_inventory
-    from filament_kit.native_inventory_service import create_app
+    from spoolwarden.inventory_database import import_inventory
+    from spoolwarden.native_inventory_service import create_app
     db = state / "inventory.db"
     with closing(sqlite3.connect(db)) as conn:
         import_inventory(conn, vendors=[], filaments=[{"id": 1, "diameter": 1.75, "density": 1.24}],
@@ -76,7 +76,7 @@ def test_staging_capacity_and_signed_target_layout(state, monkeypatch):
 
 def test_configured_contributed_printer_downgrade_refused_without_manifest(state, monkeypatch):
     monkeypatch.setattr(pre.registry, "peek", lambda: {"extension": SimpleNamespace(family="extra", configured=False)})
-    assert "contributed printer" in pre.site({"inventory_backend": "spoolman"}, older=True, target="0.7.0")
+    assert "contributed printer" in pre.site({"inventory_backend": "native", "spoolman_url": "http://127.0.0.1:7913"}, older=True, target="0.7.0")
     assert pre.site({"inventory_backend": "not-installed"})
 
 
@@ -108,14 +108,14 @@ def test_direct_source_refresh_rejects_merged_field_only_activity(state, monkeyp
 
 
 def test_native_rollback_guard_does_not_require_any_telemetry(state):
-    from filament_kit.inventory_backends import NATIVE_URL
+    from spoolwarden.inventory_backends import NATIVE_URL
     cfg = {"inventory_backend": "native", "spoolman_url": NATIVE_URL}
     assert not (state / "telemetry-history.json").exists()
     assert "native inventory" in pre.site(cfg, older=True, target="0.7.4")
 
 
 def test_migrated_moonraker_rollback_floor_only_applies_to_configured_listener(state):
-    from filament_kit.inventory_backends import NATIVE_URL
+    from spoolwarden.inventory_backends import NATIVE_URL
 
     native = {"inventory_backend": "native", "spoolman_url": NATIVE_URL}
     migrated = {**native, "native_moonraker": {"bind": "127.0.0.1", "clients": ["127.0.0.1"]}}

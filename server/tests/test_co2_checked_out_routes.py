@@ -11,15 +11,16 @@ import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
-from filament_kit import config, inventory, pairing, station_flow, storage, web_access
-from filament_kit.api import create_app
-from filament_kit.api import middleware as api
-from filament_kit.bridge import family
-from filament_kit.spoolman import Spoolman
-from filament_kit.web import mcp_tools
-from filament_kit.web.intake import IntakeApp
-from filament_kit.web.slots import INTAKE_DEVICE, SlotError
-from filament_kit.inventory import spoolman_client as inv_client
+from fakes.hub_settings import native_at
+from spoolwarden import config, inventory, pairing, station_flow, storage, web_access
+from spoolwarden.api import create_app
+from spoolwarden.api import middleware as api
+from spoolwarden.bridge import family
+from spoolwarden.inventory_client import InventoryClient
+from spoolwarden.web import mcp_tools
+from spoolwarden.web.intake import IntakeApp
+from spoolwarden.web.slots import INTAKE_DEVICE, SlotError
+from spoolwarden.inventory import spoolman_client as inv_client
 from test_inventory import SINCE, SLOT, _opened, _out, printers, store  # noqa: F401
 
 SENTENCE = "This spool is not checked out."
@@ -31,25 +32,25 @@ def NEW() -> str:
 
 
 @pytest.fixture(autouse=True)
-def fk_env(tmp_path, monkeypatch):
+def fk_env(tmp_path, monkeypatch, fake_inventory):
     for name in ("etc", "state", "opt"):
         (tmp_path / name).mkdir(exist_ok=True)
         monkeypatch.setenv(f"FK_{name.upper()}", str(tmp_path / name))
     pairing.make_cert("fkhost", [], tmp_path / "etc")
-    config.save({"placement": {"box_count": 2}})
+    config.save({**native_at(fake_inventory), "placement": {"box_count": 2}})
 
 
 @pytest.fixture(autouse=True)
 def no_sink_left_behind():
     """`Tools(kit_writes=True)` and the app install the process-wide event sink: leave it as found."""
-    from filament_kit import event_sink
+    from spoolwarden import event_sink
     yield
     event_sink.set_sink(None)
 
 
 @pytest.fixture
 def sm(spoolman_url):
-    s = Spoolman(spoolman_url)
+    s = InventoryClient(spoolman_url)
     s.ensure_fields()
     return s
 
@@ -400,7 +401,7 @@ def test_save_with_return_that_loses_a_race_writes_no_weight(stc, sm, monkeypatc
 def test_save_with_return_keeps_the_returns_undo_possible_weighed_before_returned(stc, sm, store):  # noqa: F811
     """The weight is written under the return's lock, so spool.weighed comes before spool.returned and the return's Undo
     (the event_id the station answers) is not refused with changed_since."""
-    from filament_kit import undo
+    from spoolwarden import undo
     s = _out(sm, home="Rack 2", name="Undoable")
     uid = _own_tag(sm, s)
     b = stc.post("/api/station/save", json={"uid": uid, "gross_g": 600, "return": True}).json()
@@ -584,7 +585,7 @@ def test_the_command_lines_requests_find_every_field_they_read(c, sm):
 
 
 def test_move_to_non_printer_ends_checked_out_and_undo_restores_it_while_move_to_printer_keeps_it(c, sm, store):  # noqa: F811
-    from filament_kit import undo
+    from spoolwarden import undo
     s = _out(sm, home="Rack 1", name="MoveOut")
     dry = c.patch(f"/api/spools/{s['id']}", json={"location": "Rack 2", "dry_run": True}).json()
     assert dry["view"]["checked_out"] is False and dry["view"]["home"] is None and dry["view"]["checked_out_since"] is None
@@ -606,8 +607,8 @@ def test_move_to_non_printer_ends_checked_out_and_undo_restores_it_while_move_to
 
 
 def test_web_twin_return_carries_catalogue_note_when_printer_notified_false(sm):
-    from filament_kit.bridge.registry import Printer
-    from filament_kit.bridge import registry
+    from spoolwarden.bridge.registry import Printer
+    from spoolwarden.bridge import registry
     registry.upsert(Printer("klipper-1", "Voron", "klipper", "http://127.0.0.1:7125", "", True, family="klipper"))
     s = inventory.add_spools(sm, [__import__("test_inventory").item(name="KlipperOut")],
                              {"pla_location": "Rack 1", "box_prefix": "Storage box ", "box_count": 2,

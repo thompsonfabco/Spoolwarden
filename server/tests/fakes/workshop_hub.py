@@ -7,10 +7,10 @@ import shutil
 import httpx
 import pytest
 
-from filament_kit import api, config, intake_history, library, modules, pairing, reader_tokens, setup_code
-from filament_kit.bridge import registry
-from filament_kit.helper import _jobs as helper_jobs
-from filament_kit.spoolman import Spoolman
+from spoolwarden import api, config, intake_history, library, modules, pairing, reader_tokens, setup_code
+from spoolwarden.bridge import registry
+from spoolwarden.helper import _jobs as helper_jobs
+from spoolwarden.inventory_client import InventoryClient
 
 import test_builds as TB
 import test_generate as TG
@@ -39,10 +39,10 @@ def hub_app(tmp_path, monkeypatch, spoolman_url):
     cfg["modules"].update(printers=True, klipper=True)
     cfg["web"] = {**cfg["web"], "lan": ["127.0.0.0/8"]}
     cfg["server_name"] = "Workshop hub"
-    cfg["spoolman_url"] = spoolman_url
+    cfg.update(inventory_backend="native", spoolman_url=spoolman_url)   # the fake answers as the built-in inventory (conftest.spoolman_url)
     config.save(cfg)
     setup_code.write(CODE)
-    sm = Spoolman(spoolman_url)
+    sm = InventoryClient(spoolman_url)
     sm.ensure_fields()
     with httpx.Client() as c:
         vendor = c.post(spoolman_url + "/api/v1/vendor", json={"name": "Polymaker"}).json()["id"]
@@ -72,6 +72,6 @@ def hub_app(tmp_path, monkeypatch, spoolman_url):
     _rebuild(fake, 1.31, TG.NOW + 1)
 
     port = [0]
-    yield (api.create_app(Spoolman(spoolman_url), printers=FakeManager(), camera_hub=object(), mapper=object(),
+    yield (api.create_app(InventoryClient(spoolman_url), printers=FakeManager(), camera_hub=object(), mapper=object(),
                           enabled_modules=modules.enabled(config.load()),
                           setup={"helper": Helper(), "hosts": lambda: {"127.0.0.1", f"127.0.0.1:{port[0]}"}}), port)

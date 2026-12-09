@@ -3,7 +3,7 @@ import threading
 
 import pytest
 
-from filament_kit.spoolman import Spoolman, SpoolmanError
+from spoolwarden.spoolman import Spoolman, SpoolmanError
 
 NAMES = ["nfc_id", "prev_location", "prev_since", "box_humidity", "humidity_checked", "nozzle_range", "bed_range", "line"]
 

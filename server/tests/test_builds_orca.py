@@ -11,9 +11,9 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit.profiles import statexml
-from filament_kit import config
-from filament_kit.profiles import builds, lines as lines_mod
+from spoolwarden.profiles import statexml
+from spoolwarden import config
+from spoolwarden.profiles import builds, lines as lines_mod
 
 import test_builds as TB
 import test_generate as TG
@@ -40,7 +40,7 @@ def _family_build(env) -> str:
     gone = TG.sunlu(TG.H2D, "0.8")
     cfg = json.loads((TB.profiles_dir() / "builds" / b1 / "base" / f"{name}.json").read_text(encoding="utf-8"))
     flow = ["0.91"] * len(cfg["filament_flow_ratio"])
-    notes = cfg["filament_notes"].replace("Spoolman filament ids", "dry 8 h first\nSpoolman filament ids")
+    notes = cfg["filament_notes"].replace("Inventory filament ids", "dry 8 h first\nInventory filament ids")
     data = TB._live_zip_of(b1, edit={name: {"filament_flow_ratio": flow, "filament_notes": notes}})
     import zipfile
     src = zipfile.ZipFile(io.BytesIO(data))
@@ -107,7 +107,7 @@ import importlib
 import zipfile
 
 import test_generate_orca as TGO
-from filament_kit import profiles
+from spoolwarden import profiles
 
 SV08 = TGO.SV08
 OUSER = "0badc0de-1"
@@ -151,7 +151,7 @@ def load_pc_sync(name):
     pkg = str(TB.REPO / "pc-sync")
     if pkg not in sys.path:
         sys.path.insert(0, pkg)
-    return importlib.import_module(f"fksync.{name}")
+    return importlib.import_module(f"sw_sync.{name}")
 
 
 def test_two_tree_build_zip_and_build_json(orca_cfg, tmp_path):
@@ -363,7 +363,7 @@ def test_orca_store_alone_leaves_the_family_build_and_lines_unchanged(env, fixed
 
 def test_counts_are_bambu_studio_presets(orca_cfg):
     """M2: per-line and build preset counts count Bambu Studio presets; Orca's are counted apart."""
-    from filament_kit import profiles_api
+    from spoolwarden import profiles_api
     TB.synced(orca_cfg)
     orca_synced()
     r = builds.run_build(orca_cfg, now=TG.NOW)
@@ -452,7 +452,7 @@ def test_no_orca_install_yet_means_the_orca_folder_is_never_diffed(orca_cfg):
 
 
 def test_install_report_trees_are_checked(orca_cfg):
-    from filament_kit.profiles import errors
+    from spoolwarden.profiles import errors
     TB.synced(orca_cfg)
     b1 = builds.run_build(orca_cfg, now=TG.NOW)["stamp"]
     for bad in (["orca"], ["base", "cura"], "base", []):
@@ -523,7 +523,7 @@ def test_new_sync_pc_keeps_migrated_orca_owner_edits_after_a_base_only_install(o
 def test_profiles_status_counts_orca_presets_and_stale(orca_cfg, capsys):
     """C-I5: `profiles status` (CLI and /api/profiles/status) shows the Orca preset count and the Orca presets
     to delete in Orca Slicer (runbook 3.3 checks the count)."""
-    from filament_kit import cli, profiles_api
+    from spoolwarden import cli, profiles_api
     TB.synced(orca_cfg)
     orca_synced()
     r = builds.run_build(orca_cfg, now=TG.NOW)
@@ -539,7 +539,7 @@ def test_profiles_status_counts_orca_presets_and_stale(orca_cfg, capsys):
 
 
 def test_profiles_status_without_the_orca_target_has_no_orca_count(env, capsys):
-    from filament_kit import cli
+    from spoolwarden import cli
     TB.synced(env)
     builds.run_build(env, now=TG.NOW)
     st = builds.status()

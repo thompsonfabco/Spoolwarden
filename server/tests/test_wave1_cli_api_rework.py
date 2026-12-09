@@ -12,13 +12,13 @@ import pytest
 from starlette.testclient import TestClient
 
 import re
-from filament_kit import (address_texts, alerts_api, api, backup, cli, config, csv_io, event_sink, events, getting_started,
+from spoolwarden import (address_texts, alerts_api, api, backup, cli, config, csv_io, event_sink, events, getting_started,
                           history_cli, klipper_cli, pairing, report, secret_input, status, storage, undo)
-from filament_kit import firstrun
-from filament_kit.cli import cmd_printers, printer_ops
-from filament_kit.api import create_app
-from filament_kit.web.slots import CLI_DEVICE, SlotError
-from filament_kit.helper import ops_backup
+from spoolwarden import firstrun
+from spoolwarden.cli import cmd_printers, printer_ops
+from spoolwarden.api import create_app
+from spoolwarden.web.slots import CLI_DEVICE, SlotError
+from spoolwarden.helper import ops_backup
 
 
 @pytest.fixture(autouse=True)
@@ -155,7 +155,7 @@ def test_activity_parses_with_no_days_by_default():
 
 def test_a_change_by_the_command_lines_own_pairing_is_written_as_cli(monkeypatch):
     seen = []
-    from filament_kit import csv_io
+    from spoolwarden import csv_io
     monkeypatch.setattr(csv_io, "import_locations",
                         lambda raw, dry_run=True, **kw: seen.append(event_sink.current_actor()) or {"rows": [], "add": 0})
     c = TestClient(create_app())
@@ -218,9 +218,9 @@ def test_export_writes_the_csv_of_csv_io_and_needs_root(capsys, monkeypatch, tmp
 def test_sudo_export_printers_keeps_the_slot_columns(capsys, spoolman_url):
     """`sudo spoolwarden export printers` goes through the command line (no live printers) and
     still lists a slot's spool, read from the spools' Spoolman locations."""
-    from filament_kit import spoolman
-    from filament_kit.bridge import registry
-    config.save({"spoolman_url": spoolman_url})
+    from spoolwarden import spoolman
+    from spoolwarden.bridge import registry
+    config.save({"inventory_backend": "native", "spoolman_url": spoolman_url})   # the fake answers as the built-in inventory (conftest.spoolman_url)
     registry.add_klipper("Voron", "voron.local", 7125)
     sm = spoolman.Spoolman(spoolman_url)
     fil = sm.post("filament", {"name": "Red PLA", "material": "PLA"})
@@ -255,7 +255,7 @@ def _words(text: str) -> str:
 
 def _answer_yes(monkeypatch) -> list[str]:
     """A terminal whose owner answers y; returns the questions it was asked."""
-    from filament_kit import output
+    from spoolwarden import output
     asked = []
     monkeypatch.setattr(output, "terminal", lambda *a, **k: True)
     monkeypatch.setattr("builtins.input", lambda prompt="": asked.append(prompt) or "y")
@@ -264,7 +264,7 @@ def _answer_yes(monkeypatch) -> list[str]:
 
 def test_backup_password_is_set_shown_and_removed_through_the_helper(capsys, monkeypatch):
     """The design, command line: this test pinned other texts before; it now pins the design's."""
-    from filament_kit import output
+    from spoolwarden import output
     monkeypatch.setattr(output, "terminal", lambda *a, **k: True)
     monkeypatch.setattr(secret_input, "ask", lambda prompt: "correct horse battery")
     assert run(capsys, ["backup", "password", "--show"])[1] == "Backup password is not set.\n"
@@ -279,7 +279,7 @@ def test_backup_password_is_set_shown_and_removed_through_the_helper(capsys, mon
 
 
 def test_backup_password_is_typed_twice_with_the_designs_prompts(capsys, monkeypatch):
-    from filament_kit import output
+    from spoolwarden import output
     monkeypatch.setattr(output, "terminal", lambda *a, **k: True)
     answers = iter(["correct horse battery", "correct horse battery"])
     prompts = []
@@ -292,7 +292,7 @@ def test_backup_password_is_typed_twice_with_the_designs_prompts(capsys, monkeyp
 
 
 def test_two_different_backup_passwords_are_refused(capsys, monkeypatch):
-    from filament_kit import output
+    from spoolwarden import output
     monkeypatch.setattr(output, "terminal", lambda *a, **k: True)
     answers = iter(["correct horse battery", "correct horse batterY"])
     monkeypatch.setattr(secret_input, "ask", lambda prompt: next(answers))
@@ -302,7 +302,7 @@ def test_two_different_backup_passwords_are_refused(capsys, monkeypatch):
 
 def test_backup_password_remove_without_a_yes_changes_nothing(capsys, monkeypatch):
     backup.write_password("correct horse battery")
-    from filament_kit import output
+    from spoolwarden import output
     monkeypatch.setattr(output, "terminal", lambda *a, **k: True)
     monkeypatch.setattr("builtins.input", lambda prompt="": "n")
     assert history_cli.run_backup_password(remove=True) == 5
@@ -310,7 +310,7 @@ def test_backup_password_remove_without_a_yes_changes_nothing(capsys, monkeypatc
 
 
 def test_a_password_that_is_too_short_is_refused_with_the_designs_words(capsys, monkeypatch):
-    from filament_kit import output
+    from spoolwarden import output
     monkeypatch.setattr(output, "terminal", lambda *a, **k: True)
     monkeypatch.setattr(secret_input, "ask", lambda prompt: "short")
     rc, _, err = run(capsys, ["backup", "password"])
@@ -319,16 +319,16 @@ def test_a_password_that_is_too_short_is_refused_with_the_designs_words(capsys, 
 
 def test_backup_password_from_the_command_line_is_recorded_as_cli(monkeypatch):
     """The helper's settings.changed takes the actor of the command line, not a literal `page`."""
-    from filament_kit import output
+    from spoolwarden import output
     monkeypatch.setattr(output, "terminal", lambda *a, **k: True)
     monkeypatch.setattr(secret_input, "ask", lambda prompt: "correct horse battery")
     with event_sink.acting("cli"):
         assert history_cli.run_backup_password() == 0
-    ev = events.read(kinds="settings.changed", audit=__import__("filament_kit.audit_read", fromlist=["x"]).decide(None, module_on=False))["events"][-1]
+    ev = events.read(kinds="settings.changed", audit=__import__("spoolwarden.audit_read", fromlist=["x"]).decide(None, module_on=False))["events"][-1]
     assert ev["actor"]["type"] == "cli" and ev["data"]["names"] == "backup_password"
-    from filament_kit import helper as setup_helper
+    from spoolwarden import helper as setup_helper
     ops_backup._backup_password_remove({})                # a request over the helper socket: the Hub page
-    assert events.read(kinds="settings.changed", audit=__import__("filament_kit.audit_read", fromlist=["x"]).decide(None, module_on=False))["events"][-1]["actor"]["type"] == "page"
+    assert events.read(kinds="settings.changed", audit=__import__("spoolwarden.audit_read", fromlist=["x"]).decide(None, module_on=False))["events"][-1]["actor"]["type"] == "page"
 
 
 # ---------- plain undo finds the newest change that can be undone ----------
@@ -364,7 +364,7 @@ def test_plain_undo_says_so_when_the_newest_change_is_not_undoable(capsys):
 # ---------- an automatic job is `hub` ----------
 
 def test_the_scheduled_update_is_recorded_as_the_hub(monkeypatch):
-    from filament_kit import updates
+    from spoolwarden import updates
     seen = []
     monkeypatch.setattr(updates, "_update", lambda cfg, **kw: seen.append(event_sink.current_actor()["type"]) or 0)
     with event_sink.acting("cli"):                          # cli.main wraps every command so
@@ -525,7 +525,7 @@ def test_an_import_body_over_5_mib_is_refused():
 # ---------- finding 14: the texts are the catalogue's ----------
 
 def test_the_satellite_and_device_rows_say_the_designs_words(monkeypatch):
-    from filament_kit import station_client
+    from spoolwarden import station_client
     monkeypatch.setattr(station_client, "station_https", lambda url: "plain")
     monkeypatch.setattr(status, "_plain_reason", lambda: None)
     rows = list(status._satellite_rows({"station": {"url": "https://192.168.1.50:8711"}}))

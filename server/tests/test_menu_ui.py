@@ -15,8 +15,8 @@ import types
 
 import pytest
 
-from filament_kit import cli, config, locations_cli, menu_ui, modules, output, storage
-from filament_kit.menu_ui import (ESC, KEY_DOWN, KEY_END, KEY_ENTER, KEY_HOME, KEY_NPAGE, KEY_PPAGE, KEY_UP, Keys, Row,
+from spoolwarden import cli, config, locations_cli, menu_ui, modules, output, storage
+from spoolwarden.menu_ui import (ESC, KEY_DOWN, KEY_END, KEY_ENTER, KEY_HOME, KEY_NPAGE, KEY_PPAGE, KEY_UP, Keys, Row,
                                   Screen)
 
 
@@ -590,7 +590,7 @@ def _run_in_pty(tmp_path, keys: list[bytes]):
             # a runner started in the background hands down SIGINT ignored, and Python then installs no Ctrl-C
             # handler: a menu in a real terminal always has the default
             signal.signal(signal.SIGINT, signal.SIG_DFL)
-            os.execve(sys.executable, [sys.executable, "-c", "import sys; from filament_kit import cli; "
+            os.execve(sys.executable, [sys.executable, "-c", "import sys; from spoolwarden import cli; "
                                        "sys.exit(cli.main(['modules', 'menu', '--raw']))"], env)
         finally:
             os._exit(127)                           # exec failed: never fall back into the parent's pytest run
@@ -647,14 +647,14 @@ def test_real_curses_menu_in_a_pty(tmp_path):
     to_library = names.index("library")
     to_updates = names.index("updates") - to_library
     code, out, screen = _run_in_pty(tmp_path, [down] * to_library + [b" "] + [b"j"] * to_updates + [b" ", b"s", b"\r"])   # s hands the terminal back to show the plan; Enter ends it
-    assert b"[x] Spoolman" in screen and b"? help" in screen
+    assert b"[x] Hub service" in screen and b"? help" in screen
     assert code == 0, screen[-2000:]
-    assert out.splitlines() == ["spoolman,server,printers,presets,library,backup,updates"]
+    assert out.splitlines() == ["server,printers,presets,library,backup,updates"]
 
 
 @pytest.mark.skipif(sys.platform == "win32" or not _curses_ok(), reason="needs a pty and curses (Linux)")
 def test_real_curses_menu_leaving_with_switched_rows_asks_and_exits_5_in_a_pty(tmp_path):
-    code, out, screen = _run_in_pty(tmp_path, [b" ", b"q", b"y", b"\r"])
+    code, out, screen = _run_in_pty(tmp_path, [b"\x1bOB", b" ", b"q", b"y", b"\r"])      # down past the Hub service row (always on), then switch one row
     assert code == 5 and out == "" and b"Leave without applying 1 change" in screen
 
 

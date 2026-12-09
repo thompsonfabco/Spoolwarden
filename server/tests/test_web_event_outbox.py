@@ -14,10 +14,10 @@ import pytest
 
 pytest.importorskip("mcp")
 
-from filament_kit import event_sink  # noqa: E402
-from filament_kit.web import app as web_app  # noqa: E402
-from filament_kit.web import event_outbox as eo  # noqa: E402
-from filament_kit.web.slots import SlotError  # noqa: E402
+from spoolwarden import event_sink  # noqa: E402
+from spoolwarden.web import app as web_app  # noqa: E402
+from spoolwarden.web import event_outbox as eo  # noqa: E402
+from spoolwarden.web.slots import SlotError  # noqa: E402
 from test_web_app import ORIGIN, _client, _web_spool, app, env, fake, lockout, readers, sm, store  # noqa: E402,F401
 
 AT = "2026-11-17T10:00:00Z"

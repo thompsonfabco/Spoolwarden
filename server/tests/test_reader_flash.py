@@ -9,8 +9,8 @@ import subprocess
 
 import pytest
 
-from filament_kit import cli, reader_flash as rf, reader_setup as rs, reader_tokens
-from filament_kit.cli import reader_usb
+from spoolwarden import cli, reader_flash as rf, reader_setup as rs, reader_tokens
+from spoolwarden.cli import reader_usb
 from step_lines import sentences
 
 BASE = "https://kit.example.net/filament/reader"

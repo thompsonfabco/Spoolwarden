@@ -1,0 +1,350 @@
+"""HTTPS client for companion job submissions with strict CA + optional fingerprint pinning.
+
+Uses the dedicated submit service-account credential (`submit_token.bin`) and never reads
+preset sync tokens. Supports strict CA verification (`CERT_REQUIRED` + `check_hostname=True`),
+optional leaf-certificate SHA-256 pinning, and optional mTLS client certificates.
+"""
+from __future__ import annotations
+
+import hashlib
+import http.client
+import json
+import ssl
+import urllib.parse
+from pathlib import Path
+from typing import Callable
+
+from . import __version__, client
+
+DEFAULT_CHUNK_BYTES = 1024 * 1024  # 1 MiB chunk size for resumable artifact uploads
+SUBMIT_CLIENT_HEADER = f"spoolwarden-submit/{__version__}"  # client identifier header for Hub audit logs
+VALID_TLS_MODES = ("strict_ca", "pinned", "strict_ca_pinned")  # supported TLS verification modes
+ADMISSION_SCHEMA_VERSION = 2  # Hub production admission payload schema version
+DEFAULT_PLATES = ({"plate_index": 1, "copies": 1},)  # default single-plate admission spec
+
+
+class ReconciliationRequired(client.ApiError):
+    """Raised on HTTP 409 submission_reconciliation_required so callers hold without re-minting."""
+
+    def __init__(self, status: int, code: str, message: str, reconciliation_id: str | None = None):
+        super().__init__(status, code, message)
+        self.reconciliation_id = reconciliation_id
+
+
+class _TlsConnection(http.client.HTTPSConnection):
+    """HTTPSConnection enforcing strict CA verification and/or leaf fingerprint pinning before any send."""
+
+    def __init__(
+        self,
+        addr: str,
+        port: int,
+        *,
+        server_hostname: str,
+        ssl_context: ssl.SSLContext,
+        expected_fp: str | None,
+        timeout: float,
+    ):
+        super().__init__(addr, port, timeout=timeout, context=ssl_context)
+        self._server_hostname = server_hostname
+        self._expected_fp = expected_fp
+
+    def connect(self) -> None:
+        raw = http.client.socket.create_connection((self.host, self.port), self.timeout, self.source_address)
+        try:
+            self.sock = self._context.wrap_socket(raw, server_hostname=self._server_hostname)
+        except BaseException:
+            raw.close()
+            raise
+        if self._expected_fp:
+            actual = client.leaf_fingerprint(self.sock)
+            if actual != self._expected_fp:
+                self.sock.close()
+                self.sock = None
+                raise client._Mismatch(actual)
+
+
+def build_ssl_context(
+    *,
+    tls_mode: str = "strict_ca",
+    ca_cert: str | Path | None = None,
+    client_cert: str | Path | None = None,
+    client_key: str | Path | None = None,
+) -> ssl.SSLContext:
+    """Construct an SSLContext for companion submission according to tls_mode."""
+    if tls_mode not in VALID_TLS_MODES:
+        raise ValueError(f"unsupported tls_mode {tls_mode!r}")
+    if tls_mode == "pinned":
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+    else:
+        cafile = str(ca_cert) if ca_cert else None
+        ctx = ssl.create_default_context(cafile=cafile)
+        ctx.check_hostname = True
+        ctx.verify_mode = ssl.CERT_REQUIRED
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    if client_cert:
+        ctx.load_cert_chain(certfile=str(client_cert), keyfile=str(client_key) if client_key else None)
+    return ctx
+
+
+class SubmitClient:
+    """Authenticated HTTPS client for `/api/production/v1/` companion job submissions."""
+
+    def __init__(
+        self,
+        cfg: dict,
+        token: str,
+        *,
+        timeout: float = 60,
+        log: Callable[[str], None] | None = None,
+    ):
+        self.host = str(cfg["host"])
+        self.port = int(cfg.get("port") or client.DEFAULT_PORT)
+        self.ips = [ip for ip in (cfg.get("ips") or []) if ip]
+        self.tls_mode = str(cfg.get("tls_mode") or ("pinned" if cfg.get("fp") and not cfg.get("ca_cert") else "strict_ca"))
+        self.fp = str(cfg["fp"]).lower() if cfg.get("fp") else None
+        if self.tls_mode in ("pinned", "strict_ca_pinned") and not self.fp:
+            raise ValueError("certificate fingerprint 'fp' is required for pinned TLS mode")
+        if not token or not client._TOKEN.match(token):
+            raise ValueError("invalid submit token; run 'spoolwarden-sync submit-enroll'")
+        self._token = token
+        self.timeout = timeout
+        self._log = log
+        self._good: str | None = None
+        self._ssl_ctx = build_ssl_context(
+            tls_mode=self.tls_mode,
+            ca_cert=cfg.get("ca_cert"),
+            client_cert=cfg.get("client_cert"),
+            client_key=cfg.get("client_key"),
+        )
+
+    def __repr__(self) -> str:
+        return f"SubmitClient({self.host}:{self.port}, tls_mode={self.tls_mode})"
+
+    def _addresses(self) -> list[str]:
+        addrs: list[str] = []
+        for candidate in [self._good, self.host, *self.ips]:
+            if candidate and candidate not in addrs:
+                addrs.append(candidate)
+        return addrs
+
+    def _request(
+        self,
+        method: str,
+        path: str,
+        body: bytes | None = None,
+        *,
+        ctype: str | None = None,
+        extra_headers: dict[str, str] | None = None,
+    ) -> dict:
+        mismatch, offline = None, []
+        for addr in self._addresses():
+            conn = _TlsConnection(
+                addr,
+                self.port,
+                server_hostname=self.host,
+                ssl_context=self._ssl_ctx,
+                expected_fp=self.fp if self.tls_mode in ("pinned", "strict_ca_pinned") else None,
+                timeout=self.timeout,
+            )
+            try:
+                conn.connect()
+            except client._Mismatch as exc:
+                mismatch = mismatch or exc.actual
+                conn.close()
+                continue
+            except (OSError, ssl.SSLError) as exc:
+                offline.append(f"{addr}: {exc}")
+                conn.close()
+                continue
+
+            headers = {
+                "Accept": "application/json",
+                "Connection": "close",
+                "X-Spoolwarden-Client": SUBMIT_CLIENT_HEADER,
+                "Authorization": f"Bearer {self._token}",
+            }
+            if ctype:
+                headers["Content-Type"] = ctype
+            if extra_headers:
+                headers.update(extra_headers)
+            try:
+                conn.request(method, path, body=body, headers=headers)
+                resp = conn.getresponse()
+                data = resp.read()
+                status = resp.status
+            except (OSError, ssl.SSLError, http.client.HTTPException) as exc:
+                raise client.Offline(f"{addr}:{self.port}: {type(exc).__name__}: {exc}") from None
+            finally:
+                conn.close()
+
+            self._good = addr
+            return self._parse_response(status, data)
+
+        if mismatch:
+            raise client.CertChanged(self.fp or "", mismatch)
+        raise client.Offline(f"could not reach the Hub ({'; '.join(offline) or 'no address'})")
+
+    @staticmethod
+    def _parse_response(status: int, data: bytes) -> dict:
+        if status >= 400:
+            code, message, rec_id = f"http_{status}", "", None
+            try:
+                parsed = json.loads(data)
+                if isinstance(parsed, dict):
+                    code = str(parsed.get("code") or parsed.get("error") or code)
+                    message = str(parsed.get("message") or "")
+                    rec_id = parsed.get("reconciliation_id")
+            except ValueError:
+                pass
+            if status == 409 and code == "submission_reconciliation_required":
+                raise ReconciliationRequired(status, code, message, reconciliation_id=rec_id)
+            raise client.ApiError(status, code, message)
+        try:
+            parsed = json.loads(data) if data else {}
+        except ValueError:
+            raise client.ApiError(status, "bad_response", "Hub response is not valid JSON") from None
+        if not isinstance(parsed, dict):
+            raise client.ApiError(status, "bad_response", "Hub response must be a JSON object")
+        return parsed
+
+    def create_upload(self, *, size: int, sha256: str, filename: str, project: str = "") -> dict:
+        """Initiate a resumable artifact upload via POST /api/production/v1/uploads."""
+        payload: dict[str, object] = {"size": size, "sha256": sha256.lower(), "filename": filename}
+        if project:
+            payload["project"] = project
+        return self._request(
+            "POST",
+            "/api/production/v1/uploads",
+            json.dumps(payload).encode("utf-8"),
+            ctype="application/json",
+        )
+
+    def upload_chunk(self, upload_id: str, offset: int, data: bytes) -> dict:
+        """Upload a single byte range via PUT /api/production/v1/uploads/{id}/chunks."""
+        return self._request(
+            "PUT",
+            f"/api/production/v1/uploads/{upload_id}/chunks",
+            data,
+            ctype="application/octet-stream",
+            extra_headers={"Upload-Offset": str(offset), "Content-Length": str(len(data))},
+        )
+
+    def finalize_upload(self, upload_id: str) -> dict:
+        """Finalize an uploaded artifact via POST /api/production/v1/uploads/{id}/finalize."""
+        return self._request(
+            "POST",
+            f"/api/production/v1/uploads/{upload_id}/finalize",
+            b"{}",
+            ctype="application/json",
+        )
+
+    def upload_file(
+        self,
+        path: Path,
+        *,
+        sha256: str | None = None,
+        project: str = "",
+        chunk_size: int = DEFAULT_CHUNK_BYTES,
+    ) -> dict:
+        """Create, stream chunks for, and finalize an artifact upload."""
+        file_path = Path(path)
+        size = file_path.stat().st_size
+        if sha256 is None:
+            digest = hashlib.sha256()
+            with open(file_path, "rb") as fh:
+                while block := fh.read(chunk_size):
+                    digest.update(block)
+            sha256 = digest.hexdigest()
+
+        created = self.create_upload(size=size, sha256=sha256, filename=file_path.name, project=project)
+        upload_id = str(created.get("upload_id") or created.get("id") or "")
+        if not upload_id:
+            raise client.ApiError(200, "bad_response", "missing upload_id in upload response")
+
+        offset = int(created.get("offset") or 0)
+        with open(file_path, "rb") as fh:
+            if offset:
+                fh.seek(offset)
+            while chunk := fh.read(chunk_size):
+                self.upload_chunk(upload_id, offset, chunk)
+                offset += len(chunk)
+
+        return self.finalize_upload(upload_id)
+
+    def create_admission_context(
+        self,
+        artifact_id: str,
+        *,
+        project_id: str = "",
+        pool_id: str | None = None,
+        printer_id: str | None = None,
+        plates: list[dict[str, object]] | None = None,
+        schema_version: int = ADMISSION_SCHEMA_VERSION,
+    ) -> dict:
+        """Mint an epoch-bound admission context via POST /api/production/v1/admission-contexts."""
+        plate_list = [dict(p) for p in plates] if plates else [dict(p) for p in DEFAULT_PLATES]
+        payload: dict[str, object] = {
+            "schema_version": int(schema_version),
+            "artifact_id": artifact_id,
+            "plates": plate_list,
+        }
+        if project_id:
+            payload["project_id"] = project_id
+        if pool_id:
+            payload["pool_id"] = pool_id
+        elif printer_id:
+            payload["printer_id"] = printer_id
+        return self._request(
+            "POST",
+            "/api/production/v1/admission-contexts",
+            json.dumps(payload).encode("utf-8"),
+            ctype="application/json",
+        )
+
+    def submit_job(
+        self,
+        *,
+        artifact_id: str,
+        admission_context_id: str,
+        admission_epoch: str,
+        idempotency_key: str,
+        project_id: str = "",
+        pool_id: str | None = None,
+        printer_id: str | None = None,
+        plates: list[dict[str, object]] | None = None,
+        schema_version: int = ADMISSION_SCHEMA_VERSION,
+    ) -> dict:
+        """Submit a context-bound job order via POST /api/production/v1/jobs."""
+        plate_list = [dict(p) for p in plates] if plates else [dict(p) for p in DEFAULT_PLATES]
+        payload: dict[str, object] = {
+            "schema_version": int(schema_version),
+            "artifact_id": artifact_id,
+            "plates": plate_list,
+            "admission_context_id": admission_context_id,
+            "admission_epoch": admission_epoch,
+            "idempotency_key": idempotency_key,
+        }
+        if project_id:
+            payload["project_id"] = project_id
+        if pool_id:
+            payload["pool_id"] = pool_id
+        elif printer_id:
+            payload["printer_id"] = printer_id
+        return self._request(
+            "POST",
+            "/api/production/v1/jobs",
+            json.dumps(payload).encode("utf-8"),
+            ctype="application/json",
+        )
+
+    def get_submission_reconciliation(self, *, key: str | None = None, project: str | None = None) -> dict:
+        """Query reconciliation status via GET /api/production/v1/submission-reconciliation."""
+        params: dict[str, str] = {}
+        if key:
+            params["key"] = key
+        if project:
+            params["project"] = project
+        query = f"?{urllib.parse.urlencode(params)}" if params else ""
+        return self._request("GET", f"/api/production/v1/submission-reconciliation{query}")

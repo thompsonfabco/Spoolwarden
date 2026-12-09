@@ -12,15 +12,16 @@ import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
-from filament_kit import config, pairing, helper as setup_helper, setup_page
-from filament_kit.api import create_app
-from filament_kit.enterprise import policy, sessions, users
-from filament_kit.enterprise.auth import helper_client, password_hash, signin
-from filament_kit.enterprise.auth.types import ClientContext
-from filament_kit.enterprise.store import get as get_store
-from filament_kit.enterprise.store.repos import credentials as cred_repos
-from filament_kit.enterprise.users import AuthError, UserError
-from filament_kit.spoolman import Spoolman
+from spoolwarden import newnames
+from spoolwarden import config, pairing, helper as setup_helper, setup_page
+from spoolwarden.api import create_app
+from spoolwarden.enterprise import policy, sessions, users
+from spoolwarden.enterprise.auth import helper_client, password_hash, signin
+from spoolwarden.enterprise.auth.types import ClientContext
+from spoolwarden.enterprise.store import get as get_store
+from spoolwarden.enterprise.store.repos import credentials as cred_repos
+from spoolwarden.enterprise.users import AuthError, UserError
+from spoolwarden.inventory_client import InventoryClient
 
 
 @pytest.fixture(autouse=True)
@@ -43,7 +44,7 @@ def enterprise_env(tmp_path, monkeypatch, pg_store):
 
 @pytest.fixture
 def sm(spoolman_url):
-    s = Spoolman(spoolman_url)
+    s = InventoryClient(spoolman_url)
     s.ensure_fields()
     return s
 
@@ -302,7 +303,7 @@ def test_api_info_enterprise_block_on_and_off(sm):
 
 
 def _sign_in_methods(providers: list[dict]) -> list[str]:
-    from filament_kit.enterprise.auth import registry
+    from spoolwarden.enterprise.auth import registry
 
     names: list[str] = []
     for p in providers:
@@ -437,7 +438,7 @@ def test_setup_page_and_enterprise_tab_auth_routes():
     r = c.post("/auth/login", headers=origin_hdr, json={"username": "web_admin", "password": "web-admin-password-123"})
     assert r.status_code == 200, r.text
     assert r.json()["ok"] is True
-    assert "__Host-fk_session" in c.cookies
+    assert newnames.SESSION_COOKIE in c.cookies
 
     # /auth/me reflects authenticated user
     me = c.get("/auth/me")

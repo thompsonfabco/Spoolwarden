@@ -1,4 +1,4 @@
-// PN532 UID formatting matching nfc2klipper / Spoolman extra.nfc_id.
+// PN532 UID formatting matching nfc2klipper extra.nfc_id.
 #pragma once
 
 #include <Arduino.h>

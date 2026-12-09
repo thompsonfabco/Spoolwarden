@@ -2,8 +2,12 @@
 # Build the release tarball dist/spoolwarden-<version>.tar.gz (top folder spoolwarden-<version>/; up to 0.6.12 both
 # were filament-kit-<version>, and every updater since 0.6.1 reads either).
 # Works on Linux and on the Windows dev PC under Git Bash.
-# Contents: install.sh, uninstall.sh, install/ (units, avahi, helper scripts),
-# the filament_kit wheel, and app/filament-kit.apk + app/version.txt (signed Android release build).
+# Contents: install.sh, uninstall.sh, install/ (units, avahi, helper scripts), schema.xml (the Enterprise database
+# schema, which the updaters of 0.7.0 and later look for), the program wheel, and app/filament-kit.apk + app/version.txt
+# (signed Android release build). While the program's dist is still `filament-kit` that is one wheel,
+# filament_kit-<version>-*.whl. Once server/pyproject.toml names another dist (`spoolwarden`) the release holds two:
+# spoolwarden-<version>-*.whl and a stub dist built by make_stub_dist, filament_kit-<version>-*.whl, that carries the old package
+# name, the schema file and both console scripts (see make_stub_dist below and install/install.sh).
 # FK_JDK: the JDK for the Android build when JAVA_HOME is not set (default ../jdk beside the checkout).
 # FK_DIST: the output folder (default dist, relative to the checkout). FK_NO_APP=1: no Android build and no
 # app/ (the tarball test in server/tests; nothing under android/ is touched).
@@ -14,8 +18,15 @@ cd "$ROOT"
 dist=${FK_DIST:-dist}
 mkdir -p "$dist"
 
-version=$(sed -n 's/^__version__ = "\(.*\)"\r\{0,1\}$/\1/p' server/filament_kit/__init__.py)
-[ -n "$version" ] || { echo "error: no __version__ in server/filament_kit/__init__.py" >&2; exit 1; }
+# The program's dist and package: filament-kit / filament_kit until the package move, then spoolwarden / spoolwarden.
+prog_dist=$(sed -n '/^\[project\]/,/^\[/s/^name = "\(.*\)"\r\{0,1\}$/\1/p' server/pyproject.toml)
+[ -n "$prog_dist" ] || { echo "error: no project name in server/pyproject.toml" >&2; exit 1; }
+pkg=${prog_dist//-/_}
+OLD_DIST=filament-kit      # the dist and package that releases up to the package move installed; the stub keeps both
+OLD_PKG=filament_kit
+
+version=$(sed -n 's/^__version__ = "\(.*\)"\r\{0,1\}$/\1/p' "server/$pkg/__init__.py")
+[ -n "$version" ] || { echo "error: no __version__ in server/$pkg/__init__.py" >&2; exit 1; }
 
 name="spoolwarden-$version"
 stage_root="$dist/stage"
@@ -34,7 +45,7 @@ else
 fi
 rm -f "$stage/.gitignore"
 rm -rf server/build
-ls "$stage"/filament_kit-"$version"-*.whl >/dev/null 2>&1 \
+ls "$stage"/"$pkg"-"$version"-*.whl >/dev/null 2>&1 \
     || { echo "error: wheel for $version not built" >&2; exit 1; }
 # The wheel bundles no library entries (the library is downloaded on request); a wheel that still carries them
 # would ship the old 4 MB snapshot. The listing is read first (python's zipfile: Git Bash may lack unzip), so a
@@ -42,18 +53,46 @@ ls "$stage"/filament_kit-"$version"-*.whl >/dev/null 2>&1 \
 # match, the lister then dies of SIGPIPE and pipefail fails the check.
 zpy=python3
 command -v "$zpy" >/dev/null 2>&1 || zpy=python
-for whl in "$stage"/filament_kit-"$version"-*.whl; do
+for whl in "$stage"/"$pkg"-"$version"-*.whl; do
     listing=$("$zpy" -m zipfile -l "$whl") || { echo "error: cannot list $whl" >&2; exit 1; }
-    if printf '%s\n' "$listing" | grep -E '(^| )filament_kit/library_data/library/' >/dev/null; then
+    if printf '%s\n' "$listing" | grep -E '(^| )spoolwarden/library_data/library/' >/dev/null; then
         echo "error: $whl bundles library entries; they belong in the library-<date>.tar.gz asset" >&2
         exit 1
     fi
 done
 
+# ---------- stub dist (two-wheel release) ----------
+# The stub generator is tools/make_stub_dist.py (standard library only): `make_stub_dist build|check ...`. It reads
+# the program's source folder to find every module that can be run with -m.
+make_stub_dist() {
+    "$zpy" -I tools/make_stub_dist.py "$@"
+}
+
+# While the program is still the dist `filament-kit` there is one wheel and nothing to stub. When server/pyproject.toml
+# names another dist, the old name must stay installed as a thin dist: it requires the program at the same version,
+# carries the old package folder as forwarding stubs and the Enterprise schema file (the 0.7.x updaters look for
+# filament_kit/enterprise/store/schema.xml in a filament_kit-*.whl), and owns BOTH console scripts. The program's
+# dist declares none, so no two dists own one script file; install.sh installs the two wheels in one pip command.
+schema_rel=enterprise/store/schema.xml
+if [ "$prog_dist" != "$OLD_DIST" ]; then
+    requires_python=$(sed -n '/^\[project\]/,/^\[/s/^requires-python = "\(.*\)"\r\{0,1\}$/\1/p' server/pyproject.toml)
+    make_stub_dist build --pkg-src "server/$pkg" --old-pkg "$OLD_PKG" --new-pkg "$pkg" \
+        --old-dist "$OLD_DIST" --new-dist "$prog_dist" --version "$version" --out "$stage" \
+        --schema-rel "$schema_rel" ${requires_python:+--requires-python "$requires_python"} \
+        --script "$OLD_DIST=$pkg.cli:main" --script "$prog_dist=$pkg.cli:main" \
+        || { echo "error: stub dist for $version not built" >&2; exit 1; }
+    ls "$stage/$OLD_PKG-$version"-*.whl >/dev/null 2>&1 \
+        || { echo "error: stub wheel for $version not built" >&2; exit 1; }
+fi
+
 # ---------- scripts and units ----------
 cp install/install.sh install/uninstall.sh "$stage/"
+# The Enterprise schema also sits at the top of the release folder: updaters of 0.7.0 and later read it from there
+# when no wheel carries it, and the two-wheel release's program wheel does not hold the old package path.
+cp "server/$pkg/enterprise/store/schema.xml" "$stage/schema.xml"     || { echo "error: no server/$pkg/enterprise/store/schema.xml for the release" >&2; exit 1; }
 cp LICENSE THIRD-PARTY.md "$stage/"    # the GPL text and the third-party notices travel with every release
-cp install/backup.sh install/spoolwarden-cli.sh install/filament-kit-wrapper.sh install/spoolman.sh "$stage/install/"
+cp install/backup.sh install/spoolwarden-cli.sh install/filament-kit-wrapper.sh "$stage/install/"
+cp install/migrate_preflight.py "$stage/install/"   # the update-time migration unpacks this release and runs it with the system python3
 cp install/systemd/*.service install/systemd/*.timer install/systemd/*.path install/systemd/*.socket "$stage/install/systemd/"
 cp install/avahi/filament-kit.service "$stage/install/avahi/"
 cp install/remote/* "$stage/install/remote/"
@@ -63,7 +102,7 @@ cp reader/firmware/printer-station.bin reader/firmware/VERSION "$stage/install/r
 find "$stage" -type f \( -name '*.sh' -o -name '*.service' -o -name '*.timer' -o -name '*.path' -o -name '*.socket' -o -path '*/install/remote/*' \) \
     -exec sed -i 's/\r$//' {} +
 chmod 755 "$stage/install.sh" "$stage/uninstall.sh" "$stage/install/backup.sh" \
-    "$stage/install/spoolwarden-cli.sh" "$stage/install/filament-kit-wrapper.sh" "$stage/install/spoolman.sh"
+    "$stage/install/spoolwarden-cli.sh" "$stage/install/filament-kit-wrapper.sh"
 
 # ---------- Android app (optional) ----------
 # versionCode: FK_VERSION_CODE is passed to the Gradle build AND written to app/version.txt, so the update check on
@@ -147,10 +186,10 @@ tar -tzf "$out"
 # ---------- hardware data asset ----------
 # The updater's hardware data feed (updates.hardware_feed) takes bambu_hardware.xml from the release, checked
 # against the signed SHA256SUMS like the tarball; it is the same file the wheel bundles.
-cp server/filament_kit/bridge/bambu_hardware.xml "$dist/bambu_hardware.xml"
+cp server/spoolwarden/bridge/bambu_hardware.xml "$dist/bambu_hardware.xml"
 echo "built $dist/bambu_hardware.xml"
 # klipper_hardware.xml the same way (Klipper printers, updates.HW_ASSETS).
-cp server/filament_kit/bridge/klipper/klipper_hardware.xml "$dist/klipper_hardware.xml"
+cp server/spoolwarden/bridge/klipper/klipper_hardware.xml "$dist/klipper_hardware.xml"
 echo "built $dist/klipper_hardware.xml"
 
 # ---------- Klipper printer pack ----------

@@ -7,11 +7,11 @@
 -keepclasseswithmembers class kotlinx.serialization.json.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
--keep,includedescriptorclasses class com.thompsonfabco.filamentkit.**$$serializer { *; }
--keepclassmembers class com.thompsonfabco.filamentkit.** {
+-keep,includedescriptorclasses class com.thompsonfabco.spoolwarden.**$$serializer { *; }
+-keepclassmembers class com.thompsonfabco.spoolwarden.** {
     *** Companion;
 }
--keepclasseswithmembers class com.thompsonfabco.filamentkit.** {
+-keepclasseswithmembers class com.thompsonfabco.spoolwarden.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
 

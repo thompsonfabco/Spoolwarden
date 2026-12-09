@@ -25,13 +25,14 @@ from pathlib import Path
 import enterprise_seal
 import pytest
 
-from filament_kit import apply, backup, backup_crypt, cli, config, safe_fs
-from filament_kit import secret_input
-from filament_kit.cli import enterprise_ops
-from filament_kit.enterprise import acme_client, secrets_store, users
-from filament_kit.enterprise.store import get as get_store
-from filament_kit.enterprise.store.repos import ops as ops_repos
-from filament_kit.apply import executor as apply_executor, systemd_units as apply_systemd_units
+from test_backup import native_inventory
+from spoolwarden import apply, backup, backup_crypt, cli, config, safe_fs
+from spoolwarden import secret_input
+from spoolwarden.cli import enterprise_ops
+from spoolwarden.enterprise import acme_client, secrets_store, users
+from spoolwarden.enterprise.store import get as get_store
+from spoolwarden.enterprise.store.repos import ops as ops_repos
+from spoolwarden.apply import executor as apply_executor, systemd_units as apply_systemd_units
 
 ROOT = Path(__file__).resolve().parents[2]
 KEY = "enterprise/master.key"
@@ -54,7 +55,6 @@ def kit(tmp_path, monkeypatch, pg_store):
     (tmp_path / "etc" / "enterprise").mkdir()
     (tmp_path / "etc" / "enterprise" / "database.xml").write_bytes(db_xml)
     monkeypatch.setenv("FK_BACKUPS", str(tmp_path / "backups"))
-    monkeypatch.setenv("FK_SPOOLMAN_DB", str(tmp_path / "spoolman" / "spoolman.db"))
     monkeypatch.setenv("FK_CREDSTORE", str(tmp_path / "credstore"))
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
     for var in ("CREDENTIALS_DIRECTORY", "SPOOLWARDEN_SECRETS_KEY", "SPOOLWARDEN_KEY_MODE"):
@@ -63,16 +63,11 @@ def kit(tmp_path, monkeypatch, pg_store):
         monkeypatch.setattr(mod, "host", lambda: "kitbox")
     enterprise_seal.fast_scrypt(monkeypatch)
     cfg = config.load()
-    cfg["modules"] = {"spoolman": True, "server": True, "enterprise": True}
+    cfg["modules"] = {"server": True, "enterprise": True}
     config.save(cfg)
     backup.write_password(PASSWORD)
     (tmp_path / "state" / "devices.json").write_text('[{"id": "d1"}]\n')
-    (tmp_path / "spoolman").mkdir()
-    db = sqlite3.connect(tmp_path / "spoolman" / "spoolman.db")
-    db.execute("create table spool (id integer, name text)")
-    db.execute("insert into spool values (1, 'E2E PLA')")
-    db.commit()
-    db.close()
+    native_inventory(tmp_path, monkeypatch)
     return tmp_path
 
 
@@ -212,7 +207,6 @@ def test_f052_every_unit_that_runs_the_kit_is_classified_for_the_credential():
         "filament-kit-station.service": "the station PC: no enterprise module",
         "filament-kit-update.service": "update (root): an apply it runs decrypts the credential with systemd-creds",
         "filament-kit-web.service": "the web unit: no enterprise secret (it reaches them through the kit API)",
-        "spoolman.service": "Spoolman",
     }
     shipped = {p.name for p in (ROOT / "install" / "systemd").glob("*.service")}
     assert shipped == set(apply_systemd_units.ENTERPRISE_KEY_UNITS) | set(no_secrets), shipped ^ (set(apply_systemd_units.ENTERPRISE_KEY_UNITS)
@@ -335,7 +329,7 @@ def test_f094_a_root_rotation_keeps_the_acme_account_key_readable_by_the_kit(kit
 
 @posix_files
 def test_f098_a_hard_link_with_a_newline_or_made_during_the_walk_is_not_in_the_nightly(kit, tmp_path, monkeypatch):
-    from filament_kit import nofollow
+    from spoolwarden import nofollow
     shadow = tmp_path / "shadow"
     shadow.write_text("root:HASH\n")
     os.chmod(shadow, 0o600)
@@ -375,7 +369,7 @@ def _craft(z: Path, extra: dict[str, bytes], *, spoolman_size: str | None = None
                       size=str(len(data)), mode="0600", owner="root", group="root")
         members[f"files/etc/filament-kit/{rel}"] = data
     if spoolman_size is not None:
-        root.find("spoolman").set("size", spoolman_size)
+        root.find("inventory").set("size", spoolman_size)
     members["manifest.xml"] = ET.tostring(root, encoding="utf-8", xml_declaration=True)
     out = z.with_name("crafted-" + z.name.removesuffix(".enc"))
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zf:
@@ -440,7 +434,7 @@ def test_f101_a_linked_or_hard_linked_spoolman_database_is_refused(kit, tmp_path
     db.execute("insert into secret values ('root-only-row')")
     db.commit()
     db.close()
-    target = kit / "spoolman" / "spoolman.db"
+    target = kit / "native" / "inventory.db"
     target.unlink()
     target.symlink_to(other)
     with pytest.raises(backup.BackupError):
@@ -458,11 +452,11 @@ def test_f101_a_spoolman_database_swapped_after_the_look_is_refused(kit, tmp_pat
     db.execute("create table secret (v text)")
     db.commit()
     db.close()
-    target = kit / "spoolman" / "spoolman.db"
+    target = kit / "native" / "inventory.db"
     real = backup._spoolman_pin
 
-    def pin_then_swap(path):
-        st = real(path)
+    def pin_then_swap(path, owner="spoolwarden-inventory"):
+        st = real(path, owner)
         target.rename(target.with_name("moved.db"))
         target.symlink_to(other)
         return st
@@ -633,10 +627,10 @@ def _real(alias: str):
     import json
     import socket
 
-    from filament_kit.backup import __main__ as b_main, archive, policy, restore_flow, retention, verifier as verify_mod
-    from filament_kit.enterprise import sessions, siem
-    from filament_kit.enterprise.store import admin_ops, conninfo
-    from filament_kit.plugins.print_management import admission_anchor
+    from spoolwarden.backup import __main__ as b_main, archive, policy, restore_flow, retention, verifier as verify_mod
+    from spoolwarden.enterprise import sessions, siem
+    from spoolwarden.enterprise.store import admin_ops, conninfo
+    from spoolwarden.plugins.print_management import admission_anchor
     inner = {"admin_ops": admin_ops, "admission_anchor": admission_anchor, "apply": apply, "conninfo": conninfo,
              "json": json, "sessions": sessions, "siem": siem, "socket": socket}
     if not WINDOWS:
@@ -708,6 +702,9 @@ def _violations(source: str) -> list[str]:
                         ("inventory_database", "verify_snapshot", "verify_snapshot"),  # checks an open connection
                         ("inventory_backends", "NATIVE_UNIT", "NATIVE_UNIT"),          # fixed unit name
                         ("rule_journal", "FILE", "RULE_JOURNAL"),                      # fixed state file name
+                        ("inventory_migration", "convert_archive", "convert_archive"),  # all file work is in that module
+                        ("inventory_migration", "parse_report", "parse_report"),  # reads bytes already read
+                        ("inventory_migration", "finish_archive_import", "finish_archive_import"),  # settings only
                         ("plugins.print_management", "admission_anchor", "admission_anchor"),  # rotates admission epoch
                         ("enterprise.store", "StoreError", "StoreError"),              # catches store errors on recovery
                         ("enterprise.store", "admin_ops", "admin_ops"),                # opens owner conn for recovery
@@ -734,7 +731,7 @@ def _violations(source: str) -> list[str]:
     return bad
 
 
-BACKUP_DIR = ROOT / "server" / "filament_kit" / "backup"
+BACKUP_DIR = ROOT / "server" / "spoolwarden" / "backup"
 BACKUP_SRC = BACKUP_DIR / "archive.py"
 
 
@@ -815,7 +812,7 @@ _FILE_EVENTS = {"open", "os.remove", "os.rename", "os.chmod", "os.chown", "os.mk
                 "shutil.copyfile", "shutil.copymode", "shutil.copystat", "shutil.move", "shutil.chown",
                 "shutil.copytree", "shutil.unpack_archive", "sqlite3.connect", "tempfile.mkstemp",
                 "tempfile.mkdtemp", "subprocess.Popen", "os.system", "os.exec", "os.posix_spawn", "os.startfile"}
-_PKG = str(ROOT / "server" / "filament_kit")
+_PKG = str(ROOT / "server" / "spoolwarden")
 
 
 def _owner_file() -> str:
@@ -850,7 +847,7 @@ def _hook(event, args):
         _AUDIT["bad"].append(f"{owner} itself: {event} {args!r:.120}")
     elif owner == "backup_io.py":
         _AUDIT["seen"] += 1
-        from filament_kit import backup_io
+        from spoolwarden import backup_io
         if backup_io._MARKED[0]:
             return
         for p in _path_args(args):
@@ -901,7 +898,7 @@ def test_p1_at_run_time_backup_nightly_verify_restore_and_upload_touch_files_onl
 
 
 def test_p1_the_audit_hook_catches_a_name_based_call(kit, audited):
-    from filament_kit import backup_io
+    from spoolwarden import backup_io
     (kit / "state" / "x").write_text("x")
     code = compile("def by_name(p):\n    return open(p).read()\n", backup_io.__file__, "exec")
     ns: dict = {}
@@ -915,7 +912,7 @@ def test_p1_the_audit_hook_catches_a_name_based_call(kit, audited):
 
 @pytest.fixture
 def bio():
-    from filament_kit import backup_io
+    from spoolwarden import backup_io
     return backup_io
 
 

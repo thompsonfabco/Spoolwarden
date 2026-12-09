@@ -19,7 +19,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "server"))
 
-from filament_kit import library  # noqa: E402
+from spoolwarden import library  # noqa: E402
 
 
 def check(src: Path) -> tuple[dict, list[str], list[str]]:

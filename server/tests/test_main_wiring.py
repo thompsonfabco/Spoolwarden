@@ -3,8 +3,8 @@ import types
 
 import pytest
 
-from filament_kit import __main__ as m
-from filament_kit.bridge import camera, registry
+from spoolwarden import __main__ as m
+from spoolwarden.bridge import camera, registry
 
 
 class Mgr:
@@ -82,7 +82,7 @@ def test_main_routes_app_info_logs_to_the_journal(tmp_path, monkeypatch):
         (tmp_path / n).mkdir()
         monkeypatch.setenv(f"FK_{n.upper()}", str(tmp_path / n))
     monkeypatch.setattr(m, "serve", lambda app, hub, **kw: None)
-    log = logging.getLogger("filament_kit")
+    log = logging.getLogger("spoolwarden")
     monkeypatch.setattr(log, "handlers", [])
     monkeypatch.setattr(log, "level", logging.NOTSET)
     monkeypatch.setattr(log, "propagate", True)  # restored afterwards so caplog-based tests still see records
@@ -303,7 +303,7 @@ def test_corrupt_registry_logged_at_most_once_a_minute(tmp_path, monkeypatch, ca
 
 
 def test_main_starts_the_usage_tracker_and_lifespan_stops_it(tmp_path, monkeypatch):
-    from filament_kit.bridge import usage
+    from spoolwarden.bridge import usage
     for n in ("etc", "state", "opt"):
         (tmp_path / n).mkdir()
         monkeypatch.setenv(f"FK_{n.upper()}", str(tmp_path / n))
@@ -315,7 +315,7 @@ def test_main_starts_the_usage_tracker_and_lifespan_stops_it(tmp_path, monkeypat
     m.main()
     t = seen["tracker"]
     assert isinstance(t, usage.Tracker) and t._on_report in seen["mgr"]._listeners
-    from filament_kit.bridge import mapping
+    from spoolwarden.bridge import mapping
     assert any(isinstance(fn, mapping.LayoutWatch) for fn in seen["mgr"]._listeners)   # P2: stale + re-map
 
 
@@ -366,7 +366,7 @@ def test_lifespan_stops_mapping_before_the_manager_and_recovers_at_start(tmp_pat
 
 
 def test_main_passes_one_mapper_to_app_and_lifespan(tmp_path, monkeypatch):
-    from filament_kit.bridge import mapping
+    from spoolwarden.bridge import mapping
     for n in ("etc", "state", "opt"):
         (tmp_path / n).mkdir()
         monkeypatch.setenv(f"FK_{n.upper()}", str(tmp_path / n))
@@ -407,7 +407,7 @@ def test_lifespan_starts_the_event_watcher_and_loop_and_stops_them_first(tmp_pat
 
 
 def test_main_gives_the_store_as_the_sink_and_hands_the_watcher_and_loop_to_the_lifespan(tmp_path, monkeypatch):
-    from filament_kit import event_sink, watch
+    from spoolwarden import event_sink, watch
     for n in ("etc", "state", "opt"):
         (tmp_path / n).mkdir()
         monkeypatch.setenv(f"FK_{n.upper()}", str(tmp_path / n))
@@ -425,7 +425,7 @@ def test_main_gives_the_store_as_the_sink_and_hands_the_watcher_and_loop_to_the_
 
 
 def test_with_no_bridge_the_loop_still_runs(tmp_path, monkeypatch):
-    from filament_kit import event_sink, watch
+    from spoolwarden import event_sink, watch
     for n in ("etc", "state", "opt"):
         (tmp_path / n).mkdir()
         monkeypatch.setenv(f"FK_{n.upper()}", str(tmp_path / n))
@@ -444,7 +444,7 @@ def test_holding_ssdp_ports_without_reuseaddr_blocks_discovery_listener_cleanly(
     import socket
     import sys
     from pathlib import Path
-    from filament_kit.bridge import discovery
+    from spoolwarden.bridge import discovery
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     try:
         from tools import e2e

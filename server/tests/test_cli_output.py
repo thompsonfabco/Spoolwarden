@@ -10,11 +10,12 @@ import time
 
 import pytest
 
-from filament_kit.cli import cmd_backup, context
-from filament_kit import cli, config, modules
-from filament_kit.bridge import registry
+from spoolwarden.cli import cmd_backup, context
+from spoolwarden import cli, config, modules
+from spoolwarden.bridge import registry
 
-DEAD = "http://192.0.2.77:9"
+from spoolwarden.inventory_backends import NATIVE_UNIT, NATIVE_URL
+
 ESC, CR = "\x1b", "\r"
 
 
@@ -24,7 +25,7 @@ def cfg(monkeypatch):
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
     c = config.load()
     c["server_name"] = "Workshop hub"
-    c["spoolman_url"] = DEAD
+    c["spoolman_url"], c["inventory_backend"] = NATIVE_URL, "native"      # the built-in inventory: a config naming the old backend fails closed
     c["modules"] = {n: n in {"server", "library", "ai_intake"} for n in modules.MODULES}
     config.save(c)
 
@@ -51,13 +52,16 @@ def lines_of(text: str) -> list[str]:
     return text.split("\n")
 
 
+RECOVERY_COMMAND = re.compile(r"curl -fsSL \S+/get\.sh \| sudo bash -s -- --version \S+")   # the one row the width rule lets through: a copy-pasteable recovery command
+
+
 def check_width(*texts):
     """No line over 79 columns, but one word that is longer than that (the test machine's long temporary path) stays
     whole on its own line: a path or address cut in two cannot be used."""
     for text in texts:
         assert "`" not in text and chr(2) not in text and chr(3) not in text, text     # no mark is ever printed
         for line in lines_of(text):
-            assert len(line) <= 79 or " " not in line.strip(), line
+            assert len(line) <= 79 or " " not in line.strip() or RECOVERY_COMMAND.search(line), line
 
 
 # ---------- AUT-9: status ----------
@@ -70,13 +74,26 @@ def test_status_has_no_line_over_79_columns(cfg, capsys):
     assert err == ""
 
 
+def test_the_recovery_command_stays_on_one_line_and_is_the_only_long_row(cfg, capsys, monkeypatch):
+    from types import SimpleNamespace
+    from spoolwarden import inventory_backends
+    line = ("Go back to 0.7.7 with: curl -fsSL https://github.com/example/releases/download/v0.7.7/get.sh | sudo bash -s -- "
+            "--version 0.7.7 ; then run the update again with --migrate.")
+    monkeypatch.setattr(inventory_backends, "fail_closed", lambda c: SimpleNamespace(case="spoolman_config", text="The update did not finish.", fix=line), raising=False)
+    rc, out, err = run(capsys, "status")
+    assert rc == 1 and sum(1 for x in lines_of(out) if "get.sh" in x) == 1
+    assert max(len(x) for x in lines_of(out) if "get.sh" in x) > 79
+    check_width(out, err)                                        # only that row is over the width
+    assert not any(len(x) > 79 and "get.sh" not in x and " " in x.strip() for x in lines_of(out))
+
+
 def test_status_is_grouped_as_the_overview_with_a_header_and_a_summary(cfg, capsys):
     rc, out, _ = run(capsys, "status")
     lines = lines_of(out)
     assert re.fullmatch(r"Spoolwarden \S+ - Workshop hub - \S+", lines[0])
     assert lines[1] == ""
     headings = [x for x in lines if x and not x.startswith(" ") and x != lines[0]]
-    assert headings[:-1] == ["Hub", "Spoolman", "Label Reader", "Devices", "Filament Catalog"]
+    assert headings[:-1] == ["Hub", "Label Reader", "Devices", "Filament Catalog"]
     assert re.fullmatch(r"\d+ needs? a look - \d+ OK - \d+ notes?", headings[-1])
     assert headings[-1] == "2 need a look - 2 OK - 5 notes"      # the Storage row is the second OK
     assert lines[-3:] == ["", headings[-1], ""]
@@ -85,13 +102,13 @@ def test_status_is_grouped_as_the_overview_with_a_header_and_a_summary(cfg, caps
 def test_a_row_is_glyph_word_text_and_a_fix_line_is_under_the_text(cfg, capsys):
     rc, out, _ = run(capsys, "status")
     lines = lines_of(out)
-    row = next(i for i, x in enumerate(lines) if "Spoolman not reachable" in x)
-    assert lines[row].startswith("  ! needs a look  Spoolman not reachable at " + DEAD)
+    row = next(i for i, x in enumerate(lines) if "inventory service not answering" in x)
+    assert lines[row].startswith("  ! needs a look  inventory service not answering: ")
     cont = row + 1
     while lines[cont].startswith(" " * 18) and "Fix:" not in lines[cont]:
         cont += 1                       # the wrapped rest of the text lines up with the text
     fix = lines[cont:cont + 2]          # the Fix line lines up with the text too, and wraps under its own words
-    assert fix == [" " * 18 + "Fix: check that the remote Spoolman is running and", " " * 23 + "spoolman_url is right"]
+    assert fix[0] == " " * 18 + f"Fix: sudo systemctl start {NATIVE_UNIT}"
     assert any(x.startswith("  + OK            certificate present, fingerprint ab12 ab12 ab12") for x in lines)
     assert any(x.startswith("  * note          display name: Workshop hub") for x in lines)
 
@@ -149,7 +166,7 @@ def test_plain_is_ascii_without_glyphs_escapes_or_carriage_returns(cfg, capsys, 
     assert out.isascii() and err.isascii()
     check_width(out, err)
     lines = lines_of(out)
-    assert any(x.startswith("needs a look  Spoolman not reachable") for x in lines)
+    assert any(x.startswith("needs a look  inventory service not answering") for x in lines)
     assert any(x.startswith("OK  certificate present") for x in lines)
     assert not any(re.match(r"\s*[+!*o]\s", x) for x in lines)          # no glyph, only the word (CLI-2)
 
@@ -158,7 +175,7 @@ def test_the_glyph_set_follows_the_locale_and_the_override(cfg, capsys, monkeypa
     monkeypatch.delenv("SPOOLWARDEN_GLYPHS")
     monkeypatch.setenv("LANG", "en_US.UTF-8")
     out = run(capsys, "status")[1]
-    assert "  ▲ needs a look  Spoolman" in out and "  ● OK  " in out and "  ◆ note  " in out
+    assert "  ▲ needs a look  inventory service" in out and "  ● OK  " in out and "  ◆ note  " in out
     assert " · " in out                                               # the summary's separator
     monkeypatch.setenv("LC_ALL", "C")                                 # LC_ALL first: not UTF-8
     out = run(capsys, "status")[1]
@@ -236,7 +253,7 @@ def test_a_permission_error_is_one_error_with_the_command_to_run_with_sudo(cfg, 
 
 
 def test_notes_go_to_standard_error_with_the_word_note(cfg, capsys):
-    from filament_kit import output
+    from spoolwarden import output
     output.note("the old name still works.")
     got = capsys.readouterr()
     assert (got.out, got.err) == ("", "Note: the old name still works.\n")
@@ -245,7 +262,7 @@ def test_notes_go_to_standard_error_with_the_word_note(cfg, capsys):
 # ---------- the pieces ----------
 
 def test_error_with_a_fix_and_a_command(capsys):
-    from filament_kit import output
+    from spoolwarden import output
     output.error("Study A1 mini did not answer at 192.0.2.41:8883.",
                  "check that it is switched on and on the network, then test it:",
                  cmd='sudo spoolwarden printer test "Study A1 mini"')
@@ -256,13 +273,13 @@ def test_error_with_a_fix_and_a_command(capsys):
 
 
 def test_error_splits_a_fix_line_the_code_wrote_into_its_text(capsys):
-    from filament_kit import output
+    from spoolwarden import output
     output.error("pc needs spoolman\nfix: enable spoolman first")
     assert capsys.readouterr().err == "Error: pc needs spoolman\nFix: enable spoolman first\n"
 
 
 def test_a_long_error_wraps_at_spaces_and_lines_up(capsys):
-    from filament_kit import output
+    from spoolwarden import output
     output.error("word " * 30 + "end", "word " * 30 + "end")
     err = capsys.readouterr().err
     check_width(err)
@@ -272,7 +289,7 @@ def test_a_long_error_wraps_at_spaces_and_lines_up(capsys):
 
 
 def test_wrap_never_cuts_a_word_and_keeps_one_too_long_whole_on_its_own_line(monkeypatch):
-    from filament_kit import output
+    from spoolwarden import output
     assert output.wrap("a " * 50, indent=4, first=0)[1].startswith("    a")
     address = "https://192.0.2.10:8710/some/long/path"
     got = output.wrap("Answering at " + address, indent=18, first=0)
@@ -285,7 +302,7 @@ def test_wrap_never_cuts_a_word_and_keeps_one_too_long_whole_on_its_own_line(mon
 
 
 def test_wrap_breaks_only_at_spaces_outside_a_command():
-    from filament_kit import output
+    from spoolwarden import output
     text = ("this host has no pairing yet, and the next step cannot go on until it has one: run sudo spoolwarden "
             "station pair here, then run sudo spoolwarden status again")
     got = output.wrap(text, indent=5, first=0)
@@ -299,7 +316,7 @@ def test_wrap_breaks_only_at_spaces_outside_a_command():
 
 
 def test_the_no_terminal_error_of_station_pair_keeps_its_command_whole(capsys):
-    from filament_kit import output
+    from spoolwarden import output
     output.error("sudo spoolwarden station pair needs a terminal: it asks for the link and for you to compare the "
                  "fingerprint. Nothing was saved.")
     err = capsys.readouterr().err
@@ -309,7 +326,7 @@ def test_the_no_terminal_error_of_station_pair_keeps_its_command_whole(capsys):
 
 
 def test_the_local_pair_error_keeps_both_its_commands_whole(capsys):
-    from filament_kit import output
+    from spoolwarden import output
     output.error("--local pairs a station with the kit server on the same machine, and the server module is off "
                  "here.\nfix: run sudo spoolwarden pair --station on the kit server, then sudo spoolwarden station "
                  "pair here")              # the text of cli.py cmd_station_pair_local: its spans are mid-text
@@ -320,7 +337,7 @@ def test_the_local_pair_error_keeps_both_its_commands_whole(capsys):
 
 
 def test_long_state_word_pushes_its_own_row_only(monkeypatch):
-    from filament_kit import output
+    from spoolwarden import output
     rows = output.status_row("certificate changed", "Study A1 mini", "run it again") + \
         output.status_row("OK", "next")
     assert rows == ["  ! certificate changed  Study A1 mini",
@@ -329,7 +346,7 @@ def test_long_state_word_pushes_its_own_row_only(monkeypatch):
 
 
 def test_a_detail_line_is_aligned_with_the_text_and_fix_has_its_own_word(cfg, capsys, monkeypatch):
-    from filament_kit import status
+    from spoolwarden import status
     status.print_rows([status.Row("fail", "Scale not seen", group="Weigh Station"),
                        status.Row("detail", "fix: check the scale's USB cable", group="Weigh Station")])
     assert capsys.readouterr().out == ("Weigh Station\n"
@@ -338,7 +355,7 @@ def test_a_detail_line_is_aligned_with_the_text_and_fix_has_its_own_word(cfg, ca
 
 
 def test_table_at_a_terminal_cuts_the_long_column_and_right_aligns_numbers(monkeypatch):
-    from filament_kit import output
+    from spoolwarden import output
 
     class Tty(io.StringIO):
         def isatty(self):
@@ -355,7 +372,7 @@ def test_table_at_a_terminal_cuts_the_long_column_and_right_aligns_numbers(monke
 
 
 def test_table_not_at_a_terminal_cuts_nothing_and_never_turns_into_blocks(monkeypatch):
-    from filament_kit import output
+    from spoolwarden import output
     monkeypatch.setenv("COLUMNS", "30")
     rows = [["a", "x" * 70]]
     got = output.table(["Name", "Path"], rows, long=1, stream=io.StringIO())
@@ -363,7 +380,7 @@ def test_table_not_at_a_terminal_cuts_nothing_and_never_turns_into_blocks(monkey
 
 
 def test_table_is_blocks_in_plain_mode_and_below_60_columns(monkeypatch):
-    from filament_kit import output
+    from spoolwarden import output
 
     class Tty(io.StringIO):
         def isatty(self):
@@ -389,7 +406,7 @@ def test_unpair_list_and_backup_list_are_tables(cfg, capsys, monkeypatch):
 
 
 def test_switches_are_taken_out_of_any_place_before_a_bare_dash_dash():
-    from filament_kit import output
+    from spoolwarden import output
     assert output.extract_switches(["--plain", "status", "--color", "never", "--no-progress"]) == (
         ["status"], {"plain": True, "color": "never", "no_progress": True})
     assert output.extract_switches(["x", "--color=always", "--", "--plain"]) == (
@@ -397,7 +414,7 @@ def test_switches_are_taken_out_of_any_place_before_a_bare_dash_dash():
 
 
 def test_plain_mode_asks_for_the_numbered_menu_not_the_full_screen_one(monkeypatch):
-    from filament_kit import menu_ui, output
+    from spoolwarden import menu_ui, output
     monkeypatch.setenv("TERM", "xterm")
     monkeypatch.setattr(menu_ui, "_stdin_tty", lambda: True)
     monkeypatch.setattr(menu_ui, "_stdout_tty", lambda: True)
@@ -415,7 +432,7 @@ class Tty(io.StringIO):
 
 @pytest.fixture
 def quick(monkeypatch):
-    from filament_kit import output
+    from spoolwarden import output
     monkeypatch.setattr(output, "PROGRESS_AFTER", 0.15)
     return output
 
@@ -488,7 +505,7 @@ def test_steps_say_step_k_of_n(quick, capsys):
 
 
 def test_status_shows_the_checking_line_on_standard_error_only(cfg, capsys, monkeypatch):
-    from filament_kit import output
+    from spoolwarden import output
     monkeypatch.setattr(output, "PROGRESS_AFTER", 0.1)
 
     def slow(self):
@@ -574,7 +591,7 @@ def test_the_streams_are_the_same_objects_again_after_the_wait(quick, terminal):
 def test_restore_asks_before_its_wait_starts_and_its_lines_start_clean(quick, terminal, monkeypatch, tmp_path):
     terminal = terminal()
     import sys
-    from filament_kit import backup
+    from spoolwarden import backup
     monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     zip_path = tmp_path / "b.zip"
     zip_path.write_bytes(b"x")
@@ -616,7 +633,7 @@ def test_the_line_at_a_terminal_is_cut_to_the_width_and_keeps_its_counter(quick,
 
 
 def test_colour_needs_a_terminal_and_a_terminal_type_that_can_show_it(monkeypatch):
-    from filament_kit import output
+    from spoolwarden import output
     monkeypatch.delenv("TERM")
     assert output.colour_on(Tty()) is False                 # TERM unset: no colour even at a terminal
     monkeypatch.setenv("TERM", "dumb")
@@ -699,7 +716,7 @@ def test_bytes_written_to_the_buffer_take_the_line_off_first(quick, monkeypatch)
 
 
 def test_the_waits_that_run_programs_say_so(cfg, capsys, monkeypatch, tmp_path):
-    from filament_kit import backup, output
+    from spoolwarden import backup, output
     seen: dict[str, bool] = {}
     real = output.wait
 
@@ -722,7 +739,7 @@ def test_the_waits_that_run_programs_say_so(cfg, capsys, monkeypatch, tmp_path):
 
 
 def test_the_apply_and_catalog_waits_run_programs_and_say_so(cfg, capsys, monkeypatch):
-    from filament_kit import apply, library, output
+    from spoolwarden import apply, library, output
     seen: dict[str, bool] = {}
     real = output.wait
 
@@ -744,7 +761,7 @@ def test_the_apply_and_catalog_waits_run_programs_and_say_so(cfg, capsys, monkey
 # ---------- commands whole, the right stream and exit code, names that can be typed ----------
 
 def test_a_status_fix_that_is_a_command_is_not_split(monkeypatch):
-    from filament_kit import output
+    from spoolwarden import output
     monkeypatch.setenv("COLUMNS", "40")
     lines = output.status_row("needs a look", "service filament-kit active",
                               "sudo systemctl start filament-kit")
@@ -765,7 +782,7 @@ def test_the_groupmissing_fix_is_split_into_a_fix_line(capsys, monkeypatch, secr
 
 
 def test_update_and_remote_issue_without_root_exit_3_with_the_command(cfg, capsys, monkeypatch):
-    from filament_kit import remote, updates
+    from spoolwarden import remote, updates
     monkeypatch.delenv("FK_NO_SYSTEMD", raising=False)
     monkeypatch.setattr(updates.os, "geteuid", lambda: 1000, raising=False)
     cfg_ = config.load()
@@ -785,7 +802,7 @@ def test_update_and_remote_issue_without_root_exit_3_with_the_command(cfg, capsy
 
 
 def test_remote_errors_are_on_standard_error(cfg, capsys, monkeypatch):
-    from filament_kit import remote
+    from spoolwarden import remote
     cfg_ = config.load()
     cfg_["modules"]["remote"] = False
     assert remote.issue(cfg_) == 1
@@ -812,7 +829,7 @@ def test_restore_errors_are_on_standard_error(tmp_path, capsys, monkeypatch):
 
 
 def test_backup_list_never_cuts_a_file_name_at_80_columns(capsys, monkeypatch):
-    from filament_kit import backup, output
+    from spoolwarden import backup, output
     monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     monkeypatch.setattr(output, "_is_tty", lambda stream: True)
     monkeypatch.setenv("COLUMNS", "80")
@@ -827,7 +844,7 @@ def test_backup_list_never_cuts_a_file_name_at_80_columns(capsys, monkeypatch):
 
 @pytest.mark.parametrize("columns", ["80", "40"])
 def test_reader_tokens_never_cuts_an_id_or_a_name(capsys, monkeypatch, columns):
-    from filament_kit import output, reader_tokens
+    from spoolwarden import output, reader_tokens
     monkeypatch.setattr(output, "_is_tty", lambda stream: True)
     monkeypatch.setenv("COLUMNS", columns)
     monkeypatch.setenv("TERM", "xterm")
@@ -841,7 +858,7 @@ def test_reader_tokens_never_cuts_an_id_or_a_name(capsys, monkeypatch, columns):
 
 @pytest.mark.parametrize("columns", ["80", "40"])
 def test_unpair_list_never_cuts_an_id_or_a_name(capsys, monkeypatch, columns):
-    from filament_kit import output, pairing
+    from spoolwarden import output, pairing
     monkeypatch.setattr(output, "_is_tty", lambda stream: True)
     monkeypatch.setenv("COLUMNS", columns)
     monkeypatch.setenv("TERM", "xterm")

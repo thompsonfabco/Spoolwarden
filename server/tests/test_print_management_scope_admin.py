@@ -3,10 +3,10 @@ import json
 
 import pytest
 
-from filament_kit import cli, config
-from filament_kit.cli import context
-from filament_kit.enterprise.store import restore
-from filament_kit.plugins.print_management import scope_admin
+from spoolwarden import cli, config
+from spoolwarden.cli import context
+from spoolwarden.enterprise.store import restore
+from spoolwarden.plugins.print_management import scope_admin
 from test_enterprise_pg_restore_scope import _ci, _dump, _release, _seed_policy
 
 

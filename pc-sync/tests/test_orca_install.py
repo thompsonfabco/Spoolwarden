@@ -8,9 +8,9 @@ import pytest
 
 import orca_fixture
 import studio_fixture
-from fksync import client, installer, statexml, store, studio, sync, sync_io, zips
-from fksync.store import AppDirs
-from fksync.treehash import tree_hash
+from sw_sync import client, installer, statexml, store, studio, sync, sync_io, zips
+from sw_sync.store import AppDirs, data_dirs
+from sw_sync.treehash import tree_hash
 from test_sync import INFO, PRESET, STAMP, T0, FakeClient
 
 ORCA_INFO = {"sync_info": "", "user_id": orca_fixture.USER_ID, "setting_id": "", "base_id": "RcBNzytWgwRrwXXz",
@@ -143,7 +143,7 @@ class Env:
         self.tmp = tmp_path
         self.folders = studio_fixture.make(tmp_path / "appdata", base=bs_live or {})
         self.orca = orca_fixture.make(tmp_path / "appdata", presets=orca_live or {}) if orca else None
-        self.dirs = AppDirs(tmp_path / "local" / "filament-kit-sync")
+        self.dirs = data_dirs(tmp_path / "local")
         self.dirs.ensure()
         self.n = 0
 
@@ -354,7 +354,7 @@ def test_unchanged_second_run_skips_orca_system_pack_and_secondary_state_rewrite
     orca = orca_fixture.make(tmp_path / "appdata", presets={N: (_orca_preset(N), ORCA_INFO)},
                              install=tmp_path / "pf" / "OrcaSlicer 2.5.0",
                              opc=orca_fixture.opc_blob(orca_fixture.LIBRARY))
-    dirs = AppDirs(tmp_path / "local" / "filament-kit-sync")
+    dirs = data_dirs(tmp_path / "local")
     dirs.ensure()
     live = tree_hash(folders.user_filament)
     system = tree_hash(folders.system_filament)

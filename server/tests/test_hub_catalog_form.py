@@ -1,8 +1,8 @@
 """Tests for custom catalog entry form endpoints and library token removal."""
 from __future__ import annotations
 
-from filament_kit import library, helper as setup_helper
-from filament_kit.profiles import builds
+from spoolwarden import library, helper as setup_helper
+from spoolwarden.profiles import builds
 from test_setup_page import CODE, H, Helper, client, env, helper, make, post  # noqa: F401
 
 

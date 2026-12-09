@@ -8,13 +8,13 @@ import time
 import pytest
 from starlette.testclient import TestClient
 
-from filament_kit import config, pairing, profiles
-from filament_kit.api import create_app
-from filament_kit.bridge import ams, calib3mf, loading, mapping, registry, slottest, status, usage
-from filament_kit.bridge.calib3mf import CalibResult
-from filament_kit.bridge.connection import PrinterOffline
-from filament_kit.bridge.slottest import PrinterBusy, SlotTestResult
-from filament_kit.spoolman import SpoolmanError
+from spoolwarden import config, pairing, profiles
+from spoolwarden.api import create_app
+from spoolwarden.bridge import ams, calib3mf, loading, mapping, registry, slottest, status, usage
+from spoolwarden.bridge.calib3mf import CalibResult
+from spoolwarden.bridge.connection import PrinterOffline
+from spoolwarden.bridge.slottest import PrinterBusy, SlotTestResult
+from spoolwarden.inventory_client import InventoryError
 
 CODE = "86429753"
 SERIAL = "0948AD111111111"
@@ -96,7 +96,7 @@ class FakeSM:
             return [copy.deepcopy(s) for s in self.spools.values()]
         sid = int(path.split("/")[1])
         if sid not in self.spools:
-            raise SpoolmanError("not found", 404)
+            raise InventoryError("not found", 404)
         return copy.deepcopy(self.spools[sid])
 
     def patch(self, path, body):
@@ -195,7 +195,7 @@ def test_map_none_before_any_job(client):
 def test_map_job_runs_and_reports(client, stubs, caplog):
     gate = threading.Event()
     stubs["gate"] = gate
-    with caplog.at_level(logging.INFO, logger="filament_kit"):
+    with caplog.at_level(logging.INFO, logger="spoolwarden"):
         try:
             r = client.post(f"/api/printers/{SERIAL}/map")
             assert r.status_code == 202
@@ -270,7 +270,7 @@ def test_load_default_is_a_dry_run(client, mgr, monkeypatch):
 
 def test_load_for_real(client, mgr, sm, monkeypatch, caplog):
     preset(monkeypatch)
-    with caplog.at_level(logging.INFO, logger="filament_kit"):
+    with caplog.at_level(logging.INFO, logger="spoolwarden"):
         r = client.post(f"/api/printers/{SERIAL}/slots/A1/load", json={"spool_id": 1, "dry_run": False})
     assert r.status_code == 200, r.text
     b = r.json()
@@ -369,7 +369,7 @@ def test_load_bad_request(client, body):
 
 
 def test_unload(client, sm, caplog):
-    with caplog.at_level(logging.INFO, logger="filament_kit"):
+    with caplog.at_level(logging.INFO, logger="spoolwarden"):
         r = client.post(f"/api/printers/{SERIAL}/slots/A1/unload", json={"dry_run": False})
     assert r.status_code == 200, r.text
     b = r.json()
@@ -380,7 +380,7 @@ def test_unload(client, sm, caplog):
 
 
 def test_unload_dry_run_places_an_opened_spool_by_the_rules_not_in_the_sealed_location(client, sm):
-    from filament_kit import storage          # an opened spool with no home is not sealed stock, whatever that place is
+    from spoolwarden import storage          # an opened spool with no home is not sealed stock, whatever that place is
     st = storage.current()
     st.sealed_location().sealed = False
     st.locations.insert(0, storage.Location("Sealed shelf", sealed=True))
@@ -407,7 +407,7 @@ def test_unload_empty_slot_is_404(client):
 
 def entry(**kw):
     e = {"job": "bracket", "grams": 12.5, "spool_id": 2, "slot": "A1", "observe": False}
-    from filament_kit.inventory_identity import authority_id
+    from spoolwarden.inventory_identity import authority_id
     e.update(inventory_authority=authority_id(config.load()), spool_registered="2020-01-01T00:00:00Z")
     e.update(kw)
     return usage.append(SERIAL, e)
@@ -466,7 +466,7 @@ def test_usage_unknown_printer(client):
 
 def test_undo(client, sm, caplog):
     e = entry()
-    with caplog.at_level(logging.INFO, logger="filament_kit"):
+    with caplog.at_level(logging.INFO, logger="spoolwarden"):
         r = client.post(f"/api/usage/{e['id']}/undo")
     assert r.status_code == 200, r.text
     assert r.json()["entry"]["id"] == e["id"] and r.json()["entry"]["undone"] is True
@@ -487,11 +487,11 @@ def test_undo_errors(client, monkeypatch):
     err(client.post(f"/api/usage/{old['id']}/undo"), 409, "too_old")
 
 
-def test_undo_spoolman_down(client, sm):
+def test_undo_inventory_down(client, sm):
     e = entry()
 
     def down(spool_id, grams):
-        raise SpoolmanError("connection refused")
+        raise InventoryError("connection refused")
     sm.use = down
     err(client.post(f"/api/usage/{e['id']}/undo"), 503, "spoolman_unreachable")
     sm.use = lambda spool_id, grams: None
@@ -557,7 +557,7 @@ def test_load_refused_before_the_first_status_report(client, mgr, monkeypatch):
 
 def test_map_refused_while_a_load_writes(client, mgr, monkeypatch):
     """I1: a load's write phase holds the printer; POST /map is 409 already_running with a load message."""
-    from filament_kit.bridge import mapping as mp
+    from spoolwarden.bridge import mapping as mp
     with mp.load_guard(SERIAL):
         r = client.post(f"/api/printers/{SERIAL}/map")
     err(r, 409, "already_running")
@@ -565,7 +565,7 @@ def test_map_refused_while_a_load_writes(client, mgr, monkeypatch):
 
 
 def test_cert_changed_message_says_what_to_do():
-    from filament_kit.api import middleware as api
+    from spoolwarden.api import middleware as api
     assert "reset the printer" in api.CERT_CHANGED and "IP" in api.CERT_CHANGED
 
 
@@ -609,7 +609,7 @@ def test_map_stop_with_no_job_leaves_nothing_pending(client, mapper):
     assert SERIAL not in mapper._abort_pending
 
 def test_usage_credit_refuses_replaced_dataset_and_legacy_identity(client, sm):
-    from filament_kit.inventory_identity import rotate
+    from spoolwarden.inventory_identity import rotate
     entry_a = entry()
     legacy = entry(inventory_authority=None, spool_registered=None)
     rotate(config.load())

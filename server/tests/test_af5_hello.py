@@ -2,9 +2,9 @@
 import pytest
 from starlette.testclient import TestClient
 
-from filament_kit import pairing
-from filament_kit.api import create_app
-from filament_kit.spoolman import Spoolman
+from spoolwarden import pairing
+from spoolwarden.api import create_app
+from spoolwarden.inventory_client import InventoryClient
 
 FP = "ab" * 32
 
@@ -19,7 +19,7 @@ def env(tmp_path, monkeypatch):
 
 @pytest.fixture
 def hub(spoolman_url):
-    sm = Spoolman(spoolman_url)
+    sm = InventoryClient(spoolman_url)
     sm.ensure_fields()
     return TestClient(create_app(sm=sm))
 
@@ -94,7 +94,7 @@ def test_a_normal_reason_is_unchanged(hub):
 
 
 def test_clean_line_bounds_and_cleans():
-    from filament_kit.address_texts import clean_line
+    from spoolwarden.address_texts import clean_line
     out = clean_line(EVIL)
     assert len(out) == 200 and out.endswith("…") and out.isprintable()
     assert clean_line("a\nb\x1b]0;title\x07c") == "a b c" or clean_line("a\nb\x1b]0;title\x07c") == "a bc"

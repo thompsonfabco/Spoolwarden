@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 
-from filament_kit import redact
+from spoolwarden import redact
 
 _STEP = re.compile(r"^==> step ([0-9]+) of ([0-9]+) (.+)$", re.M)
 

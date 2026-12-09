@@ -10,10 +10,11 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit import apply, cli, config, modules, release, updates
-from filament_kit.cli import cmd_core
-from filament_kit.apply import Action
-from filament_kit.apply import systemd_units as apply_systemd_units
+from fakes.hub_settings import hub_modules
+from spoolwarden import apply, cli, config, modules, release, updates
+from spoolwarden.cli import cmd_core
+from spoolwarden.apply import Action
+from spoolwarden.apply import systemd_units as apply_systemd_units
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -38,7 +39,8 @@ def _stdin(monkeypatch, text, tty=False):
 
 def _save(on, **extra):
     cfg = config.load()
-    cfg["modules"] = {n: n in on for n in modules.MODULES}
+    modules.native_settings(cfg)      # the settings a 0.8.0 Hub has: the built-in inventory
+    cfg["modules"] = hub_modules(on)
     cfg.update(extra)
     config.save(cfg)
 
@@ -153,13 +155,14 @@ def test_probes_print_nothing(tmp_path, monkeypatch):
 
 def test_ensure_fields_says_what_it_checked(capsys, spoolman_url):
     cfg = config.load()
-    cfg["spoolman_url"] = spoolman_url
+    cfg.update(inventory_backend="native", spoolman_url=spoolman_url)   # the fake answers as the built-in inventory (conftest.spoolman_url)
     config.save(cfg)
     assert cli.main(["ensure-fields"]) == 0
     assert cli.main(["ensure-fields"]) == 0
     out = capsys.readouterr().out
     assert "fields already present" not in out
-    assert "Spoolman: added the kit's extra fields" in out and "Spoolman: the kit's extra fields are in place" in out
+    assert "Inventory: added the kit's extra fields" in out and "Inventory: the kit's extra fields are in place" in out
+    assert "spoolman" not in out.lower()          # a fresh install mentions the old backend nowhere
 
 
 # ---------- B6: spoolwarden uninstall ----------
@@ -301,7 +304,7 @@ def test_install_sh_removes_the_040_setup_apply_unit(tmp_path):
 def test_passphrase_docstrings_name_only_the_claude_connector():
     """The phone web app has no sign-in: the passphrase only approves Claude's connector on /login."""
     pytest.importorskip("mcp")  # the web extra
-    from filament_kit.web import auth
+    from spoolwarden.web import auth
     if cmd_core.cmd_web_passphrase.__doc__ is None:
         pytest.skip("docstrings are stripped (python -OO)")
     doc = " ".join(cmd_core.cmd_web_passphrase.__doc__.split())

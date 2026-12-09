@@ -8,9 +8,9 @@ from pathlib import Path
 import pytest
 
 import studio_fixture
-from fksync import statexml
-from fksync import installer
-from fksync.store import AppDirs
+from sw_sync import statexml
+from sw_sync import installer
+from sw_sync.store import AppDirs
 
 A, B, C = "Acme PLA @BBL H2D", "Acme PLA @BBL H2D 0.6 nozzle", "Acme PLA @BBL H2D 0.8 nozzle"
 D, E = "Acme PETG @BBL H2D", "Acme PETG @BBL H2D 0.6 nozzle"

@@ -11,7 +11,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 TOKENS = ROOT / "tokens"
-THEME = Path("android/app/src/main/java/com/thompsonfabco/filamentkit/ui/theme")
+THEME = Path("android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/theme")
 KT = THEME / "SpoolwardenTokens.kt"
 WINDOW = Path("android/app/src/main/res/values/sw_window.xml")
 WINDOW_NIGHT = Path("android/app/src/main/res/values-night/sw_window.xml")
@@ -20,11 +20,11 @@ STRINGS = (Path("strings/en.json"), Path("strings/strings.js"))
 ANDROID_OUTPUTS = (KT, WINDOW, WINDOW_NIGHT)
 DRAWABLES = Path("android/app/src/main/res/drawable")
 ICON_SPRITE = Path("icons/sprite.svg")
-SHARED_STATIC = Path("server/filament_kit/shared_static")
-SECURITY_XML = Path("server/filament_kit/security_table.xml")
-SECURITY_OUTPUTS = (Path("android/app/src/main/java/com/thompsonfabco/filamentkit/ui/settings/SecurityTable.kt"),
+SHARED_STATIC = Path("server/spoolwarden/shared_static")
+SECURITY_XML = Path("server/spoolwarden/security_table.xml")
+SECURITY_OUTPUTS = (Path("android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/settings/SecurityTable.kt"),
                     Path("tests/allowlists/strings/"
-                         + "android/app/src/main/java/com/thompsonfabco/filamentkit/ui/settings/SecurityTable.kt".replace("/", "__")
+                         + "android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/settings/SecurityTable.kt".replace("/", "__")
                          + ".txt"))
 
 

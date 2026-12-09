@@ -11,10 +11,10 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit import config, event_kinds
-from filament_kit.enterprise import store
-from filament_kit.enterprise.store import admin_ops, audit_spool, cluster, conninfo, drill, health, pool, restore
-from filament_kit.enterprise.store.errors import StoreUnavailable
+from spoolwarden import config, event_kinds
+from spoolwarden.enterprise import store
+from spoolwarden.enterprise.store import admin_ops, audit_spool, cluster, conninfo, drill, health, pool, restore
+from spoolwarden.enterprise.store.errors import StoreUnavailable
 
 KIND = "enterprise.db_config_missing"
 

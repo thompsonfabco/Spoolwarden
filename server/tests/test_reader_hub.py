@@ -9,10 +9,10 @@ pytest.importorskip("mcp")
 
 from starlette.testclient import TestClient  # noqa: E402
 
-from filament_kit import config, modules, pairing, reader_api as reader, reader_config  # noqa: E402
-from filament_kit.api import create_app  # noqa: E402
-from filament_kit.bridge import registry  # noqa: E402
-from filament_kit.web import slots  # noqa: E402
+from spoolwarden import config, modules, pairing, reader_api as reader, reader_config  # noqa: E402
+from spoolwarden.api import create_app  # noqa: E402
+from spoolwarden.bridge import registry  # noqa: E402
+from spoolwarden.web import slots  # noqa: E402
 from test_api_printers import FakeManager  # noqa: E402
 from test_reader import AWAY, HOME, UID, FakeSM, spool  # noqa: E402
 
@@ -48,7 +48,7 @@ def hub(tmp_path, monkeypatch):
             raise slots.SlotError(err.get("message") or "", code=err.get("error"), http=r.status_code)
         return r.json()
     monkeypatch.setattr(slots.KitApi, "_call", kit_over_the_app)
-    monkeypatch.setattr("filament_kit.api.routes_bridge.pending.load_or_wait",
+    monkeypatch.setattr("spoolwarden.api.routes_bridge.pending.load_or_wait",
                         lambda manager, sm, serial, label, spool_id, dry, **kw: {"preset": dict(PRESET), "dry_run": dry,
                                                                                   "confirmed": None, "spool": {"id": spool_id}})
     (tmp_path / "state" / "reader-fw").mkdir()

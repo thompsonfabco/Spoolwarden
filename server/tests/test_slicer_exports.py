@@ -4,8 +4,8 @@ import json
 import zipfile
 
 import pytest
-from filament_kit.profiles import exports
-from filament_kit.profiles.errors import ProfileError
+from spoolwarden.profiles import exports
+from spoolwarden.profiles.errors import ProfileError
 
 
 def target(key="prusa", files=None):
@@ -30,7 +30,7 @@ def test_roundtrip(tmp_path):
 
 @pytest.mark.parametrize("slicer", ["prusa", "superslicer"])
 def test_presets_module_exports_native_inventory(tmp_path, slicer):
-    from filament_kit.plugins.presets.plugin import PLUGIN
+    from spoolwarden.plugins.presets.plugin import PLUGIN
 
     registry = exports.build_registry(PLUGIN.slicer_exports)
     records = [{"id": 7, "material": "PETG", "color_hex": "c0ffee", "diameter": 1.75,

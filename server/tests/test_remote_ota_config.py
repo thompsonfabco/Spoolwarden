@@ -18,14 +18,14 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 from starlette.testclient import TestClient
 
-from filament_kit import config, reader_api, reader_config, reader_tokens
-from filament_kit.setup_console import device_tab
-from filament_kit.setup_page import Refused
-from filament_kit.station import flow, guard, ota
-from filament_kit.station import http as station_http
-from filament_kit.station import page as station_page
-from filament_kit.station import settings as station_settings
-from filament_kit.station import state as st
+from spoolwarden import config, reader_api, reader_config, reader_tokens
+from spoolwarden.setup_console import device_tab
+from spoolwarden.setup_page import Refused
+from spoolwarden.station import flow, guard, ota
+from spoolwarden.station import http as station_http
+from spoolwarden.station import page as station_page
+from spoolwarden.station import settings as station_settings
+from spoolwarden.station import state as st
 
 
 @pytest.fixture

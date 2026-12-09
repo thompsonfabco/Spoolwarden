@@ -12,16 +12,16 @@ import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
-from filament_kit import api, cli, config, pairing, helper as setup_helper, setup_page
-from filament_kit.enterprise import ldap_auth, login_gate, mfa, policy, root_mfa, secrets_store, sessions, users
-from filament_kit.enterprise.auth import helper_client, password_hash, pending as auth_pending, signin
-from filament_kit.enterprise.auth.types import ClientContext
-from filament_kit.enterprise.store import get as get_store
-from filament_kit.enterprise.store.repos import signin as signin_repos
-from filament_kit.spoolman import Spoolman
+from spoolwarden import api, cli, config, pairing, helper as setup_helper, setup_page
+from spoolwarden.enterprise import ldap_auth, login_gate, mfa, policy, root_mfa, secrets_store, sessions, users
+from spoolwarden.enterprise.auth import helper_client, password_hash, pending as auth_pending, signin
+from spoolwarden.enterprise.auth.types import ClientContext
+from spoolwarden.enterprise.store import get as get_store
+from spoolwarden.enterprise.store.repos import signin as signin_repos
+from spoolwarden.inventory_client import InventoryClient
 
-ORIGIN = {"Origin": "https://workshop-hub:8710"}
-DN = "uid=alice,ou=people,dc=example,dc=test"
+ORIGIN = {"Origin": "https://workshop-hub:8710"}  # Same-origin header the browser-login posts carry.
+DN = "uid=alice,ou=people,dc=example,dc=test"  # Directory entry of the LDAP test user.
 
 
 @pytest.fixture(autouse=True)
@@ -94,7 +94,7 @@ def _setup_client(ip: str = "127.0.0.1", helper=None) -> TestClient:
 
 @pytest.fixture
 def api_app(spoolman_url):
-    sm = Spoolman(spoolman_url)
+    sm = InventoryClient(spoolman_url)
     sm.ensure_fields()
     return api.create_app(sm=sm)
 
@@ -114,8 +114,8 @@ def _make_pending_mfa(user: dict, *, kind: str = "browser", first_method: str = 
     helper's proof of the password, which the second factor's proof joins (without it a right code alone is one
     factor, and the helper refuses the session `mfa_required`). It counts against `client_ip`'s cap of pending
     sign-ins (and its IPv6 /64's), so a test that needs many gives each its own client address."""
-    from filament_kit.enterprise import pending_cap
-    from filament_kit.enterprise.store.repos import credentials as cred_repos
+    from spoolwarden.enterprise import pending_cap
+    from spoolwarden.enterprise.store.repos import credentials as cred_repos
 
     ref, ref_hash = auth_pending.new_ref()       # the reference and its SHA-256, as the engine makes them
     helper_st = get_store("helper")
@@ -169,7 +169,7 @@ def _clear_delays(user_id: str) -> None:
     """Lift the administrator's back-off delay markers (the delay is real time, kept by the database's clock; the test
     does not wait it out): the engine's per-address delay and the lockout tiers' delays (`users.reserve_attempt`,
     keyed on the administrator's id), which both hold the address that failed."""
-    from filament_kit.enterprise.store.repos import lockout as lockout_repo
+    from spoolwarden.enterprise.store.repos import lockout as lockout_repo
 
     # a prefix delete is the helper's maintenance task's or the built-in administrator's (api.marker_delete_prefix)
     with get_store("helper").write.helper() as tx:
@@ -271,7 +271,7 @@ def test_f011_thirty_wrong_codes_over_six_challenges_from_three_ips_lock_the_acc
     u = users.create_user("dave", "operator", password="Lm2-violet-anchor-77")
     secret = _enrol(u["id"])
     _toggles()
-    clients = [_api_client(api_app, ip) for ip in ("192.168.1.11", "192.168.1.12", "192.168.1.13")]
+    clients = [_api_client(api_app, ip) for ip in ("192.0.2.11", "192.0.2.12", "192.0.2.13")]
     for i in range(6):
         c = clients[i % 3]
         r = c.post("/api/auth/login", json={"username": "dave", "password": "Lm2-violet-anchor-77"})
@@ -504,7 +504,7 @@ def test_f036_corrupt_state_is_not_overwritten_and_delete_prunes(pg_role_conn):
         ).fetchone()[0]
     assert gone_cnt == 0
     assert keep_cnt >= 1
-    from filament_kit.enterprise import root_mfa
+    from spoolwarden.enterprise import root_mfa
     assert root_mfa.verify(keep["id"], mfa.totp_code(keep_secret)) is True
 
 
@@ -539,7 +539,7 @@ def test_f039_admin_is_delayed_not_locked():
 
 
 def test_f039_backoff_grows_and_is_capped():
-    from filament_kit.enterprise.auth.signin import lockout as signin_lockout
+    from spoolwarden.enterprise.auth.signin import lockout as signin_lockout
     base = signin.ADMIN_BACKOFF_BASE_S
     assert signin_lockout._admin_delay_seconds(4, 5) == 0
     assert signin_lockout._admin_delay_seconds(5, 5) == 0                    # up to lock_max tries: no delay
@@ -617,7 +617,7 @@ def test_f047_root_cli_issues_a_code_for_the_create_admin_flow(monkeypatch, caps
     assert cli.main(["enterprise", "mfa-enrol-code", "chief"]) == 0
     out = capsys.readouterr().out
     code = next(w for w in out.split() if w.count("-") == 3 and len(w) == 19)
-    from filament_kit.enterprise import root_mfa     # the code is kept and checked by the root helper (E11 c)
+    from spoolwarden.enterprise import root_mfa     # the code is kept and checked by the root helper (E11 c)
     assert root_mfa.consume_enrol_code(boss["id"], code) is True
 
 
@@ -810,7 +810,7 @@ def _guesses_per_day(admin: bool) -> int:
         fails.append(float(t))
         tries += 1
         if admin:
-            from filament_kit.enterprise.auth.signin import lockout as signin_lockout
+            from spoolwarden.enterprise.auth.signin import lockout as signin_lockout
             wait_until = t + signin_lockout._admin_delay_seconds(len(fails), lock_max)
     return tries
 
@@ -913,7 +913,7 @@ def test_q2_slow_attacker_cannot_keep_the_admin_out_from_another_network(monkeyp
 
     admin = users.create_user("chief2", "administrator", password="Tq7-zebra-lantern-94")
     pol = _toggles()
-    from filament_kit.enterprise.users import roles_binding as users_roles_binding
+    from spoolwarden.enterprise.users import roles_binding as users_roles_binding
     clock = _Clock()
     monkeypatch.setattr(users_roles_binding, "time", clock)
     per_client = "client" in inspect.signature(users.reserve_attempt).parameters

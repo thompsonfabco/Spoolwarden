@@ -1,7 +1,7 @@
 """Native export staging and reconciliation preserve user-owned presets."""
 import pytest
-from fksync import store
-from fksync.export_install import NativeAdapter, install, negotiate, stage, reconcile, restore_previous
+from sw_sync import store
+from sw_sync.export_install import NativeAdapter, install, negotiate, stage, reconcile, restore_previous
 
 
 def test_native_install_preserves_local_edits_and_deletions(tmp_path):
@@ -32,7 +32,7 @@ def test_native_install_refuses_running_slicer(tmp_path):
 def test_cli_installs_only_reviewed_prusa_settings(tmp_path, monkeypatch):
     from dataclasses import replace
     from types import SimpleNamespace
-    from fksync import __main__ as cli, prusa, sync_slicers
+    from sw_sync import __main__ as cli, prusa, sync_slicers
 
     live = tmp_path / "PrusaSlicer" / "filament"
     live.mkdir(parents=True)
@@ -125,7 +125,7 @@ def test_interrupted_native_update_reconciles_without_replay(tmp_path, monkeypat
 
 def test_offline_cli_recovery(tmp_path, monkeypatch, capsys):
     from dataclasses import replace
-    from fksync import __main__ as cli, prusa, sync_slicers
+    from sw_sync import __main__ as cli, prusa, sync_slicers
 
     live = tmp_path / "filament"
     live.mkdir()
@@ -151,11 +151,11 @@ def test_native_commands_from_packaged_script_entry(tmp_path, monkeypatch, capsy
     import runpy
     import sys
     from pathlib import Path
-    from fksync import __main__ as cli
+    from sw_sync import __main__ as cli
 
     for command, message in ((["exports", "--target", "unregistered", "--plan"], "locally supported"),
                              (["recover", "--help"], "--reconcile")):
-        monkeypatch.setattr(sys, "argv", ["filament-kit-sync", "--localappdata", str(tmp_path), *command])
+        monkeypatch.setattr(sys, "argv", ["spoolwarden-sync", "--localappdata", str(tmp_path), *command])
         with pytest.raises(SystemExit) as result:
             runpy.run_path(str(Path(cli.__file__)), run_name="__main__")
         assert result.value.code == (1 if command[0] == "exports" else 0)

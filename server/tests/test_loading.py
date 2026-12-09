@@ -5,12 +5,12 @@ import threading
 
 import pytest
 
-from filament_kit import inventory, profiles, storage
-from filament_kit.bridge import ams, connection, loading, registry, slottest
-from filament_kit.bridge.connection import Manager, PrinterOffline, UnknownPrinter
-from filament_kit.bridge.registry import Printer
-from filament_kit.spoolman import Spoolman
-from filament_kit.inventory import mutations as inv_mutations
+from spoolwarden import inventory, profiles, storage
+from spoolwarden.bridge import ams, connection, loading, registry, slottest
+from spoolwarden.bridge.connection import Manager, PrinterOffline, UnknownPrinter
+from spoolwarden.bridge.registry import Printer
+from spoolwarden.inventory_client import InventoryClient
+from spoolwarden.inventory import mutations as inv_mutations
 from fakes.fake_paho import FakeClient, FakePrinter
 
 SERIAL = "S1"
@@ -71,7 +71,7 @@ def rig(report):
 
 @pytest.fixture
 def sm(spoolman_url):
-    s = Spoolman(spoolman_url)
+    s = InventoryClient(spoolman_url)
     s.ensure_fields()
     return s
 
@@ -115,7 +115,7 @@ def prev(s):
     return None if v is None else inventory.prev_entry(s)[0]
 
 
-def test_load_writes_the_slot_then_spoolman(rig, sm, fil):
+def test_load_writes_the_slot_then_inventory(rig, sm, fil):
     m, printer, client = rig
     printer.push({"nozzle_diameter": "0.6",            # not in the real capture: added here; a top-level value
                   "device": {"nozzle": {"info": [{"id": 0, "diameter": 0.2}]}}})   # wins over the per-nozzle list
@@ -439,7 +439,7 @@ def test_unconfirmed_write_is_reported_not_raised(rig, sm, fil):
     assert sm.get(f"spool/{s['id']}")["location"] == LOC_A2
 
 
-def test_refused_write_leaves_spoolman_untouched(rig, sm, fil, spoolman_fake_store):
+def test_refused_write_leaves_inventory_untouched(rig, sm, fil, spoolman_fake_store):
     m, printer, client = rig
     printer.refuse[(0, 1)] = {"result": "fail", "reason": "nope"}
     s = spool(sm, fil, "Rack 1")
@@ -573,7 +573,7 @@ def test_clear_of_the_slot_the_running_print_feeds_is_refused(rig, sm, fil, monk
 
 # ---------------------------------------------------------------- I1: one writer per printer (load vs mapping)
 
-from filament_kit.bridge import mapping  # noqa: E402
+from spoolwarden.bridge import mapping  # noqa: E402
 
 
 class FakeFcntl:
@@ -723,8 +723,8 @@ def test_calibrated_external_missing_from_the_report_keeps_kind_ext(rig):
 
 @pytest.fixture
 def evstore(tmp_path):
-    from filament_kit import event_sink
-    from filament_kit.events import EventStore
+    from spoolwarden import event_sink
+    from spoolwarden.events import EventStore
     s = EventStore(tmp_path / "state" / "events")
     event_sink.set_sink(event_sink.StoreSink(s))
     yield s

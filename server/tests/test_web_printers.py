@@ -19,9 +19,9 @@ pytest.importorskip("mcp")
 
 from starlette.testclient import TestClient  # noqa: E402
 
-from filament_kit import config, modules  # noqa: E402
-from filament_kit.web import app as web_app, auth  # noqa: E402
-from filament_kit.web.slots import SlotError  # noqa: E402
+from spoolwarden import config, modules  # noqa: E402
+from spoolwarden.web import app as web_app, auth  # noqa: E402
+from spoolwarden.web.slots import SlotError  # noqa: E402
 
 PUBLIC = "https://mcp.example.test/filament"
 ORIGIN = "https://mcp.example.test"
@@ -31,7 +31,7 @@ AWAY = ("203.0.113.9", 50000)
 PASS = "correct horse battery"
 SERIAL = "0948ZZ0A0000001"
 OTHER = "03W00X123456789"
-STATIC = Path(__file__).resolve().parent.parent / "filament_kit" / "web" / "static"
+STATIC = Path(__file__).resolve().parent.parent / "spoolwarden" / "web" / "static"
 
 STATUS = {"gcode_state": "RUNNING", "stage": "Printing", "job": "benchy", "percent": 42, "layer": 10,
           "total_layers": 50, "remaining_min": 30, "eta": None, "temps": [{"name": "Nozzle", "cur": 200, "tgt": 220}],
@@ -121,8 +121,8 @@ def make_app(env, kit, **web_cfg):
     cfg = config.load()
     cfg["web"] = {**cfg["web"], **web_cfg}
     config.save(cfg)
-    from filament_kit.spoolman import Spoolman
-    return web_app.build_app(cfg, sm=Spoolman("http://127.0.0.1:9"), store=auth.Store(web_app.oauth_file()),
+    from spoolwarden.inventory_client import InventoryClient
+    return web_app.build_app(cfg, sm=InventoryClient("http://127.0.0.1:9"), store=auth.Store(web_app.oauth_file()),
                              lockout=auth.Lockout(), kit_api=kit)
 
 
@@ -164,7 +164,7 @@ def test_page_hides_the_tab_without_the_printers_module(env, kit):
 
 
 def test_csp_adds_only_media_src_self_with_the_printers_tab(app, env, kit):
-    from filament_kit.web import intake
+    from spoolwarden.web import intake
     base = intake.HEADERS["Content-Security-Policy"]
     csp = signed(app).get("/intake").headers["content-security-policy"]
     assert "media-src 'self' blob:;" in csp and "unsafe" not in csp
@@ -322,7 +322,7 @@ def test_camera_off_the_lan_is_refused(app, kit):
 # ---------- SSE ----------
 
 def test_event_stream_polls_pings_and_stops(env, kit):
-    from filament_kit.web import printers_app
+    from spoolwarden.web import printers_app
     pa = printers_app.PrintersApp(None, kit)
     pa.poll, pa.ping = 0.02, 0.1
 
@@ -353,7 +353,7 @@ def test_event_stream_polls_pings_and_stops(env, kit):
 
 
 def test_streams_on_one_printer_share_one_kit_call_per_tick(env, kit):
-    from filament_kit.web import printers_app
+    from spoolwarden.web import printers_app
     pa = printers_app.PrintersApp(None, kit)
     pa.poll, pa.ping = 0.2, 5
 
@@ -374,12 +374,12 @@ def test_streams_on_one_printer_share_one_kit_call_per_tick(env, kit):
 
 
 def test_event_stream_throttle_is_one_second_by_default(env, kit):
-    from filament_kit.web import printers_app
+    from spoolwarden.web import printers_app
     assert printers_app.POLL_SECONDS >= 1.0 and printers_app.PING_SECONDS == 25.0
 
 
 def test_event_stream_survives_a_kit_outage(env, kit):
-    from filament_kit.web import printers_app
+    from spoolwarden.web import printers_app
     pa = printers_app.PrintersApp(None, kit)
     pa.poll, pa.ping = 0.01, 5
     kit.down = True
@@ -417,19 +417,19 @@ def test_events_route_over_http(env, kit):
 # ---------- Web Push ----------
 
 def test_push_off_by_default_runs_no_push_code(env, kit):
-    sys.modules.pop("filament_kit.web.push", None)
+    sys.modules.pop("spoolwarden.web.push", None)
     app = make_app(env, kit)
     c = signed(app)
     assert "data-push='0'" in c.get("/intake").text
     for path in ("/push/key",):
         assert c.get(P + path).status_code == 404
     assert c.post(P + "/push/subscribe", json={}, headers=H).status_code == 404
-    assert "filament_kit.web.push" not in sys.modules
+    assert "spoolwarden.web.push" not in sys.modules
 
 
 @pytest.fixture
 def pushapp(env, kit, monkeypatch):
-    from filament_kit.web import push
+    from spoolwarden.web import push
     monkeypatch.setattr(push, "available", lambda: True)
     answer = {"code": 201}
 
@@ -479,7 +479,7 @@ def test_push_store_unsubscribe_and_file_mode(pushapp, env):
 
 
 def test_push_send_drops_dead_subscriptions(env):
-    from filament_kit.web import push
+    from spoolwarden.web import push
     sent, store = [], push.Store(config.paths().web / "push.xml")
     store.add({"endpoint": "https://fcm.googleapis.com/a", "keys": {"p256dh": "k", "auth": "a"}})
     store.add({"endpoint": "https://fcm.googleapis.com/dead", "keys": {"p256dh": "k", "auth": "a"}})
@@ -500,7 +500,7 @@ def test_kitapi_raw_streams_and_errors_carry_the_http_status(env, monkeypatch):
     from starlette.routing import Route
     from fakes import readers_fake
     from conftest import free_port
-    from filament_kit.web import slots
+    from spoolwarden.web import slots
 
     async def cam(request):
         assert request.headers["authorization"] == "Bearer tok"
@@ -538,7 +538,7 @@ class _Req:
 
 def test_camera_counter_cannot_leak_when_the_response_is_never_sent(env, kit):
     import gc
-    from filament_kit.web import printers_app
+    from spoolwarden.web import printers_app
     pa = printers_app.PrintersApp(None, kit)
 
     async def open_one():
@@ -551,7 +551,7 @@ def test_camera_counter_cannot_leak_when_the_response_is_never_sent(env, kit):
 
 
 def test_camera_counter_released_after_serving_and_on_open_failure(env, kit):
-    from filament_kit.web import printers_app
+    from spoolwarden.web import printers_app
     pa = printers_app.PrintersApp(None, kit)
 
     async def serve():
@@ -573,7 +573,7 @@ def test_camera_counter_released_after_serving_and_on_open_failure(env, kit):
 
 
 def test_over_the_stream_cap_the_phone_gets_a_message(env, kit):
-    from filament_kit.web import printers_app
+    from spoolwarden.web import printers_app
     pa = printers_app.PrintersApp(None, kit)
     pa.streams = printers_app.MAX_STREAMS
     r = asyncio.run(pa.events_route(_Req()))
@@ -595,7 +595,7 @@ def test_hls_relay_passes_the_kit_error_through(app, kit):
 
 def test_stream_count_returns_to_zero_when_the_client_closes(env, kit, monkeypatch):
     import httpx2
-    from filament_kit.web import printers_app
+    from spoolwarden.web import printers_app
     from fakes import readers_fake
     from conftest import free_port
     seen = []
@@ -628,17 +628,29 @@ def test_stream_count_returns_to_zero_when_the_client_closes(env, kit, monkeypat
 
 
 def test_print_error_in_the_kit_status():
-    from filament_kit.bridge import status
+    from spoolwarden.bridge import status
     assert status.summarize({"print_error": 0x0300_4001}, [])["print_error"] == "0300_4001"
     assert status.summarize({}, [])["print_error"] == ""
 
 
 def test_push_unavailable_is_said_at_key_and_test(pushapp, monkeypatch):
-    from filament_kit.web import push
+    from spoolwarden.web import push
     monkeypatch.setattr(push, "available", lambda: False)
     c = signed(pushapp)
     for r in (c.get(P + "/push/key"), c.post(P + "/push/test", headers=H)):
         assert r.status_code == 400 and "pywebpush is not installed" in r.json()["error"]
+
+
+def test_push_install_hint_names_the_dist_that_has_the_push_extra():
+    """The hint and the user guide name the dist whose pyproject defines the `push` extra."""
+    import tomllib
+    from spoolwarden.web import push
+    server = Path(__file__).resolve().parent.parent
+    project = tomllib.loads((server / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    assert "push" in project["optional-dependencies"]
+    hint = f"pip install '{project['name']}[push]'"
+    assert hint in push.NOT_INSTALLED
+    assert hint in (server.parent / "docs" / "user-guide.md").read_text(encoding="utf-8")
 
 
 def test_push_caps_subscriptions_and_rate_limits_test(pushapp, env):
@@ -659,7 +671,7 @@ def test_push_caps_subscriptions_and_rate_limits_test(pushapp, env):
 
 
 def test_push_test_says_when_the_push_service_cannot_be_reached(pushapp, monkeypatch):
-    from filament_kit.web import push
+    from spoolwarden.web import push
     monkeypatch.setattr(push, "TEST_EVERY", 0.0)
     c = signed(pushapp)
     assert c.post(P + "/push/subscribe", json=good_sub(), headers=H).status_code == 200
@@ -675,7 +687,7 @@ def test_push_test_says_when_the_push_service_cannot_be_reached(pushapp, monkeyp
 
 
 def test_push_test_says_when_every_subscription_is_gone(pushapp, monkeypatch):
-    from filament_kit.web import push
+    from spoolwarden.web import push
     monkeypatch.setattr(push, "TEST_EVERY", 0.0)
     c = signed(pushapp)
     assert c.post(P + "/push/subscribe", json=good_sub(), headers=H).status_code == 200
@@ -685,7 +697,7 @@ def test_push_test_says_when_every_subscription_is_gone(pushapp, monkeypatch):
 
 
 def test_push_test_refuses_with_409_when_no_subscriptions_and_reports_partial_failures(pushapp, monkeypatch):
-    from filament_kit.web import push
+    from spoolwarden.web import push
     c = signed(pushapp)
     r = c.post(P + "/push/test", headers=H)
     assert r.status_code == 409 and r.json()["code"] == "no_subscriptions"
@@ -707,7 +719,7 @@ def test_push_test_refuses_with_409_when_no_subscriptions_and_reports_partial_fa
 def _two_subs_and_a_clock(monkeypatch):
     """A store with two subscriptions and a fake clock (patched into push) that moves only when told to."""
     import types
-    from filament_kit.web import push
+    from spoolwarden.web import push
     store = push.Store(config.paths().web / "push.xml")
     for n in "ab":
         store.add({"endpoint": f"https://fcm.googleapis.com/{n}", "keys": {"p256dh": "k", "auth": "a"}})
@@ -717,7 +729,7 @@ def _two_subs_and_a_clock(monkeypatch):
 
 
 def test_push_send_all_stops_trying_after_its_budget(env, monkeypatch):
-    from filament_kit.web import push
+    from spoolwarden.web import push
     store, now = _two_subs_and_a_clock(monkeypatch)
     tried = []
 
@@ -730,7 +742,7 @@ def test_push_send_all_stops_trying_after_its_budget(env, monkeypatch):
 
 
 def test_push_send_all_tries_one_subscription_even_when_the_budget_is_spent(env, monkeypatch):
-    from filament_kit.web import push
+    from spoolwarden.web import push
     store, now = _two_subs_and_a_clock(monkeypatch)
     tried = []
 
@@ -743,7 +755,7 @@ def test_push_send_all_tries_one_subscription_even_when_the_budget_is_spent(env,
 
 
 def test_push_send_all_budget_starts_after_the_subscriptions_are_read(env, monkeypatch):
-    from filament_kit.web import push
+    from spoolwarden.web import push
     store, now = _two_subs_and_a_clock(monkeypatch)
     tried, real_subs = [], store.subs
 
@@ -925,7 +937,7 @@ def test_a_not_found_refusal_keeps_the_kits_own_words(slotapp, slotkit):
 
 
 def test_tagged_names_the_last_tapped_spool(slotapp, monkeypatch):
-    from filament_kit.web import mcp_tools
+    from spoolwarden.web import mcp_tools
     monkeypatch.setattr(mcp_tools.Tools, "tag_state", lambda self: {
         "nfc_id": "04AABBCCDD", "spool": {"id": 9, "vendor": "Acme", "name": "PLA Black", "location": "Rack 1",
                                           "remaining_g": 800, "extra": {"x": 1}}, "near": [], "text": "t"})
@@ -1052,6 +1064,51 @@ def test_add_edit_and_forget_go_to_the_kit_with_only_their_keys(managing):
     assert ("DELETE", "/api/printers/sv08-max") in kit.calls
 
 
+def test_the_klipper_listeners_note_passes_through_add_edit_and_forget_and_is_shown(managing, monkeypatch):
+    app, kit = managing
+    note = "The Klipper compatibility listener admits this printer now."
+    screen = "#inventory/klipper"        # the console screen the Hub names when it could not change the listener itself
+    monkeypatch.setattr(kit, "post", lambda path, body: {"printer": {"id": "voron", "name": "Voron"}, "listener": note, "console_path": screen})
+    monkeypatch.setattr(kit, "patch", lambda path, body: {"printer": {"id": "voron", "name": "Voron"}, "changed": ["address"], "listener": note, "console_path": screen})
+    monkeypatch.setattr(kit, "delete", lambda path: {"ok": True, "id": "voron", "listener": note, "console_path": screen})
+    with TestClient(app, base_url=ORIGIN, client=HOME) as c:
+        added = c.post(P + "/add", headers=H, json={"family": "klipper", "host": "voron.local", "name": "Voron"})
+        assert added.json()["listener"] == note and added.json()["console_path"] == screen and added.json()["printer"]["id"] == "voron"
+        edited = c.post(P + "/voron/edit", headers=H, json={"address": "voron2.local"})
+        assert edited.json()["listener"] == note and edited.json()["console_path"] == screen
+        gone = c.post(P + "/voron/forget", headers=H, json={}).json()
+        assert gone["listener"] == note and gone["console_path"] == screen
+    for name in ("printers-add.js", "printers-mapping.js"):
+        assert "listenerToast(" in (STATIC / name).read_text(encoding="utf-8")        # the note is shown beside the add, the edit and the forget
+    assert 't("printers_listener_note"' in (STATIC / "printers-helpers.js").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("hub_page, path, action", [("https://hub.test/setup/", "#inventory/klipper", True), ("", "#inventory/klipper", False),
+                                                    ("https://hub.test/setup/", None, False)])
+def test_the_listener_toast_opens_the_consoles_klipper_screen_only_when_the_hub_names_it_and_its_page_is_reachable(hub_page, path, action):
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    helpers = (STATIC / "printers-helpers.js").read_text(encoding="utf-8")
+    fn = helpers[helpers.index("export function listenerToast("):helpers.index("export const lineNodes")].replace("export ", "", 1)
+    harness = f"""
+const HUB_PAGE = {json.dumps(hub_page)}, t = (key) => key, toasts = [], location = {{ href: "" }};
+const SW = {{ toast: (text, kind, o) => toasts.push({{ text, kind, o }}) }};
+{fn}
+listenerToast({{ listener: "the note", console_path: {json.dumps(path)} }});
+listenerToast({{}});
+const o = toasts[0].o;
+if (o.action) o.action.run();
+console.log(JSON.stringify({{ count: toasts.length, text: toasts[0].text, label: o.action ? o.action.label : null, href: location.href }}));
+"""
+    out = json.loads(subprocess.run([node, "-e", harness], capture_output=True, encoding="utf-8", check=True).stdout)
+    assert out["count"] == 1 and out["text"] == "printers_listener_note"        # a change without a note says nothing
+    assert (out["label"], out["href"]) == (("inv_open_console", hub_page + path) if action else (None, ""))
+
+
 def test_scan_test_and_clear_pass_to_the_kit_with_only_their_keys(managing):
     """the guided add's Klipper search and test, and Clear slot, are twins of the kit's routes."""
     app, kit = managing
@@ -1100,7 +1157,7 @@ def test_the_guided_add_and_clear_slot_are_in_the_script():
 
 def test_a_field_the_kit_names_reaches_the_printers_tab(managing, monkeypatch):
     """the kit's `field` (api.py) travels through the web unit's answer to the page."""
-    from filament_kit.web.slots import SlotError
+    from spoolwarden.web.slots import SlotError
     app, kit = managing
 
     def refuse(path, body):
@@ -1115,7 +1172,7 @@ def test_a_field_the_kit_names_reaches_the_printers_tab(managing, monkeypatch):
 def test_kit_api_client_keeps_the_kits_field(monkeypatch):
     import io
     import urllib.error
-    from filament_kit.web import slots
+    from spoolwarden.web import slots
     body = b'{"error": "bad_request", "message": "port must be 1 to 65535", "field": "port"}'
 
     def fail(req, timeout, context=None):
@@ -1132,7 +1189,7 @@ def test_kit_api_client_keeps_the_kits_field(monkeypatch):
 @pytest.mark.parametrize("legacy", [False, True])
 def test_kit_api_client_reads_auto_and_undo_refusals_in_both_shapes(monkeypatch, path, code, legacy):
     import urllib.error
-    from filament_kit.web import slots
+    from spoolwarden.web import slots
 
     message = "That choice is no longer available."
     refusal = {"error": message, "code": code} if legacy else {"error": code, "message": message}
@@ -1172,7 +1229,7 @@ def test_at_the_public_address_printer_changes_are_off_by_default(env):
 
 
 def test_the_page_the_kit_server_serves_at_home_may_always_change_printers(env):
-    from filament_kit.web.printers_app import PrintersApp
+    from spoolwarden.web.printers_app import PrintersApp
 
     class Intake:
         origin = None              # api._intake_web_app: no public URL, home network only
@@ -1233,8 +1290,8 @@ def test_a_klipper_printer_is_reachable_by_its_slug(app, kit, monkeypatch):
 
 def test_every_printer_route_takes_the_id_shape_the_kit_makes():
     """One id check for all of them: the kit's Bambu serials and Klipper slugs (registry.slug), never a path."""
-    from filament_kit.bridge import registry
-    from filament_kit.web import printers_app as pa
+    from spoolwarden.bridge import registry
+    from spoolwarden.web import printers_app as pa
     for good in ("0948ZZ0A0000001", registry.slug("SV08 MAX", set()), registry.slug("Voron 2.4 #1", set()), "printer-2"):
         assert pa.ENTRY.fullmatch(good), good
     for bad in ("..", "a/b", "a b", "x" * 65, ""):
@@ -1259,7 +1316,7 @@ def test_manage_printers_uses_inline_fields_not_prompts():
 
 
 def test_the_list_carries_the_printer_family(app):
-    from filament_kit.web.printers_app import LIST_FIELDS
+    from spoolwarden.web.printers_app import LIST_FIELDS
     assert "family" in LIST_FIELDS
 
 

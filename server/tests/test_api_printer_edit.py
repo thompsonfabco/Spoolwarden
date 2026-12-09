@@ -4,9 +4,9 @@ import logging
 import pytest
 from starlette.testclient import TestClient
 
-from filament_kit import config, pairing
-from filament_kit.api import create_app
-from filament_kit.bridge import family, registry
+from spoolwarden import config, pairing
+from spoolwarden.api import create_app
+from spoolwarden.bridge import family, registry
 
 CODE = "12345678"
 SERIAL = "01P00A111111111"
@@ -264,7 +264,7 @@ def test_unknown_printer_is_404_for_both():
 def test_delete_forgets_the_printer_and_logs_it(caplog):
     _bambu()
     c, b, _ = _client()
-    with caplog.at_level(logging.INFO, logger="filament_kit.api"):
+    with caplog.at_level(logging.INFO, logger="spoolwarden.api"):
         r = c.delete(f"/api/printers/{SERIAL}")
     assert r.status_code == 200 and r.json() == {"ok": True, "id": SERIAL}
     assert SERIAL not in registry.load() and b.synced == 1
@@ -275,7 +275,7 @@ def test_delete_forgets_the_printer_and_logs_it(caplog):
 def test_edit_log_names_keys_never_values(caplog):
     _bambu()
     c, _, _ = _client()
-    with caplog.at_level(logging.INFO, logger="filament_kit.api"):
+    with caplog.at_level(logging.INFO, logger="spoolwarden.api"):
         c.patch(f"/api/printers/{SERIAL}", json={"access_code": "87654321"})
     line = next(m for m in caplog.messages if "printer edit" in m)
     assert "access_code" in line and "87654321" not in line
@@ -296,8 +296,8 @@ def test_a_family_whose_module_is_off_is_409_module_off():
 
 def _web_client(name, changes=None):
     """A client with a web-role token: the kit's own phone web app (INTAKE_DEVICE) or the web module's."""
-    from filament_kit import web_access
-    from filament_kit.web.slots import INTAKE_DEVICE
+    from spoolwarden import web_access
+    from spoolwarden.web.slots import INTAKE_DEVICE
     if changes is not None:
         config.save({"web": {"printer_changes": changes}})
     c, b, k = _client(token=False)
@@ -335,6 +335,6 @@ def test_the_kits_own_phone_web_app_may_always_change_printers():
 
 def test_the_web_unit_may_add_edit_and_forget_for_the_phone_web_app():
     """Parity gap 3: the phone web app's Manage printers calls these with its own (web) token."""
-    from filament_kit.api.middleware import WEB_ROUTES
+    from spoolwarden.api.middleware import WEB_ROUTES
     for route in (("POST", "/api/printers"), ("PATCH", "/api/printers/{id}"), ("DELETE", "/api/printers/{id}")):
         assert route in WEB_ROUTES

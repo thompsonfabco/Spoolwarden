@@ -5,9 +5,9 @@ import pytest
 
 from fakes.fake_ftps import FakeFtps
 from fakes.fake_paho import LEAF, FakeClient, FakePrinter
-from filament_kit.bridge import ams, calib3mf, connection, ftps, mapping, registry, slottest, snapshot
-from filament_kit.bridge.connection import Manager
-from filament_kit.bridge.registry import Printer
+from spoolwarden.bridge import ams, calib3mf, connection, ftps, mapping, registry, slottest, snapshot
+from spoolwarden.bridge.connection import Manager
+from spoolwarden.bridge.registry import Printer
 from test_slottest import REPORT, assert_back_to_original, no_test_colour_left
 
 SERIAL = "0948ZZ0A0000001"

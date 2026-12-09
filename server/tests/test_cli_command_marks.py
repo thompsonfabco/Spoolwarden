@@ -12,8 +12,8 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit import cli, output
-from filament_kit.cli import cmd_station, printer_map, reader_usb
+from spoolwarden import cli, output
+from spoolwarden.cli import cmd_station, printer_map, reader_usb
 
 ROOT = Path(cli.__file__).resolve().parent.parent
 # the modules whose texts the command line prints (an error, a note, a row, a result); not the setup page's, not the
@@ -301,7 +301,7 @@ def test_no_module_builds_a_marker_into_a_text(module):
 
 def test_the_status_rows_and_their_fixes_are_plain_strings(monkeypatch):
     """The setup page's Overview sends each row's text and fix as they are."""
-    from filament_kit import status
+    from spoolwarden import status
     for _, text in texts(ROOT / "status.py"):
         _plain(text, "status.py")
     for r in (status.Row("fail", "x", "run: sudo spoolwarden cert"), ):
@@ -312,8 +312,8 @@ def test_the_texts_other_places_print_hold_no_marker(monkeypatch, tmp_path):
     """The firewall text, the library line, the local reader's plan, and the station's pair prompts."""
     from unittest import mock
 
-    from filament_kit import local_intake_install as lii
-    from filament_kit import remote
+    from spoolwarden import local_intake_install as lii
+    from spoolwarden import remote
     with mock.patch.object(remote, "sandbox_text", lambda r, lan: "x"):
         t = remote.firewall_text({"hostname": "h.example.com", "route": "r", "lan": ["192.168.1.0/24"], "email": "",
                                   "window": ""}, tmp_path)
@@ -338,12 +338,12 @@ def test_the_texts_other_places_print_hold_no_marker(monkeypatch, tmp_path):
 
 
 # the setup page's own pattern (setup_static/setup_overview.js FIX_COMMAND), ported
-FIX_COMMAND = re.compile(r"^(?:run: )?((?:sudo|filament-kit) .+)$")
+FIX_COMMAND = re.compile(r"^(?:run: )?((?:sudo|filament-kit|spoolwarden) .+)$")
 
 
 def test_the_setup_pages_pattern_matches_every_status_fix_that_is_a_command():
     src = (ROOT / "setup_static" / "setup_overview.js").read_text(encoding="utf-8")
-    assert "const FIX_COMMAND = /^(?:run: )?((?:sudo|filament-kit) .+)$/;" in src      # the port is of this one
+    assert "const FIX_COMMAND = /^(?:run: )?((?:sudo|filament-kit|spoolwarden) .+)$/;" in src      # the port is of this one
     seen = 0
     for line, text in texts(ROOT / "status.py"):
         if not (text.startswith("run: ") or re.match(r"(?:sudo|spoolwarden|filament-kit|systemctl|journalctl) ", text))                 or not COMMAND.search(text):

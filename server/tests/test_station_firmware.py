@@ -13,8 +13,8 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit.station import panel, panel_flash
-from filament_kit.station import state as st
+from spoolwarden.station import panel, panel_flash
+from spoolwarden.station import state as st
 
 
 class Done:
@@ -151,7 +151,7 @@ def test_nfc_port_stays_out_of_the_panels_way_while_flashing(fw):
     ser = panel.find_panel()
     assert panel.update_firmware(ser) is True
     assert st.ports["panel"] == "/dev/ttyACM1"
-    from filament_kit.station import nfc
+    from spoolwarden.station import nfc
     assert nfc.nfc_path() == "tty:USB0:pn532"
 
 

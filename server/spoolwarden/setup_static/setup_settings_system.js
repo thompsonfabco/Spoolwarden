@@ -1,0 +1,270 @@
+// Settings groups: Network, Security, and Filament Catalog.
+import { h, api, S, needCode, theCode, say, working, hubText } from "./setup_core.js";
+import { destroy } from "./setup_form_kit.js";
+import { followApply } from "./setup_tabs.js";
+import { devWhenOpen } from "./setup_devices_ui.js";
+import { loadTrust } from "./setup_trust.js";
+import {
+  setSeen, sbox, offNote, heading, plainField, requiredField, codeBlock,
+  setGroup, setRefusal, sender, wireGroup, settingAct, runJob, callPaintList,
+} from "./setup_settings_ui.js";
+import { setT } from "./setup_settings_general.js";
+
+const SW = globalThis.SW;
+
+function waitNewPort(newPort, box, previous) {
+  if (waitNewPort._stop) waitNewPort._stop();
+  const next = new URL(location.href);
+  next.port = newPort; next.hash = "#settings/network";
+  const link = h("a", { class: "btn", href: next.href, textContent: SW.t("common_open_hub_page") });
+  say(box, [SW.t("port_moving", { port: newPort }), " ", link], "run");
+  followApply(true);
+  const expires = Date.now() + 90000;
+  let seen = false, running = false, disconnected = false, timer = 0, stopped = false;
+  const stop = () => { stopped = true; clearTimeout(timer); timer = 0; if (waitNewPort._stop === stop) waitNewPort._stop = null; };
+  waitNewPort._stop = stop;
+  const probe = async () => {
+    if (stopped || (box && box.isConnected === false)) { stop(); return; }
+    if (Date.now() >= expires) { stop(); say(box, [SW.t("common_wait_hub_back"), " ", link], "warn"); return; }
+    try {
+      const job = await api("job");
+      if (stopped || (box && box.isConnected === false)) { stop(); return; }
+      running = job.name === "port_change" && job.running;
+      if (job.name === "port_change") {
+        seen ||= previous.name !== job.name || previous.next !== job.next || previous.text !== job.text || previous.exit !== job.exit || job.running;
+        if (seen && !job.running) {
+          stop();
+          if (!job.lost && job.exit === 0) { if (next.origin !== location.origin) location.replace(next.href); else say(box, SW.t("port_done", { port: newPort, address: next.href }), true); }
+          else say(box, SW.t(job.lost ? "job_failed_stopped" : "job_failed", { title: SW.t("job_title_port_change") }), false);
+          return;
+        }
+      }
+    } catch (e) {
+      if (stopped || (box && box.isConnected === false)) { stop(); return; }
+      if (e.unreachable && running && next.origin !== location.origin) { stop(); location.replace(next.href); return; }
+      if (!disconnected) say(box, [SW.t("job_lost_touch"), " ", link], "warn");
+      disconnected = true;
+    }
+    if (!stopped && (!box || box.isConnected !== false)) timer = setTimeout(probe, 1000);
+  };
+  probe();
+}
+
+function openPortDialog(curPort, remoteOn, opener, portBox) {
+  const portField = SW.field({ row: true, mono: true, cls: "settings__port-field", name: "port", label: SW.t("port_dialog_field"), value: String(curPort),
+    hint: setT("settings_network_port_hint"), attrs: { inputmode: "numeric" },
+    check: (x) => {
+      const s = x.trim();
+      if (!s) return setT("settings_network_port_empty");
+      if (!/^\d+$/.test(s)) return SW.t("port_error_not_a_number", { text: s });
+      const n = Number(s);
+      if (n !== 443 && (n < 1024 || n > 65535)) return SW.t("port_error_range_change", { port: n });
+      return n === 443 && remoteOn ? SW.t("port_remote_on_443") : null;
+    } });
+  portField._control.oninput = () => {
+    const h2 = portField.closest("dialog")?.querySelector(".dialog__title"), raw = portField._control.value.trim();
+    if (h2) h2.textContent = SW.t("port_dialog_title", { port: /^\d+$/.test(raw) ? raw : curPort });
+  };
+  return SW.ask({ kind: "entry", title: SW.t("port_dialog_title", { port: curPort }), text: SW.t("port_dialog_body"), fields: [portField], confirm: SW.t("port_change"), opener,
+    run: async ([port], { result }) => {
+      let r = null;
+      await needCode(async () => {
+        try { const previous = await api("job"); r = { ...await api("settings/port", { port: Number(port.trim()), code: theCode() }), previous }; }
+        catch (e) { if (e.locked) throw e; if (e.data && e.data.field === "port") { SW.fieldError(portField, hubText(e.message)); portField._control.focus(); } else SW.result(result, "bad", hubText(e.message)); }
+      });
+      return r || false;
+    } }).then((r) => { if (r?.job === "port_change") waitNewPort(r.port, portBox, r.previous); return r; });
+}
+
+function remoteBlock(g) {
+  if (!g.remote_on) return h("p", { class: "muted" }, SW.t("settings_network_remote_off"));
+  const box = sbox(), rules = h("div");
+  return h("div", { class: "settings__remote" }, h("p", { class: "muted", textContent: SW.t("settings_network_remote_text") }),
+    h("div", { class: "actions" },
+      SW.btn(SW.t("settings_network_firewall"), { action: "firewall", run: () => settingAct(box, "remote/firewall", {}, (r) => { SW.result(box, null); rules.replaceChildren(codeBlock(r.text, SW.t("settings_network_firewall"))); }) }),
+      SW.btn(SW.t("settings_network_certificate"), { action: "certificate", run: (e) => runJob(box, "remote_issue", { kind: "confirm", title: SW.t("settings_certificate_title"),
+        text: SW.t("settings_certificate_body"), confirm: SW.t("settings_network_certificate"), opener: e.currentTarget }) })), box, rules);
+}
+
+export function groupNetwork({ g }) {
+  const web = !!g.web_on, curPort = Number(g.port) || 8710, portBox = sbox();
+  const fields = [
+    plainField({ name: "web.public_url", mono: true, label: SW.t("settings_network_public"), value: S.web.public_url || "", placeholder: SW.t("settings_network_public_placeholder"), hint: SW.t(web ? "settings_network_public_hint" : "settings_network_public_hint_off"), effect: "applies" }),
+    plainField({ name: "station.url", mono: true, label: SW.t("settings_network_station"), value: S.station.url || "", placeholder: SW.t("settings_network_station_placeholder"), hint: SW.t("settings_network_station_hint"), effect: "applies" }),
+    h("div", { class: "settings__port-row" }, h("span", { class: "field__label", textContent: SW.t("port_row_label") }), h("span", { class: "mono settings__port-val", textContent: String(curPort) }),
+      SW.btn(SW.t("port_change"), { action: "change-port", run: (e) => openPortDialog(curPort, !!g.remote_on, e.currentTarget, portBox) })),
+    portBox, heading("settings_network_remote"), remoteBlock(g),
+  ];
+  const el = setGroup("network", { desc: SW.t("settings_network_desc"), save: SW.t("settings_network_save"), body: fields });
+  const one = (key) => async (value) => { try { await api("settings", { key, value: value.trim(), code: theCode() }); } catch (e) { throw setRefusal(el, Object.assign(e, { data: { ...(e.data || {}), field: key } })); } return { applies: true }; };
+  const o = { send: null };
+  o.send = sender(() => el, () => o.group, { "web.public_url": one("web.public_url"), "station.url": one("station.url") });
+  wireGroup(el, "network", o);
+  return el;
+}
+
+const secRow = (el, id) => { el.dataset.row = id; return el; };
+const SEC_ALWAYS = ["settings_security_always_origin", "settings_security_always_signatures", "settings_security_always_certs", "settings_security_always_tokens",
+  "settings_security_always_pace", "settings_security_always_connector", "settings_security_always_files", "settings_security_always_pairing", "settings_security_always_restore",
+  "settings_security_always_secrets", "settings_security_always_audit", "settings_security_always_sandbox", "settings_security_always_headers"];
+const secEnterpriseOn = () => !!(S.modules && S.modules.some((m) => m.name === "enterprise" && m.on));
+
+function secTrust(trust) {
+  return SW.toggle({ label: SW.t("settings_security_trusted_label"), hint: SW.t("settings_security_trusted_explain"), checked: !!trust.enabled,
+    confirm: (on) => (on ? null : { ...destroy("devices_off_title", "devices_off_body", "common_turn_off") }),
+    apply: async (on) => {
+      try { await api("trust/enabled", { enabled: on, code: theCode() }); } catch (e) { throw new SW.HubError({ message: e.message, locked: e.locked }); }
+      await loadTrust(); setSeen.tr = { ...(setSeen.tr || {}), enabled: on }; callPaintList();
+      return SW.t(on ? "devices_trusted_on_done" : "devices_trusted_off_done");
+    } });
+}
+
+function secPassphrase() {
+  const one = SW.field({ row: true, type: "secret", name: "passphrase", label: SW.t("settings_passphrase_new"), hint: SW.t("settings_passphrase_new_hint"),
+    attrs: { autocomplete: "new-password", minlength: "12", "aria-required": "false" }, check: (x) => (!x || x.length >= 12 ? null : SW.t("settings_passphrase_new_error", { count: x.length })) });
+  const two = SW.field({ row: true, type: "secret", name: "again", label: SW.t("settings_passphrase_again"), attrs: { autocomplete: "new-password", "aria-required": "false" },
+    check: (x) => (x === one._control.value ? null : SW.t("field_error_passphrase_mismatch")) });
+  const row = secRow(h("div", { class: "settings__sec-pass" },
+    h("p", { class: "settings__sec-line" }, h("span", { class: "field__label", textContent: SW.t("settings_security_passphrase_label") }), " ", SW.status(S.passphrase.set ? "set" : "not_set", { small: true })),
+    h("p", { class: "muted", textContent: SW.t("settings_security_passphrase_explain") }),
+    S.passphrase.web ? null : h("p", {}, SW.status("note", { small: true }), " ", SW.t("settings_passphrase_web_off")), one, two), "passphrase");
+  return { row };
+}
+
+function secBackup() {
+  const state = h("span", {}), line = secRow(h("div", { class: "settings__sec-info" },
+    h("p", { class: "settings__sec-line" }, h("span", { class: "field__label", textContent: SW.t("settings_security_backup_password_label") }), " ", state),
+    h("p", { class: "muted", textContent: SW.t("settings_security_backup_password_explain") }),
+    h("p", {}, h("a", { href: "#settings/backups", textContent: SW.t("storage_use_where_backups") }))), "backup_password");
+  devWhenOpen(line, async (open) => {
+    if (!open) { state.replaceChildren(h("span", { class: "muted", textContent: SW.t("settings_security_backup_locked") })); line.dataset.read = "locked"; return; }
+    let r = null;
+    try { r = await api("backups/list", { code: theCode() }); } catch (e) { if (e.locked) throw e; }
+    state.replaceChildren(r ? SW.status(r.password_set ? "ok" : "needs_look", { small: true, text: SW.t(r.password_set ? "settings_security_backup_on" : "settings_security_backup_off") })
+      : h("span", { class: "muted", textContent: SW.t("settings_security_backup_unknown") }));
+    line.dataset.read = r ? (r.password_set ? "on" : "off") : "error";
+  });
+  return line;
+}
+
+function secUpdates() {
+  const on = !!(S.modules && S.modules.some((m) => m.name === "updates" && m.on));
+  return secRow(h("div", { class: "settings__sec-info" },
+    h("p", { class: "settings__sec-line" }, h("span", { class: "field__label", textContent: SW.t("settings_security_auto_updates_label") }), " ", SW.status(on ? "on" : "off", { small: true })),
+    h("p", { class: "muted", textContent: SW.t("settings_security_auto_updates_explain") }),
+    h("p", {}, h("a", { href: "#features/updates", textContent: SW.t("common_go_to_features") }))), "auto_updates");
+}
+
+export function groupSecurity({ g, trust }) {
+  const v = g.values, cidrs = (x) => x.split(/[\s,]+/).filter(Boolean), body = [
+    heading("settings_security_changes"),
+    secRow(trust ? secTrust(trust) : h("p", { class: "muted", textContent: SW.t("settings_security_trusted_unknown") }), "trusted"),
+    h("p", {}, h("a", { href: "#devices", textContent: SW.t("settings_security_trusted_see") })),
+    heading("settings_security_reach"),
+    secRow(plainField({ name: "web.lan", mono: true, label: SW.t("settings_security_lan_label"), value: (v["web.lan"] || []).join(" "), placeholder: SW.t("settings_network_lan_placeholder"), hint: SW.t("settings_security_lan_explain"), effect: "applies" }), "lan"),
+    secRow(plainField({ name: "setup.hosts", mono: true, label: SW.t("settings_security_hosts_label"), value: (v["setup.hosts"] || []).join(" "), placeholder: SW.t("settings_network_hosts_placeholder"), hint: SW.t("settings_security_hosts_explain") }), "hosts"),
+    heading("devices_paired_title"), secRow(h("p", {}, h("a", { href: "#devices", textContent: SW.t("settings_security_devices_see") })), "devices_link"),
+  ];
+  let pass = null;
+  if (g.web_on || g.remote_on) {
+    body.push(heading("settings_security_web"));
+    if (g.web_on) body.push(secRow(SW.check({ name: "web.printer_changes", label: SW.t("settings_security_public_changes_label"), desc: SW.t("settings_security_public_changes_explain"), checked: v["web.printer_changes"] === true }), "public_changes"));
+    pass = secPassphrase(); body.push(pass.row);
+  }
+  body.push(heading("settings_security_backups"), secBackup(), secUpdates(),
+    h("details", { class: "settings__sec-always" }, h("summary", { textContent: SW.t("settings_security_always") }), h("p", { class: "muted", textContent: SW.t("settings_security_always_hint") }),
+      h("ul", { class: "settings__lines" }, SEC_ALWAYS.map((k) => h("li", { "data-key": k, "data-row": k.replace(/^settings_security_/, ""), textContent: SW.t(k) })))));
+  if (secEnterpriseOn()) body.push(secRow(h("p", { class: "settings__sec-line" }, h("span", { textContent: SW.t("settings_security_enterprise") }), " ", h("a", { href: "#enterprise", textContent: SW.t("settings_security_enterprise_open") })), "enterprise"));
+  const el = setGroup("security", { desc: SW.t("settings_security_desc"), save: SW.t("settings_security_save"), body });
+  const own = pass ? { passphrase: async (value) => { try { await api("passphrase", { passphrase: value, code: theCode() }); } catch (e) { throw setRefusal(el, Object.assign(e, { data: { ...(e.data || {}), field: "passphrase" } })); } return {}; }, again: async () => ({}) } : {};
+  const o = { send: null };
+  o.send = sender(() => el, () => o.group, own, { "setup.hosts": cidrs, "web.lan": cidrs });
+  wireGroup(el, "security", o);
+  return el;
+}
+
+function openCustomEntriesDialog(opener, onChanged) {
+  const id = SW.uid("cat-entries"), body = h("div", { class: "settings__cat-dialog-body" }), res = h("p", { class: "result result--block dialog__result", role: "status" });
+  const close = () => dlg.close(), closeBtn = SW.btn(SW.t("common_close"), { cls: "btn--primary", action: "close", run: close });
+  const dlg = h("dialog", { class: "dialog dialog--wide", "aria-labelledby": id + "-title" }, h("form", { class: "dialog__form", method: "dialog", novalidate: true },
+    h("div", { class: "dialog__head" }, h("h2", { class: "dialog__title", id: id + "-title", textContent: setT("settings_catalog_entries_title") }), SW.iconBtn("close", SW.t("common_close"), { action: "close", run: close })),
+    h("div", { class: "dialog__body" }, res, body), h("div", { class: "dialog__foot" }, closeBtn)));
+  SW.modal(dlg, { temp: true }); SW.openModal(dlg, opener);
+  const loadList = async () => {
+    body.replaceChildren(h("p", { class: "muted", textContent: SW.t("common_loading_thing", { thing: setT("settings_catalog_entries_title") }) }));
+    let data;
+    try { data = await api("library/local"); } catch (e) { body.replaceChildren(SW.errorState({ title: setT("settings_catalog_entries_title"), text: hubText(e.message || setT("settings_catalog_entries_error")), level: 3, onTry: loadList })); return; }
+    const entries = Array.isArray(data && data.entries) ? data.entries : [];
+    if (!entries.length) { body.replaceChildren(h("p", { class: "muted", textContent: setT("settings_catalog_entries_empty") })); return; }
+    body.replaceChildren(h("table", { class: "tbl settings__cat-table" },
+      h("thead", {}, h("tr", {}, h("th", { scope: "col", textContent: SW.t("common_field_brand") }), h("th", { scope: "col", textContent: SW.t("common_field_name") }), h("th", { scope: "col", textContent: SW.t("common_field_material") }), h("th", { scope: "col", textContent: setT("settings_catalog_col_added") }), h("th", { scope: "col", textContent: SW.t("common_actions") }))),
+      h("tbody", {}, ...entries.map((row, at) => h("tr", {}, h("td", { textContent: row.brand || "" }), h("td", { textContent: row.name || "" }), h("td", { textContent: row.material || "" }), h("td", { class: "mono", textContent: row.added || "" }),
+        h("td", {}, SW.btn(SW.t("common_remove"), { cls: "btn--ghost btn--danger btn--small", action: "remove-local-entry", run: async (ev) => {
+          const ok = await SW.ask({ kind: "destructive", title: setT("settings_catalog_remove_title", { brand: row.brand || "", name: row.name || "" }), text: setT("settings_catalog_remove_body"), confirm: SW.t("common_remove"), opener: ev.currentTarget,
+            run: async (_, { result }) => { let done = false; try { await needCode(async () => { await api(`library/local/${encodeURIComponent(row.id)}/remove`, { code: theCode() }); done = true; }); return done; } catch (e) { SW.result(result, "bad", hubText(e.message)); return false; } } });
+          if (ok) { SW.result(res, "ok", setT("settings_catalog_removed")); if (typeof onChanged === "function") onChanged(); await loadList(); const left = body.querySelectorAll('[data-action="remove-local-entry"]'); (left[Math.min(at, left.length - 1)] || closeBtn).focus(); }
+        } })))))));
+  };
+  loadList();
+}
+
+export function groupCatalog({ lib }) {
+  const on = !!S.modules?.find((m) => m.name === "library")?.on, c = lib.last_check, badges = [];
+  if (!on) { /* off */ } else if (lib.source === "none") badges.push(h("span", { class: "settings__badge", textContent: SW.t("settings_catalog_none") }));
+  else if (c && !c.ok) badges.push(h("span", { class: "settings__badge" }, SW.status("needs_look", { small: true }), " " + SW.t("settings_catalog_failed")));
+  else badges.push(SW.status("ok", { small: true }));
+  if (!on) return setGroup("catalog", { desc: SW.t("settings_catalog_desc"), badges, body: [offNote("settings_catalog_off")] });
+  const state = h("div", { class: "settings__state-lines" }), job = sbox(), entryBox = sbox();
+  const paint = (l) => { const k = l.last_check; state.replaceChildren(...[h("p", { textContent: l.source === "none" ? SW.t("settings_catalog_none") : SW.t("settings_catalog_state", { version: l.version, source: l.source, count: l.local }) }), h("p", { class: k && !k.ok ? "" : "muted" }, k ? (k.ok ? SW.t("settings_catalog_check_ok", { at: k.at }) : SW.status("needs_look", { small: true, text: SW.t("settings_catalog_check_error", { at: k.at, error: k.error }) })) : SW.t("settings_catalog_check_never")), l.skipped && h("p", {}, SW.status("note", { small: true, text: l.skipped }))].filter(Boolean)); };
+  paint(lib);
+  const reloadLib = () => api("library").then((fresh) => { setSeen.lib = fresh; paint(fresh); callPaintList(); }, () => {});
+  const materials = Array.isArray(lib.materials) ? lib.materials : [];
+  const brandField = requiredField({ name: "brand", label: SW.t("common_field_brand"), attrs: { autocomplete: "off" } }), nameField = requiredField({ name: "name", label: SW.t("common_field_name"), attrs: { autocomplete: "off" } });
+  const matField = requiredField({ name: "material", type: "select", label: SW.t("common_field_material"), value: "", optional: false,
+    options: [{ value: "", label: setT("settings_catalog_choose_material") }, ...materials.map((m) => ({ value: m, label: m })), { value: "__other__", label: setT("settings_catalog_other") }] });
+  const otherField = plainField({ name: "other_material", label: setT("settings_catalog_other_material"), attrs: { autocomplete: "off" } }); otherField.hidden = true;
+  matField._control.addEventListener("change", () => { const isOther = matField._control.value === "__other__"; otherField.hidden = !isOther; SW.fieldError(matField, null); if (!isOther) { SW.fieldError(otherField, null); otherField._control.value = ""; } else otherField._control.focus(); });
+  const fieldMap = { brand: brandField, name: nameField, material: matField, other_material: otherField,
+    nozzle_min: plainField({ name: "nozzle_min", type: "number", mono: true, label: setT("settings_catalog_nozzle_min"), attrs: { step: "any" } }),
+    nozzle_max: plainField({ name: "nozzle_max", type: "number", mono: true, label: setT("settings_catalog_nozzle_max"), attrs: { step: "any" } }),
+    bed_min: plainField({ name: "bed_min", type: "number", mono: true, label: setT("settings_catalog_bed_min"), attrs: { step: "any" } }),
+    bed_max: plainField({ name: "bed_max", type: "number", mono: true, label: setT("settings_catalog_bed_max"), attrs: { step: "any" } }),
+    density: plainField({ name: "density", type: "number", decimal: true, mono: true, label: SW.t("common_field_density"), attrs: { step: "any" } }),
+    max_volumetric_speed: plainField({ name: "max_volumetric_speed", type: "number", decimal: true, mono: true, label: setT("settings_catalog_mvs"), attrs: { step: "any" } }),
+    bambu_parent: plainField({ name: "bambu_parent", label: SW.t("common_field_bambu_parent") }),
+    notes: plainField({ name: "notes", type: "textarea", cls: "settings__cat-notes", label: SW.t("common_field_notes") }) };
+  const moreKeys = new Set(["nozzle_min", "nozzle_max", "bed_min", "bed_max", "density", "max_volumetric_speed", "bambu_parent", "notes"]);
+  const moreDetails = h("details", { class: "coll settings__cat-more" }, h("summary", { textContent: setT("settings_catalog_more") }), h("div", { class: "settings__cat-grid" }, ...[...moreKeys].map((k) => fieldMap[k])));
+  for (const fld of Object.values(fieldMap)) fld._control.oninput = () => SW.fieldError(fld, null);
+  const addBtn = SW.btn(SW.t("common_add"), { cls: "btn--primary", action: "add-entry" }); addBtn.type = "submit";
+  const form = h("form", { class: "settings__cat-form", novalidate: true }, heading("settings_catalog_entry"), brandField, nameField, matField, otherField, moreDetails,
+    h("div", { class: "actions" }, addBtn, SW.btn(setT("settings_catalog_see_entries"), { action: "see-entries", run: (e) => openCustomEntriesDialog(e.currentTarget, reloadLib) })), entryBox);
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault(); for (const fld of Object.values(fieldMap)) SW.fieldError(fld, null); SW.result(entryBox, null);
+    const brand = brandField._control.value.trim(), name = nameField._control.value.trim(), matRaw = matField._control.value, otherMat = otherField._control.value.trim();
+    let firstBad = null;
+    if (!brand) { SW.fieldError(brandField, setT("settings_catalog_error_brand")); firstBad = firstBad || brandField; }
+    if (!name) { SW.fieldError(nameField, setT("settings_catalog_error_name")); firstBad = firstBad || nameField; }
+    if (!matRaw) { SW.fieldError(matField, setT("settings_catalog_error_material")); firstBad = firstBad || matField; }
+    if (matRaw === "__other__" && !otherMat) { SW.fieldError(otherField, setT("settings_catalog_error_other_material")); firstBad = firstBad || otherField; }
+    if (firstBad) { firstBad._control.focus(); return; }
+    const payload = { brand, name, material: matRaw === "__other__" ? otherMat : matRaw };
+    for (const key of moreKeys) { const val = fieldMap[key]._control.value.trim(); if (val !== "") payload[key] = val; }
+    addBtn.disabled = true; working(entryBox, SW.t("common_adding"));
+    try {
+      let added = false; await needCode(async () => { await api("library/local", { ...payload, code: theCode() }); added = true; });
+      if (!added) { SW.result(entryBox, null); return; }
+      for (const fld of Object.values(fieldMap)) fld._control.value = "";
+      otherField.hidden = true; moreDetails.open = false; say(entryBox, setT("settings_catalog_added"), true); reloadLib();
+    } catch (err) {
+      const probs = err.data && Array.isArray(err.data.problems) ? err.data.problems : [];
+      if (probs.length) {
+        let focusFld = null;
+        for (const p of probs) { const key = p.field === "material" && matField._control.value === "__other__" ? "other_material" : p.field, fld = fieldMap[key]; if (fld) { if (moreKeys.has(key)) moreDetails.open = true; SW.fieldError(fld, hubText(p.text)); if (!focusFld) focusFld = fld; } }
+        if (focusFld) { SW.result(entryBox, null); focusFld._control.focus(); } else say(entryBox, hubText(err.message), false);
+      } else say(entryBox, hubText(err.message), false);
+    } finally { addBtn.disabled = false; }
+  });
+  return setGroup("catalog", { desc: SW.t("settings_catalog_desc"), badges, body: [state, h("div", { class: "actions" }, SW.btn(SW.t("settings_catalog_update"), { action: "update-catalog", run: () => runJob(job, "library_update") }),
+    SW.btn(SW.t("settings_catalog_back"), { cls: "btn--ghost", action: "catalog-back", run: (e) => runJob(job, "library_rollback", { ...destroy("settings_catalog_back_title", "settings_catalog_back_body", "settings_catalog_back_confirm"), opener: e.currentTarget }) })), job, form] });
+}

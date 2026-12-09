@@ -7,12 +7,12 @@ import json
 import pytest
 from starlette.testclient import TestClient
 
-from filament_kit.profiles import statexml
-from filament_kit import cli, config, library, pairing
-from filament_kit.api import create_app
-from filament_kit.bridge import registry
-from filament_kit.bridge.registry import Printer
-from filament_kit.profiles import builds, inapp, updates
+from spoolwarden.profiles import statexml
+from spoolwarden import cli, config, library, pairing
+from spoolwarden.api import create_app
+from spoolwarden.bridge import registry
+from spoolwarden.bridge.registry import Printer
+from spoolwarden.profiles import builds, inapp, updates
 
 import test_builds as TB
 import test_generate as TG

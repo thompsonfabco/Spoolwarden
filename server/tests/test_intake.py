@@ -8,11 +8,11 @@ import httpx
 import pytest
 from fakes.claude_fake import FakeClaude
 
-from filament_kit.intake import (RULES, SCHEMA, CapReached, PhotoError, ReadCap, ReadError, check_photos,
+from spoolwarden.intake import (RULES, SCHEMA, CapReached, PhotoError, ReadCap, ReadError, check_photos,
                                  read_labels, retry)
-from filament_kit import intake
-from filament_kit.profiles import statexml
-from filament_kit.spoolman import Spoolman
+from spoolwarden import intake
+from spoolwarden.profiles import statexml
+from spoolwarden.inventory_client import InventoryClient
 
 JPEG = b"\xff\xd8\xff\xe0" + b"x" * 100
 DATA = Path(__file__).parent / "data" / "read_response.json"
@@ -36,7 +36,7 @@ def sm(spoolman_fake_store, spoolman_url):
     st["vendors"][1] = {"id": 1, "name": "SUNLU", "empty_spool_weight": 213}
     st["filaments"][1] = {"id": 1, "name": "PETG Grey", "vendor_id": 1, "material": "PETG", "weight": 1000,
                           "spool_weight": 213, "density": 1.27, "color_hex": "8A8D8F"}
-    return Spoolman(spoolman_url)
+    return InventoryClient(spoolman_url)
 
 
 def test_rejects_png_and_large():
@@ -178,7 +178,7 @@ def test_old_failed_reads_are_deleted(sm, tmp_path):
 
 
 def test_is_kept(tmp_path):
-    from filament_kit.intake import is_kept
+    from spoolwarden.intake import is_kept
     root = tmp_path / "state" / "failed"
     (root / "fresh").mkdir(parents=True)
     old = root / "old"
@@ -311,7 +311,7 @@ def test_cap_looping_refunds_never_go_below_the_real_count(tmp_path):
 # ---------- Task 7b: product line at intake ----------
 
 def test_schema_and_rules_ask_for_line():
-    from filament_kit.intake import ITEM_PROPS
+    from spoolwarden.intake import ITEM_PROPS
     assert ITEM_PROPS["line"] == {"type": "string"}
     assert "line" in SCHEMA["properties"]["items"]["items"]["required"]
     assert "line: the product line as printed, without the colour (e.g. 'PLA+ 2.0', 'PETG HF')" in RULES
@@ -331,8 +331,8 @@ def test_read_without_line_gets_derived_line_and_parent(sm):
 
 
 def test_new_filament_line_from_claude_and_existing_line(sm):
-    from filament_kit import library
-    from filament_kit.profiles import lines
+    from spoolwarden import library
+    from spoolwarden.profiles import lines
     with lines.transaction() as ls:
         lines.ensure(ls, "ELEGOO", "PETG HF", "PETG", bambu_parent="Generic PETG", library=library.load(),
                      store=None, used_fids=set())
@@ -370,7 +370,7 @@ def test_line_kept_within_add_limits(sm):
 
 def test_fallback_line_drops_the_colour(sm, monkeypatch):
     """Task 7c: when the proposal fails, the line falls back to the product (name without colour), not the name."""
-    from filament_kit.profiles import lines
+    from spoolwarden.profiles import lines
 
     def boom():
         raise lines.LineStoreError("lines.json is unusable")
@@ -383,8 +383,8 @@ def test_fallback_line_drops_the_colour(sm, monkeypatch):
 
 
 def test_fallback_line_empty_when_no_product_is_known(sm, monkeypatch):
-    from filament_kit import library
-    from filament_kit.profiles import lines
+    from spoolwarden import library
+    from spoolwarden.profiles import lines
 
     def boom():
         raise OSError("library unreadable")
@@ -397,7 +397,7 @@ def test_fallback_line_empty_when_no_product_is_known(sm, monkeypatch):
 
 
 def test_fallback_line_empty_when_the_library_has_no_prefix(sm, monkeypatch):
-    from filament_kit.profiles import lines
+    from spoolwarden.profiles import lines
 
     def boom():
         raise lines.LineStoreError("lines.json is unusable")
@@ -410,7 +410,7 @@ def test_fallback_line_empty_when_the_library_has_no_prefix(sm, monkeypatch):
 
 
 def _add_read_item(sm, it):
-    from filament_kit import inventory
+    from spoolwarden import inventory
     rules = {"pla_location": "Rack 1", "box_prefix": "Storage box ", "box_count": 2, "overflow": "Overflow",
              "sealed_location": "Sealed stock"}
     keep = {k: it[k] for k in ("vendor", "name", "material", "net", "tare", "density", "count", "line")}
@@ -434,7 +434,7 @@ def test_existing_filament_read_line_is_ignored_and_add_sends_no_patch(sm, spool
 
 def test_existing_filament_no_patch_when_the_library_fails(sm, spoolman_fake_store, monkeypatch):
     """The library-failure branch: with no extra.line the filament's line is unknown, so nothing is written."""
-    from filament_kit import library
+    from spoolwarden import library
     r = recorded()
     r["items"][0]["line"] = "PETG Something Else"
     it = read_labels(sm, [JPEG], "", None, client=FakeClaude(r))["items"][0]
@@ -456,7 +456,7 @@ def test_existing_filament_no_patch_when_the_library_fails(sm, spoolman_fake_sto
 
 # ---------- merge-ops: orders, tare hints, station weight -> gross, fresh tag ----------
 
-from filament_kit import intake as intake_mod  # noqa: E402
+from spoolwarden import intake as intake_mod  # noqa: E402
 
 ORDERS = [
     {"order": "111-1", "date": "2026-10-01", "asin": "B0OLD", "title": "SUNLU PETG 1kg Grey", "qty": 1,

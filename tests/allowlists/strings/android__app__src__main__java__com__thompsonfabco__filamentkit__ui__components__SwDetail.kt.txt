@@ -1,1 +1,0 @@
-android/app/src/main/java/com/thompsonfabco/filamentkit/ui/components/SwDetail.kt | detail-empty-pane | Compose test tag for the empty-pane state, never shown

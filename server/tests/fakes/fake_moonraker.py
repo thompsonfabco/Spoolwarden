@@ -16,7 +16,8 @@
     gcode_errors   {script prefix: message}: a matching gcode answers 400 with Klipper's message
     ignore_gcode   True: gcode is accepted but has no effect (a printer that never confirms)
 `gcode_log` records every script; `actions` every print action and restart. Built-in gcode: SET_ACTIVE_SPOOL ID=n,
-CLEAR_ACTIVE_SPOOL, FK_SET_TOOL_SPOOL TOOL=t ID=n (updates `gcode_macro _FK_TOOL_SPOOLS`).
+CLEAR_ACTIVE_SPOOL, SW_SET_TOOL_SPOOL TOOL=t ID=n and its earlier name (each updates whichever tool-spool table, new or
+earlier name, the status holds, as a printer pack does; the earlier one when it holds neither).
 `push(delta)` merges a status delta and notifies subscribers; `event(name, params)` sends a notification;
 `drop()` closes every websocket (the client must reconnect). `serve()` → (base_url, stop()).
 """
@@ -118,9 +119,13 @@ class FakeMoonraker:
                 self.set_spool(int(m.group(1)))
             elif line.strip() == "CLEAR_ACTIVE_SPOOL":
                 self.set_spool(None)
-            m = re.fullmatch(r"FK_SET_TOOL_SPOOL TOOL=(\d+) ID=(\d*)", line.strip())
+            m = re.fullmatch(r"(FK|SW)_SET_TOOL_SPOOL TOOL=(\d+) ID=(\d*)", line.strip())
             if m:
-                self.push({"gcode_macro _FK_TOOL_SPOOLS": {f"t{m.group(1)}": int(m.group(2) or 0)}})
+                if m.group(1) == "SW" and "gcode_macro _SW_TOOL_SPOOLS" not in self.status:
+                    return 'Unknown command:"SW_SET_TOOL_SPOOL"'       # a printer with an earlier pack
+                held = [k for k in ("gcode_macro _FK_TOOL_SPOOLS", "gcode_macro _SW_TOOL_SPOOLS") if k in self.status]
+                for macro in held or ["gcode_macro _FK_TOOL_SPOOLS"]:
+                    self.push({macro: {f"t{m.group(2)}": int(m.group(3) or 0)}})
         return None
 
     # --- the app -------------------------------------------------------------------------------------------------

@@ -8,10 +8,10 @@ import re
 
 import pytest
 
-from filament_kit import apply, config, status
-from filament_kit.profiles import statexml
-from filament_kit.station import panel_setup as ps
-from filament_kit.apply import station_sync as apply_station_sync, systemd_units as apply_systemd_units
+from spoolwarden import apply, config, status
+from spoolwarden.profiles import statexml
+from spoolwarden.station import panel_setup as ps
+from spoolwarden.apply import station_sync as apply_station_sync, systemd_units as apply_systemd_units
 
 PASSWORD = "hunter2-wifi-pass"
 SSID = "Workshop net"
@@ -209,8 +209,8 @@ def test_no_checks_row_for_usb_a_present_panel_or_a_station_that_did_not_answer(
 
 
 def test_the_devices_list_row_of_a_station_names_the_panel_link_from_its_state(env, monkeypatch):
-    from filament_kit import station_client
-    from filament_kit.setup_console import device_tab
+    from spoolwarden import station_client
+    from spoolwarden.setup_console import device_tab
     monkeypatch.setattr(device_tab, "_pairings", lambda: [{"id": "s1", "name": "Bench", "type": "station"}])
     monkeypatch.setattr(device_tab, "_readers", lambda: [])
     monkeypatch.setattr(station_client, "station_reach", lambda devs, url: {})
@@ -226,7 +226,7 @@ def test_the_devices_list_row_of_a_station_names_the_panel_link_from_its_state(e
 
 
 def test_station_panel_reads_the_state_and_says_nothing_when_it_is_silent(monkeypatch):
-    from filament_kit import station_client as sc
+    from spoolwarden import station_client as sc
     monkeypatch.setattr(sc, "_panel_seen", {})
     answers = [{"panel": "wifi"}, sc.StationUnreachable("x")]
 

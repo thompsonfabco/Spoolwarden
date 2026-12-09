@@ -10,11 +10,11 @@ from pathlib import Path
 import pytest
 from starlette.testclient import TestClient
 
-from filament_kit import alerts, alerts_api, config, event_kinds, event_sink, events, inventory, iso_time, pairing
-from filament_kit.alerts_api import AlertsRefused, say
-from filament_kit.api import create_app
-from filament_kit.event_sink import StoreSink
-from filament_kit.spoolman import Spoolman
+from spoolwarden import alerts, alerts_api, config, event_kinds, event_sink, events, inventory, iso_time, pairing
+from spoolwarden.alerts_api import AlertsRefused, say
+from spoolwarden.api import create_app
+from spoolwarden.event_sink import StoreSink
+from spoolwarden.spoolman import Spoolman
 
 ROOT = Path(__file__).resolve().parents[2]
 RULES = {"pla_location": "Rack 1", "box_prefix": "Storage box ", "box_count": 2, "overflow": "Overflow",

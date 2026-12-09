@@ -15,14 +15,14 @@ from pathlib import Path
 import enterprise_seal
 import pytest
 
-from filament_kit import cli, config, pairing, safe_fs, setup_code, helper as setup_helper
-from filament_kit.cli import cmd_enterprise, enterprise_ops
-from filament_kit.helper import _access_floors, _auth_crypto, _auth_scim, access as helper_access, server as helper_server, tx as helper_tx
-from filament_kit.enterprise import mfa, policy, rbac, root_mfa, secrets_store, users
-from filament_kit.enterprise.auth import helper_client
-from filament_kit.enterprise.store import cluster
-from filament_kit.enterprise.store import get as get_store
-from filament_kit.enterprise.store.repos import credentials as cred_repos
+from spoolwarden import cli, config, pairing, safe_fs, setup_code, helper as setup_helper
+from spoolwarden.cli import cmd_enterprise, enterprise_ops
+from spoolwarden.helper import _access_floors, _auth_crypto, _auth_scim, access as helper_access, server as helper_server, tx as helper_tx
+from spoolwarden.enterprise import mfa, policy, rbac, root_mfa, secrets_store, users
+from spoolwarden.enterprise.auth import helper_client
+from spoolwarden.enterprise.store import cluster
+from spoolwarden.enterprise.store import get as get_store
+from spoolwarden.enterprise.store.repos import credentials as cred_repos
 
 CODE = "13572468"
 ADMIN_PW = "Tq7-zebra-lantern-91"
@@ -207,7 +207,7 @@ def test_the_session_factor_time_is_the_factor_check_not_the_mint(enterprise_env
 
 def test_the_hub_page_passes_the_step_up_options_on(enterprise_env):
     import anyio
-    from filament_kit import setup_page
+    from spoolwarden import setup_page
     reply = {"ok": False, "status": 403, "error": "step_up_required", "code": "step_up_required",
              "options": [{"provider_id": "recovery", "prompt_key": "ent_auth_provider_recovery_prompt"}],
              "max_age_s": 900, "required_aal": 2, "pending_ref": ""}
@@ -325,7 +325,7 @@ def _pin_restore(monkeypatch, *, enterprise_dump: bool) -> str:
     """A pinned upload in the root-only backups folder and its hash, with a checked manifest that does (or does not)
     carry the Enterprise dump. The manifest reader is stood in for: building a real dump needs pg_dump."""
     from types import SimpleNamespace
-    from filament_kit import backup
+    from spoolwarden import backup
     p = backup.pending()
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_bytes(b"PK\x05\x06" + secrets.token_bytes(32))
@@ -560,7 +560,7 @@ def test_connector_approval_is_devices_paired_rw_and_the_subset_of_the_web_role(
 
 
 def test_the_web_unit_reads_the_approval_as_devices_paired_rw(enterprise_env):
-    from filament_kit.web import app as web_app
+    from spoolwarden.web import app as web_app
     rbac.create_role("paironly", "Pair only", sections={}, functions={"devices.paired": rbac.RW})
     pairer = users.create_user("pw1", "paironly", password=OPS_PW)
     viewer = users.create_user("pw2", "viewer", password=OPS_PW)
@@ -597,7 +597,7 @@ def test_the_last_builtin_administrator_cannot_be_demoted_disabled_or_deleted(en
 
 def test_the_root_command_line_still_recovers_a_hub_with_no_builtin_administrator(enterprise_env, monkeypatch,
                                                                                     capsys):
-    from filament_kit.enterprise.store.repos import users as users_repo
+    from spoolwarden.enterprise.store.repos import users as users_repo
     boss = users.create_user("boss", "administrator", password=ADMIN_PW)
     users.create_user("logs", "operator", password=OPS_PW)
     with get_store("helper").write.helper() as tx:                 # however it happened (an older build, SQL)
@@ -620,16 +620,9 @@ BACKUP_PW = "Backup-pass-long-991"
 def _real_zip(enterprise_env, monkeypatch, *, keeps_enterprise: bool, encrypted: bool) -> Path:
     """A real backup zip made by backup.create, whose settings do (or do not) keep the Enterprise module. No
     Enterprise dump is written (building one needs pg_dump): these are the no-dump zips the gate must still read."""
-    import sqlite3
-    from filament_kit import backup
-    db = enterprise_env / "spoolman" / "spoolman.db"
-    if not db.exists():
-        db.parent.mkdir(exist_ok=True)
-        con = sqlite3.connect(db)
-        con.execute("create table spool (id integer)")
-        con.commit()
-        con.close()
-    monkeypatch.setenv("FK_SPOOLMAN_DB", str(db))
+    from spoolwarden import backup
+    from test_backup import native_inventory
+    native_inventory(enterprise_env, monkeypatch)
     monkeypatch.setattr(backup.archive, "_enterprise_dump", lambda w, scratch: None)
     for mod in (backup, backup.archive, backup.policy, backup.restore_flow):
         monkeypatch.setattr(mod, "host", lambda: "kitbox")
@@ -639,7 +632,7 @@ def _real_zip(enterprise_env, monkeypatch, *, keeps_enterprise: bool, encrypted:
     z = backup.create(out_dir, password=BACKUP_PW if (encrypted or keeps_enterprise) else None)
     config.save(here)
     if keeps_enterprise and not encrypted:                          # a plain copy of the same backup
-        from filament_kit import backup_io as bio
+        from spoolwarden import backup_io as bio
         plain = out_dir / "plain.zip"
         bio.decrypt_file(z, plain, BACKUP_PW)
         z = plain
@@ -647,7 +640,7 @@ def _real_zip(enterprise_env, monkeypatch, *, keeps_enterprise: bool, encrypted:
 
 
 def _pin_real(zip_path: Path, *, encrypted: bool) -> str:
-    from filament_kit import backup
+    from spoolwarden import backup
     p = backup.pending()
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_bytes(zip_path.read_bytes())
@@ -678,7 +671,7 @@ def test_a_restore_that_leaves_enterprise_off_is_the_builtin_administrators(ente
     sha = _pin_real(drops, encrypted=encrypted)
     assert _restore(boss_tok, sha) is None
     if encrypted:                                                   # the pinned password gone: unreadable, refused
-        from filament_kit import backup
+        from spoolwarden import backup
         (backup.backups_dir() / backup.PENDING_PASSWORD).unlink()
         sha = _pin_real(keeps, encrypted=False)
         with pytest.raises(setup_helper.Refused):
@@ -691,8 +684,8 @@ def test_a_restore_that_leaves_enterprise_off_is_the_builtin_administrators(ente
 def _lock_out(uid: str) -> str:
     """Failed tries and a delay marker on the account, as the sign-in engine leaves them; the marker key."""
     from datetime import datetime, timedelta, timezone
-    from filament_kit.enterprise.store.repos import lockout as lockout_repo
-    from filament_kit.enterprise.users import roles_binding as users_roles_binding
+    from spoolwarden.enterprise.store.repos import lockout as lockout_repo
+    from spoolwarden.enterprise.users import roles_binding as users_roles_binding
     marker = users_roles_binding._delay_marker_prefix(uid) + "probe"
     with get_store("service").write.task("signin") as tx:
         for _ in range(3):
@@ -702,14 +695,14 @@ def _lock_out(uid: str) -> str:
 
 
 def _locked_state(uid: str, marker: str) -> tuple[int, object]:
-    from filament_kit.enterprise.store.repos import lockout as lockout_repo
+    from spoolwarden.enterprise.store.repos import lockout as lockout_repo
     with get_store("service").write.task("signin") as tx:
         return (lockout_repo.attempt_count(tx, users.lockout_key_for_account(uid), 600),
                 lockout_repo.marker_live(tx, marker))
 
 
 def _user_changed_events(username: str) -> list[dict]:
-    from filament_kit import audit_read, events
+    from spoolwarden import audit_read, events
     evs = events.read(since=0, limit=events.LIMIT_MAX, audit=audit_read.decide({"role": "administrator"}))["events"]
     return [dict(e.get("data") or {}) for e in evs
             if e["kind"] == "enterprise.user_changed" and (e.get("data") or {}).get("target") == username]
@@ -738,7 +731,7 @@ def test_a_delegated_superset_role_resets_a_peers_password_in_one_op(enterprise_
     assert r.get("ok") is True, r
     assert _password_ok("peer", new_pw) and not _password_ok("peer", OPS_PW)
     assert _locked_state(peer["id"], marker) == (0, None)
-    from filament_kit.enterprise import sessions as ent_sessions
+    from spoolwarden.enterprise import sessions as ent_sessions
     assert ent_sessions.validate_session(peer_tok, touch=False) is None
     after = _user_changed_events("peer")[before:]
     assert len(after) == 1 and after[0].get("action") == "password_reset", after
@@ -901,8 +894,8 @@ CONSOLE_ORIGIN = {"Origin": CONSOLE_BASE}
 def _console(tok: str):
     from starlette.applications import Starlette
     from starlette.testclient import TestClient
-    from filament_kit import setup_page
-    from filament_kit.enterprise import sessions as ent_sessions
+    from spoolwarden import setup_page
+    from spoolwarden.enterprise import sessions as ent_sessions
     page = setup_page.SetupPage(helper=setup_helper.handle, hosts=lambda: {CONSOLE_HOST})
     c = TestClient(Starlette(routes=page.routes()), client=("127.0.0.1", 1234), base_url=CONSOLE_BASE)
     c.cookies.set(ent_sessions.SESSION_COOKIE, tok)
@@ -934,7 +927,7 @@ def test_the_console_lets_a_superset_role_reset_an_admin_class_peer(enterprise_e
 
 
 def test_an_ownerless_command_line_key_is_the_builtin_administrators(enterprise_env):
-    from filament_kit.enterprise import service_accounts
+    from spoolwarden.enterprise import service_accounts
     helpdesk, _peer = _helpdesk_and_peer()
     rbac.create_role("logsro", "Logs read", sections={}, functions={"system.logs": rbac.RO})
     _raw, sa = service_accounts.create_service_account("cli-key", "logsro", created_by="cli")   # a subset role
@@ -947,11 +940,11 @@ def test_an_ownerless_command_line_key_is_the_builtin_administrators(enterprise_
 
 def test_the_console_session_revoke_is_one_helper_op(enterprise_env):
     """Seal, session and event in the helper's one transaction; the console writes nothing beside it."""
-    from filament_kit.enterprise import sessions as ent_sessions
+    from spoolwarden.enterprise import sessions as ent_sessions
     helpdesk, peer = _helpdesk_and_peer()
     peer_tok, _ = enterprise_seal.mint_test_session(peer)
     sid = ent_sessions.validate_session(peer_tok, touch=False)["id"]
-    from filament_kit import audit_read, events
+    from spoolwarden import audit_read, events
 
     def revoked_events() -> int:
         evs = events.read(since=0, limit=events.LIMIT_MAX, audit=audit_read.decide({"role": "administrator"}))["events"]
@@ -968,7 +961,7 @@ def test_the_console_session_revoke_is_one_helper_op(enterprise_env):
 def test_the_assurance_floors_hold_on_every_op_on_another_account(enterprise_env, pg_role_conn):
     """admin_min_aal 3, callers at aal 2: dropping an admin-class peer's seals and revoking its factors are refused,
     for a delegated role and for the built-in administrator (one floor check)."""
-    from filament_kit.enterprise import sessions as ent_sessions
+    from spoolwarden.enterprise import sessions as ent_sessions
     helpdesk, peer = _helpdesk_and_peer()
     enterprise_seal.root_factor(peer["id"])
     peer_tok, _ = enterprise_seal.mint_test_session(peer, mfa_satisfied=True)
@@ -996,7 +989,7 @@ def test_two_builtin_administrators_disabling_each_other_at_once_leave_one(enter
     then sees one left, so B's disable of boss is refused."""
     import threading
     from types import SimpleNamespace
-    from filament_kit.enterprise.store.repos import users as users_repo
+    from spoolwarden.enterprise.store.repos import users as users_repo
     a = users.create_user("boss", "administrator", password=ADMIN_PW)
     b = users.create_user("boss2", "administrator", password=ADMIN_PW)
     conn_a = pg_role_conn("helper_w")
@@ -1022,7 +1015,7 @@ def test_two_builtin_administrators_disabling_each_other_at_once_leave_one(enter
 
 def test_the_helper_counts_and_writes_under_one_lock(enterprise_env, monkeypatch):
     """The helper's disable counts the built-in administrators under that lock in the transaction that writes."""
-    from filament_kit.enterprise.store.repos import users as users_repo
+    from spoolwarden.enterprise.store.repos import users as users_repo
     users.create_user("boss", "administrator", password=ADMIN_PW)
     b = users.create_user("boss2", "administrator", password=ADMIN_PW)
     seen: list[tuple[str, int]] = []
@@ -1088,7 +1081,7 @@ def test_the_recheck_holds_the_rows_until_the_write_commits(enterprise_env, pg_r
     rows FOR SHARE."""
     import threading
     from types import SimpleNamespace
-    from filament_kit.enterprise.store.repos import users as users_repo
+    from spoolwarden.enterprise.store.repos import users as users_repo
     _helpdesk, peer = _helpdesk_and_peer()
     hd = users.get_by_username("hd")
     conn_a = pg_role_conn("helper_w")
@@ -1146,7 +1139,7 @@ def test_nobody_manages_their_own_account_through_user_management(enterprise_env
 
 
 def test_own_sessions_may_still_be_revoked_and_root_still_recovers(enterprise_env, monkeypatch, capsys):
-    from filament_kit.enterprise import sessions as ent_sessions
+    from spoolwarden.enterprise import sessions as ent_sessions
     users.create_user("boss", "administrator", password=ADMIN_PW)
     _multiuser()
     tok, _ = enterprise_seal.seal_local_browser_session("boss", ADMIN_PW)
@@ -1198,7 +1191,7 @@ def test_the_grant_level_follows_the_builtin_administrator(enterprise_env, monke
 
 
 def test_the_helper_caps_a_service_accounts_lifetime(enterprise_env):
-    from filament_kit.enterprise import service_accounts
+    from spoolwarden.enterprise import service_accounts
     too_long = _call("enterprise_service_account_op", action="create", name="sa-long", role="viewer",
                      expires_in_days=service_accounts.MAX_LIFETIME_DAYS + 1, code=CODE)
     assert too_long.get("ok") is False and too_long["status"] == 400 and too_long.get("field") == "expires_in_days"
@@ -1370,7 +1363,7 @@ def test_a_key_import_after_a_crashed_rotation_finishes_it_first(enterprise_env)
 def test_a_secret_saved_after_a_crashed_rotation_does_not_block_the_next_rotation(enterprise_env):
     """The refuter's second sequence: commit, crash, then a secret save, then rotate. The save goes under the new
     key; a value written under the old key meanwhile is moved to it when the rotation is finished."""
-    from filament_kit.enterprise.store.repos import secrets as secret_repos
+    from spoolwarden.enterprise.store.repos import secrets as secret_repos
     users.set_secret("ldap_bind_pw", "bind-pw-7")
     old_kek = base64.b64decode(secrets_store._master_key_path().read_bytes().strip())
     _crash_after_commit()
@@ -1388,8 +1381,8 @@ def test_a_secret_saved_after_a_crashed_rotation_does_not_block_the_next_rotatio
 
 def test_with_the_database_down_a_key_switch_refuses_and_keeps_the_unfinished_rotation(enterprise_env,
                                                                                        fake_creds, monkeypatch):
-    from filament_kit.enterprise import store as store_mod
-    from filament_kit.enterprise.store.errors import StoreUnavailable
+    from spoolwarden.enterprise import store as store_mod
+    from spoolwarden.enterprise.store.errors import StoreUnavailable
     users.set_secret("ldap_bind_pw", "bind-pw-6")
     _crash_after_commit()
     real_get = store_mod.get

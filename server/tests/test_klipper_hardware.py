@@ -3,7 +3,7 @@ import os
 
 import pytest
 
-from filament_kit.bridge.klipper import hardware as kh
+from spoolwarden.bridge.klipper import hardware as kh
 
 
 @pytest.fixture(autouse=True)
@@ -49,7 +49,7 @@ def test_systems():
     assert hw.system("single").set_gcode == "SET_ACTIVE_SPOOL ID={spool}"
     assert hw.system("afc").detect_object == "AFC"
     assert hw.system("lane-data").detect_namespace == "lane_data"
-    assert hw.system("tool-macros").spool_var_macro == "_FK_TOOL_SPOOLS"
+    assert hw.system("tool-macros").spool_var_macro == "_SW_TOOL_SPOOLS"
 
 
 def test_fill():

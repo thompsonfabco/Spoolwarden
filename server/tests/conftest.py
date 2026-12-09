@@ -18,11 +18,11 @@ from enterprise_no_skip import (  # noqa: F401
     pytest_runtest_setup,
 )
 
-# Throwaway PostgreSQL fixtures (tools/testenv_plugin/fk_pg.py); psycopg is imported lazily inside fixtures only
+# Throwaway PostgreSQL fixtures (tools/testenv_plugin/sw_pg.py); psycopg is imported lazily inside fixtures only
 _TESTENV_PLUGIN_DIR = str(Path(__file__).resolve().parents[2] / "tools" / "testenv_plugin")
 if _TESTENV_PLUGIN_DIR not in sys.path:
     sys.path.insert(0, _TESTENV_PLUGIN_DIR)
-from fk_pg import (  # noqa: E402, F401
+from sw_pg import (  # noqa: E402, F401
     pg_cluster,
     pg_db,
     pg_ident_db,
@@ -31,12 +31,12 @@ from fk_pg import (  # noqa: E402, F401
     pg_store,
     pg_template_db,
 )
-from fk_lanes import is_browser_file  # noqa: E402
+from sw_lanes import is_browser_file  # noqa: E402
 
 
 @pytest.hookimpl(tryfirst=True)
 def pytest_collection_modifyitems(config, items):
-    """Every test of a browser lane file (tools/testenv_plugin/fk_lanes.py) gets the browser_audit mark before `-m`
+    """Every test of a browser lane file (tools/testenv_plugin/sw_lanes.py) gets the browser_audit mark before `-m`
     selects: the recipes run it on the browser workers, never in the big non-browser run."""
     for item in items:
         if is_browser_file(item.path.name):
@@ -45,10 +45,10 @@ def pytest_collection_modifyitems(config, items):
 
 @pytest.fixture(autouse=True)
 def _restore_app_logger():
-    """main() gives the filament_kit logger, and the station's start-up the intake-station logger, its own handler and
+    """main() gives the spoolwarden logger, and the station's start-up the intake-station logger, its own handler and
     stops propagation; put both back after every test so later caplog-based tests still see records, whatever order
     the tests run in."""
-    logs = [logging.getLogger(n) for n in ("filament_kit", "intake-station")]
+    logs = [logging.getLogger(n) for n in ("spoolwarden", "intake-station")]
     saved = [(list(log.handlers), log.level, log.propagate) for log in logs]
     yield
     for log, (handlers, level, propagate) in zip(logs, saved):
@@ -59,7 +59,7 @@ def _restore_app_logger():
 def mountable(monkeypatch):
     """The demo may be switched on (`demo.MOUNTABLE` is False in the product until the seal's leak lists are empty): a
     test that calls `demo.start` takes this, so it runs the real start path."""
-    from filament_kit import demo
+    from spoolwarden import demo
     monkeypatch.setattr(demo, "MOUNTABLE", True)
 
 
@@ -70,7 +70,7 @@ HOST_NAME = "workshop-hub"
 def _made_up_host_name(monkeypatch):
     """No test sees this machine's real host name (it is owner data, and a test that asserted it passed on one PC
     only): every lookup the server code uses answers `workshop-hub`. A test that needs another name sets its own."""
-    from filament_kit import config
+    from spoolwarden import config
     monkeypatch.setattr(socket, "gethostname", lambda: HOST_NAME)
     monkeypatch.setattr(socket, "getfqdn", lambda name="": HOST_NAME)
     monkeypatch.setattr(platform, "node", lambda: HOST_NAME)
@@ -101,7 +101,7 @@ def _roomy_disk_for_alerts(monkeypatch):
     real, usage = shutil.disk_usage, namedtuple("usage", "total used free")
 
     def disk_usage(path):
-        if sys._getframe(1).f_globals.get("__name__") == "filament_kit.alerts":
+        if sys._getframe(1).f_globals.get("__name__") == "spoolwarden.alerts":
             return usage(1000 * 1000 ** 3, 100 * 1000 ** 3, 900 * 1000 ** 3)
         return real(path)
     monkeypatch.setattr(shutil, "disk_usage", disk_usage)
@@ -111,7 +111,7 @@ def _roomy_disk_for_alerts(monkeypatch):
 def _no_real_journal(monkeypatch):
     """No test writes audit lines into the machine's real journal (/dev/log on Linux and CI): a test that checks the
     journal route patches `cli._journal_address` itself."""
-    from filament_kit import cli
+    from spoolwarden import cli
     monkeypatch.setattr(cli.context, "_journal_address", lambda: None)
 
 
@@ -142,7 +142,7 @@ def system_writes(request, monkeypatch, tmp_path_factory):
     running as root."""
     import builtins
     import io
-    from filament_kit import apply
+    from spoolwarden import apply
     root = tmp_path_factory.mktemp("sysroot")
     for fn in (apply.execute, apply.refresh_station):
         monkeypatch.setitem(fn.__kwdefaults__, "root", root)
@@ -196,7 +196,7 @@ def _command_line_output(monkeypatch):
     tests run under), and the switches of the last run forgotten. A wait's progress line (the design's section 6.6:
     one line once 2 seconds pass with no other output) is out of reach, so a slow or loaded machine cannot add a line to
     an exact stderr check; a test of the line itself sets `output.PROGRESS_AFTER` to a small number."""
-    from filament_kit import output
+    from spoolwarden import output
     monkeypatch.setattr(output, "PROGRESS_AFTER", 3600.0)
     for name in ("NO_COLOR", "SPOOLWARDEN_PLAIN", "LC_ALL", "LC_CTYPE", "LANG"):
         monkeypatch.delenv(name, raising=False)
@@ -213,7 +213,7 @@ def secret_terminal(monkeypatch):
     """Standard input counts as a terminal for the secret prompts: they then go to getpass (which the test replaces).
     Without it a secret prompt reads the next line of standard input, as it does when piped."""
     import sys
-    from filament_kit import secret_input
+    from spoolwarden import secret_input
     monkeypatch.setattr(secret_input, "_isatty", lambda stream: stream is sys.stdin)
 
 
@@ -223,7 +223,7 @@ def old_rows(out: str) -> list[str]:
     and the summary are left out; a row wrapped at the width is joined again. Any other line is an AssertionError, so a
     stray line, a wrong word or a row that lost its layout fails the test that reads the output through here."""
     import re
-    from filament_kit import status
+    from spoolwarden import status
     mark = {"OK": "OK   ", "needs a look": "FAIL ", "note": "--   "}
     rows: list[str] = []
     for n, line in enumerate(l for l in out.splitlines() if l.strip()):
@@ -265,9 +265,17 @@ def spoolman_fake_store():
     return spoolman_fake.new_store()
 
 
+fake_inventory = pytest.fixture(lambda spoolman_url: spoolman_url)  # the same address under a name that needs no old word
+
+
 @pytest.fixture
-def spoolman_url(spoolman_fake_store):
-    yield from _serve(spoolman_fake.app(spoolman_fake_store))
+def spoolman_url(spoolman_fake_store, monkeypatch):
+    """The fake inventory's address. A Hub's settings reach it as they reach the built-in inventory (backend `native`
+    at this address): for the test, this address is the native one."""
+    from spoolwarden import inventory_backends
+    for url in _serve(spoolman_fake.app(spoolman_fake_store)):
+        monkeypatch.setattr(inventory_backends, "NATIVE_URL", url)
+        yield url
 
 
 def _serve(asgi):
@@ -292,7 +300,7 @@ def fake_reader():
 @pytest.fixture(autouse=True)
 def _no_real_spoolman_for_the_storage_screens(monkeypatch):
     """`config` and `config show` ask Spoolman how full the storage locations are; a test never reaches a real one."""
-    from filament_kit import locations_cli
+    from spoolwarden import locations_cli
 
     class NoSpools:
         def get(self, path):
@@ -304,7 +312,7 @@ def _no_real_spoolman_for_the_storage_screens(monkeypatch):
 def _one_job_per_test(monkeypatch):
     """Each test is its own job for steps.py: no step owner in the environment and no Steps made yet (a real job is
     one process; the tests run many commands in one)."""
-    from filament_kit import steps
+    from spoolwarden import steps
     monkeypatch.delenv(steps.ENV, raising=False)
     monkeypatch.setattr(steps, "_made_here", False)
 
@@ -322,7 +330,7 @@ def _library_snapshot(monkeypatch):
     directory (whatever FK_STATE the test chose) the snapshot is installed there as a downloaded copy: the
     production path. Tests of the empty case request the `no_library` fixture."""
     from libsnap import install_snapshot
-    from filament_kit import library
+    from spoolwarden import library
     real = library._dir
     done = set()
 
@@ -340,7 +348,7 @@ def _library_snapshot(monkeypatch):
 @pytest.fixture
 def no_library(monkeypatch):
     """A fresh install: nothing downloaded."""
-    from filament_kit import library
+    from spoolwarden import library
     monkeypatch.setattr(library, "_dir", library._real_dir)
 
 
@@ -388,7 +396,7 @@ def moonraker():
 def _no_running_kit_server(monkeypatch):
     """`printer map` and `printer report` ask a running kit server first (cli._server_api). A test is never served by
     whatever kit may run on this machine: no server, unless the test sets up its own."""
-    from filament_kit import cli
+    from spoolwarden import cli
     monkeypatch.setattr(cli.context, "_server_api", lambda: None)
 
 
@@ -397,6 +405,6 @@ def _fresh_trusted_proxy_cache():
     """setup_page caches the trusted proxies for a few seconds; each test starts with none cached (only when a test
     before it imported setup_page: importing it here would change what the base-install tests see loaded)."""
     import sys
-    mod = sys.modules.get("filament_kit.setup_page.proxy")
+    mod = sys.modules.get("spoolwarden.setup_page.proxy")
     if mod is not None:
         mod._proxy_cache.update({"until": 0.0, "gen": -1, "nets": None, "last": None})

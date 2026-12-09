@@ -5,8 +5,8 @@ from uuid import uuid4
 
 import pytest
 
-from filament_kit import config
-from filament_kit.plugins.print_management import admission_anchor as anchor
+from spoolwarden import config
+from spoolwarden.plugins.print_management import admission_anchor as anchor
 
 
 @pytest.fixture
@@ -60,7 +60,7 @@ def test_anchor_provision_restart_corruption_and_guarded_recovery(host, pg_role_
 
 @pytest.mark.parametrize("configured", [False, True])
 def test_restore_fences_alt_target_and_rotates_only_serving_host(host, pg_cluster, pg_db, pg_role_conn, tmp_path, configured):
-    from filament_kit.enterprise.store import restore
+    from spoolwarden.enterprise.store import restore
     from test_enterprise_pg_restore_scope import _ci, _dump, _release, _seed_policy
 
     owner = pg_role_conn("sw_owner")
@@ -123,8 +123,8 @@ def test_settings_directory_must_be_owner_controlled(host, monkeypatch):
 
 
 def test_explicit_intake_on_fresh_host_and_denied_after_recovery(host, pg_role_conn, pg_store, monkeypatch):
-    from filament_kit import cli
-    from filament_kit.cli import context
+    from spoolwarden import cli
+    from spoolwarden.cli import context
 
     config.save({"modules": {"server": True, "enterprise": True, "print_management": True},
                  "print_management": {"profile": "manual_core"}})
@@ -147,8 +147,8 @@ def test_explicit_intake_on_fresh_host_and_denied_after_recovery(host, pg_role_c
     assert owner.execute("SELECT admission_open,recovery_hold FROM production.control").fetchone() == (False, True)
 
 def test_restore_integrity_refuses_additional_compiled_policy_row(pg_role_conn):
-    from filament_kit.enterprise.store import StoreError
-    from filament_kit.enterprise.store.restore.steps import _refuse_schema_only_rows
+    from spoolwarden.enterprise.store import StoreError
+    from spoolwarden.enterprise.store.restore.steps import _refuse_schema_only_rows
 
     owner = pg_role_conn("sw_owner")
     with owner.cursor() as cur:
@@ -158,7 +158,7 @@ def test_restore_integrity_refuses_additional_compiled_policy_row(pg_role_conn):
     owner.rollback()
 
 def test_restore_refuses_dump_that_includes_guard_catalogue(pg_cluster, pg_db, pg_role_conn, tmp_path, monkeypatch):
-    from filament_kit.enterprise.store import StoreError
+    from spoolwarden.enterprise.store import StoreError
     from test_enterprise_pg_restore_scope import _dump_with_data_of, _release, _run, _seed_policy
 
     owner = pg_role_conn("sw_owner")

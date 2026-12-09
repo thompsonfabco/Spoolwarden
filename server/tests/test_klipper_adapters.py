@@ -4,9 +4,9 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit.bridge.klipper import adapters
-from filament_kit.bridge.klipper import hardware as kh
-from filament_kit.bridge.klipper.adapters.base import UnknownSlot
+from spoolwarden.bridge.klipper import adapters
+from spoolwarden.bridge.klipper import hardware as kh
+from spoolwarden.bridge.klipper.adapters.base import UnknownSlot
 
 DATA = Path(__file__).parent / "data" / "klipper"
 
@@ -194,6 +194,6 @@ def test_lanedata_read_only():
     units = a.read({}, None, db, m, s, hw)
     assert [(x.label, x.spool_id) for x in units[0].slots] == [("L0", 3), ("L1", None)]
     assert a.spool_on({}, None, db, "L0", m, s) == 3
-    from filament_kit.bridge.klipper.adapters.base import NotSupported
+    from spoolwarden.bridge.klipper.adapters.base import NotSupported
     with pytest.raises(NotSupported):
         a.set_gcode("L0", 1, m, s, hw)

@@ -12,10 +12,10 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit import apply, config
-from filament_kit.station import speech, voice
-from filament_kit.station import state as st
-from filament_kit.apply import station_sync as apply_station_sync, systemd_units as apply_systemd_units
+from spoolwarden import apply, config
+from spoolwarden.station import speech, voice
+from spoolwarden.station import state as st
+from spoolwarden.apply import station_sync as apply_station_sync, systemd_units as apply_systemd_units
 
 ONNX, JSON = b"onnx model bytes", b'{"audio": {"sample_rate": 22050}}'
 
@@ -230,7 +230,7 @@ ROOT = Path(__file__).resolve().parents[2]  # from the test file: CI installs th
 def test_install_sh_keeps_the_voice_and_leaves_the_fetch_to_modules_apply():
     text = (ROOT / "install" / "install.sh").read_text(encoding="utf-8")
     assert 'rm -rf "$OPT/resources"' not in text and "! -name voice" in text  # an upgrade keeps the voice
-    assert "filament_kit.station.voice" not in text and '"${WHEEL}[station-tts]"' not in text  # apply's step
+    assert "spoolwarden.station.voice" not in text and '"${WHEEL}[station-tts]"' not in text  # apply's step
     assert "exec /usr/local/bin/spoolwarden modules apply" in text
     assert 'station-tts = ["piper-tts==1.8.0"]' in (ROOT / "server" / "pyproject.toml").read_text(encoding="utf-8")
 
@@ -247,7 +247,7 @@ def test_fetch_keeps_the_model_when_the_json_fails(tmp_path, fake_voice):
 
 
 def _station_plan(tts="auto", name=None):
-    from filament_kit import modules
+    from spoolwarden import modules
     cfg = modules.set_mode(config._merge(config.DEFAULTS, {}), "all-in-one", say=None)
     cfg["station"].update(tts=tts, voice=name)
     return apply.plan(cfg, resolve=lambda h: [h])
@@ -268,7 +268,7 @@ def test_the_station_module_brings_piper_and_its_voice(tmp_path, monkeypatch):
     ran = []
     apply.execute(acts, run=ran.append, root=tmp_path / "root")
     assert ran[0][:4] == [sys.executable, "-m", "pip", "install"] and "piper-tts==1.8.0" in ran[0]
-    assert ran[1] == [sys.executable, "-I", "-m", "filament_kit.station.voice",
+    assert ran[1] == [sys.executable, "-I", "-m", "spoolwarden.station.voice",
                       f"{(tmp_path / 'opt').as_posix()}/resources/voice", voice.DEFAULT]
 
 
@@ -285,7 +285,7 @@ def test_station_voice_step_offline_and_mismatch(tmp_path, monkeypatch, capsys):
     assert "espeak-ng" in capsys.readouterr().out
 
     def mismatch(cmd):
-        if "filament_kit.station.voice" in cmd:
+        if "spoolwarden.station.voice" in cmd:
             raise subprocess.CalledProcessError(1, cmd)
     apply.execute([act], run=mismatch, root=tmp_path)  # final review I3: a warning, never a failure
     assert "warning:" in capsys.readouterr().out
@@ -301,7 +301,7 @@ def test_panel_md_and_panel_py_know_the_current_firmware():
     text = (ROOT / "station" / "PANEL.md").read_text(encoding="utf-8")
     assert '8: "Waiting for PC" boot title' in text and '"Waiting for PC"' in text.split("## Serial protocol")[1]
     assert "9: long press on both buttons" in text
-    from filament_kit.station import panel
+    from spoolwarden.station import panel
     assert "10: ESP32-C3, I2S speech, V volume, chip token" in text
     assert "`V <percent>`" in text.split("## Serial protocol")[1]
     assert "11: PN532 on I2C, TAG and NFC lines" in text
@@ -340,7 +340,7 @@ def test_station_voice_step_says_why_when_the_extra_is_missing(tmp_path, monkeyp
 
 
 def test_tick_loop_survives_a_bad_tick(monkeypatch):
-    from filament_kit.station import flow
+    from spoolwarden.station import flow
     calls = []
 
     def tick(now):
@@ -378,8 +378,8 @@ def test_a_voice_hash_mismatch_warns_and_apply_still_starts_the_units(tmp_path, 
 
     def run(cmd):
         ran.append(cmd)
-        if "filament_kit.station.voice" in cmd:  # the real step, in-process: exit 1 on the mismatch
-            if voice.main(cmd[cmd.index("filament_kit.station.voice") + 1:]) != 0:
+        if "spoolwarden.station.voice" in cmd:  # the real step, in-process: exit 1 on the mismatch
+            if voice.main(cmd[cmd.index("spoolwarden.station.voice") + 1:]) != 0:
                 raise subprocess.CalledProcessError(1, cmd)
     acts = [apply.Action("station_voice", voice.DEFAULT), apply.Action("daemon_reload"),
             apply.Action("enable", apply_systemd_units.STATION_UNIT)]
@@ -407,7 +407,7 @@ def test_any_failure_in_the_voice_step_is_a_warning(tmp_path, monkeypatch, capsy
 def test_no_voice_download_when_speech_is_off(tmp_path, monkeypatch):
     for name in ("etc", "state", "opt"):
         monkeypatch.setenv(f"FK_{name.upper()}", str(tmp_path / name))
-    from filament_kit import modules
+    from spoolwarden import modules
     cfg = modules.set_mode(config._merge(config.DEFAULTS, {}), "all-in-one", say=None)
     cfg["station"].update(speech=False)
     assert not [a for a in apply.plan(cfg, resolve=lambda h: [h]) if a.kind == "station_voice"]

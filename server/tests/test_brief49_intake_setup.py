@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from filament_kit import (
+from spoolwarden import (
     backup,
     config,
     intake,
@@ -17,8 +17,8 @@ from filament_kit import (
     helper as setup_helper,
     web_access,
 )
-from filament_kit.helper import _jobs as helper_jobs, ops_printers, server as helper_server
-from filament_kit.web import intake as web_intake
+from spoolwarden.helper import _jobs as helper_jobs, ops_printers, server as helper_server
+from spoolwarden.web import intake as web_intake
 
 
 @pytest.fixture(autouse=True)

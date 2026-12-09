@@ -10,8 +10,9 @@ from uuid import uuid4
 
 import pytest
 
-from filament_kit.enterprise.store.repos import production_assignment, production_gateway_status
-from filament_kit.plugins.print_management import (
+from fakes.hub_settings import NATIVE
+from spoolwarden.enterprise.store.repos import production_assignment, production_gateway_status
+from spoolwarden.plugins.print_management import (
     assignment_api,
     assignment_engine,
     assignment_reconcile,
@@ -20,7 +21,7 @@ from filament_kit.plugins.print_management import (
     pool_endpoints,
     rules_api,
 )
-from filament_kit.rules import Intent
+from spoolwarden.rules import Intent
 
 
 def _make_at017_snapshot():
@@ -527,7 +528,7 @@ def test_pm405_shadow_override_cannot_bypass_hard_filter(monkeypatch):
     monkeypatch.setattr(assignment_api.service, "require_capability", lambda *_a, **_k: {})
     monkeypatch.setattr(assignment_api, "_record_shadow_override", lambda *args: recorded.append(args))
 
-    from filament_kit.plugins.print_management import reservations
+    from spoolwarden.plugins.print_management import reservations
 
     monkeypatch.setattr(reservations, "assign", lambda *_a, **_k: {"outcome": "held", "reason_code": "material_shortage"})
 
@@ -728,8 +729,8 @@ def test_pool_cursor_hashes_all_sorted_assigned_jobs():
 
 
 def _setup_pg_app(pg_role_conn, tmp_path, monkeypatch, *, profile="full_production", role="operator"):
-    from filament_kit import config
-    from filament_kit.api import create_app
+    from spoolwarden import config
+    from spoolwarden.api import create_app
     from test_print_management_ownership import _login
 
     owner = pg_role_conn("sw_owner", autocommit=True)
@@ -739,6 +740,7 @@ def _setup_pg_app(pg_role_conn, tmp_path, monkeypatch, *, profile="full_producti
     root.mkdir(parents=True, exist_ok=True)
     monkeypatch.setenv("FK_STATE", str(root))
     config.save({
+        **NATIVE,
         "modules": {"server": True, "enterprise": True, "print_management": True},
         "print_management": {"profile": profile},
     })
@@ -747,9 +749,9 @@ def _setup_pg_app(pg_role_conn, tmp_path, monkeypatch, *, profile="full_producti
 
 def test_pg_at075_publish_simulate_and_recompute(pg_store, pg_role_conn, tmp_path, monkeypatch):
     from starlette.testclient import TestClient
-    from filament_kit import config
-    from filament_kit.enterprise.store.repos import production_reservations
-    from filament_kit.plugins.print_management import reservations
+    from spoolwarden import config
+    from spoolwarden.enterprise.store.repos import production_reservations
+    from spoolwarden.plugins.print_management import reservations
     from test_enterprise_pg_reservations import _ready_assignment
 
     owner, uid, tok, app = _setup_pg_app(pg_role_conn, tmp_path, monkeypatch, role="administrator")
@@ -815,8 +817,8 @@ def test_pg_at075_publish_simulate_and_recompute(pg_store, pg_role_conn, tmp_pat
 def test_pg_pm402_multi_spool_concurrency_supersession_and_expiry(pg_store, pg_role_conn, tmp_path, monkeypatch):
     from datetime import timedelta
     from starlette.testclient import TestClient
-    from filament_kit.enterprise import store
-    from filament_kit.plugins.print_management import reservations
+    from spoolwarden.enterprise import store
+    from spoolwarden.plugins.print_management import reservations
     from test_enterprise_pg_reservations import _ready_assignment
 
     owner, uid, tok, app = _setup_pg_app(pg_role_conn, tmp_path, monkeypatch)
@@ -891,7 +893,7 @@ def test_pg_pm402_multi_spool_concurrency_supersession_and_expiry(pg_store, pg_r
 
 def test_pg_at018_live_moonraker_cutover_and_bambu_terminal_settlement(pg_store, pg_role_conn, tmp_path, monkeypatch):
     from starlette.testclient import TestClient
-    from filament_kit.enterprise import store
+    from spoolwarden.enterprise import store
     from test_enterprise_pg_reservations import _ready_assignment
 
     owner, uid, tok, app = _setup_pg_app(pg_role_conn, tmp_path, monkeypatch)
@@ -1112,8 +1114,8 @@ def test_pg_s4_b1_cross_owner_ro_and_unprivileged_denied(pg_store, pg_role_conn,
 
 def test_pg_s4_b3_two_spool_single_channel_and_secondary_supersession(pg_store, pg_role_conn, tmp_path, monkeypatch):
     from datetime import timedelta
-    from filament_kit.plugins.print_management import reservations
-    from filament_kit.spoolman import Spoolman
+    from spoolwarden.plugins.print_management import reservations
+    from spoolwarden.inventory_client import InventoryClient
     from test_enterprise_pg_reservations import _ready_assignment
 
     owner, uid, tok, _app = _setup_pg_app(pg_role_conn, tmp_path, monkeypatch)
@@ -1145,7 +1147,7 @@ def test_pg_s4_b3_two_spool_single_channel_and_secondary_supersession(pg_store, 
         },
     ]
     monkeypatch.setattr(
-        Spoolman,
+        InventoryClient,
         "_request",
         lambda _client, _method, _path, _body=None: [dict(s) for s in spools_payload],
     )

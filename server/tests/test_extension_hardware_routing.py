@@ -2,10 +2,10 @@
 from types import SimpleNamespace
 
 import pytest
-from filament_kit import demo, hardware_readers
-from filament_kit.bridge import family, onboarding, registry, camera
-from filament_kit.core import plugins
-from filament_kit.telemetry import MetricSpec
+from spoolwarden import demo, hardware_readers
+from spoolwarden.bridge import family, onboarding, registry, camera
+from spoolwarden.core import plugins
+from spoolwarden.telemetry import MetricSpec
 
 
 def test_discovery_returns_only_public_fields(monkeypatch):

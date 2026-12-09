@@ -18,16 +18,16 @@ import enterprise_seal
 import pytest
 from starlette.testclient import TestClient
 
-from filament_kit import api, config, pairing, helper as setup_helper
-from filament_kit.helper import _auth_factors
-from filament_kit.enterprise import ldap_auth, policy, sessions, users
-from filament_kit.enterprise.auth import helper_client, signin
-from filament_kit.enterprise.auth.signin import factor_dispatch as signin_fd, lockout as signin_lockout
-from filament_kit.enterprise.auth.types import Assurance, ClientContext, Principal
-from filament_kit.enterprise.store import get as get_store
-from filament_kit.enterprise.store.errors import PermissionDenied
-from filament_kit.enterprise.store.repos import lockout as lockout_repo, signin as signin_repo
-from filament_kit.spoolman import Spoolman
+from spoolwarden import api, config, pairing, helper as setup_helper
+from spoolwarden.helper import _auth_factors
+from spoolwarden.enterprise import ldap_auth, policy, sessions, users
+from spoolwarden.enterprise.auth import helper_client, signin
+from spoolwarden.enterprise.auth.signin import factor_dispatch as signin_fd, lockout as signin_lockout
+from spoolwarden.enterprise.auth.types import Assurance, ClientContext, Principal
+from spoolwarden.enterprise.store import get as get_store
+from spoolwarden.enterprise.store.errors import PermissionDenied
+from spoolwarden.enterprise.store.repos import lockout as lockout_repo, signin as signin_repo
+from spoolwarden.inventory_client import InventoryClient
 
 ADMIN_PW = "Tq7-zebra-lantern-91"
 DN = "uid=alice,ou=people,dc=example,dc=test"
@@ -54,7 +54,7 @@ def enterprise_env(tmp_path, monkeypatch, pg_store):
 
 @pytest.fixture
 def api_app(spoolman_url):
-    sm = Spoolman(spoolman_url)
+    sm = InventoryClient(spoolman_url)
     sm.ensure_fields()
     return api.create_app(sm=sm)
 
@@ -487,8 +487,8 @@ def test_a_managers_transaction_unlocks_a_non_administrator_it_manages_and_nothi
     """Before: api.attempt_clear needed an administrator's context, so a manager's unlock raised PermissionDenied and
     the account stayed locked. Now a manager's own transaction unlocks a non-administrator account it manages (that
     account's keys only, one unlock event); an administrator, its own account and a viewer's transaction are refused."""
-    from filament_kit.enterprise import rbac
-    from filament_kit.enterprise.store.repos import roles as roles_repo
+    from spoolwarden.enterprise import rbac
+    from spoolwarden.enterprise.store.repos import roles as roles_repo
 
     with get_store("helper").write.helper() as tx:
         # an account write needs enterprise.users RW and a role covering the target's (ctx.may_manage)
@@ -550,8 +550,8 @@ def test_a_managers_unlock_never_clears_a_name_key_another_account_shares_by_cas
     Python's casefold() gave both the same `name:` key, so a manager's unlock of the viewer deleted the administrator's
     typed-name key. Now every name key and lookup uses the database's fold: the two keys differ, each name finds its
     own account, and the unlock clears only the viewer's key even when the administrator's is named too."""
-    from filament_kit.enterprise import rbac
-    from filament_kit.enterprise.store.repos import roles as roles_repo
+    from spoolwarden.enterprise import rbac
+    from spoolwarden.enterprise.store.repos import roles as roles_repo
 
     with get_store("helper").write.helper() as tx:
         # an account write needs enterprise.users RW and a role covering the target's (ctx.may_manage)

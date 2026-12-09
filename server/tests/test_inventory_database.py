@@ -6,9 +6,9 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit.inventory_database import import_inventory
-from filament_kit.inventory_database import NativeInventory
-from filament_kit.inventory_port import inventory_provider
+from spoolwarden.inventory_database import import_inventory
+from spoolwarden.inventory_database import NativeInventory
+from spoolwarden.inventory_port import inventory_provider
 
 
 def test_operator_snapshot_roundtrip_with_open_wal(tmp_path):
@@ -143,3 +143,252 @@ def test_verify_staged_inventory_through_cli(tmp_path):
     records["spools"].clear()
     assert run("--verify").returncode != 0
     assert db.read_bytes() == original
+
+
+# verify_snapshot as shipped in tag v0.7.7, file server/spoolwarden/inventory_database.py (lines 14-28), copied
+# unchanged: a Hub on 0.7.7 must open every store this code makes.
+V077_VERIFY_SNAPSHOT = '''
+def verify_snapshot(db):
+    db.execute("PRAGMA trusted_schema=OFF")
+    tables = {"vendor": ("id", "payload"), "filament": ("id", "vendor_id", "payload"),
+              "spool": ("id", "filament_id", "payload")}
+    if db.execute("PRAGMA user_version").fetchone() != (1,):
+        raise ValueError("unsupported native inventory version")
+    schema = set(db.execute("SELECT type,name FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'"))
+    if schema != {("table", name) for name in tables}:
+        raise ValueError("unexpected native inventory schema")
+    for name, columns in tables.items():
+        actual = tuple(row[1] for row in db.execute(f"PRAGMA table_info({name})"))
+        if actual != columns:
+            raise ValueError("unexpected inventory columns")
+    if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)] or db.execute("PRAGMA foreign_key_check").fetchone():
+        raise ValueError("inventory database failed integrity checks")
+'''
+
+
+def v077_accepts(path):
+    from contextlib import closing
+
+    scope = {}
+    exec(V077_VERIFY_SNAPSHOT, scope)
+    with closing(sqlite3.connect(path)) as db:
+        scope["verify_snapshot"](db)
+        return True
+
+
+def test_create_empty_makes_a_store_that_077_opens_and_is_empty(tmp_path):
+    from contextlib import closing
+    from spoolwarden.inventory_database import create_empty, is_empty
+
+    path = tmp_path / "inventory.db"
+    create_empty(path)
+    assert v077_accepts(path)
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["inventory.db"]      # no temp file left behind
+    if sys.platform != "win32":
+        assert path.stat().st_mode & 0o777 == 0o600
+    with closing(sqlite3.connect(path)) as db:
+        assert is_empty(db)
+        native = NativeInventory(db)
+        assert native.list_spools() == [] and native.list_vendors() == []
+        assert native.create_vendor({"name": "First"})["id"] == 1
+        assert not is_empty(db)
+    assert v077_accepts(path)
+
+
+@pytest.mark.parametrize("existing", ["inventory.db", "inventory.db-wal", "inventory.db-shm", "inventory.db-journal"])
+def test_create_empty_never_touches_an_existing_file_or_sidecar(tmp_path, existing):
+    from spoolwarden.inventory_database import create_empty
+
+    (tmp_path / existing).write_bytes(b"keep me")
+    with pytest.raises(FileExistsError):
+        create_empty(tmp_path / "inventory.db")
+    assert (tmp_path / existing).read_bytes() == b"keep me"
+    assert [p.name for p in tmp_path.iterdir()] == [existing]
+
+
+def test_is_empty_refuses_a_schema_that_is_not_v1():
+    from spoolwarden.inventory_database import is_empty
+
+    with sqlite3.connect(":memory:") as db:
+        with pytest.raises(ValueError):
+            is_empty(db)
+        db.execute("CREATE TABLE vendor(id INTEGER PRIMARY KEY, payload TEXT)")
+        with pytest.raises(ValueError):
+            is_empty(db)
+
+
+def test_import_into_an_initialized_empty_store_keeps_ids_and_077_opens_it(tmp_path):
+    from contextlib import closing
+    from spoolwarden.inventory_database import create_empty, is_empty
+
+    path = tmp_path / "inventory.db"
+    create_empty(path)
+    records = dict(vendors=[{"id": 9, "name": "Vendor"}], filaments=[{"id": 21, "vendor": {"id": 9}}],
+                   spools=[{"id": 73, "filament": {"id": 21}, "archived": True}])
+    with closing(sqlite3.connect(path)) as db:
+        import_inventory(db, **records)
+        assert not is_empty(db)
+        with pytest.raises(ValueError, match="empty"):
+            import_inventory(db, **records)
+        native = NativeInventory(db)
+        assert native.create_vendor({"name": "Next"})["id"] == 10          # ids continue after the highest imported id
+        assert native.get_spool(73)["archived"] is True
+    assert v077_accepts(path)
+
+
+def test_failed_import_leaves_the_initialized_store_empty_and_retryable(tmp_path):
+    from contextlib import closing
+    from spoolwarden.inventory_database import create_empty, is_empty
+
+    path = tmp_path / "inventory.db"
+    create_empty(path)
+    with closing(sqlite3.connect(path)) as db:
+        with pytest.raises((sqlite3.IntegrityError, ValueError)):
+            import_inventory(db, vendors=[], filaments=[], spools=[{"id": 1, "filament_id": 5}])
+        assert is_empty(db)
+        import_inventory(db, vendors=[], filaments=[{"id": 5}], spools=[{"id": 1, "filament_id": 5}])
+        assert not is_empty(db)
+
+
+def _stocked(db):
+    import_inventory(db, vendors=[{"id": 1, "name": "Beta"}, {"id": 2, "name": "alpha"}],
+                     filaments=[{"id": 1, "vendor_id": 1, "name": "PLA"}, {"id": 2, "vendor_id": 2, "name": "ABS"}],
+                     spools=[{"id": 1, "filament_id": 1, "initial_weight": 1000, "remaining_weight": 300,
+                              "registered": "2026-01-02T00:00:00+00:00"},
+                             {"id": 2, "filament_id": 2, "initial_weight": 1000, "remaining_weight": 900,
+                              "registered": "2026-01-01T00:00:00+00:00", "last_used": "2026-03-01T00:00:00+00:00"},
+                             {"id": 3, "filament_id": 2, "initial_weight": 1000, "remaining_weight": 100,
+                              "archived": True}])
+    return NativeInventory(db)
+
+
+def test_page_counts_before_paging_sorts_and_hides_archived_spools():
+    with sqlite3.connect(":memory:") as db:
+        inv = _stocked(db)
+        docs, total = inv.page("spool")
+        assert ([d["id"] for d in docs], total) == ([1, 2], 2)
+        assert docs[0]["filament"]["vendor"]["name"] == "Beta"                  # nested as get_spool
+        assert inv.page("spool", allow_archived=True)[1] == 3
+        docs, total = inv.page("spool", allow_archived=True, limit=1, offset=1, sort="id:desc")
+        assert ([d["id"] for d in docs], total) == ([2], 3)
+        assert [d["id"] for d in inv.page("spool", sort="remaining_weight:desc")[0]] == [2, 1]
+        assert [d["id"] for d in inv.page("spool", sort="registered:asc")[0]] == [2, 1]
+        assert [d["id"] for d in inv.page("spool", sort="last_used:desc")[0]] == [2, 1]
+        assert [d["id"] for d in inv.page("spool", sort="name:asc,id:desc", allow_archived=True)[0]] == [3, 2, 1]
+        assert [d["name"] for d in inv.page("vendor", sort="name:asc")[0]] == ["alpha", "Beta"]
+        assert inv.page("filament", limit=0) == ([], 2)
+        assert inv.page("vendor", offset=5) == ([], 2)
+
+
+@pytest.mark.parametrize("arguments", [
+    {"sort": "payload:asc"}, {"sort": "id:sideways"}, {"sort": "id:asc;DROP"}, {"limit": -1}, {"offset": -1},
+    {"limit": "3"},
+])
+def test_page_refuses_unknown_sorts_and_bad_bounds(arguments):
+    with sqlite3.connect(":memory:") as db:
+        with pytest.raises(ValueError):
+            _stocked(db).page("spool", **arguments)
+    with sqlite3.connect(":memory:") as db:
+        with pytest.raises(ValueError):
+            _stocked(db).page("nothing")
+
+
+def test_vendor_update_deletes_of_unused_records_and_archive_only_spools():
+    from spoolwarden.inventory_database import InventoryInUse
+
+    with sqlite3.connect(":memory:") as db:
+        inv = _stocked(db)
+        assert inv.update_vendor(1, {"name": "Renamed"})["name"] == "Renamed"
+        assert inv.get_filament(1)["vendor"]["name"] == "Renamed"
+        with pytest.raises(Exception) as refused:
+            inv.update_vendor(1, {"id": 5})
+        assert refused.value.status == 422
+        with pytest.raises(InventoryInUse) as used:
+            inv.delete_filament(2)                       # spools 2 and 3 (one archived) still use it
+        assert (used.value.kind, used.value.id, used.value.used_by) == ("filament", 2, 2)
+        with pytest.raises(InventoryInUse) as used:
+            inv.delete_vendor(2)
+        assert (used.value.kind, used.value.used_by) == ("vendor", 1)
+        assert inv.archive_spool(1)["archived"] is True
+        assert [d["id"] for d in inv.list_spools()] == [2]
+        assert inv.archive_spool(1)["archived"] is True  # again: still archived, never deleted
+        assert inv.get_spool(1)["archived"] is True
+        extra = inv.create_filament({"name": "Spare"})
+        inv.delete_filament(extra["id"])
+        with pytest.raises(Exception) as missing:
+            inv.get_filament(extra["id"])
+        assert missing.value.status == 404
+        lonely = inv.create_vendor({"name": "Lonely"})
+        inv.delete_vendor(lonely["id"])
+        assert [v["id"] for v in inv.list_vendors()] == [1, 2]
+        for missing_call in (lambda: inv.delete_vendor(lonely["id"]), lambda: inv.archive_spool(99)):
+            with pytest.raises(Exception) as gone:
+                missing_call()
+            assert gone.value.status == 404
+
+
+def test_client_page_rules_filters_sort_and_paging():
+    with sqlite3.connect(":memory:") as db:
+        inv = _stocked(db)
+
+        def ids(kind="spool", **kwargs):
+            return [d["id"] for d in inv.page(kind, filters=kwargs.pop("filters", {}), **kwargs)[0]]
+
+        assert ids(filters={"filament.name": "pl,ab"}) == [1, 2]                      # any case, contains, either
+        assert ids(filters={"filament.name": '"pla"'}) == []                          # quoted: the whole value, same case
+        assert ids(filters={"filament.name": '"PLA"'}) == [1]
+        assert ids(filters={"filament.vendor.id": "1,2"}, allow_archived=True) == [1, 2, 3]
+        assert ids(filters={"vendor_name": "alp"}) == [2]                              # the older name
+        assert ids(filters={"location": ""}) == [1, 2]                                 # empty: has none
+        assert ids(filters={"filament.name": "100%"}) == []                            # no wildcards from the client
+        assert ids("filament", filters={"vendor.name": "beta"}) == [1]
+        assert ids(sort="filament.vendor.name:desc,id:desc") == [2, 1]      # lower case after upper case
+        assert ids(sort="last_used:asc") == [2, 1] and ids(sort="last_used:desc") == [2, 1]     # empty values last
+        assert ids(limit=1, offset=1, sort="id:desc") == [1]
+        assert ids(offset=1) == [1, 2] and ids(limit=-1, offset=-4) == [1, 2]            # offset needs a limit; negatives are ignored
+        assert [d["name"] for d in inv.page("vendor", sort="name:asc", filters={})[0]] == ["Beta", "alpha"]    # same case order
+        for bad, status in (({"sort": "nonsense:asc"}, 400), ({"sort": "id"}, 400), ({"sort": "id:up"}, 400),
+                            ({"sort": "filament.vendor.id:asc,vendor.name:asc"}, 400),
+                            ({"filters": {"filament.id": "x"}}, 422)):
+            with pytest.raises(Exception) as refused:
+                inv.page("spool", **{"filters": {}, **bad})
+            assert refused.value.status == status, bad
+
+
+def test_client_lookups_measure_and_record_shape():
+    from spoolwarden.inventory_database import compat_record
+
+    with sqlite3.connect(":memory:") as db:
+        inv = _stocked(db)
+        inv.update_spool(1, {"location": "Shelf"})
+        inv.update_spool(2, {"location": "Bench", "lot_nr": "L7"})
+        inv.update_spool(3, {"location": "Shelf"})
+        assert inv.lookup("location") == ["Shelf", "Bench"]                           # first use order, archived included
+        assert inv.lookup("lot-number") == ["L7"] and inv.lookup("material") == []
+        inv.update_filament(1, {"spool_weight": 200, "weight": 1000})
+        assert inv.measure(1, 700)["remaining_weight"] == 500                          # the weight includes the empty spool
+        assert inv.get_spool(1)["last_used"] and inv.get_spool(1)["first_used"]
+        assert inv.measure(1, 100)["used_weight"] == 1000                              # never above the initial weight
+        for bad in ("x", float("nan"), None):
+            with pytest.raises(Exception) as refused:
+                inv.measure(1, bad)
+            assert refused.value.status == 422
+        shaped = compat_record("spool", inv.get_spool(2))
+        assert shaped["archived"] is False and shaped["tags"] == [] and shaped["extra"] == {}
+        assert shaped["filament"]["tags"] == [] and shaped["filament"]["vendor"]["extra"] == {}
+        assert "vendor" not in compat_record("filament", {"id": 9, "vendor": None})
+
+
+def test_compat_creation_stamps_registration_and_copies_the_empty_spool_weight():
+    with sqlite3.connect(":memory:") as db:
+        import_inventory(db, vendors=[], filaments=[], spools=[])
+        inv = NativeInventory(db, compat=True)
+        assert "registered" in inv.create_vendor({"name": "V"})
+        filament = inv.create_filament({"name": "F", "spool_weight": 150, "diameter": 1.75, "density": 1.2})
+        assert "registered" in filament
+        assert inv.create_spool({"filament_id": filament["id"]})["spool_weight"] == 150
+        assert inv.create_spool({"filament_id": filament["id"], "spool_weight": 90})["spool_weight"] == 90
+    with sqlite3.connect(":memory:") as db:
+        import_inventory(db, vendors=[], filaments=[], spools=[])
+        plain = NativeInventory(db)
+        assert "registered" not in plain.create_vendor({"name": "V"})                 # the internal service is unchanged

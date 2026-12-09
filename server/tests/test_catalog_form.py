@@ -6,9 +6,9 @@ import threading
 import pytest
 
 import test_generate as tg
-from filament_kit import config, library, profiles_api
-from filament_kit.profiles import builds, statexml
-from filament_kit.profiles.errors import ProfileError
+from spoolwarden import config, library, profiles_api
+from spoolwarden.profiles import builds, statexml
+from spoolwarden.profiles.errors import ProfileError
 
 
 @pytest.fixture(autouse=True)

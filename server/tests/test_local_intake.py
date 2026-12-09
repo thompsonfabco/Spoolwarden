@@ -8,20 +8,21 @@ import socket
 
 import anthropic
 import pytest
+from fakes.hub_settings import NATIVE
 from fakes import local_reader_fake as lrf
 from fakes.claude_fake import FakeClaude
 from starlette.testclient import TestClient
 
-from filament_kit import config, intake, local_reader, modules, pairing
-from filament_kit import secret_input
-from filament_kit.api import create_app
-from filament_kit.spoolman import Spoolman
+from spoolwarden import config, intake, local_reader, modules, pairing
+from spoolwarden import secret_input
+from spoolwarden.api import create_app
+from spoolwarden.inventory_client import InventoryClient
 from test_setup_page import env  # noqa: F401  (a fixture: the setup page's test settings)
 
 JPEG = b"\xff\xd8\xff\xe0" + b"x" * 100
 CLOUD = {"questions": [], "items": [{**lrf.ITEM, "vendor": "Polymaker", "name": "PolyLite PLA Grey",
                                      "color_hex": "808080"}]}
-BOTH = {"spoolman": True, "server": True, "ai_intake": True, "local_intake": True}
+BOTH = {"server": True, "ai_intake": True, "local_intake": True}   # both label readers on, over the Hub service
 
 
 @pytest.fixture(autouse=True)
@@ -48,7 +49,7 @@ def sm(spoolman_fake_store, spoolman_url):
     st["vendors"][1] = {"id": 1, "name": "SUNLU", "empty_spool_weight": 213}
     st["filaments"][1] = {"id": 1, "name": "PLA+ Grey", "vendor_id": 1, "material": "PLA", "weight": 1000,
                           "spool_weight": 213, "density": 1.24, "color_hex": "8A8C8E", "comment": "Price: $20/kg"}
-    s = Spoolman(spoolman_url)
+    s = InventoryClient(spoolman_url)
     s.ensure_fields()
     return s
 
@@ -78,7 +79,8 @@ class Cap:
 # ---------- the module entry ----------
 
 def test_the_module_is_opt_in_last_and_newer():
-    assert list(modules.MODULES)[12:15] == ["klipper", "local_intake", "enterprise"]
+    # positions 11:14: the canonical order lost its first entry (modules.py `_CANONICAL_ORDER`), so klipper moved from 12 to 11
+    assert list(modules.MODULES)[11:14] == ["klipper", "local_intake", "enterprise"]
     assert "local_intake" in modules.OPT_IN and modules.NEWER["local_intake"] == (0, 5, 3)
     assert "enterprise" in modules.OPT_IN and modules.NEWER["enterprise"] == (0, 7, 0)
     assert all("local_intake" not in s for s in modules.MODES.values())
@@ -88,14 +90,14 @@ def test_the_module_is_opt_in_last_and_newer():
 def test_orders_needs_the_claude_reader():
     """The order history goes only into Claude's prompt, so orders needs ai_intake
     even with the local reader on, and every place that refuses or adds it says why."""
-    base = {"spoolman": True, "server": True, "orders": True}
-    modules.validate({"modules": {**base, "ai_intake": True}, "orders": {"file": "/x.json"}})
+    base = {"server": True, "orders": True}
+    modules.validate({**NATIVE, "modules": {**base, "ai_intake": True}, "orders": {"file": "/x.json"}})
     with pytest.raises(modules.ModuleError, match=r"orders needs ai_intake \(order matching needs the Claude reader\)"):
-        modules.validate({"modules": {**base, "local_intake": True}, "orders": {"file": "/x.json"}})
-    on, notes = modules.toggle(frozenset({"spoolman", "server", "local_intake"}), "orders")
+        modules.validate({**NATIVE, "modules": {**base, "local_intake": True}, "orders": {"file": "/x.json"}})
+    on, notes = modules.toggle(frozenset({"server", "local_intake"}), "orders")
     assert "ai_intake" in on and "it needs ai_intake, now on too" in notes[0]
     assert modules.needs_of("orders") == ["ai_intake", "order matching needs the Claude reader"]
-    on = frozenset({"spoolman", "server", "ai_intake", "local_intake", "orders"})
+    on = frozenset({"server", "ai_intake", "local_intake", "orders"})
     assert "orders" in modules.toggle(on, "local_intake")[0]               # the local reader is not what it needs
     assert "orders" not in modules.toggle(on, "ai_intake")[0]
     assert any("order matching needs the Claude reader" in line for line in modules.menu_lines({}, on))
@@ -111,7 +113,7 @@ def test_orders_needs_the_claude_reader():
     ({**BOTH, "ai_intake": False}, "cloud", []),               # explicit single reader is off: no silent fallback
     ({**BOTH, "local_intake": False}, "local", []),            # explicit single reader is off: no silent fallback
     ({**BOTH, "local_intake": False}, "auto", ["cloud"]),
-    ({"spoolman": True, "server": True}, "auto", []),
+    ({"server": True}, "auto", []),
 ])
 def test_reader_order(mods, reader, order):
     assert intake.reader_order({"modules": mods, "intake": {"reader": reader}}) == order
@@ -143,7 +145,7 @@ def test_a_sure_local_read_is_free_and_post_processed_like_a_cloud_read(sm, fake
 
 def test_the_least_sure_item_decides(sm, fake_reader):
     url, data = fake_reader
-    setup(url, {"spoolman": True, "server": True, "local_intake": True})
+    setup(url, {"server": True, "local_intake": True})
     data["read"] = {**lrf.reply(), "items": [{**lrf.ITEM, "confidence": 0.95}, {**lrf.ITEM, "confidence": 0.5}]}
     out = intake.read_labels(sm, [JPEG], "", None, None)
     assert out["confidence"] == 0.5 and out["unsure"]
@@ -182,7 +184,7 @@ def test_a_local_reader_that_is_down_gives_way_to_the_cloud(sm, dead_url):
 
 
 def test_local_only_and_down_is_a_clear_error_and_keeps_the_photos(sm, dead_url):
-    setup(dead_url, {"spoolman": True, "server": True, "local_intake": True})
+    setup(dead_url, {"server": True, "local_intake": True})
     with pytest.raises(intake.ReadError) as e:
         intake.read_labels(sm, [JPEG], "", None, None)
     assert e.value.code == "local_unreachable" and dead_url[7:] in str(e.value)
@@ -200,7 +202,7 @@ def test_cloud_then_local_falls_back_when_the_cloud_fails(sm, fake_reader):
 
 def test_a_cloud_error_carries_its_refund(sm):
     cfg = config.load()
-    cfg["modules"] = {"spoolman": True, "server": True, "ai_intake": True}
+    cfg["modules"] = {"server": True, "ai_intake": True}
     config.save(cfg)
     cap = Cap()
     with pytest.raises(intake.ReadError) as e:
@@ -213,7 +215,7 @@ def test_a_cloud_error_carries_its_refund(sm):
 
 def test_a_local_answer_gets_the_cloud_readers_item_shape(sm, fake_reader):
     url, data = fake_reader
-    setup(url, {"spoolman": True, "server": True, "local_intake": True})
+    setup(url, {"server": True, "local_intake": True})
     data["read"] = {"items": [{"vendor": "SUNLU", "name": "PLA Matte Black", "material": "PLA", "confidence": 0.9}]}
     out = intake.read_labels(sm, [JPEG, JPEG], "", None, None)
     it = out["items"][0]
@@ -234,7 +236,7 @@ def test_a_local_answer_gets_the_cloud_readers_item_shape(sm, fake_reader):
 ])
 def test_local_error_answers(sm, fake_reader, errors, code):
     url, data = fake_reader
-    setup(url, {"spoolman": True, "server": True, "local_intake": True})
+    setup(url, {"server": True, "local_intake": True})
     data["errors"] = list(errors)
     with pytest.raises(intake.ReadError) as e:
         intake.read_labels(sm, [JPEG], "", None, None)
@@ -243,7 +245,7 @@ def test_local_error_answers(sm, fake_reader, errors, code):
 
 def test_busy_is_retried_once(sm, fake_reader):
     url, data = fake_reader
-    setup(url, {"spoolman": True, "server": True, "local_intake": True})
+    setup(url, {"server": True, "local_intake": True})
     data["errors"] = [(503, "busy", 0)]
     assert intake.read_labels(sm, [JPEG], "", None, None)["reader"] == "local" and len(data["reads"]) == 2
 
@@ -255,7 +257,7 @@ def test_busy_is_retried_once(sm, fake_reader):
 ])
 def test_bad_local_answers(sm, fake_reader, answer, code):
     url, data = fake_reader
-    setup(url, {"spoolman": True, "server": True, "local_intake": True})
+    setup(url, {"server": True, "local_intake": True})
     data["read"] = answer
     with pytest.raises(intake.ReadError) as e:
         intake.read_labels(sm, [JPEG], "", None, None)
@@ -264,7 +266,7 @@ def test_bad_local_answers(sm, fake_reader, answer, code):
 
 def test_the_token_goes_with_reads_only(sm, fake_reader):
     url, data = fake_reader
-    setup(url, {"spoolman": True, "server": True, "local_intake": True})
+    setup(url, {"server": True, "local_intake": True})
     (config.paths().etc / local_reader.TOKEN_FILE).write_text("tok-123\n")
     intake.read_labels(sm, [JPEG], "", None, None)
     assert data["reads"][0]["auth"] == "Bearer tok-123"
@@ -333,7 +335,7 @@ def _read(c, h):
 
 def test_api_reads_with_only_the_local_reader_and_uses_no_cap(sm, fake_reader):
     url, _ = fake_reader
-    setup(url, {"spoolman": True, "server": True, "local_intake": True})
+    setup(url, {"server": True, "local_intake": True})
     c, h = _client(sm)
     r = _read(c, h)
     assert r.status_code == 200 and r.json()["reader"] == "local"
@@ -350,21 +352,21 @@ def test_api_counts_a_cloud_read(sm, fake_reader):
 
 
 def test_api_with_no_reader_is_module_off(sm, dead_url):
-    setup(dead_url, {"spoolman": True, "server": True})
+    setup(dead_url, {"server": True})
     c, h = _client(sm)
     r = _read(c, h)
     assert r.status_code == 409 and r.json()["module"] == "ai_intake"
 
 
 def test_a_mode_change_keeps_the_local_reader():
-    cfg = {"modules": {"spoolman": True, "server": True, "local_intake": True}}
+    cfg = {**NATIVE, "modules": {"server": True, "local_intake": True}}
     assert "local_intake" in modules.enabled(modules.set_mode(cfg, "all-in-one", say=None))
 
 
 # ---------- status, the setup page's reader test, the CLI ----------
 
 def test_status_rows(fake_reader, dead_url, monkeypatch):
-    from filament_kit import local_intake_install, status
+    from spoolwarden import local_intake_install, status
     url, data = fake_reader
     setup(url)
     rows = list(status.local_reader_rows(config.load()))
@@ -383,23 +385,23 @@ def test_status_rows(fake_reader, dead_url, monkeypatch):
 def test_the_setup_page_tests_the_reader(fake_reader, env):
     from test_setup_page import Helper, client, make
     url, _ = fake_reader
-    setup(url, {"spoolman": True, "server": True, "local_intake": True})
+    setup(url, {"server": True, "local_intake": True})
     app = make(env, Helper())
     r = client(app).get("/setup/api/settings/local-intake")
     assert r.status_code == 200 and r.json()["ok"] and r.json()["revise"] is True
     g = client(app).get("/setup/api/settings/general").json()
     assert g["local_intake_on"] and not g["ai_intake_on"]
     assert g["values"]["local_intake.url"] == url
-    setup(url, {"spoolman": True, "server": True, "ai_intake": True})
+    setup(url, {"server": True, "ai_intake": True})
     assert client(make(env, Helper())).get("/setup/api/settings/local-intake").status_code == 409
 
 
 def test_cli_status_and_test(sm, spoolman_url, fake_reader, dead_url, capsys, tmp_path):
-    from filament_kit import cli
+    from spoolwarden import cli
     url, data = fake_reader
-    setup(url, {"spoolman": True, "server": True, "local_intake": True})
+    setup(url, {"server": True, "local_intake": True})
     cfg = config.load()
-    cfg["spoolman_url"] = spoolman_url
+    cfg.update(inventory_backend="native", spoolman_url=spoolman_url)   # the fake answers as the built-in inventory (conftest.spoolman_url)
     config.save(cfg)
     assert cli.main(["local-intake", "status"]) == 0
     assert "answering at" in capsys.readouterr().out
@@ -411,9 +413,9 @@ def test_cli_status_and_test(sm, spoolman_url, fake_reader, dead_url, capsys, tm
     assert "Read by On this Hub (tier: cpu) in" in out and "Nothing was added." in out
     assert "Brand         SUNLU" in out and "Colour        #" in out and "(Charcoal)" in out
     assert intake.reads_today(config.paths().state / "reads.json") == 0
-    setup(dead_url, {"spoolman": True, "server": True, "local_intake": True})
+    setup(dead_url, {"server": True, "local_intake": True})
     assert cli.main(["local-intake", "status"]) == 1
-    setup(url, {"spoolman": True, "server": True})
+    setup(url, {"server": True})
     assert cli.main(["local-intake", "test", str(photo)]) == 1
 
 
@@ -421,7 +423,7 @@ def test_cli_config_label_reader(monkeypatch):
     """5 Label Reader with both readers on: 1 Engine order, 5 Address, 6 Tier."""
     import io
     import sys
-    from filament_kit import cli, config
+    from spoolwarden import cli, config
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
     cfg = config.load()
     cfg["modules"] = {**{n: True for n in BOTH}, "local_intake": True}
@@ -444,7 +446,7 @@ RULES = {"pla_location": "Rack 1", "box_prefix": "Storage box ", "box_count": 2,
 
 
 def _record(sm, photo=True):
-    from filament_kit import intake_history, inventory
+    from spoolwarden import intake_history, inventory
     it = {k: v for k, v in lrf.ITEM.items() if k not in ("photos", "existing_filament_id", "estimates",
                                                          "sealed_reason", "line")}
     if photo:
@@ -454,9 +456,9 @@ def _record(sm, photo=True):
 
 
 def test_the_local_reader_revises_a_record_for_free(sm, fake_reader):
-    from filament_kit import intake_history
+    from spoolwarden import intake_history
     url, data = fake_reader
-    setup(url, {"spoolman": True, "server": True, "local_intake": True})
+    setup(url, {"server": True, "local_intake": True})
     hid, cap = _record(sm), Cap()
     p = intake_history.revise(sm, hid, "brand is Polymaker", charge=cap.charge)
     assert p["reader"] == "local" and p["after"]["vendor"] == "Polymaker" and "vendor" in p["changes"]
@@ -469,7 +471,7 @@ def test_the_local_reader_revises_a_record_for_free(sm, fake_reader):
 
 
 def test_a_local_reader_without_revise_gives_way_to_claude(sm, fake_reader):
-    from filament_kit import intake_history
+    from spoolwarden import intake_history
     url, data = fake_reader
     setup(url)
     data["errors"] = [(404, "not_found", None)]
@@ -479,9 +481,9 @@ def test_a_local_reader_without_revise_gives_way_to_claude(sm, fake_reader):
 
 
 def test_a_record_without_a_photo_is_not_sent_to_the_local_reader(sm, fake_reader):
-    from filament_kit import intake_history
+    from spoolwarden import intake_history
     url, data = fake_reader
-    setup(url, {"spoolman": True, "server": True, "local_intake": True})
+    setup(url, {"server": True, "local_intake": True})
     hid = _record(sm, photo=False)
     with pytest.raises(intake_history.HistoryError) as e:
         intake_history.revise(sm, hid, "brand is X")
@@ -493,7 +495,7 @@ def test_a_record_without_a_photo_is_not_sent_to_the_local_reader(sm, fake_reade
 
 def test_api_revise_with_the_local_reader_uses_no_cap(sm, fake_reader):
     url, _ = fake_reader
-    setup(url, {"spoolman": True, "server": True, "local_intake": True})
+    setup(url, {"server": True, "local_intake": True})
     hid = _record(sm)
     c, h = _client(sm)
     r = c.post(f"/api/intake/history/{hid}/revise", headers=h, json={"note": "brand is Polymaker"})
@@ -520,7 +522,7 @@ def test_a_redirect_is_never_followed_with_the_token(sm, tmp_path):
         return RedirectResponse(f"{elsewhere.url}/v1/read", status_code=302)
     reader = serving.start(Starlette(routes=[Route("/v1/read", redirect, methods=["POST"])]))
     try:
-        setup(reader.url, {"spoolman": True, "server": True, "local_intake": True})
+        setup(reader.url, {"server": True, "local_intake": True})
         (config.paths().etc / local_reader.TOKEN_FILE).write_text("tok-123\n")
         with pytest.raises(intake.ReadError) as e:
             intake.read_labels(sm, [JPEG], "", None, None)
@@ -562,7 +564,7 @@ def test_the_page_sets_and_removes_the_reader_token_with_the_code(env, caplog):
 
 
 def test_the_cli_sets_the_reader_token_hidden(monkeypatch, capsys):
-    from filament_kit import cli
+    from spoolwarden import cli
     monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     monkeypatch.setattr(secret_input, "ask", lambda prompt: "tok-cli-2")
     assert cli.main(["local-intake", "token"]) == 0
@@ -582,7 +584,7 @@ def test_a_reader_that_needs_a_token_says_where_to_set_it(fake_reader):
 
 
 def test_the_cli_token_needs_root(monkeypatch, capsys):
-    from filament_kit import cli
+    from spoolwarden import cli
     monkeypatch.delenv("FK_NO_SYSTEMD", raising=False)
     monkeypatch.setattr(cli.context, "_is_root", lambda: False)
     assert cli.main(["local-intake", "token"]) == 3 and "administrator rights" in capsys.readouterr().err
@@ -605,7 +607,7 @@ def _page(env):
 
 def test_a_saved_and_an_unsaved_address_answer_the_same(fake_reader, env):
     url, data = fake_reader
-    setup(url, {"spoolman": True, "server": True, "local_intake": True})
+    setup(url, {"server": True, "local_intake": True})
     c = _page(env)
     saved = c.get("/setup/api/settings/local-intake").json()
     assert saved["ok"] and saved["url"] == url
@@ -621,7 +623,7 @@ def test_a_saved_and_an_unsaved_address_answer_the_same(fake_reader, env):
 
 def test_an_unsaved_address_that_does_not_answer_or_answers_wrongly(fake_reader, dead_url, env):
     url, data = fake_reader
-    setup(url, {"spoolman": True, "server": True, "local_intake": True})
+    setup(url, {"server": True, "local_intake": True})
     c = _page(env)
     r = _ask(c, {"url": dead_url}).json()
     assert not r["ok"] and "does not answer" in r["error"] and r["url"] == dead_url
@@ -636,18 +638,18 @@ def test_an_unsaved_address_that_does_not_answer_or_answers_wrongly(fake_reader,
 
 def test_a_bad_address_tier_or_a_module_that_is_off_is_refused(fake_reader, env):
     url, _ = fake_reader
-    setup(url, {"spoolman": True, "server": True, "local_intake": True})
+    setup(url, {"server": True, "local_intake": True})
     c = _page(env)
     for bad in ("", "gpu-box:7915", "ftp://h:1", "http://h:1/v1", "http://"):
         assert _ask(c, {"url": bad}).status_code == 400, bad
     assert _ask(c, {"url": url, "tier": "tpu"}).status_code == 400
-    setup(url, {"spoolman": True, "server": True, "ai_intake": True})
+    setup(url, {"server": True, "ai_intake": True})
     assert _ask(_page(env), {"url": url}).status_code == 409
 
 
 def test_testing_an_address_stores_nothing(fake_reader, env, tmp_path):
     url, _ = fake_reader
-    setup(url, {"spoolman": True, "server": True, "local_intake": True})
+    setup(url, {"server": True, "local_intake": True})
     before = config.load()
     files = sorted(p.name for p in (tmp_path / "etc").iterdir())
     from conftest import _serve
@@ -677,7 +679,7 @@ def _spy():
 
 def test_the_saved_token_is_not_sent_to_an_unsaved_address(fake_reader, env):
     url, _ = fake_reader
-    setup(url, {"spoolman": True, "server": True, "local_intake": True})
+    setup(url, {"server": True, "local_intake": True})
     local_reader.write_token("s3cret-token")
     seen, spy = _spy()
     from conftest import _serve
@@ -698,7 +700,7 @@ def test_a_redirect_is_not_followed(env):
         return RedirectResponse("/elsewhere/v1/health")
     spy.router.routes.insert(0, Route("/v1/health", moved))
     for url2 in _serve(spy):
-        setup(url2, {"spoolman": True, "server": True, "local_intake": True})
+        setup(url2, {"server": True, "local_intake": True})
         r = _ask(_page(env), {"url": url2}).json()
     assert not r["ok"] and "HTTP 307" in r["error"] and seen == ["redirected"]
 
@@ -706,7 +708,7 @@ def test_a_redirect_is_not_followed(env):
 def test_the_address_test_needs_the_setup_code_and_the_origin(fake_reader, env):
     from test_setup_page import H
     url, _ = fake_reader
-    setup(url, {"spoolman": True, "server": True, "local_intake": True})
+    setup(url, {"server": True, "local_intake": True})
     c = _page(env)
     r = _ask(c, {"url": url}, code=None)
     assert r.status_code == 403 and "needs the setup code" in r.json()["error"]   # the guard gives no field here
@@ -718,7 +720,7 @@ def test_the_address_test_needs_the_setup_code_and_the_origin(fake_reader, env):
 
 def test_feedback_image_and_async_submit_poll(fake_reader):
     url, data = fake_reader
-    setup(url, {"spoolman": True, "server": True, "local_intake": True})
+    setup(url, {"server": True, "local_intake": True})
     cfg = config.load()
     lrf.feedback_health(data)
     added = local_reader.feedback_add(cfg, [b"JPEGDATA"], {"vendor": "X"}, {"vendor": "SUNLU"}, "fix")

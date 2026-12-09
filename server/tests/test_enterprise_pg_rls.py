@@ -8,8 +8,8 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from filament_kit.enterprise import rbac
-from filament_kit.enterprise.store import render
+from spoolwarden.enterprise import rbac
+from spoolwarden.enterprise.store import render
 
 
 def _sha256(val: bytes | str) -> bytes:
@@ -927,7 +927,7 @@ def test_rls_multi_tenant_views_and_step_up_aal(pg_role_conn):
 
 def test_rls_gate_refuses_unmanifested_unforced_or_leaked_partition(pg_role_conn):
     owner = pg_role_conn("sw_owner")
-    from filament_kit.enterprise.store import errors as store_errors
+    from spoolwarden.enterprise.store import errors as store_errors
 
     # Clean database passes
     render.check_rls_gate(owner)

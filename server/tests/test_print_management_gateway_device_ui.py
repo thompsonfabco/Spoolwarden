@@ -7,18 +7,18 @@ from uuid import UUID, uuid4
 
 from starlette.testclient import TestClient
 
-from filament_kit import config
-from filament_kit.api import create_app
-from filament_kit.enterprise import sessions, store
-from filament_kit.enterprise.store.repos import production_gateway_status
-from filament_kit.plugins.print_management import gateway_status_api, service
-from filament_kit.plugins.print_management.gateway.device_ui import (
+from spoolwarden import config
+from spoolwarden.api import create_app
+from spoolwarden.enterprise import sessions, store
+from spoolwarden.enterprise.store.repos import production_gateway_status
+from spoolwarden.plugins.print_management import gateway_status_api, service
+from spoolwarden.plugins.print_management.gateway.device_ui import (
     clamp_text,
     format_size,
     render_device_status_html,
 )
-from filament_kit.plugins.print_management.gateway.parser import parse_profile_request
-from filament_kit.plugins.print_management.gateway.protocols.moonraker import MoonrakerAdapter
+from spoolwarden.plugins.print_management.gateway.parser import parse_profile_request
+from spoolwarden.plugins.print_management.gateway.protocols.moonraker import MoonrakerAdapter
 
 
 def test_clamp_text_and_format_size_units():
@@ -131,8 +131,8 @@ def test_mounted_gateway_device_ui_auth_scope_and_headers(tmp_path, monkeypatch)
         return None
 
     monkeypatch.setattr(production_gateway_status, "resolve", _fake_resolve)
-    from filament_kit.api import middleware as api_middleware
-    from filament_kit.enterprise import rbac
+    from spoolwarden.api import middleware as api_middleware
+    from spoolwarden.enterprise import rbac
 
     monkeypatch.setattr(
         sessions,

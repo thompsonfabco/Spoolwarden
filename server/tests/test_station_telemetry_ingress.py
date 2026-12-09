@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from filament_kit import telemetry_ingress as ingress
+from spoolwarden import telemetry_ingress as ingress
 
 
 def test_station_policy_and_rate_limit(monkeypatch):

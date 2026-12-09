@@ -34,17 +34,17 @@ import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
-from filament_kit import config, event_sink, modules, storage, web_access
-from filament_kit.enterprise import store as ent_store
-from filament_kit.enterprise.sessions import SESSION_COOKIE
-from filament_kit.enterprise.store import break_glass
-from filament_kit.enterprise.store.errors import RestorePendingError, StoreUnavailable
-from filament_kit.enterprise.store.types import PublicPolicyRow, UserRow
-from filament_kit.web import pages as web_pages
-from filament_kit.web.intake import IntakeApp
+from spoolwarden import config, event_sink, modules, storage, web_access
+from spoolwarden.enterprise import store as ent_store
+from spoolwarden.enterprise.sessions import SESSION_COOKIE
+from spoolwarden.enterprise.store import break_glass
+from spoolwarden.enterprise.store.errors import RestorePendingError, StoreUnavailable
+from spoolwarden.enterprise.store.types import PublicPolicyRow, UserRow
+from spoolwarden.web import pages as web_pages
+from spoolwarden.web.intake import IntakeApp
 
 ROOT = Path(__file__).resolve().parents[2]
-PKG = ROOT / "server" / "filament_kit"
+PKG = ROOT / "server" / "spoolwarden"
 ORIGIN = "https://mcp.example.test"
 PUBLIC = f"{ORIGIN}/filament"
 HOME = ("192.168.1.20", 50000)
@@ -205,7 +205,7 @@ def _intake_client(
     store_process: str | None = None,
     with_lan_wrapper: bool = False,
 ):
-    from filament_kit.web import auth as web_auth
+    from spoolwarden.web import auth as web_auth
 
     intake = IntakeApp(
         _FakeTools(cfg),  # type: ignore[arg-type]
@@ -245,7 +245,7 @@ def test_web_access_removes_enterprise_xml_acl_symbols():
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX ACLs only")
 def test_web_access_grant_never_grants_enterprise_xml_or_state_enterprise(isolated_env, monkeypatch):
-    from filament_kit import acl
+    from spoolwarden import acl
 
     if not acl.supported():
         pytest.skip("POSIX ACLs unsupported on this filesystem")
@@ -280,7 +280,7 @@ def test_web_access_grant_never_grants_enterprise_xml_or_state_enterprise(isolat
 
 def test_web_app_enterprise_login_required_uses_sw_web_r_and_ignores_break_glass(isolated_env, monkeypatch):
     pytest.importorskip("mcp")
-    from filament_kit.web import app as web_app
+    from spoolwarden.web import app as web_app
 
     seen_procs: list[str] = []
     read = _FakeReadHandle(toggles_on=frozenset({"multiuser_login"}))
@@ -326,7 +326,7 @@ def test_web_app_enterprise_login_required_uses_sw_web_r_and_ignores_break_glass
 
 def test_web_app_hub_approver_ok_calls_hub_route_and_fails_closed(monkeypatch):
     pytest.importorskip("mcp")
-    from filament_kit.web import app as web_app, slots
+    from spoolwarden.web import app as web_app, slots
 
     calls: list[tuple[str, str, dict, str]] = []
 
@@ -358,7 +358,7 @@ def test_web_app_hub_approver_ok_calls_hub_route_and_fails_closed(monkeypatch):
 
 def test_web_app_hub_admin_approval_r5_relay_uses_sw_web_r(monkeypatch):
     pytest.importorskip("mcp")
-    from filament_kit.web import app as web_app, slots
+    from spoolwarden.web import app as web_app, slots
 
     raw_token = "sess-tok-" + secrets.token_hex(8)
     tok_hash = hashlib.sha256(raw_token.encode("utf-8")).digest()
@@ -464,7 +464,7 @@ def test_web_app_hub_admin_approval_r5_relay_uses_sw_web_r(monkeypatch):
 
 def test_web_auth_approver_ttl_zero_and_login_maps_503_and_403(tmp_path):
     pytest.importorskip("mcp")
-    from filament_kit.web import auth as web_auth
+    from spoolwarden.web import auth as web_auth
 
     assert web_auth.APPROVER_TTL == 0
 
@@ -658,7 +658,7 @@ def test_intake_valid_session_on_sw_web_r_and_503_on_store_unavailable(isolated_
 
 def test_intake_uses_restrictions_allowlist_for_restricted_sessions(isolated_env, monkeypatch):
     pytest.importorskip("mcp")
-    from filament_kit.enterprise.auth import restrictions as auth_restrictions
+    from spoolwarden.enterprise.auth import restrictions as auth_restrictions
 
     _tmp, cfg = isolated_env
     tok_pw = "sess-pw-" + secrets.token_hex(8)
@@ -818,9 +818,9 @@ def test_sw_web_r_end_to_end_public_policy_and_begin_user(pg_store, isolated_env
     """Against a real PostgreSQL cluster, `store.get('web')` (`sw_web_r`) has no write handle,
     reads `ctx.public_policy()` and `ctx.begin_user()`, rejects `api.*`, and serves `/intake`."""
     pytest.importorskip("mcp")
-    from filament_kit.enterprise import policy as ent_policy
-    from filament_kit.enterprise.store.repos import sessions as sess_repo, users as user_repo
-    from filament_kit.web import app as web_app
+    from spoolwarden.enterprise import policy as ent_policy
+    from spoolwarden.enterprise.store.repos import sessions as sess_repo, users as user_repo
+    from spoolwarden.web import app as web_app
 
     _tmp, cfg = isolated_env
     web_store = pg_store["web"]

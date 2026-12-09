@@ -17,10 +17,10 @@ import uvicorn
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
-from filament_kit import config, pairing
-from filament_kit.api import create_app
-from filament_kit.bridge import camera, models
-from filament_kit.bridge.registry import Printer
+from spoolwarden import config, pairing
+from spoolwarden.api import create_app
+from spoolwarden.bridge import camera, models
+from spoolwarden.bridge.registry import Printer
 
 CODE = "13572468"
 FAKE_FFMPEG = Path(__file__).parent / "fakes" / "fake_ffmpeg.py"

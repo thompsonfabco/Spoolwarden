@@ -216,7 +216,7 @@ def test_no_compatible_preset_for_the_material_is_a_reported_failure(plugin, mon
 
 def test_two_presets_listing_the_filament_id_are_scored_among_themselves(plugin):
     def p(name, ids, user=False):
-        return {"name": name, "label": name, "type": "PLA", "vendor": "Acme", "is_user": user, "spoolman_ids": ids}
+        return {"name": name, "label": name, "type": "PLA", "vendor": "Acme", "is_user": user, "inventory_ids": ids}
     spool = {"filament_id": 5, "material": "PLA", "vendor": "Acme", "name": "Silk"}
     presets = [p("Acme PLA Silk", {5}), p("Acme PLA", {5}), p("Acme PLA Silk tuned", set(), user=True)]
     # the unlisted user preset scores 4.5 over everything; the pick is still one that lists id 5
@@ -225,7 +225,38 @@ def test_two_presets_listing_the_filament_id_are_scored_among_themselves(plugin)
 
 def test_remembered_pick_outside_listed_presets_does_not_beat_listed_ids(plugin):
     def p(name, ids):
-        return {"name": name, "label": name, "type": "PLA", "vendor": "Acme", "is_user": False, "spoolman_ids": ids}
+        return {"name": name, "label": name, "type": "PLA", "vendor": "Acme", "is_user": False, "inventory_ids": ids}
     spool = {"filament_id": 5, "material": "PLA", "vendor": "Acme", "name": "Silk"}
     presets = [p("Acme PLA Silk", {5}), p("Acme PLA", {5}), p("Unlisted Pick", set())]
     assert plugin.choose(presets, spool, None, "Unlisted Pick")[0] == "Acme PLA Silk"
+
+
+@pytest.mark.parametrize("line", ["Inventory filament ids: 31, 40", "Spoolman filament ids: 31, 40",
+                                  "Inventory filament id: 31", "other text\nSpoolman filament ids: 5, 31\nmore"])
+def test_the_notes_line_is_read_in_both_spellings(plugin, line):
+    assert 31 in plugin.inventory_ids(line)
+
+
+def test_notes_without_the_line_or_with_another_label_list_no_ids(plugin):
+    assert plugin.inventory_ids("") == set() and plugin.inventory_ids(None) == set()
+    assert plugin.inventory_ids("Stock filament ids: 31") == set()
+    assert plugin.inventory_ids("Inventory filament ids: 1, 13, 14") == {1, 13, 14}
+
+
+@pytest.mark.parametrize("line", ["Inventory filament ids: 91", "Spoolman filament ids: 91"])
+def test_a_sync_matches_the_preset_by_either_notes_spelling(plugin, monkeypatch, line):
+    # the id line beats the material/vendor ranking: "Odd Name" would never score as the PETG Basic preset
+    plugin.orca_stub.bundle = Bundle([Preset("Generic PETG", "Generic", "PETG", user=True),
+                                      Preset("Odd Name", "Other", "PETG", notes=line)], ["a"])
+    monkeypatch.setattr(plugin, "http_json", fake_http(None, active=9))
+    ok, text = plugin.run_sync()
+    assert ok, text
+    assert plugin.orca_stub.selected == [(1, "Odd Name")] and "filament id in preset notes" in text
+
+
+def test_the_new_spelling_wins_over_an_old_line_and_a_list_ends_at_the_line_end(plugin):
+    both = "Spoolman filament ids: 5\nInventory filament ids: 9"
+    assert plugin.inventory_ids(both) == {9}
+    assert plugin.inventory_ids("Inventory filament ids: 9\nSpoolman filament ids: 5") == {9}
+    assert plugin.inventory_ids("Spoolman filament ids: 1, 13\n240 C") == {1, 13}
+    assert plugin.inventory_ids("Inventory filament ids: 1\nInventory filament ids: 2") == {2}

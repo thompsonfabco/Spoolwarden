@@ -1,0 +1,851 @@
+"""High-level sync orchestration for sw_sync."""
+
+import shutil
+import tempfile
+import time
+from pathlib import Path
+from typing import Callable
+
+from . import installer, store, studio, sync_diff, sync_io, sync_slicers, zips
+from .client import ApiError, CertChanged, Offline
+from .studio import OrcaFolders, StudioFolders
+from .treehash import tree_hash
+
+REQUEST_RETRY = 15 * 60
+UPLOAD_BACKOFF = 6 * 3600
+HEARTBEAT_EVERY = 3600
+LOUD_AFTER = 24 * 3600
+BAMBU, ORCA = sync_slicers.BAMBU, sync_slicers.ORCA
+LIVE_MAX, SYSTEM_MAX = zips.LIVE_MAX, zips.SYSTEM_MAX
+LABELS = sync_slicers.LABELS
+ORCA_UNSUPPORTED = sync_slicers.ORCA_UNSUPPORTED
+ORCA_NO_TARGET = sync_slicers.ORCA_NO_TARGET
+
+OUTCOMES = (
+    "studio_running", "uploaded", "no_build", "up_to_date",
+    "rebuild_requested", "waiting", "installed", "refused", "other_pc",
+)
+REPORTED_FAILURES = {"no_studio": "error_no_studio", "server": "error_server", "crash": "error_crash"}
+
+
+def report_failure(dirs: store.AppDirs, c, outcome: str, role: str = "auto") -> None:
+    """Tell the server once per failure kind, and again at most hourly; never changes the run."""
+    if role == "secondary":
+        return
+    st = sync_io.load_state(dirs)
+    hb = st.get("heartbeat") or {}
+    if hb.get("outcome") == outcome and time.time() - float(hb.get("at") or 0) < HEARTBEAT_EVERY:
+        return
+    st["heartbeat"] = {"at": time.time(), "outcome": outcome}
+    sync_io.save_state(dirs, st)
+    try:
+        c.heartbeat(outcome)
+    except Exception as e:  # noqa: BLE001 - it failed already; this is only the news
+        store.log(dirs, f"heartbeat not sent: {type(e).__name__}")
+
+
+class Run:
+    """Stateful coordinator for a single PC sync execution."""
+
+    def __init__(
+        self,
+        client,
+        folders: StudioFolders | None,
+        dirs: store.AppDirs,
+        running,
+        install,
+        now: float,
+        echo: Callable[[str], None] | None,
+        orca: OrcaFolders | None = None,
+        orca_running: Callable[[], bool] | None = None,
+        others: list[StudioFolders] | None = None,
+        secondaries: bool = True,
+        change_reason: str | None = None,
+        role: str = "auto",
+    ):
+        self.c, self.f, self.d = client, folders, dirs
+        self.running, self.install_fn, self.now, self.echo = running, install, now, echo
+        self.o, self.orca_running = orca, orca_running or (lambda: False)
+        self.others = list(others or []) if folders is not None else []
+        self.sec = self.others if (secondaries and folders is not None) else []
+        self.role = role
+        self.st = sync_io.load_state(dirs)
+        self.uploaded = False
+        self.change_reason = change_reason
+        self.fresh_sent = False
+        self.orca_on = False
+        self._tree_cache: dict[Path, str] = {}
+        self._orca_system_fp: str | None = None
+
+    def _tree_hash(self, path: Path) -> str:
+        cached = self._tree_cache.get(path)
+        if cached is None:
+            cached = tree_hash(path)
+            self._tree_cache[path] = cached
+        return cached
+
+    def log(self, msg: str) -> None:
+        store.log(self.d, msg)
+        if self.echo:
+            self.echo(msg)
+
+    def save(self) -> None:
+        sync_io.save_state(self.d, self.st)
+
+    def finish(self, outcome: str, detail: str, app: str = BAMBU) -> str:
+        """Record final run outcome, update waiting/heartbeat state, and return `outcome`."""
+        if outcome == "studio_running":
+            detail = self._waiting(app, detail)
+        self.log(f"{outcome}: {detail}")
+        self.st["last"] = {"outcome": outcome, "at": self.now, "detail": detail}
+        self.st.pop("last_error", None)
+        self.save()
+        if outcome == "studio_running":
+            w = self.st["waiting"]
+            self._heartbeat(outcome, w["since"], w["app"])
+        else:
+            if self.st.pop("waiting", None) is not None:
+                self.save()
+            told = (self.st.get("heartbeat") or {}).get("outcome")
+            if told == "studio_running" or told in REPORTED_FAILURES.values():
+                self._heartbeat(outcome, None, None)
+        return outcome
+
+    def _waiting(self, app: str, detail: str) -> str:
+        w = self.st.get("waiting") if isinstance(self.st.get("waiting"), dict) else {}
+        since = w.get("since") if isinstance(w.get("since"), (int, float)) else self.now
+        self.st["waiting"] = {"since": since, "skipped_runs": int(w.get("skipped_runs") or 0) + 1, "app": app}
+        age = self.now - since
+        if age < LOUD_AFTER:
+            return detail
+        stamp = (self.st.get("installed") or {}).get("stamp") or "never"
+        return (
+            f"WARNING: waiting {sync_io.format_age(age)} for {app} to close; presets not installed since {stamp} "
+            f"(close {app} to let the sync run)"
+        )
+
+    def _heartbeat(self, outcome: str, since: float | None, app: str | None) -> None:
+        if self.role == "secondary":
+            return
+        hb = self.st.get("heartbeat") or {}
+        if (
+            outcome == "studio_running"
+            and hb.get("outcome") == outcome
+            and self.now - float(hb.get("at") or 0) < HEARTBEAT_EVERY
+        ):
+            return
+        self.st["heartbeat"] = {"at": self.now, "outcome": outcome}
+        self.save()
+        try:
+            self.c.heartbeat(outcome, since, app)
+        except ApiError as e:
+            why = "the server does not take heartbeats (update Spoolwarden on the Hub)" if e.status == 404 else str(e)
+            store.log(self.d, f"heartbeat not sent: {why}")
+        except (Offline, CertChanged) as e:
+            store.log(self.d, f"heartbeat not sent: {e}")
+
+    def _needs_upload(self, kind: str, here: str, server_hash) -> bool:
+        if server_hash == here:
+            return False
+        rec = (self.st.get("uploaded") or {}).get(kind) or {}
+        if rec.get("local") == here and rec.get("server") and rec.get("server") == server_hash:
+            return False
+        return not self._backed_off(kind, here)
+
+    def _backed_off(self, kind: str, here: str | None) -> bool:
+        rej = (self.st.get("rejected") or {}).get(kind) or {}
+        return bool(rej) and rej.get("hash") in (None, here) and self.now - float(rej.get("at") or 0) < UPLOAD_BACKOFF
+
+    def _failed(self, kind: str, here: str | None, err: str) -> None:
+        self.st.setdefault("rejected", {})[kind] = {"kind": kind, "hash": here, "at": self.now, "error": err}
+        self.save()
+
+    def _partial(self) -> str | None:
+        p = self.st.get("partial") or {}
+        return p.get("stamp") if isinstance(p.get("stamp"), str) else None
+
+    def _send(self, kind: str, data: bytes, here: str) -> None:
+        label = LABELS[kind]
+        try:
+            partial = self._partial()
+            if kind == "orca_live" and partial:
+                res = self.c.upload(kind, data, partial=partial)
+            elif kind != "live":
+                res = self.c.upload(kind, data)
+            elif self.st.get("fresh_owed"):
+                kw = {"partial": partial} if partial else {}
+                res = self.c.upload(kind, data, user_id=self.f.user_id, fresh=True, **kw)
+                self.fresh_sent = True
+                self.st.pop("fresh_owed", None)
+                if not (isinstance(res, dict) and res.get("fresh") is True):
+                    self.log(
+                        "warning: the server did not confirm this Bambu Studio folder's first sync (update "
+                        "Spoolwarden on the Hub); it may read this folder's presets as edits of the "
+                        "other folder's install"
+                    )
+            elif partial:
+                res = self.c.upload(kind, data, user_id=self.f.user_id, partial=partial)
+            else:
+                res = self.c.upload(kind, data, user_id=self.f.user_id)
+        except ApiError as e:
+            if e.status == 404 and kind.startswith("orca_"):
+                self._orca_off(f"{ORCA_UNSUPPORTED} (404 for the {label} upload)", unsupported=True)
+                return
+            if e.status not in (400, 413):
+                raise
+            err = f"{e.status} {e.code}: {e.message}"
+            self.st.setdefault("rejected", {})[kind] = {"kind": kind, "hash": here, "at": self.now, "error": err}
+            self.save()
+            self.log(f"the server refused the {label} upload ({err}); not sending this version again for {UPLOAD_BACKOFF // 3600} h")
+            return
+
+        self.uploaded = True
+        if kind in ("live", "orca_live"):
+            self.st.pop(f"{kind}_owed", None)
+        (self.st.get("rejected") or {}).pop(kind, None)
+        returned = res.get(f"{kind}_hash") if isinstance(res, dict) else None
+        prev = (self.st.get("uploaded") or {}).get(kind) or {}
+        entry = {"local": here, "server": returned}
+        if kind == "orca_system" and self._orca_system_fp is not None:
+            entry["stat"] = self._orca_system_fp
+        self.st.setdefault("uploaded", {})[kind] = entry
+        self.save()
+        extra = f"{self.f.variant} user {self.f.user_id}" if kind == "live" else ""
+        self.log(f"uploaded the {label} ({len(data)} bytes{', ' + extra if extra else ''})")
+        if returned and returned != here and not (prev.get("local") == here and prev.get("server") == returned):
+            self.log(f"the server's hash of the {label} ({returned}) differs from this PC's ({here})")
+
+    def upload_live(self) -> None:
+        if self.f is not None:
+            here = self._tree_hash(self.f.user_filament)
+            self._send("live", zips.pack(self.f.user_filament, LIVE_MAX), here)
+        if self.orca_on and self.o is not None:
+            h = None
+            try:
+                h = self._tree_hash(self.o.user_filament)
+                data = zips.pack(self.o.user_filament, LIVE_MAX)
+            except (zips.TooLarge, OSError) as e:
+                self._failed("orca_live", h, str(e))
+                self.log(f"Orca Slicer live presets not uploaded: {e}; not tried again for {UPLOAD_BACKOFF // 3600} h")
+                return
+            self._send("orca_live", data, h)
+
+    def _orca_off(self, note: str, unsupported: bool = False) -> None:
+        self.orca_on = False
+        prev = self.st.get("orca") or {}
+        rec = {"note": note, "at": self.now}
+        if unsupported:
+            rec["unsupported_at"] = self.now
+        elif prev.get("note") == note and prev.get("at"):
+            rec["at"] = prev["at"]
+        self.st["orca"] = rec
+        self.save()
+        if prev.get("note") != note:
+            self.log(note)
+
+    def _orca_wanted(self, server: dict) -> bool:
+        if self.o is None:
+            self.st.pop("orca", None)
+            return False
+        if "orca_live_hash" not in server:
+            self._orca_off(ORCA_UNSUPPORTED)
+            return False
+        if server.get("orca_target") is not True:
+            self._orca_off(ORCA_NO_TARGET)
+            return False
+        prev = self.st.get("orca") or {}
+        if prev.get("unsupported_at") and self.now - float(prev["unsupported_at"]) < UPLOAD_BACKOFF:
+            return False
+        if prev:
+            self.st.pop("orca", None)
+            self.save()
+        return True
+
+    def uploads(self, server: dict) -> str | None:
+        """Pack and upload changed live/system preset trees for Bambu Studio and Orca Slicer."""
+        if self.f is not None:
+            here = self._tree_hash(self.f.user_filament)
+            system = self._tree_hash(self.f.system_filament)
+            owed = bool(self.st.get("live_owed") or self.st.get("fresh_owed"))
+            live_zip = zips.pack(self.f.user_filament, LIVE_MAX) if owed or self._needs_upload("live", here, server.get("live_hash")) else None
+            sys_zip = zips.pack(self.f.system_filament, SYSTEM_MAX) if self._needs_upload("system", system, server.get("system_hash")) else None
+        else:
+            here = system = None
+            live_zip = sys_zip = None
+
+        self.orca_on = self._orca_wanted(server)
+        orca: list[tuple[str, bytes, str]] = []
+        self._orca_system_fp = None
+        if self.orca_on:
+            kind, h = "orca_live", None
+            try:
+                h = olive = self._tree_hash(self.o.user_filament)
+                owed = self.st.get("orca_live_owed") and not self._backed_off("orca_live", olive)
+                if owed or self._needs_upload("orca_live", olive, server.get("orca_live_hash")):
+                    orca.append(("orca_live", zips.pack(self.o.user_filament, LIVE_MAX), olive))
+                elif server.get("orca_live_hash") != olive and self._backed_off("orca_live", olive):
+                    self.orca_on = False
+                    self.log(f"Orca Slicer not synced this run: its live presets were refused or could not be sent less than {UPLOAD_BACKOFF // 3600} h ago")
+
+                kind, h = "orca_system", None
+                if self.orca_on and not self._backed_off("orca_system", None):
+                    osys_fp = sync_slicers.orca_system_fingerprint(self.o)
+                    rec = (self.st.get("uploaded") or {}).get("orca_system") or {}
+                    rej = (self.st.get("rejected") or {}).get("orca_system")
+                    server_osys = server.get("orca_system_hash")
+                    cached_ok = (
+                        not rej
+                        and rec.get("stat") == osys_fp
+                        and isinstance(rec.get("local"), str)
+                        and (server_osys == rec["local"] or (rec.get("server") and rec.get("server") == server_osys))
+                    )
+                    if not cached_ok:
+                        osys_zip, osys = zips.orca_system(self.o, SYSTEM_MAX)
+                        if self._needs_upload("orca_system", osys, server_osys):
+                            self._orca_system_fp = osys_fp
+                            orca.append(("orca_system", osys_zip, osys))
+                        elif not rej and (
+                            server_osys == osys
+                            or (rec.get("local") == osys and rec.get("server") and rec.get("server") == server_osys)
+                        ):
+                            self.st.setdefault("uploaded", {})["orca_system"] = {"local": osys, "server": server_osys, "stat": osys_fp}
+                            self.save()
+            except (zips.TooLarge, OSError) as e:
+                self._failed(kind, h, str(e))
+                self.log(f"Orca Slicer not synced this run: {e}; not tried again for {UPLOAD_BACKOFF // 3600} h")
+                self.orca_on, orca = False, []
+
+        if live_zip is not None:
+            self._send("live", live_zip, here)
+        if sys_zip is not None:
+            self._send("system", sys_zip, system)
+        for kind, data, h in orca:
+            if self.orca_on:
+                self._send(kind, data, h)
+                if kind == "orca_live" and self._backed_off("orca_live", h):
+                    self.orca_on = False
+        return here
+
+    def orca_accepted(self) -> set[str] | None:
+        if not self.orca_on or self.o is None:
+            return None
+        return sync_diff.accepted_hashes(self.st, self._tree_hash(self.o.user_filament), "orca_live")
+
+    def request(self, here: str | None) -> bool:
+        """Ask for a rebuild unless one was requested less than REQUEST_RETRY ago for the same presets."""
+        req = self.st.get("requested") or {}
+        orca = self._tree_hash(self.o.user_filament) if self.orca_on and self.o is not None else None
+        if req.get("live_hash") == here and req.get("orca_live_hash") == orca and self.now - float(req.get("at") or 0) < REQUEST_RETRY:
+            return False
+        if here is None or orca is not None:
+            self.c.rebuild(here, orca)
+        else:
+            self.c.rebuild(here)
+        self.st["requested"] = {"at": self.now}
+        if here is not None:
+            self.st["requested"]["live_hash"] = here
+        if orca is not None:
+            self.st["requested"]["orca_live_hash"] = orca
+        self.save()
+        return True
+
+    def report(self, stamp: str, trees: list[str] | None = None, written: dict | None = None) -> None:
+        trees = list(trees) if trees else (["base"] if self.f is not None else ["orca"])
+        written = written if isinstance(written, dict) else None
+        self.st["report"], self.st["report_trees"], self.st["report_written"] = stamp, trees, written
+        self.save()
+        try:
+            self.c.installed(stamp, trees, written=written)
+        except ApiError as e:
+            if e.status != 404:
+                raise
+            self.log(f"build {stamp} is no longer on the server; its install was not recorded there")
+        for key in ("report", "report_trees", "report_written"):
+            self.st.pop(key, None)
+        self.save()
+
+    def _download(self, stamp: str, work: Path):
+        data = self.c.build(stamp)
+        build_dir = work / "build"
+        try:
+            return build_dir, zips.unpack_build(data, build_dir)
+        except ValueError as e:
+            return None, f"build {stamp}: {e}"
+
+    def _install(self, stamp: str, build_dir: Path, resuming: bool, with_orca: bool = True, accept: dict | None = None) -> str:
+        with_orca = with_orca and self.o is not None
+        kw = {"orca": self.o, "orca_running": self.orca_running} if with_orca else {}
+        if accept:
+            kw["accept"] = accept
+        if self.role == "secondary":
+            kw["secondary"] = True
+        try:
+            res = self.install_fn(
+                build_dir, self.f, self.d, running=self.running,
+                stamp_now=sync_io.format_backup_stamp(self.now),
+                before_write=lambda backup: sync_io.write_marker(self.d, stamp, backup, with_orca, self.now, accept),
+                **kw,
+            )
+        except installer.Refused as e:
+            if e.code == "studio_running":
+                if not resuming:
+                    sync_io.clear_marker(self.d)
+                app = ORCA if e.reason == installer.ORCA_RUNNING else BAMBU
+                return self.finish("studio_running", f"{app} started; build {stamp} not installed yet", app)
+            sync_io.clear_marker(self.d)
+            detail = f"install of build {stamp} refused ({e.code}): {e.reason}"
+            if e.code == "stale_build" and self.role != "secondary" and self.request(self._tree_hash(self.f.user_filament) if self.f is not None else None):
+                detail += "; asked for a rebuild"
+            return self.finish("refused", detail)
+
+        if self.f is not None:
+            self._tree_cache.pop(self.f.user_filament, None)
+        if self.o is not None:
+            self._tree_cache.pop(self.o.user_filament, None)
+        sync_io.clear_marker(self.d)
+        sync_io.clear_partial(self.d, self.st)
+
+        self.st["stale"] = list(res.stale)
+        installed_orca = list(getattr(res, "installed_orca", []) or [])
+        stale_orca = list(getattr(res, "stale_orca", []) or [])
+        if self.o is not None:
+            self.st["stale_orca"] = stale_orca
+        self.st.pop("requested", None)
+        trees = (["base"] if self.f is not None else []) + (["orca"] if with_orca and (build_dir / "orca").is_dir() else [])
+        written = {}
+        if "base" in trees:
+            written["base"] = list(res.installed)
+        if "orca" in trees:
+            written["orca"] = installed_orca
+        kept = list(getattr(res, "kept", []) or []) + list(getattr(res, "kept_orca", []) or [])
+        self.st["installed"] = {"stamp": stamp, "at": self.now, "trees": trees, "orca_synced": bool(with_orca)}
+
+        if self.role == "secondary":
+            prev_acc = self.st.get("local_accepted") or {}
+            same_stamp = isinstance(prev_acc, dict) and prev_acc.get("stamp") == stamp
+            merged_acc: dict[str, list[str]] = {}
+            for tree in ("base", "orca"):
+                names = set(prev_acc.get(tree) or []) if same_stamp else set()
+                if accept and tree in trees:
+                    names.update(accept.get(tree) or [])
+                if names:
+                    merged_acc[tree] = sorted(names)
+            if merged_acc:
+                self.st["local_accepted"] = {"stamp": stamp, **merged_acc}
+            else:
+                self.st.pop("local_accepted", None)
+        else:
+            self.st["report"], self.st["report_trees"], self.st["report_written"] = stamp, trees, written
+            if self.f is not None:
+                self.st["live_owed"] = True
+            if installed_orca:
+                self.st["orca_live_owed"] = True
+
+        self.st["differing"] = list(getattr(res, "differing", []) or [])
+        self.save()
+        if res.stale:
+            self.log(f"{len(res.stale)} presets are no longer generated; delete them in Bambu Studio: {', '.join(res.stale)}")
+        if stale_orca:
+            self.log(f"{len(stale_orca)} Orca Slicer presets are no longer generated; delete them in Orca Slicer: {', '.join(stale_orca)}")
+        if kept:
+            self.log(f"{len(kept)} presets are already in the slicer and were left as they are (their updates, if any, are listed on the Hub: spoolwarden profiles status)")
+        if self.f is not None:
+            self._log_differing(self.f, stamp, self.st["differing"])
+        if self.role != "secondary":
+            self.report(stamp, trees, written)
+            self.upload_live()
+        self.secondaries(stamp, build_dir, (accept or {}).get("base"))
+        backup_name = res.backup.name if res.backup is not None else (res.backup_orca.name if res.backup_orca is not None else "none")
+        if self.f is None:
+            return self.finish("installed", f"installed build {stamp} ({len(installed_orca)} Orca Slicer presets written, {len(kept)} kept, backup {backup_name})")
+        orca_msg = f", {len(installed_orca)} Orca Slicer presets" if installed_orca else ""
+        return self.finish("installed", f"installed build {stamp} ({len(res.installed)} presets{orca_msg} written, {len(kept)} kept, backup {backup_name})")
+
+    def install(self, stamp: str, accepted: set[str], accept: dict | None = None, orca_extra: set | None = None, updates_only: bool = False) -> str:
+        work = Path(tempfile.mkdtemp(prefix=".download.", suffix=".tmp", dir=self.d.base))
+        try:
+            build_dir, meta = self._download(stamp, work)
+            if build_dir is None:
+                return self.finish("refused", meta)
+            if meta.get("stamp") not in (None, stamp) or (self.f is not None and meta.get("live_hash") not in (None, *accepted)):
+                return self.finish("refused", f"build {stamp}: its BUILD.json does not match the server's state")
+            orca_ok = self.orca_accepted()
+            if orca_ok is not None and orca_extra:
+                orca_ok |= orca_extra
+            with_orca = orca_ok is not None and meta.get("orca_live_hash") in orca_ok
+            if not with_orca and self.o is not None and (build_dir / "orca").is_dir():
+                why = "Orca Slicer is not synced this run" if orca_ok is None else "the build was not made from your current Orca Slicer presets"
+                if self.f is None:
+                    return self.finish("refused", f"build {stamp}: {why}")
+                self.log(f"Orca presets not installed this run ({why}); Bambu Studio presets are")
+            if accept and not with_orca:
+                accept = {t: v for t, v in accept.items() if t != "orca"} or None
+            if updates_only and not accept:
+                self.secondaries(stamp, build_dir)
+                return self.finish("up_to_date", f"build {stamp} is installed; the accepted Orca Slicer updates wait until its presets can be installed")
+            return self._install(stamp, build_dir, resuming=False, with_orca=with_orca, accept=accept)
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+
+    def resume(self, marker: dict) -> str | None:
+        stamp = marker["stamp"]
+        work = Path(tempfile.mkdtemp(prefix=".download.", suffix=".tmp", dir=self.d.base))
+        try:
+            try:
+                build_dir, meta = self._download(stamp, work)
+            except ApiError as e:
+                if e.status != 404:
+                    raise
+                sync_io.clear_marker(self.d)
+                self.log(f"build {stamp} of the interrupted install is no longer on the server; not resuming it")
+                return None
+            if build_dir is None:
+                sync_io.clear_marker(self.d)
+                self.log(f"interrupted install not resumed: {meta}")
+                return None
+            backup_name = str(marker.get("backup") or "\0missing")
+            edited = (
+                sync_diff.find_edited_presets(build_dir / "base", self.f.user_filament / "base", self.d.backups / backup_name / "base")
+                if self.f is not None
+                else []
+            )
+            edited_orca = (
+                sync_diff.find_edited_presets(build_dir / "orca", self.o.user_filament, self.d.orca_backups / backup_name)
+                if self.o is not None and (build_dir / "orca").is_dir() and marker.get("orca", True) is not False
+                else []
+            )
+            if edited or edited_orca:
+                sync_io.keep_partial(self.d, self.st, stamp, build_dir, self.now)
+                sync_io.clear_marker(self.d)
+                where = ([f"edited in Bambu Studio since: {', '.join(edited[:20])}"] if edited else []) + (
+                    [f"edited in Orca Slicer since: {', '.join(edited_orca[:20])}"] if edited_orca else []
+                )
+                self.log(f"interrupted install of build {stamp} not resumed: " + "; ".join(where))
+                return None
+            self.log(f"finishing the interrupted install of build {stamp}")
+            acc = marker.get("accept") if isinstance(marker.get("accept"), dict) else None
+            return self._install(stamp, build_dir, resuming=True, with_orca=marker.get("orca", True) is not False, accept=acc)
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+
+    def _waiting_outcome(self) -> str:
+        return self.finish("waiting", f"waiting for the rebuild asked at {sync_io.format_timestamp(self.st['requested']['at'])}")
+
+    def run(self) -> str:
+        """Execute one full sync run (primary or secondary role)."""
+        if self.f is not None and self.running():
+            return self.finish("studio_running", "Bambu Studio is open; trying again next run")
+        if self.f is not None:
+            self.check_folder()
+        server = self.c.state()
+        if self.role == "secondary":
+            return self._run_secondary(server)
+        owner, you = server.get("owner"), server.get("you")
+        if owner not in (None, you):
+            return self._other_pc(f"the server's sync PC is device {owner}")
+        if self._orca_wanted(server) and self.orca_running():
+            return self.finish("studio_running", "Orca Slicer is open; trying again next run", ORCA)
+
+        marker = sync_io.read_valid_marker_or_clear(self.d)
+        if marker is not None:
+            done = self.resume(marker)
+            if done is not None:
+                return done
+            server = self.c.state()
+
+        pending = self.st.get("report")
+        if pending:
+            self.report(pending, self.st.get("report_trees"), self.st.get("report_written"))
+            server = self.c.state()
+
+        here = self.uploads(server)
+        if self.fresh_sent:
+            server = self.c.state()
+
+        build = server.get("build")
+        if not build:
+            sent = self.request(here)
+            return self.finish("uploaded" if self.uploaded else "no_build", "no build on the server yet" + ("; asked for one" if sent else ""))
+
+        stamp = build.get("stamp")
+        installed = (server.get("installed") or {}).get("stamp")
+        if installed == stamp:
+            done = self._orca_catch_up(stamp, build, here, server) if self.f is not None else None
+            if done is not None:
+                return done
+            if sync_diff.changed_since_install(self.d, self.f, self.o, orca_on=self.orca_on):
+                if self.request(here):
+                    apps = sync_slicers.format_apps(self.f is not None, self.orca_on)
+                    return self.finish("rebuild_requested", f"build {stamp} is installed; your {apps} changes since then were sent and a rebuild asked for")
+                return self._waiting_outcome()
+            accept = sync_diff.accepted_updates_for_stamp(server, stamp, has_bambu=self.f is not None, orca_on=self.orca_on)
+            if accept:
+                self.log(f"writing {sum(len(v) for v in accept.values())} updates you accepted for build {stamp}")
+                accepted_set = (sync_diff.accepted_hashes(self.st, here) | {build.get("live_hash")}) if here is not None else set()
+                return self.install(stamp, accepted_set, accept, orca_extra={build.get("orca_live_hash")}, updates_only=True)
+            self.secondaries(stamp)
+            if self.uploaded:
+                return self.finish("uploaded", f"build {stamp} is installed; the server has your latest presets")
+            return self.finish("up_to_date", f"build {stamp} is installed")
+
+        if self.f is None:
+            orca_ok = self.orca_accepted()
+            if orca_ok is None:
+                note = (self.st.get("orca") or {}).get("note") or "Orca Slicer is not synced this run"
+                return self.finish("uploaded" if self.uploaded else "up_to_date", note)
+            if build.get("orca_live_hash") not in orca_ok:
+                if self.request(here):
+                    return self.finish("rebuild_requested", f"build {stamp} predates your latest {sync_slicers.format_apps(False, self.orca_on)} presets; asked for a rebuild")
+                return self._waiting_outcome()
+            return self.install(stamp, set(), sync_diff.accepted_updates_for_stamp(server, stamp, has_bambu=False, orca_on=self.orca_on))
+
+        accepted = sync_diff.accepted_hashes(self.st, here)
+        if build.get("live_hash") not in accepted:
+            if self.request(here):
+                return self.finish("rebuild_requested", f"build {stamp} predates your latest {sync_slicers.format_apps(True, self.orca_on)} presets; asked for a rebuild")
+            return self._waiting_outcome()
+        orca_ok = self.orca_accepted()
+        if orca_ok is not None and "orca_live_hash" in build and build["orca_live_hash"] not in orca_ok and self.request(here):
+            self.log(f"build {stamp} predates your latest Orca Slicer presets; asked for a rebuild")
+        return self.install(stamp, accepted, sync_diff.accepted_updates_for_stamp(server, stamp, has_bambu=True, orca_on=self.orca_on))
+
+    def _run_secondary(self, server: dict) -> str:
+        if self._orca_wanted(server) and self.orca_running():
+            return self.finish("studio_running", "Orca Slicer is open; trying again next run", ORCA)
+        marker = sync_io.read_valid_marker_or_clear(self.d)
+        if marker is not None:
+            done = self.resume(marker)
+            if done is not None:
+                return done
+            server = self.c.state()
+
+        self.orca_on = self._orca_wanted(server)
+        build = server.get("build")
+        if not build:
+            return self.finish("no_build", "no build on the server yet")
+        stamp = build.get("stamp")
+        if (self.st.get("installed") or {}).get("stamp") == stamp:
+            if self.f is not None and self.orca_on and not sync_diff.orca_went_in(self.st, self.d, stamp):
+                return self._install_secondary(stamp, server)
+            accept = sync_diff.accepted_updates_for_stamp(server, stamp, has_bambu=self.f is not None, orca_on=self.orca_on)
+            unapplied = sync_diff.unapplied_secondary_accepted(self.st, stamp, accept) if accept else {}
+            if unapplied:
+                self.log(f"writing {sum(len(v) for v in unapplied.values())} updates you accepted for build {stamp}")
+                return self._install_secondary(stamp, server, accept=unapplied)
+            self.secondaries(stamp)
+            return self.finish("up_to_date", f"build {stamp} is installed")
+        if self.f is None and not self.orca_on:
+            return self.finish("up_to_date", (self.st.get("orca") or {}).get("note") or "Orca Slicer is not synced this run")
+        return self._install_secondary(stamp, server)
+
+    def _install_secondary(self, stamp: str, server: dict, accept: dict | None = None) -> str:
+        work = Path(tempfile.mkdtemp(prefix=".download.", suffix=".tmp", dir=self.d.base))
+        try:
+            build_dir, meta = self._download(stamp, work)
+            if build_dir is None:
+                return self.finish("refused", meta)
+            if meta.get("stamp") not in (None, stamp):
+                return self.finish("refused", f"build {stamp}: its BUILD.json does not match the server's state")
+            with_orca = self.orca_on and self.o is not None and (build_dir / "orca").is_dir()
+            if not with_orca and self.o is not None and (build_dir / "orca").is_dir() and self.f is None:
+                return self.finish("refused", f"build {stamp}: {(self.st.get('orca') or {}).get('note') or 'Orca Slicer is not synced this run'}")
+            if accept is None:
+                accept = sync_diff.accepted_updates_for_stamp(server, stamp, has_bambu=self.f is not None, orca_on=self.orca_on)
+            return self._install(stamp, build_dir, resuming=False, with_orca=with_orca, accept=accept)
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+
+    def _log_differing(self, f: StudioFolders, stamp: str, names: list[str]) -> None:
+        if names:
+            self.log(
+                f"{len(names)} presets in {f.variant} user {f.user_id} differ from build {stamp} and were kept "
+                f"(never replaced; to take the generated ones: spoolwarden profiles apply-updates): {', '.join(names)}"
+            )
+
+    def secondaries(self, stamp: str, build_dir: Path | None = None, accepted: list | None = None) -> None:
+        if not self.sec:
+            return
+        work = None
+        try:
+            for f in self.sec:
+                where = f"{f.variant} user {f.user_id}"
+                sd = store.AppDirs(self.d.base / "folders" / studio.folder_key(f))
+                sd.ensure()
+                rec = sync_io.load_state(sd)
+                before = dict(rec)
+                rec.update(variant=f.variant, user_id=f.user_id, root=str(f.root))
+                if accepted:
+                    rec["owed_accept"] = sorted(set(rec.get("owed_accept") or []) | set(accepted))
+                if rec != before:
+                    sync_io.save_state(sd, rec)
+                marker = sync_io.read_marker(sd)
+                if (rec.get("installed") or {}).get("stamp") == stamp and not rec.get("owed_accept") and not marker:
+                    continue
+                if rec.get("error_stamp") == stamp and self.now - float(rec.get("error_at") or 0) < UPLOAD_BACKOFF:
+                    continue
+                if build_dir is None:
+                    work = Path(tempfile.mkdtemp(prefix=".download.", suffix=".tmp", dir=self.d.base))
+                    try:
+                        build_dir, meta = self._download(stamp, work)
+                    except Exception as e:  # noqa: BLE001
+                        build_dir, meta = None, f"build {stamp} could not be downloaded: {e}"
+                    if build_dir is None:
+                        rec.update(error=str(meta), error_stamp=stamp, error_at=self.now)
+                        sync_io.save_state(sd, rec)
+                        self.log(f"{where}: {meta}; trying again in {UPLOAD_BACKOFF // 3600} h, or at the next build")
+                        return
+                self._secondary(f, sd, rec, stamp, build_dir, marker)
+        finally:
+            if work is not None:
+                shutil.rmtree(work, ignore_errors=True)
+
+    def _secondary(self, f: StudioFolders, sd: store.AppDirs, rec: dict, stamp: str, build_dir: Path, marker: dict | None) -> None:
+        where = f"{f.variant} user {f.user_id}"
+        names = set(rec.get("owed_accept") or [])
+        if marker is not None:
+            names |= set((marker.get("accept") or {}).get("base") or [])
+            self.log(f"finishing the interrupted install in {where} (build {marker.get('stamp')})")
+        accept = {"base": sorted(names)} if names else None
+        try:
+            res = self.install_fn(
+                build_dir, f, sd, running=self.running, stamp_now=sync_io.format_backup_stamp(self.now),
+                before_write=lambda backup: sync_io.write_marker(sd, stamp, backup, False, self.now, accept),
+                accept=accept, secondary=True, trusted_extra=(self.f.system_filament,),
+            )
+        except Exception as e:  # noqa: BLE001
+            err = e.reason if isinstance(e, installer.Refused) else f"{type(e).__name__}: {e}"
+            if isinstance(e, installer.Refused):
+                sync_io.clear_marker(sd)
+            if isinstance(e, installer.Refused) and e.code == "studio_running":
+                self.log(f"install of build {stamp} into {where} waits: {err}; trying again next run")
+                return
+            rec.update(error=err, error_stamp=stamp, error_at=self.now, last={"outcome": "failed", "at": self.now, "detail": err})
+            sync_io.save_state(sd, rec)
+            self.log(f"install of build {stamp} into {where} failed: {err}; trying again in {UPLOAD_BACKOFF // 3600} h, or at the next build")
+            return
+        sync_io.clear_marker(sd)
+        differing = list(getattr(res, "differing", []) or [])
+        rec.update(installed={"stamp": stamp, "at": self.now}, differing=differing, stale=list(res.stale), skipped=list(getattr(res, "skipped", []) or []))
+        for key in ("owed_accept", "error", "error_stamp", "error_at"):
+            rec.pop(key, None)
+        detail = f"installed build {stamp} into {where} ({len(res.installed)} presets written, {len(getattr(res, 'kept', []) or [])} kept, backup {res.backup.name})"
+        rec["last"] = {"outcome": "installed", "at": self.now, "detail": detail}
+        sync_io.keep_build_copies(sd, build_dir, differing)
+        sync_io.save_state(sd, rec)
+        self.log(detail)
+        self._log_differing(f, stamp, differing)
+        if rec["skipped"]:
+            self.log(f"{len(rec['skipped'])} presets deleted in {where} were not added again: {', '.join(rec['skipped'])}")
+
+    @staticmethod
+    def _folder_rec(f: StudioFolders) -> dict:
+        return {"key": studio.folder_key(f), "variant": f.variant, "user_id": f.user_id, "root": str(f.root)}
+
+    def check_folder(self) -> None:
+        cur = studio.folder_key(self.f)
+        rec = self.st.get("folder")
+        if isinstance(rec, dict) and rec.get("key"):
+            if rec["key"] != cur:
+                old = next((o for o in self.others if studio.folder_key(o) == rec["key"]), None)
+                self._primary_changed(rec["key"], f"{rec.get('variant')} user {rec.get('user_id')}", old)
+            return
+        old = sync_diff.snapshot_owner(self.d, self.f, self.others)
+        if old is self.f:
+            self.st["folder"] = self._folder_rec(self.f)
+            self.save()
+        else:
+            self._primary_changed(studio.folder_key(old) if old else None, f"{old.variant} user {old.user_id}" if old else "an unknown folder", old)
+
+    def _primary_changed(self, old_key: str | None, old_desc: str, old: StudioFolders | None) -> None:
+        sync_io.migrate_primary_records(self.d, self.st, old_key, old, self.f, self._folder_rec(self.f), self.now)
+        why = f" because {self.change_reason}" if self.change_reason else ""
+        self.log(
+            f"Bambu Studio folder changed from {old_desc} to {self.f.variant} user {self.f.user_id}{why}: this "
+            "is that folder's first sync (its presets are uploaded as they are; nothing in it is replaced)"
+        )
+
+    def _orca_catch_up(self, stamp: str, build: dict, here: str, server: dict) -> str | None:
+        orca_ok = self.orca_accepted()
+        if orca_ok is None or "orca_live_hash" not in build or sync_diff.orca_went_in(self.st, self.d, stamp):
+            return None
+        if build["orca_live_hash"] in orca_ok:
+            if sync_diff.changed_since_install(self.d, self.f, self.o, orca_on=self.orca_on, check_orca=False):
+                return None
+            self.log(f"installing the Orca Slicer presets of build {stamp} (they did not go in with its install)")
+            return self.install(
+                stamp,
+                sync_diff.accepted_hashes(self.st, here) | {build.get("live_hash")},
+                sync_diff.accepted_updates_for_stamp(server, stamp, has_bambu=self.f is not None, orca_on=self.orca_on),
+            )
+        if self.request(here):
+            return self.finish("rebuild_requested", f"build {stamp} is installed without your Orca Slicer presets; they were sent and a rebuild asked for")
+        return self._waiting_outcome()
+
+    def _other_pc(self, why: str) -> str:
+        return self.finish("other_pc", f"another PC is the sync PC for this server ({why}); unpair it on the server ('sudo spoolwarden unpair <id>') to sync from this one")
+
+
+def watch_on_close(
+    run_fn: Callable[[], object],
+    *,
+    is_running: Callable[[], bool],
+    sleep: Callable[[float], None] = time.sleep,
+    interval: float = 2.0,
+    settle: float = 1.5,
+    max_ticks: int | None = None,
+    once: bool = False,
+) -> int:
+    """Poll `is_running()` and invoke `run_fn()` on each True -> False transition."""
+    was_running = False
+    ticks = 0
+    runs = 0
+    while max_ticks is None or ticks < max_ticks:
+        ticks += 1
+        running_now = bool(is_running())
+        if was_running and not running_now:
+            if settle > 0:
+                sleep(settle)
+            run_fn()
+            runs += 1
+            was_running = False
+            if once:
+                break
+        else:
+            was_running = running_now
+        if max_ticks is not None and ticks >= max_ticks:
+            break
+        if interval > 0:
+            sleep(interval)
+    return runs
+
+
+def run_once(
+    client,
+    folders: StudioFolders | None,
+    dirs: store.AppDirs,
+    *,
+    running: Callable[[], bool],
+    install=installer.install,
+    now: float,
+    echo: Callable[[str], None] | None = None,
+    orca: OrcaFolders | None = None,
+    orca_running: Callable[[], bool] | None = None,
+    others: list[StudioFolders] | None = None,
+    secondaries: bool = True,
+    change_reason: str | None = None,
+    role: str = "auto",
+) -> str:
+    """Execute one sync run and return the outcome string."""
+    if role not in store.VALID_ROLES:
+        raise ValueError(f"invalid sync role {role!r}; expected one of {', '.join(store.VALID_ROLES)}")
+    dirs.ensure()
+    r = Run(
+        client, folders, dirs, running, install, now, echo,
+        orca, orca_running, others, secondaries, change_reason, role=role,
+    )
+    try:
+        return r.run()
+    except ApiError as e:
+        if e.status == 409 and e.code == "other_pc":
+            return r._other_pc(e.message)
+        raise

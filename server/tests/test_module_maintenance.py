@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from filament_kit.core import maintenance, plugins
+from spoolwarden.core import maintenance, plugins
 
 
 def fixture(monkeypatch, tasks=(), checks=()):

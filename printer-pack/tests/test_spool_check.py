@@ -77,7 +77,7 @@ def test_cancel_posts_message_then_cancel_and_checks_the_reply(sc, monkeypatch):
     assert sc.cancel('bad "name"; M112\nG28') == 0
     assert [c[0] for c in calls] == ["/printer/gcode/script", "/printer/print/cancel"]
     script = calls[0][1]["script"]
-    assert script.startswith('_FK_SPOOL_MISMATCH MSG="') and script.count('"') == 2 and "\n" not in script
+    assert script.startswith('_SW_SPOOL_MISMATCH MSG="') and script.count('"') == 2 and "\n" not in script
     assert ";" not in script
 
 
@@ -130,7 +130,7 @@ def test_cancel_mode_does_not_cancel_without_an_active_spool(sc, monkeypatch, ca
     _never_cancels(sc, monkeypatch)
     monkeypatch.setattr(sc, "get_json", lambda url: {"result": {"spool_id": spool_id}})
     assert sc.main(["cancel", "PLA", "SUNLU"]) == 0
-    assert "No active spool" in capsys.readouterr().out
+    assert "no active spool" in capsys.readouterr().out
 
 
 def test_cancel_mode_does_not_cancel_when_spoolman_cannot_be_asked(sc, monkeypatch, capsys):
@@ -193,3 +193,109 @@ def test_the_print_is_still_cancelled_when_the_message_cannot_be_posted(sc, monk
     assert sc.cancel("Spool mismatch") == 0
     assert calls == ["/printer/gcode/script", "/printer/print/cancel"]
     assert "mismatch message not shown" in Path(sc.LOG).read_text()
+
+
+def _nested(vendor, material, name, temp=None):
+    """A Hub spool reply: the filament nested under the spool, the vendor nested under the filament."""
+    fil = {"id": 3, "name": name, "material": material, "vendor": {"id": 2, "name": vendor}}
+    if temp:
+        fil["settings_extruder_temp"] = temp
+    return {"id": 7, "filament": fil}
+
+
+def test_a_mismatch_is_detected_on_a_nested_spool_reply(sc, monkeypatch, capsys):
+    _fake_get(sc, monkeypatch, _nested("SUNLU", "PETG", "Grey"))
+    started = []
+    monkeypatch.setattr(sc, "start_cancel", lambda msg: started.append(msg))
+    assert sc.main(["cancel", "PLA", "Polymaker"]) == 0
+    out = capsys.readouterr().out
+    assert "type PLA vs PETG" in out and "vendor Polymaker vs SUNLU" in out and "OK" not in out
+    assert len(started) == 1
+
+
+@pytest.mark.parametrize("spool", [
+    {"id": 7},                                      # no filament at all
+    {"id": 7, "filament": None},
+    {"id": 7, "filament": {"name": "Grey"}},        # no material, no vendor
+    {"id": 7, "filament": {"material": "PLA", "vendor": None}},   # no vendor
+    {"id": 7, "filament": {"material": "", "vendor": {"name": "SUNLU"}}},   # no material
+])
+def test_missing_data_warns_unknown_and_never_says_ok(sc, monkeypatch, capsys, spool):
+    _never_cancels(sc, monkeypatch)
+    _fake_get(sc, monkeypatch, spool)
+    assert sc.main(["cancel", "PLA", "SUNLU"]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("!! ") and "unknown" in out and "OK" not in out
+
+
+def test_a_known_vendor_is_not_needed_when_none_was_sliced(sc, monkeypatch, capsys):
+    _fake_get(sc, monkeypatch, {"id": 7, "filament": {"material": "PLA"}})
+    assert sc.main(["warn", "PLA", "_"]) == 0
+    assert "Spool check OK" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("material,vendor", [(" ", "SUNLU"), ("-", "SUNLU"), ("PLA", " "), ("PLA", "-"), ("", "")])
+def test_blank_or_placeholder_data_is_unknown_not_a_mismatch(sc, monkeypatch, capsys, material, vendor):
+    _never_cancels(sc, monkeypatch)
+    _fake_get(sc, monkeypatch, _nested(vendor, material, "Grey"))
+    assert sc.main(["cancel", "PLA", "SUNLU"]) == 0
+    out = capsys.readouterr().out
+    assert "unknown" in out and "mismatch" not in out and "OK" not in out
+
+
+@pytest.mark.parametrize("sliced", [("_", "_"), ("PLA", "Generic"), ("", "")])
+def test_a_spool_without_a_filament_record_is_never_ok(sc, monkeypatch, capsys, sliced):
+    _never_cancels(sc, monkeypatch)
+    _fake_get(sc, monkeypatch, {"id": 7})
+    assert sc.main(["cancel", *sliced]) == 0
+    out = capsys.readouterr().out
+    assert "unknown" in out and "OK" not in out
+
+
+@pytest.mark.parametrize("reply", [None, [], "x", {"filament": "x"}, {"filament": {"material": "PLA", "vendor": "SUNLU"}}])
+def test_an_odd_reply_shape_does_not_crash(sc, monkeypatch, capsys, reply):
+    _never_cancels(sc, monkeypatch)
+    _fake_get(sc, monkeypatch, reply)
+    assert sc.main(["cancel", "PLA", "SUNLU"]) == 0
+    out = capsys.readouterr().out
+    if reply == {"filament": {"material": "PLA", "vendor": "SUNLU"}}:
+        assert out.startswith("Spool check OK")
+    else:
+        assert "unknown" in out and "OK" not in out
+
+
+def test_a_string_vendor_is_compared_by_name(sc, monkeypatch, capsys):
+    _fake_get(sc, monkeypatch, {"filament": {"material": "PLA", "vendor": "SUNLU"}})
+    assert sc.main(["warn", "PLA", "SUNLU"]) == 0
+    assert "Spool check OK" in capsys.readouterr().out
+
+
+def test_no_active_spool_and_a_hub_404_both_say_unknown(sc, monkeypatch, capsys):
+    monkeypatch.setattr(sc, "get_json", lambda url: {"result": {"spool_id": 0}})
+    assert sc.main(["warn", "PLA", "SUNLU"]) == 0
+    assert "unknown" in capsys.readouterr().out
+
+    def get_json(url):
+        if url.endswith("/server/spoolman/spool_id"):
+            return {"result": {"spool_id": 7}}
+        if url.endswith("/server/config"):
+            return {"result": {"config": {"spoolman": {"server": "http://sm:7912"}}}}
+        raise OSError("HTTP Error 404: Not Found")
+    monkeypatch.setattr(sc, "get_json", get_json)
+    assert sc.main(["warn", "PLA", "SUNLU"]) == 0
+    out = capsys.readouterr().out
+    assert "unknown" in out and "404" in out and "OK" not in out
+
+
+@pytest.mark.parametrize("filament", [
+    {"material": 12, "vendor": {"name": "SUNLU"}},            # material that is not text
+    {"material": ["PLA"], "vendor": {"name": "SUNLU"}},
+    {"material": "PLA", "vendor": 7},                         # vendor that is neither a record nor text
+    {"material": "PLA", "vendor": {"name": 7}},
+])
+def test_a_material_or_vendor_of_the_wrong_kind_is_unknown(sc, monkeypatch, capsys, filament):
+    _never_cancels(sc, monkeypatch)
+    _fake_get(sc, monkeypatch, {"filament": filament})
+    assert sc.main(["cancel", "PLA", "SUNLU"]) == 0
+    out = capsys.readouterr().out
+    assert "unknown" in out and "OK" not in out and "mismatch" not in out

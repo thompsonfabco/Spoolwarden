@@ -8,8 +8,8 @@ from pathlib import Path
 import pytest
 
 import orca_fixture
-from fksync import __main__ as cli
-from fksync import client, installer, store, studio, sync, sync_io, treehash
+from sw_sync import __main__ as cli
+from sw_sync import client, installer, store, studio, sync, sync_io, treehash
 from test_orca_sync import N, OINFO, OPRESET, OrcaClient, _zip
 from test_sync import STAMP, T0
 
@@ -75,7 +75,7 @@ def test_mac_running_pgrep_and_ps_fallback(monkeypatch):
 
 def test_mac_data_dir(tmp_path):
     assert store.mac_data_dir({"HOME": str(tmp_path / "u")}) == (
-        tmp_path / "u" / "Library" / "Application Support" / "filament-kit-sync"
+        tmp_path / "u" / "Library" / "Application Support"
     )
 
 
@@ -101,7 +101,7 @@ def test_orca_only_installer(tmp_path):
         install=tmp_path / "pf" / "OrcaSlicer 2.5.0",
         opc=orca_fixture.opc_blob(orca_fixture.LIBRARY),
     )
-    dirs = store.AppDirs(tmp_path / "local" / "filament-kit-sync")
+    dirs = store.data_dirs(tmp_path / "local")
     dirs.ensure()
     # Pre-existing base/ snapshot should be preserved via skip=("base",)
     (dirs.installed / "base").mkdir(parents=True)
@@ -139,7 +139,7 @@ def test_orca_only_sync_end_to_end(tmp_path):
         install=tmp_path / "pf" / "OrcaSlicer 2.5.0",
         opc=orca_fixture.opc_blob(orca_fixture.LIBRARY),
     )
-    dirs = store.AppDirs(tmp_path / "local" / "filament-kit-sync")
+    dirs = store.data_dirs(tmp_path / "local")
     dirs.ensure()
 
     olive = treehash.tree_hash(orca.user_filament)
@@ -208,7 +208,7 @@ def test_orca_only_sync_end_to_end(tmp_path):
 def test_cli_orca_only_run_and_status(tmp_path, monkeypatch, capsys):
     appdata = tmp_path / "appdata"
     local = tmp_path / "local"
-    dirs = store.AppDirs(local / "filament-kit-sync")
+    dirs = store.data_dirs(local)
     dirs.ensure()
     store.save_config(dirs, {"host": "hub.local", "port": 8710, "fp": "0" * 64, "device": "dev1"})
     store.save_token(dirs, "tok-123")

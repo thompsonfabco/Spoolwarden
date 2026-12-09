@@ -1,0 +1,627 @@
+"""Native inventory tables and transactional import of a quiesced inventory."""
+from __future__ import annotations
+
+import json
+import os
+import re
+import secrets
+import sqlite3
+import math
+from pathlib import Path
+from itertools import zip_longest
+from contextlib import contextmanager
+from datetime import datetime, timezone
+
+from .inventory_client import InventoryError
+from .spoolman import SpoolmanError
+
+
+def verify_snapshot(db):
+    db.execute("PRAGMA trusted_schema=OFF")
+    tables = {"vendor": ("id", "payload"), "filament": ("id", "vendor_id", "payload"),
+              "spool": ("id", "filament_id", "payload")}
+    if db.execute("PRAGMA user_version").fetchone() != (1,):
+        raise ValueError("unsupported native inventory version")
+    schema = set(db.execute("SELECT type,name FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'"))
+    if schema != {("table", name) for name in tables}:
+        raise ValueError("unexpected native inventory schema")
+    for name, columns in tables.items():
+        actual = tuple(row[1] for row in db.execute(f"PRAGMA table_info({name})"))
+        if actual != columns:
+            raise ValueError("unexpected inventory columns")
+    if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)] or db.execute("PRAGMA foreign_key_check").fetchone():
+        raise ValueError("inventory database failed integrity checks")
+
+
+# SQLite sidecar suffixes that must not exist beside a store about to be created.
+SIDECARS = ("-wal", "-shm", "-journal")
+# The v1 table definitions, in the order 0.7.7's verify_snapshot expects them.
+_SCHEMA = (
+    "CREATE TABLE vendor(id INTEGER PRIMARY KEY AUTOINCREMENT, payload TEXT NOT NULL)",
+    "CREATE TABLE filament(id INTEGER PRIMARY KEY AUTOINCREMENT, vendor_id INTEGER "
+    "REFERENCES vendor(id), payload TEXT NOT NULL)",
+    "CREATE TABLE spool(id INTEGER PRIMARY KEY AUTOINCREMENT, filament_id INTEGER NOT NULL "
+    "REFERENCES filament(id), payload TEXT NOT NULL)",
+)
+
+
+def _create_tables(db):
+    for statement in _SCHEMA:
+        db.execute(statement)
+    db.execute("PRAGMA user_version=1")
+
+
+def fsync_file(path) -> None:
+    """Flush the file `path` to disk. Windows flushes only through a handle that may write, so it is opened read-write
+    there (the caller made the file); elsewhere read-only."""
+    flags = os.O_RDWR | getattr(os, "O_BINARY", 0) if os.name == "nt" else os.O_RDONLY
+    fd = os.open(path, flags)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def fsync_folder(path) -> None:
+    """Flush the folder `path`'s entries, so a new name or a rename survives a power loss. POSIX only: Windows has no
+    folder handle to flush (the files themselves are flushed by fsync_file)."""
+    if os.name == "nt":
+        return
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def link_new_file(write, path):
+    """Write a file by temp file, fsync and hard link; never replaces `path`. `write(tmp)` fills the temp file."""
+    path = Path(path)
+    tmp = path.with_name(f".{path.name}.new-{os.getpid()}-{secrets.token_hex(4)}")
+    try:
+        write(tmp)
+        fsync_file(tmp)
+        os.link(tmp, path)
+    finally:
+        for leftover in (tmp, *(tmp.with_name(tmp.name + suffix) for suffix in SIDECARS)):
+            leftover.unlink(missing_ok=True)
+    fsync_folder(path.parent)
+
+
+def create_empty(path: Path) -> None:
+    """Write an empty v1 store at `path` (temp file, fsync, link). Never opens or replaces an existing file."""
+    path = Path(path)
+    for name in (path.name, *(path.name + suffix for suffix in SIDECARS)):
+        if path.with_name(name).exists():
+            raise FileExistsError(f"{path.with_name(name)} exists")
+
+    def write(tmp):
+        db = sqlite3.connect(tmp)
+        try:
+            _create_tables(db)
+            db.commit()
+        finally:
+            db.close()
+        os.chmod(tmp, 0o600)
+
+    link_new_file(write, path)
+
+
+def is_empty(db: sqlite3.Connection) -> bool:
+    """True when a v1 store holds no vendor, filament or spool. ValueError when the schema is not v1."""
+    verify_snapshot(db)
+    return not any(db.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone() for table in ("vendor", "filament", "spool"))
+
+
+def _id(value):
+    if type(value) is not int or not 1 <= value < 2**63:
+        raise ValueError("invalid inventory identity")
+    return value
+
+
+def _record(row, relation=None, *, required=False):
+    if not isinstance(row, dict):
+        raise ValueError("invalid inventory record")
+    data = dict(row)
+    key = _id(data.pop("id", None))
+    related = None
+    if relation:
+        nested = data.pop(relation, None)
+        related = data.pop(relation + "_id", None)
+        if nested is not None:
+            if not isinstance(nested, dict):
+                raise ValueError("invalid inventory relationship")
+            nested_id = _id(nested.get("id"))
+            if related is not None and _id(related) != nested_id:
+                raise ValueError("conflicting inventory relationship")
+            related = nested_id
+        if required or related is not None:
+            related = _id(related)
+    payload = json.dumps(data, allow_nan=False, separators=(",", ":"))
+    return (key, related, payload) if relation else (key, payload)
+
+
+def import_inventory(db: sqlite3.Connection, *, vendors, filaments, spools):
+    """Create all native tables and records together in an empty database.
+
+    The caller supplies a consistent source snapshot including archived spools.
+    An existing schema is never replaced. Source identifiers stay stable.
+    """
+    if db.in_transaction:
+        raise ValueError("inventory import requires its own transaction")
+    db.execute("PRAGMA foreign_keys=ON")
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        if db.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone():
+            try:
+                initialized_empty = is_empty(db)    # a v1 store with no records is accepted
+            except ValueError:
+                initialized_empty = False
+            if not initialized_empty:
+                raise ValueError("inventory import requires an empty database")
+        else:
+            for statement in _SCHEMA:
+                db.execute(statement)
+        db.executemany("INSERT INTO vendor VALUES (?, ?)", (_record(row) for row in vendors))
+        db.executemany("INSERT INTO filament VALUES (?, ?, ?)", (_record(row, "vendor") for row in filaments))
+        db.executemany("INSERT INTO spool VALUES (?, ?, ?)",
+                       (_record(row, "filament", required=True) for row in spools))
+        db.execute("PRAGMA user_version=1")     # unchanged on an initialized store
+        db.commit()
+    except BaseException:
+        db.rollback()
+        raise
+
+
+def verify_import(db: sqlite3.Connection, *, vendors, filaments, spools):
+    """Compare the source IDs, relationships and JSON values under a single read snapshot."""
+    if db.in_transaction:
+        raise ValueError("inventory verification requires its own transaction")
+    db.execute("BEGIN")
+    try:
+        verify_snapshot(db)
+        for table, parent, rows in (("vendor", None, vendors), ("filament", "vendor", filaments),
+                                    ("spool", "filament", spools)):
+            expected = sorted((_record(row, parent, required=table == "spool") for row in rows),
+                              key=lambda row: row[0])
+            actual = db.execute(f"SELECT * FROM {table} ORDER BY id")
+            for source, staged in zip_longest(expected, actual):
+                if source is None or staged is None or source[:-1] != staged[:-1]:
+                    raise ValueError(f"{table} IDs or relationships differ from source snapshot")
+                if source[-1] == staged[-1]:
+                    continue
+                # Compare JSON types exactly, ignoring the order of object keys.
+                if (json.dumps(json.loads(source[-1]), sort_keys=True) !=
+                        json.dumps(json.loads(staged[-1]), sort_keys=True)):
+                    raise ValueError(f"{table} {source[0]} fields differ from source snapshot")
+    finally:
+        db.rollback()
+
+
+_VENDOR = "SELECT id, json_set(payload, '$.id', id) AS doc FROM vendor"   # a vendor row as one document
+_FILAMENT = f"""SELECT f.id, json_set(f.payload, '$.id', f.id, '$.vendor', json(v.doc)) AS doc
+                FROM filament f LEFT JOIN ({_VENDOR}) v ON v.id=f.vendor_id"""   # a filament row with its vendor nested
+_SPOOL = f"""SELECT s.id, json_set(s.payload, '$.id', s.id, '$.filament', json(f.doc)) AS doc
+             FROM spool s JOIN ({_FILAMENT}) f ON f.id=s.filament_id"""   # a spool row with its filament (and vendor) nested
+_QUERIES = {"vendor": _VENDOR, "filament": _FILAMENT, "spool": _SPOOL}   # the document query of each kind
+_PARENT = {"spool": "filament", "filament": "vendor"}   # the parent kind of each kind
+
+
+def _grams_per_mm(filament):
+    diameter, density = filament.get("diameter"), filament.get("density")
+    if any(type(n) not in (float, int) or n <= 0 for n in (diameter, density)):
+        return None
+    try:
+        factor = math.pi * (diameter / 2) ** 2 * density / 1000
+    except OverflowError:
+        return None
+    return factor if math.isfinite(factor) and factor > 0 else None
+
+
+def _document(kind, raw):
+    doc = json.loads(raw)
+    if kind == "spool":
+        factor = _grams_per_mm(doc["filament"])
+        for weight_key, length_key in (("used_weight", "used_length"), ("remaining_weight", "remaining_length")):
+            doc.pop(length_key, None)
+            weight = doc.get(weight_key)
+            if factor and type(weight) in (float, int):
+                try:
+                    length = weight / factor
+                except OverflowError:
+                    continue
+                if math.isfinite(length):
+                    doc[length_key] = length
+    return doc
+
+
+# Fields a list may be sorted by, with the JSON path each reads from a document of a kind.
+_SORT_FIELDS = {"id": None, "registered": "$.registered", "name": "$.name", "remaining_weight": "$.remaining_weight",
+                "last_used": "$.last_used"}
+# A spool has no name of its own: it sorts by its filament's.
+_SPOOL_NAME = "$.filament.name"
+
+
+# What a client of the compatible API may sort by: the stored fields of each kind (the parent's are reached as `filament.x`).
+_SORTABLE = {
+    "vendor": ("id", "registered", "name", "comment", "empty_spool_weight", "external_id"),
+    "filament": ("id", "registered", "name", "material", "price", "density", "diameter", "weight", "spool_weight",
+                 "article_number", "comment", "settings_extruder_temp", "settings_bed_temp", "color_hex", "external_id"),
+    "spool": ("id", "registered", "first_used", "last_used", "used_weight", "remaining_weight", "initial_weight",
+              "spool_weight", "location", "lot_nr", "comment", "price", "archived"),
+}
+# The filters of each list: query name -> (path in the document, "int" or "text"). Older names stay as aliases.
+LIST_FILTERS = {
+    "vendor": {"name": ("$.name", "text"), "external_id": ("$.external_id", "text")},
+    "filament": {"name": ("$.name", "text"), "material": ("$.material", "text"), "article_number": ("$.article_number", "text"),
+                 "external_id": ("$.external_id", "text"), "color_hex": ("$.color_hex", "text"),
+                 "vendor.name": ("$.vendor.name", "text"), "vendor_name": ("$.vendor.name", "text"),
+                 "vendor.id": ("$.vendor.id", "int"), "vendor_id": ("$.vendor.id", "int")},
+    "spool": {"filament.name": ("$.filament.name", "text"), "filament_name": ("$.filament.name", "text"),
+              "filament.material": ("$.filament.material", "text"), "filament_material": ("$.filament.material", "text"),
+              "filament.id": ("$.filament.id", "int"), "filament_id": ("$.filament.id", "int"),
+              "filament.vendor.name": ("$.filament.vendor.name", "text"), "vendor_name": ("$.filament.vendor.name", "text"),
+              "filament.vendor.id": ("$.filament.vendor.id", "int"), "vendor_id": ("$.filament.vendor.id", "int"),
+              "location": ("$.location", "text"), "lot_nr": ("$.lot_nr", "text")},
+}
+_INT_LIST = re.compile(r"-?\d+(,-?\d+)*\Z")      # a comma-separated list of whole numbers
+_KIND_NAME = {"vendor": "Vendor", "filament": "Filament", "spool": "Spool"}   # how an error names a kind
+_CHAIN = {"spool": ("filament", "vendor"), "filament": ("vendor",), "vendor": ()}   # the parents above each kind, nearest first
+_LOOKUPS = {"location": ("spool", "location"), "material": ("filament", "material"),
+            "lot-number": ("spool", "lot_nr")}    # lookup route -> (table, document key)
+
+
+def _compat_order(kind, sort):
+    """The ORDER BY text for a client's `sort`: `field:asc|desc[,...]`, parents as `filament.name`, empty values last."""
+    parts = []
+    for item in sort.split(","):
+        field, colon, direction = item.partition(":")
+        if not colon:
+            raise InventoryError(f"Invalid sort '{item}', expected the form 'field:asc' or 'field:desc'.", status=400)
+        *prefix, name = field.split(".")
+        chain = _CHAIN[kind]
+        table = ({"": kind, "filament": "filament", "vendor": "vendor", "filament.vendor": "vendor"}.get(".".join(prefix))
+                 if tuple(prefix) == chain[:len(prefix)] else None)
+        if table is None or name not in _SORTABLE[table]:
+            raise InventoryError(f"Invalid field name '{field}', '{field}' is not a valid field on '{_KIND_NAME[kind]}'.", status=400)
+        if direction.lower() not in ("asc", "desc"):
+            raise InventoryError(f"Invalid sort direction '{direction}' for field '{field}', expected 'asc' or 'desc'.", status=400)
+        column = "id" if field == "id" else f"json_extract(doc, '$.{field}')"
+        parts.append(f"({column} IS NULL) ASC, {column} {direction.upper()}")
+    return ", ".join(parts + ["id ASC"])
+
+
+def _compat_filters(kind, query):
+    """(WHERE terms, parameters) for the filters a client named in `query` (a dict of query name -> text)."""
+    terms, params = [], []
+    for name, (path, how) in LIST_FILTERS[kind].items():
+        if name not in query:
+            continue
+        value = query[name]
+        column = f"json_extract(doc, '{path}')"
+        if how == "int":
+            if not _INT_LIST.match(value):
+                raise InventoryError(f"Value of '{name}' must be a comma-separated list of whole numbers.", status=422)
+            numbers = [int(part) for part in value.split(",")]
+            terms.append(f"{column} IN ({','.join('?' for _ in numbers)})")
+            params.extend(numbers)
+            continue
+        options = []
+        for part in value.split(","):
+            if part == "":
+                options.append(f"{column} IS NULL")
+            elif len(part) >= 2 and part[0] == part[-1] == '"':
+                options.append(f"{column} = ?")       # quoted: the whole value, same case
+                params.append(part[1:-1])
+            else:
+                options.append(f"{column} LIKE ? ESCAPE '!'")      # unquoted: contains, any case
+                params.append("%" + part.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%")
+        terms.append("(" + " OR ".join(options) + ")")
+    return terms, params
+
+
+def compat_record(kind, doc):
+    """A record as a client of the compatible API expects it: empty values left out, and the lists and flags that
+    every record carries there (`extra`, `tags`, `archived`) present. Parents are shaped too."""
+    shaped = {key: value for key, value in doc.items() if value is not None}
+    shaped.setdefault("extra", {})
+    if kind != "vendor":
+        shaped.setdefault("tags", [])
+    if kind == "spool":
+        shaped.setdefault("archived", False)
+    parent = _PARENT.get(kind)
+    if parent and isinstance(shaped.get(parent), dict):
+        shaped[parent] = compat_record(parent, shaped[parent])
+    return shaped
+
+
+class InventoryInUse(ValueError):
+    """A delete was refused because other records still point at the record."""
+
+    def __init__(self, kind: str, key: int, used_by: int):
+        super().__init__(f"{kind} {key} is used by {used_by} {_REFERENCED_BY[kind]} record(s)")
+        self.kind = kind    # the kind that could not be deleted
+        self.id = key       # its id
+        self.used_by = used_by  # how many records reference it
+
+
+# The kind that references each deletable kind.
+_REFERENCED_BY = {"filament": "spool", "vendor": "filament"}
+
+
+def _order(kind, sort):
+    """The ORDER BY text for `field:asc|desc[,field:...]`; the fields are a whitelist, never user text."""
+    parts = []
+    for item in sort.split(","):
+        field, _, direction = item.strip().partition(":")
+        direction = (direction or "asc").lower()
+        if field not in _SORT_FIELDS or direction not in ("asc", "desc"):
+            raise ValueError(f"cannot sort by {item.strip()!r}")
+        path = _SPOOL_NAME if kind == "spool" and field == "name" else _SORT_FIELDS[field]
+        column = "id" if path is None else f"json_extract(doc, '{path}')"
+        if field == "name":
+            column += " COLLATE NOCASE"
+        parts.append(f"{column} {direction.upper()}")
+    return ", ".join(parts + ["id ASC"])
+
+
+class NativeInventory:
+    """Semantic inventory operations on a dedicated, caller-owned connection."""
+
+    def __init__(self, db, *, compat=False):
+        if db.in_transaction or db.execute("PRAGMA user_version").fetchone()[0] != 1:
+            raise ValueError("expected a migrated inventory database")
+        db.execute("PRAGMA foreign_keys=ON")
+        self.db = db
+        self.compat = compat    # True for the compatible API: new records carry what its clients expect of them
+
+    def _get(self, kind, key):
+        row = self.db.execute(f"SELECT doc FROM ({_QUERIES[kind]}) WHERE id=?", (_id(key),)).fetchone()
+        if row is None:
+            raise SpoolmanError(f"missing inventory {kind}", status=404)
+        return _document(kind, row[0])
+
+    def _list(self, kind, condition=""):
+        return list(self._rows(kind, condition))
+
+    def _rows(self, kind, condition=""):
+        for row in self.db.execute(f"SELECT doc FROM ({_QUERIES[kind]}) {condition} ORDER BY id"):
+            yield _document(kind, row[0])
+
+    def export_rows(self, kind):
+        """Read all records, including archived spools, under one SQLite statement snapshot."""
+        return self._rows({"spools": "spool", "filaments": "filament"}[kind])
+
+    def list_spools(self, *, archived=False):
+        return self._list("spool", "" if archived else "WHERE COALESCE(json_extract(doc,'$.archived'),0)=0")
+
+    def list_filaments(self):
+        return self._list("filament")
+
+    def list_vendors(self):
+        return self._list("vendor")
+
+    def page(self, kind, *, allow_archived=False, limit=None, offset=0, sort="id:asc", filters=None):
+        """One page of documents and the total before paging (spools nested as get_spool). `filters` (the compatible
+        API's query names and texts) also selects the client rules: a negative limit or offset is ignored, `sort` may
+        name parent fields, and empty values sort last."""
+        if kind not in _QUERIES:
+            raise ValueError(f"unknown inventory kind {kind!r}")
+        if filters is not None:
+            limit = None if limit is not None and limit < 0 else limit
+            offset = max(offset, 0) if limit is not None else 0     # without a limit the whole list comes back
+        if (limit is not None and (type(limit) is not int or limit < 0)) or type(offset) is not int or offset < 0:
+            raise ValueError("limit and offset must be whole numbers, not below 0")
+        terms, params = [], []
+        if filters is None:
+            order = _order(kind, sort)
+        else:
+            order = _compat_order(kind, sort)
+            terms, params = _compat_filters(kind, filters)
+        if kind == "spool" and not allow_archived:
+            terms.append("COALESCE(json_extract(doc,'$.archived'),0)=0")
+        condition = "WHERE " + " AND ".join(terms) if terms else ""
+        owned = not self.db.in_transaction
+        if owned:
+            self.db.execute("BEGIN")    # one read snapshot for the total and the page
+        try:
+            total = self.db.execute(f"SELECT COUNT(*) FROM ({_QUERIES[kind]}) {condition}", params).fetchone()[0]
+            rows = self.db.execute(f"SELECT doc FROM ({_QUERIES[kind]}) {condition} ORDER BY {order} LIMIT ? OFFSET ?",
+                                   (*params, -1 if limit is None else limit, offset)).fetchall()
+        finally:
+            if owned:
+                self.db.rollback()
+        return [_document(kind, row[0]) for row in rows], total
+
+    def lookup(self, name):
+        """The values in use for a lookup route (`location`, `material`, `lot-number`), each once, in the order the
+        records were made."""
+        table, key = _LOOKUPS[name]
+        seen = {}
+        for (value,) in self.db.execute(f"SELECT json_extract(payload, '$.{key}') FROM {table} ORDER BY id"):
+            if isinstance(value, str) and value:
+                seen.setdefault(value, None)
+        return list(seen)
+
+    def nfc_identity(self, uid):
+        from . import tags
+
+        def canonical(raw):
+            if not isinstance(raw, str) or len(raw) > 64:
+                return None
+            try:
+                value = tags.stored({"extra": {"nfc_id": raw}})
+                return tags.normalize_uid(value) if value else None
+            except ValueError:
+                return None
+
+        self.db.create_function("normalized_tag_uid", 1, canonical, deterministic=True)
+        rows = self.db.execute(
+            "SELECT id, filament_id FROM spool "
+            "WHERE COALESCE(json_extract(payload, '$.archived'), 0) = 0 "
+            "AND normalized_tag_uid(json_extract(payload, '$.extra.nfc_id')) = ? LIMIT 2",
+            (uid,),
+        ).fetchall()
+        if not rows:
+            raise SpoolmanError("no active spool linked to that tag", status=404)
+        if len(rows) != 1:
+            raise SpoolmanError("tag is linked to more than one active spool", status=409)
+        spool, filament = rows[0]
+        return {"id": spool, "filament": {"id": filament}}
+
+    def get_spool(self, spool_id):
+        return self._get("spool", spool_id)
+
+    def get_filament(self, filament_id):
+        return self._get("filament", filament_id)
+
+    def get_vendor(self, vendor_id):
+        return self._get("vendor", vendor_id)
+
+    @contextmanager
+    def _write(self):
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            yield
+            self.db.commit()
+        except BaseException:
+            self.db.rollback()
+            raise
+
+    def _save(self, kind, body, key=None):
+        parent = _PARENT.get(kind)
+        if not isinstance(body, dict) or "id" in body or (parent and parent in body):
+            raise SpoolmanError("invalid inventory update", status=422)
+        data = self._get(kind, key) if key is not None else {}
+        data.pop("id", None)
+        if parent:
+            previous = data.pop(parent, None)
+            related = body.get(parent + "_id", previous["id"] if previous else None)
+            if related is not None or kind == "spool":
+                self._get(parent, related)
+        if kind == "spool" and "registered" in body:
+            raise SpoolmanError("spool registration is assigned at creation", status=422)
+        data.update(body)
+        if (kind == "spool" or self.compat) and key is None:
+            data["registered"] = datetime.now(timezone.utc).isoformat(timespec="microseconds")
+        if self.compat and kind == "spool" and key is None and "spool_weight" not in body:
+            tare = self.get_filament(related).get("spool_weight")
+            if tare is not None:
+                data["spool_weight"] = tare     # a new spool starts with its filament's empty-spool weight
+        columns, values = [], []
+        if parent:
+            data.pop(parent + "_id", None)
+            columns.append(parent + "_id")
+            values.append(related)
+        if kind == "spool":
+            data.pop("used_length", None)
+            data.pop("remaining_length", None)
+            initial = data.get("initial_weight")
+            if initial is None:
+                initial = self.get_filament(related).get("weight") or 1000
+            remaining = data.get("remaining_weight")
+            if type(initial) not in (int, float) or not math.isfinite(initial) or initial < 0:
+                raise SpoolmanError("invalid initial weight", status=422)
+            if ("used_weight" in body and "remaining_weight" not in body) or remaining is None:
+                used = data.get("used_weight", 0)
+                if type(used) not in (int, float) or not math.isfinite(used):
+                    raise SpoolmanError("invalid used weight", status=422)
+                remaining = initial - used
+            if type(remaining) not in (int, float) or not math.isfinite(remaining):
+                raise SpoolmanError("invalid spool weights", status=422)
+            remaining = round(min(initial, max(0, remaining)), 3)
+            data.update(initial_weight=initial, remaining_weight=remaining, used_weight=round(initial - remaining, 3))
+        columns.append("payload")
+        values.append(json.dumps(data, allow_nan=False))
+        if key is None:
+            marks = ",".join("?" for _ in columns)
+            key = self.db.execute(f"INSERT INTO {kind} ({','.join(columns)}) VALUES ({marks})", values).lastrowid
+        else:
+            assignments = ",".join(col + "=?" for col in columns)
+            self.db.execute(f"UPDATE {kind} SET {assignments} WHERE id=?", (*values, key))
+        return self._get(kind, key)
+
+    def create_vendor(self, body):
+        with self._write():
+            return self._save("vendor", body)
+
+    def create_filament(self, body):
+        with self._write():
+            return self._save("filament", body)
+
+    def create_spool(self, body):
+        with self._write():
+            return self._save("spool", body)
+
+    def update_spool(self, spool_id, body):
+        with self._write():
+            return self._save("spool", body, spool_id)
+
+    def update_filament(self, filament_id, body):
+        with self._write():
+            return self._save("filament", body, filament_id)
+
+    def update_vendor(self, vendor_id, body):
+        with self._write():
+            return self._save("vendor", body, vendor_id)
+
+    def _delete_unused(self, kind, key):
+        child = _REFERENCED_BY[kind]
+        with self._write():
+            self._get(kind, key)
+            used = self.db.execute(f"SELECT COUNT(*) FROM {child} WHERE {kind}_id=?", (key,)).fetchone()[0]
+            if used:
+                raise InventoryInUse(kind, key, used)
+            self.db.execute(f"DELETE FROM {kind} WHERE id=?", (key,))
+
+    def delete_filament(self, filament_id):
+        """Delete a filament no spool (archived included) references."""
+        self._delete_unused("filament", filament_id)
+
+    def delete_vendor(self, vendor_id):
+        """Delete a vendor no filament references."""
+        self._delete_unused("vendor", vendor_id)
+
+    def archive_spool(self, spool_id):
+        """Spools are never deleted (D11): this marks the spool archived."""
+        with self._write():
+            return self._save("spool", {"archived": True}, spool_id)
+
+    def measure(self, spool_id, weight):
+        """Set what is left from the weighed spool: `weight` is the whole spool (filament and empty spool) in grams."""
+        if type(weight) not in (float, int) or not math.isfinite(weight):
+            raise InventoryError("invalid measured weight", status=422)
+        with self._write():
+            spool = self.get_spool(spool_id)
+            initial = spool.get("initial_weight")
+            if initial is None:
+                initial = spool["filament"].get("weight") or 1000
+            tare = spool.get("spool_weight")
+            if tare is None:
+                tare = spool["filament"].get("spool_weight") or 0
+            now = datetime.now(timezone.utc).isoformat()
+            return self._save("spool", {"used_weight": initial - (weight - tare), "last_used": now,
+                                        "first_used": spool.get("first_used") or now}, spool_id)
+
+    def record_usage(self, spool_id, grams=None, *, length_mm=None):
+        if (grams is None) == (length_mm is None):
+            raise SpoolmanError("provide one usage measurement", status=422)
+        with self._write():
+            spool = self.get_spool(spool_id)
+            if length_mm is not None:
+                factor = _grams_per_mm(spool["filament"])
+                if (type(length_mm) not in (float, int) or not math.isfinite(length_mm) or length_mm < 0
+                        or factor is None):
+                    raise SpoolmanError("length usage requires valid filament diameter and density", status=422)
+                grams = length_mm * factor
+            if type(grams) not in (float, int) or not math.isfinite(grams):
+                raise SpoolmanError("invalid usage weight", status=422)
+            initial = spool.get("initial_weight")
+            if initial is None:
+                initial = spool["filament"].get("weight") or 1000
+            used = spool.get("used_weight")
+            if used is None:
+                used = initial - spool.get("remaining_weight", initial)
+            now = datetime.now(timezone.utc).isoformat()
+            return self._save("spool", {"used_weight": used + grams, "last_used": now,
+                                        "first_used": spool.get("first_used") or now}, spool_id)

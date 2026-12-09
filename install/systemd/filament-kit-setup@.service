@@ -1,11 +1,11 @@
 [Unit]
 Description=Spoolwarden Hub page helper (one request)
 # Started by filament-kit-setup.socket per connection. Reads one JSON request from the socket, answers one line,
-# exits. A closed list of operations (filament_kit/helper/), never a command or a path.
+# exits. A closed list of operations (spoolwarden/helper/), never a command or a path.
 
 [Service]
 Type=simple
-ExecStart=/opt/filament-kit/venv/bin/python -I -m filament_kit.helper
+ExecStart=/opt/filament-kit/venv/bin/python -I -m spoolwarden.helper
 StandardInput=socket
 StandardOutput=socket
 StandardError=journal

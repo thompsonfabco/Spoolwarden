@@ -11,9 +11,9 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric import ed25519
 from fakes import module_release_fake as mrf
 
-from filament_kit import cli, config, local_intake_install as lii, release, helper as setup_helper
-from filament_kit.cli import cmd_intake, common as cli_common
-from filament_kit.profiles import statexml
+from spoolwarden import cli, config, local_intake_install as lii, modules, release, helper as setup_helper
+from spoolwarden.cli import cmd_intake, common as cli_common
+from spoolwarden.profiles import statexml
 
 
 @pytest.fixture(autouse=True)
@@ -24,7 +24,8 @@ def fk_env(tmp_path, monkeypatch):
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
     monkeypatch.setenv("FK_LOCAL_INTAKE_STORE", str(tmp_path / "store"))
     cfg = config.load()
-    cfg["modules"] = {"spoolman": True, "server": True}
+    modules.native_settings(cfg)      # the settings a 0.8.0 Hub has: the built-in inventory
+    cfg["modules"] = {"server": True}
     config.save(cfg)
 
 
@@ -526,7 +527,7 @@ def test_the_uninstallers_version_read_is_digits_only(tmp_path):
 def test_the_modules_release_key_and_repo_are_pinned():
     """The module builder's published key (KIT-INTEGRATION-STATUS.md, 2026-11-12): a valid ed25519 key, used from the
     code only, and its repository."""
-    from filament_kit import release
+    from spoolwarden import release
     assert lii.MODULE_PUBKEY == "adkFwUZin7sdhZJ1fdr9sOn8BtFIFuiFHrm2d5O0TPU="
     assert len(release.public_key(lii.MODULE_PUBKEY)) == 32
     assert lii.MODULE_REPO == "thompsonfabco/spoolwarden-vision"
@@ -538,7 +539,7 @@ def test_an_installer_that_prints_nothing_for_too_long_is_stopped(tmp_path):
     now stops a silent installer with its process group and gives TIMED_OUT."""
     import sys
     import time as _t
-    from filament_kit import local_intake_install as lii
+    from spoolwarden import local_intake_install as lii
     script = tmp_path / "hang.py"
     script.write_text("import sys, time\nprint('started', flush=True)\ntime.sleep(60)\n", encoding="utf-8")
     out = []
@@ -551,7 +552,7 @@ def test_an_installer_that_prints_nothing_for_too_long_is_stopped(tmp_path):
 
 def test_an_installer_that_runs_too_long_is_stopped_even_while_it_prints(tmp_path):
     import sys
-    from filament_kit import local_intake_install as lii
+    from spoolwarden import local_intake_install as lii
     script = tmp_path / "chatty.py"
     script.write_text("import time\nwhile True:\n    print('.', flush=True)\n    time.sleep(0.2)\n", encoding="utf-8")
     out = []
@@ -561,7 +562,7 @@ def test_an_installer_that_runs_too_long_is_stopped_even_while_it_prints(tmp_pat
 
 def test_a_normal_installer_keeps_its_exit_code_and_every_line(tmp_path):
     import sys
-    from filament_kit import local_intake_install as lii
+    from spoolwarden import local_intake_install as lii
     script = tmp_path / "ok.py"
     script.write_text("print('a')\nprint('b')\nraise SystemExit(3)\n", encoding="utf-8")
     out = []
@@ -705,8 +706,8 @@ def test_installer_failure_leaves_nothing_installed(key, server):
 
 
 def test_non_release_kit_version_is_not_blamed_on_kit_min(monkeypatch):
-    import filament_kit
-    monkeypatch.setattr(filament_kit, "__version__", "dev-local")
+    import spoolwarden
+    monkeypatch.setattr(spoolwarden, "__version__", "dev-local")
     raw = json.dumps({"version": "0.2.2", "api_version": "1.0", "kit_min": "0.6.0",
                       "tiers": {"cpu": {"assets": ["a.whl"]}}}).encode()
     with pytest.raises(lii.InstallError) as exc:

@@ -8,15 +8,15 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit import hostaddr
-from filament_kit.bridge import registry, status as bambu_status
-from filament_kit.bridge.connection import PrinterOffline, UnknownPrinter
-from filament_kit.bridge.klipper import discovery
-from filament_kit.bridge.klipper import hardware as kh
-from filament_kit.bridge.klipper import manager as kmanager
-from filament_kit.bridge.klipper import usage as kusage
-from filament_kit.bridge.klipper.manager import KlipperFamily
-from filament_kit.spoolman import Spoolman
+from spoolwarden import hostaddr
+from spoolwarden.bridge import registry, status as bambu_status
+from spoolwarden.bridge.connection import PrinterOffline, UnknownPrinter
+from spoolwarden.bridge.klipper import discovery
+from spoolwarden.bridge.klipper import hardware as kh
+from spoolwarden.bridge.klipper import manager as kmanager
+from spoolwarden.bridge.klipper import usage as kusage
+from spoolwarden.bridge.klipper.manager import KlipperFamily
+from spoolwarden.spoolman import Spoolman
 
 DATA = Path(__file__).parent / "data" / "klipper"
 
@@ -377,8 +377,8 @@ def test_camera_url_only_http_on_the_printer(moonraker, fam, url, ok):
 def test_job_record_never_blocks_follow_moves(moonraker, spoolman_url, monkeypatch, caplog):
     """Final review M4: waiting for Moonraker's history runs beside follow mode, and an entry still in progress
     after the wait is not recorded."""
-    from filament_kit.bridge.klipper import manager as mgr_mod
-    from filament_kit.spoolman import Spoolman
+    from spoolwarden.bridge.klipper import manager as mgr_mod
+    from spoolwarden.spoolman import Spoolman
     monkeypatch.setattr(mgr_mod, "HISTORY_WAIT", 1.0)
     as_sv08(moonraker)
     sm = Spoolman(spoolman_url)
@@ -464,7 +464,7 @@ def test_a_spool_change_during_set_up_is_not_overwritten(moonraker, spoolman_url
 
 
 def test_set_up_that_outlives_stop_leaves_no_subscriber_running(env, moonraker, spoolman_url):
-    from filament_kit.bridge.klipper.manager import _Conn
+    from spoolwarden.bridge.klipper.manager import _Conn
     pid = registry.add_klipper("P", moonraker.host, moonraker.port).serial
     fam = KlipperFamily(Spoolman(spoolman_url), backoff=(0.1, 0.4))
     conn = _Conn(fam, registry.load()[pid])

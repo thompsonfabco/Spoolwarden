@@ -4,11 +4,11 @@ from time import time
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
-from filament_kit import config, helper, setup_page
-from filament_kit.api import create_app
-from filament_kit.enterprise import policy, sessions
-from filament_kit.enterprise.store.repos import production_gateway_status, production_runs
-from filament_kit.plugins.print_management.fleet import Observation
+from spoolwarden import config, helper, setup_page
+from spoolwarden.api import create_app
+from spoolwarden.enterprise import policy, sessions
+from spoolwarden.enterprise.store.repos import production_gateway_status, production_runs
+from spoolwarden.plugins.print_management.fleet import Observation
 from test_enterprise_pg_ctx_catalog_grants import _seed_role
 from test_print_management_ownership import _login
 

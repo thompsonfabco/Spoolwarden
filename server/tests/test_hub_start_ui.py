@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 
-from filament_kit import firstrun, getting_started
+from spoolwarden import firstrun, getting_started
 from hub_alerts_stub import drive, hub_app, hub_stub  # noqa: F401
 
 

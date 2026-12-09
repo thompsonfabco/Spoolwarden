@@ -9,9 +9,9 @@ import time
 import httpx
 import pytest
 
-from filament_kit import demo
-from filament_kit.bridge import family, prusalink, registry
-from filament_kit.plugins.print_management import fleet, service
+from spoolwarden import demo
+from spoolwarden.bridge import family, prusalink, registry
+from spoolwarden.plugins.print_management import fleet, service
 
 
 @pytest.fixture
@@ -179,7 +179,7 @@ def test_loaded_contribution_requires_true_owner_flag(monkeypatch, enabled, disa
 
 
 def test_bambu_mqtt_reconnect_waits_for_new_job_state(monkeypatch, enabled):
-    from filament_kit.bridge import connection
+    from spoolwarden.bridge import connection
 
     record = bind(monkeypatch, "bambu")
     manager = connection.Manager()
@@ -214,7 +214,7 @@ def test_bambu_mqtt_reconnect_waits_for_new_job_state(monkeypatch, enabled):
 
 
 def test_klipper_subscription_epoch_and_temperature_delta(monkeypatch, enabled):
-    from filament_kit.bridge.klipper.manager import KlipperFamily, _Conn
+    from spoolwarden.bridge.klipper.manager import KlipperFamily, _Conn
 
     record = bind(monkeypatch, "klipper")
     manager = KlipperFamily(None, mr_factory=lambda *args, **kwargs: object())
@@ -222,7 +222,7 @@ def test_klipper_subscription_epoch_and_temperature_delta(monkeypatch, enabled):
     manager._conns["fixture"] = conn
     conn.state = "unknown_model"
     conn.sub = SimpleNamespace(connected=True, drops=0)
-    from filament_kit.bridge.klipper.adapters.happyhare import HappyHare
+    from spoolwarden.bridge.klipper.adapters.happyhare import HappyHare
     monkeypatch.setattr(manager, "model", lambda pid: (None, None, HappyHare()))
     reader = family.Printers(klipper=manager).production_fleet
     conn._on_status({"print_stats": {"state": "complete"}, "virtual_sdcard": {"progress": 1.0},

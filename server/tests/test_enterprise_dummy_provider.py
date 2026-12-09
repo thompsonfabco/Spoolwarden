@@ -23,12 +23,12 @@ import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
-from filament_kit import api, config, pairing, helper as setup_helper, setup_page
-from filament_kit.enterprise import policy, sessions, users
-from filament_kit.enterprise.auth import helper_client, policy_eval, registry, signin
-from filament_kit.enterprise.auth.pending import PendingSignIn
-from filament_kit.enterprise.auth.providers import in_helper_context
-from filament_kit.enterprise.auth.types import (
+from spoolwarden import api, config, pairing, helper as setup_helper, setup_page
+from spoolwarden.enterprise import policy, sessions, users
+from spoolwarden.enterprise.auth import helper_client, policy_eval, registry, signin
+from spoolwarden.enterprise.auth.pending import PendingSignIn
+from spoolwarden.enterprise.auth.providers import in_helper_context
+from spoolwarden.enterprise.auth.types import (
     AccountRef,
     AuthenticatorProvider,
     Challenge,
@@ -40,10 +40,10 @@ from filament_kit.enterprise.auth.types import (
     Kind,
     UiDescriptor,
 )
-from filament_kit.spoolman import Spoolman
+from spoolwarden.inventory_client import InventoryClient
 
 ROOT = Path(__file__).resolve().parents[2]
-PKG = ROOT / "server" / "filament_kit"
+PKG = ROOT / "server" / "spoolwarden"
 CORE_FILES = (
     "enterprise/auth/__init__.py",
     "enterprise/auth/helper_client.py",
@@ -465,7 +465,7 @@ def test_dummy_providers_work_across_signin_hub_and_kit_api_surfaces(env, dummy_
     assert p1.id in hub_ids
 
     # 3. Kit API generic factor routes discover and execute dummy providers with zero surface edits
-    sm = Spoolman(spoolman_url)
+    sm = InventoryClient(spoolman_url)
     sm.ensure_fields()
     kit = TestClient(api.create_app(sm=sm), client=("127.0.0.1", 1234), base_url="https://workshop-hub:8710")
     assert kit.get("/api/auth/factors").status_code == 401

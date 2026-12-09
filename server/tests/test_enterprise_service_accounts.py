@@ -8,11 +8,11 @@ import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
-from filament_kit import config, pairing, helper as setup_helper, setup_page
-from filament_kit.api import create_app
-from filament_kit.enterprise import policy, rbac, service_accounts, users
-from filament_kit.enterprise.auth import helper_client
-from filament_kit.spoolman import Spoolman
+from spoolwarden import config, pairing, helper as setup_helper, setup_page
+from spoolwarden.api import create_app
+from spoolwarden.enterprise import policy, rbac, service_accounts, users
+from spoolwarden.enterprise.auth import helper_client
+from spoolwarden.inventory_client import InventoryClient
 
 
 @pytest.fixture(autouse=True)
@@ -33,7 +33,7 @@ def enterprise_env(tmp_path, monkeypatch, pg_store):
 
 @pytest.fixture
 def sm(spoolman_url):
-    s = Spoolman(spoolman_url)
+    s = InventoryClient(spoolman_url)
     s.ensure_fields()
     return s
 

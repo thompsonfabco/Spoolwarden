@@ -5,8 +5,8 @@ import urllib.error
 
 import pytest
 
-from filament_kit import inventory
-from filament_kit.web import slots
+from spoolwarden import inventory
+from spoolwarden.web import slots
 from test_inventory import RULES, _spool, sm  # noqa: F401  (fixture)
 
 

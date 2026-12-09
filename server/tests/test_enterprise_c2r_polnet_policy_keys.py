@@ -13,12 +13,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from filament_kit import config, pairing
-from filament_kit.enterprise import policy, rbac
-from filament_kit.enterprise.auth import policy_eval, signin
-from filament_kit.enterprise.auth.types import Assurance
-from filament_kit.enterprise.store import get as get_store
-from filament_kit.enterprise.store.repos import policy as policy_repo
+from spoolwarden import config, pairing
+from spoolwarden.enterprise import policy, rbac
+from spoolwarden.enterprise.auth import policy_eval, signin
+from spoolwarden.enterprise.auth.types import Assurance
+from spoolwarden.enterprise.store import get as get_store
+from spoolwarden.enterprise.store.repos import policy as policy_repo
 
 
 def _user(age_s: int, aal: int = 2):
@@ -156,7 +156,7 @@ def test_rg018_and_delegated_cap_round_trip_through_the_database(pg_env):
 def test_delegated_cap_column_refuses_out_of_range_rows(pg_env):
     import hashlib
 
-    from filament_kit.enterprise.store.errors import ConstraintViolation
+    from spoolwarden.enterprise.store.errors import ConstraintViolation
     typed, settings, rules, roles = policy._extract_pg_rows(policy._normalize_policy({}))
     typed["service_accounts_delegated_max_days"] = 3651
     doc = policy._render_xml(policy._normalize_policy({}))

@@ -9,8 +9,8 @@ import urllib.request
 
 import pytest
 
-from fksync import __main__ as cli
-from fksync import client, config_gui, store
+from sw_sync import __main__ as cli
+from sw_sync import client, config_gui, store
 from tls_helper import TlsServer, make_cert
 
 DEVICE_TOKEN = "fk_dev_" + "d" * 32
@@ -107,7 +107,7 @@ def test_client_enterprise_routes(tmp_path):
         assert res["token"] == USER_TOKEN
         assert srv.requests[-1]["auth"] is None
         assert json.loads(srv.requests[-1]["body"]) == {
-            "username": "alice", "password": "s3cr3t", "client": "fksync",
+            "username": "alice", "password": "s3cr3t", "client": "spoolwarden-sync",
         }
 
         with pytest.raises(client.ApiError) as ei:
@@ -140,7 +140,7 @@ def test_client_enterprise_routes(tmp_path):
 
 
 def _paired_dirs(tmp_path, srv, fp) -> store.AppDirs:
-    dirs = store.AppDirs(tmp_path / "local" / "filament-kit-sync")
+    dirs = store.data_dirs(tmp_path / "local")
     dirs.ensure()
     store.save_config(dirs, {"host": srv.host, "port": srv.port, "fp": fp, "ips": [], "device": "dev-1"})
     store.save_token(dirs, DEVICE_TOKEN)
@@ -148,7 +148,7 @@ def _paired_dirs(tmp_path, srv, fp) -> store.AppDirs:
 
 
 def test_cmd_login_requires_pairing_and_enterprise(tmp_path, capsys):
-    dirs = store.AppDirs(tmp_path / "local" / "filament-kit-sync")
+    dirs = store.data_dirs(tmp_path / "local")
     dirs.ensure()
     assert cli.cmd_login(dirs) == 1
     assert "not paired" in capsys.readouterr().out
@@ -378,8 +378,8 @@ def test_ent_db_unavailable_503_keeps_token_and_reports_message(tmp_path, monkey
         appdata = tmp_path / "appdata"
         user_dir = appdata / "BambuStudio" / "user" / "12345" / "filament" / "base"
         user_dir.mkdir(parents=True)
-        monkeypatch.setattr("fksync.studio.running", lambda: False)
-        monkeypatch.setattr("fksync.studio.orca_running", lambda: False)
+        monkeypatch.setattr("sw_sync.studio.running", lambda: False)
+        monkeypatch.setattr("sw_sync.studio.orca_running", lambda: False)
         rc_run = cli.cmd_run(dirs, appdata, quiet=False)
         assert rc_run == 1
         assert client.ENT_DB_UNAVAILABLE_MSG in capsys.readouterr().out

@@ -8,9 +8,9 @@ import secrets
 
 import pytest
 
-from filament_kit import config, event_sink, helper as setup_helper, pairing, setup_code
-from filament_kit.helper import _auth_crypto, ops_enterprise_policy, tx as helper_tx
-from filament_kit.enterprise import mfa, policy, secrets_store
+from spoolwarden import config, event_sink, helper as setup_helper, pairing, setup_code
+from spoolwarden.helper import _auth_crypto, ops_enterprise_policy, tx as helper_tx
+from spoolwarden.enterprise import mfa, policy, secrets_store
 
 CODE = "24681357"
 ADMIN_PW = "Tq7-zebra-lantern-91"
@@ -53,7 +53,7 @@ def _call(op: str, *, tok: str = "", code: str = "", client: str = "127.0.0.1", 
 
 
 def _seed_user(pg_store, username: str, password: str, role_id: str = "administrator") -> str:
-    from filament_kit.enterprise.store import repos
+    from spoolwarden.enterprise.store import repos
     phc = _auth_crypto._hash_password_phc(password)
     with pg_store["helper"].write.helper() as tx:
         return repos.users.create_local(
@@ -62,7 +62,7 @@ def _seed_user(pg_store, username: str, password: str, role_id: str = "administr
 
 
 def _seed_totp(pg_store, user_id: str) -> tuple[str, str, list[str]]:
-    from filament_kit.enterprise.store import repos
+    from spoolwarden.enterprise.store import repos
     secret = mfa.generate_totp_secret()
     plain, hashes = mfa.generate_recovery_codes(10)
     with pg_store["helper"].write.helper() as tx:
@@ -81,7 +81,7 @@ def _set_toggles(pg_store, **toggles) -> None:
 
 
 def _begin_user_row(pg_store, raw_token: str):
-    from filament_kit.enterprise.store import repos
+    from spoolwarden.enterprise.store import repos
     th = hashlib.sha256(raw_token.encode("utf-8")).digest()
     with pg_store["helper"].read.helper() as tx:
         return repos.sessions.validate(tx, th)
@@ -192,7 +192,7 @@ def test_pkce_client_session_from_sealed_browser_never_sealed(pg_seal_env):
 
 
 def test_step_up_browser_aal1_to_aal2_creates_seal(pg_seal_env):
-    from filament_kit.enterprise.store import repos
+    from spoolwarden.enterprise.store import repos
 
     uid = _seed_user(pg_seal_env, "boss", ADMIN_PW, "administrator")
     # Mint unsealed aal=1 browser session before TOTP exists
@@ -248,7 +248,7 @@ def test_step_up_client_session_never_seals(pg_seal_env):
 
 
 def test_sealed_request_renews_seal_last_used_at(pg_seal_env, monkeypatch):
-    from filament_kit.enterprise.store import repos
+    from spoolwarden.enterprise.store import repos
 
     uid = _seed_user(pg_seal_env, "boss", ADMIN_PW, "administrator")
     _, secret, _ = _seed_totp(pg_seal_env, uid)

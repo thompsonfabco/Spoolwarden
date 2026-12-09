@@ -19,8 +19,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from filament_kit import config, demo
-from filament_kit.enterprise import (
+from spoolwarden import config, demo
+from spoolwarden.enterprise import (
     acme_client,
     egress,
     forwarded,
@@ -35,13 +35,13 @@ from filament_kit.enterprise import (
     sessions,
     users,
 )
-from filament_kit.enterprise.auth import helper_client
-from filament_kit.enterprise.auth.types import AccountRef
-from filament_kit.enterprise.store.errors import StoreUnavailable
-from filament_kit.enterprise.store.types import PublicPolicyRow, UserRow
+from spoolwarden.enterprise.auth import helper_client
+from spoolwarden.enterprise.auth.types import AccountRef
+from spoolwarden.enterprise.store.errors import StoreUnavailable
+from spoolwarden.enterprise.store.types import PublicPolicyRow, UserRow
 
 ROOT = Path(__file__).resolve().parents[2]
-PKG = ROOT / "server" / "filament_kit"
+PKG = ROOT / "server" / "spoolwarden"
 
 WP09_OWNED_MODULES = (
     PKG / "config.py",
@@ -158,7 +158,7 @@ def test_scheduler_keeps_store_reply_events_for_enterprise_off_path():
 def test_enterprise_package_does_not_eagerly_import_psycopg_when_off():
     env = {**os.environ, "PYTHONPATH": str(ROOT / "server")}
     code = (
-        "import sys; import filament_kit.enterprise; "
+        "import sys; import spoolwarden.enterprise; "
         "loaded = [m for m in sys.modules if m == 'psycopg' or m.startswith('psycopg.')]; "
         "assert loaded == [], loaded"
     )
@@ -187,7 +187,7 @@ def test_config_audit_module_off_uses_public_policy_and_skips_when_enterprise_of
         "public_policy",
         lambda **kw: (called.__setitem__("pub", called["pub"] + 1) or PublicPolicyRow(1, frozenset(), False, False)),
     )
-    from filament_kit.enterprise import siem
+    from spoolwarden.enterprise import siem
 
     monkeypatch.setattr(siem, "notice_module_change", lambda b, a: called.__setitem__("siem", called["siem"] + 1))
 
@@ -215,7 +215,7 @@ def test_config_audit_module_off_uses_public_policy_and_skips_when_enterprise_of
     config.save(cfg2)
     assert called == {"pub": 0, "siem": 0}
 
-    from filament_kit.enterprise.store import conninfo
+    from spoolwarden.enterprise.store import conninfo
     conninfo.database_xml_path().parent.mkdir(parents=True, exist_ok=True)
     conninfo.database_xml_path().write_text('<enterprise-database version="1"/>\n', encoding="utf-8")
     config.save(cfg)                                  # Enterprise on again
@@ -330,7 +330,7 @@ def test_admins_local_only_all_five_checks():
 
 
 def test_break_glass_overlay_applied_on_public_policy(monkeypatch):
-    from filament_kit.enterprise.store import break_glass
+    from spoolwarden.enterprise.store import break_glass
 
     monkeypatch.setattr(
         break_glass,
@@ -338,7 +338,7 @@ def test_break_glass_overlay_applied_on_public_policy(monkeypatch):
         lambda tg: {**tg, "multiuser_login": False},
     )
     fake_read = MagicMock()
-    from filament_kit.enterprise.store.repos import policy as policy_repo
+    from spoolwarden.enterprise.store.repos import policy as policy_repo
 
     monkeypatch.setattr(
         policy_repo,
@@ -358,7 +358,7 @@ def test_break_glass_overlay_applied_on_public_policy(monkeypatch):
 
 
 def test_phc_password_hashing_matches_pg_check_constraint(monkeypatch):
-    from filament_kit.enterprise.users import passwords as users_passwords
+    from spoolwarden.enterprise.users import passwords as users_passwords
     monkeypatch.setattr(users_passwords, "SCRYPT", {"n": 2 ** 10, "r": 8, "p": 1, "maxmem": 2 ** 26})
     phc = users._hash_password("correct-horse-battery-99")
     assert PHC_DB_REGEX.match(phc), phc
@@ -490,7 +490,7 @@ def test_mint_session_local_delegates_to_helper_client(monkeypatch):
 
 
 def test_f069_sessions_revoked_at_fails_closed_on_store_unavailable(monkeypatch):
-    from filament_kit.enterprise import store
+    from spoolwarden.enterprise import store
 
     def _boom(_proc="service"):
         raise StoreUnavailable("db down")
@@ -515,8 +515,8 @@ def test_rate_limit_in_memory_buckets():
 
 
 def test_f070_ldap_sync_snapshot_confirm_refuses_additional_missing_users(monkeypatch):
-    from filament_kit.enterprise import ldap_auth
-    from filament_kit.enterprise.auth import helper_client
+    from spoolwarden.enterprise import ldap_auth
+    from spoolwarden.enterprise.auth import helper_client
 
     pol = _pol(toggles={"ldap_sso": True}, ldap={"url": "ldaps://dc.example.test", "sync_interval_s": 3600})
     user_list = [
@@ -607,7 +607,7 @@ def test_pending_cap_constants_and_check_cap():
 def test_pg_policy_roles_users_sessions_secrets_forwarded_sa_acme_cutover(pg_store, monkeypatch, tmp_path):
     _ = pg_store
     _enable_enterprise_cfg(monkeypatch, tmp_path, enabled=True)
-    from filament_kit.enterprise.users import passwords as users_passwords
+    from spoolwarden.enterprise.users import passwords as users_passwords
     monkeypatch.setattr(users_passwords, "SCRYPT", {"n": 2 ** 10, "r": 8, "p": 1, "maxmem": 2 ** 26})
 
     # 1. Policy append-only round-trip + public_policy()

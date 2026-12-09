@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from test_setup_page import Helper, client, env, make, post  # noqa: F401
 
-from filament_kit import cli, config, pairing, setup_page
+from spoolwarden import cli, config, pairing, setup_page
 
 STATIC = Path(cli.__file__).parent.parent / "setup_static"
 
@@ -73,7 +73,7 @@ def test_an_address_that_does_not_fit_a_code_is_given_alone(app, monkeypatch):
 
 def test_the_address_is_a_page_the_web_app_serves():
     """Held to the web app's own routes: its base address answers 404, so a card pointing there is a dead end."""
-    from filament_kit.web import intake
+    from spoolwarden.web import intake
     pkg_dir = Path(intake.__file__).parent
     src = "".join(p.read_text(encoding="utf-8") for p in sorted(pkg_dir.glob("*.py")))
     assert '("/intake", self.page, ["GET"])' in src and '+ "/intake"' in src

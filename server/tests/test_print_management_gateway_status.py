@@ -6,16 +6,16 @@ import time
 import pytest
 from starlette.testclient import TestClient
 
-from filament_kit import config
-from filament_kit.api import create_app
-from filament_kit.bridge.family import Printers
-from filament_kit.enterprise import policy
-from filament_kit.enterprise.store.repos import production_runs, production_gateway_status
-from filament_kit.core import hooks
-from filament_kit.enterprise.store.repos.production_gateway_status import Binding
-from filament_kit.plugins.print_management.external_runs import ExternalRuns
-from filament_kit.plugins.print_management.fleet import Observation
-from filament_kit.plugins.print_management.gateway_status import StatusBroker
+from spoolwarden import config
+from spoolwarden.api import create_app
+from spoolwarden.bridge.family import Printers
+from spoolwarden.enterprise import policy
+from spoolwarden.enterprise.store.repos import production_runs, production_gateway_status
+from spoolwarden.core import hooks
+from spoolwarden.enterprise.store.repos.production_gateway_status import Binding
+from spoolwarden.plugins.print_management.external_runs import ExternalRuns
+from spoolwarden.plugins.print_management.fleet import Observation
+from spoolwarden.plugins.print_management.gateway_status import StatusBroker
 from test_print_management_fleet import Reports, bind
 from test_print_management_ownership import _login
 
@@ -126,7 +126,7 @@ def test_two_http_watchers_disconnect_and_revocation(pg_store, pg_role_conn, tmp
             providers.register_authorization(decision, plugin_id="test-status-access", trusted=True)
             providers.seal()
             scoped.setattr(hooks, "core_providers", providers)
-            from filament_kit.plugins.print_management import gateway_status_api
+            from spoolwarden.plugins.print_management import gateway_status_api
             scoped.setattr(gateway_status_api.sessions, "_is_root", lambda: False)
             permitted = []
             last_seen = []

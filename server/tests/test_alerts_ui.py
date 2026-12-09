@@ -245,7 +245,7 @@ def test_alerts_list_in_every_look_and_width(site, look):
 
 
 def _notify_page(mode: str, tmp_path: Path, show: bool) -> dict:
-    from filament_kit import pairing
+    from spoolwarden import pairing
     node = _node()
     if not node:
         _missing("the notification check needs Node 22 or later")

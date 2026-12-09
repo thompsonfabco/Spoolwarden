@@ -7,9 +7,9 @@ from pathlib import Path
 import pytest
 from test_setup_page import Helper, client, env, make, post  # noqa: F401
 
-from filament_kit import cli, config, remote, helper as setup_helper
-from filament_kit.helper import _jobs as helper_jobs, ops_printers, ops_storage, ops_system, server as helper_server
-from filament_kit.setup_console import general_tab
+from spoolwarden import cli, config, remote, helper as setup_helper
+from spoolwarden.helper import _jobs as helper_jobs, ops_printers, ops_storage, ops_system, server as helper_server
+from spoolwarden.setup_console import general_tab
 
 STATIC = Path(cli.__file__).parent.parent / "setup_static"
 
@@ -133,7 +133,7 @@ def test_restart_is_no_block_and_only_the_kit(env, monkeypatch):  # noqa: F811
     assert calls == [["systemctl", "restart", "--no-block", "filament-kit.service"]]
 
 
-def test_the_view_needs_no_code_and_hides_the_spoolman_address(app):
+def test_the_view_needs_no_code_and_shows_no_inventory_address(app):
     cfg = config.load()
     cfg["spoolman_url"] = "http://192.0.2.77:7912"
     config.save(cfg)
@@ -142,43 +142,10 @@ def test_the_view_needs_no_code_and_hides_the_spoolman_address(app):
     assert set(r.json()["values"]) == set(setup_helper.GENERAL)
 
 
-def _external(monkeypatch, answers=True):
-    cfg = config.load()
-    cfg["modules"]["spoolman"] = False
-    cfg["spoolman_url"] = "http://spoolman.example:7912"
-    config.save(cfg)
-    asked = []
-
-    class Fake:
-        def __init__(self, url, timeout=15):
-            asked.append(url)
-
-        def ping(self):
-            if not answers:
-                raise general_tab.SpoolmanError("connection refused")
-            return "ok"
-    monkeypatch.setattr(general_tab, "Spoolman", Fake)
-    return asked
-
-
-def test_spoolman_address_is_saved_after_it_answers_and_applies(app, monkeypatch, applies):
-    asked = _external(monkeypatch)
-    r = post(client(app), "settings/spoolman", {"url": "http://new.example:7912/"})
-    assert r.status_code == 200, r.text
-    assert asked == ["http://new.example:7912"] and config.load()["spoolman_url"] == "http://new.example:7912" and applies
-
-
-def test_a_spoolman_that_does_not_answer_changes_nothing(app, monkeypatch, applies):
-    _external(monkeypatch, answers=False)
-    r = post(client(app), "settings/spoolman", {"url": "http://new.example:7912"})
-    assert r.status_code == 400 and "nothing was changed" in r.json()["error"]
-    assert config.load()["spoolman_url"] == "http://spoolman.example:7912" and not applies
-
-
-def test_spoolman_address_is_not_probed_without_the_code(app, monkeypatch):
-    asked = _external(monkeypatch)
-    assert post(client(app), "settings/spoolman", {"url": "http://new.example:7912"}, code="0000-0000").status_code == 403
-    assert asked == []
+def test_the_console_has_no_route_for_an_external_inventory_address(app):
+    """The built-in inventory has no address to set (NI-6): the old route is gone and the view carries no address."""
+    assert post(client(app), "settings/spoolman", {"url": "http://new.example:7912"}).status_code in (404, 405)
+    assert "spoolman_url" not in client(app).get("/setup/api/settings/general").json()
 
 
 def test_the_helper_refuses_a_spoolman_address_with_the_module_on(env):  # noqa: F811
@@ -284,8 +251,8 @@ def test_the_view_and_local_intake_health_show_local_intake_url(app, monkeypatch
 
 
 def test_history_use_counts_valid_record_folders_without_parsing_json(app, monkeypatch):
-    from filament_kit import intake_history
-    from filament_kit.profiles import statexml
+    from spoolwarden import intake_history
+    from spoolwarden.profiles import statexml
     root = intake_history._root()
     good = root / "abcdef012345"
     good.mkdir(parents=True, exist_ok=True)
@@ -307,9 +274,9 @@ def test_history_use_counts_valid_record_folders_without_parsing_json(app, monke
 ])
 def test_log_level_saves_and_applies_live(app, restarts, applies, level, expected):
     import logging
-    from filament_kit import logging_cfg
+    from spoolwarden import logging_cfg
 
-    fk = logging.getLogger("filament_kit")
+    fk = logging.getLogger("spoolwarden")
     st = logging.getLogger("intake-station")
     old_fk, old_st = fk.level, st.level
     try:
@@ -334,9 +301,9 @@ def test_log_level_invalid_is_refused(app, restarts, applies, bad):
 
 def test_log_level_in_group_saves_and_applies_live(app, restarts, applies):
     import logging
-    from filament_kit import logging_cfg
+    from spoolwarden import logging_cfg
 
-    fk = logging.getLogger("filament_kit")
+    fk = logging.getLogger("spoolwarden")
     st = logging.getLogger("intake-station")
     old_fk, old_st = fk.level, st.level
     try:

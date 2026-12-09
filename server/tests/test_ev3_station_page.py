@@ -13,9 +13,10 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit import __version__
-from filament_kit.station import http as station_http
-from filament_kit.station import guard, page, settings
+from spoolwarden import newnames
+from spoolwarden import __version__
+from spoolwarden.station import http as station_http
+from spoolwarden.station import guard, page, settings
 
 TOKEN = "T0ken_for_the_station_pairing_0123456789"
 OPEN_FROM_HUB = "Open this page from the Hub: Devices, this Weigh Station, Open this device's page."
@@ -114,7 +115,7 @@ def test_hkdf_is_the_rfc_5869_function():
 
 
 def test_the_station_and_the_hub_derive_the_same_key_from_the_pairing_without_the_token():
-    from filament_kit import pairing
+    from spoolwarden import pairing
     station_side = page.token_key(TOKEN)                         # the station has the token
     hub_side = page.proof_key(pairing._hash(TOKEN))              # the Hub keeps only this hash in the pairing record
     assert station_side == hub_side and len(station_side) == 32
@@ -195,7 +196,7 @@ def test_a_ticket_opens_one_session_with_a_cookie_of_its_own(hub_ok, elsewhere):
     status, d, r = hub_ok.json("POST", "/session", {"ticket": t})
     cookie = r.getheader("Set-Cookie")
     assert status == 200 and d == {"ok": True}
-    assert cookie.startswith(f"{page.COOKIE}=") and page.COOKIE == "fk_station_session"
+    assert cookie.startswith(f"{page.COOKIE}=") and page.COOKIE == newnames.STATION_COOKIE
     for flag in ("HttpOnly", "Secure", "SameSite=Strict", "Path=/", "Max-Age=3600"):
         assert flag in cookie
     assert t not in cookie

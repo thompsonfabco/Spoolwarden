@@ -49,7 +49,7 @@ SKIP_FILE_NAMES = frozenset({
 })
 
 # Generated or synced asset path prefix excluded from variable-comment checks.
-GENERATED_SYNCED_PREFIX = "server/filament_kit/shared_static/"
+GENERATED_SYNCED_PREFIX = "server/spoolwarden/shared_static/"
 
 # Generated or synced filenames excluded from variable-comment checks.
 GENERATED_SYNCED_FILENAMES = frozenset({

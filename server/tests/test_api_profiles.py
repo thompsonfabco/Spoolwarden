@@ -8,12 +8,12 @@ import zipfile
 import pytest
 from starlette.testclient import TestClient
 
-from filament_kit.profiles import statexml
-from filament_kit import config, library, pairing
-from filament_kit.api import create_app
-from filament_kit.bridge import registry
-from filament_kit.bridge.registry import Printer
-from filament_kit.profiles import builds, lines as lines_mod
+from spoolwarden.profiles import statexml
+from spoolwarden import config, library, pairing
+from spoolwarden.api import create_app
+from spoolwarden.bridge import registry
+from spoolwarden.bridge.registry import Printer
+from spoolwarden.profiles import builds, lines as lines_mod
 
 import test_generate as TG
 from test_builds import FakeSm, SUNLU, system_zip, zip_of
@@ -445,7 +445,7 @@ def test_patch_unknown_parent_same_error_as_intake(c, sm):
 
 
 def test_profiles_api_uses_the_shared_store_loader():
-    from filament_kit import profiles_api
+    from spoolwarden import profiles_api
     assert not hasattr(profiles_api, "system_store") and not hasattr(profiles_api, "_store_cache")
 
 

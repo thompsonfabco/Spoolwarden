@@ -2,8 +2,8 @@
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
-from filament_kit import config
-from filament_kit.enterprise import policy
+from spoolwarden import config
+from spoolwarden.enterprise import policy
 from test_print_management_ownership import _login
 from test_print_management_uploads import uploads
 

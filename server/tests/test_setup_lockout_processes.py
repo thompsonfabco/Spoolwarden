@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import multiprocessing as mp
 
-from filament_kit import setup_code
+from spoolwarden import setup_code
 
 PROCS, TRIES = 6, 30
 

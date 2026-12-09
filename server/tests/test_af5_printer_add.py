@@ -6,11 +6,11 @@ import builtins
 
 import pytest
 
-from filament_kit import cli, config, output, setup_page
-from filament_kit import secret_input
-from filament_kit.cli import common as cli_common, printer_map, printer_menu, printer_ops
-from filament_kit.bridge import registry
-from filament_kit.bridge.klipper import discovery
+from spoolwarden import cli, config, output, setup_page
+from spoolwarden import secret_input
+from spoolwarden.cli import common as cli_common, printer_map, printer_menu, printer_ops
+from spoolwarden.bridge import registry
+from spoolwarden.bridge.klipper import discovery
 
 X1 = "00M00A000000001"
 
@@ -189,7 +189,7 @@ def test_a_bracketed_ipv6_address_is_probed_as_it_is_saved(capsys, monkeypatch):
 
 
 def test_the_test_is_the_moonraker_info_call(monkeypatch):
-    from filament_kit.bridge.klipper import moonraker
+    from spoolwarden.bridge.klipper import moonraker
     monkeypatch.setattr(moonraker.Moonraker, "info", lambda self: {"state": "ready"})
     assert printer_ops._klipper_test("192.0.2.50", 7125, "") is True
 

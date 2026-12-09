@@ -21,13 +21,13 @@ import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-import fk_pg
+import sw_pg
 import pytest
 from psycopg import sql
 
-from filament_kit import config, pairing
-from filament_kit.enterprise.store import drill, health, migrate, render, restore
-from filament_kit.enterprise.store.repos import users as user_repos
+from spoolwarden import config, pairing
+from spoolwarden.enterprise.store import drill, health, migrate, render, restore
+from spoolwarden.enterprise.store.repos import users as user_repos
 
 STORE_DIR = Path(render.__file__).resolve().parent.parent
 MANIFEST_PATH = STORE_DIR / "manifest.xml"
@@ -281,7 +281,7 @@ def env(tmp_path, monkeypatch, pg_cluster, pg_db, pg_store):
         d.mkdir(exist_ok=True)
         monkeypatch.setenv(f"FK_{name.upper()}", str(d))
     # the harness database.xml goes with FK_ETC: without it every store open fails closed
-    fk_pg.write_database_xml(tmp_path / "etc", pg_cluster, pg_db)
+    sw_pg.write_database_xml(tmp_path / "etc", pg_cluster, pg_db)
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
     pairing.make_cert("fkhost", [], tmp_path / "etc")
     config.save({"placement": {"box_count": 2}, "modules": {"enterprise": True}})

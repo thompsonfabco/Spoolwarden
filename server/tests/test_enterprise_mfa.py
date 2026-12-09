@@ -6,11 +6,12 @@ import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
-from filament_kit import audit_read, config, events, pairing, helper as setup_helper, setup_page
-from filament_kit.enterprise import mfa, policy, root_mfa, sessions, users
-from filament_kit.enterprise.auth import helper_client
-from filament_kit.enterprise.store import get as get_store
-from filament_kit.enterprise.store.repos import credentials as cred_repos
+from spoolwarden import newnames
+from spoolwarden import audit_read, config, events, pairing, helper as setup_helper, setup_page
+from spoolwarden.enterprise import mfa, policy, root_mfa, sessions, users
+from spoolwarden.enterprise.auth import helper_client
+from spoolwarden.enterprise.store import get as get_store
+from spoolwarden.enterprise.store.repos import credentials as cred_repos
 
 
 @pytest.fixture(autouse=True)
@@ -186,7 +187,7 @@ def test_two_step_mfa_login_challenge_and_admin_reset_mfa():
     assert body1["ok"] is True
     assert body1["mfa_required"] is True
     assert body1["mfa_token"]
-    assert "__Host-fk_session" not in c.cookies
+    assert newnames.SESSION_COOKIE not in c.cookies
 
     # Admin reset MFA route clears MFA for target user (using sealed AAL-2 admin session)
     target = users.create_user("mfa_target", "operator", password="target-password-123")
@@ -240,4 +241,4 @@ def test_two_step_mfa_verify_route():
     )
     assert r_ok.status_code == 200, r_ok.text
     assert r_ok.json()["ok"] is True
-    assert "__Host-fk_session" in c.cookies
+    assert newnames.SESSION_COOKIE in c.cookies

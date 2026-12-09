@@ -7,8 +7,8 @@ import json
 
 import pytest
 
-from filament_kit import cli, library
-from filament_kit.cli import cmd_catalog_presets, context
+from spoolwarden import cli, library
+from spoolwarden.cli import cmd_catalog_presets, context
 from test_library import served  # noqa: F401  (fixture)
 from test_library_on_request import env, fixture_files, fresh, tar_bytes  # noqa: F401  (fixtures)
 from test_library_signed import URL, release_web

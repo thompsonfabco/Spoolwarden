@@ -10,11 +10,11 @@ import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
-from filament_kit import config, events, helper, setup_page
-from filament_kit.enterprise import policy, rbac, sessions, store, users
-from filament_kit.enterprise.store.repos.events import append_via_api
-from filament_kit.events import sink
-from filament_kit.inventory_identity import authority_id
+from spoolwarden import config, events, helper, setup_page
+from spoolwarden.enterprise import policy, rbac, sessions, store, users
+from spoolwarden.enterprise.store.repos.events import append_via_api
+from spoolwarden.events import sink
+from spoolwarden.inventory_identity import authority_id
 import test_nested_inventory_visibility as inventory_fixture
 from test_enterprise_users_sessions import enterprise_env  # noqa: F401
 from test_nested_inventory_visibility import selected_workshop  # noqa: F401
@@ -39,7 +39,7 @@ def test_history_pages_follow_captured_head_and_fresh_grants(enterprise_env, sel
     name, endpoint = selected_workshop
     cfg = config.load()
     cfg.update(inventory_backend=name, spoolman_url=endpoint)
-    cfg["modules"].update(server=True, spoolman=True)
+    cfg["modules"].update(server=True)
     monkeypatch.setattr(config, "load", lambda: cfg.copy())
     monkeypatch.setattr(events, "_is_root", lambda: False)
     monkeypatch.setattr(sink, "_is_root", lambda: False)

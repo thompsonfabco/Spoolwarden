@@ -5,8 +5,8 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from starlette.testclient import TestClient
 
-from filament_kit import backup, config, modules
-from filament_kit.plugins.environment_monitoring import manual
+from spoolwarden import backup, config, modules
+from spoolwarden.plugins.environment_monitoring import manual
 from test_backup import Runner, kit  # noqa: F401 -- isolated backup roots and disarmed command recorder
 from fakes.workshop_hub import hub_app  # noqa: F401 -- disposable inventory authority
 from test_setup_page import CODE
@@ -76,9 +76,9 @@ def test_restore_disarmed_history_to_separate_destination(kit, monkeypatch):  # 
     archive = backup.create()
     destination = kit / "isolated-destination"
     for env, leaf in (("ETC", "etc"), ("STATE", "state"), ("OPT", "opt"), ("WEB_STATE", "state-web"),
-                      ("BACKUPS", "backups"), ("SPOOLMAN_DB", "spoolman/spoolman.db"),
-                      ("NATIVE_INVENTORY_DB", "native/inventory.db")):
+                      ("BACKUPS", "backups"), ("NATIVE_INVENTORY_DB", "native/inventory.db")):
         monkeypatch.setenv("FK_" + env, str(destination / leaf))
+    (destination / "native").mkdir(parents=True)        # restore never makes the native folder (restore_flow.py:85, no make_dirs for it); the service's StateDirectory does
     run = Runner()
     assert backup.restore(archive, yes=True, run=run) == 0
     restored = manual.path_for("workshop", "authority")
@@ -91,10 +91,10 @@ def test_restore_disarmed_history_to_separate_destination(kit, monkeypatch):  # 
 def test_review_replay_score_and_desiccant_reset_then_new_crossing(hub_app, monkeypatch):
     import time
     from datetime import datetime, timedelta, timezone
-    from filament_kit import telemetry
-    from filament_kit.inventory_identity import authority_id
-    from filament_kit.plugins.environment_monitoring import observations, policies, review
-    from filament_kit.telemetry_history import TelemetryHistory
+    from spoolwarden import telemetry
+    from spoolwarden.inventory_identity import authority_id
+    from spoolwarden.plugins.environment_monitoring import observations, policies, review
+    from spoolwarden.telemetry_history import TelemetryHistory
 
     cfg = config.load()
     cfg["modules"]["environment_monitoring"] = True

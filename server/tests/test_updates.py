@@ -11,8 +11,8 @@ import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519
 
-from filament_kit import apply, cli, config, modules, release, updates
-from filament_kit.profiles import statexml
+from spoolwarden import apply, cli, config, modules, release, update_preflight, updates
+from spoolwarden.profiles import statexml
 from step_lines import sentences
 from test_release import FakeRelease, make_tarball
 
@@ -33,6 +33,9 @@ def env(tmp_path, monkeypatch):
         (tmp_path / name).mkdir()
         monkeypatch.setenv(f"FK_{name.upper()}", str(tmp_path / name))
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
+    monkeypatch.setenv("SPOOLWARDEN_NATIVE_INVENTORY_DB", str(tmp_path / "state" / "inventory.db"))
+    (tmp_path / "state" / "inventory.db").touch()       # the store of the 0.8.0 Hub these tests update (`_cfg` names it)
+    monkeypatch.setattr(update_preflight, "require_backup", lambda cfg, target: None)  # the update steps are tested here; the backup evidence has its own tests (test_backup_assurance.py)
     monkeypatch.setattr(updates, "current_version", lambda: "1.0.0")
     return tmp_path
 
@@ -77,8 +80,9 @@ def srv(key):
     s.close()
 
 
-def _cfg(env, on=("spoolman", "server", "updates"), **extra):
+def _cfg(env, on=("server", "updates"), **extra):
     cfg = config.load()
+    modules.native_settings(cfg)      # the settings a 0.8.0 Hub has: the built-in inventory
     cfg["modules"] = {n: n in on for n in modules.MODULES}
     cfg.update(extra)
     config.save(cfg)
@@ -143,7 +147,8 @@ def test_unit_files_ship():
 
 def test_release_workflow_signs_sums_with_the_secret():
     text = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
-    assert "FK_RELEASE_KEY: ${{ secrets.FK_RELEASE_KEY }}" in text
+    # the secret under its new name first, the old one while the owner has not entered the new one
+    assert "FK_RELEASE_KEY: ${{ secrets.SPOOLWARDEN_RELEASE_KEY || secrets.FK_RELEASE_KEY }}" in text
     assert "python tools/sign_release.py sign dist/SHA256SUMS" in text
     for f in ("dist/get.sh", "dist/SHA256SUMS", "dist/SHA256SUMS.sig"):
         assert f in text
@@ -209,16 +214,16 @@ def test_update_stops_the_services_when_systemd(env, srv, key, monkeypatch):
     monkeypatch.delenv("FK_NO_SYSTEMD")
     monkeypatch.setattr(updates, "_require_root", lambda: True)
     run = Runner()
-    assert updates.update(_cfg(env, on=("spoolman", "server", "web", "updates")), fetcher=srv.fetcher(),
+    assert updates.update(_cfg(env, on=("server", "web", "updates")), fetcher=srv.fetcher(),
                           run=run) == 0
     # timers and the setup page's helper socket first (M6: nothing starts an apply mid-update)
     assert run.cmds[0] == ["systemctl", "stop", "filament-kit-setup.socket", "filament-kit-update.timer"]
-    assert run.cmds[1] == ["systemctl", "stop", "spoolman.service", "filament-kit.service",
+    assert run.cmds[1] == ["systemctl", "stop", "filament-kit.service",
                            "filament-kit-web.service"]
     assert run.cmds[2][0] == "bash" and len(run.cmds) == 3   # install.sh's modules apply starts them again
 
 
-START = [["systemctl", "start", "spoolman.service", "filament-kit.service"],
+START = [["systemctl", "start", "filament-kit.service"],  # what a failed install starts again, in order
          ["systemctl", "start", "filament-kit-setup.socket", "filament-kit-build.path",
           "filament-kit-update.timer"]]
 
@@ -230,7 +235,7 @@ def systemd(monkeypatch):
 
 
 def _on():
-    return ("spoolman", "server", "presets", "updates")
+    return ("server", "presets", "updates")
 
 
 def test_failed_install_without_a_kept_copy_starts_the_units_again(env, srv, key, systemd, capsys):
@@ -456,7 +461,7 @@ def test_no_rollback_copy_still_updates_with_a_warning(env, srv, key, capsys):
 def test_scheduled_needs_the_module_and_a_due_check(env, srv, key, capsys):
     srv.add("1.1.0")
     run = Runner()
-    assert updates.update(_cfg(env, on=("spoolman", "server")), scheduled=True, fetcher=srv.fetcher(),
+    assert updates.update(_cfg(env, on=("server",)), scheduled=True, fetcher=srv.fetcher(),
                           run=run) == 0
     assert "module is off" in capsys.readouterr().out and run.cmds == []
     updates._write_state(last_ok_at=1000.0)
@@ -530,7 +535,7 @@ def test_rollback_reinstalls_the_previous_and_holds_the_newer(env, srv, key, mon
 
 
 def test_rollback_refuses_retained_076_after_same_port_moonraker_cutover(env, srv, monkeypatch, capsys):
-    from filament_kit.inventory_backends import NATIVE_URL
+    from spoolwarden.inventory_backends import NATIVE_URL
 
     srv.add("0.7.6")
     updates._download(srv.fetcher(), "o/r", "0.7.6")
@@ -547,6 +552,83 @@ def test_rollback_refuses_retained_076_after_same_port_moonraker_cutover(env, sr
     assert "Moonraker compatibility listener" in capsys.readouterr().err
     assert run.cmds == []
     assert _state(env)["previous"] == "0.7.6"
+
+
+def _native_hub(env, monkeypatch):
+    """A Hub on the built-in inventory with a kept 0.7.7 as its rollback target."""
+    from spoolwarden.inventory_backends import NATIVE_URL
+
+    db = env / "state" / "inventory.db"
+    db.touch()
+    monkeypatch.setenv("SPOOLWARDEN_NATIVE_INVENTORY_DB", str(db))
+    return _cfg(env, on=("server", "updates", "inventory"), inventory_backend="native", spoolman_url=NATIVE_URL)
+
+
+def test_rollback_refuses_a_0_7_target_over_the_inventory_the_update_to_0_8_moved(env, srv, monkeypatch, capsys):
+    """R-A1 (b), RR-A1: the update's own record is the mark; the command, the console's check and the Updates view refuse."""
+    srv.add("0.7.7")
+    updates._download(srv.fetcher(), "o/r", "0.7.7")
+    updates._write_state(previous="0.7.7", **{updates.MIGRATED: "0.7.7"})
+    cfg = _native_hub(env, monkeypatch)
+    run = Runner()
+    assert updates.rollback(cfg, run=run) == 1
+    assert "going-back-to-spoolman.md" in capsys.readouterr().err and run.cmds == []
+    assert "going-back-to-spoolman.md" in updates.job_refusal("rollback", verified="0.7.7")
+    assert _state(env)["previous"] == "0.7.7"
+
+
+def test_the_guard_is_the_shared_older_install_check(env, srv, monkeypatch):
+    """RR-A2: rollback(), job_refusal and a nightly's way back all end in update_preflight.site(older=True), so the guard
+    holds in `site` itself, and `admission` (every install of an older version) raises it."""
+    from spoolwarden import release, update_preflight
+
+    updates._write_state(**{updates.MIGRATED: "0.7.7"})
+    cfg = _native_hub(env, monkeypatch)
+    assert "going-back-to-spoolman.md" in update_preflight.site(cfg, older=True, target="0.7.7", live=False)
+    assert update_preflight.site(cfg, older=True, target="0.8.0", live=False) is None        # 0.8 can read it
+    assert update_preflight.site(cfg, live=False) is None                                      # an update is not a downgrade
+    srv.add("0.7.7")
+    updates._download(srv.fetcher(), "o/r", "0.7.7")
+    with pytest.raises(release.ReleaseError, match="going-back-to-spoolman.md"):
+        with update_preflight.admission(cfg, "0.7.7", older=True):
+            pytest.fail("admitted")
+
+
+def test_a_nightly_cannot_go_back_to_a_0_7_release_over_the_moved_inventory(env, srv, monkeypatch, capsys):
+    """RR-A2: the nightly kit's way back to the latest signed release is a downgrade like any other."""
+    srv.add("0.7.7")
+    updates._write_state(**{updates.MIGRATED: "0.7.7"})
+    cfg = _native_hub(env, monkeypatch)
+    monkeypatch.setattr(updates, "current_version", lambda: "0.8.1")
+    monkeypatch.setattr(updates, "version_text", lambda: "0.8.1-nightly.20261110")
+    run = Runner()
+    assert updates.update(cfg, fetcher=srv.fetcher(), run=run) != 0
+    assert run.installed == [] and "going-back-to-spoolman.md" in capsys.readouterr().err
+
+
+def test_a_console_import_report_does_not_stop_a_rollback_on_a_hub_native_since_0_7(env, srv, monkeypatch):
+    """RR-A1: the report of a console import is not the update's record: no mark, so a 0.7.x target stays allowed."""
+    from spoolwarden import inventory_migration
+
+    srv.add("0.7.7")
+    updates._download(srv.fetcher(), "o/r", "0.7.7")
+    updates._write_state(previous="0.7.7")
+    cfg = _native_hub(env, monkeypatch)
+    (env / "state" / inventory_migration.REPORT_NAME).write_bytes(b"<report/>")
+    assert updates.job_refusal("rollback", verified="0.7.7") is None
+    run = Runner()
+    assert updates.rollback(cfg, run=run) == 0 and run.installed == ["spoolwarden-0.7.7"]
+
+
+def test_rollback_to_0_7_x_still_works_on_a_hub_that_was_native_before_0_8(env, srv, monkeypatch):
+    """R-A2 / V9: no report of the update, so a legitimate 0.7.x `previous` is a way back."""
+    srv.add("0.7.7")
+    updates._download(srv.fetcher(), "o/r", "0.7.7")
+    updates._write_state(previous="0.7.7")
+    cfg = _native_hub(env, monkeypatch)
+    assert updates.job_refusal("rollback", verified="0.7.7") is None
+    run = Runner()
+    assert updates.rollback(cfg, run=run) == 0 and run.installed == ["spoolwarden-0.7.7"]
 
 
 def test_rollback_without_a_kept_version(env, key, capsys):
@@ -759,7 +841,7 @@ def test_a_rollback_writes_its_two_steps(env, srv, monkeypatch, capsys):
     assert updates.update(cfg, fetcher=srv.fetcher(), run=Runner()) == 0
     monkeypatch.setattr(updates, "current_version", lambda: "1.1.0")
     capsys.readouterr()
-    from filament_kit import steps
+    from spoolwarden import steps
     monkeypatch.setattr(steps, "_made_here", False)     # the rollback is a job of its own (a new process on a Hub)
     assert updates.rollback(cfg, run=Runner()) == 0
     assert sentences(capsys.readouterr().out, 2) == ["Finding the kept version", "Installing 1.0.0"]
@@ -767,7 +849,7 @@ def test_a_rollback_writes_its_two_steps(env, srv, monkeypatch, capsys):
 
 def test_real_update_dispatches_stored_event_to_configured_webhook(env, srv, key, monkeypatch):
     import json
-    from filament_kit import events, webhook_transport, webhooks
+    from spoolwarden import events, webhook_transport, webhooks
     monkeypatch.setattr(webhook_transport, "approve", lambda *_: None)
     webhooks.configure({"url": "https://hooks.example.test/delivery", "kinds": ["hub.updated"]})
     deliveries = []

@@ -13,10 +13,10 @@ import test_builds as TB
 import test_generate as TG
 from test_presets_updates import LID, N04, _first_install, _rebuild, env  # noqa: F401  (env is the fixture)
 
-from filament_kit.cli import context, intake_recent
-from filament_kit import cli, config, output
-from filament_kit.profiles import builds
-from filament_kit.setup_console import presets_tab
+from spoolwarden.cli import context, intake_recent
+from spoolwarden import cli, config, output
+from spoolwarden.profiles import builds
+from spoolwarden.setup_console import presets_tab
 
 ESC = "\x1b"
 
@@ -176,7 +176,7 @@ def test_lines_is_a_table_with_the_parents_and_filaments_under_each_row(env, cap
 
 def test_lines_with_none_yet_says_where_they_come_from(capsys):
     rc, out, _ = run(capsys, "presets", "lines")
-    assert rc == 0 and " ".join(out.split()) == ("No lines yet. They are made from the Spoolman filaments at the next "
+    assert rc == 0 and " ".join(out.split()) == ("No lines yet. They are made from the inventory filaments at the next "
                                                  "build or addition.")
 
 
@@ -191,7 +191,7 @@ def test_lines_json_is_the_hubs_line_view(env, capsys):
 # ---------------------------------------------------------------- restore-deleted, set-parent: audit lines come with them
 
 def _audit(caplog) -> list[str]:
-    return [r.getMessage().split(" from ")[0] for r in caplog.records if r.name == "filament_kit.setup_page"]
+    return [r.getMessage().split(" from ")[0] for r in caplog.records if r.name == "spoolwarden.setup_page"]
 
 
 def test_a_lines_error_gives_the_same_exit_code_and_an_error_document_under_json(env, capsys, monkeypatch):
@@ -221,7 +221,7 @@ def fake_journal(monkeypatch):
     _FakeJournal.made = []
     monkeypatch.setattr(cli.context, "_journal_address", lambda: "/dev/log")
     monkeypatch.setattr(logging.handlers, "SysLogHandler", _FakeJournal)
-    logging.getLogger("filament_kit").handlers[:] = []         # a real run: no handler yet (conftest restores it)
+    logging.getLogger("spoolwarden").handlers[:] = []         # a real run: no handler yet (conftest restores it)
     return _FakeJournal
 
 
@@ -231,17 +231,17 @@ def test_an_audit_line_reaches_the_journal_handler_and_prints_nothing(capsys, fa
     intake_recent._history_audit("rid1", "revised")
     assert capsys.readouterr() == ("", "")
     (handler,) = fake_journal.made                             # one handler for both lines
-    assert handler.address == "/dev/log" and handler.ident == "filament-kit: "
+    assert handler.address == "/dev/log" and handler.ident == "spoolwarden: "
     assert len(handler.lines) == 2
-    assert handler.lines[0].startswith("INFO filament_kit.setup_page: setup: probe change from ")
+    assert handler.lines[0].startswith("INFO spoolwarden.setup_page: setup: probe change from ")
     assert "setup: recently added record rid1 revised from " in handler.lines[1]
 
 
 def test_an_audit_line_without_a_journal_is_dropped_silently(capsys, monkeypatch):
     monkeypatch.setattr(cli.context, "_journal_address", lambda: None)
-    logging.getLogger("filament_kit").handlers[:] = []
+    logging.getLogger("spoolwarden").handlers[:] = []
     context._hub_audit("probe change")
-    assert capsys.readouterr() == ("", "") and logging.getLogger("filament_kit").handlers == []
+    assert capsys.readouterr() == ("", "") and logging.getLogger("spoolwarden").handlers == []
 
 
 def test_an_audit_line_with_an_unreachable_journal_socket_is_dropped_silently(capsys, monkeypatch):
@@ -251,7 +251,7 @@ def test_an_audit_line_with_an_unreachable_journal_socket_is_dropped_silently(ca
         raise ConnectionRefusedError(address)
     monkeypatch.setattr(cli.context, "_journal_address", lambda: "/dev/log")
     monkeypatch.setattr(logging.handlers, "SysLogHandler", refuse)
-    logging.getLogger("filament_kit").handlers[:] = []
+    logging.getLogger("spoolwarden").handlers[:] = []
     context._hub_audit("probe change")
     assert capsys.readouterr() == ("", "")
 

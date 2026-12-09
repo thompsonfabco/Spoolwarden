@@ -1,7 +1,7 @@
 import datetime as dt
 from zoneinfo import ZoneInfo
 
-from filament_kit import printer_observations as observations, workshop_digest as digest
+from spoolwarden import printer_observations as observations, workshop_digest as digest
 
 
 def moment(value):
@@ -84,7 +84,7 @@ def test_digest_delivers_one_hub_card_per_recipient_and_rechecks_access_on_reope
 
 
 def test_actual_hub_digest_reopens_the_same_card_after_app_restart(tmp_path, monkeypatch):
-    from filament_kit import config, modules, setup_code
+    from spoolwarden import config, modules, setup_code
     from test_setup_page import CODE, Helper, client, make
     for key in ("state", "etc"):
         folder = tmp_path / key

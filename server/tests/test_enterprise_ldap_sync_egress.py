@@ -8,9 +8,9 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit import apply, config, event_sink
-from filament_kit.enterprise import policy
-from filament_kit.apply import egress as apply_egress, systemd_units as apply_systemd_units
+from spoolwarden import apply, config, event_sink
+from spoolwarden.enterprise import policy
+from spoolwarden.apply import egress as apply_egress, systemd_units as apply_systemd_units
 
 ROOT = Path(__file__).resolve().parents[2]
 UNITS = ROOT / "install" / "systemd"

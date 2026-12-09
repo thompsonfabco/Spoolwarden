@@ -1,0 +1,216 @@
+"""The background jobs (helper.JOBS) as the page sees them.
+
+    GET  job?from=N             the log with addresses and serials taken out, from character N of that redacted text, and
+                                whether it finished
+    POST job/log {code, from}   the log whole, from byte N
+    POST job {code, name}       start a job (the root helper checks the code and the guards)
+
+The redaction runs on whole lines of the whole log, and `from` indexes its result. It must never run on a slice: its patterns
+need the start of what they hide, so a caller choosing where a slice begins could read past them. A running job's unfinished last
+line waits until it has ended.
+
+The server restarts during apply, update and rollback; the log lives in /run, so the page comes back and reads on.
+`version` tells it when the server it reloaded under is another release.
+
+A counted job (steps.py) writes `==> step K of N <sentence>` when each step starts. `step` is {index, count, text} of the
+newest complete one and `progress` is (K - 1) / N while step K runs (0 to 1, never full while work remains), so the page
+can draw a determinate bar (the design N13); both are null when the job writes no step lines, which the page shows as
+an indeterminate bar. A job that finished with exit 0 after writing step lines reports 1; a failed one keeps its
+fraction. The sentence is redacted like the log.
+"""
+from __future__ import annotations
+
+import re
+import subprocess
+import threading
+import time
+
+import anyio
+
+from .. import __version__, helper, redact
+
+MAX_LOG = 64 * 1024
+STALE_AFTER = 65 * 60       # past the unit's TimeoutStartSec: a job with no last line is not running any more
+GONE_AFTER = 15.0           # seconds a log may stand with no unit behind it (the unit writes it, then ends)
+GONE_MEMO = 2.0
+_FINISHED = re.compile(rb"^==> finished \(exit (-?[0-9]+)\)\s*$", re.M)
+_STEP = re.compile(rb"^==> step ([0-9]{1,6}) of ([0-9]{1,6})\b *([^\n]*)\n", re.M)
+_memo_lock = threading.Lock()
+_memo: tuple | None = None  # (the bytes it was made from, the redacted text): a page polls once a second
+_gone_memo: tuple | None = None  # (when it was asked, the answer)
+
+
+def stamp():
+    """Changes when a job has written (see Cached)."""
+    try:
+        return helper.job_log().stat().st_mtime
+    except OSError:
+        return None
+
+
+def _redacted(data: bytes) -> str:
+    """The whole of `data`, whole lines only, redacted."""
+    global _memo
+    with _memo_lock:
+        if _memo is not None and _memo[0] == data:
+            return _memo[1]
+        text = redact.text(data.decode("utf-8", "replace"))
+        if _memo is None or not (data and _memo[0].startswith(data)):
+            _memo = (data, text)
+        return text
+
+
+def _unit_gone(age: float) -> bool:
+    """A job with no last line whose unit has gone (killed hard, out of memory): nothing more will come. The check runs
+    only while a log looks unfinished. Where it can't be told, the answer is no, and STALE_AFTER decides. Asking takes
+    four systemctl runs and several places ask per poll, so an answer stands for GONE_MEMO seconds."""
+    global _gone_memo
+    if helper._no_systemd() or age < GONE_AFTER:
+        return False
+    now = time.monotonic()
+    if _gone_memo is not None and now - _gone_memo[0] < GONE_MEMO:
+        return _gone_memo[1]
+    try:
+        gone = not helper._applying()
+    except (OSError, subprocess.SubprocessError):
+        gone = False
+    _gone_memo = (now, gone)
+    return gone
+
+
+def _progress(data: bytes, done: bool, exit_code: int | None) -> tuple[float | None, dict | None]:
+    """(the fraction, the step) of the newest complete step line in `data`; (None, None) when there is none (or it says
+    0 steps). The fraction is (K - 1) / N, and 1 for a job that ended with exit 0. Only lines with 1 <= K <= N count, and
+    only those with the N of the job's first step line (the design, components: N is fixed before the first line and never changes)."""
+    found = [m for m in _STEP.finditer(data) if 1 <= int(m.group(1)) <= int(m.group(2))]
+    if found:
+        first_n = found[0].group(2)
+        found = [m for m in found if m.group(2) == first_n]
+    if not found:
+        return None, None
+    k, n = int(found[-1].group(1)), int(found[-1].group(2))
+    text = redact.text(found[-1].group(3).decode("utf-8", "replace").strip())
+    step = {"index": k, "count": n, "text": text}
+    if done and exit_code == 0:
+        return 1.0, step
+    return round(min(max((k - 1) / n, 0.0), 1.0), 3), step
+
+
+def view(start: int, *, with_text: bool = True, whole: bool = False) -> dict:
+    empty = {"seen": False, "name": None, "running": False, "exit": None, "lost": False, "text": "", "next": 0,
+             "version": __version__, "redacted": not whole, "progress": None,
+             "step": None}
+    path = helper.job_log()
+    try:
+        data, age = path.read_bytes(), time.time() - path.stat().st_mtime
+    except OSError:
+        return empty
+    ends = list(_FINISHED.finditer(data))
+    done = bool(ends)
+    lost = not done and (age > STALE_AFTER or _unit_gone(age))
+    exit_code = int(ends[-1].group(1)) if done else None
+    out = {"seen": True, "name": helper.job_name_of(data.split(b"\n", 1)[0].decode("utf-8", "replace")),
+           "running": not done and not lost, "exit": exit_code, "lost": lost,
+           "version": __version__, "redacted": not whole, "text": "", "next": 0,
+           "progress": None, "step": None}
+    out["progress"], out["step"] = _progress(data, done, exit_code)
+    if not with_text:
+        return out
+    if whole:
+        start = max(0, min(start, len(data)))
+        chunk = data[start:start + MAX_LOG]
+        return {**out, "text": chunk.decode("utf-8", "replace"), "next": start + len(chunk)}
+    # an unfinished last line stays back until it has its end; a job that has ended has no more coming
+    complete = data if done or lost else data[:data.rfind(b"\n") + 1]
+    text = _redacted(complete)
+    start = max(0, min(start, len(text)))
+    chunk = text[start:start + MAX_LOG]
+    return {**out, "text": chunk, "next": start + len(chunk)}
+
+
+def _from(value) -> int:
+    from ..setup_page import Refused
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        raise Refused(400, "from must be a number") from None
+
+
+async def read(page, request, body):
+    return await anyio.to_thread.run_sync(view, _from(request.query_params.get("from", "0")))
+
+
+_JOB_PERMISSIONS: dict[str, str] = {   # job name -> the Enterprise function key its role needs
+    "backup": "system.backups",
+    "restore": "system.backups",
+    "update": "system.updates",
+    "rollback": "system.updates",
+    "report": "system.logs",
+    "remote_issue": "system.logs",
+    "station_pair": "devices.stations",
+    "local_intake_install": "devices.paired",
+    "library_update": "spools.inventory",
+    "inventory_import_url": "system.features",
+    "inventory_import_file": "system.features",
+    "inventory_old_data_remove": "system.backups",
+    "klipper_compat": "system.features",
+}
+# The request fields each inventory job takes besides `op`, `code` and `name` (INTERFACES-wave1.md, NI-5 helper jobs); the
+# helper checks the values and refuses the ones it does not know.
+_JOB_FIELDS: dict[str, tuple[str, ...]] = {
+    "inventory_import_url": ("url", "confirm", "trust_cert", "import_anyway"),
+    "inventory_import_file": ("confirm",),
+    "klipper_compat": ("action", "printers", "write_printer_config"),
+    "inventory_old_data_remove": ("confirm",),
+}
+
+
+def routes(page) -> list[tuple]:
+    from ..setup_page import Refused
+
+    async def read_whole(request, body):
+        start = _from(body.get("from", 0))
+        # an Enterprise user (multi-user login) gets the log redacted like GET job: the role check is not the code
+        whole = getattr(request.state, "enterprise_user", None) is None
+        return await anyio.to_thread.run_sync(lambda: view(start, whole=whole))
+
+    async def start(request, body):
+        name = body.get("name")
+        if not isinstance(name, str) or name not in helper.JOBS:
+            raise Refused(400, "job must be one of: " + ", ".join(helper.JOBS))
+        user = getattr(request.state, "enterprise_user", None)
+        principal = getattr(request.state, "principal", None)
+        if user is not None:
+            from .. import enterprise
+            from ..enterprise import policy, rbac
+
+            if enterprise.is_enabled():
+                toggles = await anyio.to_thread.run_sync(policy.get_toggles)
+                fn_key = _JOB_PERMISSIONS.get(name, "system.features")
+                if toggles.get("multiuser_login") and toggles.get("rbac"):
+                    role = str(user.get("role") or "")
+                    if not await anyio.to_thread.run_sync(rbac.allows, role, fn_key, rbac.RW):
+                        raise Refused(403, "insufficient permission")
+                if toggles.get("multiuser_login") and principal is not None and getattr(principal, "type", None) in (
+                    "user", "service", "service_account"
+                ):
+                    from ..enterprise.auth import signin
+                    pol = await anyio.to_thread.run_sync(policy.load_policy)
+                    step_up = await anyio.to_thread.run_sync(signin.step_up_requirement, fn_key, rbac.RW, principal, pol)
+                    if step_up is not None:
+                        su_body = signin.step_up_body(step_up)
+                        raise Refused(403, su_body.pop("error"), **su_body)
+        req = {"op": "job", "code": body.get("code", ""), "name": name}
+        if name == "restore":           # the typed word and the hash shown, checked by the helper
+            req["confirm"] = body.get("confirm")
+            req["sha256"] = body.get("sha256")
+        for field in _JOB_FIELDS.get(name, ()):
+            if field in body:
+                req[field] = body[field]
+        await page._helper(req)
+        page.audit(request, f"job {name} started")
+        return {"ok": True, "name": name}
+
+    return [("/job", page.guard(lambda request, body: read(page, request, body)), "GET"),
+            ("/job", page.guard(start, write="helper"), "POST"),
+            ("/job/log", page.guard(read_whole, write=True), "POST")]

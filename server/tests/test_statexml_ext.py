@@ -6,7 +6,7 @@ import sys
 
 import pytest
 
-from filament_kit.profiles import statexml
+from spoolwarden.profiles import statexml
 
 
 def _mode(p):

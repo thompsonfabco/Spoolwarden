@@ -5,12 +5,12 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit.bridge import registry
-from filament_kit.bridge.klipper import hardware as kh
-from filament_kit.bridge.klipper import moonraker as mr
-from filament_kit.bridge.klipper import usage as kusage
-from filament_kit.bridge.klipper.manager import KlipperFamily
-from filament_kit.spoolman import Spoolman
+from spoolwarden.bridge import registry
+from spoolwarden.bridge.klipper import hardware as kh
+from spoolwarden.bridge.klipper import moonraker as mr
+from spoolwarden.bridge.klipper import usage as kusage
+from spoolwarden.bridge.klipper.manager import KlipperFamily
+from spoolwarden.spoolman import Spoolman
 
 DATA = Path(__file__).parent / "data" / "klipper"
 
@@ -431,7 +431,7 @@ def test_connection_warning_at_set_up_and_as_it_changes(moonraker, spoolman_url)
 
 
 def test_the_set_up_and_detect_compare_with_the_printers_own_host(moonraker, spoolman_url, monkeypatch):
-    from filament_kit import klipper_cli
+    from spoolwarden import klipper_cli
     hosts = []
     real = kusage.compare_spoolman
 
@@ -494,8 +494,8 @@ def test_connecting_to_a_finished_printer_records_nothing(moonraker, spoolman_ur
 
 
 def test_a_new_entry_with_a_weight_writes_usage_recorded_once(tmp_path):
-    from filament_kit import event_sink
-    from filament_kit.events import EventStore
+    from spoolwarden import event_sink
+    from spoolwarden.events import EventStore
     registry.upsert(registry.Printer("sv08-max", "SV08 MAX", family="klipper", configured=True))
     store = EventStore(tmp_path / "state" / "events")
     event_sink.set_sink(event_sink.StoreSink(store))

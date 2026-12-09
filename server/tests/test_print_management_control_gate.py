@@ -10,18 +10,18 @@ from uuid import uuid4
 import pytest
 from starlette.testclient import TestClient
 
-from filament_kit import config, demo, pairing, printer_care, rule_execution, rule_journal, rules
-from filament_kit.api import create_app
-from filament_kit.bridge import family
-from filament_kit.bridge.connection import Manager, PrinterConnection
-from filament_kit.bridge.klipper.manager import KlipperFamily
-from filament_kit.bridge.prusalink import PrusaLink
-from filament_kit.cli import printer_map as cli_printer_map
-from filament_kit.core import maintenance
-from filament_kit.enterprise import store
-from filament_kit.plugins.print_management import control_gate, dispatch_ports, service
-from filament_kit.setup_console import printer_live_tab
-from filament_kit.setup_page import Refused, SetupPage
+from spoolwarden import config, demo, pairing, printer_care, rule_execution, rule_journal, rules
+from spoolwarden.api import create_app
+from spoolwarden.bridge import family
+from spoolwarden.bridge.connection import Manager, PrinterConnection
+from spoolwarden.bridge.klipper.manager import KlipperFamily
+from spoolwarden.bridge.prusalink import PrusaLink
+from spoolwarden.cli import printer_map as cli_printer_map
+from spoolwarden.core import maintenance
+from spoolwarden.enterprise import store
+from spoolwarden.plugins.print_management import control_gate, dispatch_ports, service
+from spoolwarden.setup_console import printer_live_tab
+from spoolwarden.setup_page import Refused, SetupPage
 from test_enterprise_pg_job_lifecycle import _paused_run
 from test_print_management_ownership import _login
 
@@ -168,15 +168,15 @@ def test_at009_managed_maintenance_lock_blocks_all_legacy_and_direct_paths(pg_st
     device_token = pairing.redeem_code(pairing.issue().code)
     ha_token = pairing.redeem_code(pairing.issue(role="ha_control").code)
     monkeypatch.setattr(
-        "filament_kit.api.routes_printers._known",
+        "spoolwarden.api.routes_printers._known",
         lambda pid: SimpleNamespace(serial=pid, family="bambu", configured=True),
     )
     monkeypatch.setattr(
-        "filament_kit.api.routes_bridge._known",
+        "spoolwarden.api.routes_bridge._known",
         lambda pid: SimpleNamespace(serial=pid, family="bambu", configured=True),
     )
     monkeypatch.setattr(
-        "filament_kit.bridge.registry.load",
+        "spoolwarden.bridge.registry.load",
         lambda: {printer: SimpleNamespace(serial=printer, name=printer, family="bambu", configured=True)},
     )
 
@@ -297,11 +297,11 @@ def test_at072_contributed_families_cli_rules_and_maintenance_converge_on_gate(p
 
     printers = _PrintersStub()
     monkeypatch.setattr(
-        "filament_kit.api.routes_bridge._known",
+        "spoolwarden.api.routes_bridge._known",
         lambda pid: SimpleNamespace(serial=pid, family="synthetic_ext", configured=True),
     )
     monkeypatch.setattr(
-        "filament_kit.api.routes_printers._known",
+        "spoolwarden.api.routes_printers._known",
         lambda pid: SimpleNamespace(serial=pid, family="synthetic_ext", configured=True),
     )
     pairing.make_cert("cg-ext", [], tmp_path / "etc")
@@ -334,8 +334,8 @@ def test_at072_contributed_families_cli_rules_and_maintenance_converge_on_gate(p
                 return {}
 
     p_info = SimpleNamespace(serial=printer, family="bambu", configured=True, ip=None)
-    monkeypatch.setattr("filament_kit.cli.printer_map.registry.load", lambda: {printer: p_info})
-    monkeypatch.setattr("filament_kit.cli.printer_map.registry.display_name", lambda p: p.serial)
+    monkeypatch.setattr("spoolwarden.cli.printer_map.registry.load", lambda: {printer: p_info})
+    monkeypatch.setattr("spoolwarden.cli.printer_map.registry.display_name", lambda p: p.serial)
     mapping_stub = SimpleNamespace(
         Mapper=lambda *a, **kw: _GatedMapper(),
         LoadRunning=type("LoadRunning", (Exception,), {}),

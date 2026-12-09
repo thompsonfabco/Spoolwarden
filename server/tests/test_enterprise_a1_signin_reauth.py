@@ -11,8 +11,8 @@ from __future__ import annotations
 import datetime as dt
 import time
 
-from filament_kit.enterprise import oidc_auth, saml_auth
-from filament_kit.enterprise.auth import signin
+from spoolwarden.enterprise import oidc_auth, saml_auth
+from spoolwarden.enterprise.auth import signin
 from test_enterprise_r12_sso_reauth import (  # noqa: F401  (env is a fixture)
     AC,
     _ctx,

@@ -10,9 +10,9 @@ import os
 
 import pytest
 
-from filament_kit import api, pairing, setup_page
-from filament_kit.bridge import mapping as bridge_mapping, registry, status as bridge_status, tlspin
-from filament_kit.profiles import statexml
+from spoolwarden import api, pairing, setup_page
+from spoolwarden.bridge import mapping as bridge_mapping, registry, status as bridge_status, tlspin
+from spoolwarden.profiles import statexml
 
 from test_hub_page_audit import _missing, _node, _run, _serve, hub_app  # noqa: F401
 from test_hub_presets_ui import AsHttps, T, _drive
@@ -432,9 +432,9 @@ ADDON_COMMANDS = SCAN_AND_ADDON % ("await quiet();", """
 
 @pytest.fixture
 def klipper_tools(monkeypatch, printers_hub):
-    from filament_kit import klipper_cli, setup_page
-    from filament_kit.bridge.klipper import discovery
-    from filament_kit.setup_console import printers_tab
+    from spoolwarden import klipper_cli, setup_page
+    from spoolwarden.bridge.klipper import discovery
+    from spoolwarden.setup_console import printers_tab
     monkeypatch.setattr(printers_tab, "SCAN_GAP", 0)
     for mod in (setup_page, setup_page.app):
         monkeypatch.setattr(mod, "CHECK_GAP", 0)      # the passes of one run read the commands a few seconds apart
@@ -661,6 +661,31 @@ return { name: focused.getAttribute("aria-label"), inSheet: !!detail.closest("di
     assert page["name"] == T("printers_test_name", name="Fresh Klipper"), page
     assert page["inSheet"] == (look == "palette"), page
     assert page["said"].startswith(T("printers_added_connecting")), page
+
+
+def test_the_console_shows_what_the_klipper_listener_did_for_a_new_printer(printers_hub, tmp_path):
+    url, _ = printers_hub
+    note = "The Klipper compatibility listener admits this printer now."
+    page = _drive(url, tmp_path, ADD_PRE + """
+const plain = window.fetch;
+window.fetch = (u, o) => {       // the Hub's answer to the Klipper add carries the listener's note
+  const answer = plain(u, o);
+  return o && o.method === "POST" && String(u).endsWith("/setup/api/printers/klipper")
+    ? answer.then(async (r) => Response.json({ ...(await r.json()), listener: "__NOTE__" })) : answer;
+};
+const region = await openAdd();
+kind(region, "klipper");
+next(region);
+setv(region, "host", "192.0.2.88"); setv(region, "name", "Fresh Klipper");
+next(region);
+footBtn(region, "Add printer").click();
+await later(region);
+await until(() => !open() && rowOf("Fresh Klipper"), "the Klipper row");
+await until(() => said("Fresh Klipper"), "its line");
+return { said: said("Fresh Klipper") };
+""".replace("__NOTE__", note))
+    assert page["said"].startswith(T("printers_added_connecting")), page
+    assert T("printers_listener_note", note=note) in page["said"], page
 
 
 def test_page_menu_downloads_printers_csv_after_unlock(printers_hub, tmp_path):
@@ -1060,7 +1085,7 @@ return { hlsLoaded, hlsSupported, nativeHls, hlsCalls, videoMounted, noHlsShown,
 
 def test_select_second_core_one_l_from_discovery(monkeypatch, request, tmp_path):
     import httpx
-    from filament_kit.bridge import family, prusalink
+    from spoolwarden.bridge import family, prusalink
 
     serials = {"192.168.1.21": "CORE001", "192.168.1.22": "CORE002"}
 

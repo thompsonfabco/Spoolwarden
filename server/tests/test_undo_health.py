@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from filament_kit import (
+from spoolwarden import (
     config,
     event_kinds,
     event_sink,

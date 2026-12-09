@@ -13,8 +13,8 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit.station import guard, page, settings
-from filament_kit.station import http as station_http
+from spoolwarden.station import guard, page, settings
+from spoolwarden.station import http as station_http
 
 CATALOGUE = json.loads((Path(__file__).resolve().parents[2] / "strings" / "en.json").read_text(encoding="utf-8"))
 
@@ -50,7 +50,7 @@ def test_an_unknown_page_access_value_is_answered_as_home(tmp_path):
 
 
 def test_main_hands_station_page_from_to_the_handler(monkeypatch, tmp_path):
-    from filament_kit.station import __main__ as station_main
+    from spoolwarden.station import __main__ as station_main
 
     class Stop(Exception):
         pass

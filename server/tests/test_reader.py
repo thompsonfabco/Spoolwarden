@@ -16,8 +16,8 @@ from defusedxml import ElementTree as DET  # noqa: E402
 from starlette.applications import Starlette  # noqa: E402
 from starlette.testclient import TestClient  # noqa: E402
 
-from filament_kit import cli, config, modules, reader_api as reader  # noqa: E402
-from filament_kit.web import mcp_tools, slots  # noqa: E402
+from spoolwarden import cli, config, modules, reader_api as reader  # noqa: E402
+from spoolwarden.web import mcp_tools, slots  # noqa: E402
 
 PUBLIC = "https://mcp.example.test/filament"
 ORIGIN = "https://mcp.example.test"
@@ -508,7 +508,7 @@ def test_queue_waits_while_the_state_is_unknown_and_drops_on_no_preset(kit):
 
 
 def test_status_slots_carry_the_preset_id_the_queue_checks():
-    from filament_kit.bridge import status
+    from spoolwarden.bridge import status
     rep = {"ams": {"ams": [{"id": "0", "tray": [{"id": "0", "tray_type": "PLA", "tray_info_idx": "PFUS1"},
                                                 {"id": "1"}]}]}}
     sl = status.summarize(rep, [], model="O1D")["ams"][0]["slots"]
@@ -523,7 +523,7 @@ def test_queue_drops_a_final_refusal_and_waits_quietly_on_a_passing_one(kit, cap
     q.add("SER1", "A1", 7)
     kit.load_error = slots.SlotError("the printer is busy", code="printer_busy", http=409)
     q.tick()                                            # seen
-    with caplog.at_level(logging.WARNING, logger="filament_kit"):
+    with caplog.at_level(logging.WARNING, logger="spoolwarden"):
         for _ in range(6):
             clock.t += 5
             q.tick()
@@ -531,7 +531,7 @@ def test_queue_drops_a_final_refusal_and_waits_quietly_on_a_passing_one(kit, cap
     assert q.jobs()[("SER1", "A1")].tries == 0                 # a passing refusal is not a try
     assert sum("printer_busy" in r.getMessage() for r in caplog.records) == 1   # logged once, not every tick
     kit.load_error = slots.SlotError("unreachable", code="unreachable")
-    with caplog.at_level(logging.WARNING, logger="filament_kit"):
+    with caplog.at_level(logging.WARNING, logger="spoolwarden"):
         clock.t += 5
         q.tick()
     assert sum("unreachable" in r.getMessage() for r in caplog.records) == 1    # a new reason is logged
@@ -623,9 +623,9 @@ def test_long_slot_lists_are_cut_under_16_kb(app, token, kit):
 def test_reader_cli_without_web_packages(env, monkeypatch, capsys):
     """Reader token CLI commands use reader_tokens directly and do not require [web]."""
     import sys
-    monkeypatch.delattr(sys.modules["filament_kit"], "reader_api", raising=False)
-    monkeypatch.setitem(sys.modules, "filament_kit.reader_api", None)
-    monkeypatch.setitem(sys.modules, "filament_kit.web", None)
+    monkeypatch.delattr(sys.modules["spoolwarden"], "reader_api", raising=False)
+    monkeypatch.setitem(sys.modules, "spoolwarden.reader_api", None)
+    monkeypatch.setitem(sys.modules, "spoolwarden.web", None)
     assert cli.main(["reader", "tokens"]) == 0
     assert capsys.readouterr().err == ""
 
@@ -714,7 +714,7 @@ def test_queue_sets_the_slot_again_when_the_ams_wipes_it_after_the_check(kit, ca
     import logging
     q, clock, a2 = applied_job(kit)
     a2.update(type="", preset_id="")                    # the AMS's own reset lands late
-    with caplog.at_level(logging.INFO, logger="filament_kit"):
+    with caplog.at_level(logging.INFO, logger="spoolwarden"):
         for _ in range(4):
             clock.t += 3
             q.tick()
@@ -749,7 +749,7 @@ def test_queue_does_not_override_a_spool_with_its_own_rfid(kit, caplog):
     a2 = kit.slots["SER1"][1]
     q.add("SER1", "A2", 7)
     a2.update(present=True, reading=False, type="PLA", preset_id="GFA00", rfid=True)
-    with caplog.at_level(logging.INFO, logger="filament_kit"):
+    with caplog.at_level(logging.INFO, logger="spoolwarden"):
         for _ in range(4):
             clock.t += 5
             q.tick()

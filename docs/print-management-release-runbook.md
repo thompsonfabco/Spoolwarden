@@ -2,7 +2,7 @@
 
 ## 1. Release Baseline & Frozen Profile
 
-- **Product Version:** `0.7.5` (`server/filament_kit/__init__.py`)
+- **Product Version:** `0.7.5` (`server/spoolwarden/__init__.py`)
 - **Baseline -> Integration Commits:** `e301d79109` (`Release Spoolwarden 0.7.5`) -> `79b090288a` (`Implement revision 3 workshop operations and verify end-to-end flows`)
 - **Frozen Release Profile:** `manual_core` (profile revision `8`)
 - **Enabled Capabilities:** `core`, `manual_execution`
@@ -16,11 +16,11 @@
 
 | Anchor | Location | Contract |
 |---|---|---|
-| Plugin descriptor | `server/filament_kit/plugins/print_management/plugin.py` (`PLUGIN`) | Registers opt-in `print_management` module (`depends=("server", "enterprise")`), `/api/production/v1/*` routes, CLI subcommands, Hub tabs, and 4 maintenance tasks. |
-| Profile & policy admission | `server/filament_kit/plugins/print_management/service.py` (`_PROFILES`, `require_capability`, `policy_record`, `next_approval`, `validate_transition`) | Enforces `observe_only` / `manual_core`, local activation marker (`PRINT_MANAGEMENT_MARKER`), non-demo mode, and live Enterprise PostgreSQL reachability before I/O. |
-| Admission epoch anchor | `server/filament_kit/plugins/print_management/admission_anchor.py` | Binds durable intake and dispatch to a host-local admission epoch; rotated/held closed on restore or clone (`--recover`), opened explicitly (`--open-intake`), cleared with recorded evidence (`--clear-recovery-hold --evidence ...`). |
-| Control gate interlock | `server/filament_kit/plugins/print_management/control_gate.py` (`acquire_printer`) | Fails closed on `draining`, `observe_only`, maintenance lock, or PostgreSQL outage; never restricts unmanaged (`print_management` off) workflows. |
-| Webhook allowlist (`PM-704`) | `server/filament_kit/webhooks.py` (`KINDS`, `_public_event`, `configure`) | Permits only `hub.started`, `hub.updated`, `backup.finished`, `backup.failed`. Rejects all private production events (`owner_id`, `project_id`, `employee_id`, `cost_center_id`, `private`, non-`hub` subjects, non-public scopes). `/api/production/v1/webhooks` is unmounted (`404`). |
+| Plugin descriptor | `server/spoolwarden/plugins/print_management/plugin.py` (`PLUGIN`) | Registers opt-in `print_management` module (`depends=("server", "enterprise")`), `/api/production/v1/*` routes, CLI subcommands, Hub tabs, and 4 maintenance tasks. |
+| Profile & policy admission | `server/spoolwarden/plugins/print_management/service.py` (`_PROFILES`, `require_capability`, `policy_record`, `next_approval`, `validate_transition`) | Enforces `observe_only` / `manual_core`, local activation marker (`PRINT_MANAGEMENT_MARKER`), non-demo mode, and live Enterprise PostgreSQL reachability before I/O. |
+| Admission epoch anchor | `server/spoolwarden/plugins/print_management/admission_anchor.py` | Binds durable intake and dispatch to a host-local admission epoch; rotated/held closed on restore or clone (`--recover`), opened explicitly (`--open-intake`), cleared with recorded evidence (`--clear-recovery-hold --evidence ...`). |
+| Control gate interlock | `server/spoolwarden/plugins/print_management/control_gate.py` (`acquire_printer`) | Fails closed on `draining`, `observe_only`, maintenance lock, or PostgreSQL outage; never restricts unmanaged (`print_management` off) workflows. |
+| Webhook allowlist (`PM-704`) | `server/spoolwarden/webhooks.py` (`KINDS`, `_public_event`, `configure`) | Permits only `hub.started`, `hub.updated`, `backup.finished`, `backup.failed`. Rejects all private production events (`owner_id`, `project_id`, `employee_id`, `cost_center_id`, `private`, non-`hub` subjects, non-public scopes). `/api/production/v1/webhooks` is unmounted (`404`). |
 | Edge design (`PM-705`) | N/A (not shipped) | No edge tunnel, multi-site runtime, or `/api/production/v1/edge*` / `/api/production/v1/sites` routes exist. |
 
 ---
@@ -58,8 +58,8 @@ pytest server/tests/test_print_management_pm706_release.py
 ## 4. Release Packaging & Ed25519 Signing (`tools/make_release.sh`, `tools/sign_release.py`, `.github/workflows/release.yml`)
 
 1. **Pre-tag checks (`.github/workflows/release.yml`):**
-   - Tag `v<MAJOR>.<MINOR>.<PATCH>` must be an ancestor of `origin/main` (unless `FK_RELEASE_ANY_BRANCH=1`).
-   - Tag version must match `__version__` in both `server/filament_kit/__init__.py` and `pc-sync/fksync/__init__.py`.
+   - Tag `v<MAJOR>.<MINOR>.<PATCH>` must be an ancestor of `origin/main` (unless the repository variable `SPOOLWARDEN_RELEASE_ANY_BRANCH` is `1`; the old `FK_RELEASE_ANY_BRANCH` is still accepted).
+   - Tag version must match `__version__` in both `server/spoolwarden/__init__.py` and `pc-sync/sw_sync/__init__.py`.
    - `release-notes/v<version>.md` must exist and be non-empty.
    - All `server.yml` test jobs must pass on the tagged commit before build/signing begins.
 
@@ -81,7 +81,7 @@ pytest server/tests/test_print_management_pm706_release.py
      get.sh bambu_hardware.xml klipper_hardware.xml fk-printer-pack.tar.gz library.tar.gz > SHA256SUMS)
    python3 tools/sign_release.py sign dist/SHA256SUMS
    ```
-   `sign_release.py sign` refuses to write `SHA256SUMS.sig` if `FK_RELEASE_KEY` does not match `PUBKEY` in `server/filament_kit/release.py` (and `get.sh`).
+   `sign_release.py sign` refuses to write `SHA256SUMS.sig` if `FK_RELEASE_KEY` does not match `PUBKEY` in `server/spoolwarden/release.py` (and `get.sh`).
 
 ---
 

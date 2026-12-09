@@ -27,8 +27,8 @@ from starlette.responses import PlainTextResponse  # noqa: E402
 from starlette.routing import Route  # noqa: E402
 from starlette.testclient import TestClient  # noqa: E402
 
-from filament_kit.profiles import statexml  # noqa: E402
-from filament_kit.web import auth  # noqa: E402
+from spoolwarden.profiles import statexml  # noqa: E402
+from spoolwarden.web import auth  # noqa: E402
 
 PUBLIC = "https://mcp.example.test/filament"
 ORIGIN = "https://mcp.example.test"

@@ -44,23 +44,23 @@ Running it again later (an update) asks no questions, keeps the Setup you have a
 <a id="install-modes"></a>
 ## Setups
 
-Spoolwarden is made of parts called **Features** (Spoolman, the Hub service, the Label Reader, printers, Slicer presets, the Filament
+Spoolwarden is made of parts called **Features** (the Hub service with its built-in inventory, the Label Reader, printers, Slicer presets, the Filament
 Catalog, the nightly backup and the Weigh Station). A **Setup** is a ready-made set of them. The installer asks
 for the Setup on the first install (it calls the question "Install mode"):
 
 | Setup | What it installs | Use it when |
 |---|---|---|
-| **Hub** (1, the default) | Spoolman, the Hub service, printers, Slicer presets, backup (the Label Reader and the Filament Catalog are switched on when you want them) | One computer runs Spoolwarden. |
+| **Hub** (1, the default) | The Hub service with its built-in inventory, printers, Slicer presets, backup (the Label Reader and the Filament Catalog are switched on when you want them) | One computer runs Spoolwarden. |
 | **Weigh Station only** (2) | Only the Weigh Station (USB scale and tag reader) | The Weigh Station is a second computer and the Hub runs on another one. It asks for the **Hub's address**. |
 | **Hub with Weigh Station** (3) | Everything, Weigh Station included | The scale and reader are plugged into the Hub computer. |
 | **custom** (4) | One checklist of Features: type a number to switch one, and what it needs goes on too (what depends on it is listed when you switch it off). The same checklist is in `sudo spoolwarden features menu` | You know which parts you want. |
 
 The Label Reader's Cloud engine (the `ai_intake` Feature) is in no Setup: the installer asks about it on the first install, and
 `sudo spoolwarden features on label-reader` turns it on later. Without it, spools are added by hand in the
-app and the web app, unless you use the [Label Reader on this Hub](#local-label-reading) instead. A Weigh Station only computer needs no API key, certificate or Spoolman.
+app and the web app, unless you use the [Label Reader on this Hub](#local-label-reading) instead. A Weigh Station only computer needs no API key or certificate, and no inventory.
 
 You can also give the Setup on the command line, so the installer asks no Setup question. `--mode` takes
-`hub`, `weigh-station` or `hub-with-weigh-station`; for `custom`, answer 4 at the question, give `--modules spoolman,server,printers` (what they need is added; for web, orders or a Weigh Station add the setting they need with `--set web.public_url=https://...`, `--set orders.file=PATH` or `--set station.allow=ADDRESS`), or switch Features afterwards with
+`hub`, `weigh-station` or `hub-with-weigh-station`; for `custom`, answer 4 at the question, give `--modules server,printers` (what they need is added; for web, orders or a Weigh Station add the setting they need with `--set web.public_url=https://...`, `--set orders.file=PATH` or `--set station.allow=ADDRESS`), or switch Features afterwards with
 `sudo spoolwarden features on <feature>` and `sudo spoolwarden features off <feature>`:
 
 ```
@@ -116,7 +116,7 @@ Use the feature menu, setup command or individual feature commands. The Hub inst
   which are on. At a terminal, turning one off offers to turn off what needs it too, and turning one on offers to turn
   on what it needs and asks for any setting those need; it says what else changed. A script gets a refusal that names them.
 
-Turning a Feature off **never deletes its data**. Spoolman's spools, settings and paired phones stay where they
+Turning a Feature off **never deletes its data**. The inventory's spools, settings and paired phones stay where they
 are and come back when you turn the Feature on again. Only `sudo spoolwarden uninstall --purge` deletes data. While a
 Feature is off, the app gets the message that it is turned off for anything that needs it.
 
@@ -184,7 +184,7 @@ builds are made from them. The other folders receive every build too.
 
 - **The primary is sticky.** The first sync picks it: the folder you pinned in the sync's `config.json`, otherwise
   the one whose `BambuStudio.conf` is newest. After that it stays that folder, whichever Bambu Studio you open
-  last. `filament-kit-sync status` shows the `Primary:` line.
+  last. `spoolwarden-sync status` shows the `Primary:` line.
 - **Changing the primary.** Set `"variant"` (and `"user_id"`) in the sync's `config.json` to the other folder, or
   remove the primary's folder. The change is logged, and the new primary starts like a first sync: its Slicer presets are
   uploaded as they are, the Hub lists the ones that differ as updates, and nothing in it is replaced. The Hub
@@ -197,11 +197,11 @@ builds are made from them. The other folders receive every build too.
 - In the **primary**, the updates you accept with `sudo spoolwarden presets accept-updates` are written.
 - In the **other folders**, an accepted update is written only over a preset Spoolwarden itself put there and that you have
   not changed. Your own Slicer presets there are never replaced. Same-name Slicer presets that differ from the build are kept and
-  listed: one line per folder in the log, and `Kept, differ:` lines in `filament-kit-sync status`.
+  listed: one line per folder in the log, and `Kept, differ:` lines in `spoolwarden-sync status`.
 - To take the build's copy in one of the other folders yourself, on the PC, with Bambu Studio closed:
 
   ```
-  filament-kit-sync apply-updates --folder BambuStudioBeta-1234567890 --all
+  spoolwarden-sync apply-updates --folder BambuStudioBeta-1234567890 --all
   ```
 
   Use `--name "<preset>"` (repeat it for more Slicer presets) instead of `--all` to pick Slicer presets, and `--dry-run` first to
@@ -214,7 +214,7 @@ builds are made from them. The other folders receive every build too.
 **A folder that fails.** If installing into one folder fails, Slicer Sync tries that folder again after 6 hours, or at
 once when a new build arrives. `status` shows the error. The other folders are not held up.
 
-`filament-kit-sync status` also shows, for each other folder, `Also installs: <folder>, user <id>: build <stamp>` (or
+`spoolwarden-sync status` also shows, for each other folder, `Also installs: <folder>, user <id>: build <stamp>` (or
 "nothing installed yet", or "last try failed: ...").
 
 **Caution: two cloud copies.** The Slicer presets that Slicer Sync writes into the second Bambu Studio are **local** Slicer presets of that app
@@ -227,7 +227,7 @@ Slicer Sync never changes Slicer presets while Bambu Studio or Orca Slicer is op
 Any running `bambu-studio.exe` blocks **all** folders, because the program's path does not say whether it is stable or
 Beta. Close Bambu Studio to let new Slicer presets in.
 
-You can see the wait: `filament-kit-sync status` shows `Waiting: for Bambu Studio to close since <date> (<n> runs
+You can see the wait: `spoolwarden-sync status` shows `Waiting: for Bambu Studio to close since <date> (<n> runs
 skipped)`. After 24 hours the log line becomes a warning saying how long it has waited. The Hub is told too (at
 most once an hour): `sudo spoolwarden status` and `sudo spoolwarden presets status` show "Slicer Sync waiting for
 Bambu Studio to close since <date>", and so does the preset status in the app and Claude's connector. It is
@@ -242,10 +242,10 @@ Linux they are under `~/.local/share/filament-kit-sync`. To go back, close Bambu
 backup folder over the ones in the slicer's filament folder, and start Bambu Studio again.
 
 **Warning.** Slicer Sync runs exactly when Bambu Studio is closed, so it can run again between your closing Studio and
-your copy. Copy the files back quickly, or stop the sync first (Task Scheduler on Windows, `systemctl --user stop filament-kit-sync.timer` on Linux). The Hub still holds the newer build, so the restored Slicer presets show as
+your copy. Copy the files back quickly, or stop the sync first (Task Scheduler on Windows, `systemctl --user stop spoolwarden-sync.timer` on Linux). The Hub still holds the newer build, so the restored Slicer presets show as
 "differing" there; they are not reverted on the Hub.
 
-**Unpair this PC.** `filament-kit-sync unpair` deletes the PC's token and settings and prints the PC's id. It does not
+**Unpair this PC.** `spoolwarden-sync unpair` deletes the PC's token and settings and prints the PC's id. It does not
 turn off the scheduled sync, which keeps running every 10 minutes and logging that the PC is not paired. The Hub still
 counts this PC as the Slicer Sync PC, so also run `sudo spoolwarden devices forget <device>` on the Ubuntu computer. Until you do, another
 PC's sync is refused with "Other PC".
@@ -253,7 +253,7 @@ PC's sync is refused with "Other PC".
 **Remove the program on Windows.** **Uninstall Spoolwarden Slicer Sync** (Start menu, or Windows Settings, Apps) removes the
 scheduled sync and the program's entry on your PATH. It keeps the sync's data (pairing token, settings, backups,
 log) in `%LOCALAPPDATA%\filament-kit-sync`, so a later install is still paired. Slicer presets already in the slicers stay. To
-leave the Hub for good, run `filament-kit-sync unpair` first and then `sudo spoolwarden devices forget <device>`, as above.
+leave the Hub for good, run `spoolwarden-sync unpair` first and then `sudo spoolwarden devices forget <device>`, as above.
 
 <a id="pc-sync-on-linux"></a>
 ### Slicer Sync on Linux
@@ -270,22 +270,23 @@ tar -xzf spoolwarden-sync-linux-x86_64-<version>.tar.gz
 bash spoolwarden-sync-linux-x86_64-<version>/install.sh
 ```
 
-This puts the program in `~/.local/opt/filament-kit-sync`, links `~/.local/bin/filament-kit-sync`, and turns on a
-systemd user timer (`filament-kit-sync.timer`) that runs Slicer Sync a couple of minutes after you log in and every 10
+This puts the program in `~/.local/opt/spoolwarden-sync`, links `~/.local/bin/spoolwarden-sync`, and turns on a
+systemd user timer (`spoolwarden-sync.timer`) that runs Slicer Sync a couple of minutes after you log in and every 10
 minutes after that. If `~/.local/bin` is not on your PATH yet, log out and in again. Run the same `install.sh` again
-to update.
+to update. Installing over a release from before the rename removes the old program and its timer; the data folder
+keeps its earlier name, with a copy beside it under the new one.
 
-**Pair.** On the Hub run `sudo spoolwarden pair --slicer-sync`. On the PC run `filament-kit-sync pair` and paste the link
+**Pair.** On the Hub run `sudo spoolwarden pair --slicer-sync`. On the PC run `spoolwarden-sync pair` and paste the link
 (or type the Hub address and the 6-digit code), as on Windows.
 
-**Status.** `filament-kit-sync status` shows the Hub, the Bambu Studio and Orca Slicer folders it found, the last run
-(what stopped it, if it failed) and the installed build. `systemctl --user list-timers filament-kit-sync.timer` shows the next run. The log is
-`~/.local/share/filament-kit-sync/sync.log`. `filament-kit-sync run` runs one sync now.
+**Status.** `spoolwarden-sync status` shows the Hub, the Bambu Studio and Orca Slicer folders it found, the last run
+(what stopped it, if it failed) and the installed build. `systemctl --user list-timers spoolwarden-sync.timer` shows the next run. The log is
+`~/.local/share/filament-kit-sync/sync.log`. `spoolwarden-sync run` runs one sync now.
 
 **While logged out.** The timer runs only while you are logged in. To run it while you are logged out too, run
 `loginctl enable-linger` once (the install does not do this).
 
-**Uninstall.** `~/.local/opt/filament-kit-sync/uninstall.sh` turns the timer off and removes the program. Your pairing
+**Uninstall.** `~/.local/opt/spoolwarden-sync/uninstall.sh` turns the timer off and removes the program. Your pairing
 token and settings stay in `~/.local/share/filament-kit-sync`, so a reinstall is still paired. Add `--purge` to delete
 them too, then run `sudo spoolwarden devices forget <device>` on the Hub. Slicer presets already installed in the slicers stay.
 
@@ -328,7 +329,7 @@ setup code keeps trusted computers trusted; `sudo spoolwarden setup-code --revok
 with `--new`.
 
 **Security.** **Settings > Security** holds the Hub's safeguards in one place: trusted computers, the home network
-ranges, the names for this page, who may reach Spoolman, the web passphrase, and what is always on. What each one does
+ranges, the names for this page, the web passphrase, and what is always on. What each one does
 and what off means: [Security settings](security-settings.md).
 
 **Light, dark or system.** The page header has a switch with three choices: Light, Dark and System (the default, which follows your device). The choice is kept in that browser only.
@@ -454,7 +455,7 @@ Run these in a Terminal on the Ubuntu computer, after `spoolwarden` (for example
 | `certificate` | Make the Hub's certificate if missing; print its fingerprint | (none) |
 | `certificate --renew` | Make a new certificate for this Hub: every paired phone, PC and Weigh Station must trust it again or be paired again (root; asks) | (none) |
 | `spoolman fields` | Make Spoolwarden's extra fields in Spoolman | Overview, Make the fields |
-| `spoolman address [<url>]` | Show or change the Spoolman in use (checked before saving) | Settings > General, Spoolman address |
+| `spoolman address [<url>]` | Say that the inventory is built into the Hub: it has no address to set (an address is refused) | (none) |
 | `update [--check \| --rollback] [--scheduled]` | Updates | Updates |
 | `uninstall [--purge]` | Remove Spoolwarden (asks) | Updates, footer line |
 | `logs [<service>] [--lines 50\|100\|200]` | The end of a service's log | Logs |
@@ -519,15 +520,15 @@ Run these in a Terminal on the Ubuntu computer, after `spoolwarden` (for example
 - **`weigh-station pairing-state`** prints one line: `paired with <address>:<port>`, `not paired`, or `not checked yet`
   (when you are not root, so it can't read the pairing).
 
-Your spool inventory (Spoolman) is also in a web browser on any computer at home:
-`http://<computer name>.local:7912`, where `<computer name>` is the Ubuntu computer's own name (type
-`hostname` in a Terminal to see it). The installer prints this address at the end.
+Your spool inventory is in the Hub page, the web app and the apps. Port 7912 of the Hub (`http://<computer name>.local:7912`,
+where `<computer name>` is the Ubuntu computer's own name; type `hostname` in a Terminal to see it) is not a web page: it
+is the Klipper and Spoolman-compatible API port, which answers only the Klipper printers you registered and the clients you list.
 
 ## Storage locations
 
 A **location** is a place where spools are kept: a shelf, a rack, a drawer, a row of boxes. Spoolwarden keeps one
 ordered list of them. When you add a spool and do not say where it goes, the Hub walks that list and puts the spool in
-the first place that suits it and has room. The name of the place is saved as the spool's location in Spoolman.
+the first place that suits it and has room. The name of the place is saved as the spool's location in the inventory.
 
 Each location has:
 
@@ -617,8 +618,8 @@ material** (it already takes any material when the other places are full). **Rem
 there keep that location until you move them, and the place is no longer offered for new spools. You cannot remove the
 default overflow or the location for sealed spools; name another one first.
 
-Renaming a location renames it on its spools in Spoolman (`Renamed Rack 1 to Shelf A. 3 spools updated.`); a large
-rename runs as a short job. Spoolman has to be running for that.
+Renaming a location renames it on its spools in the inventory (`Renamed Rack 1 to Shelf A. 3 spools updated.`); a large
+rename runs as a short job. The inventory has to be running for that.
 
 ### Edit the list on the command line
 
@@ -848,7 +849,7 @@ While the web app is open, a new alert also shows as a short message. The page a
 while it is hidden, so an alert that came meanwhile shows when you open it again.
 
 With the app closed, the phone gets a notification only through **Web Push**. It is off by default and works only at the `web`
-Feature's address, not at the Hub's own address. It needs `"web": {"push": true}`, `pip install 'filament-kit[push]'` and a
+Feature's address, not at the Hub's own address. It needs `"web": {"push": true}`, `pip install 'spoolwarden[push]'` and a
 way out to the browsers' push services for the web service (the steps are under
 [Claude connector and web app](#claude-connector-and-phone-web-app)). Then, in the web app's **Settings**, **Alerts on this
 phone**, switch on **Notify this phone** and allow notifications. On an iPhone this works only from the Home Screen:
@@ -966,7 +967,7 @@ Then run **Map slots** (next section), and load spools into the printer from the
 
 ### Map slots
 
-Before the Hub takes filament off your spools in Spoolman, it has to learn how the printer numbers its AMS
+Before the Hub takes filament off your spools in the inventory, it has to learn how the printer numbers its AMS
 slots. **Map slots** in the app (or `sudo spoolwarden printer map <printer>` on the Ubuntu computer) does that:
 
 - It briefly changes the colour of each AMS slot that holds filament, and of each external holder, to a test colour,
@@ -1009,9 +1010,9 @@ When a print ends, its filament is taken off the spools in its slots. An entry i
 could not be: for example the printer didn't say which slots it used (`no_mapping`), or a slot isn't in the slot
 map (`unmapped_slot`, run **Map slots** again).
 
-Spools in a printer's slots have the location "<printer name> – AMS <slot>" in Spoolman (the printer's serial
+Spools in a printer's slots have the location "<printer name> – AMS <slot>" in the inventory (the printer's serial
 number when it has no name). If you rename a printer, the spools already in its slots keep the old location
-text: load them again (or fix their location in Spoolman) so filament use finds them.
+text: load them again (or fix their location in the inventory) so filament use finds them.
 
 #### When mapping fails: map by loading filament (v0.5.0)
 
@@ -1055,7 +1056,7 @@ kept, unless you change that on the Hub page).
 
 A backup is **one zip file** with everything Spoolwarden keeps, so a new machine can be brought back to how this one was:
 
-- the Spoolman database (your spools and filaments);
+- the inventory database (your spools and filaments);
 - the settings, the setup code, the trusted computers, the printers and their slot maps, the Hub's certificate;
 - the paired phones and Slicer Sync, the Tag Readers' tokens, the web unit's sign-ins, the Weigh Station's pairing;
 - `manifest.xml`, which lists every file with its checksum, and the Spoolwarden version and Features it came from.
@@ -1115,7 +1116,7 @@ for example one brand's PLA, without the colour), for each of your printers and 
 then installs them in every Bambu Studio folder on the PC ([Stable and Beta Bambu Studio](#stable-and-beta-bambu-studio-v040)); Slicer presets already there are never replaced unless you accept an update.
 
 - Names look like `<brand> <line> @Bambu Lab <printer> <nozzle> nozzle`.
-- Spoolman data for your filaments wins over the Filament Catalog, and the Filament Catalog wins over Bambu's own starting preset
+- Inventory data for your filaments wins over the Filament Catalog, and the Filament Catalog wins over Bambu's own starting preset
   (the "Bambu Studio parent").
 - **Your edits are kept.** If you change a preset in Bambu Studio, the Hub keeps those values the next
   time it builds.
@@ -1165,7 +1166,7 @@ Then run `sudo spoolwarden presets build` (or wait for the next sync).
   the Orca Slicer presets to the Hub along with the Bambu Studio ones and installs the Orca Slicer presets the Hub builds. It waits
   while Orca Slicer is open, just like for Bambu Studio. A PC without Orca Slicer only gets the Bambu Studio
   ones. While the Hub makes no Orca Slicer presets (no Orca printers set up as above), Slicer Sync leaves Orca
-  Slicer alone: it does not wait for it and sends nothing from it. `filament-kit-sync status` on the PC shows the
+  Slicer alone: it does not wait for it and sends nothing from it. `spoolwarden-sync status` on the PC shows the
   Orca folder it uses.
 - The same rules as for Bambu Studio apply: your edits in Orca Slicer are kept, and Slicer presets are deleted in Orca
   Slicer, never on disk.
@@ -1176,7 +1177,7 @@ Then run `sudo spoolwarden presets build` (or wait for the next sync).
 ## Filament Catalog updates
 
 The Filament Catalog holds published filament specs (temperatures, speeds). It is optional and is not part of the
-program: Slicer presets work without it, from your Spoolman values and Bambu's or Orca's own starting Slicer presets. Ask for it
+program: Slicer presets work without it, from your inventory values and Bambu's or Orca's own starting Slicer presets. Ask for it
 with `sudo spoolwarden catalog update`, or switch the **Filament Catalog** Feature on (it then also checks every day). A
 copy you downloaded earlier keeps being used when Spoolwarden is upgraded.
 
@@ -1447,7 +1448,7 @@ the values before and after. Nothing is written until you press **Accept**. If y
 add, accepting applies to all of them. A cloud revision counts as one label read toward the daily limit. With the Label
 Reader off on this Hub, the note box is greyed.
 
-**What a correction does to Spoolman.** A filament that other spools also use is never edited: the spools are moved to
+**What a correction does to the inventory.** A filament that other spools also use is never edited: the spools are moved to
 a filament with the new values, found if one exists and created if not. A filament only this record's spools use is
 edited in place. A filament left with no spools is reported, not deleted. Each spool keeps its NFC tag, its opened
 state, its location and its used weight.
@@ -1506,7 +1507,7 @@ The `web` Feature runs one more service, `filament-kit-web`, on this computer on
   undo, and a re-map button. The camera is a picture stream on printers that have one and an HLS video on the
   rest (HLS plays in Safari on iPhone and Mac). The light button follows the printer's reported chamber light;
   the Hub switches both light nodes when a printer has two, as the old page did. Alerts to the phone
-  while the web app is closed (Web Push, see [Alerts](#alerts)) are off; `"web": {"push": true}` turns them on, needs `pip install 'filament-kit[push]'` and lets the
+  while the web app is closed (Web Push, see [Alerts](#alerts)) are off; `"web": {"push": true}` turns them on, needs `pip install 'spoolwarden[push]'` and lets the
   web service reach the browsers' push services on the internet, which must be configured separately: the web service's
   systemd limits allow only your home network, so run `sudo systemctl edit filament-kit-web`, add `[Service]` and
   `IPAddressAllow=any`, save, and `sudo systemctl restart filament-kit-web`. The phone's Test button says when the
@@ -1664,10 +1665,10 @@ yourself (on this computer or another one, for example one with a GPU); the Hub 
 It needs the `server` Feature (Hub service), and the Anthropic key is not needed for it. Turn it on with
 `sudo spoolwarden features on label-reader-local`. You can have it on beside `ai_intake`, and the two work together.
 
-**Install the reader on this computer.** The reader itself is the `filament-kit-vision` program, downloaded from its
+**Install the reader on this computer.** The reader itself is the `spoolwarden-vision` program, downloaded from its
 own public release. Run `sudo spoolwarden local-intake install`: it shows the latest signed release with its
-download size, disk space and time for each tier, asks, installs it (the service `filament-kit-vision`, in
-`/opt/filament-kit-vision`, its own settings in `/etc/filament-kit-vision/`), switches `local_intake` on and points
+download size, disk space and time for each tier, asks, installs it (the service `spoolwarden-vision`, in
+`/opt/spoolwarden-vision`, its own settings in `/var/lib/spoolwarden-vision/`), switches `local_intake` on and points
 the Hub at it. `--tier auto|cpu|gpu` picks the tier (the default is the **Local reader tier** setting),
 `--version X.Y.Z` names a version (the only way back to an older one) and `--yes` skips the question.
 `spoolwarden local-intake plan` only shows what the latest release needs. On the Hub page, **Settings**, **Label Reader**, **On this Hub**: **Check what an install needs**, then **Install <version> (<tier> tier)**; once it is installed the
@@ -1757,7 +1758,7 @@ order list through the Hub: phones, Slicer Sync and the Weigh Station are refuse
 - Run `sudo spoolwarden status` on the Ubuntu computer. No line should start with `FAIL`; a failing line
   shows a `fix:` line.
 - Slicer presets don't appear in Bambu Studio: close Bambu Studio (Slicer Sync waits while it is open), then wait up to
-  10 minutes. On the PC, run `filament-kit-sync status` to see the Hub, the Bambu Studio folder in use and
+  10 minutes. On the PC, run `spoolwarden-sync status` to see the Hub, the Bambu Studio folder in use and
   the last run. If it shows `Waiting: for Bambu Studio to close`, that is why. Also check you are looking at the right
   Bambu Studio: stable and Beta each have their own folder, and the other folder only gets new Slicer presets and the updates
   described under [Stable and Beta Bambu Studio](#stable-and-beta-bambu-studio-v040).
@@ -1777,6 +1778,10 @@ only says whether there is a newer release. It does nothing while a printer is m
 If an update fails, the previous version is put back and the daily timer does not try the failed version again until
 a newer release appears; `sudo spoolwarden update` by hand tries it again.
 
+A Hub that still runs Spoolman is moved to the built-in inventory by an update you start yourself:
+[Update a Hub that still runs Spoolman (0.8.0)](update-from-spoolman.md). The way back to Spoolman afterwards is manual:
+[Going back to Spoolman after a migration (0.8.x)](going-back-to-spoolman.md).
+
 Automatic updates: `sudo spoolwarden features on updates` (off by default) checks once a day and installs a
 new release on its own; it never reinstalls a version you rolled back from. For a weekly check, set
 `"updates": {"schedule": "weekly"}` in `/etc/filament-kit/config.json`. For a private repository, put a GitHub
@@ -1788,7 +1793,7 @@ token in a file only root can read and set `"updates": {"token_file": "/etc/fila
 3. Close Bambu Studio, so Slicer Sync can run.
 4. On the Hub, see what the updates would change: `sudo spoolwarden presets updates --all`, then
    accept the ones you want: `sudo spoolwarden presets accept-updates --all`. These go to the primary Bambu Studio folder;
-   for the other folders use `filament-kit-sync apply-updates --folder ...` on the PC (see
+   for the other folders use `spoolwarden-sync apply-updates --folder ...` on the PC (see
    [Stable and Beta Bambu Studio](#stable-and-beta-bambu-studio-v040)).
 
 The Hub must be updated first: a Slicer Sync that is newer than its Hub logs a warning.
@@ -1798,7 +1803,7 @@ other folder is its own. So after the upgrade, that folder's accepted updates ar
 written on their own. To take them, with Bambu Studio closed, run on the PC (use the folder name `status` shows):
 
 ```
-filament-kit-sync apply-updates --folder BambuStudioBeta-1234567890 --all
+spoolwarden-sync apply-updates --folder BambuStudioBeta-1234567890 --all
 ```
 
 Use `--dry-run` first to see what would be written. New Slicer presets still arrive in that folder by themselves.
@@ -1807,7 +1812,7 @@ By hand: download the newer `spoolwarden-<version>.tar.gz`, unpack it and run `s
 
 **Going back from v0.4.1 to v0.4.0.** `sudo spoolwarden update --rollback` goes back to the release it replaced. The
 Spoolman allow-list (`/etc/systemd/system/spoolman.service.d/kit.conf`) stays in place after the rollback, and v0.4.0
-cannot change it: edit it by hand if a range needs adding, then restart Spoolman.
+cannot change it: edit it by hand if a range needs adding, then restart `spoolman.service`. (This note is about Hubs on 0.4.x, which still ran Spoolman.)
 
 **Going back from v0.4.0 to v0.3.0.** `sudo spoolwarden update --rollback` goes back to the release it replaced.
 
@@ -1853,7 +1858,7 @@ sudo spoolwarden uninstall
 This runs the uninstaller of the release copy Spoolwarden kept. With no kept copy it says where to download the release
 file, and you run `sudo ./uninstall.sh` from the unpacked folder.
 
-This removes the programs (Spoolman and the Weigh Station too, with its user and udev rule) but
+This removes the programs (the Weigh Station too, with its user and udev rule) but
 **keeps** your spools, settings and backups, so a later install picks up where you left off, in the same Setup.
 The Weigh Station's computer changes (brltty, ModemManager, sleep, audio) stay; see
 [What the installer changes on the computer](#what-the-installer-changes-on-the-computer) to undo them. With

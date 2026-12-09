@@ -8,9 +8,11 @@ import json
 import pytest
 
 from conftest import old_rows
-from filament_kit import cli, config, modules, updates
+from spoolwarden import cli, config, modules, updates
 
-DEAD = "http://192.0.2.77:9"
+from spoolwarden.inventory_backends import NATIVE_URL
+from spoolwarden.inventory_client import InventoryClient, InventoryError
+
 
 
 @pytest.fixture
@@ -18,10 +20,10 @@ def cfg(monkeypatch):
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
     c = config.load()
     c["server_name"] = "Workshop"
-    c["spoolman_url"] = DEAD
+    c["spoolman_url"], c["inventory_backend"] = NATIVE_URL, "native"      # the built-in inventory: a config naming the old backend fails closed
     c["modules"] = {n: n in {"server", "library"} for n in modules.MODULES}
     config.save(c)
-    monkeypatch.setattr(cli.Spoolman, "ping", lambda self: "1.2.3")
+    monkeypatch.setattr(InventoryClient, "ping", lambda self: "1.2.3")
     monkeypatch.setattr(cli.library, "status", lambda: {"source": "bundled", "version": 7, "local": 1,
                                                         "last_check": None})
     return c
@@ -37,10 +39,10 @@ def test_status_lines_on_a_server(cfg, capsys, monkeypatch):
     assert cli.main(["status"]) == 0
     assert lines(capsys) == [
         "--   service checks skipped (FK_NO_SYSTEMD=1)",
+        "OK   inventory service answering (v1.2.3)",
         f"OK   certificate present, fingerprint {' '.join(('AB' * 32)[i:i + 4] for i in range(0, 64, 4))}",
         "OK   Storage: 900 GB free of 1.0 TB (10 % used)",
         "--   display name: Workshop",
-        f"OK   Spoolman reachable at {DEAD} (v1.2.3)",
         f"--   reads used today: 0 of {cfg['reads_per_day']}",
         "--   paired devices: 0",
         "--   Filament Catalog version 7 (bundled), 1 local addition",
@@ -49,8 +51,8 @@ def test_status_lines_on_a_server(cfg, capsys, monkeypatch):
 
 def test_status_lines_when_things_fail(cfg, capsys, monkeypatch):
     def down(self):
-        raise cli.SpoolmanError("no answer")
-    monkeypatch.setattr(cli.Spoolman, "ping", down)
+        raise InventoryError("no answer")
+    monkeypatch.setattr(InventoryClient, "ping", down)
 
     class Station:      # no real request to a made-up address: it only has to be unreachable
         def __init__(self, url, backoff=0):
@@ -65,12 +67,12 @@ def test_status_lines_when_things_fail(cfg, capsys, monkeypatch):
     assert cli.main(["status"], client_factory=lambda k: None) == 1
     assert lines(capsys) == [
         "--   service checks skipped (FK_NO_SYSTEMD=1)",
+        "FAIL inventory service not answering: no answer",
+        "     fix: sudo systemctl start filament-kit-inventory.service",
         f"FAIL certificate missing ({config.paths().etc / 'cert.pem'})",
         "     fix: run: sudo spoolwarden certificate",
         "OK   Storage: 900 GB free of 1.0 TB (10 % used)",
         "--   display name: Workshop",
-        f"FAIL Spoolman not reachable at {DEAD}: no answer",
-        "     fix: check that the remote Spoolman is running and spoolman_url is right",
         f"FAIL Anthropic key missing ({config.paths().etc / 'anthropic_key'})",
         "     fix: run: sudo spoolwarden config  (option 4)",
         f"--   reads used today: 0 of {cfg['reads_per_day']}",

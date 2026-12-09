@@ -1,0 +1,1 @@
+server/spoolwarden/web/static/app-alerts.js | module | 1 | script.type attribute, not shown

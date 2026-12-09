@@ -7,11 +7,11 @@ import pytest
 
 from fakes.fake_ftps import FakeFtps
 from fakes.fake_paho import LEAF, FakeClient, FakePrinter
-from filament_kit import config, pairing
-from filament_kit.bridge import ams, connection, ftps, registry, usage
-from filament_kit.bridge.connection import Manager
-from filament_kit.bridge.registry import Printer
-from filament_kit.spoolman import Spoolman
+from spoolwarden import config, pairing
+from spoolwarden.bridge import ams, connection, ftps, registry, usage
+from spoolwarden.bridge.connection import Manager
+from spoolwarden.bridge.registry import Printer
+from spoolwarden.inventory_client import InventoryClient
 
 SERIAL = "0948ZZ0A0000001"
 NAME = "Office H2D"
@@ -92,7 +92,7 @@ def sd(tmp_path, monkeypatch):
 
 @pytest.fixture
 def sm(spoolman_url, spoolman_fake_store):
-    s = Spoolman(spoolman_url)
+    s = InventoryClient(spoolman_url)
     s.ensure_fields()
     fil = s.post("filament", {"name": "PLA Basic", "material": "PLA", "weight": 1000, "spool_weight": 250})
     for loc in (f"{NAME} {DASH} AMS A1", f"{NAME} {DASH} AMS A2", f"{NAME} {DASH} AMS HT-A", "Shelf"):
@@ -439,11 +439,11 @@ def test_undo_that_cannot_write_its_line_credits_nothing(rig, sd, spoolman_fake_
     assert spoolman_fake_store["uses"][len(before):] == [(A2, -21.92)]
 
 
-def test_undo_that_spoolman_refuses_leaves_the_entry_undoable(rig, sd, spoolman_fake_store, sm, monkeypatch):
+def test_undo_that_inventory_refuses_leaves_the_entry_undoable(rig, sd, spoolman_fake_store, sm, monkeypatch):
     e = _undoable(rig, sd, sm)
     real = sm.use
-    monkeypatch.setattr(sm, "use", lambda *a: (_ for _ in ()).throw(usage.SpoolmanError("down", status=None)))
-    with pytest.raises(usage.SpoolmanError):
+    monkeypatch.setattr(sm, "use", lambda *a: (_ for _ in ()).throw(usage.InventoryError("down", status=None)))
+    with pytest.raises(usage.InventoryError):
         usage.undo(e["id"], sm)
     assert next(x for x in usage.entries(SERIAL, 7) if x["id"] == e["id"])["undone"] is False
     monkeypatch.setattr(sm, "use", real)
@@ -459,9 +459,9 @@ class _Reused:
 
     def get(self, path):
         if self.change.get("gone") and path == f"spool/{self.spool_id}":
-            raise usage.SpoolmanError("not found", status=404)
+            raise usage.InventoryError("not found", status=404)
         if self.change.get("down"):
-            raise usage.SpoolmanError("spoolman_unreachable", status=None)
+            raise usage.InventoryError("spoolman_unreachable", status=None)
         got = self.real.get(path)
         if path == f"spool/{self.spool_id}" and "registered" in self.change:
             got = {**got, "registered": self.change["registered"]}
@@ -498,10 +498,10 @@ def test_a_spool_added_in_the_same_second_counts_as_there(rig, sd, spoolman_fake
     assert usage.undo(e["id"], _Reused(sm, A2, registered=e["at"]))["undone"] is True
 
 
-def test_spoolman_down_at_the_check_changes_nothing_and_says_so_as_before(rig, sd, spoolman_fake_store, sm):
+def test_inventory_down_at_the_check_changes_nothing_and_says_so_as_before(rig, sd, spoolman_fake_store, sm):
     e = _undoable(rig, sd, sm)
     fake = _Reused(sm, A2, down=True)
-    with pytest.raises(usage.SpoolmanError):
+    with pytest.raises(usage.InventoryError):
         usage.undo(e["id"], fake)
     assert fake.uses == []
 
@@ -664,7 +664,7 @@ def test_manager_listener_sees_first_report_flag(sm):
                     (SERIAL, "RUNNING", True), (SERIAL, "FINISH", True), (SERIAL, "FINISH", False)]
 
 
-def test_spoolman_use(sm, spoolman_fake_store):
+def test_inventory_use(sm, spoolman_fake_store):
     out = sm.use(A1, 12.5)
     assert out["used_weight"] == 12.5
     sm.use(A1, -2.5)
@@ -829,7 +829,7 @@ def test_unseen_number_not_learned_when_two_slots_match(rig, sd, spoolman_fake_s
 def test_two_mismatched_prints_make_the_map_suspect_and_ask_for_a_remap(rig, sd, spoolman_fake_store):
     """A2 holds PETG but the slice puts white PLA there: not deducted (slot_mismatch). Two such prints in a row:
     suspect, logging only, and LayoutWatch is asked to re-map when idle."""
-    from filament_kit.bridge import mapping
+    from spoolwarden.bridge import mapping
     mapping._REMAP_REQUESTS.discard(SERIAL)
     ams.save_map(SERIAL, ams.SlotMap(slots=dict(CALIBRATED), calibrated=True, observe=False, scheme="legacy"))
     put(sd, "/cache/bracket_v3_plate_1.gcode.3mf", build_3mf(TWO_COLOUR))
@@ -881,7 +881,7 @@ def test_usage_map_save_is_dropped_when_the_map_changed_meanwhile(env):
 
 @pytest.fixture
 def collected():
-    from filament_kit import event_sink
+    from spoolwarden import event_sink
 
     class Collect(event_sink.NullSink):
         def __init__(self):
@@ -900,7 +900,7 @@ def collected():
 
 def test_a_settled_print_writes_usage_recorded_per_spool_and_checks_running_low_once(rig, sd, spoolman_fake_store,
                                                                                    collected):
-    from filament_kit import event_sink
+    from spoolwarden import event_sink
     calibrate()
     put(sd, "/cache/bracket_v3_plate_1.gcode.3mf", build_3mf(TWO_COLOUR))
     event_sink.runs.begin(SERIAL, "bracket_v3")                    # the watcher made the print's run

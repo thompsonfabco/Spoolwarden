@@ -6,10 +6,10 @@ from __future__ import annotations
 import pytest
 from starlette.testclient import TestClient
 
-from filament_kit import config, pairing, web_access
-from filament_kit.api import create_app
-from filament_kit.profiles import builds, lines as lines_mod
-from filament_kit.web import slots
+from spoolwarden import config, pairing, web_access
+from spoolwarden.api import create_app
+from spoolwarden.profiles import builds, lines as lines_mod
+from spoolwarden.web import slots
 
 import test_builds as TB
 import test_generate as TG
@@ -173,7 +173,7 @@ def test_orca_parents_for_a_paired_device(app):
 
 
 def test_the_route_and_find_parents_share_the_public_orca_parents_helper(app, monkeypatch):
-    from filament_kit.web import presets
+    from spoolwarden.web import presets
     c, h, sm = app
     monkeypatch.setattr(presets, "orca_parents", lambda words: ["seen " + " ".join(words)])
     assert c.get("/api/profiles/orca-parents", headers=h, params={"material": "A b"}).json() == {

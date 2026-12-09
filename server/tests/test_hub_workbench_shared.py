@@ -5,10 +5,10 @@ from __future__ import annotations
 
 import pytest
 
-from filament_kit import api, cli, config, modules, setup_code, helper as setup_helper
+from spoolwarden import api, cli, config, modules, setup_code, helper as setup_helper
 import shutil
-from filament_kit.helper import _jobs as helper_jobs
-from filament_kit.spoolman import Spoolman
+from spoolwarden.helper import _jobs as helper_jobs
+from spoolwarden.inventory_client import InventoryClient
 from fakes import serving
 from test_hub_page_audit import hub_app  # noqa: F401
 from test_hub_presets_ui import _drive, T, hub  # noqa: F401
@@ -28,12 +28,12 @@ def off_hub(tmp_path, monkeypatch, spoolman_url):
     cfg["modules"] = {n: False for n in modules.MODULES}
     cfg["web"] = {**cfg["web"], "lan": ["127.0.0.0/8"]}
     cfg["server_name"] = "Workshop hub"
-    cfg["spoolman_url"] = spoolman_url
+    cfg.update(inventory_backend="native", spoolman_url=spoolman_url)   # the fake answers as the built-in inventory (conftest.spoolman_url)
     config.save(cfg)
     setup_code.write(CODE)
     port = [0]
     app = api.create_app(
-        Spoolman(spoolman_url), printers=FakeManager(), camera_hub=object(), mapper=object(),
+        InventoryClient(spoolman_url), printers=FakeManager(), camera_hub=object(), mapper=object(),
         enabled_modules=frozenset(),
         setup={"helper": Helper(), "hosts": lambda: {"127.0.0.1", f"127.0.0.1:{port[0]}"}},
     )

@@ -31,7 +31,7 @@ class FixtureProvider:
     """Klipper provider bridging ExternalRuns status polling and KlipperDispatchPort."""
 
     def __init__(self, device_id: str = _DEVICE) -> None:
-        from filament_kit.bridge.klipper import moonraker
+        from spoolwarden.bridge.klipper import moonraker
 
         self._device_id = device_id  # Registered printer identifier served by this fixture.
         self._report = None  # Latest normalized production_status dict.
@@ -44,7 +44,7 @@ class FixtureProvider:
 
     def production_dispatch_port(self, printer: str):
         """Return KlipperDispatchPort for the fixture printer."""
-        from filament_kit.plugins.print_management.dispatch_ports import KlipperDispatchPort
+        from spoolwarden.plugins.print_management.dispatch_ports import KlipperDispatchPort
 
         return KlipperDispatchPort(self, printer) if printer == self._device_id else None
 
@@ -130,10 +130,10 @@ class _DispatchTriggerMiddleware:
 
     def _run_and_observe(self, cmd_id: str, path: str, op_key: str | None = None) -> None:
         from datetime import datetime, timezone
-        from filament_kit.enterprise import store
-        from filament_kit.enterprise.store.repos import production_jobs, production_runs
-        from filament_kit.plugins.print_management import dispatch
-        from filament_kit.plugins.print_management.fleet import Observation, PhysicalSnapshot
+        from spoolwarden.enterprise import store
+        from spoolwarden.enterprise.store.repos import production_jobs, production_runs
+        from spoolwarden.plugins.print_management import dispatch
+        from spoolwarden.plugins.print_management.fleet import Observation, PhysicalSnapshot
 
         dispatch.execute_command(self.printers, UUID(cmd_id), worker_id="mvlan-at034")
         if not path.endswith("/start"):
@@ -235,8 +235,8 @@ class _DispatchTriggerMiddleware:
 def _mount_at055_native(app, printers) -> None:
     """Mount real listener.handle_native with MoonrakerAdapter dispatch and live VLAN 103 snapshot."""
     from starlette.routing import Route
-    from filament_kit.api.middleware import _authed
-    from filament_kit.plugins.print_management.gateway import listener
+    from spoolwarden.api.middleware import _authed
+    from spoolwarden.plugins.print_management.gateway import listener
 
     orig_dispatch = listener.dispatch_native_request
 
@@ -287,10 +287,10 @@ def _mount_at055_native(app, printers) -> None:
 def _hub(root: Path, mode: str) -> None:
     """Start the Hub ASGI server inside VLAN 101 with strict TLS 1.2+."""
     import uvicorn
-    from filament_kit.api import create_app
-    from filament_kit.bridge.family import Printers
-    from filament_kit.plugins.print_management import admission_anchor
-    from filament_kit.plugins.print_management.external_runs import ExternalRuns
+    from spoolwarden.api import create_app
+    from spoolwarden.bridge.family import Printers
+    from spoolwarden.plugins.print_management import admission_anchor
+    from spoolwarden.plugins.print_management.external_runs import ExternalRuns
 
     admission_anchor._trusted_owner = os.geteuid
 
@@ -694,8 +694,8 @@ def _client_at055(root: Path, fixture: dict) -> dict:
 
 def _dispatch_at042(root: Path, phase: str) -> None:
     """Execute real dispatch.execute_command for at042 pre/post phases inside VLAN 101."""
-    from filament_kit.bridge.family import Printers
-    from filament_kit.plugins.print_management import admission_anchor, dispatch
+    from spoolwarden.bridge.family import Printers
+    from spoolwarden.plugins.print_management import admission_anchor, dispatch
 
     admission_anchor._trusted_owner = os.geteuid
     fixture = json.loads((root / "client.json").read_text())
@@ -739,8 +739,8 @@ def _dispatch_at042(root: Path, phase: str) -> None:
             raise RuntimeError(f"at042 pre start failed: {res_pre}")
     elif phase == "post":
         import psycopg
-        from filament_kit.enterprise import store
-        from filament_kit.enterprise.store.repos import production_automation
+        from spoolwarden.enterprise import store
+        from spoolwarden.enterprise.store.repos import production_automation
 
         # Release attempt_pre's claim, claim attempt_post, and refresh guard snapshot before readiness + enqueue.
         with psycopg.connect(fixture["owner_dsn"], autocommit=True) as owner_conn:

@@ -37,7 +37,7 @@ async function main() {
   const profile = mkdtempSync(join(tmpdir(), "aut5-"));
   const linux = process.platform === "linux" ? ["--no-sandbox", "--disable-dev-shm-usage"] : [];
   const proc = spawn(exe, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run",
-    "--no-default-browser-check", "--disable-extensions", "--disable-gpu", ...linux, "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
+    "--no-default-browser-check", "--disable-extensions", "--disable-gpu", ...linux, "about:blank"], { stdio: ["ignore", "ignore", "pipe"], env: { ...process.env, TMPDIR: profile } });
   let browserErr = "", browserExit = null;
   proc.stderr.on("data", (d) => { browserErr = (browserErr + d).slice(-2000); });
   proc.on("exit", (code, signal) => { browserExit = signal || code; });
@@ -154,6 +154,7 @@ async function main() {
       await sleep(1500);
       facts.sheetLeft = await evaluate(`(document.querySelector("dialog[open]") || {}).innerText || ""`);
       facts.added = await evaluate(`document.body.innerText.includes("Added.")`);
+      facts.toasts = await evaluate(`[...document.querySelectorAll(".toast__text")].map((e) => e.textContent)`);       // what the Klipper listener said, when it said anything
       facts.cardsAfter = await evaluate(`document.querySelectorAll(".pitem").length`);
     } else if (flow === "clear-slot") {
       // Clear slot is on every slot, with or without a spool; the dry run is read, a sheet asks, the real call answers

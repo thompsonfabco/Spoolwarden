@@ -24,7 +24,7 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-KOTLIN = HERE.parent / "android/app/src/main/java/com/thompsonfabco/filamentkit/ui/theme/SpoolwardenTokens.kt"
+KOTLIN = HERE.parent / "android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/theme/SpoolwardenTokens.kt"
 
 TEXT = ["text", "muted", "accent-text", "ok", "warn", "bad", "info"]
 GROUNDS = ["bg", "surface", "surface-2"]

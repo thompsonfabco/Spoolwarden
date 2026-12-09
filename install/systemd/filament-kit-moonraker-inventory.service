@@ -1,5 +1,5 @@
 [Unit]
-Description=Spoolwarden stock Moonraker compatibility on the former Spoolman port
+Description=Spoolwarden stock Moonraker compatibility on port 7912
 After=filament-kit-inventory.service
 Requisite=filament-kit-inventory.service
 PartOf=filament-kit-inventory.service
@@ -11,7 +11,7 @@ Group=spoolwarden-inventory
 StateDirectory=spoolwarden-inventory
 StateDirectoryMode=0700
 UMask=0077
-ExecStart=/opt/filament-kit/venv/bin/python -I -m filament_kit.native_inventory_service /var/lib/spoolwarden-inventory/inventory.db --legacy-policy /etc/filament-kit-moonraker-inventory.json
+ExecStart=/opt/filament-kit/venv/bin/python -I -m spoolwarden.native_inventory_service /var/lib/spoolwarden-inventory/inventory.db --legacy-policy /etc/filament-kit-moonraker-inventory.json
 Restart=on-failure
 RestartSec=5
 ProtectSystem=strict

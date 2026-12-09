@@ -5,9 +5,9 @@ import time
 import pytest
 from fakes import local_reader_fake as lrf
 
-from filament_kit import config, intake_history, inventory, local_intake_install as lii, local_reader, pairing
-from filament_kit import share_queue
-from filament_kit.spoolman import Spoolman
+from spoolwarden import config, intake_history, inventory, local_intake_install as lii, local_reader, pairing
+from spoolwarden import share_queue
+from spoolwarden.inventory_client import InventoryClient
 
 JPEG = b"\xff\xd8\xff\xe0" + b"x" * 100
 RULES = {"pla_location": "Rack 1", "box_prefix": "Storage box ", "box_count": 2,
@@ -30,7 +30,7 @@ def fk_env(tmp_path, monkeypatch):
 
 @pytest.fixture
 def sm(spoolman_url):
-    s = Spoolman(spoolman_url)
+    s = InventoryClient(spoolman_url)
     s.ensure_fields()
     return s
 
@@ -238,7 +238,7 @@ def test_no_body_carries_an_address(sm, reader):
 
 
 def test_a_waiting_entry_names_its_record_and_that_records_photo_count(sm, reader):
-    from filament_kit import reader_corrections
+    from spoolwarden import reader_corrections
     hid = saved(sm, photos=(JPEG, JPEG))
     intake_history.apply(sm, hid, item=0, values={"nozzle": 230})
     (e,) = reader_corrections.waiting(config.load())["entries"]
@@ -248,7 +248,7 @@ def test_a_waiting_entry_names_its_record_and_that_records_photo_count(sm, reade
 def test_an_entry_whose_record_is_gone_has_no_record_and_zero_photos(sm, reader):
     import shutil
 
-    from filament_kit import reader_corrections
+    from spoolwarden import reader_corrections
     hid = saved(sm)
     intake_history.apply(sm, hid, item=0, values={"nozzle": 230})
     shutil.rmtree(intake_history._dir(hid))
@@ -257,7 +257,7 @@ def test_an_entry_whose_record_is_gone_has_no_record_and_zero_photos(sm, reader)
 
 
 def test_a_reader_entry_not_in_the_hubs_map_is_found_by_the_readers_own_key(sm, reader):
-    from filament_kit import reader_corrections
+    from spoolwarden import reader_corrections
     hid = saved(sm)
     intake_history.apply(sm, hid, item=0, values={"nozzle": 230})
     (_p := intake_history._dir(hid) / "share.xml").unlink()
@@ -301,7 +301,7 @@ def test_an_old_share_json_is_read_and_moved_once_and_left_as_it_was(sm):
 
 
 def test_a_damaged_share_xml_never_raises_is_not_overwritten_and_is_reported(sm, reader):
-    from filament_kit.profiles import statexml
+    from spoolwarden.profiles import statexml
     hid = saved(sm)
     d = _state_dir(hid)
     (d / "share.xml").write_bytes(b"<share version='1'><entries")

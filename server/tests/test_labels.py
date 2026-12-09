@@ -8,11 +8,12 @@ from starlette.applications import Starlette
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 from starlette.testclient import TestClient
+from fakes.hub_settings import NATIVE
 from test_qr import decode  # the reader of a QR symbol, written from ISO 18004 and not from the encoder
 
-from filament_kit import config, labels, pairing, qr
-from filament_kit.setup_console import labels_tab
-from filament_kit.spoolman import SpoolmanError
+from spoolwarden import config, labels, pairing, qr
+from spoolwarden.setup_console import labels_tab
+from spoolwarden.spoolman import SpoolmanError
 
 SIZES5 = ["62x29", "50x30", "a4-63x34", "a4-70x37", "letter-66x25"]
 NS = "{http://www.w3.org/2000/svg}"
@@ -45,7 +46,7 @@ class FakeSm:
 @pytest.fixture(autouse=True)
 def hub(monkeypatch):
     monkeypatch.setattr(pairing, "short_hostname", lambda: "spoolwarden")
-    monkeypatch.setattr(config, "load", lambda: {"port": 8710, "spoolman_url": "http://127.0.0.1:7912"})
+    monkeypatch.setattr(config, "load", lambda: {"port": 8710, **NATIVE})
 
 
 def parse(doc: str):
@@ -355,8 +356,8 @@ def test_a_number_the_hub_does_not_know_is_named_in_its_place():
 
 
 def test_the_error_state_replaces_the_labels():
-    doc = page([], error="Spoolman is not reachable.")
-    assert 'role="alert"' in doc and "Could not draw the labels. Spoolman is not reachable." in doc and "Try again" in doc
+    doc = page([], error="The inventory is not reachable.")
+    assert 'role="alert"' in doc and "Could not draw the labels. The inventory is not reachable." in doc and "Try again" in doc
     assert "<svg" not in doc
 
 
@@ -398,10 +399,10 @@ def test_a_sheet_prints_on_its_stated_paper_with_the_stocks_margins_and_pitch(si
 
 
 def test_print_page_for_names_unknown_numbers_and_reports_spoolman_down():
-    doc, status = labels.print_page_for(FakeSm(spool(214)), [214, 999], "50x30", {"port": 8710})
+    doc, status = labels.print_page_for(FakeSm(spool(214)), [214, 999], "50x30", {"port": 8710, **NATIVE})
     assert status == 200 and doc.count("<svg") == 1 and "Spool 999 was not found." in doc and "size=50x30" in doc
-    doc, status = labels.print_page_for(FakeSm(down=True), [214], "62x29", {"port": 8710})
-    assert status == 502 and "Could not draw the labels. Spoolman is not reachable." in doc and "<svg" not in doc
+    doc, status = labels.print_page_for(FakeSm(down=True), [214], "62x29", {"port": 8710, **NATIVE})
+    assert status == 502 and "Could not draw the labels. The inventory is not reachable." in doc and "<svg" not in doc
 
 
 # ---- the kit routes (6.1)
@@ -462,7 +463,7 @@ class StubPage:
     """The page's `guard`, as far as these routes need it: the handler gets (request, body); a Refused is the page's shape."""
 
     def guard(self, fn, write=False, raw=False):
-        from filament_kit.setup_page import Refused
+        from spoolwarden.setup_page import Refused
 
         async def route(request):
             try:
@@ -508,11 +509,11 @@ def test_the_page_refuses_in_its_own_shape(monkeypatch):
     assert r.status_code == 400 and r.json()["error"] == "The size must be 62x29, 50x30, a4-63x34, a4-70x37 or letter-66x25."
     assert c.get("/labels").status_code == 400
 
-@pytest.mark.parametrize("backend", ["spoolman", "native"])
+@pytest.mark.parametrize("backend", ["native"])      # the old backend is refused now
 def test_signed_in_label_lookup_refuses_replaced_or_deleted_stock_and_tracks_storage_rename(backend, monkeypatch):
-    from filament_kit import storage
-    from filament_kit.inventory_backends import NATIVE_URL
-    from filament_kit.inventory_identity import authority_id, rotate
+    from spoolwarden import storage
+    from spoolwarden.inventory_backends import NATIVE_URL
+    from spoolwarden.inventory_identity import authority_id, rotate
     cfg = {"inventory_backend": backend, "spoolman_url": NATIVE_URL if backend == "native" else "http://stock.test"}
     gen = authority_id(cfg)
     stock = [spool(214)]

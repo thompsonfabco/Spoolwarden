@@ -6,9 +6,9 @@ import uuid
 import enterprise_seal
 import pytest
 
-from filament_kit.enterprise import policy, rbac, store, users, workshop
-from filament_kit.enterprise.store.errors import PermissionDenied
-from filament_kit.enterprise.store.repos.events import append_via_api
+from spoolwarden.enterprise import policy, rbac, store, users, workshop
+from spoolwarden.enterprise.store.errors import PermissionDenied
+from spoolwarden.enterprise.store.repos.events import append_via_api
 from test_enterprise_users_sessions import enterprise_env  # noqa: F401
 
 
@@ -55,8 +55,8 @@ def test_workshop_attributes_only_verified_checkouts_and_freezes_centers(enterpr
     assert view(tb, b)["handoffs"][0]["note"] == "Review the next shift."
     assert view(tb, b, action="ack", id=handoff)["handoffs"][0]["acknowledged"]
     assert not view(tok, boss)["handoffs"]
-    from filament_kit.bridge import registry
-    from filament_kit import printer_care
+    from spoolwarden.bridge import registry
+    from spoolwarden import printer_care
     printer = registry.Printer("p1", name="Mock printer", configured=True)
     monkeypatch.setattr(registry, "load", lambda: {"p1":printer})
     gid = str(uuid.uuid4())
@@ -95,8 +95,8 @@ def test_workshop_attributes_only_verified_checkouts_and_freezes_centers(enterpr
         view("expired-token", a)
 
 def test_spool_event_binding_uses_database_verified_session_only(enterprise_env):
-    from filament_kit import events
-    from filament_kit.events.sink import spool_caller
+    from spoolwarden import events
+    from spoolwarden.events.sink import spool_caller
     boss = users.create_user("workshopadmin", "administrator", password="temporary-admin-password-123")
     user = users.create_user("workshopactor", "operator", password="temporary-actor-password-123")
     token, _ = enterprise_seal.mint_test_session(boss)

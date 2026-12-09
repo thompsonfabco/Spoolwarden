@@ -8,8 +8,8 @@ from tempfile import TemporaryDirectory
 from time import perf_counter, time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
-from filament_kit import telemetry
-from filament_kit.telemetry_history import CAPACITY, TelemetryHistory
+from spoolwarden import telemetry
+from spoolwarden.telemetry_history import CAPACITY, TelemetryHistory
 
 
 def qualify(path, count, batch_size):
@@ -46,7 +46,7 @@ def qualify(path, count, batch_size):
 
 def qualify_projection(path, count, devices, capacity):
     """Measure one durable projection write per paired observation followed by a verified clean reopen."""
-    from filament_kit.plugins.environment_monitoring.metrics import METRIC
+    from spoolwarden.plugins.environment_monitoring.metrics import METRIC
 
     registry = telemetry.build_registry((telemetry.MetricSpec(METRIC, "%", 0, 100),))
     history = TelemetryHistory(registry, path=path, capacity=capacity)

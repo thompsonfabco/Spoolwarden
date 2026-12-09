@@ -8,14 +8,14 @@ import re
 import subprocess
 from pathlib import Path
 
-from filament_kit import config, pairing, helper as setup_helper
-from filament_kit.helper import _jobs as helper_jobs
+from spoolwarden import config, pairing, helper as setup_helper
+from spoolwarden.helper import _jobs as helper_jobs
 
 from test_hub_page_audit import ROOT, _missing, _node, _run, _serve, hub, hub_app  # noqa: F401
 from test_setup_page import CODE
 
 WALK = ROOT / "tests" / "flash_walk.mjs"
-SRC = Path(__file__).resolve().parents[1] / "filament_kit"
+SRC = Path(__file__).resolve().parents[1] / "spoolwarden"
 PAGE_JS = SRC / "setup_static" / "setup_flash.js"
 
 
@@ -64,8 +64,8 @@ def test_flash_a_device_walk_in_a_browser_with_a_fake_board_and_a_fake_hub_job(m
     import threading
     import time
 
-    from filament_kit import reader_flash, reader_setup
-    import filament_kit.setup_page as sp
+    from spoolwarden import reader_flash, reader_setup
+    import spoolwarden.setup_page as sp
     ctl = tmp_path / "ctl.json"
     ctl.write_text(json.dumps({"boards": 0, "jobfail": False, "instant": False}))
     answers = []
@@ -126,7 +126,7 @@ def test_flash_a_device_walk_in_a_browser_with_a_fake_board_and_a_fake_hub_job(m
 
 
 def test_flash_a_device_with_no_firmware_is_the_empty_state_and_audits_clean(monkeypatch, hub):
-    from filament_kit import reader_flash
+    from spoolwarden import reader_flash
     monkeypatch.setattr(reader_flash, "device_image", lambda device: None)
     run = _run("--url", hub, "--views", "#flash")
     assert run.returncode == 0, run.stdout + run.stderr

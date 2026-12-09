@@ -16,17 +16,18 @@ import pytest
 from fakes.claude_fake import FakeClaude
 from test_intake_history import ITEM, JPEG, JPEG2, READ, RULES  # noqa: F401  (the same example label as the history tests)
 
-from filament_kit import cli, config, intake, intake_history, inventory, modules, output, pairing
-from filament_kit.cli import intake_recent
-from filament_kit.profiles import statexml
-from filament_kit.intake import read_labels
-from filament_kit.spoolman import Spoolman
+from fakes.hub_settings import native_at
+from spoolwarden import cli, config, intake, intake_history, inventory, modules, output, pairing
+from spoolwarden.cli import intake_recent
+from spoolwarden.profiles import statexml
+from spoolwarden.intake import read_labels
+from spoolwarden.inventory_client import InventoryClient
 
 ESC = "\x1b"
 
 
 @pytest.fixture(autouse=True)
-def hub(tmp_path, monkeypatch, spoolman_url):
+def hub(tmp_path, monkeypatch, spoolman_url, fake_inventory):
     for name in ("etc", "state", "opt"):
         (tmp_path / name).mkdir()
         monkeypatch.setenv(f"FK_{name.upper()}", str(tmp_path / name))
@@ -34,10 +35,10 @@ def hub(tmp_path, monkeypatch, spoolman_url):
     (tmp_path / "etc" / "anthropic_key").write_text("sk-test\n")
     pairing.make_cert("fkhost", ["192.0.2.5"], tmp_path / "etc")
     monkeypatch.setattr(pairing, "short_hostname", lambda: "fkhost")        # a runner's own host name is long and wraps the link
-    config.save({"placement": {"box_count": 2}})
+    config.save({**native_at(fake_inventory), "placement": {"box_count": 2}})
     for mod in (cli, cli.context):
         monkeypatch.setattr(mod, "_is_root", lambda: True)
-    sm = Spoolman(spoolman_url)
+    sm = InventoryClient(spoolman_url)
     sm.ensure_fields()
     monkeypatch.setattr(intake_recent, "Spoolman", lambda url: sm)
     monkeypatch.setattr(cli.context, "Spoolman", lambda url: sm)
@@ -115,7 +116,7 @@ def test_an_empty_history_says_so_and_a_reader_that_is_off_is_a_note(sm, capsys,
 
 def test_a_history_that_keeps_nothing_says_where_to_change_it(sm, capsys, monkeypatch):
     reading_on(monkeypatch)
-    config.save({"placement": {"box_count": 2}, "intake": {"history_keep": 0}})
+    config.save({**config.load_raw(), "placement": {"box_count": 2}, "intake": {"history_keep": 0}})
     out = run(capsys, "recent")[1]
     assert out.startswith("Recently added keeps no records.") and "spoolwarden config (Records kept)" in " ".join(out.split())
     assert "No spool has been added" not in out
@@ -527,7 +528,7 @@ def pair_device(name="Shop phone", claim=True):
 
 
 def test_devices_lists_name_paired_last_seen_and_id_and_marks_the_built_in_ones(capsys):
-    from filament_kit.web.slots import INTAKE_DEVICE
+    from spoolwarden.web.slots import INTAKE_DEVICE
     shop, studio = pair_device("Shop phone"), pair_device("Studio PC")
     built = pair_device(INTAKE_DEVICE)
     rc, out, err = run(capsys, "devices")
@@ -545,7 +546,7 @@ def test_nothing_paired_says_how_to_pair_a_phone(capsys):
 
 
 def test_devices_json_is_the_hubs_list_with_iso_times(capsys):
-    from filament_kit.web.slots import CLI_DEVICE
+    from spoolwarden.web.slots import CLI_DEVICE
     shop, built = pair_device("Shop phone"), pair_device(CLI_DEVICE)
     got = doc(run(capsys, "devices", "--json")[1])
     assert [set(d) for d in got] == [{"id", "name", "type", "paired", "last_seen", "reachable", "built_in"}] * 2
@@ -610,7 +611,7 @@ def test_more_than_one_or_no_match_is_exit_2_with_the_close_matches(capsys):
 
 
 def test_a_built_in_pairing_cannot_be_forgotten(capsys, asked):
-    from filament_kit.web.slots import CLI_DEVICE
+    from spoolwarden.web.slots import CLI_DEVICE
     built = pair_device(CLI_DEVICE)
     rc, out, err = run(capsys, "devices", "forget", built["id"], "--yes")
     assert rc == 2 and out == "" and err.splitlines() == [f"Error: {CLI_DEVICE} is built in: it is this Hub's own pairing."]
@@ -678,7 +679,7 @@ def waiting(monkeypatch):
             state["steps"].pop(0)()
         else:                                   # nothing planned: the device pairs now
             pairing.redeem_code(pending_code())
-    from filament_kit.cli import cmd_devices
+    from spoolwarden.cli import cmd_devices
     monkeypatch.setattr(cmd_devices, "time", CliTime(sleep))
     return state
 
@@ -720,7 +721,7 @@ def test_pair_prints_the_qr_the_instruction_the_code_the_fingerprint_and_the_exp
 ])
 def test_home_assistant_pairing_prints_a_copyable_address(capsys, monkeypatch, ips, host):
     monkeypatch.setattr(pairing, "local_ips", lambda: ips)
-    config.save({"port": 9443})
+    config.save({**config.load_raw(), "port": 9443})
     rc, out, err = run(capsys, "pair", "--home-assistant", "--text", "--no-wait")
     assert rc == 0 and not err
     lines = out.splitlines()
@@ -845,7 +846,7 @@ def test_ctrl_c_stops_the_wait_says_until_when_the_code_works_and_leaves_it_vali
 def test_a_code_that_runs_out_is_an_error_with_the_command_to_make_a_new_one(capsys, monkeypatch):
     monkeypatch.setattr(pairing, "TOKEN_TTL", 1)
     real_sleep = time.sleep
-    from filament_kit.cli import cmd_devices
+    from spoolwarden.cli import cmd_devices
     monkeypatch.setattr(cmd_devices, "time", CliTime(lambda s: real_sleep(1.1)))
     rc, out, err = run(capsys, "pair", "--text")
     assert rc == 1 and "Paired" not in out
@@ -855,7 +856,7 @@ def test_a_code_that_runs_out_is_an_error_with_the_command_to_make_a_new_one(cap
 
 
 def test_json_does_not_wait_and_prints_the_link_code_fingerprint_and_expiry(capsys, monkeypatch):
-    from filament_kit.cli import cmd_devices
+    from spoolwarden.cli import cmd_devices
     monkeypatch.setattr(cmd_devices, "time", CliTime(lambda s: pytest.fail("pair --json must not wait")))
     rc, out, err = run(capsys, "pair", "--json")
     got = doc(out)
@@ -868,7 +869,7 @@ def test_json_does_not_wait_and_prints_the_link_code_fingerprint_and_expiry(caps
 
 
 def test_no_wait_prints_and_ends(capsys, monkeypatch):
-    from filament_kit.cli import cmd_devices
+    from spoolwarden.cli import cmd_devices
     monkeypatch.setattr(cmd_devices, "time", CliTime(lambda s: pytest.fail("--no-wait must not wait")))
     rc, out, _ = run(capsys, "pair", "--text", "--no-wait")
     assert rc == 0 and re.fullmatch(r"The code works until \d\d:\d\d\.", out.splitlines()[-1]), out
@@ -1000,7 +1001,7 @@ def _reads(tmp_path) -> list:
 
 
 def _audit_lines(caplog) -> list[str]:
-    return [r.getMessage() for r in caplog.records if r.name == "filament_kit.setup_page"]
+    return [r.getMessage() for r in caplog.records if r.name == "spoolwarden.setup_page"]
 
 
 def test_a_revision_takes_one_read_off_the_daily_cap_and_is_audited(sm, capsys, monkeypatch, asked, tmp_path, caplog):

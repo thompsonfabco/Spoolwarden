@@ -12,11 +12,11 @@ from typing import Any
 
 import pytest
 
-from filament_kit.enterprise.store import repos
-from filament_kit.enterprise.store.errors import ConstraintViolation, PermissionDenied
+from spoolwarden.enterprise.store import repos
+from spoolwarden.enterprise.store.errors import ConstraintViolation, PermissionDenied
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
-_STORE_DIR = _REPO_ROOT / "filament_kit" / "enterprise" / "store"
+_STORE_DIR = _REPO_ROOT / "spoolwarden" / "enterprise" / "store"
 _SQL_0003 = _STORE_DIR / "migrations" / "0003_api_core.sql"
 _REPOS_DIR = _STORE_DIR / "repos"
 
@@ -395,7 +395,7 @@ def test_session_mint_lifetimes_local_vs_federated_and_admins_local_only(pg_stor
 
     # Revision 5 section 5.6 (b) rule 1: turning admins_local_only on is refused while an active federated
     # account holds an admin-class role (the policy.document guard), so that state never exists.
-    from filament_kit.enterprise.store.errors import ConstraintViolation
+    from spoolwarden.enterprise.store.errors import ConstraintViolation
 
     with pytest.raises(ConstraintViolation, match="administrators must be local accounts"):
         _seed_policy(helper, typed_overrides={"admins_local_only": True})

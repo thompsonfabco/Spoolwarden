@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit import library
-from filament_kit.profiles import bbl, generate as G, inapp, lines
+from spoolwarden import library
+from spoolwarden.profiles import bbl, generate as G, inapp, lines
 
 LIB = Path(__file__).parent / "data" / "library"
 STD, HF = "Direct Drive Standard", "Direct Drive High Flow"
@@ -120,7 +120,7 @@ def test_one_preset_per_line_printer_nozzle(tmp_path):
     assert row["printer"] == H2D and row["nozzle"] == "0.4" and row["line_id"] == "sunlu--pla-plus-2-0"
     assert row["spoolman_ids"] == [3, 17] and row["filament_type"] == "PLA"
     assert manifest["lines"]["sunlu--pla-plus-2-0"] == {
-        "filament_id": ls["sunlu--pla-plus-2-0"].filament_id, "spoolman_ids": [3, 17], "vendor": "SUNLU",
+        "filament_id": ls["sunlu--pla-plus-2-0"].filament_id, "inventory_ids": [3, 17], "vendor": "SUNLU",
         "product": "PLA+ 2.0"}
     assert manifest["library_version"] == 3
     cfg = read(tmp_path, sunlu(H2D, "0.4"))
@@ -132,10 +132,10 @@ def test_one_preset_per_line_printer_nozzle(tmp_path):
         assert k not in cfg
 
 
-def test_notes_end_with_spoolman_ids(tmp_path):
+def test_notes_end_with_inventory_ids(tmp_path):
     build(tmp_path, SUNLU)
     notes = read(tmp_path, sunlu(H2D, "0.4"))["filament_notes"].splitlines()
-    assert notes[-1] == "Spoolman filament ids: 3, 17"
+    assert notes[-1] == "Inventory filament ids: 3, 17"
     assert notes[0].startswith("One profile for every SUNLU PLA+ 2.0 colour in Spoolman")
     assert any(line.startswith("Manufacturer specs: nozzle 205-245 C") for line in notes)
 
@@ -248,14 +248,14 @@ def test_in_app_edit_kept_and_reported(tmp_path):
     cfg = json.loads(p.read_text(encoding="utf-8"))
     assert cfg["filament_flow_ratio"] == ["0.98", "0.98"]
     cfg["filament_flow_ratio"] = ["0.95", "0.98"]
-    cfg["filament_notes"] = cfg["filament_notes"].replace("Spoolman filament ids", "dry first\nSpoolman filament ids")
+    cfg["filament_notes"] = cfg["filament_notes"].replace("Inventory filament ids", "dry first\nInventory filament ids")
     p.write_text(json.dumps(cfg), encoding="utf-8")
     manifest, _ = build(tmp_path, SUNLU, line_set=ls, live=live, snapshot=snap, out="o2")
     new = read(tmp_path, name, "o2")
     assert new["filament_flow_ratio"] == ["0.95", "0.98"]
     assert any(name in e and "filament_flow_ratio" in e for e in manifest["edits"])
     notes = new["filament_notes"].splitlines()
-    assert notes[-1] == "Spoolman filament ids: 3, 17"
+    assert notes[-1] == "Inventory filament ids: 3, 17"
     assert notes[-3:-1] == [inapp.MARK, "dry first"]
     assert read(tmp_path, sunlu(H2D, "0.6"), "o2")["filament_flow_ratio"] == ["0.98", "0.98"]
 
@@ -463,7 +463,7 @@ def test_check_preset():
     parent = {"temperature_vitrification": ["45"]}
     good = {"name": "A B @Bambu Lab H2D 0.4 nozzle", "filament_id": "P0123abc", "inherits": "",
             "nozzle_temperature_range_low": ["190"], "nozzle_temperature_range_high": ["230"],
-            "filament_notes": "x\nSpoolman filament ids: 1", "compatible_printers": ["Bambu Lab H2D 0.4 nozzle"],
+            "filament_notes": "x\nInventory filament ids: 1", "compatible_printers": ["Bambu Lab H2D 0.4 nozzle"],
             "temperature_vitrification": ["45"]}
     assert G.check_preset(good, parent) == []
     edited_tv = {**good, "temperature_vitrification": ["60"]}
@@ -471,7 +471,7 @@ def test_check_preset():
     assert G.check_preset(edited_tv, parent, edited={"temperature_vitrification": ["55"]})
     assert G.check_preset(edited_tv, parent, edited={})
     for bad in ({"filament_id": "GFL99"}, {"inherits": "Generic PLA"}, {"nozzle_temperature_range_low": ["x"]},
-                {"nozzle_temperature_range_high": None}, {"filament_notes": "Spoolman filament ids: 1\nx"},
+                {"nozzle_temperature_range_high": None}, {"filament_notes": "Inventory filament ids: 1\nx"},
                 {"compatible_printers": ["a", "b"]}, {"temperature_vitrification": ["60"]},
                 {"name": "A/B @Bambu Lab H2D 0.4 nozzle"}, {"hot_plate_temp": ["nil"]}):
         cfg = {**good, **bad}
@@ -612,7 +612,7 @@ def test_app_reset_keeps_the_owners_note_lines(tmp_path):
     snap, live = _install_build(tmp_path, "o1", m1)
     name = sunlu(H2D, "0.4")
     cfg = json.loads((live.root / "base" / f"{name}.json").read_text(encoding="utf-8"))
-    notes = cfg["filament_notes"].replace("Spoolman filament ids", "dry it first\nSpoolman filament ids")
+    notes = cfg["filament_notes"].replace("Inventory filament ids", "dry it first\nInventory filament ids")
     _edit_live(live, name, filament_notes=notes, filament_flow_ratio=["0.91", "0.91"])
     m2, ls = build(tmp_path, EIGHT, line_set=ls, live=live, snapshot=snap, out="o2")
     snap2, live2 = _install_build(tmp_path, "o2", m2)
@@ -623,7 +623,7 @@ def test_app_reset_keeps_the_owners_note_lines(tmp_path):
     assert m3["deleted"] == [] and name in names(m3)
     new = read(tmp_path, name, "o3")
     lines_ = new["filament_notes"].splitlines()
-    assert lines_[-3:] == [inapp.MARK, "dry it first", "Spoolman filament ids: 3, 17"]
+    assert lines_[-3:] == [inapp.MARK, "dry it first", "Inventory filament ids: 3, 17"]
     assert new["filament_flow_ratio"] == ["0.91", "0.91"]
 
 
@@ -659,13 +659,13 @@ def test_restore_lists_the_presets_it_brought_back(tmp_path):
 # ---------- final review minors ----------
 
 def _pc_sync_zips():
-    """pc-sync's fksync.zips (as test_pcsync_e2e imports fksync)."""
+    """pc-sync's sw_sync.zips (as test_pcsync_e2e imports sw_sync)."""
     import importlib
     import sys
     pc_sync = str(Path(__file__).resolve().parents[2] / "pc-sync")
     if pc_sync not in sys.path:
         sys.path.insert(0, pc_sync)
-    return importlib.import_module("fksync.zips")
+    return importlib.import_module("sw_sync.zips")
 
 
 @pytest.mark.parametrize("name", ["SUNLU PLA+ 2.0 @Bambu Lab H2D 0.4 nozzle", ".Acme PLA @X 0.4 nozzle",

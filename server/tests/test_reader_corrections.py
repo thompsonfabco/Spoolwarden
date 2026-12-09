@@ -12,12 +12,12 @@ from fakes import local_reader_fake as lrf
 from starlette.testclient import TestClient
 from test_setup_page import BASE, CODE, H, HOSTNAME, Helper, client, env, make, post  # noqa: F401  (env is a fixture)
 
-from filament_kit import api, cli, config, intake_history, local_reader, modules, output, pairing, reader_corrections
+from spoolwarden import api, cli, config, intake_history, local_reader, modules, output, pairing, reader_corrections
 import os
-from filament_kit.cli import cmd_intake, intake_corrections
-from filament_kit import helper as setup_helper, share_queue
-from filament_kit.helper import _jobs as helper_jobs
-from filament_kit.spoolman import Spoolman
+from spoolwarden.cli import cmd_intake, intake_corrections
+from spoolwarden import helper as setup_helper, share_queue
+from spoolwarden.helper import _jobs as helper_jobs
+from spoolwarden.inventory_client import InventoryClient
 
 JPEG = b"\xff\xd8\xff\xe0" + b"x" * 100
 B = "/setup/api/label-reader/corrections"
@@ -287,7 +287,7 @@ FORBIDDEN_OK = all(w in local_reader.FORBIDDEN_FIELDS for w in ("endpoint", "fee
 def phone(hub, env):  # noqa: F811
     c, data, _ = hub
     pairing.make_cert("fkhost", [], config.paths().etc)
-    app = api.create_app(Spoolman("http://127.0.0.1:9"), printers=object(), camera_hub=object(), mapper=object(),
+    app = api.create_app(InventoryClient("http://127.0.0.1:9"), printers=object(), camera_hub=object(), mapper=object(),
                          enabled_modules=modules.enabled(config.load()) - {"printers", "klipper"},
                          setup={"helper": Helper(), "hosts": lambda: {HOSTNAME}})
     pc = TestClient(app, base_url=BASE, client=("192.0.2.20", 50000))
@@ -329,7 +329,7 @@ def test_the_apps_api_says_when_the_reader_is_off(phone):
 
 def _web(public_url=None):
     from starlette.applications import Starlette
-    from filament_kit.web.intake import IntakeApp
+    from spoolwarden.web.intake import IntakeApp
 
     class Tools:
         sm = None
@@ -366,7 +366,7 @@ def test_the_web_app_says_when_the_reader_is_off_and_the_public_page_has_no_rout
 # ---------- the command line, the lock, a missing count, a conflict ----------
 
 def test_the_list_and_package_work_while_the_page_is_locked_out_and_writes_do_not(hub):
-    from filament_kit import setup_code
+    from spoolwarden import setup_code
     c, data, _ = hub
     add(data, "r1")
     for _ in range(setup_code.LOCK_MAX):

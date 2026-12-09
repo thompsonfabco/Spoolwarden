@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from filament_kit.core import (
+from spoolwarden.core import (
     AccessRule,
     ApplyHookSpec,
     AuditSink,
@@ -420,7 +420,7 @@ def test_registry_single_authority_lock_and_tamper_protection(monkeypatch):
 
 def test_discover_plugins_handles_missing_package_gracefully():
     plugins = discover_plugins(
-        package_name="filament_kit._nonexistent_plugins_pkg",
+        package_name="spoolwarden._nonexistent_plugins_pkg",
         include_entry_points=False,
     )
     assert plugins == {}
@@ -432,7 +432,7 @@ def test_discover_plugins_synthetic_package_and_entry_points(tmp_path: Path, mon
     (pkg_dir / "__init__.py").write_text("", encoding="utf-8")
     (pkg_dir / "alpha.py").write_text(
         """
-from filament_kit.core.plugins import HubPlugin, ModuleMeta
+from spoolwarden.core.plugins import HubPlugin, ModuleMeta
 
 # Even if a non-builtin module sets trusted=True, discover_plugins strips it.
 PLUGIN = HubPlugin(
@@ -497,7 +497,7 @@ def test_discover_plugins_rejects_tampered_subclass(monkeypatch):
     )
     with pytest.raises(TypeError, match="exact HubPlugin"):
         discover_plugins(
-            package_name="filament_kit._nonexistent_plugins_pkg",
+            package_name="spoolwarden._nonexistent_plugins_pkg",
             include_entry_points=True,
         )
     with pytest.raises(TypeError, match="exact HubPlugin"):
@@ -510,7 +510,7 @@ def test_discover_plugins_marks_builtin_namespace_trusted(monkeypatch):
         trusted=False,
     )
     fake_pkg = SimpleNamespace(__path__=["/fake/plugins"])
-    fake_mod = SimpleNamespace(__name__="filament_kit.plugins.builtin_mod", PLUGIN=builtin_plugin)
+    fake_mod = SimpleNamespace(__name__="spoolwarden.plugins.builtin_mod", PLUGIN=builtin_plugin)
 
     import importlib
     import pkgutil
@@ -518,9 +518,9 @@ def test_discover_plugins_marks_builtin_namespace_trusted(monkeypatch):
     orig_import = importlib.import_module
 
     def fake_import(name: str, package: str | None = None):
-        if name == "filament_kit.plugins":
+        if name == "spoolwarden.plugins":
             return fake_pkg
-        if name == "filament_kit.plugins.builtin_mod":
+        if name == "spoolwarden.plugins.builtin_mod":
             return fake_mod
         return orig_import(name, package)
 
@@ -531,7 +531,7 @@ def test_discover_plugins_marks_builtin_namespace_trusted(monkeypatch):
         lambda path, prefix="": [SimpleNamespace(name=f"{prefix}builtin_mod")],
     )
 
-    found = discover_plugins(package_name="filament_kit.plugins", include_entry_points=False)
+    found = discover_plugins(package_name="spoolwarden.plugins", include_entry_points=False)
     assert "builtin_mod" in found
     assert found["builtin_mod"].trusted is True
 
@@ -690,7 +690,7 @@ def test_enterprise_plugin_discovered_and_registers_all_providers():
 
 
 def test_bootstrap_core_providers_seals_once_and_adapters_safe_when_enterprise_off(monkeypatch):
-    from filament_kit import enterprise
+    from spoolwarden import enterprise
 
     monkeypatch.setattr(enterprise, "is_enabled", lambda cfg=None: False)
     core_providers.reset_for_testing()
@@ -725,8 +725,8 @@ def test_bootstrap_core_providers_seals_once_and_adapters_safe_when_enterprise_o
 
 
 def test_enterprise_enabled_fails_closed_on_unreadable_config(monkeypatch):
-    from filament_kit import config
-    from filament_kit.plugins.enterprise.plugin import _enterprise_enabled
+    from spoolwarden import config
+    from spoolwarden.plugins.enterprise.plugin import _enterprise_enabled
 
     def _boom():
         raise OSError("unreadable settings")
@@ -736,8 +736,8 @@ def test_enterprise_enabled_fails_closed_on_unreadable_config(monkeypatch):
 
 
 def test_enterprise_authorization_provider_enforces_fail_closed_and_rbac(monkeypatch):
-    from filament_kit import enterprise
-    from filament_kit.plugins.enterprise.plugin import EnterpriseAuthorizationProvider
+    from spoolwarden import enterprise
+    from spoolwarden.plugins.enterprise.plugin import EnterpriseAuthorizationProvider
 
     provider = EnterpriseAuthorizationProvider()
 
@@ -786,7 +786,7 @@ def test_enterprise_authorization_provider_enforces_fail_closed_and_rbac(monkeyp
         {"auth_policy": "local"},
     ) == (True, "enterprise_caller")
 
-    from filament_kit.core.plugins import AccessRule
+    from spoolwarden.core.plugins import AccessRule
 
     ok, reason = provider.check_api_access(None, {"auth_policy": "public", "min_role": "administrator"})
     assert ok is False
@@ -806,10 +806,10 @@ def test_enterprise_authorization_provider_enforces_fail_closed_and_rbac(monkeyp
 
 
 def test_enterprise_storage_provider_health_and_readiness(monkeypatch):
-    from filament_kit import enterprise
-    from filament_kit.enterprise import store as enterprise_store
-    from filament_kit.enterprise.store.errors import StoreUnavailable
-    from filament_kit.plugins.enterprise.plugin import EnterpriseStorageProvider
+    from spoolwarden import enterprise
+    from spoolwarden.enterprise import store as enterprise_store
+    from spoolwarden.enterprise.store.errors import StoreUnavailable
+    from spoolwarden.plugins.enterprise.plugin import EnterpriseStorageProvider
 
     provider = EnterpriseStorageProvider()
 
@@ -820,7 +820,7 @@ def test_enterprise_storage_provider_health_and_readiness(monkeypatch):
 
     # Enterprise ON: fails closed when PostgreSQL is unavailable
     monkeypatch.setattr(enterprise, "is_enabled", lambda cfg=None: True)
-    from filament_kit.enterprise.store.health import probes
+    from spoolwarden.enterprise.store.health import probes
 
     monkeypatch.setattr(probes, "_restore_pending_file_step", lambda: None)
 
@@ -845,7 +845,7 @@ def test_enterprise_storage_provider_health_and_readiness(monkeypatch):
     assert provider.is_ready() is False
 
     # Enterprise ON: succeeds when service store is healthy without calling restore_pending_row / sw_owner
-    from filament_kit.enterprise.store import restore as store_restore
+    from spoolwarden.enterprise.store import restore as store_restore
 
     def _forbidden_restore_pending_row():
         raise AssertionError("restore_pending_row (sw_owner) must not be called")

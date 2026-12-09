@@ -25,13 +25,14 @@ from pathlib import Path
 import enterprise_seal
 import pytest
 
-from filament_kit import config, events, nofollow, safe_fs
-from filament_kit.events import schema as events_schema, sqlite_backend as events_sqlite
-from filament_kit.cli import enterprise_ops
-from filament_kit.enterprise import certs, policy, users
-from filament_kit.apply import executor as apply_executor
-import filament_kit.apply.plan
-apply_plan_mod = sys.modules["filament_kit.apply.plan"]
+from test_backup import native_inventory
+from spoolwarden import config, events, nofollow, safe_fs
+from spoolwarden.events import schema as events_schema, sqlite_backend as events_sqlite
+from spoolwarden.cli import enterprise_ops
+from spoolwarden.enterprise import certs, policy, users
+from spoolwarden.apply import executor as apply_executor
+import spoolwarden.apply.plan
+apply_plan_mod = sys.modules["spoolwarden.apply.plan"]
 
 if sys.platform != "win32":         # POSIX only, as the whole file (pytestmark): Windows has no fcntl
     import fcntl
@@ -39,7 +40,7 @@ if sys.platform != "win32":         # POSIX only, as the whole file (pytestmark)
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX links, owners, modes and descriptors")
 
 ROOT = Path(__file__).resolve().parents[2]
-PKG = ROOT / "server" / "filament_kit"
+PKG = ROOT / "server" / "spoolwarden"
 KIT_UID = 4242
 
 
@@ -49,14 +50,9 @@ def kit(tmp_path, monkeypatch):
         (tmp_path / name).mkdir()
         monkeypatch.setenv(f"FK_{name.upper()}", str(tmp_path / name))
     monkeypatch.setenv("FK_BACKUPS", str(tmp_path / "backups"))
-    monkeypatch.setenv("FK_SPOOLMAN_DB", str(tmp_path / "spoolman" / "spoolman.db"))
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
     enterprise_seal.fast_scrypt(monkeypatch)
-    (tmp_path / "spoolman").mkdir()
-    db = sqlite3.connect(tmp_path / "spoolman" / "spoolman.db")
-    db.execute("create table spool (id integer)")
-    db.commit()
-    db.close()
+    native_inventory(tmp_path, monkeypatch)
     return tmp_path
 
 
@@ -328,7 +324,7 @@ def test_f115_o_trunc_still_empties_a_plain_file(tmp_path):
 
 
 def _perms():
-    from filament_kit import perms
+    from spoolwarden import perms
     return perms
 
 
@@ -403,8 +399,8 @@ def _short_root_wait(monkeypatch) -> None:
 
 def test_f077_set_password_fails_when_root_gives_up_on_the_sessions_lock(kit, monkeypatch, pg_store):
     """Under PostgreSQL, set_password revokes sessions in the same store transaction; if the store is unavailable it fails loudly."""
-    from filament_kit.enterprise import sessions
-    from filament_kit.enterprise.store import errors as store_errors
+    from spoolwarden.enterprise import sessions
+    from spoolwarden.enterprise.store import errors as store_errors
     config.save({"modules": {"enterprise": True}})
     admin = users.create_user("boss", "administrator", password="Tq7-zebra-lantern-91")
     tok, _ = enterprise_seal.mint_test_session(admin, kind="browser", auth_method="local")
@@ -413,7 +409,7 @@ def test_f077_set_password_fails_when_root_gives_up_on_the_sessions_lock(kit, mo
     # afterwards (monkeypatch.undo() would also undo the fixtures' patches, the harness's root process among them)
     with monkeypatch.context() as m:
         m.setattr(
-            "filament_kit.enterprise.store.get",
+            "spoolwarden.enterprise.store.get",
             lambda *_a, **_kw: (_ for _ in ()).throw(store_errors.StoreUnavailable("db down")),
         )
         with pytest.raises(store_errors.StoreUnavailable):
@@ -436,6 +432,7 @@ def test_f102_a_link_planted_at_the_save_lock_is_refused(kit):
     victim.write_text("keep")
     os.chmod(victim, 0o644)
     config._SAVE_LOCKS.clear()
+    (kit / "etc" / ".config-save.lock").unlink(missing_ok=True)       # the fixture's own save made one
     (kit / "etc" / ".config-save.lock").symlink_to(victim)
     with pytest.raises(OSError):
         config.save(config.load())
@@ -446,7 +443,7 @@ ROOT_ONLY = ("acme_csr_key.pem", "master.key.new", "csr_key.pem")
 
 
 def test_f114_apply_keeps_root_only_files_root_only(kit, monkeypatch, capsys):
-    from filament_kit import apply
+    from spoolwarden import apply
     ent = kit / "etc" / "enterprise"
     ent.mkdir()
     for name in (*ROOT_ONLY, "database.xml"):
@@ -473,7 +470,7 @@ def test_f114_apply_keeps_root_only_files_root_only(kit, monkeypatch, capsys):
 
 
 def test_f114_a_master_key_being_rotated_in_is_root_only_until_it_is_committed(kit, pg_store):
-    from filament_kit.enterprise import secrets_store
+    from spoolwarden.enterprise import secrets_store
     config.save({"modules": {"enterprise": True}})
     users.set_secret("ldap_bind_pw", "s3cret-value")
     _kek, new_path = secrets_store.prepare_new_kek()
@@ -484,12 +481,12 @@ def test_f114_a_master_key_being_rotated_in_is_root_only_until_it_is_committed(k
 
 def _write_everything(kit) -> None:
     """Every root file writer this group touches, once: settings, PG-era Enterprise files, certs, base events, setup code, key rotation."""
-    from filament_kit import cli, setup_code
-    from filament_kit.enterprise import secrets_store
+    from spoolwarden import cli, setup_code
+    from spoolwarden.enterprise import secrets_store
     # Write a base-install event while Enterprise is off so state/events/* is exercised too
     events.write("print.paused", {"type": "printer", "id": "p-1"}, {"type": "cli"})
     cfg = config.load()
-    cfg["modules"] = {"spoolman": True, "server": True, "enterprise": True}
+    cfg["modules"] = {"server": True, "enterprise": True}
     config.save(cfg)
     admin = users.create_user("boss", "administrator", password="Tq7-zebra-lantern-91")
     users.set_secret("ldap_bind_pw", "s3cret-value")
@@ -556,7 +553,7 @@ if AS_ROOT:
     def test_f062_root_written_alerts_files_keep_the_state_folders_owner(kit):
         """Refuter a-R01 #1: alerts.xml and the alert-test marker, written as root through EventStore._atomic, were
         left root:root (the owner was taken from the folder above the state folder)."""
-        from filament_kit import alerts, alerts_api
+        from spoolwarden import alerts, alerts_api
         state = kit / "state"
         os.chown(state, NOBODY, NOBODY)
         alerts.save({})
@@ -579,7 +576,7 @@ if AS_ROOT:
 def test_p1_statexml_never_hard_links_through_a_moving_file_swapped_for_a_link(tmp_path, monkeypatch):
     """Refuter a-R01 #2: _move's os.link followed a link swapped in at `.moving`: the XML name became a second name of
     the victim (a hard link root makes gets around fs.protected_hardlinks)."""
-    from filament_kit.profiles import statexml
+    from spoolwarden.profiles import statexml
     victim = tmp_path / "victim"
     victim.write_text("root:secret\n")
     os.chmod(victim, 0o600)
@@ -604,8 +601,8 @@ def test_p1_statexml_never_hard_links_through_a_moving_file_swapped_for_a_link(t
 
 def test_p1_the_lockouts_reset_never_renames_through_a_swapped_state_folder(kit, monkeypatch, pg_store):
     """Under PostgreSQL storage, lockouts live in auth.attempt_counter/auth.attempt (never state/enterprise/lockouts.xml)."""
-    from filament_kit.enterprise.store import get as get_store
-    from filament_kit.enterprise.store.repos import lockout as lockout_repos
+    from spoolwarden.enterprise.store import get as get_store
+    from spoolwarden.enterprise.store.repos import lockout as lockout_repos
     config.save({"modules": {"enterprise": True}})
     ent = kit / "state" / "enterprise"
     ent.mkdir(parents=True, exist_ok=True)
@@ -682,6 +679,7 @@ NOT_WRITTEN = {
     "etc/filament-kit-station": "the weigh station's own folder beside the settings folder (root:station 0750)",
     "etc/enterprise/session_seals.xml": "unlinked only by backup_io.remove_legacy_enterprise_sessions, never written",
     "state/enterprise/sessions.xml": "unlinked only by backup_io.remove_legacy_enterprise_sessions, never written",
+    "etc/test-fault": "read only (a test-only arming file); the program never creates it",
 }
 
 
@@ -700,7 +698,7 @@ def test_p2_every_settings_and_enterprise_state_name_in_the_code_is_in_the_table
 def test_f077_disable_login_fails_loudly_when_root_gives_up_on_the_event_stores_lock(kit, monkeypatch, capsys):
     """Refuter a-R02 #1: with the service user holding state/events/.lock, root's `enterprise disable-login` saved
     the policy, dropped its audit event in event_sink._write and exited 0 (E9, E13)."""
-    from filament_kit import cli
+    from spoolwarden import cli
     events.write("print.paused", {"type": "printer", "id": "p-1"}, {"type": "cli"})      # the store exists
     held = os.open(kit / "state" / "events" / ".lock", os.O_RDWR)
     fcntl.flock(held, fcntl.LOCK_EX)                     # the service user holds the store's lock
@@ -730,7 +728,7 @@ def test_f077_disable_login_fails_loudly_when_root_gives_up_on_the_event_stores_
 def test_p1_root_never_reads_a_state_file_that_is_a_second_name_of_another_file(kit, monkeypatch):
     """Refuter a-R02 #2 (E13): with fs.protected_hardlinks=0 the service user hard-links a root-only file into its
     state folder; root's statexml read took it and wrote its content into a new XML form the service user owns."""
-    from filament_kit.profiles import statexml
+    from spoolwarden.profiles import statexml
     secret = kit / "etc" / "reader-setup.json"
     secret.write_text('{"dir": "v1", "token": "ROOT-SECRET"}\n')
     os.chmod(secret, 0o600)
@@ -746,7 +744,7 @@ def test_p1_root_never_reads_a_state_file_that_is_a_second_name_of_another_file(
 
 def test_p1_root_still_moves_a_plain_json_state_file_to_its_xml_form(kit, monkeypatch):
     """E13's exception: root's own move names the file twice for a moment and is not refused."""
-    from filament_kit.profiles import statexml
+    from spoolwarden.profiles import statexml
     lib = kit / "state" / "library"
     lib.mkdir(parents=True)
     (lib / "current.json").write_text('{"dir": "v1"}\n')
@@ -802,8 +800,8 @@ def _maker() -> str | None:
         if name.startswith(_STDLIB) or f.f_code in (_maker.__code__, _audit.__code__)                 or name.endswith("/tests/conftest.py"):           # conftest wraps open (its path guard)
             f = f.f_back
             continue
-        short = name.split("/filament_kit/", 1)[1] if "/filament_kit/" in name else name.rsplit("/", 1)[-1]
-        if "/filament_kit/" not in name and not short.startswith("test_"):
+        short = name.split("/spoolwarden/", 1)[1] if "/spoolwarden/" in name else name.rsplit("/", 1)[-1]
+        if "/spoolwarden/" not in name and not short.startswith("test_"):
             return None             # a test helper (libsnap's snapshot, a fixture): not code root runs
         return f"{short}:{f.f_lineno} {f.f_code.co_name}"
     return "<unknown>"
@@ -841,14 +839,14 @@ def _armed():
 
 
 def _root_env(kit, monkeypatch):
-    from filament_kit import pairing, setup_code
+    from spoolwarden import pairing, setup_code
     monkeypatch.setenv("FK_SETUP_RUN", str(kit / "run"))
     monkeypatch.setenv("FK_SETUP_SOCKET", str(kit / "no-helper.sock"))
     monkeypatch.setenv("FK_WEB", str(kit / "web"))
     (kit / "web").mkdir(exist_ok=True)
     pairing.make_cert("fkhost", [], kit / "etc")
     events.write("print.paused", {"type": "printer", "id": "p-1"}, {"type": "cli"})
-    config.save({"modules": {"enterprise": True, "server": True, "spoolman": True}})
+    config.save({"modules": {"enterprise": True, "server": True}})
     setup_code.write("13572468")
     try:
         users.create_user("boss", "administrator", password="Tq7-zebra-lantern-91")
@@ -889,7 +887,7 @@ WHO = ["fake-root", "real-root"] if AS_ROOT else ["fake-root"]
 
 
 def _drive_root_cli(monkeypatch) -> list:
-    from filament_kit import cli, secret_input
+    from spoolwarden import cli, secret_input
     monkeypatch.setattr(enterprise_ops, "_ask_new_password", lambda *a, **k: PW, raising=False)
     monkeypatch.setattr(secret_input, "ask", lambda *a, **k: PW, raising=False)
     monkeypatch.setattr("builtins.input", lambda *a, **k: "y")
@@ -903,7 +901,7 @@ def _drive_root_cli(monkeypatch) -> list:
 
 
 def _drive_helper_ops() -> list:
-    from filament_kit import helper as setup_helper
+    from spoolwarden import helper as setup_helper
     out = []
     for op in sorted(setup_helper.OPS):
         if op in ("job", "apply", "module", "mode", "general", "general_group", "spoolman_url", "reader_usb",
@@ -916,7 +914,7 @@ def _drive_helper_ops() -> list:
 
 
 def test_p1_the_drive_covers_every_enterprise_subcommand_and_helper_op():
-    from filament_kit import cli
+    from spoolwarden import cli
     src = "".join(p.read_text(encoding="utf-8") for p in sorted((PKG / "cli").rglob("*.py")))
     subs = set(re.findall(r'entsub\.add_parser\("([a-z-]+)"', src))
     covered = {a[1] for a in ROOT_CLI if a[0] == "enterprise"}
@@ -958,7 +956,7 @@ def _drive_apply_and_pairing(kit, monkeypatch) -> list:
     that pair (`weigh-station pair --local` -> pairing.issue)."""
     import pwd
     import types as _types
-    from filament_kit import apply, cli, setup_code
+    from spoolwarden import apply, cli, setup_code
     sysroot = kit / "sysroot"
     res = kit / "res"
     (res / "avahi").mkdir(parents=True, exist_ok=True)
@@ -1004,7 +1002,7 @@ def test_p1_the_drive_catches_pairing_reading_by_path_as_root(kit, monkeypatch):
     """The refuter's m2: pairing._refuse_links with no anchored branch opens devices.json and the pending files by
     path (the form 5a04da7e6 kept for a process that is not root). The apply drive with the hook must catch it: it
     did not reach pairing before a-R03."""
-    from filament_kit import pairing
+    from spoolwarden import pairing
     _root_env(kit, monkeypatch)
     (kit / "state" / "devices.json").write_text('[{"id": "d1", "token_sha256": "' + "0" * 64 + '"}]' + chr(10))
     _fake_root(monkeypatch)
@@ -1024,7 +1022,7 @@ def test_p1_the_drive_catches_pairing_reading_by_path_as_root(kit, monkeypatch):
 def test_p1_pairing_checks_its_state_files_for_links_without_opening_them_by_path(kit):
     """a-R03 m2: the link check kept a by-path os.open for a process that was not root (or a root whose anchored
     branch was off); with one safe_fs.lstat branch nothing is opened by path, whoever runs it."""
-    from filament_kit import pairing
+    from spoolwarden import pairing
     (kit / "state" / "devices.json").write_text("[]" + chr(10))
     with _armed() as hits:
         pairing._refuse_links([kit / "state" / "devices.json", kit / "state" / "devices.xml"])
@@ -1042,7 +1040,7 @@ def test_p1_the_hook_names_the_frame_that_made_the_event(kit):
 
 
 def test_x_a_06_the_demo_lock_is_root_owned_in_the_settings_folder(kit, monkeypatch):
-    from filament_kit import demo
+    from spoolwarden import demo
     lock = demo._demo_lock()
     assert lock.path() == kit / "etc" / "demo.lock"
     with lock:
@@ -1075,19 +1073,18 @@ def test_f107_the_backup_unit_is_read_only_but_for_what_it_writes():
     d = _directives("filament-kit-backup.service")
     assert d["ProtectSystem"] == "strict" and d["ProtectHome"] == "yes"
     paths = d["ReadWritePaths"].split()
-    assert paths == ["/var/backups/filament-kit", "-/var/lib/filament-kit", "-/var/lib/spoolman",
-                     "-/var/lib/spoolwarden-inventory"]
+    assert paths == ["/var/backups/filament-kit", "-/var/lib/filament-kit", "-/var/lib/spoolwarden-inventory"]
     assert not any(p.lstrip("-").startswith("/var/lib/filament-kit/") for p in paths)   # never below the state folder
     assert d["PrivateTmp"] == "yes" and d["NoNewPrivileges"] == "yes"
 
 
 def test_f107_the_setup_job_unit_protects_what_an_installer_may_leave_alone():
     d = _directives("filament-kit-setup-job@.service")
-    assert d["ProtectSystem"] == "full" and d["ReadWritePaths"].split() == ["/etc", "/usr"]
+    assert "ProtectSystem" not in d and "ReadWritePaths" not in d and d["ReadOnlyPaths"] == "-/boot -/efi"
     assert d["ProtectHome"] == "read-only" and d["NoNewPrivileges"] == "yes"
     for k in ("RestrictSUIDSGID", "ProtectKernelTunables", "ProtectKernelModules", "User"):
         assert k not in d, k
-    assert d["ExecStart"].endswith("-m filament_kit.helper job-run %i")
+    assert d["ExecStart"].endswith("-m spoolwarden.helper job-run %i")
 
 
 # ---------------------------------------------------------------- P1 class: every path-based file operation in root code
@@ -1280,13 +1277,18 @@ GROUP_F = 'group f owns it (E2: backup.py, backup.sh, the restore and its upload
 TOOL = 'release and build tooling, run by a developer or CI on their own checkout'
 READ = 'a read only (O_NOFOLLOW where it matters), nothing is changed'
 
-MODULE_REASON: dict[str, str] = {
+MODULE_REASON: dict[str, str] = {      # why each package module is safe from root, by path under the package
+    "inventory_api_clients.py": "the API client list: root replaces it atomically in the settings folder (a temporary file beside it, then os.replace); readers only open it",
     'backup/archive.py': GROUP_F,
     'backup/policy.py': GROUP_F,
     'backup/restore_flow.py': GROUP_F,
     'backup_crypt.py': GROUP_F,
     'native_inventory_service.py': "standalone inventory service opens its operator-selected database in mode=rw; "
                                    "HTTP requests cannot select a filesystem path",
+    'inventory_database.py': "create_empty links a new store into an operator-selected folder (temp file, fsync, "
+                             "os.link, never replacing); the service user's own state folder",
+    'inventory_meta.py': "creates and opens the meta file beside inventory.db in the service user's own state folder "
+                         "(temp file, fsync, os.link, never replacing)",
     'backup_io.py': ("group f's wrapper (E12): backup.py reaches files only through it (test_enterprise_c2_f_backup.py "
                      "holds that); by name only where safe_fs is not supported (Windows: the plain_* forms and the "
                      "`dfd is None` branches), on a file the administrator names (copy_in, read_named_file), on zip "
@@ -1333,7 +1335,7 @@ MODULE_REASON: dict[str, str] = {
     'reader_setup.py': 'the reader build for the sudo user: a mkdtemp copy handed to them (follow_symlinks=False), and an output file they named',
     'reader_tokens.py': "a read only (O_NOFOLLOW where it matters), nothing is changed (and the kit's own token store)",
     'release.py': TOOL,
-    'report.py': "root's own paths only (/opt, /etc/systemd, a mkdtemp folder of root's, the root-only report and backups folders): no service user can plant a name there (/var/lib/filament-kit-report, root 0700)",
+    'report.py': "root's own paths only (/opt, /etc/systemd, a mkdtemp folder of root's, the root-only report and backups folders): no service user can plant a name there (/var/backups/filament-kit, root 0700)",
     'setup_console/backup_tab.py': 'group f owns it (E2: backup.py, backup.sh, the restore and its upload); their F-097..F-104 work (kit process)',
     'setup_console/enterprise/__init__.py': NET,
     'setup_console/enterprise/context.py': NET,
@@ -2076,3 +2078,11 @@ def test_p1_the_wrappers_never_follow_a_link_through_a_folder_descriptor():
                 if not (isinstance(fs, ast.Constant) and fs.value is False):
                     bad.append(f"{mod}:{n.lineno} os.{n.func.attr} follows a link")
     assert bad == []
+
+
+def test_module_reason_names_each_module_once():
+    """A repeated key in the MODULE_REASON literal would let the later reason silently replace the earlier one."""
+    tree = ast.parse(Path(__file__).read_text(encoding="utf-8"))
+    literal = next(n.value for n in ast.walk(tree) if isinstance(n, ast.AnnAssign) and getattr(n.target, "id", "") == "MODULE_REASON")
+    keys = [k.value for k in literal.keys if isinstance(k, ast.Constant)]
+    assert sorted(k for k in set(keys) if keys.count(k) > 1) == []

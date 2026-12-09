@@ -1,7 +1,7 @@
 [Unit]
-Description=Spoolwarden Hub (phone pairing, label reading, Spoolman writes)
-After=network-online.target spoolman.service
-# After= only: with the spoolman module off a local Spoolman must stay stopped (Wants= would start it)
+Description=Spoolwarden Hub (phone pairing, label reading, inventory writes)
+After=network-online.target
+# The inventory service orders itself before the Hub (Before= in its own unit); `modules apply` starts it.
 Wants=network-online.target
 
 [Service]
@@ -9,7 +9,7 @@ Type=simple
 User=filament-kit
 Group=filament-kit
 WorkingDirectory=/var/lib/filament-kit
-ExecStart=/opt/filament-kit/venv/bin/python -I -m filament_kit
+ExecStart=/opt/filament-kit/venv/bin/python -I -m spoolwarden
 Restart=on-failure
 RestartSec=5
 ProtectSystem=strict

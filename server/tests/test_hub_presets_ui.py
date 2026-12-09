@@ -11,11 +11,11 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit import cli, profiles_api
-from filament_kit.cli import cmd_catalog_presets
-from filament_kit.profiles import builds
-from filament_kit.profiles import lines as lines_mod
-from filament_kit.setup_console import presets_tab
+from spoolwarden import cli, profiles_api
+from spoolwarden.cli import cmd_catalog_presets
+from spoolwarden.profiles import builds
+from spoolwarden.profiles import lines as lines_mod
+from spoolwarden.setup_console import presets_tab
 
 from test_hub_page_audit import _missing, _node, _serve, hub_app  # noqa: F401
 from test_setup_page import CODE
@@ -181,7 +181,7 @@ return { before, expanded: expand.getAttribute("aria-expanded"), facts: [...deta
 
 
 def test_switched_off_the_section_says_so_and_offers_features(hub_app, tmp_path):
-    from filament_kit import config
+    from spoolwarden import config
     cfg = config.load()
     cfg["modules"]["presets"] = False
     config.save(cfg)

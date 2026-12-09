@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit.bridge import status
-from filament_kit.cli import context
+from spoolwarden.bridge import status
+from spoolwarden.cli import context
 
 DATA = Path(__file__).parent / "data"
 NOW = 1_762_000_000.0
@@ -105,7 +105,7 @@ def test_summarize_lists_the_external_spool_holder():
 
 def test_labels_for_more_units():
     # one label builder (final review M3): layout.label_for; status's id-only helpers are gone
-    from filament_kit.bridge import layout
+    from spoolwarden.bridge import layout
     assert not hasattr(status, "unit_label") and not hasattr(status, "slot_label")
     assert layout.label_for(3, 3) == "D4"
     assert layout.label_for(130, 0) == "HT-C"
@@ -199,8 +199,8 @@ def test_mapping_survives_deltas_within_one_job():
 
 
 def test_status_lines_for_hardware_data(tmp_path, monkeypatch, capsys):
-    from filament_kit import cli
-    from filament_kit.bridge import hardware
+    from spoolwarden import cli
+    from spoolwarden.bridge import hardware
     for name in ("etc", "state", "opt"):
         (tmp_path / name).mkdir(exist_ok=True)
         monkeypatch.setenv(f"FK_{name.upper()}", str(tmp_path / name))
@@ -217,8 +217,8 @@ def test_status_lines_for_hardware_data(tmp_path, monkeypatch, capsys):
 
 
 def test_status_fails_on_a_refused_klipper_override(capsys):
-    from filament_kit import cli
-    from filament_kit.bridge.klipper import hardware as kh
+    from spoolwarden import cli
+    from spoolwarden.bridge.klipper import hardware as kh
     kh._reset_cache()
     try:
         assert context._hardware_lines() is True

@@ -5,10 +5,11 @@ from uuid import UUID, uuid4
 import pytest
 from starlette.testclient import TestClient
 
-from filament_kit import config
-from filament_kit.api import create_app
-from filament_kit.enterprise import rbac
-from filament_kit.plugins.print_management import permissions
+from fakes.hub_settings import NATIVE
+from spoolwarden import config
+from spoolwarden.api import create_app
+from spoolwarden.enterprise import rbac
+from spoolwarden.plugins.print_management import permissions
 
 
 def _login(cur, username, role):
@@ -59,8 +60,8 @@ def test_grants_and_device_context(pg_role_conn):
 def test_private_job_artifact_and_stream_through_http(pg_store, pg_role_conn, tmp_path, monkeypatch):
     import asyncio
     import psycopg
-    from filament_kit.plugins.print_management import private_api
-    from filament_kit.enterprise import policy, sessions
+    from spoolwarden.plugins.print_management import private_api
+    from spoolwarden.enterprise import policy, sessions
     from test_enterprise_pg_ctx_catalog_grants import _seed_role
     from test_enterprise_pg_production import _record
 
@@ -78,7 +79,7 @@ def test_private_job_artifact_and_stream_through_http(pg_store, pg_role_conn, tm
         b, tb = _login(cur, "bob-print", "viewer")
         _, tm = _login(cur, "manager-print", "pm-manager")
     monkeypatch.setenv("FK_STATE", str(tmp_path / "state"))
-    config.save({"modules": {"server": True, "enterprise": True, "print_management": True}})
+    config.save({**NATIVE, "modules": {"server": True, "enterprise": True, "print_management": True}})
     path = config.paths().state / "production" / "artifacts"
     aa, ja = _artifact(owner, a, b"alice private bytes", path)
     ab, jb = _artifact(owner, b, b"bob private bytes", path)
@@ -143,7 +144,7 @@ def test_private_job_artifact_and_stream_through_http(pg_store, pg_role_conn, tm
 
 
 def test_custom_role_upgrade_materializes_na(pg_cluster, pg_template_db):
-    from filament_kit.enterprise.store import migrate
+    from spoolwarden.enterprise.store import migrate
     from test_enterprise_pg_migrations import _fresh_owner_db
 
     with _fresh_owner_db(pg_cluster) as (_, owner):

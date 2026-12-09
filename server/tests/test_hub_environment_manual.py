@@ -1,7 +1,7 @@
 """Exercise manual drying without any telemetry, sensor or physical dryer."""
 import pytest
 
-from filament_kit import config
+from spoolwarden import config
 from test_hub_page_audit import hub_app  # noqa: F401
 from test_hub_presets_ui import _drive
 from test_hub_spools import PRELUDE, hub  # noqa: F401

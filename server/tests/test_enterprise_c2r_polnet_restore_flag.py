@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from filament_kit import backup, cli, output
-from filament_kit import firstrun
+from spoolwarden import backup, cli, output
+from spoolwarden import firstrun
 
 
 @pytest.fixture

@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-STATIC = Path(__file__).resolve().parents[1] / "filament_kit" / "web" / "static"
+STATIC = Path(__file__).resolve().parents[1] / "spoolwarden" / "web" / "static"
 
 STUBS = r"""
 class El {

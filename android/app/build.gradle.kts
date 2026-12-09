@@ -8,15 +8,15 @@ plugins {
 
 // The app carries the kit's version, so nothing here is bumped by hand. The code is the release workflow's formula.
 val kitVersion: MatchResult = Regex("""(?m)^__version__ = "(\d+)\.(\d+)\.(\d+)"\s*$""")
-    .find(rootDir.resolve("../server/filament_kit/__init__.py").readText())
-    ?: error("server/filament_kit/__init__.py has no MAJOR.MINOR.PATCH __version__")
+    .find(rootDir.resolve("../server/spoolwarden/__init__.py").readText())
+    ?: error("server/spoolwarden/__init__.py has no MAJOR.MINOR.PATCH __version__")
 val kitVersionCode = kitVersion.groupValues.let { (_, major, minor, patch) ->
     major.toInt() * 10000 + minor.toInt() * 100 + patch.toInt()
 }
 
 
 android {
-    namespace = "com.thompsonfabco.filamentkit"
+    namespace = "com.thompsonfabco.spoolwarden"
     compileSdk = 37
 
     defaultConfig {
@@ -24,9 +24,10 @@ android {
         minSdk = 29
         targetSdk = 37
         // The update check compares this with the server's app/version.txt; tools/make_release.sh passes the same
-        // FK_VERSION_CODE to this build and writes it to version.txt.
-        versionCode = System.getenv("FK_VERSION_CODE")?.takeIf { it.isNotBlank() }?.let {
-            it.trim().toIntOrNull()?.takeIf { v -> v > 0 } ?: error("FK_VERSION_CODE must be a whole number above 0, got '$it'")
+        // SPOOLWARDEN_VERSION_CODE (or the old FK_VERSION_CODE) to this build and writes it to version.txt.
+        // the new name first, then the old one (tools/make_release.sh still sets FK_VERSION_CODE)
+        versionCode = (System.getenv("SPOOLWARDEN_VERSION_CODE")?.takeIf { it.isNotBlank() } ?: System.getenv("FK_VERSION_CODE"))?.takeIf { it.isNotBlank() }?.let {
+            it.trim().toIntOrNull()?.takeIf { v -> v > 0 } ?: error("SPOOLWARDEN_VERSION_CODE must be a whole number above 0, got '$it'")
         } ?: kitVersionCode
         versionName = kitVersion.groupValues.drop(1).joinToString(".")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -34,8 +35,8 @@ android {
 
     signingConfigs {
         // Release signing comes from the environment only (tools/make_release.sh sets it up).
-        val ksPath = System.getenv("FK_KEYSTORE")
-        val ksPassword = System.getenv("FK_KEYSTORE_PASSWORD")
+        val ksPath = System.getenv("SPOOLWARDEN_KEYSTORE")?.takeIf { it.isNotBlank() } ?: System.getenv("FK_KEYSTORE")
+        val ksPassword = System.getenv("SPOOLWARDEN_KEYSTORE_PASSWORD")?.takeIf { it.isNotBlank() } ?: System.getenv("FK_KEYSTORE_PASSWORD")
         if (!ksPath.isNullOrBlank() && !ksPassword.isNullOrBlank()) {
             create("release") {
                 storeFile = file(ksPath)

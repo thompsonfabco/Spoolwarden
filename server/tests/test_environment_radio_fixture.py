@@ -1,7 +1,7 @@
 """The selected radio capture profile preserves observation uncertainty across duplicate receivers."""
 import pytest
 
-from filament_kit.plugins.environment_monitoring.radio_fixture import inspect_capture
+from spoolwarden.plugins.environment_monitoring.radio_fixture import inspect_capture
 
 
 def captured(data, seconds=0, receiver="workbench"):

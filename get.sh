@@ -12,7 +12,10 @@
 #   --mode M, --modules a,b, --server NAME-OR-IP, --set KEY=VALUE (repeatable, with --modules)
 #                      passed to install.sh (no questions asked when given); --set gives a chosen module a setting
 #                      it needs, e.g. --set web.public_url=https://kit.example.net/filament for web
-#   --token-file FILE  a GitHub token for a private repo (or set FK_GITHUB_TOKEN; with sudo use `sudo -E` or
+#   --migrate          move a Hub that still runs on Spoolman to the built-in inventory (the update of 0.8.0 asks for it; the
+#                      line to run is printed). Answers, only with --migrate: --import-anyway, --repoint-printers,
+#                      --trust-cert SHA256 (passed to install.sh)
+#   --token-file FILE  a GitHub token for a private repo (or set SPOOLWARDEN_GITHUB_TOKEN or FK_GITHUB_TOKEN; with sudo use `sudo -E` or
 #                      the file). The token is never printed and goes only to api.github.com and
 #                      objects.githubusercontent.com over https.
 #   --repo OWNER/NAME, --api URL   another repo, or a mirror of the GitHub API (testing: tools/e2e/run.sh
@@ -23,7 +26,7 @@
 # signature with the release public key carried below (ed25519, checked with the system python3), then
 # downloads the tarball and checks its hash against the signed list. Anything that does not match: it stops and
 # installs nothing. Then it unpacks into a temporary folder, keeps a copy of the verified release in
-# /opt/filament-kit/releases/ (for `filament-kit update --rollback`), runs install.sh with the terminal (so its
+# /opt/filament-kit/releases/ (for `spoolwarden update --rollback`), runs install.sh with the terminal (so its
 # questions work through the pipe; without a terminal install.sh asks nothing) and removes the temporary folder.
 # Piped, sudo (use_pty) starts bash as a background job of its terminal. Under sudo-rs, Ubuntu 25.10+'s default, the
 # first command to touch the terminal (install.sh's questions, apt) stops for good; so before install.sh runs this
@@ -43,6 +46,7 @@ fk_die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 fk_usage() {
     echo "usage: curl -fsSL <get.sh url> | sudo bash -s -- [--version X.Y.Z] [--mode M] [--modules a,b]" >&2
     echo "       [--server NAME-OR-IP] [--set KEY=VALUE]... [--token-file FILE] [--repo OWNER/NAME] [--api URL]" >&2
+    echo "       [--migrate [--import-anyway] [--trust-cert SHA256] [--repoint-printers]]" >&2
     echo "   or: sudo bash get.sh [the same options]" >&2
     exit 2
 }
@@ -116,7 +120,7 @@ fk_outer_tty() {
 # (updates.printers_idle). Every printer's mapping.lock is held (exclusive, not waiting) until this script ends,
 # so neither can start while install.sh stops and replaces the services. A fresh install has no printers yet.
 fk_hold_printers() {
-    local state="${FK_STATE:-/var/lib/filament-kit}" lock fd name
+    local state="${SPOOLWARDEN_STATE:-${FK_STATE:-/var/lib/filament-kit}}" lock fd name
     [ -d "$state/printers" ] || return 0
     for lock in "$state"/printers/*/mapping.lock; do
         [ -e "$lock" ] || continue
@@ -134,7 +138,8 @@ fk_main() {
     local -a pass=()
     while [ $# -gt 0 ]; do
         case "$1" in
-            --version | --mode | --modules | --server | --hub | --set | --token-file | --repo | --api)
+            --migrate | --import-anyway | --repoint-printers) pass+=("$1"); shift ;;
+            --version | --mode | --modules | --server | --hub | --set | --trust-cert | --token-file | --repo | --api)
                 [ $# -ge 2 ] || fk_usage
                 case "$1" in
                     --version) version="$2" ;;
@@ -175,14 +180,14 @@ fk_main() {
 
 Standard library only, no package imports: get.sh carries this file verbatim (between its FK_RELEASE_PY lines,
 kept in step by `tools/sign_release.py sync-get`) and runs it with the system python3 before anything is
-installed; the updater (`filament_kit.updates`) imports it.
+installed; the updater (`spoolwarden.updates`) imports it.
 
 A release holds the tarball `spoolwarden-<version>.tar.gz` (`filament-kit-<version>.tar.gz` up to 0.6.12, still
 read), `SHA256SUMS` (sha256sum lines for every asset) and `SHA256SUMS.sig` (base64 of the ed25519 signature of
 SHA256SUMS, made by release CI with the secret FK_RELEASE_KEY). The signature is checked with PUBKEY below before the tarball is downloaded, then the tarball's
 hash against the signed list; anything that does not match is deleted and nothing is unpacked.
 
-A GitHub token (private repos; `--token-file` or FK_GITHUB_TOKEN) is sent only over https to TOKEN_HOSTS and
+A GitHub token (private repos; `--token-file`, SPOOLWARDEN_GITHUB_TOKEN or FK_GITHUB_TOKEN) is sent only over https to TOKEN_HOSTS and
 never on a redirect; it is never printed.
 """
 from __future__ import annotations
@@ -203,34 +208,42 @@ import urllib.parse
 import urllib.request
 from pathlib import Path, PurePosixPath
 
-REPO = "thompsonfabco/Spoolwarden"
-API = "https://api.github.com"
+REPO = "thompsonfabco/Spoolwarden"  # the GitHub repository releases are read from
+API = "https://api.github.com"  # the GitHub API the release lookup talks to
 # The release public key: ed25519, the raw 32 bytes in base64. Empty until the owner runs
 # `tools/sign_release.py keygen` then `tools/sign_release.py set-pubkey <key>`; nothing verifies without it.
 PUBKEY = "CUwA4XV86H/Orv8A1f7ghiTarDdsPdrpZjQsTvJpJCA="
-TOKEN_HOSTS = frozenset({"api.github.com", "objects.githubusercontent.com"})
-SUMS = "SHA256SUMS"
-SIG = "SHA256SUMS.sig"
-LIMIT_JSON = 4 << 20
-LIMIT_SUMS = 64 << 10
-LIMIT_SIG = 1 << 10
-LIMIT_TARBALL = 1 << 30
+TOKEN_HOSTS = frozenset({"api.github.com", "objects.githubusercontent.com"})  # the only hosts a token is ever sent to
+SUMS = "SHA256SUMS"  # the release asset that lists every asset's hash
+SIG = "SHA256SUMS.sig"  # the release asset holding the signature of SUMS
+LIMIT_JSON = 4 << 20  # most bytes read from an API answer
+LIMIT_SUMS = 64 << 10  # most bytes read from the hash list
+LIMIT_SIG = 1 << 10  # most bytes read from the signature
+LIMIT_TARBALL = 1 << 30  # most bytes downloaded for the release tarball
 # MAJOR.MINOR.PATCH as release.yml allows it (no pre-release tags)
 VERSION_RE = re.compile(r"(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]?)\.(0|[1-9][0-9]?)")
-_SUM_LINE = re.compile(r"([0-9a-f]{64}) [ *]([A-Za-z0-9][A-Za-z0-9._+-]*)")
-_CHUNK = 1 << 16
+_SUM_LINE = re.compile(r"([0-9a-f]{64}) [ *]([A-Za-z0-9][A-Za-z0-9._+-]*)")  # one line of the hash list: hash, then file name
+_CHUNK = 1 << 16  # bytes read per step when hashing or downloading
 
 
 class ReleaseError(Exception):
     """A release could not be found, fetched or verified; the message says which and what to do."""
 
 
-NOT_IN_DEMO = "Not in the demo."      # the same sentence as filament_kit.demo.NOT_IN_DEMO (this file imports no package)
+NOT_IN_DEMO = "Not in the demo."      # the same sentence as spoolwarden.demo.NOT_IN_DEMO (this file imports no package)
+
+
+def _env_first(new: str, old: str, default: str = "") -> str:
+    """The value of `new` if it is set (even empty), else of `old`, else `default` (the same rule as spoolwarden.envnames,
+    which this file cannot import)."""
+    if new in os.environ:
+        return os.environ[new]
+    return os.environ.get(old, default)
 
 
 def _demo_on() -> bool:
     """The Hub's demo is on while <state>/demo/demo.xml is a file (not a link): the demo downloads nothing."""
-    marker = Path(os.environ.get("FK_STATE", "/var/lib/filament-kit")) / "demo" / "demo.xml"
+    marker = Path(_env_first("SPOOLWARDEN_STATE", "FK_STATE", "/var/lib/filament-kit")) / "demo" / "demo.xml"
     try:
         return marker.is_file() and not marker.is_symlink()
     except OSError:
@@ -240,10 +253,10 @@ def _demo_on() -> bool:
 # ---------------------------------------------------------------- ed25519 verification (RFC 8032, section 5.1.7)
 # Verification only: every input is public, so plain integer arithmetic is fine (no constant-time concerns).
 
-_P = 2 ** 255 - 19
-_L = 2 ** 252 + 27742317777372353535851937790883648493
-_D = -121665 * pow(121666, _P - 2, _P) % _P
-_SQRT_M1 = pow(2, (_P - 1) // 4, _P)
+_P = 2 ** 255 - 19  # the prime of the curve's field
+_L = 2 ** 252 + 27742317777372353535851937790883648493  # the order of the base point
+_D = -121665 * pow(121666, _P - 2, _P) % _P  # the curve constant d
+_SQRT_M1 = pow(2, (_P - 1) // 4, _P)  # a square root of -1 in the field
 
 
 def _add(a, b):
@@ -299,8 +312,8 @@ def _decompress(s: bytes):
     return (x, y, 1, x * y % _P)
 
 
-_GY = 4 * pow(5, _P - 2, _P) % _P
-_G = (_recover_x(_GY, 0), _GY, 1, _recover_x(_GY, 0) * _GY % _P)
+_GY = 4 * pow(5, _P - 2, _P) % _P  # y of the base point
+_G = (_recover_x(_GY, 0), _GY, 1, _recover_x(_GY, 0) * _GY % _P)  # the base point, in extended coordinates
 
 
 def ed25519_verify(public: bytes, message: bytes, signature: bytes) -> bool:
@@ -359,7 +372,7 @@ def parse_sums(data: bytes) -> dict[str, str]:
     return out
 
 
-_IDENTITY = (0, 1, 1, 0)
+_IDENTITY = (0, 1, 1, 0)  # the neutral point, in extended coordinates
 
 
 def small_order(point) -> bool:
@@ -609,7 +622,7 @@ def extract(tarball: Path, version: str, dest: Path) -> Path:
 # ---------------------------------------------------------------- command line (get.sh)
 
 def read_token(token_file: str | None) -> str | None:
-    """FK_GITHUB_TOKEN, else the first line of `token_file`. Never printed."""
+    """SPOOLWARDEN_GITHUB_TOKEN or FK_GITHUB_TOKEN, else the first line of `token_file`. Never printed."""
     if token_file:
         try:
             with open(token_file, encoding="utf-8") as fh:
@@ -619,7 +632,7 @@ def read_token(token_file: str | None) -> str | None:
         if not tok:
             raise ReleaseError(f"the token file {token_file} is empty")
         return tok
-    return os.environ.get("FK_GITHUB_TOKEN", "").strip() or None
+    return _env_first("SPOOLWARDEN_GITHUB_TOKEN", "FK_GITHUB_TOKEN").strip() or None
 
 
 def keep(version: str, src: Path, store: Path) -> Path:

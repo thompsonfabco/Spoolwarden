@@ -10,7 +10,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-PKG = ROOT / "server" / "filament_kit"
+PKG = ROOT / "server" / "spoolwarden"
 
 # Also the command or an identifier: `sudo ` and `sudo|` before it, a user or group (`-u`, `-g`, `root:`), and a string
 # that is only the name (a unit or user prefix, a file name part).
@@ -70,7 +70,7 @@ def sources():
         for f in sorted(p.iterdir()):
             if f.suffix in (".js", ".css", ".html"):
                 out.append((f.relative_to(ROOT).as_posix(), _script_lines(f)))
-    out.append(("server/filament_kit/updates.py", _py_texts(PKG / "updates.py")))
+    out.append(("server/spoolwarden/updates.py", _py_texts(PKG / "updates.py")))
     for f in sorted((PKG / "setup_page").rglob("*.py")):
         out.append((f.relative_to(ROOT).as_posix(), _py_texts(f)))
     for f in sorted((ROOT / "install").rglob("*.sh")):

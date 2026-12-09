@@ -3,7 +3,7 @@ import json
 import struct
 from pathlib import Path
 
-from fksync.studio import OrcaFolders
+from sw_sync.studio import OrcaFolders
 
 USER_ID = "0f0e0d0c-1111-2222-3333-444455556666"
 BBL_SYSTEM = {
@@ -41,7 +41,7 @@ KEYS = ["chamber_temperature", "filament_flow_ratio", "filament_type", "filament
 
 
 def opc_blob(records: list[dict]) -> bytes:
-    """A small ZCRO blob in Orca 2.5.0's layout (as far as fksync.orca_opc reads it). Each record:
+    """A small ZCRO blob in Orca 2.5.0's layout (as far as sw_sync.orca_opc reads it). Each record:
     {name, path?, inherits?, instantiation ("true"), setting_id?, filament_id?, filament_type?, vendor?}."""
     out = bytearray(b"ZCRO" + struct.pack("<IQII", 2, 0, 0x1234, 2))
     out += _s("OrcaFilamentLibrary") + _s("2.4.0.24")

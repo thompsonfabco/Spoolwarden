@@ -12,10 +12,10 @@ from starlette.testclient import TestClient
 pytest.importorskip("paho.mqtt")
 pytest.importorskip("cryptography")
 
-from filament_kit import config, pairing  # noqa: E402
-from filament_kit.api import create_app  # noqa: E402
-from filament_kit.bridge import family, registry  # noqa: E402
-from filament_kit.bridge.connection import Manager  # noqa: E402
+from spoolwarden import config, pairing  # noqa: E402
+from spoolwarden.api import create_app  # noqa: E402
+from spoolwarden.bridge import family, registry  # noqa: E402
+from spoolwarden.bridge.connection import Manager  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "e2e"))
 import fake_printer  # noqa: E402

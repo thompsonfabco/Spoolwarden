@@ -15,17 +15,17 @@ from types import SimpleNamespace
 import enterprise_seal
 import pytest
 
-from filament_kit import config, pairing, helper as setup_helper
-from filament_kit.enterprise import policy, scheduler, users
-from filament_kit.enterprise.auth import helper_client, policy_eval, signin
-from filament_kit.enterprise.auth.types import Assurance
-from filament_kit.enterprise.store import render
+from spoolwarden import config, pairing, helper as setup_helper
+from spoolwarden.enterprise import policy, scheduler, users
+from spoolwarden.enterprise.auth import helper_client, policy_eval, signin
+from spoolwarden.enterprise.auth.types import Assurance
+from spoolwarden.enterprise.store import render
 
 from floor_vectors import VECTORS
 
 ADMIN_PW = "Tq7-zebra-lantern-91"
 OPS_PW = "Op-long-pass-4421-x"
-MANIFEST = Path(__file__).resolve().parents[1] / "filament_kit" / "enterprise" / "store" / "manifest.xml"
+MANIFEST = Path(__file__).resolve().parents[1] / "spoolwarden" / "enterprise" / "store" / "manifest.xml"
 _LDAP_CFG = {"url": "ldaps://dir.example.test:636", "bind_dn": "cn=svc,dc=example,dc=test",
              "base_dn": "dc=example,dc=test"}
 
@@ -58,7 +58,7 @@ def _manifest_functions() -> dict[tuple[str, str], ET.Element]:
 def test_w04_the_manifest_and_render_list_the_floor_and_own_account_helpers():
     """Before: both still named ctx._ldap_exempt_p, which 0002 no longer creates, and neither named the two new
     internal helpers or ctx.own_account."""
-    from filament_kit.enterprise.store.render import roles as render_roles
+    from spoolwarden.enterprise.store.render import roles as render_roles
     funcs = _manifest_functions()
     assert ("ctx", "_ldap_exempt_p") not in funcs
     assert ("ctx", "_ldap_exempt_p") not in render_roles._INTERNAL_CTX_FUNCS
@@ -253,7 +253,7 @@ def test_w10_the_locked_count_still_lets_a_sync_deactivate_one_of_two(env):
 
 def test_a_same_host_restore_carries_the_live_step_up_and_sso_columns(env, pg_cluster, pg_db, pg_role_conn,
                                                                      tmp_path):
-    from filament_kit.enterprise.store import restore
+    from spoolwarden.enterprise.store import restore
 
     users.create_user("boss", "administrator", password=ADMIN_PW)
     live_contexts = ["urn:example:mfa-one", "urn:example:mfa-two"]

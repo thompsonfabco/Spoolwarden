@@ -2,7 +2,7 @@
 removing one fails here. Adding a kind or a value name is fine (the sets below are checked as "at least")."""
 import pytest
 
-from filament_kit import event_kinds as ek
+from spoolwarden import event_kinds as ek
 
 R, C = ek.RAISES, ek.CLEARS
 

@@ -1,8 +1,8 @@
 """The server's address when pairing by hand: a name, an IPv4 or an IPv6 address, with or without a port; kept as typed."""
 import pytest
 
-from fksync import client
-from fksync.__main__ import _parse_address
+from sw_sync import client
+from sw_sync.__main__ import _parse_address
 
 
 @pytest.mark.parametrize("text, host, port", [

@@ -11,10 +11,11 @@ from typing import Any
 
 from starlette.applications import Starlette
 from starlette.requests import Request
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
 VERSION = "0.27.0"
+V1 = "/api/v1"   # the route prefix of the routes added for the native service
 
 
 def new_store() -> dict[str, Any]:
@@ -22,6 +23,7 @@ def new_store() -> dict[str, Any]:
         "vendors": {}, "filaments": {}, "spools": {},
         "fields": {"spool": [], "filament": [], "vendor": []},
         "next": {"vendor": 1, "filament": 1, "spool": 1},
+        "settings": {},   # setting key -> JSON text of its value (the setting routes of NI-1)
     }
 
 
@@ -38,6 +40,14 @@ def _filament_view(store: dict, f: dict) -> dict:
     vid = out.pop("vendor_id", None)
     out["vendor"] = copy.deepcopy(store["vendors"][vid]) if vid else None
     return out
+
+
+def _page(request: Request, rows: list) -> JSONResponse:
+    """A list answer as the 7913 routes give it: `offset`, `limit` and the total before paging in `X-Total-Count`."""
+    q = request.query_params
+    start = int(q.get("offset") or 0)
+    end = start + int(q["limit"]) if q.get("limit") else None
+    return JSONResponse(rows[start:end], headers={"X-Total-Count": str(len(rows))})
 
 
 def _spool_view(store: dict, s: dict) -> dict:
@@ -91,7 +101,7 @@ def app(store: dict[str, Any] | None = None) -> Starlette:
 
     async def vendors(request: Request):
         if request.method == "GET":
-            return JSONResponse(list(store["vendors"].values()))
+            return _page(request, list(store["vendors"].values()))
         b = await request.json()
         if not b.get("name"):
             return _err("name required", 422)
@@ -105,7 +115,7 @@ def app(store: dict[str, Any] | None = None) -> Starlette:
 
     async def filaments(request: Request):
         if request.method == "GET":
-            return JSONResponse([_filament_view(store, f) for f in store["filaments"].values()])
+            return _page(request, [_filament_view(store, f) for f in store["filaments"].values()])
         b = await request.json()
         vid = b.get("vendor_id")
         if vid is not None and vid not in store["vendors"]:
@@ -123,10 +133,38 @@ def app(store: dict[str, Any] | None = None) -> Starlette:
         store["filaments"][f["id"]] = f
         return JSONResponse(_filament_view(store, f))
 
+    async def vendor_one(request: Request):
+        """`PATCH` and `DELETE /vendor/{id}` (NI-1): a delete is refused with 409 `used_by` while a filament uses it."""
+        v = store["vendors"].get(int(request.path_params["id"]))
+        if not v:
+            return _err("Vendor not found", 404)
+        if request.method == "DELETE":
+            used = sum(1 for f in store["filaments"].values() if f.get("vendor_id") == v["id"])
+            if used:
+                return JSONResponse({"message": "Vendor is used by filaments", "used_by": used}, status_code=409)
+            del store["vendors"][v["id"]]
+            return Response(status_code=204)
+        if request.method == "PATCH":
+            b = await request.json()
+            if (bad := _check_extra(store, "vendor", b.get("extra"))):
+                return bad
+            for k, val in b.items():
+                if k == "extra":
+                    v["extra"] = {**(v.get("extra") or {}), **val}
+                elif k != "id":
+                    v[k] = val
+        return JSONResponse(v)
+
     async def filament_one(request: Request):
         f = store["filaments"].get(int(request.path_params["id"]))
         if not f:
             return _err("Filament not found", 404)
+        if request.method == "DELETE":      # NI-1: 409 `used_by` while a spool (archived included) uses it
+            used = sum(1 for s in store["spools"].values() if s["filament_id"] == f["id"])
+            if used:
+                return JSONResponse({"message": "Filament is used by spools", "used_by": used}, status_code=409)
+            del store["filaments"][f["id"]]
+            return Response(status_code=204)
         if request.method == "PATCH":  # like Spoolman: extra keys are upserted, the others are kept
             b = await request.json()
             if (bad := _check_extra(store, "filament", b.get("extra"))):
@@ -161,7 +199,7 @@ def app(store: dict[str, Any] | None = None) -> Starlette:
             items = list(store["spools"].values())
             if request.query_params.get("allow_archived", "false") != "true":
                 items = [s for s in items if not s["archived"]]
-            return JSONResponse([_spool_view(store, s) for s in items])
+            return _page(request, [_spool_view(store, s) for s in items])
         b = await request.json()
         fid = b.get("filament_id")
         if fid not in store["filaments"]:
@@ -219,9 +257,15 @@ def app(store: dict[str, Any] | None = None) -> Starlette:
         entity, key = request.path_params["entity"], request.path_params["key"]
         if entity not in store["fields"]:
             return _err("Unknown entity", 404)
-        if any(f["key"] == key for f in store["fields"][entity]):
-            return _err("Field with this key already exists", 409)
         b = await request.json()
+        if "field_type" not in b and not any(f["key"] == key for f in store["fields"][entity]):
+            return _err("field_type is required for a new field", 400)
+        same = [f for f in store["fields"][entity] if f["key"] == key]
+        if same:       # NI-1's service renames and reorders; it never changes a type
+            if b.get("field_type", same[0]["field_type"]) != same[0]["field_type"]:
+                return _err("A field's type cannot be changed", 400)
+            same[0].update({k: b[k] for k in ("name", "order", "unit", "default_value", "choices", "multi_choice") if k in b})
+            return JSONResponse(store["fields"][entity])
         f = {"name": b.get("name", key), "order": b.get("order", 0),
              "field_type": b.get("field_type", "text"), "key": key, "entity_type": entity}
         for opt in ("unit", "default_value", "choices", "multi_choice"):
@@ -230,11 +274,31 @@ def app(store: dict[str, Any] | None = None) -> Starlette:
         store["fields"][entity].append(f)
         return JSONResponse(store["fields"][entity])
 
+    async def setting(request: Request):
+        """`GET /setting/{key}` and `POST /setting/currency` (NI-1): the value is JSON text, `currency` the only writable."""
+        key = request.path_params["key"]
+        if request.method == "POST":
+            if key != "currency":
+                return _err("Only the currency can be set", 405)
+            b = await request.json()
+            try:
+                code = json.loads(b.get("value"))
+            except (TypeError, ValueError):
+                code = None
+            if not (isinstance(code, str) and len(code) == 3 and code.isalpha()):
+                return _err("currency is a three-letter code", 422)
+            store["settings"][key] = b["value"]
+        value = store["settings"].get(key)
+        return JSONResponse({"key": key, "value": value if value is not None else json.dumps("EUR"),
+                             "is_set": value is not None, "type": "string"})
+
     return Starlette(routes=[
         Route("/api/v1/info", info),
         Route("/api/v1/vendor", vendors, methods=["GET", "POST"]),
+        Route(V1 + "/vendor/{id:int}", vendor_one, methods=["GET", "PATCH", "DELETE"]),
+        Route(V1 + "/setting/{key}", setting, methods=["GET", "POST"]),
         Route("/api/v1/filament", filaments, methods=["GET", "POST"]),
-        Route("/api/v1/filament/{id:int}", filament_one, methods=["GET", "PATCH"]),
+        Route("/api/v1/filament/{id:int}", filament_one, methods=["GET", "PATCH", "DELETE"]),
         Route("/api/v1/spool", spools, methods=["GET", "POST"]),
         Route("/api/v1/spool/{id:int}", spool_one, methods=["GET", "PATCH"]),
         Route("/api/v1/spool/{id:int}/use", spool_use, methods=["PUT"]),

@@ -8,7 +8,7 @@ import sys
 
 import pytest
 
-from filament_kit import alerts, alerts_api, cli, config, event_sink, events, inventory, iso_time, output, status
+from spoolwarden import alerts, alerts_api, cli, config, event_sink, events, inventory, iso_time, output, status
 
 RULES = {"pla_location": "Rack 1", "box_prefix": "Storage box ", "box_count": 2, "overflow": "Overflow",
          "sealed_location": "Sealed stock"}
@@ -72,7 +72,7 @@ def test_alerts_json_is_the_answer_of_the_route(capsys):
 
 
 def test_rule_queue_shows_only_operator_metadata(capsys, env, store):
-    from filament_kit import operational_state, rule_journal
+    from spoolwarden import operational_state, rule_journal
     write(store, "print.finished")
     eid = store.last_id()
     path = env / "state" / rule_journal.FILE
@@ -280,8 +280,8 @@ def test_the_command_line_as_root_writes_the_hubs_events_and_leaves_the_sink_as_
 # ---------------------------------------------------------------- spools low
 
 def test_spools_low_lists_the_least_filament_first_with_stock_and_the_last_one(capsys, spoolman_url, monkeypatch):
-    from filament_kit.spoolman import Spoolman
-    sm = Spoolman(spoolman_url)
+    from spoolwarden.inventory_client import InventoryClient
+    sm = InventoryClient(spoolman_url)
     sm.ensure_fields()
     ids = spools(sm, 96, 140, 600)
     monkeypatch.setattr(cli.context, "_default_spoolman", lambda: sm)
@@ -297,8 +297,8 @@ def test_spools_low_lists_the_least_filament_first_with_stock_and_the_last_one(c
 
 
 def test_spools_low_with_none_low_says_so_with_the_limit(capsys, spoolman_url, monkeypatch):
-    from filament_kit.spoolman import Spoolman
-    sm = Spoolman(spoolman_url)
+    from spoolwarden.inventory_client import InventoryClient
+    sm = InventoryClient(spoolman_url)
     sm.ensure_fields()
     spools(sm, 600)
     monkeypatch.setattr(cli.context, "_default_spoolman", lambda: sm)
@@ -307,8 +307,8 @@ def test_spools_low_with_none_low_says_so_with_the_limit(capsys, spoolman_url, m
 
 
 def test_the_last_one_is_marked_and_the_stock_counts_other_spools(capsys, spoolman_url, monkeypatch):
-    from filament_kit.spoolman import Spoolman
-    sm = Spoolman(spoolman_url)
+    from spoolwarden.inventory_client import InventoryClient
+    sm = InventoryClient(spoolman_url)
     sm.ensure_fields()
     spools(sm, 90)
     monkeypatch.setattr(cli.context, "_default_spoolman", lambda: sm)
@@ -363,7 +363,7 @@ def test_status_says_when_the_alert_settings_cannot_be_saved_or_read(capsys, env
 def test_status_json_carries_the_numbers(capsys, store, spoolman_url, monkeypatch):
     write(store, "spool.low", {"spool": "1"}, {"type": "spool", "id": "1", "name": "x"})
     cfg = config.load()
-    cfg["spoolman_url"] = spoolman_url
+    cfg.update(inventory_backend="native", spoolman_url=spoolman_url)   # the fake answers as the built-in inventory (conftest.spoolman_url)
     config.save(cfg)
     rc, out, _ = run(capsys, "status", "--json")
     doc = json.loads(out)

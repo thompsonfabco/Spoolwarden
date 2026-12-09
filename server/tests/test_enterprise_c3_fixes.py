@@ -14,12 +14,12 @@ from starlette.testclient import TestClient
 import enterprise_seal
 import pytest
 
-from filament_kit import backup, config, events, pairing, report, setup_code, helper as setup_helper, setup_page, trusted
-from filament_kit.helper import _jobs as helper_jobs
-from filament_kit.enterprise import policy, rbac, service_accounts, sessions, users
-from filament_kit.enterprise.users import roles_binding as users_rb
-from filament_kit.enterprise.auth import helper_client, signin
-from filament_kit.enterprise.store import break_glass, errors as store_errors, network_lkg
+from spoolwarden import backup, config, events, pairing, report, setup_code, helper as setup_helper, setup_page, trusted
+from spoolwarden.helper import _jobs as helper_jobs
+from spoolwarden.enterprise import policy, rbac, service_accounts, sessions, users
+from spoolwarden.enterprise.users import roles_binding as users_rb
+from spoolwarden.enterprise.auth import helper_client, signin
+from spoolwarden.enterprise.store import break_glass, errors as store_errors, network_lkg
 
 BASE = "https://workshop-hub:8710"
 ORIGIN = {"Origin": BASE}
@@ -113,7 +113,7 @@ def test_rh001_unsealed_local_builtin_admin_with_code_succeeds_while_federated_a
         admins_local_only=False,
     )
     started: list[str] = []
-    from filament_kit.helper import server as helper_server
+    from spoolwarden.helper import server as helper_server
     for mod in (helper_jobs, helper_server):
         monkeypatch.setattr(mod, "_start_job", lambda name, why="", checked=False: started.append(name))
 
@@ -343,7 +343,7 @@ def test_rh004_restore_upload_and_password_include_etc_files_and_host_files(ente
     for name in ("cert.pem", "key.pem", "setup_code"):
         assert name in d_pw["host_files"], (name, d_pw)
 
-    js_path = Path(__file__).resolve().parents[1] / "filament_kit" / "setup_static" / "setup_backup.js"
+    js_path = Path(__file__).resolve().parents[1] / "spoolwarden" / "setup_static" / "setup_backup.js"
     js_text = js_path.read_text(encoding="utf-8")
     assert "s.etc_files" in js_text and "s.host_files" in js_text
 
@@ -467,7 +467,7 @@ def test_rh009_setup_css_503_on_store_unavailable_and_proxy_cache_invalidated_on
 
 
 def test_rh010_pg_event_store_read_stops_at_read_rows_max(enterprise_env, monkeypatch, pg_store):
-    from filament_kit.enterprise.store import get as get_store
+    from spoolwarden.enterprise.store import get as get_store
 
     monkeypatch.setattr(events.PgEventStore, "_open_write", staticmethod(lambda _st: get_store("helper").write.helper()))
     st = events.PgEventStore()
@@ -678,8 +678,8 @@ def test_ri003_2fa_enrolled_unsealed_local_admin_with_code_gets_401_even_when_mf
 
 
 def test_ri004_since_at_subsecond_precision_and_newest_wait_returns_promptly(enterprise_env, monkeypatch):
-    from filament_kit.enterprise.store import get as get_store
-    from filament_kit.enterprise.store.repos import events as events_repo
+    from spoolwarden.enterprise.store import get as get_store
+    from spoolwarden.enterprise.store.repos import events as events_repo
 
     monkeypatch.setattr(events.PgEventStore, "_open_write", staticmethod(lambda _st: get_store("helper").write.helper()))
     with get_store("helper").write.helper() as tx:
@@ -809,7 +809,7 @@ def test_ri005_signin_begin_off_allowlist_invokes_helper_factor_verify(enterpris
     assert out_cont_init.state == "CHALLENGE"
     assert not any(op == "enterprise_factor_verify" for op, _ in calls), calls
 
-    from filament_kit.enterprise import ldap_auth
+    from spoolwarden.enterprise import ldap_auth
 
     pol = policy.load_policy()
     pol["toggles"].update({"ldap_sso": True, "admins_local_only": False})
@@ -899,8 +899,8 @@ def test_ri005_signin_begin_off_allowlist_invokes_helper_factor_verify(enterpris
 
 
 def test_ri006_pg_event_store_read_prefix_kind_stops_at_read_rows_max(enterprise_env, monkeypatch):
-    from filament_kit import audit_read, health
-    from filament_kit.enterprise.store import get as get_store
+    from spoolwarden import audit_read, health
+    from spoolwarden.enterprise.store import get as get_store
 
     monkeypatch.setattr(events.PgEventStore, "_open_write", staticmethod(lambda _st: get_store("helper").write.helper()))
     st = events.PgEventStore()
@@ -1022,9 +1022,9 @@ def test_ri006_pg_event_store_read_prefix_kind_stops_at_read_rows_max(enterprise
 
 
 def test_rj005_http_events_since_at_preserves_subseconds(enterprise_env, monkeypatch):
-    from filament_kit import alerts_api
-    from filament_kit.enterprise.store import get as get_store
-    from filament_kit.enterprise.store.repos import events as events_repo
+    from spoolwarden import alerts_api
+    from spoolwarden.enterprise.store import get as get_store
+    from spoolwarden.enterprise.store.repos import events as events_repo
 
     monkeypatch.setattr(events.PgEventStore, "_open_write", staticmethod(lambda _st: get_store("helper").write.helper()))
     with get_store("helper").write.helper() as tx:
@@ -1068,7 +1068,7 @@ def test_rj005_http_events_since_at_preserves_subseconds(enterprise_env, monkeyp
     ids = [e["id"] for e in r.json().get("events", [])]
     assert ids == [h2] and h0 not in ids and h1 not in ids, (ids, h0, h1, h2)
 
-    from filament_kit import api
+    from spoolwarden import api
 
     api_client = TestClient(api.create_app())
     tok = pairing.redeem_code(pairing.issue("Pixel").code)
@@ -1087,7 +1087,7 @@ def test_rj005_http_events_since_at_preserves_subseconds(enterprise_env, monkeyp
 
 @pytest.mark.skipif(sys.platform.startswith("win"), reason="Windows TCP connect timeout on stopped pg_cluster")
 def test_ri007_real_pg_stop_break_glass_routes_and_sanitized_503(enterprise_env, pg_cluster):
-    from filament_kit.enterprise import store as store_pkg
+    from spoolwarden.enterprise import store as store_pkg
 
     users.create_user("boss", "administrator", password=ADMIN_PW)
     _multiuser()

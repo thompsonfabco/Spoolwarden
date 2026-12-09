@@ -20,9 +20,9 @@ import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
-from filament_kit import audit_read, cli, config, event_sink, events, pairing, helper as setup_helper, setup_page
-from filament_kit.helper import _access_subset, _auth_users, ops_enterprise_policy, ops_enterprise_secrets
-from filament_kit.enterprise import (
+from spoolwarden import audit_read, cli, config, event_sink, events, pairing, helper as setup_helper, setup_page
+from spoolwarden.helper import _access_subset, _auth_users, ops_enterprise_policy, ops_enterprise_secrets
+from spoolwarden.enterprise import (
     ldap_auth,
     oidc_auth,
     policy,
@@ -34,10 +34,10 @@ from filament_kit.enterprise import (
     sessions,
     users,
 )
-from filament_kit.enterprise.auth import helper_client
-from filament_kit.enterprise.store import get as get_store
-from filament_kit.enterprise.store.errors import StoreUnavailable
-from filament_kit.enterprise.store.repos import federation as fed_repos
+from spoolwarden.enterprise.auth import helper_client
+from spoolwarden.enterprise.store import get as get_store
+from spoolwarden.enterprise.store.errors import StoreUnavailable
+from spoolwarden.enterprise.store.repos import federation as fed_repos
 
 ORIGIN = {"Origin": "https://workshop-hub:8710"}
 ADMIN_PW = "Tq7-zebra-lantern-91"
@@ -992,7 +992,7 @@ def test_account_made_before_owner_links_is_disabled_by_creator_name():
 
 
 def test_unreadable_disable_list_fails_closed(monkeypatch):
-    from filament_kit.enterprise import store as ent_store
+    from spoolwarden.enterprise import store as ent_store
 
     users.create_user("boss", "administrator", password=ADMIN_PW)
     tok, _ = service_accounts.create_service_account("ci", "viewer")
@@ -1129,7 +1129,7 @@ def test_kit_context_disable_is_durable_with_etc_read_only(emitted):
 
 
 def test_service_account_disable_with_no_writable_store_is_reported(monkeypatch, emitted):
-    from filament_kit.enterprise.store.repos import service_accounts as sa_repos
+    from spoolwarden.enterprise.store.repos import service_accounts as sa_repos
 
     users.create_user("boss", "administrator", password=ADMIN_PW)
     owner = users.create_user("nia", "operator", password=ADMIN_PW)

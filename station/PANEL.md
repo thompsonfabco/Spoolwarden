@@ -7,7 +7,7 @@ The Weigh Station panel uses an ESP32-C3 Super Mini connected by USB (native ser
 - a 3-wire passive buzzer, and a speaker on a MAX98357 amplifier module that says what happened;
 - a BME280 (or BMP280 + AHT20) for room air.
 
-The C3 handles input and output. The station service (`filament_kit.station`) controls the workflow, display text and speech. Workflow changes do not normally require a panel firmware update. A USB webcam on the station PC photographs new
+The C3 handles input and output. The station service (`spoolwarden.station`) controls the workflow, display text and speech. Workflow changes do not normally require a panel firmware update. A USB webcam on the station PC photographs new
 spools for recognition. The station is installed as the `station` module (`spoolwarden modules`) and runs as
 `filament-kit-station.service`.
 
@@ -51,7 +51,7 @@ Red cancels at any step (except in `camera` with photos taken, where a short red
 | done | nothing: back to idle after 10 s | three blinks | off | "Saved" and the server's text |
 | phone (recognition unavailable or unsuccessful) | use the phone app; red starts over | off | on | "Use phone" and why |
 
-- A linked tag (already on a spool in Spoolman) skips the camera, from lookup straight to weigh.
+- A linked tag (already on a spool in the inventory) skips the camera, from lookup straight to weigh.
 - A linked tag whose spool is checked out (loaded into a printer, not yet returned) is returned instead: where it waits to
   be weighed the display reads "Returning", a short press of yellow weighs it and a long press returns it. See
   [Checked-out spools](../docs/user-guide.md#at-the-weigh-station).
@@ -111,7 +111,7 @@ it is). After 5 s without an `L` (service stopped), the panel turns its lamps of
 
 **Speech.** The PC makes each phrase with Piper, using its `en_US-libritts_r-medium` voice, speaker 0 (see the
 third-party notices below). The voices the kit knows are one table in
-`filament_kit/station/voice.py`, with their download address, pinned SHA-256 hashes and licence; the default voice is
+`spoolwarden/station/voice.py`, with their download address, pinned SHA-256 hashes and licence; the default voice is
 one line at its top, and `station.voice` (or `STATION_PIPER_VOICE`, a model path) picks another. The service loads the voice once at start, which takes about a second, and then makes each phrase in about
 0.1 s. Without Piper or its voice model, or with `station.tts` set to `espeak` (`STATION_TTS=espeak`), it uses
 espeak-ng instead. For a C3 panel, ffmpeg then filters the phrase with a high-pass at 150 Hz, a low-pass at 3.6 kHz
@@ -272,7 +272,7 @@ on later) installs piper-tts (the `[station-tts]` extra) and the Piper voice whe
 `/opt/filament-kit/resources/voice` (60-80 MB), from one pinned piper-voices commit and checked against the pinned
 hashes, skipped when offline (run `sudo spoolwarden modules apply` again later). A file that doesn't match is a
 warning, never a failed install: espeak-ng speaks. Nothing is downloaded with `station.speech` off, with `station.tts`
-set to `espeak` (`sudo spoolwarden config`, then **7) Station voice**), or with `FK_STATION_TTS=espeak`. It also
+set to `espeak` (`sudo spoolwarden config`, then **7) Station voice**), or with `SPOOLWARDEN_STATION_TTS=espeak` (the old name `FK_STATION_TTS` works too). It also
 installs espeak-ng and ffmpeg and gives the service the `video` group for the webcam.
 
 Offline tests (Linux / WSL):
@@ -281,7 +281,7 @@ Offline tests (Linux / WSL):
   compensation against the datasheet example, and the AHT20 CRC and decoding (`pio test -d station/panel -e native`).
 - `server/tests/test_station_flow_panel.py` drives the flow and the panel relay against a fake
   server and a recording serial port; `test_station_flow_e2e.py` runs the flow against the real kit API (TLS, fake
-  Spoolman, fake Claude); `test_station_panel.py` covers speech framing and timing, the photo and AIR; and
+  inventory, fake Claude); `test_station_panel.py` covers speech framing and timing, the photo and AIR; and
   `test_station_voice.py` the Piper voice and its download.
 
 ## Third-party notices

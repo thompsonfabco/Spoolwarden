@@ -3,7 +3,7 @@ from collections import namedtuple
 
 import pytest
 
-from filament_kit import alerts, config, inventory
+from spoolwarden import alerts, config, inventory
 
 Usage = namedtuple("Usage", "total used free")
 GB = 1000 ** 3
@@ -84,7 +84,7 @@ def test_items_are_the_sizes_of_what_spoolwarden_keeps(state, monkeypatch):
     (state / "opt" / "local-intake").mkdir()
     (state / "opt" / "local-intake" / "m.bin").write_bytes(b"z" * 5000)
     (state / "state" / "server.log").write_bytes(b"l" * 40)
-    monkeypatch.setattr("filament_kit.intake_history._size", lambda: 77)
+    monkeypatch.setattr("spoolwarden.intake_history._size", lambda: 77)
     got = {i["key"]: i["bytes"] for i in alerts.items()}
     assert got == {"backups": 1000, "photos": 77, "reader": 5000, "events": 300, "logs": 40}
     assert [i["key"] for i in alerts.items()] == ["backups", "photos", "reader", "events", "logs"]

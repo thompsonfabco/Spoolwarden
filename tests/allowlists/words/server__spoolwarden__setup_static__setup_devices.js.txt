@@ -1,0 +1,1 @@
+server/spoolwarden/setup_static/setup_devices.js | "station" | 2 | identifier, not shown (module name, device type and scope values)

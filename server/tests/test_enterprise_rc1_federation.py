@@ -20,17 +20,17 @@ import enterprise_seal
 import pytest
 from starlette.datastructures import Headers
 
-from filament_kit import config, event_sink, pairing, setup_code, helper as setup_helper, setup_page
-from filament_kit.api import create_app, middleware as api
-from filament_kit.api import routes_enterprise as api_ent
-from filament_kit.enterprise import mfa, oidc_auth, policy, saml_auth, secrets_store, sessions, users
-from filament_kit.enterprise.auth import helper_client, signin
-from filament_kit.enterprise.auth.types import ClientContext
-from filament_kit.enterprise.store import break_glass
-from filament_kit.enterprise.store import get as get_store
-from filament_kit.enterprise.store.errors import StoreUnavailable
-from filament_kit.enterprise.store.repos import lockout as lockout_repo
-from filament_kit.enterprise.store.repos import sessions as sessions_repo
+from spoolwarden import config, event_sink, pairing, setup_code, helper as setup_helper, setup_page
+from spoolwarden.api import create_app, middleware as api
+from spoolwarden.api import routes_enterprise as api_ent
+from spoolwarden.enterprise import mfa, oidc_auth, policy, saml_auth, secrets_store, sessions, users
+from spoolwarden.enterprise.auth import helper_client, signin
+from spoolwarden.enterprise.auth.types import ClientContext
+from spoolwarden.enterprise.store import break_glass
+from spoolwarden.enterprise.store import get as get_store
+from spoolwarden.enterprise.store.errors import StoreUnavailable
+from spoolwarden.enterprise.store.repos import lockout as lockout_repo
+from spoolwarden.enterprise.store.repos import sessions as sessions_repo
 
 ISS = "https://oidc.example.test"
 CLIENT_ID = "spoolwarden"
@@ -269,14 +269,14 @@ def test_rf011_the_victims_own_saml_response_completes(env):
 
 
 def test_rf011_cookie_nonce_is_dropped_from_every_client_proof():
-    from filament_kit.setup_console import enterprise as enterprise_tab
+    from spoolwarden.setup_console import enterprise as enterprise_tab
 
     for sanitize in (api_ent._sanitize_proof, enterprise_tab._sanitize_proof):
         assert sanitize({"cookie_nonce": "fk_x", "saml_response": "r"}) == {"saml_response": "r"}
 
 
 def test_rf011_federated_providers_refuse_a_surface_they_do_not_declare(env):
-    from filament_kit.enterprise.auth import registry
+    from spoolwarden.enterprise.auth import registry
 
     pol = policy.load_policy()
     for pid in ("oidc", "saml"):
@@ -487,7 +487,7 @@ def test_rf036_a_role_change_waits_for_a_mint_in_flight(env, pg_store):
 
 @pytest.fixture
 def sm(spoolman_url):
-    from filament_kit.spoolman import Spoolman
+    from spoolwarden.spoolman import Spoolman
     s = Spoolman(spoolman_url)
     s.ensure_fields()
     return s
@@ -559,7 +559,7 @@ def test_rf007_module_off_never_reads_the_policy_for_an_address(tmp_path, monkey
     calls: list[str] = []
     monkeypatch.setattr(policy, "load_policy", lambda *a, **k: calls.append("load_policy") or {})
     monkeypatch.setattr(policy, "network_policy", lambda *a, **k: calls.append("network_policy") or {}, raising=False)
-    from filament_kit.enterprise import store as ent_store
+    from spoolwarden.enterprise import store as ent_store
     monkeypatch.setattr(ent_store, "get", lambda *a, **k: calls.append("store") or None)
     assert setup_page.SetupPage._client_key(_req("192.168.1.9", x_forwarded_for="203.0.113.50")) == "192.168.1.9"
     assert calls == []
@@ -598,8 +598,8 @@ def test_rf007_a_read_failure_never_empties_the_proxy_list(tmp_path, monkeypatch
 
 
 def _store_down(monkeypatch):
-    from filament_kit.enterprise import store as ent_store
-    from filament_kit.enterprise.store.repos import policy as policy_repo
+    from spoolwarden.enterprise import store as ent_store
+    from spoolwarden.enterprise.store.repos import policy as policy_repo
 
     def down(*a, **k):
         raise StoreUnavailable("down")
@@ -612,7 +612,7 @@ def test_rf022_break_glass_with_the_store_down_still_requires_client_certificate
     """A-73's stated test: break-glass on, StoreUnavailable, mtls_ca.pem present: serve_options has ssl_cert_reqs."""
     import ssl
 
-    from filament_kit import __main__ as main_mod
+    from spoolwarden import __main__ as main_mod
 
     monkeypatch.setenv("FK_ETC", str(tmp_path))
     monkeypatch.setenv("FK_STATE", str(tmp_path / "state"))
@@ -627,7 +627,7 @@ def test_rf022_break_glass_with_the_store_down_still_requires_client_certificate
 
 
 def test_rf022_the_last_known_allow_list_and_proxies_hold_through_an_outage(env, monkeypatch):
-    from filament_kit.enterprise.store import network_lkg
+    from spoolwarden.enterprise.store import network_lkg
     _set_policy(network={"admin_allowlist": ["10.9.0.0/16"], "trusted_proxies": ["10.0.0.0/8"]})
     assert network_lkg.read() == {"mtls_enabled": False, "admin_allowlist": ["10.9.0.0/16"],
                                   "trusted_proxies": ["10.0.0.0/8"]}
@@ -639,9 +639,9 @@ def test_rf022_the_last_known_allow_list_and_proxies_hold_through_an_outage(env,
 
 
 def test_rf022_network_open_is_root_s_audited_off_switch(env, monkeypatch):
-    from filament_kit.enterprise.store import network_lkg
-    from filament_kit.enterprise import db_cli
-    from filament_kit.enterprise.store.repos import events as event_repos
+    from spoolwarden.enterprise.store import network_lkg
+    from spoolwarden.enterprise import db_cli
+    from spoolwarden.enterprise.store.repos import events as event_repos
 
     _set_policy(network={"admin_allowlist": ["10.9.0.0/16"]})
     (config.paths().etc / "enterprise" / "mtls_ca.pem").write_text("x")
@@ -658,7 +658,7 @@ def test_rf022_network_open_is_root_s_audited_off_switch(env, monkeypatch):
 
 @pytest.mark.skipif(sys.platform == "win32", reason="symbolic links need POSIX here")
 def test_rf022_a_linked_lkg_file_is_neither_followed_nor_written_through(env, tmp_path):
-    from filament_kit.enterprise.store import network_lkg
+    from spoolwarden.enterprise.store import network_lkg
     target = tmp_path / "elsewhere.xml"
     target.write_text("untouched")
     path = network_lkg.lkg_path()
@@ -675,7 +675,7 @@ def test_rf022_a_linked_lkg_file_is_neither_followed_nor_written_through(env, tm
 
 
 def _principal(source: str, aal: int, amr=("pwd",)):
-    from filament_kit.enterprise.auth.types import Assurance
+    from spoolwarden.enterprise.auth.types import Assurance
     return SimpleNamespace(type="user", source=source,
                            assurance=Assurance(amr=tuple(amr), aal=aal, phishing_resistant=False,
                                                auth_time=dt.datetime.now(dt.timezone.utc)))
@@ -742,8 +742,8 @@ def test_rf038_an_acr_in_sso_mfa_contexts_gives_aal_2_in_the_database(env):
 
 def test_rf038_the_new_policy_columns_round_trip_through_save_and_restore(env, pg_cluster, pg_db, pg_role_conn,
                                                                           tmp_path):
-    from filament_kit.enterprise.store import restore
-    from filament_kit.enterprise.store.repos import policy as policy_repo
+    from spoolwarden.enterprise.store import restore
+    from spoolwarden.enterprise.store.repos import policy as policy_repo
 
     _set_policy(sso={"mfa_contexts": ["urn:a", "urn:b"]}, step_up={"directory_exempt": True})
     with get_store("helper").read.helper() as tx:
@@ -803,7 +803,7 @@ class _IntakeRead:
         self.rows = rows
 
     def public_policy(self):
-        from filament_kit.enterprise.store.types import PublicPolicyRow
+        from spoolwarden.enterprise.store.types import PublicPolicyRow
         return PublicPolicyRow(version=1, toggles_on=frozenset({"multiuser_login", "rbac"}), admins_local_only=False,
                                active_admin_exists=True)
 
@@ -817,7 +817,7 @@ class _IntakeRead:
 
 
 def _intake_row(source: str, aal: int):
-    from filament_kit.enterprise.store.types import UserRow
+    from spoolwarden.enterprise.store.types import UserRow
     now = dt.datetime.now(dt.timezone.utc)
     return UserRow(session_id="ses_0123456789abcdef", user_id="usr_0123456789abcdef", username="ivy",
                    source=source, role_id="operator", role_admin_class=False, kind="browser",  # type: ignore[arg-type]
@@ -838,10 +838,10 @@ def test_rf008_the_phone_web_app_applies_step_up(tmp_path, monkeypatch, source, 
     from starlette.applications import Starlette
     from starlette.testclient import TestClient
 
-    from filament_kit import storage
-    from filament_kit.enterprise import store as ent_store
-    from filament_kit.enterprise.sessions import SESSION_COOKIE
-    from filament_kit.web.intake import IntakeApp
+    from spoolwarden import storage
+    from spoolwarden.enterprise import store as ent_store
+    from spoolwarden.enterprise.sessions import SESSION_COOKIE
+    from spoolwarden.web.intake import IntakeApp
 
     for name in ("etc", "state", "opt", "web"):
         (tmp_path / name).mkdir()
@@ -857,7 +857,7 @@ def test_rf008_the_phone_web_app_applies_step_up(tmp_path, monkeypatch, source, 
     floor = policy._normalize_policy({"sessions": {"manager_min_aal": 2}})
     floor["manager_min_aal"] = 2
     if override:
-        from filament_kit.enterprise import rbac
+        from spoolwarden.enterprise import rbac
         for path in ("/intake/api/add", "/api/intake/add", "/api/add"):     # whichever form the app matches
             perm = rbac.route_permission("POST", path)
             if perm is not None:
@@ -882,7 +882,7 @@ def test_rf008_the_phone_web_app_applies_step_up(tmp_path, monkeypatch, source, 
 
 
 def _principal_of(token: str):
-    from filament_kit.enterprise.auth.types import Principal
+    from spoolwarden.enterprise.auth.types import Principal
     with get_store("service").read.user(hashlib.sha256(token.encode("utf-8")).digest()) as (_tx, row):
         assert row is not None
         return Principal.from_session(row, {})
@@ -934,7 +934,7 @@ def test_rf038_client_login_hand_off_carries_the_providers_mfa(env, sm):
 def test_rf038_freshness_is_met_only_by_signing_in_again_at_the_provider(env):
     pol = policy.load_policy()
     pol["admin_step_up_max_age_s"] = 300
-    from filament_kit.enterprise.auth.types import Assurance
+    from spoolwarden.enterprise.auth.types import Assurance
     old = SimpleNamespace(type="user", source="oidc", assurance=Assurance(
         amr=("fed", "mfa"), aal=2, phishing_resistant=False,
         auth_time=dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=1)))
@@ -949,7 +949,7 @@ def test_rf038_the_database_floors_exempt_ldap_sessions_only(env):
     """ctx.has (and the manager / administrator tiers) exempt an LDAP aal-1 session from the floors only while
     step_up.directory_exempt is on; an SSO aal-1 session stays refused. The write floor of ctx.has is the
     administrator floor, on an administrator-class function."""
-    from filament_kit.enterprise import rbac
+    from spoolwarden.enterprise import rbac
 
     _set_policy(sessions={"admin_min_aal": 2})
     rbac.create_role("dblogs", "Logs", {}, {"system.logs": rbac.RW})

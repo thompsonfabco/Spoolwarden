@@ -1,4 +1,4 @@
-"""Tests for filament_kit.csv_io (CSV export & import)."""
+"""Tests for spoolwarden.csv_io (CSV export & import)."""
 from __future__ import annotations
 
 import csv
@@ -9,10 +9,10 @@ from types import SimpleNamespace
 import pytest
 from fakes import spoolman_fake
 
-from filament_kit import config, csv_io, events, intake_history, storage
-from filament_kit.bridge import registry, usage as bambu_usage
-from filament_kit.profiles import lines as lines_mod
-from filament_kit.spoolman import Spoolman
+from spoolwarden import config, csv_io, events, intake_history, storage
+from spoolwarden.bridge import registry, usage as bambu_usage
+from spoolwarden.profiles import lines as lines_mod
+from spoolwarden.spoolman import Spoolman
 
 
 @pytest.fixture()
@@ -303,7 +303,7 @@ def test_import_locations_dry_run_and_apply_no_deletes(isolated_state):
 
 
 def test_contributed_csv_export_uses_transport_and_formula_guard(monkeypatch):
-    from filament_kit.inventory_backends import CompatibleClient
+    from spoolwarden.inventory_backends import CompatibleClient
 
     monkeypatch.setattr(csv_io.demo, "is_on", lambda: False)
     monkeypatch.setattr(csv_io.demo, "stop", lambda: None)

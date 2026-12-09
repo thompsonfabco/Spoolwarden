@@ -7,12 +7,12 @@ import time
 from types import SimpleNamespace
 from uuid import uuid4
 
-from filament_kit.enterprise.store.repos.production_gateway_status import Binding
-from filament_kit.plugins.print_management import service
-from filament_kit.plugins.print_management.companion.auth import PrincipalProof
-from filament_kit.plugins.print_management.gateway import commands, media_relay, status_stream
-from filament_kit.plugins.print_management.gateway.parser import ParserRejection
-from filament_kit.plugins.print_management.gateway_status import StatusBroker
+from spoolwarden.enterprise.store.repos.production_gateway_status import Binding
+from spoolwarden.plugins.print_management import service
+from spoolwarden.plugins.print_management.companion.auth import PrincipalProof
+from spoolwarden.plugins.print_management.gateway import commands, media_relay, status_stream
+from spoolwarden.plugins.print_management.gateway.parser import ParserRejection
+from spoolwarden.plugins.print_management.gateway_status import StatusBroker
 
 ENDPOINT_ID = str(uuid4())  # Test endpoint UUID.
 ATTEMPT_ID = str(uuid4())  # Test attempt UUID.

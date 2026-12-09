@@ -17,9 +17,9 @@ import httpx
 import pytest
 from starlette.testclient import TestClient
 
-from filament_kit import inventory, storage
-from filament_kit.setup_console import spools_tab
-from filament_kit.storage import MATERIALS, Location, Storage
+from spoolwarden import inventory, storage
+from spoolwarden.setup_console import spools_tab
+from spoolwarden.storage import MATERIALS, Location, Storage
 from test_hub_page_audit import hub_app, _serve  # noqa: F401
 from test_hub_presets_ui import AsHttps, _drive, T  # noqa: F401
 from test_hub_spools import PRELUDE, hub  # noqa: F401

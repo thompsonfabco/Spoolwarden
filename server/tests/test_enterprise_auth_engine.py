@@ -15,7 +15,7 @@ from uuid import UUID, uuid4
 
 import pytest
 
-from filament_kit.enterprise.auth import (
+from spoolwarden.enterprise.auth import (
     helper_client,
     password_hash,
     pending as pending_mod,
@@ -24,8 +24,8 @@ from filament_kit.enterprise.auth import (
     restrictions,
     signin,
 )
-from filament_kit.enterprise.auth.signin import factor_dispatch as signin_fd, flow_begin as signin_fb
-from filament_kit.enterprise.auth.types import (
+from spoolwarden.enterprise.auth.signin import factor_dispatch as signin_fd, flow_begin as signin_fb
+from spoolwarden.enterprise.auth.types import (
     AccountRef,
     Assurance,
     AuthenticatorProvider,
@@ -40,8 +40,8 @@ from filament_kit.enterprise.auth.types import (
     Principal,
     UiDescriptor,
 )
-from filament_kit.enterprise.store import errors as real_store_errors
-from filament_kit.helper import tx as helper_tx
+from spoolwarden.enterprise.store import errors as real_store_errors
+from spoolwarden.helper import tx as helper_tx
 
 # Forbidden built-in provider ID literals under Invariant 3 (never allowed in core auth files).
 _FORBIDDEN_PROVIDER_IDS = frozenset({"password", "totp", "recovery", "ldap", "saml", "oidc"})
@@ -235,7 +235,7 @@ class _InMemoryHarness:
         monkeypatch.setattr(password_hash, "dummy_verify", lambda _s="": setattr(harness, "dummy_verifies",
                                                                                    harness.dummy_verifies + 1))
 
-        from filament_kit.enterprise import sessions as ent_sessions
+        from spoolwarden.enterprise import sessions as ent_sessions
 
         ent_sessions.clear_rate_limits()
 
@@ -272,16 +272,16 @@ class _InMemoryHarness:
         monkeypatch.setattr(ent_sessions, "_mint_session", _fake_mint_session, raising=False)
 
         # Build fake store.repos modules in sys.modules
-        store_pkg = pytypes.ModuleType("filament_kit.enterprise.store")
-        repos_pkg = pytypes.ModuleType("filament_kit.enterprise.store.repos")
-        errors_mod = pytypes.ModuleType("filament_kit.enterprise.store.errors")
+        store_pkg = pytypes.ModuleType("spoolwarden.enterprise.store")
+        repos_pkg = pytypes.ModuleType("spoolwarden.enterprise.store.repos")
+        errors_mod = pytypes.ModuleType("spoolwarden.enterprise.store.errors")
         errors_mod.StoreUnavailable = _FakeStoreUnavailable  # type: ignore[attr-defined]
         errors_mod.PermissionDenied = _FakePermissionDenied  # type: ignore[attr-defined]
         # the real cap-refusal type and translation: pending.create maps a database cap refusal through them
         errors_mod.ConstraintViolation = real_store_errors.ConstraintViolation  # type: ignore[attr-defined]
         errors_mod.translate_db_error = real_store_errors.translate_db_error  # type: ignore[attr-defined]
 
-        users_repo = pytypes.ModuleType("filament_kit.enterprise.store.repos.users")
+        users_repo = pytypes.ModuleType("spoolwarden.enterprise.store.repos.users")
         users_repo.get_by_id = lambda _tx, uid: harness.users.get(uid)  # type: ignore[attr-defined]
         users_repo.get_by_username = lambda _tx, uname: next(  # type: ignore[attr-defined]
             (u for u in harness.users.values() if u.username.lower() == uname.lower()), None
@@ -314,13 +314,13 @@ class _InMemoryHarness:
 
         users_repo.upsert_federated = _upsert_fed  # type: ignore[attr-defined]
 
-        creds_repo = pytypes.ModuleType("filament_kit.enterprise.store.repos.credentials")
+        creds_repo = pytypes.ModuleType("spoolwarden.enterprise.store.repos.credentials")
         creds_repo.list_meta = lambda _tx, uid, *, cred_type=None, state="active": [  # type: ignore[attr-defined]
             c for c in harness.creds.get(uid, []) if (cred_type is None or c.type == cred_type) and (state is None or c.state == state)
         ]
         creds_repo.second_factor_required = lambda _tx, uid: bool(harness.second_factor_required_map.get(uid, False))  # type: ignore[attr-defined]
 
-        signin_repo = pytypes.ModuleType("filament_kit.enterprise.store.repos.signin")
+        signin_repo = pytypes.ModuleType("spoolwarden.enterprise.store.repos.signin")
 
         def _pending_put(_tx: Any, **kw: Any) -> None:
             now = datetime.now(timezone.utc)
@@ -413,7 +413,7 @@ class _InMemoryHarness:
         signin_repo.pending_fail = _pending_fail  # type: ignore[attr-defined]
         signin_repo.pending_take = lambda _tx, rh: harness.pending_rows.pop(rh, None)  # type: ignore[attr-defined]
 
-        lockout_repo = pytypes.ModuleType("filament_kit.enterprise.store.repos.lockout")
+        lockout_repo = pytypes.ModuleType("spoolwarden.enterprise.store.repos.lockout")
 
         def _attempt_reserve(_tx: Any, key: str, _window_s: int, max_attempts: int) -> _FakeAttemptResult:
             lst = harness.attempts.setdefault(key, [])
@@ -446,7 +446,7 @@ class _InMemoryHarness:
         lockout_repo.signin_admin_delay_clear = (  # type: ignore[attr-defined]
             lambda _tx, uid, address: _marker_delete_prefix(_tx, f"adm_delay:{uid}:{address}|"))
 
-        sessions_repo = pytypes.ModuleType("filament_kit.enterprise.store.repos.sessions")
+        sessions_repo = pytypes.ModuleType("spoolwarden.enterprise.store.repos.sessions")
         sessions_repo.revoke = lambda _tx, sid: (harness.revoked_sessions.append(sid) or True)  # type: ignore[attr-defined]
         sessions_repo.revoke_user = lambda _tx, uid, *, except_session_id=None: (harness.revoked_user_calls.append((uid, except_session_id)) or 1)  # type: ignore[attr-defined]
         sessions_repo.pkce_exchange_federated = lambda _tx, **_kw: harness.pkce_next_result  # type: ignore[attr-defined]
@@ -460,14 +460,14 @@ class _InMemoryHarness:
         store_pkg.errors = errors_mod  # type: ignore[attr-defined]
 
         for name, mod in (
-            ("filament_kit.enterprise.store", store_pkg),
-            ("filament_kit.enterprise.store.errors", errors_mod),
-            ("filament_kit.enterprise.store.repos", repos_pkg),
-            ("filament_kit.enterprise.store.repos.users", users_repo),
-            ("filament_kit.enterprise.store.repos.credentials", creds_repo),
-            ("filament_kit.enterprise.store.repos.signin", signin_repo),
-            ("filament_kit.enterprise.store.repos.lockout", lockout_repo),
-            ("filament_kit.enterprise.store.repos.sessions", sessions_repo),
+            ("spoolwarden.enterprise.store", store_pkg),
+            ("spoolwarden.enterprise.store.errors", errors_mod),
+            ("spoolwarden.enterprise.store.repos", repos_pkg),
+            ("spoolwarden.enterprise.store.repos.users", users_repo),
+            ("spoolwarden.enterprise.store.repos.credentials", creds_repo),
+            ("spoolwarden.enterprise.store.repos.signin", signin_repo),
+            ("spoolwarden.enterprise.store.repos.lockout", lockout_repo),
+            ("spoolwarden.enterprise.store.repos.sessions", sessions_repo),
         ):
             monkeypatch.setitem(sys.modules, name, mod)
 
@@ -577,7 +577,7 @@ def _client(kind: str = "browser", surface: str = "hub", ip: str = "192.0.2.50")
 
 def test_invariant_3_zero_provider_ids_in_core_auth_files():
     """AST guard: zero built-in provider ID string literals anywhere in enterprise/auth/*.py."""
-    auth_dir = Path(__file__).resolve().parents[1] / "filament_kit" / "enterprise" / "auth"
+    auth_dir = Path(__file__).resolve().parents[1] / "spoolwarden" / "enterprise" / "auth"
     py_files = sorted(auth_dir.glob("*.py")) + sorted((auth_dir / "signin").glob("*.py"))
     assert len(py_files) == 14
     hits: list[str] = []
@@ -650,7 +650,7 @@ def test_helper_client_transport_events_and_refusal_mapping(monkeypatch: pytest.
     captured_reqs: list[dict[str, Any]] = []
     forwarded_events: list[dict[str, Any]] = []
 
-    from filament_kit import helper as setup_helper
+    from spoolwarden import helper as setup_helper
 
     def _fake_store_reply_events(reply: dict[str, Any]) -> int:
         evs = reply.pop("events", [])
@@ -1138,7 +1138,7 @@ def test_the_harness_meets_an_account_as_production_does(monkeypatch: pytest.Mon
                             email="carol@example.test", source="local", issuer=None, subject=None,
                             role_id="operator", admin_class=False, active=True, must_change_password=True))
     h.install(monkeypatch)
-    repo = sys.modules["filament_kit.enterprise.store.repos.signin"]
+    repo = sys.modules["spoolwarden.enterprise.store.repos.signin"]
     got = repo.lookup_account(None, username="CAROL")
     assert set(got) == production and got["id"] == "usr_0000000000000031"
     assert repo.lookup_account(None, user_id="usr_0000000000000031", username="carol") is None   # one key only

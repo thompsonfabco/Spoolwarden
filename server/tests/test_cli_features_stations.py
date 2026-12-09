@@ -10,9 +10,9 @@ import types
 import pytest
 from test_cli_modules import _deep, _stdin, _terminal, applied, env  # noqa: F401  (fixtures and helpers)
 
-from filament_kit.cli import cmd_station, context, modules_menu, reader_usb
-from filament_kit import apply, cli, config, modules, output
-from filament_kit.station import server_api
+from spoolwarden.cli import cmd_station, context, modules_menu, reader_usb
+from spoolwarden import apply, cli, config, modules, output
+from spoolwarden.station import server_api
 
 ESC = "\x1b"
 
@@ -35,12 +35,12 @@ def flat(text: str) -> str:
 # ---------------------------------------------------------------- the keys
 
 def test_every_feature_has_one_key_and_the_titles_are_the_hub_pages():
-    assert list(modules_menu._FEATURE_KEYS) == ["spoolman", "hub", "label-reader", "label-reader-local", "printers", "klipper",
+    assert list(modules_menu._FEATURE_KEYS) == ["hub", "label-reader", "label-reader-local", "printers", "klipper",
                                        "presets", "catalog", "backups", "weigh-station", "web", "remote", "orders",
                                        "updates", "enterprise", "environment-monitoring", "print-management"]
     assert sorted(modules_menu._FEATURE_KEYS.values()) == sorted(modules.MODULES)             # each module has exactly one key
     assert [modules.MODULES[old].title for old in modules_menu._FEATURE_KEYS.values()] == [
-        "Spoolman", "Hub service", "Label Reader: Cloud (Claude)", "Label Reader: On this Hub", "Bambu Lab printers",
+        "Hub service", "Label Reader: Cloud (Claude)", "Label Reader: On this Hub", "Bambu Lab printers",
         "Klipper printers", "Slicer presets", "Filament Catalog", "Nightly backup", "Weigh Station", "Web access",
         "Remote access", "Order history", "Automatic updates", "Enterprise", "Environment monitoring", "Print management"]
 
@@ -61,7 +61,7 @@ def test_features_json_is_the_hubs_modules_state_plus_the_setup(capsys):
     assert rc == 0 and out.count("\n") == 1 and got["setup"] == "server"
     row = next(m for m in got["modules"] if m["name"] == "server")
     assert row == {"name": "server", "key": "hub", "title": "Hub service",
-                   "description": modules.MODULES["server"].description, "needs": ["Spoolman (this machine or a remote one)"],
+                   "description": modules.MODULES["server"].description, "needs": [],
                    "optional_ai": False, "on": True}
     assert {m["name"] for m in got["modules"]} == set(modules.MODULES)
 
@@ -77,9 +77,6 @@ def test_features_in_a_custom_setup_says_custom(applied, capsys):
 
 def test_on_asks_one_question_for_each_feature_it_needs_then_the_plan_then_applies(applied, capsys, monkeypatch):
     config.save(modules.set_mode(config.load(), "station"))
-    cfg = config.load()
-    cfg["spoolman_url"] = "http://spoolman.example:7912"
-    config.save(cfg)
     asked = []
     monkeypatch.setattr(context.apply, "_tty", lambda: True)
     monkeypatch.setattr(cli.context, "_tty_confirm", lambda q: asked.append(q) or True)
@@ -108,15 +105,12 @@ def test_without_a_terminal_a_cascade_stops_with_exit_2_and_yes_answers_it(appli
     assert rc == 2 and out == ""
     assert "Fix: add --yes to accept the cascade, or switch the others first." in err and applied == []
     assert "modules" not in config.load()
-    cfg = config.load()
-    cfg["spoolman_url"] = "http://spoolman.example:7912"
-    config.save(cfg)
     rc, out, _ = run(capsys, "features", "off", "hub", "--yes")
     assert rc == 0 and "Hub service off" in flat(out) and config.load()["modules"]["server"] is False
 
 
 def test_on_for_a_feature_already_on_says_unchanged(applied, capsys):
-    rc, out, _ = run(capsys, "features", "on", "spoolman")
+    rc, out, _ = run(capsys, "features", "on", "hub")
     assert rc == 0 and out.strip().endswith("Unchanged.") and "Turns" not in out and "Features applied" not in out
 
 
@@ -155,6 +149,7 @@ def test_off_takes_hub_too_and_the_old_server_switch(applied, capsys):
 @pytest.mark.parametrize("new,old", [("hub", "server"), ("weigh-station", "station"),
                                      ("hub-with-weigh-station", "all-in-one")])
 def test_the_new_setup_names_select_the_same_setup_as_the_old_words(new, old, applied, capsys):
+    config.save({})                                  # a new install: no saved settings, for both words
     rc, out, _ = run(capsys, "features", "setup", new, "--hub", "192.0.2.10")
     first = config.load()
     assert rc == 0 and modules.mode_of(modules.enabled(first)) == old
@@ -214,11 +209,94 @@ def test_run_apply_names_the_setup_and_its_features(monkeypatch, capsys):
     monkeypatch.setattr(apply, "finish", lambda cfg, **kw: None)
     assert context._run_apply(pairing=False) == 0
     out = flat(capsys.readouterr().out)
-    assert out.startswith("Setup: Hub (Spoolman, Hub service, ") and "Slicer presets" in out
+    assert out.startswith("Setup: Hub (Hub service, ") and "Slicer presets" in out
     drop = types.SimpleNamespace(kind="install_file", arg=(apply.DROPIN, "[Service]\nIPAddressAllow=127.0.0.1 192.0.2.10\n"))
     monkeypatch.setattr(apply, "plan", lambda cfg, **kw: [drop])
     assert context._run_apply(pairing=False) == 0
     assert "Weigh Station answers at: 127.0.0.1 192.0.2.10" in capsys.readouterr().out
+
+
+def test_run_apply_leaves_a_legitimate_rollback_target_and_failed_release_alone(monkeypatch):
+    """R-A2: a Hub that was native on 0.7.x keeps its `previous` through any later apply; `failed` stays too."""
+    from spoolwarden import updates
+
+    monkeypatch.setattr(cli.context, "_require_root", lambda: True)
+    monkeypatch.setattr(apply, "plan", lambda cfg, **kw: [])
+    monkeypatch.setattr(apply, "execute", lambda actions, **kw: None)
+    monkeypatch.setattr(apply, "finish", lambda cfg, **kw: None)
+    updates._write_state(previous="0.7.6", failed="0.8.1")
+    assert context._run_apply(pairing=False) == 0
+    st = updates._read_state()
+    assert st.get("previous") == "0.7.6" and st.get("failed") == "0.8.1"
+
+
+def test_run_apply_writes_the_import_report_a_cut_update_left_unwritten(monkeypatch, capsys):
+    from spoolwarden import inventory_migration
+
+    wrote = []
+    monkeypatch.setattr(cli.context, "_require_root", lambda: True)
+    monkeypatch.setattr(apply, "plan", lambda cfg, **kw: [])
+    monkeypatch.setattr(apply, "execute", lambda actions, **kw: None)
+    monkeypatch.setattr(apply, "finish", lambda cfg, **kw: None)
+    monkeypatch.setattr(inventory_migration, "write_missing_report", lambda: wrote.append(1) or True)
+    assert context._run_apply(pairing=False) == 0 and wrote == [1]
+    from spoolwarden import updates
+    assert updates._read_state().get(updates.MIGRATED) == "0.7.7"         # the cut update's record is written by the apply
+    monkeypatch.setattr(inventory_migration, "write_missing_report", lambda: (_ for _ in ()).throw(OSError("full")))
+    assert context._run_apply(pairing=False) == 0       # a courtesy: a failure to write it never fails the apply
+
+
+def test_a_repair_through_modules_apply_clears_the_updaters_record_of_the_failed_install(monkeypatch):
+    """after `update-migrate finish` did not run, the 0.7.7 updater's `failed=0.8.0` must not outlive the repair."""
+    from spoolwarden import updates
+
+    monkeypatch.setattr(cli.context, "_require_root", lambda: True)
+    monkeypatch.setattr(apply, "plan", lambda cfg, **kw: [])
+    monkeypatch.setattr(apply, "execute", lambda actions, **kw: None)
+    monkeypatch.setattr(apply, "finish", lambda cfg, **kw: None)
+    from spoolwarden import inventory_migration
+
+    config.save({**config.load_raw(), "inventory_backend": "native"})
+    updates._write_state(previous="0.7.7", failed=updates.current_version())
+    inventory_migration.report_path().parent.mkdir(parents=True, exist_ok=True)
+    inventory_migration.report_path().write_text("<report/>", encoding="utf-8")     # the cutover's report: only a migration leaves one
+    assert context._run_apply(pairing=False) == 0
+    st = updates._read_state()
+    assert not st.get("failed") and not st.get("previous") and st.get(updates.MIGRATED) == "0.7.7"
+    updates._write_state(failed="9.9.9", previous="0.7.6")        # another version's failure is not this repair's to clear
+    assert context._run_apply(pairing=False) == 0
+    assert updates._read_state().get("failed") == "9.9.9" and updates._read_state().get("previous") == "0.7.6"
+
+
+def test_an_ordinary_updater_install_onto_a_native_hub_keeps_the_updaters_record(monkeypatch):
+    """D-B1: install.sh ends in `modules apply` with the updater's previous and failed written and no cutover report."""
+    from spoolwarden import inventory_migration, updates
+
+    monkeypatch.setattr(cli.context, "_require_root", lambda: True)
+    monkeypatch.setattr(apply, "plan", lambda cfg, **kw: [])
+    monkeypatch.setattr(apply, "execute", lambda actions, **kw: None)
+    monkeypatch.setattr(apply, "finish", lambda cfg, **kw: None)
+    config.save({**config.load_raw(), "inventory_backend": "native"})
+    assert not inventory_migration.report_path().exists()
+    updates._write_state(previous="0.7.7", failed=updates.current_version())      # native since 0.7.7, updating itself to this version
+    assert context._run_apply(pairing=False) == 0
+    st = updates._read_state()
+    assert st.get("previous") == "0.7.7" and st.get("failed") == updates.current_version() and not st.get(updates.MIGRATED)
+
+
+def test_a_fresh_native_hub_apply_sets_no_migration_mark(monkeypatch):
+    """D-B1: a Hub with no cutover has nothing to repair and is not marked as migrated."""
+    from spoolwarden import updates
+
+    monkeypatch.setattr(cli.context, "_require_root", lambda: True)
+    monkeypatch.setattr(apply, "plan", lambda cfg, **kw: [])
+    monkeypatch.setattr(apply, "execute", lambda actions, **kw: None)
+    monkeypatch.setattr(apply, "finish", lambda cfg, **kw: None)
+    config.save({**config.load_raw(), "inventory_backend": "native"})
+    updates._write_state(failed=updates.current_version())
+    assert context._run_apply(pairing=False) == 0
+    st = updates._read_state()
+    assert st.get("failed") == updates.current_version() and not st.get(updates.MIGRATED)
 
 
 def test_units_prints_one_service_file_per_line_under_both_names(capsys):
@@ -230,7 +308,7 @@ def test_units_prints_one_service_file_per_line_under_both_names(capsys):
 def test_menu_is_the_checklist_and_takes_no_json(capsys, monkeypatch):
     _stdin(monkeypatch, "q\n")
     assert cli.main(["features", "menu", "--numbered"]) == 0
-    assert "Spoolman" in capsys.readouterr().out
+    assert "Hub service" in capsys.readouterr().out
     rc, out, err = run(capsys, "features", "menu", "--json")
     assert rc == 2 and json.loads(out)["fix"] == "use spoolwarden features --json"
 
@@ -385,7 +463,7 @@ def test_tag_reader_new_token_is_audited_and_json_gives_the_token_once(env, caps
     rc, out, _ = run(capsys, "tag-reader", "list", "--json")
     assert rc == 0 and got["token"] not in out and json.loads(out)[0]["id"] == got["id"]
     assert run(capsys, "tag-reader", "revoke", "bench", "--yes")[1] == f"Revoked the token {got['id']}.\n"
-    audit = [r.getMessage().split(" from ")[0] for r in caplog.records if r.name == "filament_kit.setup_page"]
+    audit = [r.getMessage().split(" from ")[0] for r in caplog.records if r.name == "spoolwarden.setup_page"]
     assert audit == [f"setup: reader token {got['id']} made", f"setup: reader token {got['id']} revoked"]
 
 
@@ -408,3 +486,16 @@ def test_aut9_tag_reader_list_fits_79_columns_with_no_escape_byte(env, argv, cap
     assert rc == 0 and all(len(re.sub(ESC + r"\[[0-9;]*m", "", ln)) <= 79 for ln in out.splitlines())
     monkeypatch.setenv("NO_COLOR", "1")
     assert ESC not in run(capsys, *argv)[1]
+
+
+def test_run_apply_prints_the_apply_error_text(monkeypatch, capsys):
+    """F-17: `except ApplyError: return 1` dropped the reason, so only `FAIL <step>` and its hint were shown."""
+    monkeypatch.setattr(cli.context, "_require_root", lambda: True)
+    monkeypatch.setattr(apply, "plan", lambda cfg, **kw: [])
+
+    def stop(actions, **kw):
+        raise apply.ApplyError("enterprise_db on: the PostgreSQL cluster did not appear in pg_lsclusters")
+    monkeypatch.setattr(apply, "execute", stop)
+    assert context._run_apply(pairing=False) == 1
+    seen = capsys.readouterr()
+    assert "did not appear in pg_lsclusters" in seen.out + seen.err

@@ -6,8 +6,8 @@ import sys
 
 import pytest
 
-from filament_kit import acl, config
-from filament_kit.profiles import statexml
+from spoolwarden import acl, config
+from spoolwarden.profiles import statexml
 
 POSIX = pytest.mark.skipif(sys.platform == "win32", reason="POSIX modes and ACLs")
 
@@ -176,7 +176,7 @@ def opt(tmp_path, monkeypatch):
 
 
 def test_the_update_state_is_written_as_xml_and_read_back(opt):
-    from filament_kit import updates
+    from spoolwarden import updates
     updates._write_state(previous="1.2.3", latest={"version": "9.9.9", "notes": "x", "at": 1.0})
     assert (opt / "state.xml").is_file() and (opt / "state.json").is_file()
     assert json.loads((opt / "state.json").read_text(encoding="utf-8")) == updates._read_state()
@@ -186,7 +186,7 @@ def test_the_update_state_is_written_as_xml_and_read_back(opt):
 
 
 def test_an_old_json_state_is_read_moved_and_kept(opt):
-    from filament_kit import updates
+    from spoolwarden import updates
     old = json.dumps({"previous": "1.0.0", "failed": None})
     (opt / "state.json").write_text(old, encoding="utf-8")
     assert updates._read_state()["previous"] == "1.0.0"
@@ -198,7 +198,7 @@ def test_an_old_json_state_is_read_moved_and_kept(opt):
 
 
 def test_installed_means_either_form_of_the_settings(etc):
-    from filament_kit import updates
+    from spoolwarden import updates
     assert not updates._installed()
     (etc / "config.xml").write_bytes(statexml.dumps("config", {}))
     assert updates._installed()
@@ -208,7 +208,7 @@ def test_installed_means_either_form_of_the_settings(etc):
 
 
 def test_the_rollback_cleans_modules_in_both_forms(etc):
-    from filament_kit import modules, updates
+    from spoolwarden import modules, updates
     name = next(iter(modules.NEWER))
     config.save({"modules": {name: False, "server": True}})
     assert updates._modules_fit("0.0.1") is True
@@ -219,7 +219,7 @@ def test_the_rollback_cleans_modules_in_both_forms(etc):
 
 def test_a_hold_set_through_the_state_is_seen_in_state_json(opt):
     """The release `update --rollback` goes to reads only state.json; its timer must see the hold."""
-    from filament_kit import updates
+    from spoolwarden import updates
     updates._write_state(previous=None, held="9.9.9")
     assert json.loads((opt / "state.json").read_text(encoding="utf-8")).get("held") == "9.9.9"
     updates._write_state(last_ok_at=5.0)
@@ -231,7 +231,7 @@ def test_a_hold_set_through_the_state_is_seen_in_state_json(opt):
 def test_the_state_json_is_every_field_in_v062s_shape(opt):
     """Rollback audit row 4: failed, previous, last_ok_at and the hardware hash are current in state.json, byte for byte
     as v0.6.2 wrote it (json.dumps(indent=2), no newline), and v0.6.2's reader gets the same dict."""
-    from filament_kit import updates
+    from spoolwarden import updates
     updates._write_state(last_ok_at=5.5, previous="1.0.0", failed="1.2.0", held=None,
                          hardware={"sha256": "ab" * 32, "version": 3}, latest={"version": "1.3.0", "notes": "café"})
     st = updates._read_state()
@@ -246,7 +246,7 @@ def test_the_state_json_is_every_field_in_v062s_shape(opt):
 
 
 def test_the_state_json_stays_current_across_writes(opt):
-    from filament_kit import updates
+    from spoolwarden import updates
     updates._write_state(previous="1.0.0")
     updates._write_state(failed="1.1.0", last_ok_at=7.0)
     updates._write_state(failed=None, previous="1.1.0")
@@ -256,7 +256,7 @@ def test_the_state_json_stays_current_across_writes(opt):
 
 def test_a_state_json_changed_by_an_older_release_wins_once(opt):
     """The older release's `update --rollback` rewrites state.json (a new `previous`, the hold cleared)."""
-    from filament_kit import updates
+    from spoolwarden import updates
     updates._write_state(previous="1.0.0", held="2.0.0")
     (opt / "state.json").write_text(json.dumps({"previous": "0.9.0", "held": None}, indent=2), encoding="utf-8")
     assert updates._read_state() == {"previous": "0.9.0", "held": None}
@@ -279,7 +279,7 @@ def test_config_json_is_v062s_shape_and_the_state_helper_sidecar_is_not_involved
 
 def test_a_damaged_state_xml_is_kept_aside_not_written_over(opt, monkeypatch):
     """The read notes it, so the next write keeps the damaged file as state.xml.unreadable."""
-    from filament_kit import updates
+    from spoolwarden import updates
     monkeypatch.setattr(statexml, "_unreadable", {})
     (opt / "state.xml").write_bytes(b"<state")
     (opt / "state.json").write_text(json.dumps({"previous": "1.0.0"}), encoding="utf-8")
@@ -311,10 +311,10 @@ def test_an_xml_without_a_hash_and_a_matching_hash_are_read_as_before(etc):
 
 def test_a_restored_config_xml_is_read_by_the_service():
     """The restore policy and `modules apply` treat config.xml as they do config.json."""
-    from filament_kit import backup
+    from spoolwarden import backup
     it = backup.Item(root="etc/filament-kit", path="config.xml", kind="file", mode=0o666, owner="x", group="x")
     assert backup._policy(it) == ("root", "filament-kit", 0o640)
-    assert 'etc / "config.xml"' in _text("server/filament_kit/apply/executor.py")
+    assert 'etc / "config.xml"' in _text("server/spoolwarden/apply/executor.py")
 
 
 # ---------- the scripts ----------

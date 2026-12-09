@@ -10,7 +10,7 @@ Requirements:
 
 - the **Klipper printers** Feature (`sudo spoolwarden features on klipper`; it needs the Hub service Feature);
 - the printer's Moonraker reachable from the Hub (port 7125);
-- Moonraker's `[spoolman]` section pointing at the Hub's Spoolman, so filament usage is recorded (the Klipper add-on can
+- Moonraker's `[spoolman]` section (its name for the spool server) pointing at the Hub's inventory on port 7912, so filament usage is recorded (the Klipper add-on can
   set it, see below).
 
 ## Add a printer
@@ -51,41 +51,42 @@ A Klipper printer's slots are its tools or lanes:
 | Filament system | Slots | How the Hub sets a slot's spool |
 |---|---|---|
 | One extruder | `T0` | `SET_ACTIVE_SPOOL ID=<spool>` |
-| Toolchanger / IDEX (needs the Klipper add-on) | one per tool, e.g. `L`, `C1` … `C6` | `FK_SET_TOOL_SPOOL TOOL=<n> ID=<spool>` |
+| Toolchanger / IDEX (needs the Klipper add-on) | one per tool, e.g. `L`, `C1` … `C6` | `SW_SET_TOOL_SPOOL TOOL=<n> ID=<spool>` (`FK_SET_TOOL_SPOOL` with an earlier add-on) |
 | AFC (Box Turtle …) | one per lane | `SET_SPOOL_ID LANE=<lane> SPOOL_ID=<spool>` |
 | Happy Hare | `G0`, `G1` … | `MMU_GATE_MAP GATE=<n> SPOOLID=<spool>` |
 
 Loading a spool from the app or a Tag Reader sends that gcode and waits up to 10 seconds for the printer to show the
-spool; only then does Spoolman's location change (to `<printer name> – <slot>`, and the spool that was there goes
+spool; only then does the spool's location change (to `<printer name> – <slot>`, and the spool that was there goes
 back to its shelf). Loading is refused while the printer prints; pause it first.
 
 The Hub also follows the printer: when a slot's spool changes on the printer itself (a tag tapped on a reader there,
-the touchscreen, a macro, an AFC or Happy Hare lane change), Spoolman's locations are updated the same way.
+the touchscreen, a macro, an AFC or Happy Hare lane change), the spools' locations are updated the same way.
 
 **Correct slot names:** For example, the Hub may label your `C3` tool as `C1`. On the Hub page,
 open **Printers** and tap **Map by loading filament** next to the printer. It names one slot at a time; make that tool
 active (or load that lane or gate), and when the printer reports it, confirm it or say which one you loaded. Your names
-are then the ones the Hub shows and loads by, and spools follow them in Spoolman. A printer that doesn't say which slot
+are then the ones the Hub shows and loads by, and spools follow them in the inventory. A printer that doesn't say which slot
 is active (one extruder, lane data only) gets a list to pick from instead, recorded as entered by hand. The map is kept
 in `slot-map.xml` in the printer's folder under the Hub's state; delete it to go back to the printer's names.
 
 ## Filament usage
 
-On a supported guided migration of Hub-managed Spoolman, a registered printer already using
-the Hub's direct Spoolman URL keeps that URL and reconnects on its own. Stock Moonraker
+When a Hub is moved from Spoolman to the built-in inventory, a registered printer already using
+the Hub's direct HTTP address in its `[spoolman]` section keeps that address and reconnects on its own. Stock Moonraker
 does not need a pack, tunnel, client certificate, config edit or restart for this compatibility
-path. The old port accepts spool checks and extrusion only, not the full Spoolman API.
+path. Port 7912 serves the spool checks, extrusion reports and spool-picker reads Moonraker and its web pages need. Other tools on
+your home network that you list may use more of the inventory API: see [the compatible inventory API](compatible-inventory-api.md).
 See [guided inventory migration](architecture/EXTENSIBILITY_FRAMEWORKS.md#guided-inventory-migration)
 for access controls and compatibility limits. After a cutover that enables this listener, the
 Hub blocks software rollback to 0.7.6 and earlier: those releases cannot serve the old port.
 Software rollback is not an undo of the inventory migration.
 
-Moonraker deducts the filament it uses from the active spool in Spoolman while it prints (its own `[spoolman]`
+Moonraker deducts the filament it uses from the active spool in the inventory while it prints (its own `[spoolman]`
 support). The Hub only records each finished job in the printer's usage log; those entries cannot be undone from the
-Hub (correct the spool in Spoolman instead). The printer status warns when Moonraker reports usage to another
-Spoolman, or to none.
+Hub (correct the spool in the inventory instead). The printer status warns when Moonraker reports usage to another
+spool server, or to none.
 
-On a multi-tool printer Moonraker charges only one spool at a time, so the active spool must follow the tool: the Klipper add-on's `_FK_TOOL_CHANGED T=<n>` does that; add it to the end of your tool-change macro. A tag read by the Tag Reader the add-on installs goes in the active tool. AFC and Happy Hare do
+On a multi-tool printer Moonraker charges only one spool at a time, so the active spool must follow the tool: the Klipper add-on's `_FK_TOOL_CHANGED T=<n>` does that (an alias of `_SW_TOOL_CHANGED`); add it to the end of your tool-change macro. Your own macros use this earlier name, which every version of the add-on defines, so going back to an earlier add-on keeps working. A tag read by the Tag Reader the add-on installs goes in the active tool. AFC and Happy Hare do
 this themselves.
 
 ## Slicer presets
@@ -108,13 +109,13 @@ The Hub talks to Moonraker without installing anything on the printer. The Klipp
   none;
 - a spool check at print start (warn or cancel when the sliced filament differs from the active spool) and the active
   spool's load temperature (both need Klipper's `gcode_shell_command` extra). The sliced type and vendor reach the
-  check with every character other than letters, digits and `-` turned into `_`, and Spoolman's names are reduced to
+  check with every character other than letters, digits and `-` turned into `_`, and the inventory's names are reduced to
   plain text before they appear in a console message, so no name can break or inject a command. In cancel mode the
   print is cancelled through Moonraker; if that fails, the reason is in `printer_data/logs/fk_spool_check.log`;
 - a Tag Reader on the printer (nfc2klipper with a PN532) and the read-only `lasttag` service the Hub reads taps
   from;
-- Moonraker settings: report usage to the Hub's Spoolman, announce Moonraker on the network. It asks for your
-  Spoolman's URL as the printer reaches it, or takes it with `--spoolman`; don't use `127.0.0.1` here unless Spoolman
+- Moonraker settings: report usage to the Hub's inventory, announce Moonraker on the network. It asks for the
+  Hub's URL as the printer reaches it, or takes it with `--inventory` (`--spoolman` still works); don't use `127.0.0.1` here unless the Hub
   runs on the printer.
 
 `sudo spoolwarden klipper add-on` prints the commands to run on the printer (as its normal user, not root). They
@@ -188,7 +189,7 @@ inventory service as the inventory service user on a separate port with
 For example, under the inventory service account:
 
 ```sh
-/opt/filament-kit/venv/bin/python -I -m filament_kit.native_inventory_service \
+/opt/filament-kit/venv/bin/python -I -m spoolwarden.native_inventory_service \
   /var/lib/spoolwarden-inventory/inventory.db --nfc-read-only --moonraker-bind 192.168.1.21 --port 7915 \
   --server-cert /etc/spoolwarden-inventory/server.pem --server-key /etc/spoolwarden-inventory/server.key \
   --client-ca /etc/spoolwarden-inventory/nfc-client-ca.pem
@@ -212,12 +213,9 @@ Use a name present in the Hub server certificate and keep the reader key private
 and readable only by the reader service account. A failed certificate check does
 not fall back to plain HTTP or the full inventory list.
 
-**Trusted private network without certificates.** Before migration, use
-`sudo spoolwarden inventory-migrate --yes --legacy-nfc-reader <printer-ip>` on
-the Hub. The IP must be the registered printer's stable private address; this option
-is off by default and does not admit any new network peers. In the reader config,
-set only `nfc-lookup-url` to the unchanged HTTP Spoolman origin, such as
-`http://inventory.example.lan:7912`. IP filtering is not authentication.
+**Trusted private network without certificates.** The `inventory-migrate --legacy-nfc-reader`
+option that admitted a printer's IP for tag lookups on the old port was removed with the
+guided migration; use the certificate setup above. IP filtering is not authentication.
 Use a trusted printer network and never forward this port to the internet.
 
 Restart only the Tag Reader service, after configuring both ends and while idle.

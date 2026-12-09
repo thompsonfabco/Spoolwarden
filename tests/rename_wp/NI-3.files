@@ -1,0 +1,25 @@
+STATE | merged
+# NI-3: plan 6.2 and the Wave 1 brief; generated test lists expanded at 567194edd
+printer-pack/README.md
+printer-pack/cfg/fk_active_spool.cfg
+printer-pack/cfg/fk_load_temp.cfg
+printer-pack/cfg/fk_spool.cfg
+printer-pack/cfg/fk_spool_check.cfg
+printer-pack/fk-printer-pack.sh
+printer-pack/lasttag/lasttag.py
+printer-pack/lasttag/lasttag.service
+printer-pack/nfc2klipper/PIN
+printer-pack/nfc2klipper/patches/0001-ipc-read-to-eof.patch
+printer-pack/nfc2klipper/patches/0002-backend-unknown-tag-and-read-at.patch
+printer-pack/nfc2klipper/patches/0003-native-nfc-lookup.patch
+printer-pack/scripts/fk_load_temp.py
+printer-pack/scripts/fk_load_temp.sh
+printer-pack/scripts/fk_spool_check.py
+printer-pack/sw_pack.py
+printer-pack/tests/test_lasttag_tls.py
+printer-pack/tests/test_spool_check.py
+printer-pack/tests/test_sw_pack.py
+printer-pack/tests/test_sw_pack_lasttag_https.py
+printer-pack/tests/test_sw_pack_managed_updates.py
+printer-pack/tests/test_sw_pack_names.py
+printer-pack/tests/test_sw_pack_reinstall.py

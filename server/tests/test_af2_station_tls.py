@@ -9,10 +9,10 @@ import threading
 
 import pytest
 
-from filament_kit import config, pairing
-from filament_kit.station import http as station_http
-from filament_kit.station import server_api
-from filament_kit.station import state as st
+from spoolwarden import config, pairing
+from spoolwarden.station import http as station_http
+from spoolwarden.station import server_api
+from spoolwarden.station import state as st
 
 
 @pytest.fixture(autouse=True)
@@ -163,7 +163,7 @@ class _Api:
 
 
 def test_hello_values_are_the_fingerprint_the_port_and_the_version():
-    from filament_kit import __version__
+    from spoolwarden import __version__
     assert server_api.hello_values(FP, 443) == {"fp": FP, "port": 443, "version": __version__}
 
 

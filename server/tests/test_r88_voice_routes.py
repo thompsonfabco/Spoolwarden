@@ -10,13 +10,13 @@ import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
-from filament_kit import cli, config, pairing, station_client, voice_cli, voice_state, web_access
-from filament_kit.api import create_app
-from filament_kit.setup_console import voice_tab
-from filament_kit.spoolman import Spoolman
-from filament_kit.web import mcp_tools
-from filament_kit.web.intake import IntakeApp
-from filament_kit.web.slots import INTAKE_DEVICE, SlotError
+from spoolwarden import cli, config, pairing, station_client, voice_cli, voice_state, web_access
+from spoolwarden.api import create_app
+from spoolwarden.setup_console import voice_tab
+from spoolwarden.spoolman import Spoolman
+from spoolwarden.web import mcp_tools
+from spoolwarden.web.intake import IntakeApp
+from spoolwarden.web.slots import INTAKE_DEVICE, SlotError
 
 KEYS = {"station", "remote", "speech", "voice", "speaker", "speaker_range", "speed", "volume"}
 
@@ -228,7 +228,7 @@ def test_weigh_station_voice_test_without_a_service(capsys, monkeypatch, station
 
 
 def test_the_command_line_never_writes_voice_xml_itself(monkeypatch, station):
-    from filament_kit.cli import context
+    from spoolwarden.cli import context
     monkeypatch.setattr(context, "_server_api", lambda: Service())
     calls = []
     real = voice_state.save
@@ -242,7 +242,7 @@ def test_the_command_line_never_writes_voice_xml_itself(monkeypatch, station):
 
 
 def test_the_config_voice_items_read_and_save_through_the_service(monkeypatch, station):
-    from filament_kit.cli import config_items, config_menu, context
+    from spoolwarden.cli import config_items, config_menu, context
     monkeypatch.setattr(context, "_server_api", lambda: Service())
     menu = config_menu._ConfigMenu(config.load(), None)
     got = menu.voice_view()

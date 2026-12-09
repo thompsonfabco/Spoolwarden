@@ -2,7 +2,7 @@ This project will forever be free - but if you want to give me money, I'll take 
 
 # Spoolwarden Printer Station (ESP32-C3)
 
-The Printer Station identifies NFC-tagged spools and assigns them to printer slots. Select a printer and slot with the rotary encoder, then scan the spool's tag. The Hub updates the Spoolman location and the printer's filament setting. The reader
+The Printer Station identifies NFC-tagged spools and assigns them to printer slots. Select a printer and slot with the rotary encoder, then scan the spool's tag. The Hub updates the spool's location and the printer's filament setting. The reader
 works with any printer and any AMS layout the server knows: the printer list and the slot list come from the
 server, so a new printer or an added AMS unit needs no firmware change.
 
@@ -51,7 +51,7 @@ pinned root (ISRG Root X1 unless `READER_ROOT_CA` is set). When the host of the 
 (`https://<hub>.local:<port>/reader`, what the setup page writes), the reader looks it up by mDNS for up to 2 s and,
 if that finds nothing, connects to the settings' `hub_ip` (the Hub's home address at setup time); the certificate is
 checked against the root CA and the `.local` name, never the address. A base with another host connects by name.
-This contract is fixed; the server side is `server/filament_kit/reader_api.py`.
+This contract is fixed; the server side is `server/spoolwarden/reader_api.py`.
 
 `GET <READER_BASE>/printers` → `200`, a JSON list:
 
@@ -68,9 +68,9 @@ This contract is fixed; the server side is `server/filament_kit/reader_api.py`.
 ```
 
 - `label` is required (entries without one are skipped) and must be unique per printer: it is what the reader
-  saves and sends back. The kit server keeps to this within what the reader keeps: it never sends a label over
+  saves and sends back. The Hub keeps to this within what the reader keeps: it never sends a label over
   40 bytes (that slot is left out, since a cut label would come back wrong), and never two slots of one printer
-  whose labels are equal ignoring case (the kit matches labels whatever their case; only the first is listed).
+  whose labels are equal ignoring case (the Hub matches labels whatever their case; only the first is listed).
 - `say` is ignored by the reader (it has no speech).
 - `present`: `true`, `false` or `null`/missing (unknown). `type`: filament type the printer reports.
 - `spool`: an object with `name` (or just `id`), a name string, an id number, or `null`.
@@ -88,7 +88,7 @@ This contract is fixed; the server side is `server/filament_kit/reader_api.py`.
 - `status` is one of `set | queued | unknown_tag | unknown_spool | archived_spool | no_preset | offline | error`.
   `set` and `queued` count only with a 2xx code; the others are read from any reply. Anything else is an error.
 - `message` (optional) is shown on the screen; `filament` (optional) is shown after `set` / `queued`.
-- `uid` is lowercase hex, no leading zeros, colon separated (the nfc2klipper / Spoolman `extra.nfc_id` form).
+- `uid` is lowercase hex, no leading zeros, colon separated (the nfc2klipper `extra.nfc_id` form).
 - `printer` is the id from the printer list, always sent as a string (a numeric id `7` comes back as `"7"`);
   `slot` is the slot's `label`.
 
@@ -102,16 +102,16 @@ and token; one built without holds no settings, and the reader keeps the ones it
 <a id="set-it-up-no-toolchain"></a>
 ## Setup without a toolchain
 
-Plug the Printer Station into the kit server's USB port with a data cable and run:
+Plug the Printer Station into the Hub's USB port with a data cable and run:
 
     sudo spoolwarden reader setup
 
 Alternatively, open **Flash a device** on the Hub to flash a board connected to the Hub or to your computer (Chrome or Edge, using Web Serial).
 
 It finds the board, asks the Wi-Fi name and password and the buzzer's trigger (bare buzzer, high-triggered; buzzer with
-driver board, low-triggered), makes the reader's token, writes the kit's own firmware
+driver board, low-triggered), makes the reader's token, writes the reader firmware the Hub ships
 (`firmware/printer-station.bin`, which holds no settings) unless the board already runs that build, sends the
-settings over USB, and waits for the reader to report that it joined the Wi-Fi and reached the kit. The command reports success or the reason for failure. Disconnect the reader and power it at the printer; settings persist. `--ssid` and
+settings over USB, and waits for the reader to report that it joined the Wi-Fi and reached the Hub. The command reports success or the reason for failure. Disconnect the reader and power it at the printer; settings persist. `--ssid` and
 `--buzzer high|low` skip those questions, `--port` names the board when more than one is plugged in, `--reflash`
 writes the firmware even when it is current, and `--ota-pubkey <key.pem>` adds the key OTA images must be signed
 with. The settings protocol is in `lib/reader_core/src/settings.h`. Nothing secret is printed.
@@ -124,21 +124,21 @@ platform (Arduino core 3.1.3) and exact library versions. The platform zip,
 SHA-256 `e42240daaba9d4dfb9cec7ec702b6c84a0605d34c7f03e1ad342bbee74fc1db8` (1,472,729 bytes, checked 2026-11-03).
 
 `sh build.sh` (with no `src/secrets.h`) rebuilds `firmware/printer-station.bin` and `firmware/VERSION`, the image the
-kit ships; commit both. To build one with the settings compiled in instead (the reader copies them into its flash on
+Hub ships; commit both. To build one with the settings compiled in instead (the reader copies them into its flash on
 start whenever they differ from the ones it copied last, so a rebuilt `secrets.h` with a new token or password
-takes over; settings the kit writes over USB later win until a build with other compiled ones):
+takes over; settings the Hub writes over USB later win until a build with other compiled ones):
 
 1. `cp src/secrets.example.h src/secrets.h` and fill in Wi-Fi, `READER_BASE`, `READER_TOKEN` and `OTA_PUBKEY`
    (see below), and `READER_BUZZER_ACTIVE_LOW`: 0 for a bare buzzer behind a MOSFET (high-triggered), 1 for a buzzer
    with driver board (low-triggered; also what a `secrets.h` without the line means). Optionally `READER_HUB_IP`
    (the Hub's home IPv4 address, used when the `.local` name in `READER_BASE` does not resolve); like the other
    settings it is copied into the reader's flash, so it survives an update built without `secrets.h`; a `hub_ip` the
-   kit writes over USB later wins. `secrets.h` is ignored by git;
+   Hub writes over USB later wins. `secrets.h` is ignored by git;
    never commit it.
 2. `pio run -e esp32-c3-supermini` builds; `pio run -e esp32-c3-supermini -t upload` flashes over USB (the first
    time only; updates go over Wi-Fi).
 
-**Build and flash from the Hub:** on the kit server, with the reader plugged in by USB and PlatformIO installed,
+**Build and flash from the Hub:** on the Hub, with the reader plugged in by USB and PlatformIO installed,
 `sudo spoolwarden reader setup --name printer-station --source <checkout>/reader --ota-pubkey <key.pem>` makes the token,
 works out `READER_BASE` (the Hub's own `https://<hub>.local:<port>/reader`), asks you to confirm the USB board to flash (`[y/N]`; pass `--port` to skip the question, and a script that pipes the Wi-Fi name in must do that or answer it first), asks the Wi-Fi name and password, and builds and flashes a private copy
 of this folder (the checkout never holds `secrets.h`). Install PlatformIO as yourself, not with sudo
@@ -156,8 +156,8 @@ firmware with the example secrets.
 ## Updates over Wi-Fi (OTA)
 
 A reader set up with `sudo spoolwarden reader setup` and no `--ota-pubkey` refuses every update over Wi-Fi: to update
-it, run `reader setup` again with it plugged into the server (it keeps its settings and writes the kit's newer
-firmware). A reader built with a `secrets.h` copies those settings into its flash on its first start with this
+it, run `reader setup` again with it plugged into the Hub's USB port (it keeps its settings and writes the newer reader
+firmware the Hub ships). A reader built with a `secrets.h` copies those settings into its flash on its first start with this
 firmware (and again after a build whose compiled settings changed), so a later image without them keeps working; one still on firmware from before that needs `reader setup`
 once before it takes such an image, or it starts as "Not set up yet".
 

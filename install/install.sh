@@ -18,7 +18,7 @@ ETC=/etc/filament-kit
 STATE=/var/lib/filament-kit
 OPT=/opt/filament-kit
 VENV="$OPT/venv"
-SYSTEMD_DIR="${FK_SYSTEMD_DIR:-/etc/systemd/system}"
+SYSTEMD_DIR="${SPOOLWARDEN_SYSTEMD_DIR:-${FK_SYSTEMD_DIR:-/etc/systemd/system}}"
 SERVICE_USER=filament-kit
 DEFAULT_HUB_PORT=443
 LOCAL_STATION_URL="http://127.0.0.1:5003"
@@ -32,7 +32,7 @@ say() { printf '\n==> %s\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 # get.sh deletes its unpacked folder, so telling people to rerun this script would point at nothing
 AGAIN='curl -fsSLO https://github.com/thompsonfabco/Spoolwarden/releases/latest/download/get.sh && sudo bash get.sh'
-usage() { echo "usage: sudo ./install.sh [--mode server|station|all-in-one | --modules a,b,c [--set KEY=VALUE]...] [--server NAME-OR-IP] [--restore BACKUP.zip|.enc [--password-file FILE]]" >&2; exit 2; }
+usage() { echo "usage: sudo ./install.sh [--mode server|station|all-in-one | --modules a,b,c [--set KEY=VALUE]...] [--server NAME-OR-IP] [--restore BACKUP.zip|.enc [--password-file FILE]]" >&2; echo "       sudo ./install.sh --migrate [--import-anyway] [--trust-cert SHA256] [--repoint-printers]" >&2; exit 2; }
 # one host name or address: station.allow never takes a range
 bad_addr() { case "$1" in "" | */* | *"*"* | *" "*) return 0 ;; esac; return 1; }
 # The once-only line: printed at the end of an install that replaces a release still called
@@ -40,6 +40,58 @@ bad_addr() { case "$1" in "" | */* | *"*"* | *" "*) return 0 ;; esac; return 1; 
 # the old command and not the new one is such a host. Only text: the old command and every unit, path and key stay.
 from_old_name() { [ -e "$1/filament-kit" ] && [ ! -e "$1/spoolwarden" ]; }
 renamed_note() { printf '\nfilament-kit is now called Spoolwarden. The command is spoolwarden; filament-kit still works for now.\n'; }
+
+# The program's pip steps (the venv exists; WHEEL and STUB_WHEEL are set). A two-wheel release (STUB_WHEEL set) installs
+# both wheels with ONE pip command: pip resolves and downloads everything before it removes anything, upgrades the
+# old `filament-kit` dist in place, and puts a requirement's old files back if that requirement fails to install, so a
+# pip or network failure leaves the old program. No separate `pip uninstall`. The stub dist owns BOTH console
+# scripts: the old dist's RECORD lists their paths and pip deletes them when it replaces that dist, and the
+# replacing dist (the stub) writes them in the same step. Last, both scripts must exist: a missing one fails the
+# install loudly (the updater runs `filament-kit` after every install).
+#
+# The base install is held (-c) to the versions the Enterprise lock pins: the lock is hashed and exact, and `modules
+# apply` refuses to downgrade a package the base install already has, so a base install that took the newest
+# cryptography, cffi or certifi would make every later Enterprise install fail. A wheel without the lock adds no pins.
+# The Enterprise lock's pins in the program wheel, one requirement per line, written to file $2 by python $1 (the pins
+# the base install is held to; `install_program` and the migration's download probe both read them here).
+program_pins() {
+    "$1" - "$WHEEL" "$2" <<'PY'
+import re, sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as z:
+    name = next((n for n in z.namelist() if n.endswith("/enterprise-requirements.txt")), None)
+    text = z.read(name).decode("utf-8") if name else ""
+pins = re.findall(r"^([A-Za-z0-9][A-Za-z0-9._-]*==[^\s;\\]+(?:\s*;[^\\\n]*)?)", text, re.M)
+open(sys.argv[2], "w", encoding="utf-8").write("\n".join(pins) + "\n")
+PY
+}
+
+install_program() {
+    local py="$VENV/bin/python" script cons
+    cons=$(mktemp)
+    if ! program_pins "$py" "$cons"
+    then
+        # No pins: the base install would take the newest shared packages, and the Enterprise install would refuse them.
+        rm -f "$cons"
+        case ",${CUSTOM:-}," in
+            *,enterprise,*) die "could not read the Enterprise dependency pins from $WHEEL, and the Enterprise module needs the base install held to them; run the install command again: $AGAIN" ;;
+        esac
+        echo "warning: could not read the Enterprise dependency pins from $WHEEL; the base install takes the newest versions, and switching the Enterprise module on later may need a reinstall" >&2
+        cons=$(mktemp)
+    fi
+    if [ -n "$STUB_WHEEL" ]; then
+        # [station,web]: any module can be switched on later without the tarball
+        "$py" -m pip install -q --upgrade -c "$cons" "${WHEEL}[station,web]" "$STUB_WHEEL" || { rm -f "$cons"; return 1; }
+        # Same version number on a rebuild: make sure the new code is in place.
+        "$py" -m pip install -q --force-reinstall --no-deps "$WHEEL" "$STUB_WHEEL" || { rm -f "$cons"; return 1; }
+    else
+        "$py" -m pip install -q --upgrade -c "$cons" "${WHEEL}[station,web]" || { rm -f "$cons"; return 1; }
+        "$py" -m pip install -q --force-reinstall --no-deps "$WHEEL" || { rm -f "$cons"; return 1; }
+    fi
+    rm -f "$cons"
+    for script in filament-kit spoolwarden; do
+        [ -x "$VENV/bin/$script" ] || die "the install finished without $VENV/bin/$script; run the install command again: $AGAIN"
+    done
+}
 
 # --set KEY=VALUE: a setting a chosen module needs, the ones the module menu asks for (repeatable)
 add_set() {
@@ -49,6 +101,237 @@ add_set() {
     esac
     SETS="$SETS${SETS:+
 }set $1"
+}
+
+# ---- the update-time migration (plan 2.7): the refusal comes first, then the pieces of `--migrate` ----
+SELF_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+if [ -f "$SELF_DIR/install/migrate_preflight.py" ]; then MIGRATE_PREFLIGHT="$SELF_DIR/install/migrate_preflight.py"; else MIGRATE_PREFLIGHT="$SELF_DIR/migrate_preflight.py"; fi
+SAVED_ETC="${SPOOLWARDEN_ETC:-$ETC}"                        # the settings folder the migration reads
+STATE_DIR="${SPOOLWARDEN_STATE:-$STATE}"                    # the Hub's data folder
+OPT_DIR="${SPOOLWARDEN_OPT:-$OPT}"                          # the program folder (releases/ holds the kept tarball)
+LIB_DIR="${SPOOLWARDEN_LIB:-/var/lib}"                      # the folder whose free space the preflight checks
+MIGRATE_ROOT="${SPOOLWARDEN_MIGRATE_ROOT:-/var/lib/spoolwarden-migrate}"   # where the run unpacks its own copy
+MIGRATE_UNIT=spoolwarden-migrate                            # the transient unit that does the work
+MIGRATE_POLL="${SPOOLWARDEN_MIGRATE_POLL:-2}"                # seconds between looks at the unit while following it
+MIGRATE_LOG="${SPOOLWARDEN_MIGRATE_LOG:-/var/log/spoolwarden-migrate.log}" # its last line is the outcome and the next command
+HUB_CLI="${SPOOLWARDEN_CLI:-/usr/local/bin/spoolwarden}"      # the command the migration steps run (the installed program)
+MIGRATE_OK="Migration finished"                             # the log's last line starts with this when the run worked
+MIGRATE=0                  # 1: --migrate (start it), 2: --migrate-run (the unit), 3: --migrate-steps (the work)
+MIGRATE_FLAGS=()           # the owner's answers, passed on to every stage
+# The shell check below is the fallback when the preflight cannot answer (not shipped, no python3, or it crashed): the
+# refusal fails closed, so the 0.7.x timer never installs 0.8.0 on a Hub that has not moved. Returns 0 (and prints the line) to refuse.
+shell_refuses() {
+    local f="" backend
+    [ -f "$SAVED_ETC/config.xml" ] && f="$SAVED_ETC/config.xml"
+    if [ -f "$SAVED_ETC/config.json" ] && { [ -z "$f" ] || [ "$SAVED_ETC/config.json" -nt "$f" ]; }; then f="$SAVED_ETC/config.json"; fi
+    [ -n "$f" ] || return 1                                 # no settings yet: a first install
+    # the value of inventory_backend (config.json) or inventory-backend (config.xml), whichever form the file has
+    backend=$(tr '\n' ' ' < "$f" 2>/dev/null | grep -Eo 'inventory[-_]backend"?[[:space:]]*[=:][[:space:]]*"[^"]*"' | head -n 1 | sed 's/.*"\([^"]*\)"$/\1/') || backend=""
+    [ -r "$f" ] || backend=""                               # cannot be read: refuse
+    [ -s "$f" ] || return 1                                 # an empty file: a first install
+    case "$backend" in "" | spoolman) ;; *) return 1 ;; esac    # no key: the old default
+    printf '%s\n' "This update moves the Hub from Spoolman to the built-in inventory. Run it yourself: curl -fsSL https://github.com/thompsonfabco/Spoolwarden/releases/download/v0.8.0/get.sh | sudo bash -s -- --version 0.8.0 --migrate" >&2
+    return 0
+}
+# This update moves a Hub off Spoolman and cannot run unattended: on such a Hub, with or without arguments (the 0.7.x
+# updater passes none; --mode and --modules would otherwise switch the settings to an empty inventory), it refuses before
+# anything else happens and prints the line to run by hand. Only --migrate and its two inner steps go on; a host with no
+# saved settings is a first install and is never refused.
+migrating=0
+for a in "$@"; do case "$a" in --migrate | --migrate-run | --migrate-steps) migrating=1 ;; esac; done
+if [ "$migrating" -eq 0 ]; then
+    refused=-1                                              # -1: the preflight did not run
+    if [ -f "$MIGRATE_PREFLIGHT" ] && command -v python3 >/dev/null 2>&1; then
+        refused=0
+        python3 -I "$MIGRATE_PREFLIGHT" refuse --etc "$SAVED_ETC" || refused=$?
+    fi
+    case "$refused" in
+        0) ;;
+        10) exit 1 ;;
+        *) ! shell_refuses || exit 1 ;;
+    esac
+fi
+# output on a terminal that may have hung up must never end the script (set -e would make a failed echo fatal)
+tell() { printf '%s\n' "$*" 2>/dev/null || true; }
+add_trust() {
+    local v="${1//:/}"
+    v=$(printf '%s' "$v" | tr 'A-F' 'a-f')
+    case "$v" in *[!0-9a-f]* | "") die "--trust-cert takes the 64 hex digits of the certificate's SHA-256 fingerprint" ;; esac
+    [ "${#v}" -eq 64 ] || die "--trust-cert takes the 64 hex digits of the certificate's SHA-256 fingerprint"
+    MIGRATE_FLAGS+=(--trust-cert "$v")
+}
+pf_check() {               # the preflight of plan 2.7 step 1 (after the program install: without the version check)
+    python3 -I "$MIGRATE_PREFLIGHT" check --etc "$SAVED_ETC" --state "$STATE_DIR" --opt "$OPT_DIR" --lib "$LIB_DIR" "$@" ${MIGRATE_FLAGS[@]+"${MIGRATE_FLAGS[@]}"}
+}
+migrate_phase() { printf '%s\n' "$1" > "$SELF_DIR/.phase"; }   # the last step the run started; read by the failure rule
+
+# `--migrate` only, before phase 4 and before anything of the 0.7.x program is touched: download the program wheel and
+# everything `install_program` installs with it (the same extras, the same Enterprise-lock pins, the second wheel of a
+# two-wheel release) into a scratch folder, with a pip of a scratch venv. With the package index out of reach pip fails
+# here and the run ends as "nothing was changed" (the units it stopped are started again) instead of after the program
+# was replaced. The folder is removed on a pass, a failure and a kill.
+migrate_pip_probe() {
+    local probe py
+    probe=$(mktemp -d "$OPT_DIR/.probe.XXXXXX") || die "no scratch folder could be made; nothing was changed"
+    trap 'rm -rf "$probe"' EXIT
+    trap 'exit 143' TERM HUP INT
+    program_pins python3 "$probe/pins" || : > "$probe/pins"         # no pins: install_program says so and goes on
+    py="$probe/venv/bin/python"
+    python3 -m venv "$probe/venv" || die "no scratch venv could be made; nothing was changed"
+    "$py" -m pip download -q -d "$probe/files" -c "$probe/pins" "${WHEEL}[station,web]" ${STUB_WHEEL:+"$STUB_WHEEL"} ||
+        die "pip could not download the program and its packages from the package index (is the network up?); nothing was changed"
+    trap - EXIT TERM HUP INT
+    rm -rf "$probe"
+}
+
+# `--migrate`, the terminal side: unpack the kept tarball into a folder of its own (get.sh deletes its own when the
+# terminal hangs up), start the unit without --pipe or --wait, and only follow its journal.
+migrate_start() {
+    local bn ver kept want have dest before start state last jpid
+    bn=${WHEEL##*/}; ver=${bn#spoolwarden-}; ver=${ver%%-*}
+    kept="$OPT_DIR/releases/$ver"
+    [ -f "$kept/spoolwarden-$ver.tar.gz" ] || die "the kept copy of this release is missing ($kept); run the update line again"
+    # get.sh verified the signature and the hash a moment ago; the hash is checked again on the copy that is unpacked
+    want=$(awk -v n="spoolwarden-$ver.tar.gz" '$2 == n || $2 == "*" n {print $1; exit}' "$kept/SHA256SUMS" 2>/dev/null || true)
+    have=$(sha256sum "$kept/spoolwarden-$ver.tar.gz" | awk '{print $1}')
+    [ -n "$want" ] && [ "$want" = "$have" ] || die "the kept copy of this release does not match its signed hash; run the update line again"
+    python3 -I "$MIGRATE_PREFLIGHT" version --etc "$SAVED_ETC" --opt "$OPT_DIR" || exit 1
+    if systemctl is-active --quiet "$MIGRATE_UNIT" 2>/dev/null; then
+        die "an update is already running in the background; follow it with: journalctl -fu $MIGRATE_UNIT"
+    fi
+    rm -rf "$MIGRATE_ROOT"                                  # left by a run that was cut off
+    python3 -I "$MIGRATE_PREFLIGHT" unpack --tarball "$kept/spoolwarden-$ver.tar.gz" --lib "$LIB_DIR" || exit 1   # F-06b-4: space for the copy
+    dest="$MIGRATE_ROOT/$ver"
+    # a failed unpack leaves nothing behind: the folder is removed (F-06b-4)
+    if ! { install -d -m 700 -o root -g root "$dest" && tar -xzf "$kept/spoolwarden-$ver.tar.gz" -C "$dest" --strip-components=1 --no-same-owner; }; then
+        rm -rf "$MIGRATE_ROOT"
+        die "the kept copy of this release could not be unpacked (is the disk full?); nothing was changed"
+    fi
+    [ -f "$dest/install.sh" ] || { rm -rf "$MIGRATE_ROOT"; die "the kept copy of this release has no install.sh"; }
+    before=$({ wc -l < "$MIGRATE_LOG"; } 2>/dev/null || echo 0)
+    start=$(date '+%Y-%m-%d %H:%M:%S')
+    systemd-run --unit="$MIGRATE_UNIT" --collect --quiet -p KillMode=mixed /bin/bash "$dest/install.sh" --migrate-run ${MIGRATE_FLAGS[@]+"${MIGRATE_FLAGS[@]}"} \
+        || die "could not start the update in the background"
+    tell "The update runs in the background (unit $MIGRATE_UNIT) and goes on if this terminal is lost; follow it with: journalctl -fu $MIGRATE_UNIT"
+    journalctl -fu "$MIGRATE_UNIT" --no-pager -o cat --since "$start" 2>/dev/null &
+    jpid=$!
+    while :; do
+        state=$(systemctl is-active "$MIGRATE_UNIT" 2>/dev/null || true)
+        case "$state" in active | activating | deactivating | reloading) sleep "$MIGRATE_POLL" ;; *) break ;; esac
+    done
+    sleep 1
+    kill "$jpid" 2>/dev/null || true
+    wait "$jpid" 2>/dev/null || true
+    last=""
+    if [ -f "$MIGRATE_LOG" ] && [ "$(wc -l < "$MIGRATE_LOG")" -gt "$before" ]; then last=$(tail -n 1 "$MIGRATE_LOG"); fi
+    if [ -z "$last" ]; then
+        tell "The update ended without writing an outcome. See: journalctl -u $MIGRATE_UNIT"
+        exit 1
+    fi
+    tell "$last"
+    case "$last" in "$MIGRATE_OK"*) exit 0 ;; esac
+    exit 1
+}
+
+# ends a process and everything it started (the steps run `systemctl`, the backup and the importers as children)
+migrate_kill_tree() {
+    local c
+    for c in $(pgrep -P "$1" 2>/dev/null || true); do migrate_kill_tree "$c"; done
+    kill -TERM "$1" 2>/dev/null || true
+}
+
+# `--migrate-run`, the unit: the work (`--migrate-steps`) runs as a child of this one, its output goes to the journal and
+# to the log; the end result is read from the settings on disk, never from the step reached (plan 2.7, failure rule).
+# The unit is started with KillMode=mixed, so a stop, a shutdown or a hang-up sends SIGTERM to this script alone: the trap
+# ends the steps, and the failure rule below then restarts the units or runs `recover`, and writes the outcome line.
+migrate_run() {
+    local rc phase final finished u child="" teepid fifo failing
+    case "$SELF_DIR/" in "$MIGRATE_ROOT"/*) ;; *) die "this is started by: install.sh --migrate" ;; esac
+    install -d -m 755 "$(dirname "$MIGRATE_LOG")" 2>/dev/null || true
+    fifo="$SELF_DIR/.output"
+    mkfifo "$fifo"
+    set +e
+    trap '[ -z "$child" ] || migrate_kill_tree "$child"' TERM HUP INT
+    tee -a "$MIGRATE_LOG" < "$fifo" &
+    teepid=$!
+    bash "${BASH_SOURCE[0]}" --migrate-steps ${MIGRATE_FLAGS[@]+"${MIGRATE_FLAGS[@]}"} > "$fifo" 2>&1 &
+    child=$!
+    while :; do                                             # `wait` returns early when a trapped signal arrives
+        wait "$child"
+        rc=$?
+        kill -0 "$child" 2>/dev/null || break
+    done
+    trap '' TERM HUP INT                                    # the restart below is not interrupted
+    wait "$teepid" 2>/dev/null
+    rm -f "$fifo"
+    set -e
+    phase=$(cat "$SELF_DIR/.phase" 2>/dev/null || echo 0)
+    if [ "$rc" -ne 0 ] && [ "$phase" -lt 4 ]; then
+        # the program install had not begun: the services this run stopped are started again (services first, then timers)
+        for u in $(cat "$SELF_DIR/.stopped-services" "$SELF_DIR/.stopped-timers" 2>/dev/null); do systemctl start "$u" || true; done
+    elif [ "$rc" -ne 0 ]; then
+        # the new program is in: a store renamed in before the commit is set aside so the retry is accepted
+        "$HUB_CLI" update-migrate recover 2>&1 | tee -a "$MIGRATE_LOG" || true
+    fi
+    set +e
+    failing=""
+    [ "$rc" -eq 0 ] || [ "$phase" -lt 4 ] || failing=$("$HUB_CLI" update-migrate failing 2>/dev/null) || failing=""   # the units that did not start
+    final=$(python3 -I "$MIGRATE_PREFLIGHT" outcome --etc "$SAVED_ETC" --phase "$phase" --rc "$rc" --failing "$failing")
+    finished=$?
+    set -e
+    printf '%s\n' "$final" | tee -a "$MIGRATE_LOG"    # the log's last line: the outcome and the next command, if any
+    rm -rf "$SELF_DIR"
+    rmdir "$MIGRATE_ROOT" 2>/dev/null || true
+    exit "$finished"
+}
+
+# `--migrate-steps` before the program install (plan 2.7 steps 1 to 3): checks, the backup by the installed program, stop.
+migrate_before_install() {
+    local units
+    migrate_phase 1
+    say "Checking that the update can succeed"
+    pf_check --release-dir "$SELF_DIR" || die "the update was refused; nothing was changed"
+    migrate_phase 2
+    say "Making a backup with the installed program"
+    "$HUB_CLI" backup create || die "the backup failed; nothing was changed"
+    migrate_phase 3
+    say "Stopping the Hub's services (Spoolman keeps running for the copy)"
+    units=$("$VENV/bin/python" -I -c '
+from spoolwarden import config, updates
+services, timers = updates._units(config.load())
+for u in services:
+    if u != "spoolman.service":
+        print("service " + u)
+for u in timers:
+    print("timer " + u)
+') || die "the services could not be listed; nothing was changed"
+    printf '%s\n' "$units" | sed -n 's/^service //p' > "$SELF_DIR/.stopped-services"
+    printf '%s\n' "$units" | sed -n 's/^timer //p' > "$SELF_DIR/.stopped-timers"
+    # shellcheck disable=SC2046
+    systemctl stop $(cat "$SELF_DIR/.stopped-timers") 2>/dev/null || true
+    # shellcheck disable=SC2046
+    systemctl stop $(cat "$SELF_DIR/.stopped-services") || die "the Hub's services could not be stopped; they are started again"
+    # the installed version is the way back, written before the program install so a cut in it prints the repair line
+    # with `--version <it>` (the wrapper and `updates.half_install` read `previous`); `update-migrate run` clears it before
+    # the settings are saved, and `update-migrate finish` clears it again
+    "$VENV/bin/python" -I -c 'from spoolwarden import updates; updates._write_state(previous=updates.current_version())' \
+        || die "the installed version could not be recorded; the Hub's services are started again"
+    # phase 4 is written later, just before the first step that replaces program files (the venv rebuild below): a failure
+    # in the package install (dpkg lock, network) ends as "nothing was changed" and starts the stopped units again
+}
+
+# `--migrate-steps` after the program install (steps 5 to 7): checks again, capture, stage, cutover, apply, report.
+migrate_finish() {
+    migrate_phase 5
+    say "Checking again before the switch"
+    pf_check --after-install || die "the update was refused after the program install"
+    say "Reading the inventory and switching to the built-in one"
+    "$HUB_CLI" update-migrate run ${MIGRATE_FLAGS[@]+"${MIGRATE_FLAGS[@]}"} || exit 1
+    migrate_phase 6
+    say "Finishing the switch"
+    "$HUB_CLI" modules apply || exit 1
+    "$HUB_CLI" update-migrate finish || echo "note: the updater's rollback state could not be cleared"
+    exit 0
 }
 
 MODE=""
@@ -79,9 +362,20 @@ while [ $# -gt 0 ]; do
         --restore=*) RESTORE="${1#--restore=}"; shift ;;
         --password-file) [ $# -ge 2 ] || usage; PASSWORD_FILE="$2"; shift 2 ;;
         --password-file=*) PASSWORD_FILE="${1#--password-file=}"; shift ;;
+        --migrate) MIGRATE=1; shift ;;
+        --migrate-run) MIGRATE=2; shift ;;         # started by --migrate, as the unit
+        --migrate-steps) MIGRATE=3; shift ;;       # started by --migrate-run: the work itself
+        --import-anyway | --repoint-printers) MIGRATE_FLAGS+=("$1"); shift ;;
+        --trust-cert) [ $# -ge 2 ] || usage; add_trust "$2"; shift 2 ;;
+        --trust-cert=*) add_trust "${1#--trust-cert=}"; shift ;;
         *) usage ;;
     esac
 done
+if [ "$MIGRATE" -eq 0 ]; then
+    [ "${#MIGRATE_FLAGS[@]}" -eq 0 ] || die "--import-anyway, --trust-cert and --repoint-printers go with --migrate"
+elif [ -n "$MODE$CUSTOM$SERVER_ADDR$RESTORE$PASSWORD_FILE" ] || [ "$CUSTOM_SET" -eq 1 ]; then
+    die "--migrate takes no other install option than --import-anyway, --trust-cert and --repoint-printers"
+fi
 if [ -n "$RESTORE" ]; then
     [ -f "$RESTORE" ] || die "$RESTORE: no such file (give the backup .zip or .enc from the Hub page or spoolwarden backup create)"
     RESTORE="$(cd "$(dirname "$RESTORE")" && pwd)/$(basename "$RESTORE")"
@@ -116,7 +410,7 @@ fi
 # A station re-run without --server and without a terminal (the updater, get.sh piped to bash) keeps the server
 # address the station already has: the first non-local station.allow entry of its config. At a terminal the
 # custom menu or the "Server address" prompt below decide. FK_ETC: tests only, as in the program.
-SAVED_DIR="${FK_ETC:-$ETC}"
+SAVED_DIR="${SPOOLWARDEN_ETC:-${FK_ETC:-$ETC}}"
 # The first lines of the address pick, for both readers below: the first non-local station.allow entry.
 PICK='print(next((str(a).strip() for a in allow if str(a).strip() not in ("127.0.0.1", "localhost", "::1")), ""))'
 if [ -z "$SERVER_ADDR" ] && ! [ -t 0 ] && { [ "$MODE" = station ] || [ "$MODE" = custom ]; } \
@@ -124,8 +418,11 @@ if [ -z "$SERVER_ADDR" ] && ! [ -t 0 ] && { [ "$MODE" = station ] || [ "$MODE" =
     SAVED_ADDR=""
     # The settings are read by the Hub's own Python (config.xml or config.json, whichever the program reads).
     if [ -x "$VENV/bin/python" ]; then
-        SAVED_ADDR=$(FK_ETC="$SAVED_DIR" "$VENV/bin/python" -I -c "
-from filament_kit import config
+        SAVED_ADDR=$(FK_ETC="$SAVED_DIR" SPOOLWARDEN_ETC="$SAVED_DIR" "$VENV/bin/python" -I -c "
+try:
+    from spoolwarden import config
+except ImportError:
+    from filament_kit import config
 allow = (config.load_raw().get('station') or {}).get('allow') or []
 $PICK" 2>/dev/null) || SAVED_ADDR=""
     fi
@@ -159,16 +456,27 @@ if [ -d "$HERE/install/systemd" ]; then
 else
     RES="$HERE"
 fi
-WHEEL=""
-for w in "$HERE"/filament_kit-*.whl; do
+WHEEL=""                   # the program wheel: spoolwarden-*.whl in a two-wheel release, else filament_kit-*.whl
+STUB_WHEEL=""              # the stub dist's filament_kit-*.whl (two-wheel release only; it owns both console scripts)
+for w in "$HERE"/spoolwarden-*.whl; do
     if [ -f "$w" ]; then
         WHEEL="$w"
+    fi
+done
+TWO_WHEELS=0
+[ -z "$WHEEL" ] || TWO_WHEELS=1
+for w in "$HERE"/filament_kit-*.whl; do
+    if [ -f "$w" ]; then
+        if [ "$TWO_WHEELS" -eq 1 ]; then STUB_WHEEL="$w"; else WHEEL="$w"; fi
     fi
 done
 
 # ---------- 0. checks ----------
 [ "$(id -u)" -eq 0 ] || die "run as root: sudo ./install.sh"
-[ -n "$WHEEL" ] || die "no filament_kit-*.whl found next to install.sh"
+[ -n "$WHEEL" ] || die "no spoolwarden-*.whl or filament_kit-*.whl found next to install.sh"
+case "${WHEEL##*/}" in
+    spoolwarden-*) [ -n "$STUB_WHEEL" ] || die "spoolwarden-*.whl needs the stub filament_kit-*.whl next to install.sh" ;;
+esac
 [ -r /etc/os-release ] || die "cannot read /etc/os-release"
 # shellcheck disable=SC1091
 . /etc/os-release
@@ -176,15 +484,17 @@ major=${VERSION_ID%%.*}
 if [ "${ID:-}" != ubuntu ] || ! [ "$major" -ge "$MIN_UBUNTU_MAJOR" ] 2>/dev/null; then
     die "Ubuntu 24.04 or newer is required (found ${PRETTY_NAME:-unknown})"
 fi
-if [ "${FK_NO_SYSTEMD:-}" != 1 ] && [ ! -d /run/systemd/system ]; then
+if [ "${SPOOLWARDEN_NO_SYSTEMD:-${FK_NO_SYSTEMD:-}}" != 1 ] && [ ! -d /run/systemd/system ]; then
     die "systemd is not running on this computer, and Spoolwarden runs as systemd services"
 fi
 if grep -qi microsoft /proc/sys/kernel/osrelease 2>/dev/null; then
     echo "note: this is WSL, which is not a supported server: a phone on your network cannot reach a server inside it."
 fi
+[ "$MIGRATE" -ne 1 ] || migrate_start
+[ "$MIGRATE" -ne 2 ] || migrate_run
 
 # --modules names are checked now, before any package or venv work, against the module registry inside the
-# wheel (a wheel is a zip file; the names come from filament_kit/modules.py and filament_kit/plugins/).
+# wheel (a wheel is a zip file; the names come from spoolwarden/modules.py and spoolwarden/plugins/).
 if [ "$MODE" = custom ]; then
     python3 -I - "$WHEEL" "$CUSTOM" <<'PYEOF' || exit 1
 import ast, re, sys, zipfile, zlib
@@ -203,12 +513,12 @@ except (OSError, zipfile.BadZipFile, zipfile.LargeZipFile) as e:
 
 with zctx as z:
     try:
-        text = _read_bounded(z, "filament_kit/modules.py")
+        text = _read_bounded(z, "spoolwarden/modules.py")
     except (KeyError, OSError, zipfile.BadZipFile, zipfile.LargeZipFile, RuntimeError, NotImplementedError, ValueError, UnicodeDecodeError, zlib.error, EOFError) as e:
         sys.exit(f"error: invalid wheel ({e})")
     known = list(dict.fromkeys(re.findall(r'_m\(\s*[\'"]([a-z0-9_]+)[\'"]', text)))
     for info in sorted(z.namelist()):
-        if info == "filament_kit/plugins/__init__.py" or not re.fullmatch(r"filament_kit/plugins/([a-z0-9_]+)(?:/(?:plugin|__init__))?\.py", info):
+        if info == "spoolwarden/plugins/__init__.py" or not re.fullmatch(r"spoolwarden/plugins/([a-z0-9_]+)(?:/(?:plugin|__init__))?\.py", info):
             continue
         try:
             tree = ast.parse(_read_bounded(z, info), filename=info)
@@ -243,6 +553,7 @@ fi
 
 FIRST_INSTALL=1
 { [ -f "$ETC/config.xml" ] || [ -f "$ETC/config.json" ]; } && FIRST_INSTALL=0
+[ "$MIGRATE" -ne 3 ] || migrate_before_install
 
 # ---------- 1. packages (each module's packages come with `modules apply`) ----------
 say "Installing system packages"
@@ -279,6 +590,7 @@ OLD_NAME=0                 # asked before the new command is installed below
 if from_old_name /usr/local/bin; then OLD_NAME=1; fi
 say "Installing Spoolwarden ($(basename "$WHEEL"))"
 mkdir -p "$OPT"
+[ "$MIGRATE" -ne 3 ] || migrate_pip_probe                  # before phase 4 and before the old venv or marker is touched
 # Earlier versions bundled the spec library inside the program. Keep a copy of it before the venv is replaced and
 # hand it to the new program below, so an upgrade keeps its library (and its profiles do not change).
 LEGACY_LIB=""
@@ -292,16 +604,14 @@ if [ ! -f "$STATE/library/current.xml" ] && [ ! -f "$STATE/library/current.json"
         fi
     done
 fi
+[ "$MIGRATE" -ne 3 ] || migrate_phase 4                    # the program is replaced from here; the failure rule reads this
 if [ ! -f "$FK_MARKER" ] || ! grep -qxF "$PYVER" "$FK_MARKER"; then
     rm -rf "$VENV"
 fi
 rm -f "$FK_MARKER"
 [ -x "$VENV/bin/python" ] || python3 -m venv "$VENV"
 "$VENV/bin/python" -m pip install -q --upgrade pip
-# [station,web]: any module can be switched on later without the tarball
-"$VENV/bin/python" -m pip install -q --upgrade "${WHEEL}[station,web]"
-# Same version number on a rebuild: make sure the new code is in place.
-"$VENV/bin/python" -m pip install -q --force-reinstall --no-deps "$WHEEL"
+install_program
 "$VENV/bin/python" -m compileall -q "$VENV/lib" >/dev/null || true
 if [ -n "$LEGACY_LIB" ]; then
     runuser -u "$SERVICE_USER" -- "$VENV/bin/filament-kit" library adopt "$LEGACY_LIB"         || echo "warning: could not keep the earlier library; run: sudo spoolwarden library update"
@@ -311,25 +621,24 @@ install -m 755 "$RES/backup.sh" "$OPT/backup.sh"
 install -m 755 "$RES/spoolwarden-cli.sh" /usr/local/bin/spoolwarden
 # The old name: a small wrapper that prints one note on standard error and runs `spoolwarden`.
 install -m 755 "$RES/filament-kit-wrapper.sh" /usr/local/bin/filament-kit
-# Units, the avahi file and the Spoolman script: `modules apply` installs them from here.
+# Units and the avahi file: `modules apply` installs them from here.
 # Everything but the Piper voices (60-80 MB each; `modules apply` checks their hashes): kept across upgrades.
 if [ -d "$OPT/resources" ]; then
     find "$OPT/resources" -mindepth 1 -maxdepth 1 ! -name voice -exec rm -rf {} +
 fi
 install -d -m 755 "$OPT/resources"
 cp -R "$RES/systemd" "$RES/avahi" "$RES/remote" "$OPT/resources/"
-install -m 755 "$RES/spoolman.sh" "$OPT/resources/spoolman.sh"
 # 0.4.0's setup job unit is gone (apply-run with it): an upgrade removes the file it left behind.
-OLD_APPLY_UNIT="${FK_SYSTEMD_DIR:-/etc/systemd/system}/filament-kit-setup-apply.service"
+OLD_APPLY_UNIT="${SPOOLWARDEN_SYSTEMD_DIR:-${FK_SYSTEMD_DIR:-/etc/systemd/system}}/filament-kit-setup-apply.service"
 if [ -e "$OLD_APPLY_UNIT" ]; then
     rm -f "$OLD_APPLY_UNIT"
-    if [ "${FK_NO_SYSTEMD:-}" != 1 ]; then systemctl daemon-reload || true; fi
+    if [ "${SPOOLWARDEN_NO_SYSTEMD:-${FK_NO_SYSTEMD:-}}" != 1 ]; then systemctl daemon-reload || true; fi
 fi
 # Enterprise PostgreSQL: filament-kit-backup.service no longer loads the enterprise master key.
 if [ -e "$OLD_BACKUP_KEY_DROPIN" ]; then
     rm -f "$OLD_BACKUP_KEY_DROPIN"
     rmdir "$(dirname "$OLD_BACKUP_KEY_DROPIN")" 2>/dev/null || true
-    if [ "${FK_NO_SYSTEMD:-}" != 1 ]; then systemctl daemon-reload || true; fi
+    if [ "${SPOOLWARDEN_NO_SYSTEMD:-${FK_NO_SYSTEMD:-}}" != 1 ]; then systemctl daemon-reload || true; fi
 fi
 # The button panel's firmware (the whole image, the program image alone and its VERSION): the station reflashes a panel on another version.
 # In a release tarball it is install/panel/, in a source checkout station/panel/firmware/.
@@ -382,7 +691,7 @@ fi
 if [ -z "$MODE" ] && [ "$FIRST_INSTALL" -eq 1 ] && [ -t 0 ]; then
     ASKED="features"
     say "Install mode"
-    echo "  server      Hub with Spoolman, printers, presets and backup (AI label reading and library on request)"
+    echo "  server      Hub with the built-in inventory, printers, presets and backup (AI label reading and library on request)"
     echo "  station     only the USB scale and NFC reader, for a Hub on another machine"
     echo "  all-in-one  server and station on this machine"
     echo "  custom      choose each feature"
@@ -423,7 +732,7 @@ fi
 if [ "$MODE" = custom ]; then
     CUSTOM=$(FK_MODULES="$CUSTOM" "$VENV/bin/python" -I -c '
 import os, sys
-from filament_kit import modules
+from spoolwarden import modules
 try:
     chosen, notes = modules.close_selection(os.environ["FK_MODULES"].split(","))
 except modules.ModuleError as e:
@@ -486,7 +795,7 @@ pick_port() {          # $1 name ("Hub", "Weigh Station"), $2 kind, $3 offered p
             typed=""
             read -r -p "Port for the $who [$offered]: " typed || true
             if [ -z "$typed" ]; then echo "$offered"; return; fi
-            if out=$("$VENV/bin/python" -I -m filament_kit.hubport check "$typed" 2>&1); then echo "$out"; return; fi
+            if out=$("$VENV/bin/python" -I -m spoolwarden.hubport check "$typed" 2>&1); then echo "$out"; return; fi
             echo "$out" >&2
         done
     fi
@@ -506,13 +815,13 @@ case "$MODE:$CUSTOM," in custom:*,server,*) HUB_HERE=1 ;; esac
 case "$MODE:$CUSTOM," in custom:*,station,*) STATION_HERE=1 ;; esac
 case "$MODE:$CUSTOM," in custom:*,remote,*) REMOTE_CHOSEN=1 ;; esac
 if [ "$FIRST_INSTALL" -eq 1 ] && [ "$HUB_HERE" -eq 1 ]; then
-    offer=$("$VENV/bin/python" -I -m filament_kit.hubport offer "$([ "$REMOTE_CHOSEN" -eq 1 ] && echo remote || echo plain)" 2>/dev/null) || offer=""
+    offer=$("$VENV/bin/python" -I -m spoolwarden.hubport offer "$([ "$REMOTE_CHOSEN" -eq 1 ] && echo remote || echo plain)" 2>/dev/null) || offer=""
     if [ -n "$offer" ]; then
         if [ "${offer%% *}" = free ]; then HUB_PORT="${offer##* }"; else HUB_PORT=$(pick_port Hub "${offer%% *}" "${offer##* }"); fi
     fi
 fi
 if [ "$FIRST_INSTALL" -eq 1 ] && [ "$STATION_HERE" -eq 1 ]; then
-    offer=$("$VENV/bin/python" -I -m filament_kit.hubport station-offer "$([ "$HUB_HERE" -eq 1 ] && echo hub || echo alone)" 2>/dev/null) || offer=""
+    offer=$("$VENV/bin/python" -I -m spoolwarden.hubport station-offer "$([ "$HUB_HERE" -eq 1 ] && echo hub || echo alone)" 2>/dev/null) || offer=""
     case "${offer%% *}" in
         "") ;;
         free | beside) STATION_PORT="${offer##* }" ;;
@@ -522,9 +831,9 @@ fi
 if [ -n "$MODE" ]; then
     # Only the modules and the station link change; on a first install there is no
     # server_name yet, so `modules apply` asks the first-run questions.
-    FK_MODE="$MODE" FK_MODULES="$CUSTOM" FK_AI="$AI_INTAKE" FK_SETS="$SETS" FK_SERVER="$SERVER_ADDR" FK_HUB_PORT="$HUB_PORT" FK_STATION_PORT="$STATION_PORT" FK_LOCAL_STATION_URL="$LOCAL_STATION_URL" FK_NO_SYSTEMD=1 "$VENV/bin/python" -I -c '
+    FK_MODE="$MODE" FK_MODULES="$CUSTOM" FK_AI="$AI_INTAKE" FK_SETS="$SETS" FK_SERVER="$SERVER_ADDR" FK_HUB_PORT="$HUB_PORT" FK_STATION_PORT="$STATION_PORT" FK_LOCAL_STATION_URL="$LOCAL_STATION_URL" FK_NO_SYSTEMD=1 SPOOLWARDEN_NO_SYSTEMD=1 "$VENV/bin/python" -I -c '
 import os, sys
-from filament_kit import config, modules
+from spoolwarden import config, modules
 cfg = config.load_raw()     # config.xml, else config.json; no defaults merged in
 mode = os.environ["FK_MODE"]
 if mode == "custom":
@@ -536,7 +845,12 @@ if mode == "custom":
     for note in notes:
         print(note)
     on = set(chosen)
+    before = dict(cfg)
     cfg["modules"] = modules.module_map(on, cfg)
+    try:
+        modules.choose_inventory(cfg, on, before)       # a Hub with no inventory chosen gets the built-in one; Spoolman settings refuse
+    except modules.ModuleError as e:
+        sys.exit(f"error: {e}")
     if {"station", "server"} <= on:
         # station and server on one machine: as all-in-one, the server reads the local station
         st = cfg.setdefault("station", {})
@@ -577,7 +891,7 @@ fi
 # the first-run file: the Getting started panel shows on a new Hub, with the steps asked here marked
 if [ "$FIRST_INSTALL" -eq 1 ] && [ "$HUB_HERE" -eq 1 ]; then
     # shellcheck disable=SC2086
-    "$VENV/bin/python" -I -m filament_kit.firstrun new $ASKED || echo "note: the Getting started list could not be prepared"
+    "$VENV/bin/python" -I -m spoolwarden.firstrun new $ASKED || echo "note: the Getting started list could not be prepared"
 fi
 # Guided Setup: modules apply asks nothing and ends with the address and the setup code
 if [ "$GUIDED" -eq 1 ]; then export FK_GUIDED=1; fi
@@ -599,4 +913,5 @@ esac
 # ---------- 5. the modules ----------
 # (with the station on, `modules apply` also installs Piper, the [station-tts] extra, and its voice;
 # with enterprise on, `modules apply` provisions PostgreSQL, migrates, imports events, and installs drop-ins)
+[ "$MIGRATE" -ne 3 ] || migrate_finish
 exec /usr/local/bin/spoolwarden modules apply

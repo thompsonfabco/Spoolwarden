@@ -1,6 +1,6 @@
 """Inventory semantic provider compatibility and domain query routing."""
-from filament_kit.inventory import queries
-from filament_kit.inventory.provider import inventory_provider, SpoolmanInventory
+from spoolwarden.inventory import queries
+from spoolwarden.inventory.provider import inventory_provider, SpoolmanInventory
 
 
 class Client:

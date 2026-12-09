@@ -6,8 +6,8 @@ import types
 
 import pytest
 
-from filament_kit import __version__
-from filament_kit.station import page, server_api
+from spoolwarden import __version__
+from spoolwarden.station import page, server_api
 
 FP = "ab" * 32
 
@@ -80,7 +80,7 @@ def test_the_loop_runs_until_stopped_when_it_has_no_bound():
 
 
 def test_main_starts_the_check_in_beside_the_first_hello(monkeypatch, tmp_path):
-    from filament_kit.station import __main__ as station_main
+    from spoolwarden.station import __main__ as station_main
     started = []
 
     class FakeThread:

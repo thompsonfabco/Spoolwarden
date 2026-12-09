@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit.profiles import bbl, generate as G, inapp, lines, orca
+from spoolwarden.profiles import bbl, generate as G, inapp, lines, orca
 
 import test_generate as TG
 
@@ -106,7 +106,7 @@ def test_sv08_presets_match_ops_names_and_inherit_the_library_parent(tmp_path):
     assert cfg["filament_density"] == ["1.24"]
     notes = cfg["filament_notes"].splitlines()
     assert notes[0].startswith("One profile for every SUNLU PLA+ 2.0 colour") and notes[-1] == \
-        "Spoolman filament ids: 3, 17"
+        "Inventory filament ids: 3, 17"
     assert "filament_id" not in cfg                    # Orca presets keep the system filament id
     assert not [k for k in cfg if "gcode" in k.lower()]
     assert all(no_nil(v) for v in cfg.values())
@@ -236,7 +236,7 @@ def test_orca_inapp_edits_are_carried_and_recorded_apart_from_bambu(tmp_path):
     (snap / "BUILD.json").write_text(json.dumps(m1), encoding="utf-8")
     cfg = oread(tmp_path, sv08("0.4"), out="b1")
     edited = dict(cfg, nozzle_temperature=["231"], filament_wipe_distance=["2", "nil"],
-                  filament_notes=cfg["filament_notes"].replace("Spoolman filament ids", "dry first\nSpoolman filament ids"))
+                  filament_notes=cfg["filament_notes"].replace("Inventory filament ids", "dry first\nInventory filament ids"))
     files = {p.stem: (json.loads(p.read_text(encoding="utf-8")), None) for p in (snap / "orca").glob("*.json")}
     files[sv08("0.4")] = (edited, None)
     live = orca_live(tmp_path, files)
@@ -249,7 +249,7 @@ def test_orca_inapp_edits_are_carried_and_recorded_apart_from_bambu(tmp_path):
     got = oread(tmp_path, sv08("0.4"), out="b2")
     assert got["nozzle_temperature"] == ["231"] and got["filament_wipe_distance"] == ["2", "2"]     # never nil
     notes = got["filament_notes"].splitlines()
-    assert notes[-3:-1] == [inapp.MARK, "dry first"] and notes[-1].startswith("Spoolman filament ids:")
+    assert notes[-3:-1] == [inapp.MARK, "dry first"] and notes[-1].startswith("Inventory filament ids:")
 
 
 def test_orca_preset_deleted_in_the_app_stays_deleted_until_restored(tmp_path):
@@ -310,8 +310,8 @@ def test_orca_nozzle_rules_follow_the_bambu_ones(tmp_path):
 
 
 def test_local_library_orca_parent_wins_in_the_merged_entry():
-    from filament_kit.profiles import values
-    from filament_kit.library import Lookup
+    from spoolwarden.profiles import values
+    from spoolwarden.library import Lookup
     lib = {"vendor": "SUNLU", "product": "PLA+ 2.0", "orca_parent": "Generic PLA", "fields": {}}
     loc = {"vendor": "SUNLU", "product": "PLA+ 2.0", "orca_parent": "SUNLU PLA+ 2.0", "fields": {}}
     assert values.merged_entry(Lookup(lib, loc))["orca_parent"] == "SUNLU PLA+ 2.0"
@@ -350,3 +350,12 @@ def test_presets_orca_nozzles_empty_or_excluding_everything_is_a_clear_problem(t
     m, _ = build(tmp_path, out="o2", t=target(tmp_path, store=ostore(only02), slicer=(), presets_orca=True))
     assert any("leave out by default (all but 0.2)" in p and "presets_orca_nozzles" not in p
                for p in m["problems"]), m["problems"]
+
+
+def test_the_old_notes_line_is_still_read_where_the_code_reads_it():
+    from spoolwarden.profiles import inapp
+    live = {"filament_notes": f"Summary\n{inapp.MARK}\nmine\nSpoolman filament ids: 3, 17"}
+    assert inapp.user_notes({"filament_notes": "Summary"}, live) == ["mine"]
+    cfg = {"name": "x", "filament_notes": "Summary\nInventory filament ids: 3, 17"}
+    inapp.keep_edits(cfg, live, None, [])
+    assert cfg["filament_notes"].splitlines() == ["Summary", inapp.MARK, "mine", "Inventory filament ids: 3, 17"]

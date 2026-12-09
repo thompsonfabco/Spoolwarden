@@ -13,8 +13,8 @@ import types
 
 import pytest
 
-from filament_kit.station import flow, http, nfc, panel, panel_net, panel_setup, wire
-from filament_kit.station import state as st
+from spoolwarden.station import flow, http, nfc, panel, panel_net, panel_setup, wire
+from spoolwarden.station import state as st
 
 TOKEN = "k3y-0123456789abcdef"
 

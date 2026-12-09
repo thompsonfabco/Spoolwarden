@@ -44,8 +44,8 @@ jobs:
       - name: Run
         env:
           PREVIOUS: ${{ steps.previous.outputs.tag }}
-          FK_E2E_PIP_CACHE: /var/cache/fk-e2e-pip
-        run: sudo --preserve-env=FK_E2E_PIP_CACHE bash tools/e2e/run.sh --previous "$PREVIOUS" --results "$RUNNER_TEMP/e2e-results.json"
+          SPOOLWARDEN_E2E_PIP_CACHE: /var/cache/fk-e2e-pip
+        run: sudo --preserve-env=SPOOLWARDEN_E2E_PIP_CACHE bash tools/e2e/run.sh --previous "$PREVIOUS" --results "$RUNNER_TEMP/e2e-results.json"
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         if: always()

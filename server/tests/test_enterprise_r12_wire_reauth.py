@@ -25,14 +25,14 @@ import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
-from filament_kit import config, pairing, helper as setup_helper, setup_page
-from filament_kit.enterprise import oidc_auth, policy, saml_auth, sessions
-from filament_kit.enterprise.auth import helper_client, signin
-from filament_kit.enterprise.auth.pending import PendingSignIn
-from filament_kit.enterprise.auth.providers import OidcProvider, SamlProvider
-from filament_kit.enterprise.auth.types import ClientContext
-from filament_kit.enterprise.store.repos import sessions as sessions_repo
-from filament_kit.setup_console import enterprise as enterprise_tab
+from spoolwarden import config, pairing, helper as setup_helper, setup_page
+from spoolwarden.enterprise import oidc_auth, policy, saml_auth, sessions
+from spoolwarden.enterprise.auth import helper_client, signin
+from spoolwarden.enterprise.auth.pending import PendingSignIn
+from spoolwarden.enterprise.auth.providers import OidcProvider, SamlProvider
+from spoolwarden.enterprise.auth.types import ClientContext
+from spoolwarden.enterprise.store.repos import sessions as sessions_repo
+from spoolwarden.setup_console import enterprise as enterprise_tab
 
 BASE = "https://workshop-hub:8710"
 MFA_CONTEXTS = [

@@ -235,8 +235,8 @@ def main() -> int:
         serialization.Encoding.Raw, serialization.PublicFormat.Raw)).decode()
     # a copy of the tree with the throwaway key in release.py and get.sh
     tree = work / "repo"
-    (tree / "server/filament_kit").mkdir(parents=True)
-    shutil.copy(ROOT / "server/filament_kit/release.py", tree / "server/filament_kit/release.py")
+    (tree / "server/spoolwarden").mkdir(parents=True)
+    shutil.copy(ROOT / "server/spoolwarden/release.py", tree / "server/spoolwarden/release.py")
     shutil.copy(ROOT / "get.sh", tree / "get.sh")
     sign_release.set_pubkey(tree, pub)
     get_sh = tree / "get.sh"

@@ -8,7 +8,7 @@ import zipfile
 import pytest
 from fakes import local_reader_fake as lrf
 
-from filament_kit import config, local_reader
+from spoolwarden import config, local_reader
 
 JPEG = b"\xff\xd8\xff\xe0" + b"x" * 100
 PRED = {"vendor": "SUNLU", "name": "PLA+ Grey"}

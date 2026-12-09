@@ -8,10 +8,10 @@ from datetime import datetime, timezone
 
 import pytest
 
-from filament_kit import audit_read, config, event_kinds, event_sink, events
-from filament_kit.enterprise import siem
-from filament_kit.enterprise.store import event_import
-from filament_kit.enterprise.store.repos import events as events_repo
+from spoolwarden import audit_read, config, event_kinds, event_sink, events
+from spoolwarden.enterprise import siem
+from spoolwarden.enterprise.store import event_import
+from spoolwarden.enterprise.store.repos import events as events_repo
 
 
 def _utc(year=2026, month=11, day=29, hour=12, minute=0, second=0, microsecond=0) -> datetime:
@@ -74,7 +74,7 @@ def test_audit_kind_matches_event_kinds_exactly(pg_role_conn):
 def test_0004_function_ownership_grants_and_partitions(pg_role_conn):
     """Verify sw_api ownership, explicit EXECUTE grants, absence of api.condition_set and ops.partition_ensure,
     and render.ensure_partitions creating current + 3 months ahead with manifest-driven ACLs."""
-    from filament_kit.enterprise.store import render
+    from spoolwarden.enterprise.store import render
 
     with pg_role_conn("sw_owner") as conn:
         with conn.cursor() as cur:
@@ -634,8 +634,8 @@ def test_extension_namespace_feed_after_module_removal(pg_store, pg_role_conn, m
 
 
 def test_failed_preset_export_emits_migrated_operational_event(pg_store, monkeypatch, tmp_path):
-    from filament_kit import alerts_api
-    from filament_kit.profiles import exports
+    from spoolwarden import alerts_api
+    from spoolwarden.profiles import exports
 
     config.save({"modules": {"enterprise": True, "presets": True}})
     monkeypatch.setattr(event_sink, "_sink", event_sink.StoreSink())

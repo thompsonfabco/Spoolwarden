@@ -8,9 +8,9 @@ import urllib.request
 
 import pytest
 
-from filament_kit import config, event_kinds, event_sink, events, pairing
-from filament_kit.enterprise import policy, siem, users
-from filament_kit.enterprise.siem import pump as siem_pump
+from spoolwarden import config, event_kinds, event_sink, events, pairing
+from spoolwarden.enterprise import policy, siem, users
+from spoolwarden.enterprise.siem import pump as siem_pump
 
 
 @pytest.fixture(autouse=True)
@@ -31,7 +31,7 @@ def enterprise_env(tmp_path, monkeypatch, pg_store):
 def test_in_db_hash_chain_valid_and_detects_tampering(pg_role_conn, monkeypatch):
     # the command-line actor is written only by root's helper role (api.event_append refuses it from the service):
     # this test's events are written the way the root command line writes them
-    from filament_kit.enterprise import store as ent_store
+    from spoolwarden.enterprise import store as ent_store
     monkeypatch.setattr(events.PgEventStore, "_open_write", staticmethod(lambda st: ent_store.get("helper").write.helper()))
     ev1 = events.write("auth.login", {"type": "hub", "id": "u1"}, {"type": "user", "id": "u1", "name": "alice"}, {"method": "local"})
     # value names from the catalogue (event_kinds.py): the store refuses any other
@@ -40,7 +40,7 @@ def test_in_db_hash_chain_valid_and_detects_tampering(pg_role_conn, monkeypatch)
                        {"setting": "rbac", "state": "saved"})
     assert [ev1["id"], ev2["id"], ev3["id"]] == [1, 2, 3]
 
-    from filament_kit import audit_read
+    from spoolwarden import audit_read
 
     def chained():
         """The security events read back (the chain covers those; spool.moved is outside it by kind)."""
@@ -110,7 +110,7 @@ def test_rfc5424_syslog_formatting_json_and_cef():
         "data": {"method": "local"},
     }
 
-    from filament_kit.enterprise.siem import formatters as siem_formatters
+    from spoolwarden.enterprise.siem import formatters as siem_formatters
     json_line = siem_formatters._format_syslog(ev, "json")
     assert json_line.startswith("<134>1 2026-01-01T12:00:00+00:00 ")
     assert " spoolwarden - auth.login - " in json_line

@@ -3,7 +3,7 @@ setup command box at 320 px, the Updates title, the Logs select and the Devices 
 browser (tests/page_drive.mjs) with the data of test_hub_page_audit.py; the same skip rules."""
 from __future__ import annotations
 
-from filament_kit import station_requests, trusted
+from spoolwarden import station_requests, trusted
 
 from test_hub_devices import _page_drive
 from test_hub_page_audit import hub_app, hub_change  # noqa: F401

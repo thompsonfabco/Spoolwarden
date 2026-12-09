@@ -7,15 +7,15 @@ import hashlib
 
 import pytest
 
-from filament_kit.enterprise import users
-from filament_kit.enterprise.store.errors import PermissionDenied
+from spoolwarden.enterprise import users
+from spoolwarden.enterprise.store.errors import PermissionDenied
 
 
 def test_no_signing_key_or_signed_marker_remains():
     for name in ("_device_signing_key", "_FALLBACK_DEVICE_KEY", "_FALLBACK_DEVICE_KEY_LOCK", "sign_device_marker",
                  "verify_device_marker", "_SIGNED_DEVICE_RE"):
         assert not hasattr(users, name), name
-    from filament_kit.enterprise.users import roles_binding as users_roles_binding
+    from spoolwarden.enterprise.users import roles_binding as users_roles_binding
     marker = users.issue_device_marker()
     assert marker != users.issue_device_marker()
     assert users.clean_device_marker(marker) == marker

@@ -26,18 +26,24 @@ def test_release_workflow_triggers_on_version_tags():
     assert re.search(r"^on:\s*\n\s+push:\s*\n\s+tags:\s*\n\s+-\s*['\"]v\*['\"]", text, re.M)
 
 
+def _ci_name(kind: str, rest: str) -> str:
+    """A regex for a CI secret or variable read: `kind.FK_<rest>`, or the new name first, `kind.SPOOLWARDEN_<rest> ||
+    kind.FK_<rest>`, while the owner has not yet entered the values under the new names."""
+    return rf"{kind}\.(?:SPOOLWARDEN_{rest} \|\| {kind}\.)?FK_{rest}"
+
+
 def test_release_workflow_uses_both_signing_secrets():
     text = _read(".github/workflows/release.yml")
-    assert "${{ secrets.FK_KEYSTORE_B64 }}" in text
-    assert "${{ secrets.FK_KEYSTORE_PASSWORD }}" in text
+    assert re.search(r"\$\{\{ " + _ci_name("secrets", "KEYSTORE_B64") + r" \}\}", text)
+    assert re.search(r"\$\{\{ " + _ci_name("secrets", "KEYSTORE_PASSWORD") + r" \}\}", text)
     # secrets only ever reach a step through env, never a run line
     # (the one exception: actions/checkout's `token` input for the private filament-library, )
+    rest = r"(KEYSTORE(_B64|_PASSWORD)|RELEASE_KEY|LIBRARY_TOKEN)"
     for line in text.splitlines():
         if "secrets." in line:
-            assert (re.match(r"\s+(FK_KEYSTORE(_B64|_PASSWORD)|FK_RELEASE_KEY|FK_LIBRARY_TOKEN): "
-                             r"\$\{\{ secrets\.(FK_KEYSTORE(_B64|_PASSWORD)|FK_RELEASE_KEY|FK_LIBRARY_TOKEN) \}\}$",
-                             line)
-                    or re.match(r"\s+token: \$\{\{ secrets\.FK_LIBRARY_TOKEN( \|\| github\.token)? \}\}$", line)), line
+            assert (re.match(rf"\s+(FK|SPOOLWARDEN)_{rest}: \$\{{\{{ {_ci_name('secrets', rest)} \}}\}}$", line)
+                    or re.match(rf"\s+token: \$\{{\{{ {_ci_name('secrets', 'LIBRARY_TOKEN')}( \|\| github\.token)? \}}\}}$",
+                                line)), line
 
 
 def test_release_workflow_builds_sync_on_windows_with_pinned_pyinstaller():
@@ -93,13 +99,13 @@ def test_server_workflow_runs_pc_sync_tests():
 
 
 def test_installer_is_per_user():
-    text = _read("pc-sync/installer/filament-kit-sync.iss")
+    text = _read("pc-sync/installer/spoolwarden-sync.iss")
     assert re.search(r"^PrivilegesRequired=lowest\s*$", text, re.M)
-    assert r"DefaultDirName={localappdata}\Programs\filament-kit-sync" in text
+    assert r"DefaultDirName={localappdata}\Programs\spoolwarden-sync" in text
 
 
 def test_installer_adds_app_to_user_path_once_and_removes_it():
-    text = _read("pc-sync/installer/filament-kit-sync.iss")
+    text = _read("pc-sync/installer/spoolwarden-sync.iss")
     assert re.search(r"^ChangesEnvironment=yes\s*$", text, re.M)
     reg = [ln for ln in text.splitlines() if ln.startswith("Root: HKCU;")]
     assert len(reg) == 1, reg
@@ -155,7 +161,7 @@ def test_release_notes_are_written_for_the_current_version():
     """The workflow refuses a tag without release-notes/v<version>.md and publishes it as the release body."""
     text = _read(".github/workflows/release.yml")
     assert 'release-notes/v$version.md' in text and "body_path: release-notes/v${{ needs.version.outputs.version }}.md" in text
-    version = _version("server/filament_kit/__init__.py")
+    version = _version("server/spoolwarden/__init__.py")
     notes = _read(f"release-notes/v{version}.md")
     assert re.match(rf"# (filament-kit|Spoolwarden) {re.escape(version)}$", notes.split(chr(10))[0]) and len(notes) > 200
 
@@ -168,17 +174,17 @@ def test_task_runs_every_ten_minutes():
 
 
 def test_server_and_pc_sync_versions_match():
-    assert _version("server/filament_kit/__init__.py") == _version("pc-sync/fksync/__init__.py") == "0.7.6"
+    assert _version("server/spoolwarden/__init__.py") == _version("pc-sync/sw_sync/__init__.py") == "0.8.0"
     # both wheels read __version__: one number, typed once
     pc_sync = _read("pc-sync/pyproject.toml")
     assert not re.search(r'^version = ', pc_sync.split("[project.optional-dependencies]")[0], re.M)
-    assert 'dynamic = ["version"]' in pc_sync and 'version = {attr = "fksync.__version__"}' in pc_sync
+    assert 'dynamic = ["version"]' in pc_sync and 'version = {attr = "sw_sync.__version__"}' in pc_sync
     server = _read("server/pyproject.toml")
     assert not re.search(r'^version = ', server.split("[project.optional-dependencies]")[0], re.M)
-    assert 'dynamic = ["version"]' in server and 'version = {attr = "filament_kit.__version__"}' in server
+    assert 'dynamic = ["version"]' in server and 'version = {attr = "spoolwarden.__version__"}' in server
 
 
-SPOOLMAN_SHA = "bcc961af4c20d7ad7f1740f5609cd3efd94c4556baafaeba5036122dd7e46704"
+SPOOLMAN_SHA = "bcc961af4c20d7ad7f1740f5609cd3efd94c4556baafaeba5036122dd7e46704"  # the pinned v0.27.0 download no release file may carry
 
 
 def test_release_no_grep_q_after_a_pipe():
@@ -203,17 +209,33 @@ def test_release_version_code_defaults_to_the_workflows_formula():
     assert "10#$v_major * 10000 + 10#$v_minor * 100 + 10#$v_patch" in text
     gradle = _read("android/app/build.gradle.kts")
     assert "major.toInt() * 10000 + minor.toInt() * 100 + patch.toInt()" in gradle
-    assert 'resolve("../server/filament_kit/__init__.py")' in gradle      # the file every Gradle build reads
+    assert 'resolve("../server/spoolwarden/__init__.py")' in gradle      # the file every Gradle build reads
     # the release and Android workflows check the whole repository out, so that file is where Gradle looks
     for wf in ("release.yml", "android.yml"):
         text = _read(f".github/workflows/{wf}")
         assert "sparse-checkout" not in text and "actions/checkout@" in text, wf
 
 
-def test_release_copies_spoolman_script():
+def test_release_carries_no_spoolman():
+    """From 0.8.0 nothing installs, downloads or ships Spoolman (plan 1.1): no script, no unit, no pin, no licence row."""
     text = _read("tools/make_release.sh")
-    assert "install/spoolman.sh" in text
-    assert '"$stage/install/spoolman.sh"' in text  # made executable in the stage
+    assert "spoolman" not in text.lower()
+    assert not (ROOT / "install" / "spoolman.sh").exists()
+    assert not (ROOT / "install" / "systemd" / "spoolman.service").exists()
+    for unit in sorted((ROOT / "install" / "systemd").iterdir()):
+        assert "spoolman.service" not in unit.read_text(encoding="utf-8"), unit.name
+    assert "Spoolman" not in _read("THIRD-PARTY.md")
+    for wf in sorted((ROOT / ".github" / "workflows").glob("*.yml")):
+        assert SPOOLMAN_SHA not in wf.read_text(encoding="utf-8"), wf.name
+
+
+def test_the_release_stage_copies_the_inventory_unit_and_no_spoolman_file(tmp_path):
+    """The units are copied by glob, so the stage holds the native inventory unit and nothing named for Spoolman."""
+    text = _read("tools/make_release.sh")
+    assert 'cp install/systemd/*.service' in text
+    assert 'cp install/migrate_preflight.py "$stage/install/"' in text      # the update-time migration runs it from the kept release
+    assert (ROOT / "install" / "systemd" / "filament-kit-inventory.service").is_file()
+    assert not [p for p in (ROOT / "install").rglob("*") if "spoolman" in p.name.lower()]
 
 
 def test_release_ships_no_ops_export_script():
@@ -232,32 +254,13 @@ def test_install_hands_over_to_modules_apply():
     assert "modules.set_mode" in text
 
 
-def test_spoolman_sha_only_in_spoolman_script():
-    assert SPOOLMAN_SHA not in _read("install/install.sh")
-    text = _read("install/spoolman.sh")
-    assert f"SPOOLMAN_SHA256={SPOOLMAN_SHA}" in text
-    assert "SPOOLMAN_VERSION=v0.27.0" in text
-    assert "sha256sum -c" in text
-    assert '/etc/systemd/system/spoolman.service' in text
-
-
-def test_a_spoolman_pin_bump_brings_its_database_copy():
-    """The first bump migrates the database, and a rollback's older spoolman.sh would then reinstall the old Spoolman on it:
-    it fails to start, and with it the kit's trusted rollback. So the release that raises the pin must also copy the database
-    before the swap and put it back on a downgrade (with this pin nothing has migrated yet)."""
-    text = _read("install/spoolman.sh")
-    if "SPOOLMAN_VERSION=v0.27.0" not in text:
-        assert "pre-swap copy" in text and "alembic_version" in text, (
-            "raising the Spoolman pin needs the pre-swap database copy and the downgrade path (see this test's docstring)")
-
-
 def test_station_extra_in_pyproject():
     text = _read("server/pyproject.toml")
     assert re.search(r'^station = \["nfcpy==1\.0\.4", "pyserial>=3\.5", "esptool==5\.6\.0"\]\s*$', text, re.M)
 
 
 def test_web_extra_pins_mcp_exactly():
-    """filament_kit.web imports MCP SDK internals and install.sh runs `pip install --upgrade`, so a range would pull
+    """spoolwarden.web imports MCP SDK internals and install.sh runs `pip install --upgrade`, so a range would pull
     any future SDK: the web extra pins the exact version it was built against."""
     text = _read("server/pyproject.toml")
     assert re.search(r'^web = \["mcp==2\.3\.0"\]', text, re.M)
@@ -302,7 +305,7 @@ def test_uninstall_removes_the_kits_remote_files():
     """Task 9 (WSL): uninstall left the kit's router conf, its deploy hook and its route (to a port nothing serves
     any more). Like `modules disable remote`: only the kit's own files; nginx, certbot, the certificate,
     mcp-route and other routes stay. The certbot timer drop-in goes with --purge."""
-    from filament_kit import remote
+    from spoolwarden import remote
     text = _read("install/uninstall.sh")
     i = text.index("# remote:")
     block = text[i:text.index("rm -rf /opt/filament-kit")]
@@ -360,7 +363,7 @@ def test_install_usage_mentions_server():
 
 def _save_snippet() -> str:
     text = _read("install/install.sh")
-    start = text.index("import os, sys\nfrom filament_kit import config, modules")
+    start = text.index("import os, sys\nfrom spoolwarden import config, modules")
     return text[start:text.index("\n'\n", start)]
 
 
@@ -389,7 +392,7 @@ def test_install_save_custom_station_without_server_takes_address(tmp_path):
 
 
 def test_install_save_custom_station_with_server_is_local(tmp_path):
-    cfg = _run_save(tmp_path, "custom", ",spoolman,server,station")
+    cfg = _run_save(tmp_path, "custom", ",server,station")
     assert cfg["station"]["allow"] == ["127.0.0.1"]
     assert cfg["station"]["url"] == "http://127.0.0.1:5003"
 
@@ -408,7 +411,7 @@ def test_install_apt_waits_for_the_dpkg_lock():
 
 
 def test_install_save_custom_adds_what_modules_need(tmp_path):
-    cfg = _run_save(tmp_path, "custom", ",spoolman,printers")
+    cfg = _run_save(tmp_path, "custom", ",printers")
     assert cfg["modules"]["server"] and cfg["modules"]["printers"]
 
 
@@ -426,7 +429,11 @@ def _stub_venv(tmp_path, kit_body=None):
     b = tmp_path / "venv" / "bin"
     b.mkdir(parents=True)
     py = b / "python"
-    py.write_text(f'#!/bin/sh\nexec "{sys.executable.replace(chr(92), "/")}" "$@"\n', newline="\n")
+    exe = sys.executable.replace(chr(92), "/")
+    src = (ROOT / "server").as_posix()  # isolated mode (-I) ignores PYTHONPATH: -I -c code gets the server folder on sys.path
+    py.write_text('#!/bin/sh\nif [ "$1" = -I ] && [ "$2" = -c ]; then code="$3"; shift 3\n'
+                  f'exec "{exe}" -I -c "import sys; sys.path.insert(0, \'{src}\')\n$code" "$@"; fi\n'
+                  f'exec "{exe}" "$@"\n', newline="\n")
     py.chmod(py.stat().st_mode | stat.S_IEXEC)
     if kit_body is not None:
         kit = b / "filament-kit"
@@ -472,7 +479,7 @@ def test_install_modules_station_alone_still_needs_address_without_terminal(tmp_
 def test_install_modules_unknown_name_fails(tmp_path):
     venv, env = _stub_venv(tmp_path)
     part = _install_part("# A custom list is closed first", "# A station whose server is on another machine")
-    from filament_kit import modules
+    from spoolwarden import modules
     r = _run_part('MODE=custom\nCUSTOM=",bogus"\n' + part, venv, env, tmp_path)
     assert r.returncode == 1 and "bogus" in r.stderr and "use feature names from:" in r.stderr
     with pytest.raises(modules.ModuleError, match="unknown feature 'bogus'"):
@@ -488,7 +495,7 @@ def test_install_mode_custom_is_rejected():
 
 @pytest.mark.skipif(not _bash(), reason="needs bash")
 @pytest.mark.parametrize("body, rc, expect", [
-    ('echo "spoolman,server,backup"', 0, "CUSTOM=,spoolman,server,backup SETS= ADDR="),
+    ('echo "server,backup"', 0, "CUSTOM=,server,backup SETS= ADDR="),
     ('printf "web,server\\nset web.public_url=https://a.example.com/f\\nset orders.file=/o=1.json\\n"', 0,
      "CUSTOM=,web,server SETS=set web.public_url=https://a.example.com/f|set orders.file=/o=1.json ADDR="),
     ('printf "station\\nset station.allow=srv.example.lan\\n"', 0,
@@ -510,7 +517,7 @@ def test_install_menu_wrapper_cancel_and_choice(tmp_path, body, rc, expect):
 
 def test_install_save_applies_menu_settings(tmp_path):
     sets = "set web.public_url=https://mcp.example.com/filament" + chr(10) + "set orders.file=/srv/o.json"
-    cfg = _run_save(tmp_path, "custom", ",spoolman,server,ai_intake,web,orders", sets=sets)
+    cfg = _run_save(tmp_path, "custom", ",server,ai_intake,web,orders", sets=sets)
     assert cfg["web"]["public_url"] == "https://mcp.example.com/filament"
     assert cfg["web"]["lan"] and cfg["orders"]["file"] == "/srv/o.json"
     assert cfg["modules"]["web"] and cfg["modules"]["orders"]
@@ -524,7 +531,8 @@ def test_install_save_new_server_has_ai_intake_off_unless_chosen(tmp_path):
 
 def test_install_save_mode_on_a_legacy_install_keeps_ai_intake(tmp_path):
     """An install from before modules (no `modules` key) had AI intake: `--mode` on its upgrade keeps it."""
-    cfg = _run_save(tmp_path, "server", existing={"server_name": "fk", "port": 8443})
+    from fakes.hub_settings import NATIVE      # a Hub that names the old inventory is refused (`modules.set_mode`)
+    cfg = _run_save(tmp_path, "server", existing={**NATIVE, "server_name": "fk", "port": 8443})
     assert cfg["modules"]["ai_intake"] is True and cfg["server_name"] == "fk"
 
 
@@ -567,7 +575,7 @@ def test_install_save_rejects_bad_set_value(tmp_path):
     import sys
     etc = tmp_path / "etc"
     etc.mkdir()
-    env = dict(os.environ, FK_ETC=str(etc), FK_MODE="custom", FK_MODULES=",spoolman,server,ai_intake,web",
+    env = dict(os.environ, FK_ETC=str(etc), FK_MODE="custom", FK_MODULES=",server,ai_intake,web",
                FK_SERVER="", FK_AI="", FK_SETS="set web.public_url=http://nope", FK_NO_SYSTEMD="1",
                PYTHONPATH=str(ROOT / "server"))
     r = subprocess.run([sys.executable, "-c", _save_snippet()], env=env, capture_output=True, text=True, timeout=60)
@@ -580,14 +588,14 @@ def test_install_unknown_module_name_is_caught_before_packages(tmp_path):
     import subprocess
     import sys
     import zipfile
-    from filament_kit import modules
+    from spoolwarden import modules
 
     whl = tmp_path / "filament_kit-0.whl"
-    pkg_root = ROOT / "server" / "filament_kit"
+    pkg_root = ROOT / "server" / "spoolwarden"
     with zipfile.ZipFile(whl, "w") as z:
-        z.writestr("filament_kit/modules.py", (pkg_root / "modules.py").read_text("utf-8"))
+        z.writestr("spoolwarden/modules.py", (pkg_root / "modules.py").read_text("utf-8"))
         for plugin_py in sorted((pkg_root / "plugins").glob("*/plugin.py")):
-            z.writestr(f"filament_kit/plugins/{plugin_py.parent.name}/plugin.py", plugin_py.read_text("utf-8"))
+            z.writestr(f"spoolwarden/plugins/{plugin_py.parent.name}/plugin.py", plugin_py.read_text("utf-8"))
     part = _install_part("# --modules names are checked now", "FIRST_INSTALL=1")
     f = tmp_path / "early.sh"
     f.write_text('MODE=custom\nWHEEL="$1"\nCUSTOM="$2"\n' + part + 'echo passed\n', newline="\n")
@@ -601,7 +609,7 @@ def test_install_unknown_module_name_is_caught_before_packages(tmp_path):
     whl_arg = str(whl).replace(chr(92), "/")
     expected = {
         "printers", "klipper", "presets", "backup", "library", "station", "enterprise",
-        "spoolman", "server", "web", "ai_intake", "local_intake", "remote", "orders", "updates",
+        "server", "web", "ai_intake", "local_intake", "remote", "orders", "updates",
     }
     assert expected <= set(modules.MODULES)
     all_mods = "," + ",".join(modules.MODULES)
@@ -618,21 +626,21 @@ def test_install_unknown_module_name_is_caught_before_packages(tmp_path):
 
     minimal_whl = tmp_path / "filament_kit-minimal-0.whl"
     with zipfile.ZipFile(minimal_whl, "w") as z:
-        z.writestr("filament_kit/modules.py", (pkg_root / "modules.py").read_text("utf-8"))
+        z.writestr("spoolwarden/modules.py", (pkg_root / "modules.py").read_text("utf-8"))
     min_arg = str(minimal_whl).replace(chr(92), "/")
-    min_ok = subprocess.run([_bash(), str(f), min_arg, ",spoolman,server"], capture_output=True, text=True, timeout=30, env=env)
+    min_ok = subprocess.run([_bash(), str(f), min_arg, ",server"], capture_output=True, text=True, timeout=30, env=env)
     min_bad = subprocess.run([_bash(), str(f), min_arg, ",server,bogus"], capture_output=True, text=True, timeout=30, env=env)
     assert min_ok.returncode == 0 and "passed" in min_ok.stdout, min_ok.stderr
     assert min_bad.returncode != 0 and "unknown feature bogus" in min_bad.stderr and "passed" not in min_bad.stdout
 
     synth_whl = tmp_path / "filament_kit-synth-0.whl"
     with zipfile.ZipFile(synth_whl, "w") as z:
-        z.writestr("filament_kit/modules.py", (pkg_root / "modules.py").read_text("utf-8"))
-        z.writestr("filament_kit/plugins/__init__.py", 'META = ModuleMeta(name="not_a_plugin")\n')
-        z.writestr("filament_kit/plugins/alpha1.py", 'META = ModuleMeta("alpha1", label="Alpha 1")\n')
-        z.writestr("filament_kit/plugins/beta_two/__init__.py", 'META = plugins.ModuleMeta(name="beta_two")\n')
-        z.writestr("filament_kit/plugins/broken/plugin.py", b"\xff\xfe\x00invalid utf-8")
-        z.writestr("filament_kit/plugins/bad_syntax/plugin.py", "def broken(:\n")
+        z.writestr("spoolwarden/modules.py", (pkg_root / "modules.py").read_text("utf-8"))
+        z.writestr("spoolwarden/plugins/__init__.py", 'META = ModuleMeta(name="not_a_plugin")\n')
+        z.writestr("spoolwarden/plugins/alpha1.py", 'META = ModuleMeta("alpha1", label="Alpha 1")\n')
+        z.writestr("spoolwarden/plugins/beta_two/__init__.py", 'META = plugins.ModuleMeta(name="beta_two")\n')
+        z.writestr("spoolwarden/plugins/broken/plugin.py", b"\xff\xfe\x00invalid utf-8")
+        z.writestr("spoolwarden/plugins/bad_syntax/plugin.py", "def broken(:\n")
     synth_arg = str(synth_whl).replace(chr(92), "/")
     synth_ok = subprocess.run([_bash(), str(f), synth_arg, ",alpha1,beta_two"], capture_output=True, text=True, timeout=30, env=env)
     assert synth_ok.returncode == 0 and "passed" in synth_ok.stdout, synth_ok.stderr
@@ -647,7 +655,7 @@ def test_install_unknown_module_name_is_caught_before_packages(tmp_path):
 
     crc_whl = tmp_path / "filament_kit-crc-0.whl"
     with zipfile.ZipFile(crc_whl, "w", compression=zipfile.ZIP_STORED) as z:
-        z.writestr("filament_kit/modules.py", b'_m("server")\n# CRC_TARGET_PAYLOAD_12345')
+        z.writestr("spoolwarden/modules.py", b'_m("server")\n# CRC_TARGET_PAYLOAD_12345')
     crc_whl.write_bytes(crc_whl.read_bytes().replace(b"CRC_TARGET_PAYLOAD_12345", b"CRC_TARGET_PAYLOAD_99999"))
     crc_bad = subprocess.run([_bash(), str(f), str(crc_whl).replace(chr(92), "/"), ",server"],
                              capture_output=True, text=True, timeout=30, env=env)
@@ -655,14 +663,14 @@ def test_install_unknown_module_name_is_caught_before_packages(tmp_path):
 
     missing_whl = tmp_path / "filament_kit-missing-0.whl"
     with zipfile.ZipFile(missing_whl, "w") as z:
-        z.writestr("filament_kit/plugins/alpha1.py", 'META = ModuleMeta("alpha1")\n')
+        z.writestr("spoolwarden/plugins/alpha1.py", 'META = ModuleMeta("alpha1")\n')
     missing = subprocess.run([_bash(), str(f), str(missing_whl).replace(chr(92), "/"), ",alpha1"],
                              capture_output=True, text=True, timeout=30, env=env)
     assert missing.returncode != 0 and "Traceback" not in missing.stderr and "error:" in missing.stderr and "passed" not in missing.stdout
 
     huge_whl = tmp_path / "filament_kit-huge-0.whl"
     with zipfile.ZipFile(huge_whl, "w", compression=zipfile.ZIP_DEFLATED) as z:
-        z.writestr("filament_kit/modules.py", b'_m("server")\n' + b"#" * (1024 * 1024))
+        z.writestr("spoolwarden/modules.py", b'_m("server")\n' + b"#" * (1024 * 1024))
     huge = subprocess.run([_bash(), str(f), str(huge_whl).replace(chr(92), "/"), ",server"],
                           capture_output=True, text=True, timeout=30, env=env)
     assert huge.returncode != 0 and "Traceback" not in huge.stderr and "error:" in huge.stderr and "passed" not in huge.stdout
@@ -751,8 +759,8 @@ def test_station_upgrade_with_a_damaged_config_xml_uses_config_json(tmp_path):
 def _hub_python(path):
     """A stand-in for the Hub's venv python that keeps -I (isolated mode ignores PYTHONPATH, so the kit's folder is put on
     sys.path from inside the -c code, as the venv's site-packages would): the program's own import path is tested."""
-    import filament_kit
-    src = Path(filament_kit.__file__).resolve().parent.parent.as_posix()
+    import spoolwarden
+    src = Path(spoolwarden.__file__).resolve().parent.parent.as_posix()
     path.parent.mkdir(parents=True, exist_ok=True)
     body = ('#!/bin/sh\n[ "$1" = -I ] && [ "$2" = -c ] || exit 97\ncode="$3"; shift 3\n'
             f'exec "{Path(sys.executable).as_posix()}" -I -c "import sys; sys.path.insert(0, \'{src}\')\n$code" "$@"\n')
@@ -783,7 +791,7 @@ def test_station_upgrade_reads_config_xml_with_the_hubs_python(tmp_path, monkeyp
     one: only the Hub-Python path gives kit.example.lan; the plain-JSON fallback would say json.example.lan."""
     import hashlib
     import json
-    from filament_kit.profiles import statexml
+    from spoolwarden.profiles import statexml
     etc = tmp_path / "etc"
     etc.mkdir()
     monkeypatch.setenv("FK_ETC", str(etc))
@@ -799,7 +807,7 @@ def test_station_upgrade_reads_config_xml_with_the_hubs_python(tmp_path, monkeyp
 def test_station_upgrade_takes_a_json_changed_after_a_rollback_with_the_hubs_python(tmp_path, monkeypatch):
     """Config.json was changed after config.xml was saved (an older release after a rollback): it wins."""
     import json
-    from filament_kit import config
+    from spoolwarden import config
     etc = tmp_path / "etc"
     etc.mkdir()
     monkeypatch.setenv("FK_ETC", str(etc))
@@ -963,7 +971,7 @@ def test_wrapper_takes_a_running_install_for_no_half_install(tmp_path):
 
 @pytest.mark.skipif(not _bash(), reason="needs bash")
 def test_wrapper_prints_the_repair_and_still_runs_the_program(tmp_path):
-    from filament_kit import config
+    from spoolwarden import config
     rc, out, err = _wrapper_half(tmp_path, state='{"previous": "1.2.3", "held": null}')
     assert rc == 0 and out == "ran status\n"
     assert "stopped halfway" in err and f"  {config.GET_COMMAND} --version 1.2.3\n" in err
@@ -971,7 +979,7 @@ def test_wrapper_prints_the_repair_and_still_runs_the_program(tmp_path):
 
 @pytest.mark.skipif(not _bash(), reason="needs bash")
 def test_wrapper_reads_the_repair_version_from_state_xml_with_the_kits_python(tmp_path):
-    from filament_kit.profiles import statexml
+    from spoolwarden.profiles import statexml
     xml = statexml.dumps("state", {"previous": "1.2.3", "held": None})
     rc, out, err = _wrapper_half(tmp_path, state_xml=xml)
     assert "--version 1.2.3\n" in err, err
@@ -988,7 +996,7 @@ def test_wrapper_repair_line_takes_a_state_json_changed_after_a_rollback(tmp_pat
     (previous=0.6.2, failed=N) and stops halfway. The wrapper reads the state as updates.half_install does, so its repair
     line carries --version 0.6.2, and the two agree."""
     import json
-    from filament_kit import config, updates
+    from spoolwarden import config, updates
 
     def v062_changes_the_state(releases):
         updates.statexml.write(releases / "state.json", {"previous": None, "held": "2.0.0"}, 0o644, state_owned=False,
@@ -1003,14 +1011,14 @@ def test_wrapper_repair_line_takes_a_state_json_changed_after_a_rollback(tmp_pat
 
 @pytest.mark.skipif(not _bash(), reason="needs bash")
 def test_wrapper_with_no_program_prints_the_repair_and_exits_1(tmp_path):
-    from filament_kit import config
+    from spoolwarden import config
     rc, out, err = _wrapper_half(tmp_path, program=False)
     assert rc == 1 and out == ""
     assert err.endswith(f"  {config.GET_COMMAND}\n")       # no state: the plain line
 
 
 def test_the_page_shows_the_repair_line_unless_a_job_is_running():
-    assert "u.half_install && !r.job.running" in _read("server/filament_kit/setup_static/setup_overview.js")
+    assert "u.half_install && !r.job.running" in _read("server/spoolwarden/setup_static/setup_overview.js")
 
 
 def _wrapper_status(tmp_path, *, uid="0", folder=True, prog='echo "paired 192.0.2.10:8710"') -> list[str]:
@@ -1110,7 +1118,7 @@ def test_release_workflow_builds_the_library_from_the_public_repo():
     i = text.index("repository: thompsonfabco/filament-library")
     co = text[text.rindex("- uses: actions/checkout@", 0, i):i + 600]
     assert "if:" not in co
-    assert "token: ${{ secrets.FK_LIBRARY_TOKEN || github.token }}" in co
+    assert re.search(r"token: \$\{\{ " + _ci_name("secrets", "LIBRARY_TOKEN") + r" \|\| github\.token \}\}", co)
     assert "persist-credentials: false" in co
     assert "path: filament-library" in co
     build = _step(text, "Build the tarball and the signed APK")
@@ -1231,14 +1239,14 @@ def test_releases_ship_license_and_third_party_notices():
     assert (ROOT / "THIRD-PARTY.md").is_file() and (ROOT / "LICENSE").is_file()
     assert re.search(r'^cp LICENSE THIRD-PARTY\.md "\$stage/"', _read("tools/make_release.sh"), re.M)
     assert re.search(r'^install -m 644 LICENSE THIRD-PARTY\.md "\$stage/\$name/"', _read("pc-sync/linux/build.sh"), re.M)
-    iss = _read("pc-sync/installer/filament-kit-sync.iss")
+    iss = _read("pc-sync/installer/spoolwarden-sync.iss")
     assert r'Source: "..\..\LICENSE"; DestDir: "{app}"' in iss
     assert r'Source: "..\..\THIRD-PARTY.md"; DestDir: "{app}"' in iss
 
 
 def test_the_library_builder_imports_without_the_kits_dependencies():
     """release.yml builds library.tar.gz with the runner's plain Python (tools/build_library_asset.py imports
-    filament_kit.library): it must not need cryptography or any other kit dependency (v0.3.0's first release run
+    spoolwarden.library): it must not need cryptography or any other kit dependency (v0.3.0's first release run
     failed with ModuleNotFoundError: cryptography)."""
     code = ("import sys\n"
             "for m in ('cryptography', 'starlette', 'uvicorn', 'httpx', 'anthropic', 'mcp', 'defusedxml'):\n"
@@ -1290,7 +1298,7 @@ def test_release_version_job_refuses_a_tag_off_main_unless_switched_off():
     version_job = text.split("\n  version:\n", 1)[1].split("\n  server:", 1)[0] if "\n  server:" in text else text
     assert "fetch-depth: 0" in version_job
     assert 'git merge-base --is-ancestor "$GITHUB_SHA" origin/main' in version_job
-    assert "${{ vars.FK_RELEASE_ANY_BRANCH }}" in version_job
+    assert re.search(r"\$\{\{ " + _ci_name("vars", "RELEASE_ANY_BRANCH") + r" \}\}", version_job)
 
 
 def test_get_e2e_final_read_has_a_timeout_when_a_descendant_holds_the_pipe():
@@ -1358,7 +1366,7 @@ def test_e2e_scenario_f_checks_installed_unit_descriptions_and_rename_notice(tmp
 @pytest.mark.skipif(not _bash(), reason="needs bash")
 def test_install_restore_prints_once_only_rename_notice_and_uses_features_wording(tmp_path):
     sh = (ROOT / "install" / "install.sh").read_text(encoding="utf-8")
-    mods = (ROOT / "server" / "filament_kit" / "modules.py").read_text(encoding="utf-8")
+    mods = (ROOT / "server" / "spoolwarden" / "modules.py").read_text(encoding="utf-8")
     assert "module names" not in sh and "module names" not in mods
     fns = "\n".join(re.findall(r"^(?:from_old_name|renamed_note)\(\) \{.*\}$", sh, re.M))
     restore_block = re.search(r"# ---------- restore:.*?^fi$", sh, re.M | re.S).group(0)

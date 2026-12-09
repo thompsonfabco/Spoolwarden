@@ -10,17 +10,18 @@ import time
 from pathlib import Path
 
 import pytest
+from fakes.hub_settings import NATIVE
 from fakes.claude_fake import FakeClaude
 
 from conftest import free_port, old_rows
-from filament_kit import cli, config, inventory, modules, pairing
-from filament_kit.cli import cmd_station
-from filament_kit.api import create_app
-from filament_kit.inventory import mutations as inventory_mutations
-from filament_kit.spoolman import Spoolman
-from filament_kit.profiles import statexml
-from filament_kit.station import server_api
-from filament_kit.apply import systemd_units as apply_systemd_units
+from spoolwarden import cli, config, inventory, modules, pairing
+from spoolwarden.cli import cmd_station
+from spoolwarden.api import create_app
+from spoolwarden.inventory import mutations as inventory_mutations
+from spoolwarden.inventory_client import InventoryClient
+from spoolwarden.profiles import statexml
+from spoolwarden.station import server_api
+from spoolwarden.apply import systemd_units as apply_systemd_units
 from step_lines import sentences
 
 UID = "a:b:c:d:e:f:1"
@@ -37,7 +38,7 @@ def fk_env(tmp_path, monkeypatch):
         (tmp_path / name).mkdir()
         monkeypatch.setenv(f"FK_{name.upper()}", str(tmp_path / name))
     pairing.make_cert("fkhost", ["127.0.0.1"], tmp_path / "etc")
-    config.save({"placement": {"box_count": 2}})
+    config.save({**NATIVE, "placement": {"box_count": 2}})
     monkeypatch.setattr(inventory_mutations, "_record_lines", lambda items: None)
     monkeypatch.setattr(inventory_mutations, "_check_parents", lambda items: None)
 
@@ -76,7 +77,7 @@ def test_not_paired_answers_without_a_call():
 
 @pytest.fixture
 def server(spoolman_url, tmp_path):
-    sm = Spoolman(spoolman_url)
+    sm = InventoryClient(spoolman_url)
     sm.ensure_fields()
     from fakes import serving
     etc = tmp_path / "etc"
@@ -153,7 +154,7 @@ def _local_pair(server, monkeypatch, on=("server", "station")):
     cfg["port"] = port
     cfg["modules"] = {n: n in on for n in modules.MODULES}
     config.save(cfg)
-    monkeypatch.setattr("filament_kit.apply.refresh_station", lambda cfg: "restarted")
+    monkeypatch.setattr("spoolwarden.apply.refresh_station", lambda cfg: "restarted")
 
 
 def test_station_pair_local_needs_no_link_and_no_answer(server, monkeypatch, capsys):
@@ -217,8 +218,8 @@ def _allow_line(text: str) -> str:
 
 
 def test_station_mode_dropin_allows_the_paired_servers_addresses():
-    from filament_kit import apply, modules
-    cfg = modules.set_mode(config._merge(config.DEFAULTS, {}), "station")
+    from spoolwarden import apply, modules
+    cfg = modules.set_mode(config._merge(config.DEFAULTS, NATIVE), "station")
     cfg["station"]["allow"] = ["192.0.2.10"]
     cfg["station"]["page_from"] = "allowed"
     assert _allow_line(apply.station_dropin(cfg, ["192.0.2.10"])) == "IPAddressAllow=localhost 192.0.2.10"
@@ -229,16 +230,16 @@ def test_station_mode_dropin_allows_the_paired_servers_addresses():
 
 
 def test_all_in_one_dropin_allows_the_paired_lan_address():
-    from filament_kit import apply, modules
-    cfg = modules.set_mode(config._merge(config.DEFAULTS, {}), "all-in-one")
+    from spoolwarden import apply, modules
+    cfg = modules.set_mode(config._merge(config.DEFAULTS, NATIVE), "all-in-one")
     cfg["station"]["page_from"] = "allowed"
     _paired(["127.0.0.1", "192.0.2.5"])  # the server's LAN address from its link, loopback first
     assert _allow_line(apply.station_dropin(cfg, ["127.0.0.1"])) == "IPAddressAllow=localhost 127.0.0.1 192.0.2.5"
 
 
 def test_a_broken_pairing_file_does_not_stop_the_dropin():
-    from filament_kit import apply, modules
-    cfg = modules.set_mode(config._merge(config.DEFAULTS, {}), "all-in-one")
+    from spoolwarden import apply, modules
+    cfg = modules.set_mode(config._merge(config.DEFAULTS, NATIVE), "all-in-one")
     cfg["station"]["page_from"] = "allowed"
     server_api.pairing_dir().mkdir(parents=True, exist_ok=True)
     server_api.server_file().write_text("<station-server", encoding="utf-8")
@@ -304,9 +305,9 @@ def test_a_damaged_server_xml_is_not_paired_and_is_not_replaced_by_the_old_form(
 
 
 def test_refresh_station_rewrites_the_dropin_and_restarts(tmp_path, monkeypatch):
-    from filament_kit import apply, modules
+    from spoolwarden import apply, modules
     monkeypatch.delenv("FK_NO_SYSTEMD", raising=False)
-    cfg = modules.set_mode(config._merge(config.DEFAULTS, {}), "all-in-one")
+    cfg = modules.set_mode(config._merge(config.DEFAULTS, NATIVE), "all-in-one")
     _paired(["127.0.0.1", "192.0.2.5"])
     ran = []
     assert apply.refresh_station(cfg, run=ran.append, root=tmp_path / "root") == "restarted"
@@ -317,9 +318,9 @@ def test_refresh_station_rewrites_the_dropin_and_restarts(tmp_path, monkeypatch)
 
 def test_refresh_station_leaves_the_station_alone_when_the_dropin_is_the_same(tmp_path, monkeypatch):
     """A restart costs the reader about 6 s and resets the panel; the running flow picks up new pairing files itself."""
-    from filament_kit import apply, modules
+    from spoolwarden import apply, modules
     monkeypatch.delenv("FK_NO_SYSTEMD", raising=False)
-    cfg = modules.set_mode(config._merge(config.DEFAULTS, {}), "all-in-one")
+    cfg = modules.set_mode(config._merge(config.DEFAULTS, NATIVE), "all-in-one")
     _paired(["127.0.0.1", "192.0.2.5"])
     root = tmp_path / "root"
     apply.refresh_station(cfg, run=lambda cmd: None, root=root)
@@ -338,9 +339,9 @@ def test_refresh_station_leaves_the_station_alone_when_the_dropin_is_the_same(tm
 
 def test_refresh_station_starts_a_stopped_station_when_the_dropin_is_the_same(tmp_path, monkeypatch):
     """Pairing a station someone stopped still leaves it running: started, not restarted, and no reload."""
-    from filament_kit import apply, modules
+    from spoolwarden import apply, modules
     monkeypatch.delenv("FK_NO_SYSTEMD", raising=False)
-    cfg = modules.set_mode(config._merge(config.DEFAULTS, {}), "all-in-one")
+    cfg = modules.set_mode(config._merge(config.DEFAULTS, NATIVE), "all-in-one")
     _paired(["127.0.0.1", "192.0.2.5"])
     root = tmp_path / "root"
     apply.refresh_station(cfg, run=lambda cmd: None, root=root)
@@ -356,10 +357,10 @@ def test_refresh_station_starts_a_stopped_station_when_the_dropin_is_the_same(tm
 
 
 def _pair_cli(monkeypatch, mode, link_ips, refresh):
-    from filament_kit import modules
+    from spoolwarden import modules
     if hasattr(os, "geteuid"):
         monkeypatch.setattr(os, "geteuid", lambda: 0)
-    cfg = modules.set_mode({"placement": {"box_count": 2}}, mode, say=None)
+    cfg = modules.set_mode({**NATIVE, "placement": {"box_count": 2}}, mode, say=None)
     if mode == "station":
         cfg.setdefault("station", {})["allow"] = ["192.0.2.10"]
     config.save(cfg)
@@ -368,7 +369,7 @@ def _pair_cli(monkeypatch, mode, link_ips, refresh):
     monkeypatch.setattr(server_api.ServerApi, "hello", lambda self: (200, {"ok": True}))  # no server here
     monkeypatch.setattr(server_api, "save_pairing", lambda link, owner="x", first=None, _real=server_api.save_pairing:
                         _real(link, owner=None, first=first))
-    from filament_kit import apply
+    from spoolwarden import apply
     monkeypatch.setattr(apply, "refresh_station", refresh)
     link = f"fkit://pair?h=kit.example.com&p=8710&t={'q' * 43}&fp={FP}" + "".join(f"&ip={i}" for i in link_ips)
     answers = iter([link, "y"])
@@ -384,7 +385,7 @@ def test_station_pair_on_the_servers_machine_uses_loopback_first_and_refreshes(m
 
 
 def test_station_pair_says_the_command_when_the_refresh_fails(monkeypatch, capsys):
-    from filament_kit import apply
+    from spoolwarden import apply
 
     def boom(cfg, **kw):
         raise apply.ApplyError("install_file: read-only")
@@ -531,7 +532,7 @@ PAIR_STEPS = ("sudo spoolwarden pair --station", "sudo spoolwarden station pair"
 
 
 def _station_mode(monkeypatch):
-    from filament_kit import modules
+    from spoolwarden import modules
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
     cfg = modules.set_mode({"placement": {"box_count": 2}}, "station", say=None)
     cfg.setdefault("station", {})["allow"] = ["192.0.2.10"]
@@ -550,7 +551,7 @@ def test_status_on_a_station_says_the_button_flow_is_not_paired(monkeypatch, cap
 
 
 def test_finish_on_an_unpaired_station_names_both_pairing_steps(monkeypatch, capsys):
-    from filament_kit import apply
+    from spoolwarden import apply
     _station_mode(monkeypatch)
     apply.finish(config.load(), run=lambda cmd: None)
     out = capsys.readouterr().out
@@ -685,10 +686,10 @@ def test_pair_with_link_needs_no_prompt(monkeypatch):
     _as_root(monkeypatch)
     calls = _pair_fakes(monkeypatch)
     monkeypatch.setattr("builtins.input", _no_terminal)
-    from filament_kit import apply, modules
+    from spoolwarden import apply, modules
     refreshed = []
     monkeypatch.setattr(apply, "refresh_station", lambda cfg, **kw: refreshed.append(cfg) or "restarted")
-    config.save(modules.set_mode({"placement": {"box_count": 2}}, "all-in-one", say=None))
+    config.save(modules.set_mode({**NATIVE, "placement": {"box_count": 2}}, "all-in-one", say=None))
     result = server_api.pair_with_link(_link())
     assert result.status == "paired" and "restarted" in result.message
     assert server_api.ServerApi().ips == ["127.0.0.1", "192.0.2.5"]
@@ -703,11 +704,11 @@ def test_pair_with_link_needs_no_prompt(monkeypatch):
     ("unchanged", "Paired. The station uses the server now; no restart was needed."),
 ])
 def test_pair_with_link_says_what_happened_to_the_station(monkeypatch, outcome, message):
-    from filament_kit import apply, modules
+    from spoolwarden import apply, modules
     _as_root(monkeypatch)
     _pair_fakes(monkeypatch)
     monkeypatch.setattr(apply, "refresh_station", lambda cfg, **kw: outcome)
-    config.save(modules.set_mode({"placement": {"box_count": 2}}, "all-in-one", say=None))
+    config.save(modules.set_mode({**NATIVE, "placement": {"box_count": 2}}, "all-in-one", say=None))
     result = server_api.pair_with_link(_link())
     assert result.status == "paired" and result.message == message
 
@@ -748,10 +749,10 @@ def test_pair_with_link_reports_an_unreachable_server(monkeypatch):
 
 
 def test_pair_with_link_says_when_the_restart_failed(monkeypatch):
-    from filament_kit import apply, modules
+    from spoolwarden import apply, modules
     _as_root(monkeypatch)
     _pair_fakes(monkeypatch)
-    config.save(modules.set_mode({"placement": {"box_count": 2}}, "all-in-one", say=None))
+    config.save(modules.set_mode({**NATIVE, "placement": {"box_count": 2}}, "all-in-one", say=None))
 
     def boom(cfg, **kw):
         raise apply.ApplyError("install_file: read-only")
@@ -762,8 +763,8 @@ def test_pair_with_link_says_when_the_restart_failed(monkeypatch):
 
 
 def test_the_idle_screen_says_not_paired_without_a_pairing():
-    from filament_kit.station import flow
-    from filament_kit.station import state as st
+    from spoolwarden.station import flow
+    from spoolwarden.station import state as st
     with st.lock:
         flow.reset()
     flow.go("idle")
@@ -775,13 +776,13 @@ def test_the_idle_screen_says_not_paired_without_a_pairing():
 # ---------- final fix wave M2: a reinstall gives the kept pairing to the station user it has now ----------
 
 def _station_plan():
-    from filament_kit import apply, modules
-    cfg = modules.set_mode(config._merge(config.DEFAULTS, {}), "all-in-one", say=None)
+    from spoolwarden import apply, modules
+    cfg = modules.set_mode(config._merge(config.DEFAULTS, NATIVE), "all-in-one", say=None)
     return apply.plan(cfg, resolve=lambda h: [h])
 
 
 def test_apply_gives_a_kept_pairing_to_the_current_station_user(tmp_path, monkeypatch):
-    from filament_kit import apply
+    from spoolwarden import apply
     monkeypatch.delenv("FK_NO_SYSTEMD", raising=False)
     kinds = [a.kind for a in _station_plan()]
     assert kinds.index("user") < kinds.index("station_pairing_owner") < kinds.index("enable")
@@ -830,7 +831,7 @@ def test_a_station_device_from_before_scopes_is_scoped(server):
 # ---------------------------------------------------------------- reverse pairing, the station side (protocol v2)
 
 def _approve_when_asked(approve=True, seen=None):
-    from filament_kit import station_requests
+    from spoolwarden import station_requests
 
     def run():
         for _ in range(200):
@@ -847,7 +848,7 @@ def _approve_when_asked(approve=True, seen=None):
 
 
 def test_the_station_asks_shows_the_kits_code_and_its_pairing_is_saved_as_root(server, tmp_path, monkeypatch):
-    from filament_kit.station import pair_apply, pair_request
+    from spoolwarden.station import pair_apply, pair_request
     port, _ = server
     seen, shown = [], []
     t = _approve_when_asked(seen=seen)
@@ -869,7 +870,7 @@ def test_the_station_asks_shows_the_kits_code_and_its_pairing_is_saved_as_root(s
 
 
 def test_a_refused_station_writes_nothing(server, tmp_path):
-    from filament_kit.station import pair_request
+    from spoolwarden.station import pair_request
     port, _ = server
     t = _approve_when_asked(approve=False)
     assert pair_request.run_once("127.0.0.1", port, "x", folder=tmp_path / "pair",
@@ -879,12 +880,12 @@ def test_a_refused_station_writes_nothing(server, tmp_path):
 
 
 def test_a_server_that_does_not_answer_is_failed(tmp_path):
-    from filament_kit.station import pair_request
+    from spoolwarden.station import pair_request
     assert pair_request.run_once("127.0.0.1", free_port(), "x", folder=tmp_path) == "failed"
 
 
 def test_the_drop_the_station_writes_is_xml_0600_in_a_0700_folder(tmp_path):
-    from filament_kit.station import pair_apply, pair_request
+    from spoolwarden.station import pair_apply, pair_request
     f = pair_request.write_drop("ab" * 32, "t" * 43, 8710, tmp_path / "pair")
     raw = f.read_bytes()
     assert f.name == "request.xml" and raw.startswith(b"<?xml") and b"<request " in raw
@@ -895,7 +896,7 @@ def test_the_drop_the_station_writes_is_xml_0600_in_a_0700_folder(tmp_path):
 
 
 def test_a_fingerprint_that_looks_like_a_number_survives_the_drop(tmp_path):
-    from filament_kit.station import pair_apply, pair_request
+    from spoolwarden.station import pair_apply, pair_request
     fp = "1" * 64                                                 # would read back as a number if it were an attribute
     f = pair_request.write_drop(fp, "t" * 43, 8710, tmp_path / "pair")
     assert pair_apply.read_drop(f)["fp"] == fp
@@ -919,7 +920,7 @@ GOOD = {"fp": "ab" * 32, "token": "t" * 43, "port": 8710}
                                   {**GOOD, "port": "8710"}, [1], "not xml", "x" * 5000,
                                   json.dumps(GOOD), "<other version=\"1\" fp=\"x\"/>"])
 def test_the_root_side_refuses_a_bad_drop_and_removes_it(tmp_path, body):
-    from filament_kit.station import pair_apply
+    from spoolwarden.station import pair_apply
     f = _drop(tmp_path, body)
     with pytest.raises(pair_apply.DropError):
         pair_apply.read_drop(f)
@@ -928,7 +929,7 @@ def test_the_root_side_refuses_a_bad_drop_and_removes_it(tmp_path, body):
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX links")
 def test_the_root_side_never_follows_a_link_or_a_second_name(tmp_path):
-    from filament_kit.station import pair_apply
+    from spoolwarden.station import pair_apply
     secret = tmp_path / "secret"
     secret.write_bytes(statexml.dumps("request", GOOD))
     d = tmp_path / "pair"
@@ -944,7 +945,7 @@ def test_the_root_side_never_follows_a_link_or_a_second_name(tmp_path):
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX links")
 def test_the_root_side_never_reads_or_removes_through_a_linked_pair_folder(tmp_path):
-    from filament_kit.station import pair_apply
+    from spoolwarden.station import pair_apply
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
     (elsewhere / "request.xml").write_bytes(statexml.dumps("request", GOOD))
@@ -959,7 +960,7 @@ def test_the_root_side_never_reads_or_removes_through_a_linked_pair_folder(tmp_p
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX unlink of a folder")
 def test_a_folder_in_place_of_the_drop_file_is_refused_and_removed(tmp_path):
-    from filament_kit.station import pair_apply
+    from spoolwarden.station import pair_apply
     d = tmp_path / "pair" / "request.xml"
     d.mkdir(parents=True)
     (d / "inside").write_text("x")
@@ -969,7 +970,7 @@ def test_a_folder_in_place_of_the_drop_file_is_refused_and_removed(tmp_path):
 
 
 def test_the_root_side_takes_the_address_from_station_allow_only(tmp_path):
-    from filament_kit.station import pair_apply
+    from spoolwarden.station import pair_apply
     cfg = config.load()
     cfg["station"] = {**cfg.get("station", {}), "allow": []}
     config.save(cfg)
@@ -979,7 +980,7 @@ def test_the_root_side_takes_the_address_from_station_allow_only(tmp_path):
 
 
 def test_the_root_side_saves_nothing_when_the_token_does_not_answer(server, tmp_path):
-    from filament_kit.station import pair_apply
+    from spoolwarden.station import pair_apply
     port, _ = server
     cfg = config.load()
     cfg["station"] = {**cfg.get("station", {}), "allow": ["127.0.0.1"]}
@@ -992,12 +993,12 @@ def test_the_root_side_saves_nothing_when_the_token_does_not_answer(server, tmp_
 
 
 def test_the_units_and_the_drop_in():
-    from filament_kit import apply, modules
+    from spoolwarden import apply, modules
     root = Path(__file__).resolve().parents[2] / "install" / "systemd"
     assert "PathExists=/var/lib/filament-kit-station/pair/request.xml" in (root / "filament-kit-station-pair.path").read_text()
-    from filament_kit.station import pair_request
+    from spoolwarden.station import pair_request
     assert pair_request.REQUEST_FILE == "request.xml"             # the path unit watches the name the station writes
-    assert "-m filament_kit.station.pair_apply" in (root / "filament-kit-station-pair.service").read_text()
+    assert "-m spoolwarden.station.pair_apply" in (root / "filament-kit-station-pair.service").read_text()
     assert "StateDirectory=filament-kit-station" in (root / "filament-kit-station.service").read_text()
     assert "filament-kit-station-pair.path" in modules.MODULES["station"].units
     assert apply._unit_files("filament-kit-station-pair.path") == ["filament-kit-station-pair.path",
@@ -1009,7 +1010,7 @@ def test_the_units_and_the_drop_in():
 
 
 def test_the_screen_shows_the_code_and_the_idle_hint(monkeypatch):
-    from filament_kit.station import flow, pair_request
+    from spoolwarden.station import flow, pair_request
     monkeypatch.setattr(flow, "api", lambda: type("A", (), {"paired": False})())
     monkeypatch.setitem(pair_request.status, "code", "123456")
     monkeypatch.setitem(flow.flow, "step", "pairing")

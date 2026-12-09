@@ -1,0 +1,2 @@
+android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/pair/LabelScan.kt | ^https://[^/\\s?#@]+/\\#spools/q/([sl][A-Za-z0-9_-]{16})$ | wire URL grammar of an authority-bound QR label
+android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/pair/LabelScan.kt | ^https?://[^/\\s?#]+/s/(\\d{1,9})/?(?:[?#].*)?$ | URL regex of a spool label, not text on the screen

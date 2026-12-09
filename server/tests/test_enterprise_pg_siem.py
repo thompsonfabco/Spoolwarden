@@ -9,12 +9,12 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from filament_kit import alerts_api, config, event_sink, events
-from filament_kit.enterprise import policy, secrets_store, siem
-from filament_kit.enterprise.siem import config as siem_config, pump as siem_pump, transport as siem_transport
-from filament_kit.enterprise.store.repos import events as events_repo
-from filament_kit.enterprise.store.repos import secrets as secrets_repo
-from filament_kit.enterprise.store.repos import siem as siem_repo
+from spoolwarden import alerts_api, config, event_sink, events
+from spoolwarden.enterprise import policy, secrets_store, siem
+from spoolwarden.enterprise.siem import config as siem_config, pump as siem_pump, transport as siem_transport
+from spoolwarden.enterprise.store.repos import events as events_repo
+from spoolwarden.enterprise.store.repos import secrets as secrets_repo
+from spoolwarden.enterprise.store.repos import siem as siem_repo
 
 
 def _utc(year=2026, month=11, day=29, hour=12, minute=0, second=0) -> datetime:
@@ -133,7 +133,7 @@ def test_siem_webhook_secret_read_via_directory_task(pg_store, monkeypatch):
         captured["sig"] = req.get_header("X-spoolwarden-signature")
         return _DummyResp()
 
-    from filament_kit.enterprise.siem import transport as siem_transport
+    from spoolwarden.enterprise.siem import transport as siem_transport
     monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
     siem_transport._send_webhook(
         {"id": 1, "kind": "auth.login", "data": {}},
