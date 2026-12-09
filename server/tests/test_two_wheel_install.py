@@ -119,7 +119,7 @@ def _install_program(work: Path, venv: Path, wheel: Path, stub: Path | None,
         "set -euo pipefail\n"
         'die() { echo "error: $*" >&2; exit 1; }\n'
         "AGAIN=run-the-install-command-again\n"
-        + _function("install_program") +
+        + _function("program_pins") + _function("install_program") +
         f"VENV={shlex.quote(str(venv))}\nWHEEL={shlex.quote(str(wheel))}\n"
         f"STUB_WHEEL={shlex.quote(str(stub)) if stub else ''}\nCUSTOM={shlex.quote(custom)}\n"
         "install_program\n", encoding="utf-8", newline="\n")
