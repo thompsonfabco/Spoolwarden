@@ -1919,7 +1919,7 @@ def test_the_update_output_names_the_printers_and_the_one_way_to_switch_the_list
     lines = e.um.report_lines(report)
     text = "\n".join(lines)
     assert "Voron reports to this Hub's port 7912, which nothing serves now" in text and "Prusa" not in text.split("Switch")[0]
-    assert e.im.LISTENER_SWITCH in lines and "sudo spoolwarden klipper-compat --pending" in e.im.LISTENER_SWITCH
+    assert e.im.LISTENER_SWITCH in lines and "sudo spoolwarden klipper-compat --follow --yes" in e.im.LISTENER_SWITCH and "--pending" not in e.im.LISTENER_SWITCH
     assert "1 printers still need their Spoolman address set to this Hub." in lines          # the other printer keeps its line
     report.printers_pending = ()
     assert not any("listener" in l for l in e.um.report_lines(report))

@@ -1717,8 +1717,8 @@ def _flag(req: dict, key: str) -> bool:
 # ---------------------------------------------------------------- the pending jobs
 
 
-LISTENER_SWITCH = ("Switch the listener on from the Hub console (Klipper page), then run: "
-                   "sudo spoolwarden klipper-compat --pending")  # the one way to start it for the printers that report here
+LISTENER_SWITCH = ("Switch the listener on for these printers: "
+                   "sudo spoolwarden klipper-compat --follow --yes")  # the command that starts it for the printers that report here
 
 
 def listener_off_lines(pending) -> list[str]:

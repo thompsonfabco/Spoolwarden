@@ -421,7 +421,7 @@ def test_status_of_a_migrated_hub(env, monkeypatch, tmp_path):  # noqa: F811
     assert rows["hub.inventory-unfinished"].state == status.FAIL and rows["hub.inventory-unfinished"].fix == "sudo spoolwarden modules apply"
     assert rows["hub.inventory-unfinished"].action == "apply"
     assert rows["hub.old-data"].state == status.INFO and "inventory old-data remove" in rows["hub.old-data.detail"].text   # the WARN row: a note, status does not fail
-    assert rows["printers.klipper-pending"].state == status.FAIL and "klipper-compat --pending" in rows["printers.klipper-pending"].fix
+    assert rows["printers.klipper-pending"].state == status.FAIL and "klipper-compat --follow --yes" in rows["printers.klipper-pending"].fix
     assert rows["printers.klipper-port"].state == status.INFO and "2 printers and clients" in rows["printers.klipper-port"].text
     assert rows["hub.failed-usage"].state == status.FAIL and rows["hub.failed-usage.0"].state == status.DETAIL and "12.5 g" in rows["hub.failed-usage.0"].text
     assert rows["hub.failed-usage.0"].group == "Hub" == rows["hub.old-data.detail"].group     # a detail sits in its row's group, so it prints under it

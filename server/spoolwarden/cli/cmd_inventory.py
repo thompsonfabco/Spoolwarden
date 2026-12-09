@@ -136,7 +136,7 @@ def cmd_report() -> int:
     pending = data.get("printers_pending") or []
     if pending:
         lines.append(f"  {len(pending)} Klipper printers still on another address: " + ", ".join(p.get("name", "") for p in pending))
-        lines.append("  Fix: sudo spoolwarden klipper-compat --pending")
+        lines.append("  Fix: sudo spoolwarden klipper-compat --follow --yes")
     for note in data.get("notes") or ():
         lines.append("  " + str(note))
     output.out_lines(lines)
