@@ -1080,7 +1080,7 @@ def test_f107_the_backup_unit_is_read_only_but_for_what_it_writes():
 
 def test_f107_the_setup_job_unit_protects_what_an_installer_may_leave_alone():
     d = _directives("filament-kit-setup-job@.service")
-    assert d["ProtectSystem"] == "true" and d["ReadWritePaths"].split() == ["/usr"]
+    assert "ProtectSystem" not in d and "ReadWritePaths" not in d and d["ReadOnlyPaths"] == "-/boot -/efi"
     assert d["ProtectHome"] == "read-only" and d["NoNewPrivileges"] == "yes"
     for k in ("RestrictSUIDSGID", "ProtectKernelTunables", "ProtectKernelModules", "User"):
         assert k not in d, k
