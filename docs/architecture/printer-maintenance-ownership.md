@@ -1,12 +1,12 @@
 # Decision record for printer maintenance ownership
 
-**Status.** The Hub printer domain implements the local service-facts contract described below. The external Print Management owner has yet to agree to that contract. Gate G6 remains open for managed production integration.
+**Status.** This decision records the separation between Printer Care service facts and Print Management authority. See [Print Management](../print-management-release-runbook.md) for the current runtime and profile limits. Historical qualification evidence is not physical-printer sign-off.
 
 ## Decision
 
 Printer Care owns the service schedule, cumulative meter and service-completion records for a configured printer. The printer ID and schedule UUID identify a schedule. Each completion has its own immutable request UUID, printer, model, schedule, actor, record time, service time, meter unit, observed baseline and source where available, parts, duration and notes. Repeating the same request from the same actor returns the recorded result. Reusing its UUID with a different actor or payload is refused. A completion updates the named schedule’s baseline. [Printer Care implementation](../../server/spoolwarden/printer_care.py)
 
-Print Management owns the production maintenance lock, checklist, approval and clearance decisions described by PM-605 and PM-210. A due reminder, manual completion, locally observed idle printer, or handoff acknowledgement carries no authority to release a hold, authorize dispatch or start equipment. This repository has no registered Print Management runtime or clearance callback. [Configured module registry](../../server/spoolwarden/modules.py)
+Print Management owns the production maintenance lock, checklist, approval and clearance decisions described by PM-605 and PM-210. A due reminder, manual completion, locally observed idle printer, or handoff acknowledgement carries no authority to release a hold, authorize dispatch or start equipment. Print Management is now an optional runtime in this repository. Its own authority, rather than the Printer Care completion record, governs production clearance. [Print Management plugin](../../server/spoolwarden/plugins/print_management/plugin.py)
 
 ## Current readers and writers
 
@@ -18,7 +18,7 @@ Print Management owns the production maintenance lock, checklist, approval and c
 
 The Hub stores these facts under its state directory in `printer-care/<hash-of-printer-ID>.json`. Clients go through the authenticated owner. Missing hours or grams leave due status unknown until a baseline and current reading are available. A changed meter source establishes its own baseline. Read access and service-recording rights follow the applicable Hub and Enterprise permissions.
 
-## External integration and acceptance
+## Integration and acceptance
 
 A future PM adapter should consume the printer ID, schedule ID and completion ID as references, obtain the service facts from their owner, and evaluate its own active interlock and checklist in the caller’s fresh authorization context. Any requested clearance must go through the PM-owned action. Record clearance with the associated completion reference so the two actions can be audited independently.
 

@@ -48,7 +48,7 @@ def cmd_add() -> int:
 
 
 def cmd_ensure_fields() -> int:
-    """Ensure Spoolwarden's extra fields exist in Spoolman."""
+    """Ensure Spoolwarden's extra fields exist in the configured inventory."""
     try:
         created = configured_client(config.load(), default=Spoolman).ensure_fields()
     except (SpoolmanError, ValueError) as e:     # ValueError: a config that still names the old backend
@@ -128,7 +128,7 @@ COMMANDS: tuple[CommandSpec, ...] = (
     CommandSpec(path=("add",), help="where spools are added", handler=lambda _a, **_kw: cmd_add()),
     CommandSpec(path=("ensure-fields",), help="the old spelling of spoolman fields", handler=lambda _a, **_kw: cmd_ensure_fields()),
     CommandSpec(path=("spoolman",), help="the inventory: its extra fields (it has no address to set)"),
-    CommandSpec(path=("spoolman", "fields"), help="make Spoolwarden's extra fields in Spoolman", handler=lambda _a, **_kw: cmd_ensure_fields()),
+    CommandSpec(path=("spoolman", "fields"), help="ensure Spoolwarden's extra fields exist in the built-in inventory (legacy command name)", handler=lambda _a, **_kw: cmd_ensure_fields()),
     CommandSpec(
         path=("spoolman", "address"),
         help="say that the inventory is built into the Hub (it has no address to set)",

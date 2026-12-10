@@ -12,9 +12,8 @@ lives.
 - A computer running **Ubuntu 24.04 or newer**, on your home network, that stays on.
 - Optional: an **Anthropic API key** (starts with `sk-ant-`), only for the Label Reader's Cloud engine. Manual entry and local recognition do not require a cloud API key. To enable the cloud reader later, set the key with `sudo spoolwarden config`, then run
   `sudo spoolwarden features on label-reader`.
-- An Android phone (Android 10 or newer) for the Spoolwarden app, or an iPhone (or any phone) for the
-  web app.
-- Optional: a Windows PC with Bambu Studio (and, if you like, Orca Slicer), for Slicer presets.
+- Optional: an Android phone (Android 10 or newer) for the app, or a browser for the web app.
+- Optional: a Windows or Linux PC running a supported slicer, for Slicer presets.
 - Optional: a **Weigh Station**: a DYMO M10 USB scale and a PN532 tag reader on the same computer or on a second
   one (see [Weigh Station](#intake-station)).
 
@@ -30,7 +29,7 @@ curl -fsSLO https://github.com/thompsonfabco/Spoolwarden/releases/latest/downloa
 Options go after `get.sh` (or after `./install.sh` from an unpacked release): `--mode hub|weigh-station|hub-with-weigh-station`,
 `--hub <address>` for a Weigh Station, `--modules a,b` with `--set key=value` for the settings a Feature needs
 (for example `--modules server,web --set web.public_url=https://filament.example.com/filament`), and
-`--version 0.3.0`. Without a terminal it asks nothing and installs the Hub Setup unless told otherwise.
+`--version 0.8.0` to install a specific release. Without a terminal it asks nothing and installs the Hub Setup unless told otherwise.
 
 A first install at a Terminal asks first whether to finish setting up in your browser (**Guided Setup**): yes installs the Hub
 with the usual choices and asks nothing more, and the install ends with the Hub's address and the setup code. A new Hub
@@ -39,7 +38,7 @@ asks for another port (8710 is offered). A Hub that was installed earlier keeps 
 the name for it. Both are in [Install the Hub](install-server.md#the-questions).
 
 You can run the installer again; it never deletes your spools or settings.
-Running it again later (an update) asks no questions, keeps the Setup you have and does not change the Hub's port.
+Running it again for an ordinary update keeps the Setup and Hub port. If the Hub still uses Spoolman, follow the [dedicated migration procedure](update-from-spoolman.md) instead.
 
 <a id="install-modes"></a>
 ## Setups
@@ -454,7 +453,7 @@ Run these in a Terminal on the Ubuntu computer, after `spoolwarden` (for example
 | `port [<number>]` | Show the Hub's port, or move the Hub to another | Settings > Network and addresses, Hub port |
 | `certificate` | Make the Hub's certificate if missing; print its fingerprint | (none) |
 | `certificate --renew` | Make a new certificate for this Hub: every paired phone, PC and Weigh Station must trust it again or be paired again (root; asks) | (none) |
-| `spoolman fields` | Make Spoolwarden's extra fields in Spoolman | Overview, Make the fields |
+| `spoolman fields` | Ensure Spoolwarden's extra fields exist in the built-in inventory (legacy command name) | Overview, Make the fields |
 | `spoolman address [<url>]` | Say that the inventory is built into the Hub: it has no address to set (an address is refused) | (none) |
 | `update [--check \| --rollback] [--scheduled]` | Updates | Updates |
 | `uninstall [--purge]` | Remove Spoolwarden (asks) | Updates, footer line |
@@ -1109,6 +1108,55 @@ your file if the new release already has what you added. A file with mistakes is
 data stays in use), and status names it.
 
 <a id="presets-in-bambu-studio"></a>
+## Prusa CORE One L
+
+The experimental local PrusaLink integration reports job state, progress, remaining time and temperatures and can pause, resume or stop the current job. It has automated protocol tests but is not physically qualified. Other Prusa models, automatic inventory deductions and filament-slot control are not claimed here.
+
+1. Enable **Printers** in the Hub's **Features** menu. On the printer, enable local PrusaLink access under **Settings → Network → PrusaLink**. Reserve its private LAN IPv4 address and obtain its local PrusaLink login.
+2. On the Hub, create a protected environment file without overwriting any existing contents:
+
+   ```bash
+   sudo touch /etc/filament-kit/prusa.env
+   sudo chown root:root /etc/filament-kit/prusa.env
+   sudo chmod 0600 /etc/filament-kit/prusa.env
+   sudoedit /etc/filament-kit/prusa.env
+   ```
+
+   For one printer, enter the following, replacing the example address and login:
+
+   ```ini
+   SPOOLWARDEN_PRUSA_HOST=192.168.1.21
+   SPOOLWARDEN_PRUSA_USER=maker
+   SPOOLWARDEN_PRUSA_PASSWORD=replace-with-local-login
+   ```
+
+   For multiple printers, use this line instead; it takes precedence over the single-printer settings. Use distinct reserved addresses and each printer's own credentials.
+
+   ```ini
+   SPOOLWARDEN_PRUSA_PRINTERS='[{"host":"192.168.1.21","user":"maker","password":"replace-first-password"},{"host":"192.168.1.22","user":"maker","password":"replace-second-password"}]'
+   ```
+
+   Keep this file private; it contains printer credentials.
+3. Run `sudo systemctl edit filament-kit.service` and add the following to the editable drop-in:
+
+   ```ini
+   [Service]
+   EnvironmentFile=/etc/filament-kit/prusa.env
+   ```
+
+   When all printers are idle, apply the change:
+
+   ```bash
+   sudo systemctl daemon-reload
+   sudo systemctl restart filament-kit.service
+   sudo spoolwarden status
+   ```
+
+4. On the Hub's **Printers** page, discover the **prusa** family. Select the row matching the printer's serial number. If it is offline, retry when it is reachable. If two addresses report the same serial, correct the duplicate before discovering again.
+5. Verify the model, serial number, live temperatures and job state against the physical printer before relying on the controls. The available actions depend on the observed state: pause or stop when printing; resume or stop when paused.
+
+If discovery fails, check the printer's LAN address, local PrusaLink login, service status and environment file. Do not expose PrusaLink to the internet. See [Prusa network setup](https://help.prusa3d.com/article/network-connection-core-one-l-core-one-mk4s-mk3-9s_736892).
+
 ## Slicer presets in Bambu Studio
 
 The Hub builds one Bambu Studio filament preset for each filament line you own (a line is a brand's product,
@@ -1172,6 +1220,35 @@ Then run `sudo spoolwarden presets build` (or wait for the next sync).
   Slicer, never on disk.
 - `sudo spoolwarden presets status` shows the last build (its count is the Bambu Studio ones) and the
   problems of both slicers, for example a line whose Orca parent is not in your Orca Slicer.
+
+## PrusaSlicer and SuperSlicer
+
+Pair the Windows or Linux PC using [Slicer Sync](#pair-your-pc). Build the corresponding preset on the Hub. Native installation is explicit, not automatic. Check the preview for local edits, deleted presets and conflicts before applying changes.
+
+For PrusaSlicer, on the paired PC:
+
+```bash
+spoolwarden-sync exports --target prusa --plan
+```
+
+Close PrusaSlicer, then install and inspect the result:
+
+```bash
+spoolwarden-sync exports --target prusa --install
+spoolwarden-sync exports --status --target prusa
+```
+
+For SuperSlicer, first set the environment variable `SPOOLWARDEN_SUPERSLICER_DATADIR` to the absolute configuration directory shown by SuperSlicer. Its `filament` directory must already exist. Preview, close SuperSlicer, then install:
+
+```bash
+spoolwarden-sync exports --target superslicer --plan
+spoolwarden-sync exports --target superslicer --install
+spoolwarden-sync exports --status --target superslicer
+```
+
+For download-only staging, omit `--plan` and `--install`. To recover a previous managed file, close the slicer and run `spoolwarden-sync recover --target prusa` or `spoolwarden-sync recover --target superslicer`; review the recovery preview and follow its prompts. Use the same SuperSlicer data directory for recovery.
+
+The export includes filament type, colour, diameter, density, nozzle and bed temperatures when available. Verify the installed preset in the slicer; a successful Hub build is not proof of local installation.
 
 <a id="spec-library-updates"></a>
 ## Filament Catalog updates

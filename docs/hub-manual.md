@@ -8,7 +8,7 @@ https://<hostname>.local/setup
 
 New installations use HTTPS port 443 when available. Existing installations retain their configured port; include it in the address when it is not 443. Hub access is restricted to your local area network (LAN). Every page shares a consistent layout:
 
-- Top bar: Displays the Hub name and installed version (for example, `Spoolwarden / Workshop hub 0.7.2`), the **Setup Code / Unlock** badge (`Unlocked · Changes allowed` when a browser session is authorized), and the **Theme mode switcher** (`Light`, `Dark`, or `System`).
+- Top bar: Displays the Hub name and installed version (for example, `Spoolwarden / Workshop hub 0.8.0`), the **Setup Code / Unlock** badge (`Unlocked · Changes allowed` when a browser session is authorized), and the **Theme mode switcher** (`Light`, `Dark`, or `System`).
 - Unlocking changes: Read-only browsing is available immediately, while configuration changes, device pairing, and system actions require unlocking the browser with your **Setup Code** (or signing in with an Enterprise account when the Enterprise module is enabled). Once unlocked, the header displays `Unlocked · Changes allowed` and a confirmation banner (`Unlocked. Changes are allowed in this browser.`).
 - Left-hand navigation: Organized into two main groups:
   - **Everyday** (`01`–`07`): *Overview*, *Printers*, *Spools*, *Analytics*, *Recently added*, *Devices*, and *Slicer presets*.

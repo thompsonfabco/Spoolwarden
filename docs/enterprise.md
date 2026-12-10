@@ -5,7 +5,7 @@ Administrator reference for Enterprise database configuration, access controls, 
 ## What it adds
 
 The Enterprise module adds multi-user sign-in, role-based access control (RBAC), sign-in by LDAP, SAML or OIDC, user
-provisioning by SCIM 2.0, local second-factor authentication (TOTP with recovery codes), per-session assurance levels and
+provisioning by SCIM 2.0, local passkeys and second-factor authentication (TOTP with recovery codes), per-session assurance levels and
 step-up verification, a PostgreSQL-backed tamper-evident audit trail with SIEM forwarding, certificate management (ACME
 and optional mutual TLS on the Hub port) and an outbound firewall for the Hub service.
 
