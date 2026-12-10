@@ -10,9 +10,12 @@ Applies to [Spoolwarden 0.8.0](../release-notes/v0.8.0.md).
 - **Spoolman-compatible API:** Port 7912 implements a subset of the Spoolman API. Only registered printers and explicitly allowed clients can use it. See [supported endpoints and permissions](compatible-inventory-api.md).
 - **Translations:** English is reviewed. German and Russian are provided but have not been human-reviewed.
 
+<a id="outstanding-validation"></a>
+
 ## Hardware and deployment
 
 - **Bambu Lab:** Slot mapping has been physically validated on H2D, X2D and P2S. Other listed models have not yet had the same confirmation. See [supported printers](../README.md#supported-printers).
+- **Prusa CORE One L:** Experimental local PrusaLink integration; physical validation is pending.
 - **Klipper:** Printer-specific behavior depends on the printer's Moonraker configuration and installed components. Follow the [Klipper guide](klipper.md).
 - **Weigh Station panel:** Firmware 14 supports Wi-Fi; host tests do not establish physical-panel link stability during speech. USB remains an alternative. See [panel setup](../station/PANEL.md).
 - **Print Management:** Available actions depend on the selected profile, permissions and printer qualification. Software or simulated tests are not physical-printer qualification. See [Print Management](print-management-release-runbook.md).

@@ -1355,7 +1355,7 @@ the `station` Feature, on the Hub computer (Hub with Weigh Station) or on a seco
   until you turn it on: plug the panel into the Weigh Station's computer by USB once and run
   `sudo spoolwarden weigh-station panel-wifi` (it asks for the Wi-Fi name and password); the panel then only needs
   power. `sudo spoolwarden weigh-station panel-wifi --off` goes back to the cable. What it needs, what the panel shows
-  and how the link is secured: [The panel over Wi-Fi](../station/PANEL.md#the-panel-over-wi-fi). Physical panel testing remains unconfirmed ([Known limitations](known-gaps.md#outstanding-validation)).
+  and how the link is secured: [The panel over Wi-Fi](../station/PANEL.md#the-panel-over-wi-fi). Physical panel testing remains unconfirmed ([Known limitations](known-gaps.md#hardware-and-deployment)).
 - Optional: a speaker (USB or the computer's headphone socket) for the scan beep when there is no panel.
 - Optional, with the panel: a **BME280** sensor for room temperature and humidity, a small speaker on the panel
   (it says things like "1042 grams. Hold yellow to save.") and a **USB webcam** that takes a picture of the spool when you press
