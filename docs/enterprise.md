@@ -505,20 +505,9 @@ high-severity `audit.spool_broken` event.
 ---
 
 <a id="10-growth-paths"></a>
-## 10. Scalability and high-availability roadmap
+## 10. Deployment limits
 
-The current release includes the following infrastructure for future scaling and high-availability features. The planned features are not available in this release:
-
-- **Implemented infrastructure:** prefixed random text IDs (no cross-instance sequence coordination), zero in-process security state, `fresh`/`lagging` read-handle tags (both targeting the primary now), manifest-driven schema/backup/retention rendering, `wal_level = replica`, remote PostgreSQL mode, transaction-local settings only, transaction-scoped advisory locks, configurable driver `prepare_threshold`, and `p_generation` parameters on singleton write functions (`api.acme_account_put`, `api.siem_target_update`).
-- **Planned features:**
-  - **Tuning profiles:** preset memory/connection profiles (`small`, `medium`, `large`) in `database.xml` rendered into `50-spoolwarden.conf`.
-  - **`move-to-remote` and `db upgrade --from-dump`:** automated migration from local to remote PostgreSQL and offline major upgrades when old binaries are no longer installed. (For the current release, migrate manually using backup/restore and `database.xml`.)
-  - **Multiple Hub instances:** shared lease/fencing table (`ops.lease`), instance registry (`ops.instance`), shared rate windows (`auth.rate_window`), and `root-mfa key-export` to share `mfa.key` across Hubs.
-  - **PgBouncer transaction pooling:** supported by transaction-local settings and `prepare_threshold=None` (for remote deployments only; helper and owner continue connecting directly).
-  - **Read replicas:** `<read-replica>` configuration with lag checking for `lagging` reads after primary context validation.
-  - **Point-in-time recovery (`pgBackRest`):** continuous WAL archiving (`archive_mode = on`), encrypted repository and `enterprise db restore --to-time`.
-  - **Reporting role (`sw_report`):** read-only reporting login over `v_auditor` and `v_admin`.
-- **Out of scope by design:** sharding, multi-primary clusters, partial logical replication, multi-tenancy in one database and cross-region active-active.
+Enterprise supports a local or remote PostgreSQL database. The Hub does not provide automatic failover, multiple active Hub instances, read-replica routing or point-in-time recovery in this release. Use the [backup and restore procedures](#8-backup-restore-and-disaster-recovery) for recovery. Do not treat an external database deployment as a high-availability Hub.
 
 ---
 

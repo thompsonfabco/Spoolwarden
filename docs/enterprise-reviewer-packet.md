@@ -1,6 +1,6 @@
 # Spoolwarden Enterprise: security reviewer packet
 
-Security review reference for Spoolwarden Enterprise: threat model, PostgreSQL roles and row-level security (RLS), verification tests and the WebAuthn provider introduced in v0.7.2.
+Historical v0.7.2 security review reference (schema v5). The threat model, grant matrix and verification checklist below describe that baseline, not a current v0.8.0 certification or schema reference. For current deployment and administration, see [Enterprise](enterprise.md); verify security contracts against the installed release.
 
 ---
 

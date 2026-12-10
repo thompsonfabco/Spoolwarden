@@ -234,12 +234,9 @@ The **Logs** page provides both workshop activity and Hub service diagnostics.
 
 ### 13. Enterprise
 
-![Spoolwarden Hub — Enterprise](images/hub/13-enterprise.png)
-
 The **Enterprise** page appears in the System navigation when the Enterprise module is enabled. Use it to configure users, external identity providers, TLS certificates, and PostgreSQL-backed audit logging.
 
-> [!NOTE]
-> If the Enterprise PostgreSQL database is not yet initialized or is unreachable (as shown above with `enterprise_error: Ent_db_unavailable`), use **Try again** after starting or provisioning the database, or expand **Details** to inspect the connection error.
+If Enterprise reports that its database is unavailable, expand **Details** to inspect the connection error. Check the Hub's status with `sudo spoolwarden status`, restore the Enterprise database connection using the [Enterprise guide](enterprise.md), then select **Try again**.
 
 The Enterprise console is organized into five sub-tabs:
 
