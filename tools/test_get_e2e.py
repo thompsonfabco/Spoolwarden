@@ -6,8 +6,8 @@ does (`... | sudo bash -s -- ...`), with and without a terminal.
   python3 tools/test_get_e2e.py          (needs python3-cryptography, sudo without a password, `script`)
 
 Cases: good release (piped, no terminal; and with a terminal), bad signature, bad hash, no public key in get.sh,
-a token file (never sent to a non-GitHub host, never printed), --version. Leaves nothing behind except what it
-removes itself: /opt/filament-kit/releases/<test version> is deleted at the end.
+a token file (never sent to a non-GitHub host, never printed), --version. Each run uses a private fixture directory
+for temporary downloads and retained releases; it never changes a real installation's release store.
 """
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ import hashlib
 import io
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -33,7 +34,6 @@ sys.path.insert(0, str(ROOT / "tools"))
 import sign_release  # noqa: E402
 
 VERSIONS = ("7.7.1", "7.7.2")
-KEEP = Path("/opt/filament-kit/releases")
 
 
 def tarball(version: str, record: Path) -> bytes:
@@ -114,8 +114,27 @@ class Server:
         self.httpd.server_close()
 
 
-def leftover_tmp() -> list[str]:
-    return sorted(str(p) for p in Path("/tmp").glob("filament-kit-get.*"))
+def fixture_get(source: Path, dest: Path, sandbox: Path) -> None:
+    """Redirect only filesystem locations in the throwaway installer, as with the throwaway release key.
+
+    Keep the installer's real mktemp, cleanup trap, verification, and rollback retention code under test.
+    """
+    text = source.read_text(encoding="utf-8")
+    replacements = {
+        'FK_GET_TMP_TEMPLATE="/tmp/filament-kit-get.XXXXXX"':
+            "FK_GET_TMP_TEMPLATE=" + shlex.quote(str(sandbox / "filament-kit-get.XXXXXX")),
+        "--keep /opt/filament-kit/releases":
+            "--keep " + shlex.quote(str(sandbox / "releases")),
+    }
+    for original, replacement in replacements.items():
+        if text.count(original) != 1:
+            raise RuntimeError(f"installer fixture path changed: {original}")
+        text = text.replace(original, replacement)
+    dest.write_text(text, encoding="utf-8")
+
+
+def leftover_tmp(sandbox: Path) -> list[str]:
+    return sorted(str(p) for p in sandbox.glob("filament-kit-get.*"))
 
 
 def _descendants(pid: int) -> list[int]:
@@ -237,10 +256,12 @@ def main() -> int:
     tree = work / "repo"
     (tree / "server/spoolwarden").mkdir(parents=True)
     shutil.copy(ROOT / "server/spoolwarden/release.py", tree / "server/spoolwarden/release.py")
-    shutil.copy(ROOT / "get.sh", tree / "get.sh")
+    sandbox = work / "installer"
+    sandbox.mkdir(mode=0o755)
+    keep = sandbox / "releases"
+    fixture_get(ROOT / "get.sh", tree / "get.sh", sandbox)
     sign_release.set_pubkey(tree, pub)
     get_sh = tree / "get.sh"
-    before_tmp = leftover_tmp()
     secret = "ghp_E2E_SECRET_never_shown"
     tok = work / "token"
     tok.write_text(secret + "\n")
@@ -261,8 +282,9 @@ def main() -> int:
             check("verified version said", "verified Spoolwarden 7.7.2" in r.stderr, r.stderr[-400:])
             check("token never sent to a non-GitHub host", all("Authorization" not in h for _, h in srv.seen))
             check("token never printed", secret not in r.stdout + r.stderr)
-            check("temp folder removed", leftover_tmp() == before_tmp, str(leftover_tmp()))
-            kept = KEEP / "7.7.2"
+            remaining = leftover_tmp(sandbox)
+            check("temp folder removed", remaining == [], str(remaining))
+            kept = keep / "7.7.2"
             listing = subprocess.run(["sudo", "-n", "ls", str(kept)], capture_output=True, text=True).stdout.split()
             check("verified release kept for rollback", sorted(listing) == sorted(
                 ["SHA256SUMS", "SHA256SUMS.sig", "filament-kit-7.7.2.tar.gz"]), str(listing))
@@ -289,6 +311,8 @@ def main() -> int:
                       f"rc={code} rec={rec!r} screen={screen[-400:]!r}")
                 check(f"with a terminal ({form}): typed keys are not echoed", b"xyz" not in shown, repr(shown[-300:]))
                 check(f"with a terminal ({form}): the terminal is put back", restored)
+                remaining = leftover_tmp(sandbox)
+                check(f"with a terminal ({form}): temp folders removed", remaining == [], str(remaining))
 
             # which sudo, in any language: `Sudo version` is translated. A fake sudo answers as a German one does.
             fake = work / "fakes"
@@ -309,6 +333,8 @@ def main() -> int:
             r = run_get(get_sh, ["--api", srv.api, "--repo", "o/r", "--version", "7.7.1"], tty=False)
             check("--version installs that release", r.returncode == 0 and "verified Spoolwarden 7.7.1" in r.stderr,
                   r.stderr[-400:])
+            remaining = leftover_tmp(sandbox)
+            check("--version: temp folder removed", remaining == [], str(remaining))
         finally:
             srv.close()
 
@@ -316,17 +342,18 @@ def main() -> int:
             srv = Server(priv, record, **kw)
             try:
                 record.unlink(missing_ok=True)
-                subprocess.run(["sudo", "-n", "rm", "-rf", str(KEEP / "7.7.2")])
+                subprocess.run(["sudo", "-n", "rm", "-rf", str(keep / "7.7.2")])
                 r = run_get(get_sh, ["--api", srv.api, "--repo", "o/r"], tty=False)
                 check(f"{name}: refused", r.returncode != 0 and not record.exists(),
                       f"rc={r.returncode} err={r.stderr[-600:]}")
                 check(f"{name}: says nothing was installed", "nothing was installed" in r.stderr, r.stderr[-600:])
-                check(f"{name}: nothing kept", subprocess.run(["sudo", "-n", "test", "-e", str(KEEP / "7.7.2")])
+                check(f"{name}: nothing kept", subprocess.run(["sudo", "-n", "test", "-e", str(keep / "7.7.2")])
                       .returncode != 0)
                 if name == "bad signature":
                     check("bad signature: tarball never downloaded",
                           not any(p.endswith(".tar.gz") for p, _ in srv.seen), str([p for p, _ in srv.seen]))
-                check(f"{name}: temp folder removed", leftover_tmp() == before_tmp, str(leftover_tmp()))
+                remaining = leftover_tmp(sandbox)
+                check(f"{name}: temp folder removed", remaining == [], str(remaining))
             finally:
                 srv.close()
 
@@ -335,11 +362,13 @@ def main() -> int:
         try:
             record.unlink(missing_ok=True)
             plain = work / "get-nokey.sh"
-            shutil.copy(ROOT / "get.sh", plain)
+            fixture_get(ROOT / "get.sh", plain, sandbox)
             if 'PUBKEY = ""' in plain.read_text():
                 r = run_get(plain, ["--api", srv.api, "--repo", "o/r"], tty=False)
                 check("no public key: refused before any download",
                       r.returncode != 0 and not record.exists() and srv.seen == [], r.stderr[-400:])
+                remaining = leftover_tmp(sandbox)
+                check("no public key: temp folder removed", remaining == [], str(remaining))
             else:
                 print("skip no-key case: the repo's get.sh already carries a key")
         finally:
@@ -349,10 +378,7 @@ def main() -> int:
         r = subprocess.run(["bash", str(get_sh), "--api", "http://127.0.0.1:9"], capture_output=True, text=True)
         check("not root: refused", r.returncode != 0 and "run as root" in r.stderr, r.stderr)
     finally:
-        for v in VERSIONS:
-            subprocess.run(["sudo", "-n", "rm", "-rf", str(KEEP / v)])
-        subprocess.run(["sudo", "-n", "rmdir", "--ignore-fail-on-non-empty", str(KEEP), str(KEEP.parent)],
-                       capture_output=True)
+        subprocess.run(["sudo", "-n", "rm", "-rf", "--", str(sandbox)], check=True)
         shutil.rmtree(work, ignore_errors=True)
 
     print(f"\n{'FAILED: ' + ', '.join(failures) if failures else 'all get.sh cases passed'}")
