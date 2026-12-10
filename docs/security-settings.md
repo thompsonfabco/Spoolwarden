@@ -64,7 +64,7 @@ Shown when **Web access** or **Remote access** is on in **Features**.
 ### When the Hub has Enterprise
 
 With the Enterprise feature on, **Security** ends with one line: sign-in, roles, two-step sign-in, certificates and the
-activity log are set in the **Enterprise** tab, with an **Open Enterprise** link to it. 
+activity log are set in the **Enterprise** tab, with an **Open Enterprise** link to it.
 
 ## In the app (Android)
 

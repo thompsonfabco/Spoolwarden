@@ -1,6 +1,6 @@
 # Spoolwarden Vision
 
-Local recognition service for filament spool and box labels, used by Spoolwarden and Spoolman. Supports CPU (ONNX) and optional GPU (vision-language model) inference.
+Local recognition service for filament spool and box labels, used by Spoolwarden. Its API accepts Spoolman-compatible filament and vendor records. Supports CPU (ONNX) and optional GPU (vision-language model) inference.
 
 Licensed under **GNU General Public License v3.0 (GPL-3.0-or-later)** — see [LICENSE](LICENSE) and [THIRD-PARTY.md](THIRD-PARTY.md).
 
@@ -31,6 +31,8 @@ for packaging and release maintenance.
 
 ## Installation (Ubuntu Linux)
 
+For a reader managed by an existing Spoolwarden Hub, run `sudo spoolwarden local-intake install` and follow the [Hub setup instructions](../../docs/user-guide.md). For standalone installation from this source tree, run the following from `services/vision/`:
+
 ```bash
 sudo bash install/spoolwarden-vision.sh \
   --tier auto \
@@ -51,9 +53,12 @@ Installer flags:
 
 ## Local Development & CLI
 
+From `services/vision/` on Linux:
+
 ```bash
 python -m venv .venv
-pip install -e ".[test]"
+source .venv/bin/activate
+python -m pip install -e ".[test]"
 
 # Run unit and daemon tests
 pytest -v
@@ -76,7 +81,7 @@ Release manifests (`SHA256SUMS`) are signed with RFC 8032 Ed25519 (`SHA256SUMS.s
 
 ## Training Feedback & Privacy
 
-- **Off by default:** Enable `feedback-opt-in` to queue training feedback.
+- **Off by default:** Run `spoolwarden-vision config --feedback-opt-in true` to enable queuing of training feedback.
 - **No automatic uploads:** Corrections are queued locally in the external state folder (`SPOOLWARDEN_VISION_STATE_DIR`, e.g. `/var/lib/spoolwarden-vision`) and are uploaded only after an explicit submission (`POST /v1/feedback/submit`).
 - **Sanitized contents:** Queued images are stripped of all EXIF, GPS, and APP metadata and resized to at most `1024px` on the longest side before being stored as `pending_feedback.xml` + JPEGs.
 - **Per-installation signing key:** On opt-in, the service generates an unique per-installation Ed25519 key pair (`install_ed25519.pem` / `install_ed25519.pub`) in the state folder to sign each submitted bundle alongside a lightweight SHA-256 Proof-of-Work.

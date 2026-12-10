@@ -1246,7 +1246,21 @@ spoolwarden-sync exports --target superslicer --install
 spoolwarden-sync exports --status --target superslicer
 ```
 
-For download-only staging, omit `--plan` and `--install`. To recover a previous managed file, close the slicer and run `spoolwarden-sync recover --target prusa` or `spoolwarden-sync recover --target superslicer`; review the recovery preview and follow its prompts. Use the same SuperSlicer data directory for recovery.
+For download-only staging, omit `--plan` and `--install`.
+
+To recover an interrupted installation, close the slicer and inspect the receipt:
+
+```bash
+spoolwarden-sync recover --target prusa --reconcile
+```
+
+To restore a previous managed preset, preview the recovery first (replace `PRESET` with its name):
+
+```bash
+spoolwarden-sync recover --target prusa --restore "PRESET"
+```
+
+If the preview is correct, repeat the chosen command with `--apply`. For SuperSlicer, use `--target superslicer` and the same configured data directory used for installation.
 
 The export includes filament type, colour, diameter, density, nozzle and bed temperatures when available. Verify the installed preset in the slicer; a successful Hub build is not proof of local installation.
 
@@ -1864,67 +1878,13 @@ new release on its own; it never reinstalls a version you rolled back from. For 
 `"updates": {"schedule": "weekly"}` in `/etc/filament-kit/config.json`. For a private repository, put a GitHub
 token in a file only root can read and set `"updates": {"token_file": "/etc/filament-kit/github_token"}`.
 
-**Updating from v0.3.0 to v0.4.0 with Slicer Sync (in this order).**
-1. Update the Hub: `sudo spoolwarden update`.
-2. Update Slicer Sync: run the new `spoolwarden-sync-setup-<version>.exe` (Windows) or the new Linux `install.sh`.
-3. Close Bambu Studio, so Slicer Sync can run.
-4. On the Hub, see what the updates would change: `sudo spoolwarden presets updates --all`, then
-   accept the ones you want: `sudo spoolwarden presets accept-updates --all`. These go to the primary Bambu Studio folder;
-   for the other folders use `spoolwarden-sync apply-updates --folder ...` on the PC (see
-   [Stable and Beta Bambu Studio](#stable-and-beta-bambu-studio-v040)).
+### Updating Slicer Sync
 
-The Hub must be updated first: a Slicer Sync that is newer than its Hub logs a warning.
+Update the Hub first, then install the matching Slicer Sync release on each paired PC. Close the slicer before applying preset updates. See [Stable and Beta Bambu Studio](#stable-and-beta-bambu-studio-v040) for handling differing presets and previewing changes.
 
-**Existing users: the other Bambu Studio folder.** A record the Hub made before v0.4.0 cannot prove that a preset in the
-other folder is its own. So after the upgrade, that folder's accepted updates are listed as "differing" and are **not**
-written on their own. To take them, with Bambu Studio closed, run on the PC (use the folder name `status` shows):
+To update manually, download the newer `spoolwarden-<version>.tar.gz`, unpack it and run `sudo ./install.sh` again.
 
-```
-spoolwarden-sync apply-updates --folder BambuStudioBeta-1234567890 --all
-```
-
-Use `--dry-run` first to see what would be written. New Slicer presets still arrive in that folder by themselves.
-
-By hand: download the newer `spoolwarden-<version>.tar.gz`, unpack it and run `sudo ./install.sh` again.
-
-**Going back from v0.4.1 to v0.4.0.** `sudo spoolwarden update --rollback` goes back to the release it replaced. The
-Spoolman allow-list (`/etc/systemd/system/spoolman.service.d/kit.conf`) stays in place after the rollback, and v0.4.0
-cannot change it: edit it by hand if a range needs adding, then restart `spoolman.service`. (This note is about Hubs on 0.4.x, which still ran Spoolman.)
-
-**Going back from v0.4.0 to v0.3.0.** `sudo spoolwarden update --rollback` goes back to the release it replaced.
-
-- **Klipper first.** v0.3.0 has no `klipper` Feature and stops at a config that names it. If it is on, run
-  `sudo spoolwarden features off klipper` before the rollback: the rollback refuses until you do. If it is off, the
-  rollback takes the `"klipper"` entry out of `modules` in `/etc/filament-kit/config.json` for you. Your Klipper
-  printers stay in `printers.xml` for when you upgrade again.
-- **What comes back.** The web app's Claude connector sign-ins, push subscriptions and its pairing come back as they
-  were when you upgraded. v0.4.0 copies them into its new folder (`/var/lib/filament-kit-web`) and leaves the originals
-  in place. Anything you changed in them while on v0.4.0 stays behind in the new folder.
-- **The daily Claude read count.** Going back within a day restarts the day's count of label reads once.
-- **Printers.** v0.4.0 also keeps the old-format `printers.json` beside `printers.xml`, so Bambu printers survive the
-  rollback.
-- **What stays behind.** v0.3.0 works with these left in place, and has no Hub page: the Hub page's service files,
-  the `filament-kit-web` user and its folder, and the setup code. To remove them, run as root:
-
-  ```bash
-  systemctl disable --now filament-kit-setup.socket
-  rm -f /etc/systemd/system/filament-kit-setup.socket /etc/systemd/system/filament-kit-setup@.service \
-        /etc/systemd/system/filament-kit-setup-apply.service /etc/systemd/system/filament-kit-setup-job@.service \
-        /etc/tmpfiles.d/filament-kit-setup.conf
-  rm -rf /run/filament-kit-setup && systemctl daemon-reload
-  setfacl -R -x u:filament-kit-web /etc/filament-kit /var/lib/filament-kit
-  find /var/lib/filament-kit -type d -exec setfacl -d -x u:filament-kit-web {} +
-  rm -rf /var/lib/filament-kit-web && userdel filament-kit-web
-  rm -f /etc/filament-kit/setup_code /etc/filament-kit/setup_code.plain /etc/filament-kit/setup_lockout.xml
-  ```
-
-  Remove the user's file permissions (the two `setfacl` lines) before the user itself. If you upgrade to v0.4.0 again
-  later, removing `/var/lib/filament-kit-web` first makes the upgrade copy the web app's current files again.
-
-**Upgrading a Weigh Station from v0.2.0 to v0.3.0:** the Weigh Station's button flow now needs pairing once. On the Hub run
-`sudo spoolwarden pair --weigh-station`, then within 10 minutes run `sudo spoolwarden weigh-station pair` on the Weigh Station
-computer (on a Hub with Weigh Station, both on the same machine) and paste the link. `sudo spoolwarden status` and the install
-say so until it is done.
+For upgrades or rollbacks involving v0.2.x–v0.4.x, consult the [historical upgrade instructions](https://github.com/thompsonfabco/Spoolwarden/blob/2392e97508aa3bb8c55630b1b69e729e003bd3cd/docs/user-guide.md#update). Those procedures are not instructions for a current installation.
 
 ## Uninstall
 
