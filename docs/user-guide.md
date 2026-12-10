@@ -1152,7 +1152,7 @@ The experimental local PrusaLink integration reports job state, progress, remain
    sudo spoolwarden status
    ```
 
-4. On the Hub's **Printers** page, discover the **prusa** family. Select the row matching the printer's serial number. If it is offline, retry when it is reachable. If two addresses report the same serial, correct the duplicate before discovering again.
+4. On the Hub's **Printers** page, discover the **prusa** family. Select the row matching the printer's serial number. If it is offline, try again when it is reachable. If two addresses report the same serial, correct the duplicate before discovering again.
 5. Verify the model, serial number, live temperatures and job state against the physical printer before relying on the controls. The available actions depend on the observed state: pause or stop when printing; resume or stop when paused.
 
 If discovery fails, check the printer's LAN address, local PrusaLink login, service status and environment file. Do not expose PrusaLink to the internet. See [Prusa network setup](https://help.prusa3d.com/article/network-connection-core-one-l-core-one-mk4s-mk3-9s_736892).
@@ -1223,7 +1223,7 @@ Then run `sudo spoolwarden presets build` (or wait for the next sync).
 
 ## PrusaSlicer and SuperSlicer
 
-Pair the Windows or Linux PC using [Slicer Sync](#pair-your-pc). Build the corresponding preset on the Hub. Native installation is explicit, not automatic. Check the preview for local edits, deleted presets and conflicts before applying changes.
+Pair the Windows or Linux PC using [Slicer Sync](#pair-your-pc). Build the corresponding preset on the Hub. Native installation is explicit, not automatic. Check the preview for local edits, deleted Slicer presets and conflicts before applying changes.
 
 For PrusaSlicer, on the paired PC:
 
@@ -1880,7 +1880,7 @@ token in a file only root can read and set `"updates": {"token_file": "/etc/fila
 
 ### Updating Slicer Sync
 
-Update the Hub first, then install the matching Slicer Sync release on each paired PC. Close the slicer before applying preset updates. See [Stable and Beta Bambu Studio](#stable-and-beta-bambu-studio-v040) for handling differing presets and previewing changes.
+Update the Hub first, then install the matching Slicer Sync release on each paired PC. Close the slicer before applying preset updates. See [Stable and Beta Bambu Studio](#stable-and-beta-bambu-studio-v040) for handling differing Slicer presets and previewing changes.
 
 To update manually, download the newer `spoolwarden-<version>.tar.gz`, unpack it and run `sudo ./install.sh` again.
 

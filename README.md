@@ -85,7 +85,7 @@ access) is in the **[user guide](docs/user-guide.md)**.
   spools, after a one-time slot mapping.
 - **Build Slicer presets**: a Bambu Studio (and, if you like, OrcaSlicer) preset for every filament line you own
   (a line is a brand's product, without the colour);
-  Slicer Sync installs supported presets on your Windows or Linux PC. [PrusaSlicer and SuperSlicer](docs/user-guide.md#prusaslicer-and-superslicer) have separate installation and recovery workflows.
+  Slicer Sync installs supported Slicer presets on your Windows or Linux PC. [PrusaSlicer and SuperSlicer](docs/user-guide.md#prusaslicer-and-superslicer) have separate installation and recovery workflows.
 - **Weigh a spool and read its tag** at a Weigh Station (USB scale and tag reader), **back up** every night, and
   **update** from signed releases (by hand, or daily with the Automatic updates Feature).
 
@@ -114,7 +114,7 @@ remote access, orders, the Filament Catalog and automatic updates are off until 
 | `local_intake` | **Optional AI**: Label Reader: On this Hub, a label reader on your own network reads spool photos, no cloud | `server`, the local reader service (local_intake.url) |
 | `enterprise` | Multi-user logins, custom roles, LDAP/LDAPS, SAML and OIDC SSO, SCIM provisioning, local-account MFA, user activity tracking with SIEM forwarding, ACME certificates, an optional client-certificate (mTLS) requirement on the Hub port, and an outbound firewall ([docs/enterprise.md](docs/enterprise.md)) | `server` |
 | `environment_monitoring` | Optional storage observations, material policies and manual drying history | `server` |
-| `print_management` | Opt-in Enterprise print management; available controls depend on the active profile and printer qualification | `server`, `enterprise`, reachable Enterprise PostgreSQL store |
+| `print_management` | Opt-in Enterprise print management; available controls depend on the selected capabilities and printer qualification | `server`, `enterprise`, reachable Enterprise PostgreSQL store |
 
 ## The phone app
 
@@ -210,7 +210,7 @@ with `sudo spoolwarden catalog update`, or turn on the `library` Feature to also
 - [Hub manual](docs/hub-manual.md): browser-based Hub operation and administration.
 - [Workshop operations guide](docs/workshop-operations.md) covers spool history, stock planning, reports, maintenance, storage monitoring, alert delivery, backups and update checks.
 - [Security settings](docs/security-settings.md) and [Enterprise administration](docs/enterprise.md): access, security and recovery.
-- [Print Management profiles and safe shutdown](docs/print-management-release-runbook.md).
+- [Print Management configuration and safe shutdown](docs/print-management-release-runbook.md).
 - [Known limitations](docs/known-gaps.md): current restrictions and hardware validation.
 
 Contributor and integrator references: [architecture diagrams](docs/diagrams/index.html), [extensibility contracts](docs/architecture/EXTENSIBILITY_FRAMEWORKS.md), [maintainability standards](docs/architecture/MAINTAINABILITY_STANDARDS.md).

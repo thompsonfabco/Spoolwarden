@@ -7,7 +7,7 @@ Applies to [Spoolwarden 0.8.0](../release-notes/v0.8.0.md).
 - **Sample data:** The first-run screen offers sample data, but demo mode is disabled in this release. Add a spool manually or [import an existing inventory](update-from-spoolman.md).
 - **Klipper usage:** Moonraker's recorded deductions cannot be undone in the Hub. Correct the remaining weight in the inventory. See [Klipper printers](klipper.md).
 - **Spoolman migration:** Normal update rollback cannot reverse the migration. Going back requires 0.7.7 and the pre-update backup; changes made since that backup are lost. See [Going back to Spoolman](going-back-to-spoolman.md).
-- **Spoolman-compatible API:** Port 7912 implements a subset of the Spoolman API. Only registered printers and explicitly allowed clients can use it. See [supported endpoints and permissions](compatible-inventory-api.md).
+- **Spoolman-compatible API:** Port 7912 implements a subset of the Spoolman API. Only registered printers and explicitly allowed clients can use it. See [supported API calls and permissions](compatible-inventory-api.md).
 - **Translations:** English is reviewed. German and Russian are provided but have not been human-reviewed.
 
 <a id="outstanding-validation"></a>
@@ -18,7 +18,7 @@ Applies to [Spoolwarden 0.8.0](../release-notes/v0.8.0.md).
 - **Prusa CORE One L:** Experimental local PrusaLink integration; physical validation is pending.
 - **Klipper:** Printer-specific behavior depends on the printer's Moonraker configuration and installed components. Follow the [Klipper guide](klipper.md).
 - **Weigh Station panel:** Firmware 14 supports Wi-Fi; host tests do not establish physical-panel link stability during speech. USB remains an alternative. See [panel setup](../station/PANEL.md).
-- **Print Management:** Available actions depend on the selected profile, permissions and printer qualification. Software or simulated tests are not physical-printer qualification. See [Print Management](print-management-release-runbook.md).
+- **Print Management:** Available actions depend on the selected capabilities, permissions and printer qualification. Software or simulated tests are not physical-printer qualification. See [Print Management](print-management-release-runbook.md).
 - Physical-device qualification of every phone pairing and certificate-installation combination has not been established. Follow the [Android](install-android-app.md) or [iPhone](install-iphone-web-app.md) guide.
 
 ## Getting help
