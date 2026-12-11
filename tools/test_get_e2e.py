@@ -16,6 +16,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -120,21 +121,24 @@ def fixture_get(source: Path, dest: Path, sandbox: Path) -> None:
     Keep the installer's real mktemp, cleanup trap, verification, and rollback retention code under test.
     """
     text = source.read_text(encoding="utf-8")
-    replacements = {
-        'FK_GET_TMP_TEMPLATE="/tmp/filament-kit-get.XXXXXX"':
-            "FK_GET_TMP_TEMPLATE=" + shlex.quote(str(sandbox / "filament-kit-get.XXXXXX")),
-        "--keep /opt/filament-kit/releases":
-            "--keep " + shlex.quote(str(sandbox / "releases")),
-    }
-    for original, replacement in replacements.items():
-        if text.count(original) != 1:
-            raise RuntimeError(f"installer fixture path changed: {original}")
-        text = text.replace(original, replacement)
+    # Find the assignment used by the real mktemp call, without duplicating its variable name or path.
+    calls = re.findall(r'mktemp -d "\$([A-Z_]+)"', text)
+    if len(calls) != 1:
+        raise RuntimeError("installer must have exactly one temporary-directory template")
+    assignment = rf'^{re.escape(calls[0])}="/tmp/[^"\n]+\.XXXXXX"$'
+    text, count = re.subn(assignment, lambda _: calls[0] + "=" +
+                          shlex.quote(str(sandbox / "downloads" / "release.XXXXXX")), text, flags=re.M)
+    if count != 1:
+        raise RuntimeError("installer temporary-directory assignment changed")
+    original = "--keep /opt/filament-kit/releases"
+    if text.count(original) != 1:
+        raise RuntimeError("installer release retention path changed")
+    text = text.replace(original, "--keep " + shlex.quote(str(sandbox / "releases")))
     dest.write_text(text, encoding="utf-8")
 
 
 def leftover_tmp(sandbox: Path) -> list[str]:
-    return sorted(str(p) for p in sandbox.glob("filament-kit-get.*"))
+    return sorted(str(p) for p in (sandbox / "downloads").iterdir())
 
 
 def _descendants(pid: int) -> list[int]:
@@ -258,6 +262,7 @@ def main() -> int:
     shutil.copy(ROOT / "server/spoolwarden/release.py", tree / "server/spoolwarden/release.py")
     sandbox = work / "installer"
     sandbox.mkdir(mode=0o755)
+    (sandbox / "downloads").mkdir(mode=0o755)
     keep = sandbox / "releases"
     fixture_get(ROOT / "get.sh", tree / "get.sh", sandbox)
     sign_release.set_pubkey(tree, pub)

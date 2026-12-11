@@ -142,7 +142,9 @@ def test_general_view_exposes_port_and_reader_install_pending(env, helper, monke
 
 
 def test_port_change_route_validates_and_starts_helper_job(env, helper, monkeypatch):
-    monkeypatch.setattr(hubport, "port_state", lambda _p: False)
+    # check_port captures port_state in its default argument; fake the socket observations instead.
+    monkeypatch.setattr(hubport, "listening", lambda port: port == 8442)
+    monkeypatch.setattr(hubport, "_probe", lambda family, port: "ok")
     cfg = config.load()
     cfg["modules"] = {**cfg.get("modules", {}), "remote": True}
     config.save(cfg)
@@ -152,9 +154,10 @@ def test_port_change_route_validates_and_starts_helper_job(env, helper, monkeypa
     assert post(c, "settings/port", {"port": 8443}, code=None).status_code == 403
     assert post(c, "settings/port", {"port": 8443}, code="00000000").status_code == 403
 
-    for bad in (0, 80, "abc", 70000, True, 443):
+    for bad in (0, 80, "abc", 70000, True, 443, 8442):
         r = post(c, "settings/port", {"port": bad})
         assert r.status_code == 400 and r.json().get("field") == "port"
+    assert not (config.paths().etc / "pending_port").exists()
 
     cfg = config.load()
     cfg["modules"] = {**cfg.get("modules", {}), "remote": False}
