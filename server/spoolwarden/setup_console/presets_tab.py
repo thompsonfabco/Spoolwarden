@@ -74,7 +74,7 @@ def routes(page) -> list[tuple]:
             return await fn(request, body)
         return stopped
 
-    w = lambda fn: page.guard(not_in_demo(fn), write=True)  # noqa: E731
+    w = lambda fn, body_limit=None: page.guard(not_in_demo(fn), write=True, body_limit=body_limit)  # noqa: E731
 
     def need_on() -> None:
         if "presets" not in modules.enabled(config.load()):
@@ -151,8 +151,10 @@ def routes(page) -> list[tuple]:
         dry = body.get("dry_run") is not False      # accepting takes a plain false
         stamp, names = body.get("stamp"), body.get("names")
         if not dry and not (isinstance(stamp, str) and isinstance(names, list) and names
-                            and all(isinstance(n, str) for n in names)):
+                            and all(isinstance(n, str) and len(n) <= profiles_api.MAX_ACCEPT_NAME for n in names)):
             raise Refused(400, "accepting requires stamp and names")
+        if not dry and len(names) > profiles_api.MAX_ACCEPT:
+            raise Refused(400, f"accept at most {profiles_api.MAX_ACCEPT} updates at a time")
 
         def run() -> dict:
             try:
@@ -173,4 +175,4 @@ def routes(page) -> list[tuple]:
 
     return [("/presets", page.guard(read), "GET"), ("/presets/lineage", w(lineage), "POST"), ("/presets/parents", page.guard(parents), "GET"),
             ("/presets/build", w(build), "POST"), ("/presets/restore_deleted", w(restore_deleted), "POST"),
-            ("/presets/lines/{id}/parent", w(set_parent), "POST"), ("/presets/updates", w(updates), "POST")]
+            ("/presets/lines/{id}/parent", w(set_parent), "POST"), ("/presets/updates", w(updates, profiles_api.ACCEPT_BODY_MAX), "POST")]

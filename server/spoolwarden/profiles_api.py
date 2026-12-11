@@ -115,8 +115,8 @@ async def _read_capped(request: Request, cap: int, too_big: ProfileError) -> byt
     return bytes(buf)
 
 
-async def _json(request: Request) -> dict:
-    raw = await _read_capped(request, MAX_JSON, ProfileError(413, "too_large", "the request body is too large"))
+async def _json(request: Request, cap: int = MAX_JSON) -> dict:
+    raw = await _read_capped(request, cap, ProfileError(413, "too_large", "the request body is too large"))
     try:
         body = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, ValueError, RecursionError):
@@ -391,7 +391,7 @@ def routes(authed, sm) -> list[Route]:
 
     @authed
     async def profiles_updates_accept(request: Request):
-        body = await _json(request)
+        body = await _json(request, ACCEPT_BODY_MAX)
         return JSONResponse(await run_in_threadpool(
             accept_updates, body, request.state.device, "preset updates accept"))
 
@@ -551,13 +551,15 @@ def _text_field(body: dict, key: str, required: bool = True) -> str:
 
 
 MAX_ACCEPT = 2000          # preset names in one accept
+MAX_ACCEPT_NAME = 400      # characters in one preset name of an accept
+ACCEPT_BODY_MAX = 1 << 20  # bytes of an accept body: MAX_ACCEPT names of MAX_ACCEPT_NAME characters (about 808 KB) fit
 
 
 def _accept_args(body: dict) -> tuple[str, set[str]]:
     """(stamp, names) of an accept, checked as the setup page's route checks them."""
     stamp, names = body.get("stamp"), body.get("names")
     if not (isinstance(stamp, str) and 0 < len(stamp) <= 200 and isinstance(names, list) and names
-            and len(names) <= MAX_ACCEPT and all(isinstance(n, str) and 0 < len(n) <= 400 for n in names)):
+            and len(names) <= MAX_ACCEPT and all(isinstance(n, str) and 0 < len(n) <= MAX_ACCEPT_NAME for n in names)):
         raise _bad("accepting requires stamp (text) and names (a list of preset names)")
     return stamp, set(names)
 
@@ -662,7 +664,7 @@ def web_routes(authed, sm) -> list[Route]:
 
     @authed
     async def updates_accept(request: Request):
-        body = await _json(request)
+        body = await _json(request, ACCEPT_BODY_MAX)
         return JSONResponse(await run_in_threadpool(
             accept_updates, body, request.state.device, "web preset updates accept"))
 
