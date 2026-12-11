@@ -69,7 +69,7 @@ export function unlock(change, run, onCancel, opener) {
       catch (err) {
         // TIM-3: tries left after a wrong code, the time a lockout ends; else the Hub's own words
         const d = err.data || {}, at = d.retry_at && !d.tries_left ? d.retry_at.slice(11) : "";
-        return no(err.unreachable ? t("unlock_error_unreachable") : at ? t("unlock_error_lockout", { time: at })
+        return no(err.unreachable ? t("unlock_error_unreachable") : d.login_required || err.error === "login_required" ? t("ent_signin_session_expired") : at ? t("unlock_error_lockout", { time: at })
           : d.tries_left != null ? t("unlock_error_tries", { count: d.tries_left }) : err.status === 403 ? t("unlock_error_wrong") : err.text(t("unlock_error_wrong")));
       }
       fieldError(code, null);
