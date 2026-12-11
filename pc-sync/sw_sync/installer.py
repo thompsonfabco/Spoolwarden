@@ -361,6 +361,20 @@ def _own_copy(name: str, fname: str) -> bool:
     return fname == f"{name}.json"
 
 
+def _carried(built, live_value, live: dict, snap: dict) -> bool:
+    """The build (or its in-app record) holds the owner's live value: equal, or equal once the live value is fitted to
+    the printer's extruder variants as the Hub fits a carried value (inapp.fit_variants; finding F2). Those variants
+    are the installed snapshot's (the Hub's last build of this preset): the build's own filament_extruder_variant can
+    be the carried live list, so it does not say what the values were fitted to."""
+    if inapp.norm(built) == inapp.norm(live_value):
+        return True
+    names = snap.get("filament_extruder_variant")
+    if not isinstance(built, list) or not isinstance(names, list) or len(names) != len(built):
+        return False
+    fitted = inapp.fit_variants(live_value, live.get("filament_extruder_variant"), [str(x) for x in names])
+    return fitted is not None and inapp.norm(fitted) == inapp.norm(built)
+
+
 def _check(t: _Target, trusted: set[str], record: dict, restored: set[str], unsafe: list, stop: list,
            secondary: bool = False) -> None:
     """Steps 1-3 for one target: load the staged presets, collect untrusted G-code and late app changes (`secondary`:
@@ -390,9 +404,9 @@ def _check(t: _Target, trusted: set[str], record: dict, restored: set[str], unsa
             continue
         part = _load_or_none(t.half / f"{name}.json") if t.half.is_dir() else None
         seen = record.get(name, {})
-        late = [k for k, v in inapp.diff(old, now).items() if inapp.norm(t.new[name].get(k)) != inapp.norm(v)
-                and not (part is not None and k in part and inapp.norm(part[k]) == inapp.norm(v))
-                and not (k in seen and inapp.norm(seen[k]) == inapp.norm(v))]
+        late = [k for k, v in inapp.diff(old, now).items() if not _carried(t.new[name].get(k), v, now, old)
+                and not (part is not None and k in part and _carried(part[k], v, now, old))
+                and not (k in seen and _carried(seen[k], v, now, old))]
         # proven: unchanged since the kit wrote it. A snapshot without KEPT.json cannot tell the kit's copies from
         # the owner's own kept files, so in a secondary it proves nothing (the preset is listed as differing and
         # `apply-updates --folder` takes the build's copy on request); the primary keeps the equality rule.

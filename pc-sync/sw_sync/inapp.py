@@ -1,6 +1,7 @@
 """The in-app edit rules the PC sync needs, copied from the server's profiles.inapp (port of inapp.py).
 
-Keep IGNORE, norm, diff and is_reset identical to the server's copy: the installer's
+Keep IGNORE, norm, diff and is_reset identical to the server's copy, and fit_variants to the server's
+profiles.generate `_fit_variants`: the installer's
 "edited / deleted in the app after the build" check must agree with what the builder carried over.
 """
 import json
@@ -27,6 +28,19 @@ def norm(v):
 def diff(installed: dict, live: dict) -> dict:
     """{key: live value} for every key the app changed or added."""
     return {k: v for k, v in live.items() if k not in IGNORE and (k not in installed or norm(v) != norm(installed[k]))}
+
+
+def fit_variants(value, src_variants, variants):
+    """`value` (one entry per name in `src_variants`, the live preset's filament_extruder_variant) fitted to
+    `variants` as the server's profiles.generate `_fit_variants` fits a carried in-app value: by variant name, a
+    variant `src_variants` lacks taking the first entry. None when that step would leave `value` as it is (not a list
+    of 2 or more, no live variant list of the same length, or nothing to fit to)."""
+    if not isinstance(value, list) or len(value) <= 1 or not variants or len(value) == len(variants):
+        return None
+    src = [str(x) for x in src_variants] if isinstance(src_variants, list) else None
+    if src is None or len(src) != len(value):
+        return None
+    return [value[src.index(x)] if x in src else value[0] for x in variants]
 
 
 def is_reset(snapshot: set[str], live: set[str]) -> bool:
