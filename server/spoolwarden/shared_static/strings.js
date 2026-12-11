@@ -5668,6 +5668,7 @@ window.SW_TEXT = Object.freeze({
   "ent_sa_add": "Create Service Account",
   "ent_sa_field_name": "Name",
   "ent_sa_error_name": "Enter a service account name.",
+  "ent_sa_error_expires": "Enter a whole number of days, or 0 for never.",
   "ent_sa_field_role": "Role",
   "ent_sa_field_expires": "Expires in (days, 0 = never)",
   "ent_sa_field_cidrs": "CIDR allowlist (comma-separated)",

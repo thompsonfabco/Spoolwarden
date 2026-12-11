@@ -8,6 +8,34 @@ export function registerFormKitHooks({ refresh }) {
   if (refresh) refreshFn = refresh;
 }
 
+// A one-time secret (service account token, SCIM token, CSR) is held here until the person dismisses it, because the panel it
+// belongs to is drawn again by the refresh that follows the save.
+const heldSecrets = new Map();      // kind -> { head, note, text }
+
+function paintSecret(out, kind) {
+  const held = heldSecrets.get(kind);
+  out.replaceChildren(...(held ? [held.head ? h("h3", { textContent: held.head }) : null, held.note ? h("p", { class: "muted", textContent: held.note }) : null,
+    h("pre", { class: "code__text", tabindex: "0", textContent: held.text }), SW.btn(SW.t("common_dismiss"), { cls: "btn--ghost", run: () => dropSecret(kind) })] : []));
+}
+
+function dropSecret(kind) {
+  heldSecrets.delete(kind);
+  for (const out of document.querySelectorAll(`[data-secret="${kind}"]`)) paintSecret(out, kind);
+}
+
+export function secretSlot(kind) {
+  const out = h("div", { "data-secret": kind });
+  paintSecret(out, kind);
+  return out;
+}
+
+export function holdSecret(kind, text, note, head) {
+  heldSecrets.set(kind, { head, note, text });
+  for (const out of document.querySelectorAll(`[data-secret="${kind}"]`)) paintSecret(out, kind);
+}
+
+document.addEventListener("sw:lock", () => { if (SW.lock && SW.lock.state === "locked") for (const kind of [...heldSecrets.keys()]) dropSecret(kind); });
+
 export async function change(box, path, body, done, clear) {
   let out = null;
   const sent = sentWith(document.activeElement);

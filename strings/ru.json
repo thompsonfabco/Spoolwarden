@@ -6387,6 +6387,7 @@
   "ent_sa_add": "Создать сервисную запись",
   "ent_sa_field_name": "Имя",
   "ent_sa_error_name": "Введите имя сервисной записи.",
+  "ent_sa_error_expires": "Введите целое число дней или 0, если срок не ограничен.",
   "ent_sa_field_role": "Роль",
   "ent_sa_field_expires": "Срок действия (дней, 0 = бессрочно)",
   "ent_sa_field_cidrs": "Разрешённые CIDR (через запятую)",

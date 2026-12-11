@@ -1,6 +1,6 @@
 // Enterprise Users, Roles, and Service Accounts panel.
 import { h, api, theCode, say, boxFor } from "./setup_core.js";
-import { change, asking, destroy, entryField } from "./setup_form_kit.js";
+import { change, asking, destroy, entryField, secretSlot, holdSecret } from "./setup_form_kit.js";
 import { entFmtTime, entAuthErrorText, passkeyBadgeEl } from "./setup_enterprise_auth.js";
 
 const SW = globalThis.SW;
@@ -175,17 +175,18 @@ function buildUsersTable(users, roles, userBox) {
 }
 
 function buildServiceAccountsCard(data, roles) {
-  const saBox = boxFor("ent:sa"), saTokenOut = h("div"), serviceAccounts = Array.isArray(data.service_accounts) ? data.service_accounts : [];
+  const saBox = boxFor("ent:sa"), saTokenOut = secretSlot("sa"), serviceAccounts = Array.isArray(data.service_accounts) ? data.service_accounts : [];
   const roleOpts = roles.length ? roles.map((r) => ({ value: r.id || r.name, label: r.name || r.id }))
     : [{ value: "operator", label: "operator" }, { value: "viewer", label: "viewer" }, { value: "administrator", label: "administrator" }];
   const addSaBtn = SW.btn(SW.t("ent_sa_add"), { cls: "btn--primary", icon: "plus", run: () => {
     const nameF = SW.field({ label: SW.t("ent_sa_field_name"), name: "sa_name", mono: true, check: (v) => (v.trim() ? null : SW.t("ent_sa_error_name")) });
     const roleF = SW.field({ label: SW.t("ent_sa_field_role"), name: "sa_role", type: "select", value: roleOpts[0].value, options: roleOpts });
-    const expF = SW.field({ label: SW.t("ent_sa_field_expires"), name: "sa_expires", type: "number", mono: true, value: "90" });
+    const expF = SW.field({ label: SW.t("ent_sa_field_expires"), name: "sa_expires", type: "number", mono: true, value: "90",
+      check: (v) => (v.trim() === "" || /^\d+$/.test(v.trim()) ? null : SW.t("ent_sa_error_expires")) });
     const cidrF = SW.field({ label: SW.t("ent_sa_field_cidrs"), name: "sa_cidrs", mono: true, optional: true });
     asking(saBox, "enterprise/service-accounts", { title: SW.t("ent_sa_add"), fields: [nameF, roleF, expF, cidrF], confirm: SW.t("ent_sa_create_btn") },
-      () => ({ name: nameF._control.value.trim(), role: roleF._control.value, expires_days: Number(expF._control.value || 0), allowed_cidrs: cidrF._control.value.split(",").map((s) => s.trim()).filter(Boolean) }),
-      (r) => { if (r && r.token) saTokenOut.replaceChildren(h("p", { class: "muted", textContent: SW.t("ent_sa_token_once") }), h("pre", { class: "code__text", tabindex: "0", textContent: r.token })); say(saBox, SW.t("ent_sa_created"), true); });
+      () => ({ name: nameF._control.value.trim(), role: roleF._control.value, ...(Number(expF._control.value) > 0 ? { expires_days: Number(expF._control.value) } : {}), allowed_cidrs: cidrF._control.value.split(",").map((s) => s.trim()).filter(Boolean) }),
+      (r) => { if (r && r.token) holdSecret("sa", r.token, SW.t("ent_sa_token_once")); say(saBox, SW.t("ent_sa_created"), true); });
   } });
   const saBody = serviceAccounts.length ? h("div", { class: "ent__table-wrap" }, h("table", { class: "table" },
     h("thead", {}, h("tr", {}, h("th", {}, SW.t("ent_sa_col_name")), h("th", {}, SW.t("ent_sa_col_prefix")), h("th", {}, SW.t("ent_sa_col_role")),

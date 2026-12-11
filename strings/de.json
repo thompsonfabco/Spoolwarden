@@ -6099,6 +6099,7 @@
   "ent_sa_add": "Dienstkonto erstellen",
   "ent_sa_field_name": "Name",
   "ent_sa_error_name": "Geben Sie einen Namen für das Dienstkonto ein.",
+  "ent_sa_error_expires": "Geben Sie eine ganze Zahl von Tagen ein, oder 0 für nie.",
   "ent_sa_field_role": "Rolle",
   "ent_sa_field_expires": "Läuft ab in (Tagen, 0 = nie)",
   "ent_sa_field_cidrs": "CIDR-Zulassungsliste (kommagetrennt)",

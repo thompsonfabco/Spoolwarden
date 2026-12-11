@@ -7612,6 +7612,7 @@
     <string name="ent_sa_add">Create Service Account</string>
     <string name="ent_sa_field_name">Name</string>
     <string name="ent_sa_error_name">Enter a service account name.</string>
+    <string name="ent_sa_error_expires">Enter a whole number of days, or 0 for never.</string>
     <string name="ent_sa_field_role">Role</string>
     <string name="ent_sa_field_expires">Expires in (days, 0 = never)</string>
     <string name="ent_sa_field_cidrs">CIDR allowlist (comma-separated)</string>

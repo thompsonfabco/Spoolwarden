@@ -1,6 +1,6 @@
 // Enterprise SSO (LDAP, SAML, OIDC, SCIM), Certificates/ACME/Network, and User Activity/SIEM panels.
 import { h, api, S, coded, theCode, say, working, pill, boxFor } from "./setup_core.js";
-import { change, asking, destroy, entryField } from "./setup_form_kit.js";
+import { change, asking, destroy, entryField, secretSlot, holdSecret } from "./setup_form_kit.js";
 import { entFmtTime } from "./setup_enterprise_auth.js";
 
 const SW = globalThis.SW;
@@ -99,11 +99,11 @@ export function entSsoPanel(data, out) {
     change(oidcBox, "enterprise/oidc", body, () => say(oidcBox, SW.t("ent_oidc_saved"), true), [oidcSecret._control]);
   } });
   const scimToggle = SW.toggle({ label: SW.t("ent_toggle_scim_enabled"), hint: SW.t("ent_toggle_scim_enabled_hint"), checked: !!(scim.enabled ?? (data.toggles && data.toggles.scim_enabled)) });
-  const scimTokenOut = h("div");
+  const scimTokenOut = secretSlot("scim");
   const scimSave = SW.btn(SW.t("common_save_changes"), { cls: "btn--primary", run: () => change(scimBox, "enterprise/scim", { enabled: !!scimToggle._control.checked }, () => say(scimBox, SW.t("ent_scim_saved"), true)) });
   const scimGenBtn = SW.btn(SW.t("ent_scim_gen_token"), { cls: "btn--ghost", run: () => asking(scimBox, "enterprise/scim/token",
     { title: SW.t("ent_scim_gen_token"), text: SW.t("ent_scim_gen_token_text"), confirm: SW.t("ent_scim_gen_token") }, () => ({}),
-    (r) => { if (r && r.token) scimTokenOut.replaceChildren(h("p", { class: "muted", textContent: SW.t("ent_scim_token_once") }), h("pre", { class: "code__text", tabindex: "0", textContent: r.token })); say(scimBox, SW.t("ent_scim_token_created"), true); }) });
+    (r) => { if (r && r.token) holdSecret("scim", r.token, SW.t("ent_scim_token_once")); say(scimBox, SW.t("ent_scim_token_created"), true); }) });
   out.replaceChildren(
     h("div", { class: "ent__grid" }, buildLdapCard(data.ldap || {}), buildSamlCard(data.saml || {})),
     h("section", { class: "card" }, h("h2", {}, SW.t("ent_oidc_title")), h("div", { class: "ent__form" }, oidcIssuer, oidcClientId, oidcSecret, oidcScopes, oidcClaim, rulesEditor.el), h("div", { class: "ent__actions" }, oidcSave), oidcBox),
@@ -112,7 +112,7 @@ export function entSsoPanel(data, out) {
 
 export function entCertsPanel(data, out) {
   const certBox = boxFor("ent:certs"), caBox = boxFor("ent:ca"), acmeBox = boxFor("ent:acme"), netBox = boxFor("ent:network");
-  const c = data.cert || {}, acme = data.acme || {}, net = data.network || {}, csrOut = h("div");
+  const c = data.cert || {}, acme = data.acme || {}, net = data.network || {}, csrOut = secretSlot("csr");
   const kvRow = (key, val) => h("div", { class: "kv__row" }, h("dt", { class: "kv__key", textContent: SW.t(key) }), h("dd", { class: "kv__value mono", textContent: val || "—" }));
   const renewBtn = SW.btn(SW.t("ent_cert_renew"), { cls: "btn--primary", run: () => asking(certBox, "enterprise/certs/renew",
     { title: SW.t("ent_cert_renew_title"), text: SW.t("ent_cert_renew_text"), confirm: SW.t("ent_cert_renew") }, () => ({}), () => say(certBox, SW.t("ent_cert_renewed"), true)) });
@@ -121,7 +121,7 @@ export function entCertsPanel(data, out) {
     const org = SW.field({ label: SW.t("ent_cert_csr_org"), name: "org", optional: true }), sans = SW.field({ label: SW.t("ent_cert_csr_sans"), name: "sans", mono: true, optional: true });
     asking(certBox, "enterprise/certs/csr", { title: SW.t("ent_cert_csr_btn"), fields: [cn, org, sans], confirm: SW.t("ent_cert_csr_btn") },
       () => ({ cn: cn._control.value.trim(), org: org._control.value.trim(), sans: sans._control.value.split(",").map((s) => s.trim()).filter(Boolean) }),
-      (r) => { if (r && r.csr) csrOut.replaceChildren(h("h3", { textContent: SW.t("ent_cert_csr_out") }), h("pre", { class: "code__text", tabindex: "0", textContent: r.csr })); });
+      (r) => { if (r && r.csr) holdSecret("csr", r.csr, "", SW.t("ent_cert_csr_out")); });
   } });
   const upCert = SW.field({ label: SW.t("ent_cert_upload_pem"), name: "cert", type: "textarea", mono: true }), upKey = SW.field({ label: SW.t("ent_cert_upload_key"), name: "key", type: "textarea", mono: true, optional: true });
   const upBtn = SW.btn(SW.t("ent_cert_upload_btn"), { cls: "btn--primary", run: () => change(certBox, "enterprise/certs/upload", { cert: upCert._control.value, key: upKey._control.value, chain: "" }, () => say(certBox, SW.t("ent_cert_uploaded"), true), [upCert._control, upKey._control]) });
