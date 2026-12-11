@@ -118,7 +118,7 @@ var
   Data: string;
 begin
   Data := DataDir;
-  Result := FileExists(Data + '\token') and
+  Result := FileExists(Data + '\token.bin') and
             (FileExists(Data + '\config.xml') or FileExists(Data + '\config.json'));
 end;
 
@@ -243,35 +243,87 @@ begin
     Result := Copy(S, 1, Q - 1);
 end;
 
+function XmlUnescape(S: string): string;
+begin
+  { the entities PC Sync's statexml writes; &amp; last, so an escaped '&lt;' stays '&lt;' }
+  StringChangeEx(S, '&quot;', '"', True);
+  StringChangeEx(S, '&lt;', '<', True);
+  StringChangeEx(S, '&gt;', '>', True);
+  StringChangeEx(S, '&#13;', #13, True);
+  StringChangeEx(S, '&amp;', '&', True);
+  Result := S;
+end;
+
+function XmlAttr(Element, Name: string): string;
+var
+  P, Q: Integer;
+begin
+  { the value of attribute Name in the start tag Element; '' when it has none. A literal '"' inside a value is
+    always written as &quot;, so the first '"' after the opening one ends it. }
+  Result := '';
+  P := Pos(' ' + Name + '="', Element);
+  if P <= 0 then
+    exit;
+  Delete(Element, 1, P + Length(Name) + 2);
+  Q := Pos('"', Element);
+  if Q > 0 then
+    Result := XmlUnescape(Copy(Element, 1, Q - 1));
+end;
+
+function ItemField(Head, Block, Name: string): string;
+begin
+  { statexml writes a field as an attribute, or as a child element when the value cannot be one (e.g. 'true') }
+  Result := XmlAttr(Head, Name);
+  if Result = '' then
+    Result := XmlUnescape(ExtractXmlTag(Block, Name));
+end;
+
 function LoadExistingSlicerPaths: Boolean;
 var
-  CfgFile, S, Block, KindVal, LabelVal, PathVal, EnabledVal, CustomVal: string;
+  CfgFile, S, Head, Block, KindVal, LabelVal, PathVal, EnabledVal, CustomVal: string;
   Raw: AnsiString;
   P, Q: Integer;
 begin
+  { config.xml (statexml): <slicer-paths as="list"> holding one <item kind=".." label=".." path=".." enabled=".."
+    custom=".."/> per slicer folder }
   Result := False;
   CfgFile := DataDir + '\config.xml';
   if (not FileExists(CfgFile)) or (not LoadStringFromFile(CfgFile, Raw)) then
     exit;
-  S := ExtractXmlTag(String(Raw), 'slicer_paths');
-  if S = '' then
+  S := String(Raw);
+  P := Pos('<slicer-paths', S);
+  if P <= 0 then
     exit;
+  Delete(S, 1, P - 1);
+  Q := Pos('</slicer-paths>', S);
+  if Q <= 0 then
+    exit;
+  S := Copy(S, 1, Q - 1);
   while True do
   begin
-    P := Pos('<item>', S);
+    P := Pos('<item', S);
     if P <= 0 then
       break;
-    Delete(S, 1, P + Length('<item>') - 1);
-    Q := Pos('</item>', S);
+    Delete(S, 1, P - 1);
+    Q := Pos('>', S);
     if Q <= 0 then
       break;
-    Block := Copy(S, 1, Q - 1);
-    Delete(S, 1, Q + Length('</item>') - 1);
-    KindVal := Trim(ExtractXmlTag(Block, 'kind'));
-    LabelVal := Trim(ExtractXmlTag(Block, 'label'));
-    PathVal := Trim(ExtractXmlTag(Block, 'path'));
-    EnabledVal := Lowercase(Trim(ExtractXmlTag(Block, 'enabled')));
-    CustomVal := Lowercase(Trim(ExtractXmlTag(Block, 'custom')));
+    Head := Copy(S, 1, Q);
+    Delete(S, 1, Q);
+    Block := '';
+    if Copy(Head, Length(Head) - 1, 1) <> '/' then
+    begin
+      Q := Pos('</item>', S);
+      if Q <= 0 then
+        break;
+      Block := Copy(S, 1, Q - 1);
+      Delete(S, 1, Q + Length('</item>') - 1);
+    end;
+    KindVal := Trim(ItemField(Head, Block, 'kind'));
+    LabelVal := Trim(ItemField(Head, Block, 'label'));
+    PathVal := Trim(ItemField(Head, Block, 'path'));
+    EnabledVal := Lowercase(Trim(ItemField(Head, Block, 'enabled')));
+    CustomVal := Lowercase(Trim(ItemField(Head, Block, 'custom')));
     if (KindVal <> '') and (PathVal <> '') then
     begin
       if LabelVal = '' then
