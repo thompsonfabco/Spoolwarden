@@ -1600,6 +1600,7 @@
   "printers_reports_col_report": "Bericht",
   "common_col_size": "Größe",
   "printers_reports_empty": "Für diesen Drucker ist noch kein Bericht gespeichert. Erstelle einen, wenn etwas schiefläuft.",
+  "printers_reports_error": "Die gespeicherten Berichte konnten nicht geladen werden.",
   "printers_reports_size": "{size} KiB",
   "printers_reports_title": "Gespeicherte Berichte: {name}",
   "printers_result_addon_unavailable": "Die Befehle für das Klipper-Add-on sind nicht verfügbar: {reason}",

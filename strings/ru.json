@@ -1658,6 +1658,7 @@
   "printers_reports_col_report": "Отчёт",
   "common_col_size": "Размер",
   "printers_reports_empty": "Для этого принтера ещё не сохранено ни одного отчёта. Соберите его, если что-то пойдёт не так.",
+  "printers_reports_error": "Не удалось загрузить сохранённые отчёты.",
   "printers_reports_size": "{size} КиБ",
   "printers_reports_title": "Сохранённые отчёты: {name}",
   "printers_result_addon_unavailable": "Команды дополнения Klipper недоступны: {reason}",

@@ -2,6 +2,7 @@
 import { api, S, coded, needCode, theCode, say, working, slot, hubText } from "./setup_core.js";
 import { asking, destroy, entryField } from "./setup_form_kit.js";
 import { fmtDate } from "./setup_tabs.js";
+import { download } from "./setup_backup.js";
 
 const SW = globalThis.SW;
 export const PRINTERS = "printers";
@@ -311,20 +312,14 @@ export const pcell = (col, kids, key, prio) => X("div", { class: "coll__cell", r
 function reportTable(p, reports, result) {
   const rows = reports.map((r) => E("div", "coll__item", { role: "rowgroup", "data-id": r.name }, E("div", "coll__row", { role: "row" },
     pcell("name", E("span", "mono", r.name)),
-    pcell("date", fmtDate(r.at) || "", SW.t("printers_reports_col_date"), 2),
-    pcell("size", SW.t("printers_report_kb", { kb: Math.max(1, Math.round(r.size / 1024)) }), SW.t("printers_reports_col_size"), 2),
+    pcell("date", fmtDate(r.at) || "", SW.t("printers_reports_made"), 2),
+    pcell("size", SW.t("printers_reports_size", { size: Math.max(1, Math.round(r.size / 1024)) }), SW.t("common_col_size"), 2),
     pcell("actions", E("div", "actions", SW.btn(SW.t("common_download"), { icon: "download",
-      run: () => coded(result, async () => {
-        const res = await fetch(`/setup/api/${printerPath(p, "reports/" + encodeURIComponent(r.name))}`, { credentials: "same-origin" });
-        if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || `HTTP ${res.status}`);
-        const url = URL.createObjectURL(await res.blob()), a = X("a", { href: url, download: r.name });
-        document.body.append(a); a.click(); a.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 60000);
-      }) }))))));
+      run: () => coded(result, () => download(printerPath(p, "reports/" + encodeURIComponent(r.name)), { code: theCode() }, r.name)) }))))));
   return X("div", { class: "coll coll--reports", role: "table", "aria-label": SW.t("printers_saved_reports") },
     E("div", "coll__head", { role: "rowgroup" }, E("div", "coll__row", { role: "row" },
       ["name", "date", "size", "actions"].map((c) => X("div", { class: "coll__cell", role: "columnheader", "data-col": c, "data-prio": c === "date" || c === "size" ? 2 : 1 },
-        c === "actions" ? E("span", "sr", SW.t("common_actions")) : SW.t(c === "name" ? "common_field_name" : "printers_reports_col_" + c))))),
+        c === "actions" ? E("span", "sr", SW.t("common_actions")) : SW.t(c === "name" ? "common_field_name" : c === "date" ? "printers_reports_made" : "common_col_size"))))),
     ...rows);
 }
 
@@ -335,8 +330,8 @@ export async function openReports(p) {
     const open = SW.lock.state !== "locked";
     if (!open) { list.replaceChildren(SW.banner({ kind: "info", inline: true, text: SW.t("printers_reports_locked"), actions: [SW.btn(SW.t("common_unlock_to_show"), { run: (e) => globalThis.SW_LOCK.unlock(null, null, null, e.currentTarget) })] })); return; }
     const L = SW.loading(list, { thing: SW.t("printers_saved_reports"), items: 2, onTry: load, title: SW.t("printers_reports_error") });
-    api(printerPath(p, "reports")).then((r) => {
-      L.done(r.reports.length ? reportTable(p, r.reports, result) : SW.empty({ icon: "logs", title: SW.t("printers_reports_none"), level: 3 }));
+    api(printerPath(p, "reports"), { code: theCode() }).then((r) => {
+      L.done(r.reports.length ? reportTable(p, r.reports, result) : SW.empty({ icon: "logs", title: SW.t("printers_reports_empty"), level: 3 }));
     }, (e) => { L.done(); if (e.locked) { SW.setLock("locked"); return; } L.done(SW.errorState({ title: SW.t("printers_reports_error"), text: hubText(e.message), level: 3, onTry: load })); });
   };
   const d = openDrawer("reports", p, SW.t("printers_reports_title", { name: p.name }), [list, result], foot, { opener: document.activeElement, reload: load });

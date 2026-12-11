@@ -1514,6 +1514,7 @@ window.SW_TEXT = Object.freeze({
   "printers_reports_col_report": "Report",
   "common_col_size": "Size",
   "printers_reports_empty": "No report kept for this printer yet. Collect one when something goes wrong.",
+  "printers_reports_error": "Could not load the saved reports.",
   "printers_reports_size": "{size} KiB",
   "printers_reports_title": "Saved reports: {name}",
   "printers_result_addon_unavailable": "The Klipper add-on commands are not available: {reason}",

@@ -1916,6 +1916,7 @@
     <string name="printers_reports_col_report">Report</string>
     <string name="common_col_size">Size</string>
     <string name="printers_reports_empty">No report kept for this printer yet. Collect one when something goes wrong.</string>
+    <string name="printers_reports_error">Could not load the saved reports.</string>
     <!-- 1=size -->
     <string name="printers_reports_size">%1$s KiB</string>
     <!-- 1=name -->
