@@ -157,6 +157,8 @@ class AddProfileViewModel(
     }
 
     fun set(field: ProfileField, value: String) {
+        // the same value again (choosing Other with no value) changes nothing: it must not clear "added" or the problems
+        if (_state.value.values[field].orEmpty() == value) return
         _state.update {
             it.copy(
                 values = it.values + (field to value), problems = emptyList(), fieldProblems = emptyMap(),
@@ -187,7 +189,7 @@ class AddProfileViewModel(
                     _state.update {
                         AddProfileUiState(
                             added = true, entriesOpen = it.entriesOpen, entries = it.entries,
-                            entriesUnavailable = it.entriesUnavailable,
+                            entriesUnavailable = it.entriesUnavailable, materials = it.materials,
                         )
                     }
                     if (_state.value.entriesOpen) loadEntries()
@@ -266,18 +268,24 @@ class AddProfileViewModel(
         if (_state.value.removing) return
         _state.update { it.copy(removing = true, entriesFailure = null, entriesMessage = null) }
         viewModelScope.launch {
+            // the list is read again only when the entry is gone: a reload would clear the failure just shown
+            var gone = true
             try {
                 api.removeLocalEntry(ask.id)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: ApiError) {
                 // 404: it is gone already, which is what was asked for
-                if (e.status != ProfileApi.NOT_FOUND) _state.update { entriesFailed(it, e) }
+                if (e.status != ProfileApi.NOT_FOUND) {
+                    gone = false
+                    _state.update { entriesFailed(it, e) }
+                }
             } catch (e: Exception) {
+                gone = false
                 _state.update { entriesFailed(it, e) }
             }
             _state.update { it.copy(removing = false, removeAsk = null) }
-            loadEntries()
+            if (gone) loadEntries()
         }
     }
 

@@ -366,6 +366,45 @@ class AddProfileViewModelTest {
         assertNull(vm.state.value.removeAsk)
     }
 
+    @Test fun aFailedRemoveKeepsItsMessageAfterTheDialogCloses() = runTest(dispatcher) {
+        // RTA-X0113: the reload that followed every remove cleared the failure it had just set
+        api.entries = mutableListOf(LocalEntry("a", "SUNLU", "PLA+", "PLA", null))
+        val vm = AddProfileViewModel(api)
+        vm.toggleEntries(); advanceUntilIdle()
+        api.removeError = ApiError(500, "server_error", "The Hub could not remove it")
+        val reads = api.listCalls
+        vm.askRemove(vm.state.value.entries!![0])
+        vm.confirmRemove(); advanceUntilIdle()
+        assertEquals(SaveFailure.Message, vm.state.value.entriesFailure)
+        assertEquals("The Hub could not remove it", vm.state.value.entriesMessage)
+        assertEquals("no reload after a failed remove", reads, api.listCalls)
+        assertNull(vm.state.value.removeAsk)
+    }
+
+    @Test fun pickingOtherAfterASaveKeepsTheSavedState() = runTest(dispatcher) {
+        // RTA-X0114: Other sets the empty material again, which cleared "added"
+        api.formEnabled = true
+        val vm = AddProfileViewModel(api)
+        filled(vm)
+        vm.save(); advanceUntilIdle()
+        assertTrue(vm.state.value.added)
+        vm.set(Material, "")
+        assertTrue("an unchanged value is not an edit", vm.state.value.added)
+        vm.set(Vendor, "Eryone")
+        assertFalse("a real edit still clears it", vm.state.value.added)
+    }
+
+    @Test fun aSaveKeepsTheMaterialsTheHubSent() = runTest(dispatcher) {
+        // RTA-X0276: the reset state after a save dropped the Hub's material list
+        api.formEnabled = true
+        api.materials = listOf("PLA", "PETG", "PCTG")
+        val vm = AddProfileViewModel(api)
+        advanceUntilIdle()
+        filled(vm)
+        vm.save(); advanceUntilIdle()
+        assertEquals(listOf("PLA", "PETG", "PCTG"), vm.state.value.materials)
+    }
+
     @Test fun anOlderHubHasNoListAndSaysSo() = runTest(dispatcher) {
         api.entriesError = ApiError(404, "not_found", "Not found")
         val vm = AddProfileViewModel(api)
