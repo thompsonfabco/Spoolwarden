@@ -122,7 +122,8 @@ void handleAction(ReaderState& st, Action a) {
       buzzPlay(st, BuzzPattern::TICK); otaCheck(st);
       break;
     case ACT_NO_PRINTERS:
-      showResult(st, "Printers", st.serverOk ? "none on the server" : "server unreachable", false);
+      showResult(st, "Printers",
+                 st.serverOk ? "none on the server" : st.printersOff ? "off on the Hub" : "server unreachable", false);
       buzzPlay(st, BuzzPattern::ERROR);
       break;
     case ACT_ACTION_SP_INFO:

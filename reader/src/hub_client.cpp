@@ -72,6 +72,7 @@ bool refreshListsNow(ReaderState& st, bool quick, uint32_t boundMs) {
   String resp;
   int code = apiRequest(st, st.urls.printers, nullptr, resp, quick, boundMs);
   st.boot.server(code);
+  st.printersOff = code == 409;  // module_off: the Hub is there, its printer features are off
   if (boundMs) {
     // The Hub's answer, as soon as it is known.
     Serial.println(helloLine(FW_BUILD_NUM, true, st.boot.wifiText(), st.boot.serverText()).c_str());

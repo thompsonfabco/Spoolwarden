@@ -58,6 +58,7 @@ struct ReaderState {
   reader::Menu      menu;
   reader::Button    button;
   bool serverOk = false;
+  bool printersOff = false;  // the Hub answered the printer list with 409 (printers and Klipper off): reached, not down
   bool nfcOk    = false;
 
   // Overlay UI & scan state
