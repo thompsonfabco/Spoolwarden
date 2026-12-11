@@ -261,7 +261,11 @@ async function testReader(out, fpBox, addr, tier, saved) {
     if (r.degraded) { say(out, SW.t("settings_reader_test_degraded", { reason: String(r.error || "").replace(/[.]$/, "") }), "warn"); return; }
     say(out, SW.t("settings_reader_test_ok", { version: r.version || "?", api: r.api_version, tiers: list, corrections: SW.t(r.revise ? "settings_reader_corrections_yes" : "settings_reader_corrections_no") }), true);
   };
-  const failed = (e) => { fpBox.replaceChildren(); say(out, e.status === 409 ? SW.t("settings_reader_test_off") : hubText(e.message), false); };
+  const failed = (e) => {
+    if (e.data && e.data.pin === "changed") { show(e.data); return; }      // the Hub names a changed certificate in an error answer too
+    fpBox.replaceChildren();
+    say(out, e.status === 409 ? SW.t("settings_reader_test_off") : hubText(e.message), false);
+  };
   fpBox.replaceChildren(); working(out, SW.t("settings_reader_testing"));
   if (url === saved) { try { show(await api("settings/local-intake")); } catch (e) { failed(e); } return; }
   await runRemoteTest(false);
