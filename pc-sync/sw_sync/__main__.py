@@ -167,7 +167,7 @@ def _finish_pair(dirs: store.AppDirs, cfg: dict, token: str, appdata: Path | Non
             else:
                 _out(f"Not paired: {e}")
             if isinstance(e, client.ApiError) and e.status == 401:
-                _out("The link has expired or was already used: run 'sudo spoolwarden pair --pc' again for a new one.")
+                _out("The link has expired or was already used: run 'sudo spoolwarden pair --slicer-sync' again for a new one.")
             elif isinstance(e, client.ApiError) and e.status == 403 and e.code == LEGACY_REFUSED:
                 _out(MULTIUSER_PAIR_HELP)
             return 1
@@ -247,12 +247,12 @@ def cmd_pair(dirs: store.AppDirs, appdata: Path | None = None,
         return 1
     _out(f"The Hub at {_at(host, port)} shows this certificate fingerprint:")
     _out(f"  {_grouped(fp)}")
-    if _ask("Does this match the fingerprint shown by 'sudo spoolwarden pair'? [y/N]").lower() not in ("y", "yes"):
+    if _ask("Does this match the fingerprint shown by 'sudo spoolwarden pair --slicer-sync'? [y/N]").lower() not in ("y", "yes"):
         _out("Not paired. Check that you typed the right address.")
         return 1
     code = _ask("6-digit code:")
     if not re.fullmatch(r"[0-9]{6}", code):
-        _out("The code is the 6 digits shown by 'sudo spoolwarden pair'. Not paired.")
+        _out("The code is the 6 digits shown by 'sudo spoolwarden pair --slicer-sync'. Not paired.")
         return 1
     cfg = {"host": host, "port": port, "fp": fp, "ips": [ip]}  # the IP connected to: fallback if the name stops resolving
     if secondary:
@@ -1067,7 +1067,7 @@ def _parser() -> argparse.ArgumentParser:
     cmds = ("pair,login,run,watch,status,unpair,config,apply-updates,exports,recover,"
             "submit-enroll,submit,submit-queue" + (",install-timer,uninstall-timer" if _linux() else ""))
     sub = p.add_subparsers(dest="cmd", required=True, metavar="{" + cmds + "}")
-    pr = sub.add_parser("pair", help="pair this PC with the Hub (paste the link from 'sudo spoolwarden pair --pc')")
+    pr = sub.add_parser("pair", help="pair this PC with the Hub (paste the link from 'sudo spoolwarden pair --slicer-sync')")
     pr.add_argument("--secondary", action="store_true", help="pair this PC as a secondary (pull-only) PC")
     lg = sub.add_parser("login", help="sign in with an Enterprise user account (password or browser)")
     lg.add_argument("--username", help="username for local/LDAP sign-in")

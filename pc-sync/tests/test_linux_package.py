@@ -36,7 +36,7 @@ def test_install_is_per_user_with_the_timer():
     assert 'rm -rf "$old_opt"' in text
     assert 'ln -sfn "$opt/spoolwarden-sync" "$bin/filament-kit-sync"' in text
     assert "systemctl --user stop filament-kit-sync.service" in text
-    assert "sudo " not in text.replace("'sudo spoolwarden pair --pc'", "")
+    assert "sudo " not in text.replace("'sudo spoolwarden pair --slicer-sync'", "")
     assert 'die "run this as your own user, not as root' in text
 
 

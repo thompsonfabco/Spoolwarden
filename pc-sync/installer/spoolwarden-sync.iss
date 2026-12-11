@@ -88,7 +88,7 @@ Name: "{group}\Uninstall Spoolwarden Slicer Sync"; Filename: "{uninstallexe}"
 
 [Run]
 ; 1) The scheduled task is registered in [Code] (CurStepChanged), where its exit code is checked.
-; 2) Pair this PC with the Hub, in a console (paste the link from 'sudo spoolwarden pair --pc').
+; 2) Pair this PC with the Hub, in a console (paste the link from 'sudo spoolwarden pair --slicer-sync').
 Filename: "{cmd}"; Parameters: "/k """"{app}\{#ExeName}"" pair"""; WorkingDir: "{app}"; Description: "Pair this PC with the Hub now"; Flags: postinstall nowait skipifsilent; Check: not IsAlreadyPaired
 
 [UninstallRun]

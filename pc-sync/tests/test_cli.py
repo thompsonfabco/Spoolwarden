@@ -116,7 +116,7 @@ def test_pair_address_confirms_fingerprint_then_code(srv, paths, capsys):
     out = capsys.readouterr().out
     grouped = " ".join(srv.fp[i:i + 4] for i in range(0, 64, 4))
     assert grouped in out
-    assert "Does this match the fingerprint shown by 'sudo spoolwarden pair'? [y/N]" in out
+    assert "Does this match the fingerprint shown by 'sudo spoolwarden pair --slicer-sync'? [y/N]" in out
     assert "6-digit code:" in out
     dirs = _dirs(paths)
     assert store.load_token(dirs) == CODE_TOKEN

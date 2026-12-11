@@ -507,7 +507,7 @@ class ConfigWindow:
 
         link_text = self.simpledialog.askstring(
             "Pair with Spoolwarden",
-            "Paste the fkit: pairing link from 'sudo spoolwarden pair --pc':",
+            "Paste the fkit: pairing link from 'sudo spoolwarden pair --slicer-sync':",
             parent=self.root,
         )
         if not link_text or not link_text.strip():
