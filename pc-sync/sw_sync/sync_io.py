@@ -156,7 +156,7 @@ def apply_folder_updates(
     if key not in keys:
         echo(
             f"No other Bambu Studio folder {key!r} is synced here. Folders: {', '.join(keys) or 'none'}. (The "
-            "primary's updates are accepted on the server: sudo spoolwarden profiles apply-updates.)"
+            "primary's updates are accepted on the server: sudo spoolwarden presets accept-updates.)"
         )
         return 1
     sd = store.AppDirs(dirs.base / "folders" / key)

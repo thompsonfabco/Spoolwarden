@@ -667,7 +667,7 @@ class Run:
         if names:
             self.log(
                 f"{len(names)} presets in {f.variant} user {f.user_id} differ from build {stamp} and were kept "
-                f"(never replaced; to take the generated ones: spoolwarden profiles apply-updates): {', '.join(names)}"
+                f"(never replaced; to take the generated ones: sudo spoolwarden presets accept-updates): {', '.join(names)}"
             )
 
     def secondaries(self, stamp: str, build_dir: Path | None = None, accepted: list | None = None) -> None:

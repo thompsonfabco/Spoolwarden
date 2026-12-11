@@ -393,7 +393,7 @@ def _differ_line(variant: str, names, key: str | None = None) -> None:
     if names:
         more = f", and {len(names) - 20} more" if len(names) > 20 else ""
         how = (f"; to take the build's copies: {APP} apply-updates --folder {key} --all (or --name <preset>)" if key
-               else "; to take the generated ones: sudo spoolwarden profiles apply-updates")
+               else "; to take the generated ones: sudo spoolwarden presets accept-updates")
         _out(f"Kept, differ:    {variant}: {len(names)} ({', '.join(names[:20])}{more}){how}")
 
 
