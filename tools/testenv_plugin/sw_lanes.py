@@ -24,6 +24,14 @@ BROWSER_LANE = (
     "test_print_management_queue_ui.py",
     "test_print_management_stage4_6_ui.py",
     "test_mr_at_x0056_x0134_relock.py",
+    "test_mr_at_x0001_enterprise_off_view.py",
+    "test_mr_at_x0051_one_time_secrets.py",
+    "test_mr_at_x0335_deep_link_gate.py",
+    "test_mr_at_x0366_toast_in_dialog.py",
+    "test_mr_at_x0374_failed_reads_say_so.py",
+    "test_mr_at_x0383_enterprise_capacity.py",
+    "test_mr_at_x0386_restore_preview_failure.py",
+    "test_mr_at_x0392_changed_certificate.py",
 )
 
 
