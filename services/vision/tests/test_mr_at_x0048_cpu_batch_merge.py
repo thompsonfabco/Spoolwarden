@@ -35,7 +35,7 @@ def test_x0048_unknown_vendor_spool_is_merged_into_a_different_known_spool():
                              f"{[(i.vendor, i.color_name, i.photos) for i in items]}")
 
 
-def test_x0048_unknown_vendor_with_different_colour_and_material_stays_separate():
+def test_x0048_unknown_vendor_with_a_different_material_stays_separate():
     a = FilamentItem(vendor="Unknown", material="PETG", line="PETG", color_name="Red", color_family="Red", photos=[0])
     b = FilamentItem(vendor="Bambu Lab", material="PLA", line="PLA Basic", color_name="Red", color_family="Red", photos=[1])
     items = _pipeline([a, b]).predict([b"0", b"1"]).items
@@ -48,3 +48,28 @@ def test_x0048_multi_angle_join_still_works_and_is_told():
     res = _pipeline([a, b]).predict([b"0", b"1"])
     assert len(res.items) == 1 and res.items[0].vendor == "Bambu Lab" and res.items[0].photos == [0, 1]
     assert any("read as one spool" in q for q in res.questions)
+
+
+def test_x0048_two_unreadable_labels_never_join_silently():
+    a = FilamentItem(vendor="Unknown", material="PLA", line="PLA", color_name="Blue", color_family="Blue", photos=[0])
+    b = FilamentItem(vendor="Unknown", material="PLA", line="PLA", color_name="Blue", color_family="Blue", photos=[1])
+    res = _pipeline([a, b]).predict([b"0", b"1"])
+    joined = [q for q in res.questions if "read as one spool" in q]
+    assert len(res.items) == 2 or joined == ["Photos 0, 1 were read as one spool (same colour and material, brand not "
+                                             "read on every photo). If they are different spools, scan them separately."]
+
+
+def test_x0048_a_three_photo_join_asks_once():
+    shots = [FilamentItem(vendor=v, material="PLA", line=line, color_name="Blue", color_family="Blue", photos=[i])
+             for i, (v, line) in enumerate([("Unknown", "PLA"), ("Bambu Lab", "PLA Basic"), ("Unknown", "PLA")])]
+    res = _pipeline(shots).predict([b"0", b"1", b"2"])
+    joined = [q for q in res.questions if "read as one spool" in q]
+    assert len(res.items) == 1 and res.items[0].photos == [0, 1, 2]
+    assert len(joined) == 1 and joined[0].startswith("Photos 0, 1, 2 ")
+
+
+def test_control_two_identical_branded_photos_join_without_a_question():
+    shots = [FilamentItem(vendor="Bambu Lab", material="PLA", line="PLA Basic", color_name="Blue", color_family="Blue",
+                          photos=[i]) for i in range(2)]
+    res = _pipeline(shots).predict([b"0", b"1"])
+    assert len(res.items) == 1 and not [q for q in res.questions if "read as one spool" in q]

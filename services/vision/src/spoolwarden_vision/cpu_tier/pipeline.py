@@ -415,6 +415,7 @@ class CPUHybridPipeline:
         t0 = time.perf_counter()
         items: list[FilamentItem] = []
         questions: list[str] = []
+        told: list[FilamentItem] = []   # items joined from photos where a brand was not read: each gets one question
 
         for idx, img in enumerate(images):
             it = self.predict_image(img, photo_index=idx)
@@ -438,11 +439,8 @@ class CPUHybridPipeline:
                 if exact_same or multi_angle_same:
                     if idx not in existing.photos:
                         existing.photos.append(idx)
-                    if multi_angle_same and not exact_same:
-                        questions.append(
-                            f"Photos {', '.join(str(p) for p in existing.photos)} were read as one spool (brand on one "
-                            f"photo only, same colour and material). If they are different spools, scan them separately."
-                        )
+                    if "Unknown" in (existing.vendor, it.vendor) and not any(t is existing for t in told):
+                        told.append(existing)   # an unread brand cannot tell two spools apart: never a silent join
                     if existing.vendor == "Unknown" and it.vendor != "Unknown":
                         existing.vendor = it.vendor
                         existing.confidence = max(existing.confidence, it.confidence)
@@ -461,6 +459,11 @@ class CPUHybridPipeline:
             if not merged:
                 items.append(it)
 
+        for it in told:
+            questions.append(
+                f"Photos {', '.join(str(p) for p in it.photos)} were read as one spool (same colour and material, brand "
+                f"not read on every photo). If they are different spools, scan them separately."
+            )
         for it in items:
             if it.vendor == "Unknown":
                 questions.append(f"Photo {it.photos[0]}: Please confirm filament brand (detected {it.line} {it.color_name}).")
