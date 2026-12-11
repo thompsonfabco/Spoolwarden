@@ -7,10 +7,14 @@ from ..xml_io import DATA_DIR, PROJECT_ROOT, load_dataset_xml, save_dataset_xml
 
 
 def launch_review_ui(xml_path: str | Path = DATA_DIR / "annotations" / "seed_labels.xml", port: int = 7860) -> None:
-    """Launch a Gradio dataset inspection & active-learning editor for seed_labels.xml."""
-    import gradio as gr
+    """Launch a Gradio dataset inspection & active-learning editor for seed_labels.xml.
 
+    ValueError when the file holds no samples (there is nothing to show or edit)."""
     samples = load_dataset_xml(xml_path)
+    if not samples:
+        raise ValueError(f"{xml_path} holds no <sample> entries: nothing to review")
+
+    import gradio as gr
 
     def _get_record(idx: int):
         idx = max(0, min(len(samples) - 1, int(idx)))
