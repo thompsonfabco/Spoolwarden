@@ -57,6 +57,10 @@
   /* the Save stays at the bottom, above the bottom bar, while the group has unsaved changes */
   .settings .group[data-state="dirty"] > .group__foot { position: sticky; bottom: calc(var(--tab) + env(safe-area-inset-bottom)); z-index: 4; border-top: var(--hairline) solid var(--border-strong); }
 }
+/* a short phone viewport: the tab bar ends the page, so the Save sits on the bottom edge */
+@media (max-width: 600px) and (max-height: 480px) {
+  .settings .group[data-state="dirty"] > .group__foot { bottom: env(safe-area-inset-bottom); }
+}
 :root[data-look="panes"] .settings { grid-template-columns: calc(var(--s7) * 6 + var(--s1) * 2) minmax(0, 1fr); }
 :root[data-look="panes"] .settings .subnav { display: none; }
 :root[data-look="panes"] .settings__list { display: grid; gap: var(--s2); }

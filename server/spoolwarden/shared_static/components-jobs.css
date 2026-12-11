@@ -21,3 +21,7 @@ by the pages that run background jobs. */
 @media (max-width:600px){
   .job{right:var(--s2);left:var(--s2);bottom:calc(var(--tab) + env(safe-area-inset-bottom) + var(--s2));width:auto}
 }
+/* a short phone viewport: the tab bar ends the page (components.css), so the strip sits on the bottom edge */
+@media (max-width:600px) and (max-height:480px){
+  .job{bottom:calc(env(safe-area-inset-bottom) + var(--s2))}
+}

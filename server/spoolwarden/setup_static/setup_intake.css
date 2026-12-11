@@ -47,6 +47,10 @@
   .changes__item { grid-template-columns: auto minmax(0, 1fr) auto minmax(0, 1fr); }
   .changes__key { grid-column: 1 / -1; }
 }
+/* a short phone viewport: the tab bar ends the page, so Save changes sits on the bottom edge */
+@media (max-width: 600px) and (max-height: 480px) {
+  .recent__foot { bottom: 0; }
+}
 .changes__list, .changes--compact, .revisions__list { list-style: none; margin: 0; padding: 0; }
 .revisions__item + .revisions__item { border-top: var(--hairline) solid var(--border); }
 .revisions__item p { margin: 0; }

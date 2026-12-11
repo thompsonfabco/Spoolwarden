@@ -93,3 +93,30 @@ def test_a_400_percent_zoom_lets_the_web_app_add_bar_scroll(served, tmp_path):  
     out = drive(served, tmp_path, "w3b_web_add", WEB_ADD_DRIVE, width=320, height=200)
     assert out["bar"] not in ("fixed", "sticky"), "the Add action bar is stuck over a 200 px high form"
     assert out["nav"] not in ("fixed", "sticky"), "the tab bar covers a 200 px high form"
+
+
+# rework 3 (RTA-X0070): the page script of the bars that sat above the tab bar: each bar's bottom offset in px, from elements built
+# with the page's own classes and read under its real stylesheets (the jobs strip, the toasts, the Settings Save, the Recently added foot)
+OFFSETS_DRIVE = """
+await pageUp();
+const probe = (html) => { const box = document.createElement("div"); box.innerHTML = html; document.body.append(box); return box; };
+probe('<div class="job" id="p-job"></div><div class="settings"><section class="group" data-state="dirty"><div class="group__foot" id="p-save"></div></section></div><div class="recent__foot" id="p-foot"></div>');
+SW.toast("probe");
+await until(() => $(".toasts"), "the toasts");
+const px = (el) => parseFloat(getComputedStyle(el).bottom);
+return { job: px($("#p-job")), toasts: px($(".toasts")), save: px($("#p-save")), foot: px($("#p-foot")), tab: Math.round($(".shell > .nav").getBoundingClientRect().height) };
+"""
+
+
+@pytest.mark.parametrize("look", ["console", "palette"])
+def test_a_400_percent_zoom_leaves_no_bar_floating_over_a_gone_tab_bar(hub, tmp_path, look):
+    script = OFFSETS_DRIVE.replace("await pageUp();", f'await pageUp();\nSW.setLook("{look}");\nawait sleep(400);')
+    out = drive(hub, tmp_path, f"w3b_offsets_{look}", script, width=320, height=200)
+    for bar in ("job", "toasts", "save", "foot"):
+        assert out[bar] < 20, f"{bar} sits {out[bar]} px above the bottom edge, where the tab bar no longer is: {out}"
+
+
+@pytest.mark.parametrize("served", ["waiting"], indirect=True)
+def test_a_wide_short_window_keeps_the_web_app_add_bar_sticky(served, tmp_path):  # noqa: F811
+    out = drive(served, tmp_path, "w3b_web_add_wide", WEB_ADD_DRIVE, width=800, height=450)
+    assert out["bar"] == "sticky", "a wide, short window (a laptop at 150 % zoom) lost the sticky Add bar"

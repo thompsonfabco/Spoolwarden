@@ -358,8 +358,8 @@ main.standalone { width: min(calc(var(--s7) * 10), calc(100vw - 2 * var(--s4)));
   .add__bar { bottom: calc(var(--tab) + env(safe-area-inset-bottom) + var(--s2)); }
   .shell:has(.nav[data-state="hidden"]) .add__bar { bottom: var(--s2); }
 }
-/* a short viewport (a phone on its side, a 400 % zoom): the action bar stays at the end of the form instead of covering it */
-@media (max-height: 480px) {
+/* a short phone viewport (a phone on its side, a 400 % zoom): the action bar stays at the end of the form instead of covering it */
+@media (max-width: 600px) and (max-height: 480px) {
   .add__bar { position: static; }
 }
 .add__bar-text { flex: 1 1 0; min-width: 0; font-size: var(--fs-m); }
