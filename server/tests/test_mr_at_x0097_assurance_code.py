@@ -1,0 +1,24 @@
+"""MR-AT-X0097: the Overview assurance panel reads its figures with the setup code, as the other protected reads do, so
+it is readable when the page is unlocked by the setup code alone (RTA-X0097). Real Hub page and routes; no transport
+control but the page's own request log (w2c01_init.js)."""
+from __future__ import annotations
+
+from test_hub_page_audit import hub_app  # noqa: F401
+from test_hub_presets_ui import T, hub  # noqa: F401
+from w2c01_lib import drive
+
+# the page script: unlocks with the code, opens the panel and reads back the headers of its requests
+DRIVE = """
+await pageUp();
+await unlockWithCode();
+const panel = $$("details.overview__guide").find((d) => d.querySelector("summary")?.textContent.trim() === T("ops_title"));
+panel.open = true;
+await until(() => calls("operations/assurance").length, "the assurance read");
+await sleep(500);
+return { reads: calls("operations/assurance").filter((c) => c.key.startsWith("GET")).map((c) => c.headers["X-Setup-Code"] || null) };
+"""
+
+
+def test_the_assurance_read_carries_the_setup_code(hub, tmp_path):
+    out = drive(hub, tmp_path, "x0097", DRIVE)
+    assert out["reads"] and all(out["reads"]), "the assurance panel read went without the setup code"
