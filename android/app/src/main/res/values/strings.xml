@@ -463,6 +463,8 @@
     <string name="env_daily_samples">%1$s UTC: %2$s of %3$d readings valid; observed humidity range %4$s–%5$s%% RH.</string>
     <string name="ops_title">Operations diagnostics and history</string>
     <string name="ops_unknown">Unknown</string>
+    <!-- 1=reason -->
+    <string name="ops_capacity_unreadable">Could not read the Enterprise database size. %1$s</string>
     <string name="ops_enable">Enable operations history</string>
     <string name="ops_disable">Pause operations history</string>
     <string name="ops_probe">Check configured inventory connection</string>

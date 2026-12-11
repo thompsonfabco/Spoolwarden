@@ -424,6 +424,7 @@
   "env_daily_samples": "{day} UTC: действительных измерений {valid} из {count}. Диапазон влажности {min}–{max}%.",
   "ops_title": "Диагностика и история работы",
   "ops_unknown": "Неизвестно",
+  "ops_capacity_unreadable": "Не удалось получить размер базы данных Enterprise. {reason}",
   "ops_enable": "Включить историю работы",
   "ops_disable": "Приостановить историю работы",
   "ops_probe": "Проверить соединение с системой учёта",

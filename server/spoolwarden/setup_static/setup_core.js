@@ -50,7 +50,7 @@ function _hubErrorImpl(status, data) {
 async function _apiImpl(path, body, steppedUp = false) {
   const init = { method: body === undefined ? "GET" : "POST", credentials: "same-origin", headers: {} };
   if (body !== undefined) { init.body = JSON.stringify(body); init.headers["Content-Type"] = "application/json"; }
-  const protectedRead = body === undefined && (path === "webhooks" || path.startsWith("workbench/search?"));
+  const protectedRead = body === undefined && (path === "webhooks" || path === "operations/enterprise-capacity" || path.startsWith("workbench/search?"));
   const printerObservation = path === "spools/advice/printers" || (path === "spools/advice/coverage" && body?.printer);
   if ((path.startsWith("enterprise/") || protectedRead || printerObservation) && SW.lock && SW.lock.state !== "locked" && theCode()) {
     init.headers["X-Setup-Code"] = theCode();

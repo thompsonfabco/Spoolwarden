@@ -425,6 +425,7 @@ window.SW_TEXT = Object.freeze({
   "env_daily_samples": "{day} UTC: {valid} of {count} readings valid; observed humidity range {min}–{max}% RH.",
   "ops_title": "Operations diagnostics and history",
   "ops_unknown": "Unknown",
+  "ops_capacity_unreadable": "Could not read the Enterprise database size. {reason}",
   "ops_enable": "Enable operations history",
   "ops_disable": "Pause operations history",
   "ops_probe": "Check configured inventory connection",

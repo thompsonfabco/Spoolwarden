@@ -38,6 +38,7 @@ export function assurancePanel() {
       children.push(h("p", {}, t("ops_measure", { type: "PostgreSQL", size: row.pg_bytes, free: row.pg_free ?? unknown(),
         forecast: bounds ? t("ops_days", { from: bounds.earliest_days, to: bounds.latest_days }) : unknown() })));
     }
+    if (pg.status === "rejected" && !pg.reason.locked) children.push(h("p", { role: "status" }, t("ops_capacity_unreadable", { reason: hubText(pg.reason.message) })));
     if (devices.status === "fulfilled") {
       for (const row of [...(devices.value.samples || [])].reverse()) {
         if (!row.devices.length) continue;

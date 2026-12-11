@@ -424,6 +424,7 @@
   "env_daily_samples": "{day} UTC: {valid} von {count} Messungen gültig. Gemessene Luftfeuchte {min}–{max} % rF.",
   "ops_title": "Betriebsdiagnose und Verlauf",
   "ops_unknown": "Unbekannt",
+  "ops_capacity_unreadable": "Die Größe der Enterprise-Datenbank konnte nicht gelesen werden. {reason}",
   "ops_enable": "Betriebsverlauf aktivieren",
   "ops_disable": "Betriebsverlauf pausieren",
   "ops_probe": "Konfigurierte Inventarverbindung prüfen",
