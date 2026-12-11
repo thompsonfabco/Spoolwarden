@@ -357,7 +357,7 @@ export function groupLabelReader({ g }) {
   o.send = sender(() => el, () => o.group, own, { "intake.history_keep": (x) => Number(x), reads_per_day: (x) => Number(x) });
   o.before = async (keys) => (await share.before(keys)) && (!(keys.includes("model") || keys.includes("reads_per_day")) || !!(await SW.ask({ kind: "confirm", title: SW.t("settings_restart_title"), text: SW.t("settings_restart_body"), confirm: SW.t("settings_restart_confirm") })));
   o.done = (text) => [share.named(text), o.keys.includes("key") ? SW.t("settings_reader_key_saved") : "", share.done(o.keys)].filter(Boolean).join(" ");
-  o.again = share.again; el._after = correctionsCard(!!v[CORR_KEY]); wireGroup(el, "label-reader", o);
+  o.again = share.again; el._after = correctionsCard(!!v[CORR_KEY], local); wireGroup(el, "label-reader", o);
   el.addEventListener("click", (e) => { if (keyField && e.target.closest('[data-action="undo-changes"]')) keyField._control.value = ""; });
   return el;
 }

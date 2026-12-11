@@ -153,7 +153,7 @@ async function corrJobLines() {
   try { return String((await api("job")).text || "").split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("==>")); } catch { return []; }
 }
 
-export function correctionsCard(on) {
+export function correctionsCard(on, reader = true) {   // `reader`: the reader module is on; off, there is no queue to read
   // a card of its own, not a group: it has no Save and is not one of the ten
   const tid = "set-corr-title", count = h("span", { class: "corr__count muted mono", role: "status" });
   const res = h("p", { class: "result", role: "status" }), body = h("div", { class: "corr__body" });
@@ -321,7 +321,8 @@ export function correctionsCard(on) {
     callPaintList();
     if (first && globalThis.__swCorrArrived && !el.hidden && el.isConnected) { globalThis.__swCorrArrived = false; el.scrollIntoView({ behavior: "auto", block: "start" }); }
   }
-  later(load(true));
+  if (reader) later(load(true));
+  else el.hidden = true;
   return el;
 }
 
