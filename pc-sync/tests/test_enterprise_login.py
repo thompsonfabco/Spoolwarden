@@ -436,8 +436,6 @@ def test_client_login_password_mfa_and_must_change_password(tmp_path):
             payload = json.loads(body)
             user = payload.get("username")
             if user == "mfa-user":
-                if payload.get("mfa_token") == "654321":
-                    return 200, "application/json", {"token": USER_TOKEN, "user": {"username": "mfa-user"}}
                 return 200, "application/json", {"mfa_required": True, "message": "enter 2FA code"}
             if user == "expired-pw-user":
                 return 200, "application/json", {"must_change_password": True}
@@ -455,9 +453,7 @@ def test_client_login_password_mfa_and_must_change_password(tmp_path):
         assert ei_mfa.value.code == "mfa_required"
         assert "2FA" in ei_mfa.value.message
 
-        res = anon.login_password("mfa-user", "pw", mfa_token="654321")
-        assert res["token"] == USER_TOKEN
-        assert json.loads(srv.requests[-1]["body"])["mfa_token"] == "654321"
+        assert "mfa_token" not in json.loads(srv.requests[-1]["body"])  # /api/auth/login takes no MFA code (RTA-X0148)
 
         with pytest.raises(client.ApiError) as ei_mcp:
             anon.login_password("expired-pw-user", "pw")

@@ -286,11 +286,8 @@ class Client:
     def login_required(self) -> bool:
         return bool(self.enterprise_info().get("login_required"))
 
-    def login_password(self, username: str, password: str, client: str = "spoolwarden-sync",
-                       mfa_token: str | None = None) -> dict:
+    def login_password(self, username: str, password: str, client: str = "spoolwarden-sync") -> dict:
         payload: dict[str, object] = {"username": username, "password": password, "client": client}
-        if mfa_token:
-            payload["mfa_token"] = mfa_token
         res = self._request(
             "POST",
             "/api/auth/login",
@@ -298,17 +295,7 @@ class Client:
             "application/json",
             auth=False,
         )
-        if isinstance(res, dict):
-            if res.get("mfa_required"):
-                raise ApiError(200, "mfa_required",
-                               str(res.get("message") or "multi-factor authentication required; provide mfa_token"))
-            if res.get("must_change_password") or res.get("password_change_required"):
-                raise ApiError(200, "password_change_required",
-                               str(res.get("message") or "password change required before signing in"))
-        token = res.get("token") if isinstance(res, dict) else None
-        if not isinstance(token, str) or not token:
-            raise ApiError(200, "bad_response", "the Hub did not return a token")
-        return res
+        return _complete_session(res)
 
     def exchange_pkce(self, code: str, verifier: str, redirect_uri: str | None = None) -> dict:
         payload = {"code": code, "code_verifier": verifier}
@@ -321,10 +308,7 @@ class Client:
             "application/json",
             auth=False,
         )
-        token = res.get("token") if isinstance(res, dict) else None
-        if not isinstance(token, str) or not token:
-            raise ApiError(200, "bad_response", "the Hub did not return a token")
-        return res
+        return _complete_session(res)
 
     def me(self) -> dict:
         return self._request("GET", "/api/auth/me")
@@ -404,3 +388,28 @@ class Client:
         if written is not None:
             body["written"] = {t: list(v) for t, v in written.items()}
         return self._request("POST", "/api/sync/installed", json.dumps(body).encode(), "application/json")
+
+
+def _complete_session(res) -> dict:
+    """A sign-in answer that is a complete session, or ApiError: an answer that asks for another step (multi-factor,
+    password change, factor enrolment, any restriction) never counts as a sign-in, and its token is not handed out."""
+    if not isinstance(res, dict):
+        raise ApiError(200, "bad_response", "the Hub did not return a token")
+    if res.get("mfa_required") or res.get("state") in ("NEED", "CHALLENGE"):
+        raise ApiError(200, "mfa_required", str(res.get("message") or "this account needs a second sign-in step, "
+                                                "which Slicer Sync cannot do; sign in on the Hub's web page"))
+    if res.get("must_change_password") or res.get("password_change_required"):
+        raise ApiError(200, "password_change_required", str(res.get("message") or "change your password on the "
+                                                            "Hub's web page first, then sign in here again"))
+    if res.get("mfa_enroll_required"):
+        raise ApiError(200, "mfa_enroll_required",
+                       "set up multi-factor sign-in on the Hub's web page first, then sign in here again")
+    restrictions = res.get("restrictions") or []
+    if res.get("phr_enroll_required") or restrictions:
+        what = ", ".join(str(r) for r in restrictions) if isinstance(restrictions, list) else str(restrictions)
+        raise ApiError(200, "restricted", "this account must finish its setup on the Hub's web page first"
+                                          + (f" ({what})" if what else "") + ", then sign in here again")
+    token = res.get("token")
+    if not isinstance(token, str) or not token:
+        raise ApiError(200, "bad_response", "the Hub did not return a token")
+    return res
