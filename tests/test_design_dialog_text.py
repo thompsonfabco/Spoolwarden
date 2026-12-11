@@ -24,3 +24,15 @@ def test_the_dialog_text_wraps_an_unbroken_long_name():
 
 def test_the_wrap_check_reads_a_plant():
     assert _rules(".a,.b{overflow-wrap:anywhere}.c{min-width:0}", "overflow-wrap:anywhere") == [[".a", ".b"]]
+
+
+def test_the_bulk_review_rows_are_a_styled_list_with_the_name_and_apart_buttons():
+    """RTA-X0349: bare <ul>/<li> with the default bullets, Preview and Confirm touching, and only '#N' per row."""
+    js, css = BULK_JS.read_text(encoding="utf-8"), SPOOLS_CSS.read_text(encoding="utf-8")
+    assert 'h("ul", { class: "bulk" })' in js and 'h("li", { class: "bulk__row" }' in js and 'class: "bulk__actions"' in js
+    for cls in ("bulk", "bulk__row", "bulk__actions"):
+        assert re.search(rf"\.{cls}\s*[,{{]", css), cls
+    assert re.search(r"\.bulk\s*\{[^}]*list-style:\s*none", css)
+    assert re.search(r"\.bulk__actions\s*\{[^}]*gap:", css)
+    assert "names" in js and "names.get(row.id)" in js          # the row names its spool
+    assert "openInventoryBulk(e.currentTarget, [...chosen], st.listAuthority, reload, " in SPOOLS_JS.read_text(encoding="utf-8")

@@ -76,3 +76,8 @@
   .inventory-sheet thead { display: table-header-group; }
   .inventory-sheet tr { break-inside: avoid; }
 }
+/* the bulk review dialog: one card per spool, its name and state first, Preview and Confirm apart under it */
+.bulk { display: grid; gap: var(--s3); margin: 0; padding: 0; list-style: none; }
+.bulk__row { display: grid; gap: var(--s2); padding: var(--s3); border: var(--hairline) solid var(--border); border-radius: var(--r-s); overflow-wrap: anywhere; }
+.bulk__row p { margin: 0; }
+.bulk__actions { display: flex; flex-wrap: wrap; gap: var(--s2); }

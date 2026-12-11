@@ -1,8 +1,8 @@
 import { api, hubText, needCode, theCode } from "./setup_core.js";
 
-export function openInventoryBulk(opener, ids, authority, refresh) {
+export function openInventoryBulk(opener, ids, authority, refresh, names = new Map()) {
   const { h, t, btn, field, uid, modal, openModal } = globalThis.SW;
-  const title = uid("bulk"), list = h("ul", {}), feedback = h("p", { role: "status" });
+  const title = uid("bulk"), list = h("ul", { class: "bulk" }), feedback = h("p", { role: "status" });
   const operation = field({ label: t("bulk_operation"), type: "select", options:
     ["move", "empty", "tag"].map(value => ({ value, label: t("bulk_" + value) })) });
   const location = field({ label: t("common_field_location") });
@@ -18,8 +18,10 @@ export function openInventoryBulk(opener, ids, authority, refresh) {
       preview.disabled = busy || finished(row);
       const confirm = btn(t("bulk_confirm"), { run: () => submit([row], true) });
       confirm.disabled = busy || row.status !== "eligible";
-      return h("li", {}, h("strong", {}, "#" + row.id + " · " + t("bulk_" + row.status)),
-        row.before ? h("p", {}, describe(row.before) + " → " + describe(row.after)) : null, preview, confirm);
+      const name = names.get(row.id);
+      return h("li", { class: "bulk__row" }, h("strong", {}, "#" + row.id + (name ? " · " + name : "") + " · " + t("bulk_" + row.status)),
+        row.before ? h("p", {}, describe(row.before) + " → " + describe(row.after)) : null,
+        h("span", { class: "bulk__actions" }, preview, confirm));
     }));
     operation._control.disabled = location._control.disabled = busy || [...rows.values()].some(finished);
     all.hidden = apply.hidden = op === "tag";

@@ -252,7 +252,7 @@ function spClear(focus) {
 
 function spSelectionBar() {
   return spE("div", "spools-selbar", { role: "group", "aria-label": tx("spools_selection"), hidden: true }, spE("span", "spools-selcount"),
-    SW.btn(tx("bulk_title"), { run: e => openInventoryBulk(e.currentTarget, [...chosen], st.listAuthority, reload) }),
+    SW.btn(tx("bulk_title"), { run: e => openInventoryBulk(e.currentTarget, [...chosen], st.listAuthority, reload, new Map(st.rows.map((v) => [v.id, spName(v)]))) }),
     spX("button", { class: "btn spools-print", type: "button", on: { click: () => { const ids = st.rows.filter((v) => chosen.has(v.id) && Number.isFinite(v.id)).map((v) => v.id); if (ids.length) spPrintAt(ids); } } }, tx("spools_print_labels")),
     spX("button", { class: "btn btn--ghost spools-clearsel", type: "button", on: { click: () => spClear(true) } }, tx("spools_clear_selection")));
 }
