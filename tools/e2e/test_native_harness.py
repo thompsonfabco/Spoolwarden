@@ -51,6 +51,20 @@ def test_every_native_scenario_is_registered_and_implemented():
         assert callable(getattr(scen.NativeScenariosMixin if key in ("v1", "v2", "v3", "v6", "v6b") else imp.ImportScenariosMixin, meth))
 
 
+def test_the_import_check_report_is_recognised_by_its_counts():
+    """The pattern held two backspace characters (a mangled \\b) and never matched, and the source kind it asked for is not
+    printed by `restore --import --check`."""
+    imp = _load("tools.e2e.scenarios_import")
+    shown = imp.ImportScenariosMixin._report_shown
+    text = "Would import 3 vendors, 5 filaments and 12 spools.\nFields: 0 added, 0 merged, 0 kept as the Hub types them.\n"
+    counts = {"vendors": 3, "filaments": 5, "spools": 12}
+    assert shown(text, {"kind": "archive", "counts": counts})
+    assert not shown(text, {"kind": "archive", "counts": {**counts, "spools": 13}})       # a wrong count
+    assert not shown(text, {"kind": "archive", "counts": {"vendors": 30}})                # a longer number is not that count
+    assert not shown("", {"kind": "archive", "counts": counts}) and not shown(text, {"kind": "archive", "counts": {}})
+    assert "\x08" not in (E2E / "scenarios_import.py").read_text(encoding="utf-8")
+
+
 def test_no_install_in_the_harness_names_the_old_inventory_module():
     for f in sorted(E2E.glob("*.py")):
         lines = f.read_text(encoding="utf-8").splitlines()

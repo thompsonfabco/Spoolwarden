@@ -326,6 +326,12 @@ def test_a_maintainer_gets_a_proposal_and_what_it_doesnt_prove():
     assert "more than one scheme fits" in out
 
 
+def test_an_external_unit_without_an_id_is_proposed_not_a_crash():
+    xml = (b'<printer-report kit="k" when="w"><printer model-code="ZZ9" known="false"/>'
+           b'<layout><unit kind="ext"/></layout></printer-report>')
+    assert '<external id="?" label="?"/>' in _tool().propose(xml)
+
+
 def test_the_tool_refuses_another_file():
     with pytest.raises(ValueError):
         _tool().propose(b"<other/>")

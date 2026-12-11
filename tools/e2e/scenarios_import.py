@@ -652,12 +652,11 @@ class ImportScenariosMixin:
 
     @staticmethod
     def _report_shown(text: str, expected: dict) -> bool:
-        """The check output names the report's source kind and every count of it, each number beside its label either way round."""
+        """The check output shows every count of the report, each number beside its label either way round. The check prints
+        no source kind (it only reads archives), so none is asked for."""
         low = text.lower()
-        if str(expected.get("kind", "archive")).lower() not in low:
-            return False
         counts = expected.get("counts") or {}
-        return bool(counts) and all(re.search(rf"{k}\W{{1,4}}{v}|{v}\W{{1,4}}{k}", low) for k, v in counts.items())
+        return bool(counts) and all(re.search(rf"{k}\W{{1,4}}{v}\b|\b{v}\W{{1,4}}{k}", low) for k, v in counts.items())
 
     def _v8_archive_legs(self, sc: str) -> None:
         """Restore with import of an old archive from a Hub with other printers (plan V8, second half)."""
@@ -692,7 +691,7 @@ class ImportScenariosMixin:
             checked = expected["hash"]
             r = self._cli("restore", "--import", str(archive), "--check", name="v8-restore-check", timeout=3600)
             text = r.stdout + r.stderr
-            run.check(sc, "the check step exits 0 and prints the report's source kind and counts (as the same archive converts)",
+            run.check(sc, "the check step exits 0 and prints the report's counts (as the same archive converts)",
                       r.returncode == 0 and self._report_shown(text, expected), f"{expected} / {text[-600:]}")
             c, spools = fx.inventory("GET", "/spool?allow_archived=true")
             run.check(sc, "after the check step the inventory is still empty", c == 200 and spools == [], str(spools)[:200])

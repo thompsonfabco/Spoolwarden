@@ -27,7 +27,7 @@ def propose(xml: bytes) -> str:
     if printer is not None and printer.get("known") == "false":
         out.append(f"<model code={quoteattr(code or '?')} name=\"?\" nozzles={quoteattr(str(len(root.findall('nozzle')) or 1))}>")
         for h in holders:
-            out.append(f"  <external id={quoteattr(h.get('id'))} label=\"?\"/>")
+            out.append(f"  <external id={quoteattr(h.get('id') or '?')} label=\"?\"/>")
         for key in numbering:
             out.append(f"  <numbering ref={quoteattr(key)}/>")
         out.append("</model>")
