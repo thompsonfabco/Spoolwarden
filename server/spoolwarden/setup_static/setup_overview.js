@@ -127,7 +127,7 @@ function recentTile() {
   return t;
 }
 function devicesTile() {
-  const list = tile(SW.t("nav_devices"), "#devices", SW.t("overview_tile_devices_paired", { count: S.devices.length }),
+  const list = tile(SW.t("nav_devices"), "#devices", SW.t("overview_tile_devices_paired", { count: S.devices.filter((d) => !d.built_in).length }),
     SW.t("overview_tile_devices_readers", { count: S.readers.list.length }), false);
   later(api("devices").then((r) => {
     const count = r.devices.filter((d) => d.out_of_date).length;
