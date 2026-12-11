@@ -65,7 +65,11 @@ def test_setup_language_routes_and_strings_bundle(app):
     assert r.json()["hub"] == "de"
 
     r = post(c, "languages/de/remove", {})
-    assert r.status_code in (200, 400, 409)
+    assert r.status_code == 409, r.text            # de is the active Hub language here
+    assert "language_is_hub" in r.text
+    r = post(c, "languages/ru/remove", {})
+    assert r.status_code == 200, r.text            # ru is not the active one
+    assert post(c, "languages/ru/install", {}).status_code == 200
 
     r = post(c, "languages/de/install", {})
     assert r.status_code == 200
