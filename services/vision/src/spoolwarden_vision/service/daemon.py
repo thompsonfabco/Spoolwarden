@@ -145,6 +145,7 @@ class FilamentRecognizer:
         if self.feedback_opt_in:
             ensure_install_keypair(self.state_dir)
         self._gpu_available: bool | None = None
+        self.gpu_error = ""  # the last GPU tier load/read failure, shown in /health; "" after a GPU read succeeds
         self.started_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
         self.last_read_at: str | None = None
         self._lock = threading.Lock()
@@ -173,6 +174,16 @@ class FilamentRecognizer:
             self._gpu_pipeline = GPUVLMPipeline(idle_unload_seconds=self.idle_unload_seconds)
         return self._gpu_pipeline
 
+    def _gpu_predict(self, images: list[str | Path | bytes], **kw: Any) -> IntakeReadResult:
+        """Run the GPU tier and keep its last failure (model download, load or read) for /health."""
+        try:
+            res = self._get_gpu_pipeline().predict(images, **kw)
+        except Exception as exc:
+            self.gpu_error = f"GPU tier failed: {exc}"[:300]
+            raise
+        self.gpu_error = ""
+        return res
+
     def predict(
         self,
         images: list[str | Path | bytes],
@@ -195,7 +206,7 @@ class FilamentRecognizer:
             if chosen == "gpu":
                 if not self.gpu_available():
                     raise TierUnavailableError("GPU tier was explicitly requested but no CUDA device is available")
-                res = self._get_gpu_pipeline().predict(images)
+                res = self._gpu_predict(images)
             elif chosen == "auto":
                 res = self.cpu_pipeline.predict(images, hint=hint)
                 needs_escalation = any(
@@ -205,7 +216,7 @@ class FilamentRecognizer:
                     if self.gpu_available():
                         try:
                             priors = res.items if len(res.items) == len(images) else None
-                            res = self._get_gpu_pipeline().predict(images, cpu_priors=priors)
+                            res = self._gpu_predict(images, cpu_priors=priors)
                             escalated = True
                         except Exception as exc:
                             log.warning("GPU escalation failed, keeping CPU result: %s", exc)
@@ -385,7 +396,9 @@ class _DaemonRequestHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
         if parsed.path in ("/v1/health", "/health"):
-            gpu_ok = self.recognizer.gpu_available()
+            has_cuda = self.recognizer.gpu_available()
+            gpu_error = self.recognizer.gpu_error if has_cuda else ""
+            gpu_ok = has_cuda and not gpu_error  # a CUDA device whose model failed to load or run is not usable
             default_tier = self.recognizer.default_tier
             is_degraded = (default_tier == "gpu" and not gpu_ok)
             status_str = "degraded" if is_degraded else "ok"
@@ -401,8 +414,8 @@ class _DaemonRequestHandler(BaseHTTPRequestHandler):
                     "cpu": {"usable": True, "reason": "", "accelerator": "cpu"},
                     "gpu": {
                         "usable": gpu_ok,
-                        "reason": "" if gpu_ok else "no CUDA device",
-                        "accelerator": "cuda" if gpu_ok else "none",
+                        "reason": gpu_error if has_cuda else "no CUDA device",
+                        "accelerator": "cuda" if has_cuda else "none",
                         "loaded": self.recognizer.gpu_loaded(),
                     },
                 },
