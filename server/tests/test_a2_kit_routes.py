@@ -18,7 +18,7 @@ from spoolwarden.inventory_client import InventoryClient
 from test_inventory import RULES, item
 
 ROOT = Path(__file__).resolve().parents[2]
-NET_DIR = ROOT / "android/app/src/main/java/com/thompsonfabco/spoolwarden/net"
+NET_DIR = ROOT / "android/app/src/main/java/com/thompsonfabco/spoolwarden/net"     # the Android app's network code, read as text
 SERVER_FK = ROOT / "server" / "spoolwarden"
 
 # Routes intentionally not mounted yet (A4 labels / Wave H demo & languages).

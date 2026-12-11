@@ -5,10 +5,10 @@ import re
 
 from test_design_sources import ROOT
 
-SHARED_CSS = ROOT / "web-shared" / "components.css"
-BULK_JS = ROOT / "server" / "spoolwarden" / "setup_static" / "setup_inventory_bulk.js"
-SPOOLS_JS = ROOT / "server" / "spoolwarden" / "setup_static" / "setup_spools.js"
-SPOOLS_CSS = ROOT / "server" / "spoolwarden" / "setup_static" / "setup_spools.css"
+SHARED_CSS = ROOT / "web-shared" / "components.css"     # the dialog text rule
+BULK_JS = ROOT / "server" / "spoolwarden" / "setup_static" / "setup_inventory_bulk.js"     # the bulk review dialog
+SPOOLS_JS = ROOT / "server" / "spoolwarden" / "setup_static" / "setup_spools.js"     # the Spools page script
+SPOOLS_CSS = ROOT / "server" / "spoolwarden" / "setup_static" / "setup_spools.css"     # the Spools page styles (the bulk dialog rows)
 
 
 def _rules(css: str, declaration: str) -> list[list[str]]:

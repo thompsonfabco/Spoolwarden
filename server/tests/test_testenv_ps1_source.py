@@ -3,7 +3,7 @@ two cold-cache runs at once), so the source is held to what fixes them."""
 import re
 from pathlib import Path
 
-PS1 = Path(__file__).resolve().parents[2] / "tools" / "testenv.ps1"
+PS1 = Path(__file__).resolve().parents[2] / "tools" / "testenv.ps1"     # the script under test, read as text
 
 
 def test_the_python_command_stays_an_array_when_only_python_exists():
