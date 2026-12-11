@@ -208,7 +208,10 @@ class SpoolwardenOrcaAgent:
             except PermissionError:
                 self.on_permission_denied()
                 return
-            except (OSError, ssl.SSLError, AgentHttpError):
+            except AgentHttpError as exc:
+                # 401/403: the Hub was reached and refused this token (RTA-X0011), not a network fault
+                env = clear_stale_state(reason="credential_refused" if exc.status in (401, 403) else "connection_error")
+            except (OSError, ssl.SSLError):
                 env = clear_stale_state(reason="connection_error")
             self._deliver_ui(expected_gen, endpoint_id, env)
 
