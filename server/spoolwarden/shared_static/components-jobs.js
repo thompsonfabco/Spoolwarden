@@ -54,7 +54,7 @@ export function create(o) {
   const say = h("span", { class: "sr", role: "status" });                // the only live part: the start and the end, never a step
   const badge = E("span", "job__badge"), title = E("span", "job__title"), line = E("span", "job__step mono");
   const toggle = h("button", { class: "btn btn--ghost btn--icon job__toggle", type: "button", "aria-expanded": "false", "aria-controls": "job-log",
-    "aria-label": t("job_log_show"), on: { click: () => (collapsed() ? open(true) : logShown(!log.hidden)) } }, icon("chevron"));
+    "aria-label": t("job_log_show"), on: { click: () => (collapsed() ? open(true) : logShown(log.hidden)) } }, icon("chevron"));
   const hide = iconBtn("close", t("job_hide"), { run: () => (phone() ? strip.setAttribute("data-collapsed", "") : (strip.hidden = true, chip.setAttribute("aria-expanded", "false"))) });
   const close = iconBtn("close", t("job_close"), { run: () => { strip.hidden = chip.hidden = true; const t1 = $("main h1"); if (t1) t1.focus({ preventScroll: true }); } });
   const lost = E("p", "job__lost", shape("s-triangle"), t("job_lost_touch"));
