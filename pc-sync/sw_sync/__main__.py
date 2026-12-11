@@ -21,7 +21,7 @@ import sys
 import time
 from pathlib import Path
 
-from sw_sync import __version__, client, statexml, store, studio, sync, sync_io, timer  # absolute: PyInstaller runs this file as a script
+from sw_sync import __version__, client, installer, statexml, store, studio, sync, sync_io, timer  # absolute: PyInstaller runs this file as a script
 
 BUSY_PAIR = "A sync run is in progress; try again in a minute. Nothing was changed."
 APP = "spoolwarden-sync"  # the program's name (its command and exe)
@@ -35,6 +35,18 @@ OLD_APP = "filament-kit-sync"  # the program's name before the rename: its exe, 
 ROLLED_BACK_LOCK = ".rolled-back.lock"  # in this build's folder: held while it decides to stand aside (POSIX)
 SHOW_LINK_ENV = ("SPOOLWARDEN_SYNC_SHOW_LINK", "FKSYNC_SHOW_LINK")  # either set to 1 shows the pasted link (new name, old)
 _HOST = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,252})$")
+
+
+def _locked_file(e: PermissionError) -> str:
+    """The file a PermissionError is about, as the user knows it (RTA-X0156). A failed os.replace names the hidden
+    temp file first and the preset second, so the preset (filename2) wins; a bare temp name is shown as its preset."""
+    name = e.filename2 or e.filename
+    if not name:
+        return "a preset file"
+    p = Path(str(name))
+    if p.name.startswith(".") and p.name.endswith(installer.TMP_SUFFIX):
+        p = p.with_name(p.name[1:-len(installer.TMP_SUFFIX)])
+    return str(p)
 
 
 def _out(msg: str = "", end: str = "\n") -> None:
@@ -333,7 +345,7 @@ def cmd_run(dirs: store.AppDirs, appdata: Path | None, quiet: bool,
             except client.CertChanged as e:
                 return _fail(dirs, echo, str(e), "certificate", role=role)
             except PermissionError as e:  # RTA-X0156: a preset file is locked (open in another program) or read-only
-                where = e.filename or "a preset file"
+                where = _locked_file(e)
                 return _fail(dirs, echo, f"could not open {where}: another program has it open or it is read-only. "
                              "Close that program; the next run tries again", "crash", cfg, token, role=role)
             except Exception as e:  # noqa: BLE001 - the scheduled task logs it and retries next run

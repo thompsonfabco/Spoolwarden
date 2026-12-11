@@ -141,6 +141,23 @@ def test_locked_preset_file_is_explained(srv, paths, monkeypatch, capsys):  # no
     assert "PermissionError" not in out
 
 
+@pytest.mark.parametrize("err", [
+    # Windows os.replace onto a preset another program holds: the hidden temp file first, the preset second
+    PermissionError(13, "Access is denied", "C:/Users/x/.Acme PLA.json.fktmp", "C:/Users/x/Acme PLA.json"),
+    # a temp name alone (opening the temp file failed) is shown as the preset it stands for
+    PermissionError(13, "Access is denied", "C:/Users/x/.Acme PLA.json.fktmp"),
+])
+def test_locked_preset_is_named_not_the_temp_file(srv, paths, monkeypatch, capsys, err):  # noqa: F811
+    def locked(*a, **k):
+        raise err
+
+    assert _main(paths, "pair", stdin=_link(srv) + "\n") == 0
+    monkeypatch.setattr(sync, "run_once", locked)
+    assert _main(paths, "run") == 1
+    out = capsys.readouterr().out
+    assert "Acme PLA.json" in out and "fktmp" not in out and ".Acme" not in out, out
+
+
 # ---------- RTA-X0236: the stale-preset line says why ----------
 
 def test_stale_line_says_why():
