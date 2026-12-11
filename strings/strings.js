@@ -2082,7 +2082,7 @@ window.SW_TEXT = Object.freeze({
   "add_card_tare_optional": "Empty spool weight (optional)",
   "confidence_estimated": "Estimated: {fields}",
   "add_draft_banner": { "one": "You have a draft from {age}: {count} spool.", "other": "You have a draft from {age}: {count} spools." },
-  "add_draft_discard_body": { "one": "The {count} spool on this phone is deleted. Nothing was added to the inventory.", "other": "The {count} spools on this phone are deleted. Nothing was added to the inventory." },
+  "add_draft_discard_body": { "one": "The {count} spool in this browser is deleted. Nothing was added to the inventory.", "other": "The {count} spools in this browser are deleted. Nothing was added to the inventory." },
   "add_draft_discarded": "Discarded.",
   "add_draft_no_storage": "This browser cannot keep a draft. Finish before leaving the page.",
   "add_draft_other_tab": "This add is also open in another tab, which now keeps it. Reload this tab to continue here.",

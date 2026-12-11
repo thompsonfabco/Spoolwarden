@@ -2685,8 +2685,8 @@
     </plurals>
     <!-- 1=count -->
     <plurals name="add_draft_discard_body">
-        <item quantity="one">The %1$d spool on this phone is deleted. Nothing was added to the inventory.</item>
-        <item quantity="other">The %1$d spools on this phone are deleted. Nothing was added to the inventory.</item>
+        <item quantity="one">The %1$d spool in this browser is deleted. Nothing was added to the inventory.</item>
+        <item quantity="other">The %1$d spools in this browser are deleted. Nothing was added to the inventory.</item>
     </plurals>
     <string name="add_draft_discarded">Discarded.</string>
     <string name="add_draft_no_storage">This browser cannot keep a draft. Finish before leaving the page.</string>
