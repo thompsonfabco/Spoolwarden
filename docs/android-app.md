@@ -276,7 +276,7 @@ With the app open, tap a spool's NFC tag on the back of the phone.
   it) and opens the same card.
 - **Add a line to the Filament Catalog** (on the Slicer presets screen, under "Missing a product line?") is for a filament line the
   Catalog doesn't have: fill in the fields marked `*` (Brand, Line, Material) and any numbers from the maker's data sheet, and tap
-  **Save to the catalog**. The Hub page has its own box for the same job, **Add your own entry**, which takes one entry as JSON.
+  **Save to the catalog**. The Hub page has its own form for the same job, **Add your own entry**, with the same fields (Brand, Name and Material, and under **More (optional)** the numbers from the data sheet).
 
 ## 4. Alerts
 

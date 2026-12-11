@@ -170,7 +170,7 @@ The **Features** page controls the Hub's operating mode and enables or disables 
 
 ![Spoolwarden Hub — Settings](images/hub/09-settings.png)
 
-The **Settings** page organizes Hub configuration into **10 groups** listed in the left sub-navigation. Most groups save together via a single **Save** button per group, while **Appearance** and **Weigh Station voice** apply immediately as you choose.
+The **Settings** page organizes Hub configuration into **11 groups** listed in the left sub-navigation. Most groups save together via a single **Save** button per group, while **Appearance** and **Weigh Station voice** apply immediately as you choose.
 
 1. **Appearance**:
    - **Light, dark or system**: Switch between `Light`, `Dark`, and `System` (follows your device OS).
@@ -179,13 +179,14 @@ The **Settings** page organizes Hub configuration into **10 groups** listed in t
    - **Theme for new devices**: Sets the default theme applied to newly connected browsers and phones.
 2. **General**: Sets the Hub's display name (shown in the top bar, e.g., `Workshop hub`).
 3. **Storage locations**: Defines your workshop storage zones—such as **Bulk**, **Containers**, **Sealed stock**, and **Overflow**—used when checking spools in and out.
-4. **Alerts**: Configures low-spool weight thresholds and **Web Push** notification preferences.
-5. **Label Reader**: Controls **Cloud vs. Local** recognition priority, your **Anthropic API key** (`sk-ant-...`), spool **tare hints**, and optional sharing of label corrections. Review queued corrections and photos before sending.
-6. **Backups and restore**: Configures the nightly backup schedule and lets you download or upload backup archives (encrypted when configured or required by Enterprise).
-7. **Network and addresses**: Configures the Hub listening port (443 by default when available), allowed **LAN CIDRs**, and your **public HTTPS URL** when Remote Access is enabled.
-8. **Security**: Manages the **Setup Code**, **Web passphrase** (used by web clients and connectors), and **Trusted Devices** session policies.
-9. **Filament Catalog**: Manages GitHub catalog updates, catalog rollback to an earlier snapshot, and custom filament catalog entries.
-10. **Weigh Station voice**: Selects the text-to-speech engine (**Piper** neural voice vs. **espeak-ng**) for spoken Weigh Station feedback.
+4. **Inventory**: Says which store holds your spools (`Native SQLite`, or `Spoolman or another provider`) and has the inventory screens: import, report, old data, Klipper, fields, currency, vendors and API clients.
+5. **Alerts**: Configures low-spool weight thresholds and **Web Push** notification preferences.
+6. **Label Reader**: Controls **Cloud vs. Local** recognition priority, your **Anthropic API key** (`sk-ant-...`), spool **tare hints**, and optional sharing of label corrections. Review queued corrections and photos before sending.
+7. **Backups and restore**: Configures the nightly backup schedule and lets you download or upload backup archives (encrypted when configured or required by Enterprise).
+8. **Network and addresses**: Configures the Hub listening port (443 by default when available), allowed **LAN CIDRs**, and your **public HTTPS URL** when Remote Access is enabled.
+9. **Security**: Manages the **Setup Code**, **Web passphrase** (used by web clients and connectors), and **Trusted Devices** session policies.
+10. **Filament Catalog**: Manages GitHub catalog updates, catalog rollback to an earlier snapshot, and custom filament catalog entries.
+11. **Weigh Station voice**: Selects the text-to-speech engine (**Piper** neural voice vs. **espeak-ng**) for spoken Weigh Station feedback.
 
 ---
 

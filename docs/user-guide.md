@@ -790,6 +790,9 @@ decides which of them are shown to you as alerts.
 | **Storage almost full** (`storage`) | The Hub's disk passes the warning limit, and again at the limit that makes it full. | On |
 | **Spool running low** (`running_low`) | An opened spool has gone to or under the running-low limit. | On |
 | **Device stopped answering** (`device_down`) | A Weigh Station or a printer stopped answering. | Off |
+| **High humidity** (`humidity`) | A printer or device reports humidity above the limit (55 % at the start). | On |
+| **Setup code used in place of a sign-in** (`setup_code`) | The setup code was used where an Enterprise sign-in would otherwise be needed. | On |
+| **No administrator can sign in any more** (`admin_login_lost`) | Enterprise is on and no administrator is left who can sign in. | On |
 
 The Hub watches the Bambu Lab and Klipper printers you have added. It learns a printer's state when the Hub starts and
 alerts only on changes after that, and not for the Hub's own slot-mapping prints. The Weigh Station is watched only when the Hub
@@ -878,11 +881,11 @@ alert** buttons, as above.
 
 ### Alert settings and thresholds
 
-On the Hub page, **Settings**, **Alerts** has a switch for each of the eight alerts, in the order of the table above, and
+On the Hub page, **Settings**, **Alerts** has a switch for each of the eleven alerts, in the order of the table above, and
 under **Spool running low** a switch **Only when it is the last spool of that filament**. Below them are **Running low
 under** (grams, 10 to 2000) and **Storage warning at** (% used; it must be lower than the 95 % at which storage counts as
 full). **Save alerts** saves all of it at once, asking for the setup code like the other settings, and the heading shows
-how many of the eight are on. The same settings are in `sudo spoolwarden config`, in its **Alerts** group.
+how many of the eleven are on. The same settings are in `sudo spoolwarden config`, in its **Alerts** group.
 
 At a Terminal on the Hub:
 
