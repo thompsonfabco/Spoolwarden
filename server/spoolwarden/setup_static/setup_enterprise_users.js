@@ -174,6 +174,8 @@ function buildUsersTable(users, roles, userBox) {
           destroy("ent_user_delete_title", "ent_user_delete_text", "ent_user_delete_btn", { user: u.username }), () => ({}), () => say(userBox, SW.t("ent_user_removed"), true)) }))))))));
 }
 
+const SA_MAX_DAYS = 3650;      // longest service account lifetime the Hub accepts (enterprise/service_accounts.py MAX_LIFETIME_DAYS)
+
 function buildServiceAccountsCard(data, roles) {
   const saBox = boxFor("ent:sa"), saTokenOut = secretSlot("sa"), serviceAccounts = Array.isArray(data.service_accounts) ? data.service_accounts : [];
   const roleOpts = roles.length ? roles.map((r) => ({ value: r.id || r.name, label: r.name || r.id }))
@@ -182,10 +184,10 @@ function buildServiceAccountsCard(data, roles) {
     const nameF = SW.field({ label: SW.t("ent_sa_field_name"), name: "sa_name", mono: true, check: (v) => (v.trim() ? null : SW.t("ent_sa_error_name")) });
     const roleF = SW.field({ label: SW.t("ent_sa_field_role"), name: "sa_role", type: "select", value: roleOpts[0].value, options: roleOpts });
     const expF = SW.field({ label: SW.t("ent_sa_field_expires"), name: "sa_expires", type: "number", mono: true, value: "90",
-      check: (v) => (v.trim() === "" || /^\d+$/.test(v.trim()) ? null : SW.t("ent_sa_error_expires")) });
+      check: (v) => (v.trim() === "" || (/^\d+$/.test(v.trim()) && Number(v) >= 1 && Number(v) <= SA_MAX_DAYS) ? null : SW.t("ent_sa_error_expires")) });
     const cidrF = SW.field({ label: SW.t("ent_sa_field_cidrs"), name: "sa_cidrs", mono: true, optional: true });
     asking(saBox, "enterprise/service-accounts", { title: SW.t("ent_sa_add"), fields: [nameF, roleF, expF, cidrF], confirm: SW.t("ent_sa_create_btn") },
-      () => ({ name: nameF._control.value.trim(), role: roleF._control.value, ...(Number(expF._control.value) > 0 ? { expires_days: Number(expF._control.value) } : {}), allowed_cidrs: cidrF._control.value.split(",").map((s) => s.trim()).filter(Boolean) }),
+      () => ({ name: nameF._control.value.trim(), role: roleF._control.value, ...(expF._control.value.trim() ? { expires_days: Number(expF._control.value) } : {}), allowed_cidrs: cidrF._control.value.split(",").map((s) => s.trim()).filter(Boolean) }),
       (r) => { if (r && r.token) holdSecret("sa", r.token, SW.t("ent_sa_token_once")); say(saBox, SW.t("ent_sa_created"), true); });
   } });
   const saBody = serviceAccounts.length ? h("div", { class: "ent__table-wrap" }, h("table", { class: "table" },

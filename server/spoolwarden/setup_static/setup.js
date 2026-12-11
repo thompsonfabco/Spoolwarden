@@ -5,7 +5,7 @@ import {
 import {
   capture, carry, draw, redraw, regionOf, readFailed, registerRegionHooks,
 } from "./setup_regions.js";
-import { registerFormKitHooks } from "./setup_form_kit.js";
+import { registerFormKitHooks, dropAllSecrets } from "./setup_form_kit.js";
 import { hubJobs, followApply, registerTabsHooks } from "./setup_tabs.js";
 import { hubHistorySummary, hubReadHistorySummaries, registerHistoryHooks } from "./setup_history.js";
 import { mountAlerts } from "./setup_alertbar.js";
@@ -174,15 +174,20 @@ function refresh(at, sent) {
   return run;
 }
 
+let shownEntUser;      // key of the Enterprise user last painted (undefined before the first state); a change drops held secrets
+
 function paintEnterpriseUser() {
   const eu = S && (S.enterprise_user || (S.enterprise && S.enterprise.user));
+  const userKey = eu ? (typeof eu === "string" ? eu : (eu.id || eu.username || eu.display_name || "")) : null;
+  if (shownEntUser !== undefined && shownEntUser !== userKey) dropAllSecrets();
+  shownEntUser = userKey;
   if (!eu) { entUserChip.hidden = true; entUserChip.replaceChildren(); return; }
   const label = typeof eu === "string" ? eu : (eu.display_name || eu.username || "");
   entUserChip.hidden = false;
   entUserChip.replaceChildren(
     h("span", { class: "ent__user-name", textContent: SW.t("ent_user_badge", { user: label }) }),
     SW.btn(SW.t("ent_sign_out"), { cls: "btn--ghost", run: async () => {
-      try { await api("auth/logout", {}); SW.toast(SW.t("ent_signed_out")); await refresh(); } catch (e) { SW.toast(e.message, "bad"); }
+      try { await api("auth/logout", {}); dropAllSecrets(); SW.toast(SW.t("ent_signed_out")); await refresh(); } catch (e) { SW.toast(e.message, "bad"); }
     } }));
 }
 

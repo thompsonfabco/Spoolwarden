@@ -34,7 +34,13 @@ export function holdSecret(kind, text, note, head) {
   for (const out of document.querySelectorAll(`[data-secret="${kind}"]`)) paintSecret(out, kind);
 }
 
-document.addEventListener("sw:lock", () => { if (SW.lock && SW.lock.state === "locked") for (const kind of [...heldSecrets.keys()]) dropSecret(kind); });
+// Drops every held secret: on lock, and on an Enterprise sign-out or a change of signed-in user (setup.js), so the next person on
+// this tab never sees the previous person's token.
+export function dropAllSecrets() {
+  for (const kind of [...heldSecrets.keys()]) dropSecret(kind);
+}
+
+document.addEventListener("sw:lock", () => { if (SW.lock && SW.lock.state === "locked") dropAllSecrets(); });
 
 export async function change(box, path, body, done, clear) {
   let out = null;

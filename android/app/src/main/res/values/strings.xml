@@ -7618,9 +7618,9 @@
     <string name="ent_sa_add">Create Service Account</string>
     <string name="ent_sa_field_name">Name</string>
     <string name="ent_sa_error_name">Enter a service account name.</string>
-    <string name="ent_sa_error_expires">Enter a whole number of days, or 0 for never.</string>
+    <string name="ent_sa_error_expires">Enter a whole number of days from 1 to 3650, or leave it empty for the Hub default of 90 days.</string>
     <string name="ent_sa_field_role">Role</string>
-    <string name="ent_sa_field_expires">Expires in (days, 0 = never)</string>
+    <string name="ent_sa_field_expires">Expires in (days, 1 to 3650; empty = 90)</string>
     <string name="ent_sa_field_cidrs">CIDR allowlist (comma-separated)</string>
     <string name="ent_sa_create_btn">Create Key</string>
     <string name="ent_sa_created">Service account created.</string>
