@@ -4,7 +4,7 @@ Pair the app with your Hub, configure printers and add spools manually or from l
 
 The home screen has these buttons: **Add spools**, **Search**, **Printers** and **Settings**. A
 dot at the top shows the connection: green **Connected**, yellow **Connecting…** or **Needs local network
-access**, red **Can't reach the Hub** or **The Hub's certificate changed**, grey **Not paired**.
+access**, red **Cannot reach the Hub** or **The Hub's certificate changed**, grey **Not paired**.
 The dot follows the Hub while the app is open, within about 20 seconds. **Add from label photos** is only there
 when a Label Reader engine is enabled at the Hub (local or Cloud). The app follows the phone's light or dark theme. The small line at
 the bottom shows the app's version and the Hub's.
@@ -98,9 +98,9 @@ You need a Bambu Lab printer on the same network as the Hub, switched on.
 behind NAT can't see printers; see [Running the Hub in WSL](install-server.md#running-the-server-in-wsl).)
 
 **Change or remove a printer:** at the bottom of a printer's screen, **Printer settings** has **Rename**, **Change
-address**, **Replace Access Code** (a Klipper printer: **Change API key**; empty clears it), **Trust a new
+address**, **Replace Access Code** (a Klipper printer: **Change API key**; empty clears it), **Forget
 certificate** and **Remove printer**. A Bambu printer keeps its certificate when it moves, so its Access Code only
-ever goes to the same printer; one that never connected needs its Access Code with the new address. **Trust a new
+ever goes to the same printer; one that never connected needs its Access Code with the new address. **Forget
 certificate** (only after you reset the printer or replaced its mainboard) asks for the Access Code. A Klipper printer
 with an API key needs the key again when it moves. A new address, code or key reconnects and the screen says how that
 went. A removed Bambu printer still on the network comes back in the list, not set up.
@@ -212,7 +212,7 @@ This needs an enabled Label Reader engine: `local_intake` for local recognition,
 
 1. Tap **Add from label photos**.
 2. **Optional first:** to link the spool's NFC tag, hold the tag to the back of the phone (NFC must be on). The
-   screen then shows `Tag …`; **Remove tag** undoes it. For one opened spool, also type its weight in **Weight with spool (g)**; tick **Sealed** for a spool still in its bag.
+   screen then shows `Tag …`; **Remove tag** undoes it. For one opened spool, also type its weight in **Weight with spool (g)**; switch on **Still sealed (in its bag or box)** for a spool still in its bag.
 3. Tap **Take photo** (allow the camera) for each label. Several photos of one spool are fine, up to 8.
    **Remove** under a photo deletes it. Type a hint in **Note for the Label Reader (optional)** if it helps, for example
    `3 of the grey ones`.
@@ -266,10 +266,10 @@ With the app open, tap a spool's NFC tag on the back of the phone.
 <img src="images/android-spool-card.png" width="240" alt="A spool's card: Update weight, Move, Mark empty, Load into printer">
 
 - **A tag already linked** opens the spool's card: type **Weight with spool (g)** (the spool on a scale) and tap
-  **Update weight**; the app shows `Remaining would change from … g to … g`, and **Confirm** saves it. **Move** changes
+  **Update weight**; the app shows `Remaining changes from … g to … g.`, and **Confirm** saves it. **Move** changes
   its location (**Move to** lists the places in the Hub's fill order, with how full each is), **Mark empty** records it as used up, **Load into printer** is described above.
 - **A tag not linked yet** offers **Link to a sealed spool** (search for the spool by brand, name or colour, add a
-  weight if you like, and **Confirm link**) or **Add as new**, which opens the add screen with this tag attached: label photos if your Hub reads labels,
+  weight if you like, and **Link tag**) or **Add as new**, which opens the add screen with this tag attached: label photos if your Hub reads labels,
   otherwise the **Add spools** form.
   If the tag is already used by another spool, the app says so and offers to move it here.
 - **Search** on the home screen finds spools by brand, material or colour as you type (**Sealed spools only** narrows
