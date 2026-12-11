@@ -361,17 +361,37 @@ def _own_copy(name: str, fname: str) -> bool:
     return fname == f"{name}.json"
 
 
-def _carried(built, live_value, live: dict, snap: dict) -> bool:
+def _fitted_to(snap: dict, new: dict, name: str) -> list[list[str]]:
+    """The candidate extruder variant lists the Hub fitted `name`'s carried values to: the installed snapshot's, then
+    the one list that the build's other presets for the same printer (same compatible_printers) all hold. The Hub
+    writes the printer's variants on every preset it generates and only a carried edit replaces them, so after a
+    fitted install the snapshot holds the owner's carried list (F2, rework 1) and the other presets still say it. No
+    other preset of that printer, or presets that disagree: no second candidate."""
+    out = []
+    own = snap.get("filament_extruder_variant")
+    if isinstance(own, list):
+        out.append([str(x) for x in own])
+    compat = inapp.norm(new.get(name, {}).get("compatible_printers"))
+    lists = {tuple(str(x) for x in cfg["filament_extruder_variant"]) for other, cfg in new.items()
+             if other != name and isinstance(cfg.get("filament_extruder_variant"), list)
+             and inapp.norm(cfg.get("compatible_printers")) == compat}
+    if len(lists) == 1:
+        out.append(list(next(iter(lists))))
+    return out
+
+
+def _carried(built, live_value, live: dict, targets: list[list[str]]) -> bool:
     """The build (or its in-app record) holds the owner's live value: equal, or equal once the live value is fitted to
-    the printer's extruder variants as the Hub fits a carried value (inapp.fit_variants; finding F2). Those variants
-    are the installed snapshot's (the Hub's last build of this preset): the build's own filament_extruder_variant can
-    be the carried live list, so it does not say what the values were fitted to."""
+    the printer's extruder variants as the Hub fits a carried value (inapp.fit_variants; finding F2). `targets`: the
+    candidate variant lists (_fitted_to); the first whose length matches the built value is used."""
     if inapp.norm(built) == inapp.norm(live_value):
         return True
-    names = snap.get("filament_extruder_variant")
-    if not isinstance(built, list) or not isinstance(names, list) or len(names) != len(built):
+    if not isinstance(built, list):
         return False
-    fitted = inapp.fit_variants(live_value, live.get("filament_extruder_variant"), [str(x) for x in names])
+    names = next((n for n in targets if len(n) == len(built)), None)
+    if names is None:
+        return False
+    fitted = inapp.fit_variants(live_value, live.get("filament_extruder_variant"), names)
     return fitted is not None and inapp.norm(fitted) == inapp.norm(built)
 
 
@@ -404,9 +424,10 @@ def _check(t: _Target, trusted: set[str], record: dict, restored: set[str], unsa
             continue
         part = _load_or_none(t.half / f"{name}.json") if t.half.is_dir() else None
         seen = record.get(name, {})
-        late = [k for k, v in inapp.diff(old, now).items() if not _carried(t.new[name].get(k), v, now, old)
-                and not (part is not None and k in part and _carried(part[k], v, now, old))
-                and not (k in seen and _carried(seen[k], v, now, old))]
+        targets = _fitted_to(old, t.new, name)
+        late = [k for k, v in inapp.diff(old, now).items() if not _carried(t.new[name].get(k), v, now, targets)
+                and not (part is not None and k in part and _carried(part[k], v, now, targets))
+                and not (k in seen and _carried(seen[k], v, now, targets))]
         # proven: unchanged since the kit wrote it. A snapshot without KEPT.json cannot tell the kit's copies from
         # the owner's own kept files, so in a secondary it proves nothing (the preset is listed as differing and
         # `apply-updates --folder` takes the build's copy on request); the primary keeps the equality rule.
