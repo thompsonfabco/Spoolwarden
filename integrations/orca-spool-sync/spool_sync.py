@@ -35,11 +35,14 @@ remembered); otherwise the sync fails and lists them. With no vendor match it
 falls back to the Generic preset of that type and says so (never remembered).
 """
 
+import contextlib
 import json
 import os
 import re
+import sys
 import tempfile
 import threading
+import time
 import urllib.error
 import urllib.request
 
@@ -258,7 +261,50 @@ def load_picks():
     return data if isinstance(data, dict) else {}
 
 
+PICKS_LOCK_WAIT = 10.0  # seconds a save waits for another Orca Slicer window's save before it gives up
+
+
+@contextlib.contextmanager
+def picks_lock():
+    """Hold picks.lock beside picks.json while one save loads, changes and replaces the file: two Orca Slicer windows
+    each run their own copy of this plugin, and without it the later replace drops the other's pick (RTA-X0372).
+    Raises TimeoutError after PICKS_LOCK_WAIT."""
+    f = open(os.path.join(os.path.dirname(picks_path()), "picks.lock"), "a+b")
+    try:
+        deadline = time.monotonic() + PICKS_LOCK_WAIT
+        if sys.platform == "win32":
+            import msvcrt
+            take = lambda: msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)  # noqa: E731
+            free = lambda: msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)  # noqa: E731
+        else:
+            import fcntl
+            take = lambda: fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)  # noqa: E731
+            free = lambda: fcntl.flock(f.fileno(), fcntl.LOCK_UN)  # noqa: E731
+        while True:
+            f.seek(0)
+            try:
+                take()
+                break
+            except OSError:
+                if time.monotonic() > deadline:
+                    raise TimeoutError("another Orca Slicer window is still saving its pick") from None
+                time.sleep(0.02)
+        try:
+            yield
+        finally:
+            f.seek(0)
+            with contextlib.suppress(OSError):
+                free()
+    finally:
+        f.close()
+
+
 def save_pick(filament_id, preset_name):
+    with picks_lock():
+        _save_pick_locked(filament_id, preset_name)
+
+
+def _save_pick_locked(filament_id, preset_name):
     picks = load_picks()
     picks[str(filament_id)] = preset_name
     path = picks_path()
