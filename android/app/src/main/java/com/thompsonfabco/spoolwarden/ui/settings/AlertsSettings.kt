@@ -248,8 +248,9 @@ private fun HubAlertSwitchRow(
     }
 }
 
+/** A whole-number field of the alert limits; it is checked when it loses focus (not when it is first drawn, unfocused). */
 @Composable
-private fun ThresholdField(
+internal fun ThresholdField(
     label: String,
     value: Int?,
     revision: Int,
@@ -261,6 +262,8 @@ private fun ThresholdField(
     val context = LocalContext.current
     var text by remember(value, revision) { mutableStateOf(value?.toString().orEmpty()) }
     var error by remember(value, revision) { mutableStateOf<String?>(null) }
+    // the focus callback also runs for the first, unfocused composition; only a field that had focus is committed on leaving it
+    var hadFocus by remember(value, revision) { mutableStateOf(false) }
     fun commit(showError: Boolean = true) {
         val parsed = text.trim().toIntOrNull()
         if (parsed == null || parsed !in min..max) {
@@ -288,7 +291,9 @@ private fun ThresholdField(
         textStyle = SpoolwardenTheme.type.input,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
         keyboardActions = KeyboardActions(onDone = { commit() }),
-        modifier = Modifier.fillMaxWidth().onFocusChanged { if (!it.isFocused) commit() },
+        modifier = Modifier.fillMaxWidth().onFocusChanged {
+            if (it.isFocused) hadFocus = true else if (hadFocus) { hadFocus = false; commit() }
+        },
     )
 }
 

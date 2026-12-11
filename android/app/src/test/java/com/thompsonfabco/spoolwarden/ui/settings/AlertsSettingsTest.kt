@@ -88,3 +88,24 @@ class AlertsSettingsTest {
         rule.onNodeWithText("This Hub does not send alerts yet. Update the Hub to get them.").assertExists()
     }
 }
+
+/** RTA-X0274: the first, unfocused composition of a limit field is not a loss of focus. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [Build.VERSION_CODES.S], qualifiers = "w411dp-h8000dp")
+class ThresholdFieldFirstDrawTest {
+    /** The compose host of the test. */
+    @get:Rule val rule = createComposeRule()
+
+    /** The values the field committed, in order. */
+    private val committed = mutableListOf<Int>()
+
+    @Test fun anEmptyFieldShowsNoErrorBeforeAnyoneTouchesIt() {
+        rule.setContent {
+            SpoolwardenTheme(Look.Console, Appearance.Light) {
+                ThresholdField("Low weight", null, 0, true, 1, 9) { committed += it }
+            }
+        }
+        rule.waitForIdle()
+        rule.onNodeWithText("Enter a whole number, 1 to 9.").assertDoesNotExist()
+    }
+}
