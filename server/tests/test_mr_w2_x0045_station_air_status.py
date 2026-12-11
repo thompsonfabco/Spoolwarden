@@ -8,7 +8,7 @@ import logging
 
 from spoolwarden.station import air, server_api
 
-FP = "ab" * 32
+FP = "ab" * 32  # a well-formed station fingerprint (64 hex characters)
 
 
 def _api(answer):
@@ -32,7 +32,7 @@ def test_send_air_without_a_reading_sends_nothing(monkeypatch):
 
 
 class _Checkin:
-    paired = True
+    paired = True  # the station is paired, so check-in sends the observation
 
     def __init__(self, sent):
         self.sent = sent

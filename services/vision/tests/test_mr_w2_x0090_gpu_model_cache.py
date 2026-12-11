@@ -14,7 +14,7 @@ import pytest
 
 from spoolwarden_vision.gpu_tier import pipeline
 
-VISION = Path(__file__).resolve().parents[1]
+VISION = Path(__file__).resolve().parents[1]  # services/vision, root of the unit and installer texts
 
 
 class _Stop(Exception):
