@@ -291,49 +291,48 @@ def test_poll_while_in_flight_coalesces_to_one_extra_poll(tmp_path):
     node = shutil.which("node")
     if not node:
         pytest.skip("needs node")
+    shared = Path(__file__).resolve().parents[2] / "web-shared"
+    mod = tmp_path / "alerts_mod"
+    mod.mkdir()
+    # the real alerts.js and the real constants.js, loaded as ES modules; only components.js (it needs a page) is a stand-in
+    for name in ("alerts.js", "constants.js"):
+        shutil.copy(shared / name, mod / name)
+    (mod / "package.json").write_text('{"type": "module"}', encoding="utf-8")      # .js files here are ES modules whatever Node's detection
+    (mod / "components.js").write_text(
+        "const none = () => ({});\n"
+        "export const api = () => Promise.resolve({}), ask = () => Promise.resolve(false), banner = none, btn = none, field = none,\n"
+        "  h = none, icon = none, openModal = none, t = (k) => k, toast = () => {}, toggle = none;\n", encoding="utf-8")
     probe = tmp_path / "poll_probe.mjs"
     probe.write_text(
-        f"""
-import {{ readFileSync }} from "node:fs";
-import vm from "node:vm";
-const host = {{ replaceChildren() {{}} }};
-const ctx = {{
-  window: {{}},
-  document: {{ addEventListener() {{}}, visibilityState: "visible" }},
-  localStorage: {{ getItem() {{ return "c1"; }}, setItem() {{}} }},
-  SW: {{ h: () => ({{}}), t: (k) => k }},
-  ALERTS_DEFAULT_LIMIT: 200, ALERTS_PAINT_INTERVAL_MS: 30000, ALERTS_POLL_INTERVAL_MS: 10000, ALERTS_ROLE_CLEAR_MS: 4000, ALERTS_SKEW_MS: 600000, DAY_MS: 86400000, WEEK_MS: 604800000,
-  api: () => Promise.resolve({{}}), ask: () => Promise.resolve(false), banner: () => ({{}}), btn: () => ({{}}), h: () => ({{}}), icon: () => ({{}}), openModal: () => ({{}}), t: (k) => k, toast: () => {{}},
-  setTimeout, clearTimeout, setInterval, clearInterval, URL, URLSearchParams, Date, Map, Set, Object, Promise, Error,
-}};
-ctx.window = ctx;
-const alertsSrc = readFileSync({str((Path(__file__).resolve().parents[2] / "web-shared" / "alerts.js"))!r}, "utf8")
-  .replace(/^\\s*import\\s+[\\s\\S]*?from\\s+["'][^"']+["'];\\s*/gm, "")
-  .replace(/^\\s*export\\s+default\\s+[^;]+;\\s*/gm, "")
-  .replace(/^\\s*export\\s+(?=(?:const|let|var|function|async\\s+function|class)\\b)/gm, "");
-vm.runInNewContext(alertsSrc, ctx);
+        """
+import { pathToFileURL } from "node:url";
+const own = (name, value) => Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
+own("window", globalThis);
+own("document", { addEventListener() {}, visibilityState: "visible" });
+own("localStorage", { getItem() { return "c1"; }, setItem() {}, removeItem() {} });
+await import(pathToFileURL(process.argv[2]).href);
 let calls = 0, release;
-ctx.SW_ALERTS.start({{
-  host,
+globalThis.SW_ALERTS.start({
+  host: { replaceChildren() {} },
   interval: 60000,
-  api: () => {{
+  api: () => {
     calls += 1;
-    if (calls === 1) return new Promise((r) => {{ release = r; }});
-    return Promise.resolve({{ events: [], next: 10 }});
-  }},
-}});
+    if (calls === 1) return new Promise((r) => { release = r; });
+    return Promise.resolve({ events: [], next: 10 });
+  },
+});
 await Promise.resolve();
-ctx.SW_ALERTS.poll();
-ctx.SW_ALERTS.poll();
-ctx.SW_ALERTS.poll();
-release({{ events: [], next: 9 }});
+globalThis.SW_ALERTS.poll();
+globalThis.SW_ALERTS.poll();
+globalThis.SW_ALERTS.poll();
+release({ events: [], next: 9 });
 for (let i = 0; i < 10; i++) await Promise.resolve();
-ctx.SW_ALERTS.stop();
-console.log(JSON.stringify({{ calls }}));
+globalThis.SW_ALERTS.stop();
+console.log(JSON.stringify({ calls }));
 """,
         encoding="utf-8",
     )
-    r = subprocess.run([node, str(probe)], capture_output=True, text=True, timeout=15)
+    r = subprocess.run([node, str(probe), str(mod / "alerts.js")], capture_output=True, text=True, timeout=15)
     assert r.returncode == 0, r.stdout + r.stderr
     assert json.loads(r.stdout.strip()) == {"calls": 2}
 
