@@ -117,10 +117,13 @@ function lineageControl(box) {
   const target = SW.field({ label: SW.t("presets_lineage_target"), type: "select",
     options: [["bambu_studio", SW.t(TARGET.bambu)], ["orca", SW.t(TARGET.orca)], ["prusa", "PrusaSlicer"], ["superslicer", "SuperSlicer"]]
       .map(([value, label]) => ({ value, label })) });
+  let turn = 0;     // the newest Lineage press owns the result box: an older answer arriving later is dropped
   const choose = async () => {
+    const mine = ++turn;
     try {
       const selected = target._control.value;
       const data = await api(PRESETS + "/lineage", { code: theCode(), target: selected });
+      if (mine !== turn) return;
       if (!data.presets.length) { say(box, SW.t("presets_lineage_empty"), "info"); return; }
       const preset = SW.field({ label: SW.t("presets_lineage_title"), type: "select",
         options: data.presets.map(p => ({ value: p.name, label: p.name })) });
@@ -129,19 +132,19 @@ function lineageControl(box) {
         const name = preset._control.value;
         try {
           const r = await api(PRESETS + "/lineage", { code: theCode(), target: selected, name });
-          if (name !== preset._control.value) return;
+          if (name !== preset._control.value || mine !== turn) return;
           const row = r.presets[0], trace = row?.lineage;
           detail.replaceChildren(h("p", {}, r.build_id || "—", " · ", SW.t("presets_lineage_" + (row?.state || "unconfirmed"))),
             ...(trace ? [h("dl", {}, ...Object.entries(trace).filter(([k]) => !["version", "fields"].includes(k)).flatMap(([k, v]) =>
               [h("dt", {}, k), h("dd", {}, v == null ? "—" : String(v))])),
               h("dl", {}, ...Object.entries(trace.fields || {}).flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, v)]))]
               : [h("p", {}, SW.t("presets_lineage_empty"))]));
-        } catch (e) { say(box, hubText(e.message), false); }
+        } catch (e) { if (mine === turn) say(box, hubText(e.message), false); }
       };
       preset._control.addEventListener("change", show);
       say(box, [preset, detail], "info");
       await show();
-    } catch (e) { if (e.locked) throw e; say(box, hubText(e.message), false); }
+    } catch (e) { if (e.locked) throw e; if (mine === turn) say(box, hubText(e.message), false); }
   };
   return h("div", { class: "row" }, target, SW.btn(SW.t("presets_lineage_title"), { run: () => needCode(choose) }));
 }
