@@ -99,7 +99,8 @@ globalThis.theCode = theCode;
 
 export function asked() {
   const b = document.activeElement;
-  const w = b && b.matches("main button, .dialog__foot button") ? b.textContent.trim() : "";
+  // a busy button reads "Working…": the change asked for is the label it has again when it is idle (SW.busy keeps its children)
+  const w = b && b.matches("main button, .dialog__foot button") ? (b._kept ? b._kept.kids.map((k) => k.textContent).join("") : b.textContent).trim() : "";
   return w ? w[0].toLowerCase() + w.slice(1) : null;
 }
 
