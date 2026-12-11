@@ -23,6 +23,7 @@ BROWSER_LANE = (
     "test_print_management_fleet_ui.py",
     "test_print_management_queue_ui.py",
     "test_print_management_stage4_6_ui.py",
+    "test_mr_at_x0056_x0134_relock.py",
 )
 
 
