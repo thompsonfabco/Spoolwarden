@@ -145,6 +145,13 @@ function actPlace(action) {
   if (!Object.hasOwn(globalThis.SW_TABS || {}, place.split("/")[0]) && place !== "spools") return null;
   return "#" + place + (action.id && !place.includes("/") ? "/" + encodeURIComponent(action.id) : "");
 }
+// An activity event carries no action of its own (the Hub gives actions to alerts): the thing it is about is its subject. No link to a thing the event removed.
+const ACT_SUBJECT = { spool: "spools", printer: "printers" };
+function actAction(ev) {
+  if (ev.action) return ev.action;
+  const s = ev.subject, place = s && ACT_SUBJECT[s.type];
+  return place && s.id && !String(ev.kind || "").endsWith(".removed") ? { place, id: String(s.id) } : null;
+}
 const actWhen = (at) => {
   const d = new Date(at), ok = !Number.isNaN(d.getTime());
   return h("time", { datetime: ok ? d.toISOString() : "", textContent: ok ? d.toLocaleString() : String(at) });
@@ -173,7 +180,7 @@ function activityView() {
     const what = ev.text || ev.title || "";
     const note = ev.undone ? actT("activity_undone") : ev.undo_of ? actT("activity_put_back_row")
       : ev.undo && !ev.undo.possible ? actWhy(ev.undo.why_not) : "";
-    const href = actPlace(ev.action), name = ev.subject && ev.subject.name;
+    const href = actPlace(actAction(ev)), name = ev.subject && ev.subject.name;
     const undo = hubHasHistory("event_undo") && ev.undo && ev.undo.possible && !ev.undone
       ? SW.btn(actT("activity_undo"), { cls: "btn--ghost", icon: "undo", action: "undo", name: actT("activity_undo_of", { what }),
         run: (e) => undoEvent(ev, e.currentTarget) })
