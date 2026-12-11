@@ -8,16 +8,18 @@ const SW = globalThis.SW;
 
 export const loadStorage = () => api("settings/storage");
 const previewStorage = (list) => api("settings/storage/preview", { locations: list });
+const ST_JOB_POLLS = 400;      // how often the rename job is asked about (600 ms apart, so about four minutes) before the page gives up waiting
 
 async function saveStorage(list) {
   const r = await api("settings/storage", { locations: list, code: theCode() });
   if (r.saved !== false) return r;
-  for (;;) {
+  for (let polls = 0; polls < ST_JOB_POLLS; polls++) {
     await new Promise((done) => setTimeout(done, 600));
     const j = await api("settings/storage/job");
     if (j.state === "done") return { ...(await loadStorage()), text: j.text || "" };
     if (j.state === "failed" || j.state === "none") throw new Error(j.error || j.text || SW.t("common_hub_no_answer"));
   }
+  throw new Error(SW.t("storage_job_waited"));
 }
 
 function stFull(r) {
@@ -111,7 +113,7 @@ function makeEditorChecks(form, cur, others) {
         return over.length === 1 ? SW.t("storage_error_container_in_use", { name: over[0].name, least: high }) : SW.t("storage_error_containers_in_use", { names: stNames(over.map((c) => c.name)), least: high });
       },
       materials: () => (fillNow() !== "materials" || materialsNow().length ? null : SW.t("storage_error_materials")),
-      overflow: () => (cur.default_overflow && !val("overflow").checked ? SW.t("storage_error_remove_default_overflow") : null),
+      overflow: () => (typeNow() === "bulk" && cur.default_overflow && !val("overflow").checked ? SW.t("storage_error_remove_default_overflow") : null),
     },
   };
 }
@@ -200,7 +202,14 @@ export function storageGroup({ st }) {
   };
   const preview = () => {
     clearTimeout(timer); const n = ++previewing;
-    timer = setTimeout(async () => { try { const r = await previewStorage(stPayload(rows)); if (n === previewing) { panelData = r; paintPanelNodes(panel, notices, panelData); } } catch { /* keep */ } }, 120);
+    timer = setTimeout(async () => {
+      try { const r = await previewStorage(stPayload(rows)); if (n === previewing) { panelData = r; paintPanelNodes(panel, notices, panelData); } } catch (e) {
+        if (n !== previewing) return;
+        const b = SW.banner({ kind: "warn", inline: true, text: SW.t("storage_preview_failed", { reason: hubText(e.message) }) });      // the numbers above stay as they were; the page says so
+        b.dataset.notice = "preview_failed";
+        notices.append(b);
+      }
+    }, 120);
   };
   const commit = () => { for (const v of items.values()) v.errors.replaceChildren(); paint(); input.value = JSON.stringify(stPayload(rows)); preview(); input.dispatchEvent(new Event("change", { bubbles: true })); };
   const move = (key, by) => {
@@ -235,8 +244,9 @@ export function storageGroup({ st }) {
     const { val, typeNow, fillNow, materialsNow, check } = makeEditorChecks(form, cur, () => rows.filter((r) => r !== row));
     const pick0 = (value) => form.querySelector(`input[name="fill"][value="${value}"]`);
     const sync = () => {
-      const containers = typeNow() === "containers", anyOff = val("overflow").checked;
+      const containers = typeNow() === "containers", anyOff = !containers && val("overflow").checked;
       f.limit.hidden = containers; f.count.hidden = !containers; f.materials.hidden = fillNow() !== "materials";
+      f.overflow.hidden = containers;      // the Hub refuses Individual containers as overflow: the switch is only offered for Bulk storage
       hint.textContent = SW.t(containers ? "storage_type_containers_hint" : "storage_type_bulk_hint");
       pick0("any").disabled = anyOff; anyHint.hidden = !anyOff;
     };
@@ -257,7 +267,7 @@ export function storageGroup({ st }) {
       }
       if (bad.length) { f[bad[0]]._control.focus(); return; }
       const next = { ...cur, name: val("name").value.trim(), type: typeNow(), fill: fillNow(), materials: fillNow() === "materials" ? materialsNow() : [],
-        overflow: val("overflow").checked, limit: typeNow() === "bulk" && val("limit").value.trim() ? +val("limit").value : null, count: typeNow() === "containers" ? +val("count").value : null };
+        overflow: typeNow() === "bulk" && val("overflow").checked, limit: typeNow() === "bulk" && val("limit").value.trim() ? +val("limit").value : null, count: typeNow() === "containers" ? +val("count").value : null };
       if (!next.overflow) next.default_overflow = false;
       let target = row;
       if (isNew) { target = Object.assign(next, { _key: "n" + (++newKeys), id: undefined, used: 0, free: null }); rows.push(target); } else Object.assign(row, next);

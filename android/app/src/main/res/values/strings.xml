@@ -4785,6 +4785,9 @@
     <!-- 1=file -->
     <string name="storage_check_fix_not_read">Restore %1$s from a backup, or move it away and restart the Hub.</string>
     <string name="storage_notice_default_overflow_no_limit">The default overflow has no limit, so the other overflow places are never used. Give it a spool limit to let them fill.</string>
+    <!-- 1=reason -->
+    <string name="storage_preview_failed">Could not update the numbers above. %1$s</string>
+    <string name="storage_job_waited">The Hub is still saving the locations. Check again in a moment; the save may have finished.</string>
     <!-- 1=from 2=to 3=count -->
     <plurals name="storage_renamed">
         <item quantity="one">Renamed %1$s to %2$s. %3$d spool updated.</item>

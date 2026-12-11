@@ -3846,6 +3846,8 @@
   "storage_check_fix_not_saved": "Prüfen Sie, ob der Benutzer des Hubs in {folder} schreiben darf, und starten Sie den Hub neu.",
   "storage_check_fix_not_read": "Stellen Sie {file} aus einem Backup wieder her oder verschieben Sie die Datei und starten Sie den Hub neu.",
   "storage_notice_default_overflow_no_limit": "Der Standard-Überlauf hat kein Limit, sodass die anderen Überlaufplätze nie genutzt werden. Legen Sie ein Spulenlimit fest, damit sie befüllt werden können.",
+  "storage_preview_failed": "Die Zahlen oben konnten nicht aktualisiert werden. {reason}",
+  "storage_job_waited": "Der Hub speichert die Lagerorte noch. Prüfen Sie es gleich noch einmal; das Speichern ist möglicherweise schon fertig.",
   "storage_renamed": {
     "one": "{from} in {to} umbenannt. {count} Spule aktualisiert.",
     "other": "{from} in {to} umbenannt. {count} Spulen aktualisiert."

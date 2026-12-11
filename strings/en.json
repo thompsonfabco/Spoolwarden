@@ -3846,6 +3846,8 @@
   "storage_check_fix_not_saved": "Check that the Hub's user can write {folder}, then restart the Hub.",
   "storage_check_fix_not_read": "Restore {file} from a backup, or move it away and restart the Hub.",
   "storage_notice_default_overflow_no_limit": "The default overflow has no limit, so the other overflow places are never used. Give it a spool limit to let them fill.",
+  "storage_preview_failed": "Could not update the numbers above. {reason}",
+  "storage_job_waited": "The Hub is still saving the locations. Check again in a moment; the save may have finished.",
   "storage_renamed": {
     "one": "Renamed {from} to {to}. {count} spool updated.",
     "other": "Renamed {from} to {to}. {count} spools updated."
