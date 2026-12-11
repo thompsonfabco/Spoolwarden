@@ -111,6 +111,14 @@ cleanup_created_identity() {
   local rm_group="${2:-0}"
   if [[ $EUID -eq 0 ]]; then
     if [[ "$rm_user" -eq 1 ]] && id -u "$INSTALL_USER" >/dev/null 2>&1; then
+      # Kept state (token, keys, queued corrections) must not stay owned by a UID that a later account may get.
+      # A reinstall chowns the state directory to its service user again.
+      local kept
+      for kept in "$STATE_DIR" "${LEGACY_STATE_DIR:-}"; do
+        if [[ -n "$kept" && -d "$kept" ]]; then
+          chown -R 0:0 "$kept" 2>/dev/null || true
+        fi
+      done
       userdel "$INSTALL_USER" 2>/dev/null || true
     fi
     if [[ "$rm_group" -eq 1 ]] && getent group "$INSTALL_GROUP" >/dev/null 2>&1; then
