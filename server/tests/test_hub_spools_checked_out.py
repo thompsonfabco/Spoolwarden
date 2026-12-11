@@ -209,7 +209,7 @@ out.finalChips = chips();
     assert "In Workshop X1 – AMS A1" in page["where"]["A"] and "Home: Rack 1" in page["where"]["A"] and "since 2026-11-20" in page["where"]["A"]
     assert "Home: Rack 2" in page["where"]["B"] and "since" not in page["where"]["B"]
     assert "Home: not recorded" in page["where"]["C"] and "since" not in page["where"]["C"]
-    assert page["buttons"] == {"A": "Return to Rack 1", "B": "Return to Rack 2", "C": "Return"} and page["label"] == "Return to Rack 1: Polymaker PolyTerra PLA Charcoal Black"
+    assert page["buttons"] == {"A": "Return to Rack 1", "B": "Return to Rack 2", "C": "Return"} and page["label"] == f"Return to Rack 1: Polymaker PolyTerra PLA Charcoal Black (Spool {made['A']})"
     assert page["toast"] == "Returned to Rack 1."
     assert page["afterChips"][3] == "Checked out (2)"
     assert page["empty"].startswith("No spool is checked out.") and page["finalChips"][3] == "Checked out (0)"

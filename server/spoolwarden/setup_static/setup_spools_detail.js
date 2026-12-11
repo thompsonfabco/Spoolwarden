@@ -13,6 +13,8 @@ const tx = (key, vars) => SW.t(key, vars);
 const slotBox = () => spE("p", "result result--block", { role: "status" });
 
 export const spName = (v) => [v.vendor, v.name].filter(Boolean).join(" ") || tx("spools_unnamed");
+// the name a control of one spool carries for a screen reader: two spools of one name and colour are told apart by their number
+export const spLabel = (v) => `${spName(v)} (${tx("spool_title", { id: v.id })})`;
 const SP_WHO = { page: "activity_who_page", cli: "activity_who_cli", hub: "activity_who_hub", device: "activity_who_device", connector: "activity_who_connector" };
 const spWho = (actor) => (actor && actor.name) || SW.t(SP_WHO[actor && actor.type] || "activity_who_unknown");
 const num = (n) => (typeof n === "number" && Number.isFinite(n) ? n : null);
@@ -38,7 +40,7 @@ export async function spHomeSheet(view, opener) {
   if (view.v.home && rows.some((l) => l.name === view.v.home)) field._control.value = view.v.home;
   const out = slotBox();
   if (loadFailed && !rows.length) SW.result(out, "bad", SW.t("common_hub_no_answer"));
-  const save = SW.btn(tx("spools_home_save"), { cls: "btn--primary", name: `${tx("spools_home_save")}: ${spName(view.v)}` });
+  const save = SW.btn(tx("spools_home_save"), { cls: "btn--primary", name: `${tx("spools_home_save")}: ${spLabel(view.v)}` });
   if (!rows.length) SW.disable(save, SW.t("common_hub_no_answer"));
   const cancel = SW.btn(tx("common_cancel"), { cls: "btn--ghost", run: () => dlg.close() });
   const dlg = SW.sheet({ title: tx("spools_home_title"), body: spE("div", "spools-homesheet", field, out), foot: [cancel, save] });
@@ -111,7 +113,7 @@ function spChange(view, out, o, spToast) {
 function buildDetailActions(v0, view, spPlaces, spToast) {
   const weightBox = slotBox(), weight = SW.field({ type: "number", decimal: true, label: tx("common_field_weight_with_spool"), name: "gross", unit: "g", short: true, mono: true,
     hint: tx("spools_weight_hint"), check: (s) => { const n = Number(String(s).replace(",", ".")); return String(s).trim() && Number.isFinite(n) && n > 0 ? null : tx("spools_weight_error"); } });
-  const weightGo = SW.btn(tx("spool_update_weight"), { cls: "btn--primary", name: `${tx("spool_update_weight")}: ${spName(v0)}` });
+  const weightGo = SW.btn(tx("spool_update_weight"), { cls: "btn--primary", name: `${tx("spool_update_weight")}: ${spLabel(v0)}` });
   weight._control.addEventListener("input", () => SW.result(weightBox, null));
   weightGo.addEventListener("click", () => {
     const bad = weight._check(); SW.fieldError(weight, bad);
@@ -124,13 +126,13 @@ function buildDetailActions(v0, view, spPlaces, spToast) {
   const moveBox = slotBox(), move = SW.field({ type: "select", label: tx("spool_move_title"), name: "location", options: [{ value: "", label: tx("storage_automatic") }] });
   spPlaces().then((names) => { for (const n of names) move._control.append(spX("option", { value: n, text: n })); if (v0.location && names.includes(v0.location)) move._control.value = v0.location; },
     (e) => { if (!(e && e.locked)) SW.result(moveBox, "bad", tx("spool_places_unread", { reason: hubText(e && e.message) }).trim()); });
-  const moveGo = SW.btn(tx("spool_move"), { cls: "btn--primary", name: `${tx("spool_move")}: ${spName(v0)}` });
+  const moveGo = SW.btn(tx("spool_move"), { cls: "btn--primary", name: `${tx("spool_move")}: ${spLabel(v0)}` });
   move._control.addEventListener("change", () => SW.result(moveBox, null));
   moveGo.addEventListener("click", spChange(view, moveBox, { label: tx("spool_move"), body: () => (move._control.value ? { location: move._control.value } : { auto_location: true }),
     say: (r) => (r.spool.location === r.before.location ? null : tx(r.placed_text ? "spools_preview_move_why" : "spools_preview_move", { before: r.before.location || tx("spools_no_place"), after: r.spool.location, why: r.placed_text })),
     done: (r) => tx("spool_result_moved", { location: r.spool.location }),
     toast: (r) => tx("spools_toast_move", { name: spName(r.spool), id: r.spool.id, location: r.spool.location || tx("spools_no_place") }) }, spToast));
-  const linkBox = slotBox(), linkGo = SW.btn(tx("spools_link_last"), { name: `${tx("spools_link_last")}: ${spName(v0)}` });
+  const linkBox = slotBox(), linkGo = SW.btn(tx("spools_link_last"), { name: `${tx("spools_link_last")}: ${spLabel(v0)}` });
   let tapped = null;
   linkGo.addEventListener("click", async () => {
     let last;
@@ -142,13 +144,13 @@ function buildDetailActions(v0, view, spPlaces, spToast) {
       done: () => tx("spool_result_tag_linked"),
       toast: (r) => tx("spools_toast_link", { tag: r.spool.tag, name: spName(r.spool), id: r.spool.id }) }, spToast)();
   });
-  const emptyBox = slotBox(), emptyGo = SW.btn(tx("spool_mark_empty"), { cls: "btn--danger", name: `${tx("spool_mark_empty")}: ${spName(v0)}` });
+  const emptyBox = slotBox(), emptyGo = SW.btn(tx("spool_mark_empty"), { cls: "btn--danger", name: `${tx("spool_mark_empty")}: ${spLabel(v0)}` });
   emptyGo.addEventListener("click", spChange(view, emptyBox, { label: tx("spool_mark_empty"), applyLabel: tx("spool_mark_empty"), body: () => ({ empty: true }),
     say: (r) => (r.before.state === "empty" ? null : tx("spools_preview_empty", { left: grams(r.before.remaining_g) ?? 0 })),
     ask: (v) => ({ kind: "destructive", title: tx("spools_ask_empty_title", { id: v.id }), text: tx("spools_ask_empty_text", { name: spName(v) }), confirm: tx("spool_mark_empty") }),
     done: () => tx("spools_done_empty"),
     toast: (r) => tx("spools_toast_empty", { name: spName(r.spool), id: r.spool.id }) }, spToast));
-  const printGo = SW.btn(tx("spools_print_label"), { cls: "spools-print-one", name: tx("spools_print_label_name", { name: spName(v0) }) });
+  const printGo = SW.btn(tx("spools_print_label"), { cls: "spools-print-one", name: tx("spools_print_label_name", { name: spLabel(v0) }) });
   printGo.addEventListener("click", () => spPrintAt([view.v.id]));
   return { weight, weightGo, weightBox, move, moveGo, moveBox, linkGo, linkBox, emptyGo, emptyBox, printGo };
 }
@@ -207,7 +209,7 @@ export function spoolDetail(v0, view, id, { spPlaces, spToast, spCanCO, spReturn
   const facts = spE("div", "spools-facts");
   const paintFacts = (v) => facts.replaceChildren(factsOf(v, use));
   const back = SW.iconBtn("chevron", tx("detail_back", { name: tx("nav_spools") }), { cls: "detail__back" });
-  const closeBtn = SW.iconBtn("close", tx("detail_close", { name: spName(v0) }), { cls: "detail__close" });
+  const closeBtn = SW.iconBtn("close", tx("detail_close", { name: spLabel(v0) }), { cls: "detail__close" });
   const title = spX("h2", { class: "detail__title", id: id + "-title", tabindex: "-1", text: spName(v0) });
   const act = buildDetailActions(v0, view, spPlaces, spToast);
   const eventsBox = spE("div", "spools-events");
@@ -228,8 +230,8 @@ export function spoolDetail(v0, view, id, { spPlaces, spToast, spCanCO, spReturn
     if (!on) { homeLine.replaceChildren(); return; }
     const what = v.home ? tx("spools_return_to", { home: v.home }) : tx("spools_return");
     homeLine.replaceChildren(spE("span", "spools-homeline__text", spHomeText(v)), " ",
-      SW.btn(tx("spools_change_home"), { cls: "btn--ghost", name: tx("spools_change_home_name", { name: spName(v) }), run: (e) => spHomeSheet(view, e.currentTarget) }), " ",
-      SW.btn(what, { cls: "btn--ghost", name: tx("spools_return_name", { what, name: spName(v) }), run: (e) => spReturn(v.id, e.currentTarget) }));
+      SW.btn(tx("spools_change_home"), { cls: "btn--ghost", name: tx("spools_change_home_name", { name: spLabel(v) }), run: (e) => spHomeSheet(view, e.currentTarget) }), " ",
+      SW.btn(what, { cls: "btn--ghost", name: tx("spools_return_name", { what, name: spLabel(v) }), run: (e) => spReturn(v.id, e.currentTarget) }));
   };
   const syncEmpty = (v) => {
     const isEmpty = v.state === "empty";

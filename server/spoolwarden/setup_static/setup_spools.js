@@ -7,7 +7,7 @@ import { inventoryPreferences } from "./setup_inventory_preferences.js";
 import { inventoryAdvice } from "./setup_inventory_advice.js";
 import { openInventoryBulk } from "./setup_inventory_bulk.js";
 import { inventoryHealth } from "./setup_inventory_health.js";
-import { spName, grams, when, spHomeText, spPrintAt, spoolDetail } from "./setup_spools_detail.js";
+import { spName, spLabel, grams, when, spHomeText, spPrintAt, spoolDetail } from "./setup_spools_detail.js";
 
 const SW = globalThis.SW;
 const PAGE = 50, SECTION = "spools";
@@ -105,7 +105,7 @@ function spCheckedLines(v) {
   return [v.location && v.loaded ? spE("span", "coll__sub spools-in", tx("spools_in_place", { place: v.location })) : null,
     spE("span", "coll__sub spools-home", spHomeText(v)),
     v.checked_out_since ? spE("span", "coll__sub spools-since", tx("spools_since", { at: when(v.checked_out_since) })) : null,
-    spX("button", { class: "btn btn--ghost spools-return", type: "button", "data-id": String(v.id), "aria-label": tx("spools_return_name", { what, name: spName(v) }), text: what })];
+    spX("button", { class: "btn btn--ghost spools-return", type: "button", "data-id": String(v.id), "aria-label": tx("spools_return_name", { what, name: spLabel(v) }), text: what })];
 }
 
 function cellsOf(v) {
@@ -134,9 +134,9 @@ async function spPlaces() {
 function item(v) {
   const id = `spool-detail-${v.id}`, open = wanted.has(v.id) && SW.profile().detail !== "sheet", view = { v };
   views.set(v.id, view);
-  const pick = SW.check({ label: tx("spools_select_name", { name: spName(v) }), sr: true, checked: chosen.has(v.id) });
+  const pick = SW.check({ label: tx("spools_select_name", { name: spLabel(v) }), sr: true, checked: chosen.has(v.id) });
   pick._control.classList.add("spools-pick"); pick._control.dataset.id = String(v.id);
-  const expand = spX("button", { class: "btn btn--ghost btn--icon coll__expand", type: "button", "aria-expanded": String(open), "aria-controls": id, "aria-label": tx("detail_for", { name: spName(v) }) },
+  const expand = spX("button", { class: "btn btn--ghost btn--icon coll__expand", type: "button", "aria-expanded": String(open), "aria-controls": id, "aria-label": tx("detail_for", { name: spLabel(v) }) },
     SW.icon("chevron"), spE("span", "spools-expand__label", tx("common_details")));
   const co = spE("span", "spools-co");
   const title = spX("div", { class: "coll__cell", role: "cell", "data-col": "title", "data-prio": 1 }, spX("a", { class: "coll__title", href: spaddressOf(v.id) }), co);
@@ -147,7 +147,7 @@ function item(v) {
     const k = cellsOf(nv);
     title.querySelector("a").textContent = k.title[0];
     co.replaceChildren(...(spCanCO() && nv.checked_out ? spCheckedLines(nv) : []));
-    pick.querySelector(".check__label").textContent = tx("spools_select_name", { name: spName(nv) });
+    pick.querySelector(".check__label").textContent = tx("spools_select_name", { name: spLabel(nv) });
     for (const col of ["visual", "number", "material", "left", "where", "state"]) spsetCell(c[col], k[col]);
     it.dataset.state = nv.state === "empty" ? "off" : "";
     if (!it.dataset.state) delete it.dataset.state;
@@ -405,7 +405,7 @@ function paint() {
 }
 function paintFoot() {
   parts.foot.replaceChildren(spE("p", "muted spools-shown", tx("spools_shown", { shown: st.rows.length, total: st.total })),
-    st.more ? SW.btn(tx("spools_show_more"), { run: (e) => more(e.currentTarget) }) : null);
+    ...(st.more ? [SW.btn(tx("spools_show_more"), { run: (e) => more(e.currentTarget) })] : []));
 }
 
 async function reload() {
@@ -493,7 +493,13 @@ function region() {
       if (mine !== seq) return;
       L.done(); spPaintChips(); paint();
       Object.assign(parts.list.dataset, { renderedQuery: st.q, renderedFilter: st.filter });
-      if (at != null) { const it = parts.list.querySelector(`.coll__item[data-id="${at}"]`); if (it) it.scrollIntoView({ block: "start" }); }
+      if (at != null) {
+        const it = parts.list.querySelector(`.coll__item[data-id="${at}"]`);
+        if (it) {
+          if (SW.profile().detail === "sheet") it.querySelector(".coll__expand").click();       // a sheet look opens no row by itself: the link opens the sheet
+          it.scrollIntoView({ block: "start" });
+        }
+      }
     } catch (e) { if (mine !== seq) return; L.done(SW.errorState({ title: tx("spools_error"), text: hubText(e.message), onTry: start })); }
   }
   start(); storage = null;

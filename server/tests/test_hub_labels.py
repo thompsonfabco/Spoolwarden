@@ -84,7 +84,7 @@ out.noCode = noCode();
 out.locked = $(".chip--lock").dataset.state;
 """, width=width, look=look)
     assert "Print labels" not in page["old"]["head"] and page["old"]["bar"] is False, page["old"]    # the list's own Print labels button is gone
-    assert page["row"]["shown"] and page["row"]["label"] == "Select " + page["row"]["title"] and page["row"]["first"] == "select"
+    assert page["row"]["shown"] and page["row"]["label"] == "Select " + page["row"]["title"] + " (Spool 3)" and page["row"]["first"] == "select"
     assert page["row"]["box"]["w"] >= 16 and page["row"]["box"]["h"] >= 16 and page["row"]["titleShown"], page["row"]   # the column is not squeezed
     assert page["head"]["shown"] and page["head"]["label"] == "Select all shown" and page["head"]["box"]["w"] >= 16, page["head"]
     assert page["three"] == {"bar": True, "count": "3 selected", "all": False, "mixed": True, "on": [2, 4, 6], "marked": 3}, page["three"]
