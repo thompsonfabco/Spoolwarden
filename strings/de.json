@@ -1419,6 +1419,8 @@
   },
   "presets_meta_sync": "Slicer Sync hat sich gemeldet",
   "presets_off_text": "Schalten Sie „Slicer-Profile“ unter „Funktionen“ ein, um Filamentprofile für Bambu Studio und Orca Slicer zu erstellen.",
+  "enterprise_off_title": "Enterprise ist ausgeschaltet",
+  "enterprise_off_text": "Schalten Sie Enterprise unter „Funktionen“ ein, um hier Benutzer, Anmeldung und Zertifikate zu verwalten.",
   "presets_off_title": "Slicer-Profile sind ausgeschaltet",
   "presets_parent_empty": "Slicer Sync hat noch keine Basisprofile gemeldet. Diese werden bei jedem Lauf übermittelt.",
   "presets_parent_label": "Basisprofil",

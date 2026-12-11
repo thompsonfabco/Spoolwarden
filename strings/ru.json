@@ -1467,6 +1467,8 @@
   },
   "presets_meta_sync": "Slicer Sync отчитался",
   "presets_off_text": "Включите «Профили слайсера» в разделе «Функции», чтобы создавать профили филамента для Bambu Studio и Orca Slicer.",
+  "enterprise_off_title": "Enterprise отключён",
+  "enterprise_off_text": "Включите Enterprise в разделе «Функции», чтобы управлять здесь пользователями, входом и сертификатами.",
   "presets_off_title": "Профили слайсера выключены",
   "presets_parent_empty": "Slicer Sync еще не передал ни одного базового профиля. Они передаются при каждом запуске.",
   "presets_parent_label": "Базовый профиль",

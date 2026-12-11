@@ -1348,6 +1348,8 @@ window.SW_TEXT = Object.freeze({
   "presets_meta_build": { "one": "Last build {stamp} · {count} preset, {orca} for Orca Slicer", "other": "Last build {stamp} · {count} presets, {orca} for Orca Slicer" },
   "presets_meta_sync": "Slicer Sync reported in",
   "presets_off_text": "Turn on Slicer presets in Features to build filament presets for Bambu Studio and Orca Slicer.",
+  "enterprise_off_title": "Enterprise is switched off",
+  "enterprise_off_text": "Turn on Enterprise in Features to manage users, sign-in and certificates here.",
   "presets_off_title": "Slicer presets are switched off",
   "presets_parent_empty": "Slicer Sync has not reported any parent presets yet. It reports them each time it runs.",
   "presets_parent_label": "Parent preset",

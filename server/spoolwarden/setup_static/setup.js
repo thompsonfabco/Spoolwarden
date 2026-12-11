@@ -1,6 +1,6 @@
 // The kit server's setup console: shell, navigation, state refresh, and dynamic plugin loading.
 import {
-  h, api, S, setState, theCode, registerShellHooks, clearBoxResults,
+  h, api, S, setState, theCode, registerShellHooks, clearBoxResults, switchedOff,
 } from "./setup_core.js";
 import {
   capture, carry, draw, redraw, regionOf, readFailed, registerRegionHooks,
@@ -35,6 +35,7 @@ const app = document.getElementById("app");
 const sections = h("div");
 let headParts = [], webMenuTrigger, shown = null, shellView = null;
 const hubWebUrl = "/intake";
+const enterpriseOn = () => !!(S && S.modules && S.modules.some((m) => m.name === "enterprise" && m.on));      // the Enterprise module is switched on
 const hubWebMenuItem = () => ({ label: SW.t("start_open_web_app"), run: () => globalThis.open(hubWebUrl, "_blank", "noopener") });
 
 const TABS = {
@@ -51,7 +52,7 @@ const TABS = {
   flash: ["nav_flash_device", "flash", () => [flashTab]],
   updates: ["nav_updates", "updates", () => [updatesTab]],
   logs: ["nav_logs", "logs", () => [logsTab]],
-  enterprise: ["nav_enterprise", "shield", () => [enterpriseTab]],
+  enterprise: ["nav_enterprise", "shield", () => (enterpriseOn() ? [enterpriseTab] : [() => switchedOff("enterprise")])],
 };
 globalThis.SW_TABS = TABS;
 const GROUPS = [["everyday", "nav_everyday", 0, 7], ["system", "nav_system", 7, 13]];
@@ -321,7 +322,7 @@ document.addEventListener("DOMContentLoaded", () => {
     off: () => (!S ? [] : [
       !S.printers.on && "printers",
       S.modules && S.modules.some((m) => m.name === "presets" && !m.on) && "presets",
-      (!S.modules || !S.modules.some((m) => m.name === "enterprise" && m.on)) && "enterprise",
+      !enterpriseOn() && "enterprise",
     ].filter(Boolean)),
     onSection: () => {
       settleAddress();
