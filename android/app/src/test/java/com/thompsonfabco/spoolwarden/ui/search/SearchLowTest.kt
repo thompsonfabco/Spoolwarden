@@ -72,4 +72,48 @@ class SearchLowTest {
         plain.setLowOnly(true)
         assertFalse(plain.state.value.lowLoaded)
     }
+
+    @Test fun aReconnectedHubReadsTheFailedViewAgain() {
+        // RTA-X0230: the offline notice stayed until the person searched again
+        var searches = 0
+        var down: Exception? = ApiError(0, "offline", "no")
+        val searcher = SearchViewModel { _, _ -> searches++; down?.let { throw it }; emptyList() }
+        searcher.setQuery("pla")
+        searcher.search()
+        assertTrue(searcher.state.value.failure is HubFailure)
+        val before = searches
+        down = null
+        searcher.reconnected()
+        assertNull(searcher.state.value.failure)
+        assertEquals("the failed search is asked again", before + 1, searches)
+        searcher.reconnected()
+        assertEquals("nothing failed, nothing is read", before + 1, searches)
+    }
+
+    @Test fun aReconnectedHubReadsTheRunningLowListWhenThatIsTheViewThatFailed() {
+        error = ApiError(0, "offline", "no")
+        vm.setLowOnly(true)
+        error = null
+        vm.reconnected()
+        assertNull(vm.state.value.failure)
+        assertTrue(vm.state.value.lowLoaded)
+    }
+
+    @Test fun theQuietCheckedOutReadDoesNotEndTheBusyOfARunningLowRead() {
+        // RTA-X0275: one busy flag, written by three loaders
+        val dispatcher = kotlinx.coroutines.test.StandardTestDispatcher()
+        Dispatchers.setMain(dispatcher)
+        val gate = kotlinx.coroutines.CompletableDeferred<List<LowSpool>>()
+        val shared = SearchViewModel(
+            loadLow = { gate.await() },
+            loadChecked = { com.thompsonfabco.spoolwarden.net.SpoolsAnswer(emptyList(), listOf("checked_out"), null) },
+        ) { _, _ -> emptyList() }
+        shared.loadCheckedOut()
+        shared.setLowOnly(true)
+        dispatcher.scheduler.runCurrent()
+        assertTrue("the checked-out answer arrived while the low list is still being read", shared.state.value.busy)
+        gate.complete(low)
+        dispatcher.scheduler.runCurrent()
+        assertFalse(shared.state.value.busy)
+    }
 }

@@ -202,6 +202,9 @@ class SearchViewModel(
         if (q.isEmpty()) return
         typing?.cancel()
         job?.cancel()
+        // a list read that was on its way stops with its filter: it must not end this search's busy or its failure
+        lowJob?.cancel()
+        if (s.checkedOnly) checkedJob?.cancel()
         _state.update { it.copy(busy = true, lowOnly = false, checkedOnly = false) }
         job = viewModelScope.launch {
             try {
@@ -217,6 +220,17 @@ class SearchViewModel(
     }
 
     fun clear() = setQuery("")
+
+    /** The Hub is reachable again: a failure that is on screen is tried again, in the view it came from. */
+    fun reconnected() {
+        val s = _state.value
+        if (s.failure == null) return
+        when {
+            s.lowOnly -> loadLowSpools()
+            s.checkedOnly -> loadCheckedOut()
+            s.query.isNotBlank() -> search()
+        }
+    }
 
     /** Whether the screen offers Download as CSV. */
     val canExport: Boolean get() = exportCsv != null
@@ -244,6 +258,12 @@ class SearchViewModel(
 
     /** The "Running low" chip: shows the list of low spools (least first, as the Hub gives it) instead of the search. */
     fun setLowOnly(on: Boolean) {
+        if (on) {
+            // the search and the checked-out read that were on their way stop with their filter
+            typing?.cancel()
+            job?.cancel()
+            if (_state.value.checkedOnly) checkedJob?.cancel()
+        }
         _state.update { it.copy(lowOnly = on, checkedOnly = if (on) false else it.checkedOnly, failure = if (on) null else it.failure) }
         if (on) loadLowSpools()
     }
@@ -271,17 +291,19 @@ class SearchViewModel(
      */
     fun loadCheckedOut() {
         val load = loadChecked ?: return
-        if (_state.value.checkedOnly) _state.update { it.copy(busy = true) }
+        // only a read the chip asked for owns the busy flag; the screen's quiet first read must not end a search's
+        val owns = _state.value.checkedOnly
+        if (owns) _state.update { it.copy(busy = true) }
         checkedJob?.cancel()
         checkedJob = viewModelScope.launch {
             try {
                 val answer = load()
                 if (!CheckedOutRules.supported(answer.filters)) {
-                    _state.update { it.copy(busy = false, checkedOnly = false, checked = emptyList(), checkedCount = null) }
+                    _state.update { it.copy(busy = if (owns) false else it.busy, checkedOnly = false, checked = emptyList(), checkedCount = null) }
                 } else {
                     val spools = CheckedOutRules.rows(answer.spools)
                     _state.update {
-                        it.copy(busy = false, checked = spools, checkedCount = CheckedOutRules.count(answer), checkedLoaded = true, loadedAt = System.currentTimeMillis(),
+                        it.copy(busy = if (owns) false else it.busy, checked = spools, checkedCount = CheckedOutRules.count(answer), checkedLoaded = true, loadedAt = System.currentTimeMillis(),
                             failure = if (it.checkedOnly) null else it.failure)
                     }
                 }
@@ -290,7 +312,7 @@ class SearchViewModel(
             } catch (e: Exception) {
                 val gone = e is ApiError && (e.status == HTTP_NOT_FOUND || e.status == HTTP_BAD_REQUEST)
                 _state.update {
-                    it.copy(busy = false, checkedOnly = it.checkedOnly && !gone, checkedCount = if (gone) null else it.checkedCount,
+                    it.copy(busy = if (owns) false else it.busy, checkedOnly = it.checkedOnly && !gone, checkedCount = if (gone) null else it.checkedCount,
                         failure = if (it.checkedOnly && !gone) hubFailure(e) else it.failure)
                 }
             }
@@ -305,6 +327,12 @@ class SearchViewModel(
 
     /** The "Checked out" chip: the list of checked-out spools replaces the search. */
     fun setCheckedOnly(on: Boolean) {
+        if (on) {
+            // the search and the running-low read that were on their way stop with their filter
+            typing?.cancel()
+            job?.cancel()
+            lowJob?.cancel()
+        }
         _state.update { it.copy(checkedOnly = on, lowOnly = if (on) false else it.lowOnly, failure = if (on) null else it.failure, returnFailure = null) }
         if (on) loadCheckedOut()
     }
@@ -423,6 +451,8 @@ fun SearchScreen(
         vm.forgetCheckedOut()
         vm.loadCheckedOut()
     }
+    // the Hub answers again: an offline notice from before is read again, not left standing
+    LaunchedEffect(vm, online) { if (online) vm.reconnected() }
     // a Return: the toast says where the spool went, with Undo for 10 seconds when the Hub offers one
     val toast = LocalToast.current
     val undoLabel = stringResource(R.string.common_undo)
