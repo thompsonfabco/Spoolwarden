@@ -522,6 +522,43 @@ class PresetsViewModelTest {
         assertNull(vm.state.value.card(7).fail)
     }
 
+    @Test fun aSecondHubDoesNotInheritTheParentsReadFromTheFirst() = runTest(dispatcher) {
+        // RTA-X0193: parentCache outlived the pairing; another card of the same material reads the list again on the new Hub
+        api.parentLists["PLA"] = ParentList(listOf("Generic PLA"), synced = true)
+        val vm = PresetsViewModel(api)
+        advanceUntilIdle()
+        vm.pairedWith(Any())
+        vm.toggleNewLine(vm.state.value.uncovered!!.first())
+        advanceUntilIdle()
+        assertEquals(listOf("PLA"), api.parentCalls)
+        vm.pairedWith(Any())
+        advanceUntilIdle()
+        vm.toggleNewLine(vm.state.value.uncovered!!.last())
+        advanceUntilIdle()
+        assertEquals("the other Hub is asked again", listOf("PLA", "PLA"), api.parentCalls)
+    }
+
+    @Test fun aFailedStatusReadIsKeptAndASwitchedOffModuleIsToldApart() = runTest(dispatcher) {
+        // RTA-X0379 and RTA-X0193: every status failure was swallowed into "not available"
+        api.statusFailure = ApiError(409, "module_off", "the presets module is turned off on this server")
+        val vm = PresetsViewModel(api)
+        advanceUntilIdle()
+        assertNull(vm.state.value.status)
+        assertTrue(vm.state.value.statusLoaded)
+        assertTrue(vm.state.value.statusOff)
+        assertEquals(SaveFailure.Message, vm.state.value.statusFail?.kind)
+        api.statusFailure = ApiError(0, "offline", "x")
+        vm.reload()
+        advanceUntilIdle()
+        assertFalse("an outage is not a switched-off module", vm.state.value.statusOff)
+        assertEquals(SaveFailure.Unreachable, vm.state.value.statusFail?.kind)
+        api.statusFailure = null
+        vm.reload()
+        advanceUntilIdle()
+        assertNull(vm.state.value.statusFail)
+        assertEquals(24, vm.state.value.status?.presets)
+    }
+
     // ---- change parent --------------------------------------------------------------------------------------------
 
     @Test fun reparentingALineSavesThePickedParentAndTheRowSaysSo() = runTest(dispatcher) {

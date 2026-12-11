@@ -119,10 +119,15 @@ private fun HomeRouteContent(env: NavGraphEnv) {
     var presetsNote by remember { mutableStateOf<String?>(null) }
     var presetsNoteIsError by remember { mutableStateOf(false) }
     val homeScope = rememberCoroutineScope()
+    // the Hub said slicer presets are switched off (409 module_off): the panel says so, not "not available"
+    var presetsOff by remember { mutableStateOf(false) }
     val presets by produceState<ProfileStatus?>(null, env.api, env.online, presetsReload) {
         val a = env.api
+        presetsOff = false
         value = if (a == null || !env.online) null else runCatching { a.profileStatus() }.getOrElse {
-            if (it is CancellationException) throw it else null
+            if (it is CancellationException) throw it
+            presetsOff = it is ApiError && it.code == "module_off"
+            null
         }
     }
     val presetUpdates = env.api?.let { a ->
@@ -180,6 +185,7 @@ private fun HomeRouteContent(env: NavGraphEnv) {
         onInstallUpdate = { env.app.updater.install() },
         onConfirmInstall = { env.app.updater.confirmInstall() },
         presets = presets,
+        presetsOff = presetsOff,
         showPresets = env.api != null,
         onBuildPresets = {
             val a = env.api

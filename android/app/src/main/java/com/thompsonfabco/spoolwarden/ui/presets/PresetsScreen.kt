@@ -79,6 +79,7 @@ import com.thompsonfabco.spoolwarden.ui.home.PresetUpdatesViewModel
 import com.thompsonfabco.spoolwarden.ui.home.presetActions
 import com.thompsonfabco.spoolwarden.ui.home.presetAge
 import com.thompsonfabco.spoolwarden.ui.home.presetLines
+import com.thompsonfabco.spoolwarden.ui.home.presetsUnavailableText
 import com.thompsonfabco.spoolwarden.ui.home.updatesButton
 import com.thompsonfabco.spoolwarden.ui.printers.FormField
 import com.thompsonfabco.spoolwarden.ui.profile.SaveFailure
@@ -219,7 +220,7 @@ private fun StatusPanel(s: PresetsUiState, vm: PresetsViewModel, now: Long, onPa
         when {
             !s.statusLoaded -> SwSkeletonRows(2)
             status == null ->
-                Text(stringResource(R.string.presets_status_unavailable), style = MaterialTheme.typography.bodyMedium, color = colors.muted)
+                Text(stringResource(presetsUnavailableText(s.statusOff)), style = MaterialTheme.typography.bodyMedium, color = colors.muted)
             else -> presetLines(status, resources) { presetAge(resources, it, now) }.forEach { line ->
                 val label = stringResource(
                     when (line.row) {

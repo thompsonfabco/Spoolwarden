@@ -123,6 +123,10 @@ data class PresetsUiState(
     val status: ProfileStatus? = null,
     /** The status read failed or has not come: the rows say it is not available. */
     val statusLoaded: Boolean = false,
+    /** Why the status read failed (null: it did not fail); a switched-off module is [statusOff], not an outage. */
+    val statusFail: Fail? = null,
+    /** The Hub answered 409 `module_off`: slicer presets are switched off there. */
+    val statusOff: Boolean = false,
     val lines: List<ProfileLine>? = null,
     val linesFail: Fail? = null,
     /** How many lines are listed (the list is paged at [PAGE]). */
@@ -171,6 +175,8 @@ class PresetsViewModel(private val api: PresetsBackend) : ViewModel() {
         val before = pairing
         pairing = key
         if (before == null || before == key) return
+        // the parents of the other Hub are not this Hub's
+        parentCache.clear()
         _state.update { s ->
             s.copy(
                 buildNote = null, cards = s.cards.mapValues { it.value.copy(fail = null) },
@@ -190,14 +196,15 @@ class PresetsViewModel(private val api: PresetsBackend) : ViewModel() {
 
     private fun loadStatus() {
         viewModelScope.launch {
-            val status = try {
-                api.status()
+            try {
+                val status = api.status()
+                _state.update { it.copy(status = status, statusLoaded = true, statusFail = null, statusOff = false) }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
-                null
+            } catch (e: Exception) {
+                val off = e is ApiError && e.code == "module_off"
+                _state.update { it.copy(status = null, statusLoaded = true, statusFail = failOf(e), statusOff = off) }
             }
-            _state.update { it.copy(status = status, statusLoaded = true) }
         }
     }
 

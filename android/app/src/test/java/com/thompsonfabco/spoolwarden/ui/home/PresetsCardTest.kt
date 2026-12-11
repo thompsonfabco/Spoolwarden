@@ -67,6 +67,12 @@ class PresetsCardTest {
         )
     }
 
+    @Test fun aSwitchedOffModuleIsNotWordedAsAnOutage() {
+        // RTA-X0379
+        assertEquals("Slicer presets are switched off on this Hub.", res.getString(presetsUnavailableText(true)))
+        assertEquals("Slicer preset status is not available right now.", res.getString(presetsUnavailableText(false)))
+    }
+
     @Test fun neverAttempted() {
         assertEquals(
             listOf(PresetLine("No presets built yet"), PresetLine("Slicer Sync is not set up", mark = PresetMark.NotSetUp, row = PresetRow.OnPc)),

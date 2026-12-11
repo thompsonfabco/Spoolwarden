@@ -121,6 +121,8 @@ internal fun HomeScreen(
     showPrinters: Boolean = true,
     /** The Slicer presets panel; null while the status is unknown. [showPresets] false hides it (not paired yet). */
     presets: ProfileStatus? = null,
+    /** The Hub answered that slicer presets are switched off: the panel says so instead of "not available". */
+    presetsOff: Boolean = false,
     showPresets: Boolean = true,
     /** The panel's Build now: [onBuildPresets], while [buildingPresets]; [presetsNote] is the outcome. */
     onBuildPresets: () -> Unit = {},
@@ -178,7 +180,7 @@ internal fun HomeScreen(
             PresetsCard(
                 presets, LocalContext.current.resources, now, onOpen = onOpenPresets,
                 onBuild = onBuildPresets, building = buildingPresets, buildNote = presetsNote,
-                buildFailed = presetsNoteIsError,
+                buildFailed = presetsNoteIsError, off = presetsOff,
                 onUpdates = presetUpdates?.takeIf { presets != null }?.let { vm -> { vm.load(); updatesOpen = true } },
             )
             if (updatesOpen && presetUpdates != null) {

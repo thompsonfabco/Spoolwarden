@@ -139,6 +139,10 @@ internal fun formatStamp(raw: String?, zone: TimeZone = TimeZone.getDefault()): 
  * reachable). The whole header opens the Slicer presets screen ([onOpen]). [onBuild] asks for a build; [buildNote] is
  * its outcome (an error when [buildFailed]), [building] while it runs.
  */
+/** The words for a panel with no status: the module is switched off on the Hub, or the status is not available. */
+internal fun presetsUnavailableText(off: Boolean): Int =
+    if (off) R.string.preset_updates_module_off else R.string.presets_status_unavailable
+
 @Composable
 internal fun PresetsCard(
     status: ProfileStatus?,
@@ -152,11 +156,13 @@ internal fun PresetsCard(
     buildFailed: Boolean = false,
     /** Opens the Updates dialog (accept updates, restore deleted presets); null: not offered. */
     onUpdates: (() -> Unit)? = null,
+    /** The Hub answered that slicer presets are switched off (not an outage). */
+    off: Boolean = false,
 ) {
     val colors = SpoolwardenTheme.colors
     HomePanel(stringResource(R.string.nav_slicer_presets), modifier, onHeaderClick = onOpen) {
         if (status == null) {
-            Text(stringResource(R.string.presets_status_unavailable), style = MaterialTheme.typography.bodyMedium, color = colors.muted)
+            Text(stringResource(presetsUnavailableText(off)), style = MaterialTheme.typography.bodyMedium, color = colors.muted)
             return@HomePanel
         }
         presetLines(status, resources) { presetAge(resources, it, nowMillis) }.forEach { line ->
