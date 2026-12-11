@@ -3,10 +3,17 @@ package com.thompsonfabco.spoolwarden.ui.settings
 import android.app.NotificationManager
 import android.content.Context
 import android.os.Build
+import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
+import androidx.compose.ui.test.performTextReplacement
 import com.thompsonfabco.spoolwarden.ui.theme.Appearance
 import com.thompsonfabco.spoolwarden.ui.theme.Look
 import com.thompsonfabco.spoolwarden.ui.theme.SpoolwardenTheme
@@ -107,5 +114,64 @@ class ThresholdFieldFirstDrawTest {
         }
         rule.waitForIdle()
         rule.onNodeWithText("Enter a whole number, 1 to 9.").assertDoesNotExist()
+    }
+}
+
+/** RTA-X0274: a field that keeps focus after Done is still checked and committed when focus moves away. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [Build.VERSION_CODES.S], qualifiers = "w411dp-h8000dp")
+class ThresholdFieldBlurAfterDoneTest {
+    /** The compose host of the test. */
+    @get:Rule val rule = createComposeRule()
+
+    /** The values field A committed, in order. */
+    private val committed = mutableListOf<Int>()
+
+    /** Two limit fields; field A's value follows its commits, as the Alerts screen's parent does. */
+    private fun show() {
+        rule.setContent {
+            SpoolwardenTheme(Look.Console, Appearance.Light) {
+                var a by remember { mutableStateOf<Int?>(3) }
+                Column {
+                    ThresholdField("Field A", a, 0, true, 1, 9) { committed += it; a = it }
+                    ThresholdField("Field B", 4, 0, true, 1, 9) {}
+                }
+            }
+        }
+        rule.waitForIdle()
+    }
+
+    /** Focus field A, type [first], press Done, then type [second] while it keeps focus. */
+    private fun doneThenEdit(first: String, second: String) {
+        rule.onNodeWithText("Field A").performClick()
+        rule.onNodeWithText("Field A").performTextReplacement(first)
+        rule.onNodeWithText("Field A").performImeAction()
+        rule.waitForIdle()
+        rule.onNodeWithText("Field A").performTextReplacement(second)
+    }
+
+    @Test fun anInvalidEditAfterDoneIsCheckedWhenFocusMoves() {
+        show()
+        doneThenEdit("5", "99")
+        rule.onNodeWithText("Field B").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("Enter a whole number, 1 to 9.").assertExists()
+    }
+
+    @Test fun aValidEditAfterDoneIsCommittedWhenFocusMoves() {
+        show()
+        doneThenEdit("5", "7")
+        rule.onNodeWithText("Field B").performClick()
+        rule.waitForIdle()
+        assertEquals(listOf(5, 7), committed)
+    }
+
+    @Test fun aFirstLeaveWithoutDoneCommits() {
+        show()
+        rule.onNodeWithText("Field A").performClick()
+        rule.onNodeWithText("Field A").performTextReplacement("6")
+        rule.onNodeWithText("Field B").performClick()
+        rule.waitForIdle()
+        assertEquals(listOf(6), committed)
     }
 }

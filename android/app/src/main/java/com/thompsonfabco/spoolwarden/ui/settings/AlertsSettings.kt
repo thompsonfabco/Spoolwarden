@@ -262,8 +262,9 @@ internal fun ThresholdField(
     val context = LocalContext.current
     var text by remember(value, revision) { mutableStateOf(value?.toString().orEmpty()) }
     var error by remember(value, revision) { mutableStateOf<String?>(null) }
-    // the focus callback also runs for the first, unfocused composition; only a field that had focus is committed on leaving it
-    var hadFocus by remember(value, revision) { mutableStateOf(false) }
+    // the focus callback also runs for the first, unfocused composition; only a field that had focus is committed on leaving it.
+    // Not keyed on value: Done commits and changes value while the field keeps focus, and no new focus event follows.
+    var hadFocus by remember { mutableStateOf(false) }
     fun commit(showError: Boolean = true) {
         val parsed = text.trim().toIntOrNull()
         if (parsed == null || parsed !in min..max) {
