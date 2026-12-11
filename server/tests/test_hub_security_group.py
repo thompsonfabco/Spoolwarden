@@ -56,7 +56,7 @@ globalThis.fetch = async (input, init = {}) => {
     return jsonResp(200, { backups: [], keep_days: 30, folder: "/var/backups", password_set: plan.password });
   }
   if (path === "settings/general" && body && body.values) { const r = coded(path, body); if (r.err) return r.err; calls.push(["general", r.rest.values]); return jsonResp(200, { ok: true, keys: Object.keys(body.values), restarts: false, applies: false }); }
-  if (path === "backups/password") { calls.push(["backups/password"]); plan.password = true; return jsonResp(200, {}); }
+  if (path === "backups/password") { const r = coded(path, body); if (r.err) return r.err; calls.push(["backups/password", r.rest]); plan.password = true; return jsonResp(200, {}); }
   if (path === "passphrase") { const r = coded(path, body); if (r.err) return r.err; calls.push(["passphrase", r.rest]); return jsonResp(200, {}); }
   return realFetch(input, init);
 };
@@ -236,10 +236,12 @@ type(form, "backup_password", "a long backup password");
 type(form, "backup_password_again", "a long backup password");
 form.requestSubmit();
 await until(() => line() && line().dataset.read === "on", "the security line to follow the backup password");
-out.after = { read: line().dataset.read, text: text($(".settings__sec-line", line())), set: calls.filter((c) => c[0] === "backups/password").length };
+out.after = { read: line().dataset.read, text: text($(".settings__sec-line", line())), set: calls.filter((c) => c[0] === "backups/password").length,
+  sent: calls.filter((c) => c[0] === "backups/password").map((c) => c[1]), coded: codes.filter((c) => c[0] === "backups/password").map((c) => c[1]) };
 """)
     assert page["before"] == "off"
-    assert page["after"] == {"read": "on", "text": T("settings_security_backup_password_label") + " " + T("settings_security_backup_on"), "set": 1}
+    assert page["after"] == {"read": "on", "text": T("settings_security_backup_password_label") + " " + T("settings_security_backup_on"), "set": 1,
+                             "sent": [{"password": "a long backup password"}], "coded": [True]}      # the write carried the unlock code
 
 
 def test_a_refused_code_on_the_backup_read_locks_the_page_instead_of_saying_unknown(hub, tmp_path):
