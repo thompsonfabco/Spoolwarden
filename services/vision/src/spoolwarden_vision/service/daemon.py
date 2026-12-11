@@ -117,10 +117,10 @@ def save_service_config(cfg: dict[str, Any], path: str | Path | None = None) -> 
     return write_xml_atomic(target, root, mode=0o600)      # holds the bearer token
 
 
-def _match_spoolman(it: FilamentItem, spoolman_filaments: list[dict[str, Any]]) -> None:
-    """Point the item at the live Spoolman filament with its vendor and name (or line + colour), taking that
+def _match_inventory(it: FilamentItem, filaments: list[dict[str, Any]]) -> None:
+    """Point the item at the live inventory filament with its vendor and name (or line + colour), taking that
     filament's tare, density and colour; the item is left as it is when none matches."""
-    for f in spoolman_filaments:
+    for f in filaments:
         f_vendor = ((f.get("vendor") or {}).get("name") or "").strip()
         f_name = (f.get("name") or "").strip()
         if (
@@ -277,7 +277,7 @@ class FilamentRecognizer:
             # Match against live Spoolman catalog when provided
             if spoolman_filaments:
                 for it in res.items:
-                    _match_spoolman(it, spoolman_filaments)
+                    _match_inventory(it, spoolman_filaments)
 
             self.last_read_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
             return res, escalated, fallback_reason
@@ -355,13 +355,11 @@ class FilamentRecognizer:
         note_clean = (note or "").strip()
         if note_clean:
             self._apply_note_to_item(item, note_clean)
-            # the note named another filament: the old Spoolman filament id no longer belongs to this item
+            # the note named another filament: the old inventory filament id no longer belongs to this item
             if any(str(getattr(item, k) or "").lower() != str(previous.get(p) or "").lower()
                    for k, p in (("vendor", "vendor"), ("material", "material"), ("line", "line"),
                                 ("color_name", "color_name"))):
                 item.existing_filament_id = None
-                if spoolman_filaments:
-                    _match_spoolman(item, spoolman_filaments)
 
         self.last_read_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
         return IntakeReadResult(
