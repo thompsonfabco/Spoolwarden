@@ -427,14 +427,22 @@ class CPUHybridPipeline:
                     and existing.color_name == it.color_name
                     and existing.sealed == it.sealed
                 )
+                # A photo whose brand could not be read joins a branded one only when the measured colour family AND
+                # the material agree (a different colour is a different spool); such a join is told, never silent.
                 multi_angle_same = (
                     (existing.vendor == "Unknown" or it.vendor == "Unknown")
                     and not (existing.vendor == "Unknown" and it.vendor == "Unknown")
-                    and (existing.color_family == it.color_family or existing.material == it.material)
+                    and existing.color_family == it.color_family
+                    and existing.material == it.material
                 )
                 if exact_same or multi_angle_same:
                     if idx not in existing.photos:
                         existing.photos.append(idx)
+                    if multi_angle_same and not exact_same:
+                        questions.append(
+                            f"Photos {', '.join(str(p) for p in existing.photos)} were read as one spool (brand on one "
+                            f"photo only, same colour and material). If they are different spools, scan them separately."
+                        )
                     if existing.vendor == "Unknown" and it.vendor != "Unknown":
                         existing.vendor = it.vendor
                         existing.confidence = max(existing.confidence, it.confidence)
