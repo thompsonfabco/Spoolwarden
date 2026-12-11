@@ -33,6 +33,12 @@ function autoStartEnabled() {
   return Array.isArray(caps) ? caps.includes("auto_start") : Boolean(caps?.auto_start === true);
 }
 
+// Paints the bar now, and again when the page's own status read arrives (a cold start has none cached when the view opens)
+function mountAutomationPanel(root, slot) {
+  renderAutomationPanel(slot);
+  root.addEventListener("prod-status-updated", () => { if (slot.isConnected) renderAutomationPanel(slot); });
+}
+
 export function renderAutomationPanel(slot) {
   if (!autoStartEnabled()) {
     slot.replaceChildren();
@@ -222,7 +228,7 @@ export function renderWorkOrdersView(root, query) {
   }
 
   const autoSlot = h("div", { class: "stack" });
-  renderAutomationPanel(autoSlot);
+  mountAutomationPanel(root, autoSlot);
 
   const stateFilter = query.get("state") || "";
   const select = SW.field({
@@ -332,7 +338,8 @@ export function renderTasksView(root, query) {
   }
 
   const autoSlot = h("div", { class: "stack" });
-  renderAutomationPanel(autoSlot);
+  mountAutomationPanel(root, autoSlot);
+  const canAct = permLevel("production.fleet.ready") >= 2;     // the Hub takes task and handoff changes from this level only
 
   const kindFilter = SW.field({
     type: "select",
@@ -412,7 +419,7 @@ export function renderTasksView(root, query) {
             h("dt", {}, SW.t("prod_printer")), h("dd", { class: "mono" }, t.printer_id || SW.t("common_unknown")),
             h("dt", {}, SW.t("prod_task_generation")), h("dd", { class: "mono" }, String(t.printer_generation ?? t.generation ?? SW.t("common_unknown"))),
             t.escalate_after ? [h("dt", {}, SW.t("prod_task_escalate_after")), h("dd", {}, stamp(t.escalate_after))] : null),
-          t.state !== "completed" ? h("div", { class: "actions" }, completeBtn, escalateBtn) : null);
+          t.state !== "completed" && canAct ? h("div", { class: "actions" }, completeBtn, escalateBtn) : null);
       })));
     } catch (e) {
       if (!root.isConnected) return;
@@ -459,7 +466,7 @@ export function renderTasksView(root, query) {
       });
       addBtn.style.cssText = TOUCH_STYLE;
       handoffSlot.replaceChildren(
-        h("div", { class: "actions" }, h("h3", {}, SW.t("prod_handoff_title")), addBtn),
+        h("div", { class: "actions" }, h("h3", {}, SW.t("prod_handoff_title")), canAct ? addBtn : null),
         handoffs.length
           ? h("ul", { class: "stack" }, handoffs.map(ho => {
             const hoId = ho.handoff_id || ho.id;
@@ -468,7 +475,7 @@ export function renderTasksView(root, query) {
               h("p", {}, ho.notes || SW.t("common_unknown"), " · ", stamp(ho.created_at)),
               snapText ? h("p", { class: "mono muted" }, snapText) : null,
             );
-            if (hoId && !ho.acknowledged_at) {
+            if (hoId && !ho.acknowledged_at && canAct) {
               const ackBtn = SW.btn(SW.t("prod_handoff_ack_btn"), {
                 action: "ack-handoff",
                 run: async () => {
@@ -491,7 +498,7 @@ export function renderTasksView(root, query) {
   }
 
   kindFilter._control.addEventListener("change", () => { later(loadTasks()); });
-  root.append(autoSlot, h("h2", {}, SW.t("prod_nav_tasks")), kindFilter, tasksSlot, handoffSlot);
+  root.append(autoSlot, h("h2", {}, SW.t("prod_nav_tasks")), canAct ? null : permNote("production.fleet.ready"), kindFilter, tasksSlot, handoffSlot);
   later(loadTasks());
   later(loadHandoffs());
 }
