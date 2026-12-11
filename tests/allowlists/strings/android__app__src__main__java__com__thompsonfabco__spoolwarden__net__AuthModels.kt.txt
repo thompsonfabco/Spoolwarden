@@ -1,2 +1,7 @@
+android/app/src/main/java/com/thompsonfabco/spoolwarden/net/AuthModels.kt | CHALLENGE | wire identifier (enterprise sign-in state), never shown
+android/app/src/main/java/com/thompsonfabco/spoolwarden/net/AuthModels.kt | NEED | wire identifier (enterprise sign-in state), never shown
 android/app/src/main/java/com/thompsonfabco/spoolwarden/net/AuthModels.kt | login_required | wire identifier (API error code), never shown
+android/app/src/main/java/com/thompsonfabco/spoolwarden/net/AuthModels.kt | mfa_enroll_required | wire identifier (enterprise auth response field), never shown
+android/app/src/main/java/com/thompsonfabco/spoolwarden/net/AuthModels.kt | mfa_required | wire identifier (enterprise auth response field), never shown
 android/app/src/main/java/com/thompsonfabco/spoolwarden/net/AuthModels.kt | must_change_password | wire identifier (enterprise auth response field), never shown
+android/app/src/main/java/com/thompsonfabco/spoolwarden/net/AuthModels.kt | phr_enroll_required | wire identifier (enterprise auth response field), never shown

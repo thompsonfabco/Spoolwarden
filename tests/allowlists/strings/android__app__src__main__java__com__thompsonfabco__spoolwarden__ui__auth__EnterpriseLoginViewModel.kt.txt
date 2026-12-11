@@ -5,6 +5,8 @@ android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/auth/EnterpriseLoginV
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/auth/EnterpriseLoginViewModel.kt | S256 | wire identifier (PKCE code_challenge_method), never shown
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/auth/EnterpriseLoginViewModel.kt | SHA-256 | JCA digest algorithm name, never shown
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/auth/EnterpriseLoginViewModel.kt | Sign-in failed. | fallback ViewModel sign-in error, moves to catalogue in follow-up
+android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/auth/EnterpriseLoginViewModel.kt | This account must finish setup (change password or enrol multi-factor) on the Hub web page before it can sign in here. | fallback ViewModel restricted sign-in error, matches catalogue key ent_signin_setup_required
+android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/auth/EnterpriseLoginViewModel.kt | This account needs a second sign-in step (multi-factor). The app cannot complete it yet. Finish it on the Hub web page. | fallback ViewModel NEED sign-in error, matches catalogue key ent_signin_second_step_required
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/auth/EnterpriseLoginViewModel.kt | admins_local_only | wire code (federated admin sign-in refused), never shown
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/auth/EnterpriseLoginViewModel.kt | android | wire identifier (client_type value the consent page names), never shown
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/auth/EnterpriseLoginViewModel.kt | client_type | wire identifier (client-login query parameter), never shown
