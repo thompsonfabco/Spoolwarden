@@ -504,6 +504,12 @@ private val HEX = Regex("[0-9A-Fa-f]{6}")
 /** The example in "Enter 6 hex digits, e.g. 2B2B2E." (05-android-app 6.3). */
 private const val EXAMPLE_HEX = "2B2B2E"
 
+/**
+ * Reports what was typed in a number field: the number, or null for blank text and for text that is not a number, so the
+ * view model never keeps the number typed before the edit while the field shows an error.
+ */
+internal fun typedNumber(text: String, parse: (String) -> Double?, onChange: (Double?) -> Unit) = onChange(parse(text))
+
 /** Grams, degrees or a count: shows its check after it loses focus. [whole]: a whole number (0 shows the error). */
 @Composable
 private fun NumberRow(
@@ -534,8 +540,7 @@ private fun NumberRow(
         value = text,
         onValueChange = {
             text = it
-            val v = parse(it)
-            if (it.isBlank() || v != null) onChange(v)
+            typedNumber(it, ::parse, onChange)
         },
         enabled = ctx.enabled, singleLine = true, isError = error != null,
         label = { Text(stringResource(label)) },
