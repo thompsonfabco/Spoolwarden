@@ -1567,8 +1567,11 @@ Besides the Weigh Station, the Hub can read tags from other tag readers that rep
 example a Tag Reader on a printer. List them in `/etc/filament-kit/config.json`:
 
 ```
-"tag_sources": [{"name": "printer", "url": "http://printer-reader.local:5002/last-tag"}]
+"tag_sources": [{"name": "printer", "url": "https://printer-reader.local:5002/last-tag"}]
 ```
+
+Use `https://`: the readers serve HTTPS, and `sudo spoolwarden status` shows a failure for an `http://` address that is
+not on the Hub itself.
 
 Each address must answer a GET with JSON like `{"status": "ok", "nfc_id": "04A1B2C3", "read_at_unix": ...,
 "age_seconds": 12}` (the station's own `/last-tag` speaks the same). The newest tap across all readers and the
