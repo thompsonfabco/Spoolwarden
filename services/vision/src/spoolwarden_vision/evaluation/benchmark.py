@@ -65,7 +65,9 @@ def _eval_samples(
         if pred.sealed == gt.sealed:
             sealed_exact += 1
 
-    n = max(1, len(latencies))
+    if not latencies:  # no sample's image is on disk (the seed photos were not fetched): nothing was measured
+        return {"tier": tier_name, "samples": 0}
+    n = len(latencies)
     return {
         "tier": tier_name,
         "samples": len(latencies),
