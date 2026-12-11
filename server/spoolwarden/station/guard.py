@@ -80,7 +80,7 @@ def allowed(caller: str, method: str, path: str, has_session: bool, from_page: b
     if caller == LISTED:
         # the station's own page (it adds `page=1` to what it asks) shows data only while it holds a session, even on an
         # address of the allow-list: when the session ends the page is refused and goes back to its sentence
-        return has_session or not (from_page and method == "GET" and path in SESSION_GET)
+        return has_session or not (from_page and method == "GET" and (path in SESSION_GET or path.startswith("/photo/")))
     if method == "POST":
         return path == "/session" or (has_session and path in ("/settings", "/flow"))
     return has_session and (path in SESSION_GET or path.startswith("/photo/"))
