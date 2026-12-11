@@ -44,10 +44,7 @@ HEADERS = {
     "X-Content-Type-Options": "nosniff",
 }
 
-# the page's icon: a filament spool as an inline SVG, so the browser does not ask the Hub for /favicon.ico (a 404 once per session); the "t" of the
-# namespace is percent-encoded so that no "http" string stands in the page (a namespace is a name, not an address the page loads)
-FAVICON = ("data:image/svg+xml,%3Csvg xmlns=%27ht%74p://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Ccircle cx=%2716%27 cy=%2716%27 r=%2714%27 fill=%27%232e8cd6%27/%3E"
-           "%3Ccircle cx=%2716%27 cy=%2716%27 r=%276%27 fill=%27%23d2d6de%27/%3E%3Ccircle cx=%2716%27 cy=%2716%27 r=%272.5%27 fill=%27%23181c24%27/%3E%3C/svg%3E")
+FAVICON = "/setup/shared/icon.svg"      # the page's icon (web-shared/icon.svg, served same-origin under img-src 'self'), so no /favicon.ico 404
 
 MAX_BODY = 16 * 1024
 CHECK_GAP = 3.0
