@@ -324,8 +324,7 @@ def test_status_has_the_storage_row_and_it_needs_a_look_past_a_limit(capsys, mon
     rows = list(status.alerts_rows({}))
     storage = next(r for r in rows if r.key == "hub.storage")
     assert storage.state == status.OK and storage.group == "Hub"
-    assert storage.text == "Storage: 900 GB free of 1.0 TB (10.0 % used)".replace("1.0 TB", "1.0 TB") or \
-        storage.text.startswith("Storage: 900 GB free of ")
+    assert storage.text == "Storage: 900 GB free of 1.0 TB (10 % used)"
     monkeypatch.setattr(alerts.shutil, "disk_usage", lambda p: type("U", (), {"total": 100 * GB, "used": 86 * GB,
                                                                              "free": 14 * GB})())
     warn = next(r for r in status.alerts_rows({}) if r.key == "hub.storage")
