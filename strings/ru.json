@@ -6901,7 +6901,7 @@
   "inventory_delete": "Удалить",
   "inventory_delete_vendor_title": "Удалить этого производителя?",
   "inventory_delete_filament_title": "Удалить этот филамент?",
-  "inventory_delete_body": "Ничего это не использует. Отменить это действие нельзя.",
+  "inventory_delete_body": "Если это ещё используется, удалить нельзя. Отменить это действие нельзя.",
   "inventory_deleted": "Удалено.",
   "inventory_in_use": "Это всё ещё используется, поэтому удалить нельзя.",
   "inventory_in_use_count": "Это всё ещё используется ({count}), поэтому удалить нельзя.",

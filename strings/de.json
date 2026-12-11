@@ -6613,7 +6613,7 @@
   "inventory_delete": "Löschen",
   "inventory_delete_vendor_title": "Diesen Hersteller löschen?",
   "inventory_delete_filament_title": "Dieses Filament löschen?",
-  "inventory_delete_body": "Nichts verwendet das noch. Das lässt sich nicht rückgängig machen.",
+  "inventory_delete_body": "Wird es noch verwendet, lässt es sich nicht löschen. Das lässt sich nicht rückgängig machen.",
   "inventory_deleted": "Gelöscht.",
   "inventory_in_use": "Wird noch verwendet und kann daher nicht gelöscht werden.",
   "inventory_in_use_count": "Wird noch von {count} verwendet und kann daher nicht gelöscht werden.",

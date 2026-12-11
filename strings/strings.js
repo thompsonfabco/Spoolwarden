@@ -6182,7 +6182,7 @@ window.SW_TEXT = Object.freeze({
   "inventory_delete": "Delete",
   "inventory_delete_vendor_title": "Delete this vendor?",
   "inventory_delete_filament_title": "Delete this filament?",
-  "inventory_delete_body": "Nothing uses it. This cannot be undone.",
+  "inventory_delete_body": "If anything still uses it, it cannot be deleted. This cannot be undone.",
   "inventory_deleted": "Deleted.",
   "inventory_in_use": "It is still in use, so it cannot be deleted.",
   "inventory_in_use_count": "It is still used by {count}, so it cannot be deleted.",
