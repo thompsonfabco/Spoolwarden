@@ -174,6 +174,16 @@ function editGroup(ctx, c, slot) {
     h("div", { class: "group__foot" }, shareNote(ctx.isShareOn()), res, cancel, save));
   form.addEventListener("submit", (e) => { e.preventDefault(); e.stopImmediatePropagation(); store(); });
   slot.g = SW.formGroup(form, { title });
+  // the summary of the invalid fields that SW.formGroup shows on a long form; this form's own submit handler stops that one, so it is made here
+  const summarize = (bad) => {
+    form.querySelector(".group__summary")?.remove();
+    if (form.querySelectorAll(".field").length > 6 && bad.length > 1) {
+      form.querySelector(".group__body").prepend(h("div", { class: "group__summary", role: "alert" },
+        h("p", { textContent: SW.t("field_error_summary", { count: bad.length }) }),
+        h("ul", {}, ...bad.map((f) => h("li", {}, h("a", { href: "#" + f._control.id, textContent: f.querySelector(".field__label").firstChild.textContent,
+          on: { click: (e) => { e.preventDefault(); f._control.focus(); } } }))))));
+    }
+  };
   async function store() {
     const values = {}, bad = [];
     for (const f of REC_FIELDS) {
@@ -183,6 +193,7 @@ function editGroup(ctx, c, slot) {
       SW.fieldError(fields[f.key], ok ? null : v);
       if (!ok) bad.push(fields[f.key]); else if (!recSame(f, s.values[f.key], v)) values[f.key] = v;
     }
+    summarize(bad);
     if (bad.length) { bad[0]._control.focus(); return; }
     if (!Object.keys(values).length) { SW.result(res, "neutral", SW.t("common_nothing_changed")); return; }
     const controls = REC_FIELDS.map((f) => fields[f.key]._control);
