@@ -68,9 +68,17 @@ async function _apiImpl(path, body, steppedUp = false) {
     }
     throw Object.assign(new Error(SW.t("common_hub_no_answer")), { unreachable: true });
   }
-  clearTimeout(timer);
   let data, hubAnswered = false;
-  try { data = await r.json(); hubAnswered = !!(data && typeof data === "object"); } catch { data = { error: `HTTP ${r.status}` }; }
+  try { data = await r.json(); hubAnswered = !!(data && typeof data === "object"); } catch {
+    // the timer runs until the body is read: a body that stops half-way ends here as a timeout, not as a request that never ends
+    if (ctrl.signal.aborted) {
+      clearTimeout(timer);
+      hooks.hubJobs().down();
+      throw Object.assign(new Error(SW.t("common_timeout")), { timeout: true });
+    }
+    data = { error: `HTTP ${r.status}` };
+  }
+  clearTimeout(timer);
   if ((r.status === 502 || r.status === 503 || r.status === 504) && !hubAnswered) hooks.hubJobs().down();
   else hooks.hubJobs().up();
   if (r.status === 403 && data && data.code === "step_up_required" && !steppedUp && path !== "auth/step-up/verify"

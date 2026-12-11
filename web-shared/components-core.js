@@ -152,19 +152,25 @@ export async function api(path, o = {}) {
   const init = { method, credentials: "same-origin", headers, signal: ctrl ? ctrl.signal : o.signal };
   if (reqBody !== undefined) init.body = reqBody;
   let r, data = null;
-  try { r = await conf.fetch(conf.base + path, init); }
-  catch (e) {
-    if (timedOut) { if (conf.down) conf.down(); throw new HubError({ unreachable: true, timeout: true, message: t("common_timeout") }); }
-    if (e && e.name === "AbortError") throw e;
-    if (conf.down) conf.down();
-    throw new HubError({ unreachable: true });
-  }
-  finally {
+  try {
+    try { r = await conf.fetch(conf.base + path, init); }
+    catch (e) {
+      if (timedOut) { if (conf.down) conf.down(); throw new HubError({ unreachable: true, timeout: true, message: t("common_timeout") }); }
+      if (e && e.name === "AbortError") throw e;
+      if (conf.down) conf.down();
+      throw new HubError({ unreachable: true });
+    }
+    if (conf.up) conf.up();
+    // the timer and the caller's abort still hold while the body is read: a body that stops half-way ends as a timeout
+    try { data = await r.json(); } catch (e) {
+      if (timedOut) { if (conf.down) conf.down(); throw new HubError({ unreachable: true, timeout: true, message: t("common_timeout") }); }
+      if (e && e.name === "AbortError") throw e;
+      data = null;
+    }
+  } finally {
     clearTimeout(timer);
     if (onAbort) o.signal.removeEventListener("abort", onAbort);
   }
-  if (conf.up) conf.up();
-  try { data = await r.json(); } catch (e) { data = null; }
   if (data && data.trust_gone && lock.state === "trusted") setLock("locked");
   if (!r.ok || !data || data.error) {
     throw new HubError({ status: r.status, error: data && data.error, message: data && data.message,
