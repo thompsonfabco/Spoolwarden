@@ -959,7 +959,7 @@ READY = {
   }
   button('Discard', $('.add__draft')).click();
   await until('the sheet', () => $('dialog[open]'));
-  need('it asks', text('dialog[open] .dialog__title') === 'Discard this add?' && text('dialog[open] .dialog__text').startsWith('The 1 spool on this phone is deleted.') && button('Keep', $('dialog[open]')));
+  need('it asks', text('dialog[open] .dialog__title') === 'Discard this add?' && text('dialog[open] .dialog__text').startsWith('The 1 spool in this browser is deleted.') && button('Keep', $('dialog[open]')));
 """,
     "draft_other_tab": r"""
   await waitPage(); await newFilament('Elegoo', 'PLA Red', 'PLA', '160');
