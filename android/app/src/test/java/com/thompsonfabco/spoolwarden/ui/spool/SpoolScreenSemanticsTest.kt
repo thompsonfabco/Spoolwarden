@@ -210,7 +210,7 @@ class SpoolScreenSemanticsTest {
         auditAllFour(
             listOf(
                 "Polymaker", "PolyTerra PLA Charcoal Black", "620 g left", "of 1000 g", "62 % left", "Update weight",
-                "Load into a printer", "Move", "Location", "Workshop X1 A1", "04A1B2", "Opened", "41", "140 g", "L-77",
+                "Load into a printer", "Move", "Location", "Workshop X1 A1", "04A1B2", "Opened", "Polymaker PolyTerra PLA Charcoal Black", "140 g", "L-77",
             ),
             listOf("Details"),
         )

@@ -229,6 +229,19 @@ private fun Header(spool: SpoolSummary, tag: String?) {
     }
 }
 
+/** The weight a sealed spool was weighed at, when it differs from its full weight; null for an untouched one. */
+internal fun sealedWeighedGrams(spool: SpoolSummary): Double? {
+    val left = spool.remaining ?: return null
+    val total = spool.total ?: return left.takeIf { it > 0 }
+    return left.takeIf { kotlin.math.abs(it - total) >= WEIGHED_EPSILON }
+}
+
+/** Grams of difference under which a sealed spool's weight counts as its full weight (scale noise). */
+private const val WEIGHED_EPSILON = 0.5
+
+/** The Details row "Filament": its name (brand and name), or the id when the Hub sent no name; null when it sent no filament. */
+internal fun filamentRowValue(spool: SpoolSummary): String? = spool.filamentId?.let { spool.title.ifBlank { it.toString() } }
+
 /** What is left: the weight and the level bar; "Sealed · 1000 g" and no bar for a sealed spool; "Empty" for a used up one. */
 @Composable
 private fun Remaining(spool: SpoolSummary) {
@@ -239,10 +252,16 @@ private fun Remaining(spool: SpoolSummary) {
             SwIcon(R.drawable.sw_st_hollow, null, tint = colors.muted)
             Text(stringResource(R.string.common_empty), style = MaterialTheme.typography.titleMedium)
         }
-        SpoolState.Sealed -> Text(
-            spool.total?.let { stringResource(R.string.spool_sealed_total, formatGrams(it)) } ?: stringResource(R.string.common_sealed),
-            style = SpoolwardenTheme.type.number,
-        )
+        SpoolState.Sealed -> Column(verticalArrangement = Arrangement.spacedBy(space.s1)) {
+            Text(
+                spool.total?.let { stringResource(R.string.spool_sealed_total, formatGrams(it)) } ?: stringResource(R.string.common_sealed),
+                style = SpoolwardenTheme.type.number,
+            )
+            // the Hub keeps a weighed spool sealed: the weight it was weighed at still shows
+            sealedWeighedGrams(spool)?.let {
+                Text(stringResource(R.string.spool_left_grams, formatGrams(it)), style = MaterialTheme.typography.bodyMedium, color = colors.muted)
+            }
+        }
         SpoolState.Opened -> {
             val left = spool.remaining ?: return
             val total = spool.total
@@ -337,7 +356,7 @@ private fun Details(spool: SpoolSummary) {
                 },
             ),
         )
-        spool.filamentId?.let { add(stringResource(R.string.recent_col_filament) to it.toString()) }
+        filamentRowValue(spool)?.let { add(stringResource(R.string.recent_col_filament) to it) }
         spool.emptyWeight?.let { add(stringResource(R.string.common_field_empty_spool_weight) to stringResource(R.string.common_grams, formatGrams(it))) }
         spool.lot?.let { add(stringResource(R.string.common_field_lot) to it) }
     }

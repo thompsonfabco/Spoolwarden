@@ -100,7 +100,7 @@ internal fun spoolSaid(spool: SpoolSummary): String = pluralStringResource(
     spool.title, spool.id.toString(), spool.material, spool.location.orEmpty(),
     spool.remaining?.roundToInt() ?: 0,
 ).split(", ").let { if (spool.remaining == null) it.dropLast(1) else it }
-    .filter { it.isNotBlank() && !it.startsWith(" ") }.joinToString(", ")
+    .map { it.trim() }.filter { it.isNotEmpty() }.joinToString(", ")
 
 /**
  * A spool as a tile (02-components 6.1, 7.4) for `CollectionStyle.Tiles`: the large spool ring with "62 %" and "620 g
@@ -166,7 +166,7 @@ internal fun SpoolRow(spool: SpoolSummary, modifier: Modifier = Modifier, onClic
         ColorSwatch(spool.colorHex)
         Column(Modifier.weight(1f).padding(vertical = space.s2)) {
             Text(
-                spool.title, style = MaterialTheme.typography.bodyLarge,
+                spool.title.ifBlank { stringResource(R.string.spool_title, spool.id.toString()) }, style = MaterialTheme.typography.bodyLarge,
                 color = if (enabled) colors.text else colors.muted,
             )
             Text(monoNumbers(spoolLine(spool)), style = MaterialTheme.typography.bodySmall, color = colors.muted)
