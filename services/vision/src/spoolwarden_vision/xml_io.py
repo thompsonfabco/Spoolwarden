@@ -67,13 +67,22 @@ def to_xml_string(root: StdET.Element, declaration: bool = True) -> str:
     return body + "\n"
 
 
-def write_xml_atomic(path: str | Path, root: StdET.Element) -> Path:
-    """Atomically write an XML Element to disk with UTF-8 encoding and LF line endings."""
+def write_xml_atomic(path: str | Path, root: StdET.Element, mode: int | None = None) -> Path:
+    """Atomically write an XML Element to disk with UTF-8 encoding and LF line endings. With `mode` (a file that holds a
+    secret: 0o600) the new file has exactly that mode from its creation, whatever the umask."""
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = target.with_name(target.name + ".tmp")
     content = to_xml_string(root, declaration=True)
-    with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+    if mode is not None:
+        tmp.unlink(missing_ok=True)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+        if hasattr(os, "fchmod"):
+            os.fchmod(fd, mode)
+        opened = os.fdopen(fd, "w", encoding="utf-8", newline="\n")
+    else:
+        opened = open(tmp, "w", encoding="utf-8", newline="\n")
+    with opened as fh:
         fh.write(content)
         fh.flush()
         os.fsync(fh.fileno())

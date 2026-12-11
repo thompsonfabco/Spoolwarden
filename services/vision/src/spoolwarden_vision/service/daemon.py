@@ -114,7 +114,7 @@ def save_service_config(cfg: dict[str, Any], path: str | Path | None = None) -> 
     if cfg.get("feedback_endpoint"):
         attrs["feedback-endpoint"] = str(cfg["feedback_endpoint"])
     root = StdET.Element("service-config", attrib=attrs)
-    return write_xml_atomic(target, root)
+    return write_xml_atomic(target, root, mode=0o600)      # holds the bearer token
 
 
 class FilamentRecognizer:

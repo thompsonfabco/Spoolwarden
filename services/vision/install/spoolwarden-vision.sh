@@ -336,7 +336,8 @@ export SPOOLWARDEN_VISION_STATE_DIR="${STATE_DIR}"
 CFG_FILE="${STATE_DIR}/service_config.xml"
 if [[ ! -f "$CFG_FILE" ]]; then
   TOKEN=$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')
-  python3 - "$CFG_FILE" "$TIER" "$HOST" "$PORT" "$TOKEN" "$FEEDBACK_OPT_IN" "$FEEDBACK_ENDPOINT" <<'PYEOF'
+  # the file holds the bearer token: it is created 0600 (umask 077 for this one write), never readable for a moment
+  ( umask 077 && python3 - "$CFG_FILE" "$TIER" "$HOST" "$PORT" "$TOKEN" "$FEEDBACK_OPT_IN" "$FEEDBACK_ENDPOINT" <<'PYEOF'
 import sys, xml.etree.ElementTree as ET
 cfg_path, tier, host, port, token, fb_opt, fb_ep = sys.argv[1:]
 attrs = {
@@ -353,6 +354,7 @@ if fb_ep:
 root = ET.Element("service-config", attrib=attrs)
 ET.ElementTree(root).write(cfg_path, encoding="utf-8", xml_declaration=True)
 PYEOF
+  )
   chmod 600 "$CFG_FILE"
 else
   log "Preserving existing config, token, keys, and feedback queue in ${STATE_DIR}."
