@@ -1165,6 +1165,8 @@
   "features_drawer_apply": "Apply",
   "features_drawer_loading": "Reading what changes.",
   "features_drawer_nothing": "Nothing",
+  "features_note_on": "Turned on {feature}; it needs {list}, now on too.",
+  "features_note_off": "Turned off {feature}; that also turns off: {list}.",
   "features_drawer_off": "Turn off {feature}?",
   "features_drawer_on": "Turn on {feature}?",
   "features_drawer_public_placeholder": "https://hub.example/filament",

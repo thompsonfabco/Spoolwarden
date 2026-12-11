@@ -1191,6 +1191,8 @@
   "features_drawer_apply": "Применить",
   "features_drawer_loading": "Определение изменений…",
   "features_drawer_nothing": "Ничего",
+  "features_note_on": "Включено: {feature}; ему нужны {list}, они тоже включены.",
+  "features_note_off": "Выключено: {feature}; это также выключает: {list}.",
   "features_drawer_off": "Выключить «{feature}»?",
   "features_drawer_on": "Включить «{feature}»?",
   "features_drawer_public_placeholder": "https://hub.example/filament",

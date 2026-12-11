@@ -1165,6 +1165,8 @@
   "features_drawer_apply": "Anwenden",
   "features_drawer_loading": "Änderungen werden ermittelt.",
   "features_drawer_nothing": "Nichts",
+  "features_note_on": "{feature} eingeschaltet; es braucht {list}, jetzt ebenfalls an.",
+  "features_note_off": "{feature} ausgeschaltet; dadurch wird auch ausgeschaltet: {list}.",
   "features_drawer_off": "{feature} ausschalten?",
   "features_drawer_on": "{feature} einschalten?",
   "features_drawer_public_placeholder": "https://hub.example/filament",

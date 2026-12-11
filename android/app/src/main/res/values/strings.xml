@@ -1370,6 +1370,10 @@
     <string name="features_drawer_apply">Apply</string>
     <string name="features_drawer_loading">Reading what changes.</string>
     <string name="features_drawer_nothing">Nothing</string>
+    <!-- 1=feature 2=list -->
+    <string name="features_note_on">Turned on %1$s; it needs %2$s, now on too.</string>
+    <!-- 1=feature 2=list -->
+    <string name="features_note_off">Turned off %1$s; that also turns off: %2$s.</string>
     <!-- 1=feature -->
     <string name="features_drawer_off">Turn off %1$s?</string>
     <!-- 1=feature -->

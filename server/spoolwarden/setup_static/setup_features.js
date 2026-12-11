@@ -31,6 +31,16 @@ const featureName = (n) => {
 const featureLine = (m) => cataloguedText("features_line_" + m.name, m.description);
 const needsOf = (m) => m.needs.map((n) => (S.modules.some((x) => x.name === n) ? featureName(n) : n)).join(", ");
 
+// the Hub's sentences about what a switch takes along name the internal keys (web, local_intake): say them in the plain names
+function featureNotes(p) {
+  if (!p.name || !p.notes.length || !Array.isArray(p.after)) return p.notes;
+  const was = S.modules.filter((m) => m.on).map((m) => m.name), now = new Set(p.after);
+  const named = (list) => list.map(featureName).join(", ");
+  const taken = p.on ? p.after.filter((n) => !was.includes(n) && n !== p.name) : was.filter((n) => !now.has(n) && n !== p.name);
+  if (!taken.length) return p.notes;
+  return [SW.t(p.on ? "features_note_on" : "features_note_off", { feature: featureName(p.name), list: named(taken) })];
+}
+
 let featuresFilter = "all";          // the collection's filter survives a redraw
 let drawerOpen = false;              // one preview drawer at a time (the address opens it, so a redraw must not open a second)
 const isDrawerOpen = () => drawerOpen && !!document.querySelector("dialog[open].dialog--drawer");
@@ -213,7 +223,7 @@ async function previewDrawer(o) {
     fields.ready = true;
     const more = moreAsked ? await moreAsked : null;
     body.replaceChildren(...[
-      ...p.notes.map((n) => h("p", { class: "muted", textContent: n })),
+      ...featureNotes(p).map((n) => h("p", { class: "muted", textContent: n })),
       more,
       h("p", {}, h("span", { class: "features__after", textContent: SW.t("features_drawer_afterwards") }), " ",
         p.after.length ? p.after.map(featureName).join(", ") : SW.t("features_drawer_nothing")),
