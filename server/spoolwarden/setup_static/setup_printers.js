@@ -245,7 +245,7 @@ new MutationObserver(() => { if (titleOverride && shellHooks.tabNow() === PRINTE
 globalThis.addEventListener("hashchange", () => { if (shellHooks.tabNow() !== PRINTERS) { stopRowLives(); titleOverride = null; clearAddonOut(); } });
 
 function printersMeta(list, found) {
-  const on = list.filter((p) => p.configured), up = on.filter((p) => stateOf(p) === "connected").length;
+  const on = list.filter((p) => p.configured), up = on.filter((p) => ["connected", "unknown_model"].includes(stateOf(p))).length;
   return E("p", "page-head__meta printers-meta", [E("span", null, SW.t("printers_meta_total", { count: on.length })),
     on.length ? SW.status("connected", { text: SW.t("printers_meta_connected", { count: up }) }) : null,
     on.length - up > 0 ? SW.status("offline", { text: SW.t("printers_meta_offline", { count: on.length - up }) }) : null,
