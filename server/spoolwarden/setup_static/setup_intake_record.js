@@ -21,7 +21,13 @@ export const REC_FIELD = Object.fromEntries(REC_FIELDS.map((f) => [f[0], f]));
 
 export const histPath = (id, what) => `intake/history/${encodeURIComponent(id)}${what ? "/" + what : ""}`;
 export const recPhoto = (id, n) => "/setup/api/" + histPath(id, `photos/${n}`);
-export const recTime = (at) => (at || "").slice(0, 16).replace("T", " ");
+// the time as this browser's clock shows it, like the rest of the page; a time with no zone (or none that reads) is shown as it came
+const recTwo = (n) => String(n).padStart(2, "0");     // a number as two digits
+export const recTime = (at) => {
+  const d = new Date(at || "");
+  if (Number.isNaN(d.getTime()) || !/(Z|[+-]\d\d:?\d\d)$/.test(at)) return (at || "").slice(0, 16).replace("T", " ");
+  return `${d.getFullYear()}-${recTwo(d.getMonth() + 1)}-${recTwo(d.getDate())} ${recTwo(d.getHours())}:${recTwo(d.getMinutes())}`;
+};
 export const recLabel = (k) => SW.t(REC_FIELD[k] ? REC_FIELD[k][1] : k);
 export const recNames = (spools) => [...new Set(spools.map((s) => `${s.vendor} ${s.name}`))].join(", ");
 const REC_FROM = { phone: "recent_source_phone", web: "recent_source_phone", station: "recent_source_station" };

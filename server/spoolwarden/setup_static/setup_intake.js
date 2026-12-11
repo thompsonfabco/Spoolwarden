@@ -112,7 +112,7 @@ function recSummary(r) {
 
 function recRow(r) {
   const cell = (col, key, ...kids) => h("div", { class: "coll__cell", role: "cell", "data-col": col, "data-prio": { added: 2, spool: 3, confidence: 2 }[col] || 1,
-    "data-sort": col === "added" ? r.at : null }, key ? h("span", { class: "coll__key", "aria-hidden": "true" }, key) : null, ...kids);
+    "data-sort": col === "added" ? r.at : col === "title" ? (names || "").toLowerCase() : undefined }, key ? h("span", { class: "coll__key", "aria-hidden": "true" }, key) : null, ...kids);
   const ids = r.spools.map((s) => s.spool_id), names = recNames(r.spools);
   const pick = recStyleCheck(SW.check({ label: SW.t("recent_select_name", { name: names || SW.t("recent_no_spools") }), sr: true, checked: recChosen.has(r.id) }));
   pick._control.classList.add("recent-pick"); pick._control.dataset.id = r.id;
@@ -201,7 +201,7 @@ function listPage(body, d, page) {
     if (!recs.length) {
       selBar.hidden = true;
       fill(list, SW.empty({ icon: "spool", title: SW.t("spools_empty_filtered"),
-        actions: [SW.btn(recT("common_clear_filter"), { action: "clear-filter", run: () => { recentFilter = "all"; if (filter) filter._control.value = "all"; paint(); } })] }));
+        actions: [SW.btn(recT("common_clear_filter"), { action: "clear-filter", run: () => { recentFilter = "all"; if (filter) for (const o of filter.elements) o.checked = o.value === "all"; paint(); } })] }));
       return;
     }
     const pages = Math.max(1, Math.ceil(recs.length / REC_PAGE)), now = Math.min(page, pages), shown = recs.slice((now - 1) * REC_PAGE, now * REC_PAGE);
