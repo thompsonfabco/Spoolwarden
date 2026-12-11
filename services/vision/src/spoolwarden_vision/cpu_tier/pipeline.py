@@ -11,6 +11,7 @@ import cv2
 import numpy as np
 import onnxruntime as ort
 
+from .image_decode import decode_bgr, read_bgr
 from .ocr_helper import create_rapidocr, run_rapidocr
 from .text_parser_io import load_text_parser_npz
 
@@ -167,10 +168,9 @@ class CPUHybridPipeline:
 
     def predict_image(self, image_input: str | Path | bytes | np.ndarray, photo_index: int = 0) -> FilamentItem:
         if isinstance(image_input, (str, Path)):
-            img_bgr = cv2.imread(str(image_input))
+            img_bgr = read_bgr(image_input)
         elif isinstance(image_input, bytes):
-            arr = np.frombuffer(image_input, dtype=np.uint8)
-            img_bgr = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+            img_bgr = decode_bgr(image_input)
         else:
             img_bgr = image_input
 

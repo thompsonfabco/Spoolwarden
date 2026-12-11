@@ -13,6 +13,7 @@ import numpy as np
 from PIL import Image
 
 from ..catalog.matcher import CatalogMatcher
+from ..cpu_tier.image_decode import decode_bgr, read_bgr
 from ..cpu_tier.pipeline import CPUHybridPipeline
 from ..xml_io import CONFIGS_DIR, PROJECT_ROOT, FilamentItem, IntakeReadResult, get_state_dir
 from .prompts import SYSTEM_PROMPT, USER_PROMPT
@@ -188,16 +189,17 @@ class GPUVLMPipeline:
         photo_index: int = 0,
         cpu_prior: FilamentItem | None = None,
     ) -> FilamentItem:
-        import torch
-
         if isinstance(image_input, (str, Path)):
-            pil_img = Image.open(image_input).convert("RGB")
+            bgr = read_bgr(image_input)
         elif isinstance(image_input, bytes):
-            arr = np.frombuffer(image_input, dtype=np.uint8)
-            bgr = cv2.imdecode(arr, cv2.IMREAD_COLOR)
-            pil_img = Image.fromarray(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
+            bgr = decode_bgr(image_input)
         else:
-            pil_img = Image.fromarray(cv2.cvtColor(image_input, cv2.COLOR_BGR2RGB))
+            bgr = image_input
+        if bgr is None or bgr.size == 0:
+            raise ValueError("Invalid or empty image passed to GPUVLMPipeline")
+        pil_img = Image.fromarray(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
+
+        import torch
 
         # Resize to <= 672px max side for fast VLM patch tokenization
         w, h = pil_img.size
