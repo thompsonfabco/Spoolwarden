@@ -331,6 +331,10 @@ def cmd_run(dirs: store.AppDirs, appdata: Path | None, quiet: bool,
                 return 0
             except client.CertChanged as e:
                 return _fail(dirs, echo, str(e), "certificate", role=role)
+            except PermissionError as e:  # RTA-X0156: a preset file is locked (open in another program) or read-only
+                where = e.filename or "a preset file"
+                return _fail(dirs, echo, f"could not open {where}: another program has it open or it is read-only. "
+                             "Close that program; the next run tries again", "crash", cfg, token, role=role)
             except Exception as e:  # noqa: BLE001 - the scheduled task logs it and retries next run
                 return _fail(dirs, echo, f"{type(e).__name__}: {e}", "crash", cfg, token, role=role)
     except store.AlreadyRunning:
