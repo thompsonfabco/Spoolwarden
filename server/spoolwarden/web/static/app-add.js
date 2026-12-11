@@ -248,17 +248,17 @@ export function addTab() {
   // ---- cards + bar + submit ----
   function drawList() { count.textContent = items.length ? String(spoolsOf()) : ""; empty.hidden = items.length > 0; listBox.hidden = !items.length; paintBar(); }
   const addCard = (it) => { const c = buildAddCard(it, { getVendorTare: () => vendorTare, needsLook, line: addLine, saveSoon, changed, removeItem }); cards.set(it._id, c); listBox.append(c.el); return c; };
-  const dropCard = (it) => { const c = cards.get(it._id); if (c) { c.el.remove(); cards.delete(it._id); } };
+  const dropCard = (it) => { const c = cards.get(it._id); if (c) { c.unwatch(); c.el.remove(); cards.delete(it._id); } };
   function removeItem(it) {
     if (working === "add") return;
     const at = items.indexOf(it), c = cards.get(it._id);
-    items.splice(at, 1); c.el.remove(); cards.delete(it._id); drawList(); changed(); listHead.focus(); offerUndo(it, at, c);
+    items.splice(at, 1); c.unwatch(); c.el.remove(); cards.delete(it._id); drawList(); changed(); listHead.focus(); offerUndo(it, at, c);
   }
   function offerUndo(it, at, c) {
     SW.toast(SW.t("add_review_removed"), "ok", { action: { label: SW.t("common_undo"), run: () => {
       if (working === "add") { deferred.push({ it, at, c }); return; }
       if (items.includes(it)) return;
-      const to = Math.min(at, items.length); items.splice(to, 0, it); cards.set(it._id, c); listBox.insertBefore(c.el, listBox.children[to] || null); drawList(); changed();
+      const to = Math.min(at, items.length); items.splice(to, 0, it); cards.set(it._id, c); c.watch(); listBox.insertBefore(c.el, listBox.children[to] || null); drawList(); changed();
     } } });
   }
   const barText = h("p", { class: "add__bar-text", id: SW.uid("bar") });

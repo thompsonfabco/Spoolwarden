@@ -31,9 +31,13 @@ function setupLocationSelect(mk, it) {
     location._control.value = at;
   };
   location._control.value = it.location || ""; paintOptions();
-  storageWatchers.push(() => { if (location._control.isConnected || !location._wasConnected) { if (location._control.isConnected) location._wasConnected = true; paintOptions(); } });
+  const watcher = () => { if (location._control.isConnected || !location._wasConnected) { if (location._control.isConnected) location._wasConnected = true; paintOptions(); } };
+  // a card is repainted when the places change while it is on the screen; one that is removed stops listening (until Undo brings it back)
+  const watch = () => { if (!storageWatchers.includes(watcher)) storageWatchers.push(watcher); };
+  const unwatch = () => { const at = storageWatchers.indexOf(watcher); if (at >= 0) storageWatchers.splice(at, 1); };
+  watch();
   location._control.setAttribute("aria-required", "false");
-  return { location, placeNote };
+  return { location, placeNote, watch, unwatch };
 }
 
 function buildColourField(mk, id, it, edit) {
@@ -88,7 +92,7 @@ export function buildAddCard(it, { getVendorTare, needsLook, line, saveSoon, cha
     paint(); changed(it);
   }
   const { colourField, toolSw } = buildColourField(mk, id, it, edit);
-  const { location, placeNote } = setupLocationSelect(mk, it);
+  const { location, placeNote, watch, unwatch } = setupLocationSelect(mk, it);
   const sealed = SW.toggle({ label: SW.t("common_still_sealed"), checked: !!it.sealed, hint: it.sealed_reason ? SW.t("add_review_reader_reason", { reason: it.sealed_reason }) : undefined });
   sealed._control.addEventListener("change", () => {
     it.sealed = sealed._control.checked; it.location = it.sealed ? SEALED : ""; location._control.value = it.location;
@@ -133,7 +137,7 @@ export function buildAddCard(it, { getVendorTare, needsLook, line, saveSoon, cha
   }
   open(it._open === undefined ? needsLook(it) : it._open); paint();
   return {
-    el, open, paint, place: (text) => { placeNote.textContent = text || ""; }, control: (k) => (fields[k] ? fields[k]._control : null),
+    el, open, paint, watch, unwatch, place: (text) => { placeNote.textContent = text || ""; }, control: (k) => (fields[k] ? fields[k]._control : null),
     problems(list) { it._problems = {}; for (const p of list) it._problems[p.field || "_"] = p.message; for (const [k, f] of Object.entries(fields)) SW.fieldError(f, sentence(it, k)); paint(); },
     showErrors() { for (const [k, f] of Object.entries(fields)) SW.fieldError(f, sentence(it, k)); },
     refill() { if (textOf(it, "tare") !== "") return false; const v = getVendorTare().get(it.vendor.trim().toLowerCase()); if (v == null) return false; fillDefault("tare", v, "brand"); paint(); return true; },
