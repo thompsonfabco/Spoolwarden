@@ -93,8 +93,8 @@ export function initOffline({ getPlace, getTabEnter, pageTitle }) {
     dbBanner.classList.add("ent-db-banner");
     document.getElementById("main").prepend(dbBanner);
   }
-  function dbUnavailable(msg) { dbDown = true; paintDbDown(msg); later(); }
-  function dbRestored() { if (!dbDown) return; dbDown = false; dbMessage = ""; if (dbBanner) dbBanner.remove(); dbBanner = null; }
+  function dbUnavailable(msg) { if (down) hubUp(); dbDown = true; paintDbDown(msg); later(); }     // the Hub answered (with its database error): no "offline" banner beside this one
+  function dbRestored() { if (!dbDown) return; dbDown = false; dbMessage = ""; if (dbBanner) dbBanner.remove(); dbBanner = null; if (!down) refreshPlace(); }
   const seen = new MutationObserver(() => marks());
   function marks() {
     seen.disconnect();
@@ -145,6 +145,10 @@ export function initOffline({ getPlace, getTabEnter, pageTitle }) {
     banner = null;
     if (focused) pageTitle.focus({ preventScroll: true });
     SW.toast(SW.t("shell_banner_back_online"), "ok");
+    refreshPlace();
+  }
+  // what a screen does when the Hub answers again after it could not: read its data again
+  function refreshPlace() {
     const raw = location.hash.slice(1), slash = raw.indexOf("/"), rest = slash >= 0 ? raw.slice(slash + 1) : undefined;
     const place = getPlace(), enter = ["recent", "presets", "printers", "spools"].includes(place) ? getTabEnter(place) : null;
     if (enter) enter(rest);
