@@ -92,12 +92,14 @@ class Run:
     def save(self) -> None:
         sync_io.save_state(self.d, self.st)
 
-    def finish(self, outcome: str, detail: str, app: str = BAMBU) -> str:
-        """Record final run outcome, update waiting/heartbeat state, and return `outcome`."""
+    def finish(self, outcome: str, detail: str, app: str = BAMBU, code: str | None = None) -> str:
+        """Record final run outcome, update waiting/heartbeat state, and return `outcome`.
+        `code` (a refusal's short tag) is kept in the state so the CLI can tell a refusal that heals itself
+        from one that needs someone to act."""
         if outcome == "studio_running":
             detail = self._waiting(app, detail)
         self.log(f"{outcome}: {detail}")
-        self.st["last"] = {"outcome": outcome, "at": self.now, "detail": detail}
+        self.st["last"] = {"outcome": outcome, "at": self.now, "detail": detail, **({"code": code} if code else {})}
         self.st.pop("last_error", None)
         self.save()
         if outcome == "studio_running":
@@ -394,6 +396,12 @@ class Run:
                 return self.finish("studio_running", f"{app} started; build {stamp} not installed yet", app)
             sync_io.clear_marker(self.d)
             detail = f"install of build {stamp} refused ({e.code}): {e.reason}"
+            if e.code == "empty_build":
+                # RTA-X0158: the Hub built no presets for the slicers on this PC; the same build comes back
+                # every run until the Hub builds some, so say what to do instead of passing as a success.
+                detail += ("; the Hub built no presets for the slicers on this PC. Check the product lines and "
+                           "printers on the Hub (sudo spoolwarden presets status)")
+                return self.finish("refused", detail, code="empty_build")
             if e.code == "stale_build" and self.role != "secondary" and self.request(self._tree_hash(self.f.user_filament) if self.f is not None else None):
                 detail += "; asked for a rebuild"
             return self.finish("refused", detail)

@@ -511,7 +511,7 @@ def install(build_dir: Path, folders: StudioFolders | None, dirs: AppDirs, *,
 
     # 1. staged names
     if not any(t.staged for t in targets):
-        raise Refused(f"build {build_dir} has no presets")
+        raise Refused(f"build {build_dir} has no presets", "empty_build")   # RTA-X0158: someone must act
 
     # 2. untrusted G-code, 3. edited / deleted after the build
     unsafe, stop = [], []

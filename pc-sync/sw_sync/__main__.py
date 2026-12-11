@@ -337,8 +337,16 @@ def cmd_run(dirs: store.AppDirs, appdata: Path | None, quiet: bool,
         if echo:
             echo("Another sync run is in progress.")
         return 0
-    # `refused` includes a stale build, which heals itself; `other_pc` needs someone to act
-    return 0 if outcome in sync.OUTCOMES and outcome != "other_pc" else 1
+    return _exit_code(dirs, outcome)
+
+
+def _exit_code(dirs: store.AppDirs, outcome: str) -> int:
+    """0 for an outcome that heals itself (`refused` includes a stale build); 1 when someone has to act:
+    another sync PC (`other_pc`), or a build with no presets for this PC (RTA-X0158)."""
+    if outcome not in sync.OUTCOMES or outcome == "other_pc":
+        return 1
+    last = sync_io.load_state(dirs).get("last") or {}
+    return 1 if outcome == "refused" and last.get("code") == "empty_build" else 0
 
 
 def cmd_watch(dirs: store.AppDirs, appdata: Path | None,
@@ -557,7 +565,9 @@ def cmd_status(dirs: store.AppDirs, appdata: Path | None,
     last = st.get("last") or {}
     if last:
         when = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(float(last.get("at") or 0)))
-        _out(f"Last succeeded:  {last.get('outcome')} at {when}: {last.get('detail', '')}")
+        # RTA-X0158 / X0215: a refusal or another sync PC is not a success.
+        label = "Last run:       " if last.get("outcome") in ("refused", "other_pc") else "Last succeeded: "
+        _out(f"{label} {last.get('outcome')} at {when}: {last.get('detail', '')}")
     elif not failed:
         _out("Last run:        none yet")
     if _task_registered() is False:
