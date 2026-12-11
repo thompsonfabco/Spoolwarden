@@ -29,6 +29,7 @@ import com.thompsonfabco.spoolwarden.ui.theme.Look
 import com.thompsonfabco.spoolwarden.ui.theme.SpoolwardenTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -64,6 +65,19 @@ class ShellTest {
     }
 
     @Test fun theBottomBarHasFiveLabelledDestinationsOf48dpOrMore() = checkFiveDestinations()
+
+    /** RTA-X0231: at font scale 2.0 no bar label breaks into two lines (a word split mid-word). */
+    @Config(sdk = [Build.VERSION_CODES.S], fontScale = 2.0f, qualifiers = "w360dp-h800dp")
+    @Test fun theBottomBarLabelsStayOnOneLineAtFontScaleTwo() {
+        themed { SwNav(selected = Tab.Spools, visible = true, onSelect = {}) { Box(Modifier.fillMaxSize()) } }
+        for (tab in Tab.entries) {
+            val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+            rule.onNodeWithText(context.getString(tab.label), useUnmergedTree = true).fetchSemanticsNode()
+                .config[androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult].action?.invoke(layouts)
+            assertEquals(context.getString(tab.label), 1, layouts.first().lineCount)
+            assertTrue("${context.getString(tab.label)} grows past the cap", layouts.first().layoutInput.density.fontScale <= NAV_LABEL_FONT_SCALE_MAX)
+        }
+    }
 
     @Config(sdk = [Build.VERSION_CODES.S], qualifiers = "w1000dp-h700dp")
     @Test fun theRailHasTheSameFiveDestinations() = checkFiveDestinations()

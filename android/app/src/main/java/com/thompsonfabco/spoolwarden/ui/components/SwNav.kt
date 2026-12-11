@@ -41,6 +41,12 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteScaffoldLayout
 import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteType
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -148,7 +154,7 @@ internal fun SwNav(
                                     drawRect(colors.accentText, Offset(x, 0f), Size(width, size.height))
                                 }
                             },
-                            label = { Text(labels[i], style = labelStyle, fontWeight = if (current) labelWeight else null) },
+                            label = { NavLabel(labels[i], labelStyle, if (current) labelWeight else null) },
                             alwaysShowLabel = true,
                             colors = railColors,
                         )
@@ -194,7 +200,7 @@ internal fun SwNav(
                             onClick = { onSelect(tab) },
                             icon = { Icon(tab) },
                             modifier = Modifier.named(tab),
-                            label = { Text(labels[i], style = labelStyle, fontWeight = if (current) labelWeight else null) },
+                            label = { NavLabel(labels[i], labelStyle, if (current) labelWeight else null) },
                             alwaysShowLabel = true,
                             colors = barColors,
                         )
@@ -409,3 +415,15 @@ private fun Modifier.hairlineToward(layout: NavigationSuiteType, colour: Color, 
             }
         }
     }
+
+/** The largest font scale a bar or rail label grows to: past it the word would split mid-word in a slot of one fifth of the width. */
+internal const val NAV_LABEL_FONT_SCALE_MAX = 1.3f
+
+/** A bar or rail label on one line: it stops growing at [NAV_LABEL_FONT_SCALE_MAX] and ends in an ellipsis if it still does not fit. */
+@Composable
+private fun NavLabel(text: String, style: TextStyle, weight: FontWeight?) {
+    val density = LocalDensity.current
+    CompositionLocalProvider(LocalDensity provides Density(density.density, density.fontScale.coerceAtMost(NAV_LABEL_FONT_SCALE_MAX))) {
+        Text(text, style = style, fontWeight = weight, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
