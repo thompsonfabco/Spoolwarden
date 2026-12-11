@@ -134,6 +134,18 @@ return out;
 """
 
 
+def _click_changed_nothing(clicked) -> bool:
+    """Nothing stored and no saved line. The old test read `A and B or result == ""`, which passed on any stored value."""
+    return clicked["stored"] is None and clicked["result"] in (None, "")
+
+
+def test_the_unchanged_click_check_rejects_a_stored_look():
+    assert _click_changed_nothing({"stored": None, "result": None})
+    assert _click_changed_nothing({"stored": None, "result": ""})
+    assert not _click_changed_nothing({"stored": "console", "result": ""})
+    assert not _click_changed_nothing({"stored": None, "result": "Saved"})
+
+
 def _check_click(page, served_look):
     on, off = [T("theme_console_name")], []
     assert page["start"]["tiles"] == 4 and page["start"]["line"] == [T("theme_console_line"), T("theme_workbench_line"), T("theme_palette_line"), T("theme_panes_line")] and page["start"]["legend"] == T("appearance_theme_title")
@@ -141,7 +153,7 @@ def _check_click(page, served_look):
     assert page["start"]["checked"] == [T(f"theme_{served_look}_name")]                  # the tile of the look shown is the checked one
     assert page["clicked"]["look"] == "console" and page["clicked"]["checked"] == on
     if served_look == "console":                                                         # a click on a tile that is already on changes nothing
-        assert page["clicked"]["stored"] is None and page["clicked"]["result"] is None or page["clicked"]["result"] == ""
+        assert _click_changed_nothing(page["clicked"]), page["clicked"]
     else:
         assert page["clicked"]["stored"] == "console"
         assert page["clicked"]["result"] == T("appearance_theme_saved", name=T("theme_console_name"))
