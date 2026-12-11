@@ -30,10 +30,14 @@ $ErrorActionPreference = 'Stop'
 $dir = Join-Path $env:LOCALAPPDATA 'filament-kit'
 $jks = Join-Path $dir 'release.jks'
 $pwFile = Join-Path $dir 'keystore.pw.dpapi'
-# The JDK in JAVA_HOME, else keytool on PATH.
+# The JDK in JAVA_HOME, else keytool on PATH (RTA-X0369: Test-Path never searches PATH, so resolve it
+# with Get-Command; the bare name stays only for the error message when neither is found).
 $keytool = 'keytool.exe'
 if ($env:JAVA_HOME -and (Test-Path (Join-Path $env:JAVA_HOME 'bin\keytool.exe'))) {
     $keytool = Join-Path $env:JAVA_HOME 'bin\keytool.exe'
+} else {
+    $onPath = Get-Command 'keytool' -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($onPath) { $keytool = $onPath.Source }
 }
 $MinPassphrase = 12
 
@@ -168,7 +172,7 @@ if (Test-Path $jks) {
     Write-Error "Keystore already exists at $jks; refusing to overwrite."
     exit 1
 }
-if (-not (Test-Path $keytool)) { Write-Error "keytool not found at $keytool"; exit 1 }
+if (-not (Test-Path $keytool)) { Write-Error "keytool not found: set JAVA_HOME to a JDK or put its bin folder on PATH"; exit 1 }
 New-Item -ItemType Directory -Force -Path $dir | Out-Null
 $pw = New-RandomPassword
 # Save the password BEFORE the keystore exists: a keystore whose password was never saved can never sign an
