@@ -15,7 +15,7 @@ from test_hub_page_audit import _serve, hub_app  # noqa: F401
 from test_hub_presets_ui import AsHttps, T, _drive
 from test_setup_page import CODE
 
-from spoolwarden import modules
+from spoolwarden import __version__, modules
 
 UNIT = modules.MODULES["server"].units[0]     # the Hub's own service: listed whenever the Hub runs, not the first in the list
 
@@ -55,6 +55,7 @@ class StubHub:
         self.app, self.rows, self.calls = app, rows, []
         self.undo = {}                           # id -> (status, body): what the next undo of it answers
         self.report_text = "Spoolwarden report\nversion 1\n"
+        self.job_text = None                     # set when a report was asked for: what the Hub's job log then holds
 
     def find(self, id):
         return next(e for e in self.rows if str(e["id"]) == str(id))
@@ -83,6 +84,10 @@ class StubHub:
             data = json.loads(b"".join(chunks))
             data["history"] = {**(data.get("history") or {}), "activity": True, "report": True, "event_undo": True, "exports": ["activity"]}
             return await self.reply(send, status, data)
+        if name == "job" and self.job_text is not None:      # the job the report started: it has run and ended
+            start = int(parse_qs(scope["query_string"].decode()).get("from", ["0"])[0])
+            return await self.reply(send, 200, {"seen": True, "name": "check", "running": False, "exit": 0, "lost": False, "version": __version__,
+                                                "redacted": True, "progress": 1, "step": None, "text": self.job_text[start:], "next": len(self.job_text)})
         if name == "logs" or name == "logs/units":
             self.calls.append((name, None))
             return await self.app(scope, receive, send)
@@ -116,6 +121,7 @@ class StubHub:
         if sent.get("code") != CODE:
             return await self.reply(send, 403, {"error": "the setup code is needed", "field": "code"})
         if name == "report":
+            self.job_text = "Collecting the report\n"
             return await self.reply(send, 200, {"started": True})
         if name == "report/download":
             return await self.reply(send, 200, self.report_text.encode(), "text/plain; charset=utf-8",
@@ -332,13 +338,14 @@ await unlock();
 out.labels = [text($('[data-action="collect-report"]')), text($('[data-action="download-report"]'))];
 out.about = text($(".logs__report p"));
 $('[data-action="collect-report"]').click();
-await until(() => $(".jobstrip, .job-strip, .chip--job, [data-job]") || true, "the job strip");
-await sleep(800);
+await until(() => $("#job[data-state=done]"), "the job strip to show the job done");
+out.strip = text($("#job .job__text"));
 out.result = text($(".logs__report .result"));
 """)
     assert page["labels"] == ["Collect a Hub report", "Download the latest report"]
     assert "Addresses, serial numbers and names are left out" in page["about"]
     assert [c for c in stub.calls if c[0].startswith("report")] == [("report", "code")]
+    assert "Checking for updates" in page["strip"] and "done" in page["strip"]                        # the strip followed the request to its end
     assert page["result"] in (None, "")                                                                # the job strip follows the job: nothing is left in the card
 
 
