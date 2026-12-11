@@ -476,7 +476,7 @@ def test_stage3_quarantine_statusbroker_wss_accept_and_reinstall_clears_client(t
     assert broker_env["print"]["nozzle_temper"] == 212.5
     assert broker_env["print"]["bed_temper"] == 61.0
     assert broker_env["print"]["chamber_temper"] == 34.0
-    assert broker_env["print"]["mc_remaining_time"] == 900
+    assert broker_env["print"]["mc_remaining_time"] == 15  # 900 s in minutes (RTA-X0147)
 
     # 2. WSS Sec-WebSocket-Accept validation, exact 101 check, masked server frame, and max_frame_bytes cap
     with _WssMockServer(cert_good, key_good, {"state": "idle"}, bad_accept=True) as wss_bad:

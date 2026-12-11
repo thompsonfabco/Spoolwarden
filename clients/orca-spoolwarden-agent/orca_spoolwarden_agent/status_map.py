@@ -6,6 +6,9 @@ STATE_MAP = {
     "ready": "IDLE",
     "printing": "RUNNING",
     "running": "RUNNING",
+    "preparing": "PREPARE",
+    "prepare": "PREPARE",
+    "slicing": "SLICING",
     "paused": "PAUSE",
     "pause": "PAUSE",
     "finished": "FINISH",
@@ -65,6 +68,15 @@ def clear_stale_state(*, reason: str = "disconnected") -> dict:
     }
 
 
+def _remaining_minutes(snapshot: dict) -> int:
+    """Orca's mc_remaining_time is minutes: the Hub's remaining_seconds / eta_seconds rounded up (RTA-X0147); an
+    mc_remaining_time already in the snapshot is Orca's own minutes."""
+    seconds = _pick(snapshot, "remaining_seconds", "eta_seconds")
+    if seconds is not None:
+        return max(0, -(-_as_int(seconds) // 60))
+    return max(0, _as_int(snapshot.get("mc_remaining_time")))
+
+
 def map_gateway_status(snapshot: dict) -> dict:
     """Translate a Hub `gateway-status.json` snapshot into Orca's native `print` JSON envelope."""
     if not isinstance(snapshot, dict):
@@ -107,7 +119,7 @@ def map_gateway_status(snapshot: dict) -> dict:
     envelope: dict[str, object] = {
         "gcode_state": gcode_state,
         "mc_percent": max(0, min(100, _as_int(_pick(snapshot, "progress_percent", "mc_percent")))),
-        "mc_remaining_time": max(0, _as_int(_pick(snapshot, "remaining_seconds", "eta_seconds", "mc_remaining_time"))),
+        "mc_remaining_time": _remaining_minutes(snapshot),
         "nozzle_temper": _as_float(nozzle_val),
         "nozzle_target_temper": _as_float(nozzle_target_val),
         "bed_temper": _as_float(bed_val),
