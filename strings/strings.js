@@ -966,6 +966,7 @@ window.SW_TEXT = Object.freeze({
   "subnav_label": "Settings groups",
   "subnav_phone": "Group: {name}",
   "topbar_hub_unreachable": "Hub not reachable",
+  "plugins_unread": "Could not read the plugin tabs. {reason}",
   "topbar_job_name": "{title}, {state}, background job. Show the job panel.",
   "topbar_version_prefix": "version ",
   "unlock_button": "Unlock",

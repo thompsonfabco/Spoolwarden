@@ -1010,6 +1010,7 @@
   "subnav_label": "Группы настроек",
   "subnav_phone": "Группа: {name}",
   "topbar_hub_unreachable": "Хаб недоступен",
+  "plugins_unread": "Не удалось прочитать вкладки плагинов. {reason}",
   "topbar_job_name": "{title}, {state}, фоновая задача. Показать панель задач.",
   "topbar_version_prefix": "версия ",
   "unlock_button": "Разблокировать",

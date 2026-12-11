@@ -1156,6 +1156,8 @@
     <!-- 1=name -->
     <string name="subnav_phone">Group: %1$s</string>
     <string name="topbar_hub_unreachable">Hub not reachable</string>
+    <!-- 1=reason -->
+    <string name="plugins_unread">Could not read the plugin tabs. %1$s</string>
     <!-- 1=title 2=state -->
     <string name="topbar_job_name">%1$s, %2$s, background job. Show the job panel.</string>
     <string name="topbar_version_prefix">"version "</string>

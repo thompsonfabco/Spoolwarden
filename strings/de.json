@@ -992,6 +992,7 @@
   "subnav_label": "Einstellungsgruppen",
   "subnav_phone": "Gruppe: {name}",
   "topbar_hub_unreachable": "Hub nicht erreichbar",
+  "plugins_unread": "Die Plugin-Tabs konnten nicht gelesen werden. {reason}",
   "topbar_job_name": "{title}, {state}, Hintergrundauftrag. Auftragsbereich anzeigen.",
   "topbar_version_prefix": "Version ",
   "unlock_button": "Entsperren",

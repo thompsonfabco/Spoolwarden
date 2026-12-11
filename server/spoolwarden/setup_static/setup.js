@@ -1,6 +1,6 @@
 // The kit server's setup console: shell, navigation, state refresh, and dynamic plugin loading.
 import {
-  h, api, S, setState, theCode, registerShellHooks, clearBoxResults, switchedOff,
+  h, api, S, setState, theCode, registerShellHooks, clearBoxResults, switchedOff, hubText,
 } from "./setup_core.js";
 import {
   capture, carry, draw, redraw, regionOf, readFailed, registerRegionHooks,
@@ -282,7 +282,10 @@ async function loadPluginTabs() {
         try { await import(url); } catch { /* plugin module failed to load */ }
       }
     }
-  } catch { /* manifest unavailable */ }
+  } catch (e) {
+    // an unreachable Hub is already said by the top bar; any other failure leaves the plugin tabs out, which the page now says
+    if (!(e && e.unreachable)) SW.toast(SW.t("plugins_unread", { reason: hubText(e && e.message) }), "bad");
+  }
 }
 
 function wireHooks() {
