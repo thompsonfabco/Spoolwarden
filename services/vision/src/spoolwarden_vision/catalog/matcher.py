@@ -263,7 +263,9 @@ class CatalogMatcher:
         line_query: str,
         material_hint: str = "",
     ) -> CatalogProduct | None:
-        """Find the best CatalogProduct for a given vendor and line/subtype hint."""
+        """Find the best CatalogProduct for a given vendor and line/subtype hint: an exact line, else a fuzzy match of at
+        least 72 among the vendor's lines of that material. None when nothing matches: the item keeps its own line,
+        colour and temperatures instead of taking those of the vendor's first product."""
         candidates = self.products_by_vendor.get(vendor, [])
         if not candidates:
             return None
@@ -285,7 +287,7 @@ class CatalogMatcher:
         if best and best[1] >= 72.0:
             return mat_candidates[best[2]]
 
-        return mat_candidates[0] if mat_candidates else None
+        return None
 
     def resolve_color(
         self,
