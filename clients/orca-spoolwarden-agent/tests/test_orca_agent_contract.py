@@ -138,7 +138,7 @@ class _AgentMockHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.server.requests.append(("GET", self.path))
         if self.path == "/api/production/v1/gateway/endpoints":
-            self._send_json(200, {"endpoints": [{"endpoint_id": "ep-a"}, {"endpoint_id": "ep-b"}]})
+            self._send_json(200, {"endpoints": [{"id": "ep-a"}, {"id": "ep-b"}]})      # the Hub names the key "id"
             return
         if self.path.endswith("/status"):
             ep_id = self.path.split("/")[5]
@@ -302,7 +302,7 @@ def test_at058_strict_tls_http_and_wss_negative_and_positive(tmp_path: Path) -> 
     # Positive HTTPS + WSS with trusted CA
     with _AgentMockHub(cert_good, key_good) as hub:
         client = SpoolwardenHttpClient(f"https://localhost:{hub.port}", "fka_agent_valid_token", ca_file=ca_good)
-        assert len(client.list_endpoints()) == 2
+        assert [e["id"] for e in client.list_endpoints()] == ["ep-a", "ep-b"]
 
     with _WssMockServer(cert_good, key_good, {"state": "printing", "progress_percent": 42}) as wss:
         stream = WssStatusStream(f"wss://localhost:{wss.port}/ws", "fka_agent_valid_token", ca_file=ca_good)
