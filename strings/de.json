@@ -6016,6 +6016,8 @@
   "ent_act_csv_failed": "CSV-Export fehlgeschlagen: {reason}",
   "ent_signin_mfa_required": "Code für die Multi-Faktor-Authentifizierung erforderlich.",
   "ent_signin_password_change_required": "Sie müssen Ihr Passwort vor der Anmeldung ändern.",
+  "ent_signin_second_step_required": "Dieses Konto benötigt einen zweiten Anmeldeschritt (Multi-Faktor). Die App kann ihn noch nicht abschließen. Schließen Sie ihn auf der Hub-Webseite ab.",
+  "ent_signin_setup_required": "Dieses Konto muss die Einrichtung (Passwort ändern oder Multi-Faktor einrichten) zuerst auf der Hub-Webseite abschließen, bevor die Anmeldung hier möglich ist.",
   "ent_client_login_title": "Diese Anmeldung erlauben?",
   "ent_client_login_ask": "Ein Programm auf diesem Computer ({client}, {host} Port {port}) möchte sich als {user} anmelden.",
   "ent_client_login_ask_app": "Eine App auf Ihrem Telefon möchte sich über den Anmeldelink {host} als {user} anmelden.",

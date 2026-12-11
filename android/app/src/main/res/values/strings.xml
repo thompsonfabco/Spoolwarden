@@ -7523,6 +7523,8 @@
     <string name="ent_act_csv_failed">Could not export CSV: %1$s</string>
     <string name="ent_signin_mfa_required">Multi-factor authentication code required.</string>
     <string name="ent_signin_password_change_required">You must change your password before signing in.</string>
+    <string name="ent_signin_second_step_required">This account needs a second sign-in step (multi-factor). The app cannot complete it yet. Finish it on the Hub web page.</string>
+    <string name="ent_signin_setup_required">This account must finish setup (change password or enrol multi-factor) on the Hub web page before it can sign in here.</string>
     <string name="ent_client_login_title">Allow this sign-in?</string>
     <!-- 1=client 2=host 3=port 4=user -->
     <string name="ent_client_login_ask">A program on this computer (%1$s, %2$s port %3$s) asks to sign in as %4$s.</string>

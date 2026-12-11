@@ -9,6 +9,7 @@ import com.thompsonfabco.spoolwarden.data.SettingsStore
 import com.thompsonfabco.spoolwarden.data.UserSession
 import com.thompsonfabco.spoolwarden.net.Api
 import com.thompsonfabco.spoolwarden.net.ApiError
+import com.thompsonfabco.spoolwarden.net.AuthSessionResult
 import com.thompsonfabco.spoolwarden.net.EnterpriseCapabilities
 import com.thompsonfabco.spoolwarden.session.ServerSession
 import java.security.MessageDigest
@@ -43,6 +44,10 @@ class EnterpriseLoginViewModel(
             R.string.ent_signin_error_empty -> "Enter your username and password."
             R.string.ent_db_unavailable_banner -> "Enterprise database is unavailable. Sign-in and changes are paused until it returns."
             R.string.ent_auth_admins_local_only_denied -> "Administrator accounts must sign in with a local account."
+            R.string.ent_signin_second_step_required ->
+                "This account needs a second sign-in step (multi-factor). The app cannot complete it yet. Finish it on the Hub web page."
+            R.string.ent_signin_setup_required ->
+                "This account must finish setup (change password or enrol multi-factor) on the Hub web page before it can sign in here."
             else -> "Sign-in failed."
         }
     },
@@ -76,6 +81,28 @@ class EnterpriseLoginViewModel(
             else -> getString(R.string.ent_signin_failed)
         }
         return if (!e.noHubMessage && e.message.isNotBlank()) e.message else fallback
+    }
+
+    /**
+     * Stops a sign-in answer that is not a full session: a second step (no token) or an account that must finish setup.
+     * Nothing is stored and no token is applied; returns true when the answer was held back.
+     */
+    private fun holdBack(res: AuthSessionResult): Boolean {
+        val message = when {
+            res.needsSecondStep -> getString(R.string.ent_signin_second_step_required)
+            res.needsSetup -> getString(R.string.ent_signin_setup_required)
+            else -> return false
+        }
+        _state.update {
+            it.copy(
+                busy = false,
+                error = message,
+                mfaRequired = res.needsSecondStep || res.mfaEnrollRequired,
+                passwordChangeRequired = res.mustChangePassword,
+                dbUnavailable = false,
+            )
+        }
+        return true
     }
 
     fun loadCapabilities() {
@@ -115,6 +142,7 @@ class EnterpriseLoginViewModel(
             }
             try {
                 val res = api.login(cleanUser, password)
+                if (holdBack(res)) return@launch
                 val resolvedName = res.user?.username?.ifBlank { cleanUser } ?: cleanUser
                 settings.saveUserSession(UserSession(resolvedName, res.role, res.permissions))
                 session.applyUserToken(res.token)
@@ -190,6 +218,7 @@ class EnterpriseLoginViewModel(
             _state.update { it.copy(busy = true, error = null, dbUnavailable = false) }
             try {
                 val res = api.exchangePkce(code, verifier, CALLBACK_URI)   // the redirect the code was minted for
+                if (holdBack(res)) return@launch
                 val resolvedName = res.user?.username ?: ""
                 settings.saveUserSession(UserSession(resolvedName, res.role, res.permissions))
                 session.applyUserToken(res.token)

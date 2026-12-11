@@ -44,7 +44,7 @@ internal suspend fun login(api: Api, username: String, password: String): AuthSe
         put("client", "android")
     }
     val res = decode<AuthSessionResult>(call(request(ApiEndpoints.AUTH_LOGIN, auth = false).post(body.toBody())))
-    if (res.token.isBlank()) throw ApiError(200, ApiError.BAD_RESPONSE, "The Hub did not return a token")
+    if (res.token.isBlank() && !res.needsSecondStep) throw ApiError(200, ApiError.BAD_RESPONSE, "The Hub did not return a token")
     res
 }
 
@@ -60,7 +60,7 @@ internal suspend fun exchangePkce(
         if (!redirectUri.isNullOrBlank()) put("redirect_uri", redirectUri)
     }
     val res = decode<AuthSessionResult>(call(request(ApiEndpoints.AUTH_EXCHANGE, auth = false).post(body.toBody())))
-    if (res.token.isBlank()) throw ApiError(200, ApiError.BAD_RESPONSE, "The Hub did not return a token")
+    if (res.token.isBlank() && !res.needsSecondStep) throw ApiError(200, ApiError.BAD_RESPONSE, "The Hub did not return a token")
     res
 }
 

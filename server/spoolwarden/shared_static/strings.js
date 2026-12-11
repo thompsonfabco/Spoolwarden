@@ -5585,6 +5585,8 @@ window.SW_TEXT = Object.freeze({
   "ent_act_csv_failed": "Could not export CSV: {reason}",
   "ent_signin_mfa_required": "Multi-factor authentication code required.",
   "ent_signin_password_change_required": "You must change your password before signing in.",
+  "ent_signin_second_step_required": "This account needs a second sign-in step (multi-factor). The app cannot complete it yet. Finish it on the Hub web page.",
+  "ent_signin_setup_required": "This account must finish setup (change password or enrol multi-factor) on the Hub web page before it can sign in here.",
   "ent_client_login_title": "Allow this sign-in?",
   "ent_client_login_ask": "A program on this computer ({client}, {host} port {port}) asks to sign in as {user}.",
   "ent_client_login_ask_app": "An app on your phone asks to sign in as {user} through the sign-in link {host}.",
