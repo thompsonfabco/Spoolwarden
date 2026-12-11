@@ -364,6 +364,15 @@ class SharedPartsTest {
         ) { Text("Your changes are not saved.") }
     }
 
+    @Test fun backAndTheScrimDoNothingWhileCancelIsOff() {
+        // RTA-X0272: the Tablet dialog closed on Back and on a tap outside even when Cancel was off
+        var closed = 0
+        dismissOf(cancelEnabled = false) { closed++ }()
+        assertEquals(0, closed)
+        dismissOf(cancelEnabled = true) { closed++ }()
+        assertEquals(1, closed)
+    }
+
     @Test fun onAPhoneTheDialogIsABottomSheetWithStackedButtonsConfirmingOnTop() {
         var left = 0
         var stayed = 0

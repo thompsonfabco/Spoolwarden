@@ -51,6 +51,9 @@ internal class SwDialogButton(
     val busy: Boolean = false,
 )
 
+/** What Back or a tap outside the dialog does: [onClose] while Cancel is on, nothing while the work cannot be taken back. */
+internal fun dismissOf(cancelEnabled: Boolean, onClose: () -> Unit): () -> Unit = if (cancelEnabled) onClose else ({})
+
 /**
  * A dialog (05-android-app 3.1, 08-platform-mapping 10.8). On a Phone window the same content is a bottom sheet with
  * the buttons full width and stacked, the confirming one on top; on Tablet and Desktop it is a centred panel (`rL`
@@ -93,16 +96,21 @@ internal fun SwDialog(
         return
     }
     val colors = SpoolwardenTheme.colors
+    // Back and a tap on the scrim close it only while Cancel is on, as the sheet's gestures do
+    val dismiss = dismissOf(cancelEnabled, onClose)
     BasicAlertDialog(
-        onDismissRequest = onClose,
-        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+        onDismissRequest = dismiss,
+        properties = DialogProperties(
+            dismissOnBackPress = cancelEnabled, dismissOnClickOutside = cancelEnabled,
+            usePlatformDefaultWidth = false, decorFitsSystemWindows = false,
+        ),
     ) {
         // the window's own dim is off; the theme's scrim is drawn here instead
         val window = (LocalView.current.parent as? DialogWindowProvider)?.window
         SideEffect { window?.setDimAmount(0f) }
         val maxWidth = with(LocalDensity.current) { (DIALOG_REM * REM_SP).sp.toDp() }
         BoxWithConstraints(
-            Modifier.fillMaxSize().background(colors.scrim).pointerInput(onClose) { detectTapGestures { onClose() } },
+            Modifier.fillMaxSize().background(colors.scrim).pointerInput(dismiss) { detectTapGestures { dismiss() } },
             contentAlignment = Alignment.Center,
         ) {
             Surface(
