@@ -294,10 +294,9 @@ internal fun AppEnterpriseLoginHost(
     var handledLoginRequests by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableIntStateOf(0) }
     val loginRequests by app.router.loginRequests.collectAsStateWithLifecycle()
     LaunchedEffect(loginRequests) {
-        if (loginRequests > handledLoginRequests) {
-            handledLoginRequests = loginRequests
-            if (!nav.currentDestination.inPairing()) showEnterpriseLogin = true
-        }
+        val (handled, ask) = loginRequestStep(loginRequests, handledLoginRequests)
+        handledLoginRequests = handled
+        if (ask && !nav.currentDestination.inPairing()) showEnterpriseLogin = true
     }
     val pendingAuthCallbackUri by authCallbackUri.collectAsStateWithLifecycle()
     LaunchedEffect(pendingAuthCallbackUri) {
@@ -392,3 +391,14 @@ internal fun HubConnectionSheet(
 
 private const val ALERTS_POLL_MS = 10_000L
 private const val LOW_EVERY = 3
+
+/**
+ * What a change of the router's login-request counter means: the new "handled" number and whether to ask for the sign-in.
+ * The counter lives in memory and starts again at 0 after the process died, while [handled] is saved with the screen: a
+ * counter below [handled] is such a restart, and [handled] follows it down, or the next request would never be seen.
+ */
+internal fun loginRequestStep(requests: Int, handled: Int): Pair<Int, Boolean> = when {
+    requests < handled -> requests to false
+    requests > handled -> requests to true
+    else -> handled to false
+}
