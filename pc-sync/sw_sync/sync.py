@@ -205,7 +205,10 @@ class Run:
         if kind in ("live", "orca_live"):
             self.st.pop(f"{kind}_owed", None)
         (self.st.get("rejected") or {}).pop(kind, None)
-        returned = res.get(f"{kind}_hash") if isinstance(res, dict) else None
+        # RTA-X0295: the Hub answers an Orca upload with live_hash / system_hash (its route's own
+        # key), not orca_live_hash / orca_system_hash; read the prefixed key first, then the route's.
+        plain = "live_hash" if kind.endswith("live") else "system_hash"
+        returned = (res.get(f"{kind}_hash") or res.get(plain)) if isinstance(res, dict) else None
         prev = (self.st.get("uploaded") or {}).get(kind) or {}
         entry = {"local": here, "server": returned}
         if kind == "orca_system" and self._orca_system_fp is not None:
