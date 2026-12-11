@@ -1024,7 +1024,12 @@ def cmd_submit_queue(dirs: store.AppDirs, args) -> int:
             _out(f"{rec.queue_id}: {rec.status}")
         return 0
     if args.queue_cmd == "reconcile":
-        rows = submit_queue.reconcile(sdirs, sc, getattr(args, "queue_id", None))
+        try:
+            rows = submit_queue.reconcile(sdirs, sc, getattr(args, "queue_id", None))
+        except (client.ApiError, client.Offline, client.CertChanged) as exc:
+            # RTA-X0356: a Hub that is down or refuses must not end in a traceback.
+            _out(f"Reconcile failed: {exc}")
+            return 1
         for row in rows:
             _out(json.dumps(row))
         return 0
