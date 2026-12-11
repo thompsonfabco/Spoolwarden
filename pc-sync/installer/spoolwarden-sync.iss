@@ -290,7 +290,7 @@ begin
   CfgFile := DataDir + '\config.xml';
   if (not FileExists(CfgFile)) or (not LoadStringFromFile(CfgFile, Raw)) then
     exit;
-  S := String(Raw);
+  S := UTF8Decode(Raw);   { config.xml is UTF-8 (statexml); String(Raw) used the system code page (RTA-X0164) }
   P := Pos('<slicer-paths', S);
   if P <= 0 then
     exit;
