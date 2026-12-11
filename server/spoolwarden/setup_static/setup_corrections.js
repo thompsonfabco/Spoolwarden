@@ -71,9 +71,10 @@ export function corrSwitch(g) {
   else if (!here) paint({ reason: "not_installed" });
   else {
     input.disabled = true;                      // until the reader has said how it is set
-    // a reader that is not well answers with its `error` too, so the state is in the refusal's data then
+    // a reader that is not well answers with its `error` too, so the state is in the refusal's data then; a refusal
+    // without it (the Hub did not answer, or answered with no reader state) says so instead of a silent switch
     const known = (d) => { input.disabled = false; if (d && d.share_corrections) paint(d.share_corrections); };
-    api("settings/local-intake").then(known, (e) => known(e.data));
+    api("settings/local-intake").then(known, (e) => (e && e.data && e.data.share_corrections ? known(e.data) : paint({ reason: "no_answer" })));
   }
   const node = h("div", { class: "settings__corr" }, check, line);
   const form = () => node.closest("form");
