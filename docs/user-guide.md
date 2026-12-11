@@ -1201,10 +1201,10 @@ Slicer knows (for example a Sovol). This is off until you ask for it in `/etc/fi
 
   `label` (optional) is the printer's name in the preset names. `compatible_printers` (optional) gives, for each
   nozzle, the name of the printer preset in Orca Slicer that the filament preset belongs to. Leave it out unless
-  your printer presets in Orca Slicer have other names: by default each nozzle gets Orca Slicer's own name,
-  `<name> <nozzle> nozzle`, for example `Sovol SV08 MAX 0.4 nozzle`. A name that is not exactly one of your Orca
-  Slicer printer presets hides the filament presets in Orca Slicer. For a printer preset you saved under your own
-  name, for example: `"compatible_printers": {"0.4": "My SV08 MAX 0.4"}`.
+  your printers have other names in Orca Slicer: by default each nozzle gets Orca Slicer's own printer name,
+  `<name> <nozzle> nozzle`, for example `Sovol SV08 MAX 0.4 nozzle`. A name that is not exactly the name of one of
+  your printers in Orca Slicer hides the Slicer presets there. For a printer you saved under your own name, for
+  example: `"compatible_printers": {"0.4": "My SV08 MAX 0.4"}`.
 
 Then run `sudo spoolwarden presets build` (or wait for the next sync).
 
