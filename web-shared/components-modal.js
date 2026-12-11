@@ -13,7 +13,7 @@ import {
   t,
   uid,
 } from "./components-core.js";
-import { btn, busy, disable, iconBtn, idle, result } from "./components-render.js";
+import { btn, busy, disable, iconBtn, idle, result, toastHome } from "./components-render.js";
 import { field, fieldError } from "./components-forms.js";
 
 // ----- dialogs and sheets (9.1, 9.2) -----
@@ -21,6 +21,11 @@ export function openModal(dlg, opener) {
   if (!dlg.isConnected) doc.body.append(dlg);
   dlg._opener = opener || doc.activeElement;
   if (!dlg.open) dlg.showModal();
+  const toasts = doc.querySelector(".toasts");
+  if (toasts) {
+    dlg.append(toasts);
+    on(dlg, "close", () => { if (toasts.parentElement === dlg) toastHome().append(toasts); }, { once: true });
+  }
   return dlg;
 }
 

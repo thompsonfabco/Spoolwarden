@@ -152,10 +152,15 @@ on(window, "hashchange", (e) => {
   if (sec(e.oldURL) !== sec(e.newURL)) for (const r of $$(".result[data-state]")) result(r, null);
 });
 
+// A modal dialog makes the rest of the page inert, so a toast shown over one lives inside it (and goes back to the page when it closes).
+export const toastHome = () => [...doc.querySelectorAll("dialog[open]")].filter((d) => d.matches(":modal")).pop() || doc.body;
+
 // ----- the toast (8.7): toast(text, kind, {action: {label, name, run}}) -----
 export function toast(text, kind = "ok", o = {}) {
   let box = $(".toasts"), timer = 0, left = o.action || kind === "bad" ? TOAST_LONG_DURATION_MS : TOAST_DURATION_MS, started = 0;
-  if (!box) doc.body.append(box = h("div", { class: "toasts", "aria-live": "polite" }));
+  const home = toastHome();
+  if (!box) home.append(box = h("div", { class: "toasts", "aria-live": "polite" }));
+  else if (box.parentElement !== home) home.append(box);
   const close = () => { clearTimeout(timer); el.remove(); };
   const el = h("div", { class: "toast", data: { state: kind } }, shape(KIND_SHAPE[kind] || "s-filled"), E("span", "toast__text", text));
   el._close = close;
