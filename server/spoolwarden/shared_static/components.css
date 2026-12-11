@@ -297,7 +297,7 @@ dialog .detail__close{display:inline-flex;margin-left:auto}
 .result{gap:var(--s1) var(--s2);color:var(--text)}
 .result:empty{display:none}
 .result__text,.toast__text{min-width:0}
-.result__text,.toast__text,.detail__title,.kv__value,.coll__cell,.page-head__title{overflow-wrap:anywhere}
+.result__text,.toast__text,.dialog__text,.detail__title,.kv__value,.coll__cell,.page-head__title{overflow-wrap:anywhere}
 .result>.progress{flex-basis:100%;max-width:calc(var(--s7) * 6 + var(--s6))}
 .result--block{padding:var(--s2) var(--s3);border:var(--hairline) solid transparent}
 .result--block>.btn{margin-left:auto}
