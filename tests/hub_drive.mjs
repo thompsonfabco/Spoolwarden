@@ -9,6 +9,8 @@
 // typing are real input events at the element's centre, so an element that is covered or too small is not clicked. Output
 // on stdout: {ok: true, log: [...]}; exit 0 passed, 1 the steps failed or the page did not open, 2 the run itself failed, 3 no browser could start here.
 import { spawn } from "node:child_process";
+import { endOwnBrowser } from "./aut5_browser_end.mjs";
+import { connectToPage } from "./aut5_run.mjs";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -60,8 +62,9 @@ async function main() {
   proc.stderr.on("data", (d) => { err = (err + d).slice(-2000); });
   proc.on("exit", (code, signal) => { gone = signal || code; });
   proc.on("error", (e) => { gone = e.code || e.message; });
-  const cleanup = () => { try { proc.kill(); } catch { /* gone */ } try { rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* held */ } };
+  const cleanup = () => { endOwnBrowser(proc); try { rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* held */ } };
   process.once("exit", cleanup);
+  for (const sig of ["SIGINT", "SIGTERM"]) process.once(sig, () => { cleanup(); process.exit(2); });
   try {
     let port;
     for (let i = 0; i < 300 && !port && gone === null; i++) {
@@ -69,9 +72,7 @@ async function main() {
       try { port = readFileSync(join(profile, "DevToolsActivePort"), "utf8").split("\n")[0].trim(); } catch { /* not yet */ }
     }
     if (!port) { console.error(`the browser could not start (${exe}; ${gone === null ? "no DevTools port after 30 s" : "it exited: " + gone})\n${err.trim()}`); return 3; }
-    const page = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).find((t) => t.type === "page");
-    const ws = new WebSocket(page.webSocketDebuggerUrl);
-    await new Promise((res, rej) => { ws.onopen = res; ws.onerror = () => rej(new Error("could not reach the browser")); });
+    const { ws } = await connectToPage(port);      // asks for the page again until it is there, and opens the socket twice
     let id = 0, api_last = "start";
     const waiting = new Map(), errors = [], log = [];
     ws.onmessage = (m) => {
@@ -79,7 +80,12 @@ async function main() {
       if (msg.id && waiting.has(msg.id)) { const [res, rej] = waiting.get(msg.id); waiting.delete(msg.id); msg.error ? rej(new Error(msg.error.message)) : res(msg.result); }
       else if (msg.method === "Runtime.exceptionThrown") { const d = msg.params.exceptionDetails; errors.push((d.exception && d.exception.description) || d.text); }
     };
+    ws.onclose = () => {      // the browser went away: every call still waiting fails the run now, not after its 30 s
+      for (const [, rej] of waiting.values()) rej(new Error("the browser closed"));
+      waiting.clear();
+    };
     const send = (method, params = {}) => new Promise((res, rej) => {
+      if (ws.readyState !== WebSocket.OPEN) { rej(new Error("the browser closed")); return; }
       const n = ++id, timer = setTimeout(() => { waiting.delete(n); rej(new Error(`${method} timed out (last step: ${api_last})`)); }, 30000);
       waiting.set(n, [(r) => { clearTimeout(timer); res(r); }, (e) => { clearTimeout(timer); rej(e); }]);
       ws.send(JSON.stringify({ id: n, method, params }));

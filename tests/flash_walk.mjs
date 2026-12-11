@@ -6,6 +6,7 @@
 // The control file ({"boards": n, "jobfail": bool}) is how the test's fake Hub is told what is plugged in and how its job ends.
 import { spawn } from "node:child_process";
 import { endOwnBrowser } from "./aut5_browser_end.mjs";
+import { connectToPage } from "./aut5_run.mjs";
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -26,6 +27,7 @@ const linux = process.platform === "linux" ? ["--no-sandbox", "--disable-dev-shm
 const proc = spawn(exe, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--disable-gpu", ...linux, "about:blank"], { stdio: "ignore", env: { ...process.env, TMPDIR: profile } });  // the headless browser; its temp folders go in its profile
 const cleanup = () => { endOwnBrowser(proc); try { rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* held */ } };
 process.once("exit", cleanup);
+for (const sig of ["SIGINT", "SIGTERM"]) process.once(sig, () => { cleanup(); process.exit(2); });
 const checks = [], audit = [];
 // Leave time for this runner to reap its own browser before the Python subprocess deadline.
 const walkDeadline = setTimeout(() => {
@@ -82,14 +84,8 @@ export class ESPLoader { constructor(o) {} async main() { await new Promise((r) 
 let cdpPort;
 for (let i = 0; i < 300 && !cdpPort && proc.exitCode === null && proc.signalCode === null; i++) { await sleep(100); try { cdpPort = readFileSync(join(profile, "DevToolsActivePort"), "utf8").split("\n")[0].trim(); } catch { /* not yet */ } }
 if (!cdpPort) { console.error("AUT-5: the browser could not start"); process.exit(3); }
-// Select the page target opened by this walk's browser.
-const target = (await (await fetch(`http://127.0.0.1:${cdpPort}/json/list`, { signal: AbortSignal.timeout(15000) })).json()).find((t) => t.type === "page");
-const ws = new WebSocket(target.webSocketDebuggerUrl);
-await new Promise((resolve, reject) => {
-  const timer = setTimeout(() => reject(new Error("Flash walk: DevTools connection timed out")), 15000);
-  ws.onopen = () => { clearTimeout(timer); resolve(); };
-  ws.onerror = ws.onclose = () => { clearTimeout(timer); reject(new Error("Flash walk: DevTools connection closed")); };
-});
+// The page target opened by this walk's browser: asked for again until it is there, and the socket opened twice.
+const { ws } = await connectToPage(cdpPort);
 let id = 0;
 const waiting = new Map(), errors = [];
 const send = (method, params = {}) => new Promise((resolve, reject) => {

@@ -8,6 +8,8 @@
 // Prints one JSON object: { flow, width, hash, title, h1, events, errors, ...flow facts }. Exit 0 when the run itself worked
 // (the facts are for the test to judge), 2 when it did not (no browser, a call timed out), 3 when the browser cannot run here.
 import { spawn } from "node:child_process";
+import { endOwnBrowser } from "./aut5_browser_end.mjs";
+import { connectToPage } from "./aut5_run.mjs";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -43,10 +45,11 @@ async function main() {
   proc.on("exit", (code, signal) => { browserExit = signal || code; });
   proc.on("error", (e) => { browserExit = e.code || e.message; });
   const cleanup = () => {
-    try { proc.kill(); } catch { /* gone */ }
+    endOwnBrowser(proc);
     try { rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* still held */ }
   };
   process.once("exit", cleanup);
+  for (const sig of ["SIGINT", "SIGTERM"]) process.once(sig, () => { cleanup(); process.exit(2); });
   try {
     let port;
     for (let i = 0; i < 300 && !port && browserExit === null; i++) {
@@ -54,9 +57,7 @@ async function main() {
       try { port = readFileSync(join(profile, "DevToolsActivePort"), "utf8").split("\n")[0].trim(); } catch { /* not yet */ }
     }
     if (!port) { console.error(`AUT-5: the browser could not start (${exe})\n${browserErr.trim()}`); return 3; }
-    const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
-    const ws = new WebSocket(targets.find((t) => t.type === "page").webSocketDebuggerUrl);
-    await new Promise((res, rej) => { ws.onopen = res; ws.onerror = () => rej(new Error("could not reach the browser")); });
+    const { ws } = await connectToPage(port);      // asks for the page again until it is there, and opens the socket twice
     let id = 0, origin = "";
     const waiting = new Map(), errors = [];
     ws.onmessage = (m) => {
@@ -74,7 +75,12 @@ async function main() {
         errors.push((d.exception && d.exception.description) || d.text);
       }
     };
+    ws.onclose = () => {      // the browser went away: every call still waiting fails the run
+      for (const [, rej, timer] of waiting.values()) { clearTimeout(timer); rej(new Error("the browser closed")); }
+      waiting.clear();
+    };
     const send = (method, params = {}) => new Promise((res, rej) => {
+      if (ws.readyState !== WebSocket.OPEN) { rej(new Error("the browser closed")); return; }
       const n = ++id, timer = setTimeout(() => { waiting.delete(n); rej(new Error(`${method} timed out`)); }, 30000);
       waiting.set(n, [res, rej, timer]);
       ws.send(JSON.stringify({ id: n, method, params }));
