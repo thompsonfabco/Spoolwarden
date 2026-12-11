@@ -146,8 +146,10 @@ export function entCertsPanel(data, out) {
 
 export function entActivityPanel(data, out, reload, entActFilters) {
   const box = boxFor("ent:activity"), entries = Array.isArray(data.events) ? data.events : [];
-  const actorName = (row) => (row.actor && (row.actor.username || row.actor.id || row.actor)) || row.user || "";
-  const users = Array.isArray(data.users) ? data.users : [...new Set(entries.map(actorName).filter(Boolean))];
+  // an actor is {type, id, name} (or a plain name): never the object itself, which a filter option would print as [object Object]
+  const nameOf = (a) => (a && typeof a === "object" ? a.username || a.id || a.name || "" : a || "");
+  const actorName = (row) => nameOf(row.actor) || row.user || "";
+  const users = Array.isArray(data.users) ? [...new Set(data.users.map(nameOf).filter(Boolean))] : [...new Set(entries.map(actorName).filter(Boolean))];
   const categories = Array.isArray(data.categories) ? data.categories : [...new Set(entries.map((r) => (r.kind || r.action || "").split(".")[0]).filter(Boolean))];
   const userSel = SW.field({ label: SW.t("ent_act_filter_user"), name: "filter_user", type: "select", value: entActFilters.user, options: [{ value: "", label: SW.t("ent_act_filter_all") }, ...users.map((u) => ({ value: u, label: u }))] });
   const catSel = SW.field({ label: SW.t("ent_act_filter_action"), name: "filter_category", type: "select", value: entActFilters.category, options: [{ value: "", label: SW.t("ent_act_filter_all") }, ...categories.map((c) => ({ value: c, label: c }))] });
