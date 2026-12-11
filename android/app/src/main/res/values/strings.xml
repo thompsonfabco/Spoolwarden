@@ -864,6 +864,7 @@
     <!-- 1=group -->
     <string name="common_save_group">Save %1$s</string>
     <string name="common_save_key">Save key</string>
+    <string name="common_save">Save</string>
     <string name="common_saved">Saved.</string>
     <string name="common_saved_hidden">Saved (hidden)</string>
     <string name="common_saving">Saving…</string>

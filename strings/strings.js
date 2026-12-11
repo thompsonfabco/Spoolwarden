@@ -756,6 +756,7 @@ window.SW_TEXT = Object.freeze({
   "common_result_hub_text": "The Hub's answer",
   "common_save_group": "Save {group}",
   "common_save_key": "Save key",
+  "common_save": "Save",
   "common_saved": "Saved.",
   "common_saved_hidden": "Saved (hidden)",
   "common_saving": "Saving…",
