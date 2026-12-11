@@ -6093,6 +6093,7 @@ window.SW_TEXT = Object.freeze({
   "inv_vendors_deleted": "Deleted.",
   "inv_none": "None.",
   "inv_restore_import_preview": "This backup is imported into the built-in inventory: {vendors} vendors, {filaments} filaments and {spools} spools.",
+  "inv_restore_preview_unread": "Could not read what this backup would import. {reason}",
   "overview_finish_update": "Finish the update",
   "handoff_off_home": "This is done in the Hub console on your home network: {address}",
   "inv_open_fields": "Edit field definitions in the Hub console",

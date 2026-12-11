@@ -6812,6 +6812,7 @@
   "inv_vendors_deleted": "Удалено.",
   "inv_none": "Нет.",
   "inv_restore_import_preview": "Эта резервная копия импортируется во встроенный инвентарь: производителей — {vendors}, филаментов — {filaments}, катушек — {spools}.",
+  "inv_restore_preview_unread": "Не удалось получить сведения о том, что импортирует эта резервная копия. {reason}",
   "overview_finish_update": "Завершить обновление",
   "handoff_off_home": "Это делается в консоли хаба в вашей домашней сети: {address}",
   "inv_open_fields": "Изменить определения полей в консоли хаба",

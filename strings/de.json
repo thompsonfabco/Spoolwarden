@@ -6524,6 +6524,7 @@
   "inv_vendors_deleted": "Gelöscht.",
   "inv_none": "Keine.",
   "inv_restore_import_preview": "Dieses Backup wird in das integrierte Inventar importiert: {vendors} Hersteller, {filaments} Filamente und {spools} Spulen.",
+  "inv_restore_preview_unread": "Es konnte nicht gelesen werden, was dieses Backup importieren würde. {reason}",
   "overview_finish_update": "Update abschließen",
   "handoff_off_home": "Das geschieht in der Hub-Konsole im Heimnetz: {address}",
   "inv_open_fields": "Felddefinitionen in der Hub-Konsole bearbeiten",

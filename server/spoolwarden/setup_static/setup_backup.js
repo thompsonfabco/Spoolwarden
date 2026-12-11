@@ -215,7 +215,7 @@ function showImportPreview(into) {
     const words = SW.t("inv_restore_import_preview", { vendors: c.vendors ?? 0, filaments: c.filaments ?? 0, spools: c.spools ?? 0 });
     into.append(h("p", { "data-import-preview": "", textContent: words === "inv_restore_import_preview"
       ? `This backup is imported into the built-in inventory: ${c.vendors ?? 0} vendors, ${c.filaments ?? 0} filaments and ${c.spools ?? 0} spools.` : words }));
-  }).catch(() => {});
+  }).catch((e) => into.append(h("p", { role: "status", "data-import-preview": "", textContent: SW.t("inv_restore_preview_unread", { reason: hubText(e.message) }) })));
 }
 
 // the typed-word confirm: the summary in short, what a restore does, and for a backup from another machine and for an

@@ -8089,6 +8089,8 @@
     <string name="inv_none">None.</string>
     <!-- 1=vendors 2=filaments 3=spools -->
     <string name="inv_restore_import_preview">This backup is imported into the built-in inventory: %1$s vendors, %2$s filaments and %3$s spools.</string>
+    <!-- 1=reason -->
+    <string name="inv_restore_preview_unread">Could not read what this backup would import. %1$s</string>
     <string name="overview_finish_update">Finish the update</string>
     <!-- 1=address -->
     <string name="handoff_off_home">This is done in the Hub console on your home network: %1$s</string>
