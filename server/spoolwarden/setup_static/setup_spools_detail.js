@@ -122,7 +122,8 @@ function buildDetailActions(v0, view, spPlaces, spToast) {
       toast: (r) => tx("spools_toast_weight", { name: spName(r.spool), id: r.spool.id, grams: grams(r.spool.remaining_g) }) }, spToast)();
   });
   const moveBox = slotBox(), move = SW.field({ type: "select", label: tx("spool_move_title"), name: "location", options: [{ value: "", label: tx("storage_automatic") }] });
-  spPlaces().then((names) => { for (const n of names) move._control.append(spX("option", { value: n, text: n })); if (v0.location && names.includes(v0.location)) move._control.value = v0.location; });
+  spPlaces().then((names) => { for (const n of names) move._control.append(spX("option", { value: n, text: n })); if (v0.location && names.includes(v0.location)) move._control.value = v0.location; },
+    (e) => { if (!(e && e.locked)) SW.result(moveBox, "bad", tx("spool_places_unread", { reason: hubText(e && e.message) }).trim()); });
   const moveGo = SW.btn(tx("spool_move"), { cls: "btn--primary", name: `${tx("spool_move")}: ${spName(v0)}` });
   move._control.addEventListener("change", () => SW.result(moveBox, null));
   moveGo.addEventListener("click", spChange(view, moveBox, { label: tx("spool_move"), body: () => (move._control.value ? { location: move._control.value } : { auto_location: true }),

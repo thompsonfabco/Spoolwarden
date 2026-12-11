@@ -23,11 +23,11 @@ export function hubReadHistorySummaries() {
     return grams > 0 ? anGrams(grams) : "";
   }, () => null);
   hubMonthUsage.then((weight) => set("analytics", weight ? SW.t("nav_summary_analytics_used", { weight })
-    : weight === "" ? SW.t("nav_summary_analytics_empty") : ""));
+    : weight === "" ? SW.t("nav_summary_analytics_empty") : SW.t("nav_summary_unread")));
   api("spools/low").then((r) => {
     if (r.spools.length) return SW.t("nav_summary_spools_low", { count: r.spools.length });
     return api("spools?limit=1").then((all) => SW.t("nav_summary_spools_count", { count: all.total }));
-  }).then((text) => set("spools", text), () => set("spools", ""));
+  }).then((text) => set("spools", text), () => set("spools", SW.t("nav_summary_unread")));
 }
 
 export function hubFilamentLine() {

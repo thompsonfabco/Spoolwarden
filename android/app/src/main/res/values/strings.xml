@@ -3852,6 +3852,8 @@
     <string name="spool_move_moving">Moving…</string>
     <string name="spool_move_none">The Hub has no storage locations yet. Add them on the Hub page under Settings > Storage locations.</string>
     <string name="spool_move_title">Move to</string>
+    <!-- 1=reason -->
+    <string name="spool_places_unread">Could not read the storage places, so only Automatic is offered. %1$s</string>
     <!-- 1=total -->
     <string name="spool_of_total">of %1$s g</string>
     <!-- 1=tag -->
@@ -5633,6 +5635,7 @@
     </plurals>
     <!-- 1=count -->
     <string name="nav_summary_spools_low">%1$d running low</string>
+    <string name="nav_summary_unread">Not read</string>
     <!-- 1=count -->
     <string name="overview_tile_devices_outdated">%1$d out of date</string>
     <string name="overview_tile_devices_unread">Versions not read</string>

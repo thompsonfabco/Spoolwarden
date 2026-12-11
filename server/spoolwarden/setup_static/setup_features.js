@@ -77,6 +77,8 @@ async function checkReaderPending() {
     if (typeof g.reader_install_pending === "boolean") return g.reader_install_pending;
     return !g[READER_INSTALLED_KEY] && isLoopbackReader(g.values && g.values[READER_URL_KEY]);
   } catch {
+    // Deliberate: this yes/no only decides whether to take the person to the reader settings after an apply; nothing is
+    // shown from it. Unreadable counts as still pending, so the person lands on the reader page, whose own read says why.
     return !S || S.reader_install_pending !== false;
   }
 }

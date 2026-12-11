@@ -127,7 +127,7 @@ function spsetCell(c, kids) {
   c.replaceChildren(...(k && !kids.some((x) => x && x.classList && x.classList.contains("coll__key")) ? [k] : []), ...kids.flat().filter((x) => x != null && x !== false));
 }
 async function spPlaces() {
-  if (!storage) storage = api("settings/storage").then((s) => (s.locations || []).map((l) => l.name), () => []);
+  if (!storage) storage = api("settings/storage").then((s) => (s.locations || []).map((l) => l.name), (e) => { storage = null; throw e; });
   return storage;
 }
 

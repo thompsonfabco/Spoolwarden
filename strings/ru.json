@@ -3305,6 +3305,7 @@
   "spool_move_moving": "Перемещение…",
   "spool_move_none": "На хабе ещё нет мест хранения. Добавьте их на странице хаба в разделе Настройки > Места хранения.",
   "spool_move_title": "Переместить в",
+  "spool_places_unread": "Не удалось получить места хранения, поэтому доступен только вариант «Автоматически». {reason}",
   "spool_of_total": "из {total} г",
   "spool_opened_by_tag": "Открыто по метке {tag}",
   "spool_result_empty": "Отмечена как пустая.",
@@ -4743,6 +4744,7 @@
     "other": "{count} катушек"
   },
   "nav_summary_spools_low": "{count} заканчиваются",
+  "nav_summary_unread": "Не получено",
   "overview_tile_devices_outdated": "{count} устарели",
   "overview_tile_devices_unread": "Версии не получены",
   "station_page_title": "Станция взвешивания",

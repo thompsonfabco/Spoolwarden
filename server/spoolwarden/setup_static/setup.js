@@ -151,7 +151,7 @@ function refresh(at, sent) {
     SW.configure({ hub: nextState.server_name, noCode: !nextState.code_set });
     hubReadHistorySummaries();
     startDemoBar(nextState.demo === true, page.parentElement);
-    setLangApply();
+    setLangApply().catch(() => {});      // deliberate: this only sets <html lang>; the Language panels say when the list was not read
     paintEnterpriseUser();
     const fleetItem = navEl.querySelector('a[href="#production"]')?.parentElement;
     if (productionVisible() && !fleetItem) {

@@ -28,6 +28,8 @@ function lowRow(s) {
     stock);
 }
 
+// Deliberate: a failed read leaves the card out (pinned by test_hub_alerts_overview); the running-low dialog at its address
+// says why with Try again, and the Spools nav summary says "Not read".
 export function ovLowCard() {
   const el = h("div", { class: "overview__low" });
   later(api("spools/low").then((d) => {

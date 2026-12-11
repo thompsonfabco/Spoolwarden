@@ -118,11 +118,17 @@ function setLangPick(d) {
   return have.has(own) ? own : have.has(dev) ? dev : have.has(d.hub) ? d.hub : "en";
 }
 export async function setLangApply(fresh) {
-  if (!setLangSeen || fresh) { try { setLangSeen = await api("languages"); } catch { return null; } }
+  if (!setLangSeen || fresh) setLangSeen = await api("languages");
   document.documentElement.lang = setLangPick(setLangSeen);
   return setLangSeen;
 }
 globalThis.setLangApply = setLangApply;
+// A language panel whose list could not be read keeps its English-only picker and says why under it.
+function langUnread(holder, e) {
+  if (e && e.locked) return;
+  holder.querySelector(":scope > .lang__unread")?.remove();
+  holder.append(h("p", { class: "muted lang__unread", role: "status", textContent: setT("settings_language_error", { text: hubText(e && e.message) }).trim() }));
+}
 async function setLangSend(box, path, body, ok, bad) {
   let sent = false;
   await needCode(async () => {
@@ -148,7 +154,7 @@ function setLangBlock() {
     holder.replaceChildren(pick, h("div", { class: "actions" }, SW.btn(setT("settings_language_more"), { cls: "btn--ghost", action: "language-more", run: (ev) => setLangMore(ev.currentTarget) })), box);
   };
   paint({ hub: "en", languages: [] });
-  later(setLangApply(true).then((d) => { if (d && holder.isConnected) paint(d); }));
+  later(setLangApply(true).then((d) => { if (d && holder.isConnected) paint(d); }, (e) => { if (holder.isConnected) langUnread(holder, e); }));
   return holder;
 }
 
@@ -219,7 +225,8 @@ function setLangChoice() {
     holder.replaceChildren(pick, res);
   };
   paint(setLangSeen);
-  if (!setLangSeen) later(setLangApply().then((d) => { if (d && holder.isConnected && !holder.contains(document.activeElement)) paint(d); }));
+  if (!setLangSeen) later(setLangApply().then((d) => { if (d && holder.isConnected && !holder.contains(document.activeElement)) paint(d); },
+    (e) => { if (holder.isConnected) langUnread(holder, e); }));
   return holder;
 }
 

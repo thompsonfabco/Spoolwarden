@@ -3149,6 +3149,7 @@
   "spool_move_moving": "Wird verschoben…",
   "spool_move_none": "Auf dem Hub sind noch keine Lagerorte angelegt. Füge sie auf der Hub-Seite unter Einstellungen > Lagerorte hinzu.",
   "spool_move_title": "Verschieben nach",
+  "spool_places_unread": "Die Lagerorte konnten nicht gelesen werden, daher wird nur „Automatisch“ angeboten. {reason}",
   "spool_of_total": "von {total} g",
   "spool_opened_by_tag": "Über Tag {tag} geöffnet",
   "spool_result_empty": "Als leer markiert.",
@@ -4499,6 +4500,7 @@
     "other": "{count} Spulen"
   },
   "nav_summary_spools_low": "{count} werden knapp",
+  "nav_summary_unread": "Nicht gelesen",
   "overview_tile_devices_outdated": "{count} veraltet",
   "overview_tile_devices_unread": "Versionen nicht gelesen",
   "station_page_title": "Wiegestation",
