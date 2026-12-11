@@ -63,11 +63,12 @@ export async function change(box, path, body, done, clear) {
   return out;
 }
 
+// (`path` may be a function, async too: the address is read when the request is sent, after any unlock)
 export async function asking(box, path, o, body = () => ({}), done) {
   const out = await SW.ask({ ...o, run: async (values, { result }) => {
     let r = null;
     await needCode(async () => {
-      try { r = await api(path, { ...body(values), code: theCode() }); } catch (e) {
+      try { r = await api(typeof path === "function" ? await path() : path, { ...body(values), code: theCode() }); } catch (e) {
         if (e.locked) throw e;
         const at = (o.fields || []).find((f) => e.data && e.data.field && f._control.name === e.data.field);
         if (at) { SW.fieldError(at, e.message); at._control.focus(); } else SW.result(result, "bad", e.message);

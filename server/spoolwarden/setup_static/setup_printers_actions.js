@@ -6,7 +6,15 @@ import { download } from "./setup_backup.js";
 
 const SW = globalThis.SW;
 export const PRINTERS = "printers";
-export const printerPath = (p, what) => `printers/${encodeURIComponent(p.serial)}/${what}`;
+// A row drawn while the page is locked carries a stand-in serial ("locked-0"); once unlocked, the Hub's own list has the real one (same hash)
+const realSerial = (p) => {
+  if (!/^locked-\d+$/.test(p.serial || "") || !p.serial_hash || SW.lock.state === "locked") return p.serial;
+  const known = ((S.printers && S.printers.list) || []).find((x) => x.serial_hash === p.serial_hash && !/^locked-\d+$/.test(x.serial || ""));
+  return known ? known.serial : p.serial;
+};
+// The address of a printer's route once the Hub's own list is in: a row drawn while locked waits for the list read that an unlock starts
+export const freshPrinterPath = async (p, what) => { if (/^locked-\d+$/.test(p.serial || "") && globalThis._swFreshPrinters) await globalThis._swFreshPrinters(); return printerPath(p, what); };
+export const printerPath = (p, what) => `printers/${encodeURIComponent(realSerial(p))}/${what}`;
 export const nice = (s) => String(s).replace(/_/g, " ");
 export const hostPort = (p) => `${p.host.includes(":") ? `[${p.host}]` : p.host}:${p.port}`;
 export const X = (...args) => SW.h(...args);
@@ -147,7 +155,7 @@ export function sayWith(box, kind, text, action) { box._said = [kind, text]; ret
 export function forgetPrinter(p, box, kind) {
   const o = kind === "dismiss" ? destroy("printers_dismiss_title", "printers_dismiss_body", "common_dismiss", { name: p.name })
     : destroy("printers_forget_title", "printers_forget_body_" + kind, "printers_forget", { name: p.name });
-  return asking(box, printerPath(p, "forget"), o, undefined,
+  return asking(box, () => freshPrinterPath(p, "forget"), o, undefined,
     (r) => say(box, SW.t(kind === "dismiss" ? "printers_dismissed" : "printers_forgotten", { name: p.name })
       + (r && r.listener ? " " + SW.t("printers_listener_note", { note: hubText(r.listener) }) : ""), true));
 }
