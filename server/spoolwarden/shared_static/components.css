@@ -534,9 +534,6 @@ dialog>.detail .detail__body{grid-template-columns:minmax(0,1fr)}
   :root[data-look="palette"] .shell .nav__item .nav__label{font-size:var(--fs-m);font-weight:var(--fw-label)}
   :root[data-look="palette"] .shell .nav__item[aria-current="page"]::before{content:none}
 }
-@media (min-width:601px) and (max-width:1024px){
-  :root[data-look="palette"] .shell>.nav{position:static}
-}
 /* profile: collection=tiles */
 :root[data-look="palette"] .coll{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,14rem),1fr));gap:var(--s4);border:0;background:none}
 :root[data-look="palette"] .coll__head{grid-column:1 / -1;display:block;border:0;border-radius:0;background:none}
