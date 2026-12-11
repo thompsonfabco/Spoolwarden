@@ -391,8 +391,17 @@ export function overviewTab() {
     note.replaceChildren(...(r.redacted ? [lockNote("lock_hidden_note")] : []));
   };
   // addresses and serials load by themselves once the page is open, and are read again without the code when it locks
+  let readNo = 0;      // the newest read; an older answer landing after it is dropped, so a late whole answer cannot repaint a locked page
   const read = (open) => {
-    const done = readRegion(body, OVERVIEW, () => (open ? api("overview", { code: theCode() }) : api("overview")), show);
+    const mine = ++readNo;
+    if (!open) {      // locking: what the code showed goes at once, not when the redacted read lands
+      banner.replaceChildren();
+      badges.replaceChildren();
+      note.replaceChildren();
+      body._loaded = false;
+      fill(body);
+    }
+    const done = readRegion(body, OVERVIEW, () => (open ? api("overview", { code: theCode() }) : api("overview")), show, () => mine !== readNo);
     const sr = body.querySelector(".skeleton .sr");
     if (sr) sr.textContent = SW.t("overview_loading");      // the skeleton says what the design, Hub page says
     return done;
