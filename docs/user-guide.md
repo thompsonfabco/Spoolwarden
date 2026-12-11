@@ -222,7 +222,9 @@ copy of a preset that has the same name, as it does for any preset you save by h
 
 ### While Bambu Studio is open (v0.4.0)
 
-Slicer Sync never changes Slicer presets while Bambu Studio or Orca Slicer is open. It waits and tries again at the next run.
+Slicer Sync never changes Slicer presets while Bambu Studio is open. It waits and tries again at the next run. It also
+waits while Orca Slicer is open, but only while the Hub makes Orca Slicer presets; when it makes none, Slicer Sync leaves
+Orca Slicer alone and goes on with Bambu Studio while Orca Slicer runs.
 Any running `bambu-studio.exe` blocks **all** folders, because the program's path does not say whether it is stable or
 Beta. Close Bambu Studio to let new Slicer presets in.
 
@@ -300,8 +302,8 @@ them too, then run `sudo spoolwarden devices forget <device>` on the Hub. Slicer
   [Stable and Beta Bambu Studio](#stable-and-beta-bambu-studio-v040)). To choose it, set `"variant"` in
   `~/.local/share/filament-kit-sync/config.json` to `BambuStudio`, `BambuStudioBeta`, `Flatpak BambuStudio` or
   `Flatpak BambuStudioBeta`.
-- Slicer Sync waits while Bambu Studio or Orca Slicer is open, including the Flatpak and AppImage versions. If it cannot
-  list the running programs (it cannot read `/proc`), it counts a slicer as running and waits. The log then says
+- Slicer Sync waits while Bambu Studio is open, and while Orca Slicer is open when the Hub makes Orca Slicer presets,
+  including the Flatpak and AppImage versions. If it cannot list the running programs (it cannot read `/proc`), it counts a slicer as running and waits. The log then says
   Bambu Studio is open even if it is not, and closing Studio will not help. Check with `ps` that no slicer is running
   and that `/proc` is readable by your user.
 - With the Orca AppImage, Orca's own list of filaments is read from its own copy under its data folder, because the

@@ -185,7 +185,8 @@ def _finish_pair(dirs: store.AppDirs, cfg: dict, token: str, appdata: Path | Non
     store.log(dirs, f"paired with {info.get('name', 'the Hub')} at {_at(cfg['host'], cfg['port'])} "
                     f"(device {cfg['device']})")
     _out(f"Paired with {info.get('name', 'the Hub')} ({_at(cfg['host'], cfg['port'])}). "
-         "The sync runs every 10 minutes and waits while Bambu Studio (or Orca Slicer) is open "
+         "The sync runs every 10 minutes and waits while Bambu Studio is open (and Orca Slicer, when the Hub "
+         "makes Orca Slicer presets) "
          "('spoolwarden-sync status' shows a wait).")
     owner = st.get("owner")
     if cfg.get("role") == "secondary":
