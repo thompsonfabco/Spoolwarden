@@ -20,6 +20,8 @@ USER_AGENT = "orca-spoolwarden-agent/0.1.0"  # HTTP/WSS client identifier sent t
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"  # RFC 6455 WebSocket Sec-WebSocket-Accept GUID
 DEFAULT_MAX_FRAME_BYTES = 1024 * 1024  # 1 MiB maximum WebSocket frame payload cap
 DEFAULT_CAMERA_MAX_BYTES = 8 * 1024 * 1024  # 8 MiB bounded read cap for camera relay responses
+MAX_RESPONSE_BYTES = 4 * 1024 * 1024  # largest JSON answer _request reads from the Hub (RTA-X0267)
+AUTH_REFUSED_403 = frozenset({"forbidden", "unauthorized"})  # 403 codes meaning the Hub refused this token
 
 
 class AgentHttpError(Exception):
@@ -30,6 +32,19 @@ class AgentHttpError(Exception):
         self.status = status
         self.code = code
         self.message = message
+
+
+class AgentAuthRefused(AgentHttpError, PermissionError):
+    """The Hub refused this agent's token (401, or 403 forbidden/unauthorized): the agent's permission-denied and
+    re-enrol path (RTA-X0176)."""
+
+
+def _seg(endpoint_id: str) -> str:
+    """`endpoint_id` as one escaped path segment: '/', '?', '#' and '..' cannot leave it (RTA-X0267)."""
+    text = str(endpoint_id)
+    if text in ("", ".", ".."):
+        raise ValueError("invalid endpoint_id")
+    return urllib.parse.quote(text, safe="")
 
 
 class SpoolwardenHttpClient:
@@ -73,10 +88,12 @@ class SpoolwardenHttpClient:
         try:
             conn.request(method, path, body=body, headers=headers)
             resp = conn.getresponse()
-            raw = resp.read()
+            raw = resp.read(MAX_RESPONSE_BYTES + 1)
             status = resp.status
         finally:
             conn.close()
+        if len(raw) > MAX_RESPONSE_BYTES:
+            raise AgentHttpError(status, "response_too_large", f"answer over {MAX_RESPONSE_BYTES} bytes")
 
         if status >= 400:
             code, msg = f"http_{status}", ""
@@ -87,6 +104,8 @@ class SpoolwardenHttpClient:
                     msg = str(err_obj.get("message") or "")
             except ValueError:
                 pass
+            if status == 401 or (status == 403 and code in AUTH_REFUSED_403):
+                raise AgentAuthRefused(status, code, msg)
             raise AgentHttpError(status, code, msg)
 
         if not raw:
@@ -104,13 +123,13 @@ class SpoolwardenHttpClient:
 
     def get_status(self, endpoint_id: str) -> dict:
         """Fetch normalized `gateway-status.json` snapshot for an endpoint."""
-        return self._request("GET", f"/api/production/v1/gateway/endpoints/{endpoint_id}/status")
+        return self._request("GET", f"/api/production/v1/gateway/endpoints/{_seg(endpoint_id)}/status")
 
     def submit_job(self, endpoint_id: str, payload: dict) -> dict:
         """Submit an artifact/job to a specific gateway endpoint."""
         return self._request(
             "POST",
-            f"/api/production/v1/gateway/endpoints/{endpoint_id}/submit",
+            f"/api/production/v1/gateway/endpoints/{_seg(endpoint_id)}/submit",
             json.dumps(payload).encode("utf-8"),
             ctype="application/json",
         )
@@ -161,7 +180,7 @@ class SpoolwardenHttpClient:
                 payload[field_name] = field_val
         return self._request(
             "POST",
-            f"/api/production/v1/gateway/endpoints/{endpoint_id}/commands",
+            f"/api/production/v1/gateway/endpoints/{_seg(endpoint_id)}/commands",
             json.dumps(payload).encode("utf-8"),
             ctype="application/json",
         )
@@ -170,7 +189,7 @@ class SpoolwardenHttpClient:
         """Request a short-lived camera stream ticket via POST /camera."""
         return self._request(
             "POST",
-            f"/api/production/v1/gateway/endpoints/{endpoint_id}/camera",
+            f"/api/production/v1/gateway/endpoints/{_seg(endpoint_id)}/camera",
             b"{}",
             ctype="application/json",
         )
@@ -194,7 +213,7 @@ class SpoolwardenHttpClient:
         else:
             headers["Authorization"] = f"Bearer {self._token}"
         try:
-            conn.request("GET", f"/api/production/v1/gateway/endpoints/{endpoint_id}/camera", headers=headers)
+            conn.request("GET", f"/api/production/v1/gateway/endpoints/{_seg(endpoint_id)}/camera", headers=headers)
             resp = conn.getresponse()
             raw = resp.read(max_bytes)
             status = resp.status

@@ -205,8 +205,9 @@ class SpoolwardenOrcaAgent:
             try:
                 snap = http_client.get_status(endpoint_id)
                 env = map_gateway_status(snap)
-            except PermissionError:
-                self.on_permission_denied()
+            except PermissionError as exc:
+                refused = isinstance(exc, AgentHttpError)   # the Hub refused the token (RTA-X0176)
+                self.on_permission_denied("credential_refused" if refused else "permission_denied")
                 return
             except AgentHttpError as exc:
                 # 401/403: the Hub was reached and refused this token (RTA-X0011), not a network fault
@@ -295,6 +296,9 @@ class SpoolwardenOrcaAgent:
             return ERR_OK, res
         except ValueError as exc:   # not a gateway attempt id / revision: refused before any request
             return ERR_ATTEMPT_UNKNOWN, {"error": "attempt_unknown", "job_id": job_id, "message": str(exc)}
+        except PermissionError:     # the Hub refused the token (RTA-X0267): before OSError, its base class
+            self.on_permission_denied()
+            return ERR_PERMISSION_DENIED, {"error": "permission_denied"}
         except (OSError, ssl.SSLError, AgentHttpError) as exc:
             return ERR_CONNECTION_FAILED, {"error": str(exc)}
 
@@ -322,12 +326,13 @@ class SpoolwardenOrcaAgent:
 
     # --- Permission denial & reinstall state machine (AT-061) -----------------------------------
 
-    def on_permission_denied(self) -> None:
-        """Handle OS/plugin network permission denial cleanly without fallback or deadlock."""
+    def on_permission_denied(self, reason: str = "permission_denied") -> None:
+        """Handle OS/plugin network permission denial, or the Hub refusing the token (`reason` credential_refused),
+        cleanly without fallback or deadlock; re_enroll() leaves it."""
         with self._lock:
             self._generation_id += 1
             self._permission_state = "denied"
-            self.last_envelope = clear_stale_state(reason="permission_denied")
+            self.last_envelope = clear_stale_state(reason=reason)
 
     def on_reinstall(self) -> None:
         """Handle plugin reinstall by clearing credential and requiring explicit re-enrollment."""
