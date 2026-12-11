@@ -26,6 +26,11 @@ from sw_sync import __version__, client, statexml, store, studio, sync, sync_io,
 BUSY_PAIR = "A sync run is in progress; try again in a minute. Nothing was changed."
 APP = "spoolwarden-sync"  # the program's name (its command and exe)
 SW_SYNC_CLI = True  # marks this module as the CLI when it runs as the frozen exe's `__main__` script (config_gui._cli)
+LEGACY_REFUSED = "legacy_tokens_disabled"  # the Hub's 403 code: multi-user login refuses device tokens
+MULTIUSER_PAIR_HELP = ("This Hub has Enterprise multi-user login on, and in that mode it does not accept a PC "
+                       "pairing link yet. A Hub admin can let paired devices in with 'sudo spoolwarden "
+                       "enterprise devices --legacy allow'; then pair again, and sign in with "
+                       f"'{APP} login'.")  # what to do when that 403 answers a new pairing (RTA-X0397)
 OLD_APP = "filament-kit-sync"  # the program's name before the rename: its exe, or its folder in ~/.local/opt
 ROLLED_BACK_LOCK = ".rolled-back.lock"  # in this build's folder: held while it decides to stand aside (POSIX)
 SHOW_LINK_ENV = ("SPOOLWARDEN_SYNC_SHOW_LINK", "FKSYNC_SHOW_LINK")  # either set to 1 shows the pasted link (new name, old)
@@ -163,6 +168,8 @@ def _finish_pair(dirs: store.AppDirs, cfg: dict, token: str, appdata: Path | Non
                 _out(f"Not paired: {e}")
             if isinstance(e, client.ApiError) and e.status == 401:
                 _out("The link has expired or was already used: run 'sudo spoolwarden pair --pc' again for a new one.")
+            elif isinstance(e, client.ApiError) and e.status == 403 and e.code == LEGACY_REFUSED:
+                _out(MULTIUSER_PAIR_HELP)
             return 1
         if had_old:
             store.mark_pair_waiting(dirs)
