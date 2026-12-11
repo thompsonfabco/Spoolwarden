@@ -518,11 +518,12 @@ def test_stage3_quarantine_statusbroker_wss_accept_and_reinstall_clears_client(t
                 rc, _ = agent.start_print("ep-a", {"artifact_id": "art-q"})
                 assert rc == ERR_APPROVAL_HELD
 
-            rc_cancel, _ = agent.cancel_print("ep-a", job_id="11111111-1111-1111-1111-111111111111")
+            rc_cancel, _ = agent.cancel_print("ep-a", attempt_id="11111111-1111-1111-1111-111111111111",
+                                              attempt_revision=2)
             assert rc_cancel == ERR_OK
             assert hub.commands[-1]["action"] == "cancel"
             assert hub.commands[-1]["attempt_id"] == "11111111-1111-1111-1111-111111111111"
-            assert hub.commands[-1]["attempt_revision"] == 1
+            assert hub.commands[-1]["attempt_revision"] == 2
             assert "operation_key" in hub.commands[-1]
 
             ticket = agent._client.get_camera_ticket("ep-a")

@@ -120,11 +120,10 @@ class SpoolwardenHttpClient:
         endpoint_id: str,
         action: str,
         *,
-        attempt_id: str | None = None,
-        attempt_revision: int = 1,
+        attempt_id: str,
+        attempt_revision: int,
         operation_key: str | None = None,
         operation_id: str | None = None,
-        job_id: str | None = None,
         idempotency_key: str | None = None,
         readiness_id: str | None = None,
         observation_id: str | None = None,
@@ -133,13 +132,20 @@ class SpoolwardenHttpClient:
         circuit_revision: int | None = None,
         config_revision: int | None = None,
     ) -> dict:
-        """Send a typed control command (`start`, `pause`, `resume`, `cancel`) to the Hub."""
+        """Send a typed control command (`start`, `pause`, `resume`, `cancel`) to the Hub, for the gateway attempt
+        `attempt_id` at its current `attempt_revision`; both come from the Hub and are never made up here."""
         if action not in ALLOWED_TYPED_COMMANDS:
             raise ValueError(f"unsupported command action {action!r}")
+        try:
+            attempt = str(uuid.UUID(str(attempt_id)))
+        except ValueError:
+            raise ValueError("attempt_id must be the gateway attempt's UUID") from None
+        if type(attempt_revision) is not int or attempt_revision < 1:
+            raise ValueError("attempt_revision must be the attempt's current revision (an integer from 1)")
         payload: dict[str, object] = {
             "action": action,
-            "attempt_id": attempt_id or job_id or str(uuid.uuid4()),
-            "attempt_revision": int(attempt_revision),
+            "attempt_id": attempt,
+            "attempt_revision": attempt_revision,
             "operation_key": operation_key or operation_id or idempotency_key or str(uuid.uuid4()),
         }
         optional_fields: dict[str, object | None] = {

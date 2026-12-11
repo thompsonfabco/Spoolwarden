@@ -21,6 +21,7 @@ ERR_UNSUPPORTED_CONTROL = -7020  # return code when raw motion or heater control
 ERR_APPROVAL_HELD = -7030  # non-zero return code when print start is held for Hub approval
 ERR_PERMISSION_DENIED = -7040  # non-zero return code when plugin network permission is denied or needs re-enroll
 ERR_CONNECTION_FAILED = -7050  # non-zero return code when TLS or Hub connection fails
+ERR_ATTEMPT_UNKNOWN = -7060  # non-zero return code when a print command names no known gateway attempt (nothing sent)
 DEFAULT_QUEUE_SIZE = 64  # bounded capacity for off-UI-thread worker queue
 HELD_STATES = frozenset({
     "held",
@@ -273,15 +274,24 @@ class SpoolwardenOrcaAgent:
         self._canceled_uploads.add(upload_id)
         return {"upload_id": upload_id, "canceled": True, "printer_canceled": False}
 
-    def cancel_print(self, endpoint_id: str, *, job_id: str | None = None) -> tuple[int, dict]:
-        """Explicitly request physical print cancellation via the typed Hub command endpoint."""
+    def cancel_print(self, endpoint_id: str, *, attempt_id: str | None = None, attempt_revision: int | None = None,
+                     job_id: str | None = None) -> tuple[int, dict]:
+        """Explicitly request physical print cancellation via the typed Hub command endpoint. The command names the
+        gateway attempt and its current revision; a job id is not an attempt id, so without a known attempt the
+        cancel is refused here and nothing is sent (fail closed)."""
+        if not attempt_id or attempt_revision is None:
+            return ERR_ATTEMPT_UNKNOWN, {"error": "attempt_unknown", "job_id": job_id,
+                                         "message": "the Hub's attempt for this print is not known; cancel on the Hub"}
         with self._lock:
             if self._permission_state != "granted" or self._client is None:
                 return ERR_PERMISSION_DENIED, {"error": self._permission_state}
             http_client = self._client
         try:
-            res = http_client.send_command(endpoint_id, "cancel", job_id=job_id)
+            res = http_client.send_command(endpoint_id, "cancel", attempt_id=attempt_id,
+                                           attempt_revision=attempt_revision)
             return ERR_OK, res
+        except ValueError as exc:   # not a gateway attempt id / revision: refused before any request
+            return ERR_ATTEMPT_UNKNOWN, {"error": "attempt_unknown", "job_id": job_id, "message": str(exc)}
         except (OSError, ssl.SSLError, AgentHttpError) as exc:
             return ERR_CONNECTION_FAILED, {"error": str(exc)}
 
