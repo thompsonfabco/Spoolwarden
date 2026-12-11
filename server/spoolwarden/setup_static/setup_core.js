@@ -37,6 +37,7 @@ function _hubErrorImpl(status, data) {
   if (data.trust_gone) hooks.trustGone();
   const msg = data.error === "bad origin" ? SW.t("hub_bad_origin")
     : data.code === "own_account_self_service" ? SW.t("ent_own_account_self_service")
+    : data.code === "ent_db_unavailable" && data.message ? data.message
     : data.error || `HTTP ${status}`;
   const e = new Error(msg);
   Object.assign(e, {

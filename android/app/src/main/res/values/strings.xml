@@ -1688,6 +1688,8 @@
     <string name="presets_off_text">Turn on Slicer presets in Features to build filament presets for Bambu Studio and Orca Slicer.</string>
     <string name="enterprise_off_title">Enterprise is switched off</string>
     <string name="enterprise_off_text">Turn on Enterprise in Features to manage users, sign-in and certificates here.</string>
+    <!-- 1=reason -->
+    <string name="enterprise_error">Could not read Enterprise. %1$s</string>
     <string name="presets_off_title">Slicer presets are switched off</string>
     <string name="presets_parent_empty">Slicer Sync has not reported any parent presets yet. It reports them each time it runs.</string>
     <string name="presets_parent_label">Parent preset</string>
