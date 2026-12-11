@@ -14,7 +14,7 @@ from PIL import Image
 
 from ..catalog.matcher import CatalogMatcher
 from ..cpu_tier.pipeline import CPUHybridPipeline
-from ..xml_io import CONFIGS_DIR, PROJECT_ROOT, FilamentItem, IntakeReadResult
+from ..xml_io import CONFIGS_DIR, PROJECT_ROOT, FilamentItem, IntakeReadResult, get_state_dir
 from .prompts import SYSTEM_PROMPT, USER_PROMPT
 
 
@@ -60,6 +60,7 @@ def verify_pinned_base_model(manifest_path: Path | None = None) -> Path:
             repo_id=model_id,
             revision=revision,
             allow_patterns=list(expected_files.keys()),
+            cache_dir=str(get_state_dir() / "hf-cache"),      # the service user has no home and ProtectHome=true: only the state dir is writable
         )
     )
     verified_stats: dict[str, tuple[int, int]] = {}

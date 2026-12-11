@@ -10,6 +10,7 @@ Group=spoolwarden-vision
 WorkingDirectory=/opt/spoolwarden-vision
 Environment=PYTHONUNBUFFERED=1
 Environment=SPOOLWARDEN_VISION_STATE_DIR=/var/lib/spoolwarden-vision
+Environment=HF_HOME=/var/lib/spoolwarden-vision/hf-cache
 ExecStart=/opt/spoolwarden-vision/.venv/bin/spoolwarden-vision serve --host 127.0.0.1 --port 7915 --tier auto
 Restart=on-failure
 RestartSec=3

@@ -396,6 +396,7 @@ Group=${INSTALL_GROUP}
 WorkingDirectory=${PREFIX}
 Environment=PYTHONUNBUFFERED=1
 Environment=SPOOLWARDEN_VISION_STATE_DIR=${STATE_DIR}
+Environment=HF_HOME=${STATE_DIR}/hf-cache
 ExecStart=${VENV_DIR}/bin/spoolwarden-vision serve --host ${HOST} --port ${PORT} --tier ${TIER}
 Restart=on-failure
 RestartSec=3
