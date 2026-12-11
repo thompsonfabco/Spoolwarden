@@ -117,6 +117,41 @@ def save_service_config(cfg: dict[str, Any], path: str | Path | None = None) -> 
     return write_xml_atomic(target, root, mode=0o600)      # holds the bearer token
 
 
+def _match_spoolman(it: FilamentItem, spoolman_filaments: list[dict[str, Any]]) -> None:
+    """Point the item at the live Spoolman filament with its vendor and name (or line + colour), taking that
+    filament's tare, density and colour; the item is left as it is when none matches."""
+    for f in spoolman_filaments:
+        f_vendor = ((f.get("vendor") or {}).get("name") or "").strip()
+        f_name = (f.get("name") or "").strip()
+        if (
+            f_vendor.lower() == it.vendor.lower()
+            and (
+                f_name.lower() == it.name.lower()
+                or f_name.lower() == f"{it.line} {it.color_name}".lower()
+            )
+        ):
+            it.existing_filament_id = f.get("id")
+            it.vendor = f_vendor or it.vendor
+            if f.get("spool_weight"):
+                it.tare_grams = int(float(f["spool_weight"]))
+            if f.get("density"):
+                it.density = float(f["density"])
+            if f.get("color_hex"):
+                it.color_hex = str(f["color_hex"]).lstrip("#").upper()
+            return
+
+
+def _number(previous: dict[str, Any], key: str, default: float, cast: type = int) -> Any:
+    """previous[key] as `cast`, or `default` when it is missing, null or not a number (a revise never fails on it)."""
+    v = previous.get(key)
+    if v is None or isinstance(v, bool):
+        return cast(default)
+    try:
+        return cast(float(v)) if cast is int else cast(v)
+    except (TypeError, ValueError):
+        return cast(default)
+
+
 class FilamentRecognizer:
     """Unified recognition engine supporting 'cpu', 'gpu', and 'auto' tiers."""
 
@@ -242,25 +277,7 @@ class FilamentRecognizer:
             # Match against live Spoolman catalog when provided
             if spoolman_filaments:
                 for it in res.items:
-                    for f in spoolman_filaments:
-                        f_vendor = ((f.get("vendor") or {}).get("name") or "").strip()
-                        f_name = (f.get("name") or "").strip()
-                        if (
-                            f_vendor.lower() == it.vendor.lower()
-                            and (
-                                f_name.lower() == it.name.lower()
-                                or f_name.lower() == f"{it.line} {it.color_name}".lower()
-                            )
-                        ):
-                            it.existing_filament_id = f.get("id")
-                            it.vendor = f_vendor or it.vendor
-                            if f.get("spool_weight"):
-                                it.tare_grams = int(float(f["spool_weight"]))
-                            if f.get("density"):
-                                it.density = float(f["density"])
-                            if f.get("color_hex"):
-                                it.color_hex = str(f["color_hex"]).lstrip("#").upper()
-                            break
+                    _match_spoolman(it, spoolman_filaments)
 
             self.last_read_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
             return res, escalated, fallback_reason
@@ -318,10 +335,10 @@ class FilamentRecognizer:
             color_name=previous.get("color_name", "unknown"),
             color_family=previous.get("color_family", "Black"),
             color_hex=previous.get("color_hex"),
-            net_grams=int(previous.get("net", 1000)),
-            tare_grams=int(previous.get("tare", 200)),
-            density=float(previous.get("density", 1.24)),
-            count=int(previous.get("count", 1)),
+            net_grams=_number(previous, "net", 1000),
+            tare_grams=_number(previous, "tare", 200),
+            density=_number(previous, "density", 1.24, float),
+            count=_number(previous, "count", 1),
             nozzle=previous.get("nozzle"),
             bed=previous.get("bed"),
             nozzle_range=previous.get("nozzle_range"),
@@ -338,6 +355,13 @@ class FilamentRecognizer:
         note_clean = (note or "").strip()
         if note_clean:
             self._apply_note_to_item(item, note_clean)
+            # the note named another filament: the old Spoolman filament id no longer belongs to this item
+            if any(str(getattr(item, k) or "").lower() != str(previous.get(p) or "").lower()
+                   for k, p in (("vendor", "vendor"), ("material", "material"), ("line", "line"),
+                                ("color_name", "color_name"))):
+                item.existing_filament_id = None
+                if spoolman_filaments:
+                    _match_spoolman(item, spoolman_filaments)
 
         self.last_read_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
         return IntakeReadResult(
