@@ -219,7 +219,11 @@ export function printerLive(p, ctx = {}) {
   const cameraToggle = () => (S.camOn || S.camOpen ? cameraStop() : unlocked(() => cameraStart()));
 
   async function refresh() {
-    try { S.live = await call(path("live")); } catch (e) { S.pollErr = true; SW.result(msg, "bad", e.message); return; }
+    const seq = S.liveSeq = (S.liveSeq || 0) + 1;     // the newest read owns the panel: an older answer arriving later is dropped
+    let fresh;
+    try { fresh = await call(path("live")); } catch (e) { if (seq !== S.liveSeq) return; S.pollErr = true; SW.result(msg, "bad", e.message); return; }
+    if (seq !== S.liveSeq) return;
+    S.live = fresh;
     if (S.pollErr) { S.pollErr = false; SW.result(msg, null); }
     const was = S.wasActive; S.wasActive = active();
     paintState(); paintControls();
