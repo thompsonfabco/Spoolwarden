@@ -79,6 +79,13 @@ class ApiRcFiveTest {
         assertEquals(1, hub.requests.size)
     }
 
+    @Test fun aHubFailureOfItsOwnOnTheProbeStillMeansTheLabelRoutesAreThere() = runBlocking {
+        hub.handler = { _ -> 502 to """{"error": "spoolman_unreachable", "message": "The inventory did not answer."}""" }
+        assertTrue(api.labelRoutes())
+        assertTrue("remembered", api.labelRoutes())
+        assertEquals(1, hub.requests.size)
+    }
+
     @Test fun aProbeThatCannotTellIsNotRemembered() = runBlocking {
         hub.handler = { _ -> 503 to "" }
         assertThrows(ApiError::class.java) { runBlocking { api.labelRoutes() } }

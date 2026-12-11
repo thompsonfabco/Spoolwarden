@@ -160,7 +160,9 @@ internal suspend fun locationList(api: Api): StorageAnswer = with(api) {
  * Whether the Hub has the label routes (`GET api/spools/{id}/label.svg`, `GET /s/{id}`): Scan a label and Print a label
  * are absent until it has (05-android-app 16). Asked once per [Api] with a spool number no Hub has: a Hub that has the
  * route refuses it with its own `message`; one without it answers a 404 that is not the Hub's (INFERENCE, no Hub
- * with the route exists yet). A call that cannot tell (offline, 5xx) throws and nothing is remembered.
+ * with the route exists yet). A 5xx that carries the Hub's own `message` (a native Hub whose inventory refuses spool 0
+ * answers 502 `spoolman_unreachable`) also proves the route took the request. A call that cannot tell (offline, a 5xx
+ * that is not the Hub's) throws and nothing is remembered.
  */
 internal suspend fun labelRoutes(api: Api): Boolean = with(api) {
     labelRoutesKnown?.let { return@with it }
@@ -170,6 +172,7 @@ internal suspend fun labelRoutes(api: Api): Boolean = with(api) {
     } catch (e: ApiError) {
         if (e.status == 404 && e.notFromHub) false
         else if (e.status in 400..499) true
+        else if (e.status in 500..599 && !e.notFromHub) true
         else throw e
     }.also { labelRoutesKnown = it }
 }
