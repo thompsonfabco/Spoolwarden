@@ -133,7 +133,8 @@ const ACTION_KEYS = {
   }
 
   // the sentence of a refused switch-on: a Hub with data answers by its code `not_empty` (Getting started and Settings read it alike)
-  const demoRefusal = (e) => (e.data && e.data.code === "not_empty" ? t("demo_not_empty") : e.message);
+  // (a 404 is a Hub that does not have the demo's route: this version cannot switch it on)
+  const demoRefusal = (e) => (e.data && e.data.code === "not_empty" ? t("demo_not_empty") : e.status === 404 ? t("demo_not_mountable") : e.message);
 
   function hubName(step, opts) {
     if (opts && opts.hubName) return opts.hubName;
