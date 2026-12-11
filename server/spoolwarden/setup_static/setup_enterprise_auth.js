@@ -187,7 +187,8 @@ function buildPasswordChangeForm(box, currentPassword, mfaEnrollRequired) {
 
 function buildMfaForm(box, pkceQuery, mfaToken, currentPassword, options, onPasswordChange) {
   box.replaceChildren();
-  const opts = Array.isArray(options) ? options : [];
+  // a challenge entered by address (?mfa_token=) arrives without the factor list: ask for the one-time or recovery code
+  const opts = Array.isArray(options) && options.length ? options : [{ provider_id: "totp" }];
   const hasWebauthn = opts.some(isWebauthnOpt);
   const nonWebauthnOpts = opts.filter((o) => !isWebauthnOpt(o));
   const customProvider = nonWebauthnOpts.find((o) => {
