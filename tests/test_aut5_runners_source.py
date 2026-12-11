@@ -1,4 +1,4 @@
-"""The four runners that start their own browser handle it alike: the page is asked for again until it is there, a closed
+"""The five runners that start their own browser handle it alike: the page is asked for again until it is there, a closed
 socket fails the waiting calls at once, and the browser is ended on exit and on SIGINT / SIGTERM, only the one they started.
 The runtime check (a browser ended mid-run must not hang a call for 30 s) needs node and a browser; this reads the source."""
 import re
@@ -6,8 +6,13 @@ from pathlib import Path
 
 import pytest
 
-TESTS = Path(__file__).resolve().parent
-RUNNERS = ["aut5_run.mjs", "hub_drive.mjs", "printers_flow_run.mjs", "flash_walk.mjs"]
+TESTS = Path(__file__).resolve().parent     # the tests folder, where the runners live
+RUNNERS = ["aut5_run.mjs", "hub_drive.mjs", "printers_flow_run.mjs", "flash_walk.mjs", "page_drive.mjs"]     # every runner that starts a browser
+
+
+def test_every_runner_that_starts_a_browser_is_listed():
+    started = sorted(p.name for p in TESTS.glob("*.mjs") if "remote-debugging-port" in p.read_text(encoding="utf-8"))
+    assert started == sorted(RUNNERS)
 
 
 @pytest.mark.parametrize("name", RUNNERS)

@@ -10,6 +10,7 @@
 // wider letters of a Linux machine, on any machine.
 import { spawn } from "node:child_process";
 import { endOwnBrowser } from "./aut5_browser_end.mjs";
+import { connectToPage } from "./aut5_run.mjs";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -69,9 +70,9 @@ async function main() {
     if (profile) try { rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* still held */ }
   };
   process.once("exit", cleanup);
+  for (const sig of ["SIGINT", "SIGTERM"]) process.once(sig, () => { cleanup(); process.exit(2); });
   try {
     const startMs = Number(args["start-timeout"] || process.env.AUT5_START_MS || 30000);
-    const waitMs = Number(args["wait-timeout"] || process.env.AUT5_WAIT_MS || 10000);
     let port = directPort;
     const portDeadline = performance.now() + startMs;
     while (!port && performance.now() < portDeadline && browserExit === null) {
@@ -82,27 +83,7 @@ async function main() {
       console.error(`AUT-5: the browser could not start (${exe}; ${browserExit === null ? `no DevTools port after ${startMs} ms` : "it exited: " + browserExit})\n${browserErr.trim().split("\n").slice(-8).join("\n")}`);
       return 3;
     }
-    let targets;
-    try {
-      const res = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(waitMs) });
-      targets = await res.json();
-    } catch (e) {
-      if (e && (e.name === "TimeoutError" || e.name === "AbortError")) {
-        throw new Error(`timed out waiting for /json/list after ${waitMs} ms`);
-      }
-      throw new Error(`failed waiting for /json/list: ${e.message}`);
-    }
-    const page = targets.find((t) => t.type === "page");
-    if (!page || !page.webSocketDebuggerUrl) throw new Error("no page target from /json/list");
-    const ws = new WebSocket(page.webSocketDebuggerUrl);
-    await new Promise((res, rej) => {
-      const timer = setTimeout(() => {
-        try { ws.close(); } catch { /* ignore */ }
-        rej(new Error(`timed out waiting for WebSocket open after ${waitMs} ms`));
-      }, waitMs);
-      ws.onopen = () => { clearTimeout(timer); res(); };
-      ws.onerror = () => { clearTimeout(timer); rej(new Error("could not reach the browser while waiting for WebSocket open")); };
-    });
+    const { ws } = await connectToPage(port);      // asks for the page again until it is there, and opens the socket twice
     let id = 0;
     const waiting = new Map(), errors = [];
     ws.onmessage = (m) => {
