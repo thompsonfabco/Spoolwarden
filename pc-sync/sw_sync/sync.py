@@ -25,6 +25,9 @@ OUTCOMES = (
     "studio_running", "uploaded", "no_build", "up_to_date",
     "rebuild_requested", "waiting", "installed", "refused", "other_pc",
 )
+# RTA-X0236: why a preset stops being generated, so the user knows deleting it is safe.
+STALE_WHY = (" (the Hub no longer builds them: their product line or printer was removed, or the presets now go to "
+             "the other slicer only)")  # appended to the stale-preset log lines
 REPORTED_FAILURES = {"no_studio": "error_no_studio", "server": "error_server", "crash": "error_crash"}
 
 
@@ -455,9 +458,9 @@ class Run:
         self.st["differing"] = list(getattr(res, "differing", []) or [])
         self.save()
         if res.stale:
-            self.log(f"{len(res.stale)} presets are no longer generated; delete them in Bambu Studio: {', '.join(res.stale)}")
+            self.log(f"{len(res.stale)} presets are no longer generated{STALE_WHY}; delete them in Bambu Studio: {', '.join(res.stale)}")
         if stale_orca:
-            self.log(f"{len(stale_orca)} Orca Slicer presets are no longer generated; delete them in Orca Slicer: {', '.join(stale_orca)}")
+            self.log(f"{len(stale_orca)} Orca Slicer presets are no longer generated{STALE_WHY}; delete them in Orca Slicer: {', '.join(stale_orca)}")
         if kept:
             self.log(f"{len(kept)} presets are already in the slicer and were left as they are (their updates, if any, are listed on the Hub: spoolwarden profiles status)")
         if self.f is not None:
