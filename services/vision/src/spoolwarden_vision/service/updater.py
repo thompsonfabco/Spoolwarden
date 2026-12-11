@@ -51,7 +51,13 @@ def run_one_click_update(
     release_version: str | None = None,
     key_file: str | Path | None = None,
 ) -> dict[str, Any]:
-    """Ingest incoming Drive feedback bundles, check batch size, retrain models, and benchmark."""
+    """Ingest incoming Drive feedback bundles, check batch size, retrain models, and benchmark.
+
+    ValueError before any work when a release is asked for without the signing key (build_release.py needs it)."""
+    if release_version and not key_file:
+        raise ValueError(
+            "--release-version needs --key-file (the Ed25519 PEM private key that signs the release); nothing was done"
+        )
     if source_dirs is None:
         dirs = [DEFAULT_INCOMING_DIR, Path.home() / "Downloads"]
     else:

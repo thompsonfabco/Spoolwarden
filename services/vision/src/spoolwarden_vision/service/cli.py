@@ -194,15 +194,19 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "update-models":
-        summary = run_one_click_update(
-            source_dirs=args.source,
-            min_new_samples=args.min_new_samples,
-            force=args.force,
-            tier=args.tier,
-            skip_benchmark=args.skip_benchmark,
-            release_version=args.release_version,
-            key_file=args.key_file,
-        )
+        try:
+            summary = run_one_click_update(
+                source_dirs=args.source,
+                min_new_samples=args.min_new_samples,
+                force=args.force,
+                tier=args.tier,
+                skip_benchmark=args.skip_benchmark,
+                release_version=args.release_version,
+                key_file=args.key_file,
+            )
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
         print(json.dumps(summary, indent=2))
         return 0
 
