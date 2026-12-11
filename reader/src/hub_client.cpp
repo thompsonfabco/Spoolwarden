@@ -107,7 +107,12 @@ void connectWifi(ReaderState& st) {
   WiFi.mode(WIFI_STA);
   WiFi.onEvent([&st](arduino_event_id_t, arduino_event_info_t) { st.wifiGotIp = true; },
                ARDUINO_EVENT_WIFI_STA_GOT_IP);
+  // With several access points on one network name, join the strongest, not the first one heard.
+  WiFi.setScanMethod(WIFI_ALL_CHANNEL_SCAN);
+  WiFi.setSortMethod(WIFI_CONNECT_AP_BY_SIGNAL);
   WiFi.begin(st.cfg.ssid.c_str(), st.cfg.pass.c_str());
+  // Power saving off: with it on, a reader at the edge of its range misses the Hub's replies.
+  WiFi.setSleep(false);
   uint32_t t0 = millis();
   while (WiFi.status() != WL_CONNECTED && millis() - t0 < WIFI_CONNECT_TIMEOUT_MS) {
     serialPoll(st);
