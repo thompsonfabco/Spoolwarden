@@ -152,6 +152,7 @@ function renderTierCard(title, data) {
         <strong>${title}</strong>
         <span class="badge">${data.latency_ms} ms</span>
       </div>
+      ${data.fallback_reason ? '<div style="color:#fbbf24">' + String(data.fallback_reason).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;') + '</div>' : ''}
       <table class="kv">
         <tr><td class="k">Brand (vendor)</td><td class="v">${it.vendor || '-'}</td></tr>
         <tr><td class="k">Product Line</td><td class="v">${it.line || '-'}</td></tr>
@@ -237,6 +238,25 @@ def _decode_any_image_to_jpeg_bytes(raw_bytes: bytes) -> bytes:
         return buf.getvalue()
 
 
+def evaluate_tiers(recognizer: Any, jpg_bytes: bytes, tier_mode: str) -> dict[str, Any]:
+    """One entry per tier asked for: the answer, its XML and the latency; an error text when that tier failed."""
+    out: dict[str, Any] = {}
+    tiers_to_run = [("CPU Hybrid (ONNX)", "cpu"), ("GPU VLM (Qwen2.5-VL-7B 4-bit)", "gpu")] if tier_mode == "both" else [(f"{tier_mode.upper()} Mode", tier_mode)]
+    for label, t_name in tiers_to_run:
+        try:
+            res, escalated, fallback_reason = recognizer.predict([jpg_bytes], tier=t_name)      # predict() answers a tuple
+            out[label] = {
+                "latency_ms": round(res.latency_ms, 1),
+                "dict": res.to_intake_response(escalated=escalated, fallback_reason=fallback_reason),
+                "xml": res.to_xml(),
+                "escalated": escalated,
+                "fallback_reason": fallback_reason,
+            }
+        except Exception as exc:
+            out[label] = {"error": f"{exc}\n{traceback.format_exc()}"}
+    return out
+
+
 def run_playground_server(host: str = "127.0.0.1", port: int = 7861) -> None:
     recognizer = FilamentRecognizer(default_tier="auto")
     seed_dir = PROJECT_ROOT / "seed images"
@@ -254,19 +274,7 @@ def run_playground_server(host: str = "127.0.0.1", port: int = 7861) -> None:
             self.wfile.write(data)
 
         def _evaluate_tiers(self, jpg_bytes: bytes, tier_mode: str) -> dict[str, Any]:
-            out: dict[str, Any] = {}
-            tiers_to_run = [("CPU Hybrid (ONNX)", "cpu"), ("GPU VLM (Qwen2.5-VL-7B 4-bit)", "gpu")] if tier_mode == "both" else [(f"{tier_mode.upper()} Mode", tier_mode)]
-            for label, t_name in tiers_to_run:
-                try:
-                    res = recognizer.predict([jpg_bytes], tier=t_name)
-                    out[label] = {
-                        "latency_ms": round(res.latency_ms, 1),
-                        "dict": res.to_intake_response(),
-                        "xml": res.to_xml(),
-                    }
-                except Exception as exc:
-                    out[label] = {"error": f"{exc}\n{traceback.format_exc()}"}
-            return out
+            return evaluate_tiers(recognizer, jpg_bytes, tier_mode)
 
         def do_GET(self) -> None:
             parsed = urlparse(self.path)
