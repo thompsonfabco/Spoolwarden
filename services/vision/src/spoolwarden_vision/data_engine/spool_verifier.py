@@ -39,7 +39,7 @@ USER_AGENT = (
 
 # Physical specification tokens that appear on real filament spool/box labels
 LABEL_SPEC_RE = re.compile(
-    r"(1\.75|2\.85|1\s*kg|0\.5\s*kg|500\s*g|250\s*g|750\s*g|800\s*g|600\s*g\s*400\s*g|"
+    r"(1\.75|2\.85|1\s*kg|0\.5\s*kg|500\s*g|250\s*g|750\s*g|800\s*g|600\s*g|400\s*g|"
     r"0\.02|0\.03|0\.05|3d\s*printer\s*filament|3d\s*printing\s*filament|fdm\s*filament|"
     r"net\s*weight|n\.w\.?|g\.w\.?|spool\s*weight|filament\s*with\s*spool|"
     r"print(?:ing)?\s*temp|nozzle\s*temp|ext\.\s*temp|bed\s*temp|diameter|tolerance|"
@@ -51,7 +51,8 @@ LABEL_SPEC_RE = re.compile(
 # Known filament brand tokens on labels
 BRAND_ALIASES: dict[str, list[str]] = {
     "Bambu Lab": ["bambu", "bambulab"],
-    "SUNLU": ["sunlu", "jayo"],
+    "SUNLU": ["sunlu"],
+    "JAYO": ["jayo"],  # SUNLU's budget brand, but its own vendor in the catalog and taxonomy
     "ELEGOO": ["elegoo"],
     "eSUN": ["esun", "epla", "epetg", "easa", "etpu", "epa-cf"],
     "Prusament": ["prusament", "prusa"],
@@ -97,10 +98,10 @@ NON_FILAMENT_TITLE_RE = re.compile(
     r"\b(printer|resin|wash|cure|nozzle|hotend|build\s*plate|pei|cool\s*plate|"
     r"engineering\s*plate|dryer|dry\s*box|extruder|sensor|cutter|lever|buffer|"
     r"hub|ptfe|tube|wiper|blade|ams\s*2|ams\s*lite|ams\s*internal|camera|filter|"
-    r"carbon|pellet|glue|liquid\s*glue|tape|scraper|enclosure|laser|engraver|"
+    r"pellet|glue|liquid\s*glue|tape|scraper|enclosure|laser|engraver|"
     r"scanner|cable|fpc|board|screen|display|adapter|fan|motor|belt|bearing|"
     r"heater|thermistor|silicone|sock|tool|kit|shirt|merch|gift\s*card|plywood|"
-    r"bamboo\s*board|walnut|window|panel|ring|assist\s*module|marker|swatch|"
+    r"bamboo\s*board|window|panel|ring|assist\s*module|marker|swatch|"
     r"a1\s*mini|p1s|p1p|x1c|x1e|h2d|p2s|k1\s*max|ender-3|neptune|mars|saturn|centauri)\b",
     re.IGNORECASE,
 )
@@ -150,6 +151,25 @@ def http_get_bytes(url: str, timeout: float = 10.0) -> bytes | None:
     except Exception:
         return None
     return None
+
+
+def is_rfid_badge_only(text: str) -> bool:
+    """True when the OCR text is only the RFID badge of a printed swatch sphere ("RFID", "RFID NEW"). Words in any
+    script count: a label with Chinese spec text beside its RFID mark is a label, not a badge."""
+    tokens = re.sub(r"[\W_]+", " ", text).strip().upper().split()
+    return set(tokens).issubset({"RFID", "RFIO", "NEW", "UL", "GREENGUARD", "B", "0", "O"})
+
+
+def brands_in(text: str) -> list[str]:
+    """The canonical brands whose aliases appear in the OCR text, in BRAND_ALIASES order."""
+    low_text = text.lower()
+    found: list[str] = []
+    for canonical_brand, aliases in BRAND_ALIASES.items():
+        for alias in aliases:
+            if re.search(rf"\b{re.escape(alias)}\b", low_text) or (len(alias) >= 5 and alias in low_text):
+                found.append(canonical_brand)
+                break
+    return found
 
 
 def is_valid_filament_product_title(title: str, product_type: str = "") -> bool:
@@ -265,23 +285,15 @@ def verify_real_spool_or_box_image(
         return False, ocr_lines, bboxes, len(ocr_lines)
 
     # Reject Bambu Lab 3D-printed spiral swatch spheres (only "RFID" or "RFID NEW")
-    tokens_alpha = re.sub(r"[^a-zA-Z0-9]+", " ", clean_text).strip().upper().split()
-    if set(tokens_alpha).issubset({"RFID", "RFIO", "NEW", "UL", "GREENGUARD", "B", "0", "O"}):
+    if is_rfid_badge_only(clean_text):
         return False, ocr_lines, bboxes, len(ocr_lines)
 
     # Reject marketing infographics, speed/temperature charts, and non-spool slides
     if INFOGRAPHIC_REJECT_RE.search(clean_text):
         return False, ocr_lines, bboxes, len(ocr_lines)
 
-    low_text = clean_text.lower()
-
     # Check if any competing brand name appears in OCR when required_vendor is set
-    detected_brands: list[str] = []
-    for canonical_brand, aliases in BRAND_ALIASES.items():
-        for alias in aliases:
-            if re.search(rf"\b{re.escape(alias)}\b", low_text) or (len(alias) >= 5 and alias in low_text):
-                detected_brands.append(canonical_brand)
-                break
+    detected_brands = brands_in(clean_text)
 
     if required_vendor:
         req_norm = required_vendor.lower()
