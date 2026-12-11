@@ -391,15 +391,15 @@ void syncRemoteConfig(ReaderState& st) {
   if (buzzerLowChanged) buzzIdle(st);
   bool autoOtaDue = st.g_rcfg.autoOta && st.updateReady &&
                     (!st.otaBackoffUntil || (int32_t)(millis() - st.otaBackoffUntil) >= 0);
-  bool rebootAcked = false;
+  int rebootAck = 0;                // the status of the reboot ack, 0 = none sent
   if (st.g_rcfg.otaNow || autoOtaDue) {
     String ackResp;
-    apiRequest(st, st.urls.configAck, R"({"cmd":"ota"})", ackResp, true);
-    if (st.g_rcfg.rebootNow) {
-      apiRequest(st, st.urls.configAck, R"({"cmd":"reboot"})", ackResp, true);
-      rebootAcked = true;
+    if (st.g_rcfg.rebootNow) {      // before the update: a successful update restarts on its own
+      rebootAck = apiRequest(st, st.urls.configAck, R"({"cmd":"reboot"})", ackResp, true);
     }
     otaCheck(st);
+    // The ota ack follows the attempt: a restart inside otaCheck leaves it queued, and the next sync's check (up to date) acks it
+    apiRequest(st, st.urls.configAck, R"({"cmd":"ota"})", ackResp, true);
     if (st.updateReady) {
       uint32_t nextTry = millis() + OTA_AUTO_BACKOFF_MS;
       st.otaBackoffUntil = nextTry ? nextTry : 1;
@@ -408,9 +408,13 @@ void syncRemoteConfig(ReaderState& st) {
     }
   }
   if (st.g_rcfg.rebootNow) {
-    if (!rebootAcked) {
+    if (!rebootAck) {
       String ackResp;
-      apiRequest(st, st.urls.configAck, R"({"cmd":"reboot"})", ackResp, true);
+      rebootAck = apiRequest(st, st.urls.configAck, R"({"cmd":"reboot"})", ackResp, true);
+    }
+    if (!commandAckAccepted(rebootAck)) {   // still queued on the Hub: restart only once it is cleared, or it repeats every sync
+      Serial.printf("reboot ack refused (%d): no restart\n", rebootAck);
+      return;
     }
     Serial.println("remote reboot requested");
     Serial.flush();

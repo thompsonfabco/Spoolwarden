@@ -26,6 +26,10 @@ static const size_t MAX_ID = 64;
 // the reader then reads with a cap of MAX_RESPONSE_BYTES).
 bool responseTooBig(int contentLength);
 
+// True when the Hub took a command acknowledgement (HTTP 200). A reboot is carried out only then: an ack that was lost
+// or refused leaves the command queued, and a reboot done anyway would repeat on every sync.
+inline bool commandAckAccepted(int httpStatus) { return httpStatus == 200; }
+
 struct PrinterEntry {
   std::string id;    // opaque; echoed back in URLs and the scan body
   std::string name;  // shown on the top line

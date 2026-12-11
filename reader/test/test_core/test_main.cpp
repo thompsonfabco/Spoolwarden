@@ -468,6 +468,15 @@ void test_oversize_list_rejected() {
   TEST_ASSERT_FALSE(responseTooBig(-1));        // unknown length (chunked): read with a cap instead
 }
 
+void test_command_ack_accepted_only_on_200() {
+  // a reboot is carried out only after the Hub cleared it; a lost (-1, 0) or refused ack must not restart the reader
+  TEST_ASSERT_TRUE(commandAckAccepted(200));
+  TEST_ASSERT_FALSE(commandAckAccepted(-1));
+  TEST_ASSERT_FALSE(commandAckAccepted(0));
+  TEST_ASSERT_FALSE(commandAckAccepted(401));
+  TEST_ASSERT_FALSE(commandAckAccepted(500));
+}
+
 void test_unknown_fields_dropped() {
   // the filter keeps only known fields, so a big unknown field costs nothing after parsing
   std::string j = "[{\"label\":\"A1\",\"junk\":{\"deep\":[1,2,3,\"" + std::string(500, 'z') + "\"]}}]";
@@ -1210,5 +1219,6 @@ int main(int, char**) {
   RUN_TEST(test_parse_remote_config_clamping);
   RUN_TEST(test_parse_remote_config_flags);
   RUN_TEST(test_parse_remote_config_malformed);
+  RUN_TEST(test_command_ack_accepted_only_on_200);
   return UNITY_END();
 }
