@@ -29,7 +29,7 @@ param(
 )
 # The harness's settings were renamed; a runner or runbook that still sets an old name would get the defaults silently.
 $OldPrefix = 'FK'                           # the prefix the harness settings had before the rename
-Get-ChildItem Env: | Where-Object { $_.Name -match "^$($OldPrefix)_(TESTENV_|TEST_RAMDIR$|TEST_VENV$|SUITE_TIMEOUT$|PG_CLONE_|E2E_)" } | ForEach-Object {
+Get-ChildItem Env: | Where-Object { $_.Name -match "^$($OldPrefix)_(TESTENV_|TEST_RAMDIR$|TEST_ROOT$|TEST_VENV$|SUITE_TIMEOUT$|PG_CLONE_|E2E_)" } | ForEach-Object {
     Write-Warning "$($_.Name) is an old name and is ignored; set SPOOLWARDEN_$($_.Name.Substring($OldPrefix.Length + 1)) instead"
 }
 
@@ -94,20 +94,28 @@ $runName = "run-" + [guid]::NewGuid().ToString("N").Substring(0, 8)
 $keep = Join-Path $cache $runName
 New-Item -ItemType Directory $keep | Out-Null
 $run = $keep
-# SPOOLWARDEN_TEST_RAMDIR names a RAM disk of the test box's own (for example R:\): the run folder, every --basetemp and %TEMP%,
-# where sw_pg makes each worker's throwaway PostgreSQL cluster, then live in memory; the junit XML stays under $cache so it
-# outlives the run. Unset or missing: as before.
-if ($env:SPOOLWARDEN_TEST_RAMDIR) {
-    if (Test-Path -PathType Container $env:SPOOLWARDEN_TEST_RAMDIR) {
-        $run = Join-Path $env:SPOOLWARDEN_TEST_RAMDIR $runName
+# The test root holds the run folder, every --basetemp and %TEMP%, where sw_pg makes each worker's throwaway PostgreSQL
+# cluster; the junit XML stays under $cache so it outlives the run. It is SPOOLWARDEN_TEST_ROOT if set (an existing folder, or
+# "off" for $cache), else SPOOLWARDEN_TEST_RAMDIR (a RAM disk, for example R:\), else T:\fk when T: is a Dev Drive: NTFS and its
+# filter stack serialize small-file work across workers, a Dev Drive (ReFS) does not. Otherwise, or if the folder is missing: $cache.
+$devRoot = "T:\fk"  # the default test root on a Dev Drive T:
+$testRoot = if ($env:SPOOLWARDEN_TEST_ROOT) { $env:SPOOLWARDEN_TEST_ROOT } elseif ($env:SPOOLWARDEN_TEST_RAMDIR) { $env:SPOOLWARDEN_TEST_RAMDIR } else { "" }  # chosen test root; "" until a Dev Drive is found
+if (-not $testRoot -and ((cmd /c "fsutil devdrv query T: 2>nul") -match "is a (trusted )?developer volume")) {
+    New-Item -ItemType Directory -Force $devRoot | Out-Null
+    $testRoot = $devRoot
+}
+if ($testRoot -and $testRoot -ne "off") {
+    if (Test-Path -PathType Container $testRoot) {
+        $run = Join-Path $testRoot $runName
         New-Item -ItemType Directory $run | Out-Null
         $env:TEMP = Join-Path $run "temp"
         $env:TMP = $env:TEMP
         New-Item -ItemType Directory $env:TEMP | Out-Null
     } else {
-        Write-Host "note: SPOOLWARDEN_TEST_RAMDIR=$($env:SPOOLWARDEN_TEST_RAMDIR) does not exist; the run stays in $cache"
+        Write-Host "note: the test root $testRoot does not exist; the run stays in $cache"
     }
 }
+Write-Host "==> test root: $run"
 $results = if ($env:SPOOLWARDEN_TESTENV_RESULTS) { $env:SPOOLWARDEN_TESTENV_RESULTS } else { Join-Path $keep "results" }
 New-Item -ItemType Directory -Force $results | Out-Null
 $summary = @()
@@ -144,6 +152,8 @@ foreach ($suite in $Only) {
 }
 # the junit XML stays; the rest of the run folder goes
 if ($run -ne $keep) { Remove-Item -Recurse -Force $run -ErrorAction SilentlyContinue }
+# T:\fk goes too once no other run is using it
+if ($testRoot -eq $devRoot -and -not (Get-ChildItem -Force $devRoot -ErrorAction SilentlyContinue)) { Remove-Item -Force $devRoot -ErrorAction SilentlyContinue }
 $kept = Join-Path $keep "results"
 Get-ChildItem -Force $keep | Where-Object { $_.FullName -ne $kept } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
 if (-not (Get-ChildItem -Force $keep)) { Remove-Item -Force $keep -ErrorAction SilentlyContinue }
