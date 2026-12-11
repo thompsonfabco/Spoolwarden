@@ -3365,7 +3365,7 @@
   "cli_fix_menu_no_json": "use {command} config show --json",
   "cli_fix_no_display_board": "plug the display in with a data cable, then run this again.",
   "cli_fix_no_removal_script": "download {file} from the releases page, unpack it, then in its folder run:",
-  "cli_fix_no_theme": "choose console, workbench, spool or panes. Light and dark are chosen on each device, in Settings > Appearance.",
+  "cli_fix_no_theme": "choose console, workbench, palette or panes. Light and dark are chosen on each device, in Settings > Appearance.",
   "cli_fix_pair_no_hub": "run it on the Hub.",
   "cli_fix_presets_changed": "run it again to see them.",
   "cli_fix_presets_logs": "see what it logged: sudo {command} logs {service}",

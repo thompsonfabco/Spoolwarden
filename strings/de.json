@@ -3365,7 +3365,7 @@
   "cli_fix_menu_no_json": "nutze {command} config show --json",
   "cli_fix_no_display_board": "schließe das Display mit einem Datenkabel an und führe dies erneut aus.",
   "cli_fix_no_removal_script": "lade {file} von der Releases-Seite herunter, entpacke es und führe im Ordner aus:",
-  "cli_fix_no_theme": "wähle console, workbench, spool oder panes. Hell und Dunkel werden auf jedem Gerät unter Einstellungen > Darstellung gewählt.",
+  "cli_fix_no_theme": "wähle console, workbench, palette oder panes. Hell und Dunkel werden auf jedem Gerät unter Einstellungen > Darstellung gewählt.",
   "cli_fix_pair_no_hub": "führe es auf dem Hub aus.",
   "cli_fix_presets_changed": "führe es erneut aus, um sie zu sehen.",
   "cli_fix_presets_logs": "siehe Protokoll: sudo {command} logs {service}",

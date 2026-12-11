@@ -3535,7 +3535,7 @@
   "cli_fix_menu_no_json": "используйте {command} config show --json",
   "cli_fix_no_display_board": "подключите дисплей кабелем передачи данных и запустите команду снова.",
   "cli_fix_no_removal_script": "скачайте {file} со страницы релизов, распакуйте и выполните в его папке:",
-  "cli_fix_no_theme": "выберите console, workbench, spool или panes. Светлая и тёмная темы выбираются на каждом устройстве в разделе Настройки > Внешний вид.",
+  "cli_fix_no_theme": "выберите console, workbench, palette или panes. Светлая и тёмная темы выбираются на каждом устройстве в разделе Настройки > Внешний вид.",
   "cli_fix_pair_no_hub": "выполните это на хабе.",
   "cli_fix_presets_changed": "запустите снова, чтобы увидеть изменения.",
   "cli_fix_presets_logs": "смотрите журнал: sudo {command} logs {service}",

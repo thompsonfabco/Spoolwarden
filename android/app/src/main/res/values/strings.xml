@@ -4141,7 +4141,7 @@
     <string name="cli_fix_no_display_board">plug the display in with a data cable, then run this again.</string>
     <!-- 1=file -->
     <string name="cli_fix_no_removal_script">download %1$s from the releases page, unpack it, then in its folder run:</string>
-    <string name="cli_fix_no_theme">choose console, workbench, spool or panes. Light and dark are chosen on each device, in Settings > Appearance.</string>
+    <string name="cli_fix_no_theme">choose console, workbench, palette or panes. Light and dark are chosen on each device, in Settings > Appearance.</string>
     <string name="cli_fix_pair_no_hub">run it on the Hub.</string>
     <string name="cli_fix_presets_changed">run it again to see them.</string>
     <!-- 1=service -->
