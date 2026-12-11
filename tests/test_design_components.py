@@ -30,7 +30,8 @@ ADDITIONS = [SHARED / "components-jobs.css", SHARED / "components-media.css", SH
 MEDIA_JS = SHARED / "components-media.js"
 LOCK_JS = SHARED / "components-lock.js"
 ALERTS_JS = SHARED / "alerts.js"
-SHARED_JS = sorted(p for p in SHARED.glob("components*.js") if p.name != "components-jobs.js") + [ALERTS_JS, SHARED / "constants.js"]
+JOBS_JS = SHARED / "components-jobs.js"
+SHARED_JS = sorted(SHARED.glob("components*.js")) + [ALERTS_JS, SHARED / "constants.js"]
 AUDIT = ROOT / "tests" / "page_audit.js"
 RUNNER = ROOT / "tests" / "aut5_run.mjs"
 SAMPLE = ROOT / "tests" / "components-sample.html"
@@ -38,7 +39,7 @@ CATALOGUE = json.loads((ROOT / "strings" / "en.json").read_text(encoding="utf-8"
 
 # foundations 12 rule 7: the core stylesheet "under 60 KB" (raised from 40 for the look profile groups) and the script "under 60 KB", uncompressed, and each addition "at most 30 KB"; read as
 # thousands of bytes (the stricter reading)
-LIMITS = {CSS: 60_000, JS: 64_000, **{a: 30_000 for a in ADDITIONS + [MEDIA_JS, LOCK_JS, ALERTS_JS]}}
+LIMITS = {CSS: 60_000, JS: 64_000, **{a: 30_000 for a in ADDITIONS + [MEDIA_JS, LOCK_JS, JOBS_JS, ALERTS_JS]}}
 
 CLASS = r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*(?:__[a-z0-9]+(?:-[a-z0-9]+)*)?(?:--[a-z0-9]+(?:-[a-z0-9]+)*)?"
 CLASS_TOKEN = re.compile(rf"^{CLASS}$")
@@ -98,19 +99,46 @@ def test_bare_marks_are_found():
     assert bare_marks(".a{border:var(--hairline) solid} /* 1px */") == []
 
 
+# Known product defect, left for its own fix: components-jobs.js writes job__badge and no stylesheet draws it. Remove the
+# entry when the class is drawn; the test after the next one fails while it is listed and drawn.
+UNDRAWN_KNOWN = {"job__badge"}
+
+
 def test_every_class_of_the_script_is_drawn():
     css = "\n".join(p.read_text(encoding="utf-8") for p in [CSS] + ADDITIONS)
     used = set().union(*(script_classes(p.read_text(encoding="utf-8")) for p in SHARED_JS))
     assert {"btn", "result", "dialog__title", "field__control", "coll__sort"} <= used
-    missing = sorted(c for c in used if not css_has(c, css))
+    missing = sorted(c for c in used if not css_has(c, css) and c not in UNDRAWN_KNOWN)
     assert not missing, "classes the script uses that the shared stylesheets do not draw: " + ", ".join(missing)
 
 
+def test_the_known_undrawn_classes_are_still_undrawn_and_still_used():
+    css = "\n".join(p.read_text(encoding="utf-8") for p in [CSS] + ADDITIONS)
+    used = set().union(*(script_classes(p.read_text(encoding="utf-8")) for p in SHARED_JS))
+    stale = sorted(c for c in UNDRAWN_KNOWN if css_has(c, css) or c not in used)
+    assert not stale, "drop from UNDRAWN_KNOWN: " + ", ".join(stale)
+
+
+# components-jobs.js lists job names that look like keys; the catalogue holds them as job_title_<name>
+JOB_NAMES = {"station_pair", "reader_setup"}
+
+
+def test_the_job_names_have_a_title_in_the_catalogue():
+    assert {f"job_title_{n}" for n in JOB_NAMES} <= set(CATALOGUE)
+    assert all(n in JOBS_JS.read_text(encoding="utf-8") for n in JOB_NAMES)
+
+
 def test_every_key_of_the_script_is_in_the_catalogue():
-    keys = set().union(*(script_keys(p.read_text(encoding="utf-8")) for p in SHARED_JS))
+    keys = set().union(*(script_keys(p.read_text(encoding="utf-8")) for p in SHARED_JS)) - JOB_NAMES
     assert {"common_close", "unlock_title", "status_needs_look", "form_saved_fields"} <= keys
     missing = sorted(k for k in keys if k not in CATALOGUE)
     assert not missing, "keys the script names that strings/en.json does not hold: " + ", ".join(missing)
+
+
+def test_the_shared_script_lists_cover_the_jobs_script():
+    """components-jobs.js was left out of the class, key and size checks by name."""
+    assert JOBS_JS in SHARED_JS and JOBS_JS in LIMITS
+    assert not (set(SHARED.glob("components*.js")) - set(SHARED_JS))
 
 
 def test_the_checks_fail_on_plants():
@@ -137,7 +165,7 @@ def test_page_audit_and_sample_exist():
 
 
 @pytest.mark.skipif(not shutil.which("node"), reason="no JavaScript parser (node) on this machine")
-@pytest.mark.parametrize("path", [AUDIT, RUNNER, *SHARED_JS, SHARED / "components-jobs.js", ROOT / "tests" / "components-sample.js"], ids=lambda p: p.name)
+@pytest.mark.parametrize("path", [AUDIT, RUNNER, *SHARED_JS, ROOT / "tests" / "components-sample.js"], ids=lambda p: p.name)
 def test_scripts_parse(path):
     r = subprocess.run(["node", "--check", str(path)], capture_output=True, text=True, timeout=30)
     if r.returncode != 0 and ("Cannot use import statement outside a module" in r.stderr or "Unexpected token 'export'" in r.stderr):
