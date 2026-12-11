@@ -85,7 +85,10 @@ class PresetUpdatesViewModel(private val backend: PresetUpdatesBackend) : ViewMo
 
     /** Loads the list again; [keepMessage] keeps the outcome of the action that asked for the reload. */
     fun load(keepMessage: Boolean = false) {
-        _state.update { it.copy(loading = true, message = if (keepMessage) it.message else null) }
+        // a load or an accept in flight is not raced; a new load starts unauthorized afresh (it latches again if refused)
+        val s = _state.value
+        if (s.loading || s.busy) return
+        _state.update { it.copy(loading = true, unauthorized = false, message = if (keepMessage) it.message else null) }
         viewModelScope.launch {
             run({ _state.update { it.copy(loading = false) } }) {
                 val l = backend.list()
@@ -100,7 +103,7 @@ class PresetUpdatesViewModel(private val backend: PresetUpdatesBackend) : ViewMo
         val l = s.list ?: return
         val stamp = l.stamp ?: return
         val names = l.waiting.map { it.name }
-        if (names.isEmpty() || s.busy) return
+        if (names.isEmpty() || s.busy || s.loading) return
         _state.update { it.copy(busy = true, message = null) }
         viewModelScope.launch {
             run({ _state.update { it.copy(busy = false) }; load(keepMessage = true) }) {
@@ -127,7 +130,7 @@ class PresetUpdatesViewModel(private val backend: PresetUpdatesBackend) : ViewMo
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            val unauthorized = e is ApiError && e.code == "unauthorized"
+            val unauthorized = e is ApiError && (e.code == "unauthorized" || e.code == "session_expired")
             _state.update {
                 it.copy(message = PresetUpdateTexts.error(e), messageIsError = true, unauthorized = it.unauthorized || unauthorized)
             }

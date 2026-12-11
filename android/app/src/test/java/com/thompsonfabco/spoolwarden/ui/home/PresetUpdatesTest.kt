@@ -105,6 +105,29 @@ class PresetUpdatesTest {
         assertTrue(vm.state.value.messageIsError)
     }
 
+    @Test fun anExpiredSessionLatchesUntilTheNextLoadSucceeds() = runTest(dispatcher) {
+        // RTA-X0138: session_expired was not read as a refusal, and the latch never reset
+        val vm = loaded()
+        fake.error = ApiError(401, "session_expired", "sign in again")
+        vm.restoreDeleted()
+        runCurrent()
+        assertTrue(vm.state.value.unauthorized)
+        vm.load()
+        runCurrent()
+        assertFalse("a load that works clears the latch", vm.state.value.unauthorized)
+    }
+
+    @Test fun aLoadInFlightIsNotRacedByAnotherLoadOrAnAccept() = runTest(dispatcher) {
+        val vm = loaded()
+        val reads = fake.lists
+        vm.load()
+        vm.load()
+        vm.accept()
+        runCurrent()
+        assertEquals("one read for two load calls", reads + 1, fake.lists)
+        assertTrue("an accept waits for the load", fake.accepts.isEmpty())
+    }
+
     @Test fun rowsNameTheSlicerAndWhatChanges() {
         val context = RuntimeEnvironment.getApplication()
         assertEquals("A (Bambu Studio): nozzle_temperature, bed_temperature", PresetUpdateTexts.row(context, a))
