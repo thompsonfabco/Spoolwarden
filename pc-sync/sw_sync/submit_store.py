@@ -14,6 +14,7 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 import uuid
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -26,6 +27,8 @@ EXPIRY_DAYS = 30  # maximum age of an offline admission context before reconcili
 EXPIRY_SECONDS = EXPIRY_DAYS * 86400  # 30-day expiry window in seconds
 DEFAULT_QUEUE_MAX_ITEMS = 64  # default maximum number of queued submission items
 DEFAULT_QUEUE_MAX_BYTES = 512 * 1024 * 1024  # default 512 MiB staging quota for offline submissions
+JOURNAL_LOCK = "journal.lock"  # file in submit-queue/ whose lock serialises every journal change across processes
+JOURNAL_LOCK_WAIT = 60.0  # seconds a queue command waits for another one's journal change before it gives up
 
 IMMUTABLE_IDENTITY_FIELDS = (
     "artifact_sha256",
@@ -49,6 +52,10 @@ VALID_DESTINATION_KINDS = frozenset({"hub", "pool", "printer"})  # allowed desti
 
 class QuotaExceeded(Exception):
     """Raised when staging an offline submission would exceed the local queue quota."""
+
+
+class JournalBusy(OSError):
+    """Raised when another queue command held the journal for longer than JOURNAL_LOCK_WAIT."""
 
 
 class ImmutableRecordError(ValueError):
@@ -236,6 +243,50 @@ def load_submit_config(dirs: SubmitDirs) -> dict:
     return data
 
 
+@contextlib.contextmanager
+def _journal_lock(dirs: SubmitDirs):
+    """Hold the queue's journal lock: two queue commands (`submit-queue watch` beside `submit --queue-offline`, say)
+    each load, change and save journal.json, and without it the later save drops the other's change (RTA-X0105).
+    Waits up to JOURNAL_LOCK_WAIT for the other command, then raises JournalBusy. Not reentrant."""
+    dirs.ensure()
+    f = open(dirs.queue_dir / JOURNAL_LOCK, "a+b")
+    try:
+        deadline = time.monotonic() + JOURNAL_LOCK_WAIT
+        if sys.platform == "win32":
+            import msvcrt
+            while True:
+                f.seek(0)
+                try:
+                    msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError:
+                    if time.monotonic() > deadline:
+                        raise JournalBusy("another submit-queue command is still changing the queue") from None
+                    time.sleep(0.02)
+            try:
+                yield
+            finally:
+                f.seek(0)
+                with contextlib.suppress(OSError):
+                    msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            while True:
+                try:
+                    fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except OSError:
+                    if time.monotonic() > deadline:
+                        raise JournalBusy("another submit-queue command is still changing the queue") from None
+                    time.sleep(0.02)
+            try:
+                yield
+            finally:
+                fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+    finally:
+        f.close()
+
+
 def _load_journal_raw(dirs: SubmitDirs) -> list[dict]:
     try:
         raw = dirs.journal_file.read_text(encoding="utf-8")
@@ -255,7 +306,8 @@ def _save_journal_raw(dirs: SubmitDirs, items: list[dict]) -> None:
 
 def list_records(dirs: SubmitDirs) -> list[SubmitRecord]:
     """Return all submission records from the local journal."""
-    return [SubmitRecord(**row) for row in _load_journal_raw(dirs)]
+    with _journal_lock(dirs):
+        return [SubmitRecord(**row) for row in _load_journal_raw(dirs)]
 
 
 def get_record(dirs: SubmitDirs, queue_id: str) -> SubmitRecord | None:
@@ -305,7 +357,20 @@ def stage_submission(
     if destination_kind not in VALID_DESTINATION_KINDS:
         raise ValueError(f"invalid destination_kind {destination_kind!r}")
     dirs.ensure()
-    records = list_records(dirs)
+    with _journal_lock(dirs):   # quota check, staging and append are one step against other queue commands
+        return _stage_locked(dirs, source_path, artifact_sha256=artifact_sha256, size_bytes=size_bytes,
+                             idempotency_key=idempotency_key, admission_context_id=admission_context_id,
+                             admission_epoch=admission_epoch, context_issued_at=context_issued_at,
+                             project_id=project_id, destination=destination, destination_kind=destination_kind,
+                             max_items=max_items, max_bytes=max_bytes, now=now)
+
+
+def _stage_locked(dirs: SubmitDirs, source_path: Path, *, artifact_sha256: str, size_bytes: int, idempotency_key: str,
+                  admission_context_id: str, admission_epoch: str, context_issued_at: str, project_id: str,
+                  destination: str, destination_kind: str, max_items: int, max_bytes: int,
+                  now: float | None) -> SubmitRecord:
+    """stage_submission's work; the caller holds the journal lock."""
+    records = [SubmitRecord(**row) for row in _load_journal_raw(dirs)]
     active_items = [r for r in records if r.status not in ("submitted", "superseded")]
     if len(active_items) >= max_items:
         raise QuotaExceeded(f"submit queue item quota exceeded ({max_items})")
@@ -362,6 +427,13 @@ def update_record(
     now: float | None = None,
 ) -> SubmitRecord:
     """Update mutable lifecycle fields on a journal record while enforcing identity immutability."""
+    with _journal_lock(dirs):
+        return _update_locked(dirs, queue_id, mutator, now)
+
+
+def _update_locked(dirs: SubmitDirs, queue_id: str, mutator: Callable[[SubmitRecord], None],
+                   now: float | None) -> SubmitRecord:
+    """update_record's work; the caller holds the journal lock."""
     rows = _load_journal_raw(dirs)
     for idx, row in enumerate(rows):
         if row.get("queue_id") != queue_id:
