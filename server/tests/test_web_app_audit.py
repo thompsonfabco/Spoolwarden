@@ -378,6 +378,34 @@ def test_the_page_audit_passes_on_every_view(served_web):
 
 
 
+def _record_open_failures(run) -> list:
+    """The findings that say the record did not open. A run that crashed (a code other than 0 or 1, or no report
+    on stdout) or did not audit its two views (one view, two widths) is a failure, not an empty list."""
+    assert run.returncode in (0, 1), run.stdout + run.stderr
+    assert run.stdout.strip(), "the audit printed no report: " + run.stderr
+    out = json.loads(run.stdout)
+    assert out.get("views") == 2, out
+    return [f for r in out.get("report", []) for f in r["findings"] if f["check"] in ("view did not show its content", "page error")]
+
+
+def test_the_record_check_rejects_a_crashed_or_empty_run():
+    """The check read empty output as {} and never looked at the exit code, so a crashed audit passed."""
+    crashed = subprocess.CompletedProcess([], 1, stdout="", stderr="TypeError: boom")
+    with pytest.raises(AssertionError):
+        _record_open_failures(crashed)
+    killed = subprocess.CompletedProcess([], 137, stdout="", stderr="")
+    with pytest.raises(AssertionError):
+        _record_open_failures(killed)
+    half = subprocess.CompletedProcess([], 0, stdout=json.dumps({"views": 1, "failing": 0, "report": []}), stderr="")
+    with pytest.raises(AssertionError):
+        _record_open_failures(half)
+    clean = subprocess.CompletedProcess([], 0, stdout=json.dumps({"views": 2, "failing": 0, "report": []}), stderr="")
+    assert _record_open_failures(clean) == []
+    broken = {"view": "#recent/x", "findings": [{"check": "page error"}]}
+    found = subprocess.CompletedProcess([], 1, stdout=json.dumps({"views": 2, "failing": 1, "report": [broken]}), stderr="")
+    assert _record_open_failures(found) == broken["findings"]
+
+
 @pytest.mark.parametrize("look", ("console", "palette", "workbench", "panes"))
 def test_a_record_opens_with_its_fields_in_every_theme(served_web, request, look):
     """Palette (a sheet), Workbench (a card) and Panes show the record in a dialog or a pane; it must open there with
@@ -387,8 +415,7 @@ def test_a_record_opens_with_its_fields_in_every_theme(served_web, request, look
     view = "#recent/" + served_web.hid
     run = _run("--url", served_web.url, "--views", view, "--widths", "375,1280", "--schemes", "light", "--look", look,
                "--count", f"{view}|.kv__row|13", "--allow", str(ALLOW))
-    out = json.loads(run.stdout) if run.stdout.strip() else {}
-    bad = [f for r in out.get("report", []) for f in r["findings"] if f["check"] in ("view did not show its content", "page error")]
+    bad = _record_open_failures(run)
     assert not bad, bad
 
 
