@@ -41,7 +41,7 @@ $root = Split-Path -Parent $PSScriptRoot
 $cache = Join-Path $env:LOCALAPPDATA "filament-kit"
 New-Item -ItemType Directory -Force $cache | Out-Null
 
-$python = if (Get-Command py -ErrorAction SilentlyContinue) { @("py", "-3") } else { @("python") }
+$python = @(if (Get-Command py -ErrorAction SilentlyContinue) { @("py", "-3") } else { "python" })      # @() keeps the one-element case an array
 $pyExe = $python[0]
 $pyArgs = @($python | Select-Object -Skip 1)
 $version = & $pyExe @pyArgs --version
@@ -52,24 +52,36 @@ $venv = Join-Path $cache "venv-$hash"
 $env:PIP_CACHE_DIR = Join-Path $cache "pip"
 
 if (-not (Test-Path (Join-Path $venv ".done"))) {
-    Write-Host "==> building the test venv ($venv)"
-    if (Test-Path $venv) { Remove-Item -Recurse -Force $venv }
-    # from a copy: pip leaves build\ in what it builds
-    $src = Join-Path $cache ("src-" + [guid]::NewGuid().ToString("N").Substring(0, 8))
-    New-Item -ItemType Directory $src | Out-Null
-    Copy-Item -Recurse (Join-Path $root "server") $src
-    Copy-Item -Recurse (Join-Path $root "pc-sync") $src
-    & $pyExe @pyArgs -m venv $venv
-    # the enterprise extra first, from the hashed file `modules apply` installs: the SAML and LDAP tests need it
-    & (Join-Path $venv "Scripts\python.exe") -m pip install -q --require-hashes --only-binary :all: -r "$src\server\spoolwarden\enterprise-requirements.txt"
-    $built = $LASTEXITCODE
-    if ($built -eq 0) {
-        & (Join-Path $venv "Scripts\python.exe") -m pip install -q "$src\server[test,web,enterprise]" "$src\pc-sync[test]"
-        $built = $LASTEXITCODE
+    # One build per venv at a time: a second run waits here, then finds .done and skips. The venv is built where it stays
+    # (a venv holds its own path in its scripts, so it cannot be built elsewhere and renamed).
+    $lock = New-Object System.Threading.Mutex($false, "Global\spoolwarden-testenv-$hash")
+    $held = $false
+    try {
+        try { $held = $lock.WaitOne() } catch [System.Threading.AbandonedMutexException] { $held = $true }     # the last holder died: take over
+        if (-not (Test-Path (Join-Path $venv ".done"))) {
+            Write-Host "==> building the test venv ($venv)"
+            if (Test-Path $venv) { Remove-Item -Recurse -Force $venv }
+            # from a copy: pip leaves build\ in what it builds
+            $src = Join-Path $cache ("src-" + [guid]::NewGuid().ToString("N").Substring(0, 8))
+            New-Item -ItemType Directory $src | Out-Null
+            Copy-Item -Recurse (Join-Path $root "server") $src
+            Copy-Item -Recurse (Join-Path $root "pc-sync") $src
+            & $pyExe @pyArgs -m venv $venv
+            # the enterprise extra first, from the hashed file `modules apply` installs: the SAML and LDAP tests need it
+            & (Join-Path $venv "Scripts\python.exe") -m pip install -q --require-hashes --only-binary :all: -r "$src\server\spoolwarden\enterprise-requirements.txt"
+            $built = $LASTEXITCODE
+            if ($built -eq 0) {
+                & (Join-Path $venv "Scripts\python.exe") -m pip install -q "$src\server[test,web,enterprise]" "$src\pc-sync[test]"
+                $built = $LASTEXITCODE
+            }
+            Remove-Item -Recurse -Force $src
+            if ($built -ne 0) { Write-Error "could not build the test venv" }
+            New-Item -ItemType File (Join-Path $venv ".done") | Out-Null
+        }
+    } finally {
+        if ($held) { $lock.ReleaseMutex() }
+        $lock.Dispose()
     }
-    Remove-Item -Recurse -Force $src
-    if ($built -ne 0) { Write-Error "could not build the test venv" }
-    New-Item -ItemType File (Join-Path $venv ".done") | Out-Null
 }
 
 # Tests that run a shell script need Git's bash. A plain `bash` on Windows can be WSL's, which can't read these paths.
