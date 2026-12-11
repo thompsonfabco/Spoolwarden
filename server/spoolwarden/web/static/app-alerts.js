@@ -66,7 +66,7 @@ function buildRuleRows(now, home, mark, patch) {
       if (isHubGone()) { f._control.value = was != null ? String(was) : ""; return; }
       if (!/^\d+$/.test(raw)) { f._control.value = was != null ? String(was) : ""; SW.fieldError(f, tt("alerts_save_failed")); return; }
       SW.fieldError(f, null);
-      try { await patch({ [key]: v }); SW.result(line, "ok", tt("alerts_saved")); }
+      try { await patch({ [key]: v }); now[key] = v; SW.result(line, "ok", tt("alerts_saved")); }     // the saved value is what a later failure goes back to
       catch (e) { f._control.value = was != null ? String(was) : ""; SW.fieldError(f, says(e)); }
     });
     return h("div", { class: "alerts__rule-row" }, f, line);

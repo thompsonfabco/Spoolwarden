@@ -73,7 +73,7 @@ export function voiceGroup(group) {
   const sec = group(SW.t("settings_group_voice"), box);
   sec.hidden = true;
   let now = null, waiting = false;
-  const patch = async (body) => { const r = await api("voice", { method: "PATCH", body }); now = { ...now, ...r }; vs.last = { ...vs.last, ...r }; return r; };
+  const patch = async (body) => { const r = await api("voice", { method: "PATCH", body }); Object.assign(now, r); vs.last = { ...vs.last, ...r }; return r; };     // `now` stays the object the sliders hold, so a later failure goes back to the saved value
   const mark = (c) => (home ? needsHub(c) : c);
   function draw(v, awayFlag) {
     now = v;
