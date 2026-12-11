@@ -62,6 +62,8 @@
   .spools-chips { width: 100%; }
   .spools-act__row > .btn { flex: 1 1 100%; }
 }
+/* the Settings > Inventory screens: a long name without a space wraps instead of widening the card */
+.inventory__name { min-width: 0; overflow-wrap: anywhere; }
 
 .inventory-health > summary, .inventory-preferences > summary { min-block-size: var(--row); align-content: center; cursor: pointer; }
 

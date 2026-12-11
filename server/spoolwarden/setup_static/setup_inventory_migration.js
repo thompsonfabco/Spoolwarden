@@ -7,7 +7,7 @@ const SW = globalThis.SW;
 export function inventoryGroup({ g: data }) {
   const box = sbox(), body = [];
   const screens = h("div", { class: "inventory-screens" });
-  body.push(screens);
+  body.push(screens, box);
   api("inventory/state").then((state) => { screens.replaceChildren(...inventoryScreens(state)); openScreen(screens); })
     .catch((e) => say(box, hubText(e.message), false));
   return setGroup("inventory", {

@@ -229,7 +229,7 @@ function vendorsScreen() {
       if (v.filaments) SW.disable(del, T("inv_vendors_in_use", { count: v.filaments }));
       return h("div", { "data-vendor": v.id }, name, SW.btn(T("inv_vendors_save"), { cls: "btn--ghost", action: "save-vendor-" + v.id,
         run: () => settingAct(box, "inventory/vendors/" + v.id, { name: name._control.value.trim() }, () => say(box, SW.t("common_saved"), true)) }), del);
-    }), ...(r.filaments || []).map((f) => h("div", { "data-filament": f.id }, h("span", { textContent: [f.vendor, f.name].join(" ") }),
+    }), ...(r.filaments || []).map((f) => h("div", { "data-filament": f.id }, h("span", { class: "inventory__name", textContent: [f.vendor, f.name].join(" ") }),
       SW.btn(T("inv_vendors_delete"), { cls: "btn--danger", action: "delete-filament-" + f.id, run: () => settingAct(box, `inventory/filaments/${f.id}/delete`, {}, () => { say(box, T("inv_vendors_deleted"), true); load(); }) }))));
   };
   const load = () => api("inventory/vendors").then(paint).catch((e) => say(box, hubText(e.message), false));
