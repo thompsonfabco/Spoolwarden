@@ -126,7 +126,8 @@ export class HubError extends Error {
   text(fallback) { return this.timeout ? (this.message || t("common_timeout")) : this.unreachable ? t("common_hub_no_answer") : this.message || this.error || fallback; }
 }
 
-export const errText = (err, fallback) => (err && err.text ? err.text(fallback) : fallback);
+// the words of a refusal: the shared helper's own error says them; so does the Hub page's (a plain Error with the Hub's status)
+export const errText = (err, fallback) => (err && err.text ? err.text(fallback) : err && err.status && err.message ? err.message : fallback);
 
 export async function api(path, o = {}) {
   const method = o.method || (o.body !== undefined || o.form ? "POST" : "GET");
