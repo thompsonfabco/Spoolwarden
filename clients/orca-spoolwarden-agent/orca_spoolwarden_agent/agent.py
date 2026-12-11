@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
-from .client import AgentHttpError, SpoolwardenHttpClient
+from .client import AgentAuthRefused, AgentHttpError, SpoolwardenHttpClient, _seg
 from .status_map import clear_stale_state, map_gateway_status
 from .tls import validate_https_origin
 
@@ -170,6 +170,9 @@ class SpoolwardenOrcaAgent:
             try:
                 if gen == self.generation_id:
                     task()
+            except Exception:   # noqa: BLE001 - one failed job must not end the worker and every later refresh (RTA-X0267)
+                with self._lock:
+                    self.last_envelope = clear_stale_state(reason="agent_error")
             finally:
                 self._queue.task_done()
 
@@ -205,9 +208,14 @@ class SpoolwardenOrcaAgent:
             try:
                 snap = http_client.get_status(endpoint_id)
                 env = map_gateway_status(snap)
-            except PermissionError as exc:
-                refused = isinstance(exc, AgentHttpError)   # the Hub refused the token (RTA-X0176)
-                self.on_permission_denied("credential_refused" if refused else "permission_denied")
+            except ValueError:   # not a usable endpoint id: nothing was sent (RTA-X0267)
+                env = clear_stale_state(reason="invalid_endpoint")
+            except AgentAuthRefused:
+                # The Hub refused this read for this endpoint (RTA-X0176). It does not lock the agent: the status
+                # route still answers 401 to agent tokens that submit accepts (X0011), and 403 can be one printer.
+                env = clear_stale_state(reason="credential_refused")
+            except PermissionError:
+                self.on_permission_denied()
                 return
             except AgentHttpError as exc:
                 # 401/403: the Hub was reached and refused this token (RTA-X0011), not a network fault
@@ -251,6 +259,10 @@ class SpoolwardenOrcaAgent:
         body = {**payload, "idempotency_key": key}
         try:
             res = http_client.submit_job(endpoint_id, body)
+        except ValueError as exc:   # not a usable endpoint id: refused before any request (RTA-X0267)
+            return ERR_CONNECTION_FAILED, {"error": "invalid_endpoint", "message": str(exc)}
+        except AgentAuthRefused as exc:   # refused for this print only; the agent stays usable (RTA-X0176)
+            return ERR_CONNECTION_FAILED, {"error": str(exc)}
         except PermissionError:
             self.on_permission_denied()
             return ERR_PERMISSION_DENIED, {"error": "permission_denied"}
@@ -291,14 +303,17 @@ class SpoolwardenOrcaAgent:
                 return ERR_PERMISSION_DENIED, {"error": self._permission_state}
             http_client = self._client
         try:
+            _seg(endpoint_id)
+        except ValueError as exc:   # not a usable endpoint id: refused before any request (RTA-X0267)
+            return ERR_CONNECTION_FAILED, {"error": "invalid_endpoint", "message": str(exc)}
+        try:
             res = http_client.send_command(endpoint_id, "cancel", attempt_id=attempt_id,
                                            attempt_revision=attempt_revision)
             return ERR_OK, res
         except ValueError as exc:   # not a gateway attempt id / revision: refused before any request
             return ERR_ATTEMPT_UNKNOWN, {"error": "attempt_unknown", "job_id": job_id, "message": str(exc)}
-        except PermissionError:     # the Hub refused the token (RTA-X0267): before OSError, its base class
-            self.on_permission_denied()
-            return ERR_PERMISSION_DENIED, {"error": "permission_denied"}
+        except AgentAuthRefused as exc:   # refused for this cancel only; the agent stays usable (RTA-X0176, X0267)
+            return ERR_PERMISSION_DENIED, {"error": exc.code, "message": exc.message}
         except (OSError, ssl.SSLError, AgentHttpError) as exc:
             return ERR_CONNECTION_FAILED, {"error": str(exc)}
 
