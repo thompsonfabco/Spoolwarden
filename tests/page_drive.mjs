@@ -83,7 +83,9 @@ async function main() {
       console.error(`AUT-5: the browser could not start (${exe}; ${browserExit === null ? `no DevTools port after ${startMs} ms` : "it exited: " + browserExit})\n${browserErr.trim().split("\n").slice(-8).join("\n")}`);
       return 3;
     }
-    const { ws } = await connectToPage(port);      // asks for the page again until it is there, and opens the socket twice
+    // asks for the page again until it is there, and opens the socket twice; --wait-timeout / AUT5_WAIT_MS bound each wait and the whole
+    const waitMs = Number(args["wait-timeout"] || process.env.AUT5_WAIT_MS || 0);
+    const { ws } = await connectToPage(port, waitMs ? { limitMs: waitMs, waitMs } : {});
     let id = 0;
     const waiting = new Map(), errors = [];
     ws.onmessage = (m) => {

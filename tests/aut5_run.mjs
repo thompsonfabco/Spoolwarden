@@ -138,34 +138,39 @@ function sweepOldProfiles() {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-function openSocket(url) {
+// opens the socket within waitMs: an endpoint that accepts and never answers is an error, not a hang
+function openSocket(url, waitMs = 10000) {
   return new Promise((res, rej) => {
     const ws = new WebSocket(url);
-    ws.onopen = () => res(ws);
-    ws.onerror = () => rej(new Error("could not reach the browser"));
+    const timer = setTimeout(() => { rej(new Error(`timed out waiting for WebSocket open after ${waitMs} ms`)); try { ws.close(); } catch { /* not open */ } }, waitMs);
+    ws.onopen = () => { clearTimeout(timer); res(ws); };
+    ws.onerror = () => { clearTimeout(timer); rej(new Error("could not reach the browser while waiting for WebSocket open")); };
   });
 }
 
 // The port file is written before the browser's HTTP endpoint answers and before its page exists (seen under load), so
 // the target list is asked again until a page is there, within limitMs; the WebSocket open is tried twice. A failure
-// names the phase that did not finish: "target list" (no answer), "page target" (answered, no page yet), "socket".
-export async function connectToPage(port, { limitMs = 15000, open = openSocket } = {}) {
+// names the phase that did not finish: "target list" (no answer), "page target" (answered, no page yet), "socket". Each
+// single wait (one list request, one socket open) ends after waitMs, so a silent endpoint cannot hold the run.
+export async function connectToPage(port, { limitMs = 15000, waitMs = 10000, open = openSocket } = {}) {
   const deadline = Date.now() + limitMs;
   let phase = "target list", why = "no answer", page;
   while (!page) {
     try {
-      const res = await fetch(`http://127.0.0.1:${port}/json/list`);
+      const res = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(waitMs) });
       if (!res.ok) throw new Error("HTTP " + res.status);
       phase = "page target"; why = "no page target yet";
       page = (await res.json()).find((t) => t.type === "page" && t.webSocketDebuggerUrl);
-    } catch (e) { if (phase === "target list") why = e.cause?.code || e.message; }
+    } catch (e) {
+      if (phase === "target list") why = e.name === "TimeoutError" ? `timed out waiting for /json/list after ${waitMs} ms` : e.cause?.code || e.message;
+    }
     if (page) break;
     if (Date.now() >= deadline) throw new Error(`the browser's DevTools endpoint: ${phase} not ready after ${limitMs / 1000} s (${why})`);
     await sleep(100);
   }
-  try { return { ws: await open(page.webSocketDebuggerUrl), page }; }
+  try { return { ws: await open(page.webSocketDebuggerUrl, waitMs), page }; }
   catch { await sleep(300); }
-  try { return { ws: await open(page.webSocketDebuggerUrl), page }; }
+  try { return { ws: await open(page.webSocketDebuggerUrl, waitMs), page }; }
   catch (e) { throw new Error(`the browser's DevTools endpoint: socket did not open twice (${e.message})`); }
 }
 
