@@ -112,6 +112,7 @@ def nfc_loop():
     import nfc  # the [station] extra; only the reader loop needs it
     from nfc.clf import RemoteTarget
     stopping = nfc_stop.is_set
+    said = None  # the last failure logged as a warning: the same one again (every 5 s with no reader) goes to debug
     while True:
         nfc_idle.clear()  # before the stop check: a stop() from here on waits for this pass to end
         retry_now = False
@@ -126,6 +127,7 @@ def nfc_loop():
                     raise OSError("no USB serial port for the reader")
                 with nfc.ContactlessFrontend(path) as clf:  # its exit runs nfcpy's close(): 115200, idle, asleep
                     log.info("NFC reader open: %s", clf)
+                    said = None
                     while not stopping():
                         tag = clf.connect(rdwr={"on-connect": lambda tag: False}, terminate=stopping)
                         if tag and tag.identifier:
@@ -136,7 +138,9 @@ def nfc_loop():
                         else:
                             time.sleep(0.2)
             except Exception as e:  # reader unplugged, not there yet, or left at another speed
-                log.warning("NFC reader %s: %s; retrying in 5 s", path, e)
+                failure = f"{path}: {e}"
+                (log.debug if failure == said else log.warning)("NFC reader %s: %s; retrying in 5 s", path, e)
+                said = failure
                 dev = tty_of(path)
                 if not stopping() and getattr(e, "errno", None) in (errno.ETIMEDOUT, errno.ENODEV) and dev:
                     baud = pn532_unwedge(dev)
