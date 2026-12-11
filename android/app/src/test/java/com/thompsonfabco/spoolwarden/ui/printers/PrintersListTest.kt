@@ -64,8 +64,12 @@ class PrintersListTest {
         var scanResult: List<KlipperFound> = emptyList()
         var scanError: Exception? = null
 
+        /** Answers the next reads in order when set: a test finishes them out of order. */
+        val listAnswers = ArrayDeque<CompletableDeferred<List<Printer>>>()
+
         override suspend fun printers(): List<Printer> {
             listError?.let { throw it }
+            listAnswers.removeFirstOrNull()?.let { return it.await() }
             return list
         }
         val addedBambu = mutableListOf<String>()
@@ -184,6 +188,22 @@ class PrintersListTest {
     }
 
     // --- the list ---
+
+    @Test fun anOlderListAnswerDoesNotOverwriteANewerOne() = runTest(dispatcher) {
+        // RTA-X0127: overlapping refreshes finished out of order and the old list won
+        val old = CompletableDeferred<List<Printer>>()
+        val new = CompletableDeferred<List<Printer>>()
+        backend.listAnswers.addAll(listOf(old, new))
+        val vm = PrintersViewModel(backend) { 5_000L }
+        vm.refresh(); runCurrent()
+        vm.refresh(); runCurrent()
+        new.complete(listOf(printer("NEW")))
+        runCurrent()
+        old.complete(listOf(printer("OLD")))
+        runCurrent()
+        assertEquals(listOf("NEW"), vm.state.value.configured.map { it.id })
+        assertFalse(vm.state.value.loading)
+    }
 
     @Test fun printersSplitIntoSetUpAndFoundOnTheNetwork() = runTest(dispatcher) {
         backend.list = listOf(printer("A"), printer("B", state = "not_configured", configured = false))

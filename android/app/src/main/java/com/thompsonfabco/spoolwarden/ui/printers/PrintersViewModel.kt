@@ -176,6 +176,9 @@ class PrintersViewModel(
     private val _state = MutableStateFlow(PrintersUiState())
     private var findJob: Job? = null
     private var settleJob: Job? = null
+
+    /** Counts the list reads started; an answer that is not from the latest one is dropped (reads finish out of order). */
+    private var loadTicket = 0
     val state: StateFlow<PrintersUiState> = _state.asStateFlow()
 
     fun refresh() {
@@ -184,8 +187,10 @@ class PrintersViewModel(
     }
 
     private suspend fun load() {
-        guard(onError = { p -> if (!p.isHubNotice) _state.update { it.copy(problem = p) } }) {
+        val ticket = ++loadTicket
+        guard(onError = { p -> if (ticket == loadTicket && !p.isHubNotice) _state.update { it.copy(problem = p) } }) {
             val list = backend.printers()
+            if (ticket != loadTicket) return@guard
             _state.update {
                 it.copy(printers = list, problem = null, loaded = true, loadedAt = now(), unauthorized = false, mismatch = null,
                     dialog = it.dialog?.let { d -> if (d.problem?.isHubNotice == true) d.copy(problem = null) else d },
@@ -195,9 +200,9 @@ class PrintersViewModel(
             }
             _state.update { it.copy(loading = false) }
             val looks = slotLooks(list)
-            _state.update { it.copy(swatches = looks) }
+            if (ticket == loadTicket) _state.update { it.copy(swatches = looks) }
         }
-        _state.update { it.copy(loading = false) }
+        if (ticket == loadTicket) _state.update { it.copy(loading = false) }
     }
 
     /** The slots of every connected printer, from each one's own screen data; a printer that does not answer has none. */
