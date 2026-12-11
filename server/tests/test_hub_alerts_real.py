@@ -9,6 +9,7 @@ import pytest
 
 from spoolwarden import alerts, events
 from hub_alerts_stub import drive, full_disk, hub_app, hub_stub  # noqa: F401
+from test_hub_presets_ui import T
 
 LOOKS = ["console", "workbench", "palette", "panes"]
 HELPERS = r"""
@@ -111,6 +112,18 @@ out.panel = { hash: location.hash, line: text($("dialog[open] .stuse__line")), s
     assert page["panel"] == {"hash": "#overview/storage-use", "line": "4.0 GB free of 100 GB (96 % used)", "state": "bad"}
 
 
+def _is_the_leave_question(title) -> bool:
+    """The dialog title is the catalogue text of the leave question, not any non-empty text."""
+    return title == T("common_leave_title")
+
+
+def test_the_leave_question_check_rejects_any_other_title():
+    """The check ended in `or title`, so a raw key, lorem text or "x" passed."""
+    assert _is_the_leave_question("Leave without saving?")
+    for wrong in ("common_leave_title", "Lorem ipsum", "x", "", None):
+        assert not _is_the_leave_question(wrong)
+
+
 @pytest.mark.parametrize("width", [1280, 390])
 @pytest.mark.parametrize("look", LOOKS)
 def test_the_mounted_page_reads_in_each_look(hub_stub, tmp_path, monkeypatch, spoolman_url, look, width):
@@ -148,5 +161,5 @@ $('[data-action="cancel"]', dlg).click();
     assert page["sections"] == [[h, 2, True] for h in ("#printers", "#devices", "#updates", "#settings/alerts")]
     left, right, w, vw = page["group"]
     assert left >= 0 and right <= vw + 1 and w >= (480 if look == "panes" and width >= 1280 else 300), page["group"]
-    assert page["guard"]["title"] == "Leave without saving?" or page["guard"]["title"], page["guard"]
+    assert _is_the_leave_question(page["guard"]["title"]), page["guard"]
     assert page["guard"]["stayed"]
