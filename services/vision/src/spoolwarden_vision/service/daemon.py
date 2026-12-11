@@ -150,6 +150,7 @@ class FilamentRecognizer:
         self.last_read_at: str | None = None
         self._lock = threading.Lock()
         self._active_reads = 0
+        self._gpu_pipeline_lock = threading.Lock()  # one GPU pipeline per recognizer: two cold reads must not both build it
 
     def gpu_available(self) -> bool:
         if self._gpu_available is None:
@@ -170,9 +171,12 @@ class FilamentRecognizer:
         return self._gpu_pipeline._model is not None
 
     def _get_gpu_pipeline(self) -> GPUVLMPipeline:
-        if self._gpu_pipeline is None:
-            self._gpu_pipeline = GPUVLMPipeline(idle_unload_seconds=self.idle_unload_seconds)
-        return self._gpu_pipeline
+        """The GPU pipeline, made on first use. Reads run on several threads: the lock keeps two cold reads from each
+        making one (two copies of the model on the GPU, one of them never unloaded)."""
+        with self._gpu_pipeline_lock:
+            if self._gpu_pipeline is None:
+                self._gpu_pipeline = GPUVLMPipeline(idle_unload_seconds=self.idle_unload_seconds)
+            return self._gpu_pipeline
 
     def _gpu_predict(self, images: list[str | Path | bytes], **kw: Any) -> IntakeReadResult:
         """Run the GPU tier and keep its last failure (model download, load or read) for /health."""
