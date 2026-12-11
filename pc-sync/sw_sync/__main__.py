@@ -25,6 +25,7 @@ from sw_sync import __version__, client, statexml, store, studio, sync, sync_io,
 
 BUSY_PAIR = "A sync run is in progress; try again in a minute. Nothing was changed."
 APP = "spoolwarden-sync"  # the program's name (its command and exe)
+SW_SYNC_CLI = True  # marks this module as the CLI when it runs as the frozen exe's `__main__` script (config_gui._cli)
 OLD_APP = "filament-kit-sync"  # the program's name before the rename: its exe, or its folder in ~/.local/opt
 ROLLED_BACK_LOCK = ".rolled-back.lock"  # in this build's folder: held while it decides to stand aside (POSIX)
 SHOW_LINK_ENV = ("SPOOLWARDEN_SYNC_SHOW_LINK", "FKSYNC_SHOW_LINK")  # either set to 1 shows the pasted link (new name, old)

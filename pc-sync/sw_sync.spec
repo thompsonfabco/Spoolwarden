@@ -18,14 +18,14 @@ EXCLUDES = ["tkinter", "unittest", "pydoc", "test", "pytest", "cryptography"]
 CONTENTS = "_spoolwarden"  # the exes' runtime folder (PyInstaller contents_directory)
 
 
-def _analysis(script, allow_tk=False):
+def _analysis(script, allow_tk=False, hidden=()):
     excludes = [e for e in EXCLUDES if not (allow_tk and e == "tkinter")]
     return Analysis(  # noqa: F821
         [os.path.join(PKG, script)],
         pathex=[HERE],
         binaries=[],
         datas=[],
-        hiddenimports=[],
+        hiddenimports=list(hidden),
         hookspath=[],
         hooksconfig={},
         runtime_hooks=[],
@@ -63,7 +63,8 @@ if sys.platform == "win32":
     task = _analysis("task_entry.py")
     task_exe = _exe(task, "spoolwarden-sync-task", console=False)
     parts += [task_exe, task.binaries, task.datas]
-    config = _analysis("config_gui.py", allow_tk=True)
+    # config_gui loads the CLI module (sw_sync/__main__.py) for its commands; name it so this exe has it (RTA-X0008)
+    config = _analysis("config_gui.py", allow_tk=True, hidden=["sw_sync.__main__"])
     config_exe = _exe(config, "spoolwarden-sync-config", console=False)
     parts += [config_exe, config.binaries, config.datas]
 

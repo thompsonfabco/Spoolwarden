@@ -45,6 +45,18 @@ _AUTH_FORM_FIELDS: tuple[FormFieldSpec, ...] = (
 )
 
 
+def _cli():
+    """The CLI module (sw_sync/__main__.py), for its commands. In spoolwarden-sync.exe that file is the running script
+    (`__main__`, marked SW_SYNC_CLI), not a submodule of the package, so `config` reuses it. Anywhere else the dotted
+    import loads it: the form PyInstaller follows (task_entry.py uses it too) and the one the spec names for the config
+    exe; `from sw_sync import __main__` was not collected there (RTA-X0008)."""
+    running = sys.modules.get("__main__")
+    if getattr(running, "SW_SYNC_CLI", False):
+        return running
+    import sw_sync.__main__ as cli
+    return cli
+
+
 def _format_auth_error(exc: Exception) -> str:
     """Format an authentication exception into a user-facing error message."""
     from sw_sync import client
@@ -445,7 +457,7 @@ class ConfigWindow:
 
     def _probe_task_bg(self) -> None:
         """Probe scheduled task registration off the UI thread."""
-        from sw_sync import __main__ as cli_main
+        cli_main = _cli()
 
         reg = cli_main._task_registered()
         if reg is True:
@@ -463,7 +475,7 @@ class ConfigWindow:
         self.set_busy(True, "Syncing with Spoolwarden...")
 
         def _work() -> None:
-            from sw_sync import __main__ as cli_main
+            cli_main = _cli()
 
             rc = cli_main.cmd_run(self.controller.dirs, self.controller.appdata, quiet=True, layout=self.controller.layout)
             self.root.after(0, lambda: self._on_sync_done(rc))
@@ -486,7 +498,7 @@ class ConfigWindow:
                 parent=self.root,
             ):
                 return
-            from sw_sync import __main__ as cli_main
+            cli_main = _cli()
 
             rc = cli_main.cmd_unpair(self.controller.dirs, yes=True)
             self.refresh_status_banner(check_task=False)
@@ -506,7 +518,8 @@ class ConfigWindow:
 
     def _pair_bg(self, raw: str) -> None:
         """Execute pairing in a background thread and report back to the UI thread."""
-        from sw_sync import __main__ as cli_main, client
+        from sw_sync import client
+        cli_main = _cli()
 
         err_msg = ""
         rc = 1
@@ -646,7 +659,8 @@ class ConfigWindow:
 
     def _login_browser_bg(self, cfg: dict, on_ok, err_var) -> None:
         """Perform loopback browser login in a background thread."""
-        from sw_sync import __main__ as cli_main, client
+        from sw_sync import client
+        cli_main = _cli()
 
         try:
             res = cli_main._loopback_browser_login(cfg, client.Client(cfg, None))
@@ -947,7 +961,7 @@ def main(argv: list[str] | None = None) -> int:
 
     # a release from before the rename was installed over this build (a rollback): it is the one in use, and this
     # window must not touch the data folders either (the copy holds the stand-aside mark)
-    from sw_sync import __main__ as cli
+    cli = _cli()
     exe_dir = Path(sys.executable).parent if getattr(sys, "frozen", False) else None
     if cli._stands_aside(exe_dir, _data_parent(args.appdata, args.localappdata), quiet=True):
         if not (args.apply_paths or args.detect_json or args.list_json):
