@@ -18,7 +18,7 @@ from spoolwarden.inventory_client import InventoryClient
 from test_inventory import RULES, item
 
 ROOT = Path(__file__).resolve().parents[2]
-API_KT = ROOT / "android/app/src/main/java/com/thompsonfabco/spoolwarden/net/Api.kt"
+NET_DIR = ROOT / "android/app/src/main/java/com/thompsonfabco/spoolwarden/net"
 SERVER_FK = ROOT / "server" / "spoolwarden"
 
 # Routes intentionally not mounted yet (A4 labels / Wave H demo & languages).
@@ -217,8 +217,20 @@ def _normalise_template(path: str) -> str:
     return re.sub(r"\{[^}]+\}", "{x}", path)
 
 
-def _android_calls() -> set[tuple[str, str]]:
-    text = API_KT.read_text(encoding="utf-8")
+def _android_sources(net_dir: Path) -> list[Path]:
+    """Every Api*.kt of the net package: the request calls were split out of Api.kt into ApiSpools.kt and its siblings."""
+    return sorted(net_dir.glob("Api*.kt"))
+
+
+def _web_and_cli_sources(server_fk: Path) -> list[Path]:
+    """Every Python file of the web and cli packages, nested folders included, and the top-level *cli*.py files."""
+    return sorted(set((server_fk / "web").rglob("*.py")) | set((server_fk / "cli").rglob("*.py")) | set(server_fk.glob("*cli*.py")))
+
+
+def _android_calls(net_dir: Path = NET_DIR) -> set[tuple[str, str]]:
+    sources = _android_sources(net_dir)
+    assert sources, f"no Api*.kt under {net_dir}"
+    text = "\n".join(f.read_text(encoding="utf-8") for f in sources)
     out: set[tuple[str, str]] = set()
     # Match `request("api", ...).<method>(` or `request("api", ...) { ... }.<method>(`
     for m in re.finditer(r'request\(([^)]+)\)(?:\s*\{[^}]*\})?\s*\.(get|post|put|patch|delete)\b', text):
@@ -267,10 +279,9 @@ def _replace_braces(path: str) -> str:
     return "".join(out)
 
 
-def _web_and_cli_calls() -> set[tuple[str, str]]:
+def _web_and_cli_calls(server_fk: Path = SERVER_FK) -> set[tuple[str, str]]:
     out: set[tuple[str, str]] = set()
-    files = list((SERVER_FK / "web").glob("*.py")) + list(SERVER_FK.glob("*cli*.py"))
-    for f in files:
+    for f in _web_and_cli_sources(server_fk):
         txt = f.read_text(encoding="utf-8")
         for pat in (r'\.(get|post|put|patch|delete)\(\s*f?"(/api/[^"?]+)',
                     r"\.(get|post|put|patch|delete)\(\s*f?'(/api/[^'?]+)"):
@@ -318,3 +329,21 @@ def test_every_path_called_by_android_web_twins_and_cli_is_mounted_on_the_hub(sm
         if not any(m == method and rx.fullmatch(sample) for m, rx in mounted):
             missing.append((method, path))
     assert missing == [], f"Routes called by apps/CLI but missing on Hub: {missing}"
+
+
+def test_the_route_scan_reads_every_android_api_file_and_every_nested_web_and_cli_file(tmp_path):
+    """The scan read only net/Api.kt (one request call left after the split) and the top level of web/ and cli/, so a
+    call to an unmounted route in ApiSpools.kt, web/intake/ or cli/ passed."""
+    net = tmp_path / "net"
+    net.mkdir()
+    (net / "Api.kt").write_text("// nothing left here\n", encoding="utf-8")
+    (net / "ApiSpools.kt").write_text('suspend fun zz() = request("api", "zzz").get()\n', encoding="utf-8")
+    fk = tmp_path / "spoolwarden"
+    for sub in ("web/intake", "cli"):
+        (fk / sub).mkdir(parents=True)
+    (fk / "web/intake/zz.py").write_text('client.get("/api/zzzweb")\n', encoding="utf-8")
+    (fk / "cli/zz.py").write_text('client.post("/api/zzzcli")\n', encoding="utf-8")
+    assert ("GET", "/api/zzz") in _android_calls(net)
+    assert {("GET", "/api/zzzweb"), ("POST", "/api/zzzcli")} <= _web_and_cli_calls(fk)
+    real = {f.name for f in _android_sources(NET_DIR)}
+    assert {"Api.kt", "ApiSpools.kt"} <= real
