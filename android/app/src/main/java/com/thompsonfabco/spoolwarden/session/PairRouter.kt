@@ -68,10 +68,12 @@ class PairRouter {
 
     @Volatile private var lastMismatch: FingerprintMismatch? = null
 
-    /** Routes to Pair for `unauthorized` and a certificate change, or to EnterpriseLogin for `session_expired`; 403 keeps token. */
+    /** Routes to Pair for `unauthorized` and a certificate change, or to EnterpriseLogin for `session_expired` / 403 `legacy_tokens_disabled`; other 403 keeps token. */
     fun report(e: Throwable) {
         when {
             e is FingerprintMismatch -> if (!stale(e)) route(PairNotice.CertChanged(e.expected, e.actual))
+            // Enterprise multi-user mode refuses the device token: ask for a user sign-in, keep the pairing and the token.
+            e is ApiError && e.status == 403 && e.code == "legacy_tokens_disabled" -> _loginRequests.update { it + 1 }
             e is ApiError && e.status == 403 -> Unit // permission error: keep token, screen shows refusal
             e is ApiError && e.code == "session_expired" && !stale(e.sentToken) -> {
                 val tok = e.sentToken ?: (_notice.value as? PairNotice.SessionExpired)?.token
