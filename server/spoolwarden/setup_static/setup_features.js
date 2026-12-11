@@ -328,7 +328,7 @@ function featureRow(m, waiting) {
   if (m.name === "server") act = h("span", { class: "muted", textContent: SW.t("features_always_on") });
   else {
     act = SW.btn(SW.t(m.on ? "common_turn_off" : "features_turn_on"), { name: SW.t(m.on ? "features_turn_off_named" : "features_turn_on_named", { feature: name }) });
-    act.addEventListener("click", () => { if (!applyRunning()) featureDrawer(m, act); });     // aria-disabled alone does not stop a click
+    act.addEventListener("click", () => featureDrawer(m, act));
     if (waiting) { act.setAttribute("aria-disabled", "true"); SW.tooltip(act, SW.t("features_job_tooltip")); }
   }
   let pendingBox = null;

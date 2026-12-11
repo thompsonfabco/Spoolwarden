@@ -1,6 +1,8 @@
-"""MR-AT-X0185: while an apply is pending, a Features Turn on / Turn off button does nothing (RTA-X0185): it is marked
-unavailable and a click opens no drawer and reads no preview. Real Hub page. Transport control: the state answer says an
-apply is running (the test Hub has no job to run)."""
+"""MR-AT-X0185 (REFUTED, kept as a pin): while an apply is pending, a Features Turn on / Turn off button does nothing
+(RTA-X0185): it is marked unavailable and a click opens no drawer and reads no preview. The row said the click handler is
+unconditional; the shared capture-phase click guard (components-render.js) stops every click on an aria-disabled button, so
+this passes on the base too. Real Hub page. Transport control: the state answer says an apply is running (the test Hub has
+no job to run)."""
 from __future__ import annotations
 
 from test_hub_page_audit import hub_app  # noqa: F401
